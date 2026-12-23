@@ -240,17 +240,10 @@ pub fn widths(setting: &Setting, law: &Law, links: &mut Links, log: &mut Log) ->
         links.set(&name, unit.of(value(param)));
         links.refine(name, param, unit, log);
     }
-    if links.is_coded(own.gau_siz) {
-        if links.is_coded(own.w) {
-            let reason = "refined together with W, to which it adds";
-            log.drop(own.gau_siz.line, "GauSiz", reason);
-        } else {
-            let unit = Unit {
-                gain: VARIANCE,
-                shift: VARIANCE * (value(own.w) + w),
-            };
-            links.refine("pattern/sigma0", own.gau_siz, unit, log);
-        }
-    }
+    let unit = Unit {
+        gain: VARIANCE,
+        shift: VARIANCE * (value(own.w) + w),
+    };
+    links.refine("pattern/sigma0", own.gau_siz, unit, log);
     Some(())
 }

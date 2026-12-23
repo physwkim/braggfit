@@ -621,11 +621,56 @@ fn multipliers_beside_modes_name_no_parameter_without_aut() {
     assert!(p.is_free("Hexagonal/O/z"));
 }
 
+/// The value of a tie at these values of others, the rest as in the project.
+fn tied(p: &Project, name: &str, at: &[(&str, f64)]) -> f64 {
+    let text = p.entry(name)["tie"].as_str().unwrap().replace('-', "+ -");
+    let term = |term: &str| match term.split_once('*') {
+        None => term.replace("- ", "-").trim().parse().unwrap(),
+        Some((factor, master)) => {
+            let factor: f64 = factor.replace("- ", "-").trim().parse().unwrap();
+            let master = master.trim().trim_matches(['{', '}']);
+            let own = at.iter().find(|(name, _)| *name == master);
+            factor * own.map_or_else(|| p.value(master), |(_, value)| *value)
+        }
+    };
+    text.split('+')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(term)
+        .sum()
+}
+
 #[test]
-fn a_codeword_that_an_amplitude_and_another_value_share_is_dropped() {
-    let modes = of_modes("A1 0.6 41.0\nA2 -0.2 0.0\n");
-    let reason = refusal(&modes);
-    assert!(reason.contains("of an amplitude"), "{reason}");
+fn a_value_with_the_codeword_of_an_amplitude_moves_with_it() {
+    let p = project(&of_modes("A1 0.6 41.0\nA2 -0.2 0.0\n"));
+    let z = "Hexagonal/Zn/z";
+    assert!(p.is_free(z) && !p.is_free("Cubic/Zr/uiso"));
+    near(tied(&p, "Cubic/Zr/uiso", &[]), p.value("Cubic/Zr/uiso"));
+    // The coordinate moves by 0.1 with an amplitude of 1.
+    let moved = tied(&p, "Cubic/Zr/uiso", &[(z, p.value(z) + 0.1)]);
+    let biso = 8.0 * std::f64::consts::PI.powi(2);
+    assert!((moved - p.value("Cubic/Zr/uiso") - 1.0 / biso).abs() < 1.0e-6);
+}
+
+#[test]
+fn a_gaussian_size_is_refined_with_the_widths_it_adds_to() {
+    let widths = |codes: &str| {
+        let old = "        71.00         0.00        61.00        81.00         0.00         0.00         0.00\n";
+        assert_eq!(SINGLE.matches(old).count(), 2);
+        project(&SINGLE.replace(old, codes))
+    };
+    // As many values as numbers can move apart.
+    let p = widths(" 71.0 0.0 61.0 81.0 0.0 401.0 0.0\n");
+    assert!(p.is_free("pattern/U") && p.is_free("pattern/W"));
+    let p = widths(" 71.0 0.0 0.0 81.0 0.0 401.0 0.0\n");
+    assert!(p.is_free("pattern/U") && p.is_free("pattern/W"));
+    // V has the number of U, so that all three hang on two numbers.
+    let p = widths(" 71.0 70.5 0.0 81.0 0.0 401.0 0.0\n");
+    let (u, v, w) = ("pattern/U", "pattern/V", "pattern/W");
+    assert!(p.is_free(u) && p.is_free(v));
+    let (from_u, from_v) = (p.value(u) + 0.3, p.value(v) + 0.1);
+    near(tied(&p, w, &[]), p.value(w));
+    near(tied(&p, w, &[(u, from_u), (v, from_v)]), p.value(w) + 0.1);
 }
 
 fn background(kind: &str, rows: &str) -> Project {
@@ -1435,6 +1480,21 @@ fn asymmetry_is_combined() {
     let (master, factor) = p.tie("Cubic/asymmetry_1");
     assert_eq!(master, "Cubic/asymmetry_2");
     near(factor, 3.0);
+}
+
+#[test]
+fn an_angle_may_be_a_little_off_what_the_symmetry_asks() {
+    let row = "90.000000  90.000000  90.000000";
+    let codes = "   91.00000   91.00000   91.00000    0.00000";
+    let cell = |gamma: &str| {
+        let text = with(SINGLE, row, &format!("90.000000  90.000000  {gamma}"));
+        with(&text, codes, "   91.00000   91.00000   91.00000   41.00000")
+    };
+    let p = project(&cell("89.992000"));
+    assert!(p.notes().contains("angles of 90, 90 and 89.992°"));
+    assert!(p.notes().contains("the symmetry fixes this angle"));
+    let reasons = refusal(&cell("89.980000"));
+    assert!(reasons.contains("does not go with"), "{reasons}");
 }
 
 #[test]
@@ -2428,4 +2488,20 @@ fn scans_of_a_laboratory_diffractometer() {
     assert!(refusal(&one.replace("_COUNTS", "_2THETACOUNTS")).contains("3 numbers"));
     assert!(refusal(&one.replace("_COUNTS", "_PSD")).contains("_PSD"));
     assert!(refusal(head).contains("no scan"));
+}
+
+#[test]
+fn a_simulation_does_not_read_the_data() {
+    let text = with(SINGLE, "   0   7   2   4   1", "   2   7   2   4   1");
+    let input = Input {
+        data: Some(Data {
+            two_theta: vec![20.0, 100.0],
+            intensity: vec![5.0, 9.0],
+            ..Data::default()
+        }),
+        ..Input::default()
+    };
+    let done = supplied(&text, &input, &Options::default()).ok().unwrap();
+    assert!(done.conversion.notes.iter().any(|note| note.item == "Job"));
+    assert!(done.file("data.xye").lines().count() > 4000);
 }

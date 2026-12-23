@@ -101,6 +101,7 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
     for (tool, text, _) in super::tools() {
         let others: &[&'static str] = match tool {
             Side::Search => &["annealing", "solve"],
+            Side::Peaks => &["peak search", "positions", "index"],
             Side::Part(part) => match part {
                 Part::OtherData => &["tof", "time of flight", "energy dispersive", "hkl", "shelx"],
                 Part::Corrections => &["absorption", "texture", "march", "extinction", "b factor"],

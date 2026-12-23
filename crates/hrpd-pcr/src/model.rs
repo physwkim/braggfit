@@ -270,6 +270,8 @@ pub struct Pcr {
     /// The settings of a search, there when `Cry` is 2 or 3.
     pub search: Vec<At<Vec<Number>>>,
     pub sums: Vec<At<RestrainedSum>>,
+    /// Those of simulated annealing, where `Cry` is 3; it has no restrained sums.
+    pub constraints: Vec<At<Constraint>>,
     /// The parts of the patterns to plot.
     pub plots: Vec<At<Vec<Number>>>,
     /// The first value in the file with each number of a parameter, whatever it is of.
@@ -283,6 +285,15 @@ pub struct RestrainedSum {
     pub target: Number,
     pub sigma: Number,
     pub when: Option<Temperature>,
+    /// A factor and the number of a parameter.
+    pub terms: Vec<(Number, i32)>,
+}
+
+/// The value of a numbered parameter as Σ factor × value of another.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Constraint {
+    pub name: String,
+    pub number: i32,
     /// A factor and the number of a parameter.
     pub terms: Vec<(Number, i32)>,
 }
@@ -527,8 +538,6 @@ pub struct Superspace {
     pub orders: At<i32>,
     /// `sintl_lim`: the largest sinθ/λ of a satellite.
     pub limit: At<Number>,
-    /// Lorentzian size of the harmonics after the first, with size model 8 only.
-    pub broadening: Vec<Param>,
 }
 
 /// What the operators do with the moments, by lines for each operator.
@@ -631,6 +640,8 @@ pub struct Contribution {
     pub strain_model: At<i32>,
     pub widths: Widths,
     pub size_model: At<i32>,
+    /// `LorSiz` of the harmonics of a superspace phase after the first, there with size model 8.
+    pub broadening: Vec<Param>,
     /// Ur, Vr, Wr, Eta0r, Xr of the split pseudo-Voigt function, `Npr` = 11.
     pub right: Vec<Param>,
     pub cell: Cell,

@@ -56,6 +56,12 @@ pub fn tables(
         Some(wave.map(|v| v.item.value.get()))
     });
     let text = with_vectors(text, wave).unwrap_or_else(|| text.clone());
+    let (text, unknown) = with_uncertainties(&text).unwrap_or((text, 0));
+    if unknown > 0 {
+        let reason =
+            format!("{unknown} with an uncertainty of zero, for which the program takes 2");
+        log.note(control.line, "data", reason);
+    }
     let read = match Intensities::parse(&text, IntensityFormat::Fullprof) {
         Ok(read) => read,
         Err(error) => {
@@ -216,6 +222,69 @@ fn with_vectors(text: &str, wave: Option<[f64; 3]>) -> Option<String> {
         None => lines.insert(start, count),
     }
     Some(lines.join("\n") + "\n")
+}
+
+/// The list with a σ of 2 in place of each zero, and how many these are.
+fn with_uncertainties(text: &str) -> Option<(String, usize)> {
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let [value, sigma] = reals(lines.get(1)?)?;
+    let body = body(&lines)?;
+    let mut count = 0;
+    for line in lines.get_mut(body..)? {
+        let read = |(from, width): (usize, usize)| {
+            let part = line.get(from..(from + width).min(line.len()))?.trim();
+            part.parse::<f64>().ok()
+        };
+        if read(value).is_some_and(|v| v >= 0.0) && read(sigma) == Some(0.0) {
+            let (from, width) = sigma;
+            let end = (from + width).min(line.len());
+            line.replace_range(from..end, &format!("{:>width$}", "2.0"));
+            count += 1;
+        }
+    }
+    Some((lines.join("\n") + "\n", count))
+}
+
+/// Where the value and its σ stand.
+fn reals(format: &str) -> Option<[(usize, usize); 2]> {
+    let inner = format.trim_start().strip_prefix('(')?;
+    let mut from = 0;
+    let mut found = Vec::new();
+    for item in inner.split([',', ')']) {
+        let item = item.trim().to_ascii_lowercase();
+        let letter = item.find(|c: char| c.is_ascii_alphabetic())?;
+        let times = match item[..letter].trim() {
+            "" => 1,
+            times => times.parse::<u16>().ok()?,
+        };
+        let width = item[letter + 1..].split('.').next()?.trim();
+        let width = match width {
+            "" => 1,
+            width => usize::from(width.parse::<u16>().ok()?),
+        };
+        for _ in 0..times {
+            if item[letter..].starts_with(['f', 'e', 'g']) {
+                found.push((from, width));
+            }
+            if let [value, sigma] = found[..] {
+                return Some([value, sigma]);
+            }
+            from += width;
+        }
+    }
+    None
+}
+
+/// The first line of reflections.
+fn body(lines: &[String]) -> Option<usize> {
+    let words = |line: &String| line.split_whitespace().count();
+    let is_powder = lines.get(2)?.split_whitespace().nth(2) == Some("2");
+    let start = 3 + usize::from(is_powder && words(lines.get(3)?) == 2);
+    let listed = lines.get(start).filter(|line| words(line) == 1);
+    let listed = listed.map_or(Some(0), |line| {
+        line.trim().parse::<usize>().ok().map(|n| 1 + n)
+    });
+    Some(start + listed?)
 }
 
 /// Where the fourth integer of a Fortran format is and how wide.

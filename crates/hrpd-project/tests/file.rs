@@ -1002,6 +1002,7 @@ versions! {
     version_35 35
     version_36 36
     version_37 37
+    version_38 38
 }
 
 #[test]

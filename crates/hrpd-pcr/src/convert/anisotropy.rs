@@ -1011,7 +1011,8 @@ fn size(
         8 if member.phase.superspace.is_some() => {
             let superspace = member.phase.superspace.as_ref()?;
             let own = superspace.harmonics.iter();
-            let widths = std::iter::once(general).chain(superspace.broadening.iter().copied());
+            let widths =
+                std::iter::once(general).chain(member.contribution.broadening.iter().copied());
             let widths = own.zip(widths).filter(|(_, width)| is_active(*width));
             let mut any = None;
             for (harmonic, width) in widths {

@@ -93,6 +93,10 @@ pub enum Export {
     Data {
         pattern: String,
     },
+    /// The list of its peaks.
+    Peaks {
+        pattern: String,
+    },
     Structure {
         pattern: String,
         phase: String,
@@ -1065,6 +1069,7 @@ impl Worker {
                 view::curves_text(&self.project, &snapshot, Some(pattern))
             }
             Export::Data { pattern } => view::data_text(&snapshot, Some(pattern)),
+            Export::Peaks { pattern } => hrpd_mcp::peaks::text(&snapshot, Some(pattern)),
             Export::Structure { pattern, phase } => {
                 view::structure(&snapshot, Some(pattern), Some(phase))
             }

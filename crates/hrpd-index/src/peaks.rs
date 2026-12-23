@@ -1,0 +1,723 @@
+//! Peaks of a pattern, found by the curvature of the data and fitted in groups with split
+//! pseudo-Voigt functions on a straight background.
+
+use serde::{Deserialize, Serialize};
+
+use crate::solve::{invert, times};
+use crate::{IndexError, refuse};
+
+/// The points in use, by rising place.
+#[derive(Clone, Copy, Debug)]
+pub struct Data<'a> {
+    pub places: &'a [f64],
+    pub counts: &'a [f64],
+    /// Taken from the scatter of the counts if there are none.
+    pub errors: Option<&'a [f64]>,
+}
+
+/// The emission lines, for places that are angles 2θ in degrees: each with its wavelength over
+/// that of the first and its intensity over that of the first. Empty for one line.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Wavelengths(pub Vec<[f64; 2]>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Search {
+    /// How many standard deviations a peak stands out by.
+    pub significance: f64,
+    /// Full width at half maximum; found from the strongest peaks if it is not given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<f64>,
+}
+
+impl Default for Search {
+    fn default() -> Self {
+        Self {
+            significance: 5.0,
+            width: None,
+            from: None,
+            to: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Peak {
+    /// The top of the first emission line.
+    pub at: f64,
+    /// Infinite, like the others, where the data do not determine the value.
+    #[serde(with = "infinite")]
+    pub at_esd: f64,
+    pub height: f64,
+    #[serde(with = "infinite")]
+    pub height_esd: f64,
+    /// Full width at half maximum.
+    pub fwhm: f64,
+    #[serde(with = "infinite")]
+    pub fwhm_esd: f64,
+    pub area: f64,
+    /// Lorentzian share.
+    pub eta: f64,
+    /// By which share of the mean the half width before the top is the larger one.
+    pub skew: f64,
+    /// Level of the background at the top and its slope.
+    pub base: [f64; 2],
+}
+
+/// JSON has no infinity: it is `null` there.
+mod infinite {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &f64, to: S) -> Result<S::Ok, S::Error> {
+        value.is_finite().then_some(*value).serialize(to)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<f64, D::Error> {
+        Ok(Option::deserialize(from)?.unwrap_or(f64::INFINITY))
+    }
+}
+
+impl Peak {
+    /// How far its reflection may be from its place: three standard deviations, and no less than
+    /// a part of the width, since asymmetry and overlap move a top by more than its error. For
+    /// angles that part is 0.03° at most (Louër & Boultif 2014).
+    pub fn tolerance(&self, angles: bool) -> f64 {
+        let part = if angles {
+            (self.fwhm / 3.0).min(0.03)
+        } else {
+            0.2 * self.fwhm
+        };
+        part.max((3.0 * self.at_esd).min(self.fwhm / 3.0))
+    }
+}
+
+const LN2: f64 = std::f64::consts::LN_2;
+/// FWHM of a Gaussian over its standard deviation.
+const FWHM: f64 = 2.354_820_045;
+/// Peaks nearer than this many widths share one width.
+const TIED: f64 = 0.8;
+/// How far a peak is followed, in widths.
+const TAIL: f64 = 3.0;
+const MOST_IN_GROUP: usize = 8;
+
+impl Wavelengths {
+    /// The places and strengths of all emission lines of a peak, with d(place)/d(first place).
+    fn lines(&self, at: f64) -> impl Iterator<Item = [f64; 3]> + '_ {
+        let (sine, cosine) = (0.5 * at).to_radians().sin_cos();
+        let others = self.0.iter().filter(|line| line[0] != 1.0);
+        std::iter::once([at, 1.0, 1.0]).chain(others.filter_map(move |&[ratio, strength]| {
+            let other = ratio * sine;
+            (other < 1.0).then(|| {
+                let slope = ratio * cosine / (1.0 - other * other).sqrt();
+                [2.0 * other.asin().to_degrees(), strength, slope]
+            })
+        }))
+    }
+}
+
+/// The function of height 1 and its derivative by u, the distance in half widths.
+fn shape(u: f64, eta: f64) -> (f64, f64) {
+    let lorentz = (1.0 + u * u).recip();
+    let gauss = (-LN2 * u * u).exp();
+    (
+        eta * lorentz + (1.0 - eta) * gauss,
+        -2.0 * u * (eta * lorentz * lorentz + (1.0 - eta) * LN2 * gauss),
+    )
+}
+
+/// The counts of a peak above its background.
+pub fn profile(peak: &Peak, wavelengths: &Wavelengths, place: f64) -> f64 {
+    let lines = wavelengths.lines(peak.at).map(|[at, strength, _]| {
+        let side = if place < at { peak.skew } else { -peak.skew };
+        let half = 0.5 * peak.fwhm * (1.0 + side);
+        strength * shape((place - at) / half, peak.eta).0
+    });
+    peak.height * lines.sum::<f64>()
+}
+
+fn median(values: &mut [f64]) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    let middle = values.len() / 2;
+    *values.select_nth_unstable_by(middle, f64::total_cmp).1
+}
+
+struct Pattern<'a> {
+    x: &'a [f64],
+    y: &'a [f64],
+    sigma: Vec<f64>,
+    /// Runs of points without a gap.
+    runs: Vec<std::ops::Range<usize>>,
+}
+
+impl<'a> Pattern<'a> {
+    fn new(data: &Data<'a>, search: &Search) -> Result<Self, IndexError> {
+        let Data {
+            places,
+            counts,
+            errors,
+        } = *data;
+        if counts.len() != places.len() || errors.is_some_and(|e| e.len() != places.len()) {
+            return refuse("there are not as many counts as places");
+        }
+        if !places.windows(2).all(|p| p[1] > p[0]) {
+            return refuse("the places do not rise");
+        }
+        let start = search
+            .from
+            .map_or(0, |x| places.partition_point(|p| *p < x));
+        let end = (search.to).map_or(places.len(), |x| places.partition_point(|p| *p <= x));
+        if end < start + 10 {
+            return refuse("there are fewer than ten points in the range");
+        }
+        let (x, y) = (&places[start..end], &counts[start..end]);
+        let mut runs = Vec::new();
+        let mut first = 0;
+        for i in 1..x.len() {
+            let before = if i >= 2 + first {
+                x[i - 1] - x[i - 2]
+            } else {
+                x[i] - x[i - 1]
+            };
+            if x[i] - x[i - 1] > 3.0 * before {
+                runs.push(first..i);
+                first = i;
+            }
+        }
+        runs.push(first..x.len());
+        let most = y.iter().copied().fold(0.0, f64::max);
+        let sigma: Vec<f64> = match errors {
+            Some(errors) => {
+                let errors = &errors[start..end];
+                let mut all: Vec<f64> = errors.iter().copied().filter(|e| *e > 0.0).collect();
+                let usual = median(&mut all);
+                let all = errors.iter().map(|e| if *e > 0.0 { *e } else { usual });
+                all.map(|e| e.max(1.0e-9 * most)).collect()
+            }
+            None => {
+                // One count, or less where the counts were divided by a time or a monitor.
+                let mut above: Vec<f64> = y.iter().copied().filter(|y| *y > 0.0).collect();
+                let least = median(&mut above).min(1.0);
+                let roots: Vec<f64> = y.iter().map(|y| y.max(least).sqrt()).collect();
+                let mut steps: Vec<f64> = (1..x.len() - 1)
+                    .map(|i| {
+                        let bend = y[i - 1] - 2.0 * y[i] + y[i + 1];
+                        bend.abs() / (6f64.sqrt() * roots[i])
+                    })
+                    .collect();
+                let factor = median(&mut steps) / 0.6745;
+                // What has no scatter was calculated, and has the error of its digits at least.
+                let floor = 1.0e-4 * most;
+                roots.iter().map(|r| (factor * r).max(floor)).collect()
+            }
+        };
+        if most <= 0.0 || !most.is_finite() || sigma.iter().any(|s| !(*s > 0.0 && s.is_finite())) {
+            return refuse("there is nothing above zero in the range");
+        }
+        Ok(Self { x, y, sigma, runs })
+    }
+
+    fn run(&self, i: usize) -> std::ops::Range<usize> {
+        let run = self.runs.partition_point(|r| r.end <= i);
+        self.runs[run].clone()
+    }
+
+    /// The spacing of the points around one of them.
+    fn step(&self, i: usize) -> f64 {
+        let run = self.run(i);
+        let (from, to) = (i.saturating_sub(2).max(run.start), (i + 2).min(run.end - 1));
+        if to == from {
+            return f64::INFINITY;
+        }
+        (self.x[to] - self.x[from]) / (to - from) as f64
+    }
+
+    /// Curvature of `y` at a point, smoothed by a Gaussian of `s` points, and its error.
+    fn bend(&self, y: &[f64], i: usize, s: f64) -> Option<[f64; 2]> {
+        let run = self.run(i);
+        let reach = (4.0 * s).ceil() as usize;
+        let reach = reach.min(i - run.start).min(run.end - 1 - i);
+        if (reach as f64) < 1.5 * s || reach < 2 {
+            return None;
+        }
+        let weight = |j: usize| {
+            let t = (j as f64 / s).powi(2);
+            (1.0 - t) * (-0.5 * t).exp()
+        };
+        let total: f64 = weight(0) + 2.0 * (1..=reach).map(weight).sum::<f64>();
+        let mean = total / (2 * reach + 1) as f64;
+        let (mut sum, mut error) = (0.0, 0.0);
+        for j in 0..=reach {
+            let w = weight(j) - mean;
+            for at in [i - j, i + j].into_iter().take(1 + usize::from(j > 0)) {
+                sum += w * y[at];
+                error += (w * self.sigma[at]).powi(2);
+            }
+        }
+        Some([sum, error.sqrt()])
+    }
+
+    /// The width of the peaks by place, from the scale at which the strongest bend most.
+    fn width(&self) -> Result<impl Fn(f64) -> f64 + use<>, IndexError> {
+        let mut found: Vec<[f64; 4]> = Vec::new();
+        let most = (self.x.len() as f64 / 30.0).clamp(4.0, 80.0);
+        let mut s = 0.8;
+        let mut layers: Vec<(f64, Vec<[f64; 2]>)> = Vec::new();
+        while s < most {
+            let layer = (0..self.x.len()).map(|i| {
+                let [bend, error] = self.bend(self.y, i, s).unwrap_or([0.0, 1.0]);
+                [bend / s.powf(1.5), bend / error]
+            });
+            layers.push((s, layer.collect()));
+            s *= 1.25;
+        }
+        for (n, (s, layer)) in layers.iter().enumerate() {
+            let near = s.ceil() as usize;
+            for i in 0..layer.len() {
+                let [value, significance] = layer[i];
+                if significance < 10.0 {
+                    continue;
+                }
+                let around = i.saturating_sub(near)..(i + near + 1).min(layer.len());
+                let top = |layer: &[[f64; 2]]| {
+                    layer[around.clone()].iter().all(|other| other[0] <= value)
+                };
+                let below = n == 0 || top(&layers[n - 1].1);
+                if top(layer) && below && layers.get(n + 1).is_none_or(|l| top(&l.1)) {
+                    // A parabola in the logarithm of the scale through the three layers.
+                    let ends = [n.checked_sub(1), Some(n + 1)]
+                        .map(|m| m.and_then(|m| layers.get(m)).map(|l| l.1[i][0]));
+                    let shift = match ends {
+                        [Some(a), Some(b)] if a + b < 2.0 * value => {
+                            (0.5 * (a - b) / (a - 2.0 * value + b)).clamp(-0.5, 0.5)
+                        }
+                        _ => 0.0,
+                    };
+                    let width = FWHM * s * 1.25f64.powf(shift) * self.step(i);
+                    found.push([self.x[i], width, significance, *s * self.step(i)]);
+                }
+            }
+        }
+        found.sort_by(|a, b| b[2].total_cmp(&a[2]));
+        let mut kept: Vec<[f64; 4]> = Vec::new();
+        for peak in found {
+            if kept
+                .iter()
+                .all(|k| (k[0] - peak[0]).abs() > 2.0 * k[3].max(peak[3]))
+            {
+                kept.push(peak);
+            }
+            if kept.len() == 40 {
+                break;
+            }
+        }
+        if kept.is_empty() {
+            return refuse("no peak stands out from the scatter of the data");
+        }
+        // Overlapping peaks only widen: the narrower ones say what one peak is.
+        let mut slopes = Vec::new();
+        for (n, a) in kept.iter().enumerate() {
+            for b in &kept[n + 1..] {
+                if kept.len() >= 8 && (a[0] - b[0]).abs() > 0.0 {
+                    slopes.push((a[1] / b[1]).ln() / (a[0] - b[0]));
+                }
+            }
+        }
+        let slope = median(&mut slopes);
+        let mut levels: Vec<f64> = kept.iter().map(|k| k[1].ln() - slope * k[0]).collect();
+        levels.sort_by(f64::total_cmp);
+        let level = levels[(levels.len() - 1) * 2 / 5];
+        let (first, last) = (self.x[0], self.x[self.x.len() - 1]);
+        Ok(move |x: f64| (level + slope * x.clamp(first, last)).exp())
+    }
+
+    /// The tops of the curvature of `y` that stand out, with their curvature.
+    fn tops(&self, y: &[f64], width: &impl Fn(f64) -> f64, significance: f64) -> Vec<[f64; 2]> {
+        let bends: Vec<[f64; 2]> = (0..self.x.len())
+            .map(|i| {
+                let s = 0.8 * width(self.x[i]) / FWHM / self.step(i);
+                self.bend(y, i, s.max(0.8)).unwrap_or([0.0, 1.0])
+            })
+            .collect();
+        let mut tops = Vec::new();
+        for i in 1..bends.len() - 1 {
+            let [a, b, c] = [bends[i - 1][0], bends[i][0], bends[i + 1][0]];
+            if b > a && b >= c && b > significance * bends[i][1] {
+                let shift = 0.5 * (a - c) / (a - 2.0 * b + c);
+                let step = if shift < 0.0 {
+                    self.x[i] - self.x[i - 1]
+                } else {
+                    self.x[i + 1] - self.x[i]
+                };
+                tops.push([self.x[i] + shift * step, b]);
+            }
+        }
+        tops
+    }
+}
+
+/// The peaks of a pattern, by rising place.
+pub fn find(
+    data: &Data<'_>,
+    wavelengths: &Wavelengths,
+    search: &Search,
+) -> Result<Vec<Peak>, IndexError> {
+    if !(search.significance > 0.0 && search.significance.is_finite()) {
+        return refuse("the significance of a peak is a number above zero");
+    }
+    let pattern = Pattern::new(data, search)?;
+    let width = widths(&pattern, search)?;
+    let mut tops = pattern.tops(pattern.y, &width, search.significance);
+    // What the other emission lines of a stronger peak explain is no peak of its own.
+    let all = tops.clone();
+    tops.retain(|&[at, bend]| {
+        !all.iter().any(|&[strong, more]| {
+            let mut lines = wavelengths.lines(strong).skip(1);
+            strong < at
+                && lines.any(|[line, strength, _]| {
+                    (line - at).abs() < 0.4 * width(at) && bend < 1.6 * strength * more
+                })
+        })
+    });
+    let mut places: Vec<f64> = tops.iter().map(|top| top[0]).collect();
+    let mut peaks = fitted(
+        &pattern,
+        wavelengths,
+        &places,
+        &width,
+        Some(search.significance),
+    );
+    // A shoulder is seen in what the first peaks leave over.
+    let mut rest = Pattern {
+        x: pattern.x,
+        y: pattern.y,
+        sigma: pattern.sigma.clone(),
+        runs: pattern.runs.clone(),
+    };
+    let left: Vec<f64> = (pattern.x.iter().enumerate())
+        .map(|(i, &x)| {
+            let near = peaks.partition_point(|p| p.at < x - 30.0 * p.fwhm);
+            let close = peaks[near..]
+                .iter()
+                .take_while(|p| p.at < x + 30.0 * p.fwhm);
+            let sum: f64 = close.map(|p| profile(p, wavelengths, x)).sum();
+            rest.sigma[i] = rest.sigma[i].hypot(0.05 * sum);
+            pattern.y[i] - sum
+        })
+        .collect();
+    let more = rest.tops(&left, &width, search.significance);
+    let more = more.iter().map(|top| top[0]);
+    let more: Vec<f64> = more
+        .filter(|x| peaks.iter().all(|p| (p.at - x).abs() > 0.4 * width(*x)))
+        .collect();
+    if !more.is_empty() {
+        places = peaks.iter().map(|p| p.at).chain(more).collect();
+        places.sort_by(f64::total_cmp);
+        peaks = fitted(
+            &pattern,
+            wavelengths,
+            &places,
+            &width,
+            Some(search.significance),
+        );
+    }
+    if peaks.is_empty() {
+        return refuse("no peak stands out from the scatter of the data");
+    }
+    Ok(peaks)
+}
+
+/// The peaks at these places, each kept however weak it is.
+pub fn fit(
+    data: &Data<'_>,
+    wavelengths: &Wavelengths,
+    places: &[f64],
+    search: &Search,
+) -> Result<Vec<Peak>, IndexError> {
+    let pattern = Pattern::new(data, search)?;
+    let mut places = places.to_vec();
+    places.sort_by(f64::total_cmp);
+    let (first, last) = (pattern.x[0], pattern.x[pattern.x.len() - 1]);
+    if let Some(place) = places.iter().find(|p| !(**p >= first && **p <= last)) {
+        return refuse(format!("a peak at {place} is not among the data in use"));
+    }
+    if let Some(two) = places.windows(2).find(|two| two[0] == two[1]) {
+        return refuse(format!("there are two peaks at {}", two[0]));
+    }
+    let width = widths(&pattern, search)?;
+    Ok(fitted(&pattern, wavelengths, &places, &width, None))
+}
+
+fn widths(pattern: &Pattern<'_>, search: &Search) -> Result<Box<dyn Fn(f64) -> f64>, IndexError> {
+    match search.width {
+        Some(width) if width > 0.0 && width.is_finite() => Ok(Box::new(move |_| width)),
+        Some(_) => refuse("the width of a peak is above zero"),
+        None => Ok(Box::new(pattern.width()?)),
+    }
+}
+
+fn fitted(
+    pattern: &Pattern<'_>,
+    wavelengths: &Wavelengths,
+    places: &[f64],
+    width: &dyn Fn(f64) -> f64,
+    significance: Option<f64>,
+) -> Vec<Peak> {
+    let last = |at: f64| wavelengths.lines(at).map(|l| l[0]).fold(at, f64::max);
+    let mut groups: Vec<Vec<f64>> = Vec::new();
+    for &place in places {
+        match groups.last_mut() {
+            Some(group)
+                if place - last(group[group.len() - 1]) < TAIL * width(place)
+                    && (group.len() < MOST_IN_GROUP
+                        || place - group[group.len() - 1] < TIED * width(place)) =>
+            {
+                group.push(place);
+            }
+            _ => groups.push(vec![place]),
+        }
+    }
+    let mut peaks = Vec::new();
+    for (n, group) in groups.iter().enumerate() {
+        let (first, end) = (group[0], last(group[group.len() - 1]));
+        let mut from = first - TAIL * width(first);
+        let mut to = end + TAIL * width(end);
+        if n > 0 {
+            let before = &groups[n - 1];
+            from = from.max(0.5 * (first + last(before[before.len() - 1]).min(first)));
+        }
+        if let Some(after) = groups.get(n + 1) {
+            to = to.min(0.5 * (after[0] + end.min(after[0])));
+            to = to.max(group[group.len() - 1] + 0.3 * width(end));
+        }
+        let mut group = group.clone();
+        loop {
+            let found = Group::new(pattern, wavelengths, &group, width, [from, to]).fit();
+            let weak = significance.and_then(|least| {
+                let ratios = found.iter().enumerate().map(|(i, p)| {
+                    let sure = p.height / p.height_esd;
+                    (i, if sure.is_finite() { sure } else { 0.0 })
+                });
+                let weakest = ratios.min_by(|a, b| a.1.total_cmp(&b.1));
+                weakest.filter(|w| w.1 < 0.6 * least).map(|w| w.0)
+            });
+            match weak {
+                Some(weak) if group.len() > 1 => drop(group.remove(weak)),
+                Some(_) => break,
+                None => {
+                    peaks.extend(found);
+                    break;
+                }
+            }
+        }
+    }
+    peaks.sort_by(|a, b| a.at.total_cmp(&b.at));
+    peaks
+}
+
+/// Parameters: level, slope, η, skew, then the widths, then place and height of every peak.
+struct Group<'a> {
+    x: &'a [f64],
+    y: &'a [f64],
+    sigma: &'a [f64],
+    wavelengths: &'a Wavelengths,
+    /// The width that each peak has.
+    width: Vec<usize>,
+    widths: usize,
+    start: Vec<f64>,
+    usual: f64,
+    centre: f64,
+}
+
+impl<'a> Group<'a> {
+    fn new(
+        pattern: &'a Pattern<'a>,
+        wavelengths: &'a Wavelengths,
+        places: &[f64],
+        width: &dyn Fn(f64) -> f64,
+        [from, to]: [f64; 2],
+    ) -> Self {
+        let mut start = pattern.x.partition_point(|x| *x < from);
+        let mut end = pattern.x.partition_point(|x| *x <= to);
+        let least = 5 + 3 * places.len();
+        while end - start < least && (start > 0 || end < pattern.x.len()) {
+            start = start.saturating_sub(1);
+            end = (end + 1).min(pattern.x.len());
+        }
+        let (x, y) = (&pattern.x[start..end], &pattern.y[start..end]);
+        let usual = width(0.5 * (places[0] + places[places.len() - 1]));
+        let mut own = vec![0];
+        for two in places.windows(2) {
+            let new = usize::from(two[1] - two[0] > TIED * usual);
+            own.push(own[own.len() - 1] + new);
+        }
+        let widths = own[own.len() - 1] + 1;
+        let edge = (y.len() / 8).max(1);
+        let mean = |y: &[f64]| y.iter().sum::<f64>() / y.len() as f64;
+        let (left, right) = (mean(&y[..edge]), mean(&y[y.len() - edge..]));
+        let centre = 0.5 * (x[0] + x[x.len() - 1]);
+        let slope = (right - left) / (x[x.len() - 1] - x[0]);
+        let mut all = vec![0.5 * (left + right), slope, 0.5, 0.0];
+        all.extend(vec![usual; widths]);
+        for &place in places {
+            let i = x.partition_point(|x| *x < place).clamp(1, x.len() - 1);
+            let above = y[i].max(y[i - 1]) - (all[0] + slope * (place - centre));
+            all.extend([place, above.max(pattern.sigma[start + i])]);
+        }
+        Self {
+            x,
+            y,
+            sigma: &pattern.sigma[start..end],
+            wavelengths,
+            width: own,
+            widths,
+            start: all,
+            usual,
+            centre,
+        }
+    }
+
+    /// χ², and the normal matrix and the right side if they are wanted.
+    fn normal(&self, p: &[f64], full: bool) -> (f64, Vec<f64>, Vec<f64>) {
+        let n = p.len();
+        let (mut matrix, mut right) = (vec![0.0; n * n], vec![0.0; n]);
+        let mut chi2 = 0.0;
+        let mut row = vec![0.0; n];
+        let lines: Vec<Vec<[f64; 3]>> = (0..self.width.len())
+            .map(|i| self.wavelengths.lines(p[4 + self.widths + 2 * i]).collect())
+            .collect();
+        let (eta, skew) = (p[2], p[3]);
+        for ((&x, &y), &sigma) in self.x.iter().zip(self.y).zip(self.sigma) {
+            row.fill(0.0);
+            row[0] = 1.0;
+            row[1] = x - self.centre;
+            let mut sum = p[0] + p[1] * row[1];
+            for (i, lines) in lines.iter().enumerate() {
+                let place = 4 + self.widths + 2 * i;
+                let height = p[place + 1];
+                let width = p[4 + self.width[i]];
+                for &[at, strength, slope] in lines {
+                    let side = if x < at { 1.0 } else { -1.0 };
+                    let half = 0.5 * width * (1.0 + side * skew);
+                    let u = (x - at) / half;
+                    let (value, by_u) = shape(u, eta);
+                    let strength = strength * height;
+                    sum += strength * value;
+                    if full {
+                        row[place] -= strength * by_u / half * slope;
+                        row[place + 1] += value * strength / height;
+                        row[4 + self.width[i]] -= strength * by_u * u / width;
+                        row[3] -= strength * by_u * u / half * 0.5 * width * side;
+                        row[2] += strength * (shape(u, 1.0).0 - shape(u, 0.0).0);
+                    }
+                }
+            }
+            let weight = sigma.powi(-2);
+            chi2 += weight * (y - sum).powi(2);
+            if full {
+                for i in 0..n {
+                    right[i] += weight * row[i] * (y - sum);
+                    for j in 0..=i {
+                        matrix[i * n + j] += weight * row[i] * row[j];
+                    }
+                }
+            }
+        }
+        for i in 0..n {
+            for j in 0..i {
+                matrix[j * n + i] = matrix[i * n + j];
+            }
+        }
+        (chi2, matrix, right)
+    }
+
+    fn bounded(&self, p: &mut [f64]) {
+        p[2] = p[2].clamp(0.0, 1.0);
+        p[3] = p[3].clamp(-0.7, 0.7);
+        for width in &mut p[4..4 + self.widths] {
+            *width = width.clamp(0.3 * self.usual, 3.0 * self.usual);
+        }
+        for i in 0..self.width.len() {
+            let place = 4 + self.widths + 2 * i;
+            let start = self.start[place];
+            p[place] = p[place].clamp(start - self.usual, start + self.usual);
+            p[place + 1] = p[place + 1].max(1.0e-6 * self.sigma[0]);
+        }
+    }
+
+    fn fit(&self) -> Vec<Peak> {
+        let n = self.start.len();
+        let mut p = self.start.clone();
+        let mut damping = 1.0e-2;
+        let (mut chi2, mut matrix, mut right) = self.normal(&p, true);
+        for _ in 0..60 {
+            let mut damped = matrix.clone();
+            for i in 0..n {
+                damped[i * n + i] *= 1.0 + damping;
+                damped[i * n + i] += 1.0e-30;
+            }
+            let Some(inverse) = invert(&damped, n) else {
+                damping *= 10.0;
+                if damping > 1.0e8 {
+                    break;
+                }
+                continue;
+            };
+            let step = times(&inverse, &right);
+            let mut next: Vec<f64> = p.iter().zip(&step).map(|(p, s)| p + s).collect();
+            self.bounded(&mut next);
+            let better = self.normal(&next, false).0;
+            if better < chi2 {
+                let done = chi2 - better < 1.0e-4 * (chi2 / self.x.len() as f64).max(1.0);
+                p = next;
+                (chi2, matrix, right) = self.normal(&p, true);
+                damping = (0.2 * damping).max(1.0e-9);
+                if done {
+                    break;
+                }
+            } else {
+                damping *= 8.0;
+                if damping > 1.0e8 {
+                    break;
+                }
+            }
+        }
+        for i in 0..n {
+            matrix[i * n + i] = matrix[i * n + i] * (1.0 + 1.0e-9) + 1.0e-30;
+        }
+        let inverse = invert(&matrix, n);
+        let free = self.x.len().saturating_sub(n).max(1) as f64;
+        let scale = (chi2 / free).max(1.0);
+        let esd = |i: usize| {
+            let inverse = inverse.as_ref();
+            inverse.map_or(f64::INFINITY, |m| (m[i * n + i] * scale).sqrt())
+        };
+        (0..self.width.len())
+            .map(|i| {
+                let place = 4 + self.widths + 2 * i;
+                let width = 4 + self.width[i];
+                let [at, height, fwhm, eta] = [p[place], p[place + 1], p[width], p[2]];
+                let gauss = 0.5 * (std::f64::consts::PI / LN2).sqrt();
+                let factor = eta * std::f64::consts::FRAC_PI_2 + (1.0 - eta) * gauss;
+                Peak {
+                    at,
+                    at_esd: esd(place),
+                    height,
+                    height_esd: esd(place + 1),
+                    fwhm,
+                    fwhm_esd: esd(width),
+                    area: height * fwhm * factor,
+                    eta,
+                    skew: p[3],
+                    base: [p[0] + p[1] * (at - self.centre), p[1]],
+                }
+            })
+            .collect()
+    }
+}

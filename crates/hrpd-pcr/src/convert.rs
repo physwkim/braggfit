@@ -175,6 +175,11 @@ const OTHER_CURVES: [&str; 5] = ["H", "H1-", "O2-", "Ru4+", "Bi5+"];
 
 const DEFAULT_RADIUS: f64 = 200.0;
 const DATA: &str = "data.xye";
+/// The type of an atom that is a mere place.
+const MARKER: &str = "ZE";
+/// In degrees, how far an angle of a cell may be from the value that the symmetry asks for. It
+/// moves a peak by less than 2e-4 of its place.
+const NEARLY: f64 = 0.01;
 const RESOLUTION: &str = "resolution.irf";
 const BACKGROUND: &str = "background.xye";
 /// The program's intensities over ours for neutrons at the same scale.
@@ -364,6 +369,8 @@ fn files(
     }
     let commanded = commands::applied(pcr, log);
     let pcr = commanded.as_ref().unwrap_or(pcr);
+    let emptied = without_scattering(pcr, log);
+    let pcr = emptied.as_ref().unwrap_or(pcr);
     let (without_modes, amplitudes) = modes::applied(pcr, log).unzip();
     let pcr = without_modes.as_ref().unwrap_or(pcr);
     let listed = shubnikov::listed(pcr, log);
@@ -418,7 +425,8 @@ fn files(
 
     let mut links = Links::new(pcr.control.item.aut != 0, pcr.refined.item)
         .with_amplitudes(amplitudes.unwrap_or_default())
-        .with_numbered(pcr.numbered.clone());
+        .with_numbered(pcr.numbered.clone())
+        .with_constraints(pcr.constraints.clone());
     if !links.is_active() {
         let reason = "the number of refined parameters is 0, so all stay fixed";
         log.note(pcr.refined.line, "codewords", reason);
@@ -857,6 +865,13 @@ struct Observed {
 fn observed(setting: &Setting, data: Option<&Data>, log: &mut Log) -> Option<Observed> {
     let range = setting.pattern.range;
     let [min, step, max] = [range.item.min, range.item.step, range.item.max].map(Number::get);
+    let simulates = setting.pattern.control.item.job > 1 && Data::blank(min, step, max).is_some();
+    if simulates && data.is_some() {
+        let reason = "the program simulates a pattern and does not read the data; neither does \
+                      the project";
+        log.note(setting.pattern.control.line, "Job", reason);
+    }
+    let data = data.filter(|_| !simulates);
     let is_given = data.is_some();
     let data = match data {
         Some(data) => data.clone(),
@@ -1808,6 +1823,27 @@ fn is_cobalt(wavelength: f64) -> bool {
     (1.785..1.796).contains(&wavelength)
 }
 
+/// The file with each atom of type `ZE`, which marks a place and scatters nothing, as an empty
+/// site, or none without any.
+fn without_scattering(pcr: &Pcr, log: &mut Log) -> Option<Pcr> {
+    let named = pcr.patterns.iter().flat_map(|pattern| &pattern.scattering);
+    if (named.clone()).any(|own| own.item.name.eq_ignore_ascii_case(MARKER)) {
+        return None;
+    }
+    let mut pcr = pcr.clone();
+    let atoms = pcr.phases.iter_mut().flat_map(|phase| &mut phase.atoms);
+    let mut found = false;
+    for atom in atoms.filter(|atom| atom.kind.eq_ignore_ascii_case(MARKER)) {
+        let reason = "scatters nothing; it is written as carbon that fills none of its site";
+        log.note(atom.numbers.line, &atom.label, reason);
+        atom.kind = "C".into();
+        atom.site.occ.item = Coded::default();
+        atom.site.biso.item.code = Number::default();
+        found = true;
+    }
+    found.then_some(pcr)
+}
+
 /// `TI+4` is Ti4+ in the tables.
 fn species(kind: &str) -> Option<String> {
     let letters: String = kind.chars().take_while(char::is_ascii_alphabetic).collect();
@@ -1889,6 +1925,20 @@ fn without_rounding(cell: UnitCell) -> UnitCell {
         c_angstrom: equal(c, &[a, b]),
         beta_deg: equal(beta, &[alpha]),
         gamma_deg: equal(gamma, &[alpha, beta]),
+        ..cell
+    }
+}
+
+/// The cell with each angle that is nearly 90 or 120° at that value.
+fn squared(cell: UnitCell) -> UnitCell {
+    let square = |angle: f64| {
+        let mut exact = [90.0, 120.0].into_iter();
+        exact.find(|e| (angle - e).abs() <= NEARLY).unwrap_or(angle)
+    };
+    UnitCell {
+        alpha_deg: square(cell.alpha_deg),
+        beta_deg: square(cell.beta_deg),
+        gamma_deg: square(cell.gamma_deg),
         ..cell
     }
 }
@@ -2007,19 +2057,27 @@ fn structure(
         gamma_deg: value(gamma),
     };
     let rounded = without_rounding(unit_cell);
-    let exact = LatticeParameterization::new(group.clone(), unit_cell).map(|l| (l, unit_cell));
-    let (lattice, unit_cell) = match exact.or_else(|error| {
-        let lattice = LatticeParameterization::new(group.clone(), rounded).map_err(|_| error)?;
-        log.note(
-            a.line,
-            "cell",
-            format!(
-                "values that differ in the last digit alone are equal in {}",
-                symbol.item
-            ),
+    let of = |cell| LatticeParameterization::new(group.clone(), cell).map(|l| (l, cell));
+    let found = of(unit_cell).or_else(|error| {
+        let found = of(rounded).map_err(|_| error)?;
+        let reason = format!(
+            "values that differ in the last digit alone are equal in {}",
+            symbol.item
         );
-        Ok::<_, LatticeError>((lattice, rounded))
-    }) {
+        log.note(a.line, "cell", reason);
+        Ok::<_, LatticeError>(found)
+    });
+    let found = found.or_else(|error| {
+        let found = of(squared(rounded)).map_err(|_| error)?;
+        let reason = format!(
+            "angles of {}, {} and {}°: those within {NEARLY}° of the 90 or 120° that the \
+             symmetry asks for are written as such",
+            unit_cell.alpha_deg, unit_cell.beta_deg, unit_cell.gamma_deg
+        );
+        log.note(a.line, "cell", reason);
+        Ok::<_, LatticeError>(found)
+    });
+    let (lattice, unit_cell) = match found {
         Ok(found) => found,
         Err(error) => {
             let of = match &phase.symmetry {
@@ -2233,6 +2291,21 @@ fn refine_cell(
         return;
     };
     let names = lattice.parameter_names();
+    for row in 3..6 {
+        let number = params[row].item.parameter();
+        let is_of_edge = (params[..3].iter()).any(|edge| edge.item.parameter() == number);
+        let is_fixed = jacobian[row * names.len()..][..names.len()]
+            .iter()
+            .all(|share| *share == 0.0);
+        if is_fixed && links.can_move(params[row]) && !is_of_edge {
+            let reason = "the symmetry fixes this angle, so its codeword is left out";
+            log.note(
+                params[row].line,
+                ["alpha", "beta", "gamma"][row - 3],
+                reason,
+            );
+        }
+    }
     for (j, name) in names.iter().enumerate() {
         let name = name.trim_end_matches("_angstrom").trim_end_matches("_deg");
         let moved = (0..6).filter(|row| jacobian[row * names.len() + j] != 0.0);

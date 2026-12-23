@@ -301,6 +301,25 @@ impl Places {
         }
     }
 
+    /// A place without the shifts that the parameters have now, for [`Self::spacing`].
+    pub fn unshifted(&self, at: f64) -> f64 {
+        match self {
+            Self::Angle {
+                zero,
+                displacement,
+                radius,
+                ..
+            } => {
+                let half = (0.5 * (at - zero)).to_radians();
+                let moved = radius.map_or(0.0, |radius| {
+                    -(2.0 * displacement * half.cos() / radius).to_degrees()
+                });
+                at - zero - moved
+            }
+            Self::Detector { .. } => at,
+        }
+    }
+
     /// The smallest and the largest spacing with a reflection between two places, and a bit more.
     pub fn spacings(&self, [from, to]: [f64; 2]) -> Result<[f64; 2], String> {
         let (low, high) = match self {
@@ -411,6 +430,14 @@ mod tests {
         assert!((places.spacing(60.0).unwrap() - 1.5).abs() < 1.0e-12);
         assert!((places.place(1.5) - 60.1).abs() < 1.0e-12);
         assert_eq!(places.spacing(0.0), None);
+        assert!((places.unshifted(60.1) - 60.0).abs() < 1.0e-12);
+        let moved = Places::Angle {
+            wavelength: 1.5,
+            zero: 0.1,
+            displacement: 0.2,
+            radius: Some(200.0),
+        };
+        assert!((moved.unshifted(moved.place(1.5)) - 60.0).abs() < 1.0e-4);
         let [low, high] = places.spacings([20.0, 60.0]).unwrap();
         assert!(low < 1.5 && high > places.spacing(20.0).unwrap());
     }

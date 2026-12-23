@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use hrpd_engine::{Experiment, Extracted, Observed, Outcome, Params};
 
-use crate::{Method, Origin, Snapshot, guarded};
+use crate::{Method, Snapshot, guarded};
 
 /// Rietveld's partition of the data among the reflections, with the Bragg R of each phase, by
 /// pattern. Empty where every phase took its intensities from the data, which makes them agree by
@@ -66,10 +66,9 @@ impl Snapshot {
 
     /// The experiment as the fit of this snapshot saw it, also after an undo has come back to it.
     pub(crate) fn as_fitted(&self) -> Arc<Experiment> {
-        let method = match self.origin {
-            Origin::Refined { method, .. } => method,
-            _ => Method::Rietveld,
-        };
+        let method = self
+            .refined()
+            .map_or(Method::Rietveld, |(method, _)| method);
         let mut experiment = as_fitted(&self.experiment, method);
         if !self.extracted().is_empty() {
             let members = &mut Arc::make_mut(&mut experiment).patterns;

@@ -30,6 +30,7 @@ use serde_json::{Value, json};
 
 use crate::magnetic;
 use crate::modulated;
+use crate::peaks::{self, EditPeaks, FindPeaks};
 use crate::plot::{Format, Plot, picture};
 use crate::restraints;
 use crate::search::{self, Search};
@@ -50,6 +51,9 @@ struct NewProject {
     patterns: Vec<PathBuf>,
     /// The frame of the NXazint1d files with more than one, from 1; run_sequence does the others.
     frame: Option<usize>,
+    /// Without one the peaks of the data can be found, and their cell; a phase comes later, with
+    /// import_model.
+    #[serde(default)]
     structures: Vec<CifFile>,
     /// Angstrom. An NXazint1d file has its own; it, the radiation, the bin width and whether the
     /// data are corrected for polarization are then taken from the file where nobody gave them.
@@ -898,7 +902,7 @@ struct Export {
     revision: Option<u64>,
     /// For cif; not needed when there is only one.
     phase: Option<String>,
-    /// For cif, xye and curves; not needed when there is only one.
+    /// For cif, xye, curves and peaks; not needed when there is only one.
     pattern: Option<String>,
     /// For plot: what is in the picture, as for the tool plot; all of the pattern if left out.
     plot: Option<Plot>,
@@ -914,6 +918,9 @@ enum Kind {
     Xye,
     /// 2θ, time, energy or number, observed, calculated, background, difference.
     Curves,
+    /// The list of peaks: place, standard uncertainty, spacing d, width, height, area, and 1 where
+    /// the cell has to explain the peak.
+    Peaks,
     /// The picture that the tool plot shows; the path ends in .png, or in .svg for a drawing made of
     /// lines and text.
     Plot,
@@ -922,6 +929,15 @@ enum Kind {
     /// The project with its history (.h5, where any HDF5 reader finds the results as a NeXus
     /// tree, or .json).
     Project,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ListPeaks {
+    /// Not needed when there is only one.
+    pattern: Option<String>,
+    /// Of this snapshot instead of the current one.
+    revision: Option<u64>,
 }
 
 type Answer = Result<CallToolResult, String>;
@@ -1185,6 +1201,12 @@ impl Server {
         answer(&Changed::of(&snapshot))
     }
 
+    fn change_peaks(&self, base: u64, pattern: &str, command: Command) -> Answer {
+        let project = self.project()?;
+        let snapshot = project.change(caller(base), vec![command]).map_err(words)?;
+        answer(&peaks::list(&snapshot, Some(pattern))?)
+    }
+
     fn step(&self, base: u64, command: Command) -> Answer {
         let project = self.project()?;
         match project.execute_as(caller(base), command).map_err(words)? {
@@ -1329,6 +1351,7 @@ impl Server {
             Kind::Cif => structure(&snapshot, pattern, asked.phase.as_deref())?,
             Kind::Xye => data_text(&snapshot, pattern)?,
             Kind::Curves => curves_text(&project, &snapshot, pattern)?,
+            Kind::Peaks => peaks::text(&snapshot, pattern)?,
             Kind::Report => report_text(&project, asked.revision)?,
         };
         let path = self.folders.write_text(&asked.path, &text)?;
@@ -1362,7 +1385,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Start a refinement from data, structures (CIF) and the values of the instrument, with the scale and the background refined, in the place of what is open. A value of the instrument that is not known stays out: ask the person, never invent one. The notes say what is done without. Save it with export."
+        description = "Start a refinement from data, structures (CIF) if they are known, and the values of the instrument, with the scale and the background refined, in the place of what is open. A value of the instrument that is not known stays out: ask the person, never invent one. The notes say what is done without. Save it with export."
     )]
     async fn new_project(
         &self,
@@ -2168,6 +2191,57 @@ impl Server {
     }
 
     #[tool(
+        description = "Find the peaks of a pattern and fit each by itself, without a model of the sample, in the place of the list it has. The answer is the new list: place, spacing d, width, height and area with uncertainties. The parameters and the last refinement stay as they are. The list is what a search of the cell starts from; put it right with edit_peaks."
+    )]
+    async fn find_peaks(
+        &self,
+        Parameters(asked): Parameters<FindPeaks>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let pattern = pattern_name(&server.project()?.snapshot(), asked.pattern.as_deref())?;
+            let command = Command::FindPeaks {
+                pattern: pattern.clone(),
+                search: asked.search(),
+            };
+            server.change_peaks(asked.base_revision, &pattern, command)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Change the list of peaks of a pattern: add, remove, move or fit peaks, or say which of them the cell has to explain. The answer is the new list. Peaks of a region that is excluded, or of data that are replaced, leave the list by themselves."
+    )]
+    async fn edit_peaks(
+        &self,
+        Parameters(asked): Parameters<EditPeaks>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let pattern = pattern_name(&server.project()?.snapshot(), asked.pattern.as_deref())?;
+            let command = Command::EditPeaks {
+                pattern: pattern.clone(),
+                edit: asked.change.into(),
+            };
+            server.change_peaks(asked.base_revision, &pattern, command)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The list of peaks of a pattern, in which a person at the window sees the same numbers. An uncertainty that the data do not determine is null, and so is d where the place has none.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_peaks(
+        &self,
+        Parameters(asked): Parameters<ListPeaks>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let snapshot = shown(&server.project()?, asked.revision)?;
+            answer(&peaks::list(&snapshot, asked.pattern.as_deref())?)
+        })
+        .await
+    }
+
+    #[tool(
         description = "Distances and angles between the atoms of a snapshot, with uncertainties where a refinement ended. Each is written as set_model takes it for a restraint. Those of a modulated phase are between the average positions.",
         annotations(read_only_hint = true)
     )]
@@ -2317,7 +2391,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Write a CIF, the data (xye), the calculated curves, the plot (PNG or SVG), a text report or the whole project to a file in the project folder or the export folder."
+        description = "Write a CIF, the data (xye), the calculated curves, the list of peaks, the plot (PNG or SVG), a text report or the whole project to a file in the project folder or the export folder."
     )]
     async fn export(
         &self,

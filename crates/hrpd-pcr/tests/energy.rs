@@ -126,6 +126,15 @@ fn widths_are_of_energy() {
 }
 
 #[test]
+fn a_size_and_the_width_it_adds_to_are_one_value() {
+    let old = "   0.0      41.0   51.0   61.0    0.0     0.0     0.0";
+    let new = "   0.0      41.0   51.0   61.0    0.0    71.0     0.0";
+    let p = project(&BEAM.replace(old, new));
+    p.is("pattern/sigma0", 0.04 / (8.0 * LN_2));
+    assert!(p.is_free("pattern/sigma0"));
+}
+
+#[test]
 fn a_strain_grows_with_the_calibration() {
     let p = project(BEAM);
     let gain = 80.0 / (2.0 * LN_2);

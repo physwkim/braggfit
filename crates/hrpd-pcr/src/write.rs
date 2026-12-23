@@ -91,6 +91,7 @@ impl Display for Pcr {
 
         let common = |name: &str| match name {
             "NLI" if !self.sums.is_empty() => string(Some(self.sums.len())),
+            "NLI" if !self.constraints.is_empty() => string(Some(self.constraints.len())),
             _ => string(self.output.item.get(name)),
         };
         if self.layout == Layout::Multi {
@@ -192,6 +193,16 @@ impl Display for Pcr {
                 None => writeln!(f)?,
             }
             let terms = s.terms.iter();
+            line(
+                f,
+                terms.map(|(factor, number)| format!("{factor} {number}")),
+            )?;
+        }
+        for constraint in &self.constraints {
+            let c = &constraint.item;
+            writeln!(f, "{} {}", c.name, c.terms.len() + 1)?;
+            write!(f, "{} =", c.number)?;
+            let terms = c.terms.iter();
             line(
                 f,
                 terms.map(|(factor, number)| format!("{factor} {number}")),
@@ -514,8 +525,8 @@ fn phase_lines(f: &mut Formatter, layout: Layout, phase: &Phase) -> fmt::Result 
         }
         writeln!(f, " {} {}", superspace.orders.item, superspace.limit.item)?;
         line(f, wave.iter().map(|v| v.item.code))?;
-        if !superspace.broadening.is_empty() {
-            coded(f, &superspace.broadening)?;
+        for c in contributions().filter(|c| !c.broadening.is_empty()) {
+            coded(f, &c.broadening)?;
         }
     }
     for restraint in phase.restraints.iter().chain(&phase.sizes) {

@@ -355,7 +355,6 @@ impl New {
         let missing = self.instrument.missing().into_iter();
         [
             (self.patterns.is_empty(), "data"),
-            (self.structures.is_empty(), "structure"),
             (self.wavelength.is_none(), "wavelength"),
         ]
         .into_iter()
@@ -448,10 +447,10 @@ impl New {
             }
         };
         input["phase"] = json!(phases);
-        input["parameters"] = json!({
-            "*/scale": { "refine": true },
-            "*/background/*": { "refine": true },
-        });
+        input["parameters"] = json!({ "*/background/*": { "refine": true } });
+        if !self.structures.is_empty() {
+            input["parameters"]["*/scale"] = json!({ "refine": true });
+        }
         for (name, value) in instrument.starts() {
             input["parameters"][format!("*/{name}")] = json!(value);
         }
@@ -468,6 +467,13 @@ impl New {
                 Some(format!("the {} is not known: {without}", m.what))
             })
             .collect();
+        if self.structures.is_empty() {
+            notes.push(
+                "there is no structure yet: the peaks of the data can be found and their cell \
+                 searched"
+                    .into(),
+            );
+        }
         if self.instrument.geometry.is_some() && self.mu_per_cm.is_none() {
             notes.push("no absorption coefficient was given: absorption is not corrected".into());
         }
@@ -544,7 +550,7 @@ mod tests {
     fn what_has_no_good_default_is_refused_by_name() {
         assert_eq!(
             New::default().input().unwrap_err(),
-            "missing: data, structure, wavelength, radiation, polarization, sampling"
+            "missing: data, wavelength, radiation, polarization, sampling"
         );
     }
 

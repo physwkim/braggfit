@@ -1,0 +1,428 @@
+//! The search for a cell through both methods, all systems and volumes.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde::{Deserialize, Serialize};
+
+use crate::form::{Lattice, System};
+use crate::merit::{Cell, Line, Rules, polish};
+use crate::reduce::{monoclinic, niggli, same_lattice};
+use crate::{IndexError, dichotomy, form, refuse, trial};
+
+/// What one method is to look for.
+pub struct Task<'a> {
+    pub system: System,
+    pub lines: &'a [Line],
+    pub rules: Rules,
+    /// Å³, of the cells looked for.
+    pub volume: [f64; 2],
+    /// A cell of this rank ends the search in a system of more than two constants.
+    pub enough: f64,
+    pub control: &'a Control<'a>,
+}
+
+pub struct Control<'a> {
+    pub threads: usize,
+    pub stop: &'a (dyn Fn() -> bool + Sync),
+    pub tried: AtomicU64,
+}
+
+impl Control<'_> {
+    pub fn stopped(&self) -> bool {
+        (self.stop)()
+    }
+
+    pub fn note(&self, tried: u64) {
+        self.tried.fetch_add(tried, Ordering::Relaxed);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Method {
+    /// Boxes in the space of the constants, halved.
+    Dichotomy,
+    /// Small indices tried on base lines.
+    Trial,
+}
+
+impl Method {
+    pub const ALL: [Self; 2] = [Self::Trial, Self::Dichotomy];
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Options {
+    pub methods: Vec<Method>,
+    pub systems: Vec<System>,
+    /// How many of the first lines are used.
+    pub lines: usize,
+    /// How many of them may belong to something else.
+    pub impurities: usize,
+    /// The largest zero shift, in the unit of the pattern; 0 for none, and three times the usual
+    /// tolerance of a line if it is not given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zero: Option<f64>,
+    /// The largest volume in Å³; found from the number of lines if it is not given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volume: Option<f64>,
+    /// The least M(N) of a cell that is told.
+    pub merit: f64,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            methods: Method::ALL.to_vec(),
+            systems: System::ALL.to_vec(),
+            lines: 20,
+            impurities: 2,
+            zero: None,
+            volume: None,
+            merit: 5.0,
+        }
+    }
+}
+
+/// Where a search is.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Stage {
+    pub method: Method,
+    pub system: System,
+    pub impurities: usize,
+    pub cells: usize,
+    /// The best M(N) so far.
+    pub best: Option<f64>,
+}
+
+/// A cell of this rank leaves lower systems and more impurities untried.
+const SURE: f64 = 30.0;
+/// With more lines left over than by a cell of this rank, only smaller ones are looked for.
+const GOOD: f64 = 20.0;
+/// A cell of this rank from one method is confirmed by the other, and not looked for anew.
+const LIKELY: f64 = 15.0;
+const KEPT: usize = 20;
+
+/// The cells that explain the lines, the best first. The first call of `told` at every stage; a
+/// search that `stop` ends gives what it has.
+pub fn index(
+    lines: &[Line],
+    options: &Options,
+    threads: usize,
+    told: &mut dyn FnMut(Stage),
+    stop: &(dyn Fn() -> bool + Sync),
+) -> Result<Vec<Cell>, IndexError> {
+    let mut lines = lines.to_vec();
+    if lines.iter().any(|l| {
+        let sound = [l.q, l.tolerance, l.slope.abs()]
+            .iter()
+            .all(|v| *v > 0.0 && v.is_finite());
+        !(sound && l.place.is_finite())
+    }) {
+        return refuse("a line has a place, 1/d² and a tolerance above zero");
+    }
+    if options.methods.is_empty() || options.systems.is_empty() {
+        return refuse("name a method and a crystal system");
+    }
+    if !(5..=40).contains(&options.lines) {
+        return refuse("a cell is looked for with 5 to 40 lines");
+    }
+    if options.impurities > 5 {
+        return refuse("at most 5 lines may be left over");
+    }
+    if options.zero.is_some_and(|z| !(z >= 0.0 && z.is_finite())) {
+        return refuse("the largest zero shift is a number not below zero");
+    }
+    if options.volume.is_some_and(|v| !(v > 0.0 && v.is_finite())) {
+        return refuse("the largest volume is a number above zero");
+    }
+    if !(options.merit > 0.0 && options.merit.is_finite()) {
+        return refuse("the least M(N) is a number above zero");
+    }
+    lines.sort_by(|a, b| a.q.total_cmp(&b.q));
+    lines.truncate(options.lines);
+    if lines.len() < 5 {
+        return refuse(format!(
+            "a cell needs five lines at least, and there are {}",
+            lines.len()
+        ));
+    }
+    let mut tolerances: Vec<f64> = lines.iter().map(|l| l.tolerance).collect();
+    tolerances.sort_by(f64::total_cmp);
+    let zero = options
+        .zero
+        .unwrap_or(3.0 * tolerances[tolerances.len() / 2]);
+    let control = Control {
+        threads,
+        stop,
+        tried: AtomicU64::new(0),
+    };
+    let mut hunt = Hunt {
+        lines: &lines,
+        options,
+        zero,
+        control,
+        told,
+        cells: Vec::new(),
+    };
+    for method in Method::ALL {
+        if options.methods.contains(&method) {
+            hunt.by(method);
+        }
+        if hunt.control.stopped() {
+            break;
+        }
+    }
+    hunt.cells.truncate(KEPT);
+    Ok(hunt.cells)
+}
+
+impl Task<'_> {
+    fn search(&self, method: Method) -> Vec<Cell> {
+        match method {
+            Method::Dichotomy => dichotomy::search(self),
+            Method::Trial => trial::search(self),
+        }
+    }
+}
+
+struct Hunt<'a, 'b> {
+    lines: &'a [Line],
+    options: &'a Options,
+    zero: f64,
+    control: Control<'a>,
+    told: &'b mut dyn FnMut(Stage),
+    cells: Vec<Cell>,
+}
+
+impl Hunt<'_, '_> {
+    /// The systems of one or two constants take no time, and what lines left over keep from one
+    /// of them would fit one of the others: they come with all numbers of impurities first.
+    fn stages(&self) -> Vec<(usize, System)> {
+        let mut all = Vec::new();
+        for simple in [true, false] {
+            for spare in 0..=self.options.impurities {
+                let systems = System::ALL
+                    .into_iter()
+                    .filter(|s| (s.size() <= 2) == simple);
+                all.extend(systems.map(|system| (spare, system)));
+            }
+        }
+        all.retain(|(spare, system)| {
+            self.options.systems.contains(system) && self.lines.len() >= system.size() + spare + 3
+        });
+        all
+    }
+
+    fn by(&mut self, method: Method) {
+        let above = |cells: &[Cell], rank: f64| cells.first().filter(|c| c.rank >= rank).cloned();
+        let left = |cell: &Cell| cell.lines.len() - cell.explained;
+        let known = above(&self.cells, LIKELY);
+        for (spare, system) in self.stages() {
+            let size = system.size();
+            // What the other method found is only looked for where it is.
+            let place = known
+                .as_ref()
+                .filter(|cell| cell.system == system && size > 2 && spare == left(cell));
+            if size > 2 {
+                let sure = above(&self.cells, SURE);
+                if known.is_some() && place.is_none()
+                    || known.is_none() && sure.is_some_and(|cell| size > cell.system.size())
+                {
+                    continue;
+                }
+            }
+            (self.told)(Stage {
+                method,
+                system,
+                impurities: spare,
+                cells: self.cells.len(),
+                best: self.cells.first().map(|cell| cell.m),
+            });
+            match place.cloned() {
+                Some(cell) => self.confirm(method, &cell, spare),
+                None => self.search(method, system, spare),
+            }
+            if self.control.stopped() {
+                return;
+            }
+        }
+    }
+
+    fn search(&mut self, method: Method, system: System, spare: usize) {
+        let last = self.lines[self.lines.len() - 1].q;
+        // The volume at which the asymptotic number of places is that of the lines.
+        let even = self.lines.len() as f64 * system.multiplicity()
+            / (4.0 / 3.0 * std::f64::consts::PI * last.powf(1.5));
+        let missing = match system {
+            System::Triclinic | System::Monoclinic => 2.5,
+            System::Orthorhombic => 3.0,
+            _ => 5.0,
+        };
+        let largest = even * missing * system.centred();
+        let largest = self.options.volume.unwrap_or(largest);
+        let largest = match self.cells.first() {
+            Some(cell) if cell.rank >= GOOD && spare > cell.lines.len() - cell.explained => {
+                largest.min(cell.primitive_volume() * system.centred())
+            }
+            Some(cell) if cell.rank >= SURE => {
+                largest.min(2.0 * cell.primitive_volume() * system.centred())
+            }
+            _ => largest,
+        };
+        let mut shells = vec![[0.0, largest]];
+        if method == Method::Dichotomy && system >= System::Orthorhombic {
+            let mut to = 0.5 * even;
+            let mut from = 0.0;
+            shells.clear();
+            while from < largest {
+                shells.push([from, to.min(largest)]);
+                (from, to) = (to, 1.5 * to);
+            }
+        }
+        for volume in shells {
+            let rules = Rules {
+                spare,
+                zero: self.zero,
+                least: self.options.merit,
+            };
+            let task = Task {
+                system,
+                lines: self.lines,
+                rules,
+                volume,
+                enough: SURE,
+                control: &self.control,
+            };
+            let mut sure = false;
+            for cell in task.search(method) {
+                let mut cell = usual(cell, self.lines, &rules);
+                cell.methods = vec![method];
+                sure |= cell.rank >= SURE;
+                self.keep(cell);
+            }
+            self.cells.sort_by(|a, b| b.rank.total_cmp(&a.rank));
+            self.thin();
+            if self.control.stopped() || sure {
+                break;
+            }
+        }
+    }
+
+    /// Looks for the cell that another method found, near its volume and zero shift.
+    fn confirm(&mut self, method: Method, known: &Cell, spare: usize) {
+        let mut lines = self.lines.to_vec();
+        for line in &mut lines {
+            line.q -= line.slope * known.zero;
+        }
+        let rules = Rules {
+            spare,
+            zero: self.zero,
+            least: self.options.merit,
+        };
+        let task = Task {
+            system: known.system,
+            lines: &lines,
+            rules: Rules {
+                zero: self.zero.min(lines[lines.len() / 2].tolerance),
+                ..rules
+            },
+            volume: [0.95 * known.volume, 1.05 * known.volume],
+            enough: 0.9 * known.rank,
+            control: &self.control,
+        };
+        for cell in task.search(method) {
+            let own = cell.form().map(|full| cell.system.own(&full));
+            let zero = cell.zero + known.zero;
+            let again =
+                own.and_then(|own| polish(cell.system, &own, zero, self.lines, &rules, 1.0));
+            if let Some(cell) = again {
+                let mut cell = usual(cell, self.lines, &rules);
+                cell.methods = vec![method];
+                self.keep(cell);
+            }
+        }
+        self.cells.sort_by(|a, b| b.rank.total_cmp(&a.rank));
+        self.thin();
+    }
+
+    /// Drops the larger cells that explain no more than a much better one: every multiple of a
+    /// cell explains what it does.
+    fn thin(&mut self) {
+        let mut kept: Vec<Cell> = Vec::new();
+        for cell in std::mem::take(&mut self.cells) {
+            let better = |known: &Cell| {
+                cell.primitive_volume() > 1.5 * known.primitive_volume()
+                    && cell.explained <= known.explained
+                    && cell.rank < 0.6 * known.rank
+            };
+            if !kept.iter().any(better) {
+                kept.push(cell);
+            }
+        }
+        self.cells = kept;
+    }
+
+    /// Of one lattice found twice, the cell of the higher system stays if it explains as much.
+    fn keep(&mut self, cell: Cell) {
+        let same = |known: &Cell| {
+            same_lattice(
+                (known.cell, known.lattice),
+                (cell.cell, cell.lattice),
+                2.0e-3,
+            )
+        };
+        let Some(at) = self.cells.iter().position(same) else {
+            self.cells.push(cell);
+            return;
+        };
+        let known = &mut self.cells[at];
+        let better = if known.system == cell.system {
+            cell.rank > known.rank
+        } else {
+            cell.system < known.system && cell.explained >= known.explained
+        };
+        let (mut stays, goes) = if better {
+            (cell, known.clone())
+        } else {
+            (known.clone(), cell)
+        };
+        for method in goes.methods {
+            if !stays.methods.contains(&method) {
+                stays.methods.push(method);
+            }
+        }
+        *known = stays;
+    }
+}
+
+/// The cell in its usual setting.
+fn usual(cell: Cell, lines: &[Line], rules: &Rules) -> Cell {
+    let [a, b, c, ..] = cell.cell;
+    let own = match cell.system {
+        System::Orthorhombic => {
+            let mut edges = match cell.lattice {
+                Lattice::A => [b, c, a],
+                Lattice::B => [a, c, b],
+                _ => [a, b, c],
+            };
+            let sorted = if cell.lattice.points() == 2.0 && cell.lattice != Lattice::I {
+                2
+            } else {
+                3
+            };
+            edges[..sorted].sort_by(f64::total_cmp);
+            let [a, b, c] = edges;
+            [a, b, c, 90.0, 90.0, 90.0]
+        }
+        System::Monoclinic => monoclinic(cell.cell, cell.lattice).0,
+        System::Triclinic => niggli(cell.cell, cell.lattice),
+        _ => return cell,
+    };
+    let form = form::inverse(own).map(|full| cell.system.own(&full));
+    let again = form.and_then(|own| polish(cell.system, &own, cell.zero, lines, rules, 1.0));
+    match again {
+        Some(again) if again.explained >= cell.explained => again,
+        _ => cell,
+    }
+}

@@ -1875,6 +1875,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hrpd-index"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "hrpd-io"
 version = "0.1.0"
 dependencies = [
@@ -1942,6 +1950,7 @@ name = "hrpd-project"
 version = "0.1.0"
 dependencies = [
  "hrpd-engine",
+ "hrpd-index",
  "hrpd-io",
  "hrpd-magnetic",
  "hrpd-pcr",
