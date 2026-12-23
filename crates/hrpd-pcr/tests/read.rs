@@ -181,3 +181,35 @@ fn each_kind_of_background_stays_itself() {
         assert_eq!(read(&pcr.to_string()), pcr);
     }
 }
+
+#[test]
+fn missing_codewords_are_zero() {
+    let codes = "  141.00000  141.00000  151.00000    0.00000    0.00000  141.00000";
+    let short = with(SINGLE, codes, " 141.0 141.0 151.0");
+    let reading = Pcr::parse(&short).unwrap();
+    let zeros = read(&with(SINGLE, codes, " 141.0 141.0 151.0 0 0 0"));
+    assert_eq!(reading.pcr, zeros);
+    let [remark] = &reading.remarks[..] else {
+        panic!("{:?}", reading.remarks)
+    };
+    assert_eq!(remark.line, line_of(&short, " 141.0 141.0 151.0"));
+    assert_eq!(remark.reason, "3 where 6 belong; the rest are 0");
+
+    let values = "   3.250000   3.250000   5.207000  90.000000  90.000000 120.000000";
+    let missing = with(SINGLE, values, "   3.250000   3.250000   5.207000");
+    assert!(reason(&missing).contains("3 items where 6 belong"));
+}
+
+#[test]
+fn a_short_line_after_a_gap_or_with_a_remark_is_refused() {
+    let codes = "  141.00000  141.00000  151.00000    0.00000    0.00000  141.00000";
+    for text in [
+        " 141.0 141.0 ! a and b",
+        " 141.0 141.0 a b",
+        "\n 141.0 141.0",
+        "! codes\n 141.0",
+    ] {
+        let text = with(SINGLE, codes, text);
+        assert!(Pcr::parse(&text).is_err(), "{text}");
+    }
+}

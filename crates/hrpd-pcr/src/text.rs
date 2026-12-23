@@ -269,6 +269,31 @@ impl<'a> Lines<'a> {
         Ok(line.at(values.collect::<Result<_, _>>()?))
     }
 
+    /// Numbers in the order of `names`. The program takes the missing ones for zero if the line
+    /// comes right after `above` and holds nothing but numbers.
+    pub fn codewords(
+        &mut self,
+        what: &str,
+        names: &[&str],
+        above: usize,
+    ) -> Result<Vec<Number>, Issue> {
+        let is_plain = self
+            .peek()
+            .is_some_and(|line| line.number == above + 1 && line.body() == line.text);
+        let optional = if is_plain { names.len() - 1 } else { 0 };
+        let At { line, mut item } = self.numbers(what, names, optional)?;
+        if item.len() < names.len() {
+            let reason = format!(
+                "{} where {} belong; the rest are 0",
+                item.len(),
+                names.len()
+            );
+            self.remarks.push(Issue::new(line, what, reason));
+            item.resize(names.len(), Number::default());
+        }
+        Ok(item)
+    }
+
     /// The items of a line with words in it, `count` or more.
     pub fn mixed(&mut self, what: &str, count: usize) -> Result<(Line<'a>, Vec<&'a str>), Issue> {
         let line = self.line(what)?;
