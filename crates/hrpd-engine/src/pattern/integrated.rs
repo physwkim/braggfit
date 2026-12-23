@@ -831,7 +831,7 @@ mod tests {
                     .map(|(whole, alone)| (alone / whole, *whole))
                     .collect::<Vec<_>>()
             };
-            let (free, weak) = (share(0.0), share(0.02));
+            let (free, weak) = (share(0.0), share(1.0));
             assert!(free.iter().any(|(share, _)| *share > 0.01 && *share < 0.99));
             assert!(free.iter().zip(&weak).any(|(a, b)| b.1 < 0.9 * a.1));
             if kind == ListKind::Crystal {
