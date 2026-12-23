@@ -433,6 +433,8 @@ struct Entry {
     scattering: [Option<Vec<String>>; 2],
     /// Cell of the first pattern with the phase.
     cell: Vec<Param>,
+    /// `Bov` of the first pattern with the phase; no pattern of a project has one of its own.
+    bov: Param,
     /// Tables of rigid bodies and restraints.
     tables: Vec<String>,
 }
@@ -559,6 +561,14 @@ fn pattern_tables(
         let cell = contribution.cell.values().to_vec();
         let line = cell[0].line;
         links.reenter(place.map(|_| name.clone()));
+        let bov = contribution.sample.bov;
+        let first = place.map_or(bov, |i| entries[i].bov);
+        if !lebail && first.item != bov.item {
+            // The line is 0 in a list, which has no such value.
+            let line = if bov.line > 0 { bov.line } else { first.line };
+            let reason = "differs between the patterns, and a project has one for all";
+            log.fatal(line, "Bov", format!("{name}: {reason}"));
+        }
         let before = place.map(|i| &entries[i].cell);
         let is_same = |before: &Vec<Param>| before.iter().zip(&cell).all(|(a, b)| a.item == b.item);
         let owner = match (&setting.scope, before) {
@@ -612,6 +622,7 @@ fn pattern_tables(
                     scattering,
                     keys,
                     cell,
+                    bov,
                 });
                 files.push((format!("{name}.cif"), converted.cif));
                 if listed(member.phase).is_some() {
