@@ -164,8 +164,8 @@ fn a_correlated_strain_refines_at_the_border_of_its_conditions() {
     }
 
     for (name, value, what) in [
-        ("g/strain1_2", 1.1, "outside -1 to 1"),
-        ("g/strain1", -0.1, "outside 0"),
+        ("g/strain1_2", 1.1, "above the upper limit 1"),
+        ("g/strain1", -0.1, "below the lower limit 0"),
         ("g/strain1_2", -0.9, "negative along"),
     ] {
         let mut params = truth.clone();

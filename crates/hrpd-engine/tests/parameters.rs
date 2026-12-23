@@ -238,6 +238,21 @@ fn bounds_without_the_start_value_are_rejected() {
     }
 }
 
+#[test]
+fn a_refusal_names_only_the_limit_that_is_broken() {
+    let (setup, truth) = exact();
+    let free = |min, max| State::Free { min, max };
+    for (state, fault) in [
+        (free(Some(0.02), None), "below the lower limit 0.02"),
+        (free(None, Some(0.01)), "above the upper limit 0.01"),
+    ] {
+        let params = start(&truth, &[("g/Pb1/uiso", 0.012, state)]);
+        let error = rietveld(&setup, &params, &Control::default()).unwrap_err();
+        let expected = format!("g/Pb1/uiso starts at 0.012, {fault}");
+        assert!(error.to_string().ends_with(&expected), "{error}");
+    }
+}
+
 fn tied(text: &str) -> State {
     State::Tied(Formula::parse(text).unwrap())
 }
@@ -362,7 +377,9 @@ fn a_displacement_goes_below_zero_where_the_user_allows_it() {
     let freed = [("g/Pb1/uiso", -0.002, FREE)];
     let error = rietveld(&setup, &start(&truth, &freed), &Control::default()).unwrap_err();
     assert!(
-        error.to_string().contains("outside the 0 to inf"),
+        error
+            .to_string()
+            .contains("starts at -0.002, below the lower limit 0 of the model"),
         "{error}"
     );
     // No other quantity follows.

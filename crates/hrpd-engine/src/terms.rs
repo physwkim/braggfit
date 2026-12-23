@@ -103,6 +103,19 @@ pub(crate) fn whole(hkl: [f64; 3]) -> Option<[i32; 3]> {
     (hkl.iter().all(|x| x.fract() == 0.0)).then(|| hkl.map(|x| x as i32))
 }
 
+/// How `value` breaks these limits, of which an infinite one is none.
+pub(crate) fn beyond(value: f64, [low, high]: [f64; 2]) -> String {
+    if value < low && low < high {
+        format!("below the lower limit {low}")
+    } else if value > high && low < high {
+        format!("above the upper limit {high}")
+    } else if low < high {
+        "not a finite number".into()
+    } else {
+        format!("with the lower limit {low} not below the upper limit {high}")
+    }
+}
+
 /// A value and its derivatives.
 #[derive(Clone, Debug)]
 pub struct Effect {

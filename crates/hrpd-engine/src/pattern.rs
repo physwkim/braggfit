@@ -37,7 +37,7 @@ use crate::sampling::{self, Bins, Nodes};
 use crate::shapes::{Analytic, LOCAL, PeakShape, Symmetric};
 use crate::terms::{
     Broadening, Condition, Effect, FixedAngle, Parameter, Peaks as ShapePeaks, Profile,
-    PseudoVoigt, Ray, RayKind, Shape, Tails, Term, TermSpec, Terms, Widths,
+    PseudoVoigt, Ray, RayKind, Shape, Tails, Term, TermSpec, Terms, Widths, beyond,
 };
 use crate::tof::{FALL, Pulsed};
 use crate::{
@@ -2787,9 +2787,9 @@ impl<'a> Model<'a> {
             let value = value(params, &name)?;
             // The fit keeps the others within them, up to rounding.
             if params[&name].state == State::Fixed && !(limits[0]..=limits[1]).contains(&value) {
+                let fault = beyond(value, limits);
                 return Err(EngineError::Unsupported(format!(
-                    "{name} = {value} is outside {} to {}",
-                    limits[0], limits[1]
+                    "{name} = {value} is {fault}"
                 )));
             }
         }
@@ -4256,7 +4256,7 @@ mod tests {
         let mut params = started(&setup);
         params.get_mut("pattern/m").unwrap().value = 200.0;
         let error = calculate(&setup, &params).unwrap_err().to_string();
-        assert_eq!(error, "pattern/m = 200 is outside 0.5 to 100");
+        assert_eq!(error, "pattern/m = 200 is above the upper limit 100");
     }
 
     /// A window of a pattern holds what the lines beside it put there, also with tails far

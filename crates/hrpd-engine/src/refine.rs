@@ -11,7 +11,7 @@ use crate::model::{Control, Fitted, Outcome, Param, Params, Setup, State, Status
 use crate::pattern::{Areas, Column, Intensities, Model};
 use crate::quantity::Quantities;
 use crate::restraints::Covariance;
-use crate::terms::Condition;
+use crate::terms::{Condition, beyond};
 use crate::tie::Resolved;
 use crate::{EngineError, RFactors, Weighting};
 
@@ -332,10 +332,15 @@ fn rietveld_once(
 fn check_bounds(params: &Params) -> Result<(), EngineError> {
     for (name, Param { value, state }) in params {
         if let State::Free { min, max } = *state {
-            let (low, high) = (min.unwrap_or(f64::MIN), max.unwrap_or(f64::MAX));
-            if !(low < high && low <= *value && *value <= high) {
+            let limits = [
+                min.unwrap_or(f64::NEG_INFINITY),
+                max.unwrap_or(f64::INFINITY),
+            ];
+            let [low, high] = limits;
+            if !(value.is_finite() && low < high && low <= *value && *value <= high) {
+                let fault = beyond(*value, limits);
                 return Err(EngineError::Unsupported(format!(
-                    "{name} starts at {value}, which is not within its bounds {low} to {high}"
+                    "{name} starts at {value}, {fault}"
                 )));
             }
         }
@@ -500,8 +505,9 @@ fn refine(
                 low = min.map_or(low, |min| min.max(low));
                 high = max.map_or(high, |max| max.min(high));
                 if !(low < high && (low..=high).contains(&param.value)) {
+                    let fault = beyond(param.value, [low, high]);
                     return Err(EngineError::Unsupported(format!(
-                        "{name} starts at {}, outside the {low} to {high} the model allows",
+                        "{name} starts at {}, {fault} of the model",
                         param.value
                     )));
                 }
@@ -544,8 +550,9 @@ fn refine(
             let within = value.clamp(*low, *high);
             // Rounding of a step that ends at the limit.
             if (*value - within).abs() > 1.0e-9 * (1.0 + within.abs()) {
+                let fault = beyond(*value, [*low, *high]);
                 return Err(EngineError::Unsupported(format!(
-                    "{name} = {value} is outside the {low} to {high} the model allows"
+                    "{name} = {value} is {fault} of the model"
                 )));
             }
             *value = within;
