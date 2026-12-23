@@ -81,7 +81,8 @@ pub struct Input {
     /// The measured background, which has the name of the control file or the data, with `.bac`.
     pub background: Option<Data>,
     /// Text of the intensities of a phase, by its number from 1: the file has the name of the
-    /// control file with this number, or `hkl` with it, and the extension `.hkl`.
+    /// control file with this number, or `hkl` with it, and the extension `.hkl`. For a list of
+    /// several phases that is not one file, the list of each, with the extension `.int`.
     pub intensities: BTreeMap<usize, String>,
     /// Text of the table of magnetic form factors that `scripts/fetch-magnetic-form-factors.sh`
     /// makes, for phases with moments.
@@ -291,7 +292,7 @@ impl Setting<'_> {
 
     fn wavelength(&self) -> Option<f64> {
         match self.pattern.list {
-            Some(_) => list::wavelength(self.input.list.as_ref()?),
+            Some(_) => list::wavelength(self.input),
             None => Some(self.pattern.optics.item.lambda1.get()),
         }
     }
