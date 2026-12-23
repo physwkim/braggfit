@@ -2214,7 +2214,10 @@ impl<'a> Model<'a> {
         let columns = 6 + 5 * phase.sites.len();
         let wider = |values: &[f64], columns: usize| {
             let mut all = vec![0.0; columns * count];
-            for (all, own) in all.chunks_mut(count).zip(values.chunks(nuclear.max(1))) {
+            for (all, own) in all
+                .chunks_mut(count.max(1))
+                .zip(values.chunks(nuclear.max(1)))
+            {
                 all[..own.len()].copy_from_slice(own);
             }
             all

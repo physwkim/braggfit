@@ -419,3 +419,21 @@ fn a_coordinate_that_would_turn_the_phase_is_held() {
     });
     assert_eq!(names(&phase), ["g/O1/z"]);
 }
+
+#[test]
+fn a_phase_without_a_reflection_in_the_data_adds_nothing() {
+    let mut phase = average();
+    phase.modulated = Some(along_c(&[], waves()));
+    let mut setup = setup(phase, &Radiation::Neutron);
+    let two_theta: Vec<f64> = (0..50).map(|i| 0.5 + 0.01 * f64::from(i)).collect();
+    setup.data = Arc::new(Pattern {
+        intensity: vec![1.0; two_theta.len()],
+        two_theta,
+        sigma: None,
+    });
+    let mut params = initial_parameters(&setup).unwrap();
+    // The tail of a satellite further up.
+    params.get_mut("pattern/X").unwrap().value = 0.0;
+    let calculated = calculate(&setup, &params).unwrap().calculated;
+    assert_eq!(calculated, [0.0; 50]);
+}
