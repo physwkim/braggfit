@@ -330,7 +330,7 @@ impl Model<'_> {
     /// [`Reflection::factor`] of the reflections of a phase that are no satellites.
     fn factors(&self, p: usize, d: &[f64], params: &Params) -> Result<Vec<[f64; 2]>, EngineError> {
         let phase = &self.phases[p];
-        if phase.has_areas() || phase.hkl.is_empty() {
+        if phase.fixed.is_some() || phase.hkl.is_empty() {
             return Ok(Vec::new());
         }
         let s: Vec<f64> = d[..phase.hkl.len()].iter().map(|d| 0.5 / d).collect();

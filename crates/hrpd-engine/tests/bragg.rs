@@ -2,8 +2,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    DirectedPart, Line, Observed, Params, Phase, Radiation, Reflection, Sampling, Setup, SizeShape,
-    StrainLaw, TermSpec, Weighting, calculate, initial_parameters, observed_intensities,
+    Amount, DirectedPart, Line, Listed, Listing, Observed, Params, Phase, Radiation, Reflection,
+    Sampling, Setup, SizeShape, StrainLaw, TermSpec, Weighting, calculate, initial_parameters,
+    observed_intensities,
 };
 use hrpd_io::Pattern;
 
@@ -527,4 +528,32 @@ fn equal_weights_give_no_esd() {
     assert_eq!(at(&observed(&setup, &params), [0.0, 1.0, 1.0]).esd, None);
     setup.weighting = Some(Weighting::Sqrt);
     assert!(at(&observed(&setup, &params), [0.0, 1.0, 1.0]).esd.unwrap() > 0.0);
+}
+
+#[test]
+fn a_list_of_strengths_in_the_place_of_the_atoms_observes_the_same() {
+    let (mut setup, params) = one();
+    let atoms = observed(&setup, &params);
+    let phase = setup.phases[0].name.clone();
+    let strengths = atoms.reflections.iter().map(|r| Listed {
+        hkl: r.hkl.map(|h| h as i32),
+        multiplicity: r.multiplicity as u32,
+        value: r.multiplicity as f64 * r.squared.unwrap(),
+    });
+    setup.phases[0].intensities = Some(Listing {
+        amount: Amount::Strength,
+        reflections: strengths.collect(),
+    });
+    let mut own = initial_parameters(&setup).unwrap();
+    for (name, param) in &mut own {
+        param.value = params[name].value;
+    }
+    let listed = observed(&setup, &own);
+    assert_eq!(listed.phases[0].phase, phase);
+    for (a, b) in listed.reflections.iter().zip(&atoms.reflections) {
+        assert_eq!(a.observed.is_some(), b.observed.is_some());
+        close(a.observed.unwrap_or(0.0), b.observed.unwrap_or(0.0), 1.0e-9);
+        close(a.squared.unwrap(), b.squared.unwrap(), 1.0e-9);
+        assert_eq!(a.factor, None);
+    }
 }
