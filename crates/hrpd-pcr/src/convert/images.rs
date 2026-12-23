@@ -4,6 +4,7 @@
 use phasesmith_crystallography::UnitCell;
 use phasesmith_workflows::{LatticeError, LatticeParameterization};
 
+use super::links::Links;
 use super::magnetic::{is_magnetic, is_nuclear, position};
 use super::symmetry::{centred_triclinic, closure, shub};
 use super::{Log, space_group, without_rounding};
@@ -12,6 +13,7 @@ use crate::text::{At, Number};
 
 /// The file with such phases written that way, or none without them.
 pub fn apart(pcr: &Pcr, log: &mut Log) -> Option<Pcr> {
+    let links = Links::new(pcr.control.item.aut != 0, pcr.refined.item);
     let mut changed = None;
     for (i, phase) in pcr.phases.iter().enumerate() {
         let (true, false, Some(symmetry)) =
@@ -22,7 +24,7 @@ pub fn apart(pcr: &Pcr, log: &mut Log) -> Option<Pcr> {
         if !has_no_cell(phase, symmetry) {
             continue;
         }
-        if let Some(split) = split(phase, symmetry, log) {
+        if let Some(split) = split(phase, symmetry, &links, log) {
             let reason = "each image of an atom is an atom of its own, as the engine has no rule \
                           for the cell of the group of these operators";
             log.note(symmetry.header.line, "Nsym", reason);
@@ -61,7 +63,7 @@ fn has_no_cell(phase: &Phase, symmetry: &Symmetry) -> bool {
 
 /// The matrices of all operators become those that the atoms choose from, so that R and I and
 /// their codewords stay as they are.
-fn split(phase: &Phase, symmetry: &Symmetry, log: &mut Log) -> Option<Phase> {
+fn split(phase: &Phase, symmetry: &Symmetry, links: &Links, log: &mut Log) -> Option<Phase> {
     let line = symmetry.header.line;
     let Some(MomentSymmetry::Matrices { lines, .. }) = &symmetry.moments else {
         let reason = "basis functions under operators of whose group the engine knows no cell";
@@ -91,7 +93,7 @@ fn split(phase: &Phase, symmetry: &Symmetry, log: &mut Log) -> Option<Phase> {
             let from = [atom.site.x, atom.site.y, atom.site.z];
             let to = std::array::from_fn(|i| {
                 let terms = from.into_iter().zip(rotation[i]);
-                sum(terms.collect(), translation[i], log)
+                sum(terms.collect(), translation[i], links, log)
             });
             [image.site.x, image.site.y, image.site.z] = to;
             if let Some(beta) = &mut image.beta {
@@ -110,7 +112,7 @@ fn split(phase: &Phase, symmetry: &Symmetry, log: &mut Log) -> Option<Phase> {
                             terms.push((*param, both));
                         }
                     }
-                    sum(terms, 0.0, log)
+                    sum(terms, 0.0, links, log)
                 };
                 *beta = Beta {
                     b11: turned(0, 0),
@@ -150,13 +152,13 @@ fn split(phase: &Phase, symmetry: &Symmetry, log: &mut Log) -> Option<Phase> {
     })
 }
 
-fn sum(mut terms: Vec<(Param, i32)>, shift: f64, log: &mut Log) -> Param {
+fn sum(mut terms: Vec<(Param, i32)>, shift: f64, links: &Links, log: &mut Log) -> Param {
     let line = terms[0].0.line;
     terms.retain(|(_, factor)| *factor != 0);
     let value: f64 = (terms.iter())
         .map(|(x, factor)| f64::from(*factor) * x.item.value.get())
         .sum();
-    terms.retain(|(x, _)| x.item.is_refined());
+    terms.retain(|(x, _)| links.is_coded(*x));
     let code = match terms[..] {
         [] => 0.0,
         [(x, 1)] => x.item.code.get(),

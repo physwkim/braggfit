@@ -204,7 +204,7 @@ pub fn widths(setting: &Setting, links: &mut Links, log: &mut Log) {
             shift: value(other),
         };
         links.refine(&name, whole, beside(added), log);
-        if whole.item.is_refined() && added.item.is_refined() {
+        if links.is_coded(whole) && links.is_coded(added) {
             let reason = format!("refined together with {}, to which it adds", parts[0].0);
             log.drop(added.line, parts[1].0, reason);
         } else {

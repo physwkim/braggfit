@@ -550,6 +550,26 @@ fn refined_amplitudes_become_coordinates() {
 }
 
 #[test]
+fn multipliers_beside_modes_name_no_parameter_without_aut() {
+    let zinc = " 1 Zn G1 0.0 0.0 0.1 1.0\n";
+    let modes = of_modes("A1 0.6 131.0\nA2 -0.2 1.0\n");
+    let modes = with(&modes, "0   0   0   0   1\n!Ipr", "0   0   0   0   0\n!Ipr");
+    let modes = with(&modes, zinc, &zinc.replace("0.1", "0.0"));
+    let oxygen = modes.rfind("0.38200").unwrap();
+    let (before, after) = modes.split_at(oxygen);
+    let given = format!(
+        "{before}{}",
+        after.replacen(" 0 0 0 0 0\n", " 1 1 1 0 0\n", 1)
+    );
+    assert_ne!(given, modes);
+    let p = project(&given);
+    assert!(p.notes().contains("A2 has a multiplier but no parameter"));
+    assert!(!p.notes().contains("refined itself and by modes"));
+    assert_eq!(p.toml, project(&modes).toml);
+    assert!(p.is_free("Hexagonal/O/z"));
+}
+
+#[test]
 fn a_codeword_that_an_amplitude_and_another_value_share_is_dropped() {
     let modes = of_modes("A1 0.6 41.0\nA2 -0.2 0.0\n");
     let reason = refusal(&modes);
@@ -1251,6 +1271,17 @@ fn profile_matching_needs_no_atoms_and_has_no_scale() {
     assert!(p.is_free("Cubic/a"));
     assert!(p.notes().contains("run it as hrpd lebail"));
     assert!(p.notes().contains("atoms: are not used"));
+}
+
+#[test]
+fn codeword_below_ten_names_no_parameter_without_aut() {
+    let scale = "      11.00000     0.000     0.000";
+    let shifts = "0.00000    0.0 0.000000    0.00";
+    let given = with(&counted("16"), scale, "      11.00000     0.000     1.000");
+    let given = with(&given, shifts, "0.00000    0.0 1.600000    1.00");
+    let p = project(&given);
+    assert!(!p.notes().contains("refined together"), "{}", p.notes());
+    assert_eq!(p.toml, project(&counted("16")).toml);
 }
 
 #[test]

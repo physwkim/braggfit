@@ -21,7 +21,6 @@ pub fn applied(pcr: &Pcr, log: &mut Log) -> Option<(Pcr, BTreeSet<u32>)> {
     let mut changed = pcr.clone();
     let mut numbers = Numbers {
         links: Links::new(pcr.control.item.aut != 0, pcr.refined.item),
-        is_automatic: pcr.control.item.aut != 0,
         next: LAST + 1,
         next_own: u32::MAX,
         taken: BTreeSet::new(),
@@ -38,7 +37,6 @@ pub fn applied(pcr: &Pcr, log: &mut Log) -> Option<(Pcr, BTreeSet<u32>)> {
 
 struct Numbers {
     links: Links,
-    is_automatic: bool,
     /// The next number for a coordinate or component that stands for an amplitude.
     next: u32,
     /// The next key of an amplitude that `Aut` numbers.
@@ -86,7 +84,7 @@ fn apply(phase: &mut Phase, numbers: &mut Numbers, log: &mut Log) -> Result<(), 
             .into_iter()
             .nth(moved.axis);
         if let Some(param) = param {
-            *param = moved.on(*param, "a coordinate", log)?;
+            *param = moved.on(*param, "a coordinate", &numbers.links, log)?;
         }
     }
 
@@ -125,13 +123,13 @@ fn apply(phase: &mut Phase, numbers: &mut Numbers, log: &mut Log) -> Result<(), 
             return Err(refuse("its moment is given by angles"));
         }
         let value = &mut moment.values[moved.axis];
-        *value = moved.on(*value, "a component of a moment", log)?;
+        *value = moved.on(*value, "a component of a moment", &numbers.links, log)?;
     }
     Ok(())
 }
 
 impl Moved {
-    fn on(&self, param: Param, what: &str, log: &mut Log) -> Result<Param, Issue> {
+    fn on(&self, param: Param, what: &str, links: &Links, log: &mut Log) -> Result<Param, Issue> {
         let too_large = || Issue::new(param.line, what, "too large with its modes");
         let value = param.item.value.get() + self.shift;
         let mut coded = Coded {
@@ -139,7 +137,7 @@ impl Moved {
             code: param.item.code,
         };
         if let Some((number, slope)) = self.slopes.first_key_value() {
-            if param.item.is_refined() {
+            if links.is_coded(param) {
                 let reason = format!("{what} is refined itself and by modes; it follows the modes");
                 log.drop(param.line, "codeword", reason);
             }
@@ -222,6 +220,11 @@ impl Numbers {
         if !coded.is_refined() || !self.links.is_active() {
             return None;
         }
+        if !self.links.is_coded(param) {
+            let reason = format!("{name} has a multiplier but no parameter; it stays fixed");
+            log.note(param.line, "codeword", reason);
+            return None;
+        }
         if !self.links.can_move(param) {
             let reason = format!(
                 "{name} has number {}, above the number of refined parameters; it stays fixed",
@@ -231,14 +234,9 @@ impl Numbers {
             return None;
         }
         let number = match coded.parameter() {
-            0 if self.is_automatic => {
+            0 => {
                 self.next_own -= 1;
                 self.next_own
-            }
-            0 => {
-                let reason = format!("{name} has a multiplier but no parameter; it stays fixed");
-                log.note(param.line, "codeword", reason);
-                return None;
             }
             number => {
                 self.taken.insert(number);

@@ -498,7 +498,7 @@ fn pattern_tables(
     links: &mut Links,
     log: &mut Log,
 ) -> Option<String> {
-    check_pattern(setting, log);
+    check_pattern(setting, links, log);
     let extracted = |member: &&Member| is_extracted(member.phase);
     if let Some(first) = setting.phases.iter().find(extracted) {
         let line = first.phase.control.line;
@@ -704,7 +704,7 @@ fn is_extracted(phase: &Phase) -> bool {
     phase.control.item.jbt == 2
 }
 
-fn check_pattern(setting: &Setting, log: &mut Log) {
+fn check_pattern(setting: &Setting, links: &Links, log: &mut Log) {
     let (pcr, pattern) = (setting.pcr, setting.pattern);
     let At {
         line,
@@ -747,7 +747,7 @@ fn check_pattern(setting: &Setting, log: &mut Log) {
         log.drop(command.line, "command", format!("{:?}", command.item));
     }
     let shifts = pattern.shifts;
-    if pattern.flight.is_some() && shifts.lambda.item.is_refined() {
+    if pattern.flight.is_some() && links.is_coded(shifts.lambda) {
         let reason = "a time of flight has no wavelength to refine";
         log.drop(shifts.lambda.line, "Lambda", reason);
     }
@@ -905,7 +905,7 @@ fn optics(
     let [mut first, second, ratio] =
         [optics.lambda1, optics.lambda2, optics.ratio].map(Number::get);
     let lambda = pattern.shifts.lambda;
-    if lambda.item.is_refined() && lambda.item.value.get() > 0.0 {
+    if links.is_coded(lambda) && lambda.item.value.get() > 0.0 {
         first = lambda.item.value.get();
     }
     let res = pattern.control.item.res;
@@ -1103,7 +1103,7 @@ fn roughness(
         log.fatal(line, "P0", "leaves no intensity");
         return None;
     }
-    if rough.p0.item.is_refined() {
+    if links.is_coded(rough.p0) {
         let reason = "is a factor of the scales here, with which it is refined";
         log.note(line, "P0", reason);
     }
