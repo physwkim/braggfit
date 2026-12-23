@@ -911,6 +911,10 @@ fn a_file_of_a_series_opens_as_the_tool_draws_it() {
     screen.typed("values of the x axis", "300 290 280");
     screen.harness.run_steps(3);
     assert!(screen.sees("3 values for 8 patterns"));
+    screen.typed("values of the x axis", "300,5 290,5 280,5 270,5");
+    screen.harness.run_steps(3);
+    assert!(screen.sees("“300,5” has a decimal comma: write 300.5"));
+    screen.picture("series-comma");
     screen.typed("values of the x axis", "300 290 280 270 260 250 240 230");
     screen.harness.run_steps(3);
     screen.click("Refine all files");

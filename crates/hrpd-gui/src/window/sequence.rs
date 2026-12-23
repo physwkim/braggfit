@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use egui::{ComboBox, Grid, ScrollArea, Ui, vec2};
 use egui_extras::{Column, TableBuilder};
+use hrpd_mcp::view::parse_list;
 use hrpd_project::{End, FileEnd, Frames, Method, RWP_FACTOR, Sequence as Order, Start, XAxis};
 use rsplot::{CurveSpec, ErrorBars, LineStyle, Plot1D, Symbol, YAxis};
 
@@ -80,7 +81,7 @@ impl Sequence {
         if [name, unit, values].iter().all(|text| text.is_empty()) {
             return Ok(None);
         }
-        let values = cells::parse_list(values)?;
+        let values = parse_list(values)?;
         // The project counts those of chosen frames.
         if self.frames.trim().is_empty() && values.len() != self.patterns {
             let (own, all) = (values.len(), self.patterns);

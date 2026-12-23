@@ -26,8 +26,8 @@ use crate::modulated;
 use crate::restraints;
 use crate::result::text;
 pub use crate::result::{
-    Factors, Grade, Judged, PatternResult, Problem, Refined, counted, number, parse_value,
-    problems, state,
+    Factors, Grade, Judged, PatternResult, Problem, Refined, counted, number, parse_list,
+    parse_value, problems, state,
 };
 use crate::search;
 pub use hrpd_project::axis::{Axis, Places};
@@ -974,6 +974,34 @@ mod tests {
     use hrpd_engine::{FormFactor, PeakShape, ScatteringLength};
 
     use super::*;
+
+    #[test]
+    fn a_list_is_read_as_it_was_copied() {
+        for text in [
+            "300 290.5 1e2",
+            "300\n290.5\r\n1e2\n",
+            "300, 290.5,1e2",
+            "300,290.5,1e2",
+            "300;290.5; 1e2",
+        ] {
+            assert_eq!(parse_list(text), Ok(vec![300.0, 290.5, 100.0]), "{text:?}");
+        }
+        assert_eq!(parse_list(" "), Ok(vec![]));
+        assert_eq!(parse_list("300,290"), Ok(vec![300.0, 290.0]));
+        assert!(parse_list("300 K").is_err());
+    }
+
+    #[test]
+    fn a_decimal_comma_is_named_and_not_read_as_two_numbers() {
+        for text in ["300\n290,5\n280", "300 290,5", "300;290,5", "300,1, 290,5"] {
+            let reason = parse_list(text).unwrap_err();
+            assert!(reason.contains("decimal comma"), "{text:?}: {reason}");
+        }
+        assert_eq!(
+            parse_list("300 290,5").unwrap_err(),
+            "“290,5” has a decimal comma: write 290.5, or 290, 5 if these are two numbers"
+        );
+    }
 
     #[test]
     fn regions_that_touch_are_drawn_as_one() {
