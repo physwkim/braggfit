@@ -292,6 +292,7 @@ pub fn composed(command: &Command) -> bool {
             | Command::SetShape { .. }
             | Command::SetFormFactors { .. }
             | Command::SetScatteringLengths { .. }
+            | Command::SetShells { .. }
             | Command::SetAnomalous { .. }
             | Command::SetParticles { .. }
             | Command::SetRestraints(_)

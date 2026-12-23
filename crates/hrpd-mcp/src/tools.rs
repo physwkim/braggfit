@@ -5,7 +5,7 @@ use std::sync::Arc;
 use base64::Engine as _;
 use hrpd_engine::{
     Amount, Anomalous, FormFactor, Formula, Line, Listed, Listing, Params, PeakShape, Radiation,
-    Sampling, ScatteringLength, State, TermSpec, Weighting,
+    Sampling, ScatteringLength, Shell, State, TermSpec, Weighting,
 };
 use hrpd_project::beside::Target;
 use hrpd_project::control::{Beside, Options};
@@ -35,9 +35,9 @@ use crate::restraints;
 use crate::search::{self, Search};
 use crate::view::{
     Entry, REACH, Together, background_parts, bodies, compare, corrections, curves_text, data_text,
-    example_bodies, example_form_factors, example_restraints, example_scattering_lengths, found,
-    geometry, history, job_status, makes_parameters_anew, matches, model, one, parts, pattern_name,
-    progress, report_text, shapes, shown, structure, terms, words,
+    example_bodies, example_form_factors, example_restraints, example_scattering_lengths,
+    example_shells, found, geometry, history, job_status, makes_parameters_anew, matches, model,
+    one, parts, pattern_name, progress, report_text, shapes, shown, structure, terms, words,
 };
 use crate::{Created, Opened, Server, Source, create, read_pcr};
 
@@ -415,8 +415,8 @@ struct SetModel {
     base_revision: u64,
     /// Not needed when there is only one.
     pattern: Option<String>,
-    /// The phase that `symmetry`, `intensities`, `form_factors`, `scattering_lengths`, `anomalous`,
-    /// `own_widths`, `lebail`, `magnetic` and `modulated` are for; not needed when there is only
+    /// The phase that `symmetry`, `intensities`, `form_factors`, `scattering_lengths`, `shells`,
+    /// `anomalous`, `own_widths`, `lebail`, `magnetic` and `modulated` are for; not needed when there is only
     /// one. With `shape`, gives this phase its own peak shape instead of changing that of the pattern.
     phase: Option<String>,
     /// One of the shapes of list_models with its numbers, or "default": the default of a
@@ -494,6 +494,12 @@ struct SetModel {
     /// Replaces all scattering lengths (fm) given for atoms of the phase, by label: a number, or
     /// [real, imaginary]; an atom left out has that of the table. For neutrons only.
     scattering_lengths: Option<BTreeMap<String, Value>>,
+    /// Replaces all atoms of the phase, in every pattern that has it, that are spread over a sphere
+    /// about their site, by label:
+    /// the start of `radius` (Å) and the highest `order` of the harmonics of the density on it.
+    /// Adds <phase>/<atom>/radius and the shell_… that the symmetry of the site allows; the
+    /// occupancy is then the number of atoms on the sphere.
+    shells: Option<BTreeMap<String, Value>>,
     /// Replaces f′ and f″ of the phase. Not for neutrons.
     anomalous: Option<AnomalousName>,
     /// Whether the phase has <phase>/U, V, W, X and Y, which add to the widths of the pattern; in
@@ -1647,6 +1653,7 @@ impl Server {
                 "radiations": ["neutron", { "x_ray": { "polarization": 0.95 } }],
                 "form_factors": example_form_factors(),
                 "scattering_lengths": example_scattering_lengths(),
+                "shells": example_shells(),
                 "anomalous": [{ "table": true }, { "table": true, "sites": { "Pb1": [[-4.0, 8.5]] } }],
                 "magnetic": magnetic::examples(),
                 "modulated": modulated::examples(),
@@ -1658,7 +1665,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Choose the peak shape of a pattern or of one phase, its axial divergence, goniometer radius, sampling (step scan or bins), corrections (absorption, extinction, texture, strain, size, shifts, wavelength, single reflections, detector of times of flight or energies), resolution file, background, weighting, weight, iteration limit, radiation or particle sizes for microabsorption; the symmetry, fixed intensities, scattering curves, scattering lengths, f′ and f″, own widths, magnetic structure or modulation (waves, satellites) of a phase; restraints and rigid bodies. New parameters start fixed."
+        description = "Choose the peak shape of a pattern or of one phase, its axial divergence, goniometer radius, sampling (step scan or bins), corrections (absorption, extinction, texture, strain, size, shifts, wavelength, single reflections, detector of times of flight or energies), resolution file, background, weighting, weight, iteration limit, radiation or particle sizes for microabsorption; the symmetry, fixed intensities, scattering curves, scattering lengths, atoms spread over a sphere (molecules that turn), f′ and f″, own widths, magnetic structure or modulation (waves, satellites) of a phase; restraints and rigid bodies. New parameters start fixed."
     )]
     async fn set_model(
         &self,
@@ -1671,6 +1678,7 @@ impl Server {
                 || asked.intensities.is_some()
                 || asked.form_factors.is_some()
                 || asked.scattering_lengths.is_some()
+                || asked.shells.is_some()
                 || asked.anomalous.is_some()
                 || asked.own_widths.is_some()
                 || asked.lebail.is_some()
@@ -1679,7 +1687,7 @@ impl Server {
             if asked.phase.is_some() && asked.shape.is_none() && !of_phase {
                 return Err(
                     "`phase` needs `shape`, `symmetry`, `intensities`, `form_factors`, \
-                     `scattering_lengths`, `anomalous`, `own_widths`, `lebail`, `magnetic` or \
+                     `scattering_lengths`, `shells`, `anomalous`, `own_widths`, `lebail`, `magnetic` or \
                      `modulated`"
                         .into(),
                 );
@@ -1943,6 +1951,18 @@ impl Server {
                         phase: phase.clone(),
                         form_factors: read.collect::<Result<_, String>>()?,
                     });
+                }
+                if let Some(asked) = asked.shells {
+                    let read = asked.into_iter().map(|(label, shell)| {
+                        let shell = serde_json::from_value::<Shell>(shell);
+                        let shell = shell.map_err(|error| format!("shells: {label}: {error}"));
+                        shell.map(|shell| (label, shell))
+                    });
+                    let shells: BTreeMap<_, _> = read.collect::<Result<_, String>>()?;
+                    // A magnetic structure or waves given along with none can come only after them.
+                    let at = if shells.is_empty() { 0 } else { commands.len() };
+                    let phase = phase.clone();
+                    commands.insert(at, Command::SetShells { phase, shells });
                 }
                 if let Some(asked) = asked.scattering_lengths {
                     let read = asked.into_iter().map(|(label, length)| {

@@ -410,6 +410,7 @@ impl Part {
                         phase.anomalous.table
                             || !phase.anomalous.sites.is_empty()
                             || !phase.form_factors.is_empty()
+                            || !phase.shells.is_empty()
                     })
             }
             Self::Magnetic => setup.radiation == Radiation::Neutron,
@@ -1245,6 +1246,7 @@ fn scattering_of(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member) {
         heading(ui, &phase.name);
         scattering(ui, desk, member, phase);
     }
+    ui.label(colored(crate::curves::SHELL, desk.colors.muted));
     if member.setup.radiation == Radiation::Neutron {
         ui.label(colored(crate::curves::LENGTH, desk.colors.muted));
         return;

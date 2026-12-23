@@ -250,6 +250,19 @@ static ANISOTROPIC: About = about(
         "debye-waller",
     ],
 );
+static SHELL_RADIUS: About = about(
+    "Radius in Å of the sphere about the site that the atom is spread over, as in a molecule that \
+     turns.",
+    "회전하는 분자처럼 원자가 자리 둘레에 퍼져 있는 구의 반지름으로, Å 단위입니다.",
+    &["shell", "sphere", "radius", "c60"],
+);
+static SHELL: About = about(
+    "Coefficient of a spherical harmonic in the density of the atom on its sphere; with all at 0 \
+     the density is even. The mean square of each harmonic over the sphere is 1.",
+    "구 위에 퍼진 원자 밀도의 구면 조화 함수 계수입니다. 모두 0이면 밀도가 고릅니다. 각 함수의 \
+     제곱을 구 위에서 평균하면 1입니다.",
+    &["shell", "sphere", "harmonics", "c60"],
+);
 static OVERALL: About = about(
     "B of the whole phase, in Å², on top of what its atoms have: every |F|² is multiplied by \
      exp(-2B sin²θ/λ²). It is negative where the atoms were given too much. With the uiso of every \
@@ -292,6 +305,8 @@ pub fn parameter(experiment: &Experiment, name: &str) -> Option<&'static About> 
         (Group::Atoms, "occ") => &OCCUPANCY,
         (Group::Atoms, "uiso") => &THERMAL,
         (Group::Atoms, "b_overall") => &OVERALL,
+        (Group::Atoms, "radius") => &SHELL_RADIUS,
+        (Group::Atoms, _) if last.starts_with("shell_") => &SHELL,
         (Group::Atoms, _) => &ANISOTROPIC,
         _ => return None,
     })

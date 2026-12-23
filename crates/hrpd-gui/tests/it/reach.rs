@@ -133,6 +133,7 @@ const PAIR: &str = "f′ f″ of an atom first/g: f′ f″";
 const WIDTHS: &str = "widths first/g: widths";
 const LE_BAIL: &str = "intensities from first/g: intensities from";
 const PARTICLES: &str = "particles (µm) first: particles";
+const SPHERE: &str = "atom on a sphere first/g: sphere";
 const LENGTH: &str = "scattering length first/g: length";
 
 /// A moment on one atom of the phase g, which has neutrons.
@@ -321,6 +322,11 @@ fn every_command_has_a_widget() {
     enters(&mut screen, symmetry, "x,y,z; -x,y+1/2,-z");
     let curve = "scattering curve first/g: scattering";
     enters(&mut screen, curve, CURVE);
+    enters(&mut screen, SPHERE, "O1: 0.4 2");
+    changes(&mut screen, "spheres", |s| {
+        s.reach("Remove sphere of O1 in g");
+        s.click("Remove sphere of O1 in g");
+    });
     chooses(&mut screen, ANOMALOUS, "from the table");
     enters(&mut screen, PAIR, "Pb1: -4 8.5");
     chooses(&mut screen, WIDTHS, "own ones, added to those");
@@ -502,6 +508,15 @@ fn a_body_a_curve_and_distances_are_shown() {
         let phase = |i: usize| &snapshot.experiment.patterns[i].setup.phases[0];
         assert_eq!(phase(0).form_factors.len(), 1);
         assert_eq!(phase(1).form_factors.len(), 0);
+        enters(&mut screen, SPHERE, "O1: 0.4 2");
+        let now = std::sync::Arc::clone(&screen.session().view().snapshot);
+        let shells = |i: usize| &now.experiment.patterns[i].setup.phases[0].shells;
+        assert_eq!((shells(0)["O1"].order, shells(1)["O1"].order), (2, 2));
+        assert_eq!(now.params["g/O1/radius"].value, 0.4);
+        changes(&mut screen, "spheres", |s| {
+            s.reach("Remove sphere of O1 in g");
+            s.click("Remove sphere of O1 in g");
+        });
         screen.reach("Remove curve of O1 in g");
         screen.settle();
         screen.picture("curve");

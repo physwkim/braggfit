@@ -12,9 +12,9 @@ use hrpd_engine::{
     ListKind, Listing, Magnetic, MagneticLines, March, Measured, Member, Modulated, Offset,
     OverallDisplacement, PeakShape, Phase, Pitschke, Plate, Points, PulseShape, Quantity,
     Radiation, ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize, ScatteringLength,
-    Setup, Single, Size, SizeShape, SmallestSpacing, SpecimenShape, SpectrumCurve, Spherical,
-    SphericalAxes, State, Strain, StrainComponent, Term, TermSpec, TextureAxis, TimeOfFlight, Tls,
-    Wavelength, Weighting,
+    Setup, Shell, Single, Size, SizeShape, SmallestSpacing, SpecimenShape, SpectrumCurve,
+    Spherical, SphericalAxes, State, Strain, StrainComponent, Term, TermSpec, TextureAxis,
+    TimeOfFlight, Tls, Wavelength, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_project::magnetic::form_factor;
@@ -910,6 +910,9 @@ struct PhaseFile {
     /// For X-rays, by atom: `{ O1 = { gaussians = { terms = [[a, b], …], constant = c } } }`, or
     /// `{ table = [[sin θ/λ, f], …] }`, in place of those of the built-in table.
     form_factors: Option<BTreeMap<String, FormFactor>>,
+    /// Atoms spread over a sphere (Å) about their site, with harmonics up to `order`:
+    /// `{ C1 = { radius = 3.55, order = 10 } }`.
+    shells: Option<BTreeMap<String, Shell>>,
     /// For neutrons: coherent scattering lengths (fm) by atom, `{ Li1 = -2.22 }` or for an
     /// absorber `{ Gd1 = [6.5, -13.82] }` with its imaginary part, in place of
     /// those of the built-in table.
@@ -1518,6 +1521,7 @@ impl Input {
                     phase.lengths = entry.lengths.clone().unwrap_or_default();
                 }
             }
+            phase.shells = entry.shells.clone().unwrap_or_default();
             // X-rays have no lines of a magnetic structure that neutrons share the phase with.
             let without = entry.magnetic.is_some() && phase.magnetic.is_none();
             if has_lines && entry.satellite_widths && !without {
@@ -2208,6 +2212,15 @@ mod tests {
         let own = &given.snapshot().experiment.patterns[0].setup.phases[0].form_factors;
         assert_eq!(own["S1"], FormFactor::Table(vec![[0.0, 16.0], [2.0, 1.0]]));
         assert_eq!(own.len(), 2);
+        for instrument in [neutron, polarization] {
+            let given = project(instrument, "shells = { O1 = { radius = 0.4, order = 1 } }");
+            let snapshot = given.unwrap().snapshot();
+            assert_eq!(snapshot.params["g/O1/radius"].value, 0.4);
+            assert_eq!(
+                snapshot.experiment.patterns[0].setup.phases[0].shells["O1"].order,
+                1
+            );
+        }
         for (instrument, phase, message) in [
             ("", "", "an X-ray instrument needs a polarization"),
             (

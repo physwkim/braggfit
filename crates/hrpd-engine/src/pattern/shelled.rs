@@ -1,0 +1,306 @@
+//! Structure factors of a phase with atoms spread over spheres, which PhaseSmith does not know:
+//! what such an atom scatters depends on the direction, and so on the image of the site.
+
+use std::f64::consts::{PI, TAU};
+
+use super::*;
+use crate::shell::{ShellModel, Spread, q};
+
+/// Real and imaginary part of the scattering factors summed apart.
+type Pair = [Complex64; 2];
+
+impl PhaseModel {
+    /// The rotations of the operations that keep a site in place.
+    pub(super) fn site_rotations(
+        lattice: &LatticeParameterization,
+        xyz: [f64; 3],
+    ) -> Vec<[[i32; 3]; 3]> {
+        let keeps = |image: [f64; 3]| {
+            image.iter().zip(xyz).all(|(a, b)| {
+                let distance = (a - b).rem_euclid(1.0);
+                distance.min(1.0 - distance) <= COORDINATE_TOLERANCE
+            })
+        };
+        (lattice.space_group().operations().iter())
+            .filter(|operation| keeps(operation.apply_fractional(xyz)))
+            .map(|operation| operation.rotation())
+            .collect()
+    }
+
+    /// The names after that of the phase, and the values they start from.
+    pub(super) fn shell_parameters(&self, phase: &Phase) -> Vec<(String, f64)> {
+        let of = |shell: &ShellModel| {
+            let label = phase.atoms()[shell.site].site_id.replace('/', "_");
+            let radius = shell.radius;
+            let names = shell.names().enumerate();
+            let named = names.map(move |(i, name)| {
+                (format!("{label}/{name}"), if i == 0 { radius } else { 0.0 })
+            });
+            named.collect::<Vec<_>>()
+        };
+        self.shells.iter().flat_map(of).collect()
+    }
+}
+
+impl Model<'_> {
+    /// By shell: the radius and the coefficients.
+    pub(super) fn shell_values(
+        &self,
+        p: usize,
+        params: &Params,
+    ) -> Result<Vec<Vec<f64>>, EngineError> {
+        let (model, phase) = (&self.phases[p], &self.setup.phases[p]);
+        let named = model.shell_parameters(phase);
+        let mut names = named.iter();
+        let shells = model.shells.iter().map(|shell| {
+            let own = names.by_ref().take(shell.count());
+            own.map(|(name, _)| value(params, &format!("{}/{name}", phase.name)))
+                .collect()
+        });
+        shells.collect()
+    }
+
+    /// The columns are those of [`P1ParameterLayout`], by the tensors and by the shells.
+    pub(super) fn shelled(
+        &self,
+        p: usize,
+        s: &[f64],
+        params: &Params,
+        atoms: &Atoms,
+        scattering: &ScatteringBatch,
+        mates_apart: bool,
+    ) -> Result<Structure, EngineError> {
+        let phase = &self.phases[p];
+        let cell = self.cell(p, params)?;
+        let metric = Metric::new(cell);
+        let values = self.shell_values(p, params)?;
+        let sites = phase.sites.len();
+        let layout = P1ParameterLayout { site_count: sites };
+        let tensors = 6 + 5 * sites;
+        let own = tensors + 6 * sites;
+        let columns = own + values.iter().map(Vec::len).sum::<usize>();
+        let first: Vec<usize> = (values.iter())
+            .scan(own, |next, values| {
+                let first = *next;
+                *next += values.len();
+                Some(first)
+            })
+            .collect();
+        let shell_of: Vec<Option<usize>> = (0..sites)
+            .map(|site| phase.shells.iter().position(|shell| shell.site == site))
+            .collect();
+        // a*, b*, c* (Å⁻¹) and their derivatives by the cell.
+        let lengths = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|axis| {
+            let (square, slopes) = metric.q_squared(axis);
+            let length = square.sqrt();
+            (length, slopes.map(|slope| 0.5 * slope / length))
+        });
+        let images = (phase.lattice.space_group())
+            .expand_sites(atoms.xyz, COORDINATE_TOLERANCE)
+            .map_err(upstream)?;
+        let add = |slope: &mut Pair, by: Complex64, factors: [f64; 2]| {
+            for (slope, f) in slope.iter_mut().zip(factors) {
+                *slope += by * f;
+            }
+        };
+        let rows = execution().map_ordered(s.len(), 4, |r| {
+            let s = s[r];
+            let hkl = phase.hkl[r].map(f64::from);
+            let s_by_cell = metric.q_squared(hkl).1.map(|slope| slope / (8.0 * s));
+            let radial: Vec<_> = (phase.shells.iter().zip(&values))
+                .map(|(shell, values)| shell.radial(q(s), values))
+                .collect();
+            // The part of the atoms outside the model goes with the real part.
+            let [a, b] = phase.partial.get(r).copied().unwrap_or_default();
+            let mut sums: Pair = [Complex64::new(a, b), Complex64::default()];
+            let mut slopes = vec![[Complex64::default(); 2]; columns];
+            let places = images.source_site.iter().zip(&images.fractional_xyz);
+            for ((&site, xyz), rotation) in places.zip(&images.representative_rotation) {
+                let turned: [f64; 3] = std::array::from_fn(|i| {
+                    (0..3).map(|k| hkl[k] * f64::from(rotation[k][i])).sum()
+                });
+                let at = r * sites + site;
+                let factors = [scattering.real[at], scattering.imag[at]];
+                let by_s = [scattering.d_real_d_s[at], scattering.d_imag_d_s[at]];
+                let spread = match shell_of[site] {
+                    Some(k) => phase.shells[k].at((turned, q(s)), cell, &values[k], &radial[k]),
+                    None => Spread::point(),
+                };
+                let weights = INDICES.map(|(i, j)| {
+                    2.0 * PI * PI * if i == j { 1.0 } else { 2.0 } * turned[i] * turned[j]
+                });
+                // The exponent of the displacement and its derivatives by the cell.
+                let (exponent, exponent_by_cell) = match &atoms.displacements[site] {
+                    Displacement::Isotropic(u) => {
+                        let rate = EIGHT_PI_SQUARED * u;
+                        (rate * s * s, s_by_cell.map(|slope| 2.0 * rate * s * slope))
+                    }
+                    Displacement::Anisotropic(tensor) => {
+                        let mut sum = 0.0;
+                        let mut by_cell = [0.0; 6];
+                        for ((weight, u), (i, j)) in weights.iter().zip(tensor).zip(INDICES) {
+                            let ((a, da), (b, db)) = (&lengths[i], &lengths[j]);
+                            sum += weight * u * a * b;
+                            for (total, (da, db)) in by_cell.iter_mut().zip(da.iter().zip(db)) {
+                                *total += weight * u * (da * b + a * db);
+                            }
+                        }
+                        (sum, by_cell)
+                    }
+                };
+                let turns: f64 = hkl.iter().zip(xyz).map(|(h, x)| h * x).sum();
+                let wave = Complex64::from_polar((-exponent).exp(), TAU * turns);
+                let occupancy = atoms.occupancy[site];
+                let one = wave * spread.value;
+                let all = one * occupancy;
+                for axis in 0..3 {
+                    let by = all * Complex64::new(0.0, TAU * turned[axis]);
+                    add(&mut slopes[layout.coordinate(site, axis)], by, factors);
+                }
+                add(&mut slopes[layout.occupancy(site)], one, factors);
+                match &atoms.displacements[site] {
+                    Displacement::Isotropic(_) => {
+                        let by = all * (-EIGHT_PI_SQUARED * s * s);
+                        add(&mut slopes[layout.u_iso(site)], by, factors);
+                    }
+                    Displacement::Anisotropic(_) => {
+                        for (c, (weight, (i, j))) in weights.iter().zip(INDICES).enumerate() {
+                            let by = -weight * lengths[i].0 * lengths[j].0;
+                            add(&mut slopes[tensors + 6 * site + c], all * by, factors);
+                        }
+                    }
+                }
+                if let Some(k) = shell_of[site] {
+                    for (i, by) in spread.by_own.iter().enumerate() {
+                        add(&mut slopes[first[k] + i], wave * by * occupancy, factors);
+                    }
+                }
+                for (c, s_by_cell) in s_by_cell.iter().enumerate() {
+                    let by = spread.by_cell[c] + spread.by_q * q(*s_by_cell);
+                    let by = wave * by * occupancy - all * exponent_by_cell[c];
+                    add(&mut slopes[c], by, factors);
+                    for (slope, by_s) in slopes[c].iter_mut().zip(by_s) {
+                        *slope += all * (by_s * s_by_cell);
+                    }
+                }
+                for (sum, f) in sums.iter_mut().zip(factors) {
+                    *sum += all * f;
+                }
+            }
+            // As in `by_tensor`: the mates are P ± iQ but for a conjugation.
+            let product = |a: Pair, b: Pair| match mates_apart {
+                true => {
+                    let [a, b] = [a, b].map(|[p, q]| p + Complex64::i() * q);
+                    (a.conj() * b).re
+                }
+                false => (a[0].conj() * b[0] + a[1].conj() * b[1]).re,
+            };
+            let multiplicity = phase.multiplicity[r] as f64;
+            let slopes = slopes.iter();
+            let slopes = slopes.map(|slope| 2.0 * multiplicity * product(sums, *slope));
+            (
+                multiplicity * product(sums, sums),
+                slopes.collect::<Vec<_>>(),
+            )
+        });
+        let taken = |range: std::ops::Range<usize>| -> Vec<f64> {
+            let by_column = range.flat_map(|c| rows.iter().map(move |(_, row)| row[c]));
+            by_column.collect()
+        };
+        let anisotropic = phase.sites.iter().any(|site| site.tensors.is_some());
+        Ok(Structure {
+            intensity: rows.iter().map(|(intensity, _)| *intensity).collect(),
+            derivatives: taken(0..tensors),
+            by_tensor: taken(tensors..if anisotropic { own } else { tensors }),
+            by_own: taken(own..columns),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::integrated::tests::{list, some};
+    use super::super::tests::{absorbing, satellites_have_their_derivatives, scattering, setup};
+    use super::*;
+    use crate::{ListKind, Sampling, Shell, initial_parameters};
+
+    fn with(mut setup: Setup, shells: &[(&str, f64, usize)]) -> Setup {
+        let shells = shells.iter();
+        let shells = shells.map(|&(label, radius, order)| (label.into(), Shell { radius, order }));
+        setup.phases[0].shells = shells.collect();
+        setup
+    }
+
+    fn cases() -> Vec<Setup> {
+        let mut tensors = scattering(setup(Sampling::Point));
+        tensors.phases[0]
+            .set_anisotropic(|label| label != "S1")
+            .unwrap();
+        let mut absorber = absorbing([13.82, 5.0]);
+        absorber.phases[0]
+            .set_anisotropic(|label| label == "O1")
+            .unwrap();
+        let listed = |setup: &Setup, partial: [f64; 2]| {
+            let mut all = some(&[0]);
+            all.iter_mut().for_each(|own| own.partial = partial);
+            let all = all.into_iter().map(|own| vec![own]).collect();
+            let mut setup = list(setup.clone(), ListKind::Crystal, all);
+            let sites = &mut setup.phases[0].anomalous.sites;
+            sites.values_mut().for_each(|pairs| pairs.truncate(1));
+            setup
+        };
+        vec![
+            listed(&tensors, [4.0, -7.0]),
+            listed(&absorber, [0.0; 2]),
+            tensors,
+            absorber,
+        ]
+    }
+
+    #[test]
+    fn a_shell_without_a_radius_is_an_atom() {
+        for (case, setup) in cases().into_iter().enumerate() {
+            let structure = |setup: &Setup| {
+                let params = initial_parameters(setup).unwrap();
+                let model = Model::new(setup).unwrap();
+                let model = model.with_reflections(&params).unwrap();
+                let values = model.lattice_values(0, &params).unwrap();
+                let indices = model.indices(0, &params).unwrap();
+                let (d, _) = spacing(&model.phases[0], &values, &indices).unwrap();
+                model.structures(0, &d, &params).unwrap()
+            };
+            let atoms = structure(&setup);
+            let shells = structure(&with(setup, &[("O1", 0.0, 0)]));
+            assert_eq!(atoms.len(), shells.len());
+            for (own, theirs) in shells.iter().zip(&atoms) {
+                let count = own.intensity.len();
+                for (what, own, theirs) in [
+                    ("intensity", &own.intensity, &theirs.intensity),
+                    ("slopes", &own.derivatives, &theirs.derivatives),
+                    ("tensors", &own.by_tensor, &theirs.by_tensor),
+                ] {
+                    // Of complete crystals PhaseSmith adds a column for the scale.
+                    assert!(own.len() <= theirs.len(), "{what} of case {case}");
+                    let columns = own.chunks(count).zip(theirs.chunks(count));
+                    for (c, (own, theirs)) in columns.enumerate() {
+                        let largest = theirs.iter().fold(1.0e-9_f64, |m, v| m.max(v.abs()));
+                        for (own, theirs) in own.iter().zip(theirs) {
+                            let off = (own - theirs).abs() / largest;
+                            assert!(off < 1.0e-9, "{what} {c} of case {case}: {own} {theirs}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn strengths_of_shells_have_their_derivatives() {
+        // Without a symmetry of the site: 3 + 5 + 7 coefficients.
+        let own = 3 + 9 + 3 + (1 + 15) + 1;
+        for (setup, displacements) in cases().into_iter().zip([13, 8, 13, 8]) {
+            let setup = with(setup, &[("O1", 1.3, 3), ("S1", 0.9, 0)]);
+            satellites_have_their_derivatives(&setup, own + displacements);
+        }
+    }
+}

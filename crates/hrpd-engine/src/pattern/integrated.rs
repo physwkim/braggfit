@@ -479,7 +479,7 @@ fn satellite(wave: usize, order: i32) -> Satellite {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::path::Path;
     use std::sync::Arc;
 
@@ -503,7 +503,7 @@ mod tests {
         }
     }
 
-    fn list(mut setup: Setup, kind: ListKind, observations: Vec<Vec<Component>>) -> Setup {
+    pub fn list(mut setup: Setup, kind: ListKind, observations: Vec<Vec<Component>>) -> Setup {
         setup.data = Arc::new(hrpd_io::Pattern {
             intensity: vec![100.0; observations.len()],
             two_theta: (1..=observations.len()).map(|n| n as f64).collect(),
@@ -536,7 +536,7 @@ mod tests {
         setup
     }
 
-    fn some(satellites: &[i32]) -> Vec<Component> {
+    pub fn some(satellites: &[i32]) -> Vec<Component> {
         let hkl = (0..60).map(|i| [i % 4 - 1, (i / 4) % 5 - 2, 1 + i / 20]);
         let hkl = hkl.step_by(satellites.len());
         hkl.flat_map(|hkl| {

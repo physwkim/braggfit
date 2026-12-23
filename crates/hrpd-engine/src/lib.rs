@@ -35,6 +35,7 @@ mod restraints;
 mod rigid;
 mod sampling;
 mod shapes;
+mod shell;
 mod single;
 mod size;
 mod stats;
@@ -88,6 +89,7 @@ pub use refine::{
 pub use restraints::{Covariance, Estimate, Image, Quantity, Restrained, Restraint};
 pub use rigid::{Body, Internal, Link, Placed, Tls};
 pub use shapes::{Asymmetry, Numerical, PeakShape, Split, Symmetric, Triple};
+pub use shell::Shell;
 pub use single::{MagneticLines, Single};
 pub use size::{ExtraSize, HklRule, HklShift, HklShifts, SatelliteSize, Size, SizeShape};
 pub use stats::RFactors;

@@ -123,7 +123,8 @@ fn of_phase(name: &str) -> Group {
 
 fn of_atom(name: &str) -> Group {
     match name {
-        "x" | "y" | "z" | "occ" | "uiso" => Group::Atoms,
+        "x" | "y" | "z" | "occ" | "uiso" | "radius" => Group::Atoms,
+        _ if name.starts_with("shell_") => Group::Atoms,
         _ if numbered(name, "u") => Group::Atoms,
         _ => Group::More,
     }
@@ -140,7 +141,8 @@ fn from_body(experiment: &Experiment, name: &str) -> bool {
     experiment.bodies.iter().any(|body| {
         let given = match rest {
             "x" | "y" | "z" => true,
-            "occ" => false,
+            "occ" | "radius" => false,
+            _ if rest.starts_with("shell_") => false,
             _ => body.tls.is_some(),
         };
         let mut labels = body.atoms.iter().flatten();
@@ -166,7 +168,11 @@ pub fn is_usual(experiment: &Experiment, name: &str) -> bool {
             Axis::Energy => rest == "sigma0",
             Axis::Angle | Axis::Number => rest == "W",
         },
-        (Group::Atoms, _) => !matches!(last, "occ" | "b_overall") && !from_body(experiment, name),
+        (Group::Atoms, _) => {
+            !matches!(last, "occ" | "b_overall" | "radius")
+                && !last.starts_with("shell_")
+                && !from_body(experiment, name)
+        }
         _ => false,
     }
 }

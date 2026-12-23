@@ -187,7 +187,8 @@ fn of_phase(name: &str, axis: Axis) -> Option<&'static str> {
     let wave = of_atom.split_once('_').map_or(of_atom, |(name, _)| name);
     let two = |letter: &str| numbered(of_atom, letter) && of_atom.len() == letter.len() + 2;
     Some(match wave {
-        "x" | "y" | "z" | "occ" => "",
+        "x" | "y" | "z" | "occ" | "shell" => "",
+        "radius" => "angstrom",
         "uiso" => ANGSTROM2,
         "mx" | "my" | "mz" | "ix" | "iy" | "iz" | "size" | "isize" => MOMENT,
         "theta" | "phi" | "chi" | "itheta" | "iphi" => DEGREE,

@@ -74,6 +74,11 @@ pub fn amplitudes(setup: &Setup, phase: &str, s: &[f64]) -> Result<Amplitudes, E
     if own.intensities.is_some() || own.sites().is_empty() {
         return Err(unsupported(format!("{phase} has no atoms that scatter")));
     }
+    if !own.shells.is_empty() {
+        return Err(unsupported(format!(
+            "{phase} has an atom that is a shell, which scatters differently in every direction"
+        )));
+    }
     let mut own = own.clone();
     own.lebail = false;
     let model = PhaseModel::new(&own, setup)?;

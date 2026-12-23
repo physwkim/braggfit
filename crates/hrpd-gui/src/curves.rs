@@ -1,6 +1,6 @@
 //! Scattering curves and scattering lengths of atoms as one line of text.
 
-use hrpd_engine::{FormFactor, ScatteringLength};
+use hrpd_engine::{FormFactor, ScatteringLength, Shell};
 
 use crate::cells::{number, parse_value};
 
@@ -9,6 +9,9 @@ pub const EXAMPLE: &str = "O1: gaussians 3 13.3, 2.3 5.7 + 0.25 is Σ a exp(−b
 
 pub const LENGTH: &str = "O1: 5.803 is a scattering length in fm; Gd1: 6.5 - 13.82i has an \
                           imaginary part, negative where the nucleus absorbs";
+
+pub const SHELL: &str = "C1: 3.55 10 spreads the atom over a sphere of 3.55 Å about its site, with \
+                         harmonics up to order 10; C1: 3.55 spreads it evenly";
 
 pub const ANOMALOUS: &str = "Pb1: -4 8.5 is f′ and f″ in electrons for every emission line; \
                              Pb1: -4 8.5, -3.9 8.4 has a pair for each line";
@@ -93,6 +96,28 @@ pub fn length_text(label: &str, length: ScatteringLength) -> String {
     }
 }
 
+pub fn shell_text(label: &str, shell: &Shell) -> String {
+    format!("{label}: {} {}", number(shell.radius), shell.order)
+}
+
+/// Reads what [`shell_text`] writes, or without the order an even density.
+pub fn parse_shell(text: &str) -> Result<(String, Shell), String> {
+    let form = || format!("“{text}” is not of the form {SHELL}");
+    let (label, numbers) = text.split_once(':').ok_or_else(form)?;
+    let numbers: Vec<&str> = numbers.split_whitespace().collect();
+    let (radius, order) = match numbers[..] {
+        [radius] => (radius, "0"),
+        [radius, order] => (radius, order),
+        _ => return Err(form()),
+    };
+    let radius = parse_value(radius).map_err(|_| form())?;
+    let order = order.parse().map_err(|_| form())?;
+    match label.trim() {
+        "" => Err(form()),
+        label => Ok((label.to_owned(), Shell { radius, order })),
+    }
+}
+
 /// Reads what [`length_text`] writes, with or without spaces.
 pub fn parse_length(text: &str) -> Result<(String, ScatteringLength), String> {
     let form = || format!("“{text}” is not of the form {LENGTH}");
@@ -127,6 +152,20 @@ pub fn parse_length(text: &str) -> Result<(String, ScatteringLength), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shell_is_a_radius_and_an_order() {
+        let (label, shell) = parse_shell("C1: 3.55 10").unwrap();
+        assert_eq!(shell_text(&label, &shell), "C1: 3.55 10");
+        assert_eq!(parse_shell("C1: 3.55").unwrap().1.order, 0);
+        for wrong in ["3.55 10", ": 3.55 10", "C1: 3.55 1.5", "C1: 1 2 3", "C1:"] {
+            assert!(
+                parse_shell(wrong)
+                    .unwrap_err()
+                    .contains("is not of the form")
+            );
+        }
+    }
 
     #[test]
     fn what_is_written_is_read_again() {

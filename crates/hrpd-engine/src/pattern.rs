@@ -2,6 +2,7 @@
 
 mod extracted;
 mod integrated;
+mod shelled;
 
 pub(crate) use extracted::Areas;
 pub use extracted::{Amplitudes, Extracted, amplitudes, esd_of_sum};
@@ -36,6 +37,7 @@ use crate::modulated::{ModulatedModel, Satellite, Waves};
 use crate::reflections::{reflections, smallest_spacing};
 use crate::sampling::{self, Bins, Nodes};
 use crate::shapes::{Analytic, LOCAL, PeakShape, Symmetric};
+use crate::shell::ShellModel;
 use crate::terms::{
     Broadening, Condition, Effect, FixedAngle, Parameter, Peaks as ShapePeaks, Profile,
     PseudoVoigt, Ray, RayKind, Shape, SmallestSpacing, Tails, Term, TermSpec, Terms, Widths,
@@ -115,6 +117,9 @@ enum Slot {
     /// Phase and index in [`MagneticModel::own`]: of a propagation vector, of a moment.
     Wave(usize, usize),
     Moment(usize, usize),
+    /// Phase and index in [`PhaseModel::shell_parameters`]: a radius, a coefficient.
+    Radius(usize, usize),
+    Shell(usize, usize),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -199,6 +204,8 @@ struct PhaseModel {
     set: Vec<usize>,
     warnings: Vec<String>,
     waves: Option<Waves>,
+    /// Never beside `waves` where the intensities are those of the atoms.
+    shells: Vec<ShellModel>,
     /// How far [`Model::apart`] moves each of [`Waves::own`]: not at all what the refinement
     /// keeps, and tied ones as their ties say. Empty where nothing is refined.
     steps: Vec<f64>,
@@ -641,7 +648,7 @@ struct Structure {
     derivatives: Vec<f64>,
     /// By the six U_ij of every site, parameter-major; empty if all sites are isotropic.
     by_tensor: Vec<f64>,
-    /// By [`MagneticModel::own`], parameter-major.
+    /// By [`MagneticModel::own`] or by the shells, parameter-major.
     by_own: Vec<f64>,
 }
 
@@ -782,6 +789,13 @@ impl PhaseModel {
         };
         warnings.extend(adapted(phase)?);
         let waves = waves(phase, setup)?;
+        let shells = ShellModel::all(phase, |xyz| Self::site_rotations(&lattice, xyz))?;
+        if !shells.is_empty() && waves.is_some() && !phase.lebail {
+            return Err(unsupported(format!(
+                "{}: an atom that is a shell cannot be in a magnetic or modulated structure",
+                phase.name
+            )));
+        }
         match &waves {
             None => {}
             Some(Waves::Magnetic(magnetic)) => {
@@ -844,6 +858,7 @@ impl PhaseModel {
             set,
             warnings,
             waves,
+            shells,
             hkl: Vec::new(),
             partial: Vec::new(),
             satellites: Vec::new(),
@@ -905,7 +920,8 @@ fn check_given_sites(phase: &Phase) -> Result<(), EngineError> {
     let sites = &phase.structure.sites;
     let given = (phase.anomalous.sites.keys())
         .chain(phase.form_factors.keys())
-        .chain(phase.lengths.keys());
+        .chain(phase.lengths.keys())
+        .chain(phase.shells.keys());
     for label in given {
         if !sites.iter().any(|site| site.site_id == *label) {
             return Err(unsupported(format!(
@@ -1221,6 +1237,13 @@ impl<'a> Model<'a> {
                 };
                 add(format!("{}/{}", phase.name, own.name), slot, own.default);
             }
+            for (i, (name, default)) in model.shell_parameters(phase).into_iter().enumerate() {
+                let slot = match name.ends_with("/radius") {
+                    true => Slot::Radius(p, i),
+                    false => Slot::Shell(p, i),
+                };
+                add(format!("{}/{name}", phase.name), slot, default);
+            }
             phases.push(model);
         }
         if let Some(name) = twice {
@@ -1257,6 +1280,8 @@ impl<'a> Model<'a> {
             | Slot::UIso(p, ..)
             | Slot::UAniso(p, ..)
             | Slot::Moment(p, ..)
+            | Slot::Radius(p, ..)
+            | Slot::Shell(p, ..)
                 if self.phases[p].extracted =>
             {
                 Some(format!("{name} is not a Le Bail parameter"))
@@ -1288,7 +1313,12 @@ impl<'a> Model<'a> {
         let mut structure = self.entries.iter().filter(|(name, entry)| {
             let of_intensities = matches!(
                 entry.slot,
-                Slot::Coordinate(..) | Slot::Occupancy(..) | Slot::UIso(..) | Slot::UAniso(..)
+                Slot::Coordinate(..)
+                    | Slot::Occupancy(..)
+                    | Slot::UIso(..)
+                    | Slot::UAniso(..)
+                    | Slot::Radius(..)
+                    | Slot::Shell(..)
             );
             of_intensities && params[*name].state != State::Fixed
         });
@@ -1328,6 +1358,8 @@ impl<'a> Model<'a> {
                     | Slot::UAniso(..)
                     | Slot::Wave(..)
                     | Slot::Moment(..)
+                    | Slot::Radius(..)
+                    | Slot::Shell(..)
             )
         )
     }
@@ -1430,7 +1462,7 @@ impl<'a> Model<'a> {
                 [asked.min(0.0), f64::INFINITY]
             }
             // PhaseSmith evaluates no negative ones.
-            Some(Slot::Scale(_) | Slot::Occupancy(..)) => [0.0, f64::INFINITY],
+            Some(Slot::Scale(_) | Slot::Occupancy(..) | Slot::Radius(..)) => [0.0, f64::INFINITY],
             _ => [f64::NEG_INFINITY, f64::INFINITY],
         })
     }
@@ -2585,6 +2617,18 @@ impl<'a> Model<'a> {
                     ));
                 }
             }
+            let shells = self.phases[p].shells.iter();
+            for (shell, values) in shells.zip(self.shell_values(p, params)?) {
+                let lowest = shell.lowest(&values);
+                if lowest < -1.0e-9 {
+                    let label = &phase.atoms()[shell.site].site_id;
+                    warnings.push(format!(
+                        "{}/{label}: the density on the shell is negative in places, down to \
+                         {lowest:.3} times the mean, and that is not physical",
+                        phase.name
+                    ));
+                }
+            }
         }
         Ok(warnings)
     }
@@ -2622,6 +2666,13 @@ impl<'a> Model<'a> {
                         let labels: Vec<&str> = sites.map(|site| site.site_id.as_str()).collect();
                         *spec = modulated.refined(spec, &labels, &own);
                     }
+                }
+            }
+            let shells = self.phases[p].shells.iter();
+            for (shell, values) in shells.zip(self.shell_values(p, params)?) {
+                let label = &phase.structure.sites[shell.site].site_id;
+                if let Some(own) = phase.shells.get_mut(label) {
+                    own.radius = values[0];
                 }
             }
             let cell = phase.structure.cell;
@@ -2764,6 +2815,14 @@ impl<'a> Model<'a> {
         let xyz = self.coordinates(p, params)?;
         let occupancy = self.site_values(p, params, "occ")?;
         let displacements = self.displacements(p, params)?;
+        if !phase.shells.is_empty() {
+            let atoms = Atoms {
+                xyz: &xyz,
+                occupancy: &occupancy,
+                displacements: &displacements,
+            };
+            return self.shelled(p, &s, params, &atoms, &scattering, mates_apart);
+        }
         let by_tensor = match displacements
             .iter()
             .any(|u| matches!(u, Displacement::Anisotropic(_)))
@@ -3711,7 +3770,7 @@ impl<'a> Model<'a> {
                         })
                         .sum()
                 }
-                Slot::Wave(_, i) | Slot::Moment(_, i) => {
+                Slot::Wave(_, i) | Slot::Moment(_, i) | Slot::Radius(_, i) | Slot::Shell(_, i) => {
                     own.map_or(0.0, |own| own.by_own[i * count + r])
                 }
                 _ => 0.0,
@@ -3865,7 +3924,9 @@ impl<'a> Model<'a> {
                 Slot::Coordinate(p, ..)
                 | Slot::Occupancy(p, _)
                 | Slot::UIso(p, _)
-                | Slot::UAniso(p, ..) => accumulate(p, &|peak, p, r| {
+                | Slot::UAniso(p, ..)
+                | Slot::Radius(p, _)
+                | Slot::Shell(p, _) => accumulate(p, &|peak, p, r| {
                     let factor = peaks.scale[p] * peaks.factor[peak].value;
                     let structure = |r: usize| structural(peak, p, r, slot);
                     [factor * answer(peak, r, &structure), 0.0, 0.0]
@@ -4884,7 +4945,7 @@ mod tests {
         }
     }
 
-    fn scattering(mut setup: Setup) -> Setup {
+    pub(super) fn scattering(mut setup: Setup) -> Setup {
         // Far from the real values, so that nothing hides in a small f″.
         setup.phases[0].anomalous = crate::Anomalous {
             table: true,
@@ -5898,7 +5959,7 @@ mod tests {
         });
     }
 
-    fn satellites_have_their_derivatives(setup: &Setup, parameters: usize) {
+    pub(super) fn satellites_have_their_derivatives(setup: &Setup, parameters: usize) {
         let params = initial_parameters(setup).unwrap();
         let model = Model::new(setup).unwrap();
         let model = model.with_reflections(&params).unwrap();
@@ -5935,7 +5996,7 @@ mod tests {
                 Slot::UAniso(_, s, k) => {
                     own.by_tensor[(6 * s + k) * count..(6 * s + k + 1) * count].to_vec()
                 }
-                Slot::Wave(_, i) | Slot::Moment(_, i) => {
+                Slot::Wave(_, i) | Slot::Moment(_, i) | Slot::Radius(_, i) | Slot::Shell(_, i) => {
                     own.by_own[i * count..(i + 1) * count].to_vec()
                 }
                 _ => continue,
@@ -5999,7 +6060,7 @@ mod tests {
     }
 
     /// As large an imaginary part as that of natural gadolinium, on two of the four atoms.
-    fn absorbing(imaginary: [f64; 2]) -> Setup {
+    pub(super) fn absorbing(imaginary: [f64; 2]) -> Setup {
         let mut setup = setup(Sampling::Point);
         setup.radiation = Radiation::Neutron;
         setup.phases[0].anomalous = crate::Anomalous::default();

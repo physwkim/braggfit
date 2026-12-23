@@ -8,7 +8,7 @@ use hrpd_engine::{
     Amount, Anomalous, BackgroundSpec, EngineError, Experiment, FormFactor, Formula, FourierMoment,
     Harmonic, Interpolation, Listed, Listing, Magnetic, MagneticAtom, MagneticFormFactor, Member,
     Modulated, ModulatedAtom, Moments, Period, RadialTerm, Radiation, Sampling, ScatteringLength,
-    State, Status, TermSpec, Weighting,
+    Shell, State, Status, TermSpec, Weighting,
 };
 use hrpd_project::{Command, End, Method, Project, Reply};
 
@@ -115,6 +115,29 @@ fn an_atom_takes_a_given_form_factor_and_that_of_the_table_back() {
         form_factors: BTreeMap::new(),
     };
     project.execute(none).unwrap();
+    assert_eq!(calculated(), before);
+
+    let shells = |shells: &[(&str, f64, usize)]| Command::SetShells {
+        phase: "g".into(),
+        shells: (shells.iter())
+            .map(|&(label, radius, order)| (label.to_owned(), Shell { radius, order }))
+            .collect(),
+    };
+    project.execute(shells(&[("O1", 0.4, 2)])).unwrap();
+    assert_ne!(calculated(), before);
+    let set = Command::Set {
+        name: "g/O1/radius".into(),
+        value: 0.7,
+    };
+    project.execute(set).unwrap();
+    project
+        .execute(shells(&[("O1", 0.4, 2), ("S1", 0.2, 0)]))
+        .unwrap();
+    let snapshot = project.snapshot();
+    assert_eq!(snapshot.params["g/O1/radius"].value, 0.7);
+    let shown = |name| hrpd_project::units::unit(&snapshot.experiment, name);
+    assert_eq!(shown("g/O1/radius"), Some("angstrom"));
+    project.execute(shells(&[])).unwrap();
     assert_eq!(calculated(), before);
 }
 

@@ -1558,6 +1558,8 @@ fn a_phase_restraints_and_bodies_are_those_of_the_project() {
         (json!({ "restraints": ["g: S1 = 1"] }), "not of the form"),
         (json!({ "form_factors": { "O1": { "sum": [] } } }), "O1"),
         (json!({ "form_factors": { "O9": curve_of_one() } }), "O9"),
+        (json!({ "shells": { "O1": { "size": 1.0 } } }), "O1"),
+        (json!({ "shells": { "O9": { "radius": 1.0 } } }), "O9"),
         (
             json!({ "bodies": [{ "name": "b", "along": "O1", "atoms": [], "centre": "Q" }] }),
             "body b",
@@ -3617,6 +3619,17 @@ fn every_command_has_a_tool() {
         json!({
             "pattern": "second", "radiation": "neutron",
             "scattering_lengths": { "O1": [5.0, -2.0] },
+            "shells": { "O1": { "radius": 0.4, "order": 2 } },
+        }),
+    );
+    let shown = client.call("list_models", json!({})).unwrap();
+    let shells = &shown["in_use"][1]["phases"][0]["shells"];
+    assert_eq!(*shells, json!({ "O1": { "radius": 0.4, "order": 2 } }));
+    based(
+        "set_model",
+        json!({
+            "pattern": "second",
+            "shells": {},
             "magnetic": structure_of_one(),
             "corrections": [{ "magnetic_lines": { "phase": 0 } }],
         }),

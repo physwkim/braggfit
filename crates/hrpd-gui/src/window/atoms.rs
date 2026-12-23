@@ -195,6 +195,17 @@ pub fn scattering(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member, phase: &Pha
         of.show(ui, desk, &phase.name, words, &format!("{at}: scattering"));
         anomalous(ui, desk, member, phase, &at);
     }
+    let of = Given {
+        all: &phase.shells,
+        text: curves::shell_text,
+        parse: curves::parse_shell,
+        set: |shells| Command::SetShells {
+            phase: phase.name.clone(),
+            shells,
+        },
+    };
+    let words = ["sphere", "atom on a sphere"];
+    of.show(ui, desk, &phase.name, words, &format!("{at}: sphere"));
 }
 
 fn anomalous(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member, phase: &Phase, at: &str) {

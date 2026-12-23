@@ -18,6 +18,7 @@ use crate::magnetic::Magnetic;
 use crate::modulated::Modulated;
 use crate::neutron::ScatteringLength;
 use crate::restraints::{Covariance, Restrained};
+use crate::shell::Shell;
 use crate::{
     Anomalous, Background, Distribution, EngineError, Formula, Listing, PeakShape, RFactors, Term,
     upstream,
@@ -39,6 +40,8 @@ pub struct Phase {
     pub form_factors: BTreeMap<String, FormFactor>,
     /// Coherent neutron scattering lengths (fm) by site label, in place of the tabulated ones.
     pub lengths: BTreeMap<String, ScatteringLength>,
+    /// By site label, those atoms that are spread over a sphere.
+    pub shells: BTreeMap<String, Shell>,
     /// Parameters U, V, W, X, Y of this phase alone, which add to those of the pattern.
     pub own_widths: bool,
     /// Diameter of the particles, taken as uniform spheres. Given for every phase of a mixture it
@@ -71,6 +74,7 @@ impl Phase {
             anomalous,
             form_factors,
             lengths,
+            shells,
             own_widths,
             particle_um,
             shape,
@@ -92,6 +96,7 @@ impl Phase {
             anomalous,
             form_factors,
             lengths,
+            shells,
             own_widths,
             particle_um,
             shape,
@@ -131,6 +136,7 @@ impl Phase {
             anomalous: Anomalous::default(),
             form_factors: BTreeMap::new(),
             lengths: BTreeMap::new(),
+            shells: BTreeMap::new(),
             own_widths: false,
             particle_um: None,
             shape: None,
@@ -161,12 +167,16 @@ impl Phase {
     pub(crate) fn same_structure(&self, other: &Self) -> bool {
         let magnetic = (&self.magnetic, &other.magnetic);
         let modulated = (&self.modulated, &other.modulated);
+        let (own_shells, other_shells) = (&self.shells, &other.shells);
         let (own, other) = (&self.structure, &other.structure);
         let mut pairs = own.sites.iter().zip(&other.sites);
         own.space_group == other.space_group
             && own.sites.len() == other.sites.len()
             && pairs
                 .all(|(a, b)| (&a.site_id, &a.element_symbol) == (&b.site_id, &b.element_symbol))
+            && (own_shells.iter().map(|(label, shell)| (label, shell.order))).eq(other_shells
+                .iter()
+                .map(|(label, shell)| (label, shell.order)))
             && match magnetic {
                 (Some(own), Some(other)) => own.same_structure(other),
                 _ => true,

@@ -313,7 +313,7 @@ struct Function {
     coefficients: Vec<f64>,
 }
 
-/// All of them with even l up to an order.
+/// All of them with some degrees l.
 #[derive(Clone, Debug)]
 pub(crate) struct Basis {
     frame: Frame,
@@ -328,16 +328,47 @@ pub(crate) struct Component {
 }
 
 impl Basis {
+    /// Even ones up to an order.
     pub fn new(rotations: &[Rotation], cell: [f64; 6], order: usize) -> Self {
+        Self::of(rotations, cell, (0..=order).step_by(2))
+    }
+
+    pub fn of(
+        rotations: &[Rotation],
+        cell: [f64; 6],
+        degrees: impl Iterator<Item = usize>,
+    ) -> Self {
         let frame = Frame::new(rotations);
         let matrices = frame.matrices(rotations, cell);
-        let degrees = (0..=order).step_by(2);
         let functions = degrees.flat_map(|l| symmetrized(l, &matrices)).collect();
         Self { frame, functions }
     }
 
     pub fn labels(&self) -> impl Iterator<Item = &str> {
         self.functions.iter().map(|f| f.label.as_str())
+    }
+
+    /// Of every function.
+    pub fn degrees(&self) -> impl Iterator<Item = usize> {
+        self.functions.iter().map(|f| f.l)
+    }
+
+    /// The lowest value of 1 + Σ c y over the sphere.
+    pub fn lowest(&self, values: &[f64]) -> f64 {
+        // Eight points to the shortest wave.
+        let steps = 4 * self.functions.last().map_or(2, |f| f.l);
+        let odd = self.degrees().any(|l| l % 2 == 1);
+        let mut lowest = f64::INFINITY;
+        for i in 0..=if odd { steps } else { steps / 2 } {
+            let (across, z) = (PI * i as f64 / steps as f64).sin_cos();
+            for j in 0..2 * steps {
+                let (sin, cos) = (PI * j as f64 / steps as f64).sin_cos();
+                let here = self.evaluate([across * cos, across * sin, z], |_, y| y.value);
+                let density = 1.0 + here.iter().zip(values).map(|(y, c)| y * c).sum::<f64>();
+                lowest = lowest.min(density);
+            }
+        }
+        lowest
     }
 
     /// Calls `each` with every function, its degree and its value and gradient.
@@ -505,23 +536,9 @@ impl Harmonics {
     }
 
     fn describe(&self, values: &[f64]) -> Distribution {
-        // Eight points to the shortest wave.
-        let steps = 4 * self.basis.functions.last().map_or(2, |f| f.l);
-        let mut lowest = f64::INFINITY;
-        for i in 0..=steps / 2 {
-            let (across, z) = (PI * i as f64 / steps as f64).sin_cos();
-            for j in 0..2 * steps {
-                let (sin, cos) = (PI * j as f64 / steps as f64).sin_cos();
-                let here = self
-                    .basis
-                    .evaluate([across * cos, across * sin, z], |_, y| y.value);
-                let density = 1.0 + here.iter().zip(values).map(|(y, c)| y * c).sum::<f64>();
-                lowest = lowest.min(density);
-            }
-        }
         Distribution {
             index: 1.0 + values.iter().map(|c| c * c).sum::<f64>(),
-            lowest,
+            lowest: self.basis.lowest(values),
         }
     }
 }

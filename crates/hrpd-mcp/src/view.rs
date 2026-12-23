@@ -229,6 +229,9 @@ pub fn model(snapshot: &Snapshot) -> Value {
             if !phase.lengths.is_empty() {
                 shown["scattering_lengths"] = json!(phase.lengths);
             }
+            if !phase.shells.is_empty() {
+                shown["shells"] = json!(phase.shells);
+            }
             if setup.radiation != Radiation::Neutron {
                 shown["anomalous"] = json!(phase.anomalous);
             }
@@ -360,6 +363,11 @@ pub fn example_form_factors() -> Value {
         "O1": { "gaussians": { "terms": [[3.0, 13.3], [2.3, 5.7]], "constant": 0.25 } },
         "O2": { "table": [[0.0, 8.0], [0.5, 2.3], [1.0, 1.4], [2.0, 0.5]] },
     })
+}
+
+/// An atom spread evenly over a sphere, and one with harmonics of its density.
+pub fn example_shells() -> Value {
+    json!({ "C1": { "radius": 3.55, "order": 0 }, "C2": { "radius": 3.55, "order": 10 } })
 }
 
 /// Both ways to give the scattering length (fm) of an atom.
@@ -979,7 +987,7 @@ pub fn report_text(project: &Project, revision: Option<u64>) -> Result<String, S
 mod tests {
     use std::collections::BTreeMap;
 
-    use hrpd_engine::{FormFactor, PeakShape, ScatteringLength};
+    use hrpd_engine::{FormFactor, PeakShape, ScatteringLength, Shell};
 
     use super::*;
 
@@ -1044,6 +1052,8 @@ mod tests {
         let lengths: BTreeMap<String, ScatteringLength> =
             serde_json::from_value(example_scattering_lengths()).unwrap();
         assert_eq!(json!(lengths), example_scattering_lengths());
+        let shells: BTreeMap<String, Shell> = serde_json::from_value(example_shells()).unwrap();
+        assert_eq!(json!(shells), example_shells());
     }
 
     #[test]

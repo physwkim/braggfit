@@ -40,7 +40,8 @@ use hrpd_engine::{
     EnergyDispersive, EngineError, Experiment, Extracted, FormFactor, Found, Fraction,
     IntensityList, Line, ListFile, Listing, Magnetic, Measured, Member, Modulated, Outcome, Param,
     Params, PeakShape, Phase, RFactors, Radiation, Restrained, Restraint, Sampling,
-    ScatteringLength, Setup, State, Status, TermSpec, Texture, TimeOfFlight, Value, Weighting,
+    ScatteringLength, Setup, Shell, State, Status, TermSpec, Texture, TimeOfFlight, Value,
+    Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern, PatternError};
 use serde::{Deserialize, Serialize};
@@ -455,6 +456,12 @@ pub enum Command {
         pattern: String,
         phase: String,
         lengths: BTreeMap<String, ScatteringLength>,
+    },
+    /// The atoms of a phase that are spread over a sphere, by label, in every pattern that has the
+    /// phase. The radius and coefficients of one that is not as it was start anew.
+    SetShells {
+        phase: String,
+        shells: BTreeMap<String, Shell>,
     },
     /// The magnetic structure of a phase in every neutron pattern that has the phase, or none. The
     /// moments and k of one that is not as it was start with its own numbers.
@@ -1014,6 +1021,7 @@ impl Project {
             | Command::LoadIntensities { .. }
             | Command::SetFormFactors { .. }
             | Command::SetScatteringLengths { .. }
+            | Command::SetShells { .. }
             | Command::SetMagnetic { .. }
             | Command::SetModulated { .. }
             | Command::SetAnomalous { .. }
@@ -1614,6 +1622,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             let common = Arc::clone(&next.experiment);
             renew(&mut next, current, &common)?;
         }
+        Command::SetShells { phase, shells } => set_shells(&mut next, current, phase, shells)?,
         Command::SetScatteringLengths {
             pattern,
             phase,
@@ -2099,6 +2108,35 @@ fn set_modulated(
     if modulated.is_some() {
         keep_states(next, current);
     }
+    Ok(())
+}
+
+fn set_shells(
+    next: &mut Snapshot,
+    current: &Snapshot,
+    name: &str,
+    shells: &BTreeMap<String, Shell>,
+) -> Result<(), EngineError> {
+    let mut known = false;
+    for member in &mut Arc::make_mut(&mut next.experiment).patterns {
+        if let Ok(phase) = phase_mut(&mut member.setup, name) {
+            known = true;
+            // As in `set_magnetic`.
+            (phase.shells).retain(|label, own| shells.get(label) == Some(own));
+        }
+    }
+    if !known {
+        let reason = format!("no phase is named {name}");
+        return Err(EngineError::Unsupported(reason));
+    }
+    let common = Arc::clone(&next.experiment);
+    for member in &mut Arc::make_mut(&mut next.experiment).patterns {
+        if let Ok(phase) = phase_mut(&mut member.setup, name) {
+            phase.shells.clone_from(shells);
+        }
+    }
+    renew(next, current, &common)?;
+    keep_states(next, current);
     Ok(())
 }
 
