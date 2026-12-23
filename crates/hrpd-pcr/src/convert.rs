@@ -1387,11 +1387,12 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
     } else {
         &[0, 2]
     };
-    if !own.contains(&control.jtyp) {
+    // Without a list the flag does nothing: a calculated curve is the same for any value.
+    let is_list = contribution.list.is_some();
+    if is_list && !own.contains(&control.jtyp) {
         let reason = format!("{}: not the radiation of the pattern", control.jtyp);
         log.fatal(line, "Jtyp", reason);
     }
-    let is_list = contribution.list.is_some();
     if is_list {
         // See `list::tables`.
     } else if control.irf != 0 && is_extracted(phase) {

@@ -355,3 +355,13 @@ fn other_kinds_of_pattern_are_refused() {
     let text = with(BANKS, size, &format!("{}1", &size[..size.len() - 1]));
     assert!(unread(&text).contains("Size-Model"));
 }
+
+#[test]
+fn the_radiation_of_a_phase_without_a_list_does_nothing() {
+    let own = "   0   9   -1      0      0\n     0.000  0.000  1.000  1.000";
+    let other = own.replace("-1", " 1");
+    let text = BANKS.replace(own, &other);
+    assert_ne!(text, BANKS);
+    let (as_is, changed) = (project(BANKS), project(&text));
+    assert_eq!(as_is.toml, changed.toml);
+}
