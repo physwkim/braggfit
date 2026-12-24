@@ -106,7 +106,8 @@ fn of_symbol(symbol: &At<String>, group: &MagneticGroup) -> Result<Vec<(usize, E
     let elements = bns::elements(&name).ok_or_else(|| {
         let reason = format!(
             "{name} has no operators in the file and is not a symbol of Belov, Neronova and \
-             Smirnova in the standard setting"
+             Smirnova in the standard setting; for one of Opechowski and Guccione write theirs, \
+             or the operators"
         );
         refuse(symbol.line, reason)
     })?;
