@@ -16,6 +16,7 @@ pub mod correlation;
 mod create;
 mod curves;
 pub mod density;
+pub mod drawing;
 mod folders;
 mod http;
 pub mod landscape;

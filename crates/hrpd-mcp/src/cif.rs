@@ -78,7 +78,7 @@ pub(crate) fn data_name(name: &str) -> String {
 }
 
 /// `Mn` of `mn3+`.
-fn element(text: &str) -> String {
+pub(crate) fn element(text: &str) -> String {
     let letters = text.chars().take_while(char::is_ascii_alphabetic);
     let mut own = letters.collect::<String>().to_ascii_lowercase();
     if let Some(first) = own.get_mut(..1) {

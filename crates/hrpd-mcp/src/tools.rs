@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 use crate::cells::{self, AddCell, CompareCells, Index};
 use crate::correlation::{self, Correlations};
 use crate::density::{self, AskedSection};
+use crate::drawing::{self, Arrows, Look};
 use crate::landscape;
 use crate::magnetic;
 use crate::modulated;
@@ -1083,7 +1084,7 @@ struct Export {
     path: PathBuf,
     /// Of this snapshot instead of the current one; not for a project, which has its history.
     revision: Option<u64>,
-    /// For cif and density, not needed when there is only one, and for reflections, all if left out.
+    /// For cif, density and drawing, not needed when there is only one, and for reflections, all if left out.
     phase: Option<String>,
     /// For cif, xye, curves, simulated, peaks, reflections and density; not needed when there is only one.
     pattern: Option<String>,
@@ -1097,8 +1098,50 @@ struct Export {
     job: Option<u64>,
     /// For valence_map, which needs it: as for the tool of that name.
     valence_map: Option<landscape::Asked>,
+    /// For drawing: what is in it.
+    drawing: Option<AskedDrawing>,
     /// For simulated; with the seed 1 and the points of the data if left out.
     simulation: Option<AskedSimulation>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedDrawing {
+    /// Along a, b and c; those after which the waves repeat, at most 12, if left out.
+    cells: Option<[usize; 3]>,
+    /// The moments, if there are any, if left out.
+    arrows: Option<Arrows>,
+    /// Å for 1 μB, or for a displacement of 1 Å; the longest arrow is 2 Å if left out.
+    length: Option<f64>,
+    /// Bonds to draw; none if left out.
+    bonds: Option<AskedBonds>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedBonds {
+    /// The longest in Å, at most 5.
+    reach: f64,
+    /// Label or element to draw polyhedra around; bonds only if left out.
+    centre: Option<String>,
+    /// Labels or elements that the bonds go to; every neighbour if left out.
+    #[serde(default)]
+    corners: Vec<String>,
+}
+
+impl AskedDrawing {
+    fn read(self) -> Look {
+        Look {
+            cells: self.cells,
+            arrows: self.arrows,
+            length: self.length,
+            bonds: self.bonds.map(|own| Coordination {
+                centre: own.centre,
+                corners: own.corners,
+                reach: own.reach,
+            }),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
@@ -1169,6 +1212,9 @@ enum Kind {
     /// The map that `valence_map` describes, over one cell; the path ends in .ccp4, .map or .mrc, or
     /// in .txt for its minima and ways.
     ValenceMap,
+    /// A phase with its moments for a program that draws it: the path ends in .vesta, in .fst for
+    /// FullProf Studio, or in .mcif for a magnetic CIF of the cells drawn. `drawing` says what is in it.
+    Drawing,
     /// The results of a sequence that has ended, in a table (CSV) with a line for each file, and
     /// with the summary in NAME-sequence.h5 beside it.
     Series,
@@ -1602,6 +1648,9 @@ impl Server {
         if asked.simulation.is_some() && asked.kind != Kind::Simulated {
             return Err("`simulation` is for the kind simulated".into());
         }
+        if asked.drawing.is_some() && asked.kind != Kind::Drawing {
+            return Err("`drawing` is for the kind drawing".into());
+        }
         if asked.job.is_some() != (asked.kind == Kind::Series) {
             return Err("the kind series needs `job`, and no other kind takes it".into());
         }
@@ -1650,6 +1699,18 @@ impl Server {
             let about = [vec![found.title()], found.summary()].concat().join("; ");
             return answer(&json!({ "path": path, "shows": about, "revision": found.revision }));
         }
+        if asked.kind == Kind::Drawing {
+            if asked.pattern.is_some() {
+                return Err("a drawing is of a phase, not of a pattern".into());
+            }
+            let look = asked.drawing.clone().unwrap_or_default().read();
+            let phase = asked.phase.as_deref();
+            let made = drawing::drawing(&project, asked.revision, phase, &look, &asked.path)?;
+            let path = self.folders.write_text(&asked.path, &made.text)?;
+            return answer(
+                &json!({ "path": path, "shows": made.about, "revision": made.revision }),
+            );
+        }
         if asked.kind == Kind::Plot {
             if asked.pattern.is_some() || asked.phase.is_some() || asked.revision.is_some() {
                 return Err("say what is in a picture in `plot`".into());
@@ -1666,9 +1727,12 @@ impl Server {
         let snapshot = shown(&project, asked.revision)?;
         let pattern = asked.pattern.as_deref();
         let text = match asked.kind {
-            Kind::Plot | Kind::Project | Kind::Density | Kind::ValenceMap | Kind::Series => {
-                unreachable!("handled above")
-            }
+            Kind::Plot
+            | Kind::Project
+            | Kind::Density
+            | Kind::ValenceMap
+            | Kind::Drawing
+            | Kind::Series => unreachable!("handled above"),
             Kind::Cif => structure(&snapshot, pattern, asked.phase.as_deref())?,
             Kind::Xye => data_text(&snapshot, pattern)?,
             Kind::Curves => curves_text(&project, &snapshot, pattern)?,

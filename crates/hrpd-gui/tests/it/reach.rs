@@ -451,6 +451,13 @@ fn every_command_has_a_widget() {
     reached.insert("polyhedra".into());
     screen.settle();
     screen.picture("polyhedra");
+    let drawn = folder.join("drawn.vesta");
+    screen.pick(&drawn);
+    screen.reach("Export a drawing…");
+    screen.click("Export a drawing…");
+    screen.until("drawing", |_| drawn.exists());
+    let text = std::fs::read_to_string(&drawn).unwrap();
+    assert!(text.contains("\nSBOND\n 1 Pb "), "{text}");
     let table = write("valences.cif", VALENCES);
     screen.pick(&table);
     screen.reach("Table of bond valences…");

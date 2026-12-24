@@ -1960,6 +1960,14 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::Export(Export::Peaks { pattern }) => {
             ask("Export the peaks", new(&format!("-{pattern}-peaks.txt")))
         }
+        Purpose::Export(Export::Drawing { .. }) => Question {
+            kinds: vec![
+                ("VESTA", &["vesta"]),
+                ("FullProf Studio", &["fst"]),
+                ("magnetic CIF", &["mcif"]),
+            ],
+            ..ask("Export a drawing", new("-structure.vesta"))
+        },
         Purpose::Export(Export::Structure { phase, .. }) => {
             ask("Export the structure", new(&format!("-{phase}.cif")))
         }

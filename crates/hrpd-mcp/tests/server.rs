@@ -13,11 +13,12 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use hrpd_engine::{
-    Amount, BackgroundSpec, Body, Experiment, FormFactor, Interpolation, Line, Listed, Listing,
-    MapKind, Member, Parameter, PeakShape, Phase, Quantity, Radiation, Restraint, Sampling, Setup,
-    State, Synthesis, Term, TermSpec, Weighting,
+    Amount, BackgroundSpec, Body, Coordination, Experiment, FormFactor, Interpolation, Line,
+    Listed, Listing, MapKind, Member, Parameter, PeakShape, Phase, Quantity, Radiation, Restraint,
+    Sampling, Setup, State, Synthesis, Term, TermSpec, Weighting,
 };
 use hrpd_io::Pattern;
+use hrpd_mcp::drawing::{Look, drawing};
 use hrpd_mcp::view::{self, Added, Scattering};
 use hrpd_mcp::{Folders, Http, Opened, Server, Source, magnetic};
 use hrpd_project::beside::{Seen, Target};
@@ -2560,6 +2561,51 @@ fn waves_of_one() -> Value {
 
 fn curve_of_one() -> Value {
     json!({ "gaussians": { "terms": [], "constant": 1.0 } })
+}
+
+#[test]
+fn a_drawing_goes_out_with_what_was_asked() {
+    let shared = project(300, 5);
+    let place = Place::new("drawing", Some(shared.clone()));
+    let client = place.client();
+    let bonds = json!({ "reach": 3.0, "centre": "Pb", "corners": ["O"] });
+    let look = Look {
+        cells: Some([2, 1, 1]),
+        length: Some(1.5),
+        bonds: Some(Coordination {
+            centre: Some("Pb".into()),
+            corners: vec!["O".into()],
+            reach: 3.0,
+        }),
+        ..Look::default()
+    };
+    for file in ["a.vesta", "a.fst", "a.mcif"] {
+        let asked = json!({ "kind": "drawing", "path": file, "phase": "g",
+            "drawing": { "cells": [2, 1, 1], "length": 1.5, "bonds": bonds } });
+        let answer = client.call("export", asked).unwrap();
+        let known = drawing(&shared, None, None, &look, Path::new(file)).unwrap();
+        assert_eq!(answer["shows"], known.about);
+        let written = std::fs::read_to_string(place.root.join("project").join(file)).unwrap();
+        assert_eq!(written, known.text);
+    }
+    for (asked, about) in [
+        (json!({ "kind": "drawing", "path": "a.png" }), ".vesta"),
+        (
+            json!({ "kind": "drawing", "path": "a.fst", "pattern": "pattern" }),
+            "of a phase",
+        ),
+        (
+            json!({ "kind": "cif", "path": "a.cif", "drawing": {} }),
+            "kind drawing",
+        ),
+        (
+            json!({ "kind": "drawing", "path": "a.fst", "drawing": { "arrows": "moments" } }),
+            "no magnetic",
+        ),
+    ] {
+        let refused = client.call("export", asked).unwrap_err();
+        assert!(refused.contains(about), "{refused}");
+    }
 }
 
 /// The names of all variants, as serde lists them for `other`, which does not exist.

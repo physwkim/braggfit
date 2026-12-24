@@ -14,6 +14,7 @@ use hrpd_engine::{
 };
 use hrpd_mcp::correlation::Correlations;
 use hrpd_mcp::density::{AskedSection, Cut, Drawn, density};
+use hrpd_mcp::drawing::{Look, drawing};
 use hrpd_mcp::plot::{Format, Plot, picture};
 use hrpd_mcp::reflections::{file_text, reflections};
 use hrpd_mcp::simulate::simulated;
@@ -153,6 +154,11 @@ pub enum Export {
     Structure {
         pattern: String,
         phase: String,
+    },
+    /// For a program that draws structures, by the name of the file.
+    Drawing {
+        phase: Option<String>,
+        look: Look,
     },
     /// PNG or SVG, by the name of the file.
     Plot(Plot),
@@ -1247,6 +1253,9 @@ impl Worker {
                 simulated(&self.project, None, Some(pattern), *simulation).map(|found| found.text())
             }
             Export::Peaks { pattern } => hrpd_mcp::peaks::text(&snapshot, Some(pattern)),
+            Export::Drawing { phase, look } => {
+                drawing(&self.project, None, phase.as_deref(), look, path).map(|made| made.text)
+            }
             Export::Structure { pattern, phase } => {
                 view::structure(&snapshot, Some(pattern), Some(phase))
             }
