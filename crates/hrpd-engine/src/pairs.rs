@@ -2,7 +2,10 @@
 //! Billinge, J. Appl. Cryst. 32 (1999) 572, with the envelope of a sphere of Farrow & Billinge,
 //! Acta Cryst. A65 (2009) 232.
 
+use crate::pattern::execution;
 use std::f64::consts::PI;
+use std::ops::Range;
+use std::sync::Mutex;
 
 #[path = "pairs/edge.rs"]
 mod edge;
@@ -18,6 +21,10 @@ const LEAST: f64 = 0.01;
 /// Beyond the last distance the curve fades to 0 over this many waves of Qmax, as its end would
 /// otherwise ripple back through the cut-off. [`edge`] adds what this takes from it.
 const FADE: f64 = 40.0;
+/// Points of the curve that one thread sums at a time.
+const TILE: usize = 128;
+/// About as many peaks are held at once.
+const HELD: f64 = 32768.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Thermal {
@@ -223,6 +230,7 @@ struct Pairs<'a> {
 }
 
 /// The peak of a pair.
+#[derive(Clone, Copy)]
 struct Peak {
     distance: f64,
     /// Without the normalization by the composition.
@@ -233,45 +241,123 @@ struct Peak {
 /// By column, the slopes of area, distance and mean square width of a peak.
 type Slopes = Vec<(usize, [f64; 3])>;
 
+/// A peak on the points of the curve.
+struct Placed {
+    peak: Peak,
+    points: Range<usize>,
+    /// In [`Found::slopes`].
+    slopes: Range<usize>,
+}
+
+/// The peaks between two atoms of the cell and their images.
+#[derive(Default)]
+struct Found {
+    peaks: Vec<Placed>,
+    slopes: Slopes,
+}
+
+impl Found {
+    /// Adds the peaks to the points from `first` on, which `sums` has one column after another:
+    /// the curve, then its slopes.
+    fn add(&self, step: f64, first: usize, sums: &mut [f64]) {
+        let (mut u, mut gauss) = ([0.0; TILE], [0.0; TILE]);
+        for Placed {
+            peak,
+            points,
+            slopes,
+        } in &self.peaks
+        {
+            let from = points.start.max(first);
+            let to = points.end.min(first + TILE);
+            if from >= to {
+                continue;
+            }
+            let Peak {
+                distance,
+                area,
+                square,
+            } = *peak;
+            let here = from - first..to - first;
+            let (u, gauss) = (&mut u[here.clone()], &mut gauss[here.clone()]);
+            let norm = 1.0 / (distance * (2.0 * PI * square).sqrt());
+            for (k, (u, gauss)) in (from..to).zip(u.iter_mut().zip(gauss.iter_mut())) {
+                *u = step * k as f64 - distance;
+                *gauss = norm * (-0.5 * *u * *u / square).exp();
+            }
+            for (y, g) in sums[here.clone()].iter_mut().zip(&*gauss) {
+                *y += area * g;
+            }
+            for &(column, [by_area, by_distance, by_square]) in &self.slopes[slopes.clone()] {
+                let still = by_area - area * (by_distance / distance + 0.5 * by_square / square);
+                let first = area * by_distance / square;
+                let second = 0.5 * area * by_square / (square * square);
+                let own = &mut sums[(1 + column) * TILE..][here.clone()];
+                for (y, (u, g)) in own.iter_mut().zip(u.iter().zip(&*gauss)) {
+                    *y += g * (still + u * (first + u * second));
+                }
+            }
+        }
+    }
+}
+
 impl Pairs<'_> {
-    /// Calls `each` for every pair up to `end` apart; `slopes` is empty unless `with_slopes`.
+    /// Calls `each` for the pairs of two atoms and their images up to `end` apart; `slopes` is
+    /// empty unless `with_slopes`.
     fn visit(
         &self,
+        ends: [usize; 2],
         end: f64,
         with_slopes: bool,
         each: &mut dyn FnMut(&Peak, &Slopes),
     ) -> Result<(), String> {
-        let atoms = &self.crystal.atoms;
+        let [one, other] = ends.map(|i| &self.crystal.atoms[i]);
+        let own: Vec<&Change> = (self.changes.iter())
+            .filter(|c| {
+                with_slopes && (c.metric.is_some() || ends.iter().any(|&i| c.atoms[i].is_some()))
+            })
+            .collect();
         let mut slopes = Slopes::new();
-        for (i, one) in atoms.iter().enumerate().filter(|(_, a)| a.equivalents > 0) {
-            for (j, other) in atoms.iter().enumerate() {
-                let own: Vec<&Change> = (self.changes.iter())
-                    .filter(|c| c.metric.is_some() || c.atoms[i].is_some() || c.atoms[j].is_some())
-                    .collect();
-                let between: [f64; 3] = std::array::from_fn(|x| other.xyz[x] - one.xyz[x]);
-                let [xs, ys, zs] = std::array::from_fn(|x| {
-                    let far = end * self.metric.lengths[x];
-                    (-far - between[x]).ceil() as i32..=(far - between[x]).floor() as i32
-                });
-                for x in xs {
-                    for y in ys.clone() {
-                        for z in zs.clone() {
-                            let d = sum(between, [x, y, z].map(f64::from));
-                            let covariant = times(&self.metric.direct, d);
-                            let square = dot(covariant, d);
-                            if square > end * end || square < SHARED * SHARED {
-                                continue;
-                            }
-                            slopes.clear();
-                            let own = if with_slopes { &own[..] } else { &[] };
-                            let peak = self.peak([i, j], d, covariant, own, &mut slopes)?;
-                            each(&peak, &slopes);
-                        }
+        let between: [f64; 3] = std::array::from_fn(|x| other.xyz[x] - one.xyz[x]);
+        let [xs, ys, zs] = std::array::from_fn(|x| {
+            let far = end * self.metric.lengths[x];
+            (-far - between[x]).ceil() as i32..=(far - between[x]).floor() as i32
+        });
+        for x in xs {
+            for y in ys.clone() {
+                for z in zs.clone() {
+                    let d = sum(between, [x, y, z].map(f64::from));
+                    let covariant = times(&self.metric.direct, d);
+                    let square = dot(covariant, d);
+                    if square > end * end || square < SHARED * SHARED {
+                        continue;
                     }
+                    slopes.clear();
+                    let peak = self.peak(ends, d, covariant, &own, &mut slopes)?;
+                    each(&peak, &slopes);
                 }
             }
         }
         Ok(())
+    }
+
+    /// Those of [`Self::visit`] that reach the first `points`, `step` apart from 0 on.
+    fn found(&self, ends: [usize; 2], end: f64, step: f64, points: usize) -> Result<Found, String> {
+        let mut found = Found::default();
+        self.visit(ends, end, true, &mut |peak, by| {
+            let reach = REACH * peak.square.sqrt();
+            let from = ((peak.distance - reach) / step).ceil().max(0.0) as usize;
+            let to = (((peak.distance + reach) / step) as usize + 1).min(points);
+            if from < to {
+                let first = found.slopes.len();
+                found.slopes.extend_from_slice(by);
+                found.peaks.push(Placed {
+                    peak: *peak,
+                    points: from..to,
+                    slopes: first..found.slopes.len(),
+                });
+            }
+        })?;
+        Ok(found)
     }
 
     fn peak(
@@ -436,10 +522,23 @@ pub fn calculate(
     let fade = terms.qmax.map_or(0.0, |q| FADE * 2.0 * PI / q);
     let mut least = f64::INFINITY;
     let mut widest = 0.0_f64;
-    pairs.visit(last + fade, false, &mut |peak, _| {
-        least = least.min(peak.square);
-        widest = widest.max(peak.square);
-    })?;
+    let firsts = (0..atoms.len()).filter(|&i| atoms[i].equivalents > 0);
+    let ends: Vec<[usize; 2]> = firsts
+        .flat_map(|i| (0..atoms.len()).map(move |j| [i, j]))
+        .collect();
+    let squares = execution().map_ordered(ends.len(), 2, |i| {
+        let (mut least, mut widest) = (f64::INFINITY, 0.0_f64);
+        pairs.visit(ends[i], last + fade, false, &mut |peak, _| {
+            least = least.min(peak.square);
+            widest = widest.max(peak.square);
+        })?;
+        Ok::<_, String>([least, widest])
+    });
+    for own in squares {
+        let own = own?;
+        least = least.min(own[0]);
+        widest = widest.max(own[1]);
+    }
     let mut step = (last / 100.0).min(least.sqrt() / FINE[0]);
     if let Some(q) = terms.qmax {
         step = step.min(PI / q / FINE[1]);
@@ -450,39 +549,33 @@ pub fn calculate(
     let points = ((flat + fade) / step).ceil() as usize + 1;
     let end = step * points as f64;
 
-    let mut curve = vec![0.0; points];
-    let mut slopes = vec![vec![0.0; points]; wanted.len()];
-    pairs.visit(end + REACH * widest.sqrt(), true, &mut |peak, by| {
-        let Peak {
-            distance,
-            area,
-            square,
-        } = *peak;
-        let reach = REACH * square.sqrt();
-        let from = ((distance - reach) / step).ceil().max(0.0) as usize;
-        let to = (((distance + reach) / step) as usize + 1).min(points);
-        let Some(near) = curve.get_mut(from..to) else {
-            return;
-        };
-        let norm = 1.0 / (distance * (2.0 * PI * square).sqrt());
-        let gauss: Vec<[f64; 2]> = (from..to)
-            .map(|k| {
-                let u = step * k as f64 - distance;
-                [u, norm * (-0.5 * u * u / square).exp()]
-            })
-            .collect();
-        for (y, [_, g]) in near.iter_mut().zip(&gauss) {
-            *y += area * g;
-        }
-        for &(column, [by_area, by_distance, by_square]) in by {
-            let still = by_area - area * (by_distance / distance + 0.5 * by_square / square);
-            let first = area * by_distance / square;
-            let second = 0.5 * area * by_square / (square * square);
-            for (y, [u, g]) in slopes[column][from..to].iter_mut().zip(&gauss) {
-                *y += g * (still + u * (first + u * second));
+    // Every point takes the peaks in the order of the atoms, whatever the number of threads.
+    let far = end + REACH * widest.sqrt();
+    let each = 4.0 / 3.0 * PI * far.powi(3) / pairs.metric.volume;
+    let together = ((HELD / each) as usize).max(execution().threads());
+    let tiles: Vec<Mutex<Vec<f64>>> = (0..points.div_ceil(TILE))
+        .map(|_| Mutex::new(vec![0.0; (1 + wanted.len()) * TILE]))
+        .collect();
+    for ends in ends.chunks(together) {
+        let found =
+            execution().map_ordered(ends.len(), 2, |i| pairs.found(ends[i], far, step, points));
+        let found = found.into_iter().collect::<Result<Vec<Found>, _>>()?;
+        execution().map_ordered(tiles.len(), 2, |i| {
+            let mut sums = tiles[i].lock().expect("no thread panicked");
+            for own in &found {
+                own.add(step, i * TILE, &mut sums);
             }
-        }
-    })?;
+        });
+    }
+    let tiles: Vec<Vec<f64>> = (tiles.into_iter())
+        .map(|own| own.into_inner().expect("no thread panicked"))
+        .collect();
+    let mut columns = (0..=wanted.len()).map(|column| {
+        let own = tiles.iter().flat_map(|sums| &sums[column * TILE..][..TILE]);
+        own.copied().take(points).collect::<Vec<f64>>()
+    });
+    let mut curve = columns.next().expect("the curve comes first");
+    let mut slopes: Vec<Vec<f64>> = columns.collect();
 
     // Σ is divided by N <b>², and what a homogeneous crystal has is taken away.
     let by_composition = count / (mean * mean);
@@ -542,11 +635,16 @@ pub fn calculate(
     for (k, (y, [envelope, ..])) in curve.iter_mut().zip(&envelopes).enumerate() {
         *y = envelope * (by_composition * *y - 4.0 * PI * step * k as f64 * density);
     }
-    let mut columns: Vec<&mut Vec<f64>> = std::iter::once(&mut curve).chain(&mut slopes).collect();
-    if let Some(q) = terms.qmax {
-        cut(&mut columns, q * step);
-    }
-    let mut taken: Vec<Vec<f64>> = columns.into_iter().map(|own| at(own, step, r)).collect();
+    let columns: Vec<Vec<f64>> = std::iter::once(curve).chain(slopes).collect();
+    let cut = terms.qmax.map(|q| Cut::new(points, q * step));
+    let taken = execution().map_ordered(columns.len().div_ceil(2), 2, |i| {
+        let mut two: Vec<Vec<f64>> = columns.iter().skip(2 * i).take(2).cloned().collect();
+        if let Some(cut) = &cut {
+            cut.apply(&mut two);
+        }
+        two.iter().map(|own| at(own, step, r)).collect::<Vec<_>>()
+    });
+    let mut taken: Vec<Vec<f64>> = taken.into_iter().flatten().collect();
     if let Some(q) = terms.qmax {
         let norm = edge::Norm {
             value: by_composition,
@@ -659,27 +757,37 @@ fn at(curve: &[f64], step: f64, r: &[f64]) -> Vec<f64> {
     r.iter().map(one).collect()
 }
 
-/// Takes out of odd curves the waves above `limit`, in radians by point: the convolution with
-/// sin(limit n) / (π n).
-fn cut(curves: &mut [&mut Vec<f64>], limit: f64) {
-    let points = curves[0].len();
-    let size = (3 * points).next_power_of_two();
-    let wrapped = |k: usize| if k <= size / 2 { k } else { size - k };
-    let mut kernel: Vec<[f64; 2]> = (0..size)
-        .map(|k| match wrapped(k) {
-            0 => [limit / PI, 0.0],
-            n => [(limit * n as f64).sin() / (PI * n as f64), 0.0],
-        })
-        .collect();
-    let waves: Vec<[f64; 2]> = (0..size / 2)
-        .map(|k| {
-            let (sin, cos) = (2.0 * PI * k as f64 / size as f64).sin_cos();
-            [cos, -sin]
-        })
-        .collect();
-    fourier(&mut kernel, &waves);
-    // The kernel is even, so that its transform is real, and two curves go as one complex.
-    for two in curves.chunks_mut(2) {
+/// Takes out of odd curves the waves above a limit: the convolution with sin(limit n) / (π n).
+struct Cut {
+    /// Transformed.
+    kernel: Vec<[f64; 2]>,
+    waves: Vec<[f64; 2]>,
+}
+
+impl Cut {
+    /// For curves of so many points; the limit is in radians by point.
+    fn new(points: usize, limit: f64) -> Self {
+        let size = (3 * points).next_power_of_two();
+        let wrapped = |k: usize| if k <= size / 2 { k } else { size - k };
+        let mut kernel: Vec<[f64; 2]> = (0..size)
+            .map(|k| match wrapped(k) {
+                0 => [limit / PI, 0.0],
+                n => [(limit * n as f64).sin() / (PI * n as f64), 0.0],
+            })
+            .collect();
+        let waves: Vec<[f64; 2]> = (0..size / 2)
+            .map(|k| {
+                let (sin, cos) = (2.0 * PI * k as f64 / size as f64).sin_cos();
+                [cos, -sin]
+            })
+            .collect();
+        fourier(&mut kernel, &waves);
+        Self { kernel, waves }
+    }
+
+    /// The kernel is even, so that its transform is real, and two curves go as one complex.
+    fn apply(&self, two: &mut [Vec<f64>]) {
+        let size = self.kernel.len();
         let mut both = vec![[0.0; 2]; size];
         for (part, curve) in two.iter().enumerate() {
             for (k, y) in curve.iter().enumerate().skip(1) {
@@ -687,12 +795,12 @@ fn cut(curves: &mut [&mut Vec<f64>], limit: f64) {
                 both[size - k][part] = -y;
             }
         }
-        fourier(&mut both, &waves);
-        for (value, [by, _]) in both.iter_mut().zip(&kernel) {
+        fourier(&mut both, &self.waves);
+        for (value, [by, _]) in both.iter_mut().zip(&self.kernel) {
             // The conjugate, whose transform is the conjugate of the inverse one.
             *value = [value[0] * by, -value[1] * by];
         }
-        fourier(&mut both, &waves);
+        fourier(&mut both, &self.waves);
         for (part, curve) in two.iter_mut().enumerate() {
             let sign = if part == 0 { 1.0 } else { -1.0 };
             for (y, value) in curve.iter_mut().zip(&both) {
