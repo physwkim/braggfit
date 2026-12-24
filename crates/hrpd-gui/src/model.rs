@@ -1,8 +1,8 @@
 //! Parts of the model as JSON, and the commands that put changed ones in their place.
 
 use hrpd_engine::{
-    Body, Found, Held, Line, ListKind, Member, Overlap, PeakShape, Quantity, TermSpec, Tie, Tls,
-    Weighting,
+    Body, Found, Held, Line, ListKind, Member, Overlap, PeakShape, Quantity, State, Symmetric,
+    TermSpec, Tie, Tls, Weighting,
 };
 use hrpd_mcp::view::{self, Axis, Centre, Form, Gathered};
 use hrpd_project::{Command, Snapshot};
@@ -62,6 +62,56 @@ pub fn set_shape(member: &Member, phase: Option<&str>, shape: Value) -> Commands
         phase: phase.map(str::to_owned),
         shape,
     }])
+}
+
+/// `example` with the numbers of its instrument taken from the widths that the pattern has now,
+/// which a standard was refined with. None where the present shape is no instrument to `example`.
+pub fn with_present_instrument(
+    example: &Value,
+    snapshot: &Snapshot,
+    member: &Member,
+) -> Option<Value> {
+    let widths = width_names(snapshot, member);
+    let value = |name: &String| snapshot.params.get(name).map_or(0.0, |param| param.value);
+    let [u, v, w, x, y] = widths.each_ref().map(value);
+    let instrument = match (&member.setup.shape, example["name"].as_str()?) {
+        (
+            None | Some(PeakShape::Symmetric(Symmetric::ThompsonCoxHastings, None)),
+            "split_pseudo_voigt",
+        ) => json!({ "U": u, "V": v, "W": w, "X": x, "Y": y }),
+        (Some(PeakShape::Split(split)), "thompson_cox_hastings") => {
+            let side = |[u, v, w]: [f64; 3], [eta, slope]: [f64; 2]| json!({ "U": u, "V": v, "W": w, "eta": eta, "eta_slope": slope });
+            let [more_u, more_v, more_w] = split.wider;
+            json!({
+                "left": side([u, v, w], split.eta),
+                "right": side([u + more_u, v + more_v, w + more_w], split.eta_right),
+            })
+        }
+        _ => return None,
+    };
+    let mut example = example.clone();
+    *example.get_mut("instrument")? = instrument;
+    Some(example)
+}
+
+fn width_names(snapshot: &Snapshot, member: &Member) -> [String; 5] {
+    let owner = match snapshot.experiment.patterns.len() {
+        1 => "pattern",
+        _ => &member.name,
+    };
+    ["U", "V", "W", "X", "Y"].map(|name| format!("{owner}/{name}"))
+}
+
+/// What of the widths is left to the sample once an instrument has them: a tenth of the Gaussian
+/// width to begin with. Tied ones follow what they are tied to.
+pub fn narrow_sample(snapshot: &Snapshot, member: &Member) -> Vec<Command> {
+    let names = width_names(snapshot, member).into_iter().enumerate();
+    let sets = names.filter_map(|(index, name)| {
+        let param = snapshot.params.get(&name)?;
+        let value = if index == 2 { 0.01 * param.value } else { 0.0 };
+        (!matches!(param.state, State::Tied(_))).then_some(Command::Set { name, value })
+    });
+    sets.collect()
 }
 
 pub fn shape_name(shape: &Value) -> String {

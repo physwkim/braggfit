@@ -20,7 +20,7 @@ use serde_json::json;
 use crate::common::{
     Client, anonymous, by_command_line, filled, folder, input, project, save, setup, until,
 };
-use crate::reach::{changes, enters};
+use crate::reach::{changes, chooses, enters};
 use crate::screen::{SIZES, Screen, card};
 
 fn open(input: &Path) -> Screen {
@@ -2434,4 +2434,48 @@ fn a_tied_value_is_that_of_its_formula_at_once() {
     enters(&mut screen, "g/scale value", "3");
     let params = &screen.session().view().snapshot.params;
     assert_eq!(params["pattern/background/1"].value, 6.0);
+}
+
+#[test]
+fn the_refined_widths_become_the_instrument_under_the_sample() {
+    let folder = folder("folded");
+    let path = folder.join("standard.json");
+    let standard = project(600);
+    let widths = [
+        ("U", 0.004),
+        ("V", -0.002),
+        ("W", 0.003),
+        ("X", 0.02),
+        ("Y", 0.03),
+    ];
+    for (name, value) in widths {
+        let name = format!("pattern/{name}");
+        standard.execute(Command::Set { name, value }).unwrap();
+    }
+    save(&standard, &path);
+    let mut screen = open(&path);
+    let shape = |s: &Screen| {
+        json!(
+            s.session().view().snapshot.experiment.patterns[0]
+                .setup
+                .shape
+        )
+    };
+    let width = |s: &Screen, name: &str| {
+        s.session().view().snapshot.params[&format!("pattern/{name}")].value
+    };
+    screen.click("6 Widths");
+    let folded = "split pseudo voigt, with an instrument";
+    chooses(&mut screen, "shape pattern: shape", folded);
+    let instrument = json!({ "U": 0.004, "V": -0.002, "W": 0.003, "X": 0.02, "Y": 0.03 });
+    assert_eq!(shape(&screen)["instrument"], instrument);
+    assert_eq!(
+        ["U", "W", "Y"].map(|name| width(&screen, name)),
+        [0.0, 0.003 * 0.01, 0.0]
+    );
+    assert!(screen.sees("widths of the sample alone"));
+    screen.settle();
+    screen.picture("folded");
+    changes(&mut screen, "the standard again", |s| s.click("Undo"));
+    assert_eq!((shape(&screen), width(&screen, "Y")), (json!(null), 0.03));
 }

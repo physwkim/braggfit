@@ -1021,6 +1021,14 @@ impl Model {
             Some(_) => "that of the pattern",
             None => "default",
         };
+        let snapshot = Arc::clone(&desk.view.snapshot);
+        let mut measured = vec![false; examples.len()];
+        for (example, measured) in examples.iter_mut().zip(&mut measured) {
+            if let Some(own) = model::with_present_instrument(example, &snapshot, member) {
+                (*example, *measured) = (own, true);
+            }
+        }
+        let folded = |shape: &Value| shape["instrument"].is_object();
         let words = examples.iter().map(model::shape_name);
         let words: Vec<String> = std::iter::once(absent.to_owned()).chain(words).collect();
         let now = match own {
@@ -1028,12 +1036,31 @@ impl Model {
             None => absent.to_owned(),
         };
         desk.choice(ui, &key, "shape", &now, &words, |index| {
-            set(match index {
-                0 => Value::Null,
-                _ => examples[index - 1].clone(),
-            })
+            if index == 0 {
+                return set(Value::Null);
+            }
+            let next = &examples[index - 1];
+            let mut commands = set(next.clone())?;
+            if phase.is_none() && measured[index - 1] {
+                commands.extend(model::narrow_sample(&snapshot, member));
+            }
+            Ok(commands)
         });
         if own.is_some() {
+            if folded(&shape) {
+                let words = match (phase, json!(member.setup.shape)["instrument"].is_object()) {
+                    (Some(_), false) => {
+                        "The instrument below is folded in for this phase alone, and the parameters \
+                         U to Y of the pattern count as its sample. Give the pattern the same \
+                         instrument if other phases are in it"
+                    }
+                    _ => {
+                        "The instrument below stays as it is. The parameters U to Y of the pattern \
+                         are the widths of the sample alone"
+                    }
+                };
+                ui.label(colored(words, desk.colors.muted));
+            }
             desk.form(ui, &key, &shape, &[], set);
             desk.json(ui, &key, &shape, set);
         }
