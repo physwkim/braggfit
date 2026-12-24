@@ -342,6 +342,7 @@ fn the_tools_are_those_of_the_design() {
             "new_project",
             "open_project",
             "other_lines",
+            "place_magnetic_group",
             "plot",
             "plot_series",
             "point_at",
@@ -2457,6 +2458,7 @@ fn every_tool_answers_for_a_pattern_without_a_phase() {
     for (tool, arguments) in [
         ("export", json!({ "kind": "cif", "path": "bare.cif" })),
         ("representations", json!({ "k": [0, 0, 0], "atom": "A" })),
+        ("place_magnetic_group", json!({ "group": "Pn'ma'" })),
         ("search", json!({ "base_revision": base })),
         (
             "set_model",
@@ -5694,6 +5696,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         "list_snapshots",
         "magnetic_group",
         "other_lines",
+        "place_magnetic_group",
         "plot",
         "point_at",
         "polyhedra",
@@ -6399,6 +6402,7 @@ fn the_tables_of_groups_need_no_project() {
     let asked = json!({ "group": "62.448", "point": [0.5, 0, 0] });
     let found = client.call("magnetic_group", asked).unwrap();
     assert_eq!(found["symbol"], "Pn'ma'");
+    assert_eq!(found["og_symbol"], "Pn'ma'");
     assert_eq!(found["net_moment"], "0, my, 0");
     assert_eq!(found["site"]["moment"], "mx, my, mz");
     let refused = client.call("magnetic_group", json!({ "group": "Pnmb'" }));

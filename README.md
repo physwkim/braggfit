@@ -1091,6 +1091,14 @@ that of a phase. P21' may be P2 with 1' or P2_1', and is refused for the number 
 `magnetic_group`, and the window Tools, Space groups. There the operations of a magnetic group go to a phase whose moments are given
 by atom; a translation with time reversal that the nuclear cell does not have is given by a wave vector instead.
 
+`hrpd magnetic-group "P_c4/mcc" --in project.hrpd --phase name --wave 0,0,0.5` finds where the group can lie in the axes of a phase:
+for each place that is not a domain of another one the axes and the origin, the operations for the phase, and the moment that each
+atom may have. The wave vector is that of the phase if left out, and has to be 0 or half a vector of the reciprocal lattice. An AI
+client has `place_magnetic_group`, and the window the button Places in, with Use place for a phase whose moments are given by atom: its moments
+keep their sizes and turn to where the group lets them be.
+A group of types I to III has the same symbol after Opechowski and Guccione as in the BNS tables; for type IV the number stands
+alone.
+
 `hrpd search` looks for the positions of the atoms of one phase by simulated annealing. It knows the cell, the space
 group and what the CIF says about element, occupancy and displacement of every site; coordinates in the CIF do not
 count, except that an atom on a special position stays on it. The stages of the input come first, as Le Bail fits, and

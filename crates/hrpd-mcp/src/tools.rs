@@ -38,6 +38,7 @@ use crate::correlation::{self, Correlations};
 use crate::crystal;
 use crate::density::{self, AskedSection};
 use crate::drawing::{self, Arrows, Look};
+use crate::groups::placed::places;
 use crate::groups::{AskMagneticGroup, FindGroups, find_groups, magnetic_group};
 use crate::landscape;
 use crate::magnetic;
@@ -989,6 +990,17 @@ struct AskedValences {
     table: Option<PathBuf>,
     /// The longest bond in Å, at most 6; 4.5 if left out.
     reach: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PlaceMagneticGroup {
+    /// BNS number, OG number or BNS symbol, as in magnetic_group.
+    group: String,
+    /// Not needed when there is only one.
+    phase: Option<String>,
+    /// Propagation vector in reciprocal lattice units; that of the phase, or 0 0 0, if left out.
+    k: Option<[f64; 3]>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -3694,7 +3706,7 @@ impl Server {
     }
 
     #[tool(
-        description = "One magnetic space group by its BNS number, OG number or BNS symbol: its operations with their elements, as x,-y+1/2,z,-1 with -1 for time reversal, the translations to be added, the space group without regard to time reversal, that of the operations without it, and the net moment that it allows. Of a `point` the site, the moment allowed there by its components along a, b, c, and the moments of the other atoms of the orbit. The setting is that of the BNS tables unless `axes` or `origin` say otherwise, and has to be brought to that of the phase before use. `generators` can go to set_magnetic as the operations of moments that are given by atom, if each is an operation of the space group of the phase: a translation with time reversal that the nuclear cell does not have is given by a wave vector instead.",
+        description = "One magnetic space group by its BNS number, OG number or BNS symbol: its operations with their elements, as x,-y+1/2,z,-1 with -1 for time reversal, the translations to be added, the space group without regard to time reversal, that of the operations without it, and the net moment that it allows. Of a `point` the site, the moment allowed there by its components along a, b, c, and the moments of the other atoms of the orbit. The setting is that of the BNS tables unless `axes` or `origin` say otherwise, and place_magnetic_group brings it to that of a phase. `generators` can go to set_magnetic as the operations of moments that are given by atom, if each is an operation of the space group of the phase: a translation with time reversal that the nuclear cell does not have is given by a wave vector instead.",
         annotations(read_only_hint = true)
     )]
     async fn magnetic_group(
@@ -3703,6 +3715,22 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |_| answer(&magnetic_group(&asked)?.shown()))
             .await
+    }
+
+    #[tool(
+        description = "Where a magnetic space group can lie in the axes of a phase of the project with its wave vector: each place that is not a domain of another one, with the `axes` and the `origin` of the tables in those of the phase, the `operations` that set_magnetic takes as they are together with the wave vector, and the moment that each site may have. A site that the group takes apart has one entry for each part, whose `image` is the operation of an atom of its own in set_magnetic. If the moments of the phase are given by atom, `magnetic` is what set_magnetic takes for the whole structure: one atom for each part that may have a moment, of its size before and turned to where the group lets it be, as a start for the refinement. The wave vector has to be 0 or half a vector of the reciprocal lattice.",
+        annotations(read_only_hint = true)
+    )]
+    async fn place_magnetic_group(
+        &self,
+        Parameters(asked): Parameters<PlaceMagneticGroup>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let snapshot = server.project()?.snapshot();
+            let phase = magnetic::phase(&snapshot, asked.phase.as_deref())?;
+            answer(&places(&asked.group, &phase, asked.k)?.shown())
+        })
+        .await
     }
 
     #[tool(
