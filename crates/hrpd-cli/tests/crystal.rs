@@ -71,3 +71,51 @@ fn a_twin_law_is_printed_as_reduce_takes_it() {
     let refused = run(&["P 21/x"]);
     assert!(!refused.status.success());
 }
+
+#[test]
+fn small_calculations_are_printed() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let cubic = ["--cell", "5 5 5 90 90 90"];
+    let run = |asked: &[&str], cell: &[&str], more: &[&str]| {
+        let done = hrpd(folder, &[&["calculator"], asked, cell, more].concat());
+        let words = String::from_utf8_lossy(&done.stderr).into_owned();
+        assert!(done.status.success(), "{words}");
+        String::from_utf8(done.stdout).unwrap()
+    };
+    let group = ["--group", "F m -3 m", "-1 1 1", "1 0 0"];
+    let said = run(&["planes"], &cubic, &group);
+    assert!(
+        said.contains("2.88675") && said.contains("absent"),
+        "{said}"
+    );
+    let said = run(&["convert", "60"], &[], &["--wavelength", "1.5"]);
+    assert!(said.contains("d       1.500000 Å"), "{said}");
+    let said = run(&["angles"], &cubic, &["(1 1 1)", "[0 0 1]"]);
+    assert!(said.contains("54.7356°"), "{said}");
+    let axes = ["--axes", "-1 0 0; 0 2 0; 0 0 1", "--hkl", "1 1 1"];
+    let said = run(&["transform"], &cubic, &axes);
+    assert!(said.contains("1 1 1  →  -1 2 1") && said.contains("left-handed"));
+    let said = run(&["points"], &cubic, &["0 0 0", "-1/2 0 0"]);
+    assert!(said.contains("2.50000 Å"), "{said}");
+    let more = ["--units", "4", "--wavelength", "1.5406"];
+    let said = run(
+        &["matter", "CeO2"],
+        &["--cell", "5.4113 5.4113 5.4113 90 90 90"],
+        &more,
+    );
+    assert!(said.contains("density  7.21"), "{said}");
+
+    let cif = "data_a\n_cell_length_a 5\n_cell_length_b 5\n_cell_length_c 5\n_cell_angle_alpha 90\n\
+               _cell_angle_beta 90\n_cell_angle_gamma 90\n_space_group_name_Hall 'P 1'\nloop_\n\
+               _atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n\
+               _atom_site_fract_z\nSi Si 0 0 0\n";
+    std::fs::write(folder.join("calc.cif"), cif).unwrap();
+    let said = run(
+        &["factors", "calc.cif"],
+        &["--radiation", "neutron"],
+        &["-1 0 0"],
+    );
+    assert!(said.contains("4.1507") && said.contains("in fm"), "{said}");
+    let refused = hrpd(folder, &["calculator", "factors", "calc.cif"]);
+    assert!(!refused.status.success());
+}

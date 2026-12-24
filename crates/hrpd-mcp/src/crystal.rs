@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use hrpd_crystal::{Reduce, Reduced, reduce};
+use hrpd_crystal::{Calculate, Reduce, Reduced, reduce};
 use hrpd_io::{CrystalData, CrystalFile};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
@@ -17,6 +17,14 @@ pub struct AskedReduction {
     pub how: Reduce,
     /// Writes the merged list here, which load_data takes as intensities in the format columns.
     pub out: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Calculation {
+    pub calculation: Calculate,
+    /// Of the project, where the phase of `factors` differs between the patterns.
+    pub pattern: Option<String>,
 }
 
 pub fn reduction(path: &Path, file: &CrystalFile, how: &Reduce) -> Result<Reduced, String> {

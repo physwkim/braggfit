@@ -558,6 +558,16 @@ of the lengths of both axes. It prints each law once for all that the symmetry o
 angle, the obliquity of a twofold one, and the matrix for `--twin` and `twins`, which take h k l to the indices in the twin.
 An AI client has `twin_laws`, and the window has Tools > Twin laws.
 
+`hrpd calculator` has seven small calculations without a project: `planes` (d, Q, 2θ, multiplicity and absence of reflections),
+`convert` (one of d, 2θ, Q and sin θ/λ to the others, also to another wavelength), `angles` (planes and directions, `"(1 1 1)"
+"[0 0 1]"`), `transform` (cell, indices and coordinates with other axes), `points` (distance, angle, torsion, and with `--group`
+the shortest distance between equivalents), `matter` (density, F(000), absorption, μR and the neutron scattering length density
+of a formula) and `factors` (F of a CIF). `hrpd calculator matter CeO2 --units 4 --cell "5.411 5.411 5.411 90 90 90"
+--wavelength 1.5406` is an example. The X-ray absorption is the photoelectric part, from f″: scattering, which adds more the
+lighter the element and the shorter the wavelength, is not in it. The built-in tables have no neutron absorption;
+`--neutron-absorption` takes it. An AI client has `calculator`, and the window has Tools > Calculator; both also take the
+phases of the project for `factors`.
+
 `columns` may begin with the lines `wavelength 0.8` and, for each propagation vector, `wave 0 0 0.31`; the fourth column
 is then the number of the wave, 0 for a main reflection. A negative domain says that its spot overlaps the
 next line.

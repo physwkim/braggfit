@@ -3,6 +3,7 @@
 
 mod atoms;
 mod beside;
+mod calculate;
 mod create;
 mod crystal;
 pub mod density;
@@ -96,6 +97,7 @@ pub enum Purpose {
     SearchList,
     /// To be merged.
     CrystalData,
+    CalculatorCif,
     Data {
         pattern: String,
         frame: Option<usize>,
@@ -154,6 +156,7 @@ pub enum Side {
     /// The intensities of a single crystal.
     Crystal,
     Twins,
+    Calculator,
     Ai,
     /// What a step does not show until it is used.
     Part(Part),
@@ -184,6 +187,7 @@ fn tools() -> impl Iterator<Item = (Side, &'static str, &'static str)> {
         (Side::Simulate, "Simulated data", "Simulated data"),
         (Side::Crystal, "Single-crystal data", "Single-crystal data"),
         (Side::Twins, "Twin laws", "Twin laws"),
+        (Side::Calculator, "Calculator", "Calculator"),
     ];
     let last = (Side::Ai, "AI client", "AI");
     first.into_iter().chain(parts).chain([last])
@@ -351,6 +355,7 @@ pub struct App {
     simulate: simulate::Simulate,
     reduction: crystal::Reduction,
     twins: crystal::Twins,
+    calculator: calculate::Calculator,
     server: server::Server,
     method: Method,
     /// What the last action came to: whether it failed, and the words.
@@ -447,6 +452,7 @@ impl App {
             simulate: simulate::Simulate::default(),
             reduction: crystal::Reduction::default(),
             twins: crystal::Twins::default(),
+            calculator: calculate::Calculator::default(),
             server: server::Server::default(),
             method: Method::Rietveld,
             notice: None,
@@ -610,6 +616,10 @@ impl App {
             }
             Purpose::CrystalData => {
                 self.reduction.file = Some(path);
+                return;
+            }
+            Purpose::CalculatorCif => {
+                self.calculator.cif = Some(path);
                 return;
             }
             Purpose::SearchList => {
@@ -1666,6 +1676,7 @@ impl App {
             | Side::Simulate
             | Side::Crystal
             | Side::Twins
+            | Side::Calculator
             | Side::Ai
             | Side::Part(_) => tool.map_or("", |(.., text)| text),
         }
@@ -1714,6 +1725,7 @@ impl App {
             }
             Side::Crystal => self.reduction.show(ui, &desk, &mut requests),
             Side::Twins => self.twins.show(ui, &desk, &mut requests),
+            Side::Calculator => self.calculator.show(ui, &desk, &mut requests),
             Side::Ai => self.server.show(ui, &desk, place),
             Side::Part(part) => {
                 let (pattern, model) = (self.plot.pattern, &mut self.model);
@@ -2168,6 +2180,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::Intensities { .. } | Purpose::SearchList | Purpose::CrystalData => {
             ask("Choose the list of intensities", None)
         }
+        Purpose::CalculatorCif => Question {
+            kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
+            ..ask("Choose the structure", None)
+        },
         Purpose::ValenceTable => Question {
             kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
             ..ask("Choose the table of bond valence parameters", None)

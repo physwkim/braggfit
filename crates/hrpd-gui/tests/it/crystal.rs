@@ -36,3 +36,25 @@ fn twin_laws_are_found_from_the_cell() {
     screen.until("the answer", |s| s.sees("pseudo-merohedral"));
     screen.picture("twin-laws");
 }
+
+#[test]
+fn small_calculations_are_made_beside_the_pattern() {
+    let mut screen = Screen::sized("calculator", None, SIZES[0]);
+    screen.tool("Calculator");
+    screen.typed("cell of the calculation", "5 5 5 90 90 90");
+    screen.typed("group of the calculation", "F m -3 m");
+    screen.typed("h k l of the calculation", "1 1 1");
+    screen.settle();
+    screen.click("Calculate");
+    screen.until("d of 1 1 1", |s| s.sees("2.88675"));
+    screen.click("kind of calculation");
+    screen.take("density and absorption");
+    // The cell stays from one calculation to the next.
+    screen.typed("formula of the calculation", "NaCl");
+    screen.typed("units in the cell of the calculation", "4");
+    screen.settle();
+    screen.click("Calculate");
+    // 4 × 58.44 u in 125 Å³
+    screen.until("the density", |s| s.sees("3.10"));
+    screen.picture("calculator");
+}

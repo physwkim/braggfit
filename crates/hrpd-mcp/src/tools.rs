@@ -3163,6 +3163,28 @@ impl Server {
     }
 
     #[tool(
+        description = "Small calculations that need no project, one by `what`: `planes` gives d, Q, 2θ, multiplicity and absence of reflections, by a list or down to d_min; `convert` one of d, 2θ, Q and sin θ/λ to the others, also to another wavelength; `angles` those between planes (h k l) and directions [u v w]; `transform` cell, indices and coordinates with other axes; `points` a distance, an angle or a torsion, and the shortest distance between equivalents; `matter` density, F(000), X-ray absorption, μR and neutron scattering length density of a formula; `factors` the structure factors of a CIF or of a phase of the project in its present state. The tables have no neutron absorption: say so and do not supply it from memory.",
+        annotations(read_only_hint = true)
+    )]
+    async fn calculator(
+        &self,
+        Parameters(asked): Parameters<crystal::Calculation>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let mut calculation = asked.calculation;
+            if let hrpd_crystal::Calculate::Factors { cif: Some(cif), .. } = &mut calculation {
+                *cif = server.folders.input(cif);
+            }
+            let found = hrpd_crystal::calculate(&calculation, |phase| {
+                let snapshot = shown(&server.project()?, None)?;
+                structure(&snapshot, asked.pattern.as_deref(), phase)
+            });
+            answer(&found.map_err(|error| error.to_string())?.shown())
+        })
+        .await
+    }
+
+    #[tool(
         description = "Write a CIF, the data (xye), the calculated curves, simulated data with the noise of counting, the anomalous difference of two patterns, the list of peaks, the plot (PNG or SVG), a text report or the whole project to a file in the project folder or the export folder."
     )]
     async fn export(

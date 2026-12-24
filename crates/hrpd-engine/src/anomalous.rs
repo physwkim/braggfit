@@ -88,6 +88,21 @@ fn between(branch: &[[f64; 3]], energy: f64) -> [[f64; 2]; 2] {
     ]
 }
 
+/// u, of the natural element.
+#[must_use]
+pub fn atomic_mass(element: &str) -> Option<f64> {
+    Element::of(element).map(|own| own.mass)
+}
+
+/// `[f′, f″]` (electrons, f″ positive) of the built-in table at a wavelength (Å) and, when it is too
+/// near for them to be trusted, the absorption edge (Å).
+pub fn anomalous_factors(
+    element: &str,
+    wavelength: f64,
+) -> Result<([f64; 2], Option<f64>), EngineError> {
+    look_up(element, wavelength).map(|(own, edge)| (own, edge.map(|edge| HC / edge)))
+}
+
 /// f′ and f″ and, when it is too near for them to be trusted, the edge (eV).
 fn look_up(species: &str, wavelength: f64) -> Result<([f64; 2], Option<f64>), EngineError> {
     let energy = HC / wavelength;

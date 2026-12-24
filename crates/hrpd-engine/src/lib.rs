@@ -57,7 +57,7 @@ mod tof;
 mod valence;
 
 pub use absorption::{Capillary, LineAbsorption};
-pub use anomalous::Anomalous;
+pub use anomalous::{Anomalous, anomalous_factors, atomic_mass};
 pub use background::{
     Background, BackgroundSpec, Curve, Debye, Interpolation, Measured, Points, fourier_filter,
 };

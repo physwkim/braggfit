@@ -123,6 +123,16 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
                 "datared",
             ],
             Side::Twins => &["twinning", "merohedry", "coincidence lattice", "obliquity"],
+            Side::Calculator => &[
+                "d spacing",
+                "two theta",
+                "angle",
+                "distance",
+                "density",
+                "absorption",
+                "structure factor",
+                "transform",
+            ],
             Side::Simulate => &["poisson", "noise", "calculated pattern"],
             Side::Part(part) => match part {
                 Part::OtherData => &["tof", "time of flight", "energy dispersive", "hkl", "shelx"],
