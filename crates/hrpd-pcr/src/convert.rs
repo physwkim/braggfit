@@ -794,6 +794,10 @@ fn pattern_tables(
                 let value = &key["anomalous = ".len()..];
                 writeln!(of_phases, "anomalous.{name} = {value}").ok()?;
             }
+            for key in keys.extract_if(.., |key| key.starts_with("intensities = ")) {
+                let value = &key["intensities = ".len()..];
+                writeln!(of_phases, "intensities.{name} = {value}").ok()?;
+            }
             if let Some(shape) = shape {
                 writeln!(of_phases, "shapes.{name} = {shape}").ok()?;
             }
@@ -817,6 +821,16 @@ fn pattern_tables(
                 files.push((file, known.text()));
             }
             None => {}
+        }
+        if listed(member.phase).is_some() {
+            match setting.input.intensities.get(&member.number) {
+                Some(text) => files.push((setting.file(&format!("{name}.int")), text.clone())),
+                None => log.fatal(
+                    member.phase.control.line,
+                    "Irf",
+                    "the file of the intensities is missing",
+                ),
+            }
         }
         if !own.is_empty() {
             keys.push(format!("extraction = {{ {} }}", own.join(", ")));
@@ -842,16 +856,6 @@ fn pattern_tables(
                     cell,
                 });
                 files.push((format!("{name}.cif"), converted.cif));
-                if listed(member.phase).is_some() {
-                    match setting.input.intensities.get(&member.number) {
-                        Some(text) => files.push((format!("{name}.int"), text.clone())),
-                        None => log.fatal(
-                            member.phase.control.line,
-                            "Irf",
-                            "the file of the intensities is missing",
-                        ),
-                    }
-                }
             }
         }
     }
@@ -2532,16 +2536,10 @@ fn structure(
                 "constant relative intensities need the value 2",
             );
         }
-        if setting.scope.is_some() {
-            log.fatal(
-                line,
-                "Jbt",
-                "constant relative intensities in several patterns",
-            );
-        }
         writeln!(
             toml,
-            "intensities = {{ path = \"{name}.int\", amount = \"{amount}\" }}"
+            "intensities = {{ path = \"{}\", amount = \"{amount}\" }}",
+            setting.file(&format!("{name}.int"))
         )
         .ok()?;
         intensity = if amount == "area" {
