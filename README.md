@@ -455,6 +455,11 @@ The free ion has g·J for 4f and 5f and 2S for 3d by Hund's rules, with the elem
 form factor is of, or else those in the CIF; without a charge, or for another ion, nothing is compared. The files of a
 sequence do not have these checks.
 
+They also have the net moment of a phase whose moments have the period of the lattice: the sum over the cell in μB with its
+components along a, b and c, for a structure given by its atoms the share of one general position of the magnetic group
+(its asymmetric unit), and the magnetisation in kA/m. The esds take in the correlations and ties of the moments, not the
+occupancies and the cell. A wave with another period leaves nothing over the crystal and is not listed.
+
 Result and `get_result` also have the Bragg R of each phase, the unweighted misfit of its reflection intensities where the
 data of overlapping lines are shared as the model has them; there is none for Le Bail. Beside it stand the same of F, that
 of the magnetic reflections alone and the share of the phase in the observed intensity. "More statistics" in the window and

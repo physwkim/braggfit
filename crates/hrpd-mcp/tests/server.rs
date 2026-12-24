@@ -2964,6 +2964,51 @@ fn a_fit_result_names_what_speaks_against_its_moments() {
 }
 
 #[test]
+fn a_fit_result_has_the_net_moment_of_a_ferromagnet() {
+    let mut setup = project(600, 5).snapshot().experiment.patterns[0]
+        .setup
+        .clone();
+    setup.radiation = Radiation::Neutron;
+    let shared = Project::new(setup).unwrap();
+    let place = Place::new("net-moment", Some(shared.clone()));
+    let client = place.client();
+    std::fs::copy(ions(), place.root.join("project/ions.txt")).unwrap();
+    let atom = json!({
+        "name": "Mn", "site": "Pb1",
+        "form_factor": { "table": "ions.txt", "ion": "MX2" },
+        "moments": [{ "real": [0.0, 0.0, 2.0] }],
+    });
+    let magnetic = json!({
+        "waves": [[0.0, 0.0, 0.0]],
+        "operations": ["-x+1/2,-y,z+1/2,1", "-x,y+1/2,-z+1/2,-1"],
+        "moments": { "atoms": [atom] },
+    });
+    client
+        .call(
+            "set_model",
+            json!({ "base_revision": 0, "magnetic": magnetic }),
+        )
+        .unwrap();
+    let free = json!([{ "name": "g/scale", "refine": true }]);
+    let base = shared.snapshot().revision;
+    let asked = json!({ "base_revision": base, "changes": free });
+    client.call("set_parameters", asked).unwrap();
+    let (job, _) = client.refine(shared.snapshot().revision);
+    let made = shared.snapshot().revision;
+    for which in [json!({ "job": job }), json!({ "revision": made })] {
+        let found = client.call("get_result", which).unwrap();
+        let net = &found["net_moments"][0];
+        assert_eq!(net["phase"], "g", "{found}");
+        assert!(
+            (net["size"].as_f64().unwrap() - 8.0).abs() < 1.0e-6,
+            "{net}"
+        );
+        let own = net["per_asymmetric_unit"].as_f64().unwrap();
+        assert!((own - 2.0).abs() < 1.0e-6, "{net}");
+    }
+}
+
+#[test]
 fn a_fit_result_names_what_speaks_against_moments_in_waves() {
     let mut waves = waves_of_one();
     waves["period"] = json!({ "incommensurate": { "order": 1 } });

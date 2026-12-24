@@ -61,6 +61,7 @@ type Waves = Vec<([f64; 3], FourierMoment)>;
 
 struct Superspace {
     atoms: Vec<FilledWaves>,
+    general: usize,
     wave: [f64; 3],
     /// x₄ at the origin.
     start: f64,
@@ -77,6 +78,7 @@ fn modulated(phase: &Phase) -> Result<Option<Superspace>, String> {
     };
     Ok(Some(Superspace {
         atoms: built.filled(),
+        general: built.general(),
         wave: built.model().wave,
         start,
     }))
@@ -114,7 +116,19 @@ pub fn displacements(phase: &Phase) -> Result<Vec<Arrow>, String> {
 
 /// The moments of all atoms of the cell; none without a magnetic structure.
 pub fn moments(phase: &Phase) -> Result<Vec<Arrow>, String> {
-    if let Some(Superspace { atoms, wave, start }) = modulated(phase)? {
+    Ok(with_multiplicity(phase)?.0)
+}
+
+/// Besides, the multiplicity of the general position of the magnetic group. Basis vectors come
+/// without a group.
+pub(crate) fn with_multiplicity(phase: &Phase) -> Result<(Vec<Arrow>, Option<usize>), String> {
+    if let Some(own) = modulated(phase)? {
+        let Superspace {
+            atoms,
+            general,
+            wave,
+            start,
+        } = own;
         let magnetic = |own: &&FilledWaves| {
             !own.moments.is_empty() || own.mean.iter().any(|component| *component != 0.0)
         };
@@ -132,10 +146,10 @@ pub fn moments(phase: &Phase) -> Result<Vec<Arrow>, String> {
                 waves,
             }
         });
-        return Ok(arrows.collect());
+        return Ok((arrows.collect(), Some(general)));
     }
     let Some(magnetic) = &phase.magnetic else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), None));
     };
     let (model, sites) = match &magnetic.moments {
         Moments::Atoms(atoms) => {
@@ -176,20 +190,21 @@ pub fn moments(phase: &Phase) -> Result<Vec<Arrow>, String> {
             (built.atoms().clone(), sites.collect())
         }
     };
-    let filled = Structure::new(model).map_err(words)?.filled();
-    (filled.into_iter())
-        .map(|own| {
-            let label = &sites[own.atom];
-            let moments = own.moments.iter().map(|moment| FourierMoment {
-                real: moment.real,
-                imaginary: moment.imaginary,
-            });
-            Ok(Arrow {
-                site: label.clone(),
-                position: own.position,
-                occupancy: site(phase, label)?.occupancy,
-                waves: magnetic.waves.iter().copied().zip(moments).collect(),
-            })
+    let built = Structure::new(model).map_err(words)?;
+    let group = matches!(magnetic.moments, Moments::Atoms(_));
+    let arrows = built.filled().into_iter().map(|own| {
+        let label = &sites[own.atom];
+        let moments = own.moments.iter().map(|moment| FourierMoment {
+            real: moment.real,
+            imaginary: moment.imaginary,
+        });
+        Ok(Arrow {
+            site: label.clone(),
+            position: own.position,
+            occupancy: site(phase, label)?.occupancy,
+            waves: magnetic.waves.iter().copied().zip(moments).collect(),
         })
-        .collect()
+    });
+    let arrows = arrows.collect::<Result<_, String>>()?;
+    Ok((arrows, group.then(|| built.general())))
 }

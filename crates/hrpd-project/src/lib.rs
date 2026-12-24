@@ -24,6 +24,7 @@ mod job;
 pub mod magnetic;
 pub mod mirror;
 pub mod moments;
+pub mod net;
 mod nexus;
 pub mod notes;
 pub mod numbers;

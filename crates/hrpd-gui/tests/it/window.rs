@@ -1445,6 +1445,29 @@ fn the_result_names_a_moment_above_that_of_the_ion() {
 }
 
 #[test]
+fn the_result_has_the_net_moment_of_a_ferromagnet() {
+    let mut setup = crate::common::setup(800, 1.0);
+    let moment = [0.0, 0.0, 3.0];
+    let phase = &mut setup.phases[0];
+    let made = hrpd_mcp::magnetic::with_atom(phase, None, [0.0; 3], "Pb1", moment, None);
+    phase.magnetic = Some(made.unwrap());
+    setup.radiation = hrpd_engine::Radiation::Neutron;
+    let path = folder("net-moment").join("p.json");
+    save(&hrpd_project::Project::new(setup).unwrap(), &path);
+    let mut screen = Screen::opened("", &path, SIZES[0]);
+    screen.click("All parameters");
+    screen.click("Refine shown");
+    screen.until("change", |s| {
+        s.session().view().snapshot.params["g/a"].state != hrpd_engine::State::Fixed
+    });
+    screen.click("Refine");
+    screen.drawer("Result");
+    screen.until("net moment", |s| s.sees("Net moment"));
+    screen.settle();
+    screen.picture("net-moment");
+}
+
+#[test]
 fn a_moment_is_given_by_components_or_by_size_and_angles() {
     let mut setup = crate::common::setup(800, 1.0);
     let phase = &mut setup.phases[0];

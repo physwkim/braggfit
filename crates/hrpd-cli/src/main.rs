@@ -636,6 +636,9 @@ fn report(method: Method, project: &Project, outcome: &Outcome) {
             println!("{}: {line}", pattern.name);
         }
     }
+    for net in &judged.net_moments {
+        println!("net moment of {}: {}", net.phase, net.text());
+    }
     for value in &outcome.values {
         let esd = value
             .esd
