@@ -316,6 +316,11 @@ impl Setting<'_> {
         }
     }
 
+    /// Whether the specimen itself has a place for `SySin`, along the beam.
+    fn has_offset_along(&self) -> bool {
+        self.geometry() == Geometry::Capillary || self.specimen().is_through()
+    }
+
     fn line(&self) -> usize {
         self.pattern.control.line
     }
@@ -1306,24 +1311,15 @@ fn optics(
         log.drop(line, "2nd-muR", reason);
     }
     let is_shifted = is_active(shifts.sycos) || is_active(shifts.sysin);
-    let is_through = matches!(
-        specimen,
-        Specimen::Transmission(_) | Specimen::FixedIncidence(_)
-    );
+    let is_through = specimen.is_through();
     let is_across = round || is_through && setting.shifts_about_an_axis;
-    let is_along = round || is_through;
+    let is_along = setting.has_offset_along();
     let offset = is_active(shifts.sycos) && !is_across;
-    let mut depth = is_active(shifts.sysin) && !is_along;
-    if depth && !specimen.is_reflecting() {
-        let reason = "the transparency of a plate in symmetric reflection, with another specimen";
-        log.drop(shifts.sysin.line, "SySin", reason);
-        depth = false;
-    }
     let beside_axis = is_across && is_active(shifts.sycos) || is_along && is_active(shifts.sysin);
     if is_shifted && !is_through && !(setting.is_neutron() && setting.shifts_about_an_axis) {
         shifted(setting, round, rough.is_some() || mu_r > 0.0, log);
     }
-    if options.radius_mm.is_some() || is_shifted {
+    if options.radius_mm.is_some() || offset || beside_axis {
         writeln!(toml, "radius_mm = {radius:?}").ok()?;
         let unit = Unit::scale(-radius * PI / 360.0);
         let name = "pattern/displacement";
@@ -1416,39 +1412,11 @@ fn optics(
                  cylinder here, a polynomial there"
             },
         );
-    } else if specimen.is_reflecting() && (depth || rough.is_some() || textured && !round) {
+    } else if specimen.is_reflecting() && (rough.is_some() || textured && !round) {
         writeln!(toml, "\n[{}]", setting.table("specimen.plate")).ok()?;
     }
     if let Some(rough) = rough {
         constant = roughness(rough, toml, links, log)?;
-    }
-    if depth {
-        let value = shifts.sysin.item.value.get();
-        if value < 0.0 {
-            let mu = 5.0f64.to_degrees() / (radius * -value);
-            writeln!(toml, "mu_per_cm = {mu:?}").ok()?;
-            links.set("pattern/mu", mu);
-            links.refine_alone("pattern/mu", shifts.sysin, mu, log);
-            assumed(log, shifts.sysin.line, "SySin");
-            let reason = "transparency also broadens the peaks here, not only shifts them";
-            log.note(shifts.sysin.line, "SySin", reason);
-            let number = i64::from(shifts.sysin.item.parameter());
-            if let Some(limit) = setting
-                .pcr
-                .limits
-                .iter()
-                .find(|l| i64::from(l.item.parameter) == number)
-            {
-                log.drop(
-                    limit.line,
-                    "limits",
-                    "limits of SySin, whose place an absorption takes",
-                );
-            }
-        } else {
-            let reason = "transparency shifts peaks to lower angles, which needs a negative value";
-            log.drop(shifts.sysin.line, "SySin", reason);
-        }
     }
     Some(intensity * constant)
 }
@@ -1484,7 +1452,8 @@ fn shifted(setting: &Setting, round: bool, is_seen: bool, log: &mut Log) {
     }
 }
 
-/// The shifts that a phase has besides those of its pattern.
+/// The shifts that a phase has besides those of its pattern, with `SySin` of the pattern where the
+/// specimen has none of that form.
 fn own_shifts(
     setting: &Setting,
     contribution: &Contribution,
@@ -1492,29 +1461,39 @@ fn own_shifts(
     links: &mut Links,
     log: &mut Log,
 ) -> &'static str {
-    let &[zero, cosine, sine] = &contribution.shifts[..] else {
-        return "";
-    };
+    let pattern = setting.pattern;
+    let is_by_angle =
+        pattern.flight.is_none() && pattern.energy.is_none() && pattern.list.is_none();
+    let of_all = Some(pattern.shifts.sysin)
+        .filter(|&param| is_by_angle && is_active(param) && !setting.has_offset_along());
     let about_axis = setting.shifts_about_an_axis;
-    let taken = [
-        (zero, "zero"),
-        (
-            cosine,
-            if about_axis {
-                "shift_cos_2theta"
-            } else {
-                "shift_cos_theta"
-            },
-        ),
-        (sine, "shift_sin_2theta"),
-    ];
-    if !taken.iter().any(|&(param, _)| is_active(param)) {
+    let across = if about_axis {
+        "shift_cos_2theta"
+    } else {
+        "shift_cos_theta"
+    };
+    let mut taken = vec![];
+    if let &[zero, cosine, sine] = &contribution.shifts[..]
+        && [zero, cosine, sine].into_iter().any(is_active)
+    {
+        taken.extend([(zero, "zero"), (cosine, across), (sine, "shift_sin_2theta")]);
+    }
+    taken.extend(of_all.map(|param| (param, "shift_sin_2theta")));
+    if taken.is_empty() {
         return "";
     }
-    for (param, own) in taken {
+    for own in ["zero", across, "shift_sin_2theta"] {
         let name = format!("{phase}/{own}");
-        links.set(&name, param.item.value.get());
-        links.refine(&name, param, Unit::scale(1.0), log);
+        let parts: Vec<Param> = (taken.iter())
+            .filter(|(_, other)| *other == own)
+            .map(|(param, _)| *param)
+            .collect();
+        let whole = parts.iter().map(|param| param.item.value.get()).sum();
+        links.set(&name, whole);
+        for param in parts {
+            let unit = Unit::meeting(1.0, param.item.value.get(), whole);
+            links.refine(&name, param, unit, log);
+        }
     }
     if about_axis {
         "own_shift_cos_2theta = true\n"

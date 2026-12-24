@@ -1505,6 +1505,17 @@ fn a_phase_has_shifts_of_its_own() {
     let pcr = read(&text("0", "0.05"));
     assert_eq!(read(&pcr.to_string()), pcr);
 
+    // `SySin` of the pattern moves the peaks of every phase, whatever its sign, and no more.
+    let zero = " 0.0  0.0  0.00000";
+    let whole = |sine: &str| with(&text("0", "0.05"), zero, &format!(" 0.0  0.0  {sine}"));
+    let p = project(&whole("0.10"));
+    near(p.value("Cubic/shift_sin_2theta"), 0.10);
+    near(p.value("Cubic/zero"), 0.0);
+    near(p.value("Hexagonal/shift_sin_2theta"), 0.06);
+    assert!(!p.is_free("Cubic/shift_sin_2theta"));
+    assert!(p.is_free("Hexagonal/shift_sin_2theta"));
+    assert!(!p.has("pattern/mu"));
+
     assert!(project(&text("3", "0.0")).is_free("Hexagonal/shift_sin_2theta"));
     let p = project(&text("3", "0.05"));
     near(p.value("Hexagonal/shift_cos_2theta"), 0.05);
@@ -2934,4 +2945,17 @@ fn a_simulation_does_not_read_the_data() {
     let done = supplied(&text, &input, &Options::default()).ok().unwrap();
     assert!(done.conversion.notes.iter().any(|note| note.item == "Job"));
     assert!(done.file("data.xye").lines().count() > 4000);
+}
+
+#[test]
+fn the_sine_shift_of_a_pattern_is_one_number_of_all_its_phases() {
+    let old = "  0.01200   21.0 -0.03000   31.0  0.00000    0.0";
+    let new = "  0.01200   21.0 -0.03000   31.0 -0.02000  161.0";
+    let p = project(&with(SINGLE, old, new));
+    near(p.value("Cubic/shift_sin_2theta"), -0.02);
+    assert!(p.is_free("Cubic/shift_sin_2theta"));
+    let one = ("Cubic/shift_sin_2theta", 1.0);
+    assert_eq!(p.tie("Hexagonal/shift_sin_2theta"), one);
+    assert!(p.is_free("pattern/displacement"));
+    assert!(p.toml.get("specimen").is_none());
 }
