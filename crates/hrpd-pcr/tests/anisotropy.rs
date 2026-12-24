@@ -235,8 +235,13 @@ fn shifts() {
     let p = toml["parameters"].as_table().unwrap();
     check(p, "shift_200", 0.1);
     check(p, "shift_202", 0.03);
-    let (_, dropped) = sol("0 0 0 -2\n0 0 0\n0 0 1 2 1 0.3 0\n0 0 1 4 2 0.3 0\n");
-    assert!(dropped.contains("several rules"), "{dropped}");
+    let (toml, dropped) = sol("0 0 0 -2\n0 0 0\n0 0 1 2 1 0.3 0\n0 0 1 4 2 0.2 0\n");
+    assert_eq!(dropped, "");
+    let p = toml["parameters"].as_table().unwrap();
+    check(p, "shift_rule1", 0.3);
+    check(p, "shift_rule2", 0.2);
+    let (_, dropped) = sol("0 0 0 -2\n0 0 0\n0 0 1 2 1 0.3 0\n0 0 1 6 3 0.2 0\n");
+    assert!(dropped.contains("two rules for the same"), "{dropped}");
 }
 
 #[test]

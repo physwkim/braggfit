@@ -891,19 +891,26 @@ fn shifts(
                 Ok(rules) => rules.into_iter().flatten().collect::<Vec<_>>(),
                 Err(reason) => return refuse(reason, log),
             };
-            let rule = match &rules[..] {
-                [] => return None,
-                [rule] => rule,
-                // Measured: past a rule with a sum below n₅ it does not look at the others.
-                _ => return refuse("the program does not apply several rules as written", log),
-            };
+            if rules.is_empty() {
+                return None;
+            }
             if let Err(reason) = check_rules(&rules, &crystal.rotations) {
                 return refuse(reason, log);
             }
-            let name = format!("{owner}/shift_rule1");
-            links.set(&name, value(rule.size));
-            links.refine(&name, rule.size, Unit::scale(1.0), log);
-            Some(format!("shifts = [{{ {} }}]", rule.toml()))
+            if rules.len() > 1 {
+                let reason = "each rule holds for its reflections; the program looks at no rule \
+                              behind one whose sum of indices is below its n5";
+                log.note(line, "hkl-dependent shifts", reason);
+            }
+            for (i, rule) in rules.iter().enumerate() {
+                let name = format!("{owner}/shift_rule{}", i + 1);
+                links.set(&name, value(rule.size));
+                links.refine(&name, rule.size, Unit::scale(1.0), log);
+            }
+            let rules: Vec<String> = (rules.iter())
+                .map(|rule| format!("{{ {} }}", rule.toml()))
+                .collect();
+            Some(format!("shifts = [{}]", rules.join(", ")))
         }
         _ => {
             idle(first, SHIFTS, log);
