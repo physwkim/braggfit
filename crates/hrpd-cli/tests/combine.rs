@@ -22,6 +22,9 @@ fn a_difference_of_two_files_is_written_as_data() {
         text,
         "# sample.xye less empty.xye × 0.5\n# x observed sigma\n10 80 5\n11 175 10\n"
     );
+    let refused = hrpd(&[&files[..], &["--out", "less.h5"]].concat());
+    let told = String::from_utf8(refused.stderr).unwrap();
+    assert!(told.contains("no wavelength"), "{told}");
     let refused = hrpd(&["combine", "difference", "less.xye", "--out", "a.xye"]);
     assert!(!refused.status.success());
 }

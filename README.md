@@ -983,7 +983,10 @@ picture alone. An AI client has `plot_series`, which also writes PNG and SVG.
 
 "Combine" below it writes the sum, the mean or the difference (the first less the second) of these patterns as a new data file,
 each multiplied by a factor first if you give them. `hrpd combine difference sample.xye can.xye --factors 1,0.8 --out less.xye`
-and the tool `combine_patterns` do the same. Uncertainties are carried along; a file without them is taken as counts. Combine only
+and the tool `combine_patterns` do the same. Uncertainties are carried along; a file without them is taken as counts. A new file
+named `.h5` is an NXazint1d file: it keeps the wavelength, the corrections and values such as the temperature that the NXazint1d
+files have (of a sum or mean the mean value, of a difference that of the first), and leaves out what they do not agree on, with a
+note. Any other name gives text (`.xye`), which holds the points alone. Combine only
 what was measured alike: a measured background is better refined with a factor of its own than taken off.
 
 Accepted does not mean that the model still fits: a refinement also converges on a phase that has changed. An accepted file

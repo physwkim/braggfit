@@ -3048,7 +3048,7 @@ impl Server {
     }
 
     #[tool(
-        description = "The sum, the mean or the difference (the first less the second) of the patterns of data files or of the frames of an NXazint1d file, written to a new data file (xye) in the project folder or the export folder, for new_project or load_data. Uncertainties are carried along; a file without them is taken as counts, and one that was normalised leaves the result without. Patterns with other points are brought to those of the first. The files themselves are not changed, and the project is not needed.",
+        description = "The sum, the mean or the difference (the first less the second) of the patterns of data files or of the frames of an NXazint1d file, written to a new data file in the project folder or the export folder, for new_project or load_data. Uncertainties are carried along; a file without them is taken as counts, and one that was normalised leaves the result without. A name that ends in .h5 gives an NXazint1d file, which keeps the wavelength, the corrections and values such as the temperature (the mean of those of the patterns; of a difference those of the first) of NXazint1d files; any other name gives text (xye), which does not. Patterns with other points are brought to those of the first. The files themselves are not changed, and the project is not needed.",
         annotations(destructive_hint = false)
     )]
     async fn combine_patterns(
@@ -3058,7 +3058,8 @@ impl Server {
         self.run(move |server| {
             let files = asked.files.iter().map(|file| server.folders.input(file));
             let made = asked.combination(files.collect())?.run()?;
-            let path = server.folders.write_text(&asked.path, &made.text())?;
+            let write = |path: &Path| made.write(path);
+            let (path, ()) = server.folders.write(&asked.path, write)?;
             let places = &made.pattern.two_theta;
             answer(&json!({
                 "path": path,

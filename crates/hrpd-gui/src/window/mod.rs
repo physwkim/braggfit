@@ -48,6 +48,7 @@ use hrpd_mcp::Reader;
 use hrpd_mcp::view::{Axis, Grade, counted};
 use hrpd_project::background;
 use hrpd_project::beside::{Pointed, Seen, Target};
+use hrpd_project::combine::Combination;
 use hrpd_project::control::{self, Beside, Geometry, Options, Questions};
 use hrpd_project::groups::Group;
 use hrpd_project::{Command, Kind, Method, Snapshot};
@@ -84,6 +85,8 @@ pub enum Purpose {
     Open,
     SaveAs,
     Export(Export),
+    /// New data of these, which are not of the project.
+    Combine(Combination),
     /// For a new refinement.
     NewData,
     NewStructures,
@@ -597,6 +600,7 @@ impl App {
                 }
             },
             Purpose::Export(export) => Action::Export(export, path),
+            Purpose::Combine(asked) => Action::Combine(asked, path),
             Purpose::TableOf { job } => Action::Table { job, path },
             Purpose::NewData => {
                 if let Some(form) = &mut self.new {
@@ -2346,7 +2350,19 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             kinds: vec![("resolution file", &["irf"]), ("instrument", &["json"])],
             ..ask("Write the widths", new("-resolution.irf"))
         },
-        Purpose::Export(Export::Combined(_)) => ask("Write the new data", new("-combined.xye")),
+        Purpose::Combine(asked) => {
+            let title = "Write the new data";
+            let hdf5 = |file: &PathBuf| hrpd_io::is_hdf5(file).unwrap_or(false);
+            let nexus = ("NXazint1d with the wavelength", &["h5"][..]);
+            let text = ("text", &["xye"][..]);
+            match asked.files.iter().any(hdf5) {
+                true => Question {
+                    kinds: vec![nexus, text],
+                    ..ask(title, new("-combined.h5"))
+                },
+                false => ask(title, new("-combined.xye")),
+            }
+        }
         Purpose::Export(Export::CrystalList(_)) => ask("Write the merged list", new("-merged.txt")),
         Purpose::Intensities { .. } | Purpose::SearchList | Purpose::CrystalData => {
             ask("Choose the list of intensities", None)

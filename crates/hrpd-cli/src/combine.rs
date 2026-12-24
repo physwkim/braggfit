@@ -20,7 +20,8 @@ pub struct Args {
     /// What each pattern is multiplied by first, in their order: "1,0.5"
     #[arg(long, value_delimiter = ',', allow_hyphen_values = true)]
     factors: Vec<f64>,
-    /// The new data file
+    /// The new data file: .h5 keeps the wavelength and what else NXazint1d files say, another
+    /// name gives text (.xye)
     #[arg(long)]
     out: PathBuf,
 }
@@ -45,8 +46,7 @@ pub fn run(args: &Args) -> Result<(), Error> {
         factors: args.factors.clone(),
     };
     let made = asked.run()?;
-    let failed = |error| format!("{}: {error}", args.out.display());
-    std::fs::write(&args.out, made.text()).map_err(failed)?;
+    made.write(&args.out)?;
     println!("wrote {}: {}", args.out.display(), made.title);
     for note in &made.notes {
         println!("note: {note}");

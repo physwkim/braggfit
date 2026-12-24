@@ -4543,6 +4543,12 @@ fn frames_of_an_area_detector_are_loaded_started_and_refined_in_turn() {
     let written = hrpd_io::Pattern::read(Path::new(mean["path"].as_str().unwrap())).unwrap();
     assert_eq!(mean["points"], written.two_theta.len());
     assert_eq!(mean["has_uncertainties"], written.sigma.is_some());
+    let asked = json!({ "files": ["frames.h5"], "how": "mean", "path": "mean.h5" });
+    let kept = client.call("combine_patterns", asked).unwrap();
+    let kept = Path::new(kept["path"].as_str().unwrap());
+    let kept = hrpd_io::Loaded::read(kept, None).unwrap().azint.unwrap();
+    assert!(kept.wavelength.is_some());
+    assert_eq!(kept.values[0].0.name, "sample/temperature");
     let told = combine("difference", json!([])).unwrap_err();
     assert!(told.contains("of two patterns, not of 3"), "{told}");
     let told = combine("sum", json!([1, 2])).unwrap_err();

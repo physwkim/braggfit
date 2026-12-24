@@ -152,6 +152,7 @@ pub enum Action {
         pattern: String,
     },
     Export(Export, PathBuf),
+    Combine(Combination, PathBuf),
     /// Writes that of a sequence that has ended.
     Table {
         job: u64,
@@ -222,8 +223,6 @@ pub enum Export {
     CrystalList(String),
     /// Widths of an instrument, .irf or .json by the name of the file.
     Resolution(Arc<Resolution>),
-    /// New data of others, which are not of the project.
-    Combined(Combination),
     /// The structure in 3D as the window showed it, a PNG.
     Picture(Vec<u8>),
     /// For a program that draws structures, by the name of the file.
@@ -340,8 +339,8 @@ pub enum Source {
         job: u64,
         file: usize,
     },
-
 }
+
 /// How far the running fit of the present model is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct At {
@@ -1305,6 +1304,15 @@ impl Worker {
                 std::fs::write(&path, file).map_err(|e| format!("{}: {e}", path.display()))?;
                 return Ok(said(words));
             }
+            Action::Combine(asked, path) => {
+                let made = asked.run()?;
+                made.write(&path)?;
+                let mut words = format!("wrote {}: {}", path.display(), made.title);
+                for note in &made.notes {
+                    words += &format!("; {note}");
+                }
+                return Ok(said(words));
+            }
             Action::Serve(port) => {
                 self.serve(port, hrpd_mcp::new_token().map_err(|e| e.to_string())?)?
             }
@@ -1448,14 +1456,6 @@ impl Worker {
             Export::CrystalList(text) => return Ok(text.clone().into_bytes()),
             Export::Picture(file) => return Ok(file.clone()),
             Export::Resolution(found) => return Ok(found.file(path)?.into_bytes()),
-            Export::Combined(asked) => {
-                let made = asked.run()?;
-                *words = format!("{words}: {}", made.title);
-                for note in &made.notes {
-                    *words += &format!("; {note}");
-                }
-                return Ok(made.text().into_bytes());
-            }
             Export::Density => {
                 let drawn = locked(&self.shared.place).density.clone();
                 return drawn.ok_or(NO_MAP)?.file(path);
