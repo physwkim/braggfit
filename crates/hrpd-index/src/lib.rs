@@ -3,6 +3,7 @@
 //! and by trial of the indices of base lines (Werner, Eriksson & Westdahl, J. Appl. Cryst. 18
 //! (1985) 367).
 
+mod conventional;
 mod dichotomy;
 pub mod form;
 mod index;
@@ -14,6 +15,7 @@ mod trial;
 pub mod wave;
 pub mod whole;
 
+pub use conventional::{Conventional, Conventionals, conventional};
 pub use form::{Lattice, System, inverse};
 pub use index::{Method, Options, Stage, index};
 pub use merit::{Assigned, Cell, Line, explained};

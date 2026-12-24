@@ -17,6 +17,7 @@ $hrpd sequence lab6.h5 run/*.xye --table run.csv   # one model against file afte
 $hrpd peaks    data.toml --table peaks.txt   # places, widths and heights of the peaks, no structure needed
 $hrpd index    data.toml   # the cells that explain those places
 $hrpd propagation cold.toml   # the propagation vector of the peaks that no phase explains
+$hrpd cell     "3.988 3.988 3.988 60 60 60"   # the usual cells of a lattice, from any of its cells
 $hrpd search   examples/search.toml --save solved.h5   # positions of the atoms from the intensities
 $hrpd rietveld solved.h5 --stages examples/search-stages.toml   # and their refinement
 scripts/validate-nist-660c.sh   # certified lattice parameter on all 20 specimens
@@ -991,6 +992,14 @@ general one: with six peaks a vector without a special place cannot be told from
 Special places are given as expressions such as (0, 0, u), without the letters of the published tables.
 Over MCP this is `propagation_vector`, followed by `set_magnetic`. In the window: Tools, Propagation vector; from there the vector goes to
 the phase, as satellites of a Le Bail fit or on to the moments of its atoms.
+
+`hrpd cell "a b c α β γ"` takes any cell of a lattice, with its centring (`--lattice`), and lists the reduced cell of Niggli and the
+usual cell of each symmetry that the lattice has, the highest first, then one for each two-fold axis; rhombohedral cells are on
+hexagonal axes and monoclinic ones are P or C. `off` is the largest angle by which an axis misses its direction, and `--within` (1°)
+how much is let pass: 0 is exact, more may be chance or a small distortion, which the splitting of peaks decides. The new axes stand
+in the old ones by rows. The lattice may have more symmetry than the crystal. An AI client has `conventional_cell`, for a phase of the
+project as well, and so has the window: Tools, Conventional cell. From there a Le Bail fit adds a phase in the new cell, without
+atoms; a phase with atoms stays as it is, and the Calculator turns its coordinates.
 
 `hrpd search` looks for the positions of the atoms of one phase by simulated annealing. It knows the cell, the space
 group and what the CIF says about element, occupancy and displacement of every site; coordinates in the CIF do not

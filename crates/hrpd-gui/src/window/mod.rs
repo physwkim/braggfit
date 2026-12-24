@@ -12,6 +12,7 @@ pub mod find;
 pub mod history;
 pub mod index;
 mod instrument;
+mod lattice;
 mod magnetic;
 pub mod model;
 mod modulated;
@@ -155,6 +156,7 @@ pub enum Side {
     Peaks,
     Index,
     Waves,
+    Lattice,
     Simulate,
     /// The intensities of a single crystal.
     Crystal,
@@ -191,6 +193,7 @@ fn tools() -> impl Iterator<Item = (Side, &'static str, &'static str)> {
             "Propagation vector",
             "Propagation vector from the extra peaks",
         ),
+        (Side::Lattice, "Conventional cell", "Conventional cell"),
         (Side::Search, "Search for a structure", "Search"),
         (Side::Simulate, "Simulated data", "Simulated data"),
         (Side::Crystal, "Single-crystal data", "Single-crystal data"),
@@ -363,6 +366,7 @@ pub struct App {
     waves: waves::Vectors,
     simulate: simulate::Simulate,
     reduction: crystal::Reduction,
+    lattice: lattice::Conversion,
     twins: crystal::Twins,
     calculator: calculate::Calculator,
     server: server::Server,
@@ -461,6 +465,7 @@ impl App {
             waves: waves::Vectors::default(),
             simulate: simulate::Simulate::default(),
             reduction: crystal::Reduction::default(),
+            lattice: lattice::Conversion::default(),
             twins: crystal::Twins::default(),
             calculator: calculate::Calculator::default(),
             server: server::Server::default(),
@@ -1707,6 +1712,7 @@ impl App {
             | Side::Peaks
             | Side::Index
             | Side::Waves
+            | Side::Lattice
             | Side::Simulate
             | Side::Crystal
             | Side::Twins
@@ -1766,6 +1772,10 @@ impl App {
                 self.simulate.show(ui, &desk, pattern, &mut requests);
             }
             Side::Crystal => self.reduction.show(ui, &desk, &mut requests),
+            Side::Lattice => {
+                let pattern = self.plot.pattern;
+                self.lattice.show(ui, &desk, pattern, &mut requests);
+            }
             Side::Twins => self.twins.show(ui, &desk, &mut requests),
             Side::Calculator => self.calculator.show(ui, &desk, &mut requests),
             Side::Ai => self.server.show(ui, &desk, place),

@@ -135,6 +135,14 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
                 "rint",
                 "datared",
             ],
+            Side::Lattice => &[
+                "reduced cell",
+                "niggli",
+                "primitive cell",
+                "centring",
+                "lattice symmetry",
+                "get_conv_cell",
+            ],
             Side::Twins => &["twinning", "merohedry", "coincidence lattice", "obliquity"],
             Side::Calculator => &[
                 "d spacing",

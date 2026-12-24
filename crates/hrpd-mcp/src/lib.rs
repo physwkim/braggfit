@@ -14,6 +14,7 @@ pub mod cells;
 pub mod charge_flipping;
 mod cif;
 pub mod contrast;
+pub mod conventional;
 pub mod correlation;
 mod create;
 pub mod crystal;

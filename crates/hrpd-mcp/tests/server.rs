@@ -318,6 +318,7 @@ fn the_tools_are_those_of_the_design() {
             "cancel",
             "compare",
             "compare_cells",
+            "conventional_cell",
             "correlations",
             "density",
             "edit_peaks",
@@ -5537,6 +5538,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         "bond_valences",
         "calculator",
         "compare",
+        "conventional_cell",
         "correlations",
         "density",
         "geometry",
@@ -6055,6 +6057,27 @@ fn intensities_of_a_crystal_are_merged_without_a_project() {
     assert!((r - 10.0 / 210.0).abs() < 1.0e-12);
     let written = std::fs::read_to_string(place.root.join("project/merged.txt")).unwrap();
     assert!(written.lines().count() >= 2, "{written}");
+}
+
+#[test]
+fn the_conventional_cell_is_of_a_cell_or_of_the_present_phase() {
+    let place = Place::new("conventional-cell", Some(project(500, 20)));
+    let client = place.client();
+    let cube = json!([5.64, 5.64, 5.64, 90, 90, 90]);
+    let ask = |own: Value| client.call("conventional_cell", own);
+    let found = ask(json!({ "cell": cube, "lattice": "F" })).unwrap();
+    assert_eq!(found["cells"][0]["system"], "cubic");
+    assert_eq!(found["cells"][0]["lattice"], "F");
+    assert_eq!(found["cells"][0]["off"], 0.0);
+    for (asked, why) in [
+        (json!({ "cell": cube, "phase": "x" }), "not both"),
+        (json!({ "lattice": "F" }), "goes with a cell"),
+        (json!({ "phase": "nothing" }), "no such phase"),
+        (json!({ "cell": cube, "within": 30 }), "10"),
+    ] {
+        let refused = ask(asked).unwrap_err();
+        assert!(refused.contains(why), "{refused}");
+    }
 }
 
 #[test]

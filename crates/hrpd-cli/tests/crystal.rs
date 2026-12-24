@@ -55,6 +55,32 @@ fn intensities_of_a_crystal_are_merged() {
 }
 
 #[test]
+fn the_usual_cell_of_a_primitive_one_is_printed() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let done = hrpd(folder, &["cell", "3.98808 3.98808 3.98808 60 60 60"]);
+    let said = String::from_utf8(done.stdout).unwrap();
+    let cube = said.lines().find(|line| line.starts_with("cubic F"));
+    let words: Vec<&str> = cube.expect(&said).split_whitespace().collect();
+    assert_eq!(
+        words[2..8],
+        ["5.6400", "5.6400", "5.6400", "90", "90", "90"]
+    );
+
+    let same = hrpd(
+        folder,
+        &["cell", "5.64 5.64 5.64 90 90 90", "--lattice", "f"],
+    );
+    let same = String::from_utf8(same.stdout).unwrap();
+    assert!(
+        same.lines().any(|line| line.starts_with("cubic F")),
+        "{same}"
+    );
+
+    let refused = hrpd(folder, &["cell", "3 4 5 60 60 170"]);
+    assert!(!refused.status.success());
+}
+
+#[test]
 fn a_twin_law_is_printed_as_reduce_takes_it() {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
     let cell = ["--cell", "5 5 5 90 90 90", "--group"];

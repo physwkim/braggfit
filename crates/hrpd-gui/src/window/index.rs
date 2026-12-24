@@ -342,7 +342,7 @@ impl Cells {
                 group: None,
                 pattern: Some(found.pattern.clone()),
             };
-            self.fit(ui, desk, self.chosen, add);
+            lebail(ui, desk, &mut self.phase, self.chosen, add);
         }
         self.rest(ui, desk);
         if let Some((_, cell)) = self.cell(desk) {
@@ -543,30 +543,30 @@ impl Cells {
             group: Some(group.hall.clone()),
             pattern: Some(compared.pattern.clone()),
         };
-        self.fit(ui, desk, own.cell, add);
+        lebail(ui, desk, &mut self.phase, own.cell, add);
     }
+}
 
-    fn fit(&mut self, ui: &mut Ui, desk: &Desk<'_>, cell: usize, add: AddCell) {
-        ui.horizontal(|ui| {
-            caption(ui, desk.colors, "name of the phase");
-            let field = ui.add(TextEdit::singleline(&mut self.phase).desired_width(110.0));
-            name(ui.ctx(), field.id, "phase of the cell");
-            let ready = desk.view.running().is_none();
-            let start = ui.add_enabled(ready, Button::new("Le Bail fit"));
-            let start = start.on_hover_text(
-                "Adds a phase without atoms that has this cell and refines cell, zero shift, \
-                 widths and background; one undo takes the phase away again",
-            );
-            if start.clicked() {
-                let commands = vec![Command::AddCell(Box::new(add))];
-                let base = desk.view.snapshot.revision;
-                let action = Action::Stage(commands, Fit::LeBail);
-                desk.session.send(action, base, Subject::Window);
-            }
-            let text = format!("of cell {}", cell + 1);
-            ui.label(colored(text, desk.colors.muted));
-        });
-    }
+pub(super) fn lebail(ui: &mut Ui, desk: &Desk<'_>, phase: &mut String, cell: usize, add: AddCell) {
+    ui.horizontal(|ui| {
+        caption(ui, desk.colors, "name of the phase");
+        let field = ui.add(TextEdit::singleline(phase).desired_width(110.0));
+        name(ui.ctx(), field.id, "phase of the cell");
+        let ready = desk.view.running().is_none();
+        let start = ui.add_enabled(ready, Button::new("Le Bail fit"));
+        let start = start.on_hover_text(
+            "Adds a phase without atoms that has this cell and refines cell, zero shift, \
+             widths and background; one undo takes the phase away again",
+        );
+        if start.clicked() {
+            let commands = vec![Command::AddCell(Box::new(add))];
+            let base = desk.view.snapshot.revision;
+            let action = Action::Stage(commands, Fit::LeBail);
+            desk.session.send(action, base, Subject::Window);
+        }
+        let text = format!("of cell {}", cell + 1);
+        ui.label(colored(text, desk.colors.muted));
+    });
 }
 
 fn symbols(own: &Candidate) -> String {

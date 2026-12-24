@@ -18,9 +18,7 @@ pub use crate::bodies::{Centre, Form, Gathered, bodies, body, examples as exampl
 use crate::cells;
 use crate::cif;
 pub use crate::cif::{operation_text, with_esd};
-pub use crate::curves::{
-    Added, Curves, Mark, MarkRow, Region, Scattering, marks, reflections, structures,
-};
+pub use crate::curves::{Added, Curves, Mark, MarkRow, Region, Scattering, marks, reflections};
 use crate::curves::{of_outcome, offenders};
 use crate::magnetic;
 pub use crate::models::{background_parts, brief, brief_command, corrections, parts, terms};
@@ -34,6 +32,7 @@ pub use crate::result::{
 use crate::search;
 use crate::waves;
 pub use hrpd_project::axis::{Axis, Places};
+pub use hrpd_project::structures;
 
 pub fn words(error: ProjectError) -> String {
     match error {

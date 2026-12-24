@@ -30,6 +30,7 @@ mod nexus;
 pub mod notes;
 pub mod numbers;
 pub mod peaks;
+mod placed;
 pub mod reflections;
 mod results;
 pub mod search;
@@ -72,6 +73,7 @@ pub use guard::{Panicked, guarded};
 pub use index::Index;
 pub use job::{End, Job, JobStatus, Kind, Reached};
 pub use moments::read_cif;
+pub use placed::structures;
 use reflections::Reflections;
 pub use search::{Search, Solved};
 pub use sequence::{

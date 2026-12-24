@@ -9,7 +9,7 @@ use hrpd_engine::Control;
 pub(crate) use hrpd_engine::setting_symbol as symbol;
 use hrpd_index::whole::{Decomposed, REACH, Reflection, Whole, reach};
 use hrpd_index::{Data, Lattice, Line, Peak, System, same_lattice};
-use phasesmith_crystallography::{CrystalSystem, UnitCell};
+use phasesmith_crystallography::{CrystalSystem, SpaceGroup, UnitCell};
 use phasesmith_io::{SpaceGroupInfo, space_group_settings_for_cell};
 use serde::{Deserialize, Serialize};
 
@@ -184,6 +184,22 @@ fn words(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
+/// R is on hexagonal axes.
+#[must_use]
+pub fn has_lattice(group: &SpaceGroup, lattice: Lattice) -> bool {
+    let vectors = hrpd_engine::centring_vectors(group);
+    let allowed = |hkl: &Hkl| {
+        vectors.iter().all(|v| {
+            let phase: f64 = v.iter().zip(hkl).map(|(v, h)| v * f64::from(*h)).sum();
+            (phase - phase.round()).abs() < 1.0e-6
+        })
+    };
+    let mut near =
+        (-2..=2).flat_map(|h| (-2..=2).flat_map(move |k| (-2..=2).map(move |l| [h, k, l])));
+    (vectors.len() + 1) as f64 == lattice.points()
+        && near.all(|hkl| !allowed(&hkl) || lattice.allows(hkl))
+}
+
 /// Every setting that has the system and the lattice of a cell.
 pub(crate) fn settings(trial: &Trial) -> Result<Vec<SpaceGroupInfo>, String> {
     let [a, b, c, alpha, beta, gamma] = trial.cell;
@@ -197,8 +213,6 @@ pub(crate) fn settings(trial: &Trial) -> Result<Vec<SpaceGroupInfo>, String> {
     };
     let all = space_group_settings_for_cell(cell)
         .map_err(|_| format!("there is no such cell as {:?}", trial.cell))?;
-    let near =
-        || (-2..=2).flat_map(|h| (-2..=2).flat_map(move |k| (-2..=2).map(move |l| [h, k, l])));
     let system = |own: CrystalSystem| match own {
         CrystalSystem::Cubic => System::Cubic,
         CrystalSystem::Hexagonal => System::Hexagonal,
@@ -209,19 +223,9 @@ pub(crate) fn settings(trial: &Trial) -> Result<Vec<SpaceGroupInfo>, String> {
         CrystalSystem::Monoclinic => System::Monoclinic,
         CrystalSystem::Triclinic => System::Triclinic,
     };
-    let same_lattice = |own: &SpaceGroupInfo| {
-        let vectors = hrpd_engine::centring_vectors(&own.space_group);
-        let allowed = |hkl: &Hkl| {
-            vectors.iter().all(|v| {
-                let phase: f64 = v.iter().zip(hkl).map(|(v, h)| v * f64::from(*h)).sum();
-                (phase - phase.round()).abs() < 1.0e-6
-            })
-        };
-        (vectors.len() + 1) as f64 == trial.lattice.points()
-            && near().filter(allowed).all(|hkl| trial.lattice.allows(hkl))
-    };
     let fits = |own: &SpaceGroupInfo| {
-        system(own.space_group.crystal_system()) == trial.system && same_lattice(own)
+        system(own.space_group.crystal_system()) == trial.system
+            && has_lattice(&own.space_group, trial.lattice)
     };
     Ok(all.into_iter().filter(fits).collect())
 }

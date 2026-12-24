@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 
 use crate::cells::{self, AddCell, CompareCells, Index};
 use crate::contrast::contrast;
+use crate::conventional::{ConventionalCell, conventional_cell};
 use crate::correlation::{self, Correlations};
 use crate::crystal;
 use crate::density::{self, AskedSection};
@@ -3487,6 +3488,21 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |_| {
             let found = hrpd_crystal::find_twins(&asked).map_err(|error| error.to_string())?;
+            answer(&found.shown())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The conventional cells of a lattice that is given by any of its cells, or by a phase of the project as it is now. First Niggli's reduced cell, then in `cells` one for each symmetry that the lattice has within the tolerance, the highest first, and in `monoclinic` one for each two-fold axis. `off` is the largest angle in degrees by which an axis misses its direction: 0 is exact, a larger one may be chance or a small distortion, which the splitting of peaks decides and not this. `measured` has the edges and angles as they come out, `constants` with those that the system asks for. `axes` are the new axes in the old ones by rows, as `transform` of calculator takes them; `coordinates` turns old x y z into new ones, by rows. The lattice may have more symmetry than the crystal. system, lattice and constants of a cell can go to add_cell as `given`.",
+        annotations(read_only_hint = true)
+    )]
+    async fn conventional_cell(
+        &self,
+        Parameters(asked): Parameters<ConventionalCell>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let found = conventional_cell(&asked, || shown(&server.project()?, None))?;
             answer(&found.shown())
         })
         .await

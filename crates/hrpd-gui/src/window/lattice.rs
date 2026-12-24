@@ -1,0 +1,284 @@
+//! The conventional cells of a lattice.
+
+use std::sync::Arc;
+
+use egui::{Button, ComboBox, Sense, TextEdit, Ui};
+use egui_extras::{Column, TableBuilder};
+use hrpd_crystal::input::{cell as read_cell, rows};
+use hrpd_mcp::cells::LatticeName;
+use hrpd_mcp::conventional::{
+    Cells, ConventionalCell, WITHIN, constants, conventional_cell, coordinates, kind,
+};
+use hrpd_project::AddCell;
+use hrpd_project::compare::Trial;
+use hrpd_project::index::{Conventional, Lattice};
+
+use super::Request;
+use super::crystal::{Answer, field};
+use super::desk::{Desk, caption, colored, name};
+use super::index::lebail;
+use crate::cells::{number, parse_optional};
+
+const OF: &str = "the lattice";
+
+pub struct Conversion {
+    /// The pattern and the phase; none for the cell that is typed.
+    phase: Option<[String; 2]>,
+    cell: String,
+    lattice: LatticeName,
+    within: String,
+    answer: Answer<Cells>,
+    chosen: usize,
+    /// Of the new phase.
+    phase_name: String,
+}
+
+impl Default for Conversion {
+    fn default() -> Self {
+        Self {
+            phase: None,
+            cell: String::new(),
+            lattice: LatticeName::P,
+            within: number(WITHIN),
+            answer: Answer::default(),
+            chosen: 0,
+            phase_name: "conventional".into(),
+        }
+    }
+}
+
+impl Conversion {
+    fn read(&self) -> Result<ConventionalCell, String> {
+        let within = parse_optional(&self.within)?;
+        Ok(match &self.phase {
+            Some([pattern, phase]) => ConventionalCell {
+                pattern: Some(pattern.clone()),
+                phase: Some(phase.clone()),
+                within,
+                ..ConventionalCell::default()
+            },
+            None => ConventionalCell {
+                cell: Some(read_cell(&self.cell)?),
+                lattice: Some(self.lattice),
+                within,
+                ..ConventionalCell::default()
+            },
+        })
+    }
+
+    fn source(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
+        let patterns = &desk.view.snapshot.experiment.patterns;
+        let phases: Vec<[String; 2]> = (patterns.iter())
+            .flat_map(|member| {
+                let phases = member.setup.phases.iter();
+                phases.map(|phase| [member.name.clone(), phase.name.clone()])
+            })
+            .collect();
+        if (self.phase.as_ref()).is_some_and(|phase| !phases.contains(phase)) {
+            self.phase = None;
+        }
+        let words = |phase: Option<&[String; 2]>| match phase {
+            None => "a cell that is typed".to_owned(),
+            Some([_, phase]) if patterns.len() == 1 => phase.clone(),
+            Some([pattern, phase]) => format!("{phase} of {pattern}"),
+        };
+        ui.horizontal(|ui| {
+            caption(ui, desk.colors, "the cell of");
+            let id = format!("source of {OF}");
+            let combo = ComboBox::from_id_salt(&id).selected_text(words(self.phase.as_ref()));
+            let combo = combo.show_ui(ui, |ui| {
+                for own in [None].into_iter().chain(phases.iter().map(Some)) {
+                    if (ui.selectable_label(self.phase.as_ref() == own, words(own))).clicked() {
+                        self.phase = own.cloned();
+                    }
+                }
+            });
+            name(ui.ctx(), combo.response.id, &id);
+        });
+        if self.phase.is_some() {
+            return;
+        }
+        let hint = "a b c α β γ";
+        field(ui, desk, ("cell", hint, OF), &mut self.cell);
+        ui.horizontal(|ui| {
+            caption(ui, desk.colors, "centring");
+            let id = format!("centring of {OF}");
+            let now = Lattice::from(self.lattice);
+            let combo = ComboBox::from_id_salt(&id).selected_text(now.letter().to_string());
+            let combo = combo.show_ui(ui, |ui| {
+                for own in LatticeName::ALL {
+                    let text = match Lattice::from(own) {
+                        Lattice::R => "R, hexagonal axes".to_owned(),
+                        lattice => lattice.letter().to_string(),
+                    };
+                    if (ui.selectable_label(Lattice::from(own) == now, text)).clicked() {
+                        self.lattice = own;
+                    }
+                }
+            });
+            name(ui.ctx(), combo.response.id, &id);
+        });
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        desk: &Desk<'_>,
+        pattern: usize,
+        requests: &mut Vec<Request>,
+    ) {
+        let colors = desk.colors;
+        let about = "Any cell of a lattice leads to its reduced cell and to the usual cell of \
+                     each symmetry that the lattice has.";
+        ui.label(colored(about, colors.muted));
+        self.source(ui, desk);
+        ui.horizontal(|ui| {
+            caption(ui, colors, "tolerance °");
+            let edit = ui.add(TextEdit::singleline(&mut self.within).desired_width(60.0));
+            let edit = edit.on_hover_text(
+                "By how much an axis may miss the direction that a symmetry asks for",
+            );
+            name(ui.ctx(), edit.id, &format!("tolerance of {OF}"));
+        });
+        if ui.add(Button::new("Find the cells")).clicked() {
+            match self.read() {
+                Ok(asked) => {
+                    self.chosen = 0;
+                    let snapshot = Arc::clone(&desk.view.snapshot);
+                    (self.answer).ask(ui.ctx(), move || conventional_cell(&asked, || Ok(snapshot)));
+                }
+                Err(reason) => requests.push(Request::Refuse(reason)),
+            }
+        }
+        let Some(cells) = self.answer.ready(ui, colors) else {
+            return;
+        };
+        let of = cells.phase.as_deref().unwrap_or("the typed cell");
+        ui.label(format!("{of}, lattice {}", cells.lattice.letter()));
+        let more = match cells.found.monoclinic.len() {
+            0 | 1 => &[][..],
+            _ => &cells.found.monoclinic[..],
+        };
+        let all: Vec<&Conventional> = cells.found.cells.iter().chain(more).collect();
+        if let Some(chosen) = table(ui, desk, &all, self.chosen) {
+            self.chosen = chosen;
+        }
+        let Some(own) = all.get(self.chosen) else {
+            return;
+        };
+        ui.add_space(6.0);
+        let patterns = &desk.view.snapshot.experiment.patterns;
+        let member = (self.phase.as_ref().map(|[pattern, _]| pattern.clone()))
+            .or_else(|| patterns.get(pattern).map(|member| member.name.clone()));
+        if member.is_some() {
+            let add = AddCell {
+                name: self.phase_name.clone(),
+                cell: Trial {
+                    system: own.system,
+                    lattice: own.lattice,
+                    cell: own.cell,
+                    zero: 0.0,
+                },
+                group: None,
+                pattern: member,
+            };
+            lebail(ui, desk, &mut self.phase_name, self.chosen, add);
+        }
+        ui.separator();
+        details(ui, desk, self.chosen, own);
+        ui.separator();
+        ui.strong("Reduced cell of Niggli");
+        lengths(ui, &cells.found.reduced);
+        matrix(ui, desk, "axes", &rows(&cells.found.axes));
+    }
+}
+
+fn table(ui: &mut Ui, desk: &Desk<'_>, all: &[&Conventional], chosen: usize) -> Option<usize> {
+    let heads = [
+        (
+            "",
+            "The highest symmetry first, then one for each two-fold axis",
+        ),
+        (
+            "lattice",
+            "The lattice may have more symmetry than the crystal",
+        ),
+        (
+            "a b c Å, α β γ °",
+            "With the edges and angles that the system asks for",
+        ),
+        (
+            "off °",
+            "The largest angle by which an axis misses its direction: 0 is exact, more may be \
+             chance or a small distortion",
+        ),
+    ];
+    let mut clicked = None;
+    TableBuilder::new(ui)
+        .id_salt("conventional cells")
+        .striped(true)
+        .sense(Sense::click())
+        .max_scroll_height(200.0)
+        .auto_shrink([false, true])
+        .column(Column::exact(20.0))
+        .column(Column::exact(84.0))
+        .column(Column::remainder().clip(true))
+        .column(Column::exact(44.0))
+        .header(20.0, |mut header| {
+            for (text, about) in heads {
+                header.col(|ui| {
+                    let label = ui.label(colored(text, desk.colors.muted));
+                    label.on_hover_text(about);
+                });
+            }
+        })
+        .body(|body| {
+            body.rows(20.0, all.len(), |mut row| {
+                let index = row.index();
+                let own = all[index];
+                row.set_selected(index == chosen);
+                for text in [
+                    (index + 1).to_string(),
+                    kind(own),
+                    constants(&own.cell).join(" "),
+                    format!("{:.3}", own.off),
+                ] {
+                    row.col(|ui| {
+                        ui.add(egui::Label::new(text).truncate().selectable(false));
+                    });
+                }
+                if row.response().clicked() {
+                    clicked = Some(index);
+                }
+            });
+        });
+    clicked
+}
+
+fn lengths(ui: &mut Ui, cell: &[f64; 6]) {
+    let [a, b, c, alpha, beta, gamma] = constants(cell);
+    ui.label(format!("a {a}  b {b}  c {c} Å"));
+    ui.label(format!("α {alpha}  β {beta}  γ {gamma} °"));
+}
+
+fn matrix(ui: &mut Ui, desk: &Desk<'_>, label: &str, text: &str) {
+    ui.horizontal(|ui| {
+        caption(ui, desk.colors, label);
+        ui.add(egui::Label::new(text).selectable(true));
+    });
+}
+
+fn details(ui: &mut Ui, desk: &Desk<'_>, index: usize, own: &Conventional) {
+    ui.strong(format!("Cell {}, {}", index + 1, kind(own)));
+    lengths(ui, &own.cell);
+    ui.label(colored(
+        "as it comes out of the given cell:",
+        desk.colors.muted,
+    ));
+    lengths(ui, &own.measured);
+    matrix(ui, desk, "new axes", &rows(&own.axes));
+    matrix(ui, desk, "x y z", &rows(&coordinates(&own.axes)));
+    let about = "New axes in the old ones, by rows; the same matrix turns h k l. The Calculator \
+                 takes them for a change of axes. The second one turns coordinates.";
+    ui.label(colored(about, desk.colors.muted));
+}

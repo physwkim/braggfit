@@ -128,6 +128,23 @@ fn a_simulated_crystal_is_refined_to_the_model_it_is_of() {
 }
 
 #[test]
+fn an_orientation_is_compared_with_the_cell_of_the_parameters() {
+    let place = Place(Path::new(env!("CARGO_TARGET_TMPDIR")).join("oriented"));
+    std::fs::create_dir_all(&place.0).unwrap();
+    let text = input("", 2.0, 0.5) + "\"g/a\" = 10.0\n";
+    std::fs::write(place.0.join("model.toml"), text).unwrap();
+    let of_cif = "0.0176711,-0.0189555,0.1447695,0.2000000,0.0000000,0.0000000,0.0649839,0.1752437,-0.0000000";
+    let of_double = "0.00883555,-0.0189555,0.1447695,0.1000000,0.0000000,0.0000000,0.03249195,0.1752437,-0.0000000";
+    let made = |matrix| {
+        let more = ["--polarization", "0.9", "--orientation", matrix];
+        place.made("made.hkl", &more)
+    };
+    let refused = made(of_cif).unwrap_err();
+    assert!(refused.contains("not one of the cell"), "{refused}");
+    made(of_double).unwrap();
+}
+
+#[test]
 fn the_representations_of_shifts_and_of_moments_are_listed() {
     let place = Place(Path::new(env!("CARGO_TARGET_TMPDIR")).join("representations"));
     std::fs::create_dir_all(&place.0).unwrap();
