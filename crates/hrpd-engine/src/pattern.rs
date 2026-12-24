@@ -6,7 +6,7 @@ mod integrated;
 mod polarized;
 mod shelled;
 
-pub use density::{Density, MapKind, Mark, Peak, Plane, Section, Synthesis};
+pub use density::{Amplitude, Density, MapKind, Mark, Peak, Plane, Section, Synthesis};
 pub use extracted::{Amplitudes, Extracted, amplitudes, esd_of_sum};
 pub(crate) use extracted::{Areas, Pair};
 
@@ -947,7 +947,7 @@ fn check_given_sites(phase: &Phase) -> Result<(), EngineError> {
     Ok(())
 }
 
-fn waves(phase: &Phase, setup: &Setup) -> Result<Option<Waves>, EngineError> {
+pub(crate) fn waves(phase: &Phase, setup: &Setup) -> Result<Option<Waves>, EngineError> {
     let refuse = |why: &str| Err(unsupported(format!("{}: {why}", phase.name)));
     let neutrons = setup.radiation == Radiation::Neutron;
     match (&phase.magnetic, &phase.modulated) {

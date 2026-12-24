@@ -14,6 +14,7 @@ use hrpd_engine::{
 };
 use hrpd_mcp::correlation::{self, Correlations};
 use hrpd_mcp::density::{AskedSection, density};
+use hrpd_mcp::drawing::{Arrows, Look, drawing};
 use hrpd_mcp::reflections::{file_text, reflections, text};
 use hrpd_mcp::simulate::simulated;
 use hrpd_mcp::view::{REACH, carriers, of_fit, parse_list};
@@ -38,6 +39,14 @@ use hrpd_cli::{eprintln, folder, open, print, println};
 struct Cli {
     #[command(subcommand)]
     command: Action,
+}
+
+fn arrows(text: &str) -> Result<Arrows, String> {
+    match text {
+        "moments" => Ok(Arrows::Moments),
+        "displacements" => Ok(Arrows::Displacements),
+        _ => Err("moments or displacements".into()),
+    }
 }
 
 fn map_kind(text: &str) -> Result<MapKind, String> {
@@ -98,6 +107,38 @@ enum Action {
         /// Write a file instead
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+    /// Write a phase with its moments for a program that draws it: VESTA, FullProf Studio, or one
+    /// that reads magnetic CIF.
+    Draw {
+        input: PathBuf,
+        /// Ends in .vesta, .fst or .mcif
+        #[arg(long)]
+        out: PathBuf,
+        /// Not needed when there is only one
+        #[arg(long)]
+        phase: Option<String>,
+        /// Along a, b and c [default: those after which the waves repeat]
+        #[arg(long, num_args = 3, value_names = ["A", "B", "C"])]
+        cells: Option<Vec<usize>>,
+        /// `moments`, or `displacements` of a modulated phase [default: the moments]
+        #[arg(long, value_parser = arrows)]
+        arrows: Option<Arrows>,
+        /// Å for 1 μB, or for a displacement of 1 Å [default: the longest arrow is 2 Å]
+        #[arg(long)]
+        length: Option<f64>,
+        /// Draw bonds up to this length (Å), up to 5
+        #[arg(long)]
+        reach: Option<f64>,
+        /// Draw polyhedra around it: label or element
+        #[arg(long, requires = "reach")]
+        centre: Option<String>,
+        /// Labels or elements that the bonds go to, with commas between [default: every neighbour]
+        #[arg(long, requires = "reach", default_value = "")]
+        corners: String,
+        /// For .vesta: name of a .grd file in the folder of the drawing that VESTA opens with it
+        #[arg(long, value_name = "NAME")]
+        map: Option<String>,
     },
     /// List distances and angles, with esds when a saved project ends in a fit.
     Geometry {
@@ -204,7 +245,7 @@ enum Action {
         /// Count the share of the cell up to here above the minimum [default: 0.2, for energies 0.5]
         #[arg(long)]
         above: Option<f64>,
-        /// Write a file instead: the map as .ccp4, .map or .mrc, the minima as .txt
+        /// Write a file instead: the map as .ccp4, .map or .mrc, or as .grd for VESTA, the minima as .txt
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -247,12 +288,14 @@ enum Action {
         /// Between contour lines, in rms of the map [default: chosen for the map]
         #[arg(long, requires = "plane")]
         contour: Option<f64>,
-        /// Write a file instead: the map as .ccp4, .map or .mrc, the peaks as .txt; a plane as .png
+        /// Write a file instead: the map as .ccp4, .map or .mrc, or as .grd for VESTA, the peaks as .txt,
+        /// the structure factors as .mem and settings as .prf for Dysnomia; a plane as .png
         /// or .svg with contour lines, its values as .txt
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// List the reflections with d, position, width, F² observed and calculated, size and strain.
+    /// List the reflections with d, position, width, F² observed and calculated, size and strain;
+    /// of a list of intensities the means over the equivalents.
     Reflections {
         input: PathBuf,
         /// Not needed when there is only one
@@ -260,7 +303,8 @@ enum Action {
         pattern: Option<String>,
         #[arg(long)]
         phase: Option<String>,
-        /// Write a file instead, a CIF if its name ends in .cif
+        /// Write a file instead, a CIF if its name ends in .cif, the means of a list of
+        /// intensities as such a list if in .int
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -596,6 +640,9 @@ fn report(method: Method, project: &Project, outcome: &Outcome) {
         for line in pattern.more() {
             println!("{}: {line}", pattern.name);
         }
+    }
+    for net in &judged.net_moments {
+        println!("net moment of {}: {}", net.phase, net.text());
     }
     for value in &outcome.values {
         let esd = value
@@ -1007,6 +1054,33 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 Some(path) => std::fs::write(path, text)?,
                 None => print!("{text}"),
             }
+        }
+        Action::Draw {
+            input,
+            out,
+            phase,
+            cells,
+            arrows,
+            length,
+            reach,
+            centre,
+            corners,
+            map,
+        } => {
+            let look = Look {
+                map: map.clone(),
+                cells: cells.as_deref().and_then(|cells| cells.try_into().ok()),
+                arrows: *arrows,
+                length: *length,
+                bonds: reach.map(|reach| Coordination {
+                    centre: centre.clone(),
+                    corners: polyhedra::names(corners),
+                    reach,
+                }),
+            };
+            let made = drawing(&open(input)?.1, None, phase.as_deref(), &look, out)?;
+            std::fs::write(out, made.text)?;
+            println!("{}", made.about);
         }
         Action::Geometry { input, reach } => {
             let request = Request::Geometry {

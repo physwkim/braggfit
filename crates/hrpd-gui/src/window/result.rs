@@ -5,7 +5,7 @@ use hrpd_project::axis::Axis;
 use hrpd_project::beside::Target;
 
 use super::density::Maps;
-use super::desk::{Desk, colored, fact, heading, parameter_text};
+use super::desk::{Desk, caption, colored, fact, heading, parameter_text};
 use crate::cells;
 use crate::notation::Notation;
 use crate::session::{Shown, View};
@@ -41,6 +41,7 @@ pub fn show(
                 for pattern in &judged.patterns {
                     phases(ui, desk, pattern, judged.patterns.len() > 1);
                 }
+                net_moments(ui, desk, judged);
                 misfit(ui, shown, judged, &mut region);
                 maps.show(ui, desk);
             },
@@ -213,6 +214,17 @@ fn phases(ui: &mut Ui, desk: &Desk<'_>, pattern: &PatternResult, several: bool) 
             ui.end_row();
         }
     });
+}
+
+fn net_moments(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged) {
+    if judged.net_moments.is_empty() {
+        return;
+    }
+    heading(ui, "Net moment");
+    for net in &judged.net_moments {
+        caption(ui, desk.colors, &net.phase);
+        ui.add(Label::new(net.text()).wrap());
+    }
 }
 
 fn values(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged) {

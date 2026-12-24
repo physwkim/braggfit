@@ -129,6 +129,57 @@ fn normal(m: [[f64; 3]; 3], u: f64, at: [f64; 3]) -> f64 {
     sum
 }
 
+/// Of the four atoms that the screws make of each, summed by hand; the data are the calculated
+/// pattern, so that the observed amplitudes are the calculated ones.
+#[test]
+fn the_amplitudes_are_those_of_the_whole_cell() {
+    let atoms = [
+        ("Mn1", [0.12, 0.23, 0.31], -3.7),
+        ("Si1", [0.41, 0.08, 0.72], 4.1),
+        ("O1", [0.70, 0.55, 0.14], 5.8),
+    ];
+    let (cell, u) = ([5.0, 6.0, 7.0, 90.0, 90.0, 90.0], 0.01);
+    let (mut setup, params) = made(phase(cell, SCREWS, &atoms, u), 1.2);
+    assert!(
+        map(&setup, &params, of(MapKind::Observed))
+            .unwrap()
+            .amplitudes()
+            .all(|own| own.esd.is_none())
+    );
+    let data = Arc::make_mut(&mut setup.data);
+    data.sigma = Some(data.intensity.iter().map(|y| y.sqrt()).collect());
+    let found = map(&setup, &params, of(MapKind::Observed)).unwrap();
+    let [up, down] = found.scattering;
+    assert!((up - 4.0 * 9.9).abs() < 1.0e-9 && (down + 4.0 * 3.7).abs() < 1.0e-9);
+    let mut seen = std::collections::HashSet::new();
+    for own in found.amplitudes() {
+        assert!(seen.insert(own.hkl) && !seen.contains(&own.hkl.map(|h| -h)));
+        let [h, k, l] = own.hkl.map(f64::from);
+        let inverse = (h / 5.0).powi(2) + (k / 6.0).powi(2) + (l / 7.0).powi(2);
+        let motion = (-2.0 * std::f64::consts::PI.powi(2) * u * inverse).exp();
+        let mut sum = [0.0; 2];
+        for (_, [x, y, z], b) in atoms {
+            for [x, y, z] in [
+                [x, y, z],
+                [0.5 - x, -y, z + 0.5],
+                [-x, y + 0.5, 0.5 - z],
+                [x + 0.5, 0.5 - y, -z],
+            ] {
+                let angle = std::f64::consts::TAU * (h * x + k * y + l * z);
+                sum[0] += b * motion * angle.cos();
+                sum[1] += b * motion * angle.sin();
+            }
+        }
+        let away = (0..2).map(|i| (own.factor[i] - sum[i]).abs());
+        assert!(away.fold(0.0, f64::max) < 2.0e-2, "{own:?} {sum:?}");
+        assert!(own.esd.unwrap() > 0.0, "{own:?}");
+    }
+    assert!(seen.contains(&[1, 1, 1]) || seen.contains(&[-1, -1, -1]));
+    // Two of the four kinds of h k l are equivalent to h k l only by the screws.
+    let has = |hkl: [i32; 3]| seen.contains(&hkl) || seen.contains(&hkl.map(|h| -h));
+    assert!(has([1, 1, 1]) && has([-1, 1, 1]) && has([1, -1, 1]) && has([1, 1, -1]));
+}
+
 /// Nuclei that move by a normal distribution are normal distributions in the map, wherever the
 /// series is carried so far that nothing is left of the amplitudes.
 #[test]

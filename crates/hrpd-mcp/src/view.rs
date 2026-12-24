@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Radiation, Site};
 use hrpd_project::bragg::{extracted, partition};
+use hrpd_project::net::net_moments;
 use hrpd_project::{
     Author, Command, End, FileEnd, JobStatus, Kind, Method, Origin, Project, ProjectError, Reply,
     Report, Snapshot, mirror, moments,
@@ -452,11 +453,18 @@ pub fn of_fit(
     outcome: &hrpd_engine::Outcome,
 ) -> (Judged, Vec<Curves>) {
     let curves = of_outcome(experiment, outcome);
-    let of_moments = match method {
-        Method::Rietveld => moments::problems_of(outcome),
-        Method::LeBail => Vec::new(),
-    };
+    let phases = outcome.patterns.iter().flat_map(|fitted| &fitted.phases);
+    let (mut of_moments, mut net) = (Vec::new(), Vec::new());
+    if method == Method::Rietveld {
+        of_moments = moments::problems_of(outcome);
+        let covariance = outcome.covariance.as_ref();
+        match net_moments(experiment, phases, &outcome.params, covariance) {
+            Ok(found) => net = found,
+            Err(reason) => of_moments.push(format!("no net moment: {reason}")),
+        }
+    }
     let mut judged = Judged::new(&Report::from(outcome), experiment, of_moments);
+    judged.net_moments = net;
     judged.method = Some(method);
     judged.look_at(
         &curves,
@@ -645,7 +653,7 @@ pub fn found(
             }
             continue;
         };
-        let mut of_moments = Vec::new();
+        let (mut of_moments, mut net) = (Vec::new(), Vec::new());
         let mut phases = (snapshot.experiment.patterns.iter()).flat_map(|m| &m.setup.phases);
         if *method == Method::Rietveld
             && phases.any(|phase| phase.magnetic.is_some() || phase.modulated.is_some())
@@ -656,11 +664,17 @@ pub fn found(
                     let phases: Vec<Phase> = all.into_iter().flat_map(|(_, own)| own).collect();
                     of_moments =
                         moments::problems(&phases, &snapshot.params, &report.values, covariance);
+                    let experiment = &snapshot.experiment;
+                    match net_moments(experiment, &phases, &snapshot.params, covariance) {
+                        Ok(found) => net = found,
+                        Err(reason) => of_moments.push(format!("no net moment: {reason}")),
+                    }
                 }
                 Err(reason) => of_moments.push(format!("moments not checked: {reason}")),
             }
         }
         let mut judged = Judged::new(report, &snapshot.experiment, of_moments);
+        judged.net_moments = net;
         judged.revision = Some(snapshot.revision);
         judged.method = Some(*method);
         if index > 0 {

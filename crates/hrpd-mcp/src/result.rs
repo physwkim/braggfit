@@ -11,6 +11,7 @@ use serde::Serialize;
 use crate::curves::{Curves, Region, offenders, worst_regions};
 use hrpd_project::axis::Axis;
 use hrpd_project::beside::Target;
+use hrpd_project::net::NetMoment;
 use hrpd_project::notes::sorted;
 pub use hrpd_project::numbers::number;
 use hrpd_project::numbers::with_esd;
@@ -46,6 +47,9 @@ pub struct Judged {
     pub factors: Factors,
     pub parameters: ParameterCounts,
     pub patterns: Vec<PatternResult>,
+    /// Of the magnetic phases with moments of the period of the lattice.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub net_moments: Vec<NetMoment>,
     pub values: Vec<Refined>,
     pub worst_regions: Vec<Region>,
 }
@@ -543,6 +547,7 @@ impl Judged {
             factors: report.factors.into(),
             parameters: parameter_counts(experiment, names),
             patterns: report.patterns.iter().map(PatternResult::from).collect(),
+            net_moments: Vec::new(),
             values: values.collect(),
             worst_regions: Vec::new(),
         }
@@ -712,6 +717,9 @@ pub fn text(judged: &Judged, params: &Params, history: &[String]) -> String {
         for line in pattern.more() {
             let _ = writeln!(text, "{}: {line}", pattern.name);
         }
+    }
+    for net in &judged.net_moments {
+        let _ = writeln!(text, "Net moment of {}: {}", net.phase, net.text());
     }
     if !judged.worst_regions.is_empty() {
         text += "\nWorst regions\n";

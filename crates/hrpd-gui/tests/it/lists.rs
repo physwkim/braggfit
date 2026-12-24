@@ -66,6 +66,15 @@ fn a_list_is_plotted_against_what_is_calculated() {
         screen.click("√ scale");
         screen.settle();
         screen.picture("list-linear");
+        for name in ["merged.txt", "merged.int"] {
+            let path = folder.join(name);
+            screen.pick(&path);
+            screen.click("Export");
+            screen.click("Merged reflections of g in pattern…");
+            screen.until(name, |s| s.sees(name));
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.contains("120 observations, 120 unique"), "{text}");
+        }
 
         screen.click("1 Data");
         screen.settle();
