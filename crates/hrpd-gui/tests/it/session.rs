@@ -96,7 +96,7 @@ fn a_panic_ends_what_it_happened_in_and_nothing_else() {
             notes: Vec::new(),
         })
     };
-    let session = Session::start(folder("panic"), Arc::new(reader), || {}).unwrap();
+    let session = Session::start(folder("panic"), Arc::new(reader), None, || {}).unwrap();
     let failed = act(&session, Action::Open("bad".into()), 0).result;
     let reason = failed.unwrap_err();
     assert!(

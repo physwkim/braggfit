@@ -344,6 +344,7 @@ fn the_tools_are_those_of_the_design() {
             "search",
             "set_model",
             "set_parameters",
+            "structure",
             "take_solution",
             "undo",
             "valence_map",
@@ -5445,6 +5446,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         "polyhedra",
         "reflections",
         "representations",
+        "structure",
         "valence_map",
         "view_state",
     ];

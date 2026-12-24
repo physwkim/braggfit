@@ -23,6 +23,7 @@ mod session;
 mod setup;
 mod steps;
 mod strip;
+mod structure;
 mod times;
 mod window;
 
