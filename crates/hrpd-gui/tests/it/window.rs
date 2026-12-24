@@ -1102,11 +1102,14 @@ fn a_pcr_file_is_imported_with_its_notes() {
     let folder = folder("가루 회절");
     let source = Path::new(env!("CARGO_MANIFEST_DIR"));
     let source = source.join("../hrpd-pcr/tests/data/two-phases.pcr");
-    // A beam wider than the sample below 30° is not supported.
+    // A list of structure factors for a phase is not supported.
     let text = std::fs::read_to_string(source).unwrap();
-    let wide = text.replace("100.0000   0.000   0.000", "100.0000   0.000  30.000");
-    assert_ne!(text, wide);
-    std::fs::write(folder.join("model.pcr"), wide).unwrap();
+    let listed = text.replace(
+        "   3   0   0 0.0 0.0 1.0   0   0",
+        "   3   0   0 0.0 0.0 1.0   0   3",
+    );
+    assert_ne!(text, listed);
+    std::fs::write(folder.join("model.pcr"), listed).unwrap();
     let counts = "100 ".repeat(6001);
     std::fs::write(folder.join("some.dat"), format!("10 0.02 130\n{counts}\n")).unwrap();
     let mut screen = Screen::new("pcr-window", None);
@@ -1118,7 +1121,7 @@ fn a_pcr_file_is_imported_with_its_notes() {
     screen.click("Choose data…");
     screen.until("data", |s| s.sees("some.dat"));
     screen.click("Import file");
-    screen.until("refusal", |s| s.sees("a beam wider than the sample"));
+    screen.until("refusal", |s| s.sees("reflections from a file"));
     assert!(screen.sees("(line ") && !screen.sees("model.pcr: line"));
     assert!(screen.session().view().rows.is_empty());
     // The form takes its place again now that it is higher.
