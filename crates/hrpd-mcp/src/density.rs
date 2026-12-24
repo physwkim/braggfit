@@ -215,23 +215,26 @@ impl Drawn {
         text
     }
 
-    /// The peaks if the name ends in .txt, the map if in .ccp4, .map or .mrc.
+    /// The peaks if the name ends in .txt, the map if in .ccp4, .map, .mrc or .grd.
     pub fn file(&self, path: &Path) -> Result<Vec<u8>, String> {
         let end = path.extension().and_then(|end| end.to_str());
-        match end.unwrap_or("").to_ascii_lowercase().as_str() {
+        let end = end.unwrap_or("").to_ascii_lowercase();
+        match end.as_str() {
             "txt" => Ok(self.text().into_bytes()),
-            "ccp4" | "map" | "mrc" => {
-                let own = &self.density;
-                let title = self.title().replace("Å³", "A^3");
-                Ok(hrpd_io::mrc(own.cell, own.size, &own.values, &title))
-            }
             "mem" => self.structure_factors().map(String::into_bytes),
             "prf" => self.entropy_settings(path).map(String::into_bytes),
-            _ => Err(format!(
-                "{}: a map is written as .ccp4, .map or .mrc, its peaks as .txt, and for Dysnomia \
-                 its structure factors as .mem and the settings as .prf",
-                path.display()
-            )),
+            _ => {
+                let own = &self.density;
+                let title = self.title().replace("Å³", "A^3");
+                hrpd_io::volume(&end, own.cell, own.size, &own.values, &title).ok_or_else(|| {
+                    format!(
+                        "{}: a map is written as .ccp4, .map or .mrc, or as .grd for VESTA, its \
+                         peaks as .txt, and for Dysnomia its structure factors as .mem and the \
+                         settings as .prf",
+                        path.display()
+                    )
+                })
+            }
         }
     }
 

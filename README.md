@@ -598,8 +598,11 @@ the formula only where the CIF of the phase gives Z. No temperature is known her
 arrows, bonds, and polyhedra around the centre: `.vesta`, `.fst` for FullProf Studio or `.mcif`, by the ending. The first and the last hold as many
 cells as the waves need to repeat (`--cells 1 1 4` for others), the second holds the waves. `--arrows displacements` shows what the waves
 of a modulated phase do to its atoms. Occupancies are averages over the waves. Over MCP it is `export` of `drawing`, in the window "Export a drawing…" under the polyhedra.
-The files follow the published descriptions, for `.vesta` an unofficial one (vestacrystparser), and the tests read them back by those;
-none was opened in VESTA or FullProf Studio.
+`--map lab6.grd` lets VESTA open a map of `hrpd density` or `hrpd valence-map` with the structure; it lies in the folder of the
+drawing, whose cell must be that of the map, so one cell is drawn, also of waves that need more. In the window it is the field "map".
+The files follow the published descriptions, for `.vesta` an unofficial one (vestacrystparser), and the tests read them back by those.
+VESTA 3.5.8 read `.vesta` (atoms, ellipsoids, moments, bonds, polyhedra and the map), `.mcif`, the CIF of `hrpd cif` and `.grd`, and wrote
+the same numbers back; how long it draws the arrows and at what height the surface was not looked at. `.fst` was not opened in FullProf Studio.
 `hrpd geometry lab6.h5 --reach 2.5` lists distances and angles, with esds after a fit.
 `hrpd restraints lab6.h5 --reach 2.1 --distances 0.02 --angles 2` writes the same as `[[restraint]]` entries, each to its present
 value with these σ (0 leaves a kind out): one for all that symmetry makes the same, none for those that no position changes. Put the values you know
@@ -618,7 +621,7 @@ it. Over MCP it is `bond_valences`, in the window "Distances, angles and bond va
 ion at every place of the cell: the share of the cell near the minimum, and how far above the minimum a way without end first
 opens along a, b and c and in one, two and three directions (percolation). With `--well "O2- 2.07"`, the distance of the lowest energy,
 it is an energy in eV instead, with a list of its minima: Morse potentials of the bonds and a repulsion of like charges, for which it needs `--radii` and
-`--screening` (Adams and Rao, 2011). `--out map.ccp4` writes the map, `--out map.txt` the list. The crystal is rigid in it, so
+`--screening` (Adams and Rao, 2011). `--out map.ccp4` writes the map, `--out map.grd` the same for VESTA, `--out map.txt` the list. The crystal is rigid in it, so
 the heights serve to compare structures and are no measured activation energies. No parameters come with the program. Over MCP it is
 `valence_map`, in the window below the sums.
 `hrpd correlations lab6.h5 --above 0.5` lists the pairs of refined parameters that go together, `--matrix` the whole matrix;
@@ -652,7 +655,8 @@ the rms of the map and the nearest atom; `--map` asks for `observed` (Fo), `calc
 `patterson` (Fo², or `patterson_calculated`, Fc²), whose peaks are the vectors between the atoms, with their length and the
 pair nearest to them; F(000)² is left out. `--d-min` and `--step` (Å) set the reflections and the grid, `--phase` and
 `--pattern` choose among several. The unit is e/Å³ with X-rays and fm/Å³ with neutrons. `--out map.ccp4` (or `.map`, `.mrc`)
-writes one cell of the map as MRC2014, the format of CCP4, and `--out peaks.txt` the list. The phases and, where reflections
+writes one cell of the map as MRC2014, the format of CCP4, `--out map.grd` as text for VESTA, which does not read the other,
+and `--out peaks.txt` the list. The phases and, where reflections
 overlap, the shares come from the model, so a peak is a hint to test by a refinement. The intensities of a Le Bail fit get
 the phases, and the scale, of the atoms that its phase has; without atoms there is only the Patterson map, in units of its
 own, as for a phase from a list of strengths or amplitudes. Magnetic moments have no map.

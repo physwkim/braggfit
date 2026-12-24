@@ -20,6 +20,20 @@ fn the_name_of_the_file_says_whether_it_is_the_map_or_its_peaks() {
     let (done, said, path) = written("density-map.ccp4");
     assert!(done, "{said}");
     assert_eq!(&std::fs::read(path).unwrap()[208..212], b"MAP ");
+    let (done, said, path) = written("density-map.grd");
+    assert!(done, "{said}");
+    let drawn = Path::new(&path).with_file_name("density-map.vesta");
+    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tiny.toml");
+    let done = Command::new(env!("CARGO_BIN_EXE_hrpd"))
+        .arg("draw")
+        .arg(input)
+        .args(["--map", "density-map.grd", "--out"])
+        .arg(&drawn)
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{done:?}");
+    let text = std::fs::read_to_string(drawn).unwrap();
+    assert!(text.contains("\n+1.000000 density-map.grd\n"), "{text}");
     let (done, said, path) = written("density-peaks.txt");
     assert!(done, "{said}");
     let printed = density(&["--map", "calculated", "--peaks", "2"]).stdout;

@@ -484,6 +484,7 @@ fn every_command_has_a_widget() {
     screen.click("Calculate valence map");
     screen.until("valence map", |s| s.session().place().landscape.is_some());
     screen.settle();
+    screen.reach("Export valence map…");
     screen.picture("valence-map");
     reached.insert("valence_map".into());
     let map = folder.join("valence-map.txt");
@@ -493,6 +494,20 @@ fn every_command_has_a_widget() {
     screen.until("valence map", |s| s.sees("valence-map.txt"));
     let found = screen.session().place().landscape.clone().unwrap();
     assert_eq!(std::fs::read_to_string(&map).unwrap(), found.text());
+    let map = folder.join("valence-map.grd");
+    screen.pick(&map);
+    screen.reach("Export valence map…");
+    screen.click("Export valence map…");
+    screen.until("text map", |s| s.sees("valence-map.grd"));
+    screen.reach("map of the drawing");
+    screen.typed("map of the drawing", "valence-map.grd");
+    let drawn = folder.join("with-map.vesta");
+    screen.pick(&drawn);
+    screen.reach("Export a drawing…");
+    screen.click("Export a drawing…");
+    screen.until("drawing with its map", |_| drawn.exists());
+    let text = std::fs::read_to_string(&drawn).unwrap();
+    assert!(text.contains("\n+1.000000 valence-map.grd\n"), "{text}");
     screen.drawer("Result");
     screen.reach("Density");
     screen.click("Density");

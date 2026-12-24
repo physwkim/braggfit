@@ -153,16 +153,50 @@ struct Vesta {
     vectors: Vec<([f64; 3], bool, Vec<usize>)>,
     model: usize,
     scale: f64,
+    /// Its name, and the level of the surface.
+    map: Option<(String, f64)>,
 }
 
 /// By the field list at griffin-group.github.io/vestacrystparser/file_format.html; a line with
 /// other entries than those listed there, or a section out of its order, fails.
 fn vesta(text: &str) -> Vesta {
-    const ORDER: [&str; 34] = [
-        "CRYSTAL", "TITLE", "GROUP", "SYMOP", "TRANM", "LTRANSL", "LORIENT", "LMATRIX", "CELLP",
-        "STRUC", "THERI", "THERT", "THERM", "SHAPE", "BOUND", "SBOND", "SITET", "VECTR", "VECTT",
-        "SPLAN", "LBLAT", "LBLSP", "DLATM", "DLBND", "DLPLY", "PLN2D", "ATOMT", "STYLE", "DISPF",
-        "MODEL", "SURFS", "SECTS", "FORMS", "ATOMS",
+    const ORDER: [&str; 36] = [
+        "CRYSTAL",
+        "TITLE",
+        "IMPORT_DENSITY",
+        "GROUP",
+        "SYMOP",
+        "TRANM",
+        "LTRANSL",
+        "LORIENT",
+        "LMATRIX",
+        "CELLP",
+        "STRUC",
+        "THERI",
+        "THERT",
+        "THERM",
+        "SHAPE",
+        "BOUND",
+        "SBOND",
+        "SITET",
+        "VECTR",
+        "VECTT",
+        "SPLAN",
+        "LBLAT",
+        "LBLSP",
+        "DLATM",
+        "DLBND",
+        "DLPLY",
+        "PLN2D",
+        "ISURF",
+        "ATOMT",
+        "STYLE",
+        "DISPF",
+        "MODEL",
+        "SURFS",
+        "SECTS",
+        "FORMS",
+        "ATOMS",
     ];
     fn table<'a>(rows: &[Vec<&'a str>], width: usize, zeros: usize) -> Vec<Vec<&'a str>> {
         let (end, rows) = rows.split_last().unwrap();
@@ -197,6 +231,17 @@ fn vesta(text: &str) -> Vesta {
     let mut own = Vesta::default();
     for (name, rows) in &sections {
         match *name {
+            "IMPORT_DENSITY" => {
+                assert_eq!((rows.len(), &rows[0]), (2, &vec!["1"]));
+                assert_eq!((rows[1].len(), rows[1][0]), (2, "+1.000000"));
+                own.map = Some((rows[1][1].into(), 0.0));
+            }
+            "ISURF" => {
+                let rows = table(rows, 8, 4);
+                count(&rows);
+                assert_eq!(rows.len(), 1);
+                own.map.as_mut().unwrap().1 = rows[0][2].parse().unwrap();
+            }
             "GROUP" => assert_eq!(rows, &[["1", "1", "P", "1"]]),
             "CELLP" => {
                 assert_eq!((rows.len(), rows[1].len()), (2, 6));
@@ -468,4 +513,47 @@ fn bonds_and_polyhedra_go_by_the_elements() {
         "a.fst",
         "fewer cells",
     );
+}
+
+#[test]
+fn vesta_opens_a_map_of_the_same_cell_with_the_structure() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("drawing-map");
+    std::fs::create_dir_all(&folder).unwrap();
+    let screw = screw();
+    let look = |name: &str, cells| Look {
+        cells,
+        map: Some(name.into()),
+        ..Look::default()
+    };
+    // The mean of |ρ| is 2.5 and its standard deviation 1.5.
+    let values = [1.0, -4.0, 1.0, 4.0];
+    let write = |name: &str, c: f64| {
+        let cell = [4.0, 4.0, c, 90.0, 90.0, 90.0];
+        let file = hrpd_io::volume("grd", cell, [1, 2, 2], &values, "map").unwrap();
+        std::fs::write(folder.join(name), file).unwrap();
+    };
+    write("own.grd", 6.0);
+    write("other.grd", 6.1);
+    std::fs::write(folder.join("broken.grd"), "map\n").unwrap();
+    let make = |look: &Look, file: &str| drawing(&screw, None, None, look, &folder.join(file));
+
+    let made = make(&look("own.grd", None), "a.vesta").unwrap();
+    assert!(made.about.contains("own.grd"), "{}", made.about);
+    let own = vesta(&made.text);
+    assert_eq!(own.map, Some(("own.grd".into(), 5.5)));
+    assert_eq!(own.sites.len(), 5);
+
+    let one = Some([1; 3]);
+    for (name, cells, file, says) in [
+        ("own.grd", Some([1, 1, 4]), "a.vesta", "one cell"),
+        ("own.grd", one, "a.fst", ".vesta"),
+        ("other.grd", one, "a.vesta", "another cell"),
+        ("broken.grd", one, "a.vesta", "line 2"),
+        ("none.grd", one, "a.vesta", "none.grd"),
+        ("own.ccp4", one, "a.vesta", ".grd"),
+        ("../own.grd", one, "a.vesta", "without its folder"),
+    ] {
+        let refused = make(&look(name, cells), file).unwrap_err();
+        assert!(refused.contains(says), "{refused}");
+    }
 }

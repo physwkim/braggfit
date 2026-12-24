@@ -1185,6 +1185,25 @@ fn a_map_has_its_peaks_at_the_atoms_and_is_written_as_a_volume() {
         (0.8 * height..1.001 * height).contains(&near),
         "{near} {height}"
     );
+    // The same values as text, z fastest.
+    let text = String::from_utf8(write("map.grd")).unwrap();
+    let values: Vec<f32> = (text.lines().skip(3))
+        .flat_map(str::split_whitespace)
+        .map(|own| own.parse().unwrap())
+        .collect();
+    assert_eq!(values.len(), count);
+    let [nx, ny, nz] = size.map(|n| n as usize);
+    for (index, value) in values.iter().enumerate() {
+        let [x, y, z] = [index / (ny * nz), index / nz % ny, index % nz];
+        let other = f32::from_le_bytes(word(256 + (z * ny + y) * nx + x));
+        assert_eq!(*value, other, "{x} {y} {z}");
+    }
+    let asked = json!({ "kind": "drawing", "path": "with.vesta", "drawing": { "map": "map.grd" } });
+    let told = client.call("export", asked).unwrap();
+    assert!(told["shows"].as_str().unwrap().contains("map.grd"));
+    let drawn = std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap();
+    assert!(drawn.contains("\nIMPORT_DENSITY 1\n+1.000000 map.grd\n"));
+
     let list = String::from_utf8(write("peaks.txt")).unwrap();
     let lines = list.lines().filter(|line| !line.starts_with('#'));
     assert_eq!(lines.count(), peaks.len());

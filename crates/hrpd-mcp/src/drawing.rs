@@ -8,6 +8,7 @@ use std::path::Path;
 use hrpd_engine::{Coordination, FourierMoment, Phase};
 use hrpd_project::Project;
 use hrpd_project::arrows::{self, Arrow};
+use hrpd_project::numbers::number;
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 
@@ -21,6 +22,8 @@ const MOST_ATOMS: usize = 100_000;
 /// Å of the longest arrow when no length is asked for.
 const LONGEST: f64 = 2.0;
 const SAME: f64 = 1.0e-4;
+/// Å or degrees.
+const SAME_CELL: f64 = 1.0e-3;
 /// Told apart by people who do not see all colours: Okabe & Ito (2008).
 const COLORS: [[u8; 3]; 7] = [
     [0, 114, 178],
@@ -51,6 +54,8 @@ pub struct Look {
     pub length: Option<f64>,
     /// Bonds from the centres to the corners, and polyhedra when a centre is named.
     pub bonds: Option<Coordination>,
+    /// For VESTA: the name of a map of one cell, a .grd file in the folder of the drawing.
+    pub map: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -80,6 +85,12 @@ impl Kind {
             ),
         }
     }
+}
+
+struct Map {
+    name: String,
+    /// Of the surface that is drawn.
+    level: f64,
 }
 
 /// An atom of the first cell.
@@ -223,6 +234,7 @@ struct Scene<'a> {
     bonds: Vec<Bond>,
     /// Labels of the atoms in the middle of polyhedra.
     centres: Vec<String>,
+    map: Option<Map>,
 }
 
 /// An atom of one of the cells drawn.
@@ -309,6 +321,9 @@ impl Scene<'_> {
         let mut text = String::from("#VESTA_FORMAT_VERSION 3.5.4\n\n\nCRYSTAL\n\nTITLE\n");
         // The name could be a word that starts a section.
         let _ = writeln!(text, "phase {}\n", self.phase.name);
+        if let Some(Map { name, .. }) = &self.map {
+            let _ = writeln!(text, "IMPORT_DENSITY 1\n+1.000000 {name}\n");
+        }
         text += "GROUP\n1 1 P 1\nSYMOP\n 0.000000  0.000000  0.000000  1  0  0   0  1  0   0  0  1   1\n \
                  -1.0 -1.0 -1.0  0 0 0  0 0 0  0 0 0\n";
         text += VIEW;
@@ -390,7 +405,11 @@ impl Scene<'_> {
         }
         let _ = writeln!(text, " 0 0 0 0 0\nVECTT\n{styles} 0 0 0 0 0");
         text += "SPLAN\n 0 0 0 0\nLBLAT\n -1\nLBLSP\n -1\nDLATM\n -1\nDLBND\n -1\nDLPLY\n -1\n\
-                 PLN2D\n 0 0 0 0\nATOMT\n";
+                 PLN2D\n 0 0 0 0\n";
+        if let Some(Map { level, .. }) = &self.map {
+            let _ = writeln!(text, "ISURF\n 1 1 {level:.6} 255 255 0 127 255\n 0 0 0 0");
+        }
+        text += "ATOMT\n";
         for (number, element) in self.elements().iter().enumerate() {
             let [r, g, b] = self.color(element);
             let _ = writeln!(
@@ -560,6 +579,35 @@ fn size(cell: [f64; 6], [x, y, z]: [f64; 3]) -> f64 {
     (x * x + y * y + z * z + 2.0 * mixed).max(0.0).sqrt()
 }
 
+/// The surface that VESTA shows of a map by itself is at ⟨|ρ|⟩ + 2σ(|ρ|), so this is too.
+fn map(folder: &Path, name: &str, cell: [f64; 6]) -> Result<Map, String> {
+    let own = Path::new(name);
+    let grid = own
+        .extension()
+        .is_some_and(|end| end.eq_ignore_ascii_case("grd"));
+    if !grid || own.file_name() != Some(own.as_os_str()) || name.contains(char::is_whitespace) {
+        return Err(format!(
+            "{name}: the map of a drawing is named without its folder, which is that of the \
+             drawing, has no spaces in its name and ends in .grd"
+        ));
+    }
+    let path = folder.join(name);
+    let told = |error: String| format!("{}: {error}", path.display());
+    let text = std::fs::read_to_string(&path).map_err(|error| told(error.to_string()))?;
+    let grid = hrpd_io::Grid::parse(&text).map_err(told)?;
+    if (grid.cell.iter().zip(cell)).any(|(one, other)| (one - other).abs() > SAME_CELL) {
+        return Err(told("the map is of another cell than the phase".into()));
+    }
+    let count = grid.values.len() as f64;
+    let sizes = || grid.values.iter().map(|own| f64::from(own.abs()));
+    let mean = sizes().sum::<f64>() / count;
+    let spread = sizes().map(|own| (own - mean).powi(2)).sum::<f64>() / count;
+    Ok(Map {
+        name: name.to_owned(),
+        level: mean + 2.0 * spread.sqrt(),
+    })
+}
+
 /// Of `phase`, which may be left out when there is only one; the kind of file is that of `path`.
 pub fn drawing(
     project: &Project,
@@ -601,9 +649,10 @@ pub fn drawing(
         return Err(format!("{} has no atoms to draw", phase.name));
     }
     let waves: Vec<&Arrow> = moments.iter().chain(&shifts).collect();
-    let cells = look
-        .cells
-        .unwrap_or([0, 1, 2].map(|axis| repeat(&waves, axis)));
+    let cells = look.cells.unwrap_or_else(|| match look.map {
+        Some(_) => [1; 3],
+        None => [0, 1, 2].map(|axis| repeat(&waves, axis)),
+    });
     let count = cells
         .iter()
         .try_fold(atoms.len(), |all, own| all.checked_mul(*own));
@@ -618,7 +667,18 @@ pub fn drawing(
         length: 1.0,
         bonds: Vec::new(),
         centres: Vec::new(),
+        map: None,
     };
+    if let Some(name) = &look.map {
+        if kind != Kind::Vesta {
+            return Err("only a drawing for VESTA, in .vesta, takes a map".into());
+        }
+        if cells != [1; 3] {
+            return Err("a map is of one cell: ask for 1 cell along each axis".into());
+        }
+        let folder = path.parent().unwrap_or(Path::new(""));
+        scene.map = Some(map(folder, name, phase.cell())?);
+    }
     let longest = scene.drawn().into_iter().filter_map(|own| own.arrow);
     let longest = longest.fold(0.0, |most, arrow| size(phase.cell(), arrow).max(most));
     scene.length = match look.length {
@@ -648,6 +708,13 @@ pub fn drawing(
             Arrows::Displacements => ("displacements", "Å"),
         };
         let _ = write!(about, ", {what} up to {longest:.3} {unit}");
+    }
+    if let Some(Map { name, level }) = &scene.map {
+        let _ = write!(
+            about,
+            ", with the map {name}, its surface at {}",
+            number(*level)
+        );
     }
     let text = match kind {
         Kind::Vesta => scene.vesta(),

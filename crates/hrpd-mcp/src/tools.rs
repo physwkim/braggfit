@@ -1115,6 +1115,9 @@ struct AskedDrawing {
     length: Option<f64>,
     /// Bonds to draw; none if left out.
     bonds: Option<AskedBonds>,
+    /// For .vesta: the name of a map in the folder of the drawing, which VESTA then opens with it.
+    /// Write it first as density or valence_map in .grd. The drawing is then of one cell.
+    map: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -1140,6 +1143,7 @@ impl AskedDrawing {
                 corners: own.corners,
                 reach: own.reach,
             }),
+            map: self.map,
         }
     }
 }
@@ -1209,13 +1213,13 @@ enum Kind {
     /// intensities are merged, as a table or, in .int, as a list to load again.
     Reflections,
     /// The Fourier map that `map` describes, over one cell; the path ends in .ccp4, .map or .mrc,
-    /// or in .txt for its peaks. For a density of maximum entropy, .mem has the structure factors of
+    /// in .grd for VESTA, or in .txt for its peaks. For a density of maximum entropy, .mem has the structure factors of
     /// an observed or a difference map for Dysnomia, on a grid of `step` (0.1 Å if left out), and
     /// .prf of the same name its settings. With `section` it is a plane of the map: .png or .svg for its
     /// contour lines, .txt for its values.
     Density,
-    /// The map that `valence_map` describes, over one cell; the path ends in .ccp4, .map or .mrc, or
-    /// in .txt for its minima and ways.
+    /// The map that `valence_map` describes, over one cell; the path ends in .ccp4, .map or .mrc, in
+    /// .grd for VESTA, or in .txt for its minima and ways.
     ValenceMap,
     /// A phase with its moments for a program that draws it: the path ends in .vesta, in .fst for
     /// FullProf Studio, or in .mcif for a magnetic CIF of the cells drawn. `drawing` says what is in it.
@@ -1710,7 +1714,8 @@ impl Server {
             }
             let look = asked.drawing.clone().unwrap_or_default().read();
             let phase = asked.phase.as_deref();
-            let made = drawing::drawing(&project, asked.revision, phase, &look, &asked.path)?;
+            let target = self.folders.output().join(&asked.path);
+            let made = drawing::drawing(&project, asked.revision, phase, &look, &target)?;
             let path = self.folders.write_text(&asked.path, &made.text)?;
             return answer(
                 &json!({ "path": path, "shows": made.about, "revision": made.revision }),

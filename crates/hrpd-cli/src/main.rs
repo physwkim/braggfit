@@ -136,6 +136,9 @@ enum Action {
         /// Labels or elements that the bonds go to, with commas between [default: every neighbour]
         #[arg(long, requires = "reach", default_value = "")]
         corners: String,
+        /// For .vesta: name of a .grd file in the folder of the drawing that VESTA opens with it
+        #[arg(long, value_name = "NAME")]
+        map: Option<String>,
     },
     /// List distances and angles, with esds when a saved project ends in a fit.
     Geometry {
@@ -242,7 +245,7 @@ enum Action {
         /// Count the share of the cell up to here above the minimum [default: 0.2, for energies 0.5]
         #[arg(long)]
         above: Option<f64>,
-        /// Write a file instead: the map as .ccp4, .map or .mrc, the minima as .txt
+        /// Write a file instead: the map as .ccp4, .map or .mrc, or as .grd for VESTA, the minima as .txt
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -285,7 +288,7 @@ enum Action {
         /// Between contour lines, in rms of the map [default: chosen for the map]
         #[arg(long, requires = "plane")]
         contour: Option<f64>,
-        /// Write a file instead: the map as .ccp4, .map or .mrc, the peaks as .txt,
+        /// Write a file instead: the map as .ccp4, .map or .mrc, or as .grd for VESTA, the peaks as .txt,
         /// the structure factors as .mem and settings as .prf for Dysnomia; a plane as .png
         /// or .svg with contour lines, its values as .txt
         #[arg(long)]
@@ -1058,8 +1061,10 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             reach,
             centre,
             corners,
+            map,
         } => {
             let look = Look {
+                map: map.clone(),
                 cells: cells.as_deref().and_then(|cells| cells.try_into().ok()),
                 arrows: *arrows,
                 length: *length,

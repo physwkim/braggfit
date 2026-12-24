@@ -1957,6 +1957,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::Export(Export::Density) => Question {
             kinds: vec![
                 ("map", &["ccp4", "map", "mrc"]),
+                ("VESTA", &["grd"]),
                 ("peaks", &["txt"]),
                 ("Dysnomia, structure factors", &["mem"]),
                 ("Dysnomia, settings", &["prf"]),
@@ -1964,7 +1965,11 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ..ask("Export the density", new("-density.ccp4"))
         },
         Purpose::Export(Export::ValenceMap) => Question {
-            kinds: vec![("map", &["ccp4", "map", "mrc"]), ("minima", &["txt"])],
+            kinds: vec![
+                ("map", &["ccp4", "map", "mrc"]),
+                ("VESTA", &["grd"]),
+                ("minima", &["txt"]),
+            ],
             ..ask("Export the bond valence map", new("-valence-map.ccp4"))
         },
         Purpose::Export(Export::Section) => Question {

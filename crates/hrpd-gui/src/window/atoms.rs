@@ -30,6 +30,7 @@ pub struct Atoms {
     sigmas: [String; 2],
     centre: String,
     corners: String,
+    drawn_map: String,
     /// Bond valence parameters.
     pub table: Option<PathBuf>,
     phase: String,
@@ -49,6 +50,7 @@ impl Default for Atoms {
             sigmas: [restraints::DISTANCES, restraints::ANGLES].map(cells::number),
             centre: String::new(),
             corners: String::new(),
+            drawn_map: String::new(),
             table: None,
             phase: String::new(),
             charges: String::new(),
@@ -199,6 +201,15 @@ impl Atoms {
             })
         };
         ui.horizontal(|ui| {
+            caption(ui, desk.colors, "map");
+            let field = TextEdit::singleline(&mut self.drawn_map).hint_text("none");
+            let response = ui.add(field.desired_width(120.0));
+            name(ui.ctx(), response.id, "map of the drawing");
+            response.on_hover_text(
+                "for VESTA: name of a .grd file, exported before into the folder of the drawing",
+            );
+        });
+        ui.horizontal(|ui| {
             if ui.button("Calculate polyhedra").clicked() {
                 match coordination(self) {
                     Ok(asked) => {
@@ -218,6 +229,7 @@ impl Atoms {
                     Ok(bonds) => {
                         let look = Look {
                             bonds: Some(bonds),
+                            map: filled(&self.drawn_map),
                             ..Look::default()
                         };
                         let phase = filled(&self.phase);
