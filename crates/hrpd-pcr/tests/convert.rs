@@ -2165,6 +2165,11 @@ fn linear_restraints_in_the_units_of_a_project() {
     near(biso[0].as_float().unwrap(), 2.0 / B_TO_U);
     assert!(p.notes().contains("divide sigma by √χ²"), "{}", p.notes());
 
+    let row = "Shift 1 1000012 0.004\n 2.0 13\n";
+    let follows = project(&with_sums(SINGLE, row));
+    near(off_target(&follows, 0), 2.0 * 0.382 - 0.5);
+    assert!(follows.notes().contains("which it pulls too"));
+
     let halved = project(&with(&text, "131.00", "130.50"));
     assert!(halved.notes().contains("the multiplier 0.5"));
     near(off_target(&halved, 0), 0.382 - 0.390);
@@ -2269,7 +2274,8 @@ fn linear_restraints_that_a_project_cannot_hold() {
             "nothing here is refined as number 77",
         ),
         ("A 1 0.4 0.0\n 1.0 13\n", "sigma is not above 0"),
-        ("A 1 1000012 0.1\n 1.0 13\n", "that of parameter 12"),
+        ("A 1 1000012.5 0.1\n 1.0 13\n", "that of parameter 12.5"),
+        ("A 1 1000077 0.1\n 1.0 13\n", "refined as number 77"),
         ("A 2 0.4 0.1\n 1.0 13 -1.0 13\n", "its terms cancel"),
     ] {
         let text = with_sums(SINGLE, rows);
@@ -2284,7 +2290,16 @@ fn linear_restraints_that_a_project_cannot_hold() {
         "1   1   1   0   0   0   0   0   0   1",
         "1   1   1   0   2   0   0   0   0   1",
     );
-    assert!(refusal(&weights).contains("unit weights"));
+    let p = project(&weights);
+    assert!(p.toml["data"].get("weighting").is_none());
+    near(off_target(&p, 0), 0.382 - 0.4);
+    let sigma = |line: &str| line.split_whitespace().nth(2).map(str::to_owned);
+    let mut points = p
+        .file("data.xye")
+        .lines()
+        .filter(|line| !line.starts_with('#'));
+    let first = sigma(points.next().unwrap());
+    assert!(first.is_some() && points.all(|line| sigma(line) == first));
     let issue = |rows: &str| {
         Pcr::parse(&with_sums(SINGLE, rows))
             .unwrap_err()

@@ -766,7 +766,15 @@ fn curve(
     links: &mut Links,
     log: &mut Log,
 ) -> Option<(String, f64, usize)> {
-    let data = observed(setting, setting.input.data.as_ref(), log)?;
+    let mut data = observed(setting, setting.input.data.as_ref(), log)?;
+    let is_even = setting.pattern.control.item.iwg == 2 && holds_restraints(setting);
+    if is_even {
+        data.weigh_evenly();
+        let reason = "a restraint has no weight against unit weights, and that of the program \
+                      changes with the starting values; all points get the mean standard \
+                      uncertainty of the data instead, which leaves their fit as it is";
+        log.note(setting.pattern.control.line, "Iwg", reason);
+    }
     let measured = setting.file(DATA);
     let mut tables = format!(
         "[{}]\nfile = \"{measured}\"\nsampling = \"point\"\n",
@@ -790,6 +798,7 @@ fn curve(
         log.note(control.line, "Iwg", reason);
     }
     match (control.item.iwg, &data.kept.sigma) {
+        (2, _) if is_even => {}
         (2, _) => tables.push_str("weighting = \"unit\"\n"),
         (1, _) if data.kept.intensity.iter().all(|y| *y >= 0.0) => {
             tables.push_str("weighting = \"likelihood\"\n");
@@ -908,6 +917,29 @@ struct Observed {
     kept: Data,
     /// First and last angle before regions were taken out.
     scan: [f64; 2],
+}
+
+impl Observed {
+    fn weigh_evenly(&mut self) {
+        let points = self.kept.intensity.len() as f64;
+        let sum: f64 = match &self.kept.sigma {
+            Some(sigma) => sigma.iter().map(|sigma| sigma * sigma).sum(),
+            None => self.kept.intensity.iter().map(|y| y.max(0.0)).sum(),
+        };
+        let mean = (sum / points).sqrt();
+        let sigma = if mean > 0.0 { mean } else { 1.0 };
+        for data in [&mut self.whole, &mut self.kept] {
+            data.sigma = Some(vec![sigma; data.intensity.len()]);
+        }
+    }
+}
+
+fn holds_restraints(setting: &Setting) -> bool {
+    let of_a_phase = |member: &Member| {
+        let phase = member.phase;
+        !is_extracted(phase) && !(phase.restraints.is_empty() && phase.sizes.is_empty())
+    };
+    !setting.pcr.sums.is_empty() || setting.phases.iter().any(of_a_phase)
 }
 
 fn observed(setting: &Setting, data: Option<&Data>, log: &mut Log) -> Option<Observed> {
@@ -2334,12 +2366,8 @@ fn structure(
         magnetic,
         sizes,
     };
-    let is_unweighted = setting.pattern.list.is_none() && setting.pattern.control.item.iwg == 2;
     let first = phase.restraints.first().or(phase.sizes.first());
-    if let Some(first) = first.filter(|_| is_unweighted) {
-        let reason = "restraints with unit weights";
-        log.drop(first.line, "restraints", reason);
-    } else if !lebail {
+    if !lebail {
         if let Some(first) = first {
             let reason = "hold less tightly here than in the program when χ² is above 1, since \
                           it multiplies their weight by χ²; to hold as there, divide sigma by √χ²";
