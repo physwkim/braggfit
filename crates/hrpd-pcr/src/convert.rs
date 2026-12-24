@@ -2967,12 +2967,11 @@ fn atoms(
 
         let count = shell.as_ref().map_or(1.0, Shell::count);
         let occ = Unit::scale(per_occ / unit * count);
-        let given_occ = nonnegative(site.occ, &format!("Occ of {label}"), links, log);
-        let occupancy = occ.of(given_occ.item.value.get());
+        let occupancy = occ.of(site.occ.item.value.get());
         links.set(format!("{prefix}/occ"), occupancy);
-        links.refine(format!("{prefix}/occ"), given_occ, occ, log);
+        links.refine(format!("{prefix}/occ"), site.occ, occ, log);
         if let Some(shell) = &shell {
-            let each = per_occ / unit * given_occ.item.value.get();
+            let each = per_occ / unit * site.occ.item.value.get();
             shell.refine((atom, &prefix), each, links, log);
             shells.push(format!("{label} = {}", shell.toml()));
         }
@@ -3057,7 +3056,9 @@ fn atoms(
         let [x, y, z] = xyz;
         // PhaseSmith reads no atom whose Uiso is negative; the parameter holds the value.
         let u = u.max(0.0);
-        writeln!(cif, "{label} {kind} {x:?} {y:?} {z:?} {occupancy:?} {u:?}").ok()?;
+        // A CIF takes none below zero; the project gives the value.
+        let listed = occupancy.max(0.0);
+        writeln!(cif, "{label} {kind} {x:?} {y:?} {z:?} {listed:?} {u:?}").ok()?;
 
         if !setting.is_neutron()
             && form.is_none()

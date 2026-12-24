@@ -188,7 +188,7 @@ fn a_displacement_may_be_below_zero() {
 
     let p = project(SINGLE);
     assert!(entry(&p, "Cubic/Zr/uiso", "min").unwrap() < 0.0);
-    assert_eq!(entry(&p, "Cubic/Zr/occ", "min"), None);
+    assert!(entry(&p, "Cubic/Zr/occ", "min").unwrap() < 0.0);
     let limits = "  13    0.3000     0.4500     0.0000    0  Z_O";
     let own = "   4    0.1000     0.9000     0.0000    0  B_Zr";
     let p = project(&with(SINGLE, limits, own));
@@ -396,7 +396,7 @@ fn a_code_against_the_site_symmetry_is_noted() {
 }
 
 #[test]
-fn an_occupancy_below_zero_is_held_there_without_its_tie() {
+fn an_occupancy_below_zero_keeps_its_tie() {
     let coded = |occ: &str, code: &str| {
         let zinc = "0.50000   0.16667   0   0   0    0\n                  0.00     0.00     0.00   121.00     0.00";
         let oxygen = "0.70000   0.16667   0   0   0    0\n                  0.00     0.00   131.00     0.00     0.00";
@@ -408,15 +408,12 @@ fn an_occupancy_below_zero_is_held_there_without_its_tie() {
         let new = (oxygen.replace("0.16667", occ)).replace("131.00     0.00     0.00", code);
         with(&text, oxygen, &new)
     };
-    let tied = |p: &Project| p.toml["parameters"]["Hexagonal/O/occ"].get("tie").is_some();
-    let p = project(&coded("0.01000", "131.00     0.00  -271.00"));
-    assert!(tied(&p));
-    let text = coded("-0.01000", "131.00     0.00  -271.00");
-    assert!(refusal(&text).contains("without its tie to the other values of number 27"));
-    let p = dropping(&text);
-    assert_eq!(p.value("Hexagonal/O/occ"), 0.0);
-    assert!(!tied(&p) && !p.is_free("Hexagonal/O/occ"));
-    assert!(p.is_free("Hexagonal/Zn/occ"));
+    for occ in ["0.01000", "-0.01000"] {
+        let p = project(&coded(occ, "131.00     0.00  -271.00"));
+        let entry = p.entry("Hexagonal/O/occ");
+        assert!(entry.get("tie").is_some());
+        assert_eq!(p.value("Hexagonal/O/occ") < 0.0, occ.starts_with('-'));
+    }
 }
 
 #[test]
@@ -1291,6 +1288,17 @@ fn a_plate_in_a_neutron_beam_moves_the_peaks_by_another_rule_and_says_so() {
     let rule = "rule for a flat plate off the axis";
     assert!(notes(Geometry::Plate).contains(rule));
     assert!(!notes(Geometry::Capillary).contains("rule for"));
+}
+
+#[test]
+fn an_occupancy_below_zero_stays_and_has_no_lower_limit_of_the_model() {
+    let text = with(SINGLE, "0.40000   0.01500", "0.40000  -0.01500");
+    let p = project(&text);
+    let of = |text: &str| project(text).value("Cubic/Zr/occ");
+    near(p.value("Cubic/Zr/occ"), -of(SINGLE));
+    let least = number(&p.toml["parameters"]["Cubic/Zr/occ"]["min"]);
+    assert!(least < p.value("Cubic/Zr/occ"));
+    assert!(!p.notes().contains("negative"));
 }
 
 #[test]
