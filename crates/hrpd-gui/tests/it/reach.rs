@@ -428,7 +428,10 @@ fn every_command_has_a_widget() {
     assert_eq!(extraction.only, Some(hrpd_engine::Part::Main));
     assert_eq!(extraction.listed, [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]]);
     assert_eq!(extraction.held.len(), 2);
-    assert_eq!(extraction.overlap.map(|own| own.spread), Some(1.4));
+    assert_eq!(
+        extraction.overlap.map(|own| own.tie),
+        Some(hrpd_engine::Tie::Spread(1.4))
+    );
     chooses(&mut screen, LE_BAIL, "its structure");
     enters(&mut screen, PARTICLES, "g: 28");
     enters(&mut screen, PARTICLES, "");

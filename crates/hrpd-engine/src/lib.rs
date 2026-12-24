@@ -74,7 +74,7 @@ pub use energy::{
 };
 pub use experiment::{Experiment, Member, Patterns};
 pub use extinction::{ELECTRON, Extinction, ExtinctionModel, Extinguished, FEMTOMETRE};
-pub use extraction::{Extraction, Held, Overlap, Part, read_held, read_indices};
+pub use extraction::{Extraction, Held, Overlap, Part, Tie, read_held, read_indices};
 pub use factors::{HklFactor, HklFactors};
 pub use fixed::{Amount, FixedIntensities, Listed, Listing, read_intensities};
 pub use form_factors::{FormFactor, form_factor};

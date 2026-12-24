@@ -4,8 +4,8 @@ use std::sync::mpsc::{Receiver, channel};
 use egui::{CollapsingHeader, Ui};
 use hrpd_engine::{
     Amount, EnergyDispersive, Experiment, Extraction, Flipping, IntensityFormat, Line, ListFile,
-    ListKind, Member, Overlap, Phase, PulseShape, Radiation, Restraint, Sampling, TimeOfFlight,
-    Weighting,
+    ListKind, Member, Overlap, Phase, PulseShape, Radiation, Restraint, Sampling, Tie,
+    TimeOfFlight, Weighting,
 };
 use hrpd_mcp::view::{self, Axis};
 use hrpd_project::groups::Group;
@@ -1554,20 +1554,21 @@ fn extraction(ui: &mut Ui, desk: &mut Desk<'_>, pattern: &str, phase: &Phase) {
             ..now.clone()
         })
     });
-    let alike = now
-        .overlap
-        .map(|own| format!("{} and {}", own.within, own.spread));
+    let alike = now.overlap.map(|Overlap { within, tie }| match tie {
+        Tie::Spread(spread) => format!("{within} and {spread}"),
+        Tie::Weight(weight) => format!("{within} weight {weight}"),
+    });
     let (own, alike) = (key("overlaps alike"), alike.unwrap_or_default());
     desk.line(ui, &own, "overlaps alike", &alike, |text| {
-        let overlap = model::pair_of(text, "0.3 and 1.4")?;
         set(Extraction {
-            overlap: overlap.map(|[within, spread]| Overlap { within, spread }),
+            overlap: model::overlap_of(text)?,
             ..now.clone()
         })
     });
     let words = "Only these, such as 1 0 0; 1 1 0, leaves the others out, and nothing takes all. \
                  Reflections that are not taken keep the area held for them, or none, such as 1 0 0: 25.5; 1 1 0: 3. Overlaps alike 0.3 and 1.4: neighbours within 0.3 \
-                 FWHM have |F|² that differ by about 1.4 times their mean";
+                 FWHM have |F|² that differ by about 1.4 times their mean. 0.3 weight 1: the \
+                 closer they are the more alike, against what the data say of each";
     ui.label(colored(words, desk.colors.muted));
 }
 

@@ -354,7 +354,9 @@ Pawley fit do: `extraction = { region = [20, 60], only = "satellites", held = "k
 the area `held` for them, a list of `[h, k, l, area]` or a file with these on each line, and have none without one. What is in
 `held` stays as it is everywhere. `listed = "take.hkl"`, a file with h, k and l on each line, or `listed = [[1, 0, 0]]`
 takes only these reflections and their equivalents from the data, and a warning names those that the data do not have. `overlap` restrains neighbours nearer than 0.3 FWHM to |F|² that differ by about 1.4 times
-their mean, the spread that chance gives without a centre of symmetry; the data still overrule it.
+their mean, the spread that chance gives without a centre of symmetry; the data still overrule it. `overlap = { within = 0.1,
+weight = 1.0 }` instead is the restraint of FullProf's Pawley program (`Overlap_Fraction`, `Restraint_Weight`): stiffer the
+closer two reflections are, and measured against what the data say of each.
 
 A phase of a neutron pattern can have a magnetic structure, whose intensity adds to the nuclear one with the same scale,
 cell, positions, occupancies and displacements:

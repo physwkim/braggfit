@@ -1,7 +1,8 @@
 //! Parts of the model as JSON, and the commands that put changed ones in their place.
 
 use hrpd_engine::{
-    Body, Found, Held, Line, ListKind, Member, PeakShape, Quantity, TermSpec, Tls, Weighting,
+    Body, Found, Held, Line, ListKind, Member, Overlap, PeakShape, Quantity, TermSpec, Tie, Tls,
+    Weighting,
 };
 use hrpd_mcp::view::{self, Axis, Centre, Form, Gathered};
 use hrpd_project::{Command, Snapshot};
@@ -125,6 +126,20 @@ pub fn pair_of(text: &str, example: &str) -> Result<Option<[f64; 2]>, String> {
         }
         _ => Err(form()),
     }
+}
+
+/// Such as 0.3 and 1.4, or 0.3 weight 1.
+pub fn overlap_of(text: &str) -> Result<Option<Overlap>, String> {
+    let form = "0.3 and 1.4 or 0.3 weight 1";
+    let of = |text: &str| pair_of(text, form).map_err(|_| format!("“{text}” is not {form}"));
+    let (pair, tie): (_, fn(f64) -> Tie) = match text.split_once(" weight ") {
+        Some((within, weight)) => (of(&format!("{within} and {weight}"))?, Tie::Weight),
+        None => (of(text)?, Tie::Spread),
+    };
+    Ok(pair.map(|[within, value]| Overlap {
+        within,
+        tie: tie(value),
+    }))
 }
 
 /// Such as 1 0 0: 25.5; 1 1 0: 3.
@@ -493,6 +508,15 @@ mod tests {
     use hrpd_engine::{CorrelatedStrain, Phase, StrainComponent};
 
     use super::*;
+
+    #[test]
+    fn both_kinds_of_tie_between_neighbours_are_read() {
+        let read = |text: &str| overlap_of(text).map(|own| own.map(|own| (own.within, own.tie)));
+        assert_eq!(read("0.3 and 1.4"), Ok(Some((0.3, Tie::Spread(1.4)))));
+        assert_eq!(read("0.1 weight 2"), Ok(Some((0.1, Tie::Weight(2.0)))));
+        assert_eq!(read(""), Ok(None));
+        assert!(read("0.1 weight").is_err() && read("0.1 weight 2 3").is_err());
+    }
 
     #[test]
     fn any_symmetry_takes_the_strain_that_is_offered() {

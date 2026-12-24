@@ -397,7 +397,7 @@ fn everything() -> Project {
                 }],
                 overlap: Some(hrpd_engine::Overlap {
                     within: 0.3,
-                    spread: 1.4,
+                    tie: hrpd_engine::Tie::Weight(1.4),
                 }),
             },
         },
@@ -1113,6 +1113,7 @@ versions! {
     version_44 44
     version_45 45
     version_46 46
+    version_47 47
 }
 
 #[test]
