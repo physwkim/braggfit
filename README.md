@@ -662,6 +662,10 @@ angle = ["O1", "S", "O3 x,1/2-y,z"]   # at S, degrees; an operation picks the im
 target = 109.5
 sigma = 1.0
 [[restraint]]
+difference = [["S", "O1"], ["S", "O2"]]   # the first distance less the second: SADI and SAME of SHELX
+target = 0.0
+sigma = 0.02
+[[restraint]]
 sum = [[1.0, "A/M1/occ"], [1.0, "A/N1/occ"]]
 target = 1.0
 sigma = 0.001

@@ -443,7 +443,7 @@ pub fn atoms_of(body: &Body) -> String {
 /// "g: Si – O = 1.612(3)" in the words of a restraint.
 pub fn measured(found: &Found) -> String {
     let unit = match found.quantity {
-        Quantity::Distance { .. } => " Å",
+        Quantity::Distance { .. } | Quantity::Difference { .. } => " Å",
         Quantity::Angle { .. } => " degrees",
         Quantity::Sum(_) => "",
     };

@@ -1969,6 +1969,36 @@ fn a_restraint_reaches_through_ties_and_is_checked() {
     assert!((fitted(&refined, "g/O1/occ") - 0.75).abs() < 1e-5);
     assert!((refined.restraints[0].value - 3.0).abs() < 1e-5);
 
+    let pairs = [["Pb1", "S1"], ["Pb1", "O1"]].map(|pair| pair.map(Image::new));
+    let difference = Quantity::Difference {
+        phase: "g".into(),
+        atoms: pairs.clone(),
+    };
+    let phases = &experiment.patterns[0].setup.phases;
+    let before = difference.measure(phases, &start).unwrap().value;
+    let target = before + 0.02;
+    let alike = Restraint {
+        quantity: difference,
+        target,
+        sigma: 1e-6,
+    };
+    let mut held = experiment.clone();
+    held.restraints = vec![alike];
+    let mut moving = start.clone();
+    let free = State::Free {
+        min: None,
+        max: None,
+    };
+    moving.get_mut("g/O1/x").unwrap().state = free;
+    let refined = rietveld(&held, &moving, &Control::default()).unwrap();
+    let [first, second] = pairs.map(|atoms| {
+        let phase = "g".to_owned();
+        let length = Quantity::Distance { phase, atoms };
+        length.measure(phases, &refined.params).unwrap().value
+    });
+    let off = first - second - target;
+    assert!(off.abs() < 1e-5, "{off}");
+
     let distance = |atoms: [&str; 2], phase: &str| Quantity::Distance {
         phase: phase.into(),
         atoms: atoms.map(Image::new),

@@ -6,7 +6,8 @@ use hrpd_project::{Command, Project, Reply};
 use crate::result::parse_value;
 
 pub const EXAMPLE: &str = "A: Si - O 1-x,y,z = 1.61 ± 0.01 is a distance in phase A, three atoms \
-                           make an angle at the second; sum: 1 A/x + 2 A/y = 1 ± 0.01";
+                           make an angle at the second; A: Si - O minus Al - O = 0 ± 0.02 is a \
+                           difference of two distances; sum: 1 A/x + 2 A/y = 1 ± 0.01";
 
 pub fn text(restraint: &Restraint) -> String {
     let sum = match restraint.quantity {
@@ -39,17 +40,24 @@ pub fn parse(text: &str) -> Result<Restraint, String> {
         Quantity::Sum(rest.split(" + ").map(term).collect::<Result<_, _>>()?)
     } else {
         let rest = rest.replace('–', "-");
-        let atoms = rest.split(" - ").map(Image::parse);
-        let atoms: Vec<Image> = atoms
-            .collect::<Result<_, _>>()
-            .map_err(|error| error.to_string())?;
+        let atoms = |text: &str| {
+            let atoms = text.split(" - ").map(Image::parse);
+            let atoms: Result<Vec<Image>, _> = atoms.collect();
+            atoms.map_err(|error| error.to_string())
+        };
         let phase = kind.to_owned();
-        match <[Image; 2]>::try_from(atoms) {
-            Ok(atoms) => Quantity::Distance { phase, atoms },
-            Err(atoms) => Quantity::Angle {
-                phase,
-                atoms: atoms.try_into().map_err(|_| form())?,
-            },
+        if let Some((one, other)) = rest.split_once(" minus ") {
+            let pair = |text| atoms(text)?.try_into().map_err(|_| form());
+            let atoms = [pair(one)?, pair(other)?];
+            Quantity::Difference { phase, atoms }
+        } else {
+            match <[Image; 2]>::try_from(atoms(&rest)?) {
+                Ok(atoms) => Quantity::Distance { phase, atoms },
+                Err(atoms) => Quantity::Angle {
+                    phase,
+                    atoms: atoms.try_into().map_err(|_| form())?,
+                },
+            }
         }
     };
     Ok(Restraint {
@@ -97,6 +105,7 @@ mod tests {
         for line in [
             "A: Si – O 1-x,y,z = 1.61 ± 0.01",
             "A: O – Si – O x,-y,z+1/2 = 109.5 ± 1",
+            "A: Si – O 1-x,y,z minus Al – O x,y,z+1 = 0 ± 0.02",
             "sum: 1 A/x + -2 A/y = 1 ± 0.01",
         ] {
             let read = parse(line).unwrap();

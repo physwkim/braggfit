@@ -808,13 +808,21 @@ fn restrained() -> Command {
     };
     let angle = Quantity::Angle {
         phase: phase(),
-        atoms: [Image::new("Pb1"), Image::new("S1"), turned],
+        atoms: [Image::new("Pb1"), Image::new("S1"), turned.clone()],
+    };
+    let difference = Quantity::Difference {
+        phase: phase(),
+        atoms: [
+            [Image::new("S1"), turned],
+            [Image::new("Pb1"), Image::new("O1")],
+        ],
     };
     let sum = Quantity::Sum(vec![(1.0, "g/S1/occ".into()), (-0.5, "g/O1/occ".into())]);
     Command::SetRestraints(vec![
         restraint(bond, 1.5, 0.1 + 0.2),
         restraint(angle, 109.5, 20.0),
         restraint(sum, 0.5, 0.01),
+        restraint(difference, 0.0, 0.5),
     ])
 }
 
@@ -857,7 +865,7 @@ fn restraints_and_what_a_fit_says_of_them_survive() {
     refine(&project, Method::Rietveld);
     let fitted = project.snapshot();
     let fit = fitted.fit.as_ref().unwrap();
-    assert_eq!(fit.restraints.len(), 3);
+    assert_eq!(fit.restraints.len(), 4);
     assert!(fit.covariance.is_some());
     let found = geometry(&project, None);
     assert!(!found.is_empty() && found.iter().all(|f| f.esd.is_some()));
@@ -1145,6 +1153,7 @@ versions! {
     version_45 45
     version_46 46
     version_47 47
+    version_48 48
 }
 
 #[test]

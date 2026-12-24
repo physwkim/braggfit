@@ -228,8 +228,8 @@ impl LinkEntry {
     }
 }
 
-/// One of `distance`, `angle` and `sum`. An atom is a label with an operation after it, or without
-/// one the image nearest to the first atom of a distance or the second of an angle.
+/// One of `distance`, `angle`, `difference` and `sum`. An atom is a label with an operation after
+/// it, or without one the image nearest to the first atom of a distance or the second of an angle.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RestraintEntry {
@@ -237,6 +237,8 @@ struct RestraintEntry {
     phase: Option<String>,
     distance: Option<[String; 2]>,
     angle: Option<[String; 3]>,
+    /// The first distance less the second.
+    difference: Option<[[String; 2]; 2]>,
     sum: Option<Vec<(f64, String)>>,
     target: f64,
     sigma: f64,
@@ -262,6 +264,11 @@ pub fn restraint(restraint: &Restraint) -> String {
             let atoms = [named(&atoms[0]), atoms[1].to_string(), named(&atoms[2])];
             format!("phase = {phase:?}\nangle = {atoms:?}")
         }
+        Quantity::Difference { phase, atoms } => {
+            let pairs = atoms.each_ref();
+            let pairs = pairs.map(|[from, to]| [from.to_string(), named(to)]);
+            format!("phase = {phase:?}\ndifference = {pairs:?}")
+        }
         Quantity::Sum(terms) => {
             let terms = terms
                 .iter()
@@ -283,21 +290,34 @@ impl RestraintEntry {
             (None, []) => Err("a restraint needs a phase, and there is none"),
             _ => Err("a restraint needs the phase its atoms belong to"),
         };
-        let quantity = match (&self.distance, &self.angle, &self.sum) {
-            (Some([from, to]), None, None) => {
+        let quantity = match (&self.distance, &self.angle, &self.difference, &self.sum) {
+            (Some([from, to]), None, None, None) => {
                 let phase = phase()?;
                 let [to] = images(project, &phase, from, [to])?;
                 let atoms = [Image::parse(from)?, to];
                 Quantity::Distance { phase, atoms }
             }
-            (None, Some([a, centre, b]), None) => {
+            (None, Some([a, centre, b]), None, None) => {
                 let phase = phase()?;
                 let [a, b] = images(project, &phase, centre, [a, b])?;
                 let atoms = [a, Image::parse(centre)?, b];
                 Quantity::Angle { phase, atoms }
             }
-            (None, None, Some(terms)) => Quantity::Sum(terms.clone()),
-            _ => return Err("a restraint is of one of distance, angle and sum".into()),
+            (None, None, Some([[a, b], [c, d]]), None) => {
+                let phase = phase()?;
+                // Two of a kind around one atom are two atoms.
+                let [to, other] = if a.trim() == c.trim() {
+                    images(project, &phase, a, [b, d])?
+                } else {
+                    let [to] = images(project, &phase, a, [b])?;
+                    let [other] = images(project, &phase, c, [d])?;
+                    [to, other]
+                };
+                let atoms = [[Image::parse(a)?, to], [Image::parse(c)?, other]];
+                Quantity::Difference { phase, atoms }
+            }
+            (None, None, None, Some(terms)) => Quantity::Sum(terms.clone()),
+            _ => return Err("a restraint is of one of distance, angle, difference and sum".into()),
         };
         Ok(Restraint {
             quantity,
@@ -2609,6 +2629,16 @@ mod tests {
             panic!("an angle")
         };
         assert_ne!(a, b);
+        let alike = project(r#"difference = [["S1", "O1"], ["S1", "O1"]]"#).unwrap();
+        let Quantity::Difference {
+            atoms: [[_, a], [_, b]],
+            ..
+        } = &alike.snapshot().experiment.restraints[0].quantity
+        else {
+            panic!("a difference")
+        };
+        assert_ne!(a, b);
+        project(r#"difference = [["S1", "O1"], ["Pb1", "O1"]]"#).unwrap();
         project(r#"sum = [[1.0, "g/O1/x"], [-1.0, "g/S1/x"]]"#).unwrap();
         for (more, message) in [
             ("", "a restraint is of one of"),
