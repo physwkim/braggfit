@@ -77,6 +77,7 @@ a Le Bail fit are saved with it, so that a reopened project shows its curves; a 
 `sampling` under `[data]` is required. `"point"` is a step scan. `{ bin_width = 0.010 }` is a histogram
 such as mythen-reduce writes, and the model is averaged over each bin.
 
+`file` may also be data of GSAS with constant steps of 2θ (`.fxye`, `.gsa`, `.raw`), whose angles are hundredths of a degree.
 `file` may be an HDF5 file with an NXazint1d entry, as MAX IV's azint writes it, on its own or beside the 2D data.
 `frame = 3` picks one of several. The axis may be 2θ or q. The wavelength is taken from the monochromator and can be left out
 under `[instrument]`; the rounded energy is not used. Bins without a value are left out. Without `I_errors` the

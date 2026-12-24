@@ -7,6 +7,7 @@ use std::path::Path;
 mod azint;
 pub mod cif;
 mod crystal;
+mod gsas;
 mod instprm;
 mod intensities;
 mod irf;
@@ -43,6 +44,9 @@ pub enum PatternError {
     Content(String),
 }
 
+/// The number of a line, from 1, and the columns in it.
+type Row = (usize, Vec<f64>);
+
 fn is_cif(line: &str) -> bool {
     line.get(..5)
         .is_some_and(|start| start.eq_ignore_ascii_case("data_"))
@@ -51,16 +55,20 @@ fn is_cif(line: &str) -> bool {
 impl Pattern {
     /// Columns are separated by blanks or commas; lines starting with `#` are comments, as is the
     /// first line `XYDATA` of times of flight. Zeros without an uncertainty at either end lie
-    /// outside what was measured and are left out. A `.uxd` file is known by its first keyword.
+    /// outside what was measured and are left out. A `.uxd` file is known by its first keyword,
+    /// one of GSAS by its line `BANK`.
     pub fn parse(text: &str) -> Result<Self, PatternError> {
         if uxd::is_uxd(text) {
             return Uxd::in_order(text).map(|read| read.pattern);
         }
-        let mut two_theta: Vec<f64> = Vec::new();
-        let mut intensity = Vec::new();
-        let mut sigma = Vec::new();
-        let mut columns = None;
-        let mut unmeasured = None;
+        match gsas::rows(text) {
+            Some(rows) => Self::from_rows(rows?),
+            None => Self::from_rows(Self::rows(text)?),
+        }
+    }
+
+    fn rows(text: &str) -> Result<Vec<Row>, PatternError> {
+        let mut rows = Vec::new();
         for (index, raw) in text.lines().enumerate() {
             let line = index + 1;
             let fail = |reason| PatternError::Line { line, reason };
@@ -68,7 +76,7 @@ impl Pattern {
             if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "XYDATA" {
                 continue;
             }
-            if two_theta.is_empty() && is_cif(trimmed) {
+            if rows.is_empty() && is_cif(trimmed) {
                 return Err(fail(
                     "this is a CIF, which is read as a structure and not as data",
                 ));
@@ -79,6 +87,19 @@ impl Pattern {
                 .map(str::parse::<f64>)
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|_| fail("not a number"))?;
+            rows.push((line, values));
+        }
+        Ok(rows)
+    }
+
+    fn from_rows(rows: Vec<Row>) -> Result<Self, PatternError> {
+        let mut two_theta: Vec<f64> = Vec::new();
+        let mut intensity = Vec::new();
+        let mut sigma = Vec::new();
+        let mut columns = None;
+        let mut unmeasured = None;
+        for (line, values) in rows {
+            let fail = |reason| PatternError::Line { line, reason };
             if !(2..=3).contains(&values.len()) {
                 return Err(fail("expected 2 or 3 columns"));
             }
