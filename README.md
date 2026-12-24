@@ -460,6 +460,11 @@ moment is measured against it. No table of magnetic form factors is shipped, bec
   changes the atoms that are tied to it in the same way, with their ties. Then `set_parameters` with
   `"refine": true`, `refine` and `get_result`.
 
+`hrpd representations model.toml --atom Mn1 --wave 0,0,0.5` prints the same list. With `--displacements`, `"displacements":
+true` over MCP or the box in the window it has the basis vectors of shifts of the atoms, which are polar vectors, as for a
+phonon or a structure that a wave of shifts distorts. Nothing is refined along them directly: MCP adds each as the
+`position` wave that an atom of `modulated` takes, for a shift of 1 Å.
+
 The part Result below the plot, `get_result` and `hrpd rietveld` name before the R values a site without a form factor, a moment that is
 zero within its esd, one above that of the free ion by more than its esd, and coefficients correlated by more than 0.9.
 For moments in waves the largest along the wave counts, or the largest that occurs if the wave is commensurate.

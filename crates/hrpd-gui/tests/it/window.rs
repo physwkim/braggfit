@@ -1395,10 +1395,19 @@ fn the_representations_of_a_wave_vector_are_listed() {
         screen.reach(vector);
         screen.picture("representations-last");
         // The first representation has 3 vectors with this one, fewer than the choice before.
+        screen.reach(wave);
         screen.typed(wave, "0 0 0");
         screen.reach(vector);
         screen.click(vector);
         assert!(screen.sees("3 of 3") && !screen.sees("of 12"));
+        let shifts = "displacements in place of moments g";
+        screen.reach(shifts);
+        assert!(screen.sees("Use this representation"));
+        screen.click(shifts);
+        screen.reach(vector);
+        assert!(screen.sees("the displacement in the cell"));
+        assert!(!screen.sees("Use this representation"));
+        screen.picture("displacements");
         assert_eq!(screen.session().view().snapshot.revision, before);
     }
 }

@@ -17,6 +17,7 @@ use hrpd_mcp::contrast::contrast;
 use hrpd_mcp::correlation::{self, Correlations};
 use hrpd_mcp::density::{AskedSection, density, map_of};
 use hrpd_mcp::drawing::{Arrows, Look, drawing};
+use hrpd_mcp::magnetic::{self, Quantity};
 use hrpd_mcp::reflections::{file_text, reflections, text};
 use hrpd_mcp::simulate::{simulated, simulated_crystal};
 use hrpd_mcp::view::{REACH, carriers, of_fit, parse_list};
@@ -117,6 +118,24 @@ enum Action {
         to: Option<f64>,
         #[arg(long, requires = "from")]
         step: Option<f64>,
+    },
+    /// List the irreducible representations of a propagation vector with the basis vectors on an
+    /// atom and its equivalents
+    Representations {
+        /// Its [data] may be left out
+        input: PathBuf,
+        /// Label in the CIF
+        #[arg(long)]
+        atom: String,
+        /// In reciprocal lattice units, such as 0,0,0.5
+        #[arg(long = "wave", value_parser = direction, allow_hyphen_values = true)]
+        wave: [f64; 3],
+        /// Not needed when there is only one
+        #[arg(long)]
+        phase: Option<String>,
+        /// Of shifts of the atoms, polar vectors, in place of moments
+        #[arg(long)]
+        displacements: bool,
     },
     /// Write every reflection that a single crystal of a phase has between two angles, satellites
     /// included, as a list that [data.intensities] reads: h, k, l, F² and σ, or flipping ratios.
@@ -1070,6 +1089,26 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 let found = simulated(&project, None, Some(&member.name), simulation)?;
                 std::fs::write(place(out, &experiment, &member.name), found.text())?;
             }
+        }
+        Action::Representations {
+            input,
+            atom,
+            wave,
+            phase,
+            displacements,
+        } => {
+            let project = match is_project(input) {
+                true => open(input)?.1,
+                false => Input::read(input)?.without_data().project(folder(input))?,
+            };
+            let phase = magnetic::phase(&project.snapshot(), phase.as_deref())?;
+            let position = magnetic::site(&phase, atom)?.xyz;
+            let quantity = match displacements {
+                true => Quantity::Displacement,
+                false => Quantity::Moment,
+            };
+            let found = magnetic::choices(&phase, position, *wave, quantity)?;
+            print!("{}", magnetic::listed(&found));
         }
         Action::SimulateCrystal {
             input,

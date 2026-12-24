@@ -871,6 +871,10 @@ struct Representations {
     atom: String,
     /// Propagation vector in reciprocal lattice units.
     k: [f64; 3],
+    /// Of shifts of the atoms, which are polar vectors, in place of moments. `position` of a
+    /// vector is then the same as a wave of `position` in `modulated`, of a shift of 1 Å.
+    #[serde(default)]
+    displacements: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -3049,7 +3053,7 @@ impl Server {
     }
 
     #[tool(
-        description = "What a propagation vector allows the magnetic moments of an atom to do: the star and whether −k is in it, the operations that keep k, and for each irreducible representation its characters and its basis vectors as complex components along a, b and c on every atom. The numbers are those of this program; compare characters with other tables. set_model takes a choice in `magnetic`.",
+        description = "What a propagation vector allows the magnetic moments of an atom, or with `displacements` its shifts, to do: the star and whether −k is in it, the operations that keep k, and for each irreducible representation its characters and its basis vectors as complex components along a, b and c on every atom. The numbers are those of this program; compare characters with other tables. set_model takes a choice in `magnetic`.",
         annotations(read_only_hint = true)
     )]
     async fn representations(
@@ -3060,7 +3064,11 @@ impl Server {
             let snapshot = server.project()?.snapshot();
             let phase = magnetic::phase(&snapshot, asked.phase.as_deref())?;
             let site = magnetic::site(&phase, &asked.atom)?;
-            let choices = magnetic::choices(&phase, site.xyz, asked.k)?;
+            let quantity = match asked.displacements {
+                true => magnetic::Quantity::Displacement,
+                false => magnetic::Quantity::Moment,
+            };
+            let choices = magnetic::choices(&phase, site.xyz, asked.k, quantity)?;
             answer(&magnetic::shown(&choices))
         })
         .await

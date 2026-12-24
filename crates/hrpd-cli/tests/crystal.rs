@@ -126,3 +126,29 @@ fn a_simulated_crystal_is_refined_to_the_model_it_is_of() {
     let refused = place.made("no.hkl", &["--orientation", cell]).unwrap_err();
     assert!(refused.contains("not one of the cell"), "{refused}");
 }
+
+#[test]
+fn the_representations_of_shifts_and_of_moments_are_listed() {
+    let place = Place(Path::new(env!("CARGO_TARGET_TMPDIR")).join("representations"));
+    std::fs::create_dir_all(&place.0).unwrap();
+    let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data/oxide.cif");
+    let text = format!(
+        "[instrument]\nwavelength = 1.5\nradiation = \"neutron\"\n\
+         [[phase]]\nname = \"g\"\ncif = \"{}\"\n",
+        cif.display()
+    );
+    std::fs::write(place.0.join("model.toml"), text).unwrap();
+    let listed = |more: &[&str]| {
+        let asked = ["representations", "model.toml", "--atom", "Ti1"];
+        let wave = ["--wave", "0,0,0"];
+        place.run(&[&asked[..], &wave, more].concat()).unwrap()
+    };
+    let found = |text: &str| {
+        let own = text
+            .lines()
+            .find(|line| line.ends_with(": 3 basis vectors"));
+        own.unwrap().to_owned()
+    };
+    let (moments, shifts) = (listed(&[]), listed(&["--displacements"]));
+    assert_ne!(found(&moments), found(&shifts), "{moments}");
+}

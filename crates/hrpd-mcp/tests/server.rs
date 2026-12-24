@@ -3507,6 +3507,13 @@ fn a_representation_becomes_the_magnetic_structure_of_a_phase() {
     let all = found["representations"].as_array().unwrap();
     assert_eq!(all.len(), 2);
     let count = all[1]["vectors"].as_array().unwrap().len();
+    assert!(all[1]["vectors"][0].get("position").is_none());
+
+    // A wave of shifts is taken as it is told.
+    let asked = json!({ "atom": "Pb1", "k": k, "displacements": true });
+    let shifts = client.call("representations", asked).unwrap();
+    let wave = &shifts["representations"][0]["vectors"][0]["position"][0];
+    let _: hrpd_engine::Harmonic = serde_json::from_value(wave.clone()).unwrap();
 
     let ion = json!({ "table": "ions.txt", "ion": "MX2" });
     let chosen = |given: Value| {
