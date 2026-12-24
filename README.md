@@ -153,7 +153,7 @@ limit of its own. What else the reader takes otherwise than it is written is sai
 saved project is opened and with every result.
 
 Wherever a CIF starts a phase, a structure file of SHELX (`.ins`, `.res`) does too: cell, `LATT`/`SYMM`, elements and atoms
-are taken over, with `DFIX`, `DANG`, `SADI`, `SAME`, `SUMP`, `SIMU` and `DELU` as restraints, `EXYZ`, `EADP`, free variables, riding
+are taken over, with `DFIX`, `DANG`, `SADI`, `SAME`, `SUMP`, `SIMU`, `ISOR`, `DELU` and `RIGU` as restraints, `EXYZ`, `EADP`, free variables, riding
 hydrogen atoms and U as a multiple of another atom's as ties, and the groups of `AFIX` 6 and 9 as rigid bodies about their
 first atom (`phase/C1_group/x`, `theta`, ...); a `[[body]]` with one of the atoms takes the place of such a group. `DELU`
 keeps the directions of the bonds as they are in the file. A note names every other instruction. An entry for all of `phase/*/x` leaves
