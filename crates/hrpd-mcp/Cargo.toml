@@ -9,6 +9,7 @@ license.workspace = true
 hrpd-io.workspace = true
 hrpd-engine.workspace = true
 hrpd-magnetic.workspace = true
+hrpd-pcr = { path = "../hrpd-pcr" }
 hrpd-project.workspace = true
 hrpd-search.workspace = true
 phasesmith-crystallography.workspace = true

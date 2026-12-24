@@ -3,6 +3,7 @@
 
 mod convert;
 mod data;
+mod elements;
 mod model;
 mod panalytical;
 mod read;
@@ -12,6 +13,7 @@ mod write;
 
 pub use convert::{Conversion, Geometry, Input, Options, convert, convert_with};
 pub use data::Data;
+pub use elements::{atomic_number, covalent_radius};
 pub use model::*;
 pub use shelx::{Structure, structure};
 pub use text::{At, Issue, IssueKind, Number};
