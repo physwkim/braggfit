@@ -330,6 +330,7 @@ fn every_kind_of_known_geometry_is_typed_and_searched_with() {
         "Add a torsion",
         "Add a coordination number",
         "Add bond valence sums",
+        "Add the repulsion of ions",
     ] {
         screen.reach(button);
         screen.click(button);
@@ -356,6 +357,8 @@ fn every_kind_of_known_geometry_is_typed_and_searched_with() {
         ("degrees of torsion 3", "-60"),
         ("neighbours of coordination 4", "O1 O2 O3 O4"),
         ("charges of valences 5", "Pb=2, S=6, O=-2"),
+        ("charges of repulsion 6", "Pb=2, S=6, O=-2"),
+        ("length of repulsion 6", "3.4"),
         ("torsions of the search", "0"),
         ("angles of the search", "2"),
         ("first temperature of the search", "0.3"),

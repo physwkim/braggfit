@@ -4,7 +4,7 @@ use std::f64::consts::{FRAC_PI_2, LN_2, PI};
 use std::fmt::Write;
 
 use super::links::{Links, Unit};
-use super::{Log, Member, Setting, VARIANCE, flight, is_active, is_shared, nonnegative};
+use super::{Folded, Log, Member, Setting, VARIANCE, flight, is_active, is_shared, nonnegative};
 use crate::model::{Coded, Contribution, Param};
 
 /// `Npr` of the Thompson-Cox-Hastings function, the only one with Lorentzian widths of its own.
@@ -216,9 +216,34 @@ pub fn shape(
             free("m_2", widths.y, Unit::scale(1.0e4), log);
             "pearson_vii".into()
         }
-        TCH => "thompson_cox_hastings".into(),
+        TCH => {
+            if let Some(Folded::ThompsonCoxHastings(sides)) = setting.input.folded {
+                if has_asymmetry(contribution) {
+                    let reason = "has no effect beside the split shape of the instrument";
+                    log.note(contribution.shape.asy1.line, "Asy1 to Asy4", reason);
+                }
+                let [left, right] = sides.map(|[u, v, w, eta, slope]| {
+                    let [u, v, w] = variances([u, v, w]);
+                    format!(
+                        "{{ U = {u:?}, V = {v:?}, W = {w:?}, eta = {eta:?}, eta_slope = {slope:?} }}"
+                    )
+                });
+                return Some(format!(
+                    "{{ name = \"thompson_cox_hastings\", \
+                     instrument = {{ left = {left}, right = {right} }} }}"
+                ));
+            }
+            "thompson_cox_hastings".into()
+        }
         SPLIT => {
             split(contribution, name, links, log);
+            if let Some(Folded::Split([u, v, w, x, y])) = setting.input.folded {
+                let [u, v, w] = variances([u, v, w]);
+                return Some(format!(
+                    "{{ name = \"split_pseudo_voigt\", instrument = \
+                     {{ U = {u:?}, V = {v:?}, W = {w:?}, X = {y:?}, Y = {x:?} }} }}"
+                ));
+            }
             return Some("{ name = \"split_pseudo_voigt\" }".into());
         }
         TRIPLE => {
@@ -281,6 +306,14 @@ pub fn shape(
     let others = setting.phases.iter().map(|m| m.contribution);
     let is_plain = number == TCH && !others.into_iter().any(|c| is_axial(setting, c));
     (!is_plain).then(|| format!("{{ {text} }}"))
+}
+
+/// Of the Gaussian widths of an instrument, for which a project wants more than nothing.
+fn variances(squares: [f64; 3]) -> [f64; 3] {
+    match squares {
+        [0.0, 0.0, 0.0] => [0.0, 0.0, 1.0e-10],
+        _ => squares.map(|own| own * VARIANCE),
+    }
 }
 
 fn without_asymmetry(contribution: &Contribution, log: &mut Log) {

@@ -116,6 +116,29 @@ pub struct Input {
     /// Gaussian share of the size that depends on the direction, by the number of the phase from 1,
     /// for a program that has one. The size then acts beside a strain, too.
     pub size_shares: BTreeMap<usize, f64>,
+    /// Added to the background, for a program that has them.
+    pub background_peaks: Vec<BackgroundPeak>,
+    /// Folded with the peaks of all phases, for a program that has it.
+    pub folded: Option<Folded>,
+}
+
+/// What the instrument alone gives a peak, by the shape of the sample with which it is folded, as
+/// the control file writes such numbers for a phase.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Folded {
+    /// `U V W X Y`.
+    Split([f64; 5]),
+    /// `U V W Shape1 X` of the split function, on the left and on the right.
+    ThompsonCoxHastings([[f64; 5]; 2]),
+}
+
+/// A broad peak of the background, a pseudo-Voigt.
+#[derive(Clone, Debug)]
+pub struct BackgroundPeak {
+    pub position: Param,
+    pub area: Param,
+    /// FWHM and Lorentzian share of the height; two of them for a peak whose sides differ, the lower one first.
+    pub sides: Vec<[Param; 2]>,
 }
 
 impl Options {
@@ -771,6 +794,10 @@ fn pattern_tables(
                 let value = &key["anomalous = ".len()..];
                 writeln!(of_phases, "anomalous.{name} = {value}").ok()?;
             }
+            for key in keys.extract_if(.., |key| key.starts_with("intensities = ")) {
+                let value = &key["intensities = ".len()..];
+                writeln!(of_phases, "intensities.{name} = {value}").ok()?;
+            }
             if let Some(shape) = shape {
                 writeln!(of_phases, "shapes.{name} = {shape}").ok()?;
             }
@@ -794,6 +821,16 @@ fn pattern_tables(
                 files.push((file, known.text()));
             }
             None => {}
+        }
+        if listed(member.phase).is_some() {
+            match setting.input.intensities.get(&member.number) {
+                Some(text) => files.push((setting.file(&format!("{name}.int")), text.clone())),
+                None => log.fatal(
+                    member.phase.control.line,
+                    "Irf",
+                    "the file of the intensities is missing",
+                ),
+            }
         }
         if !own.is_empty() {
             keys.push(format!("extraction = {{ {} }}", own.join(", ")));
@@ -819,16 +856,6 @@ fn pattern_tables(
                     cell,
                 });
                 files.push((format!("{name}.cif"), converted.cif));
-                if listed(member.phase).is_some() {
-                    match setting.input.intensities.get(&member.number) {
-                        Some(text) => files.push((format!("{name}.int"), text.clone())),
-                        None => log.fatal(
-                            member.phase.control.line,
-                            "Irf",
-                            "the file of the intensities is missing",
-                        ),
-                    }
-                }
             }
         }
     }
@@ -930,7 +957,12 @@ fn curve(
         }
     };
     let mut terms = 1;
-    let parts = background(setting, &data, &mut terms, links, log);
+    let mut parts = background(setting, &data, &mut terms, links, log);
+    parts.push_str(&background_peaks(
+        &setting.input.background_peaks,
+        links,
+        log,
+    ));
     if setting.scope.is_none() {
         writeln!(tables, "\n[model]\nbackground_terms = {terms}").ok()?;
     }
@@ -1658,6 +1690,47 @@ fn background(
     let name = |i| format!("pattern/background/{i}");
     links.curve(series.coefficients, moves, name);
     keys
+}
+
+fn background_peaks(peaks: &[BackgroundPeak], links: &mut Links, log: &mut Log) -> String {
+    if peaks.is_empty() {
+        return String::new();
+    }
+    let value = |param: Param| param.item.value.get();
+    let mut texts = Vec::new();
+    for (i, peak) in peaks.iter().enumerate() {
+        let of = |j: usize| {
+            let own: Vec<f64> = peak.sides.iter().map(|side| value(side[j])).collect();
+            match own[..] {
+                [one] => format!("{one:?}"),
+                _ => format!("{own:?}"),
+            }
+        };
+        texts.push(format!(
+            "{{ position = {:?}, area = {:?}, fwhm = {}, eta = {} }}",
+            value(peak.position),
+            value(peak.area),
+            of(0),
+            of(1)
+        ));
+        let mut own = vec![("position", peak.position), ("area", peak.area)];
+        match peak.sides[..] {
+            [[fwhm, eta]] => own.extend([("fwhm", fwhm), ("eta", eta)]),
+            [left, right] => own.extend([
+                ("fwhm_left", left[0]),
+                ("fwhm_right", right[0]),
+                ("eta_left", left[1]),
+                ("eta_right", right[1]),
+            ]),
+            _ => {}
+        }
+        for (label, param) in own {
+            let name = format!("pattern/background/{label}{}", i + 1);
+            links.set(&name, value(param));
+            links.refine(name, param, Unit::scale(1.0), log);
+        }
+    }
+    format!("peaks = [{}]\n", texts.join(", "))
 }
 
 /// What a refinement can change: for each number the sum over its bearers of the multiplier times
@@ -2400,7 +2473,7 @@ fn structure(
     let npr = peaks::function(setting, member.contribution);
     if contribution.list.is_none() {
         let axis = match (&setting.pattern.flight, &setting.pattern.energy) {
-            (Some(_), _) => Some(Axis::Time),
+            (Some(flight), _) => Some(Axis::Time(value(flight.law.dtt1))),
             (_, Some(_)) => Some(Axis::Energy(energy::law(setting, log)?.strain())),
             _ => {
                 let wavelength = setting.pattern.optics.item.lambda1.get();
@@ -2463,16 +2536,10 @@ fn structure(
                 "constant relative intensities need the value 2",
             );
         }
-        if setting.scope.is_some() {
-            log.fatal(
-                line,
-                "Jbt",
-                "constant relative intensities in several patterns",
-            );
-        }
         writeln!(
             toml,
-            "intensities = {{ path = \"{name}.int\", amount = \"{amount}\" }}"
+            "intensities = {{ path = \"{}\", amount = \"{amount}\" }}",
+            setting.file(&format!("{name}.int"))
         )
         .ok()?;
         intensity = if amount == "area" {

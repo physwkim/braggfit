@@ -4,6 +4,10 @@ use hrpd_pcr::{Conversion, Data, Geometry, Input, Options, Pcr, convert_with};
 
 const SINGLE: &str = include_str!("data/two-phases.pcr");
 const MULTI: &str = include_str!("data/two-patterns.pcr");
+/// The only atom of `MULTI`.
+const NICKEL: &str = "Ni      NI      0.00000  0.00000  0.00000  0.30000   0.02083   0   0   0    0
+                  0.00     0.00     0.00    31.00     0.00
+";
 
 const VARIANCE: f64 = 0.180_336_880_111_120_4;
 const B_TO_U: f64 = 1.0 / (8.0 * PI * PI);
@@ -679,6 +683,31 @@ fn a_gaussian_size_is_refined_with_the_widths_it_adds_to() {
     let (from_u, from_v) = (p.value(u) + 0.3, p.value(v) + 0.1);
     near(tied(&p, w, &[]), p.value(w));
     near(tied(&p, w, &[(u, from_u), (v, from_v)]), p.value(w) + 0.1);
+}
+
+#[test]
+fn limits_hold_beside_a_sum_for_the_value_that_has_the_number_alone() {
+    let codes = "        71.00         0.00        61.00        81.00         0.00         0.00         0.00\n";
+    let limits = "  13    0.3000     0.4500     0.0000    0  Z_O";
+    let limited = |w: &str| {
+        let text = SINGLE.replace(codes, " 0.0 0.0 71.0 71.0 0.0 401.0 0.0\n");
+        let text = text.replace("0.009000     0.050000", &format!("{w}     0.050000"));
+        project(&with(
+            &text,
+            limits,
+            "   7    0.0400     0.2000     0.0000    0  X",
+        ))
+    };
+    let p = limited("0.050000");
+    let (linear, w) = (p.entry("pattern/Y"), p.entry("pattern/W"));
+    assert!(linear.get("tie").is_some() && w.get("max").is_none());
+    near(linear["min"].as_float().unwrap(), 0.04);
+    near(linear["max"].as_float().unwrap(), 0.2);
+
+    // The limits are of the first value with the number, which here is only a part of ours.
+    let p = limited("0.009000");
+    assert!(p.entry("pattern/Y").get("max").is_none());
+    assert!(p.notes().contains("those of one part are left out"));
 }
 
 fn background(kind: &str, rows: &str) -> Project {
@@ -2543,6 +2572,37 @@ fn intensities_of_a_list_in_place_of_the_atoms() {
     }
     let single = header.replacen("1.0   0", "1.0   3", 1);
     assert!(refusal(&with(SINGLE, header, &single)).contains("Irf"));
+}
+
+#[test]
+fn intensities_of_a_list_are_those_of_each_pattern() {
+    let i = MULTI.find("Cubic in both").unwrap();
+    let j = MULTI.find("Cubic in the second").unwrap();
+    let own = MULTI[i..j]
+        .replace(
+            "   1   0   0   0   0   0   0  ",
+            "   0   0   0  -3   0   0   0  ",
+        )
+        .replace("   0   7    0", "   2   7    0")
+        .replace(NICKEL, "");
+    let text = MULTI.replace(&MULTI[i..j], &own);
+    let list = |value: f64| format!("one\ntwo\n 1 1 1 8 {value:?}\n");
+    let input = |value| Input {
+        intensities: [(1, list(value))].into(),
+        ..Input::default()
+    };
+    let pcr = Pcr::parse(&text).unwrap().pcr;
+    let options = Options::default();
+    let made = convert_with(&pcr, &[input(4.0), input(5.0)], &options).unwrap();
+    let project: toml::Table = made.files[0].1.parse().unwrap();
+    assert!(project["phase"][0].get("intensities").is_none());
+    for (place, value) in [4.0, 5.0].into_iter().enumerate() {
+        let own = &project["pattern"][place]["intensities"]["Cubic_in_both"];
+        assert_eq!(own["amount"].as_str(), Some("reduced_amplitude"));
+        let path = own["path"].as_str().unwrap();
+        let file = made.files.iter().find(|file| file.0 == path).unwrap();
+        assert_eq!(file.1, list(value));
+    }
 }
 
 /// The second phase of `SINGLE` beside this file of its reflections.

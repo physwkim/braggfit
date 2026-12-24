@@ -3,6 +3,7 @@
 use phasesmith_crystallography::SpaceGroup;
 
 use super::{Input, Log, Member, is_extracted, is_magnetic, listed};
+use crate::model::Superspace;
 
 /// What the file says beside a structure or for an extraction.
 pub enum Known {
@@ -52,7 +53,7 @@ pub fn known(input: &Input, member: &Member, group: &SpaceGroup, log: &mut Log) 
     let own = Lines::read(
         text,
         &waves,
-        phase.superspace.is_some(),
+        phase.superspace.as_ref().map(order),
         irf == 2 && !is_extracted,
     );
     if let Some(number) = own.swallowed {
@@ -100,6 +101,11 @@ pub fn known(input: &Input, member: &Member, group: &SpaceGroup, log: &mut Log) 
     Some(Known::Factors(factors))
 }
 
+fn order(superspace: &Superspace) -> i32 {
+    let own = superspace.harmonics.iter().map(|n| n.item.abs());
+    own.max().unwrap_or(0)
+}
+
 struct Line {
     hkl: [f64; 3],
     multiplicity: f64,
@@ -118,7 +124,7 @@ impl Lines {
     /// Two titles, with `waves` their number and one line `n k1 k2 k3` for each, then
     /// `h k l [n] m [value]`. There n is the number of a vector, in superspace the order of the
     /// satellite.
-    fn read(text: &str, waves: &[[f64; 3]], in_superspace: bool, has_values: bool) -> Self {
+    fn read(text: &str, waves: &[[f64; 3]], order: Option<i32>, has_values: bool) -> Self {
         let mut own = Self {
             lines: Vec::new(),
             swallowed: None,
@@ -135,10 +141,13 @@ impl Lines {
             for (_, line) in rest.by_ref().take(count.unwrap_or(0)) {
                 vectors.extend(vector(line, waves));
             }
-            if in_superspace {
-                vectors.truncate(1);
-                let opposite = vectors.first().map(|(n, k)| (-n, k.map(|v| -v)));
-                vectors.extend(opposite);
+            if let Some(order) = order {
+                let own = vectors.first().copied();
+                let all = own.into_iter().flat_map(|(n, k)| {
+                    let orders = (-order..=order).filter(|m| *m != 0);
+                    orders.map(move |m| (m * n, k.map(|v| f64::from(m) * v)))
+                });
+                vectors = all.collect();
             }
         } else if is_remark && let Some((i, line)) = rest.next() {
             let line = line_of(line, None, has_values);

@@ -11,9 +11,10 @@ use phasesmith_io::{space_group_by_hall_symbol, space_group_by_number};
 
 use super::{Block, Item, Statement, parse, statements, symmetry, value};
 use crate::convert::{
-    asked_for, average, constants, listed_image, members, quartic_terms, space_group, standard,
+    BackgroundPeak, Folded, asked_for, average, constants, listed_image, members, quartic_terms,
+    space_group, standard,
 };
-use crate::model::Superspace;
+use crate::model::{Coded, Param, Pcr, Superspace};
 use crate::text::{At, Issue, Number};
 
 /// Whether a crystal file (.cfl) says how to refine a pattern without a structure.
@@ -35,6 +36,10 @@ pub struct Rewritten {
     /// Gaussian share of the size that depends on the direction, by the number of the phase, from
     /// 1, and the place of the pattern.
     pub sizes: BTreeMap<(usize, usize), f64>,
+    /// Broad peaks of the background of each pattern.
+    pub background_peaks: Vec<Vec<BackgroundPeak>>,
+    /// Shape that the instrument alone gives the peaks of each pattern.
+    pub folded: Vec<Option<Folded>>,
     pub notes: Vec<Issue>,
     /// What has no counterpart.
     pub unsupported: Vec<Issue>,
@@ -70,6 +75,15 @@ const FALLS: [&str; 3] = ["BETA0", "BETA1", "BETAQ"];
 const SHIFTS: [&str; 3] = ["ZERO", "SYCOS", "SYSIN"];
 const TIMES: [&str; 4] = ["ZERO", "DTT1", "DTT2", "DTT_1OVERD"];
 const OWN_SHIFTS: [&str; 3] = ["PHZERO", "PHSYCOS", "PHSYSIN"];
+const PEAK: [&str; 3] = ["BCKPV_X", "BCKPV_FWHM", "BCKPV_ETA"];
+const SPLIT_PEAK: [&str; 5] = [
+    "BCKSPV_X",
+    "BCKSPV_FWHM_L",
+    "BCKSPV_FWHM_R",
+    "BCKSPV_ETA_L",
+    "BCKSPV_ETA_R",
+];
+const PEAK_AREA: &str = "BCK_AREA";
 const WAVE: [&str; 3] = ["KX", "KY", "KZ"];
 const EDGES: [&str; 6] = ["A", "B", "C", "ALPHA", "BETA", "GAMMA"];
 /// What stands for one number of the file with a unit of its own in the control file.
@@ -181,6 +195,9 @@ struct Pattern<'a> {
     is_neutron: bool,
     wavelength: f64,
     data: Option<String>,
+    /// Peaks of the background: the line, and whether the sides differ.
+    peaks: Vec<(usize, bool)>,
+    folded: Option<Folded>,
 }
 
 #[derive(Clone, Copy)]
@@ -212,6 +229,10 @@ struct Size {
 }
 
 impl Size {
+    fn is_quadratic(&self) -> bool {
+        matches!(self.shape, Shape::Quadratic)
+    }
+
     fn model(&self) -> i32 {
         match &self.shape {
             Shape::Quadratic => 0,
@@ -237,8 +258,10 @@ struct Special {
     hkl: [i32; 3],
 }
 
-/// That of a superspace group whose satellites of first order the phase has.
+/// That of a superspace group whose satellites the phase has.
 struct Wave {
+    /// The highest of its satellites.
+    order: i32,
     /// With their lines, separated by commas.
     generators: Vec<At<String>>,
     /// By component: whether the group leaves it to itself.
@@ -268,7 +291,7 @@ impl Phase<'_> {
     /// `Str` of the control file, which all patterns of the phase share.
     fn generalised(&self) -> i32 {
         let mut sizes = self.sizes.values();
-        let has_form = sizes.any(|size| matches!(size.shape, Shape::Quadratic));
+        let has_form = sizes.any(Size::is_quadratic);
         match (has_form, self.strains.is_empty()) {
             (false, true) => 0,
             (false, false) => 1,
@@ -447,8 +470,11 @@ impl<'a> Maker<'a> {
                 }
                 "IRF_UVW" | "IRF_XY" | "IRF_SIGMA" | "IRF_GAMMA" | "IRF_SPV_LEFT"
                 | "IRF_SPV_RIGHT" => {
-                    let reason = "a profile folded with that of the instrument has no counterpart";
-                    self.unsupported(line, reason);
+                    if is_timed {
+                        let reason = "over times of flight a profile folded with that of the \
+                                      instrument has no counterpart";
+                        self.unsupported(line, reason);
+                    }
                     continue;
                 }
                 "PATT_TYPE" | "PROFILE_FUNCTION" | "FORMAT_FILE" | "GEN_PATT" | "TOF_RANGE"
@@ -474,6 +500,12 @@ impl<'a> Maker<'a> {
                 "missing or not above 0",
             ));
         }
+        let peaks = self.background_peaks(place, block)?;
+        let folded = if is_timed {
+            None
+        } else {
+            self.folded(block, profile)?
+        };
         for inner in block.items.iter() {
             if let Item::Block(inner) = inner
                 && !matches!(inner.kind.as_str(), "BACKGD" | "EXCLUDED_REGIONS")
@@ -488,8 +520,89 @@ impl<'a> Maker<'a> {
             is_neutron,
             wavelength,
             data,
+            peaks,
+            folded,
         });
         Ok(())
+    }
+
+    /// The program takes the side that is not written, or the kind of width, as nothing.
+    fn folded(&mut self, block: &Block, profile: Profile) -> Result<Option<Folded>, Issue> {
+        let mut found = None;
+        for line in block.lines() {
+            let (of_split, at, count) = match line.keyword.as_str() {
+                "IRF_UVW" => (false, 0, 3),
+                "IRF_XY" => (false, 3, 2),
+                "IRF_SPV_LEFT" => (true, 0, 5),
+                "IRF_SPV_RIGHT" => (true, 5, 5),
+                "IRF_SIGMA" | "IRF_GAMMA" => return Err(line.refuse("is for times of flight")),
+                _ => continue,
+            };
+            let does_go = match profile {
+                Profile::Split => !of_split,
+                Profile::Thompson { axial } => of_split && !axial,
+                _ => false,
+            };
+            if !does_go {
+                return Err(line.refuse("does not go with this profile"));
+            }
+            let values = every(line, 0)?;
+            if values.len() < count {
+                return Err(line.refuse(format!("fewer than {count} values")));
+            }
+            if found.is_none() && !of_split {
+                let reason = "the program and a project take the two shapes apart a little \
+                              differently, so a refined Lorentzian share is not the same number";
+                self.note(line, reason);
+            }
+            let own = found.get_or_insert([0.0; 10]);
+            own[at..at + count].copy_from_slice(&values[..count]);
+        }
+        Ok(found.map(|[a, b, c, d, e, right @ ..]| match profile {
+            Profile::Split => Folded::Split([a, b, c, d, e]),
+            _ => Folded::ThompsonCoxHastings([[a, b, c, d, e], right]),
+        }))
+    }
+
+    fn background_peaks(
+        &mut self,
+        place: Place,
+        block: &Block,
+    ) -> Result<Vec<(usize, bool)>, Issue> {
+        let mut found = Vec::new();
+        for own in block.blocks("BACKGD") {
+            let mut lines = own.lines().skip_while(|line| line.keyword != "PEAKS");
+            let Some(head) = lines.next() else {
+                continue;
+            };
+            let kind = head.word(0, "the shape of the peaks")?.to_uppercase();
+            let is_split = match kind.as_str() {
+                "PVOIGT" => false,
+                "SPLIT-PVOIGT" | "SPLIT_PVOIGT" => true,
+                _ => return Err(head.refuse(format!("{kind}: no shape of a background peak"))),
+            };
+            let (stems, count): (&[&str], usize) = if is_split {
+                (&SPLIT_PEAK, 6)
+            } else {
+                (&PEAK, 4)
+            };
+            for _ in 0..head.number(1, "how many peaks")? as usize {
+                let line = lines.next().filter(|line| line.keyword.is_empty());
+                let line = line.ok_or_else(|| head.refuse("fewer peaks follow"))?;
+                let values = every(line, 0)?;
+                if values.len() != count {
+                    return Err(line.refuse(format!("a peak has {count} numbers")));
+                }
+                found.push((line.line, is_split));
+                let area = [PEAK_AREA].into_iter().zip([values[1]]);
+                let others = std::iter::once(values[0]).chain(values[2..].iter().copied());
+                for (stem, value) in area.chain(stems.iter().copied().zip(others)) {
+                    let key = (place, format!("{stem}_{}", found.len()));
+                    self.model.values.insert(key, value);
+                }
+            }
+        }
+        Ok(found)
     }
 
     fn phase(
@@ -672,11 +785,10 @@ impl<'a> Maker<'a> {
             let Some(line) = of_sample(keyword) else {
                 continue;
             };
-            if is_timed {
-                self.unsupported(line, "over times of flight it is not converted");
-                continue;
-            }
-            if !matches!(kind, Profile::Thompson { .. }) {
+            if !matches!(
+                kind,
+                Profile::Thompson { .. } | Profile::Pulse { lorentzian: true }
+            ) {
                 self.note(line, "without effect with this profile");
                 continue;
             }
@@ -707,9 +819,10 @@ impl<'a> Maker<'a> {
                 .insert((place, keyword.to_owned()), own.value);
         }
         if let Some(line) = of_sample("ANISO_SIZE") {
-            if is_timed {
-                self.unsupported(line, "over times of flight it is not converted");
-            } else if !matches!(kind, Profile::Thompson { .. }) {
+            if !matches!(
+                kind,
+                Profile::Thompson { .. } | Profile::Pulse { lorentzian: true }
+            ) {
                 self.note(line, "without effect with this profile");
             } else {
                 let (size, values) = directed(line, &phase.symbol)?;
@@ -725,10 +838,14 @@ impl<'a> Maker<'a> {
             let is_quartic = line.words.first().map(|w| w.to_uppercase());
             if is_quartic.as_deref() != Some("QUARTIC_FORM") {
                 self.unsupported(line, "of these models only Quartic_Form is converted");
-            } else if is_timed {
-                self.unsupported(line, "over times of flight it is not converted");
-            } else if !matches!(kind, Profile::Thompson { .. }) {
+            } else if !matches!(
+                kind,
+                Profile::Thompson { .. } | Profile::Pulse { lorentzian: true }
+            ) {
                 self.note(line, "without effect with this profile");
+            } else if is_timed && phase.sizes.get(&p).is_some_and(Size::is_quadratic) {
+                let reason = "over times of flight not converted beside a size by Quadratic_Form";
+                self.unsupported(line, reason);
             } else {
                 let (strain, values) = quartic(line, &phase.symbol)?;
                 for i in 0..strain.count {
@@ -953,9 +1070,9 @@ fn superspace(block: &Block) -> Result<Option<Modulated>, Issue> {
             .and_then(|own| own.first().copied())
             .unwrap_or(order);
     }
-    if order > 1.0 {
+    if !(0.0..=12.0).contains(&order) || order.fract() != 0.0 {
         return Err(refuse(
-            "satellites beyond the first order are not converted",
+            "satellites up to an order from 0 to 12 are converted",
         ));
     }
     let group = Superspace {
@@ -1007,6 +1124,7 @@ fn superspace(block: &Block) -> Result<Option<Modulated>, Issue> {
     let is_free = std::array::from_fn(|i| (0..3).all(|j| is(mean[i][j], i32::from(i == j))));
     let is_still: [bool; 3] = std::array::from_fn(|i| mean.iter().all(|row| is(row[i], 0)));
     let wave = Wave {
+        order: order as i32,
         generators: group.generators,
         is_free,
         is_still,
@@ -1260,6 +1378,8 @@ fn single_names(name: &str, is_timed: bool) -> Vec<String> {
         "PH_ZERO" => list(&["PHZERO"]),
         "PH_SYCOS" => list(&["PHSYCOS"]),
         "PH_SYSIN" => list(&["PHSYSIN"]),
+        "BCKPV" => list(&PEAK),
+        "BCKSPV" => list(&SPLIT_PEAK),
         "ANIS_SIZE" => (1..=15).map(|i| format!("SIZ{i}")).collect(),
         "ANIS_STRAIN" => (1..=15).map(|i| format!("STR{i}")).collect(),
         _ => vec![name.to_owned()],
@@ -1342,6 +1462,7 @@ impl<'a> Maker<'a> {
         };
         let names = match name {
             "SPOS" | "SGAU" | "SLOR" => of(name),
+            _ if PEAK.contains(&name) || SPLIT_PEAK.contains(&name) => of(name),
             _ => vec![name.to_owned()],
         };
         let keys = places
@@ -1384,7 +1505,7 @@ impl<'a> Maker<'a> {
     fn command(&mut self, line: &Statement, scope: Scope) -> Result<(), Issue> {
         let words: Vec<String> = line.words.iter().map(|word| word.to_uppercase()).collect();
         let is_left = |name: &str| {
-            let foreign = ["BCKPV", "BCKSPV", "GAUSS_", "LORENTZ_", "SGAUR", "SLORR"];
+            let foreign = ["GAUSS_", "LORENTZ_", "SGAUR", "SLORR"];
             foreign.iter().any(|stem| name.starts_with(stem)) || name == "RATIO"
         };
         match line.keyword.as_str() {
@@ -1406,7 +1527,9 @@ impl<'a> Maker<'a> {
                     }
                     for keys in self.named(line, name, scope)? {
                         if line.keyword == "VARY" {
-                            self.model.free(&keys, matches!(scope, Scope::Pattern(_)));
+                            let is_of_phases =
+                                matches!(scope, Scope::Pattern(_)) && !name.starts_with("BCK");
+                            self.model.free(&keys, is_of_phases);
                         } else {
                             for key in keys {
                                 self.model.codes.remove(&key);
@@ -1579,6 +1702,15 @@ impl Row {
     }
 }
 
+/// Limits of a variable, by how far it may move from its start.
+struct Limited {
+    line: usize,
+    number: usize,
+    /// None where values that move one to one with it start apart.
+    start: Option<f64>,
+    moves: [f64; 2],
+}
+
 impl Maker<'_> {
     fn push(&mut self, line: usize, text: impl AsRef<str>) {
         self.made.text.push_str(text.as_ref());
@@ -1616,6 +1748,63 @@ impl Maker<'_> {
         row
     }
 
+    /// The program shares the area of a background peak that is alike on both sides between its two
+    /// shapes, a project the height, as the program does with the others.
+    fn shares_of_height(&mut self) {
+        let of_height = |share: f64| {
+            let share = share.clamp(0.0, 1.0);
+            let lorentzian = share / std::f64::consts::PI.sqrt();
+            lorentzian / (lorentzian + (1.0 - share) * std::f64::consts::LN_2.sqrt())
+        };
+        let is_share = |key: &Key| key.1.starts_with(PEAK[2]);
+        let own: Vec<Key> = (self.model.values.keys())
+            .filter(|key| is_share(key))
+            .cloned()
+            .collect();
+        for key in own {
+            if let Some((number, factor)) = self.model.codes.get(&key).copied() {
+                let mut others = self.model.codes.iter().filter(|other| other.1.0 == number);
+                if factor != 1.0 || others.any(|(key, code)| !is_share(key) || code.1 != 1.0) {
+                    let reason = "a share that is tied to another by a factor or to something \
+                                  else has no counterpart";
+                    let issue = Issue::new(1, &key.1, reason);
+                    self.made.unsupported.push(issue);
+                }
+            }
+            if let Some(value) = self.model.values.get_mut(&key) {
+                *value = of_height(*value);
+            }
+            for (_, _, ends) in self.model.limits.iter_mut().filter(|limit| limit.1 == key) {
+                *ends = ends.map(of_height);
+            }
+        }
+    }
+
+    fn broad(&self, place: Place, peaks: &[(usize, bool)]) -> Vec<BackgroundPeak> {
+        let of = |(i, &(line, is_split)): (usize, &(usize, bool))| {
+            let own = |stem: &str| -> Param {
+                let name = format!("{stem}_{}", i + 1);
+                let item = Coded {
+                    value: Number::new(self.model.value(place, &name)).unwrap_or_default(),
+                    code: Number::new(self.code(place, &name)).unwrap_or_default(),
+                };
+                At { line, item }
+            };
+            let sides = match (is_split, PEAK, SPLIT_PEAK) {
+                (false, [_, fwhm, eta], _) => vec![[own(fwhm), own(eta)]],
+                (true, _, [_, fwhm, right, eta, eta_right]) => {
+                    vec![[own(fwhm), own(eta)], [own(right), own(eta_right)]]
+                }
+            };
+            BackgroundPeak {
+                position: own(if is_split { SPLIT_PEAK[0] } else { PEAK[0] }),
+                area: own(PEAK_AREA),
+                sides,
+            }
+        };
+        peaks.iter().enumerate().map(of).collect()
+    }
+
     /// How many numbers of the file go with the same variable.
     fn users(&self, place: Place, name: &str) -> usize {
         let own = self.model.code(place, name).map(|code| code.0);
@@ -1628,22 +1817,40 @@ impl Maker<'_> {
         for index in 0..self.phases.len() {
             for p in self.phases[index].patterns.clone() {
                 let place = Place::Both(index, p);
-                let wavelength = self.patterns[p].wavelength;
+                let is_timed = matches!(self.patterns[p].profile, Profile::Pulse { .. });
+                // Of a size of 1 Å, of a strain of 1e-4; the times want variances.
+                let (of_size, of_strain, of_square) = if is_timed {
+                    let per_angstrom = self.model.value(Place::Pattern(p), "DTT1");
+                    let of_strain = per_angstrom * 1.0e-4 * FWHM / 2.0;
+                    let of_size = per_angstrom * std::f64::consts::FRAC_2_PI;
+                    (of_size, of_strain, FWHM.powi(-2))
+                } else {
+                    let of_size = DEGREE * self.patterns[p].wavelength;
+                    (of_size, DEGREE * 1.0e-4 * FWHM, 1.0)
+                };
+                let [for_size, for_strain] = if is_timed {
+                    [("GAM2", "SIG2"), ("GAM1", "SIG1")]
+                } else {
+                    [("Y", "G"), ("X", "U")]
+                };
                 let phase = &self.phases[index];
                 for (keyword, own) in [(SIZE, phase.size.get(&p)), (STRAIN, phase.strain.get(&p))] {
                     let Some(&Isotropic { line, fraction, .. }) = own else {
                         continue;
                     };
                     let value = self.model.value(place, keyword);
-                    let (width, linear, square) = if keyword == SIZE {
-                        let width = if value > 0.0 {
-                            DEGREE * wavelength / value
-                        } else {
-                            0.0
-                        };
-                        (width, "Y", "G")
+                    let made = |value: f64| match keyword {
+                        SIZE => of_size / value,
+                        _ => of_strain * value,
+                    };
+                    let width = match keyword {
+                        SIZE if value <= 0.0 => 0.0,
+                        _ => made(value),
+                    };
+                    let (linear, square) = if keyword == SIZE {
+                        for_size
                     } else {
-                        (DEGREE * 1.0e-4 * FWHM * value, "X", "U")
+                        for_strain
                     };
                     let gaussian = if keyword == SIZE {
                         fraction
@@ -1656,16 +1863,11 @@ impl Maker<'_> {
                         *model.values.entry((place, name.to_owned())).or_default() += more;
                     };
                     add(linear, (1.0 - gaussian) * width, &mut self.model);
-                    add(square, (gaussian * width).powi(2), &mut self.model);
-                    let has_limit = self.model.limits.iter();
-                    let has_limit =
-                        has_limit.filter(|limit| limit.1 == (place, keyword.to_owned()));
-                    if has_limit.count() > 0 {
-                        let reason = "limits of a size or strain have no counterpart";
-                        self.made
-                            .unsupported
-                            .push(Issue::new(line, keyword, reason));
-                    }
+                    add(
+                        square,
+                        of_square * (gaussian * width).powi(2),
+                        &mut self.model,
+                    );
                     let Some(factor) = factor else {
                         continue;
                     };
@@ -1675,6 +1877,21 @@ impl Maker<'_> {
                     let is_pure = gaussian == 0.0 || gaussian == 1.0;
                     if is_alone && is_pure && self.model.code(place, own).is_none() {
                         let key = (place, own.to_owned());
+                        let of_width = |width: f64| match own == linear {
+                            true => width,
+                            false => of_square * width.max(0.0).powi(2),
+                        };
+                        let rest = self.model.values[&key] - of_width(width);
+                        let is_own = |key: &Key| *key == (place, keyword.to_owned());
+                        for limit in self.model.limits.iter_mut().filter(|own| is_own(&own.1)) {
+                            // A size of zero makes a width without end, one of 1 Å is no crystal.
+                            let ends = limit.2.map(|end| match keyword {
+                                SIZE => rest + of_width(made(end.max(1.0))),
+                                _ => rest + of_width(made(end)),
+                            });
+                            limit.1 = key.clone();
+                            limit.2 = [ends[0].min(ends[1]), ends[0].max(ends[1])];
+                        }
                         self.model.codes.insert(key, code.expect("just seen"));
                         let reason = format!("refined as {own}, the width that it makes");
                         self.made.notes.push(Issue::new(line, keyword, reason));
@@ -1692,8 +1909,18 @@ impl Maker<'_> {
 
     fn write(&mut self, cycles: usize) -> Result<(), Issue> {
         self.isotropic();
+        self.shares_of_height();
+        if !self.is_background_fixed {
+            let all = self.model.values.keys();
+            let areas = all.filter(|key| key.1.starts_with(PEAK_AREA)).cloned();
+            self.model.free(&areas.collect::<Vec<_>>(), false);
+        }
         self.numbered();
-        let limits = self.limits();
+        self.made.background_peaks = (self.patterns.iter().enumerate())
+            .map(|(p, pattern)| self.broad(Place::Pattern(p), &pattern.peaks))
+            .collect();
+        self.made.folded = self.patterns.iter().map(|p| p.folded).collect();
+        let mut limits = self.limits();
         let count = self.patterns.len();
         self.push(1, format!("NPATT {count}{}", " 1".repeat(count)));
         self.push(1, format!("W_PAT{}", " 1.0".repeat(count)));
@@ -1751,17 +1978,46 @@ impl Maker<'_> {
         for index in 0..self.phases.len() {
             self.write_phase(index)?;
         }
-        for (line, text) in limits {
-            self.push(line, text);
-        }
-        for head in &heads {
-            self.push(head.line, "0.0 0.0 1");
+        let unlimited = (self.made.text.len(), self.made.lines.len());
+        self.finish(&limits, &heads);
+        if limits.iter().any(|limit| limit.start.is_none()) {
+            // Limits are of the first value in the file with the number.
+            let first = Pcr::parse(&self.made.text).map(|reading| reading.pcr.numbered);
+            let first = first.unwrap_or_default();
+            for limit in limits.iter_mut().filter(|limit| limit.start.is_none()) {
+                let first =
+                    (u32::try_from(limit.number).ok()).and_then(|number| first.get(&number));
+                let whole = first.filter(|first| first.item.multiplier() == 1.0);
+                limit.start = whole.map(|first| first.item.value.get());
+                if limit.start.is_none() {
+                    let reason = "limits of numbers that move together from different starts, \
+                                  the first of them by a factor or outside of the profiles, \
+                                  have no counterpart";
+                    let own = Issue::new(limit.line, "LIMITS", reason);
+                    self.made.unsupported.push(own);
+                    (limit.start, limit.moves) = (Some(0.0), [-1.0e9, 1.0e9]);
+                }
+            }
+            self.made.text.truncate(unlimited.0);
+            self.made.lines.truncate(unlimited.1);
+            self.finish(&limits, &heads);
         }
         Ok(())
     }
 
-    fn limits(&mut self) -> Vec<(usize, String)> {
-        let mut found: BTreeMap<usize, (usize, [f64; 2])> = BTreeMap::new();
+    fn finish(&mut self, limits: &[Limited], heads: &[Head]) {
+        for limit in limits {
+            let start = limit.start.unwrap_or(0.0);
+            let ends = Row::joined(&limit.moves.map(|by| start + by));
+            self.push(limit.line, format!("{} {ends} 0.0 0 limited", limit.number));
+        }
+        for head in heads {
+            self.push(head.line, "0.0 0.0 1");
+        }
+    }
+
+    fn limits(&mut self) -> Vec<Limited> {
+        let mut found: BTreeMap<usize, Limited> = BTreeMap::new();
         for (line, (place, name), ends) in std::mem::take(&mut self.model.limits) {
             if [SIZE, STRAIN].contains(&name.as_str()) {
                 continue;
@@ -1770,28 +2026,25 @@ impl Maker<'_> {
                 continue;
             };
             // The control file limits those that move one to one with the variable.
-            let starts: Vec<f64> = (self.model.codes.iter())
+            let mut starts = (self.model.codes.iter())
                 .filter(|(_, code)| **code == (number, 1.0))
-                .map(|(key, _)| self.model.values[key])
-                .collect();
-            if starts.is_empty() || starts.iter().any(|start| *start != starts[0]) {
-                let reason = "limits of numbers that move together from different starts have no \
-                              counterpart";
-                self.made.unsupported.push(Issue::new(line, name, reason));
-                continue;
-            }
+                .map(|(key, _)| self.model.values[key]);
+            let start = starts
+                .next()
+                .filter(|first| starts.all(|start| start == *first));
             let own = self.model.value(place, &name);
-            let [one, other] = ends.map(|end| starts[0] + (end - own) / factor);
-            let (_, before) =
-                (found.get(&number).copied()).unwrap_or((line, [f64::NEG_INFINITY, f64::INFINITY]));
-            let ends = [before[0].max(one.min(other)), before[1].min(one.max(other))];
-            found.insert(number, (line, ends));
+            let [one, other] = ends.map(|end| (end - own) / factor);
+            let limit = found.entry(number).or_insert(Limited {
+                line,
+                number,
+                start,
+                moves: [f64::NEG_INFINITY, f64::INFINITY],
+            });
+            limit.line = line;
+            limit.moves[0] = limit.moves[0].max(one.min(other));
+            limit.moves[1] = limit.moves[1].min(one.max(other));
         }
-        let text = |(parameter, (line, [low, high])): (usize, (usize, [f64; 2]))| {
-            let ends = Row::joined(&[low, high]);
-            (line, format!("{parameter} {ends} 0.0 0 limited"))
-        };
-        found.into_iter().map(text).collect()
+        found.into_values().collect()
     }
 
     fn write_phase(&mut self, index: usize) -> Result<(), Issue> {
@@ -1832,11 +2085,11 @@ impl Maker<'_> {
         let symbol = self.phases[index].symbol.clone();
         self.push(line, symbol);
         if let Some(wave) = &self.phases[index].wave {
-            let generators = wave.generators.clone();
+            let (generators, order) = (wave.generators.clone(), wave.order);
             for own in generators {
                 self.push(own.line, format!("GENR {}", own.item));
             }
-            for text in ["N_qc 1", "Q_coeff", "1"] {
+            for text in ["N_qc 1", "Q_coeff", &order.to_string()] {
                 self.push(line, text);
             }
         }
@@ -1876,14 +2129,27 @@ impl Maker<'_> {
             .map_or(Vec::new(), |all| {
                 all.iter().map(|own| (own.line, own.hkl)).collect()
             });
+        let strain_model = self.phases[index].strain_of(p).map_or(0, |own| own.model);
+        let size_model = self.phases[index].sizes.get(&p).map_or(0, Size::model);
+        let is_axial = matches!(size_model, 1 | -1);
         if let Profile::Pulse { .. } = profile {
             let mut scale = Row::default();
             scale.fixed(&[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
-            self.push(line, format!("{} 0", Row::joined(&scale.values)));
+            self.push(
+                line,
+                format!("{} {strain_model}", Row::joined(&scale.values)),
+            );
             self.push(line, Row::joined(&scale.codes));
             let mut widths = self.row(place, &SIGMAS);
             widths.fixed(&[0.0; 3]);
-            self.push(line, format!("{} 0", Row::joined(&widths.values)));
+            if is_axial {
+                widths.values[6] = self.model.value(place, "SIZ1");
+                widths.codes[6] = self.code(place, "SIZ1");
+            }
+            self.push(
+                line,
+                format!("{} {size_model}", Row::joined(&widths.values)),
+            );
             self.push(line, Row::joined(&widths.codes));
             let mut widths = self.row(place, &GAMMAS);
             widths.fixed(&[0.0; 2]);
@@ -1901,9 +2167,6 @@ impl Maker<'_> {
             self.rows(line, &tails);
             self.push(line, "0.0 0.0 0.0 0.0");
         } else {
-            let own_strain = self.phases[index].strain_of(p);
-            let has_form = matches!(self.phases[index].generalised(), -1 | 2);
-            let size = self.phases[index].sizes.get(&p).cloned();
             let mut scale = Row::default();
             let first = match profile {
                 Profile::PseudoVoigt => "ETA0",
@@ -1913,8 +2176,10 @@ impl Maker<'_> {
             scale.fixed(&[1.0]);
             scale.add(self.model.value(place, first), self.code(place, first));
             scale.fixed(&[0.0; 4]);
-            let model = own_strain.map_or(0, |own| own.model);
-            self.push(line, format!("{} {model}", Row::joined(&scale.values)));
+            self.push(
+                line,
+                format!("{} {strain_model}", Row::joined(&scale.values)),
+            );
             self.push(line, Row::joined(&scale.codes));
             let names = match profile {
                 Profile::PseudoVoigt => ["U", "V", "W", "ETAX", "", "", ""],
@@ -1922,12 +2187,14 @@ impl Maker<'_> {
                 _ => ["U", "V", "W", "X", "Y", "G", ""],
             };
             let mut widths = self.row(place, &names);
-            let model = size.as_ref().map_or(0, Size::model);
-            if let 1 | -1 = model {
+            if is_axial {
                 widths.values[6] = self.model.value(place, "SIZ1");
                 widths.codes[6] = self.code(place, "SIZ1");
             }
-            self.push(line, format!("{} {model}", Row::joined(&widths.values)));
+            self.push(
+                line,
+                format!("{} {size_model}", Row::joined(&widths.values)),
+            );
             self.push(line, Row::joined(&widths.codes));
             if profile == Profile::Split {
                 self.rows(
@@ -1957,57 +2224,8 @@ impl Maker<'_> {
             if profile == Profile::Split {
                 self.push(line, "0.0 0.0 0.0 0.0");
             }
-            let coded = |maker: &mut Self, line: usize, name: &str, counts: &[usize]| {
-                let mut next = 1;
-                for count in counts {
-                    let names = (next..next + count).map(|i| format!("{name}{i}"));
-                    let names: Vec<String> = names.collect();
-                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-                    let row = maker.row(place, &names);
-                    maker.rows(line, &row);
-                    next += count;
-                }
-            };
-            match size.as_ref().map(|size| (size.line, &size.shape)) {
-                Some((line, Shape::Platelet(axis) | Shape::Needle(axis))) => {
-                    self.push(line, Row::joined(axis));
-                }
-                Some((line, Shape::Rules(rules))) => {
-                    for (i, rule) in rules.iter().enumerate() {
-                        let size = self.row(place, &[&format!("SIZ{}", i + 1)]);
-                        let rule = Row::joined(rule);
-                        self.push(line, format!("{rule} {}", size.pairs()));
-                    }
-                }
-                Some((line, Shape::Harmonics)) => coded(self, line, "SIZ", &[5]),
-                Some((_, Shape::Quadratic)) | None => {}
-            }
-            if has_form {
-                match size.filter(|size| matches!(size.shape, Shape::Quadratic)) {
-                    Some(size) => coded(self, size.line, "SIZ", &[6]),
-                    None => {
-                        let mut none = Row::default();
-                        none.fixed(&[0.0; 6]);
-                        self.rows(line, &none);
-                    }
-                }
-            }
-            if let Some(Strain {
-                line,
-                count,
-                lorentzian,
-                ..
-            }) = own_strain
-            {
-                let counts: &[usize] = match count {
-                    15 => &[5, 5, 5],
-                    9 => &[5, 4],
-                    _ => &[count],
-                };
-                coded(self, line, "STR", counts);
-                self.push(line, format!("{} 0.0", number(lorentzian)));
-            }
         }
+        self.write_directed(index, p, line);
         for (i, (line, [h, k, l])) in special.into_iter().enumerate() {
             let own = |name: &str| format!("{name}_{}", i + 1);
             let shift = self.row(place, &[&own("SPOS")]);
@@ -2031,6 +2249,64 @@ impl Maker<'_> {
             );
         }
         Ok(())
+    }
+
+    /// The sizes and strains that depend on the direction.
+    fn write_directed(&mut self, index: usize, p: usize, line: usize) {
+        let place = Place::Both(index, p);
+        let own_strain = self.phases[index].strain_of(p);
+        let has_form = matches!(self.phases[index].generalised(), -1 | 2);
+        let size = self.phases[index].sizes.get(&p).cloned();
+        let coded = |maker: &mut Self, line: usize, name: &str, counts: &[usize]| {
+            let mut next = 1;
+            for count in counts {
+                let names = (next..next + count).map(|i| format!("{name}{i}"));
+                let names: Vec<String> = names.collect();
+                let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                let row = maker.row(place, &names);
+                maker.rows(line, &row);
+                next += count;
+            }
+        };
+        match size.as_ref().map(|size| (size.line, &size.shape)) {
+            Some((line, Shape::Platelet(axis) | Shape::Needle(axis))) => {
+                self.push(line, Row::joined(axis));
+            }
+            Some((line, Shape::Rules(rules))) => {
+                for (i, rule) in rules.iter().enumerate() {
+                    let size = self.row(place, &[&format!("SIZ{}", i + 1)]);
+                    let rule = Row::joined(rule);
+                    self.push(line, format!("{rule} {}", size.pairs()));
+                }
+            }
+            Some((line, Shape::Harmonics)) => coded(self, line, "SIZ", &[5]),
+            Some((_, Shape::Quadratic)) | None => {}
+        }
+        if has_form {
+            match size.filter(Size::is_quadratic) {
+                Some(size) => coded(self, size.line, "SIZ", &[6]),
+                None => {
+                    let mut none = Row::default();
+                    none.fixed(&[0.0; 6]);
+                    self.rows(line, &none);
+                }
+            }
+        }
+        if let Some(Strain {
+            line,
+            count,
+            lorentzian,
+            ..
+        }) = own_strain
+        {
+            let counts: &[usize] = match count {
+                15 => &[5, 5, 5],
+                9 => &[5, 4],
+                _ => &[count],
+            };
+            coded(self, line, "STR", counts);
+            self.push(line, format!("{} 0.0", number(lorentzian)));
+        }
     }
 
     /// What the square of the Gaussian width of a reflection gains by `more` degrees.
@@ -2215,14 +2491,23 @@ impl Maker<'_> {
                         found = Some((line, false, more(2 * count)?));
                     }
                     "POLYNOMIAL" => {
-                        let reason = "the program finds no pattern with it; take Chebychev";
-                        return Err(line.refuse(reason));
+                        if self.is_background_fixed {
+                            let reason = "with fixed coefficients: the guide does not say what \
+                                          they multiply, and the program finds no pattern";
+                            return Err(line.refuse(reason));
+                        }
+                        if count + 1 > 24 {
+                            return Err(line.refuse("more than 24 coefficients are not converted"));
+                        }
+                        let mut own = more(count + 1)?;
+                        own.iter_mut().for_each(|(_, value)| *value = 0.0);
+                        found = Some((line, true, own));
+                        let reason = "refined as Chebyshev terms of the same degree, which make \
+                                      the same curves, from 0 on; the program itself finds no \
+                                      pattern with it";
+                        self.note(line, reason);
                     }
-                    "PEAKS" => {
-                        let reason = "peaks of the background have no counterpart";
-                        self.unsupported(line, reason);
-                        while lines.next_if(|line| line.keyword.is_empty()).is_some() {}
-                    }
+                    "PEAKS" => while lines.next_if(|line| line.keyword.is_empty()).is_some() {},
                     _ => return Err(line.refuse("not known in BACKGD")),
                 }
             }

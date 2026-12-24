@@ -22,17 +22,18 @@ const FEW_NEIGHBOURS: f64 = 0.5;
 /// Valence units. The sums grow steeply as atoms come close: held tighter, they keep most runs
 /// from ever getting to the structure.
 const VALENCE: f64 = 1.0;
+/// e²/Å, for the repulsion of ions of like charge.
+const REPULSION: f64 = 1.0;
 /// Where a table of bond valence parameters is looked for.
 const TABLE: &str = "bvparm.cif";
 /// The costs that are contacts here.
-const KINDS: [(&str, &str); 7] = [
+const KINDS: [(&str, &str); 6] = [
     ("DIS-", "nearest"),
     ("ANG-", "angle"),
     ("TOR-", "torsion"),
     ("ANTI_BUMP", "apart"),
     ("COORDINATION", "coordination"),
     ("BOND-VALENCE", "valences"),
-    ("BVS_COULOMB", "valences"),
 ];
 /// Å, where the file has no wavelength.
 const WAVELENGTH: [(&str, f64); 3] = [("neutron", 1.0), ("xray", 1.5406), ("electron", 0.0251)];
@@ -640,38 +641,50 @@ impl<'a> Search<'a> {
     }
 
     /// The table that the valences come from, if there is one to take them from.
-    fn valences(
-        &mut self,
-        costs: &Statement,
-        charges: &BTreeMap<String, f64>,
-    ) -> Option<(String, String)> {
-        let mut leave = |reason: &str| {
-            let reason = format!("left out of the search: {reason}");
+    /// The charges as an input file has them.
+    fn whole(&mut self, costs: &Statement, charges: &BTreeMap<String, f64>) -> Option<String> {
+        let reason = if charges.len() < self.crystal.atoms.len() {
+            "not every atom has a charge"
+        } else if charges.values().any(|charge| charge.fract() != 0.0) {
+            "they need whole charges"
+        } else {
+            let own = charges
+                .iter()
+                .map(|(label, charge)| format!("{label:?} = {charge:.0}"));
+            return Some(own.collect::<Vec<_>>().join(", "));
+        };
+        let reason = format!("left out of the search: {reason}");
+        self.notes
+            .push(Issue::new(costs.line, "bond valences", reason));
+        None
+    }
+
+    fn repulsion(&mut self, costs: &Statement, charges: &str) {
+        self.contacts.push(format!(
+            "repulsion = {{ charges = {{ {charges} }}, sigma = {REPULSION} }}"
+        ));
+        let reason = "ions of like charge push each other within 3.2 Å as there, but over each \
+                      atom and without the steep part by the radii of the ions: `apart` holds a \
+                      least distance";
+        self.notes.push(Issue::new(
+            costs.line,
+            "the Coulomb part of bvs_coulomb",
+            reason,
+        ));
+    }
+
+    fn valences(&mut self, costs: &Statement, charges: &str) -> Option<(String, String)> {
+        let Some(table) = (self.beside)(TABLE) else {
+            let reason = format!(
+                "left out of the search: no parameters come with this program; with the table of \
+                 the IUCr as {TABLE} beside this file they are taken over"
+            );
             self.notes
                 .push(Issue::new(costs.line, "bond valences", reason));
-        };
-        if charges.len() < self.crystal.atoms.len() {
-            leave("not every atom has a charge");
-            return None;
-        }
-        if charges.values().any(|charge| charge.fract() != 0.0) {
-            leave("they need whole charges");
-            return None;
-        }
-        let Some(table) = (self.beside)(TABLE) else {
-            leave(&format!(
-                "no parameters come with this program; with the table of the IUCr as {TABLE} beside \
-                 this file they are taken over"
-            ));
             return None;
         };
-        let own = charges
-            .iter()
-            .map(|(label, charge)| format!("{label:?} = {charge:.0}"));
-        let own: Vec<String> = own.collect();
         self.contacts.push(format!(
-            "valences = {{ charges = {{ {} }}, table = {TABLE:?}, sigma = {VALENCE} }}",
-            own.join(", ")
+            "valences = {{ charges = {{ {charges} }}, table = {TABLE:?}, sigma = {VALENCE} }}"
         ));
         let reason = format!("every sum is held to its charge within {VALENCE} valence units");
         self.notes
@@ -816,7 +829,11 @@ impl<'a> Search<'a> {
         }
         let mut files = Vec::new();
         if let Some(costs) = costs.filter(|_| has(&["BOND-VALENCE", "BVS_COULOMB"])) {
-            files.extend(self.valences(costs, &charges));
+            let whole = self.whole(costs, &charges);
+            files.extend(whole.as_ref().and_then(|own| self.valences(costs, own)));
+            if let Some(own) = whole.filter(|_| has(&["BVS_COULOMB"])) {
+                self.repulsion(costs, &own);
+            }
         }
 
         let mut options = Vec::new();
@@ -934,17 +951,23 @@ impl<'a> Search<'a> {
                 continue;
             }
             let upper = word.to_uppercase();
-            if let Some((_, kind)) = KINDS.iter().find(|own| upper.starts_with(own.0)) {
-                taken += 1;
-                let weight = costs.words.get(place + 1).and_then(|word| value(word));
+            let own = match KINDS.iter().find(|own| upper.starts_with(own.0)) {
+                Some((_, kind)) => vec![*kind],
+                None if upper == "BVS_COULOMB" => vec!["valences", "repulsion"],
+                None => Vec::new(),
+            };
+            taken += own.len();
+            for (kind, place) in own.iter().zip(place + 1..) {
+                let weight = costs.words.get(place).and_then(|word| value(word));
                 let is_there = |own: &String| own.starts_with(&format!("{kind} "));
                 if self.contacts.iter().any(is_there) {
                     kinds.push((*kind, weight.unwrap_or(1.0)));
                 }
-                if upper == "BVS_COULOMB" {
-                    lost.push("the Coulomb part of bvs_coulomb");
-                }
-            } else if known.iter().any(|own| upper.starts_with(own)) {
+            }
+            if !own.is_empty() {
+                continue;
+            }
+            if known.iter().any(|own| upper.starts_with(own)) {
                 taken += 1;
             } else {
                 lost.push(*word);

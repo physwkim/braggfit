@@ -165,6 +165,20 @@ fn a_ball_scatters_as_so_many_electrons() {
 }
 
 #[test]
+fn a_ball_may_thin_out_towards_its_surface() {
+    let site = Site {
+        kind: "SPHE",
+        values: ["3.5 60 2 0 0 0 0", PLAIN.values[1], PLAIN.values[2]],
+        ..PLAIN
+    };
+    let project = project(&site.cubic());
+    let shell = &project["phase"][0]["shells"]["C"];
+    assert_eq!(shell["thinning_ball"]["radius"].as_float(), Some(3.5));
+    let parameters = &project["parameters"];
+    assert!(parameters["Oxide/C/radius"].get("refine").is_some());
+}
+
+#[test]
 fn coefficients_are_taken_relative_to_that_of_the_sphere() {
     let project = project(&CUBIC.cubic());
     assert_eq!(

@@ -981,7 +981,11 @@ fn size(
 ) -> Option<String> {
     let owner = &member.name;
     let At { line, item: model } = member.contribution.size_model;
-    let general = member.contribution.widths.lor_siz;
+    let flight = member.contribution.flight;
+    let (general, item) = match flight {
+        Some(own) => (own.l_size, "Ani-LSize"),
+        None => (member.contribution.widths.lor_siz, "LorSiz"),
+    };
     let refuse = |line: usize, reason: &str, log: &mut Log| {
         log.drop(line, SIZE, reason);
         None
@@ -998,7 +1002,7 @@ fn size(
             if is_active(general) {
                 log.note(
                     general.line,
-                    "LorSiz",
+                    item,
                     "has no effect without a model and is left out",
                 );
             }
@@ -1027,6 +1031,12 @@ fn size(
         -9..=-2 => {
             let lines = reader.plain(model.unsigned_abs() as usize);
             let line = lines[0].line;
+            if flight.is_some() && member.size_share.is_none() {
+                let reason = "the program reads the rules but widens nothing by them over times of \
+                              flight; they are left out";
+                log.note(line, SIZE, reason);
+                return None;
+            }
             let rules = lines.into_iter().map(Rule::new);
             let rules = match rules.collect::<Result<Vec<_>, _>>() {
                 Ok(rules) => rules.into_iter().flatten().collect::<Vec<_>>(),
@@ -1051,7 +1061,7 @@ fn size(
             entry("", &format!(", extra = [{}]", rules.join(", ")), links)
         }
         15..=22 => {
-            idle(&[general], "LorSiz", log);
+            idle(&[general], item, log);
             let (order, labels) = harmonics(model)?;
             let params = reader.coded(match model {
                 22 => 6,
@@ -1085,7 +1095,7 @@ fn size(
             }
             entry(&format!(", shape = {{ harmonics = {order} }}"), "", links)
         }
-        8 if member.phase.superspace.is_some() => {
+        8 if member.phase.superspace.is_some() && flight.is_none() => {
             let superspace = member.phase.superspace.as_ref()?;
             let own = superspace.harmonics.iter();
             let widths =
@@ -1171,10 +1181,15 @@ fn strain(
     reader: &mut Reader,
     crystal: &Crystal,
     member: &Member,
-    gain: f64,
+    axis: Option<Axis>,
     links: &mut Links,
     log: &mut Log,
 ) -> Option<String> {
+    let (gain, dif_c) = match axis {
+        Some(Axis::Energy(gain)) => (gain, None),
+        Some(Axis::Time(dif_c)) => (1.0, Some(dif_c)),
+        _ => (1.0, None),
+    };
     let owner = &member.name;
     let contribution = member.contribution;
     let kind = member.phase.control.item.str;
@@ -1203,6 +1218,11 @@ fn strain(
         };
         let params = reader.coded(list.len());
         active(&params)?;
+        if kind == -1 && contribution.flight.is_some() {
+            let reason = "Str -1 over times of flight: the program widens by another law than the \
+                          manual gives";
+            return refuse(reason, log);
+        }
         if let Err(reason) = forms(list, &params, links, log) {
             return refuse(reason, log);
         }
@@ -1234,7 +1254,7 @@ fn strain(
             if gain != 1.0 {
                 return refuse("strain model 9 in a pattern of energies", log);
             }
-            let entry = after_thompson(crystal, owner, &params[..4], links, log)?;
+            let entry = after_thompson(crystal, owner, &params[..4], dif_c, links, log)?;
             share(reader, owner, links, log);
             return Some(entry);
         }
@@ -1280,18 +1300,23 @@ fn is_kept(law: &str, rotation: &Rotation) -> bool {
         .all(|&hkl| (of(hkl) - of(image(hkl, rotation))).abs() < 1e-9)
 }
 
-/// Strain model 9. The parameters are squares of the width (degrees of 2θ) over tan² θ. By
-/// calculations with the program, the denominators of the manual are squares, and that of the third
+/// Strain model 9. The parameters are squares of the width (degrees of 2θ) over tan² θ, over times
+/// of flight variances (µs²) over d². By calculations with the program, the denominators of the manual are squares, and that of the third
 /// law stands under its second part alone.
 fn after_thompson(
     crystal: &Crystal,
     owner: &str,
     params: &[Param],
+    dif_c: Option<f64>,
     links: &mut Links,
     log: &mut Log,
 ) -> Option<String> {
     let laws = ["uniform", "l4", "h2k2_plus_k2l2_over_n2", "h2k2"];
-    let gain = 1.0e8 * VARIANCE / (4.0 * 1.0_f64.to_degrees().powi(2));
+    let gain = 1.0e8
+        * match dif_c {
+            Some(dif_c) => 1.0 / dif_c.powi(2),
+            None => VARIANCE / (4.0 * 1.0_f64.to_degrees().powi(2)),
+        };
     let mut parts = Vec::new();
     for (&param, law) in params.iter().zip(laws) {
         if value(param) == 0.0 && !links.is_coded(param) {
@@ -1327,7 +1352,8 @@ fn after_thompson(
 pub enum Axis {
     /// With the wavelength (Å).
     Degrees(f64),
-    Time,
+    /// With the DIFC (µs/Å).
+    Time(f64),
     /// With what a variance of 1/d² is times here.
     Energy(f64),
 }
@@ -1416,7 +1442,7 @@ fn single(
         let pair = |at: usize| own.get(at).copied().unwrap_or_default();
         let last = [pair(3), pair(4)];
         let ([more_u, more_y], [rise, fall]) = match axis {
-            Some(Axis::Time) => ([Param::default(); 2], last),
+            Some(Axis::Time(_)) => ([Param::default(); 2], last),
             _ => (last, [Param::default(); 2]),
         };
         let is_added = [more_u, more_y].into_iter().any(is_active);
@@ -1484,15 +1510,11 @@ pub fn anisotropy(
             .collect::<Vec<_>>()
             .into_iter(),
     };
-    let by_strain = match axis {
-        Some(Axis::Energy(gain)) => gain,
-        _ => 1.0,
-    };
     let mut lines = Vec::new();
     lines.extend(shifts(&mut reader, crystal, &member.name, links, log));
     lines.extend(size(&mut reader, crystal, member, links, log));
     lines.extend(general_size(&mut reader, crystal, member, links, log));
-    lines.extend(strain(&mut reader, crystal, member, by_strain, links, log));
+    lines.extend(strain(&mut reader, crystal, member, axis, links, log));
     lines.extend(single(
         &mut reader,
         axis,

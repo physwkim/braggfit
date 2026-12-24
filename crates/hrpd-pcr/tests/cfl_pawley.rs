@@ -63,6 +63,8 @@ fn converted(made: &Rewritten) -> Conversion {
         size_shares: (made.sizes.iter())
             .map(|((phase, _), share)| (*phase, *share))
             .collect(),
+        background_peaks: made.background_peaks[0].clone(),
+        folded: made.folded[0],
         ..Input::default()
     };
     convert_with(&pcr.pcr, &[input], &Options::default())
@@ -227,6 +229,45 @@ fn a_size_and_a_strain_become_widths() {
     assert!(project.is_free("pattern/X") && !project.is_free("pattern/Y"));
     let twice = rewritten(&ordered(&text, "VARY Y", "VARY ISO_SIZE")).unwrap();
     assert_eq!(twice.unsupported.len(), 1);
+}
+
+#[test]
+fn limits_of_a_size_or_strain_are_of_the_width_that_it_makes() {
+    let degree = 180.0 / std::f64::consts::PI;
+    let ends = |line: &str, commands: &str, name: &str| {
+        let text = with(FILE, "END_PHASE_Salt", &format!("  {line}\nEND_PHASE_Salt"));
+        let project = Project::of(&ordered(&text, "", commands));
+        let entry = project.entry(name).clone();
+        ["min", "max"].map(|end| entry[end].as_float().unwrap())
+    };
+    let near = |found: [f64; 2], expected: [f64; 2]| {
+        for (a, b) in found.into_iter().zip(expected) {
+            assert!((a - b).abs() < 1.0e-6 * b.abs(), "{a} for {b}");
+        }
+    };
+    let size = "VARY ISO_SIZE\nLIMITS ISO_SIZE 300 1000";
+    let width = |size: f64| degree * 1.5 / size;
+    let linear = [1000.0, 300.0].map(|size| 0.05 + width(size));
+    near(ends("ISO_SIZE 500", size, "pattern/X"), linear);
+
+    let strain = "VARY ISO_STRAIN\nLIMITS ISO_STRAIN 0 20";
+    let fwhm = (8.0 * 2.0_f64.ln()).sqrt();
+    // A variance: the square of the width over that of a deviation of 1.
+    let square =
+        [0.0, 20.0].map(|strain| (0.2 + (degree * 1.0e-4 * fwhm * strain).powi(2)) / fwhm.powi(2));
+    near(ends("ISO_STRAIN 10", strain, "pattern/U"), square);
+}
+
+#[test]
+fn limits_of_values_that_start_apart_are_of_the_one_that_was_named() {
+    for limits in ["LIMITS X 0.02 0.045", "LIMITS Y 0.04 0.065"] {
+        let tied = format!("VARY X\nCONSTRAIN Y = X + 0.02\n{limits}");
+        let project = Project::of(&ordered(FILE, &tied, ""));
+        let (y, x) = (project.entry("pattern/Y"), project.entry("pattern/X"));
+        assert!((y["min"].as_float().unwrap() - 0.02).abs() < 1.0e-9);
+        assert!((y["max"].as_float().unwrap() - 0.045).abs() < 1.0e-9);
+        assert!(x.get("tie").is_some());
+    }
 }
 
 /// `FILE` in a primitive orthorhombic cell with this line in the phase.
@@ -395,17 +436,43 @@ fn satellites_of_a_superspace_group_are_extracted_with_the_main_reflections() {
     let project = Project::of(&file);
     project.is("Salt/kz", 0.31);
     assert!(project.is_free("Salt/kz") && project.0["parameters"].get("Salt/kx").is_none());
-    let magnetic = &project.phase()["magnetic"];
-    assert_eq!(magnetic["nuclear"].as_bool(), Some(true));
+    let order = |project: &Project| {
+        let own = &project.phase()["modulated"];
+        assert!(own.get("atoms").is_none());
+        own["period"]["incommensurate"]["order"].as_integer()
+    };
+    assert_eq!(order(&project), Some(1));
+    for (old, new) in [
+        ("Q_COEFF 1", "Q_COEFF 1\n  Q_COEFF 2"),
+        ("Q_COEFF 1", "Q_COEFF 1\n  SATELLITES 2"),
+    ] {
+        let project = Project::of(&with(&modulated(""), old, new));
+        assert_eq!(order(&project), Some(2));
+    }
 
     let none = Project::of(&modulated("  SATELLITES 0\n"));
-    assert!(none.phase().get("magnetic").is_none());
+    assert!(none.phase().get("modulated").is_none());
 
     let half = modulated("  GENR x+1/2,y+1/2,z,t+1/2,1\n");
     let project = Project::of(&ordered(&half, "", "VARY KZ"));
-    let wave = &project.phase()["magnetic"]["waves"][0];
-    let nodes = [0, 1].map(|i| wave[i].as_float().unwrap());
-    assert_eq!((nodes[0] + nodes[1]).abs(), 1.0);
+    let operations = &project.phase()["modulated"]["operations"];
+    let mut operations = operations.as_array().unwrap().iter();
+    assert!(operations.any(|own| own.as_str() == Some("x+1/2,y+1/2,z,x4+1/2,1")));
+}
+
+/// The reflections that a centring with time reversal takes away can still have moments.
+#[test]
+fn time_reversal_is_for_neutrons_alone() {
+    let file = modulated("  GENR x+1/2,y+1/2,z,t,-1\n");
+    let centring = |text: &str| {
+        let project = Project::of(text);
+        let all = project.phase()["modulated"]["operations"].as_array();
+        let mut all = all.unwrap().iter().filter_map(|own| own.as_str());
+        all.find(|own| own.starts_with("x+1/2")).unwrap().to_owned()
+    };
+    assert_eq!(centring(&file), "x+1/2,y+1/2,z,x4,-1");
+    let rays = with(&file, "Patt_Type Neutrons", "Patt_Type X-rays");
+    assert_eq!(centring(&rays), "x+1/2,y+1/2,z,x4,1");
 }
 
 #[test]
@@ -423,12 +490,7 @@ fn known_satellites_have_their_order_in_the_file() {
 fn a_wave_that_cannot_be_converted_is_refused() {
     let text = modulated("");
     for (old, new, word) in [
-        ("Q_COEFF 1", "Q_COEFF 2", "beyond the first order"),
-        (
-            "Q_COEFF 1",
-            "Q_COEFF 1\n  SATELLITES 2",
-            "beyond the first order",
-        ),
+        ("Q_COEFF 1", "Q_COEFF 13", "from 0 to 12"),
         ("KVECT 0.0 0.0 0.31", "KVECT 0.1 0.0 0.31", "another wave"),
         ("  NKVECT 1 1\n", "", "with one wave"),
         ("  NKVECT 1 1\n", "  NKVECT 2 1\n", "with one wave"),
@@ -441,4 +503,153 @@ fn a_wave_that_cannot_be_converted_is_refused() {
     assert!(told.contains("one wave"), "{told}");
     let told = rewritten(&ordered(FILE, "", "VARY KZ")).unwrap_err();
     assert!(told.contains("no such parameter"), "{told}");
+}
+
+#[test]
+fn peaks_of_the_background_come_over_with_their_commands() {
+    let round = "Peaks pvoigt 2\n    25 300 3 0.5\n    45 200 4 0.2\n  END_BACKGD";
+    let round = with(FILE, "END_BACKGD", round);
+    let project = Project::of(&ordered(
+        &round,
+        "VARY BCKPV_X_2 BCKPV_FWHM\nTIE BCKPV_FWHM\nLIMITS BCKPV_X_2 40 50",
+        "",
+    ));
+    let peaks = project.0["background"]["peaks"].as_array().unwrap();
+    assert_eq!(peaks[1]["position"].as_float(), Some(45.0));
+    assert_eq!(peaks[1]["fwhm"].as_float(), Some(3.0));
+    // Halves of the area: the heights are as 1/√π to √ln 2.
+    let half = 1.0 / (1.0 + (std::f64::consts::PI * 2.0_f64.ln()).sqrt());
+    project.is("pattern/background/eta1", half);
+    let name = |own: &str| format!("pattern/background/{own}");
+    assert!(project.is_free(&name("area1")) && project.is_free(&name("area2")));
+    assert!(!project.is_free(&name("position1")) && !project.is_free(&name("eta1")));
+    let place = project.entry(&name("position2"));
+    assert_eq!(place["min"].as_float(), Some(40.0));
+    let is_tied = |own: &str| project.entry(&name(own)).get("tie").is_some();
+    assert!(is_tied("fwhm1") != is_tied("fwhm2"));
+
+    let split = "Peaks split-pvoigt 1\n    25 300 3 6 0.5 0.1\n  END_BACKGD";
+    let split = with(FILE, "END_BACKGD", split);
+    let split = with(&split, "Ncycles 12", "Ncycles 12\n  Bck_Fixed T");
+    let project = Project::of(&ordered(&split, "VARY BCKSPV_ETA_R", ""));
+    project.is(&name("fwhm_right1"), 6.0);
+    project.is(&name("eta_left1"), 0.5);
+    assert!(project.is_free(&name("eta_right1")) && !project.is_free(&name("area1")));
+}
+
+#[test]
+fn a_polynomial_background_becomes_terms_of_the_same_degree_when_refined() {
+    let points = "Linear_Interpolation 2\n    10.0 100.0\n    60.0 90.0\n";
+    let file = with(FILE, points, "Polynomial 2\n    100 10 5\n");
+    let project = Project::of(&file);
+    assert_eq!(project.0["model"]["background_terms"].as_integer(), Some(3));
+    assert!(project.is_free("pattern/background/2"));
+    let fixed = with(&file, "Ncycles 12", "Ncycles 12\n  Bck_Fixed T");
+    assert!(rewritten(&fixed).unwrap_err().contains("fixed"));
+}
+
+#[test]
+fn a_shape_of_the_instrument_is_folded_with_that_of_the_sample() {
+    let variance = 1.0 / (8.0 * 2.0_f64.ln());
+    let of = |own: &toml::Value, key: &str| own[key].as_float().unwrap();
+    let shape = |file: &str| {
+        let project = Project::of(file);
+        let own = project.phase().get("shape").cloned();
+        own.unwrap_or_else(|| project.0["instrument"]["shape"].clone())
+    };
+    let folded = |more: &str| with(FILE, "  ZERO 0.02", &format!("  ZERO 0.02\n{more}"));
+
+    let left = "  IRF_SPV_Left 0.1 -0.1 0.2 0.3 0.001";
+    let own = shape(&folded(left));
+    assert_eq!(own["name"].as_str(), Some("thompson_cox_hastings"));
+    let sides = &own["instrument"];
+    assert!((of(&sides["left"], "V") + 0.1 * variance).abs() < 1e-12);
+    assert_eq!(of(&sides["left"], "eta_slope"), 0.001);
+    assert!((0.0..1e-9).contains(&of(&sides["right"], "W")));
+
+    let split = "Split_pVoigt\n  SPV_Left 0.1 -0.1 0.12 0.2 0\n  SPV_Right 0.1 -0.1 0.09 0.4 0";
+    let widths = "  IRF_UVW 0.1 -0.05 0.08\n  IRF_XY 0.05 0.07";
+    let file = with(&folded(widths), "TCH_pVoigt", split);
+    let file = file
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("UVWXY"));
+    let own = shape(&file.collect::<Vec<_>>().join("\n"));
+    assert_eq!(own["name"].as_str(), Some("split_pseudo_voigt"));
+    assert!((of(&own["instrument"], "W") - 0.08 * variance).abs() < 1e-12);
+    // X goes with tan θ in the file, and with 1/cos θ in a project.
+    assert_eq!(of(&own["instrument"], "X"), 0.07);
+
+    let foreign = rewritten(&folded(widths)).unwrap_err();
+    assert!(
+        foreign.contains("does not go with this profile"),
+        "{foreign}"
+    );
+}
+
+/// `FILE` over times of flight.
+fn timed(sample: &str) -> String {
+    let text = with(FILE, "Powder CW", "Powder TOF");
+    let text = with(&text, "TCH_pVoigt", "Jorgensen_VonDreele");
+    let text = with(&text, "  LAMBDA 1.5 1.5 0.0\n  ZERO 0.02\n", "");
+    let optics = "  D2TOF 2 5000 3 0\n  ALPHA 0 1.0\n  BETA 0.03 0.02\n  SIGMA 40 60 20\n  \
+                  GAMMA 1 4 0\n  BANK_ANGLE 90";
+    let text = with(&text, "  UVWXY 0.2 -0.1 0.1 0.03 0.05", optics);
+    with(
+        &text,
+        "END_PHASE_Salt",
+        &format!("  {sample}\nEND_PHASE_Salt"),
+    )
+}
+
+#[test]
+fn sizes_and_strains_by_direction_are_taken_over_times() {
+    let of = |sample: &str| {
+        let text = with(&timed(sample), "  Spgr F m -3 m\n", "  Spgr P m m m\n");
+        Project::of(&with(&text, "5.6 5.6 5.6 90 90 90", "5.6 5.8 6.1 90 90 90"))
+    };
+    let both = "Aniso_SIZE Platelet Axis 0 0 1 0.5\n  \
+                Aniso_STRAIN Quartic_Form Lorentz_Fract 0.4 2.0 1.0 1.5 1.0 0.5 0.7";
+    let project = of(both);
+    project.is("Salt/size_plate", 0.5);
+    project.is("Salt/s400", 2.0);
+    project.is("Salt/s004", 1.5);
+    of("Aniso_SIZE Quadratic_Form 0.05 0.03 0.02").is("Salt/size_020", 0.03);
+    let rules = of("Aniso_SIZE Condit_HKL 0 0 1 2 1 0.8 0 0 1 4 2 0.5");
+    rules.is("Salt/size_rule1", 0.8);
+    rules.is("Salt/size_rule2", 0.5);
+
+    let two = "Aniso_SIZE Quadratic_Form 0.05 0.05 0.05\n  Aniso_STRAIN Quartic_Form 2.0 1.0";
+    let told = &rewritten(&timed(two)).unwrap().unsupported;
+    assert_eq!(told.len(), 1, "{told:?}");
+}
+
+#[test]
+fn without_a_lorentzian_part_a_size_over_times_does_nothing() {
+    let text = with(&timed("ISO_SIZE 500"), "Jorgensen_VonDreele", "Jorgensen");
+    let project = Project::of(&with(&text, "  GAMMA 1 4 0\n", ""));
+    project.is("pattern/sigma2", 40.0);
+    project.is("pattern/gamma2", 0.0);
+}
+
+#[test]
+fn a_size_or_strain_over_times_is_a_width_in_microseconds() {
+    let of_size = 5000.0 * std::f64::consts::FRAC_2_PI;
+    let of_strain = 5000.0 * 1.0e-4 * (2.0 * 2.0_f64.ln()).sqrt();
+    let both = "ISO_SIZE 500 GAUSS_FRACT 0.25\n  ISO_STRAIN 20 LORENTZ_FRACT 0.4";
+    let project = Project::of(&timed(both));
+    project.is("pattern/gamma2", 1.0 + 0.75 * of_size / 500.0);
+    let square = (0.25 * of_size / 500.0).powi(2);
+    project.is("pattern/sigma2", 40.0 + variance(square));
+    project.is("pattern/gamma1", 4.0 + 0.4 * of_strain * 20.0);
+    let square = (0.6 * of_strain * 20.0).powi(2);
+    project.is("pattern/sigma1", 60.0 + variance(square));
+
+    let commands = "VARY ISO_SIZE\nLIMITS ISO_SIZE 0 1000";
+    let project = Project::of(&ordered(&timed("ISO_SIZE 500"), "", commands));
+    let entry = project.entry("pattern/gamma2");
+    assert!(project.is_free("pattern/gamma2"));
+    for (end, size) in [("min", 1000.0), ("max", 1.0)] {
+        let own = entry[end].as_float().unwrap();
+        assert!((own - 1.0 - of_size / size).abs() < 1.0e-6 * own, "{own}");
+    }
 }

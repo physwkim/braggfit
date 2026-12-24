@@ -111,7 +111,7 @@ fn known(
     for (index, near) in form.contacts.iter_mut().enumerate() {
         let whole = format!("{} {}", near.noun(), index + 1);
         let own = |what: &str| format!("{what} of {whole}");
-        let on_its_first_line = matches!(near, Near::Valences { .. });
+        let on_its_first_line = matches!(near, Near::Valences { .. } | Near::Repulsion { .. });
         let mut remove = |ui: &mut Ui| {
             let remove = ui.button("×");
             name(ui.ctx(), remove.id, &format!("Remove {whole}"));
@@ -223,6 +223,23 @@ fn known(
                         *table = None;
                     }
                 }
+                Near::Repulsion {
+                    charges,
+                    reach,
+                    sigma,
+                } => {
+                    ui.label("ions of like charge push each other within");
+                    text(ui, &own("length"), reach, 40.0);
+                    ui.label("Å, ±");
+                    text(ui, &own("tolerance"), sigma, 40.0);
+                    ui.label("e²/Å");
+                    remove(ui);
+                    ui.end_row();
+                    ui.label(colored("charges", colors.muted));
+                    let field = TextEdit::singleline(charges).hint_text(valence::CHARGES);
+                    let response = ui.add(field.desired_width(260.0));
+                    name(ui.ctx(), response.id, &own("charges"));
+                }
             }
             if !on_its_first_line {
                 remove(ui);
@@ -243,6 +260,7 @@ fn known(
             ("Add a torsion", Near::torsion),
             ("Add a coordination number", Near::coordination),
             ("Add bond valence sums", Near::valences),
+            ("Add the repulsion of ions", Near::repulsion),
         ] {
             if ui.button(label).clicked() {
                 form.contacts.push(new());

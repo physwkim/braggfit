@@ -174,15 +174,17 @@ One that also says how `GLOpSAnn` is to look for its structure (`HKL-OBS`, `OPTI
 points of a profile (`PROFILE-OBS`), what moves within which limits, ties, `DFIX`, `AFIX`, `Damin`, `Coordination` and bond
 valences as contacts with the weights of `OPTIMIZE` among them, the number of runs and cycles. Bond valences
 need your own table as `bvparm.cif` beside the file. A torsion is taken over at 0° and 180° only, as the sign of others is
-not settled. There is no Coulomb cost; notes name what was left out.
+not settled. The Coulomb part of `bvs_coulomb` becomes the contact `repulsion` between ions of like charge. Notes name
+what was left out.
 
 One with the patterns and phases of a Pawley refinement (`PATTERN_`, `PHASE_`, `PAWLEY`, `COMMANDS`) becomes a project for
 `hrpd lebail` in the same ways, with the data file that it names beside it: angles and times of flight, several patterns
-and phases, profiles, backgrounds of Chebyshev terms or points, isotropic size and strain and the quartic one, sizes that
-depend on the direction (quadratic, platelet, needle, by rules, harmonics of a cubic crystal), first-order satellites of
+and phases, profiles, at constant wavelength also folded with that of the instrument (`IRF_`), backgrounds of Chebyshev
+terms, a refined polynomial or points, with broad peaks, isotropic size and strain and the quartic one, sizes that
+depend on the direction (quadratic, platelet, needle, by rules, harmonics of a cubic crystal), satellites of
 one wave with the operators of a superspace group, single reflections, `Pawley_Region`, `Fixed_Intensities`, the restraint
-of overlapping reflections, and `VARY`, `FIX`, `TIE`, `CONSTRAIN` and `LIMITS`. A polynomial background, other harmonics,
-resolution files (`IRF_`), peaks of the background and a least background have no counterpart; what is only left out needs
+of overlapping reflections, and `VARY`, `FIX`, `TIE`, `CONSTRAIN` and `LIMITS`. Other harmonics of a size, a shape
+of the instrument over times of flight and a least background have no counterpart; what is only left out needs
 `--drop-unsupported`.
 
 `[specimen.capillary]` with `mu_r = 0.7` (radius times the packed powder's absorption coefficient, 0 to 20)
@@ -582,7 +584,8 @@ its waves; only those that the operations leave free exist. Without an operation
 determine where an incommensurate wave starts: fix one of its parts.
 
 Without `atoms`, for a phase with `lebail = true` or in the file of `hrpd lebail`, it gives the places of the satellites up
-to `order` alone, less those that the `operations` forbid, and their intensities come from the data.
+to `order` alone, less those that the `operations` forbid, and their intensities come from the data. With time reversal in
+one of the `operations` those that only moments give are among them.
 
 The waves of displacement parameters are `<phase>/<atom>/uiso_c1` or `u11_c1` and so on. An atom with a `crenel` is there
 only for x₄ from `centre` − `width`/2 to `centre` + `width`/2, in periods, and its occupancy is that inside. Entry n of the
@@ -1148,13 +1151,16 @@ torsion = { atoms = ["C1", "C2", "C3", "C4"], torsion = 180, sigma = 10 }
 coordination = { atom = "Pb", to = ["O1", "O2"], number = 8, sigma = 0.5 }
 [[search.contacts]]
 valences = { charges = { Pb = 2, S = 6, O = -2 }, table = "bvparm.cif", sigma = 1 }   # or pairs = ["Pb2+ O2- 2.112 0.37"]
+[[search.contacts]]
+repulsion = { charges = { Pb = 2, S = 6, O = -2 }, reach = 3.2, sigma = 1 }
 ```
 
 What counts is the mean of (deviation/σ)². `weights = { valences = 0.5 }` in the options sets the kinds of contacts against
 one another, `contact_weight` all of them against the data. Angles and torsions go by the nearest images; a torsion is positive
 when the last bond is turned clockwise from the first, seen along the middle one. The coordination number is the effective one,
 in which a farther neighbour counts for less (Hoppe, 1979). Leave valence sums a `sigma` of about 1: a tight one keeps most runs
-from finding the structure.
+from finding the structure. `repulsion` keeps ions of like charge apart: for each atom the sum of
+q₁q₂·(1/d − 1/reach) over its neighbours within `reach` (up to 4.5 Å) is held to 0, `sigma` in e²/Å.
 
 With `profile = true` a structure is compared with every point of the pattern in place of the intensities, while the
 background, the peak shapes and the other phases stay as the Le Bail fit left them. That is slower, but nothing is grouped or

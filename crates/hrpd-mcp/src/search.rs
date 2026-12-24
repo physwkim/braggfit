@@ -136,6 +136,17 @@ enum Near {
         /// How far off a sum may be during the search, in valence units.
         sigma: f64,
     },
+    /// Ions of like charge push each other: over the neighbours of an atom within `reach` the sum
+    /// of q1 q2 (1/d - 1/reach) is 0.
+    Repulsion {
+        /// As for the valences.
+        #[serde(default)]
+        charges: BTreeMap<String, i32>,
+        /// Up to 4.5 Å; 3.2 is usual.
+        reach: f64,
+        /// How far off a sum may be during the search, in e²/Å.
+        sigma: f64,
+    },
 }
 
 /// What a squared deviation of each kind of contact counts against one of another kind; 1 if left
@@ -155,6 +166,8 @@ struct Weights {
     coordination: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     valences: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repulsion: Option<f64>,
 }
 
 impl From<Near> for Contact {
@@ -220,6 +233,15 @@ impl From<Near> for Contact {
                 charges,
                 pairs,
                 table,
+                sigma,
+            },
+            Near::Repulsion {
+                charges,
+                reach,
+                sigma,
+            } => Self::Repulsion {
+                charges,
+                reach,
                 sigma,
             },
         }
@@ -291,6 +313,15 @@ impl From<Contact> for Near {
                 table,
                 sigma,
             },
+            Contact::Repulsion {
+                charges,
+                reach,
+                sigma,
+            } => Self::Repulsion {
+                charges,
+                reach,
+                sigma,
+            },
         }
     }
 }
@@ -329,6 +360,7 @@ pub fn arguments(search: hrpd_project::Search) -> Value {
                 usual.options.weights.coordination,
             ),
             valences: unusual(options.weights.valences, usual.options.weights.valences),
+            repulsion: unusual(options.weights.repulsion, usual.options.weights.repulsion),
         }),
         first_temperature: options.first_temperature,
         same_within: unusual(options.same_within, usual.options.same_within),
@@ -384,6 +416,7 @@ impl Search {
         put(&mut options.weights.torsion, weights.torsion);
         put(&mut options.weights.coordination, weights.coordination);
         put(&mut options.weights.valences, weights.valences);
+        put(&mut options.weights.repulsion, weights.repulsion);
         options.first_temperature = self.first_temperature;
         put(&mut options.same_within, self.same_within);
         put(&mut search.overlap.within, self.overlap_within);

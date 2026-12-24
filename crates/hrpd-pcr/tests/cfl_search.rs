@@ -161,10 +161,10 @@ fn charged(rest: &str, has_table: bool) -> Result<Conversion, String> {
 #[test]
 fn charges_say_who_is_a_neighbour_and_what_a_sum_should_be() {
     let rest = "Charges Ni 2 P 5 O -2\nCoordination 6 4\n\
-                Optimize FoFc-Powder 0.8 bvs_coulomb 0.1 0.1 COORDINATION 0.4\n";
+                Optimize FoFc-Powder 0.8 bvs_coulomb 0.1 0.2 COORDINATION 0.4\n";
     let made = charged(rest, true).unwrap();
     let own = contacts(&made);
-    assert_eq!(own.len(), 3);
+    assert_eq!(own.len(), 4);
     let nickel = &own[0]["coordination"];
     assert_eq!(nickel["atom"].as_str(), Some("Ni"));
     assert_eq!(nickel["to"].as_array().unwrap().len(), 2);
@@ -175,10 +175,15 @@ fn charges_say_who_is_a_neighbour_and_what_a_sum_should_be() {
     assert_eq!(file(&made, "bvparm.cif"), "data_made_up\n");
     let weights = &project(&made)["search"]["options"]["weights"];
     assert_eq!(weights["valences"].as_float(), Some(0.25));
-    assert!(told(&made, "the Coulomb part of bvs_coulomb: no such cost"));
+    assert_eq!(weights["repulsion"].as_float(), Some(0.5));
+    assert_eq!(own[3]["repulsion"]["charges"]["P"].as_integer(), Some(5));
+    assert!(told(
+        &made,
+        "the Coulomb part of bvs_coulomb: ions of like charge"
+    ));
 
     let made = charged(rest, false).unwrap();
-    assert_eq!(contacts(&made).len(), 2);
+    assert_eq!(contacts(&made).len(), 3);
     assert!(told(&made, "with the table of the IUCr as bvparm.cif"));
 
     let made = charged(&rest.replace("Charges Ni 2 P 5 O -2\n", ""), true).unwrap();

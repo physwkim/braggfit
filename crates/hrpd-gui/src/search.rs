@@ -51,6 +51,11 @@ pub enum Near {
         table: Option<PathBuf>,
         sigma: String,
     },
+    Repulsion {
+        charges: String,
+        reach: String,
+        sigma: String,
+    },
 }
 
 impl Near {
@@ -106,6 +111,14 @@ impl Near {
         }
     }
 
+    pub fn repulsion() -> Self {
+        Self::Repulsion {
+            charges: String::new(),
+            reach: "3.2".into(),
+            sigma: "1".into(),
+        }
+    }
+
     /// Its place in [`KINDS`].
     pub fn kind(&self) -> usize {
         match self {
@@ -115,6 +128,7 @@ impl Near {
             Self::Torsion { .. } => 3,
             Self::Coordination { .. } => 4,
             Self::Valences { .. } => 5,
+            Self::Repulsion { .. } => 6,
         }
     }
 
@@ -125,6 +139,7 @@ impl Near {
             Self::Torsion { .. } => "torsion",
             Self::Coordination { .. } => "coordination",
             Self::Valences { .. } => "valences",
+            Self::Repulsion { .. } => "repulsion",
         }
     }
 
@@ -186,15 +201,21 @@ impl Near {
                 pairs,
                 table,
                 sigma,
-            } => {
-                let charges = charges.iter().map(|(name, own)| format!("{name}={own}"));
-                Self::Valences {
-                    charges: charges.collect::<Vec<_>>().join(", "),
-                    pairs: pairs.join("; "),
-                    table,
-                    sigma: sigma.to_string(),
-                }
-            }
+            } => Self::Valences {
+                charges: typed_charges(&charges),
+                pairs: pairs.join("; "),
+                table,
+                sigma: sigma.to_string(),
+            },
+            Contact::Repulsion {
+                charges,
+                reach,
+                sigma,
+            } => Self::Repulsion {
+                charges: typed_charges(&charges),
+                reach: reach.to_string(),
+                sigma: sigma.to_string(),
+            },
         }
     }
 
@@ -289,21 +310,36 @@ impl Near {
                     sigma: tolerance(sigma)?,
                 })
             }
+            Self::Repulsion {
+                charges,
+                reach,
+                sigma,
+            } => Ok(Contact::Repulsion {
+                charges: valence::charges(charges)?,
+                reach: above(reach, "the length")?,
+                sigma: tolerance(sigma)?,
+            }),
         }
     }
 }
 
+fn typed_charges(charges: &BTreeMap<String, i32>) -> String {
+    let charges = charges.iter().map(|(name, own)| format!("{name}={own}"));
+    charges.collect::<Vec<_>>().join(", ")
+}
+
 /// The kinds of what is known, with a weight for each.
-pub const KINDS: [&str; 6] = [
+pub const KINDS: [&str; 7] = [
     "neighbours",
     "least distances",
     "angles",
     "torsions",
     "coordination",
     "bond valences",
+    "repulsion",
 ];
 
-fn typed(weights: Weights) -> [String; 6] {
+fn typed(weights: Weights) -> [String; 7] {
     let Weights {
         nearest,
         apart,
@@ -311,8 +347,18 @@ fn typed(weights: Weights) -> [String; 6] {
         torsion,
         coordination,
         valences,
+        repulsion,
     } = weights;
-    [nearest, apart, angle, torsion, coordination, valences].map(|own| own.to_string())
+    [
+        nearest,
+        apart,
+        angle,
+        torsion,
+        coordination,
+        valences,
+        repulsion,
+    ]
+    .map(|own| own.to_string())
 }
 
 fn first_temperature(options: &Options) -> String {
@@ -337,7 +383,7 @@ pub struct Form {
     pub temperatures: String,
     pub contact_weight: String,
     /// In the order of [`KINDS`].
-    pub weights: [String; 6],
+    pub weights: [String; 7],
     /// Empty for the one that the search finds.
     pub first_temperature: String,
     pub same_within: String,
@@ -506,14 +552,22 @@ impl Form {
     }
 
     fn weights(&self) -> Result<Weights, String> {
-        let mut read = [0.0; 6];
+        let mut read = [0.0; 7];
         for ((text, kind), own) in self.weights.iter().zip(KINDS).zip(&mut read) {
             *own = match parse_value(text) {
                 Ok(value) if value >= 0.0 => value,
                 _ => return Err(format!("the weight “{text}” of {kind} is not 0 or more")),
             };
         }
-        let [nearest, apart, angle, torsion, coordination, valences] = read;
+        let [
+            nearest,
+            apart,
+            angle,
+            torsion,
+            coordination,
+            valences,
+            repulsion,
+        ] = read;
         Ok(Weights {
             nearest,
             apart,
@@ -521,6 +575,7 @@ impl Form {
             torsion,
             coordination,
             valences,
+            repulsion,
         })
     }
 
@@ -927,6 +982,11 @@ mod tests {
                     pairs: vec!["Pb2+ O2- 2.112 0.37".into()],
                     table: Some("a table.cif".into()),
                     sigma: 0.2,
+                },
+                Contact::Repulsion {
+                    charges: [("Pb".to_owned(), 2), ("S".to_owned(), 6)].into(),
+                    reach: 3.4,
+                    sigma: 0.5,
                 },
             ],
             overlap: Overlap {

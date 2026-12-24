@@ -59,6 +59,20 @@ pub enum Contact {
         table: Option<PathBuf>,
         sigma: f64,
     },
+    /// Ions of like charge push each other: over the neighbours of an atom within `reach` (Å) the
+    /// sum of q₁q₂·(1/d − 1/reach) is 0. σ in e²/Å.
+    Repulsion {
+        /// As for the valences.
+        #[serde(default)]
+        charges: BTreeMap<String, i32>,
+        #[serde(default = "near")]
+        reach: f64,
+        sigma: f64,
+    },
+}
+
+fn near() -> f64 {
+    3.2
 }
 
 impl Contact {
@@ -82,6 +96,7 @@ pub struct Weights {
     pub torsion: f64,
     pub coordination: f64,
     pub valences: f64,
+    pub repulsion: f64,
 }
 
 impl Default for Weights {
@@ -93,12 +108,13 @@ impl Default for Weights {
             torsion: 1.0,
             coordination: 1.0,
             valences: 1.0,
+            repulsion: 1.0,
         }
     }
 }
 
 impl Weights {
-    pub(crate) fn all(&self) -> [f64; 6] {
+    pub(crate) fn all(&self) -> [f64; 7] {
         let Self {
             nearest,
             apart,
@@ -106,8 +122,17 @@ impl Weights {
             torsion,
             coordination,
             valences,
+            repulsion,
         } = *self;
-        [nearest, apart, angle, torsion, coordination, valences]
+        [
+            nearest,
+            apart,
+            angle,
+            torsion,
+            coordination,
+            valences,
+            repulsion,
+        ]
     }
 }
 
@@ -155,6 +180,13 @@ pub enum Rule {
         partners: Vec<Partner>,
         sigma: f64,
     },
+    Repulsion {
+        atom: usize,
+        /// The ions of like charge, each with q₁q₂ times its occupancy.
+        others: Vec<(usize, f64)>,
+        reach: f64,
+        sigma: f64,
+    },
 }
 
 /// An image that a chain of atoms goes through.
@@ -168,7 +200,10 @@ struct Stop {
 }
 
 /// Bonds longer than this (Å) are left out of a sum of valences, as by the engine.
-const REACH: f64 = 4.5;
+pub const REACH: f64 = 4.5;
+
+/// Å. Two ions nearer than this push each other no more than at this distance.
+const TOGETHER: f64 = 0.1;
 
 /// The sum of w = exp(1 − (d/d₀)⁶), d₀ being the mean weighted by exp(1 − (d/d_min)⁶): Hoppe,
 /// Z. Kristallogr. 150 (1979) 23.
@@ -197,6 +232,9 @@ impl Rule {
             Self::Valence { atom, partners, .. } => {
                 *atom == own || partners.iter().any(|partner| partner.atom == own)
             }
+            Self::Repulsion { atom, others, .. } => {
+                *atom == own || others.iter().any(|other| other.0 == own)
+            }
         }
     }
 
@@ -208,6 +246,7 @@ impl Rule {
             Self::Torsion { .. } => weights.torsion,
             Self::Coordination { .. } => weights.coordination,
             Self::Valence { .. } => weights.valences,
+            Self::Repulsion { .. } => weights.repulsion,
         }
     }
 
@@ -375,6 +414,21 @@ impl Rule {
                 });
                 each((sum - charge) / sigma);
             }
+            Self::Repulsion {
+                atom,
+                others,
+                reach,
+                sigma,
+            } => {
+                let mut sum = 0.0;
+                let atoms = others.iter().map(|other| other.0);
+                Self::around(of, *atom, atoms, |place, distance| {
+                    if distance < *reach {
+                        sum += others[place].1 * (1.0 / distance.max(TOGETHER) - 1.0 / reach);
+                    }
+                });
+                each(sum / sigma);
+            }
         }
     }
 
@@ -396,7 +450,8 @@ impl Rule {
     }
 
     /// As restraints of the refinement that follows, between the images that are nearest now. A
-    /// refinement has no least distances, torsions, coordination numbers or valences.
+    /// refinement has no least distances, torsions, coordination numbers, valences or
+    /// repulsion.
     pub fn restraints(
         &self,
         phase: &str,

@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 
 use hrpd_engine::{
     AreaSquares, Body, Internal, Link, Pair, Param, Params, Phase, Quantity, Restraint, Setup,
-    State, Valences, read_pairs,
+    Species, State, Valences, read_pairs,
 };
 use phasesmith_workflows::SiteCoordinateModel;
 
-use crate::contacts::{Partner, Rule};
+use crate::contacts::{Partner, REACH, Rule};
 use crate::data::{cell, of_areas};
 use crate::geometry::{Cell, Matrix, Operation, Turn, Vector, angles, euler, matrix, plus, times};
 use crate::random::Random;
@@ -939,6 +939,23 @@ fn rule(
             };
             return valence_rules(phase, &valences, *sigma);
         }
+        Contact::Repulsion {
+            charges,
+            reach,
+            sigma,
+        } => {
+            fits(*reach, *sigma)?;
+            if *reach > REACH {
+                return Err(input(format!(
+                    "ions push each other within a `reach` of up to {REACH} Å"
+                )));
+            }
+            let valences = Valences {
+                charges: charges.clone(),
+                ..Valences::default()
+            };
+            return repulsion_rules(phase, &valences.species(phase)?, *reach, *sigma);
+        }
     };
     Ok(vec![one])
 }
@@ -966,6 +983,33 @@ fn valence_rules(phase: &Phase, valences: &Valences, sigma: f64) -> Result<Vec<R
             "{} has no cation beside an anion",
             phase.name
         ))),
+        false => Ok(rules),
+    }
+}
+
+fn repulsion_rules(
+    phase: &Phase,
+    species: &[Species],
+    reach: f64,
+    sigma: f64,
+) -> Result<Vec<Rule>, SearchError> {
+    let sites = phase.sites();
+    let rules: Vec<Rule> = (species.iter().enumerate())
+        .filter(|(_, own)| own.charge != 0)
+        .map(|(atom, own)| Rule::Repulsion {
+            atom,
+            others: (species.iter().zip(&sites).enumerate())
+                .filter(|(_, (other, _))| own.charge * other.charge > 0)
+                .map(|(at, (other, site))| {
+                    (at, f64::from(own.charge * other.charge) * site.occupancy)
+                })
+                .collect(),
+            reach,
+            sigma,
+        })
+        .collect();
+    match rules.is_empty() {
+        true => Err(input(format!("{} has no ion", phase.name))),
         false => Ok(rules),
     }
 }

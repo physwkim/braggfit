@@ -401,10 +401,6 @@ fn other_kinds_of_pattern_are_refused() {
         let reason = unread(&with(BANKS, first, new));
         assert!(reason.contains(item), "{reason}");
     }
-    let size = "        4.0000       30.0000        2.0000        0.0000        5.0000        \
-                1.0000        0.0000    0";
-    let text = with(BANKS, size, &format!("{}1", &size[..size.len() - 1]));
-    assert!(unread(&text).contains("Size-Model"));
 }
 
 #[test]
@@ -615,4 +611,108 @@ fn patterns_in_a_row_take_the_banks_of_one_file_in_its_order() {
     assert_eq!(first(&named(one, "   0"), &raw), expected);
     let broken = raw.replace("20\n", "\n");
     assert!(named(one, "   0").data(0, &broken).is_err());
+}
+
+const FIRST_ABSORPTION: &str = "    0.05000  111.00  0.02000    0.00\n";
+
+/// The first bank with the numbers of a size and a strain model and the lines of both.
+fn directed(size: &str, strain: &str, lines: &str) -> String {
+    let widths = "        5.0000        1.0000        0.0000    0\n          0.00         71.00";
+    let text = with(
+        BANKS,
+        widths,
+        &widths.replace("0.0000    0\n", &format!("{size}\n")),
+    );
+    let scale = "   50.000        0.0000    0.0000    0.0000    0.0000    0.0000         0\n";
+    let text = with(&text, scale, &format!("   50.000 0 0 {strain}\n"));
+    with(
+        &text,
+        FIRST_ABSORPTION,
+        &format!("{FIRST_ABSORPTION}{lines}"),
+    )
+}
+
+#[test]
+fn a_size_by_harmonics_leaves_the_widths_of_the_bank() {
+    let lines = "3.0 0.5 0 0 0\n201.0 0 0 0 0\n";
+    let p = project(&directed("0.0 17", "0 0 0 0", lines));
+    p.is("p1/Nickel_in_both/size_0_0", 3.0);
+    assert!(p.is_free("p1/Nickel_in_both/size_0_0"));
+    let plain = project(BANKS);
+    for name in ["p1/gamma2", "p1/sigma2"] {
+        assert_eq!(p.entry(name)["value"], plain.entry(name)["value"], "{name}");
+    }
+}
+
+#[test]
+fn a_general_size_stands_behind_the_absorption() {
+    let text = with(
+        BANKS,
+        "Nickel in both\n!Nat Dis Ang Jbt Isy Str Furth        ATZ     Nvk More\n   1   0   0   0   0   0   0",
+        "Nickel in both\n   1   0   0   0   0   2   0",
+    );
+    let sizes = "0.2 0.2 0.2 0 0 0\n0 0 0 0 0 0\n";
+    let text = with(
+        &text,
+        FIRST_ABSORPTION,
+        &format!("{FIRST_ABSORPTION}{sizes}"),
+    );
+    let second = "    0.06000  131.00  0.00000    0.00\nCubic";
+    let sized = second.replace("Cubic", &format!("{sizes}Cubic"));
+    let p = project(&with(&text, second, &sized));
+    p.is("p1/Nickel_in_both/size_200", 0.2);
+    p.is("p2/Nickel_in_both/size_200", 0.2);
+}
+
+#[test]
+fn a_strain_of_model_9_is_a_variance_of_the_time() {
+    let p = project(&directed(
+        "0.0 0",
+        "20.0 10.0 5.0 9",
+        "3.0 0 0 0 0\n0 0 0 0 0\n0 0\n",
+    ));
+    let unit = 1.0e8 / 6000.0_f64.powi(2);
+    for (i, value) in [20.0, 10.0, 5.0, 3.0].into_iter().enumerate() {
+        let name = format!("p1/Nickel_in_both/strain_variance{}", i + 1);
+        p.is(&name, value * unit);
+    }
+}
+
+#[test]
+fn rules_of_a_size_do_nothing_over_times() {
+    let rules = "1 0 0 2 1 5.0 0\n1 0 0 2 0 3.0 0\n";
+    let p = project(&directed("0.0 -2", "0 0 0 0", rules));
+    assert!(
+        p.notes().contains("widens nothing by them"),
+        "{}",
+        p.notes()
+    );
+    assert!(!p.conversion.files[0].1.contains("size_rule"));
+}
+
+#[test]
+fn a_general_strain_without_a_model_is_refused_over_times() {
+    for own in [1, 3] {
+        let text = with(
+            BANKS,
+            "Nickel in both\n!Nat Dis Ang Jbt Isy Str Furth        ATZ     Nvk More\n   1   0   0   0   0   0   0",
+            &format!("Nickel in both\n   1   0   0   0   0   {own}   0"),
+        );
+        assert!(unread(&text).contains("strain parameters"));
+    }
+}
+
+#[test]
+fn directions_of_orientation_stand_before_the_absorption() {
+    let kind = "  -1   9   0   0   0   1   0   0   0   0   1";
+    let text = with(BANKS, kind, "  -1   9   0   0   0   2   0   0   0   0   1");
+    let poles = "   1\n 0 0 1 0.6 0.0 1.0 0.0\n";
+    let text = with(
+        &text,
+        FIRST_ABSORPTION,
+        &format!("{poles}{FIRST_ABSORPTION}"),
+    );
+    let pcr = read(&text);
+    let own = pcr.phases[0].contributions[0].as_ref().unwrap();
+    assert_eq!(own.poles.as_ref().unwrap().parts.len(), 1);
 }

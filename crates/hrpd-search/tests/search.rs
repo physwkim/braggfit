@@ -1119,6 +1119,44 @@ fn valences_are_the_sums_over_the_bonds_of_each_atom() {
 }
 
 #[test]
+fn ions_of_like_charge_push_each_other_within_their_reach() {
+    let phase = salt();
+    let contact = |reach| Contact::Repulsion {
+        charges: [("Sr", 2), ("P", 5), ("O1", -2), ("O2", 0)]
+            .map(|(name, charge)| (name.to_owned(), charge))
+            .into(),
+        reach,
+        sigma: 0.5,
+    };
+    let (_, report) = at_rest(&phase, &[contact(4.2)], Options::default());
+
+    let places = atoms(&phase);
+    let push = |one: &str, other: &str, product: f64| -> f64 {
+        let near = distances(&phase, places[one], places[other]).into_iter();
+        near.filter(|d| *d > 1.0e-3 && *d < 4.2)
+            .map(|d| product * (1.0 / d - 1.0 / 4.2))
+            .sum()
+    };
+    let sums = [
+        push("Sr1", "Sr1", 4.0) + push("Sr1", "P1", 10.0),
+        push("P1", "P1", 25.0) + push("P1", "Sr1", 10.0),
+        push("O1", "O1", 4.0),
+    ];
+    assert!(sums[0] > 0.0);
+    let expected = sums.iter().map(|sum| (sum / 0.5).powi(2)).sum::<f64>() / 3.0;
+    let found = report.runs[0].contacts;
+    assert!(
+        (found - expected).abs() < 1.0e-3 * expected,
+        "{found} {expected}"
+    );
+
+    let params = positions(&phase, &[]).unwrap();
+    let observed = simulated(&phase, &atoms(&phase), 3.0);
+    let far = [contact(5.0)];
+    assert!(problem_of(&phase, &[], &params, Radiation::Neutron, &observed, &far).is_err());
+}
+
+#[test]
 fn kinds_of_contacts_count_by_their_weights_from_a_given_temperature() {
     let contacts = [
         Contact::Torsion {

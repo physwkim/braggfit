@@ -157,33 +157,6 @@ pub fn members(superspace: &Superspace) -> Result<Vec<Operation>, Issue> {
         .ok_or_else(|| Issue::new(line, "generators", "their products come to no end"))
 }
 
-/// The node of the cell's reciprocal lattice to add to the wave vector so that satellites stand
-/// around the nodes that the centring leaves: with a centring (v, δ), h·v + mδ is whole.
-pub fn node(superspace: &Superspace) -> Result<[i32; 3], Issue> {
-    const UNIT: [[i32; 3]; 3] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
-    let line = superspace.generators[0].line;
-    let refuse = |reason: &str| Err(Issue::new(line, "generators", reason));
-    let members = members(superspace)?;
-    let centring: Vec<&Operation> = (members.iter())
-        .filter(|o| o.rotation == UNIT && !o.translation.iter().all(|v| is_whole(*v)))
-        .collect();
-    if centring.iter().any(|o| o.reverses_time) {
-        return refuse("a centring that reverses time, where the intensities are extracted");
-    }
-    let mut nodes: Vec<[i32; 3]> = (0..125)
-        .map(|n| [n / 25 - 2, n / 5 % 5 - 2, n % 5 - 2])
-        .collect();
-    nodes.sort_by_key(|n| (n.iter().map(|v| v * v).sum::<i32>(), n.map(|v| -v)));
-    let holds = |n: &[i32; 3]| {
-        let mut all = centring.iter();
-        all.all(|o| is_whole(along(*n, o.translation) + o.extra[0].translation))
-    };
-    match nodes.into_iter().find(holds) {
-        Some(node) => Ok(node),
-        None => refuse("a centring that leaves no satellites"),
-    }
-}
-
 /// The operations that keep one site.
 struct Keepers<'a> {
     members: Vec<&'a Operation>,
@@ -389,15 +362,20 @@ fn refine<const N: usize>(
     refine_site(names, given, units, free, links, log);
 }
 
-pub fn superspace(
-    setting: &Setting,
+/// Where the main reflections and the satellites of a phase stand.
+struct Places {
+    head: String,
+    members: Vec<Operation>,
+    harmonics: Vec<u32>,
+    order: u32,
+}
+
+fn places(
     member: &Member,
     superspace: &Superspace,
-    labels: &[String],
-    positions: &[[f64; 3]],
     links: &mut Links,
     log: &mut Log,
-) -> Option<Modulated> {
+) -> Option<Places> {
     let Member { phase, name, .. } = member;
     let texts = texts(superspace);
     let members = match members(superspace) {
@@ -416,6 +394,66 @@ pub fn superspace(
         .map(|n| n.item.unsigned_abs())
         .collect();
     let order = harmonics.iter().copied().max()?;
+    let wave = phase.waves[0];
+    let k = wave.map(|v| v.item.value.get());
+    let head = format!(
+        "\n[phase.modulated]\nwave = {k:?}\nperiod = {{ incommensurate = {{ order = {order} }} }}\n\
+         operations = {texts:?}\n"
+    );
+    let mut sum = [0.0; 9];
+    for member in &members {
+        let sign = f64::from(member.extra[0].sign);
+        for (at, value) in sum.iter_mut().enumerate() {
+            *value += sign * f64::from(member.rotation[at % 3][at / 3]);
+        }
+    }
+    let same = [Unit::scale(1.0); 3];
+    let names = ["kx", "ky", "kz"].map(|axis| format!("{name}/{axis}"));
+    refine_site(names, wave, same, &directions(&sum), links, log);
+    Some(Places {
+        head,
+        members,
+        harmonics,
+        order,
+    })
+}
+
+/// `[phase.modulated]` of a phase whose intensities are extracted.
+pub fn extracted(
+    setting: &Setting,
+    member: &Member,
+    superspace: &Superspace,
+    links: &mut Links,
+    log: &mut Log,
+) -> Option<String> {
+    let mut superspace = superspace.clone();
+    if !setting.is_neutron() {
+        // X-rays do not see what moments alone give.
+        for generator in &mut superspace.generators {
+            if let Some(turned) = generator.item.strip_suffix("-1") {
+                generator.item = format!("{turned}1");
+            }
+        }
+    }
+    places(member, &superspace, links, log).map(|places| places.head)
+}
+
+pub fn superspace(
+    setting: &Setting,
+    member: &Member,
+    superspace: &Superspace,
+    labels: &[String],
+    positions: &[[f64; 3]],
+    links: &mut Links,
+    log: &mut Log,
+) -> Option<Modulated> {
+    let Member { phase, name, .. } = member;
+    let Places {
+        head,
+        members,
+        harmonics,
+        order,
+    } = places(member, superspace, links, log)?;
 
     let limit = superspace.limit;
     if setting.pattern.flight.is_some() {
@@ -434,23 +472,8 @@ pub fn superspace(
             return None;
         }
     };
-    let wave = phase.waves[0];
-    let k = wave.map(|v| v.item.value.get());
-    let head = format!(
-        "\n[phase.modulated]\nwave = {k:?}\nperiod = {{ incommensurate = {{ order = {order} }} }}\n\
-         operations = {texts:?}\n"
-    );
-    let mut sum = [0.0; 9];
-    for member in &members {
-        let sign = f64::from(member.extra[0].sign);
-        for (at, value) in sum.iter_mut().enumerate() {
-            *value += sign * f64::from(member.rotation[at % 3][at / 3]);
-        }
-    }
-    let same = [Unit::scale(1.0); 3];
-    let names = ["kx", "ky", "kz"].map(|axis| format!("{name}/{axis}"));
-    refine_site(names, wave, same, &directions(&sum), links, log);
 
+    let same = [Unit::scale(1.0); 3];
     let mut moments = Vec::new();
     for ((atom, label), position) in phase.atoms.iter().zip(labels).zip(positions) {
         let given = atom.moment.as_ref().map_or(0, |m| m.numbers.item[0]);

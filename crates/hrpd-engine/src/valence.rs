@@ -312,7 +312,7 @@ impl Valences {
     }
 
     /// Of each atom of the list.
-    fn species(&self, phase: &Phase) -> Result<Vec<Species>, EngineError> {
+    pub fn species(&self, phase: &Phase) -> Result<Vec<Species>, EngineError> {
         let sites = &phase.structure.sites;
         let known = |name: &String| {
             (sites.iter()).any(|site| [&site.site_id, &site.element_symbol].contains(&name))
