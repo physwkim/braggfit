@@ -89,8 +89,6 @@ const EDGES: [&str; 6] = ["A", "B", "C", "ALPHA", "BETA", "GAMMA"];
 /// What stands for one number of the file with a unit of its own in the control file.
 const SIZE: &str = "ISO_SIZE";
 const STRAIN: &str = "ISO_STRAIN";
-/// Degrees.
-const WIDEST: f64 = 1.0e4;
 const DEGREE: f64 = 180.0 / std::f64::consts::PI;
 /// FWHM of a Gaussian by its standard deviation.
 const FWHM: f64 = 2.354_820_045_030_949;
@@ -783,11 +781,7 @@ impl<'a> Maker<'a> {
             let Some(line) = of_sample(keyword) else {
                 continue;
             };
-            if is_timed {
-                self.unsupported(line, "over times of flight it is not converted");
-                continue;
-            }
-            if !matches!(kind, Profile::Thompson { .. }) {
+            if !matches!(kind, Profile::Thompson { .. } | Profile::Pulse { .. }) {
                 self.note(line, "without effect with this profile");
                 continue;
             }
@@ -1811,7 +1805,22 @@ impl Maker<'_> {
         for index in 0..self.phases.len() {
             for p in self.phases[index].patterns.clone() {
                 let place = Place::Both(index, p);
-                let wavelength = self.patterns[p].wavelength;
+                let is_timed = matches!(self.patterns[p].profile, Profile::Pulse { .. });
+                // Of a size of 1 Å, of a strain of 1e-4; the times want variances.
+                let (of_size, of_strain, of_square) = if is_timed {
+                    let per_angstrom = self.model.value(Place::Pattern(p), "DTT1");
+                    let of_strain = per_angstrom * 1.0e-4 * FWHM / 2.0;
+                    let of_size = per_angstrom * std::f64::consts::FRAC_2_PI;
+                    (of_size, of_strain, FWHM.powi(-2))
+                } else {
+                    let of_size = DEGREE * self.patterns[p].wavelength;
+                    (of_size, DEGREE * 1.0e-4 * FWHM, 1.0)
+                };
+                let [for_size, for_strain] = if is_timed {
+                    [("GAM2", "SIG2"), ("GAM1", "SIG1")]
+                } else {
+                    [("Y", "G"), ("X", "U")]
+                };
                 let phase = &self.phases[index];
                 for (keyword, own) in [(SIZE, phase.size.get(&p)), (STRAIN, phase.strain.get(&p))] {
                     let Some(&Isotropic { line, fraction, .. }) = own else {
@@ -1819,13 +1828,17 @@ impl Maker<'_> {
                     };
                     let value = self.model.value(place, keyword);
                     let made = |value: f64| match keyword {
-                        SIZE => DEGREE * wavelength / value,
-                        _ => DEGREE * 1.0e-4 * FWHM * value,
+                        SIZE => of_size / value,
+                        _ => of_strain * value,
                     };
-                    let (width, linear, square) = match keyword {
-                        SIZE if value <= 0.0 => (0.0, "Y", "G"),
-                        SIZE => (made(value), "Y", "G"),
-                        _ => (made(value), "X", "U"),
+                    let width = match keyword {
+                        SIZE if value <= 0.0 => 0.0,
+                        _ => made(value),
+                    };
+                    let (linear, square) = if keyword == SIZE {
+                        for_size
+                    } else {
+                        for_strain
                     };
                     let gaussian = if keyword == SIZE {
                         fraction
@@ -1838,7 +1851,11 @@ impl Maker<'_> {
                         *model.values.entry((place, name.to_owned())).or_default() += more;
                     };
                     add(linear, (1.0 - gaussian) * width, &mut self.model);
-                    add(square, (gaussian * width).powi(2), &mut self.model);
+                    add(
+                        square,
+                        of_square * (gaussian * width).powi(2),
+                        &mut self.model,
+                    );
                     let Some(factor) = factor else {
                         continue;
                     };
@@ -1850,15 +1867,15 @@ impl Maker<'_> {
                         let key = (place, own.to_owned());
                         let of_width = |width: f64| match own == linear {
                             true => width,
-                            false => width.max(0.0).powi(2),
+                            false => of_square * width.max(0.0).powi(2),
                         };
                         let rest = self.model.values[&key] - of_width(width);
                         let is_own = |key: &Key| *key == (place, keyword.to_owned());
                         for limit in self.model.limits.iter_mut().filter(|own| is_own(&own.1)) {
-                            // A size at zero makes a width without end.
+                            // A size of zero makes a width without end, one of 1 Å is no crystal.
                             let ends = limit.2.map(|end| match keyword {
-                                SIZE if end <= 0.0 => WIDEST,
-                                _ => rest + of_width(made(end)).min(WIDEST),
+                                SIZE => rest + of_width(made(end.max(1.0))),
+                                _ => rest + of_width(made(end)),
                             });
                             limit.1 = key.clone();
                             limit.2 = [ends[0].min(ends[1]), ends[0].max(ends[1])];

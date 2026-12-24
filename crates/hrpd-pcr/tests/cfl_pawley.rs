@@ -585,3 +585,41 @@ fn a_shape_of_the_instrument_is_folded_with_that_of_the_sample() {
         "{foreign}"
     );
 }
+
+/// `FILE` over times of flight.
+fn timed(sample: &str) -> String {
+    let text = with(FILE, "Powder CW", "Powder TOF");
+    let text = with(&text, "TCH_pVoigt", "Jorgensen_VonDreele");
+    let text = with(&text, "  LAMBDA 1.5 1.5 0.0\n  ZERO 0.02\n", "");
+    let optics = "  D2TOF 2 5000 3 0\n  ALPHA 0 1.0\n  BETA 0.03 0.02\n  SIGMA 40 60 20\n  \
+                  GAMMA 1 4 0\n  BANK_ANGLE 90";
+    let text = with(&text, "  UVWXY 0.2 -0.1 0.1 0.03 0.05", optics);
+    with(
+        &text,
+        "END_PHASE_Salt",
+        &format!("  {sample}\nEND_PHASE_Salt"),
+    )
+}
+
+#[test]
+fn a_size_or_strain_over_times_is_a_width_in_microseconds() {
+    let of_size = 5000.0 * std::f64::consts::FRAC_2_PI;
+    let of_strain = 5000.0 * 1.0e-4 * (2.0 * 2.0_f64.ln()).sqrt();
+    let both = "ISO_SIZE 500 GAUSS_FRACT 0.25\n  ISO_STRAIN 20 LORENTZ_FRACT 0.4";
+    let project = Project::of(&timed(both));
+    project.is("pattern/gamma2", 1.0 + 0.75 * of_size / 500.0);
+    let square = (0.25 * of_size / 500.0).powi(2);
+    project.is("pattern/sigma2", 40.0 + variance(square));
+    project.is("pattern/gamma1", 4.0 + 0.4 * of_strain * 20.0);
+    let square = (0.6 * of_strain * 20.0).powi(2);
+    project.is("pattern/sigma1", 60.0 + variance(square));
+
+    let commands = "VARY ISO_SIZE\nLIMITS ISO_SIZE 0 1000";
+    let project = Project::of(&ordered(&timed("ISO_SIZE 500"), "", commands));
+    let entry = project.entry("pattern/gamma2");
+    assert!(project.is_free("pattern/gamma2"));
+    for (end, size) in [("min", 1000.0), ("max", 1.0)] {
+        let own = entry[end].as_float().unwrap();
+        assert!((own - 1.0 - of_size / size).abs() < 1.0e-6 * own, "{own}");
+    }
+}
