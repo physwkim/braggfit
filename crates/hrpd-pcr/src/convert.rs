@@ -1916,10 +1916,6 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
         }
         log.drop(command.line, "command", reason);
     }
-    let users = phase.user.iter().filter(|_| phase.control.item.jbt != 4);
-    for (name, param) in users {
-        log.drop(param.line, name, "a parameter of the user's own");
-    }
 }
 
 /// What the numbers are in the file of a phase of constant relative intensities.

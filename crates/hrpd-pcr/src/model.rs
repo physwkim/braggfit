@@ -462,7 +462,7 @@ pub struct Phase {
     pub atoms: Vec<Atom>,
     /// There when `Jbt` is 6 or −6.
     pub modes: Option<Modes>,
-    /// `NAMEPAR VALUE CODE`, `Furth` lines.
+    /// `NAMEPAR VALUE CODE`, `Furth` lines of a phase of rigid bodies.
     pub user: Vec<(String, Param)>,
     /// Line 44: propagation vectors.
     pub waves: Vec<[Param; 3]>,

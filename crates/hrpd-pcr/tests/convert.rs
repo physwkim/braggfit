@@ -1771,6 +1771,13 @@ fn a_phase_without_axial_divergence_beside_one_with() {
 }
 
 #[test]
+fn parameters_of_the_users_own_are_for_rigid_bodies() {
+    let row = "2   0   0 0.0 0.0 1.0   0   0   0   0   0        0.000   0   7   0\nP 63 m c";
+    let own = row.replace("0   0        0.000", "0   2        0.000");
+    assert_eq!(project(&with(SINGLE, row, &own)).toml, project(SINGLE).toml);
+}
+
+#[test]
 fn equal_axes_take_the_length_of_the_first() {
     let cell = |b: &str| {
         with(

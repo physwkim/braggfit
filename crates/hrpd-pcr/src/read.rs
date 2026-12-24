@@ -968,8 +968,9 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
         });
     }
 
-    // With modes `Furth` is the number of their amplitudes.
-    let furth = if modes.is_some() { 0 } else { furth };
+    // The program reads such lines in phases of rigid bodies alone. With modes `Furth` is the
+    // number of their amplitudes.
+    let furth = if control.jbt == 4 { furth } else { 0 };
     let user = repeat(furth, || {
         let (line, words) = lines.mixed("user's parameter", 3)?;
         let numbers = split(&words[1..]);
