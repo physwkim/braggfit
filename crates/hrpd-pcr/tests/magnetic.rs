@@ -489,6 +489,33 @@ fn matrices_in_numbers_with_a_phase() {
 }
 
 #[test]
+fn effective_moments_of_a_wave_and_its_opposite() {
+    let command = "\nMoments\nCOMMANDS\n eff_moment\nEND COMMANDS\n";
+    let k = [[0.31, 0.0, 0.1], [0.0, 0.0, 0.23]];
+    for count in [1, 2] {
+        let given = [
+            (HEADER, &*control(1, -1, -(count as i32), 1)),
+            (VECTOR, &*vectors(&k[..count])),
+        ];
+        let text = with(MOMENTS, &given);
+        let plain = project(&text);
+        let effective = project(&with(&text, &[("\nMoments\n", command)]));
+        for (wave, &own) in k[..count].iter().enumerate() {
+            let q = plus([1.0, 0.0, 2.0], own);
+            let size = (2.0 * count as f64).sqrt();
+            let expected = plain.sum(wave as i64, q).map(|v| v * size);
+            same(effective.sum(wave as i64, q), expected);
+        }
+    }
+    let alone = project(&with(MOMENTS, &[("\nMoments\n", command)]));
+    assert!(
+        alone.notes.contains("without a negative Nvk"),
+        "{}",
+        alone.notes
+    );
+}
+
+#[test]
 fn position_and_moment_on_one_line() {
     let shub = "   2   1   1   1
 SHUB x,y,z   u,v,w

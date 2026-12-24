@@ -1915,6 +1915,16 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
             }
             continue;
         }
+        if magnetic::is_effective(&command.item) && is_magnetic(phase) {
+            if magnetic::effective(phase).is_some() {
+                continue;
+            }
+            if phase.control.item.nvk >= 0 {
+                reason += " has no effect without a negative Nvk";
+                log.note(command.line, "command", reason);
+                continue;
+            }
+        }
         if ["LAYER_A", "LAYER_B", "LAYER_C"].contains(&keyword.as_str()) {
             reason += ", the phase as a single layer; a pattern of the three-dimensional crystal \
                        cannot be compared with FullProf's";

@@ -1204,6 +1204,20 @@ fn lists_main_reflections(text: &str) -> Option<bool> {
     found
 }
 
+/// What `EFF_MOMENT` multiplies the moments with. By runs of the program the intensity grows by
+/// twice the number of vectors, whichever of them an atom has.
+pub fn effective(phase: &Phase) -> Option<f64> {
+    let control = phase.control.item;
+    let is_given = phase.commands.iter().any(|c| is_effective(&c.item));
+    let takes_it = [1, 10].contains(&control.jbt.abs()) && control.nvk < 0;
+    (is_given && takes_it).then(|| f64::from(-2 * control.nvk).sqrt())
+}
+
+pub fn is_effective(command: &str) -> bool {
+    let word = command.split_whitespace().next();
+    word.is_some_and(|word| word.eq_ignore_ascii_case("EFF_MOMENT"))
+}
+
 /// The moments of a phase, with the atoms at `positions`.
 pub fn magnetic(
     setting: &Setting,
@@ -1215,13 +1229,17 @@ pub fn magnetic(
     log: &mut Log,
 ) -> Option<Magnetic> {
     let Member { phase, name, .. } = member;
-    let moves = match moves(phase, group) {
+    let mut moves = match moves(phase, group) {
         Ok(moves) => moves,
         Err(issue) => {
             log.fatal(issue.line, &issue.item, issue.reason);
             return None;
         }
     };
+    if let Some(size) = effective(phase) {
+        let vectors = moves.iter_mut().flat_map(|m| &mut m.parts).flatten();
+        vectors.flatten().for_each(|v| *v *= size);
+    }
     let mut lattice = vec![[0.0; 3]];
     lattice.extend(centring_vectors(group));
     // Translations among the operators of the file are summed as operators.
