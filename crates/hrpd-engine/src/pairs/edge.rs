@@ -5,7 +5,7 @@
 //! out are a sum of reflections with a smooth envelope that is 0 up to the last distance, so
 //! that only those near Qmax have a part there after the cut.
 
-use super::{Pairs, Thermal, Which, along, dot, fourier, times};
+use super::{Pairs, Tensor, Thermal, Which, along, dot, fourier, smooth, times};
 use std::f64::consts::PI;
 
 /// Points of the envelope with their mirror images, and their distance (Å).
@@ -15,6 +15,12 @@ const STEP: f64 = 0.5;
 const LINE: f64 = 0.003;
 /// Farthest reflection from Qmax that counts (Å⁻¹).
 const NEAR: f64 = 1.0;
+/// Over this (Å⁻¹) before [`NEAR`] they come in, as the curve would jump when a cell moves one
+/// across.
+const ENTRY: f64 = 0.25;
+/// Their parts are taken this far (Å⁻¹) to both sides of Qmax: less, and the curve would jump
+/// when one moves across it.
+const SPAN: f64 = 2.0;
 /// Greatest value of an envelope that has no effect.
 const NOTHING: f64 = 1.0e-6;
 
@@ -47,18 +53,20 @@ pub(super) fn beyond(
 ) -> Vec<Vec<f64>> {
     let terms = pairs.terms;
     let width = 2.0 * PI / (SIZE as f64 * STEP);
-    // The far peaks are wider than U alone by the terms of the distance, taken for the mean atom,
-    // whose own slopes are left out.
-    let damping = qmax * qmax * mean_square(pairs);
+    // The far peaks are wider than U alone by the terms of the distance, taken for the mean atom.
+    let (mean, by_mean) = mean_square(pairs, wanted.len());
+    let damping = qmax * qmax * mean;
+    let joint = |r: f64| terms.qbroad.powi(2) * r * r - terms.delta1 / r - terms.delta2 / (r * r);
     let shape = |which: Option<&Which>, r: f64| -> f64 {
         let [value, by_qdamp, by_diameter] = left_out(r);
         if value == 0.0 && by_diameter == 0.0 {
             return 0.0;
         }
-        let joint = terms.qbroad.powi(2) * r * r - terms.delta1 / r - terms.delta2 / (r * r);
-        let own = (-damping * joint - 0.5 * (LINE * r).powi(2)).exp();
+        let own = (-damping * joint(r) - 0.5 * (LINE * r).powi(2)).exp();
         own * match which {
-            None | Some(Which::Structure { .. }) => value,
+            None => value,
+            // By the mean U.
+            Some(Which::Structure { .. }) => -value * qmax * qmax * joint(r),
             Some(Which::Delta1) => value * damping / r,
             Some(Which::Delta2) => value * damping / (r * r),
             Some(Which::Qbroad) => -2.0 * value * damping * terms.qbroad * r * r,
@@ -78,7 +86,7 @@ pub(super) fn beyond(
     }
     let whole = spectrum(&whole);
     let lines = lines(pairs, wanted, qmax, norm, width);
-    let nodes = (NEAR / width).ceil() as usize + 3;
+    let nodes = (SPAN / width).ceil() as usize;
     let waves: Vec<Vec<f64>> = (r.iter())
         .map(|r| {
             let each = (0..=2 * nodes).map(|j| qmax + (j as f64 - nodes as f64) * width);
@@ -95,6 +103,10 @@ pub(super) fn beyond(
         spread(&mut areas, nodes, line.place, [line.area, 0.0]);
     }
     let mut out = vec![finish(&areas, &whole)];
+    let by_width = (wanted.iter())
+        .find(|which| matches!(which, Which::Structure { .. }))
+        .map(|which| finish(&areas, &spectrum(&sample(Some(which)))))
+        .unwrap_or_default();
     for (column, which) in wanted.iter().enumerate() {
         out.push(match which {
             Which::Structure { .. } => {
@@ -108,7 +120,11 @@ pub(super) fn beyond(
                         [by_area, line.area * by_place],
                     );
                 }
-                finish(&moved, &whole)
+                let mut own = finish(&moved, &whole);
+                for (y, by) in own.iter_mut().zip(&by_width) {
+                    *y += by_mean[column] * by;
+                }
+                own
             }
             Which::Ratio => vec![0.0; r.len()],
             _ => finish(&areas, &spectrum(&sample(Some(which)))),
@@ -117,24 +133,50 @@ pub(super) fn beyond(
     out
 }
 
-fn mean_square(pairs: &Pairs) -> f64 {
-    let (mut sum, mut size) = (0.0, 0.0);
-    for atom in &pairs.crystal.atoms {
-        let u = match &atom.thermal {
-            Thermal::Isotropic(u) => *u,
-            Thermal::Anisotropic(u) => {
-                let lengths = pairs.metric.lengths;
-                let part = |i: usize, j: usize| lengths[i] * lengths[j] * pairs.metric.direct[i][j];
-                let [xx, yy, zz, yz, xz, xy] = *u;
-                let cross = yz * part(1, 2) + xz * part(0, 2) + xy * part(0, 1);
-                (xx * part(0, 0) + yy * part(1, 1) + zz * part(2, 2) + 2.0 * cross) / 3.0
-            }
+/// The mean U of the atoms by the square of their weight, and its slopes by wanted parameter.
+fn mean_square(pairs: &Pairs, wanted: usize) -> (f64, Vec<f64>) {
+    let metric = &pairs.metric;
+    let third = |u: &[f64; 6], one: [f64; 3], other: [f64; 3], direct: &Tensor| {
+        let [xx, yy, zz, yz, xz, xy] = *u;
+        let rows = [[xx, xy, xz], [xy, yy, yz], [xz, yz, zz]];
+        let row = |i: usize| {
+            let own: [f64; 3] = std::array::from_fn(|j| rows[i][j] * direct[i][j]);
+            one[i] * dot(own, other)
         };
-        let weight = (atom.occupancy * atom.weight).powi(2);
-        sum += weight * u;
-        size += weight;
+        (row(0) + row(1) + row(2)) / 3.0
+    };
+    let lengths = metric.lengths;
+    let atoms = &pairs.crystal.atoms;
+    let each = atoms.iter().map(|atom| match &atom.thermal {
+        Thermal::Isotropic(u) => *u,
+        Thermal::Anisotropic(u) => third(u, lengths, lengths, &metric.direct),
+    });
+    let each: Vec<f64> = each.collect();
+    let weights = atoms.iter().map(|a| (a.occupancy * a.weight).powi(2));
+    let weights: Vec<f64> = weights.collect();
+    let size: f64 = weights.iter().sum();
+    let mean = weights.iter().zip(&each).map(|(w, u)| w * u).sum::<f64>() / size;
+    let mut slopes = vec![0.0; wanted];
+    for change in &pairs.changes {
+        let mut by = 0.0;
+        for (i, atom) in atoms.iter().enumerate() {
+            let shift = change.atoms[i].unwrap_or_default();
+            by += 2.0 * atom.occupancy * atom.weight.powi(2) * shift.occupancy * (each[i] - mean);
+            by += weights[i]
+                * match (&atom.thermal, &change.metric) {
+                    (Thermal::Isotropic(_), _) => shift.displacement[0],
+                    (Thermal::Anisotropic(u), slope) => {
+                        third(&shift.displacement, lengths, lengths, &metric.direct)
+                            + slope.as_ref().map_or(0.0, |slope| {
+                                2.0 * third(u, slope.lengths, lengths, &metric.direct)
+                                    + third(u, lengths, lengths, &slope.direct)
+                            })
+                    }
+                };
+        }
+        slopes[change.column] = by / size;
     }
-    sum / size
+    (mean, slopes)
 }
 
 /// 1/π of the cosine transform of an even curve, at the nodes from 0 on.
@@ -225,7 +267,16 @@ fn lines(pairs: &Pairs, wanted: &[Which], qmax: f64, norm: &Norm, width: f64) ->
                     sum[1] += atom.occupancy * wave[1];
                 }
                 // Twice, for the reflection opposite.
-                let factor = 8.0 * PI * norm.value / (metric.volume * q);
+                let x = (NEAR - (q - qmax).abs()) / ENTRY;
+                let part = smooth(x);
+                let factor = part * 8.0 * PI * norm.value / (metric.volume * q);
+                // The slope of `part` with q, over it.
+                let entry = if part > 0.0 && x < 1.0 {
+                    let by = 1.0 / (x * x) + 1.0 / ((1.0 - x) * (1.0 - x));
+                    -(1.0 - part) * by * (q - qmax).signum() / ENTRY
+                } else {
+                    0.0
+                };
                 let area = factor * (sum[0] * sum[0] + sum[1] * sum[1]);
                 let mut slopes = vec![[0.0; 2]; wanted.len()];
                 for change in &pairs.changes {
@@ -255,7 +306,8 @@ fn lines(pairs: &Pairs, wanted: &[Which], qmax: f64, norm: &Norm, width: f64) ->
                     }
                     slopes[change.column] = [
                         by_q / width,
-                        2.0 * factor * by + area * (norm.slopes[change.column] - by_q / q),
+                        2.0 * factor * by
+                            + area * (norm.slopes[change.column] + by_q * (entry - 1.0 / q)),
                     ];
                 }
                 out.push(Line {
