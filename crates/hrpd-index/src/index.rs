@@ -390,8 +390,8 @@ impl Hunt<'_, '_> {
         for cell in task.search(method) {
             let own = cell.form().map(|full| cell.system.own(&full));
             let zero = cell.zero + known.zero;
-            let again =
-                own.and_then(|own| polish(cell.system, &own, zero, self.lines, &rules, 1.0));
+            let again = own
+                .and_then(|own| polish(cell.system, &own, zero, self.lines, &rules, (1.0, None)));
             if let Some(cell) = again {
                 let mut cell = usual(cell, self.lines, &rules);
                 cell.methods = vec![method];
@@ -490,7 +490,8 @@ fn usual(cell: Cell, lines: &[Line], rules: &Rules) -> Cell {
         _ => return cell,
     };
     let form = form::inverse(own).map(|full| cell.system.own(&full));
-    let again = form.and_then(|own| polish(cell.system, &own, cell.zero, lines, rules, 1.0));
+    let again =
+        form.and_then(|own| polish(cell.system, &own, cell.zero, lines, rules, (1.0, None)));
     match again {
         Some(again) if again.explained >= cell.explained => again,
         _ => cell,

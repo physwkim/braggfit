@@ -70,7 +70,7 @@ pub use background::{
 pub use bragg::{
     Observed, PhaseFit, Reflection, density, effective_reflections, observed_intensities,
 };
-pub use cif::{CifRead, read_cif};
+pub use cif::{CifRead, read_cif, read_filled};
 pub use density::{
     Multipole, OrbitalCoefficient, OrbitalRadial, Orbitals, SOrbital, SlaterDensity,
     SlaterMultipole,

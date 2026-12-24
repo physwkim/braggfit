@@ -138,7 +138,7 @@ impl Phase {
                 "invalid phase name {name:?}"
             )));
         }
-        let mut read = read_filled(&cif, DEFAULT_U_ISO)?;
+        let mut read = read_filled(&cif)?;
         let cell = read.structure.cell;
         for site in &mut read.structure.sites {
             if let (None, Some(tensor)) = (site.u_iso_angstrom2, &site.anisotropic_displacement) {

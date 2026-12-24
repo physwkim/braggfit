@@ -1,5 +1,7 @@
 //! The quadratic form Q = 1/d² = h²A + k²B + l²C + klD + hlE + hkF of a lattice.
 
+use std::ops::RangeInclusive;
+
 use serde::{Deserialize, Serialize};
 
 pub type Hkl = [i32; 3];
@@ -145,12 +147,30 @@ impl System {
         }
     }
 
+    /// The k that stand for a kind of reflection with this h, up to `most`.
+    fn ks(self, h: i32, most: i32) -> RangeInclusive<i32> {
+        match self {
+            Self::Triclinic => -most..=most,
+            _ if self.size() <= 2 => 0..=most.min(h),
+            _ => 0..=most,
+        }
+    }
+
+    /// The l that stand for a kind of reflection with this k, up to `most`.
+    fn ls(self, k: i32, most: i32) -> RangeInclusive<i32> {
+        match self {
+            Self::Cubic => 0..=most.min(k),
+            Self::Monoclinic | Self::Triclinic => -most..=most,
+            _ => 0..=most,
+        }
+    }
+
     /// One reflection of each kind, up to these indices.
-    pub fn reflections(self, [h, k, l]: Hkl) -> Vec<Hkl> {
+    pub fn reflections(self, most: Hkl) -> Vec<Hkl> {
         let mut all = Vec::new();
-        for h in 0..=h {
-            for k in -k..=k {
-                for l in -l..=l {
+        for h in 0..=most[0] {
+            for k in self.ks(h, most[1]) {
+                for l in self.ls(k, most[2]) {
                     let hkl = [h, k, l];
                     if hkl != [0; 3] && Self::stands(hkl, self) {
                         all.push(hkl);
@@ -159,6 +179,35 @@ impl System {
             }
         }
         all
+    }
+
+    /// One reflection of each kind with its Q, as far as `most`; None for more than can be told
+    /// apart.
+    pub fn within(self, form: &[f64; 6], most: f64) -> Option<Vec<(f64, Hkl)>> {
+        let reach = reach(*form, most)?;
+        let size = reach.iter().map(|h| *h as f64 + 1.0).product::<f64>();
+        if size > 60_000.0 {
+            return None;
+        }
+        let mut all = Vec::new();
+        for h in 0..=reach[0] {
+            for k in self.ks(h, reach[1]) {
+                // Between the roots of Q(l) = most.
+                let middle = -0.5 * (form[3] * f64::from(k) + form[4] * f64::from(h)) / form[2];
+                let base = at(&Self::Triclinic.row([h, k, 0]), form) - form[2] * middle * middle;
+                let half = ((most - base) / form[2]).max(0.0).sqrt() + 1.0e-6;
+                let ls = self.ls(k, reach[2]);
+                let from = (*ls.start()).max((middle - half).ceil() as i32);
+                for l in from..=(*ls.end()).min((middle + half).floor() as i32) {
+                    let hkl = [h, k, l];
+                    let q = at(&Self::Triclinic.row(hkl), form);
+                    if q <= most && hkl != [0; 3] && Self::stands(hkl, self) {
+                        all.push((q, hkl));
+                    }
+                }
+            }
+        }
+        Some(all)
     }
 }
 
@@ -358,6 +407,37 @@ mod tests {
                     };
                 assert_eq!(lattice.allows(hkl), either, "{lattice:?} {hkl:?}");
             }
+        }
+    }
+
+    #[test]
+    fn the_short_ways_skip_no_kind_of_reflection() {
+        let form = |system| match system {
+            System::Cubic => System::Cubic.full(&[0.02, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            System::Triclinic => [0.02, 0.013, 0.03, 0.011, -0.009, 0.004],
+            _ => system.full(&[0.02, 0.013, 0.03, -0.017, 0.0, 0.0]),
+        };
+        for system in System::ALL {
+            let mut every = Vec::new();
+            for h in -9..=9 {
+                for k in -9..=9 {
+                    for l in -9..=9 {
+                        let hkl = [h, k, l];
+                        if hkl != [0; 3] && System::stands(hkl, system) {
+                            every.push(hkl);
+                        }
+                    }
+                }
+            }
+            assert_eq!(system.reflections([9; 3]), every, "{system:?}");
+            let form = form(system);
+            let q = |hkl: &Hkl| at(&System::Triclinic.row(*hkl), &form);
+            every.retain(|hkl| q(hkl) <= 0.5);
+            let near: Vec<Hkl> = (system.within(&form, 0.5).unwrap().iter())
+                .map(|(_, hkl)| *hkl)
+                .collect();
+            assert!(every.len() > 5, "{system:?}");
+            assert_eq!(near, every, "{system:?}");
         }
     }
 }

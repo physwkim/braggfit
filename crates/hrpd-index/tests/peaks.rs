@@ -194,6 +194,24 @@ fn a_weak_pair_that_shows_one_broad_top_is_found_as_two() {
     }
 }
 
+/// The weak line is lower than the tail of the strong one where it stands.
+#[test]
+fn a_line_lower_than_the_tail_it_stands_on_is_found() {
+    let (x, waves) = (places(), Wavelengths::default());
+    let mut made = made();
+    made[5] = peak(60.777, 20000.0, 0.156);
+    made.insert(6, peak(61.09, 320.0, 0.156));
+    for seed in 0..10 {
+        let y = counts(&made, &waves, seed);
+        let data = Data {
+            places: &x,
+            counts: &y,
+            errors: None,
+        };
+        agree(&find(&data, &waves, &Search::default()).unwrap(), &made);
+    }
+}
+
 #[test]
 fn a_line_broader_than_the_others_stays_one() {
     let (x, waves) = (places(), Wavelengths::default());
