@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::lattice::Lattice;
 use crate::model::{Params, Phase, unit_cell};
-use crate::symmetry::{operation, read_operation};
+use crate::symmetry::{identity_first, operation, read_operation};
 use crate::tie::Resolved;
 use crate::{EngineError, unsupported, upstream};
 
@@ -432,9 +432,8 @@ impl<'a> Frame<'a> {
         let geometry = unit_cell(self.cell()).geometry().map_err(upstream)?;
         let spans: Vector =
             std::array::from_fn(|i| reach * geometry.reciprocal_metric[i][i].sqrt());
-        let mut operations = structure.space_group.operations().to_vec();
         // An atom on a special position is best called by the plainest of its operations.
-        operations.sort_by_key(|own| *own != SymmetryOperation::identity());
+        let operations = identity_first(&structure.space_group);
         let mut found: Vec<(f64, Image)> = Vec::new();
         let mut places: Vec<Vector> = Vec::new();
         for (site, atom) in structure.sites.iter().zip(&self.atoms) {

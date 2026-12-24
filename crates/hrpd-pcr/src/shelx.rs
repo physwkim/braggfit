@@ -4,7 +4,9 @@ use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::path::Path;
 
-use hrpd_engine::{EngineError, Phase, centring, inversion, parse_operation, space_group};
+use hrpd_engine::{
+    EngineError, Phase, centring, identity_first, inversion, parse_operation, space_group,
+};
 use phasesmith_crystallography::{CellGeometry, SpaceGroup, SymmetryOperation, UnitCell};
 
 use crate::convert::written;
@@ -547,8 +549,8 @@ fn cif_text(edges: &[f64; 6], group: &SpaceGroup, atoms: &[Atom]) -> String {
         let _ = writeln!(text, "_cell_{tag} {value}");
     }
     text += "loop_\n_space_group_symop_operation_xyz\n";
-    for operation in group.operations() {
-        let _ = writeln!(text, "'{}'", written(*operation));
+    for operation in identity_first(group) {
+        let _ = writeln!(text, "'{}'", written(operation));
     }
     text += "loop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n\
              _atom_site_fract_y\n_atom_site_fract_z\n_atom_site_occupancy\n\
@@ -591,6 +593,17 @@ fn cif_text(edges: &[f64; 6], group: &SpaceGroup, atoms: &[Atom]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_identity_is_the_first_operation() {
+        let text = cif(
+            "TITL f\nCELL 0.7 5 5 5 90 90 90\nZERR 1 0 0 0 0 0 0\nLATT 4\nSYMM -X, Y, -Z\n\
+                        SFAC C\nUNIT 8\nC1 1 0.1 0.2 0.3 11.0 0.02\nEND\n",
+        );
+        let text = text.unwrap_or_else(|issue| panic!("{issue}"));
+        let (_, list) = text.split_once("_operation_xyz\n").unwrap();
+        assert!(list.starts_with("'x,y,z'\n"), "{text}");
+    }
 
     const HEAD: &str = "TITL a = made up\nCELL 0.7 5 6 7 90 90 90\nZERR 1 0 0 0 0 0 0\n";
 

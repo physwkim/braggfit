@@ -598,7 +598,9 @@ sigma = 0.001
 With more than one phase, `phase = "A"` says whose atoms they are. The R factors leave restraints out; the report prints
 each with its own χ². They need weights with a scale, so not `weighting = "unit"`, and a Le Bail fit ignores them.
 `hrpd cif lab6.h5 --out lab6.cif` writes the structure of a phase as CIF, with esds after a fit; over MCP it is `export` of `cif`, in
-the window Export. A phase that differs between the patterns needs `--pattern`.
+the window Export. A phase that differs between the patterns needs `--pattern`. The file has the number of the space group, the volume
+of the cell, the radiation, the wavelength and the R factors, with a block of its own for each of several patterns; Z and
+the formula only where the CIF of the phase gives Z. No temperature is known here: add `_diffrn_ambient_temperature` yourself.
 `hrpd geometry lab6.h5 --reach 2.5` lists distances and angles, with esds after a fit.
 `hrpd restraints lab6.h5 --reach 2.1 --distances 0.02 --angles 2` writes the same as `[[restraint]]` entries, each to its present
 value with these σ (0 leaves a kind out): one for all that symmetry makes the same, none for those that no position changes. Put the values you know

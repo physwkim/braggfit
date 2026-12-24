@@ -136,6 +136,14 @@ pub fn space_group(generators: &[SymmetryOperation]) -> Result<SpaceGroup, Engin
     SpaceGroup::new(operations).map_err(upstream)
 }
 
+/// As a list for readers has them, who count from the identity; the group itself sorts them.
+#[must_use]
+pub fn identity_first(group: &SpaceGroup) -> Vec<SymmetryOperation> {
+    let mut operations = group.operations().to_vec();
+    operations.sort_by_key(|own| *own != SymmetryOperation::identity());
+    operations
+}
+
 /// The translations of the lattice other than those by whole cells.
 #[must_use]
 pub fn centring_vectors(group: &SpaceGroup) -> Vec<[f64; 3]> {
