@@ -1462,7 +1462,9 @@ fn a_phase_has_shifts_of_its_own() {
     assert_eq!(read(&pcr.to_string()), pcr);
 
     assert!(project(&text("3", "0.0")).is_free("Hexagonal/shift_sin_2theta"));
-    assert!(refusal(&text("3", "0.05")).contains("SyCos_ph"));
+    let p = project(&text("3", "0.05"));
+    near(p.value("Hexagonal/shift_cos_2theta"), 0.05);
+    assert!(!p.has("Hexagonal/shift_cos_theta"));
 }
 
 fn held(text: &str, geometry: Geometry) -> Result<Project, String> {
