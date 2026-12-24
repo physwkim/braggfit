@@ -23,6 +23,7 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 moyo.workspace = true
+nalgebra.workspace = true
 rmcp = { version = "3.13", features = ["transport-io", "transport-streamable-http-server"] }
 serde.workspace = true
 serde_json.workspace = true

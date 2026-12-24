@@ -43,7 +43,7 @@ fn a_list_of_intensities_is_converted() {
         command.args(["convert", "a.pcr", "--out", "out"]);
         command.args(data).output().unwrap()
     };
-    let refused = run(&[]);
+    let refused = run(&["--no-data"]);
     assert!(!refused.status.success());
     let reason = String::from_utf8(refused.stderr).unwrap();
     assert!(reason.contains("is missing"), "{reason}");
@@ -104,4 +104,40 @@ fn the_user_can_say_how_cold_the_sample_was() {
             "{said}"
         );
     }
+}
+
+#[test]
+fn the_data_beside_a_control_file_are_read() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pcr-beside");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let text = include_str!("../../hrpd-pcr/tests/data/two-phases.pcr");
+    std::fs::write(folder.join("a.pcr"), text).unwrap();
+    let observed = |more: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hrpd-pcr"));
+        command.args(["convert", "a.pcr", "--out", "out"]);
+        let done = command.args(more).current_dir(&folder).output().unwrap();
+        assert!(done.status.success(), "{done:?}");
+        let data = std::fs::read_to_string(folder.join("out/data.xye")).unwrap();
+        let line = data.lines().rfind(|line| !line.trim().is_empty()).unwrap();
+        let number = line.split_whitespace().nth(1).unwrap().parse::<f64>();
+        let notes = String::from_utf8(done.stdout).unwrap();
+        (number.unwrap(), notes)
+    };
+    let (none, notes) = observed(&[]);
+    assert!(none == 0.0 && notes.contains("the intensities are zero"));
+
+    let counts = "100 ".repeat(6001);
+    std::fs::write(folder.join("A.dat"), format!("10 0.02 130\n{counts}\n")).unwrap();
+    let (found, notes) = observed(&[]);
+    assert!(
+        found == 100.0 && notes.contains("read from A.dat"),
+        "{notes}"
+    );
+    assert_eq!(observed(&["--no-data"]).0, 0.0);
+
+    // One that cannot be read does not stand in the way.
+    std::fs::write(folder.join("A.dat"), "no numbers\n").unwrap();
+    let (unread, notes) = observed(&[]);
+    assert!(unread == 0.0 && notes.contains("A.dat beside the control file is not read"));
 }

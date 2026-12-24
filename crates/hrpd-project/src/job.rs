@@ -91,12 +91,23 @@ pub struct Job {
 
 #[derive(Debug, Default)]
 struct Done {
+    fitting: Option<Fitting>,
     files: Vec<Arc<FileResult>>,
     runs: Vec<Run>,
     stages: Vec<Stage>,
     compared: usize,
     tried: u64,
     end: Option<End>,
+}
+
+/// The file of a sequence that is being fitted.
+#[derive(Debug)]
+struct Fitting {
+    /// From 1.
+    file: usize,
+    start: Arc<Snapshot>,
+    /// What the fit before left in the job's control.
+    stale: Option<Arc<Watched>>,
 }
 
 /// How a job ended.
@@ -172,9 +183,11 @@ pub struct JobStatus {
     pub end: Option<End>,
 }
 
-/// Where a running refinement is.
+/// Where a running fit is.
 #[derive(Clone, Debug)]
 pub struct Reached {
+    /// The one of a sequence, from 1; the values are then of its data.
+    pub file: Option<usize>,
     pub step: Step,
     method: Method,
     model: Arc<Watched>,
@@ -249,7 +262,10 @@ impl Job {
                 items,
                 &self.snapshot,
                 &self.control,
-                |snapshot| self.fit(sequence.method, snapshot),
+                |file, start| {
+                    self.begin(file, start);
+                    self.fit(sequence.method, start)
+                },
                 |result| {
                     self.done().files.push(result);
                     self.changed.notify_all();
@@ -325,6 +341,17 @@ impl Job {
         }
     }
 
+    fn begin(&self, file: usize, start: &Snapshot) {
+        let mut start = start.clone();
+        start.revision = self.snapshot.revision;
+        let mut done = self.done();
+        done.fitting = Some(Fitting {
+            file,
+            start: Arc::new(start),
+            stale: self.watched().map(|(_, model)| model),
+        });
+    }
+
     fn done(&self) -> MutexGuard<'_, Done> {
         self.done.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -387,19 +414,35 @@ impl Job {
         self.control.watched()
     }
 
-    /// The latest step of a running refinement of the project; of other jobs `None`, as their fits
-    /// are not of its data. Needs [`Self::watch`].
+    /// The latest step of a running refinement, or of the file that a running sequence is at;
+    /// `None` between two files and for other jobs. Needs [`Self::watch`].
     #[must_use]
     pub fn reached(&self) -> Option<Reached> {
-        let Task::Refine(method) = self.task else {
+        let done = self.done();
+        if done.end.is_some() {
             return None;
+        }
+        // Under the lock, so that no other file begins between the two.
+        let (step, model) = self.watched()?;
+        let (file, start) = match (&self.task, &done.fitting) {
+            (Task::Refine(_), _) => (None, &self.snapshot),
+            (Task::Sequence(..), Some(own)) => {
+                let stale = own.stale.as_ref();
+                if stale.is_some_and(|stale| Arc::ptr_eq(stale, &model)) {
+                    return None;
+                }
+                (Some(own.file), &own.start)
+            }
+            _ => return None,
         };
-        let (step, model) = self.watched().filter(|_| self.running())?;
-        let mut values = Snapshot::clone(&self.snapshot);
+        let (method, start) = (self.method(), Arc::clone(start));
+        drop(done);
+        let mut values = Snapshot::clone(&start);
         values.params = Params::clone(&model.params);
         // Those of the fit before.
         (values.fit, values.report) = (None, None);
         Some(Reached {
+            file,
             step,
             method,
             model,

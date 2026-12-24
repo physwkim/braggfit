@@ -104,6 +104,36 @@ impl Group {
         self.groups.push(group);
     }
 
+    /// The group `name` in this one, new if there is none.
+    pub(crate) fn child(&mut self, name: &str, class: &str) -> &mut Group {
+        let found = self.groups.iter().position(|group| group.name == name);
+        let at = found.unwrap_or_else(|| {
+            self.groups.push(Self::new(name, class));
+            self.groups.len() - 1
+        });
+        &mut self.groups[at]
+    }
+
+    /// A number for one frame at `path` below this group, unless something is there already.
+    pub(crate) fn put(&mut self, path: &str, value: f64, units: Option<&str>) {
+        let taken = |group: &Self, name: &str| group.fields.iter().any(|own| own.name == name);
+        match path.split_once('/') {
+            Some((name, _)) if taken(self, name) => {}
+            Some((name, rest)) => {
+                let class = match name {
+                    "sample" => "NXsample",
+                    _ => "NXcollection",
+                };
+                self.child(name, class).put(rest, value, units);
+            }
+            None if taken(self, path) || self.groups.iter().any(|own| own.name == path) => {}
+            None => {
+                let units = units.map(|units| ("units", units.to_owned()));
+                self.described(path, Data::Numbers(vec![value]), Vec::from_iter(units));
+            }
+        }
+    }
+
     /// A name for something in this group that NeXus allows, unlike those before it.
     pub(crate) fn free_name(&self, wanted: &str) -> String {
         let taken = |name: &str| {

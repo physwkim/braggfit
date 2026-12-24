@@ -5,10 +5,10 @@ use std::sync::Arc;
 use hrpd_gui::session::{Action, Session, Subject};
 use hrpd_project::compare::Trial;
 use hrpd_project::index::{Lattice, System};
-use hrpd_project::{AddCell, Command};
+use hrpd_project::{AddCell, ChangeAxes, Command, Project};
 use serde_json::{Value, json};
 
-use crate::common::{Client, folder, save, until};
+use crate::common::{Client, folder, project, save, until};
 use crate::screen::{SIZES, Screen};
 use crate::waves::measured;
 
@@ -29,14 +29,65 @@ fn oblique() -> Command {
     }))
 }
 
-fn by_client(path: &std::path::Path) -> Value {
+fn client(path: &std::path::Path) -> (Session, Client) {
     let folder = path.parent().unwrap().to_owned();
     let session = Session::start(folder, Arc::new(hrpd_cli::read), None, || {}).unwrap();
     session.send(Action::Serve(0), 0, Subject::Window);
     let client = Client::new(&until("server", || session.place().server.clone()));
     let opened = client.call("open_project", json!({ "path": path, "base_revision": 0 }));
     opened.unwrap();
+    (session, client)
+}
+
+fn by_client(path: &std::path::Path) -> Value {
+    let (_session, client) = client(path);
     client.call("conventional_cell", json!({})).unwrap()
+}
+
+#[test]
+fn a_phase_with_atoms_goes_to_the_usual_cell() {
+    let path = folder("lattice-atoms").join("p.json");
+    let odd = project(2500);
+    odd.execute(Command::ChangeAxes(Box::new(ChangeAxes {
+        phase: "g".into(),
+        axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 1.0]],
+        origin: [0.0; 3],
+    })))
+    .unwrap();
+    save(&odd, &path);
+    let mut screen = Screen::opened("lattice-atoms", &path, SIZES[0]);
+    screen.tool("Conventional cell");
+    screen.settle();
+    screen.click("source of the lattice");
+    screen.settle();
+    screen.take("g");
+    screen.settle();
+    screen.click("Find the cells");
+    screen.until("cells", |s| s.sees("Reduced cell of Niggli"));
+    screen.settle();
+    assert!(screen.sees("g with its atoms, to the axes of cell 1"));
+    screen.picture("lattice-move");
+    let before = screen.session().view().snapshot.revision;
+    screen.click("Move the phase");
+    screen.until("the new axes", |s| {
+        s.session().view().snapshot.revision > before
+    });
+    screen.until("the cells of the new axes", |s| {
+        s.sees("g has the axes of cell 1")
+    });
+    screen.settle();
+    screen.picture("lattice-moved");
+    let ours = screen.session().view().snapshot.params.clone();
+
+    let (session, client) = client(&path);
+    let theirs = client.call("conventional_cell", json!({})).unwrap();
+    let base = session.view().snapshot.revision;
+    let turn = json!({ "base_revision": base, "phase": "g", "axes": theirs["cells"][0]["axes"] });
+    client.call("change_axes", turn).unwrap();
+    let there = path.with_file_name("theirs.json");
+    let saved = json!({ "kind": "project", "path": there });
+    client.call("export", saved).unwrap();
+    assert_eq!(ours, Project::open(&there).unwrap().snapshot().params);
 }
 
 #[test]

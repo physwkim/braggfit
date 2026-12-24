@@ -18,6 +18,7 @@ $hrpd peaks    data.toml --table peaks.txt   # places, widths and heights of the
 $hrpd index    data.toml   # the cells that explain those places
 $hrpd propagation cold.toml   # the propagation vector of the peaks that no phase explains
 $hrpd cell     "3.988 3.988 3.988 60 60 60"   # the usual cells of a lattice, from any of its cells
+$hrpd axes     solved.h5 phase "1 0 1; 0 1 0; -1 0 0" --save turned.h5   # a phase on other axes of its lattice
 $hrpd search   examples/search.toml --save solved.h5   # positions of the atoms from the intensities
 $hrpd rietveld solved.h5 --stages examples/search-stages.toml   # and their refinement
 scripts/validate-nist-660c.sh   # certified lattice parameter on all 20 specimens
@@ -766,7 +767,7 @@ the same numbers back; how long it draws the arrows and at what height the surfa
 In the window "Structure" beside "Pattern" shows the phase in 3D: atoms as balls by element, bonds, the cell with its axes. It follows
 every change and undo, and shows the best run of a search on request. While a refinement of the project runs, the pattern and the structure
 show its latest step, and go back to the model if it is stopped or fails; drawing gets at most a twentieth of the time, so a short fit shows
-only its end. Over MCP `plot` with the running `job` and `structure` with `running` show the same. A click on an atom gives its place and the distances around it. A bond is
+only its end. While a series runs they go from file to file, each with its own data. Over MCP `plot` with the running `job` and `structure` with `running` show the same. A click on an atom gives its place and the distances around it. A bond is
 drawn up to 1.15 times the sum of the covalent radii, between two metals only where the phase has no non-metal; "Longest bond" sets a
 length instead, and each pair of elements in the list beside the view can be switched off. The list also has several cells, polyhedra
 around the atoms of an element, the size of the balls or ellipsoids that hold an atom half of the time, and, where the phase has them,
@@ -1004,7 +1005,10 @@ picture alone. An AI client has `plot_series`, which also writes PNG and SVG.
 
 "Combine" below it writes the sum, the mean or the difference (the first less the second) of these patterns as a new data file,
 each multiplied by a factor first if you give them. `hrpd combine difference sample.xye can.xye --factors 1,0.8 --out less.xye`
-and the tool `combine_patterns` do the same. Uncertainties are carried along; a file without them is taken as counts. Combine only
+and the tool `combine_patterns` do the same. Uncertainties are carried along; a file without them is taken as counts. A new file
+named `.h5` is an NXazint1d file: it keeps the wavelength, the corrections and values such as the temperature that the NXazint1d
+files have (of a sum or mean the mean value, of a difference that of the first), and leaves out what they do not agree on, with a
+note. Any other name gives text (`.xye`), which holds the points alone. Combine only
 what was measured alike: a measured background is better refined with a factor of its own than taken off.
 
 Accepted does not mean that the model still fits: a refinement also converges on a phase that has changed. An accepted file
@@ -1079,7 +1083,7 @@ The rank is the ln of one over the number of vectors that would do as well by ch
 general one: with six peaks a vector without a special place cannot be told from chance, and a `NOTE` says so below a rank of 3.
 Special places are given as expressions such as (0, 0, u), without the letters of the published tables.
 Over MCP this is `propagation_vector`, followed by `set_magnetic`. In the window: Tools, Propagation vector; from there the vector goes to
-the phase, as satellites of a Le Bail fit or on to the moments of its atoms.
+the phase, as satellites of a Le Bail fit or on to the moments of its atoms; two vectors that belong together go on together.
 
 `hrpd cell "a b c α β γ"` takes any cell of a lattice, with its centring (`--lattice`), and lists the reduced cell of Niggli and the
 usual cell of each symmetry that the lattice has, the highest first, then one for each two-fold axis; rhombohedral cells are on
@@ -1087,7 +1091,14 @@ hexagonal axes and monoclinic ones are P or C. `off` is the largest angle by whi
 how much is let pass: 0 is exact, more may be chance or a small distortion, which the splitting of peaks decides. The new axes stand
 in the old ones by rows. The lattice may have more symmetry than the crystal. An AI client has `conventional_cell`, for a phase of the
 project as well, and so has the window: Tools, Conventional cell. From there a Le Bail fit adds a phase in the new cell, without
-atoms; a phase with atoms stays as it is, and the Calculator turns its coordinates.
+atoms, and Move the phase takes one of the project to the new axes as it is.
+
+`hrpd axes project.json phase "1 0 1; 0 1 0; -1 0 0" --save new.json` is that move: new axes in the old ones by rows, any vectors of the
+lattice that are right-handed, and `--origin "0 0 0.25"` in the old axes. Atoms, displacements, moments with their waves, symmetry,
+special positions, ties, limits, restraints and texture go along in every pattern, and the calculated pattern is compared: if it
+moves by more than a millionth of its highest point, nothing is changed. A phase by Le Bail has no such check. No symmetry is added.
+Limits that have no meaning on the new axes are dropped with a note. Modulated phases, faults, rigid bodies, spherical harmonics and
+strain or size by direction are refused by name. Over MCP this is `change_axes`.
 
 In the window, Tools, Trial cell moves a cell by hand: a phase's own or one with a space group that you type. There is a slider for each
 constant that the space group leaves free, and the last row under the curves shows where the reflections go. With a list of peaks it
@@ -1101,6 +1112,14 @@ moment that it allows, and the site and moment at a point; `--axes` and `--origi
 that of a phase. P21' may be P2 with 1' or P2_1', and is refused for the number instead. An AI client has `find_groups` and
 `magnetic_group`, and the window Tools, Space groups. There the operations of a magnetic group go to a phase whose moments are given
 by atom; a translation with time reversal that the nuclear cell does not have is given by a wave vector instead.
+
+`hrpd magnetic-group "P_c4/mcc" --in project.hrpd --phase name --wave 0,0,0.5` finds where the group can lie in the axes of a phase:
+for each place that is not a domain of another one the axes and the origin, the operations for the phase, and the moment that each
+atom may have. The wave vector is that of the phase if left out, and has to be 0 or half a vector of the reciprocal lattice. An AI
+client has `place_magnetic_group`, and the window the button Places in, with Use place for a phase whose moments are given by atom: its moments
+keep their sizes and turn to where the group lets them be.
+A group of types I to III has the same symbol after Opechowski and Guccione as in the BNS tables; for type IV the number stands
+alone.
 
 `hrpd search` looks for the positions of the atoms of one phase by simulated annealing. It knows the cell, the space
 group and what the CIF says about element, occupancy and displacement of every site; coordinates in the CIF do not

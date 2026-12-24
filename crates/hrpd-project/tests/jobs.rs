@@ -970,3 +970,53 @@ fn a_table_replaces_no_other_file() {
     assert!(error.contains("one of the files to refine"), "{error}");
     assert!(std::fs::read(&beside).unwrap() == before && !table.exists());
 }
+
+#[test]
+fn a_running_sequence_gives_the_file_that_it_is_at_with_its_data() {
+    let mut setup = common::setup(200);
+    setup.weighting = Some(Weighting::Sqrt);
+    setup.background_terms = 400;
+    let project = Project::new(setup).unwrap();
+    let mut free = project.snapshot().params.clone();
+    free.retain(|name, _| name.contains("/background/"));
+    for name in free.into_keys() {
+        let state = State::Free {
+            min: None,
+            max: None,
+        };
+        project.execute(Command::SetState { name, state }).unwrap();
+    }
+    let before = project.snapshot();
+    let directory = directory("sequence-reached");
+    let files: Vec<PathBuf> = (0..4).map(|i| directory.join(format!("{i}.xye"))).collect();
+    let factor = |i: usize| f64::from(1 << (2 * i));
+    for (i, path) in files.iter().enumerate() {
+        data(&project, path, factor(i), i as u64);
+    }
+    let sum = |snapshot: &hrpd_project::Snapshot| -> f64 {
+        let data = &snapshot.experiment.patterns[0].setup.data;
+        data.intensity.iter().sum()
+    };
+    let started = project.execute(Command::Sequence(sequence(&files, Start::Initial)));
+    let started = started.unwrap();
+    let job = started.job().unwrap();
+    job.watch();
+    let mut seen = std::collections::BTreeSet::new();
+    while job.running() {
+        if let Some(reached) = job.reached() {
+            let file = reached.file.unwrap();
+            let own = sum(&reached.values) / sum(&before);
+            assert!((own / factor(file - 1) - 1.0).abs() < 0.2, "{file} {own}");
+            if reached.step.iteration == 0 {
+                assert_eq!(reached.values.params, before.params, "{file}");
+            } else {
+                assert_eq!(reached.calculated().unwrap().len(), 1);
+                seen.insert(file);
+            }
+            assert_eq!(reached.values.revision, before.revision);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(seen.len() > 1, "{seen:?}");
+    assert!(job.reached().is_none());
+}

@@ -705,6 +705,64 @@ fn slow(name: &str) -> Screen {
 }
 
 #[test]
+fn a_running_series_is_followed_from_file_to_file() {
+    let mut screen = slow("series-live");
+    let folder = folder("series-live-files");
+    let start = screen.session().view().snapshot.clone();
+    let data = &start.experiment.patterns[0].setup.data;
+    let files: Vec<_> = (1..=3)
+        .map(|i| {
+            let line = |(x, y): (&f64, &f64)| format!("{x} {} 1\n", y * f64::from(i));
+            let lines: String = data
+                .two_theta
+                .iter()
+                .zip(&data.intensity)
+                .map(line)
+                .collect();
+            let path = folder.join(format!("{i}.xye"));
+            std::fs::write(&path, lines).unwrap();
+            path
+        })
+        .collect();
+    screen.tool("AI client");
+    screen.click("Let an AI client in");
+    screen.until("server", |s| s.session().place().server.is_some());
+    let client = Client::new(screen.session().place().server.as_ref().unwrap());
+    screen.drawer("Series");
+    screen.picks.lock().unwrap().push(files);
+    screen.click("Choose files…");
+    screen.until("files", |s| s.sees("3 chosen"));
+    screen.click("Refine all files");
+    let at = |s: &Screen| s.session().shown().and_then(|shown| shown.wanted.step);
+    screen.until("a step of the second file", |s| {
+        at(s).is_some_and(|at| at.file == Some(2))
+    });
+    let shown = screen.session().shown().unwrap();
+    let first =
+        |snapshot: &hrpd_project::Snapshot| snapshot.experiment.patterns[0].setup.data.intensity[0];
+    assert!((first(&shown.snapshot) / first(&start) - 2.0).abs() < 1e-6);
+    let setup = &shown.values.experiment.patterns[0].setup;
+    let there = hrpd_engine::calculate(setup, &shown.values.params);
+    let drawn = &shown.curves.as_ref().unwrap()[0].calculated;
+    assert_eq!(*drawn, there.unwrap().calculated);
+    screen.harness.run_steps(2);
+    assert!(screen.sees("of the series, step"));
+    let id = at(&screen).unwrap().job;
+    let write = json!({ "kind": "plot", "path": "live.svg", "plot": { "job": id } });
+    let written = client.call("export", write).unwrap();
+    let svg = std::fs::read_to_string(written["path"].as_str().unwrap()).unwrap();
+    assert!(svg.contains(&format!("job {id}, RUNNING, file ")));
+    screen.picture("series-live");
+
+    screen.click("Cancel");
+    screen.settle();
+    let shown = screen.session().shown().unwrap();
+    assert_eq!(shown.wanted.step, None);
+    assert_eq!(first(&shown.snapshot), first(&start));
+    assert_eq!(shown.values.params, start.params);
+}
+
+#[test]
 fn a_running_fit_is_followed_and_a_stopped_one_goes_back_to_the_model() {
     let mut screen = slow("solid-live");
     turn(&mut screen);
@@ -730,7 +788,7 @@ fn a_running_fit_is_followed_and_a_stopped_one_goes_back_to_the_model() {
     assert_eq!(*drawn, there.unwrap().calculated);
     screen.until("the cell of a step", |s| length(s) != Some(model.cell[0]));
     assert!(screen.sees("of the running fit"));
-    let (id, _) = shown.wanted.step.unwrap();
+    let id = shown.wanted.step.unwrap().job;
     let told = client
         .call("structure", json!({ "phase": "p0", "running": true }))
         .unwrap();

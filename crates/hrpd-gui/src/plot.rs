@@ -8,6 +8,7 @@ use egui::{
 };
 use hrpd_mcp::plot::Plot;
 use hrpd_mcp::view::{self, Axis, MarkRow, Places, Scattering};
+use hrpd_project::Origin;
 use hrpd_project::background::Pick;
 use hrpd_project::emission::Emission;
 use hrpd_project::peaks::Smoothing;
@@ -190,6 +191,9 @@ enum InView {
     All,
 }
 
+/// Of the curves and of the difference.
+type Heights = [Option<(f64, f64)>; 2];
+
 pub struct PatternPlot {
     main: Plot1D,
     lower: Plot1D,
@@ -216,6 +220,8 @@ pub struct PatternPlot {
     pub pattern: usize,
     /// Name and length of the pattern whose ranges are kept.
     framed: Option<(String, Axis, usize)>,
+    /// The range and the heights of the two axes as the program last made them fit.
+    fitted: Option<((f64, f64), Heights)>,
     x: (f64, f64),
     /// The ranges of both axes, and the most that was in view since they were chosen.
     best: Option<([(f64, f64); 2], InView)>,
@@ -273,6 +279,7 @@ impl PatternPlot {
             trial: None,
             pattern: 0,
             framed: None,
+            fitted: None,
             x: (0.0, 1.0),
             best: None,
             left_view: false,
@@ -374,21 +381,41 @@ impl PatternPlot {
             values.extend(&curves.calculated[window.clone()]);
             values.extend(&curves.background[window.clone()]);
         }
-        let mut differences = self.data.differences(self.scale)[window].to_vec();
-        if let Some((_, other)) = &self.other {
+        if let Some((_, other)) = &self.other
+            && let Some(curves) = &other.calculated
+        {
             let window = picture::window(&other.two_theta, self.x.0, self.x.1);
-            differences.extend(&other.differences(self.scale)[window.clone()]);
-            if let Some(curves) = &other.calculated {
-                values.extend(&curves.calculated[window]);
-            }
+            values.extend(&curves.calculated[window]);
         }
         let scaled: Vec<f64> = values.iter().map(|v| self.scale.apply(*v)).collect();
         if let Some((low, high)) = picture::span(&scaled) {
             self.main.set_graph_y_limits(low, high, YAxis::Left);
         }
+        self.fitted = Some((self.x, [self.heights(), None]));
+        self.fit_difference();
+    }
+
+    fn fit_difference(&mut self) {
+        let window = picture::window(&self.data.two_theta, self.x.0, self.x.1);
+        let mut differences = self.data.differences(self.scale)[window].to_vec();
+        if let Some((_, other)) = &self.other {
+            let window = picture::window(&other.two_theta, self.x.0, self.x.1);
+            differences.extend(&other.differences(self.scale)[window]);
+        }
         if let Some((low, high)) = picture::span(&differences) {
             let far = round_end(high.abs().max(low.abs()));
             self.lower.set_graph_y_limits(-far, far, YAxis::Left);
+        }
+        let above = self.fitted.and_then(|(_, [above, _])| above);
+        self.fitted = Some((self.x, [above, self.difference_heights()]));
+    }
+
+    /// Which of the two axes nobody has changed since they were made to fit.
+    fn untouched(&self) -> [bool; 2] {
+        let now = [self.heights(), self.difference_heights()];
+        match self.fitted {
+            Some((x, fitted)) if x == self.x => [0, 1].map(|axis| fitted[axis] == now[axis]),
+            _ => [false; 2],
         }
     }
 
@@ -593,6 +620,15 @@ impl PatternPlot {
             self.whole();
         } else if rescaled || laid || bare && self.data.calculated.is_some() {
             self.fit_height();
+        } else if shown.wanted.step.is_none() {
+            // A refinement leaves the heights of the model it began with far off. After a change
+            // by hand the calculated curve keeps its scale, to be compared.
+            let refined = matches!(shown.snapshot.origin, Origin::Refined { .. });
+            match self.untouched() {
+                [true, true] if refined => self.fit_height(),
+                [_, true] => self.fit_difference(),
+                _ => {}
+            }
         }
     }
 

@@ -51,6 +51,9 @@ pub struct Azint {
     /// The intensities are divided by the pixels in each bin, so they are not counts.
     pub normalized: bool,
     pub polarization_applied: Option<bool>,
+    pub solid_angle_applied: Option<bool>,
+    /// Whether the intensities are divided by the beam monitor, if there is one.
+    pub monitor_applied: Option<bool>,
     /// The word of the file, such as "x-ray" or "neutron".
     pub probe: Option<String>,
     /// Of this frame, such as the temperature of the sample. One that is no number is left out.
@@ -91,7 +94,8 @@ pub fn frames(path: &Path) -> Result<usize, PatternError> {
     opened(path, |file| Ok(Source::find(file)?.frames))
 }
 
-/// What the file at `path` has a value of for every frame; a text file or a single pattern: nothing.
+/// What the file at `path` has a value of for every frame; a text file or an I
+/// without frames: nothing.
 pub fn quantities(path: &Path) -> Result<Vec<Quantity>, PatternError> {
     if !hdf5(path)? {
         return Ok(Vec::new());
@@ -352,6 +356,8 @@ impl<'a> Source<'a> {
                 bin_width,
                 normalized: applied == Some(true) || divide.is_some(),
                 polarization_applied: self.flag("polarization_applied"),
+                solid_angle_applied: self.flag("solid_angle_applied"),
+                monitor_applied: self.monitor_applied(),
                 probe: self.probe(),
                 values: values.collect(),
                 notes,
@@ -362,7 +368,8 @@ impl<'a> Source<'a> {
     /// The numbers in the entry that are as many as the frames.
     fn along_frames(&self) -> Result<Vec<(Quantity, H5Dataset)>, String> {
         let mut found = Vec::new();
-        if self.frames > 1 {
+        let axes = self.intensity.shape().map_err(text)?;
+        if axes.len() > 1 {
             let entry = self.entry.as_ref().unwrap_or(&self.own);
             self.collect(entry, &entry.path, DEEPEST, &mut found)?;
         }
@@ -404,12 +411,16 @@ impl<'a> Source<'a> {
                 "the file does not have the intensities corrected for the solid angle".into(),
             );
         }
-        let monitor = self.nearest("NXmonitor").is_some();
-        if monitor && self.flag("monitor_applied") != Some(true) {
+        if self.monitor_applied() == Some(false) {
             notes.push(
                 "the file has a beam monitor, but the intensities are not divided by it".into(),
             );
         }
+    }
+
+    fn monitor_applied(&self) -> Option<bool> {
+        let applied = self.flag("monitor_applied") == Some(true);
+        self.nearest("NXmonitor").map(|_| applied)
     }
 
     /// From the monochromator alone: writers round the energy.

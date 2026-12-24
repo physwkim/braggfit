@@ -7,8 +7,8 @@ use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Site};
 use hrpd_project::bragg::{extracted, partition};
 use hrpd_project::net::net_moments;
 use hrpd_project::{
-    Author, Command, End, FileEnd, JobStatus, Kind, Method, Origin, Project, ProjectError, Reached,
-    Reply, Report, Snapshot, mirror, moments,
+    Author, Command, End, FileEnd, Job, JobStatus, Kind, Method, Origin, Project, ProjectError,
+    Reached, Reply, Report, Snapshot, mirror, moments,
     steps::{last_freed, lineage},
 };
 use serde::Serialize;
@@ -634,22 +634,26 @@ fn of_calculated(
     members.map(of).collect()
 }
 
-/// The curves at a step of a running refinement.
+/// The curves at a step of a running fit.
 pub fn curves_at(reached: &Reached) -> Result<Vec<Curves>, String> {
     let patterns = reached.calculated().map_err(|error| error.to_string())?;
     Ok(of_calculated(&reached.values.experiment, &patterns))
 }
 
-/// Whether job `id` is a refinement that is running.
-pub fn refines(project: &Project, id: u64) -> bool {
-    let last = project.last(Kind::Refinement);
-    last.is_some_and(|job| job.id() == id && job.running())
+/// The refinement or sequence that is running.
+fn fitting(project: &Project) -> Option<Arc<Job>> {
+    let fits = |job: &Arc<Job>| matches!(job.kind(), Kind::Refinement | Kind::Sequence);
+    project.job().filter(|job| fits(job) && job.running())
 }
 
-/// Where the refinement that is running now is.
+/// Whether job `id` is a refinement or a sequence that is running.
+pub fn refines(project: &Project, id: u64) -> bool {
+    fitting(project).is_some_and(|job| job.id() == id)
+}
+
+/// Where the refinement or sequence that is running now is.
 pub fn reached(project: &Project) -> Result<Reached, String> {
-    let job = project.last(Kind::Refinement).filter(|job| job.running());
-    let job = job.ok_or("no refinement is running")?;
+    let job = fitting(project).ok_or("no refinement is running")?;
     job.watch();
     job.reached().ok_or_else(|| {
         let id = job.id();

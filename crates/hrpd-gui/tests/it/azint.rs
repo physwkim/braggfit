@@ -100,4 +100,22 @@ fn a_new_refinement_one_frame_after_another_and_a_series_of_all() {
     screen.settle();
     screen.picture("azint-temperature");
     no_clash(&screen);
+
+    screen.click("Side by side");
+    screen.until("patterns", |s| s.sees("Combine"));
+    screen.settle();
+    let new = there.join("both.h5");
+    screen.pick(&new);
+    screen.click("Mean");
+    screen.click("Write data…");
+    screen.until("the file", |s| s.sees("mean of frames.h5 frame 1"));
+    screen.settle();
+    screen.picture("azint-combined");
+    let offered = screen.offered.lock().unwrap().clone().unwrap();
+    assert!(offered.ends_with("-combined.h5"), "{offered}");
+    let kept = hrpd_io::Loaded::read(&new, None).unwrap().azint.unwrap();
+    assert_eq!(kept.wavelength, Some(1.2));
+    let temperature = &kept.values[0];
+    assert_eq!(temperature.0.name, "sample/temperature");
+    assert_eq!(temperature.1, 290.25);
 }

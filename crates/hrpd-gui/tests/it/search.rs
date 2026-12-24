@@ -311,3 +311,81 @@ fn an_input_without_data_is_searched_in_the_window() {
         assert!(!screen.session().view().snapshot.has_data());
     }
 }
+
+#[test]
+fn every_kind_of_known_geometry_is_typed_and_searched_with() {
+    let mut screen = Screen::opened("", &example("search"), SIZES[0]);
+    screen.tool("Search for a structure");
+    screen.harness.run_steps(3);
+    screen.click("More about the search");
+    screen.harness.run_steps(20);
+    let choose = |screen: &mut Screen, list: &str, atom: &str| {
+        screen.reach(list);
+        screen.click(list);
+        screen.take(atom);
+        screen.harness.run_steps(3);
+    };
+    for button in [
+        "Add an angle",
+        "Add a torsion",
+        "Add a coordination number",
+        "Add bond valence sums",
+    ] {
+        screen.reach(button);
+        screen.click(button);
+        screen.harness.run_steps(3);
+    }
+    for (place, atom) in ["O1", "S", "O2"].into_iter().enumerate() {
+        choose(&mut screen, &format!("atom {} of angle 2", place + 1), atom);
+    }
+    for (place, atom) in ["O1", "S", "O2", "Pb"].into_iter().enumerate() {
+        choose(
+            &mut screen,
+            &format!("atom {} of torsion 3", place + 1),
+            atom,
+        );
+    }
+    choose(&mut screen, "atom of coordination 4", "Pb");
+    let table = folder("known").join("table.cif");
+    let text = "data_x\nloop_\n_valence_param_atom_1\n_valence_param_atom_1_valence\n\
+                _valence_param_atom_2\n_valence_param_atom_2_valence\n_valence_param_Ro\n\
+                _valence_param_B\nPb 2 O -2 2.1 0.37\nS 6 O -2 1.6 0.37\n";
+    std::fs::write(&table, text).unwrap();
+    for (field, text) in [
+        ("degrees of angle 2", "109.5"),
+        ("degrees of torsion 3", "-60"),
+        ("neighbours of coordination 4", "O1 O2 O3 O4"),
+        ("charges of valences 5", "Pb=2, S=6, O=-2"),
+        ("torsions of the search", "0"),
+        ("angles of the search", "2"),
+        ("first temperature of the search", "0.3"),
+        ("runs of the search", "1"),
+        ("moves of the search", "2"),
+        ("temperatures of the search", "2"),
+    ] {
+        screen.reach(field);
+        screen.typed(field, text);
+    }
+    screen.reach("Choose a table…");
+    screen.pick(&table);
+    screen.click("Choose a table…");
+    screen.until("table", |s| s.sees("table.cif"));
+    screen.click("No table");
+    screen.settle();
+    assert!(!screen.sees("table.cif"));
+    screen.pick(&table);
+    screen.click("Choose a table…");
+    screen.until("table", |s| s.sees("table.cif"));
+    pictures(&mut screen, "search-known");
+    screen.reach("Start the search");
+    screen.click("Start the search");
+    screen.until("search", |s| {
+        s.session()
+            .view()
+            .search
+            .as_ref()
+            .is_some_and(|job| job.end.is_some())
+    });
+    let job = screen.session().view().search.clone().unwrap();
+    assert!(matches!(job.end, Some(End::Search { .. })), "{:?}", job.end);
+}

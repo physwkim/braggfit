@@ -34,6 +34,8 @@ pub struct Screen {
     pub harness: Harness<'static, App>,
     /// Given in turn to whoever asks for files.
     pub picks: Arc<Mutex<Vec<Vec<PathBuf>>>>,
+    /// The name for a new file that the last question came with.
+    pub offered: Arc<Mutex<Option<String>>>,
 }
 
 impl Screen {
@@ -51,9 +53,11 @@ impl Screen {
             None => folder(name),
         };
         let picks = Arc::new(Mutex::new(Vec::<Vec<PathBuf>>::new()));
+        let offered = Arc::new(Mutex::new(None));
         let chooser = {
-            let picks = Arc::clone(&picks);
-            Box::new(move |_| {
+            let (picks, offered) = (Arc::clone(&picks), Arc::clone(&offered));
+            Box::new(move |question: hrpd_gui::files::Question| {
+                *offered.lock().unwrap() = question.new;
                 let mut picks = picks.lock().unwrap();
                 let paths = match picks.is_empty() {
                     true => Vec::new(),
@@ -80,7 +84,11 @@ impl Screen {
                 App::new(cc, input, home, reader, chooser, settings).unwrap()
             });
         harness.step();
-        Self { harness, picks }
+        Self {
+            harness,
+            picks,
+            offered,
+        }
     }
 
     pub fn session(&self) -> &Session {
