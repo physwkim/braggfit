@@ -2,6 +2,7 @@
 //! Cryst. 27 (1994) 892.
 
 use std::f64::consts::{LN_2, PI};
+use std::ops::Range;
 use std::sync::OnceLock;
 
 use fearless_simd::{Level, dispatch, f64x4, prelude::*};
@@ -18,8 +19,12 @@ const MOST: usize = 96;
 const LONG: f64 = 4.0;
 /// Few nodes do for an arc shorter than this many FWHM.
 const SHORT: f64 = 0.2;
-/// They also do for the Lorentzian tail at this many lengths of the arc from it.
+/// The series of the tail converges fast at this many lengths of the arc from it.
 const DISTANT: f64 = 8.0;
+/// Terms of that series, enough where it begins: there a term is at most a tenth of the one before.
+const TERMS: usize = 16;
+/// What the series leaves out, relative to its first term.
+const LEFT_OUT: f64 = 1.0e-14;
 const LANES: usize = 4;
 
 /// Value, and slopes by position, by Bragg angle, S/L, H/L, FWHM and η. That by the angle is at
@@ -38,12 +43,56 @@ struct Nodes {
 
 pub(crate) struct Axial {
     nodes: Nodes,
-    /// For points at least `clear` from `ends`.
-    few: Option<Nodes>,
     ends: [f64; 2],
+    /// Beyond this distance from `ends` the peak is its [`Tail`].
     clear: f64,
     fwhm: f64,
     eta: f64,
+}
+
+/// A peak far from its arc: for each number of a [`Row`] the factors of (x − `middle`)⁻², ⁻³, ….
+pub(crate) struct Tail {
+    middle: f64,
+    /// How far from the middle the poles of the nodes lie.
+    radius: f64,
+    terms: [[f64; TERMS]; 7],
+}
+
+impl Tail {
+    /// The numbers of a [`Row`] that are `wanted`, each at all points, which lie on one side of
+    /// [`Axial::near`].
+    pub fn at<const M: usize>(&self, x: &[f64], wanted: [bool; 7], columns: &mut [[f64; M]]) {
+        dispatch!(Level::new(), _simd => self.at_with(x, wanted, columns));
+    }
+
+    #[inline(always)]
+    fn at_with<const M: usize>(&self, x: &[f64], wanted: [bool; 7], columns: &mut [[f64; M]]) {
+        let [Some(first), Some(last)] = [x.first(), x.last()] else {
+            return;
+        };
+        let nearest = (first - self.middle).abs().min((last - self.middle).abs());
+        // The slope by the position begins one term later.
+        let terms = 1.0 + (LEFT_OUT.ln() / (self.radius / nearest).ln()).ceil();
+        let terms = (terms as usize).clamp(2, TERMS);
+        let mut inverse = [0.0; M];
+        let inverse = &mut inverse[..x.len()];
+        for (inverse, x) in inverse.iter_mut().zip(x) {
+            *inverse = 1.0 / (x - self.middle);
+        }
+        let all = self.terms.iter().zip(columns).zip(wanted);
+        for ((factors, column), _) in all.filter(|(_, wanted)| *wanted) {
+            let column = &mut column[..x.len()];
+            column.fill(factors[terms - 1]);
+            for factor in factors[..terms - 1].iter().rev() {
+                for (sum, inverse) in column.iter_mut().zip(&*inverse) {
+                    *sum = *sum * inverse + factor;
+                }
+            }
+            for (sum, inverse) in column.iter_mut().zip(&*inverse) {
+                *sum *= inverse * inverse;
+            }
+        }
+    }
 }
 
 /// Nodes on (0, 1) with weights that sum to 1.
@@ -193,21 +242,69 @@ impl Axial {
         };
         let total = heights[0] + heights[1];
         let long = span > SHORT * fwhm;
-        let (nodes, few) = if total == 0.0 {
-            (Nodes::single(position), None)
+        let nodes = if total == 0.0 {
+            Nodes::single(position)
         } else if long {
-            let n = if span > LONG * fwhm { MOST } else { MANY };
-            (arc(n), Some(arc(FEW)))
+            arc(if span > LONG * fwhm { MOST } else { MANY })
         } else {
-            (arc(FEW), None)
+            arc(FEW)
         };
         Self {
             nodes,
-            few,
             ends: [angle.min(end) + shift, angle.max(end) + shift],
             clear: (DISTANT * span).max(GAUSSIAN_REACH * fwhm),
             fwhm,
             eta,
+        }
+    }
+
+    /// The points, given in rising order, that the [`Tail`] does not reach.
+    pub fn near(&self, x: &[f64]) -> Range<usize> {
+        let [low, high] = self.ends;
+        let first = x.partition_point(|x| *x < low - self.clear);
+        first..x.partition_point(|x| *x <= high + self.clear).max(first)
+    }
+
+    /// Only the Lorentzian is left there. That of a node at a is Im 1/(x − a − iΓ/2)/π, whose
+    /// series in 1/(x − c) around the middle c of the arc sums the nodes once for all points.
+    pub fn tail(&self) -> Tail {
+        let [low, high] = self.ends;
+        let middle = 0.5 * (low + high);
+        let half = 0.5 * self.fwhm;
+        let mut sums = [[0.0; 6]; TERMS];
+        let nodes = &self.nodes;
+        for k in 0..nodes.len() {
+            let away = nodes.at[k] - middle;
+            let (share, moved) = (nodes.share[k], nodes.moved[k]);
+            let [by_angle, by_s, by_h] = nodes.share_by.each_ref().map(|by| by[k]);
+            // The power n − 1 of a − c + iΓ/2.
+            let (mut re, mut im) = (1.0, 0.0);
+            for (sums, n) in sums.iter_mut().zip(1..) {
+                let n = f64::from(n);
+                let (next_re, next_im) = (re * away - im * half, re * half + im * away);
+                let by_place = n * im;
+                let parts = [
+                    share * next_im,
+                    share * by_place,
+                    by_angle * next_im + moved * by_place,
+                    by_s * next_im,
+                    by_h * next_im,
+                    share * 0.5 * n * re,
+                ];
+                sums.iter_mut()
+                    .zip(parts)
+                    .for_each(|(sum, part)| *sum += part);
+                (re, im) = (next_re, next_im);
+            }
+        }
+        let terms = std::array::from_fn(|i| match i {
+            6 => sums.map(|sums| sums[0] / PI),
+            _ => sums.map(|sums| self.eta * sums[i] / PI),
+        });
+        Tail {
+            middle,
+            radius: half.hypot(0.5 * (high - low)),
+            terms,
         }
     }
 
@@ -222,10 +319,7 @@ impl Axial {
             let lanes = std::array::from_fn(|i| chunk[i.min(chunk.len() - 1)]);
             let least = |x: &f64| (self.ends[0] - x).max(x - self.ends[1]);
             let distance = lanes.iter().map(least).fold(f64::INFINITY, f64::min);
-            let nodes = (self.few.as_ref())
-                .filter(|_| distance > self.clear)
-                .unwrap_or(&self.nodes);
-            let mut sums = self.lorentzian(simd, nodes, &lanes);
+            let mut sums = self.lorentzian(simd, &lanes);
             if distance < GAUSSIAN_REACH * self.fwhm {
                 for (sums, x) in sums.iter_mut().zip(&lanes) {
                     self.add_gaussian(*x, sums);
@@ -238,7 +332,8 @@ impl Axial {
 
     /// Without fused operations, so that every instruction set gives the same bits.
     #[inline(always)]
-    fn lorentzian<S: Simd>(&self, simd: S, nodes: &Nodes, x: &[f64; LANES]) -> [Row; LANES] {
+    fn lorentzian<S: Simd>(&self, simd: S, x: &[f64; LANES]) -> [Row; LANES] {
+        let nodes = &self.nodes;
         let inverse = 1.0 / self.fwhm;
         let height = 2.0 * inverse / PI;
         let n = nodes.len();
@@ -333,6 +428,16 @@ mod tests {
         let bits = |level: Level| -> Vec<[u64; 7]> {
             let rows = dispatch!(level, simd => axial.at_with(simd, &x));
             rows.iter().map(|row| row.map(f64::to_bits)).collect()
+        };
+        let known = bits(levels[0].unwrap());
+        assert!((levels.into_iter().flatten()).all(|level| bits(level) == known));
+
+        let (tail, x) = (axial.tail(), &x[1700..1900]);
+        assert!(axial.near(x).is_empty());
+        let bits = |level: Level| {
+            let mut columns = [[0.0; 200]; 7];
+            dispatch!(level, _simd => tail.at_with(x, [true; 7], &mut columns));
+            columns.map(|column| column.map(f64::to_bits))
         };
         let known = bits(levels[0].unwrap());
         assert!((levels.into_iter().flatten()).all(|level| bits(level) == known));
@@ -593,17 +698,81 @@ mod tests {
         }
     }
 
+    /// Every number, over the largest it has anywhere, at narrow and broad, symmetric and
+    /// asymmetric, nearly Gaussian and wholly Lorentzian peaks, up to both ends of a pattern.
     #[test]
-    fn few_nodes_do_far_from_the_arc() {
+    fn the_tail_is_the_sum_over_the_arc() {
+        let x: Vec<f64> = (1..18000).map(|i| 0.01 * f64::from(i)).collect();
+        let mut tested = 0;
+        for heights in [
+            [0.0; 2],
+            [0.0011; 2],
+            [0.03, 0.03],
+            [0.05, 0.001],
+            [0.0, 0.05],
+        ] {
+            for angle in [0.5, 3.0, 40.0, 90.0, 140.0, 179.0] {
+                for fwhm in [0.004, 0.06, 0.8, 5.0] {
+                    for eta in [0.01, 0.5, 1.0] {
+                        let arc = [angle, end(angle, heights)];
+                        let axial = Axial::new(angle + 0.02, arc, heights, fwhm, eta);
+                        let (near, tail) = (axial.near(&x), axial.tail());
+                        let exact = axial.at(&x);
+                        let fine: Vec<f64> = (-200..=200)
+                            .map(|i| angle + 0.02 + 0.01 * fwhm * f64::from(i))
+                            .collect();
+                        let rows = axial.at(&fine).into_iter().chain(exact.iter().copied());
+                        let mut largest = rows.fold([0.0_f64; 7], |most, row| {
+                            std::array::from_fn(|i| most[i].max(row[i].abs()))
+                        });
+                        // As in the first test: they vanish at 90°.
+                        let rounding = 1.0e-2 * largest[0] / (heights[0] + heights[1]).max(1.0e-3);
+                        for slope in &mut largest[3..5] {
+                            *slope = slope.max(rounding);
+                        }
+                        for part in [0..near.start, near.end..x.len()] {
+                            let parts = x[part.clone()].chunks(256);
+                            for (x, exact) in parts.zip(exact[part].chunks(256)) {
+                                let mut columns = [[0.0; 256]; 7];
+                                tail.at(x, [true; 7], &mut columns);
+                                for (i, exact) in exact.iter().enumerate() {
+                                    for (k, column) in columns.iter().enumerate() {
+                                        let off = (column[i] - exact[k]).abs();
+                                        assert!(
+                                            off <= 1.0e-12 * largest[k],
+                                            "{angle}° {heights:?} {fwhm} {eta}, {k} at {}: \
+                                             {off:e} of {:e}",
+                                            x[i],
+                                            largest[k]
+                                        );
+                                    }
+                                    let off = (columns[0][i] / exact[0] - 1.0).abs();
+                                    assert!(off < 1.0e-12, "{angle}° {heights:?} {fwhm}: {off:e}");
+                                    tested += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(tested > 1_000_000);
+    }
+
+    #[test]
+    fn the_tail_is_that_of_the_arc_in_full() {
         for heights in [[0.02495, 0.03168], [0.05, 0.0], [0.03, 0.03]] {
             for position in [0.3, 1.972, 3.2, 4.0, 40.0, 178.0] {
                 let end = end(position, heights);
                 let span = (end - position).abs();
-                let x = [-9.0, 9.0, 40.0].map(|far| position + far * span);
-                let rows = Axial::new(position, [position, end], heights, span, 1.0).at(&x);
-                let full = in_full(&x, [position; 2], heights, span, 1.0);
-                for (full, row) in full.iter().zip(&rows) {
-                    let off = (row[0] / full - 1.0).abs();
+                let axial = Axial::new(position, [position, end], heights, span, 1.0);
+                for far in [-9.5, 9.5, 40.0] {
+                    let x = [position + far * span];
+                    assert!(axial.near(&x).is_empty());
+                    let mut columns = [[0.0]; 7];
+                    axial.tail().at(&x, [true; 7], &mut columns);
+                    let full = in_full(&x, [position; 2], heights, span, 1.0);
+                    let off = (columns[0][0] / full[0] - 1.0).abs();
                     assert!(off < 1.0e-8, "{position}° {heights:?}: {off:e}");
                 }
             }

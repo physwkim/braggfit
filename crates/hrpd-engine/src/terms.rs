@@ -2221,23 +2221,36 @@ impl PseudoVoigt {
             };
             samples.begin(&drawn);
             let axial = Axial::new(position, [angle, end], heights, fwhm, eta);
-            for x in x.chunks(BLOCK) {
-                let points = x.iter().zip(axial.at(x)).map(|(x, point)| {
-                    let mut all = [0.0; 9];
-                    all[..7].copy_from_slice(&point);
-                    if N == 8 {
-                        let z = (x - position) / fwhm;
-                        let [factor, by_z, by_a, by_b] = asymmetry_factor(z, a, b);
-                        all.iter_mut().for_each(|slope| *slope *= factor);
-                        all[1] -= point[0] * by_z / fwhm;
-                        all[5] -= point[0] * by_z * z / fwhm;
-                        all[7] = point[0] * by_a;
-                        all[8] = point[0] * by_b;
+            let used = samples.wanted();
+            let wanted = std::array::from_fn(|i| i == 0 || used[i - 1]);
+            let mut columns = [[0.0; BLOCK]; 9];
+            let near = axial.near(x);
+            let tail = axial.tail();
+            for part in [0..near.start, near.clone(), near.end..x.len()] {
+                let is_near = part == near;
+                for x in x[part].chunks(BLOCK) {
+                    match is_near {
+                        true => {
+                            for (i, point) in axial.at(x).iter().enumerate() {
+                                (columns.iter_mut().zip(point)).for_each(|(all, v)| all[i] = *v);
+                            }
+                        }
+                        false => tail.at(x, wanted, &mut columns),
                     }
-                    all
-                });
-                let points: Vec<[f64; 9]> = points.collect();
-                samples.extend(&points);
+                    if N == 8 {
+                        for (i, x) in x.iter().enumerate() {
+                            let z = (x - position) / fwhm;
+                            let [factor, by_z, by_a, by_b] = asymmetry_factor(z, a, b);
+                            let value = columns[0][i];
+                            (columns[..7].iter_mut()).for_each(|all| all[i] *= factor);
+                            columns[1][i] -= value * by_z / fwhm;
+                            columns[5][i] -= value * by_z * z / fwhm;
+                            columns[7][i] = value * by_a;
+                            columns[8][i] = value * by_b;
+                        }
+                    }
+                    samples.extend_columns(x.len(), &columns);
+                }
             }
             Ok(drawn)
         })?;
