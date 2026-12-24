@@ -627,7 +627,8 @@ the domains, the first being the rest; `hklf5` brings the domains itself, and Fu
 (`dim 3` on its second line) with `format = "fullprof"` the phases, in the order of the project, and their domains.
 `white` is FullProf's file of a crystal in a white beam (Laue or time of flight): each reflection has its own wavelength,
 which its extinction follows, and the number of its scale becomes the domain. Its equivalents are not averaged, and it is
-refused for electrons and for X-rays with f′ and f″ from the table.
+refused for electrons and for X-rays with f′ and f″ from the table. It holds one phase: with several, each has its own
+`[[pattern]]` and list, as the import of a PCR file writes it.
 Equivalent reflections stay apart in the refinement; `hrpd reflections` writes their means.
 `extinction` can then also be `model = "anisotropic"`, with `<phase>/extinction11` to `extinction23`. Beside patterns, a
 phase's extinction acts on the lists only, its widths, strain, size and line shifts on the patterns only, and its texture
