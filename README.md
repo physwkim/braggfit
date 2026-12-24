@@ -18,7 +18,7 @@ $hrpd peaks    data.toml --table peaks.txt   # places, widths and heights of the
 $hrpd index    data.toml   # the cells that explain those places
 $hrpd propagation cold.toml   # the propagation vector of the peaks that no phase explains
 $hrpd cell     "3.988 3.988 3.988 60 60 60"   # the usual cells of a lattice, from any of its cells
-$hrpd axes     solved.h5 phase "1 0 1; 0 1 0; -1 0 0" --save turned.h5   # a phase on other axes of its lattice
+$hrpd axes     lab6.h5 LaB6 "1 0 1; 0 1 0; -1 0 0" --save turned.h5   # a phase on other axes of its lattice
 $hrpd search   examples/search.toml --save solved.h5   # positions of the atoms from the intensities
 $hrpd rietveld solved.h5 --stages examples/search-stages.toml   # and their refinement
 scripts/validate-nist-660c.sh   # certified lattice parameter on all 20 specimens

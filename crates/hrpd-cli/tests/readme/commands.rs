@@ -49,6 +49,10 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("hrpd calculator symmetry \"P n m a\"", &[]),
     (
+        "hrpd axes project.json phase \"1 0 1; 0 1 0; -1 0 0\" --save new.json",
+        &[("project.json phase", "pbso4.h5 PbSO4")],
+    ),
+    (
         "hrpd cell \"a b c α β γ\"",
         &[("a b c α β γ", "4 5 6 90 100 90")],
     ),
@@ -65,6 +69,10 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("hrpd geometry lab6.h5 --reach 2.5", &[]),
     ("hrpd magnetic-group \"Pn'ma'\" --point \"0.5 0 0\"", &[]),
+    (
+        "hrpd magnetic-group \"P_c4/mcc\" --in project.hrpd --phase name --wave 0,0,0.5",
+        &[("project.hrpd --phase name", "lab6.h5 --phase LaB6")],
+    ),
     (
         "hrpd polyhedra pbso4.h5 --centre S --corners O --reach 2.2",
         &[],
@@ -128,7 +136,7 @@ const NOT_RUN: [&str; 2] = [
 /// A crate, no command.
 const CRATES: [&str; 1] = ["hrpd-project"];
 
-const VALENCES: &str = "data_made\nloop_\n_valence_param_atom_1\n_valence_param_atom_1_valence\n\
+pub const VALENCES: &str = "data_made\nloop_\n_valence_param_atom_1\n_valence_param_atom_1_valence\n\
                         _valence_param_atom_2\n_valence_param_atom_2_valence\n_valence_param_Ro\n\
                         _valence_param_B\n_valence_param_ref_id\nPb 2 O -2 2.0 0.4 made\nS 6 O -2 1.6 0.4 made\n";
 const CFL: &str = "Title made up\nCell 5 6 7 90 95 90\nSpgr P 21/c\nAtom Zn Zn 0.1 0.2 0.3 0.5 1.0\n\
@@ -186,6 +194,10 @@ const OPTIONS: &[(&str, &str)] = &[
     ),
     ("--map observed --out lab6.mem", "hrpd density lab6.h5 @"),
     ("--orders 2", "hrpd propagation cold.toml @"),
+    (
+        "--origin \"0 0 0.25\"",
+        "hrpd axes pbso4.h5 PbSO4 \"1 0 0; 0 1 0; 0 0 1\" --save moved.h5 @",
+    ),
     ("--out lab6.edma", "hrpd reflections lab6.h5 @"),
     ("--out lab6.inflip", "hrpd reflections lab6.h5 @"),
     ("--out lab6.prf", "hrpd density lab6.h5 @"),
@@ -310,7 +322,6 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
          [instrument]\nwavelength = 1.54\npolarization = 0.5\n[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n",
     );
     write("settings.toml", SEARCH.split_once("[search]\n").unwrap().1);
-    write("bvparm.cif", VALENCES);
     write("one.cfl", CFL);
     let (_, data) = readme
         .blocks
@@ -486,6 +497,7 @@ fn options_of_the_prose_run() {
         help +=
             &String::from_utf8(shell(&folder, &format!("hrpd {command} --help")).stdout).unwrap();
     }
+    help += &String::from_utf8(shell(&folder, "hrpd-pcr convert --help").stdout).unwrap();
     let known: BTreeSet<&str> =
         (help.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')).collect();
     let unknown: Vec<_> = names

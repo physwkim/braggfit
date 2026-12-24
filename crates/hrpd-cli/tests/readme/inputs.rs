@@ -157,6 +157,21 @@ const BLOCKS: &[Entry] = &[
         &[],
         "[[phase]]\nname = \"PbSO4\"\ncif = \"PbSO4.cif\"\n@",
     ),
+    (
+        "[instrument.shape.instrument]",
+        &[
+            ("[instrument", "# [instrument"),
+            ("name = \"thompson", "# name = \"thompson"),
+            ("left ", "# left "),
+            ("right ", "# right "),
+        ],
+        INSTRUMENT,
+    ),
+    (
+        "[instrument.shape.instrument]",
+        &[("shape = {", "# shape = {")],
+        "@",
+    ),
     ("[instrument.time_of_flight]", &[], "@"),
     ("[instrument.energy_dispersive]", &[], "@"),
     (
@@ -167,7 +182,7 @@ const BLOCKS: &[Entry] = &[
     ("file = \"unknown.xy\"", &[], "@"),
     (
         "[search]",
-        &[],
+        &[(r#""C1", "C2", "C3", "C4""#, r#""Pb", "O1", "S", "O2""#)],
         "[[phase]]\nname = \"A\"\ncif = \"alone.cif\"\n[[body]]\nname = \"so4\"\n\
          atoms = [\"S\", \"O1\", \"O2\", \"O3\"]\ncentre = \"S\"\n\
          z_matrix = [{}, { distance = 1.5 }, { distance = 1.5, angle = 109, to = [0] }, \
@@ -401,6 +416,11 @@ const PIECES: &[Entry] = &[
     ("distances = [1.6]", &[], BACKGROUND),
     ("filter = 400", &[], BACKGROUND),
     (
+        "peaks = [{ position = 40, area = 500, fwhm = 8, eta = 0.5 }]",
+        &[],
+        BACKGROUND,
+    ),
+    (
         "own_line_widths = [2]",
         &[],
         "[[instrument.line]]\nwavelength = 1.2\nweight = 1\n[[instrument.line]]\nwavelength = 1.21\nweight = 0.5\n[[phase]]\n@",
@@ -628,6 +648,11 @@ const PIECES: &[Entry] = &[
         FLIGHT,
     ),
     ("profile = true", &[], "[search]\n@"),
+    (
+        "weights = { valences = 0.5 }",
+        &[],
+        "[search]\noptions = { @ }",
+    ),
 ];
 
 fn atoms(rows: &[&str]) -> String {
@@ -723,6 +748,7 @@ pub fn fill(folder: &Path) {
         "P m -3 m",
         &["Li1 Li 0 0 0 1 0.01", "Gd1 Gd 0.5 0.5 0.5 1 0.01"],
     );
+    write("bvparm.cif", commands::VALENCES);
     let factors = r#"{ "Mn3+": {
         "j0": [0.4, 15.0, 0.3, 10.0, 0.3, 5.0, 0.0],
         "j2": [2.0, 15.0, 2.0, 8.0, 1.0, 3.0, 0.01],
