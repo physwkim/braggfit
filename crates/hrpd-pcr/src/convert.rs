@@ -45,8 +45,7 @@ use crate::model::{
 };
 use crate::text::{At, Issue, Number};
 use anisotropy::{Axis, Crystal, anisotropy};
-use background::{Series, Term};
-use links::{Links, Unit};
+use links::{Links, Move, Unit};
 use magnetic::{element, is_magnetic, is_nuclear, magnetic, satellites};
 use objects::Shell;
 use restraints::{restraints, restraints_of_moments};
@@ -1533,8 +1532,9 @@ fn background(
         row[i] = 1.0;
         row
     };
-    let moves = moves(coefficients.iter().copied().enumerate(), unit, links);
-    let series = given.series(moves, origin, half, data.scan, range);
+    let mut moves = moves(coefficients.iter().copied().enumerate(), unit, links);
+    let rates: Vec<Vec<f64>> = moves.iter().map(|m| m.rates.clone()).collect();
+    let series = given.series(&rates, origin, half, data.scan, range);
     if series.deviation > 0.0 {
         let reason = format!(
             "fitted with {} Chebyshev terms, off by up to {:.3}",
@@ -1544,7 +1544,11 @@ fn background(
         log.note(line, "background", reason);
     }
     *terms = series.coefficients.len();
-    set_series(&series, |i| format!("pattern/background/{i}"), links);
+    for (one, rates) in moves.iter_mut().zip(series.moves) {
+        one.rates = rates;
+    }
+    let name = |i| format!("pattern/background/{i}");
+    links.curve(series.coefficients, moves, name);
     keys
 }
 
@@ -1554,36 +1558,29 @@ fn moves(
     params: impl IntoIterator<Item = (usize, Param)>,
     effect: impl Fn(usize) -> Vec<f64>,
     links: &mut Links,
-) -> Vec<Vec<f64>> {
-    let mut moves: BTreeMap<(u32, usize), Vec<f64>> = BTreeMap::new();
+) -> Vec<Move> {
+    let mut moves: BTreeMap<(u32, usize), Move> = BTreeMap::new();
     for (i, param) in params {
-        if !links.refines_smooth(param) {
+        if !links.refines(param) || param.item.multiplier() == 0.0 {
             continue;
         }
         let number = param.item.parameter();
         let effect = effect(i);
         let own = if number == 0 { i } else { 0 };
-        let row = moves.entry((number, own));
-        let row = row.or_insert_with(|| vec![0.0; effect.len()]);
-        for (sum, one) in row.iter_mut().zip(effect) {
+        let entry = moves.entry((number, own)).or_insert_with(|| Move {
+            param,
+            rates: vec![0.0; effect.len()],
+        });
+        for (sum, one) in entry.rates.iter_mut().zip(effect) {
             *sum += param.item.multiplier() * one;
         }
     }
     moves.into_values().collect()
 }
 
-fn set_series(series: &Series, name: impl Fn(usize) -> String, links: &mut Links) {
-    for (i, (value, term)) in series.coefficients.iter().zip(series.terms()).enumerate() {
-        links.set(name(i), *value);
-        match term {
-            Term::Fixed => {}
-            Term::Free => links.free(name(i), *value),
-            Term::Tied(tie) => {
-                let terms = tie.terms.into_iter().map(|(f, i)| (f, name(i)));
-                links.follow(name(i), terms.collect(), tie.constant);
-            }
-        }
-    }
+/// Whether it is the same value of the control file, not only an equal one.
+fn is_one(a: &Param, b: &Param) -> bool {
+    a.line == b.line && a == b
 }
 
 /// A corner of the background: `height` and, by its `share`, the height of the `next` point.
@@ -1690,27 +1687,31 @@ fn through_points(
     for (i, knot) in knots.into_iter().enumerate() {
         let name = format!("pattern/background/point{}", i + 1);
         let of = |param: Param| param.item.value.get();
-        let (own, next) = (1.0 - knot.share, knot.share);
+        let (mut own, next) = (1.0 - knot.share, knot.share);
         let value = own * of(knot.height) + next * of(knot.next);
         links.set(&name, value);
         list.push(format!("[{:?}, {value:?}]", knot.at));
-        let (param, unit) = if next == 0.0 {
+        let mut parts = Vec::new();
+        let first = if next == 0.0 {
             (knot.height, Unit::scale(1.0))
-        } else if links.refines(knot.height) {
-            let number = knot.height.item.parameter();
-            let bearers = points.iter().filter(|p| p.value.item.parameter() == number);
-            if links.refines(knot.next) && number != 0 && bearers.count() > 1 {
-                let reason = "a point out of order shares its number with another; it stays fixed";
-                log.drop(knot.height.line, "background", reason);
-                continue;
+        } else {
+            let (a, b) = (knot.height.item, knot.next.item);
+            let is_same = a.parameter() == b.parameter() && a.parameter() != 0;
+            if is_same && links.refines(knot.height) && a.multiplier() != 0.0 {
+                own += next * b.multiplier() / a.multiplier();
+            } else {
+                let unit = Unit::meeting(next, of(knot.next), value);
+                parts.push((knot.next, unit));
             }
             (knot.height, Unit::meeting(own, of(knot.height), value))
-        } else {
-            (knot.next, Unit::meeting(next, of(knot.next), value))
         };
-        match heights.last_mut() {
-            Some((last, names)) if *last == param => names.push((name, unit)),
-            _ => heights.push((param, vec![(name, unit)])),
+        parts.push(first);
+        for (param, unit) in parts {
+            let named = (name.clone(), unit);
+            match heights.iter_mut().find(|(other, _)| is_one(other, &param)) {
+                Some((_, names)) => names.push(named),
+                None => heights.push((param, vec![named])),
+            }
         }
     }
     for (height, names) in heights {
@@ -1745,31 +1746,25 @@ fn through_corners(
     let mut effects: Vec<(Param, Vec<f64>)> = Vec::new();
     for (point, shares) in points.iter().zip(&shares) {
         match effects.last_mut() {
-            Some((param, sum)) if *param == point.height => {
+            Some((param, sum)) if is_one(param, &point.height) => {
                 sum.iter_mut().zip(shares).for_each(|(sum, s)| *sum += s);
             }
             _ => effects.push((point.height, shares.clone())),
         }
     }
     let params = effects.iter().map(|(param, _)| *param).enumerate();
-    let series = Series {
-        coefficients: (0..at.len()).map(height).collect(),
-        deviation: 0.0,
-        moves: moves(params, |i| effects[i].1.clone(), links),
-    };
+    let moves = moves(params, |i| effects[i].1.clone(), links);
+    let coefficients: Vec<f64> = (0..at.len()).map(height).collect();
     let reason = format!(
         "the spline of the program, whose points are not in order or begin above the data, as \
          straight lines between {} points",
         at.len()
     );
     log.note(line, "background", reason);
-    set_series(
-        &series,
-        |i| format!("pattern/background/point{}", i + 1),
-        links,
-    );
-    let list = at.iter().zip(&series.coefficients);
+    let list = at.iter().zip(&coefficients);
     let list: Vec<String> = list.map(|(x, y)| format!("[{x:?}, {y:?}]")).collect();
+    let name = |i| format!("pattern/background/point{}", i + 1);
+    links.curve(coefficients, moves, name);
     format!(
         "points = [{}]\ninterpolation = \"linear\"\n",
         list.join(", ")

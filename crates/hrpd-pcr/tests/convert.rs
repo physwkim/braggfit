@@ -514,6 +514,11 @@ fn a_point_of_the_background_behind_the_one_before_it_makes_a_step() {
     near(p.value(&name(5)), 75.0);
     assert!(p.is_free(&name(4)));
 
+    let tied = with_point(last, "       30.0000        50.0000        181.00");
+    let (master, factor) = tied.tie(&name(4));
+    assert_eq!(master, name(2));
+    near(factor, 40.0 / 70.0);
+
     let twice = with_point(last, "       60.0000        50.0000          0.00");
     assert_eq!(twice.points()[3], 60.0);
     near(twice.value(&name(4)), 50.0);
@@ -893,6 +898,31 @@ fn a_fixed_term_of_the_background_stays_fixed() {
     let change = |x| moved(&p, 5.0, x) - p.background(x);
     let ratio = change(100.0) / change(30.0);
     assert!((ratio - 200f64.to_radians().cos() / 60f64.to_radians().cos()).abs() < 1.0e-2);
+}
+
+#[test]
+fn a_term_of_the_background_follows_what_else_has_its_number() {
+    let rows = |codes: &str| format!("  50.0 -20.0  8.0 0.0 0.0 0.0\n  {codes}\n");
+    let p = background("0", &rows("20.5 0.0 0.0 0.0 0.0 0.0"));
+    let (master, factor) = p.tie("pattern/background/0");
+    assert_eq!(master, "pattern/zero");
+    near(factor, 0.5);
+
+    // The second coefficient moves the first two terms, so that one of three values follows.
+    let p = background("0", &rows("20.5 171.0 0.0 0.0 0.0 0.0"));
+    assert!(p.is_free("pattern/background/0") && p.is_free("pattern/background/1"));
+    let [start, slope] = ["0", "1"].map(|i| p.value(&format!("pattern/background/{i}")));
+    let zero = |start: f64, slope: f64| {
+        let at = [
+            ("pattern/background/0", start),
+            ("pattern/background/1", slope),
+        ];
+        tied(&p, "pattern/zero", &at)
+    };
+    near(zero(start, slope), 0.012);
+    near(zero(start + 0.5, slope), 1.012);
+    // Over 20 to 100 degrees the coefficient makes 0.2 of the first for 0.8 of the second.
+    near(zero(start + 0.2, slope + 0.8), 0.012);
 }
 
 #[test]

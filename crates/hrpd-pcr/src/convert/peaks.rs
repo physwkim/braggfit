@@ -612,6 +612,7 @@ fn difference(name: String, pair: [Param; 2], links: &mut Links, log: &mut Log) 
         let gain = VARIANCE * (b.multiplier() / a.multiplier() - 1.0);
         links.refine(name, first, of(first, gain), log);
     } else {
-        links.refine_alone(name, second, wider, log);
+        links.refine(&name, first, of(first, -VARIANCE), log);
+        links.refine(name, second, of(second, VARIANCE), log);
     }
 }

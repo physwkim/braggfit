@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use super::Log;
+use super::background::{Series, Term};
 use crate::model::{Constraint, Limit, Param};
 use crate::text::At;
 
@@ -39,6 +40,20 @@ impl Link {
             Some(n) => master.power == Some(n) && (a - b).abs() <= 1.0e-6 * a.abs().max(b.abs()),
             None => false,
         }
+    }
+
+    /// The state of a power, by a value with the same number that is a multiple of the program's.
+    fn by_line(&self, master: &Link) -> Option<String> {
+        let n = self.power.filter(|n| *n > 1)?;
+        if master.power != Some(1) || master.gain == 0.0 {
+            return None;
+        }
+        let by = self.multiplier / (master.multiplier * master.gain);
+        let start = self.given - by * master.value;
+        let base = format!("({start:?} + {by:?} * {{{}}})", master.name);
+        let product = vec![base; usize::try_from(n).ok()?].join(" * ");
+        let (gain, shift) = (self.gain, self.shift);
+        Some(format!("tie = \"{shift:?} + {gain:?} * {product}\""))
     }
 
     /// Whether it is the same function of the same value, as in another phase or pattern.
@@ -94,6 +109,21 @@ pub struct Sum {
     pub multiplier: f64,
 }
 
+/// A change of a curve with one parameter of the control file.
+pub struct Move {
+    /// The first of the values with its number.
+    pub param: Param,
+    /// The change of each term when the parameter moves by one.
+    pub rates: Vec<f64>,
+}
+
+struct Curve {
+    names: Vec<String>,
+    series: Series,
+    /// What makes each move of the series.
+    params: Vec<Param>,
+}
+
 /// The last number that a control file can use; those above are of the converter's own, for what
 /// stands for the amplitudes of modes.
 pub const LAST: u32 = 1_000_000;
@@ -116,10 +146,8 @@ pub struct Links {
     /// Values with the number of the amplitude of a mode.
     led: Vec<(u32, Link)>,
     count: usize,
-    /// What other values give, as the state in the project.
-    formulas: BTreeMap<String, String>,
-    /// Lines of the numbers that refine a smooth background, whose terms are not the program's.
-    smooth: BTreeMap<u32, usize>,
+    /// Backgrounds whose terms are not the program's.
+    curves: Vec<Curve>,
     /// The pattern whose values come, when there are several.
     scope: Option<String>,
     /// The phase whose values come, when an earlier pattern has given those they share.
@@ -145,8 +173,7 @@ impl Links {
             owned: BTreeMap::new(),
             led: Vec::new(),
             count: 0,
-            formulas: BTreeMap::new(),
-            smooth: BTreeMap::new(),
+            curves: Vec::new(),
             scope: None,
             known: None,
         }
@@ -312,23 +339,101 @@ impl Links {
         self.link(vec![(name.into(), unit)], param, Some(n), log);
     }
 
-    /// [`Links::refines`] for a coefficient of a smooth background.
-    pub fn refines_smooth(&mut self, param: Param) -> bool {
-        let refines = self.refines(param) && param.item.multiplier() != 0.0;
-        if refines && param.item.parameter() != 0 {
-            self.smooth.insert(param.item.parameter(), param.line);
+    /// Set the terms of a curve, and free as many as it has moves.
+    pub fn curve(
+        &mut self,
+        coefficients: Vec<f64>,
+        moves: Vec<Move>,
+        name: impl Fn(usize) -> String,
+    ) {
+        let names = (0..coefficients.len()).filter_map(|i| self.placed(name(i)));
+        let names: Vec<String> = names.collect();
+        for (name, value) in names.iter().zip(&coefficients) {
+            self.values.insert(name.clone(), *value);
         }
-        refines
+        let (params, moves) = moves.into_iter().map(|m| (m.param, m.rates)).unzip();
+        self.curves.push(Curve {
+            names,
+            series: Series {
+                coefficients,
+                deviation: 0.0,
+                moves,
+            },
+            params,
+        });
     }
 
-    /// Give `name` the value Σ factor × term + `constant`.
-    pub fn follow(&mut self, name: String, terms: Vec<(f64, String)>, constant: f64) {
-        let placed = |(factor, term)| Some((factor, self.placed(term)?));
-        let Some(terms) = terms.into_iter().map(placed).collect::<Option<Vec<_>>>() else {
-            return;
+    /// Whether the number moves something besides the terms of the curve at `index`.
+    fn is_tied(&self, index: usize, number: u32) -> bool {
+        let others = self.curves.iter().enumerate().filter(|(i, _)| *i != index);
+        let mut others = others.flat_map(|(_, curve)| &curve.params);
+        let has = |n: i32| u32::try_from(n) == Ok(number);
+        let mut constraints = self.constraints.iter().map(|c| &c.item);
+        number != 0
+            && (self.owned.contains_key(&Owner::Number(number))
+                || others.any(|param| param.item.parameter() == number)
+                || constraints.any(|c| has(c.number) || c.terms.iter().any(|t| has(t.1))))
+    }
+
+    /// Give the states of the curves; one with a number of something else becomes as many values
+    /// with numbers of their own.
+    fn draw(&mut self, states: &mut BTreeMap<String, String>) {
+        let tied = |(i, curve): (usize, &Curve)| {
+            let mut numbers = curve.params.iter().map(|p| p.item.parameter());
+            numbers.any(|number| self.is_tied(i, number))
         };
-        if let Some(name) = self.placed(name) {
-            self.formulas.insert(name, formula(constant, terms));
+        let tied: Vec<bool> = self.curves.iter().enumerate().map(tied).collect();
+        let curves = std::mem::take(&mut self.curves);
+        for (
+            Curve {
+                names,
+                series,
+                params,
+            },
+            is_tied,
+        ) in curves.into_iter().zip(tied)
+        {
+            if !is_tied {
+                for (name, term) in names.iter().zip(series.terms()) {
+                    let state = match term {
+                        Term::Fixed => continue,
+                        Term::Free => "refine = true".to_owned(),
+                        Term::Tied(tie) => {
+                            let terms = tie.terms.into_iter();
+                            formula(tie.constant, terms.map(|(by, i)| (by, names[i].clone())))
+                        }
+                    };
+                    states.insert(name.clone(), state);
+                }
+                continue;
+            }
+            for (param, rates) in params.iter().zip(&series.moves) {
+                let coded = param.item;
+                let (given, multiplier) = (coded.value.get(), coded.multiplier());
+                let largest = rates.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
+                let of = |(i, rate): (usize, &f64)| Link {
+                    line: param.line,
+                    name: names[i].clone(),
+                    multiplier,
+                    given,
+                    gain: rate / multiplier,
+                    value: series.coefficients[i],
+                    shift: series.coefficients[i] - rate / multiplier * given,
+                    power: Some(1),
+                };
+                let moved = rates.iter().enumerate();
+                let moved = moved.filter(|(_, rate)| rate.abs() > 1.0e-10 * largest);
+                let mut links: Vec<Link> = moved.map(of).collect();
+                links.sort_by(|a, b| b.gain.abs().total_cmp(&a.gain.abs()));
+                let owner = match coded.parameter() {
+                    0 => {
+                        self.count += 1;
+                        Owner::Own(self.count)
+                    }
+                    number => Owner::Number(number),
+                };
+                self.owned.entry(owner).or_default().extend(links);
+            }
         }
     }
 
@@ -440,6 +545,10 @@ impl Links {
                 let links = owners.iter().flat_map(|owner| &self.owned[owner]);
                 together.extend(links.map(|link| link.name.clone()));
             }
+            let shared: BTreeSet<String> = (together.iter())
+                .filter(|name| self.is_sum(name))
+                .cloned()
+                .collect();
             let moved: Vec<Vec<Link>> = (owners.iter())
                 .filter_map(|owner| self.owned.remove(owner))
                 .collect();
@@ -452,7 +561,16 @@ impl Links {
                         format!("{} is a sum; those of one part are left out", links[0].name);
                     log.note(limit.line, "limits", reason);
                 }
-                if let Some(link) = links.iter().find(|link| link.power != Some(1)) {
+                let alone = links.iter().find(|link| {
+                    link.power == Some(1) && link.gain != 0.0 && !shared.contains(&link.name)
+                });
+                for link in links.iter().filter(|link| link.power != Some(1)) {
+                    let state = alone.filter(|_| !shared.contains(&link.name));
+                    if let Some(state) = state.and_then(|master| link.by_line(master)) {
+                        self.values.entry(link.name.clone()).or_insert(link.value);
+                        states.insert(link.name.clone(), state);
+                        continue;
+                    }
                     let reason = format!("{} is no multiple of what adds to it", link.name);
                     log.drop(link.line, "codeword", reason);
                 }
@@ -683,7 +801,11 @@ impl Links {
             })?;
             (*given, *multiplier, by)
         } else {
-            let first = links(number).and_then(|links| links.iter().min_by_key(|link| link.line));
+            // One value of the program can be in several of ours.
+            let is_other =
+                |link: &Link| link.power != Some(1) || link.gain == 0.0 || self.is_sum(&link.name);
+            let first = links(number)
+                .and_then(|links| links.iter().min_by_key(|link| (link.line, is_other(link))));
             let link =
                 first.ok_or_else(|| format!("nothing here is refined as number {number}"))?;
             (link.given, link.multiplier, vec![(1.0, link)])
@@ -721,17 +843,14 @@ impl Links {
             );
             log.note(count, "codewords", reason);
         }
-        for (number, line) in &self.smooth {
-            if let Some(links) = self.owned.get(&Owner::Number(*number)) {
-                let reason = format!("its tie to {} is left out", links[0].name);
-                log.note(*line, "background", reason);
-            }
-        }
-        let mut states = std::mem::take(&mut self.formulas);
+        let mut states = BTreeMap::new();
+        let params = self.curves.iter().flat_map(|curve| &curve.params);
+        let smooth: BTreeSet<u32> = params.map(|param| param.item.parameter()).collect();
+        self.draw(&mut states);
         for limit in limits.iter().filter(|_| self.is_active()) {
             let number = u32::try_from(limit.item.parameter).unwrap_or(0);
             if !self.owned.contains_key(&Owner::Number(number)) {
-                let reason = match self.smooth.contains_key(&number) {
+                let reason = match smooth.contains(&number) {
                     true => format!("those of number {number}, a background term, are left out"),
                     false => format!("nothing here is refined as number {number}"),
                 };
@@ -742,7 +861,12 @@ impl Links {
         self.leads(&mut states, log);
         self.sums(limits, &mut states, log);
         for (owner, links) in std::mem::take(&mut self.owned) {
-            let place = links.iter().position(|l| l.multiplier == 1.0).unwrap_or(0);
+            let is_line = |l: &Link| l.power == Some(1) && l.gain != 0.0;
+            let whole = |l: &Link| l.multiplier == 1.0;
+            let place = (links.iter().position(|l| is_line(l) && whole(l)))
+                .or_else(|| links.iter().position(is_line))
+                .or_else(|| links.iter().position(whole))
+                .unwrap_or(0);
             let limit = (limits.iter())
                 .find(|l| owner == Owner::Number(u32::try_from(l.item.parameter).unwrap_or(0)));
             let mut masters = vec![&links[place]];
@@ -762,6 +886,10 @@ impl Links {
                             write!(state, ", offset = {offset:?}").expect("a String takes all");
                         }
                     }
+                    states.insert(link.name.clone(), state);
+                    continue;
+                }
+                if let Some(state) = link.by_line(&links[place]) {
                     states.insert(link.name.clone(), state);
                     continue;
                 }
