@@ -33,6 +33,7 @@ pub mod peaks;
 pub mod plot;
 pub mod polyhedra;
 pub mod reflections;
+pub mod resolution;
 pub mod restraints;
 mod result;
 pub mod search;

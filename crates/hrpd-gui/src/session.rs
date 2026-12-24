@@ -29,6 +29,7 @@ use hrpd_project::control::{self, Beside, Options};
 use hrpd_project::create::New;
 use hrpd_project::instrument::Given;
 use hrpd_project::notes::lacks_length;
+use hrpd_project::resolution::Resolution;
 use hrpd_project::steps::{Steps, steps};
 use hrpd_project::{
     Author, Caller, Command, Compare, CrystalSimulation, End, Index, Job, JobStatus, Kind, Method,
@@ -219,6 +220,8 @@ pub enum Export {
     },
     /// Merged intensities, which are not of the project.
     CrystalList(String),
+    /// Widths of an instrument, .irf or .json by the name of the file.
+    Resolution(Arc<Resolution>),
     /// New data of others, which are not of the project.
     Combined(Combination),
     /// The structure in 3D as the window showed it, a PNG.
@@ -1405,6 +1408,7 @@ impl Worker {
             }
             Export::CrystalList(text) => return Ok(text.clone().into_bytes()),
             Export::Picture(file) => return Ok(file.clone()),
+            Export::Resolution(found) => return Ok(found.file(path)?.into_bytes()),
             Export::Combined(asked) => {
                 let made = asked.run()?;
                 *words = format!("{words}: {}", made.title);

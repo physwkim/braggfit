@@ -18,6 +18,7 @@ mod peaks;
 mod phaseless;
 mod pictures;
 mod reach;
+mod resolution;
 mod result;
 mod screen;
 mod search;

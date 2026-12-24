@@ -19,6 +19,7 @@ pub mod model;
 mod modulated;
 pub mod parameters;
 pub mod peaks;
+mod resolution;
 pub mod result;
 pub mod search;
 pub mod sequence;
@@ -162,6 +163,7 @@ pub enum Side {
     Waves,
     Lattice,
     Trial,
+    Resolution,
     Groups,
     Simulate,
     /// The intensities of a single crystal.
@@ -212,6 +214,11 @@ fn tools() -> impl Iterator<Item = (Side, &'static str, &'static str)> {
         ),
         (Side::Lattice, "Conventional cell", "Conventional cell"),
         (Side::Trial, "Trial cell", "Reflections of a trial cell"),
+        (
+            Side::Resolution,
+            "Instrument widths",
+            "Peak widths of the instrument",
+        ),
         (Side::Groups, "Space groups", "Space and magnetic groups"),
         (Side::Search, "Search for a structure", "Search"),
         (Side::Simulate, "Simulated data", "Simulated data"),
@@ -388,6 +395,7 @@ pub struct App {
     reduction: crystal::Reduction,
     lattice: lattice::Conversion,
     trial: trial::Trying,
+    resolution: resolution::Resolving,
     groups: groups::Browser,
     twins: crystal::Twins,
     calculator: calculate::Calculator,
@@ -490,6 +498,7 @@ impl App {
             reduction: crystal::Reduction::default(),
             lattice: lattice::Conversion::default(),
             trial: trial::Trying::default(),
+            resolution: resolution::Resolving::new(render),
             groups: groups::Browser::default(),
             twins: crystal::Twins::default(),
             calculator: calculate::Calculator::default(),
@@ -1780,6 +1789,7 @@ impl App {
             | Side::Waves
             | Side::Lattice
             | Side::Trial
+            | Side::Resolution
             | Side::Groups
             | Side::Simulate
             | Side::Crystal
@@ -1846,6 +1856,12 @@ impl App {
                 let pattern = self.plot.pattern;
                 whole(ui, |ui| {
                     self.lattice.show(ui, &desk, pattern, &mut requests)
+                });
+            }
+            Side::Resolution => {
+                let pattern = self.plot.pattern;
+                whole(ui, |ui| {
+                    self.resolution.show(ui, &desk, pattern, &mut requests)
                 });
             }
             Side::Trial => whole(ui, |ui| self.trial.show(ui, &desk, self.plot.pattern)),
@@ -2316,6 +2332,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::Export(Export::Picture(_)) => Question {
             kinds: vec![("PNG picture", &["png"])],
             ..ask("Save the picture", new("-structure.png"))
+        },
+        Purpose::Export(Export::Resolution(_)) => Question {
+            kinds: vec![("resolution file", &["irf"]), ("instrument", &["json"])],
+            ..ask("Write the widths", new("-resolution.irf"))
         },
         Purpose::Export(Export::Combined(_)) => ask("Write the new data", new("-combined.xye")),
         Purpose::Export(Export::CrystalList(_)) => ask("Write the merged list", new("-merged.txt")),

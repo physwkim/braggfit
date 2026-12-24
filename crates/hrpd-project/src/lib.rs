@@ -34,6 +34,7 @@ pub mod numbers;
 pub mod peaks;
 mod placed;
 pub mod reflections;
+pub mod resolution;
 mod results;
 pub mod search;
 mod sequence;

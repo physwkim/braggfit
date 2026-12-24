@@ -150,6 +150,15 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
                 "reflection positions",
                 "hkl gen",
             ],
+            Side::Resolution => &[
+                "resolution file",
+                "irf",
+                "fwhm",
+                "caglioti",
+                "u v w x y",
+                "instrument profile",
+                "standard",
+            ],
             Side::Groups => &[
                 "magnetic space group",
                 "shubnikov",

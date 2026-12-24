@@ -10,6 +10,7 @@ mod index;
 mod merit;
 pub mod peaks;
 mod reduce;
+pub mod resolution;
 pub mod smooth;
 mod solve;
 mod trial;

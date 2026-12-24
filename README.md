@@ -975,6 +975,13 @@ wavelength = 0.8265      # Å
 polarization = 0.95      # 0.5 for an unpolarized tube without monochromator
 ```
 
+In the window, Tools, Instrument widths fits all peaks in use of the list together with one law of their widths: U, V, W, X, Y
+and, if the pattern has it, the axial divergence. The place and the area of each peak are free, so neither a cell nor a structure is
+needed; the pattern should be that of a standard whose grains are large and free of strain. A constant can be held at a value. The picture
+has the width of each peak by itself beside the law; a peak far above it is of something else or is two, and is better taken out of the
+list. The result goes to the pattern, to a resolution file of FullProf (`.irf`, read with Res = 1) or to the values of an
+instrument (`.json`) for new projects. An AI client has `fit_resolution`.
+
 `hrpd index` looks for the cell from the first 20 of these peaks (`--lines`), in all crystal systems or in those of `--systems`.
 Up to five of them may belong to another phase (`--impurities`, up to all but five), and the places may have a zero shift. Two methods look for
 themselves, trial of small indices and dichotomy of the cell edges; the second then only confirms a good cell of the first.

@@ -326,6 +326,7 @@ fn the_tools_are_those_of_the_design() {
             "export",
             "find_groups",
             "find_peaks",
+            "fit_resolution",
             "geometry",
             "get_result",
             "import_model",
@@ -5582,6 +5583,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
             "plot_series",
             json!({ "files": ["data.xye", "data.xye"], "path": "series.svg" }),
         ),
+        ("fit_resolution", json!({ "path": "widths.irf" })),
         ("find_peaks", json!({})),
         ("index", json!({})),
         ("propagation_vector", json!({})),
@@ -5605,6 +5607,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
             "cancel",
             "combine_patterns",
             "export",
+            "fit_resolution",
             "plot_series",
             "reduce_crystal_data",
         ];
@@ -5931,6 +5934,63 @@ fn the_other_lines_of_the_tube_have_their_places() {
         .client()
         .call("other_lines", json!({ "two_theta": 40.0 }));
     assert!(refused.unwrap_err().contains("give the other wavelengths"));
+}
+
+#[test]
+fn the_widths_of_the_instrument_come_from_the_peaks() {
+    let flat = project(6_000, 5).snapshot();
+    let mut experiment = Experiment::clone(&flat.experiment);
+    let setup = &mut experiment.patterns[0].setup;
+    setup.phases.clear();
+    let variance = |at: f64| 1.0e-3 + 4.0e-4 * (0.5 * at).to_radians().tan().powi(2);
+    let count = |at: &f64| {
+        let peak = |i: i32| {
+            let place = 18.0 + 5.3 * f64::from(i);
+            4000.0 * (-0.5 * (at - place).powi(2) / variance(place)).exp()
+        };
+        100.0 + (0..11).map(peak).sum::<f64>()
+    };
+    let two_theta = setup.data.two_theta.clone();
+    setup.data = Arc::new(Pattern {
+        intensity: two_theta.iter().map(count).collect(),
+        two_theta,
+        sigma: None,
+    });
+    let own = Project::new(experiment).unwrap();
+    let place = Place::new("fit-resolution", Some(own.clone()));
+    let client = place.client();
+    let fit = |asked: Value| client.call("fit_resolution", asked);
+    assert!(fit(json!({})).unwrap_err().contains("find them first"));
+    let base = own.snapshot().revision;
+    let found = client.call("find_peaks", json!({ "base_revision": base }));
+    let base = found.unwrap()["revision"].as_u64().unwrap();
+    for (asked, why) in [
+        (json!({ "refine": ["Q"] }), "Q is none of U, V, W"),
+        (
+            json!({ "refine": ["U"], "hold": { "U": 0 } }),
+            "both refine",
+        ),
+        (json!({ "hold": { "X": -1.0 } }), "X cannot be -1"),
+        (json!({ "path": "widths.txt" }), ".irf or .json"),
+    ] {
+        let refused = fit(asked).unwrap_err();
+        assert!(refused.contains(why), "{refused}");
+    }
+    let hold = json!({ "V": 0.0, "X": 0.0, "Y": 0.0 });
+    let told = fit(json!({ "hold": hold, "path": "widths.irf" })).unwrap();
+    for (name, truth) in [("U", 4.0e-4), ("W", 1.0e-3)] {
+        let value = told["constants"][name]["value"].as_f64().unwrap();
+        assert!((value / truth - 1.0).abs() < 0.02, "{told}");
+    }
+    assert_eq!(told["peaks"].as_array().unwrap().len(), 11);
+    let written = std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap();
+    assert_eq!(json!(written), told["irf"]);
+    assert_eq!(own.snapshot().revision, base);
+
+    let told = fit(json!({ "hold": hold, "apply_at_revision": base })).unwrap();
+    assert_eq!(told["revision"], json!(own.snapshot().revision));
+    let u = own.snapshot().params.get("pattern/U").unwrap().value;
+    assert_eq!(json!(u), told["constants"]["U"]["value"]);
 }
 
 #[test]

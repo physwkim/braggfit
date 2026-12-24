@@ -46,6 +46,7 @@ use crate::peaks::{self, EditPeaks, FindPeaks};
 use crate::plot::{Format, Plot, contours, picture};
 use crate::polyhedra;
 use crate::reflections;
+use crate::resolution::{FitResolution, told};
 use crate::restraints;
 use crate::search::{self, Search};
 use crate::simulate::{simulated, simulated_crystal};
@@ -3592,6 +3593,47 @@ impl Server {
         self.run(move |server| {
             let found = conventional_cell(&asked, || shown(&server.project()?, None))?;
             answer(&found.shown())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The peak widths of the instrument from the peaks of a standard, without a cell or a structure: all peaks in use of the list (find_peaks) are fitted together with one law of the widths, U V W X Y and the axial divergence, while their places and areas are free. `own_fwhm` is the width of a peak fitted by itself: one that is much broader than `fwhm` is of something else or two peaks, so take it out of use or split it with edit_peaks. The answer holds the text of a FullProf resolution file; path writes it or the values of an instrument, for new_project and other patterns. The project changes only with apply_at_revision.",
+        annotations(destructive_hint = false)
+    )]
+    async fn fit_resolution(
+        &self,
+        Parameters(asked): Parameters<FitResolution>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let project = server.project()?;
+            let snapshot = shown(&project, asked.revision)?;
+            let found = asked.asked(&snapshot)?.run(&snapshot)?;
+            let mut all = told(&found);
+            if let Some(path) = &asked.path {
+                all["path"] = json!(server.folders.write_text(path, &found.file(path)?)?);
+            }
+            if let Some(base) = asked.apply_at_revision {
+                let commands = found.commands(&project.snapshot())?;
+                let changed = project.change(caller(base), commands).map_err(words)?;
+                all["revision"] = json!(changed.revision);
+            }
+            answer(&all)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Where a pattern has the reflections of a cell that you try, without a change to the project: that of a phase with other constants, or any with a space group. Only the constants that the space group leaves `free` are given. `explained` counts the peaks in use of the list (list_peaks) that have a reflection within half their width; `off` is the place of the nearest reflection less that of the peak. To take the cell over, set the constants of the phase, or call add_cell with `given`.",
+        annotations(read_only_hint = true)
+    )]
+    async fn trial_cell(
+        &self,
+        Parameters(asked): Parameters<TrialCell>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let snapshot = shown(&server.project()?, asked.revision)?;
+            answer(&trial_cell(&snapshot, &asked)?)
         })
         .await
     }
