@@ -16,6 +16,7 @@ pub struct Shell<'a> {
     order: i32,
     /// Its atoms are those of no element: each scatters as one electron, or with 10 fm.
     pub is_ball: bool,
+    thins: bool,
 }
 
 impl<'a> Shell<'a> {
@@ -45,10 +46,10 @@ impl<'a> Shell<'a> {
         let is_element = super::species(start).is_some_and(|kind| kind.eq_ignore_ascii_case(start));
         if is_ball {
             let form = object.values[2].item.value.get();
-            if form != 1.0 {
+            if ![1.0, 2.0].contains(&form) {
                 let reason = format!(
-                    "a ball (SPHE) with f3 = {form}: only that of even density, 1, is supported; 2 \
-                     is one that thins out towards its surface, and any other a point"
+                    "a ball (SPHE) with f3 = {form}: 1 is one of even density and 2 one that thins \
+                     out towards its surface, any other a point"
                 );
                 log.fatal(object.values[2].line, "f3", reason);
                 return None;
@@ -64,6 +65,7 @@ impl<'a> Shell<'a> {
             coefficients: Vec::new(),
             order: 0,
             is_ball,
+            thins: is_ball && object.values[2].item.value.get() == 2.0,
         };
         let Some(harmonics) = &object.harmonics else {
             return Some(shell);
@@ -216,6 +218,7 @@ impl<'a> Shell<'a> {
     pub fn toml(&self) -> String {
         let radius = self.object.values[0].item.value.get();
         match self.order {
+            _ if self.thins => format!("{{ thinning_ball = {{ radius = {radius:?} }} }}"),
             _ if self.is_ball => format!("{{ ball = {{ radius = {radius:?} }} }}"),
             0 => format!("{{ radius = {radius:?} }}"),
             order => format!("{{ radius = {radius:?}, order = {order} }}"),
