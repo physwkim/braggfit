@@ -132,9 +132,9 @@ One that starts where the pattern has no slope in it, as March's r at 1 along [1
 the others gain less than 1 % of χ² a step and then moves to the better side. If neither is better it stays, without an
 esd, with a warning. If the iterations end first, a warning gives the value that fits better.
 
-A refined `uiso` stops at zero unless its own `min` is below zero, as in `"g/O2/uiso" = { min = -0.02 }`; what is tied
-to it may then go below zero too. A value fixed below zero is calculated as it stands. U_ij have no limit. A displacement
-that ends below zero is not physical, and the result says so. In the window, `from -0.02` in the column of
+A refined `uiso` or `occ` stops at zero unless its own `min` is below zero, as in `"g/O2/uiso" = { min = -0.02 }`; what
+is tied to it may then go below zero too. A value fixed below zero is calculated as it stands. U_ij have no limit. A
+displacement or an occupancy that ends below zero is not physical, and the result says so. In the window, `from -0.02` in the column of
 limits does the same; in `set_parameters`, `"min": -0.02`.
 
 `anomalous = "table"` under `[[phase]]` adds f′ and f″ at every emission line, 0.103 to 4.133 Å, from
@@ -246,8 +246,8 @@ height, which is left out here.
 All but the split, the triple and the numerical one take `asymmetry = [-0.05, 0, 0, 0]`, the parameters `asymmetry_1` to
 `asymmetry_4` (Bérar and Baldinozzi 1993; the first is negative for a tail towards low angles), which act below
 `asymmetry_below` (degrees 2θ, 180 without it). `axial` goes with `thompson_cox_hastings` and `pseudo_voigt` (FullProf's
-peak shapes 7 and 12), with or without `asymmetry`, or with no `shape`, and acts on the phases that have none of their own; it is an error with
-another shape or if there is no such phase. With both, the asymmetry multiplies the axial profile, whose area then is not
+peak shapes 7 and 12), with or without `asymmetry`, or with no `shape`, and acts on the phases that have none of their own and on those whose own `thompson_cox_hastings` or `pseudo_voigt`
+has `axial = true`, so that phases with one divergence may differ in η; it is an error if no phase takes it. With both, the asymmetry multiplies the axial profile, whose area then is not
 exactly 1: `axial` and `asymmetry_1` describe nearly the same tail, so refine both only with sharp low-angle peaks.
 
 `march = { direction = [0, 0, 1], r = 0.8 }` under `[[phase]]` adds March-Dollase preferred orientation as
@@ -296,8 +296,13 @@ own_shift_cos_2theta = true                  # the same + shift_cos_2theta cos 2
 ```
 
 `b_overall` comes on top of the displacements of the atoms, is one parameter for each pattern (`<pattern>/PbSO4/b_overall`
-with several) and may be below zero. Refined together with the displacements of all atoms it is not determined: the
-result says so and names them.
+with several) and may be below zero. Refined together with the displacements of all atoms it is not determined: one of
+them is held, as below.
+
+Where the data do not determine a parameter apart from others, or step after step moves some of them far without a better
+fit, one of them is held at its last sound value and the others converge. The result names it, without an esd, and what
+it cannot be told apart from: `PbSO4/b_overall is held at 0.3, without an esd: the data do not determine it apart from …`.
+Fix it, tie it or give it a restraint. The refinement ends as not converged only if nothing determined is left.
 
 `mixing` is the Lorentzian share, `start` the strain Δd/d (rms) in every direction to start from. The variance of the
 strain must not be negative in any direction, unless `<phase>/strain_mixing` is fixed at 0: then it adds to U, V and W
@@ -364,8 +369,9 @@ a primitive cell or with a mirror `z,y,x`: the first constants of the cell are t
 `intensities = { path = "h.int", amount = "area" }` under `[[phase]]` puts the reflections of a file in the place of its
 atoms, so that only scale, cell and profile are refined: two title lines, then h k l multiplicity value. `amount` is
 `"area"` (as extracted, corrections included), `"strength"` (multiplicity × |F|²), `"amplitude"` (|F|) or
-`"reduced_amplitude"` (|F| of the primitive cell without the centre of symmetry). A fit names the reflections the
-file lacks; a mixture with such a phase has no weight fractions.
+`"reduced_amplitude"` (|F| of the primitive cell without the centre of symmetry). `intensities.<phase> = { … }` under
+`[[pattern]]` does so for one phase in one pattern, each from its own file. A fit names the reflections
+the file lacks; a mixture with such a phase has no weight fractions.
 
 `lebail = true` under `[[phase]]` lets `hrpd rietveld` take the intensities of this phase from the data and those of the
 other phases from their structure: for an impurity whose cell is known and whose atoms are not. Its scale, atoms and
@@ -645,7 +651,8 @@ over the sphere is 1. It works for X-rays and neutrons, beside
 moments and waves too; an atom with a moment of its own cannot be one. `C1 = { ball = { radius = 3.5 } }`,
 `{ ellipsoid = { radii = [3, 4, 5], z = [0, 0, 1], x = [1, 0, 0] } }` and
 `{ cylinder = { radii = [3, 4], length = 10, z = …, x = … } }` fill a body evenly instead: `radius_1` to `radius_3` are its
-semi-axes and `z` and `x` the lattice vectors along its last axis and towards its first. A body of lower symmetry than its
+semi-axes and `z` and `x` the lattice vectors along its last axis and towards its first. `{ thinning_ball = { radius = 3.5 } }`
+has a density that falls as (1 − r/radius)² from its centre. A body of lower symmetry than its
 site lies in every way the site allows, in equal parts.
 
 `faults` calculates a phase as layers that follow each other with given probabilities and shifts (stacking faults):
@@ -1021,7 +1028,7 @@ For a mixture give more lines and leave more of them over, say `--lines 40 --imp
 the peaks that the first cell explains are taken out of use, and the next cell is looked for in the others.
 
 Then the first three cells (`--compare`, 0 for none) are fitted to the whole pattern without a structure, each with all space
-groups of its lattice. Groups that forbid the same reflections stand in one row, since only the structure tells them apart.
+groups of its lattice, and a cell called P with the centred groups too. Groups that forbid the same reflections stand in one row, since only the structure tells them apart.
 `behind` is the ln of the odds of the best row against this one; below 5 the pattern does not decide, and a `NOTE` says so.
 A wrong cell falls behind because it leaves peaks unexplained or needs reflections where there is nothing.
 `--lebail fit.json` writes a project with a phase of that cell without atoms and its Le Bail fit; `--cell` and `--group`

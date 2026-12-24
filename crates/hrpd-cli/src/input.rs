@@ -393,6 +393,9 @@ struct PatternFile {
     /// By phase, in place of that of the phase.
     #[serde(default)]
     shapes: BTreeMap<String, PeakShape>,
+    /// By phase, in place of those of the phase.
+    #[serde(default)]
+    intensities: BTreeMap<String, IntensitiesEntry>,
 }
 
 fn one() -> f64 {
@@ -410,6 +413,7 @@ struct Own<'a> {
     background: Option<&'a BackgroundEntry>,
     anomalous: Option<&'a BTreeMap<String, AnomalousEntry>>,
     shapes: Option<&'a BTreeMap<String, PeakShape>>,
+    intensities: Option<&'a BTreeMap<String, IntensitiesEntry>>,
 }
 
 #[derive(Deserialize)]
@@ -1268,6 +1272,18 @@ struct IntensitiesEntry {
     amount: Amount,
 }
 
+impl IntensitiesEntry {
+    fn read(&self, directory: &Path) -> Result<Listing, EngineError> {
+        let path = directory.join(&self.path);
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| EngineError::Unsupported(format!("{}: {error}", path.display())))?;
+        Ok(Listing {
+            amount: self.amount,
+            reflections: hrpd_engine::read_intensities(&text)?,
+        })
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StrainEntry {
@@ -1436,15 +1452,8 @@ impl PhaseFile {
         if !self.symmetry.is_empty() {
             phase.set_symmetry(&self.symmetry)?;
         }
-        if let Some(IntensitiesEntry { path, amount }) = &self.intensities {
-            let path = directory.join(path);
-            let text = std::fs::read_to_string(&path).map_err(|error| {
-                EngineError::Unsupported(format!("{}: {error}", path.display()))
-            })?;
-            phase.intensities = Some(Listing {
-                amount: *amount,
-                reflections: hrpd_engine::read_intensities(&text)?,
-            });
+        if let Some(entry) = &self.intensities {
+            phase.intensities = Some(entry.read(directory)?);
         }
         if let Some(entry) = &self.magnetic {
             let magnetic = SphericalAxes::new(phase.cell())
@@ -1962,6 +1971,10 @@ impl Input {
             if let Some(shape) = shape {
                 phase.shape = Some(shape.clone());
             }
+            let given = own.intensities.and_then(|given| given.get(&entry.name));
+            if let Some(given) = given {
+                phase.intensities = Some(given.read(directory)?);
+            }
             match instrument.radiation {
                 RadiationEntry::Xray | RadiationEntry::Electron => {
                     if instrument.radiation == RadiationEntry::Xray {
@@ -2029,6 +2042,11 @@ impl Input {
         for name in own.shapes.into_iter().flat_map(BTreeMap::keys) {
             if !phases.iter().any(|phase| phase.name == *name) {
                 return Err(format!("shapes: no phase is named {name}").into());
+            }
+        }
+        for name in own.intensities.into_iter().flat_map(BTreeMap::keys) {
+            if !phases.iter().any(|phase| phase.name == *name) {
+                return Err(format!("intensities: no phase is named {name}").into());
             }
         }
         let (data, lines, radiation) = if let Some((list, data, file)) = list {
@@ -2147,6 +2165,7 @@ impl Input {
                 background: self.background.as_ref(),
                 anomalous: None,
                 shapes: None,
+                intensities: None,
             };
             return Ok(Experiment {
                 bodies,
@@ -2174,6 +2193,7 @@ impl Input {
                 background: pattern.background.as_ref(),
                 anomalous: Some(&pattern.anomalous),
                 shapes: Some(&pattern.shapes),
+                intensities: Some(&pattern.intensities),
             };
             let setup = self.setup(&own, &phases, directory);
             Ok(Member {
@@ -2771,6 +2791,31 @@ mod tests {
         let names = project.snapshot().params.clone().into_keys();
         let own: Vec<_> = names.filter(|name| name.starts_with("g/")).collect();
         assert_eq!(own, ["g/a", "g/b", "g/c", "g/scale"]);
+    }
+
+    #[test]
+    fn a_pattern_takes_intensities_of_its_own_for_a_phase() {
+        let given = |phase: &str| {
+            let list = format!("intensities.{phase} = {{ path = 'tiny.int', amount = 'area' }}");
+            let text = TWO.replace(
+                "background_terms = 4",
+                &format!("background_terms = 4\n{list}"),
+            );
+            let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+            toml::from_str::<Input>(&text).unwrap().project(&directory)
+        };
+        let snapshot = given("g").unwrap().snapshot();
+        let listed = |name: &str| {
+            let mut all = snapshot.experiment.patterns.iter();
+            let own = all.find(|own| own.name == name).unwrap();
+            own.setup.phases[0].intensities.is_some()
+        };
+        assert!(listed("n") && !listed("x"));
+        let error = given("q").err().unwrap().to_string();
+        assert!(
+            error.contains("intensities: no phase is named q"),
+            "{error}"
+        );
     }
 
     #[test]

@@ -9,7 +9,7 @@ use phasesmith_io::{SpaceGroupInfo, space_group_by_hall_symbol, space_group_by_s
 use serde::{Deserialize, Serialize};
 
 use crate::axis::Axis;
-use crate::compare::{Trial, settings, symbol};
+use crate::compare::{Trial, has_lattice, settings, symbol};
 use crate::{Snapshot, index, member, renew, set_background, specs};
 
 /// What [`crate::Command::AddCell`] adds.
@@ -51,6 +51,7 @@ fn group(trial: &Trial, wanted: Option<&str>) -> Result<SpaceGroupInfo, String> 
         };
         let best = settings
             .into_iter()
+            .filter(|own| has_lattice(&own.space_group, trial.lattice))
             .min_by_key(|own| (forbids(own), std::cmp::Reverse(order(own))));
         return best.ok_or_else(|| "no space group has this cell".into());
     };

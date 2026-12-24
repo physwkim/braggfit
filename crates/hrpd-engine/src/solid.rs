@@ -6,7 +6,7 @@ use crate::harmonics::Metric;
 use crate::shell::spherical_bessel;
 use crate::strain::Rotation;
 
-/// The atoms of a site evenly in a body around it, as many as its occupancy says. `z` and `x` are
+/// The atoms of a site in a body around it, evenly unless said otherwise, as many as its occupancy says. `z` and `x` are
 /// lattice vectors: the last axis of the body is along `z`, and its first one in the plane of both.
 /// Of a body that has not the symmetry of its site, all orientations the symmetry gives are there
 /// in equal parts. Amplitudes: Pedersen, Adv. Colloid Interface Sci. 70 (1997) 171.
@@ -15,6 +15,8 @@ use crate::strain::Rotation;
 pub enum Solid {
     /// The parameter `<phase>/<site>/radius` starts from the radius (Å).
     Ball { radius: f64 },
+    /// With a density that falls as (1 − r/`radius`)² from the centre.
+    ThinningBall { radius: f64 },
     /// With the semi-axes `radius_1` to `radius_3`.
     Ellipsoid {
         radii: [f64; 3],
@@ -49,6 +51,27 @@ fn ball(w: f64) -> Slope {
     let u = w.sqrt();
     let j = spherical_bessel(2, u);
     [3.0 * j[1][0] / u, -1.5 * j[2][0] / w]
+}
+
+/// 30 ∫₀¹ t² (1 − t)² sin(ut)/(ut) dt of w = u²; the closed form loses its digits near zero.
+fn thinning(w: f64) -> Slope {
+    if w < 4.0 {
+        let mut sum = [1.0, 0.0];
+        // ±wᵏ⁻¹/(2k + 1)!
+        let mut term = -1.0 / 6.0;
+        for k in (1..16).map(f64::from) {
+            let part = 60.0 * term / ((2.0 * k + 3.0) * (2.0 * k + 4.0) * (2.0 * k + 5.0));
+            sum[0] += part * w;
+            sum[1] += part * k;
+            term *= -w / ((2.0 * k + 2.0) * (2.0 * k + 3.0));
+        }
+        return sum;
+    }
+    let u = w.sqrt();
+    let (sin, cos) = u.sin_cos();
+    let value = 60.0 * (u * (2.0 + cos) - 3.0 * sin) / (w * w * u);
+    let by_u = 60.0 * (2.0 - 2.0 * cos - u * sin) / (w * w * u) - 5.0 * value / u;
+    [value, 0.5 * by_u / u]
 }
 
 /// 2 J₁(v)/v of w = v² by Poisson's integral: Abramowitz & Stegun (1964), 9.1.20.
@@ -119,7 +142,7 @@ impl Solid {
     pub(crate) fn names(&self) -> Vec<String> {
         let numbered = |n: usize| (1..=n).map(|i| format!("radius_{i}"));
         match self {
-            Self::Ball { .. } => vec!["radius".into()],
+            Self::Ball { .. } | Self::ThinningBall { .. } => vec!["radius".into()],
             Self::Ellipsoid { .. } => numbered(3).collect(),
             Self::Cylinder { .. } => numbered(2).chain(["length".into()]).collect(),
         }
@@ -127,7 +150,7 @@ impl Solid {
 
     pub(crate) fn sizes(&self) -> Vec<f64> {
         match self {
-            Self::Ball { radius } => vec![*radius],
+            Self::Ball { radius } | Self::ThinningBall { radius } => vec![*radius],
             Self::Ellipsoid { radii, .. } => radii.to_vec(),
             Self::Cylinder { radii, length, .. } => vec![radii[0], radii[1], *length],
         }
@@ -135,7 +158,7 @@ impl Solid {
 
     pub(crate) fn set_sizes(&mut self, values: &[f64]) {
         match self {
-            Self::Ball { radius } => *radius = values[0],
+            Self::Ball { radius } | Self::ThinningBall { radius } => *radius = values[0],
             Self::Ellipsoid { radii, .. } => radii.copy_from_slice(values),
             Self::Cylinder { radii, length, .. } => {
                 radii.copy_from_slice(&values[..2]);
@@ -146,7 +169,7 @@ impl Solid {
 
     fn axes(&self) -> ([f64; 3], [f64; 3]) {
         match self {
-            Self::Ball { .. } => ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            Self::Ball { .. } | Self::ThinningBall { .. } => ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
             Self::Ellipsoid { z, x, .. } | Self::Cylinder { z, x, .. } => (*z, *x),
         }
     }
@@ -174,9 +197,12 @@ impl Solid {
         let q = [parts[0].0, parts[1].0, parts[2].0];
         // The value and its derivatives by the squares and by the sizes.
         let (value, by_square, by_own) = match self {
-            Self::Ball { .. } => {
+            Self::Ball { .. } | Self::ThinningBall { .. } => {
                 let (r, square) = (sizes[0], q.iter().sum::<f64>());
-                let [value, slope] = ball(square * r * r);
+                let [value, slope] = match self {
+                    Self::ThinningBall { .. } => thinning(square * r * r),
+                    _ => ball(square * r * r),
+                };
                 (value, [slope * r * r; 3], vec![2.0 * slope * square * r])
             }
             Self::Ellipsoid { .. } => {
@@ -222,7 +248,7 @@ impl Solid {
         sizes: &[f64],
         rotations: &[Rotation],
     ) -> Amplitude {
-        if matches!(self, Self::Ball { .. }) || rotations.len() < 2 {
+        if matches!(self, Self::Ball { .. } | Self::ThinningBall { .. }) || rotations.len() < 2 {
             return self.single(hkl, metric, sizes);
         }
         let mut mean = Amplitude {
@@ -248,5 +274,21 @@ impl Solid {
             }
         }
         mean
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_forms_of_a_thinning_ball_meet_and_have_their_slope() {
+        let [below, above] = [4.0 - 1.0e-9, 4.0 + 1.0e-9].map(thinning);
+        assert!((below[0] - above[0]).abs() < 1.0e-9 && (below[1] - above[1]).abs() < 1.0e-9);
+        for w in [0.0, 0.3, 3.9, 4.1, 30.0, 900.0] {
+            let step = 1.0e-4;
+            let slope = (thinning(w + step)[0] - thinning(w - step)[0]) / (2.0 * step);
+            assert!((thinning(w)[1] - slope).abs() < 1.0e-9, "{w}");
+        }
     }
 }

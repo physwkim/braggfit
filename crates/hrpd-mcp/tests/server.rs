@@ -3736,6 +3736,13 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
         taken.insert(example["name"].as_str().unwrap().to_owned());
     }
     assert_eq!(taken, variants::<PeakShape>(json!({ "name": "no such" })));
+    for example in list("shapes_of_a_phase") {
+        set(json!({ "phase": "g", "shape": example, "axial": { "start": [0.01, 0.02] } }));
+        let setup = &shared.snapshot().experiment.patterns[0].setup;
+        assert_eq!(json!(setup.phases[0].shape), example);
+        assert_eq!(setup.axial, Some([0.01, 0.02]));
+        set(json!({ "phase": "g", "shape": "default", "axial": "none" }));
+    }
 
     let mut taken = BTreeSet::new();
     for example in list("background_parts") {

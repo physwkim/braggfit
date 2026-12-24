@@ -132,7 +132,7 @@ fn calculated(
     let areas = model.areas(extracted, params)?;
     let result = model.filtered(model.evaluate(params, &Intensities::Extracted(&areas), &[])?);
     let mut warnings = model.structure_warnings();
-    warnings.extend(model.displacement_warnings(params)?);
+    warnings.extend(model.atom_warnings(params)?);
     warnings.extend(model.range_warnings());
     warnings.extend(model.lifted_warnings(params)?);
     warnings.extend(model.left_out(params)?);
@@ -730,12 +730,12 @@ fn refine_with(
     let now = stack.known.resolve(params)?;
     stack.check_wavelengths(&now)?;
     stack.check_cells(&now)?;
-    // A Uiso tied to one that may go below zero goes there with it.
+    // What is tied to one that may go below zero goes there with it.
     let below: Vec<bool> = (free.iter())
         .map(|name| {
             let asked =
                 matches!(params[name].state, State::Free { min: Some(min), .. } if min < 0.0);
-            asked && stack.is_isotropic_displacement(name)
+            asked && stack.may_go_below_zero(name)
         })
         .collect();
     let mut unknowns = Vec::new();
@@ -768,7 +768,7 @@ fn refine_with(
                     let mut by = slopes.iter().zip(&below);
                     !by.any(|(s, below)| *below && *s != 0.0)
                 });
-                if !held && stack.is_isotropic_displacement(name) {
+                if !held && stack.may_go_below_zero(name) {
                     low = f64::NEG_INFINITY;
                 }
                 tied_limits.push((name, [low, high]));
@@ -1015,21 +1015,14 @@ fn refine_with(
             }
         }
     }
-    let mut undetermined: Vec<Vec<&str>> = Vec::new();
-    if let End::Undetermined(groups) = &fit.end {
-        for group in groups {
-            let names = group
-                .iter()
-                .filter_map(|&i| free.get(i).map(String::as_str));
-            let names: Vec<&str> = names.collect();
-            if let Some((first, others)) = names.split_first() {
-                let pairs = others
-                    .iter()
-                    .map(|other| ((*first).into(), (*other).into()));
-                unresolved.extend(pairs);
-            }
-            undetermined.push(names);
-        }
+    // An extracted intensity has no name.
+    let named_of = |unknowns: &[usize]| -> Vec<&str> {
+        let names = unknowns.iter().filter_map(|&i| free.get(i));
+        names.map(String::as_str).collect()
+    };
+    for own in &fit.loose {
+        let others = named_of(&own.apart_from).into_iter();
+        unresolved.extend(others.map(|other| (free[own.unknown].clone(), other.to_owned())));
     }
     let mut warnings = said;
     let mut patterns = Vec::new();
@@ -1051,7 +1044,7 @@ fn refine_with(
         let mut textures = Vec::new();
         if !model.is_extraction() {
             found.extend(model.structure_warnings());
-            found.extend(model.displacement_warnings(&local)?);
+            found.extend(model.atom_warnings(&local)?);
             textures = model.textures(&local)?;
             found.extend(texture_warnings(&textures));
             let quantities = match model.has_peaks() {
@@ -1134,6 +1127,16 @@ fn refine_with(
             free[unknown], fit.values[unknown]
         )
     }));
+    warnings.extend(fit.loose.iter().map(|own| {
+        let others = match named_of(&own.apart_from) {
+            others if others.is_empty() => String::new(),
+            others => format!(" apart from {}", others.join(", ")),
+        };
+        format!(
+            "{} is held at {}, without an esd: the data do not determine it{others}",
+            free[own.unknown], fit.values[own.unknown]
+        )
+    }));
     warnings.extend(fit.better.map(|(unknown, value)| {
         format!(
             "{} fits better at {value:.4}, where a fit with more iterations goes on",
@@ -1174,16 +1177,9 @@ fn refine_with(
                 "no step lowers χ², predicted minimum {distance} esd away"
             ))
         }
-        End::Undetermined(_) => {
-            let groups = undetermined.iter().map(|names| match &names[..] {
-                [first, others @ ..] if !others.is_empty() => {
-                    format!("{first} apart from {}", others.join(", "))
-                }
-                names => names.join(", "),
-            });
-            let groups: Vec<String> = groups.collect();
-            let groups = groups.join("; ");
-            Status::NotConverged(format!("not determined by the data: {groups}"))
+        End::Undetermined(ref group) => {
+            let names = named_of(group).join(", ");
+            Status::NotConverged(format!("not determined by the data: {names}"))
         }
     };
     Ok(Outcome {

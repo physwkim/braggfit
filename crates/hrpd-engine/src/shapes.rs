@@ -191,6 +191,9 @@ impl Numerical {
 #[serde(try_from = "Named", into = "Named")]
 pub enum PeakShape {
     Symmetric(Symmetric, Option<Asymmetry>),
+    /// Of one phase, with the axial divergence of the pattern laid over it, which acts on no other
+    /// shape that a phase has of its own.
+    Diverging(Symmetric, Option<Asymmetry>),
     Split(Split),
     Triple(Triple),
     Numerical(Arc<Numerical>),
@@ -237,6 +240,8 @@ struct Named {
     asymmetry: Option<[f64; 4]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     asymmetry_below: Option<f64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    axial: bool,
 }
 
 const HALF_LORENTZIAN: [f64; 2] = [0.5, 0.0];
@@ -257,10 +262,14 @@ impl TryFrom<Named> for PeakShape {
             table,
             asymmetry,
             asymmetry_below,
+            axial,
         } = named;
         let split = name == Name::SplitPseudoVoigt;
         let triple = name == Name::TriplePseudoVoigt;
         let numerical = name == Name::Numerical;
+        if axial && !matches!(name, Name::PseudoVoigt | Name::ThompsonCoxHastings) {
+            return Err("axial belongs to pseudo_voigt and thompson_cox_hastings".into());
+        }
         if !numerical && (angles.is_some() || table.is_some()) {
             return Err("angles and table belong to the shape numerical".into());
         }
@@ -339,29 +348,35 @@ impl TryFrom<Named> for PeakShape {
             p,
             below: asymmetry_below.unwrap_or(180.0),
         });
-        Ok(Self::Symmetric(symmetric, asymmetry))
+        Ok(match axial {
+            true => Self::Diverging(symmetric, asymmetry),
+            false => Self::Symmetric(symmetric, asymmetry),
+        })
     }
 }
 
 impl From<PeakShape> for Named {
     fn from(shape: PeakShape) -> Self {
         let (name, eta, m) = match &shape {
-            PeakShape::Symmetric(symmetric, _) => match symmetric {
-                Symmetric::Gaussian => (Name::Gaussian, None, None),
-                Symmetric::Lorentzian => (Name::Lorentzian, None, None),
-                Symmetric::ModifiedLorentzian => (Name::ModifiedLorentzian, None, None),
-                Symmetric::IntermediateLorentzian => (Name::IntermediateLorentzian, None, None),
-                Symmetric::PseudoVoigt { eta } => (Name::PseudoVoigt, Some(*eta), None),
-                Symmetric::PearsonVii { m } => (Name::PearsonVii, None, Some(*m)),
-                Symmetric::ThompsonCoxHastings => (Name::ThompsonCoxHastings, None, None),
-            },
+            PeakShape::Symmetric(symmetric, _) | PeakShape::Diverging(symmetric, _) => {
+                match symmetric {
+                    Symmetric::Gaussian => (Name::Gaussian, None, None),
+                    Symmetric::Lorentzian => (Name::Lorentzian, None, None),
+                    Symmetric::ModifiedLorentzian => (Name::ModifiedLorentzian, None, None),
+                    Symmetric::IntermediateLorentzian => (Name::IntermediateLorentzian, None, None),
+                    Symmetric::PseudoVoigt { eta } => (Name::PseudoVoigt, Some(*eta), None),
+                    Symmetric::PearsonVii { m } => (Name::PearsonVii, None, Some(*m)),
+                    Symmetric::ThompsonCoxHastings => (Name::ThompsonCoxHastings, None, None),
+                }
+            }
             PeakShape::Split(split) => (Name::SplitPseudoVoigt, Some(split.eta), None),
             PeakShape::Triple(triple) => (Name::TriplePseudoVoigt, Some(triple.eta), None),
             PeakShape::Numerical(_) => (Name::Numerical, None, None),
         };
+        let axial = matches!(shape, PeakShape::Diverging(..));
         let (mut asymmetry, mut split, mut triple, mut numerical) = (None, None, None, None);
         match shape {
-            PeakShape::Symmetric(_, given) => asymmetry = given,
+            PeakShape::Symmetric(_, given) | PeakShape::Diverging(_, given) => asymmetry = given,
             PeakShape::Split(given) => split = Some(given),
             PeakShape::Triple(given) => triple = Some(given),
             PeakShape::Numerical(given) => numerical = Some(given),
@@ -378,6 +393,7 @@ impl From<PeakShape> for Named {
             table: numerical.map(|given| given.table.clone()),
             asymmetry: asymmetry.map(|asymmetry| asymmetry.p),
             asymmetry_below: asymmetry.map(|asymmetry| asymmetry.below),
+            axial,
         }
     }
 }
@@ -700,7 +716,8 @@ impl Analytic {
             q.by_lorentzian[i] = by_l;
         };
         match &self.shape {
-            PeakShape::Symmetric(symmetric, asymmetry) => {
+            PeakShape::Symmetric(symmetric, asymmetry)
+            | PeakShape::Diverging(symmetric, asymmetry) => {
                 let own = match symmetric {
                     Symmetric::ThompsonCoxHastings => {
                         let [fwhm, eta] = thompson_cox_hastings(v, l)?;
@@ -773,7 +790,8 @@ impl Analytic {
     fn at(&self, q: &Five) -> Box<dyn Fn(f64) -> Point> {
         let q = *q;
         let (symmetric, asymmetry) = match &self.shape {
-            PeakShape::Symmetric(symmetric, asymmetry) => (*symmetric, *asymmetry),
+            PeakShape::Symmetric(symmetric, asymmetry)
+            | PeakShape::Diverging(symmetric, asymmetry) => (*symmetric, *asymmetry),
             PeakShape::Numerical(numerical) => {
                 let numerical = Arc::clone(numerical);
                 return Box::new(move |x| numerical.at(x, q[0], q[1]));
@@ -968,11 +986,11 @@ impl Shape for Analytic {
 
     fn shares(&self) -> Vec<Condition> {
         let names: &[&str] = match &self.shape {
-            PeakShape::Symmetric(Symmetric::PseudoVoigt { .. }, _) | PeakShape::Triple(_) => {
-                &["eta"]
-            }
+            PeakShape::Symmetric(Symmetric::PseudoVoigt { .. }, _)
+            | PeakShape::Diverging(Symmetric::PseudoVoigt { .. }, _)
+            | PeakShape::Triple(_) => &["eta"],
             PeakShape::Split(_) => &["eta", "eta_right"],
-            PeakShape::Symmetric(..) | PeakShape::Numerical(_) => &[],
+            PeakShape::Symmetric(..) | PeakShape::Diverging(..) | PeakShape::Numerical(_) => &[],
         };
         let of = |name: &&str| {
             let constant = format!("{}/{name}", self.owner);
@@ -1001,7 +1019,8 @@ impl Shape for Analytic {
             parameter.name = format!("{}/{}", self.owner, parameter.name);
         };
         let mut parameters = match &self.shape {
-            PeakShape::Symmetric(symmetric, asymmetry) => {
+            PeakShape::Symmetric(symmetric, asymmetry)
+            | PeakShape::Diverging(symmetric, asymmetry) => {
                 let mut parameters = symmetric.parameters();
                 let own = asymmetry.iter().flat_map(|a| a.parameters(&self.owner));
                 parameters.iter_mut().for_each(named);
@@ -1049,7 +1068,10 @@ impl Shape for Analytic {
     fn fwhm(&self, angle: f64, widths: &Widths, values: &[f64]) -> Result<[f64; 2], EngineError> {
         let q = self.quantities(angle, widths, values)?.value;
         Ok(match self.shape {
-            PeakShape::Symmetric(..) | PeakShape::Triple(_) | PeakShape::Numerical(_) => [q[0]; 2],
+            PeakShape::Symmetric(..)
+            | PeakShape::Diverging(..)
+            | PeakShape::Triple(_)
+            | PeakShape::Numerical(_) => [q[0]; 2],
             PeakShape::Split(_) => [q[0], q[2]],
         })
     }

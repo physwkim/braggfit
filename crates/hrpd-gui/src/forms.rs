@@ -207,6 +207,7 @@ mod tests {
             .iter()
             .for_each(round::<BackgroundSpec>);
         view::shapes().iter().for_each(round::<PeakShape>);
+        view::diverging_shapes().iter().for_each(round::<PeakShape>);
     }
 
     #[test]

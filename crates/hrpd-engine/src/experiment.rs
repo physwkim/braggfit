@@ -457,11 +457,10 @@ impl<'a> Stack<'a> {
         Ok(limits)
     }
 
-    /// A Uiso, which the user may let go below zero.
-    pub fn is_isotropic_displacement(&self, name: &str) -> bool {
+    pub fn may_go_below_zero(&self, name: &str) -> bool {
         self.parts.iter().any(|part| {
             let local = part.local_name(name);
-            local.is_some_and(|local| part.model.is_isotropic_displacement(local))
+            local.is_some_and(|local| part.model.may_go_below_zero(local))
         })
     }
 

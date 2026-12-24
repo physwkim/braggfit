@@ -52,7 +52,7 @@ use crate::shapes::{Analytic, LOCAL, PeakShape, Symmetric, takes_axial};
 use crate::shell::ShellModel;
 use crate::stacked::Stacked;
 use crate::terms::{
-    Broadening, Condition, Effect, FixedAngle, Parameter, Peaks as ShapePeaks, Profile,
+    AXIAL, Broadening, Condition, Effect, FixedAngle, Parameter, Peaks as ShapePeaks, Profile,
     PseudoVoigt, Ray, RayKind, Shape, SmallestMagneticSpacing, SmallestSpacing, Tails, Term,
     TermSpec, Terms, Widths, beyond,
 };
@@ -115,7 +115,8 @@ enum Slot {
     /// Index in [`Terms::parameters`].
     Term(usize),
     /// Index in [`Model::shapes`] and in its [`Shape::parameters`].
-    Shape(usize, usize),
+    /// In [`Model::of_shapes`].
+    Shape(usize),
     Background(usize),
     /// Index in [`Setup::background_parts`] and in the parameters of that part.
     BackgroundPart(usize, usize),
@@ -372,6 +373,8 @@ pub(crate) struct Model<'a> {
     phases: Vec<PhaseModel>,
     terms: Terms,
     shapes: Vec<Box<dyn Shape>>,
+    /// The shape and the place among its own of every parameter of the shapes.
+    of_shapes: Vec<Vec<(usize, usize)>>,
     /// Index in `shapes` for every phase.
     shape_of: Vec<usize>,
     entries: BTreeMap<String, Entry>,
@@ -553,30 +556,49 @@ fn shapes(setup: &Setup, floor: f64) -> Result<Shapes, EngineError> {
     let shared = setup.phases.iter().any(|phase| phase.shape.is_none());
     let common =
         (setup.shape.clone()).unwrap_or(PeakShape::Symmetric(Symmetric::ThompsonCoxHastings, None));
-    if setup.axial.is_some() && !(takes_axial(&common) && shared) {
-        return Err(EngineError::Unsupported(
+    let diverging = |shape: &PeakShape| matches!(shape, PeakShape::Diverging(..));
+    let mut own = setup.phases.iter().filter_map(|phase| phase.shape.as_ref());
+    let own = own.any(diverging);
+    let refused = |reason: &str| Err(EngineError::Unsupported(reason.into()));
+    if setup.shape.as_ref().is_some_and(diverging) {
+        return refused(
+            "axial in a shape belongs to that of a phase; that of the pattern has the divergence \
+             whenever the pattern has one",
+        );
+    }
+    let spread = shared && takes_axial(&common);
+    if setup.axial.is_some() && !(spread || own) {
+        return refused(
             "the axial divergence belongs to a Thompson-Cox-Hastings or a pseudo-Voigt shape of \
-             the pattern, which no phase of this one uses"
-                .into(),
-        ));
+             the pattern, or to one of a phase with axial, and no phase of this one has it",
+        );
     }
     let mut shapes: Vec<Box<dyn Shape>> = Vec::new();
     if shared {
         let form = analytic(&common, "pattern");
-        shapes.push(match setup.axial.is_some() || setup.shape.is_none() {
-            true => Box::new(PseudoVoigt {
-                form,
-                axial: setup.axial,
-            }),
-            false => Box::new(form),
-        });
+        shapes.push(
+            match spread && (setup.axial.is_some() || setup.shape.is_none()) {
+                true => Box::new(PseudoVoigt {
+                    form,
+                    axial: setup.axial,
+                }),
+                false => Box::new(form),
+            },
+        );
     }
     let mut of = Vec::new();
     for phase in &setup.phases {
         of.push(match &phase.shape {
             None => 0,
             Some(shape) => {
-                shapes.push(Box::new(analytic(shape, &phase.name)));
+                let form = analytic(shape, &phase.name);
+                shapes.push(match diverging(shape) {
+                    true => Box::new(PseudoVoigt {
+                        form,
+                        axial: setup.axial,
+                    }),
+                    false => Box::new(form),
+                });
                 shapes.len() - 1
             }
         });
@@ -1218,11 +1240,23 @@ impl<'a> Model<'a> {
         for (i, parameter) in terms.parameters.iter().enumerate() {
             add(parameter.name.clone(), Slot::Term(i), parameter.default);
         }
+        let mut of_shapes: Vec<(String, Vec<(usize, usize)>)> = Vec::new();
         for (k, shape) in shapes.iter().enumerate() {
             for (i, parameter) in shape.parameters().into_iter().enumerate() {
-                add(parameter.name, Slot::Shape(k, i), parameter.default);
+                // The divergence is one for all shapes that have it.
+                let known = of_shapes
+                    .iter_mut()
+                    .find(|(name, _)| *name == parameter.name && AXIAL.contains(&name.as_str()));
+                if let Some((_, places)) = known {
+                    places.push((k, i));
+                    continue;
+                }
+                let slot = Slot::Shape(of_shapes.len());
+                add(parameter.name.clone(), slot, parameter.default);
+                of_shapes.push((parameter.name, vec![(k, i)]));
             }
         }
+        let of_shapes: Vec<_> = of_shapes.into_iter().map(|(_, places)| places).collect();
         for i in 0..setup.background_terms {
             add(format!("pattern/background/{i}"), Slot::Background(i), 0.0);
         }
@@ -1320,6 +1354,7 @@ impl<'a> Model<'a> {
             phases,
             terms,
             shapes,
+            of_shapes,
             shape_of,
             entries,
             nodes: Nodes::default(),
@@ -1524,28 +1559,30 @@ impl<'a> Model<'a> {
                     own.parameters()[i].2
                 })
             }
-            Some(Slot::Shape(k, i)) => self.shapes[k].parameters()[i].limits,
+            Some(Slot::Shape(n)) => {
+                let (k, i) = self.of_shapes[n][0];
+                self.shapes[k].parameters()[i].limits
+            }
             Some(Slot::BackgroundPart(k, i)) => {
                 self.setup.background_parts[k].parameters()[i].limits
             }
-            Some(Slot::UIso(..)) => {
+            Some(Slot::UIso(..) | Slot::Occupancy(..)) => {
                 let asked = match params[name].state {
                     State::Free { min, .. } => min.unwrap_or(0.0),
                     _ => 0.0,
                 };
                 [asked.min(0.0), f64::INFINITY]
             }
-            // PhaseSmith evaluates no negative ones.
-            Some(Slot::Scale(_) | Slot::Occupancy(..) | Slot::Radius(..)) => [0.0, f64::INFINITY],
+            Some(Slot::Scale(_) | Slot::Radius(..)) => [0.0, f64::INFINITY],
             _ => [f64::NEG_INFINITY, f64::INFINITY],
         })
     }
 
-    pub fn is_isotropic_displacement(&self, name: &str) -> bool {
+    pub fn may_go_below_zero(&self, name: &str) -> bool {
         matches!(
             self.entries.get(name),
             Some(Entry {
-                slot: Slot::UIso(..),
+                slot: Slot::UIso(..) | Slot::Occupancy(..),
                 ..
             })
         )
@@ -2751,8 +2788,8 @@ impl<'a> Model<'a> {
             .collect()
     }
 
-    /// Atoms whose displacement no real atom has.
-    pub fn displacement_warnings(&self, params: &Params) -> Result<Vec<String>, EngineError> {
+    /// Atoms whose displacement or occupancy no real atom has.
+    pub fn atom_warnings(&self, params: &Params) -> Result<Vec<String>, EngineError> {
         let mut warnings = Vec::new();
         for (p, phase) in self.setup.phases.iter().enumerate() {
             if self.phases[p].extracted {
@@ -2769,6 +2806,15 @@ impl<'a> Model<'a> {
                 }
                 None => vec![Vec::new(); mean.len()],
             };
+            let occupancy = self.site_values(p, params, "occ")?;
+            for (site, value) in phase.atoms().iter().zip(occupancy) {
+                if value < -1.0e-9 {
+                    warnings.push(format!(
+                        "{}/{}: the occupancy is {value:.5}, and one below zero is not physical",
+                        phase.name, site.site_id
+                    ));
+                }
+            }
             for ((site, mean), along) in phase.atoms().iter().zip(mean).zip(along) {
                 let least = |displacement: &Displacement| match *displacement {
                     Displacement::Isotropic(u) => u,
@@ -3067,6 +3113,20 @@ impl<'a> Model<'a> {
                 }
             }
         }
+        // It takes no negative occupancy either: the scattering factor has the sign instead.
+        let negative: Vec<usize> = (0..sites).filter(|&site| occupancy[site] < 0.0).collect();
+        for &site in &negative {
+            for of in [
+                &mut scattering.real,
+                &mut scattering.imag,
+                &mut scattering.d_real_d_s,
+                &mut scattering.d_imag_d_s,
+            ] {
+                let own = of.iter_mut().skip(site).step_by(sites);
+                own.for_each(|value| *value = -*value);
+            }
+        }
+        let filling: Vec<f64> = occupancy.iter().map(|value| value.abs()).collect();
         let unit = displacement::unit(&geometry);
         let tensors: Vec<[f64; 6]> = (displacements.iter().zip(&lifts))
             .map(|(u, lift)| match u {
@@ -3096,7 +3156,7 @@ impl<'a> Model<'a> {
                 hkl: &phase.hkl,
                 multiplicity: &phase.multiplicity[..d.len()],
                 fractional_xyz: &xyz,
-                occupancy: &occupancy,
+                occupancy: &filling,
                 u_iso_angstrom2: &isotropic,
                 anisotropic_mask: &mask,
                 u_aniso_cif_angstrom2: &tensors,
@@ -3113,6 +3173,18 @@ impl<'a> Model<'a> {
             None,
         )
         .map_err(upstream)?;
+        let layout = P1ParameterLayout { site_count: sites };
+        for &site in &negative {
+            let from = layout.occupancy(site) * d.len();
+            for of in [
+                &mut result.d_intensity,
+                &mut result.d_f_real,
+                &mut result.d_f_imag,
+            ] {
+                let own = of[from..].iter_mut().take(d.len());
+                own.for_each(|slope| *slope = -*slope);
+            }
+        }
         // |F + P|² = |F|² + 2 Re(F P*) + |P|².
         let partial = phase.partial.iter().enumerate();
         for (r, &[a, b]) in partial.filter(|(_, own)| **own != [0.0; 2]) {
@@ -4257,7 +4329,14 @@ impl<'a> Model<'a> {
                     widen(&mut values, w);
                     values
                 }
-                Slot::Shape(k, i) => global(k, profiles[k].2 + i).to_vec(),
+                Slot::Shape(n) => {
+                    let mut sum = vec![0.0; points];
+                    for &(k, i) in &self.of_shapes[n] {
+                        let row = global(k, profiles[k].2 + i);
+                        sum.iter_mut().zip(row).for_each(|(sum, own)| *sum += own);
+                    }
+                    sum
+                }
                 Slot::Background(i) => self.chebyshev(i),
                 Slot::BackgroundPart(k, i) => parts[k].by_parameters[i].clone(),
                 Slot::Scale(p) => accumulate(p, &|peak, _, _| {
@@ -5820,6 +5899,53 @@ mod tests {
         }
     }
 
+    /// Phases with an η of their own and one divergence: the sum of the phases alone, with all
+    /// slopes.
+    #[test]
+    fn one_axial_divergence_acts_on_phases_of_differing_eta() {
+        let forms = [[0.2, 0.0], [0.9, -0.002]].map(|eta| Symmetric::PseudoVoigt { eta });
+        let of = |shape, own: &[Option<PeakShape>], axial| {
+            let mut setup = shaped(Sampling::Point, shape, own);
+            setup.axial = axial;
+            setup
+        };
+        let axial = Some([0.02, 0.03]);
+        let y = |setup: &Setup| calculate(setup, &started(setup)).unwrap().calculated;
+        let [mild, heavy] = forms.map(|form| PeakShape::Diverging(form, None));
+        let skewed = PeakShape::Diverging(Symmetric::ThompsonCoxHastings, SKEWED);
+        let alone =
+            forms.map(|form| y(&of(Some(PeakShape::Symmetric(form, None)), &[None], axial)));
+        let both = of(
+            Some(PEARSON),
+            &[Some(mild.clone()), Some(heavy.clone())],
+            axial,
+        );
+        let top = alone[0].iter().copied().fold(0.0, f64::max);
+        let apart = |a: &[f64], b: &[f64]| {
+            let pairs = a.iter().zip(b).map(|(a, b)| (a - b).abs());
+            pairs.fold(0.0, f64::max) / top
+        };
+        let sum: Vec<f64> = alone[0].iter().zip(&alone[1]).map(|(a, b)| a + b).collect();
+        // The sampled shapes agree to 2e-6.
+        let worst = apart(&y(&both), &sum);
+        assert!(worst < 4.0e-6, "{worst:.1e}");
+        for (shape, own) in [
+            (None, [Some(mild.clone()), None, Some(heavy.clone())]),
+            (Some(PEARSON), [Some(heavy), None, Some(skewed)]),
+        ] {
+            check_setup(&of(shape, &own, axial), &Intensities::Structure, true);
+        }
+        // Without a divergence it is any pseudo-Voigt function.
+        let plain = of(None, &[Some(PeakShape::Symmetric(forms[0], None))], None);
+        let worst = apart(&y(&of(None, &[Some(mild.clone())], None)), &y(&plain));
+        assert!(worst < 4.0e-6, "{worst:.1e}");
+        let error = Model::new(&of(Some(mild), &[None], axial)).err().unwrap();
+        assert!(
+            error.to_string().contains("belongs to that of a phase"),
+            "{error}"
+        );
+    }
+
     #[test]
     fn a_fixed_shape_parameter_outside_its_limits_is_refused() {
         let setup = shaped(Sampling::Point, Some(PEARSON), &[None]);
@@ -6371,7 +6497,7 @@ mod tests {
             own.displacement[0].sine[0] = sine;
             let params = initial_parameters(&setup).unwrap();
             let model = Model::new(&setup).unwrap();
-            model.displacement_warnings(&params).unwrap().join("; ")
+            model.atom_warnings(&params).unwrap().join("; ")
         };
         assert_eq!(warned(-0.002), "");
         let warning = warned(-0.03);

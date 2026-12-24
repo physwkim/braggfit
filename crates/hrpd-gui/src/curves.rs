@@ -12,6 +12,7 @@ pub const LENGTH: &str = "O1: 5.803 is a scattering length in fm; Gd1: 6.5 - 13.
 
 pub const SHELL: &str = "C1: 3.55 10 spreads the atom over a sphere of 3.55 Å about its site, with \
                          harmonics up to order 10; C1: 3.55 spreads it evenly; C1: ball 3.55, \
+                         C1: thinning-ball 3.55, whose density falls as (1 - r/R)², \
                          C1: ellipsoid 3 4 5, 0 0 1, 1 0 0 and C1: cylinder 3 4 10, 0 0 1, 1 0 0 \
                          fill a body: semi-axes (Å), the length of a cylinder, then the lattice \
                          vector along its last axis and one towards its first";
@@ -107,6 +108,9 @@ pub fn cloud_text(label: &str, cloud: &Cloud) -> String {
     let of = match cloud {
         Cloud::Shell(shell) => format!("{} {}", number(shell.radius), shell.order),
         Cloud::Solid(Solid::Ball { radius }) => format!("ball {}", number(*radius)),
+        Cloud::Solid(Solid::ThinningBall { radius }) => {
+            format!("thinning-ball {}", number(*radius))
+        }
         Cloud::Solid(Solid::Ellipsoid { radii, z, x }) => {
             format!("ellipsoid {}, {}, {}", list(radii), list(z), list(x))
         }
@@ -139,6 +143,10 @@ fn parse_solid(text: &str) -> Option<Solid> {
     match (kind, lists.len()) {
         ("ball", 1) => match lists[0][..] {
             [radius] => Some(Solid::Ball { radius }),
+            _ => None,
+        },
+        ("thinning-ball", 1) => match lists[0][..] {
+            [radius] => Some(Solid::ThinningBall { radius }),
             _ => None,
         },
         ("ellipsoid", 3) => Some(Solid::Ellipsoid {
@@ -223,6 +231,7 @@ mod tests {
             ("C1: 3.55 10", "C1: 3.55 10"),
             ("C1: 3.55", "C1: 3.55 0"),
             ("C1: ball 3.55", "C1: ball 3.55"),
+            ("C1: thinning-ball 3.55", "C1: thinning-ball 3.55"),
             (
                 "C1: ellipsoid 3 4 5, 0 0 1, 1 0 0",
                 "C1: ellipsoid 3 4 5, 0 0 1, 1 0 0",

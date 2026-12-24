@@ -246,7 +246,7 @@ fn by_definition(shape: &Analytic, position: f64, x: f64) -> f64 {
             };
             parts.into_iter().map(one).sum()
         }
-        PeakShape::Symmetric(symmetric, asymmetry) => {
+        PeakShape::Symmetric(symmetric, asymmetry) | PeakShape::Diverging(symmetric, asymmetry) => {
             let seven = |m: f64, x: f64| scaled(&power(m), bell(&power(m)), single(v), x);
             let (h, value) = match symmetric {
                 Symmetric::Gaussian => (single(v), mixed(single(v), 0.0, x)),

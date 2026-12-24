@@ -55,7 +55,7 @@ fn slots<'a>(
 
 fn of_shape<'a>(owner: &str, shape: &'a mut PeakShape) -> Vec<Slot<'a>> {
     match shape {
-        PeakShape::Symmetric(symmetric, asymmetry) => {
+        PeakShape::Symmetric(symmetric, asymmetry) | PeakShape::Diverging(symmetric, asymmetry) => {
             let mut all = match symmetric {
                 Symmetric::PseudoVoigt { eta } => {
                     slots(owner, ["eta", "eta_slope"].into_iter().zip(eta))

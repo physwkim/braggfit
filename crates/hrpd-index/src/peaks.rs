@@ -114,6 +114,9 @@ const TAIL: f64 = 3.0;
 const KEPT: f64 = 0.6;
 /// Fewer widths than this say nothing of how the width changes with the place.
 const SLOPED: usize = 8;
+/// By how much of itself a tail may miss the counts. In 21 patterns of known cells 24 of the 26
+/// lines between this and the whole of a tail are reflections; half of those below are none.
+const MISFIT: f64 = 0.35;
 const MOST_IN_GROUP: usize = 8;
 
 impl Wavelengths {
@@ -562,9 +565,9 @@ impl Pattern<'_> {
         let broad = |_: f64| scale * usual;
         let (one, alone) = Group::new(self, wavelengths, &[x], &broad, range).fit();
         let (at, whole) = (one[0].at, one[0].fwhm);
-        // Beside a stronger peak it is the misfit of that one's tail.
+        // Beside a stronger peak it may be the misfit of that one's tail.
         let i = self.x.partition_point(|x| *x < at).min(self.x.len() - 1);
-        if one[0].height < pattern.y[i] - self.y[i] {
+        if one[0].height < MISFIT * (pattern.y[i] - self.y[i]) {
             return Vec::new();
         }
         let apart = 0.85 * (whole * whole - usual * usual).max(0.0).sqrt();
