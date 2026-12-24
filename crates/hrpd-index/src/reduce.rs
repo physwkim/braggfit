@@ -26,6 +26,23 @@ fn primitive(cell: [f64; 6], lattice: Lattice) -> [f64; 6] {
 /// Edges and angles of the Niggli cell (Křivý & Gruber, Acta Cryst. A32 (1976) 297), with the
 /// comparisons loosened as Grosse-Kunstleve, Sauter & Adams have it (Acta Cryst. A60 (2004) 1).
 pub fn niggli(cell: [f64; 6], lattice: Lattice) -> [f64; 6] {
+    niggli_axes(cell, lattice).0
+}
+
+/// With the edges of the reduced cell along those of the primitive one, in rows.
+pub(crate) fn niggli_axes(cell: [f64; 6], lattice: Lattice) -> ([f64; 6], [[i32; 3]; 3]) {
+    let mut axes = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    let turn = |axes: &mut [[i32; 3]; 3], signs: [i32; 3]| {
+        for (own, sign) in axes.iter_mut().zip(signs) {
+            *own = own.map(|n| sign * n);
+        }
+    };
+    let add = |axes: &mut [[i32; 3]; 3], to: usize, from: usize, times: i32| {
+        let other = axes[from];
+        for (own, n) in axes[to].iter_mut().zip(other) {
+            *own += times * n;
+        }
+    };
     let [mut a, mut b, mut c, d, e, f] = primitive(cell, lattice);
     let (mut x, mut y, mut z) = (2.0 * d, 2.0 * e, 2.0 * f);
     let eps = 1.0e-5 * (a * b * c).cbrt();
@@ -42,48 +59,66 @@ pub fn niggli(cell: [f64; 6], lattice: Lattice) -> [f64; 6] {
         let equal = |p: f64, q: f64| (p - q).abs() <= eps;
         if a > b + eps || equal(a, b) && x.abs() > y.abs() + eps {
             (a, b, x, y) = (b, a, y, x);
+            axes.swap(0, 1);
+            turn(&mut axes, [-1; 3]);
         }
         if b > c + eps || equal(b, c) && y.abs() > z.abs() + eps {
             (b, c, y, z) = (c, b, z, y);
+            axes.swap(1, 2);
+            turn(&mut axes, [-1; 3]);
             continue;
         }
-        if sign(x) * sign(y) * sign(z) > 0 {
+        let signs = [sign(x), sign(y), sign(z)];
+        if signs.iter().product::<i32>() > 0 {
+            turn(&mut axes, signs);
             (x, y, z) = (x.abs(), y.abs(), z.abs());
         } else {
+            let mut turns = signs.map(|sign| if sign > 0 { -1 } else { 1 });
+            if turns.iter().product::<i32>() < 0
+                && let Some(right) = signs.iter().position(|sign| *sign == 0)
+            {
+                turns[right] = -1;
+            }
+            turn(&mut axes, turns);
             (x, y, z) = (-x.abs(), -y.abs(), -z.abs());
         }
         if x.abs() > b + eps || equal(x, b) && 2.0 * y < z - eps || equal(x, -b) && z < -eps {
             let s = if x > 0.0 { 1.0 } else { -1.0 };
+            add(&mut axes, 2, 1, if x > 0.0 { -1 } else { 1 });
             (c, x, y) = (b + c - x * s, x - 2.0 * b * s, y - z * s);
         } else if y.abs() > a + eps || equal(y, a) && 2.0 * x < z - eps || equal(y, -a) && z < -eps
         {
             let s = if y > 0.0 { 1.0 } else { -1.0 };
+            add(&mut axes, 2, 0, if y > 0.0 { -1 } else { 1 });
             (c, x, y) = (a + c - y * s, x - z * s, y - 2.0 * a * s);
         } else if z.abs() > a + eps || equal(z, a) && 2.0 * x < y - eps || equal(z, -a) && y < -eps
         {
             let s = if z > 0.0 { 1.0 } else { -1.0 };
+            add(&mut axes, 1, 0, if z > 0.0 { -1 } else { 1 });
             (b, x, z) = (a + b - z * s, x - y * s, z - 2.0 * a * s);
         } else if x + y + z + a + b < -eps
             || (x + y + z + a + b).abs() <= eps && 2.0 * (a + y) + z > eps
         {
+            add(&mut axes, 2, 0, 1);
+            add(&mut axes, 2, 1, 1);
             (c, x, y) = (a + b + c + x + y + z, 2.0 * b + x + z, 2.0 * a + y + z);
         } else {
             break;
         }
     }
-    let angle = |v: f64, p: f64, q: f64| {
-        (0.5 * v / (p * q).sqrt())
-            .clamp(-1.0, 1.0)
-            .acos()
-            .to_degrees()
-    };
+    (edges([a, b, c, 0.5 * x, 0.5 * y, 0.5 * z]), axes)
+}
+
+/// Edges and angles from the products a·a, b·b, c·c, b·c, a·c and a·b.
+pub(crate) fn edges([a, b, c, bc, ac, ab]: [f64; 6]) -> [f64; 6] {
+    let angle = |v: f64, p: f64, q: f64| (v / (p * q).sqrt()).clamp(-1.0, 1.0).acos().to_degrees();
     [
         a.sqrt(),
         b.sqrt(),
         c.sqrt(),
-        angle(x, b, c),
-        angle(y, a, c),
-        angle(z, a, b),
+        angle(bc, b, c),
+        angle(ac, a, c),
+        angle(ab, a, b),
     ]
 }
 

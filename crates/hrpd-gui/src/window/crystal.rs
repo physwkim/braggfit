@@ -55,7 +55,21 @@ impl<T: Send + 'static> Answer<T> {
         self.asking = None;
     }
 
-    /// The text of the answer, or why there is none.
+    /// The answer; if there is none, the window says why.
+    pub(super) fn ready(&mut self, ui: &mut Ui, colors: &Colors) -> Option<&T> {
+        self.take();
+        if self.asking.is_some() {
+            ui.spinner();
+        }
+        match self.found.as_ref()? {
+            Ok(found) => Some(found),
+            Err(reason) => {
+                ui.label(colored(reason, colors.critical));
+                None
+            }
+        }
+    }
+
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
@@ -63,22 +77,12 @@ impl<T: Send + 'static> Answer<T> {
         id: &str,
         text: impl Fn(&T) -> String,
     ) {
-        self.take();
-        if self.asking.is_some() {
-            ui.spinner();
-        }
-        match &self.found {
-            Some(Ok(found)) => {
-                let scroll = ScrollArea::both().id_salt(id).auto_shrink(false);
-                scroll.show(ui, |ui| {
-                    let text = RichText::new(text(found)).monospace();
-                    ui.add(egui::Label::new(text).selectable(true).extend());
-                });
-            }
-            Some(Err(reason)) => {
-                ui.label(colored(reason, colors.critical));
-            }
-            None => {}
+        if let Some(found) = self.ready(ui, colors) {
+            let scroll = ScrollArea::both().id_salt(id).auto_shrink(false);
+            scroll.show(ui, |ui| {
+                let text = RichText::new(text(found)).monospace();
+                ui.add(egui::Label::new(text).selectable(true).extend());
+            });
         }
     }
 }

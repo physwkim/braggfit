@@ -20,8 +20,8 @@ use std::fmt::Write;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::curves::structures;
 use crate::{models, view};
+use hrpd_project::structures;
 
 /// The representations of a wave vector with their basis vectors on the atoms of one site.
 #[derive(Debug)]

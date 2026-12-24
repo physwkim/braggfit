@@ -1,6 +1,7 @@
 mod calculate;
 mod crystal;
 mod index;
+mod lattice;
 mod peaks;
 mod search;
 mod waves;
@@ -428,6 +429,9 @@ enum Action {
     /// Look for the propagation vector of the peaks that no phase explains: magnetic or other
     /// satellites.
     Propagation(waves::Args),
+    /// List the reduced cell and the conventional cells of a lattice that is given by any of its
+    /// cells.
+    Cell(lattice::Args),
     /// Merge the measured intensities of a single crystal, and tell its Laue class and the space
     /// groups that its absences allow.
     Reduce(crystal::Reduction),
@@ -1420,6 +1424,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Peaks(args) => peaks::run(args)?,
         Action::Index(args) => return index::run(args),
         Action::Propagation(args) => return waves::run(args),
+        Action::Cell(args) => lattice::run(args)?,
         Action::Reduce(args) => crystal::reduction(args)?,
         Action::Twins(args) => crystal::twins(args)?,
         Action::Calculator(asked) => calculate::calculator(asked)?,

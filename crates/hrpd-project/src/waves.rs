@@ -13,7 +13,7 @@ use phasesmith_crystallography::{Rational, SymmetryOperation};
 use serde::{Deserialize, Serialize};
 
 use crate::index::{all_lines, pattern};
-use crate::{ProjectError, Snapshot};
+use crate::{ProjectError, Snapshot, structures};
 
 /// What [`crate::Command::Waves`] looks for.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -180,7 +180,7 @@ fn reflections(phase: &Phase, most: f64) -> Result<Vec<f64>, String> {
 
 struct Sought<'a> {
     pattern: &'a str,
-    phase: &'a Phase,
+    phase: Phase,
     extra: Vec<Line>,
     known: usize,
 }
@@ -192,10 +192,10 @@ impl Waves {
 
     fn sought<'a>(&'a self, snapshot: &'a Snapshot) -> Result<Sought<'a>, String> {
         let pattern = pattern(self.pattern.as_deref(), snapshot)?;
-        let mut patterns = snapshot.experiment.patterns.iter();
-        let phases = patterns.find(|own| own.name == pattern);
-        let phases = phases.map_or(&[][..], |own| &own.setup.phases);
-        let phase = match (&self.phase, phases) {
+        let mut patterns = structures(snapshot)?.into_iter();
+        let phases = patterns.find(|(name, _)| name == pattern);
+        let phases = phases.map_or_else(Vec::new, |(_, own)| own);
+        let phase = match (&self.phase, phases.as_slice()) {
             (Some(name), all) => (all.iter().find(|own| own.name == *name))
                 .ok_or_else(|| format!("{pattern} has no phase {name}"))?,
             (None, [only]) => only,
@@ -211,7 +211,7 @@ impl Waves {
         let used: Vec<(Line, f64)> = used.collect::<Result<_, String>>()?;
         let most = used.iter().map(|(own, _)| own.q).fold(0.0, f64::max) * 1.02;
         let mut places = Vec::new();
-        for phase in phases {
+        for phase in &phases {
             places.extend(reflections(phase, most)?);
         }
         let is_known = |(own, fwhm): &(Line, f64)| {
@@ -225,7 +225,7 @@ impl Waves {
         extra.truncate(self.lines);
         Ok(Sought {
             pattern,
-            phase,
+            phase: phase.clone(),
             extra,
             known,
         })

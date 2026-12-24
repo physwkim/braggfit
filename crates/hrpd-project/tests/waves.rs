@@ -125,6 +125,19 @@ fn the_peaks_that_no_phase_explains_give_the_vector() {
 }
 
 #[test]
+fn a_value_that_was_set_moves_the_cell_of_the_search() {
+    let project = measured(&satellites([0.0, 0.0, 0.2873]), true);
+    let known = found(&project, two_threads()).known;
+    let set = |value| {
+        let name = "magnet/a".into();
+        project.execute(Command::Set { name, value }).unwrap();
+        found(&project, two_threads()).known
+    };
+    assert!(set(5.9) < known);
+    assert_eq!(set(CELL[0]), known);
+}
+
+#[test]
 fn what_cannot_be_looked_for_is_refused_with_the_reason() {
     let places = satellites([0.5, 0.5, 0.0]);
     let bare = refused(&measured(&places, false), two_threads());
