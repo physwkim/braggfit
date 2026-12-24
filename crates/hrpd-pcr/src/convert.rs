@@ -444,6 +444,16 @@ fn files(
         let phases: Vec<Member> = phases.collect();
         let is_there = |name: &&String| phases.iter().any(|member| member.name == **name);
         let absent = names.iter().flatten().filter(|name| !is_there(name));
+        let with_names = pcr.phases.iter().zip(&names);
+        for (phase, _) in
+            with_names.filter(|(_, name)| name.as_ref().is_some_and(|n| !is_there(&n)))
+        {
+            if is_extracted(phase) && !scopes.is_empty() {
+                let reason = "profile matching of a phase that not all of the patterns have: a \
+                              scale of zero does not take it out of a pattern; choose one";
+                log.fatal(phase.control.line, "Jbt", reason);
+            }
+        }
         let setting = Setting {
             pcr,
             pattern: &pcr.patterns[index],
@@ -622,11 +632,6 @@ fn pattern_tables(
     let extracted = |member: &&Member| is_extracted(member.phase);
     if let Some(first) = setting.phases.iter().find(extracted) {
         let line = first.phase.control.line;
-        if setting.scope.is_some() {
-            let reason = "profile matching of several patterns; choose one";
-            log.fatal(line, "Jbt", reason);
-            return None;
-        }
         if setting.phases.iter().all(|member| extracted(&member)) {
             let reason = "the intensities are drawn from the data: run this project as hrpd \
                           lebail; hrpd calc cannot draw its curve";

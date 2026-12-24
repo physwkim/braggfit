@@ -1821,6 +1821,22 @@ fn one_pattern_of_several() {
     assert!(choose(0).is_err());
 }
 
+#[test]
+fn profile_matching_of_several_patterns() {
+    let reason = refusal(MULTI);
+    assert!(reason.contains("not all of the patterns"), "{reason}");
+    // The second phase with its control lines and values once more, for the first pattern.
+    let (before, second) = MULTI.split_once("\n 0 1\n").unwrap();
+    let (control, values) = second.split_once("P m -3 m\n").unwrap();
+    let (values, limits) = values.split_once("       5.000      60.000").unwrap();
+    let p = project(&format!(
+        "{before}\n 1 1\n{control}{control}P m -3 m\n{values}{values}       5.000      60.000{limits}"
+    ));
+    let phases = p.toml["phase"].as_array().unwrap();
+    assert!(phases[0].get("lebail").is_none());
+    assert_eq!(phases[1]["lebail"].as_bool(), Some(true));
+}
+
 /// The made-up patterns with a structure in place of the profile matching.
 fn joint(from: &str, to: &str) -> String {
     let text = with(
