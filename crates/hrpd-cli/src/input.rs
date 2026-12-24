@@ -1709,9 +1709,20 @@ fn matches(pattern: &str, name: &str) -> bool {
 
 impl Input {
     pub fn read(path: &Path) -> Result<Self, Error> {
-        let text = std::fs::read_to_string(path)
-            .map_err(|error| format!("{}: {error}", path.display()))?;
-        Ok(toml::from_str(&text)?)
+        let of_file = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
+        let is =
+            |ending: &str| (path.extension()).is_some_and(|own| own.eq_ignore_ascii_case(ending));
+        let bytes = std::fs::read(path).map_err(|error| of_file(&error))?;
+        let text = String::from_utf8_lossy(&bytes);
+        let read = toml::from_str(&text).map_err(|error| match () {
+            () if is("toml") => of_file(&error),
+            () if is("gpx") => of_file(
+                &"a project of GSAS-II is not read: start a new refinement from its CIF, data and \
+                  .instprm",
+            ),
+            () => of_file(&"neither a project (.json) nor an input file (.toml)"),
+        });
+        Ok(read?)
     }
 
     /// The input, or one without anything else, with the stages of a file that has only those.
@@ -3764,6 +3775,23 @@ mod tests {
         let (x, n) = (&x.setup.phases[0], &n.setup.phases[0]);
         assert!(x.anomalous.table && x.lengths.is_empty());
         assert!(!n.anomalous.table && n.lengths["Pb1"] == 9.5.into());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_opened_is_named_with_what_can() {
+        let directory = std::env::temp_dir().join(format!("hrpd-named-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let refused = |file: &str, content: &[u8]| {
+            let path = directory.join(file);
+            std::fs::write(&path, content).unwrap();
+            let told = Input::read(&path).err().unwrap().to_string();
+            let place = format!("{}: ", path.display());
+            told.strip_prefix(&place).expect(&told).to_owned()
+        };
+        assert!(refused("a.xye", b"1 2 3\n").starts_with("neither a project"));
+        assert!(refused("a.gpx", b"\x80\x02]q\x00").starts_with("a project of GSAS-II"));
+        assert!(refused("a.toml", b"1 2 3\n").starts_with("TOML parse error"));
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]
