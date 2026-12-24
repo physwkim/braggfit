@@ -7,6 +7,7 @@ use std::path::Path;
 mod azint;
 pub mod cif;
 mod crystal;
+mod distances;
 mod gsas;
 mod instprm;
 mod intensities;
@@ -16,6 +17,7 @@ mod volume;
 
 pub use azint::{Azint, Loaded, Quantity, frames, is_hdf5, quantities};
 pub use crystal::{CrystalData, CrystalFile, Measured, Spot};
+pub use distances::Distances;
 pub use instprm::{InstprmBank, read_instprm};
 pub use intensities::{Beam, Indexed, Intensities, IntensityFormat, Observation};
 pub use irf::{Bank, Form, Irf, Law, Resolution, TangentLaw, TimeOfFlight};
@@ -56,12 +58,12 @@ impl Pattern {
     /// Columns are separated by blanks or commas; lines starting with `#` are comments, as is the
     /// first line `XYDATA` of times of flight. Zeros without an uncertainty at either end lie
     /// outside what was measured and are left out. A `.uxd` file is known by its first keyword,
-    /// one of GSAS by its line `BANK`.
+    /// one of GSAS by its line `BANK`, and one of G(r) by the settings before its points.
     pub fn parse(text: &str) -> Result<Self, PatternError> {
         if uxd::is_uxd(text) {
             return Uxd::in_order(text).map(|read| read.pattern);
         }
-        match gsas::rows(text) {
+        match gsas::rows(text).or_else(|| distances::rows(text)) {
             Some(rows) => Self::from_rows(rows?),
             None => Self::from_rows(Self::rows(text)?),
         }
@@ -203,6 +205,49 @@ mod tests {
         assert_eq!(pattern.sigma, None);
         let pattern = Pattern::parse("1 2 0.5\n2 3 0.6\n").unwrap();
         assert_eq!(pattern.sigma, Some(vec![0.5, 0.6]));
+    }
+
+    #[test]
+    fn g_of_r_is_read_after_the_settings_of_its_program() {
+        let folder = std::env::temp_dir().join(format!("hrpd-io-distances-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let both = |name: &str, text: &str| {
+            let path = folder.join(name);
+            std::fs::write(&path, text).unwrap();
+            (Distances::of(&path), Pattern::read(&path).unwrap())
+        };
+        let made = Pattern {
+            two_theta: vec![0.1, 0.2],
+            intensity: vec![-0.5, 1.5],
+            sigma: Some(vec![0.03, 0.04]),
+        };
+        let bare = Pattern {
+            sigma: None,
+            ..made.clone()
+        };
+
+        let settings = "title=made\nqmin=0.5    qmax=20.5    qgrid=0\noptqmax=18\n";
+        let marker = "##### start data\n#S 1    G(r)\n#L r(A)    G(r)    d_r    d_Gr\n";
+        let four = format!("{settings}{marker} 0.1 -0.5 0 0.03\n 0.2 1.5 0 0.04\n");
+        let (told, read) = both("x2.txt", &four);
+        assert_eq!((told.unwrap().qmax, &read), (Some(20.5), &made));
+        let unknown = four.replace("0.03", "0").replace("0.04", "0");
+        assert_eq!(both("x2.txt", &unknown).1, bare);
+
+        let settings = "[DEFAULT]\nversion = 2\nmode = neutron\nqmaxinst = 26.5\nqmax = 26.0\n";
+        for marker in ["#### start data\n#S 1\n", ""] {
+            let text = format!("{settings}\n{marker}0.1 -0.5\n0.2 1.5\n");
+            let wanted = Distances {
+                qmax: Some(26.0),
+                probe: Some("neutron"),
+            };
+            assert_eq!(both("x3.txt", &text), (Some(wanted), bare.clone()));
+        }
+
+        let plain = "0.1 -0.5\n0.2 1.5\n";
+        assert_eq!(both("plain.GR", plain), (Some(Distances::default()), bare));
+        assert_eq!(both("plain.xy", plain).0, None);
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
