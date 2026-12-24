@@ -2416,3 +2416,22 @@ fn a_broad_peak_is_marked_in_the_curves_and_edited_in_the_model() {
     let params = &screen.session().view().snapshot.params;
     assert_eq!(params["pattern/background/fwhm_right1"].value, 12.0);
 }
+
+#[test]
+fn a_tied_value_is_that_of_its_formula_at_once() {
+    let folder = folder("tied");
+    let path = folder.join("two.json");
+    save(&project(600), &path);
+    let mut screen = open(&path);
+    screen.click("All parameters");
+    screen.enter("filter", "background/1");
+    enters(
+        &mut screen,
+        "pattern/background/1 limits",
+        "= 2 * {g/scale} from 0 to 10",
+    );
+    screen.enter("filter", "");
+    enters(&mut screen, "g/scale value", "3");
+    let params = &screen.session().view().snapshot.params;
+    assert_eq!(params["pattern/background/1"].value, 6.0);
+}

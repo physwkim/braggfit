@@ -217,7 +217,8 @@ fn every_pattern_gets_its_scale_but_for_a_tied_one() {
         let snapshot = project.snapshot();
         ["a/g/scale", "b/g/scale", "c/g/scale"].map(|name| snapshot.params[name].value)
     };
-    let truth = scales();
+    let mut truth = scales();
+    truth[2] = 2.0 * truth[0];
     set(&project, "a/g/scale", 0.01);
     set(&project, "b/g/scale", 0.01);
     let (name, formula) = ("c/g/scale".into(), Formula::parse("2 * {a/g/scale}"));
