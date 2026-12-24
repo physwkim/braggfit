@@ -121,6 +121,72 @@ fn what_is_not_in_the_list_keeps_its_intensity_and_is_named() {
 }
 
 #[test]
+fn what_is_not_in_the_list_can_be_left_out() {
+    let phase = phase();
+    let only = [HklFactor {
+        hkl: [0.0, 0.0, 1.0],
+        value: 1.0,
+    }];
+    let known = HklFactors::new(0, &phase, &only).unwrap();
+    let known = known.with_only_listed();
+    let [all, found] = [Vec::new(), vec![Arc::new(known) as Arc<dyn Term>]]
+        .map(|terms| pattern(&setup(phase.clone(), terms)));
+    let at = |angle: f64| ((angle - 5.0) / 0.04).round() as usize;
+    assert_eq!(all.calculated[..at(16.0)], found.calculated[..at(16.0)]);
+    assert!(found.calculated[at(20.0)..].iter().all(|y| *y < 1.0e-9));
+    assert!(!found.warnings.iter().any(|w| w.contains("no factor")));
+}
+
+#[test]
+fn a_list_of_intensities_has_factors_too() {
+    let phase = phase();
+    let of = |hkl| {
+        vec![Component {
+            hkl,
+            ..Component::default()
+        }]
+    };
+    let list = TermSpec::Intensities(IntensityList {
+        kind: ListKind::Powder,
+        half_wavelength: false,
+        flipping: None,
+        observations: Arc::new(vec![of([0, 0, 1]), of([1, 0, 0]), of([0, 1, 1])]),
+    });
+    let factors = [HklFactor {
+        hkl: [0.0, 0.0, 1.0],
+        value: 0.5,
+    }];
+    let calculated = |known: Option<HklFactors>| {
+        let mut terms = vec![list.build(std::slice::from_ref(&phase)).unwrap()];
+        terms.extend(known.map(|own| Arc::new(own) as Arc<dyn Term>));
+        let mut setup = setup(phase.clone(), terms);
+        setup.data = Arc::new(Pattern {
+            two_theta: vec![1.0, 2.0, 3.0],
+            intensity: vec![100.0; 3],
+            sigma: Some(vec![1.0; 3]),
+        });
+        let mut params = initial_parameters(&setup).unwrap();
+        params.get_mut("g/scale").unwrap().value = 1.0;
+        let found = calculate(&setup, &params).unwrap();
+        let warned = found.warnings.into_iter().find(|w| w.contains("no factor"));
+        (found.calculated, warned)
+    };
+    let new = || HklFactors::new(0, &phase, &factors).unwrap();
+    let (bare, _) = calculated(None);
+    let (known, warned) = calculated(Some(new()));
+    assert!((known[0] / bare[0] - 0.5).abs() < 1.0e-12);
+    assert_eq!(known[1..], bare[1..]);
+    let warned = warned.unwrap();
+    assert!(
+        warned.contains("2 of the") && warned.contains("1 0 0"),
+        "{warned}"
+    );
+    let (only, warned) = calculated(Some(new().with_only_listed()));
+    assert_eq!(only[0], known[0]);
+    assert!(only[1..].iter().all(|y| *y < 1.0e-100) && warned.is_none());
+}
+
+#[test]
 fn a_satellite_has_a_factor_of_its_own() {
     let mut phase = phase();
     phase.lebail = true;

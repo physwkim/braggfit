@@ -31,14 +31,14 @@ use crate::fixed::FixedIntensities;
 use crate::form_factors::{FormFactors, form_factor};
 use crate::harmonics::Metric;
 use crate::lattice::{Bounds, Lattice};
-use crate::magnetic::{By, Kind, MagneticModel, Now, Nuclear, SiteNow};
+use crate::magnetic::{By, Kind, MagneticModel, Now, Nuclear, Own, SiteNow};
 use crate::model::{
     DEFAULT_U_ISO, Line, Params, Phase, Setup, State, Texture, cell_array, unit_cell,
 };
 use crate::modulated::{ModulatedModel, Satellite, Waves};
 use crate::reflections::{reflections, smallest_spacing};
 use crate::sampling::{self, Bins, Nodes};
-use crate::shapes::{Analytic, LOCAL, PeakShape, Symmetric};
+use crate::shapes::{Analytic, LOCAL, PeakShape, Symmetric, takes_axial};
 use crate::shell::ShellModel;
 use crate::terms::{
     Broadening, Condition, Effect, FixedAngle, Parameter, Peaks as ShapePeaks, Profile,
@@ -522,36 +522,31 @@ fn shapes(setup: &Setup, floor: f64) -> Result<Shapes, EngineError> {
     if EnergyDispersive::of(setup).is_some() {
         return Ok((vec![Box::new(Plain { floor })], vec![0; setup.phases.len()]));
     }
-    let analytic = |shape: &PeakShape, owner: &str| -> Box<dyn Shape> {
-        Box::new(Analytic {
-            shape: shape.clone(),
-            floor,
-            span: data_ends(setup),
-            owner: owner.to_owned(),
-        })
+    let analytic = |shape: &PeakShape, owner: &str| Analytic {
+        shape: shape.clone(),
+        floor,
+        span: data_ends(setup),
+        owner: owner.to_owned(),
     };
     let shared = setup.phases.iter().any(|phase| phase.shape.is_none());
-    let axial = match &setup.shape {
-        None => Some(None),
-        Some(PeakShape::Symmetric(Symmetric::ThompsonCoxHastings, asymmetry)) => Some(*asymmetry),
-        Some(_) => None,
-    };
-    if setup.axial.is_some() && (axial.is_none() || !shared) {
+    let common =
+        (setup.shape.clone()).unwrap_or(PeakShape::Symmetric(Symmetric::ThompsonCoxHastings, None));
+    if setup.axial.is_some() && !(takes_axial(&common) && shared) {
         return Err(EngineError::Unsupported(
-            "the axial divergence belongs to a Thompson-Cox-Hastings shape of the pattern, which \
-             no phase of this one uses"
+            "the axial divergence belongs to a Thompson-Cox-Hastings or a pseudo-Voigt shape of \
+             the pattern, which no phase of this one uses"
                 .into(),
         ));
     }
     let mut shapes: Vec<Box<dyn Shape>> = Vec::new();
     if shared {
-        shapes.push(match (&setup.shape, axial) {
-            (Some(shape), _) if setup.axial.is_none() => analytic(shape, "pattern"),
-            (_, asymmetry) => Box::new(PseudoVoigt {
-                floor,
+        let form = analytic(&common, "pattern");
+        shapes.push(match setup.axial.is_some() || setup.shape.is_none() {
+            true => Box::new(PseudoVoigt {
+                form,
                 axial: setup.axial,
-                asymmetry: asymmetry.flatten(),
             }),
+            false => Box::new(form),
         });
     }
     let mut of = Vec::new();
@@ -559,7 +554,7 @@ fn shapes(setup: &Setup, floor: f64) -> Result<Shapes, EngineError> {
         of.push(match &phase.shape {
             None => 0,
             Some(shape) => {
-                shapes.push(analytic(shape, &phase.name));
+                shapes.push(Box::new(analytic(shape, &phase.name)));
                 shapes.len() - 1
             }
         });
@@ -1472,6 +1467,7 @@ impl<'a> Model<'a> {
             }
             Some(Slot::Wavelength(line)) => self.wavelength_bounds(line, params)?,
             Some(Slot::Wave(p, i)) => self.wave_bounds(p, i, params)?,
+            Some(Slot::Moment(p, i)) => self.own_parameter(p, i).limits,
             Some(Slot::Term(i)) => self.terms.parameters[i].limits,
             Some(Slot::Shape(k, i)) => self.shapes[k].parameters()[i].limits,
             Some(Slot::BackgroundPart(k, i)) => {
@@ -1573,12 +1569,15 @@ impl<'a> Model<'a> {
         Ok(reach)
     }
 
+    fn own_parameter(&self, p: usize, i: usize) -> &Own {
+        let own = self.phases[p].waves.iter().flat_map(|w| w.own()).nth(i);
+        own.expect("a slot of the waves")
+    }
+
     /// Between which a component of a propagation vector may move.
     fn wave_bounds(&self, p: usize, i: usize, params: &Params) -> Result<[f64; 2], EngineError> {
-        let own = self.phases[p].waves.iter().flat_map(|w| w.own()).nth(i);
-        let own = own.expect("a slot of the waves");
-        let reach = own.reach.unwrap_or(f64::INFINITY);
-        let mut bounds = [own.default - reach, own.default + reach];
+        let own = self.own_parameter(p, i);
+        let mut bounds = own.limits;
         let name = format!("{}/{}", self.setup.phases[p].name, own.name);
         if let State::Free { min, max } = params[&name].state {
             bounds = [min.unwrap_or(bounds[0]), max.unwrap_or(bounds[1])];
@@ -3430,7 +3429,13 @@ impl<'a> Model<'a> {
     /// those without a factor that others have.
     pub fn left_out(&self, params: &Params) -> Result<Vec<String>, EngineError> {
         if self.terms.list().is_some() {
-            return Ok(Vec::new());
+            let mut found = Vec::new();
+            for p in 0..self.phases.len() {
+                let mut own = self.indices(p, params)?;
+                own.retain(|&hkl| self.terms.unlisted(p, hkl));
+                found.extend(self.without_factor(p, &own));
+            }
+            return Ok(found);
         }
         let at = self.values(params)?;
         let lines = self.lines(params)?;
@@ -3481,16 +3486,21 @@ impl<'a> Model<'a> {
                     ));
                 }
             }
-            if !unlisted.is_empty() {
-                found.push(format!(
-                    "{name}: {} of the reflections have no factor in the list for them and keep \
-                     their intensity: {}",
-                    unlisted.len(),
-                    listed(&unlisted)
-                ));
-            }
+            found.extend(self.without_factor(p, &unlisted));
         }
         Ok(found)
+    }
+
+    fn without_factor(&self, p: usize, unlisted: &[[f64; 3]]) -> Option<String> {
+        (!unlisted.is_empty()).then(|| {
+            format!(
+                "{}: {} of the reflections have no factor in the list for them and keep their \
+                 intensity: {}",
+                self.setup.phases[p].name,
+                unlisted.len(),
+                listed(unlisted)
+            )
+        })
     }
 
     fn has_place(&self, ray: &Ray, at: &Values) -> bool {
@@ -5307,6 +5317,11 @@ mod tests {
         beside_the_default.shape =
             Some(PeakShape::Symmetric(Symmetric::ThompsonCoxHastings, SKEWED));
         check_setup(&beside_the_default, &Intensities::Structure, true);
+        for asymmetry in [None, SKEWED] {
+            let ruled = Symmetric::PseudoVoigt { eta: [0.3, 0.004] };
+            beside_the_default.shape = Some(PeakShape::Symmetric(ruled, asymmetry));
+            check_setup(&beside_the_default, &Intensities::Structure, true);
+        }
     }
 
     fn started(setup: &Setup) -> Params {
@@ -5447,8 +5462,12 @@ mod tests {
     }
 
     #[test]
-    fn axial_divergence_needs_a_phase_with_the_default_shape() {
-        for (shape, own) in [(Some(SPLIT), None), (None, Some(SPLIT))] {
+    fn axial_divergence_needs_a_phase_with_a_pseudo_voigt_shape_of_the_pattern() {
+        for (shape, own) in [
+            (Some(SPLIT), None),
+            (Some(PEARSON), None),
+            (None, Some(SPLIT)),
+        ] {
             let mut setup = shaped(Sampling::Point, shape, &[own]);
             setup.axial = Some([0.02, 0.03]);
             let error = Model::new(&setup).err().unwrap().to_string();

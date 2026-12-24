@@ -387,6 +387,12 @@ fn a_fit_finds_the_density_in_the_atoms() {
             max: None,
         };
     }
+    let mut inverted = params.clone();
+    let zeta = own.iter().rfind(|name| name.ends_with("/zeta")).unwrap();
+    inverted.get_mut(zeta).unwrap().value = -5.0;
+    let error = rietveld(&setup, &inverted, &Control::default()).unwrap_err();
+    let error = error.to_string();
+    assert!(error.contains(&format!("{zeta} starts at -5")), "{error}");
     let fitted = rietveld(&setup, &params, &Control::default()).unwrap();
     assert_eq!(fitted.status, Status::Converged);
     for name in own {

@@ -19,7 +19,7 @@ pub struct HklFactor {
 
 /// Known corrections of the intensities, for example of a texture that was measured on its own.
 /// The equivalents of a reflection share its factor, and one that is not in the list keeps its
-/// intensity.
+/// intensity, except [`HklFactors::with_only_listed`].
 #[derive(Debug)]
 pub struct HklFactors {
     phase: usize,
@@ -27,7 +27,11 @@ pub struct HklFactors {
     /// By whole indices, for all equivalents.
     main: HashMap<[i32; 3], f64>,
     satellites: Vec<(Vec<[f64; 3]>, f64)>,
+    only_listed: bool,
 }
+
+/// In the place of 0, which other terms divide by.
+const NOTHING: f64 = 1.0e-200;
 
 impl HklFactors {
     /// `index` is the position of `phase` in [`crate::Setup::phases`].
@@ -37,6 +41,7 @@ impl HklFactors {
             list: list.to_vec(),
             main: HashMap::new(),
             satellites: Vec::new(),
+            only_listed: false,
         };
         for &HklFactor { hkl, value: factor } in list {
             let [h, k, l] = hkl;
@@ -53,8 +58,7 @@ impl HklFactors {
             if own.of(hkl).is_some() {
                 return refuse("it or an equivalent is there twice");
             }
-            // Not 0, which other terms divide by.
-            let factor = factor.max(1.0e-200);
+            let factor = factor.max(NOTHING);
             let images = equivalents(phase.space_group(), hkl);
             if whole(hkl).is_some() {
                 let both = images.into_iter().flat_map(|own| [own, own.map(|v| -v)]);
@@ -65,6 +69,13 @@ impl HklFactors {
             }
         }
         Ok(own)
+    }
+
+    /// The pattern is without the reflections that are not in the list.
+    #[must_use]
+    pub fn with_only_listed(mut self) -> Self {
+        self.only_listed = true;
+        self
     }
 
     fn of(&self, hkl: [f64; 3]) -> Option<f64> {
@@ -82,6 +93,7 @@ impl Term for HklFactors {
         Some(TermSpec::HklFactors {
             phase: self.phase,
             factors: self.list.clone(),
+            only_listed: self.only_listed,
         })
     }
 
@@ -90,11 +102,12 @@ impl Term for HklFactors {
     }
 
     fn intensity(&self, ray: &Ray, _values: &[f64]) -> Option<Effect> {
-        let factor = (ray.phase == self.phase).then(|| self.of(ray.hkl))??;
+        let own = (ray.phase == self.phase).then(|| self.of(ray.hkl))?;
+        let factor = own.or(self.only_listed.then_some(NOTHING))?;
         Some(Effect::constant(factor, 0))
     }
 
     fn unlisted(&self, phase: usize, hkl: [f64; 3]) -> bool {
-        phase == self.phase && self.of(hkl).is_none()
+        !self.only_listed && phase == self.phase && self.of(hkl).is_none()
     }
 }

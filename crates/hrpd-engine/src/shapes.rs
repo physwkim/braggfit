@@ -396,18 +396,39 @@ pub(crate) struct Analytic {
 }
 
 /// What a shape at one place is made of, with the slopes: one of five numbers by one variable.
-type Five = [f64; 5];
+pub(crate) type Five = [f64; 5];
 
 /// The numbers that fix the shape of one peak. For a symmetric shape: H, then η or m, then the
 /// factors of Fa and Fb; for a split one: H and η of the low-angle half, then of the other; for a
 /// triple one: H, η, D, X and Y; for a numerical one: H and the place among its profiles.
-struct Quantities {
-    value: Five,
+pub(crate) struct Quantities {
+    pub value: Five,
     /// At constant widths.
-    by_angle: Five,
+    pub by_angle: Five,
     by_variance: Five,
     by_lorentzian: Five,
-    by_own: Vec<Five>,
+    pub by_own: Vec<Five>,
+}
+
+impl Quantities {
+    /// The slopes by what changes the variance and the Lorentzian FWHM by as much as given.
+    pub(crate) fn by_widths(&self, [by_variance, by_lorentzian]: [f64; 2]) -> Five {
+        std::array::from_fn(|i| {
+            self.by_variance[i] * by_variance + self.by_lorentzian[i] * by_lorentzian
+        })
+    }
+}
+
+/// Whether the axial divergence can be laid over the shape: it needs a pseudo-Voigt function of one
+/// FWHM and one η.
+pub(crate) fn takes_axial(shape: &PeakShape) -> bool {
+    matches!(
+        shape,
+        PeakShape::Symmetric(
+            Symmetric::ThompsonCoxHastings | Symmetric::PseudoVoigt { .. },
+            _
+        )
+    )
 }
 
 /// A value, its slope by the distance from the peak and by the five [`Quantities`].
@@ -657,7 +678,7 @@ impl Analytic {
         widths.variance.value + self.floor
     }
 
-    fn quantities(
+    pub(crate) fn quantities(
         &self,
         angle: f64,
         widths: &Widths,
@@ -1059,19 +1080,14 @@ impl Shape for Analytic {
             let (position, angle) = (peaks.position[peak], peaks.angle[peak]);
             let widths = &peaks.widths[peak];
             let q = self.quantities(angle, widths, values)?;
-            let by_widths = |by_variance: f64, by_lorentzian: f64| -> Five {
-                std::array::from_fn(|i| {
-                    q.by_variance[i] * by_variance + q.by_lorentzian[i] * by_lorentzian
-                })
-            };
             let mut by_angle =
-                by_widths(widths.variance.by_two_theta, widths.lorentzian.by_two_theta);
+                q.by_widths([widths.variance.by_two_theta, widths.lorentzian.by_two_theta]);
             for (total, slope) in by_angle.iter_mut().zip(q.by_angle) {
                 *total += slope;
             }
             let broadening = peaks.broadening.iter().map(|slopes| {
                 let [by_variance, by_lorentzian, ..] = slopes[peak];
-                by_widths(by_variance, by_lorentzian)
+                q.by_widths([by_variance, by_lorentzian])
             });
             // The sixth is the distance from the peak.
             let with = |[a, b, c, d, e]: Five, by_x: f64| [a, b, c, d, e, by_x];

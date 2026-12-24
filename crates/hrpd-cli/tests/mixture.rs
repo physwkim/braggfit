@@ -85,6 +85,15 @@ fn a_phase_without_known_atoms_is_fitted_beside_one_with_a_structure() {
     let (said, error) = hrpd(&["rietveld", held.to_str().unwrap()]);
     assert!(said.contains("held at no intensity"), "{said}{error}");
 
+    std::fs::write(folder.join("take.hkl"), "1 1 1\n9 9 9\n").unwrap();
+    let known = "extraction = { listed = \"take.hkl\" }\nlebail = true\n";
+    let listed = input("listed.toml", &data, &format!("{known}{start}"));
+    let (said, error) = hrpd(&["rietveld", listed.to_str().unwrap()]);
+    assert!(
+        said.contains("1 of the 2 reflections listed"),
+        "{said}{error}"
+    );
+
     let free = "lebail = true\n[parameters]\n\"k/Ca/uiso\" = { refine = true }";
     let refused = input("refused.toml", &data, free);
     let (_, error) = hrpd(&["rietveld", refused.to_str().unwrap()]);

@@ -1181,6 +1181,31 @@ const AXIAL_SKEWED: Case = Case {
     ..LEBAIL_LAB6
 };
 
+/// The axial divergence over a pseudo-Voigt function whose share is a rule in 2θ.
+const AXIAL_RULED: Case = Case {
+    prepare: |setup| {
+        setup.axial = Some([0.03, 0.02]);
+        setup.shape = Some(PeakShape::Symmetric(
+            Symmetric::PseudoVoigt { eta: [0.5, 0.0] },
+            None,
+        ));
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 4.1569),
+        ("pattern/U", 0.004),
+        ("pattern/V", -0.003),
+        ("pattern/W", 0.003),
+        ("pattern/eta", 0.2),
+        ("pattern/eta_slope", 0.004),
+        ("pattern/zero", 0.031),
+        ("pattern/S_L", 0.035),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..LEBAIL_LAB6
+};
+
 /// The satellites are where the main peak has fallen to a third, at 0.17° for 2θ = 60°.
 const TRIPLE: Case = Case {
     prepare: |setup| {
@@ -1969,6 +1994,11 @@ fn shapes_recover_the_truth() {
     recovers_the_truth(&SHAPES);
     recovers_the_truth(&PEARSON);
     recovers_the_truth(&AXIAL_SKEWED);
+}
+
+#[test]
+fn the_axial_divergence_over_a_ruled_share_is_recovered() {
+    recovers_the_truth(&AXIAL_RULED);
 }
 
 #[test]

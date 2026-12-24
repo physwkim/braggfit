@@ -1110,6 +1110,12 @@ fn refine_with(
             free[unknown], fit.values[unknown]
         )
     }));
+    warnings.extend(fit.better.map(|(unknown, value)| {
+        format!(
+            "{} fits better at {value:.4}, where a fit with more iterations goes on",
+            free[unknown]
+        )
+    }));
     let extracted = &fit.values[named..];
     let zeros = extracted.iter().filter(|&&value| value <= 0.0).count();
     if zeros > 0 {

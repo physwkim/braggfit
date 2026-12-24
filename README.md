@@ -125,8 +125,9 @@ pattern that matches it; two matching patterns of equal length are an error. A f
 within its bounds; one that ends on a bound is marked with that bound or condition and has no esd. Coordinates and cell
 constants that the space group fixes are not parameters.
 
-One that starts where the pattern has no slope in it, as March's r at 1 along [111] of a cubic phase, waits until the
-others have converged and then moves to the better side. If neither is better it stays, without an esd, with a warning.
+One that starts where the pattern has no slope in it, as March's r at 1 along [111] of a cubic phase, waits until
+the others gain less than 1 % of χ² a step and then moves to the better side. If neither is better it stays, without an
+esd, with a warning. If the iterations end first, a warning gives the value that fits better.
 
 A refined `uiso` stops at zero unless its own `min` is below zero, as in `"g/O2/uiso" = { min = -0.02 }`; what is tied
 to it may then go below zero too. A value fixed below zero is calculated as it stands. U_ij have no limit. A displacement
@@ -220,8 +221,8 @@ height, which is left out here.
 
 All but the split, the triple and the numerical one take `asymmetry = [-0.05, 0, 0, 0]`, the parameters `asymmetry_1` to
 `asymmetry_4` (Bérar and Baldinozzi 1993; the first is negative for a tail towards low angles), which act below
-`asymmetry_below` (degrees 2θ, 180 without it). `axial` goes with `shape = { name = "thompson_cox_hastings", … }`,
-with or without `asymmetry`, or with no `shape`, and acts on the phases that have none of their own; it is an error with
+`asymmetry_below` (degrees 2θ, 180 without it). `axial` goes with `thompson_cox_hastings` and `pseudo_voigt` (FullProf's
+peak shapes 7 and 12), with or without `asymmetry`, or with no `shape`, and acts on the phases that have none of their own; it is an error with
 another shape or if there is no such phase. With both, the asymmetry multiplies the axial profile, whose area then is not
 exactly 1: `axial` and `asymmetry_1` describe nearly the same tail, so refine both only with sharp low-angle peaks.
 
@@ -245,7 +246,8 @@ directions, so that it does not change the scale.
 `reflection_factors = { name = "known.hkl" }` in `[data]` multiplies the intensities of single reflections of a phase, for a texture that was measured on its
 own or any other known correction. Each line has h, k, l and the factor, and counts for all equivalents; the indices of a
 satellite are not whole. `{ name = [[0, 0, 1, 0.8]] }` gives them in place. Reflections that are not in the
-list keep their intensity, and a warning names them.
+list keep their intensity, and a warning names them. `{ name = { list = "known.hkl", only_listed = true } }` leaves them out
+of the pattern instead, and an extraction gives them nothing.
 
 `turbostratic = { stacking = "c", layers = 15 }` is for layers that lie on each other at random, as in smectites (Ufer et
 al. 2004). The cell of the phase is then 15 layer spacings long along c and holds the atoms of one layer, whose rods are
@@ -347,7 +349,8 @@ vector is one of the centred lattice of the phase, unless `operations` give a ce
 Pawley fit do: `extraction = { region = [20, 60], only = "satellites", held = "known.hkl", overlap = { within = 0.3, spread
 = 1.4 } }`. Reflections outside `region` or not of the kind `only` (`"main"` or `"satellites"`, which magnetic ones are) keep
 the area `held` for them, a list of `[h, k, l, area]` or a file with these on each line, and have none without one. What is in
-`held` stays as it is everywhere. `overlap` restrains neighbours nearer than 0.3 FWHM to |F|² that differ by about 1.4 times
+`held` stays as it is everywhere. `listed = "take.hkl"`, a file with h, k and l on each line, or `listed = [[1, 0, 0]]`
+takes only these reflections and their equivalents from the data, and a warning names those that the data do not have. `overlap` restrains neighbours nearer than 0.3 FWHM to |F|² that differ by about 1.4 times
 their mean, the spread that chance gives without a centre of symmetry; the data still overrule it.
 
 A phase of a neutron pattern can have a magnetic structure, whose intensity adds to the nuclear one with the same scale,
