@@ -328,13 +328,19 @@ impl Problem<'_> {
             .map(|((o, c), s)| (o - c) / s)
             .collect();
         let n = weighted.len();
-        let rows = crate::pattern::execution().map_ordered(n, 8, |i| {
-            (0..=i)
-                .map(|j| overlap(&weighted[i], &weighted[j]))
-                .collect::<Vec<f64>>()
+        let blocks = crate::pattern::execution().map_ordered(n.div_ceil(BLOCK), 1, |block| {
+            let own = block * BLOCK..((block + 1) * BLOCK).min(n);
+            let mut rows: Vec<Vec<f64>> = own.clone().map(|i| Vec::with_capacity(i + 1)).collect();
+            for others in (0..own.end).step_by(BLOCK) {
+                for (i, row) in own.clone().zip(&mut rows) {
+                    let others = others..(others + BLOCK).min(i + 1);
+                    row.extend(others.map(|j| overlap(&weighted[i], &weighted[j])));
+                }
+            }
+            rows
         });
         let mut matrix = vec![0.0; n * n];
-        for (i, row) in rows.into_iter().enumerate() {
+        for (i, row) in blocks.into_iter().flatten().enumerate() {
             for (j, value) in row.into_iter().enumerate() {
                 matrix[i * n + j] = value;
                 matrix[j * n + i] = value;
@@ -1180,10 +1186,12 @@ impl Quadratic {
         for i in (0..n).filter(|&i| places[i] == Place::Free) {
             face.add(self, damping, i)?;
         }
+        let mut left: Option<Vec<f64>> = None;
         for _ in 0..20 * n {
-            let pulls: Vec<f64> = (face.free.iter())
-                .map(|&i| self.pull(damping, &step, i))
-                .collect();
+            let mut pulls = left.take().unwrap_or_else(|| {
+                let free = face.free.iter();
+                free.map(|&i| self.pull(damping, &step, i)).collect()
+            });
             let rows: Vec<(Vec<f64>, f64)> = (self.rows.iter())
                 .map(|row| {
                     let own = face.free.iter().map(|&i| row.coefficients[i]);
@@ -1202,13 +1210,17 @@ impl Quadratic {
                 step[i] += far * by;
             }
             if far < 1.0 {
+                // The step goes to where the free ones have no pull, and theirs falls evenly.
+                pulls.iter_mut().for_each(|pull| *pull *= 1.0 - far);
                 for a in (0..reaches.len()).rev().filter(|&a| reaches[a] <= far) {
                     let i = face.free[a];
                     let end = usize::from(by[a] > 0.0);
                     step[i] = self.room[i][end];
                     places[i] = [Place::Low, Place::High][end];
                     face.remove(a);
+                    pulls.remove(a);
                 }
+                left = self.rows.is_empty().then_some(pulls);
                 continue;
             }
             let mut wrong: Vec<(f64, usize)> = (0..n)
@@ -1278,7 +1290,7 @@ impl Quadratic {
                 )
             })
             .collect();
-        let (solved, binding) = constrained(&factor, &right, &rows);
+        let (solved, binding) = constrained(&lines(&factor, m), &right, &rows);
         for (&i, value) in free.iter().zip(solved) {
             step[i] = value;
         }
@@ -1467,28 +1479,31 @@ impl Face {
     fn remove(&mut self, a: usize) {
         self.free.remove(a);
         self.factor.remove(a);
-        for k in a..self.factor.len() {
-            let [x, y] = [self.factor[k][k], self.factor[k][k + 1]];
-            let length = x.hypot(y);
-            let (cos, sin) = (x / length, y / length);
-            for row in &mut self.factor[k..] {
-                let [x, y] = [row[k], row[k + 1]];
-                row[k] = cos * x + sin * y;
-                row[k + 1] = cos * y - sin * x;
+        let mut turns: Vec<[f64; 2]> = Vec::with_capacity(self.factor.len() - a);
+        for (k, row) in self.factor.iter_mut().enumerate().skip(a) {
+            let turn = |row: &mut [f64], at: usize, [cos, sin]: [f64; 2]| {
+                let [x, y] = [row[at], row[at + 1]];
+                row[at] = cos * x + sin * y;
+                row[at + 1] = cos * y - sin * x;
+            };
+            for (at, &by) in (a..).zip(&turns) {
+                turn(row, at, by);
             }
-            self.factor[k].truncate(k + 1);
+            let [x, y] = [row[k], row[k + 1]];
+            let length = x.hypot(y);
+            turns.push([x / length, y / length]);
+            turn(row, k, [x / length, y / length]);
+            row.truncate(k + 1);
         }
     }
 
     fn minimum(&self, right: &[f64], rows: &[(Vec<f64>, f64)]) -> Vec<f64> {
-        let n = right.len();
-        let mut factor = vec![0.0; n * n];
-        for (to, row) in factor.chunks_mut(n.max(1)).zip(&self.factor) {
-            to[..row.len()].copy_from_slice(row);
-        }
-        constrained(&factor, right, rows).0
+        constrained(&self.factor, right, rows).0
     }
 }
+
+/// Rows or columns taken together, so that those they meet are read from memory once for all.
+const BLOCK: usize = 16;
 
 fn dot(a: &[f64], b: &[f64]) -> f64 {
     let (a4, a_rest) = a.as_chunks::<4>();
@@ -1520,7 +1535,16 @@ fn overlap(a: &Column, b: &Column) -> f64 {
 fn cholesky(mut matrix: Vec<f64>, n: usize) -> Result<Vec<f64>, Vec<usize>> {
     const SHARE: f64 = 0.01;
     for i in 0..n {
-        for j in 0..=i {
+        let first = i - i % BLOCK;
+        if i == first {
+            let (done, rest) = matrix.split_at_mut(i * n);
+            for (j, other) in done.chunks(n).enumerate() {
+                for row in rest.chunks_mut(n).take(BLOCK) {
+                    row[j] = (row[j] - dot(&row[..j], &other[..j])) / other[j];
+                }
+            }
+        }
+        for j in first..=i {
             let sum = matrix[i * n + j] - dot(&matrix[i * n..i * n + j], &matrix[j * n..j * n + j]);
             if i > j {
                 matrix[i * n + j] = sum / matrix[j * n + j];
@@ -1545,27 +1569,30 @@ fn cholesky(mut matrix: Vec<f64>, n: usize) -> Result<Vec<f64>, Vec<usize>> {
     Ok(matrix)
 }
 
-fn solve(factor: &[f64], right: &[f64]) -> Vec<f64> {
-    let n = right.len();
+fn solve(factor: &[impl AsRef<[f64]>], right: &[f64]) -> Vec<f64> {
     let mut x = right.to_vec();
-    for i in 0..n {
-        x[i] = (x[i] - dot(&factor[i * n..i * n + i], &x[..i])) / factor[i * n + i];
+    for (i, row) in factor.iter().map(AsRef::as_ref).enumerate() {
+        x[i] = (x[i] - dot(&row[..i], &x[..i])) / row[i];
     }
-    for i in (0..n).rev() {
-        x[i] /= factor[i * n + i];
+    for (i, row) in factor.iter().map(AsRef::as_ref).enumerate().rev() {
+        x[i] /= row[i];
         let value = x[i];
-        for j in 0..i {
-            x[j] -= factor[i * n + j] * value;
+        for (x, own) in x.iter_mut().zip(&row[..i]) {
+            *x -= own * value;
         }
     }
     x
+}
+
+fn lines(matrix: &[f64], n: usize) -> Vec<&[f64]> {
+    matrix.chunks(n.max(1)).collect()
 }
 
 /// Hildreth's dual coordinate ascent, Naval Res. Logist. Q. 4 (1957) 79: multipliers ≥ 0
 /// raised one at a time until every constraint holds. Returns the step and the constraints
 /// with a positive multiplier.
 fn constrained(
-    factor: &[f64],
+    factor: &[impl AsRef<[f64]>],
     gradient: &[f64],
     rows: &[(Vec<f64>, f64)],
 ) -> (Vec<f64>, Vec<usize>) {
@@ -1627,7 +1654,7 @@ pub(crate) fn nearest(values: &[f64], constraints: &[Constraint]) -> Vec<f64> {
             (row, constraint.slack(values))
         })
         .collect();
-    let (step, _) = constrained(&unit, &vec![0.0; n], &rows);
+    let (step, _) = constrained(&lines(&unit, n), &vec![0.0; n], &rows);
     let moved = values.iter().zip(step).zip(&scale);
     moved
         .map(|((value, step), scale)| match *scale > 0.0 {
@@ -1656,11 +1683,12 @@ fn condition(covariance: &mut [f64], row: &[f64]) {
 }
 
 fn inverse(factor: &[f64], n: usize) -> Vec<f64> {
+    let factor = lines(factor, n);
     let mut inverse = vec![0.0; n * n];
     for column in 0..n {
         let mut unit = vec![0.0; n];
         unit[column] = 1.0;
-        for (row, value) in solve(factor, &unit).into_iter().enumerate() {
+        for (row, value) in solve(&factor, &unit).into_iter().enumerate() {
             inverse[row * n + column] = value;
         }
     }
