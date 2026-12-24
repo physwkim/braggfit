@@ -336,6 +336,7 @@ fn the_tools_are_those_of_the_design() {
             "point_at",
             "polyhedra",
             "redo",
+            "reduce_crystal_data",
             "refine",
             "reflections",
             "representations",
@@ -5891,4 +5892,26 @@ fn equivalents_of_a_list_go_out_as_their_means() {
         (esd * 2f64.sqrt() - one).abs() < 1.0e-3 * one,
         "{esd} {one}"
     );
+}
+
+#[test]
+fn intensities_of_a_crystal_are_merged_without_a_project() {
+    let place = Place::new("crystal", None);
+    let list = "1 2 3 100 1\n-1 -2 3 110 2\n1 0 0 50 5\n";
+    std::fs::write(place.root.join("project/a.txt"), list).unwrap();
+    let client = place.client();
+    let asked = json!({
+        "path": "a.txt",
+        "file": { "format": "columns" },
+        "how": { "group": "mmm" },
+        "out": "merged.txt",
+    });
+    let found = client.call("reduce_crystal_data", asked).unwrap();
+    assert_eq!(found["group"], "P m m m", "{found}");
+    assert_eq!(found["unique"], 2);
+    assert!(found.get("list").is_none());
+    let r = found["r_internal"].as_f64().unwrap();
+    assert!((r - 10.0 / 210.0).abs() < 1.0e-12);
+    let written = std::fs::read_to_string(place.root.join("project/merged.txt")).unwrap();
+    assert!(written.lines().count() >= 2, "{written}");
 }

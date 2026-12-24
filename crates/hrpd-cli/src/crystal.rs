@@ -1,0 +1,86 @@
+//! What needs a crystal and no project: `hrpd reduce`.
+
+use std::path::PathBuf;
+
+use hrpd_cli::input::Error;
+use hrpd_cli::{print, println};
+use hrpd_crystal::{Matrix, Reduce, Vector, input, reduce};
+use hrpd_io::{CrystalData, CrystalFile};
+
+#[derive(clap::Args)]
+pub struct Reduction {
+    /// Measured intensities of a single crystal
+    file: PathBuf,
+    /// "columns" (h k l I σ and perhaps a domain), "fullprof", "hklf3", "hklf4", "hklf5", "sxd",
+    /// "cif", or a Fortran format such as "(6x,3f7.3,2f10.2)" that passes over the rest with x
+    #[arg(long)]
+    format: String,
+    /// Lines of each reflection in a Fortran format
+    #[arg(long, default_value_t = 1)]
+    lines: usize,
+    /// Lines before the first reflection in a Fortran format
+    #[arg(long, default_value_t = 0)]
+    skip: usize,
+    /// The file has F and not F²
+    #[arg(long)]
+    amplitudes: bool,
+    /// "a b c α β γ" in Å and degrees, of the axes after --transform [default: that of a CIF]
+    #[arg(long, value_parser = input::cell, allow_hyphen_values = true)]
+    cell: Option<[f64; 6]>,
+    /// A space group or a point group to merge by [default: the highest Laue class of the cell in
+    /// which equivalents agree]
+    #[arg(long, allow_hyphen_values = true)]
+    group: Option<String>,
+    /// Keep h k l and -h -k -l apart where the group has no inversion
+    #[arg(long, requires = "group")]
+    friedel_apart: bool,
+    /// Turns h k l of the file, as a column, into those to go on with: "0 1 0; 1 0 0; 0 0 -1"
+    #[arg(long, value_parser = input::matrix, allow_hyphen_values = true)]
+    transform: Option<Matrix>,
+    /// How far an index may be from a whole number
+    #[arg(long, default_value_t = Reduce::default().tolerance)]
+    tolerance: f64,
+    /// Propagation vector of satellites, "0 0 0.31"; once for each [default: those of the file]
+    #[arg(long = "wave", value_parser = input::vector, allow_hyphen_values = true)]
+    waves: Vec<Vector>,
+    /// Merge the satellites of equivalent arms, as of domains in equal amounts
+    #[arg(long, requires = "group")]
+    average_arms: bool,
+    /// Turns h k l into the indices of the next twin domain; once for each but the first
+    #[arg(long = "twin", value_parser = input::matrix, allow_hyphen_values = true)]
+    twins: Vec<Matrix>,
+    /// Leave out what is so many σ or more from the mean of its equivalents
+    #[arg(long)]
+    reject: Option<f64>,
+    /// Write the merged list, which a refinement takes as intensities in the format "columns"
+    #[arg(long)]
+    out: Option<PathBuf>,
+}
+
+pub fn reduction(args: &Reduction) -> Result<(), Error> {
+    let file = CrystalFile {
+        format: args.format.clone(),
+        lines: args.lines,
+        skip: args.skip,
+        amplitudes: args.amplitudes,
+    };
+    let asked = Reduce {
+        cell: args.cell,
+        group: args.group.clone(),
+        friedel_apart: args.friedel_apart,
+        transform: args.transform,
+        tolerance: args.tolerance,
+        waves: args.waves.clone(),
+        average_arms: args.average_arms,
+        twins: args.twins.clone(),
+        reject: args.reject,
+    };
+    let found = reduce(&CrystalData::read(&args.file, &file)?, &asked)?;
+    print!("{}", found.text());
+    if let Some(path) = &args.out {
+        std::fs::write(path, found.list_text()?)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        println!("\nwrote {}", path.display());
+    }
+    Ok(())
+}

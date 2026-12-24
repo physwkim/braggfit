@@ -540,6 +540,20 @@ Equivalent reflections stay apart in the refinement; `hrpd reflections` writes t
 phase's extinction acts on the lists only, its widths, strain, size and line shifts on the patterns only, and its texture
 on patterns and powder lists.
 
+`hrpd reduce crystal.hkl --format hklf4 --cell "5 6 7 90 90 90" --out merged.txt` merges the equivalents of a crystal
+before a refinement, without a project. It prints the Laue classes that the cell allows with the R_int of each, R_int,
+R_meas and R_sigma in shells of d, the reflection conditions that hold with the space groups that forbid the same, and
+what disagrees with its equivalents. Without `--group` it takes the highest Laue class in which equivalents agree.
+`--friedel-apart` keeps h k l from -h -k -l, `--transform` changes the axes, `--wave "0 0 0.31"` takes indices that are
+not whole for satellites, `--twin` gives the law of a further domain, and `--reject 5` leaves out what is 5 σ or more from
+its equivalents. The formats are those above, `sxd`, `cif` (`_refln_` or `_diffrn_refln_`) and any Fortran format of h k
+l, the intensity and σ, `"(6x,3f7.3,2f10.2)"`; `--amplitudes` is for F. The merged list is read back as `columns`. An AI
+client has `reduce_crystal_data`, and the window has Tools > Single-crystal data.
+
+`columns` may begin with the lines `wavelength 0.8` and, for each propagation vector, `wave 0 0 0.31`; the fourth column
+is then the number of the wave, 0 for a main reflection. A negative domain says that its spot overlaps the
+next line.
+
 X-ray form factors come from the table of Waasmaier and Kirfel, by element and charge. `form_factors` under `[[phase]]`
 sets them by atom: `O1 = { gaussians = { terms = [[a, b], …], constant = c } }` for f₀ = Σ a exp(−b s²) + c with
 s = sin θ/λ (Å⁻¹), or `O1 = { table = [[s, f₀], …] }`, joined by a spline. f′ and f″ stay those of `anomalous`.

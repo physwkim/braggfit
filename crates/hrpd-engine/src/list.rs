@@ -12,7 +12,7 @@ use crate::terms::{Condition, Effect, Parameter, Term, TermSpec};
 use crate::{EngineError, Radiation, unsupported};
 
 pub use file::ListFile;
-pub use merged::{Mean, Merged};
+pub use merged::{Mean, Merged, Spread, average};
 
 const MOST_DOMAINS: usize = 100;
 

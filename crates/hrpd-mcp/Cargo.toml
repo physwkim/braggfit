@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 hrpd-io.workspace = true
+hrpd-crystal.workspace = true
 hrpd-engine.workspace = true
 hrpd-magnetic.workspace = true
 hrpd-project.workspace = true

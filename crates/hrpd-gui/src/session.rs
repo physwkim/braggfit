@@ -167,6 +167,8 @@ pub enum Export {
         pattern: String,
         phase: String,
     },
+    /// Merged intensities, which are not of the project.
+    CrystalList(String),
     /// For a program that draws structures, by the name of the file.
     Drawing {
         phase: Option<String>,
@@ -1230,6 +1232,7 @@ impl Worker {
                 let picture = picture(&self.project, plot, Format::of(path)?)?;
                 return Ok(picture.file);
             }
+            Export::CrystalList(text) => return Ok(text.clone().into_bytes()),
             Export::Density => {
                 let drawn = locked(&self.shared.place).density.clone();
                 return drawn.ok_or(NO_MAP)?.file(path);

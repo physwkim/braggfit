@@ -39,6 +39,60 @@ pub struct Merged {
     pub nothing_over_sigma: Option<f64>,
 }
 
+/// The mean of values with their σ, weighted by σ⁻², and its esd: from the σ, or from the scatter
+/// where that is larger.
+#[must_use]
+pub fn average(values: &[[f64; 2]]) -> [f64; 2] {
+    let weighted = || (values.iter()).map(|[value, sigma]| (*value, sigma.powi(-2)));
+    let total: f64 = weighted().map(|(_, w)| w).sum();
+    let mean = weighted().map(|(value, w)| w * value).sum::<f64>() / total;
+    let mut esd = total.sqrt().recip();
+    if values.len() > 1 {
+        let scatter = weighted().map(|(value, w)| w * (value - mean).powi(2));
+        esd *= (scatter.sum::<f64>() / (values.len() - 1) as f64)
+            .sqrt()
+            .max(1.0);
+    }
+    [mean, esd]
+}
+
+/// How far equivalents are from their means.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Spread {
+    apart: f64,
+    /// Every group with the weight √(n/(n − 1)).
+    redundant: f64,
+    sum: f64,
+}
+
+impl Spread {
+    /// What was measured once does not count.
+    pub fn add(&mut self, values: &[[f64; 2]]) {
+        if values.len() < 2 {
+            return;
+        }
+        let [mean, _] = average(values);
+        let apart: f64 = values.iter().map(|own| (own[0] - mean).abs()).sum();
+        let n = values.len() as f64;
+        self.apart += apart;
+        self.redundant += (n / (n - 1.0)).sqrt() * apart;
+        self.sum += values.iter().map(|own| own[0]).sum::<f64>();
+    }
+
+    /// Σ|I − ⟨I⟩| / Σ I
+    #[must_use]
+    pub fn r_internal(&self) -> Option<f64> {
+        (self.sum > 0.0).then(|| self.apart / self.sum)
+    }
+
+    /// The same whatever the number of equivalents (Diederichs & Karplus, Nat. Struct. Biol. 4
+    /// (1997) 269).
+    #[must_use]
+    pub fn r_measured(&self) -> Option<f64> {
+        (self.sum > 0.0).then(|| self.redundant / self.sum)
+    }
+}
+
 type Rotation = [[i32; 3]; 3];
 const INVERSION: Rotation = [[-1, 0, 0], [0, -1, 0], [0, 0, -1]];
 
@@ -169,31 +223,19 @@ fn mean<'a>(
         let group = groups.entry(key).or_insert((first, Vec::new()));
         group.1.push(*values);
     }
-    let [mut apart, mut sum] = [0.0; 2];
+    let mut spread = Spread::default();
     let list = groups.into_values().map(|(component, all)| {
-        let weights = || all.iter().map(|[_, sigma, _]| sigma.powi(-2));
-        let total: f64 = weights().sum();
-        let mean = |i: usize| {
-            let sum: f64 = all.iter().zip(weights()).map(|(own, w)| w * own[i]).sum();
-            sum / total
-        };
-        let observed = mean(0);
-        let mut esd = total.sqrt().recip();
-        if all.len() > 1 {
-            let scatter: f64 = (all.iter().zip(weights()))
-                .map(|(own, w)| w * (own[0] - observed).powi(2))
-                .sum();
-            esd *= (scatter / (all.len() - 1) as f64).sqrt().max(1.0);
-            apart += all.iter().map(|own| (own[0] - observed).abs()).sum::<f64>();
-            sum += all.iter().map(|own| own[0]).sum::<f64>();
-        }
+        let observed: Vec<_> = all.iter().map(|own| [own[0], own[1]]).collect();
+        let calculated: Vec<_> = all.iter().map(|own| [own[2], own[1]]).collect();
+        let [mean, esd] = average(&observed);
+        spread.add(&observed);
         Mean {
             component,
             wave: symmetry.wave(component.satellite),
             count: all.len(),
-            observed,
+            observed: mean,
             esd,
-            calculated: mean(2),
+            calculated: average(&calculated)[0],
         }
     });
     let list: Vec<Mean> = list.collect();
@@ -201,7 +243,7 @@ fn mean<'a>(
     Merged {
         phase: phase.to_owned(),
         list,
-        r_internal: (sum > 0.0).then(|| apart / sum),
+        r_internal: spread.r_internal(),
         observations,
         nothing: count,
         nothing_over_sigma: (count > 0).then(|| nothing.iter().sum::<f64>() / count as f64),

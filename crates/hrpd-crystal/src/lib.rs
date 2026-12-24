@@ -1,0 +1,26 @@
+//! Work on a single crystal's data and symmetry that needs no project: a request in, an answer out,
+//! the same from the command line, an AI client and the window.
+
+use hrpd_io::PatternError;
+
+pub mod input;
+mod lattice;
+mod reduce;
+
+pub use lattice::{Hkl, Matrix, Rotation, Vector};
+pub use reduce::{
+    Absent, Class, Condition, Disagreeing, Forbidding, Friedel, MeanIntensity, Place, Reduce,
+    Reduced, Shell, reduce,
+};
+
+#[derive(Debug, thiserror::Error)]
+pub enum CrystalError {
+    #[error(transparent)]
+    File(#[from] PatternError),
+    #[error("{0}")]
+    Refused(String),
+}
+
+fn refuse<T>(reason: impl Into<String>) -> Result<T, CrystalError> {
+    Err(CrystalError::Refused(reason.into()))
+}
