@@ -386,7 +386,7 @@ pub fn kept(was: [f64; 3], wanted: [f64; 3]) -> [f64; 3] {
     std::array::from_fn(|i| kept_number(was[i], wanted[i]))
 }
 
-fn kept_number(was: f64, wanted: f64) -> f64 {
+pub fn kept_number(was: f64, wanted: f64) -> f64 {
     let shown = cells::parse_value(&cells::number(was));
     if shown == Ok(wanted) { was } else { wanted }
 }

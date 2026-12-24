@@ -5,18 +5,25 @@ use hrpd_magnetic as magnetic;
 use magnetic::{Complex64, ModulatedParameter, ModulatedPart, Operation, Term};
 use serde::{Deserialize, Serialize};
 
+use crate::displacement::{COMPONENTS, Displacement, INDICES};
+use crate::harmonics::Metric;
 use crate::magnetic::{
-    AXES, Built, By, MagneticFormFactor, MagneticModel, Now, Nuclear, Own, SiteNow, Tied, allowed,
-    cells, determinant, from_integer, moved, of_crate, refusal, tie, wave_ties,
+    AXES, Built, By, Kind, MagneticFormFactor, MagneticModel, Now, Nuclear, Own, SiteNow, Tied,
+    UNBOUNDED, allowed, cells, determinant, from_integer, moved, of_crate, refusal, tie, wave_ties,
 };
 use crate::{EngineError, Phase, RayKind, unsupported};
 
-/// Harmonics of one atom.
+/// Harmonics, or orders of Legendre polynomials, of one atom.
 const MOST: usize = 12;
+/// Of an atom, the part of the wave that it fills and its displacement parameters along it.
+pub(crate) type AlongWave = (f64, Vec<magnetic::Displacement>);
 
-/// Waves of position, occupancy and moment along a phase, whose own atoms are the average
-/// structure. With r the average position of an atom, its cell included, x₄ = k·r, and harmonic n
-/// is `cosine`·cos(2πn x₄) + `sine`·sin(2πn x₄).
+/// Of a crenel, in periods.
+const NARROWEST: f64 = 1.0e-3;
+
+/// Waves of position, occupancy, displacement parameters and moment along a phase, whose own atoms
+/// are the average structure. With r the average position of an atom, its cell included, x₄ = k·r,
+/// and harmonic n is `cosine`·cos(2πn x₄) + `sine`·sin(2πn x₄).
 ///
 /// [`crate::Magnetic`] counts its waves from the cell R of an atom at r = R + x instead: the same
 /// moments have `real` + i `imaginary` = (`cosine` + i `sine`)·exp(−2πi k·x) there.
@@ -54,6 +61,11 @@ pub struct ModulatedAtom {
     /// Added to the position, in parts of a, b and c.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub position: Vec<Harmonic>,
+    /// Added to the displacement parameters.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub displacement: Vec<DisplacementWave>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crenel: Option<Crenel>,
     /// Neutrons alone see it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moment: Option<ModulatedMoment>,
@@ -66,6 +78,34 @@ pub struct Harmonic {
     pub cosine: [f64; 3],
     #[serde(default)]
     pub sine: [f64; 3],
+}
+
+/// Å², one number each for an isotropic atom, u11, u22, u33, u23, u13 and u12 for an anisotropic one.
+/// Nothing stands for zeros.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DisplacementWave {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cosine: Vec<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sine: Vec<f64>,
+}
+
+/// Petříček, van der Lee & Evain, Acta Cryst. A51 (1995) 529: the atom is there for x₄ from `centre`
+/// − `width`/2 to `centre` + `width`/2 alone, and its occupancy is that inside. From one end to the
+/// other t goes from −1 to 1, and the Legendre polynomial Pₙ(t) is at n − 1 of each list.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Crenel {
+    pub centre: f64,
+    /// In periods, up to 1.
+    pub width: f64,
+    /// Added to the position, in parts of a, b and c.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub position: Vec<[f64; 3]>,
+    /// Added to the displacement parameters, as in [`DisplacementWave`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub displacement: Vec<Vec<f64>>,
 }
 
 /// μ_B along unit vectors parallel to a, b and c.
@@ -132,9 +172,31 @@ impl Modulated {
         model.built(phase.cell(), &phase.nuclear()?.sites, &own)
     }
 
+    /// Where in 0 to 1 the symmetry lets a crenel of an atom have its centre; `None`: anywhere.
+    pub fn crenel_centres(
+        &self,
+        phase: &Phase,
+        site: &str,
+    ) -> Result<Option<Vec<f64>>, EngineError> {
+        let nuclear = phase.nuclear()?;
+        let bare = Self {
+            atoms: Vec::new(),
+            ..self.clone()
+        };
+        ModulatedModel::new(&bare, &nuclear, false)?;
+        let place = nuclear.labels.iter().position(|label| *label == site);
+        let place = place.ok_or_else(|| unsupported(format!("{site}: no such atom")))?;
+        let position = nuclear.sites[place].position;
+        let generators = self.operations.iter().map(|text| Operation::parse(text));
+        let members = close(&generators.collect::<Result<Vec<_>, _>>().map_err(refusal)?);
+        let keepers: Vec<&Member> = members.iter().filter(|m| m.keeps(position)).collect();
+        Ok(centres(&keepers, position))
+    }
+
     /// Every coefficient with the place of its atom in the list and what it is.
     fn values(&mut self) -> Vec<(usize, ModulatedPart, &mut f64)> {
         const TERMS: [Term; 2] = [Term::Cosine, Term::Sine];
+        let moves = matches!(self.period, Period::Incommensurate { .. });
         let mut all = Vec::new();
         for (a, atom) in self.atoms.iter_mut().enumerate() {
             for (harmonic, pair) in atom.occupancy.iter_mut().enumerate() {
@@ -150,6 +212,37 @@ impl Modulated {
                             axis,
                         };
                         (a, part, v)
+                    }));
+                }
+            }
+            for (harmonic, wave) in atom.displacement.iter_mut().enumerate() {
+                let count = wave.cosine.len().max(wave.sine.len());
+                for (term, list) in TERMS.into_iter().zip([&mut wave.cosine, &mut wave.sine]) {
+                    list.resize(count, 0.0);
+                    all.extend(list.iter_mut().enumerate().map(|(component, v)| {
+                        let part = ModulatedPart::Vibration {
+                            harmonic,
+                            term,
+                            component,
+                        };
+                        (a, part, v)
+                    }));
+                }
+            }
+            if let Some(crenel) = &mut atom.crenel {
+                if moves {
+                    all.push((a, ModulatedPart::Centre, &mut crenel.centre));
+                    all.push((a, ModulatedPart::Width, &mut crenel.width));
+                }
+                for (order, vector) in crenel.position.iter_mut().enumerate() {
+                    let parts = vector.iter_mut().enumerate();
+                    all.extend(
+                        parts.map(|(axis, v)| (a, ModulatedPart::WindowShift { order, axis }, v)),
+                    );
+                }
+                for (order, list) in crenel.displacement.iter_mut().enumerate() {
+                    all.extend(list.iter_mut().enumerate().map(|(component, v)| {
+                        (a, ModulatedPart::WindowVibration { order, component }, v)
                     }));
                 }
             }
@@ -305,6 +398,40 @@ fn wave_rows<const N: usize>(
     rows
 }
 
+/// The rows that what is the same at all x₄ has to be orthogonal to. `turn` is what an operation
+/// makes of it.
+fn still_rows(
+    keepers: &[&Member],
+    width: usize,
+    turn: impl Fn(&Member, usize, usize) -> f64,
+) -> Vec<Vec<f64>> {
+    let mut rows = Vec::new();
+    for member in keepers {
+        for i in 0..width {
+            let row = (0..width).map(|j| turn(member, i, j) - f64::from(u8::from(i == j)));
+            rows.push(row.collect());
+        }
+    }
+    rows
+}
+
+/// Where in 0 to 1 the operations that keep a site let a crenel have its centre; `None`: anywhere.
+fn centres(keepers: &[&Member], position: [f64; 3]) -> Option<Vec<f64>> {
+    let shift = |member: &Member| along(member.index, position) + member.shift;
+    let still = |centre: &f64| {
+        let left = |m: &Member| shift(m) + f64::from(m.sign) * centre - centre;
+        keepers.iter().all(|m| from_integer(left(m)) < 1.0e-3)
+    };
+    match keepers.iter().find(|m| m.sign < 0) {
+        Some(turned) => {
+            let both = [0.0, 0.5].map(|half| (0.5 * shift(turned) + half).rem_euclid(1.0));
+            Some(both.into_iter().filter(still).collect())
+        }
+        None if still(&0.0) => None,
+        None => Some(Vec::new()),
+    }
+}
+
 pub(crate) struct ModulatedModel {
     own: Vec<Own>,
     /// As given, with an atom for every site of the phase.
@@ -368,6 +495,8 @@ impl ModulatedModel {
                 displacement: of_crate(site.displacement),
                 fillings: Vec::new(),
                 shifts: Vec::new(),
+                vibrations: Vec::new(),
+                window: None,
                 magnetism: None,
             })
             .collect();
@@ -388,8 +517,14 @@ impl ModulatedModel {
             }
             places.push(site);
             let waves = atom.moment.iter().map(|moment| moment.waves.len());
-            let most = waves.chain([atom.occupancy.len(), atom.position.len()]);
-            if most.max().unwrap_or(0) > MOST {
+            let own = [
+                atom.occupancy.len(),
+                atom.position.len(),
+                atom.displacement.len(),
+            ];
+            let crenel = atom.crenel.iter();
+            let orders = crenel.flat_map(|c| [c.position.len(), c.displacement.len()]);
+            if waves.chain(own).chain(orders).max().unwrap_or(0) > MOST {
                 return Err(unsupported(format!(
                     "modulated atom {}: more than {MOST} harmonics",
                     atom.site
@@ -398,6 +533,13 @@ impl ModulatedModel {
             let made = &mut template.atoms[site];
             made.fillings = vec![[0.0; 2]; atom.occupancy.len()];
             made.shifts = vec![magnetic::Harmonic::default(); atom.position.len()];
+            made.vibrations = vec![magnetic::Vibration::default(); atom.displacement.len()];
+            made.window = atom.crenel.as_ref().map(|crenel| magnetic::Window {
+                centre: crenel.centre,
+                width: crenel.width,
+                shifts: vec![[0.0; 3]; crenel.position.len()],
+                vibrations: vec![[0.0; 6]; crenel.displacement.len()],
+            });
             if let (true, Some(moment)) = (moments, &atom.moment) {
                 made.magnetism = Some(magnetic::Magnetism {
                     form_factor: moment.form_factor.prepared()?,
@@ -413,7 +555,7 @@ impl ModulatedModel {
             let keepers: Vec<&Member> = members.iter().filter(|m| m.keeps(position)).collect();
             let turning = keepers.iter().filter(|m| m.sign < 0).map(|m| m.index);
             model.turning[site] = turning.collect();
-            model.add_atom(atom, site, position, &keepers, moments)?;
+            model.add_atom(atom, site, nuclear, &keepers, moments)?;
         }
         Ok(model)
     }
@@ -423,15 +565,19 @@ impl ModulatedModel {
         &mut self,
         atom: &ModulatedAtom,
         site: usize,
-        position: [f64; 3],
+        nuclear: &Nuclear,
         keepers: &[&Member],
         moments: bool,
     ) -> Result<(), EngineError> {
         const TERMS: [(Term, &str); 2] = [(Term::Cosine, "c"), (Term::Sine, "s")];
+        let position = nuclear.sites[site].position;
         let what = format!("modulated atom {}", atom.site);
         let prefix = atom.site.replace('/', "_");
         let polar = |m: &Member, i: usize, j: usize| f64::from(m.rotation[i][j]);
         let axial = |m: &Member, i: usize, j: usize| m.axial() * polar(m, i, j);
+        if let Some(crenel) = &atom.crenel {
+            self.add_window(crenel, site, position, keepers, &prefix)?;
+        }
         let mut add = |parts: Vec<(ModulatedPart, String)>,
                        given: &[f64],
                        rows: Vec<Vec<f64>>,
@@ -472,6 +618,87 @@ impl ModulatedModel {
             let given = [wave.cosine, wave.sine].concat();
             add(parts.collect(), &given, rows, true)?;
         }
+        let names: &[&str] = match nuclear.sites[site].displacement {
+            Displacement::Isotropic(_) => &["uiso"],
+            Displacement::Anisotropic(_) => &COMPONENTS,
+        };
+        let complete = |given: &[f64]| match given.len() == names.len() {
+            true => Ok(()),
+            false => Err(unsupported(format!(
+                "{what}: a wave of its displacement parameters needs {} numbers ({}), not {}",
+                names.len(),
+                names.join(", "),
+                given.len()
+            ))),
+        };
+        let edges: [f64; 3] = std::array::from_fn(|i| {
+            let unit = std::array::from_fn(|j| f64::from(u8::from(i == j)));
+            Metric::new(nuclear.cell).q_squared(unit).0.sqrt()
+        });
+        // What it makes of component b in component a.
+        let tensor = |m: &Member, a: usize, b: usize| {
+            let r = |i: usize, j: usize| f64::from(m.rotation[i][j]) * edges[j] / edges[i];
+            let ((i, j), (k, l)) = (INDICES[a], INDICES[b]);
+            let other = if k == l { 0.0 } else { r(i, l) * r(j, k) };
+            r(i, k) * r(j, l) + other
+        };
+        let first = |_: &Member, _: usize, _: usize| 1.0;
+        for (harmonic, wave) in atom.displacement.iter().enumerate() {
+            let zeros = vec![0.0; names.len()];
+            let given = [&wave.cosine, &wave.sine].map(|own| match own.is_empty() {
+                true => &zeros,
+                false => own,
+            });
+            given.iter().try_for_each(|own| complete(own))?;
+            let parts = TERMS.into_iter().flat_map(|(term, letter)| {
+                let prefix = &prefix;
+                (names.iter().enumerate()).map(move |(component, name)| {
+                    let part = ModulatedPart::Vibration {
+                        harmonic,
+                        term,
+                        component,
+                    };
+                    (part, format!("{prefix}/{name}_{letter}{}", harmonic + 1))
+                })
+            });
+            let rows = match names.len() {
+                1 => wave_rows::<1>(keepers, harmonic + 1, position, first),
+                _ => wave_rows::<6>(keepers, harmonic + 1, position, tensor),
+            };
+            add(
+                parts.collect(),
+                &given.map(|v| v.as_slice()).concat(),
+                rows,
+                true,
+            )?;
+        }
+        if let Some(crenel) = &atom.crenel {
+            // Order n of the polynomials goes with (−1)ⁿ where x₄ is turned round.
+            let sign = |m: &Member, order: usize| match m.sign < 0 && order.is_multiple_of(2) {
+                true => -1.0,
+                false => 1.0,
+            };
+            for (order, given) in crenel.position.iter().enumerate() {
+                let parts = (0..3).map(|axis| {
+                    let name = format!("{prefix}/{}_l{}", AXES[axis], order + 1);
+                    (ModulatedPart::WindowShift { order, axis }, name)
+                });
+                let rows = still_rows(keepers, 3, |m, i, j| sign(m, order) * polar(m, i, j));
+                add(parts.collect(), given, rows, true)?;
+            }
+            for (order, given) in crenel.displacement.iter().enumerate() {
+                complete(given)?;
+                let parts = names.iter().enumerate().map(|(component, name)| {
+                    let part = ModulatedPart::WindowVibration { order, component };
+                    (part, format!("{prefix}/{name}_l{}", order + 1))
+                });
+                let rows = match names.len() {
+                    1 => still_rows(keepers, 1, |m, _, _| sign(m, order)),
+                    _ => still_rows(keepers, 6, |m, i, j| sign(m, order) * tensor(m, i, j)),
+                };
+                add(parts.collect(), given, rows, true)?;
+            }
+        }
         let Some(moment) = &atom.moment else {
             return Ok(());
         };
@@ -479,13 +706,8 @@ impl ModulatedModel {
             let name = format!("{prefix}/m{}", AXES[axis]);
             (ModulatedPart::MeanMoment(axis), name)
         });
-        let rows = keepers.iter().flat_map(|m| {
-            (0..3).map(move |i| {
-                let row = (0..3).map(|j| axial(m, i, j) - f64::from(u8::from(i == j)));
-                row.collect::<Vec<f64>>()
-            })
-        });
-        add(parts.collect(), &moment.mean, rows.collect(), moments)?;
+        let rows = still_rows(keepers, 3, axial);
+        add(parts.collect(), &moment.mean, rows, moments)?;
         for (harmonic, wave) in moment.waves.iter().enumerate() {
             let parts = TERMS.into_iter().flat_map(|(term, letter)| {
                 let name = move |axis| format!("m{}_{letter}{}", AXES[axis], harmonic + 1);
@@ -502,6 +724,79 @@ impl ModulatedModel {
             let rows = wave_rows::<3>(keepers, harmonic + 1, position, axial);
             let given = [wave.cosine, wave.sine].concat();
             add(parts.collect(), &given, rows, moments)?;
+        }
+        Ok(())
+    }
+
+    /// The ends of the window of a commensurate structure stay: it changes by jumps with them.
+    fn add_window(
+        &mut self,
+        crenel: &Crenel,
+        site: usize,
+        position: [f64; 3],
+        keepers: &[&Member],
+        prefix: &str,
+    ) -> Result<(), EngineError> {
+        let Crenel { centre, width, .. } = *crenel;
+        if !(centre.is_finite() && (NARROWEST..=1.0).contains(&width)) {
+            return Err(unsupported(format!(
+                "modulated atom {prefix}: a crenel needs a centre and a width from {NARROWEST} to 1"
+            )));
+        }
+        let allowed = centres(keepers, position);
+        if let Some(all) = &allowed
+            && !all.iter().any(|own| from_integer(own - centre) < 1.0e-3)
+        {
+            let words: Vec<String> = all.iter().map(|own| format!("{own:.4}")).collect();
+            return Err(unsupported(match all.is_empty() {
+                true => format!(
+                    "modulated atom {prefix}: an operation that keeps its site moves x4, and no \
+                     crenel is the same after it"
+                ),
+                false => format!(
+                    "modulated atom {prefix}: the symmetry of its site leaves a crenel the centres \
+                     {} alone",
+                    words.join(" and ")
+                ),
+            }));
+        }
+        if matches!(self.template.period, magnetic::Period::Commensurate { .. }) {
+            return Ok(());
+        }
+        let ends = [
+            (
+                ModulatedPart::Centre,
+                "centre",
+                centre,
+                UNBOUNDED,
+                allowed.is_some(),
+            ),
+            (
+                ModulatedPart::Width,
+                "width",
+                width,
+                [NARROWEST, 1.0],
+                false,
+            ),
+        ];
+        for (part, name, default, limits, is_fixed) in ends {
+            let name = format!("{prefix}/crenel_{name}");
+            let mut tied = Tied {
+                name: name.clone(),
+                reference: default,
+                by: Vec::new(),
+            };
+            if !is_fixed {
+                tied.reference = 0.0;
+                tied.by.push((self.own.len(), 1.0));
+                self.own.push(Own {
+                    name,
+                    default,
+                    kind: Kind::Coefficient,
+                    limits,
+                });
+            }
+            self.raw.push((site, part, tied));
         }
         Ok(())
     }
@@ -545,10 +840,10 @@ impl ModulatedModel {
                     ModulatedPart::Position(i) => vec![(By::Coordinate(atom, i), 1.0)],
                     ModulatedPart::Occupancy => vec![(By::Occupancy(atom), 1.0)],
                     ModulatedPart::Displacement(i) => match sites[atom].displacement {
-                        crate::displacement::Displacement::Isotropic(_) => {
+                        Displacement::Isotropic(_) => {
                             vec![(By::Isotropic(atom), 1.0)]
                         }
-                        crate::displacement::Displacement::Anisotropic(_) => {
+                        Displacement::Anisotropic(_) => {
                             vec![(By::Tensor(atom, i), 1.0)]
                         }
                     },
@@ -564,6 +859,18 @@ impl ModulatedModel {
             targets,
             densities: Default::default(),
         })
+    }
+
+    /// Of every site the filled part, and the displacements that the waves give it.
+    pub(crate) fn seen(
+        &self,
+        cell: [f64; 6],
+        sites: &[SiteNow],
+        own: &[f64],
+    ) -> Result<Vec<(f64, Vec<magnetic::Displacement>)>, EngineError> {
+        let built = self.built(cell, sites, own)?;
+        let all = (0..sites.len()).map(|site| (built.filling(site), built.displacements(site)));
+        Ok(all.collect())
     }
 
     /// The structure at other values, to be saved. X-rays leave the moments as they were.
@@ -599,7 +906,9 @@ fn coefficient(atom: &mut magnetic::ModulatedAtom, part: ModulatedPart) -> &mut 
             Term::Sine => &mut wave.sine[axis],
         }
     }
+    const WINDOW: &str = "an atom with a window";
     let magnetism = atom.magnetism.as_mut();
+    let window = atom.window.as_mut();
     match part {
         ModulatedPart::Filling { harmonic, term } => {
             &mut atom.fillings[harmonic][usize::from(term == Term::Sine)]
@@ -609,6 +918,24 @@ fn coefficient(atom: &mut magnetic::ModulatedAtom, part: ModulatedPart) -> &mut 
             term,
             axis,
         } => of(&mut atom.shifts[harmonic], term, axis),
+        ModulatedPart::Vibration {
+            harmonic,
+            term: Term::Cosine,
+            component,
+        } => &mut atom.vibrations[harmonic].cosine[component],
+        ModulatedPart::Vibration {
+            harmonic,
+            term: Term::Sine,
+            component,
+        } => &mut atom.vibrations[harmonic].sine[component],
+        ModulatedPart::Centre => &mut window.expect(WINDOW).centre,
+        ModulatedPart::Width => &mut window.expect(WINDOW).width,
+        ModulatedPart::WindowShift { order, axis } => {
+            &mut window.expect(WINDOW).shifts[order][axis]
+        }
+        ModulatedPart::WindowVibration { order, component } => {
+            &mut window.expect(WINDOW).vibrations[order][component]
+        }
         ModulatedPart::MeanMoment(axis) => {
             &mut magnetism.expect("an atom with a moment").mean[axis]
         }
@@ -775,6 +1102,19 @@ impl Waves {
         match self {
             Self::Magnetic(magnetic) => magnetic.absent(name),
             Self::Modulated(modulated) => modulated.absent(name),
+        }
+    }
+
+    /// As [`ModulatedModel::seen`]; nothing for a magnetic structure.
+    pub(crate) fn seen(
+        &self,
+        cell: [f64; 6],
+        sites: &[SiteNow],
+        own: &[f64],
+    ) -> Result<Option<Vec<AlongWave>>, EngineError> {
+        match self {
+            Self::Magnetic(_) => Ok(None),
+            Self::Modulated(modulated) => modulated.seen(cell, sites, own).map(Some),
         }
     }
 

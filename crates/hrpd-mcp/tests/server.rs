@@ -2452,6 +2452,13 @@ fn waves_of_one() -> Value {
             "site": "Pb1",
             "occupancy": [[0.1, 0.0]],
             "position": [{ "cosine": [0.01, 0.0, 0.0], "sine": [0.0, 0.02, 0.0] }],
+            "displacement": [{ "cosine": [0.002], "sine": [0.001] }],
+            "crenel": {
+                "centre": 0.3,
+                "width": 0.7,
+                "position": [[0.0, 0.01, 0.0]],
+                "displacement": [[0.001]],
+            },
             "moment": {
                 "form_factor": { "table": "ions.txt", "ion": "MX2", "c2": 0.5 },
                 "mean": [0.0, 0.0, 0.0],
@@ -2787,7 +2794,7 @@ fn a_phase_gets_waves_and_satellites_with_their_order() {
     // The symmetry of the phase and what follows from it change in one step.
     let offered = client.call("list_models", json!({})).unwrap()["modulated"].clone();
     let examples = offered.as_array().unwrap();
-    assert_eq!(examples.len(), 3);
+    assert_eq!(examples.len(), 4);
     for example in examples {
         let text = example.to_string();
         let text = text.replace("Mn1", "Pb1").replace("Mn3+", "MX2");

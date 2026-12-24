@@ -486,6 +486,8 @@ operations = ["-x1,1/2+x2,1/2-x3,-x4,1"]     # generators in superspace, the fif
 site = "Pb1"                         # label in the CIF; an atom left out has no waves
 occupancy = [[0.1, 0]]               # [cosine, sine] for n = 1, 2, …, added to the occupancy
 position = [{ cosine = [0.01, 0, 0], sine = [0.02, 0, 0] }]  # in parts of a, b, c, added to the position
+displacement = [{ cosine = [0.002], sine = [0] }]  # Å², added to Uiso; u11, u22, u33, u23, u13, u12 for an anisotropic atom
+crenel = { centre = 0.3, width = 0.7, position = [[0, 0.01, 0]], displacement = [[0.001]] }  # in place only for a part of the wave
 [phase.modulated.atoms.moment]       # μ_B along unit vectors parallel to a, b and c
 form_factor = { table = "magnetic_form_factors.json", ion = "Mn3+" }
 mean = [0, 0, 0]
@@ -499,6 +501,13 @@ k is no parameter. Without x₄ the operations must be the space group of the CI
 and `<phase>/<atom>/occ_c1`, `occ_s1`, `x_c1`, `x_s1` and so on, `mx` to `mz` for the mean moment and `mx_c1`, `mx_s1` for
 its waves; only those that the operations leave free exist. Without an operation that turns x₄ round, the data do not
 determine where an incommensurate wave starts: fix one of its parts.
+
+The waves of displacement parameters are `<phase>/<atom>/uiso_c1` or `u11_c1` and so on. An atom with a `crenel` is there
+only for x₄ from `centre` − `width`/2 to `centre` + `width`/2, in periods, and its occupancy is that inside. Entry n of the
+crenel's `position` and `displacement` is multiplied by the Legendre polynomial P_n(t), where t goes from −1 to 1 across the
+crenel (Petříček, van der Lee and Evain, Acta Cryst. A51 (1995) 529). Its parameters are `crenel_centre`, `crenel_width`,
+`x_l1`, `uiso_l1` and so on. In a commensurate structure centre and width are no parameters, as cells enter and leave the
+crenel in steps, and where symmetry reverses x₄ at the atom it leaves only a few places for the centre.
 
 Integrated intensities, of a single crystal or a powder, take the place of a pattern, alone or beside patterns:
 

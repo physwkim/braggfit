@@ -192,9 +192,9 @@ fn of_phase(name: &str, axis: Axis) -> Option<&'static str> {
         });
     };
     let wave = of_atom.split_once('_').map_or(of_atom, |(name, _)| name);
-    let two = |letter: &str| numbered(of_atom, letter) && of_atom.len() == letter.len() + 2;
+    let two = |letter: &str| numbered(wave, letter) && wave.len() == letter.len() + 2;
     Some(match wave {
-        "x" | "y" | "z" | "occ" | "shell" | "multipole" => "",
+        "x" | "y" | "z" | "occ" | "crenel" | "shell" | "multipole" => "",
         "radius" | "length" => "angstrom",
         "uiso" => ANGSTROM2,
         "mx" | "my" | "mz" | "ix" | "iy" | "iz" | "size" | "isize" => MOMENT,

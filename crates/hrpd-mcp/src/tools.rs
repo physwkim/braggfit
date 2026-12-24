@@ -591,13 +591,19 @@ struct SetModel {
     /// Slater density or orbitals; exponents zeta are in Å⁻¹. `multipoles` add to its density.
     /// Give those of the numbers that stay as list_models shows them.
     magnetic: Option<Value>,
-    /// Waves of occupancy, position and moment along the phase in every pattern, as list_models
-    /// shows them, or "none"; in place of `magnetic`, not beside it. The atoms of the phase are the
+    /// Waves of occupancy, position, displacement parameters and moment along the phase in every
+    /// pattern, and atoms that are there for a part of a wave alone, as list_models shows them, or
+    /// "none"; in place of `magnetic`, not beside it. The atoms of the phase are the
     /// average structure. Harmonic n (from 1, in the order of each list) adds cosine·cos(2πn x₄) +
     /// sine·sin(2πn x₄), x₄ = k·r, with r the average position of the atom and not its cell R as
     /// in `magnetic`: the same moment there has real + i·imaginary = (cosine + i·sine)·exp(-2πi
     /// k·x). `occupancy` has [cosine, sine], `position` parts of a, b and c, `moment` μ_B along
-    /// unit vectors parallel to them, for neutrons alone. `operations` generate the superspace
+    /// unit vectors parallel to them, for neutrons alone, and `displacement` Å², one number for an
+    /// isotropic atom, u11 u22 u33 u23 u13 u12 for an anisotropic one. With a `crenel` an atom is
+    /// there only for x₄ from centre - width/2 to centre + width/2 (in periods), its occupancy
+    /// being that inside, and item n of its `position` and `displacement` is multiplied by the
+    /// Legendre polynomial Pₙ of what goes from -1 to 1 across it (g/Mn1/crenel_centre,
+    /// crenel_width, x_l1, uiso_l1). `operations` generate the superspace
     /// group ("-x1,x2+1/2,-x3,-x4,1", the last item 1 or -1 for time reversal); without x4 they
     /// have to be the space group of the phase. `period` is {"incommensurate": {"order": 1}},
     /// with satellites up to that order, or {"commensurate": {"phase": 0}}, with x₄ = k·r + phase

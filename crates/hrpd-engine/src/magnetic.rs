@@ -2014,6 +2014,13 @@ pub(crate) fn of_crate(displacement: Displacement) -> magnetic::Displacement {
     }
 }
 
+pub(crate) fn from_crate(displacement: magnetic::Displacement) -> Displacement {
+    match displacement {
+        magnetic::Displacement::Isotropic(u) => Displacement::Isotropic(u),
+        magnetic::Displacement::Anisotropic(u) => Displacement::Anisotropic(u),
+    }
+}
+
 /// The operation relates axes of one length only, so that their ratio does not enter.
 fn turned_tensor(tensor: [f64; 6], rotation: &[[i32; 3]; 3]) -> [f64; 6] {
     let r = rotation.map(|row| row.map(f64::from));

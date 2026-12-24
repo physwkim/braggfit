@@ -3,19 +3,28 @@
 use std::collections::BTreeMap;
 
 use egui::{CollapsingHeader, Grid, TextEdit, Ui};
-use hrpd_engine::{Harmonic, Member, Modulated, Period, Phase, Radiation};
+use hrpd_engine::{Crenel, Harmonic, Member, Modulated, Period, Phase, Radiation};
 use hrpd_mcp::modulated as shared;
 use hrpd_mcp::view::Axis;
 use hrpd_project::Snapshot;
 
 use super::Request;
 use super::desk::{Desk, caption, colored, fact, heading, name};
-use super::magnetic::{allowed, ion, kept, numbers, pick, table_choice};
+use super::magnetic::{allowed, ion, kept, kept_number, numbers, pick, table_choice};
 use crate::cells;
 use crate::magnetic as typed;
 use crate::modulated::{self, Of, set};
 
 const AXES: [&str; 3] = ["x", "y", "z"];
+/// In the order of the engine, with the names of their parameters.
+const COMPONENTS: [(&str, &str); 6] = [
+    ("U11", "u11"),
+    ("U22", "u22"),
+    ("U33", "u33"),
+    ("U23", "u23"),
+    ("U13", "u13"),
+    ("U12", "u12"),
+];
 
 #[derive(Default)]
 pub struct Waves {
@@ -147,18 +156,17 @@ impl State {
         pick(ui, desk, "atom", &of, &labels, &mut self.site);
         let all = match seen_by_neutrons(desk, &phase.name) {
             true => &Of::ALL[..],
-            false => &Of::ALL[..2],
+            false => &Of::ALL[..Of::ALL.len() - 1],
         };
         let words: Vec<String> = all.iter().map(|of| of.name().to_owned()).collect();
         pick(ui, desk, "wave of", &of, &words, &mut self.of);
         let button = ui.button("Add wave");
         name(ui.ctx(), button.id, &format!("Add wave {}", phase.name));
         if button.clicked() {
-            match before(self) {
-                Ok(before) => {
-                    let made = modulated::with_wave(before, &labels[self.site], all[self.of]);
-                    desk.change(vec![set(&phase.name, Some(made))]);
-                }
+            let with =
+                |before| modulated::with_wave(before, phase, &labels[self.site], all[self.of]);
+            match before(self).and_then(with) {
+                Ok(made) => desk.change(vec![set(&phase.name, Some(made))]),
                 Err(reason) => requests.push(Request::Refuse(reason)),
             }
         }
@@ -321,6 +329,47 @@ fn atom(
         title(ui, desk, &words, Of::Position, n == own.position.len());
         both(ui, desk, Of::Position, n, wave);
     }
+    let vibration = |at: &str, count: usize| -> Vec<(&str, String)> {
+        let six = COMPONENTS.map(|(title, own)| (title, format!("{prefix}/{own}_{at}")));
+        match count {
+            6 => six.to_vec(),
+            _ => vec![("Uiso", format!("{prefix}/uiso_{at}"))],
+        }
+    };
+    for (at, wave) in own.displacement.iter().enumerate() {
+        let n = at + 1;
+        let words = format!("displacement parameter, wave {n} (Å²)");
+        let last = n == own.displacement.len();
+        title(ui, desk, &words, Of::Displacement, last);
+        for (part, letter, values) in [("cosine", 'c', &wave.cosine), ("sine", 's', &wave.sine)] {
+            let names = vibration(&format!("{letter}{n}"), values.len());
+            let key = format!("{phase}/{site}: displacement parameter {n} {part}");
+            free(ui, desk, phase, &key, part, &names, values);
+        }
+    }
+    if let Some(crenel) = &own.crenel {
+        let words = "crenel: x4 where the atom is, with the occupancy it has there";
+        title(ui, desk, words, Of::Crenel, true);
+        window(ui, desk, phase, now, index, crenel);
+        for (at, values) in crenel.position.iter().enumerate() {
+            let n = at + 1;
+            let words = format!("position, Legendre polynomial {n} (fractions of a, b, c)");
+            let last = n == crenel.position.len();
+            title(ui, desk, &words, Of::PositionInCrenel, last);
+            let names = AXES.map(|axis| (axis, format!("{prefix}/{axis}_l{n}")));
+            let key = format!("{phase}/{site}: position in the crenel {n}");
+            free(ui, desk, phase, &key, "polynomial", &names, values);
+        }
+        for (at, values) in crenel.displacement.iter().enumerate() {
+            let n = at + 1;
+            let words = format!("displacement parameter, Legendre polynomial {n} (Å²)");
+            let last = n == crenel.displacement.len();
+            title(ui, desk, &words, Of::DisplacementInCrenel, last);
+            let names = vibration(&format!("l{n}"), values.len());
+            let key = format!("{phase}/{site}: displacement parameter in the crenel {n}");
+            free(ui, desk, phase, &key, "polynomial", &names, values);
+        }
+    }
     let Some(moment) = &own.moment else {
         return;
     };
@@ -346,6 +395,40 @@ fn atom(
         }
         set(phase, Some(changed))
     });
+}
+
+/// Centre and width of a crenel, which are no parameters in a commensurate structure or where
+/// symmetry holds the centre.
+fn window(
+    ui: &mut Ui,
+    desk: &mut Desk<'_>,
+    phase: &str,
+    now: &Modulated,
+    index: usize,
+    crenel: &Crenel,
+) {
+    let snapshot = std::sync::Arc::clone(&desk.view.snapshot);
+    let site = &now.atoms[index].site;
+    for (label, was) in [("centre", crenel.centre), ("width", crenel.width)] {
+        let key = format!("{phase}/{site}: crenel {label}");
+        desk.line(ui, &key, label, &cells::number(was), |text| {
+            let wanted = kept_number(was, cells::parse_value(text)?);
+            let mut changed = now.clone();
+            if let Some(own) = &mut changed.atoms[index].crenel {
+                match label {
+                    "centre" => own.centre = wanted,
+                    _ => own.width = wanted,
+                }
+            }
+            let number = typed::Number {
+                name: format!("{}/crenel_{label}", site.replace('/', "_")),
+                was,
+                wanted,
+            };
+            let whole = set(phase, Some(changed));
+            Ok(typed::values(&snapshot.params, phase, &[number], whole))
+        });
+    }
 }
 
 /// A field for those of the numbers that have a parameter, and all of them where some have none.

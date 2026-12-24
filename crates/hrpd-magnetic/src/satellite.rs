@@ -1,13 +1,22 @@
 use crate::cell::{apply, dot, form};
-use crate::factor::{Aspherical, Cause, Change, Moments, add, along, damping, perpendicular};
+use crate::factor::{
+    Aspherical, Cause, Change, Damping, Moments, add, along, damping, perpendicular,
+};
+use crate::legendre::{gauss, polynomials};
 use crate::modulated::{ModulatedPart, Section, Term};
 use crate::operation::{turn, turn_moment};
 use crate::superspace::Member;
 use crate::{
-    LENGTH_PER_MAGNETON, ModulatedAtom, ModulatedParameter, ModulatedStructure, Satellite, Strength,
+    Displacement, LENGTH_PER_MAGNETON, ModulatedAtom, ModulatedParameter, ModulatedStructure,
+    Satellite, Strength, Window,
 };
 use num_complex::Complex64;
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
+
+/// In periods: how near an end of its window an atom of a commensurate structure is on it.
+const ON_END: f64 = 1.0e-6;
+/// exp(−37) is 1e-16.
+const DIGITS: f64 = 37.0;
 
 impl ModulatedStructure {
     /// Nuclear and magnetic intensity together, as unpolarised neutrons give.
@@ -51,7 +60,6 @@ impl ModulatedStructure {
 
         let place = Place {
             satellite: reflection,
-            square,
             square_by: &square_by,
         };
         let mut total = Amplitude::default();
@@ -136,6 +144,61 @@ impl ModulatedStructure {
         }
     }
 
+    /// The filled part of an atom of the model, a mean over all its images in the crystal.
+    pub fn filling(&self, atom: usize) -> f64 {
+        let atom = &self.model.atoms[atom];
+        let still = damping(&self.cell, &atom.displacement, [0.0; 3]);
+        let filled = self.members.iter().map(|member| {
+            let nodes = self.nodes(atom, member, [0.0; 3], 0, &still);
+            let mean = mean(atom, [0.0; 3], 0.0, &nodes, &still, &[]);
+            mean.whole.nuclear.re
+        });
+        filled.sum::<f64>() / self.members.len() as f64
+    }
+
+    /// The displacement of an atom of the model at values of x₄ that its images have: all of them
+    /// in a commensurate structure, many in any other.
+    pub fn displacements(&self, atom: usize) -> Vec<Displacement> {
+        const STEPS: u32 = 120;
+        let atom = &self.model.atoms[atom];
+        let nodes: Vec<Node> = match (self.section, &atom.window) {
+            (Some(_), _) => {
+                let still = damping(&self.cell, &atom.displacement, [0.0; 3]);
+                let members = self.members.iter();
+                let nodes = members.map(|m| self.nodes(atom, m, [0.0; 3], 0, &still));
+                nodes.flatten().collect()
+            }
+            (None, None) => equal_steps(0.0, STEPS),
+            (None, Some(window)) => {
+                let steps = (0..=STEPS).map(|step| -1.0 + 2.0 * f64::from(step) / f64::from(STEPS));
+                let node = |t| Node {
+                    x4: window.centre + 0.5 * t * window.width,
+                    weight: 0.0,
+                    t,
+                    t_slope: 0.0,
+                };
+                steps.map(node).collect()
+            }
+        };
+        let within = atom.window.as_ref().map_or(&[][..], |w| &w.vibrations);
+        let at = |node: &Node, c: usize| -> f64 {
+            let waves = (1_u32..).zip(&atom.vibrations).map(|(n, wave)| {
+                let (sine, cosine) = (TAU * f64::from(n) * node.x4).sin_cos();
+                wave.cosine[c] * cosine + wave.sine[c] * sine
+            });
+            let polynomials = polynomials(node.t, within.len() + 1);
+            let within = within.iter().zip(&polynomials[1..]);
+            waves.sum::<f64>() + within.map(|(u, p)| u[c] * p.0).sum::<f64>()
+        };
+        let all = nodes.iter().map(|node| match atom.displacement {
+            Displacement::Isotropic(u) => Displacement::Isotropic(u + at(node, 0)),
+            Displacement::Anisotropic(u) => {
+                Displacement::Anisotropic(std::array::from_fn(|c| u[c] + at(node, c)))
+            }
+        });
+        all.collect()
+    }
+
     fn add_image(
         &self,
         place: &Place,
@@ -156,11 +219,11 @@ impl ModulatedStructure {
         let (hkl, order) = member.turn(indices);
         let hkl = hkl.map(f64::from);
         let turned = turn(self.vector(indices), &member.rotation);
-        let damping = damping(&self.cell, &atom.displacement, turned, place.square);
+        let damping = damping(&self.cell, &atom.displacement, turned);
         let turns = dot(hkl, atom.position) + member.phase(indices);
         let unit = share * damping.value * Complex64::cis(TAU * turns);
-        let steps = self.steps(atom, member, turned, order);
-        let mean = mean(atom, turned, f64::from(order), &steps, own);
+        let nodes = self.nodes(atom, member, turned, order, &damping);
+        let mean = mean(atom, turned, f64::from(order), &nodes, &damping, own);
 
         let lengths = self.cell.lengths;
         let bare = unit * mean.whole.nuclear;
@@ -190,8 +253,13 @@ impl ModulatedStructure {
             let target = &mut total_by[i];
             match *parameter {
                 ModulatedParameter::Cell(p) => {
-                    let damped = damping.by_reciprocal(&self.cell.reciprocal_derivatives[p]);
+                    let change = &self.cell.reciprocal_derivatives[p];
+                    let damped = damping.by_reciprocal(change);
                     target.add(length * damped, factor * damped, &whole);
+                    let by = damping.components_by_reciprocal(change);
+                    for (by, widened) in by.into_iter().zip(&mean.widened) {
+                        target.add_times(by.into(), scattering, &moved(widened));
+                    }
                     if let Some(spread) = spread {
                         target.add(length, factor, &spread_by(spread.by_cell[p]));
                     }
@@ -211,6 +279,10 @@ impl ModulatedStructure {
                         .map(|c| f64::from(place.satellite.order) * f64::from(c));
                     let damped = damping.by_index(change);
                     target.add(length * damped, factor * damped, &whole);
+                    let by = damping.components_by_index(change);
+                    for (by, widened) in by.into_iter().zip(&mean.widened) {
+                        target.add_times(by.into(), scattering, &moved(widened));
+                    }
                     if let Some(spread) = spread {
                         let by = change.iter().zip(spread.by_index).map(|(c, by)| by * c);
                         target.add(length, factor, &spread_by(by.sum()));
@@ -231,8 +303,11 @@ impl ModulatedStructure {
                 ModulatedPart::Position(a) => {
                     let by = Complex64::new(0.0, TAU * hkl[a]);
                     target.add_times(by, scattering, &whole);
-                    let by = Complex64::from(self.model.wave[a]);
-                    target.add_times(by, scattering, &moved(&mean.slope));
+                    // All x₄ occur in an incommensurate structure wherever the atom is.
+                    if self.section.is_some() {
+                        let by = Complex64::from(self.model.wave[a]);
+                        target.add_times(by, scattering, &moved(&mean.slope));
+                    }
                 }
                 ModulatedPart::Displacement(c) => {
                     let by = Complex64::from(damping.by_component[c]);
@@ -244,42 +319,155 @@ impl ModulatedStructure {
     }
 
     /// The values of x₄ over which the image is a mean.
-    fn steps(&self, atom: &ModulatedAtom, member: &Member, turned: [f64; 3], order: i32) -> Steps {
+    fn nodes(
+        &self,
+        atom: &ModulatedAtom,
+        member: &Member,
+        turned: [f64; 3],
+        order: i32,
+        damping: &Damping,
+    ) -> Vec<Node> {
         if let Some(Section { period, phase }) = self.section {
             let k = self.model.wave;
             let there = dot(k, member.translation) + phase - member.shift;
-            return Steps {
-                first: dot(k, atom.position) + f64::from(member.sign) * there,
-                count: period as u32,
+            let first = dot(k, atom.position) + f64::from(member.sign) * there;
+            let all = equal_steps(first, period as u32);
+            return match &atom.window {
+                None => all,
+                Some(window) => all.iter().flat_map(|node| inside(node, window)).collect(),
             };
         }
-        let swings: Vec<f64> = atom
-            .shifts
-            .iter()
-            .map(|shift| {
-                let size = |a: usize| shift.cosine[a].abs() + shift.sine[a].abs();
-                TAU * (0..3).map(|a| turned[a].abs() * size(a)).sum::<f64>()
-            })
-            .collect();
-        // Equal steps miss only the Fourier coefficients of the integrand from the order `count`
-        // on. At x₄ + iσ/2π it is at most exp(Σ swing·sinh(nσ)) times its polynomial part, so its
-        // coefficient of order m is at most that times exp(−σm). 1e-16 is exp(−37).
+        let growth = Growth::new(atom, turned, damping);
         let waves = atom.magnetism.as_ref().map_or(0, |m| m.waves.len());
-        let polynomial = atom.fillings.len() + waves + 2 * atom.shifts.len().max(1);
-        let beyond = (0..14)
-            .map(|i| {
+        let longest = atom.shifts.len().max(atom.vibrations.len()).max(1);
+        let polynomial = (atom.fillings.len() + waves + 2 * longest) as u32;
+        let order = order.unsigned_abs();
+        let Some(window) = &atom.window else {
+            // Equal steps miss only the Fourier coefficients of the integrand from the order
+            // `count` on. That of order m is at most exp(−σm) times the largest value at
+            // x₄ + iσ/2π.
+            let beyond = (0..14).map(|i| {
                 let sigma = 0.02 * 1.5_f64.powi(i);
-                let growth = (1_u32..).zip(&swings);
-                let growth: f64 = growth
-                    .map(|(n, swing)| swing * (f64::from(n) * sigma).sinh())
-                    .sum();
-                (37.0 + growth) / sigma
+                (DIGITS + growth.of_waves(sigma)) / sigma
+            });
+            let beyond = beyond.fold(f64::INFINITY, f64::min);
+            return equal_steps(0.0, order + polynomial + beyond.ceil() as u32);
+        };
+        // Trefethen, SIAM Rev. 50 (2008) 67, theorem 4.5: n Gauss points miss at most ρ⁻²ⁿ times the
+        // largest value on the ellipse in t with the half axes (ρ ± 1/ρ)/2.
+        let orders = window.shifts.len().max(window.vibrations.len());
+        let count = (0..14)
+            .map(|i| {
+                let rho = 1.0 + 0.1 * 1.6_f64.powi(i);
+                let [long, short] = [1.0, -1.0].map(|sign| 0.5 * (rho + sign / rho));
+                let sigma = PI * window.width * short;
+                let growth = f64::from(order + polynomial) * sigma
+                    + growth.of_waves(sigma)
+                    + growth.of_window(long);
+                (DIGITS + growth) / (2.0 * rho.ln())
             })
             .fold(f64::INFINITY, f64::min);
-        Steps {
-            first: 0.0,
-            count: order.unsigned_abs() + polynomial as u32 + beyond.ceil() as u32,
+        // Rounded up, so that few rules are made.
+        let count = (count.ceil() as usize + orders + 1).next_multiple_of(4);
+        let node = |&(t, weight): &(f64, f64)| Node {
+            x4: window.centre + 0.5 * t * window.width,
+            weight: 0.5 * window.width * weight,
+            t,
+            t_slope: 0.0,
+        };
+        gauss(count).iter().map(node).collect()
+    }
+}
+
+fn equal_steps(first: f64, count: u32) -> Vec<Node> {
+    let weight = f64::from(count).recip();
+    (0..count)
+        .map(|step| Node {
+            x4: first + f64::from(step) * weight,
+            weight,
+            t: 0.0,
+            t_slope: 0.0,
+        })
+        .collect()
+}
+
+/// A window of a whole period has both its ends at one place, where each counts half.
+fn inside<'a>(node: &'a Node, window: &'a Window) -> impl Iterator<Item = Node> + 'a {
+    let away = node.x4 - window.centre;
+    let nearest = away - away.round();
+    [-1.0, 0.0, 1.0].into_iter().filter_map(move |turn| {
+        let away = nearest + turn;
+        let outside = away.abs() - 0.5 * window.width;
+        let share = match outside.abs() < ON_END {
+            true => 0.5,
+            false if outside < 0.0 => 1.0,
+            false => return None,
+        };
+        Some(Node {
+            weight: share * node.weight,
+            t: (2.0 * away / window.width).clamp(-1.0, 1.0),
+            t_slope: 2.0 / window.width,
+            ..*node
+        })
+    })
+}
+
+/// Bounds for the logarithm of the integrand at complex x₄, by the size of every coefficient in
+/// the exponent.
+struct Growth {
+    /// Of the displacements and of their mean squares, by harmonic.
+    shifts: Vec<f64>,
+    vibrations: Vec<f64>,
+    /// Of both, by the order of the Legendre polynomial.
+    window: Vec<f64>,
+}
+
+impl Growth {
+    fn new(atom: &ModulatedAtom, q: [f64; 3], damping: &Damping) -> Self {
+        let shift =
+            |size: &dyn Fn(usize) -> f64| TAU * (0..3).map(|a| q[a].abs() * size(a)).sum::<f64>();
+        let vibration = |size: &dyn Fn(usize) -> f64| {
+            let components = damping.by_component.iter().enumerate();
+            components.map(|(c, by)| by.abs() * size(c)).sum::<f64>()
+        };
+        let shifts = atom.shifts.iter();
+        let vibrations = atom.vibrations.iter();
+        let mut window = Vec::new();
+        if let Some(given) = &atom.window {
+            window = vec![0.0; given.shifts.len().max(given.vibrations.len())];
+            for (sum, u) in window.iter_mut().zip(&given.shifts) {
+                *sum += shift(&|a| u[a].abs());
+            }
+            for (sum, u) in window.iter_mut().zip(&given.vibrations) {
+                *sum += vibration(&|c| u[c].abs());
+            }
         }
+        Self {
+            shifts: shifts
+                .map(|h| shift(&|a| h.cosine[a].abs() + h.sine[a].abs()))
+                .collect(),
+            vibrations: vibrations
+                .map(|h| vibration(&|c| h.cosine[c].abs() + h.sine[c].abs()))
+                .collect(),
+            window,
+        }
+    }
+
+    /// At x₄ + iσ/2π.
+    fn of_waves(&self, sigma: f64) -> f64 {
+        let sum = |sizes: &[f64], of: fn(f64) -> f64| -> f64 {
+            let pairs = (1_u32..).zip(sizes);
+            pairs.map(|(n, size)| size * of(f64::from(n) * sigma)).sum()
+        };
+        sum(&self.shifts, f64::sinh) + sum(&self.vibrations, f64::cosh)
+    }
+
+    /// On the ellipse in t with this long half axis, at the end of which every Legendre polynomial
+    /// is largest.
+    fn of_window(&self, long: f64) -> f64 {
+        let largest = polynomials(long, self.window.len() + 1);
+        let pairs = self.window.iter().zip(&largest[1..]);
+        pairs.map(|(size, (value, _))| size * value).sum()
     }
 }
 
@@ -287,26 +475,47 @@ fn mean(
     atom: &ModulatedAtom,
     q: [f64; 3],
     order: f64,
-    steps: &Steps,
+    nodes: &[Node],
+    damping: &Damping,
     own: &[(usize, ModulatedPart)],
 ) -> Mean {
+    let window = atom.window.as_ref();
+    let window_shifts = window.map_or(&[][..], |w| &w.shifts);
+    let window_vibrations = window.map_or(&[][..], |w| &w.vibrations);
+    let is_widened = !(atom.vibrations.is_empty() && window_vibrations.is_empty());
     let mut mean = Mean {
         whole: Part::default(),
         slope: Part::default(),
         shifted: [Part::default(); 3],
+        widened: vec![Part::default(); if is_widened { 6 } else { 0 }],
         own: vec![Part::default(); own.len()],
     };
     let waves = atom.magnetism.as_ref().map_or(&[][..], |m| &m.waves);
-    let harmonics = atom.fillings.len().max(atom.shifts.len()).max(waves.len());
-    let share = f64::from(steps.count).recip();
-    for step in 0..steps.count {
-        let x4 = steps.first + f64::from(step) * share;
+    let harmonics = [
+        atom.fillings.len(),
+        atom.shifts.len(),
+        atom.vibrations.len(),
+        waves.len(),
+    ];
+    let harmonics = harmonics.into_iter().fold(0, usize::max);
+    let orders = window_shifts.len().max(window_vibrations.len());
+    for node in nodes {
         let turns: Vec<Complex64> = (1..=harmonics)
-            .map(|n| Complex64::cis(TAU * n as f64 * x4))
+            .map(|n| Complex64::cis(TAU * n as f64 * node.x4))
             .collect();
         let term = |harmonic: usize, term: Term| match term {
             Term::Cosine => turns[harmonic].re,
             Term::Sine => turns[harmonic].im,
+        };
+        let polynomials = match orders {
+            0 => Vec::new(),
+            _ => polynomials(node.t, orders + 1).split_off(1),
+        };
+        let inside = |values: &mut dyn Iterator<Item = f64>| {
+            let pairs = values.zip(&polynomials);
+            pairs.fold((0.0, 0.0), |sum, (by, (value, slope))| {
+                (sum.0 + by * value, sum.1 + by * slope * node.t_slope)
+            })
         };
         let filling = wave(
             atom.occupancy,
@@ -315,7 +524,18 @@ fn mean(
         );
         let shift: [(f64, f64); 3] = std::array::from_fn(|a| {
             let list = atom.shifts.iter().map(|h| (h.cosine[a], h.sine[a]));
-            wave(0.0, list, &turns)
+            let wave = wave(0.0, list, &turns);
+            let within = inside(&mut window_shifts.iter().map(|u| u[a]));
+            (wave.0 + within.0, wave.1 + within.1)
+        });
+        let vibration: [(f64, f64); 6] = std::array::from_fn(|c| {
+            if !is_widened {
+                return (0.0, 0.0);
+            }
+            let list = atom.vibrations.iter().map(|h| (h.cosine[c], h.sine[c]));
+            let wave = wave(0.0, list, &turns);
+            let within = inside(&mut window_vibrations.iter().map(|u| u[c]));
+            (wave.0 + within.0, wave.1 + within.1)
         });
         let moment: [(f64, f64); 3] = std::array::from_fn(|a| {
             let list = waves.iter().map(|h| (h.cosine[a], h.sine[a]));
@@ -324,18 +544,32 @@ fn mean(
         });
         let along_q = dot(q, shift.map(|u| u.0));
         let along_q_slope = dot(q, shift.map(|u| u.1));
-        let empty = share * Complex64::cis(TAU * (order * x4 + along_q));
+        let (mut damped, mut damped_slope) = (0.0, 0.0);
+        for (by, u) in damping.by_component.iter().zip(&vibration) {
+            damped += by * u.0;
+            damped_slope += by * u.1;
+        }
+        let size = node.weight * damped.exp();
+        let empty = size * Complex64::cis(TAU * (order * node.x4 + along_q));
         let full = filling.0 * empty;
-        let full_slope =
-            Complex64::new(filling.1, filling.0 * TAU * (order + along_q_slope)) * empty;
+        let full_slope = Complex64::new(
+            filling.1 + filling.0 * damped_slope,
+            filling.0 * TAU * (order + along_q_slope),
+        ) * empty;
         let now = moment.map(|m| m.0);
-        mean.whole.add(full, now);
-        mean.slope.add(full_slope, now);
+        let mut slope = Part::default();
+        slope.add(full_slope, now);
         for a in 0..3 {
-            mean.slope.moment[a] += full * moment[a].1;
+            slope.moment[a] += full * moment[a].1;
             mean.shifted[a].add(shift[a].0 * full, now);
         }
+        mean.whole.add(full, now);
+        mean.slope.add_part(1.0, &slope);
+        for (widened, u) in mean.widened.iter_mut().zip(&vibration) {
+            widened.add(u.0 * full, now);
+        }
         for (&(_, part), target) in own.iter().zip(&mut mean.own) {
+            let shifted = |axis: usize| Complex64::new(0.0, TAU * q[axis]) * full;
             match part {
                 ModulatedPart::Occupancy => target.add(empty, now),
                 ModulatedPart::Filling { harmonic, term: t } => {
@@ -345,10 +579,30 @@ fn mean(
                     harmonic,
                     term: t,
                     axis,
-                } => {
-                    let by = Complex64::new(0.0, TAU * q[axis] * term(harmonic, t));
-                    target.add(by * full, now);
+                } => target.add(term(harmonic, t) * shifted(axis), now),
+                ModulatedPart::Vibration {
+                    harmonic,
+                    term: t,
+                    component,
+                } => target.add(
+                    damping.by_component[component] * term(harmonic, t) * full,
+                    now,
+                ),
+                // The nodes move with the window, so that its ends need no terms of their own.
+                ModulatedPart::Centre => target.add_part(1.0, &slope),
+                ModulatedPart::Width => {
+                    if let Some(window) = window {
+                        target.add(full / window.width, now);
+                        target.add_part(0.5 * node.t, &slope);
+                    }
                 }
+                ModulatedPart::WindowShift { order, axis } => {
+                    target.add(polynomials[order].0 * shifted(axis), now);
+                }
+                ModulatedPart::WindowVibration { order, component } => target.add(
+                    damping.by_component[component] * polynomials[order].0 * full,
+                    now,
+                ),
                 ModulatedPart::MeanMoment(axis) => target.moment[axis] += full,
                 ModulatedPart::Moment {
                     harmonic,
@@ -378,7 +632,6 @@ fn wave(
 
 struct Place<'a> {
     satellite: &'a Satellite,
-    square: f64,
     square_by: &'a [f64],
 }
 
@@ -398,9 +651,13 @@ struct Scattering {
     form_factor: (f64, f64),
 }
 
-struct Steps {
-    first: f64,
-    count: u32,
+struct Node {
+    x4: f64,
+    weight: f64,
+    /// Where in the window, from −1 to 1.
+    t: f64,
+    /// The change of `t` with x₄; 0 where the window goes along with it.
+    t_slope: f64,
 }
 
 /// Means over x₄.
@@ -410,6 +667,9 @@ struct Mean {
     slope: Part,
     /// Times each component of the displacement.
     shifted: [Part; 3],
+    /// Times each component of the displacement parameters without their mean; empty where these
+    /// are constant.
+    widened: Vec<Part>,
     /// Derivatives by the coefficients, in the order of the parameters of the atom.
     own: Vec<Part>,
 }
@@ -425,6 +685,11 @@ impl Part {
     fn add(&mut self, factor: Complex64, moment: [f64; 3]) {
         self.nuclear += factor;
         add(&mut self.moment, factor, &moment.map(Complex64::from));
+    }
+
+    fn add_part(&mut self, by: f64, part: &Part) {
+        self.nuclear += by * part.nuclear;
+        add(&mut self.moment, by.into(), &part.moment);
     }
 }
 

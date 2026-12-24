@@ -1013,6 +1013,8 @@ fn waves_of_a_phase_go_to_every_pattern_that_has_it() {
                 cosine: [0.0; 3],
                 sine: [size, 0.0, 0.0],
             }],
+            displacement: Vec::new(),
+            crenel: None,
             moment: None,
         }],
     };

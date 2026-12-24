@@ -3546,6 +3546,8 @@ mod tests {
             site = "Pb1"
             occupancy = [[0.1, 0]]
             position = [{ cosine = [0.01, 0, 0], sine = [0, 0.02, 0] }]
+            displacement = [{ cosine = [0.002] }]
+            crenel = { centre = 0.3, width = 0.7, position = [[0, 0.01, 0]] }
             "#;
         let moment = r#"
             [phase.modulated.atoms.moment]
@@ -3565,6 +3567,9 @@ mod tests {
         let value = |name: &str| snapshot.params[name].value;
         let names = ["g/kz", "g/Pb1/occ_c1", "g/Pb1/y_s1", "g/Pb1/mx_c1"];
         assert_eq!(names.map(value), [0.31, 0.1, 0.02, 3.0]);
+        let names = ["uiso_c1", "crenel_centre", "crenel_width", "y_l1"];
+        let names = names.map(|name| format!("g/Pb1/{name}"));
+        assert_eq!(names.each_ref().map(|n| value(n)), [0.002, 0.3, 0.7, 0.01]);
 
         let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
         let text = std::fs::read_to_string(directory.join("tiny.toml")).unwrap();

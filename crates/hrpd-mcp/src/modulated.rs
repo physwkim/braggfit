@@ -1,5 +1,5 @@
-//! Modulated structures: waves of occupancy, position and moment as tools and window take and
-//! show them, and where their satellites are. With r the average position of an atom, its cell
+//! Modulated structures: waves of occupancy, position, displacement parameters and moment, and
+//! crenels, as tools and window take and show them, and where their satellites are. With r the average position of an atom, its cell
 //! included, harmonic n is cosine·cos(2πn x₄) + sine·sin(2πn x₄), x₄ = k·r.
 
 use std::collections::BTreeSet;
@@ -92,6 +92,20 @@ pub fn examples() -> Vec<Value> {
             "wave": [0.0, 0.0, 0.5],
             "period": { "commensurate": { "phase": 0.0 } },
             "atoms": [{ "site": "Mn1", "position": [{ "cosine": [0.01, 0.0, 0.0] }] }],
+        }),
+        json!({
+            "wave": [0.0, 0.0, 0.31],
+            "period": { "incommensurate": { "order": 2 } },
+            "atoms": [{
+                "site": "Mn1",
+                "displacement": [{ "cosine": [0.002], "sine": [0.0] }],
+                "crenel": {
+                    "centre": 0.25,
+                    "width": 0.6,
+                    "position": [[0.0, 0.0, 0.01]],
+                    "displacement": [[0.001]],
+                },
+            }],
         }),
         json!("none"),
     ]

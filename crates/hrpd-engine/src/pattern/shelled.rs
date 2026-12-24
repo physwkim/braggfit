@@ -349,6 +349,8 @@ mod tests {
         for atom in &mut still.phases[0].modulated.as_mut().unwrap().atoms {
             atom.occupancy.clear();
             atom.position.clear();
+            atom.displacement.clear();
+            atom.crenel = None;
             atom.moment = None;
         }
         for setup in [magnetic, still] {
@@ -394,12 +396,12 @@ mod tests {
 
     #[test]
     fn shells_beside_waves_have_their_derivatives_for_neutrons() {
-        shell_beside(modulated(Radiation::Neutron), 69);
+        shell_beside(modulated(Radiation::Neutron), 92);
     }
 
     #[test]
     fn shells_beside_waves_have_their_derivatives_for_x_rays() {
-        shell_beside(modulated(Radiation::XRay { polarization: 0.5 }), 60);
+        shell_beside(modulated(Radiation::XRay { polarization: 0.5 }), 83);
     }
 
     #[test]

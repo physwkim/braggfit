@@ -31,7 +31,7 @@ use crate::fixed::FixedIntensities;
 use crate::form_factors::{FormFactors, form_factor};
 use crate::harmonics::Metric;
 use crate::lattice::{Bounds, Lattice};
-use crate::magnetic::{By, Kind, MagneticModel, Now, Nuclear, Own, SiteNow};
+use crate::magnetic::{By, Kind, MagneticModel, Now, Nuclear, Own, SiteNow, from_crate};
 use crate::model::{
     DEFAULT_U_ISO, Line, Params, Phase, Setup, State, Texture, cell_array, unit_cell,
 };
@@ -1640,21 +1640,38 @@ impl<'a> Model<'a> {
         Ok(reach)
     }
 
+    fn sites(&self, p: usize, params: &Params) -> Result<Vec<SiteNow>, EngineError> {
+        let sites = (self.coordinates(p, params)?.into_iter())
+            .zip(self.site_values(p, params, "occ")?)
+            .zip(self.displacements(p, params)?);
+        let sites = sites.map(|((position, occupancy), displacement)| SiteNow {
+            position,
+            occupancy,
+            displacement,
+        });
+        Ok(sites.collect())
+    }
+
+    /// Of every site of a modulated phase the filled part and its displacements along the waves.
+    fn seen(
+        &self,
+        p: usize,
+        params: &Params,
+    ) -> Result<Option<Vec<crate::modulated::AlongWave>>, EngineError> {
+        let Some(waves) = &self.phases[p].waves else {
+            return Ok(None);
+        };
+        let sites = self.sites(p, params)?;
+        let seen = waves.seen(self.cell(p, params)?, &sites, &self.own(p, params)?);
+        seen.map_err(|error| unsupported(format!("{}: {error}", self.setup.phases[p].name)))
+    }
+
     /// The magnetic or modulated structure; `None` for a phase without one.
     fn waves(&self, p: usize, params: &Params) -> Result<Option<Now>, EngineError> {
         let Some(waves) = &self.phases[p].waves else {
             return Ok(None);
         };
-        let sites = (self.coordinates(p, params)?.into_iter())
-            .zip(self.site_values(p, params, "occ")?)
-            .zip(self.displacements(p, params)?);
-        let sites: Vec<SiteNow> = sites
-            .map(|((position, occupancy), displacement)| SiteNow {
-                position,
-                occupancy,
-                displacement,
-            })
-            .collect();
+        let sites = self.sites(p, params)?;
         let made = waves.at(self.cell(p, params)?, &sites, &self.own(p, params)?);
         made.map(Some)
             .map_err(|error| unsupported(format!("{}: {error}", self.setup.phases[p].name)))
@@ -2612,7 +2629,10 @@ impl<'a> Model<'a> {
         phases
             .map(|(p, phase)| {
                 let group = &phase.structure.space_group;
-                let mut atoms = self.site_values(p, params, "occ")?;
+                let mut atoms = match self.seen(p, params)? {
+                    Some(seen) => seen.into_iter().map(|(filling, _)| filling).collect(),
+                    None => self.site_values(p, params, "occ")?,
+                };
                 for (count, xyz) in atoms.iter_mut().zip(self.coordinates(p, params)?) {
                     let images = group.expand_sites(&[xyz], COORDINATE_TOLERANCE);
                     *count *= images.map_err(upstream)?.fractional_xyz.len() as f64;
@@ -2635,19 +2655,36 @@ impl<'a> Model<'a> {
                 continue;
             }
             let geometry = self.unit_cell(p, params)?.geometry().map_err(upstream)?;
-            let sites = phase.atoms().iter();
-            for (site, displacement) in sites.zip(self.displacements(p, params)?) {
-                let (least, what) = match displacement {
-                    Displacement::Isotropic(u) => (u, "the mean-square displacement"),
-                    Displacement::Anisotropic(tensor) => (
-                        displacement::smallest(tensor, &geometry),
-                        "the displacement tensor is not positive definite, its smallest \
-                         principal value",
-                    ),
+            let mean = self.displacements(p, params)?;
+            let along: Vec<Vec<Displacement>> = match self.seen(p, params)? {
+                Some(seen) => {
+                    let all = seen
+                        .into_iter()
+                        .map(|(_, all)| all.into_iter().map(from_crate));
+                    all.map(Iterator::collect).collect()
+                }
+                None => vec![Vec::new(); mean.len()],
+            };
+            for ((site, mean), along) in phase.atoms().iter().zip(mean).zip(along) {
+                let least = |displacement: &Displacement| match *displacement {
+                    Displacement::Isotropic(u) => u,
+                    Displacement::Anisotropic(tensor) => displacement::smallest(tensor, &geometry),
+                };
+                let what = match mean {
+                    Displacement::Isotropic(_) => "the mean-square displacement",
+                    Displacement::Anisotropic(_) => {
+                        "the displacement tensor is not positive definite, its smallest principal \
+                         value"
+                    }
+                };
+                let lowest = along.iter().map(least).fold(f64::INFINITY, f64::min);
+                let (least, place) = match least(&mean) {
+                    least if least < -1.0e-9 || along.is_empty() => (least, ""),
+                    _ => (lowest, " in places along the wave"),
                 };
                 if least < -1.0e-9 {
                     warnings.push(format!(
-                        "{}/{}: {what} is {least:.5} Å², and one below zero is not physical",
+                        "{}/{}: {what} is {least:.5} Å²{place}, and one below zero is not physical",
                         phase.name, site.site_id
                     ));
                 }
@@ -5959,6 +5996,11 @@ mod tests {
             site: "Pb1".into(),
             occupancy: vec![[-0.12, 0.05]],
             position: position.clone(),
+            displacement: vec![crate::DisplacementWave {
+                cosine: vec![0.002, -0.001, 0.003, 0.001, -0.002, 0.0005],
+                sine: vec![-0.001, 0.002, 0.001, -0.0015, 0.001, 0.002],
+            }],
+            crenel: None,
             moment: Some(ModulatedMoment {
                 form_factor: atoms[0].form_factor.clone(),
                 mean: [0.5, 0.3, -1.1],
@@ -5972,6 +6014,16 @@ mod tests {
             site: "O1".into(),
             occupancy: Vec::new(),
             position: position[..1].to_vec(),
+            displacement: vec![crate::DisplacementWave {
+                cosine: vec![0.003],
+                sine: vec![-0.002],
+            }],
+            crenel: Some(crate::Crenel {
+                centre: 0.23,
+                width: 0.6,
+                position: vec![[0.010, -0.004, 0.006], [0.002, 0.005, -0.003]],
+                displacement: vec![vec![0.002]],
+            }),
             moment: None,
         };
         setup.phases[0].modulated = Some(crate::Modulated {
@@ -5986,6 +6038,41 @@ mod tests {
     }
 
     const X_RAYS: Radiation = Radiation::XRay { polarization: 0.5 };
+
+    #[test]
+    fn a_crenel_counts_for_what_it_fills() {
+        let setup = modulated(X_RAYS);
+        let of = |setup: &Setup| {
+            let model = Model::new(setup).unwrap();
+            let contents = model.contents(&initial_parameters(setup).unwrap()).unwrap();
+            contents[0].atoms.clone()
+        };
+        let mut still = setup.clone();
+        still.phases[0].modulated = None;
+        let (found, whole) = (of(&setup), of(&still));
+        for (site, part) in [1.0, 1.0, 0.6].into_iter().enumerate() {
+            assert!((found[site] - part * whole[site]).abs() < 1e-9, "{found:?}");
+        }
+    }
+
+    #[test]
+    fn displacements_below_zero_within_a_wave_are_told() {
+        let warned = |sine: f64| {
+            let mut setup = modulated(X_RAYS);
+            let own = &mut setup.phases[0].modulated.as_mut().unwrap().atoms[1];
+            own.displacement[0].sine[0] = sine;
+            let params = initial_parameters(&setup).unwrap();
+            let model = Model::new(&setup).unwrap();
+            model.displacement_warnings(&params).unwrap().join("; ")
+        };
+        assert_eq!(warned(-0.002), "");
+        let warning = warned(-0.03);
+        assert!(
+            warning.contains("g/O1: the mean-square displacement"),
+            "{warning}"
+        );
+        assert!(warning.contains("in places along the wave"), "{warning}");
+    }
 
     #[test]
     fn modulated_derivatives_match_finite_differences() {

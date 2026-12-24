@@ -8,16 +8,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hrpd_engine::{
-    Amount, AngleCurve, Anomalous, BackgroundSpec, BeamAbsorption, Body, CellAxis, Cloud,
-    DirectedPart, EnergyAbsorption, EnergyDispersive, ExtinctionModel, ExtraSize, Flipping,
-    Formula, FourierMoment, Harmonic, HklFactor, HklRule, HklShift, Image, IncidentSpectrum,
-    IntensityFormat, IntensityList, Internal, Interpolation, Line, Link, ListFile, Listed, Listing,
-    LorentzLaw, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor, Member, Modulated,
-    ModulatedAtom, ModulatedMoment, Moments, Multipole, OrbitalCoefficient, OrbitalRadial,
-    Orbitals, Period, Phase, PoleDensity, PoleShare, Poles, PulseShape, Quantity, RadialTerm,
-    Radiation, Restraint, SOrbital, Sampling, Shell, SizeShape, SlaterDensity, SlaterMultipole,
-    Solid, SpecimenShape, SpectrumCurve, State, StrainComponent, StrainLaw, TermSpec, TextureAxis,
-    TimeOfFlight, Tls, Weighting,
+    Amount, AngleCurve, Anomalous, BackgroundSpec, BeamAbsorption, Body, CellAxis, Cloud, Crenel,
+    DirectedPart, DisplacementWave, EnergyAbsorption, EnergyDispersive, ExtinctionModel, ExtraSize,
+    Flipping, Formula, FourierMoment, Harmonic, HklFactor, HklRule, HklShift, Image,
+    IncidentSpectrum, IntensityFormat, IntensityList, Internal, Interpolation, Line, Link,
+    ListFile, Listed, Listing, LorentzLaw, Magnetic, MagneticAtom, MagneticCurve,
+    MagneticFormFactor, Member, Modulated, ModulatedAtom, ModulatedMoment, Moments, Multipole,
+    OrbitalCoefficient, OrbitalRadial, Orbitals, Period, Phase, PoleDensity, PoleShare, Poles,
+    PulseShape, Quantity, RadialTerm, Radiation, Restraint, SOrbital, Sampling, Shell, SizeShape,
+    SlaterDensity, SlaterMultipole, Solid, SpecimenShape, SpectrumCurve, State, StrainComponent,
+    StrainLaw, TermSpec, TextureAxis, TimeOfFlight, Tls, Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -590,6 +590,16 @@ fn modulated() -> Modulated {
             site: "O1".into(),
             occupancy: vec![[0.1 + 0.2, 0.0]],
             position: vec![harmonic([0.01, 0.0, 0.0], [0.02, 0.0, 0.01 / 3.0])],
+            displacement: vec![DisplacementWave {
+                cosine: vec![0.001 / 3.0],
+                sine: vec![0.002],
+            }],
+            crenel: Some(Crenel {
+                centre: 0.1 + 0.2,
+                width: 0.7,
+                position: vec![[0.0, 0.01 / 3.0, 0.0]],
+                displacement: vec![vec![0.001]],
+            }),
             moment: Some(ModulatedMoment {
                 form_factor: MagneticFormFactor {
                     ion: Some("Mn3+".into()),
@@ -1086,6 +1096,7 @@ versions! {
     version_40 40
     version_41 41
     version_42 42
+    version_43 43
 }
 
 #[test]

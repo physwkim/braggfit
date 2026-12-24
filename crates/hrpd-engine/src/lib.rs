@@ -102,7 +102,9 @@ pub use model::{
     Control, DEFAULT_U_ISO, Fitted, Fraction, Line, Outcome, Param, Params, Phase, Radiation,
     Sampling, Setup, Site, State, Status, Step, Texture, Value, Weighting,
 };
-pub use modulated::{Harmonic, Modulated, ModulatedAtom, ModulatedMoment, Period};
+pub use modulated::{
+    Crenel, DisplacementWave, Harmonic, Modulated, ModulatedAtom, ModulatedMoment, Period,
+};
 pub use neutron::ScatteringLength;
 pub use nuclides::{TabulatedLength, tabulated_length};
 pub use offset::Offset;

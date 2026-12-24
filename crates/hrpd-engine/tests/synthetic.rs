@@ -3,17 +3,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Amount, Anomalous, Asymmetry, BasisVector, Body, Capillary, Control, CorrelatedStrain,
-    DirectedPart, DirectedStrain, EnergyAbsorption, EnergyDispersive, EngineError, Experiment,
-    Extinction, ExtinctionModel, FormFactor, Formula, FourierMoment, Harmonic, Image, Internal,
-    Line, LineAbsorption, LineRatio, LineWavelength, LineWidths, Link, Listed, Listing, Magnetic,
-    MagneticAtom, MagneticCurve, MagneticFormFactor, MagneticLines, MagneticSite, March, Modulated,
-    ModulatedAtom, ModulatedMoment, Moments, Multipole, Numerical, Offset, OrbitalCoefficient,
-    OrbitalRadial, Orbitals, Outcome, Params, PeakShape, Period, Phase, Pitschke, Plate,
-    PoleDensity, PoleShare, Poles, PulseShape, Quantity, RadialTerm, Radiation, Restraint,
-    Roughness, Sampling, SatelliteSize, Setup, Single, SpecimenShape, SpectrumCurve, Split, State,
-    Status, StrainComponent, StrainLaw, Symmetric, Term, TermSpec, TextureAxis, TimeOfFlight, Tls,
-    Triple, Wavelength, Weighting, initial_parameters, lebail, rietveld,
+    Amount, Anomalous, Asymmetry, BasisVector, Body, Capillary, Control, CorrelatedStrain, Crenel,
+    DirectedPart, DirectedStrain, DisplacementWave, EnergyAbsorption, EnergyDispersive,
+    EngineError, Experiment, Extinction, ExtinctionModel, FormFactor, Formula, FourierMoment,
+    Harmonic, Image, Internal, Line, LineAbsorption, LineRatio, LineWavelength, LineWidths, Link,
+    Listed, Listing, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor, MagneticLines,
+    MagneticSite, March, Modulated, ModulatedAtom, ModulatedMoment, Moments, Multipole, Numerical,
+    Offset, OrbitalCoefficient, OrbitalRadial, Orbitals, Outcome, Params, PeakShape, Period, Phase,
+    Pitschke, Plate, PoleDensity, PoleShare, Poles, PulseShape, Quantity, RadialTerm, Radiation,
+    Restraint, Roughness, Sampling, SatelliteSize, Setup, Single, SpecimenShape, SpectrumCurve,
+    Split, State, Status, StrainComponent, StrainLaw, Symmetric, Term, TermSpec, TextureAxis,
+    TimeOfFlight, Tls, Triple, Wavelength, Weighting, initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -2547,6 +2547,8 @@ fn wavy(setup: &mut Setup, occupancy: [f64; 2], position: Harmonic, moment: Opti
             site: "Pb1".into(),
             occupancy: vec![occupancy],
             position: vec![position],
+            displacement: Vec::new(),
+            crenel: None,
             moment: moment.map(|wave| ModulatedMoment {
                 form_factor: form_factor(),
                 mean: [0.0; 3],
@@ -2661,6 +2663,43 @@ const MODULATED_XRAY: Case = Case {
         ("g/Pb1/occ_s1", 0.05),
         ("g/Pb1/y_s1", 0.02),
         ("g/Pb1/z_s1", 0.01),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+/// An atom that is there for a part of the wave alone, where it is shifted along a line.
+const CRENEL: Case = Case {
+    prepare: |setup| {
+        wavy(setup, [0.0; 2], Harmonic::default(), None);
+        let atom = &mut setup.phases[0].modulated.as_mut().unwrap().atoms[0];
+        atom.occupancy.clear();
+        atom.position.clear();
+        atom.displacement = vec![DisplacementWave {
+            cosine: vec![0.004],
+            sine: vec![-0.003],
+        }];
+        atom.crenel = Some(Crenel {
+            centre: 0.3,
+            width: 0.7,
+            position: vec![[0.0, 0.02, 0.0]],
+            displacement: Vec::new(),
+        });
+    },
+    truth: &[
+        ("g/scale", 1.0e-4),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/kz", 0.3112),
+        ("g/Pb1/uiso", 0.012),
+        ("g/Pb1/uiso_c1", 0.004),
+        ("g/Pb1/uiso_s1", -0.003),
+        ("g/Pb1/crenel_centre", 0.3),
+        ("g/Pb1/crenel_width", 0.7),
+        ("g/Pb1/y_l1", 0.02),
         ("pattern/W", 0.003),
         ("pattern/background/0", 80.0),
         ("pattern/background/1", -15.0),
@@ -2796,6 +2835,11 @@ fn widths_of_satellites_recover_the_truth() {
 #[test]
 fn modulated_xrays_recovers_the_truth() {
     recovers_the_truth(&MODULATED_XRAY);
+}
+
+#[test]
+fn an_atom_in_a_part_of_the_wave_is_recovered() {
+    recovers_the_truth(&CRENEL);
 }
 
 #[test]
