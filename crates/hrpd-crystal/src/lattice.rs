@@ -162,6 +162,36 @@ pub fn settings(metric: &Matrix) -> Result<Vec<SpaceGroupInfo>, CrystalError> {
         .map_err(|_| CrystalError::Refused(format!("there is no such cell as {cell:?}")))
 }
 
+pub fn length(metric: &Matrix, v: Vector) -> f64 {
+    let on = times(metric, v);
+    (0..3).map(|i| v[i] * on[i]).sum::<f64>().max(0.0).sqrt()
+}
+
+/// Columns: short vectors from which all lattice points of the group come.
+pub fn primitive(group: &SpaceGroup, metric: &Matrix) -> Matrix {
+    const ONE: Rotation = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    let mut points: Vec<Vector> = Vec::new();
+    let mut centrings = group.operations().to_vec();
+    centrings.retain(|own| own.rotation() == ONE);
+    for own in &centrings {
+        let shift = own.translation().map(|t| t.as_f64());
+        for number in 0..5_i32.pow(3) {
+            let whole = [number % 5, number / 5 % 5, number / 25].map(|n| f64::from(n - 2));
+            points.push(std::array::from_fn(|i| shift[i] + whole[i]));
+        }
+    }
+    points.retain(|v| length(metric, *v) > 1.0e-6);
+    points.sort_by(|a, b| length(metric, *a).total_cmp(&length(metric, *b)));
+    let volume = 1.0 / centrings.len() as f64;
+    let mut all = (points.iter()).flat_map(|a| {
+        points
+            .iter()
+            .flat_map(|b| points.iter().map(|c| transposed(&[*a, *b, *c])))
+    });
+    let own = all.find(|own| (determinant(own) - volume).abs() < 1.0e-6);
+    own.expect("two steps along each axis reach the points of a primitive cell")
+}
+
 /// With the inversion.
 pub fn laue(group: &SpaceGroup) -> BTreeSet<Rotation> {
     let rotations = group.rotations().iter();
@@ -230,6 +260,24 @@ mod tests {
         }
         assert!(metric([5.0, 5.0, 5.0, 90.0, 90.0, 180.0]).is_err());
         assert!(metric([5.0, 5.0, 5.0, 60.0, 60.0, 125.0]).is_err());
+    }
+
+    #[test]
+    fn primitive_cells_have_the_known_edges() {
+        for (group, edge) in [
+            ("F m -3 m", 0.5_f64.sqrt()),
+            ("I m -3 m", 0.75_f64.sqrt()),
+            ("P m -3 m", 1.0),
+        ] {
+            let metric = metric([5.0, 5.0, 5.0, 90.0, 90.0, 90.0]).unwrap();
+            let basis = primitive(&named(group).unwrap().1, &metric);
+            for axis in transposed(&basis) {
+                assert!(
+                    (length(&metric, axis) - 5.0 * edge).abs() < 1.0e-9,
+                    "{group}"
+                );
+            }
+        }
     }
 
     #[test]

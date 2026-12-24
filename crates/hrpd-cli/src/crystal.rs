@@ -1,10 +1,10 @@
-//! What needs a crystal and no project: `hrpd reduce`.
+//! What needs a crystal and no project.
 
 use std::path::PathBuf;
 
 use hrpd_cli::input::Error;
 use hrpd_cli::{print, println};
-use hrpd_crystal::{Matrix, Reduce, Vector, input, reduce};
+use hrpd_crystal::{FindTwins, Matrix, Reduce, Vector, find_twins, input, reduce};
 use hrpd_io::{CrystalData, CrystalFile};
 
 #[derive(clap::Args)]
@@ -82,5 +82,33 @@ pub fn reduction(args: &Reduction) -> Result<(), Error> {
             .map_err(|error| format!("{}: {error}", path.display()))?;
         println!("\nwrote {}", path.display());
     }
+    Ok(())
+}
+
+#[derive(clap::Args)]
+pub struct Twins {
+    /// "a b c α β γ" in Å and degrees
+    #[arg(long, value_parser = input::cell, allow_hyphen_values = true)]
+    cell: [f64; 6],
+    /// The space group, or a point group of a primitive cell
+    #[arg(long, allow_hyphen_values = true)]
+    group: String,
+    /// How far a·a, a·b and so on of the turned lattice may be from those of the crystal, over the
+    /// lengths of both axes
+    #[arg(long, default_value_t = 0.03)]
+    tolerance: f64,
+    /// Laws where one in so many lattice points coincides, at most 15
+    #[arg(long = "index", default_value_t = 5)]
+    largest_index: u32,
+}
+
+pub fn twins(args: &Twins) -> Result<(), Error> {
+    let found = find_twins(&FindTwins {
+        cell: args.cell,
+        group: args.group.clone(),
+        tolerance: args.tolerance,
+        largest_index: args.largest_index,
+    })?;
+    print!("{}", found.text());
     Ok(())
 }

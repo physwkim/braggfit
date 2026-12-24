@@ -53,3 +53,21 @@ fn intensities_of_a_crystal_are_merged() {
     let error = String::from_utf8(alone.stderr).unwrap();
     assert!(error.contains("cell") && error.contains("group"), "{error}");
 }
+
+#[test]
+fn a_twin_law_is_printed_as_reduce_takes_it() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let cell = ["--cell", "5 5 5 90 90 90", "--group"];
+    let run = |more: &[&str]| hrpd(folder, &[&["twins"][..], &cell, more].concat());
+    let done = run(&["F m -3 m", "--index", "3"]);
+    let said = String::from_utf8(done.stdout).unwrap();
+    assert!(said.contains("180.00° about [1 1 1], reticular"), "{said}");
+    let line = said
+        .lines()
+        .find_map(|line| line.split_once("to the twin: "));
+    let law = hrpd_crystal::input::matrix(line.unwrap().1).unwrap();
+    assert!((law[0][0] + 1.0 / 3.0).abs() < 1.0e-12);
+
+    let refused = run(&["P 21/x"]);
+    assert!(!refused.status.success());
+}

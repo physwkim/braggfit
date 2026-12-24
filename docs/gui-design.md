@@ -261,6 +261,7 @@ Converged · Rwp 8.4% · Chi2 2.1 · Bragg R 4.0% · ⚠ 2 problems ▸
 | 연속의 가로축 값 | — | **없음**: `run_sequence`에 파일별 값, 표에도 씀 |
 | 탐색, 해 가져오기 | `search`, `take_solution` | 있음 |
 | 단결정 세기 병합, Laue 등급, 소멸로 본 공간군 | `reduce_crystal_data` | 있음 (프로젝트가 없어도 됨) |
+| 쌍정 법칙 찾기 | `twin_laws` | 있음 (프로젝트가 없어도 됨) |
 | CIF, 데이터, 곡선, 보고서, 프로젝트 저장 | `export` | 있음 (이 서버가 만들지 않은 파일은 덮어쓰지 않음) |
 
 ### 나란히 일하기

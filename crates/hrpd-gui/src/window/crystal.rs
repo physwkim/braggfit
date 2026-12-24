@@ -4,13 +4,13 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use egui::{ComboBox, RichText, ScrollArea, TextEdit, Ui};
-use hrpd_crystal::{Reduce, Reduced, input};
+use hrpd_crystal::{FindTwins, Reduce, Reduced, TwinLaws, find_twins, input};
 use hrpd_io::CrystalFile;
 use hrpd_mcp::crystal;
 
 use super::desk::{Desk, caption, colored, name};
 use super::{Purpose, Request};
-use crate::cells::{parse_optional, parse_whole};
+use crate::cells::{parse_optional, parse_value, parse_whole};
 use crate::plot::Colors;
 use crate::session::Export;
 
@@ -243,5 +243,59 @@ impl Reduction {
             }
         });
         (self.answer).show(ui, desk.colors, "merged crystal data", Reduced::text);
+    }
+}
+
+pub struct Twins {
+    cell: String,
+    group: String,
+    tolerance: String,
+    index: String,
+    answer: Answer<TwinLaws>,
+}
+
+impl Default for Twins {
+    fn default() -> Self {
+        Self {
+            cell: String::new(),
+            group: String::new(),
+            tolerance: "0.03".into(),
+            index: "5".into(),
+            answer: Answer::default(),
+        }
+    }
+}
+
+impl Twins {
+    fn read(&self) -> Result<FindTwins, String> {
+        Ok(FindTwins {
+            cell: input::cell(&self.cell)?,
+            group: self.group.trim().to_owned(),
+            tolerance: parse_value(&self.tolerance)?,
+            largest_index: (parse_whole(&self.index)?.try_into()).unwrap_or(u32::MAX),
+        })
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
+        let about = "Rotations that bring the lattice of a crystal, or a part of it, nearly onto \
+                     itself. The matrix goes to the twins of a list of intensities.";
+        ui.label(colored(about, desk.colors.muted));
+        for (label, hint, text) in [
+            ("cell", "a b c α β γ", &mut self.cell),
+            ("group", "P 21/c", &mut self.group),
+            ("largest misfit", "0.03", &mut self.tolerance),
+            ("largest index", "5", &mut self.index),
+        ] {
+            field(ui, desk, (label, hint, "the twin"), text);
+        }
+        if ui.button("Look for laws").clicked() {
+            match self.read() {
+                Ok(asked) => (self.answer).ask(ui.ctx(), move || {
+                    find_twins(&asked).map_err(|error| error.to_string())
+                }),
+                Err(reason) => requests.push(Request::Refuse(reason)),
+            }
+        }
+        (self.answer).show(ui, desk.colors, "twin laws", TwinLaws::text);
     }
 }

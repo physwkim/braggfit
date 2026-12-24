@@ -550,6 +550,12 @@ its equivalents. The formats are those above, `sxd`, `cif` (`_refln_` or `_diffr
 l, the intensity and σ, `"(6x,3f7.3,2f10.2)"`; `--amplitudes` is for F. The merged list is read back as `columns`. An AI
 client has `reduce_crystal_data`, and the window has Tools > Single-crystal data.
 
+`hrpd twins --cell "3.84 3.89 11.7 90 90 90" --group "P m m m"` looks for the laws by which a crystal may twin: rotations
+that bring its lattice, or one in `--index` (5) of its points, onto itself with a·a, a·b and so on within `--tolerance` (0.03)
+of the lengths of both axes. It prints each law once for all that the symmetry of the crystal makes equal, with the axis and
+angle, the obliquity of a twofold one, and the matrix for `--twin` and `twins`, which take h k l to the indices in the twin.
+An AI client has `twin_laws`, and the window has Tools > Twin laws.
+
 `columns` may begin with the lines `wavelength 0.8` and, for each propagation vector, `wave 0 0 0.31`; the fourth column
 is then the number of the wave, 0 for a main reflection. A negative domain says that its spot overlaps the
 next line.

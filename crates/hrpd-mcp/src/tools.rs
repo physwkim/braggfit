@@ -3078,6 +3078,21 @@ impl Server {
     }
 
     #[tool(
+        description = "Laws by which a crystal may twin, from its cell and space group, without a project: every rotation that brings the lattice, or one in `largest_index` of its points, nearly onto itself (merohedral, pseudo-merohedral, reticular), once for all that the symmetry of the crystal makes equal, the lowest index first. Each has its axis, angle, obliquity, misfit and the matrix that turns h k l into the indices in the twin, as `twins` of load_data and reduce_crystal_data take it. The metric makes a law possible, no more: ask for the data that show it.",
+        annotations(read_only_hint = true)
+    )]
+    async fn twin_laws(
+        &self,
+        Parameters(asked): Parameters<hrpd_crystal::FindTwins>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |_| {
+            let found = hrpd_crystal::find_twins(&asked).map_err(|error| error.to_string())?;
+            answer(&found.shown())
+        })
+        .await
+    }
+
+    #[tool(
         description = "Write a CIF, the data (xye), the calculated curves, simulated data with the noise of counting, the anomalous difference of two patterns, the list of peaks, the plot (PNG or SVG), a text report or the whole project to a file in the project folder or the export folder."
     )]
     async fn export(

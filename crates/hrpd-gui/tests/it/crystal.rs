@@ -24,3 +24,15 @@ fn intensities_of_a_crystal_are_merged() {
     screen.click("Write the merged list…");
     screen.until("the list", |_| merged.exists());
 }
+
+#[test]
+fn twin_laws_are_found_from_the_cell() {
+    let mut screen = Screen::sized("twin-laws", None, SIZES[0]);
+    screen.tool("Twin laws");
+    screen.typed("cell of the twin", "3.84 3.89 11.7 90 90 90");
+    screen.typed("group of the twin", "P m m m");
+    screen.settle();
+    screen.click("Look for laws");
+    screen.until("the answer", |s| s.sees("pseudo-merohedral"));
+    screen.picture("twin-laws");
+}

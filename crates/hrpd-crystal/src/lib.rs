@@ -6,12 +6,14 @@ use hrpd_io::PatternError;
 pub mod input;
 mod lattice;
 mod reduce;
+mod twins;
 
 pub use lattice::{Hkl, Matrix, Rotation, Vector};
 pub use reduce::{
     Absent, Class, Condition, Disagreeing, Forbidding, Friedel, MeanIntensity, Place, Reduce,
     Reduced, Shell, reduce,
 };
+pub use twins::{FindTwins, Kind, TwinLaw, TwinLaws, find_twins};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CrystalError {
@@ -23,4 +25,15 @@ pub enum CrystalError {
 
 fn refuse<T>(reason: impl Into<String>) -> Result<T, CrystalError> {
     Err(CrystalError::Refused(reason.into()))
+}
+
+/// Leaves the first `most` of the list there and says how many follow.
+fn shorten(shown: &mut serde_json::Value, path: &str, most: usize) {
+    if let Some(serde_json::Value::Array(own)) = shown.pointer_mut(path)
+        && own.len() > most
+    {
+        let left = own.len() - most;
+        own.truncate(most);
+        own.push(format!("and {left} more").into());
+    }
 }

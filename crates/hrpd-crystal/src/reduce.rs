@@ -1080,14 +1080,7 @@ impl Reduced {
             "/absent/seen",
             "/groups",
         ] {
-            let Some(Value::Array(own)) = shown.pointer_mut(path) else {
-                continue;
-            };
-            if own.len() > MOST {
-                let left = own.len() - MOST;
-                own.truncate(MOST);
-                own.push(format!("and {left} more").into());
-            }
+            crate::shorten(&mut shown, path, MOST);
         }
         shown
     }

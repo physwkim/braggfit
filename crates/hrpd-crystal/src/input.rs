@@ -35,6 +35,24 @@ pub fn matrix(text: &str) -> Result<Matrix, String> {
     }))
 }
 
+/// A whole number or a fraction of small ones where it is one.
+pub fn fraction(value: f64) -> String {
+    let near = |n: &i32| {
+        let above = value * f64::from(*n);
+        (above - above.round()).abs() < 1.0e-6
+    };
+    match (1..=30).find(near) {
+        Some(1) => format!("{}", value.round() as i64),
+        Some(n) => format!("{}/{n}", (value * f64::from(n)).round() as i64),
+        None => format!("{value:.4}"),
+    }
+}
+
+/// As [`matrix`] reads them.
+pub fn rows(m: &Matrix) -> String {
+    m.map(|row| row.map(fraction).join(" ")).join("; ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -43,6 +61,8 @@ mod tests {
     fn fractions_and_rows() {
         let own = matrix("0 1 0; -1/2, 0 0;0 0 1.5").unwrap();
         assert_eq!(own, [[0.0, 1.0, 0.0], [-0.5, 0.0, 0.0], [0.0, 0.0, 1.5]]);
+        assert_eq!(rows(&own), "0 1 0; -1/2 0 0; 0 0 3/2");
+        assert_eq!(fraction(0.12345), "0.1235");
         assert!(vector("1 0").is_err() && vector("1 0 1/0").is_err() && vector("1 0 x").is_err());
     }
 }
