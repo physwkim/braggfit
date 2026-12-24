@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use hrpd_engine::Phase;
 use hrpd_project::arrows::{self, Arrow};
+use hrpd_project::numbers::number;
 use hrpd_project::{JobStatus, Snapshot};
 use hrpd_search::Run;
 use rmcp::schemars::{self, JsonSchema};
@@ -14,6 +15,9 @@ use crate::drawing::{self, Arrows, LONGEST, arrow_at, repeat};
 use crate::magnetic;
 
 mod shapes;
+mod surface;
+
+pub use surface::{Cut, Surface, Volume};
 
 /// Å: covalent radii of Cordero et al., Dalton Trans. (2008) 2832, by atomic number.
 const RADII: [(&str, f64); 96] = [
@@ -131,6 +135,8 @@ pub const SIZES: std::ops::RangeInclusive<f64> = 0.1..=2.0;
 /// Å of an atom that has no ellipsoid.
 const POINT: f64 = 0.05;
 const NEAR: f64 = 1.0e-4;
+/// Cells from the origin.
+const FARTHEST: f64 = 100.0;
 /// Finding the bonds takes the square of it.
 const MOST_ATOMS: usize = 10_000;
 
@@ -162,6 +168,25 @@ impl Along {
     ];
 }
 
+/// From where the structure is seen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Eye {
+    Axis(Along),
+    /// u, v, w of the direction that points at the eye.
+    Direction([f64; 3]),
+    /// h, k, l of the planes that are seen from above.
+    Plane([f64; 3]),
+}
+
+/// Along a, b and c.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Part {
+    /// So many cells from the origin.
+    Cells([usize; 3]),
+    /// Fractional, from and to.
+    Range([[f64; 2]; 3]),
+}
+
 /// What is drawn of a phase.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Choice {
@@ -169,9 +194,8 @@ pub struct Choice {
     pub longest: Option<f64>,
     /// Pairs of elements whose bonds are left out, in either order.
     pub without: Vec<[String; 2]>,
-    /// Along a, b and c; if left out those after which the waves repeat, if that many atoms can
-    /// be drawn.
-    pub cells: Option<[usize; 3]>,
+    /// If left out the cells after which the waves repeat, if that many atoms can be drawn.
+    pub part: Option<Part>,
     /// Factor on the radii of the balls.
     pub size: f64,
     /// In the place of the balls, what holds an atom half of the time.
@@ -195,7 +219,7 @@ impl Default for Choice {
         Self {
             longest: None,
             without: Vec::new(),
-            cells: None,
+            part: None,
             size: 1.0,
             ellipsoids: false,
             moments: true,
@@ -217,8 +241,21 @@ impl Choice {
                 "a longest bond of {longest} Å is not between 0 and 10"
             ));
         }
-        if self.cells.is_some_and(|cells| cells.contains(&0)) {
-            return Err("at least one cell along each axis".into());
+        match self.part {
+            Some(Part::Cells(cells)) if cells.contains(&0) => {
+                return Err("at least one cell along each axis".into());
+            }
+            Some(Part::Range(range)) => {
+                for [from, to] in range {
+                    if !(from < to && from >= -FARTHEST && to <= FARTHEST) {
+                        return Err(format!(
+                            "{from} to {to} is no range of cells: it goes up, within \
+                             ±{FARTHEST}"
+                        ));
+                    }
+                }
+            }
+            _ => {}
         }
         if !SIZES.contains(&self.size) {
             let (least, most) = (SIZES.start(), SIZES.end());
@@ -347,10 +384,10 @@ pub struct Structure {
     pub cell: [f64; 6],
     /// a, b and c in Å.
     pub axes: [[f64; 3]; 3],
-    /// Along a, b and c.
-    pub cells: [usize; 3],
-    /// Those on a face of the cells are there on each face; behind them come those outside that
-    /// are corners of polyhedra.
+    /// What is drawn along a, b and c, fractional, from and to.
+    pub range: [[f64; 2]; 3],
+    /// Those on a face of a cell are there on each face; behind them come those outside of the
+    /// range that are corners of polyhedra.
     pub balls: Vec<Ball>,
     pub bonds: Vec<Bond>,
     pub pairs: Vec<Pair>,
@@ -364,6 +401,7 @@ pub struct Structure {
     pub displacement_length: Option<f64>,
     /// Whether moments go round, so that there are envelopes to draw.
     pub turns: bool,
+    pub surface: Option<Surface>,
     /// The atoms of one cell.
     once: Vec<drawing::Atom>,
     /// Whether the atoms are where their waves put them.
@@ -543,18 +581,22 @@ pub fn structure(phase: &Phase, choice: &Choice) -> Result<Structure, String> {
     if once.is_empty() {
         return Err(format!("phase {} has no atoms", phase.name));
     }
-    let count = |cells: [usize; 3]| {
-        let mut cells = cells.iter();
-        cells.try_fold(once.len(), |all, own| all.checked_mul(*own))
+    let few = |range: &[[f64; 2]; 3]| {
+        let cells: f64 = range.iter().map(|[from, to]| to - from).product();
+        cells * once.len() as f64 <= MOST_ATOMS as f64
     };
-    let few = |cells: &[usize; 3]| count(*cells).is_some_and(|count| count <= MOST_ATOMS);
-    let cells = choice.cells.unwrap_or_else(|| {
-        let waves: Vec<&Arrow> = moments.iter().chain(&shifts).collect();
-        let whole = [0, 1, 2].map(|axis| repeat(&waves, axis));
-        Some(whole).filter(few).unwrap_or([1; 3])
-    });
-    if !few(&cells) {
-        let [a, b, c] = cells;
+    let whole = |cells: [usize; 3]| cells.map(|own| [0.0, own as f64]);
+    let range = match choice.part {
+        Some(Part::Cells(cells)) => whole(cells),
+        Some(Part::Range(range)) => range,
+        None => {
+            let waves: Vec<&Arrow> = moments.iter().chain(&shifts).collect();
+            let waves = whole([0, 1, 2].map(|axis| repeat(&waves, axis)));
+            Some(waves).filter(few).unwrap_or(whole([1; 3]))
+        }
+    };
+    if !few(&range) {
+        let [a, b, c] = range.map(|[from, to]| number(to - from));
         return Err(format!(
             "{a} × {b} × {c} cells have more atoms than can be drawn, {MOST_ATOMS}"
         ));
@@ -563,7 +605,7 @@ pub fn structure(phase: &Phase, choice: &Choice) -> Result<Structure, String> {
         phase: phase.name.clone(),
         cell: phase.cell(),
         axes: axes(phase.cell()),
-        cells,
+        range,
         balls: Vec::new(),
         bonds: Vec::new(),
         pairs: Vec::new(),
@@ -574,18 +616,19 @@ pub fn structure(phase: &Phase, choice: &Choice) -> Result<Structure, String> {
         moment_length: None,
         displacement_length: None,
         turns: false,
+        surface: None,
         moved: !choice.displacements,
         once,
     };
     let once = made.once.clone();
     for (number, atom) in once.iter().enumerate() {
-        let ends: [i32; 3] = std::array::from_fn(|i| {
-            let again = atom.position[i] < NEAR;
-            i32::try_from(cells[i]).expect("few cells") + i32::from(again)
+        let [xs, ys, zs] = [0, 1, 2].map(|axis| {
+            let ([from, to], own) = (range[axis], atom.position[axis]);
+            (from - own - NEAR).ceil() as i32..=(to - own + NEAR).floor() as i32
         });
-        for x in 0..ends[0] {
-            for y in 0..ends[1] {
-                for z in 0..ends[2] {
+        for x in xs {
+            for y in ys.clone() {
+                for z in zs.clone() {
                     made.add(number, [x, y, z], choice);
                 }
             }
@@ -922,15 +965,45 @@ impl Structure {
     /// From the cell to the eye, and what is up. With c up, a comes towards the eye when b goes
     /// to the right.
     #[must_use]
-    pub fn eye(&self, along: Along) -> ([f64; 3], [f64; 3]) {
+    pub fn eye(&self, eye: Eye) -> ([f64; 3], [f64; 3]) {
         let [a, b, c] = self.axes;
-        match along {
-            Along::A => (a, c),
-            Along::B => (b, a),
-            Along::C => (c, b),
-            Along::AStar => (cross(b, c), c),
-            Along::BStar => (cross(c, a), a),
-            Along::CStar => (cross(a, b), b),
+        let stars = [cross(b, c), cross(c, a), cross(a, b)];
+        let sum = |parts: [f64; 3], axes: &[[f64; 3]; 3]| {
+            let eye = place(axes, parts);
+            // c is up, but where the eye looks along it.
+            let beside = length(cross(eye, c)) / (length(eye) * length(c));
+            (eye, if beside > 0.05 { c } else { b })
+        };
+        match eye {
+            Eye::Axis(Along::A) => (a, c),
+            Eye::Axis(Along::B) => (b, a),
+            Eye::Axis(Along::C) => (c, b),
+            Eye::Axis(Along::AStar) => (stars[0], c),
+            Eye::Axis(Along::BStar) => (stars[1], a),
+            Eye::Axis(Along::CStar) => (stars[2], b),
+            Eye::Direction(parts) => sum(parts, &self.axes),
+            Eye::Plane(parts) => sum(parts, &stars),
+        }
+    }
+
+    /// How many cells are drawn; `None` when it is not whole ones from the origin.
+    #[must_use]
+    pub fn cells(&self) -> Option<[usize; 3]> {
+        let whole = |[from, to]: [f64; 2]| from == 0.0 && to.fract() == 0.0;
+        let cells = self.range.map(|own| own[1] as usize);
+        self.range.into_iter().all(whole).then_some(cells)
+    }
+}
+
+impl Eye {
+    /// Refuses what is no direction.
+    pub fn check(self) -> Result<Self, String> {
+        let there = |own: [f64; 3]| own.iter().all(|x| x.is_finite()) && own != [0.0; 3];
+        match self {
+            Self::Direction(own) | Self::Plane(own) if !there(own) => {
+                Err("a direction of view is three numbers that are not all 0".into())
+            }
+            own => Ok(own),
         }
     }
 }
@@ -939,7 +1012,7 @@ impl Structure {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sight {
     /// A little beside a if left out, so that the depth is seen.
-    pub along: Option<Along>,
+    pub eye: Option<Eye>,
     /// Pixels.
     pub size: [u32; 2],
 }
@@ -999,10 +1072,13 @@ struct Bonds<'a> {
 pub struct Told<'a> {
     phase: &'a str,
     cell: [f64; 6],
-    /// Of one cell.
+    /// Each once, in the first cell if it is drawn there.
     atoms: Vec<Atom<'a>>,
     elements: Vec<Painted<'a>>,
-    cells: [usize; 3],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cells: Option<[usize; 3]>,
+    /// Of what is drawn, along a, b and c.
+    range: [[f64; 2]; 3],
     /// With those that a face repeats.
     drawn: usize,
     bonds: Vec<Bonds<'a>>,
@@ -1018,6 +1094,8 @@ pub struct Told<'a> {
     /// Labels of the atoms whose moments go round from cell to cell.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     envelopes: Vec<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    surface: Option<surface::Told<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     around: Option<Vec<Neighbour>>,
 }
@@ -1046,7 +1124,11 @@ impl Structure {
             }
         }
         bonds.sort_by(|a, b| (a.between.cmp(&b.between)).then(a.length.total_cmp(&b.length)));
-        let first = self.balls.iter().filter(|ball| ball.of.1 == [0; 3]);
+        let first = (0..self.once.len()).filter_map(|number| {
+            let mut own = self.balls.iter().filter(|ball| ball.of.0 == number);
+            let any = own.clone().next();
+            own.find(|ball| ball.of.1 == [0; 3]).or(any)
+        });
         let atoms = first.map(|ball| {
             let vector = |own: Option<[f64; 3]>| {
                 own.map(|along| Vector {
@@ -1100,7 +1182,8 @@ impl Structure {
             cell: self.cell,
             atoms: atoms.collect(),
             elements: elements.collect(),
-            cells: self.cells,
+            cells: self.cells(),
+            range: self.range,
             drawn: self.balls.len(),
             bonds,
             pairs: &self.pairs,
@@ -1108,6 +1191,7 @@ impl Structure {
             moment_length: self.moment_length,
             displacement_length: self.displacement_length,
             envelopes,
+            surface: self.surface.as_ref().map(Surface::told),
             around: around.transpose()?,
         })
     }

@@ -693,7 +693,11 @@ drawn up to 1.15 times the sum of the covalent radii, between two metals only wh
 length instead, and each pair of elements in the list beside the view can be switched off. The list also has several cells, polyhedra
 around the atoms of an element, the size of the balls or ellipsoids that hold an atom half of the time, and, where the phase has them,
 moments with the envelopes of those that turn from cell to cell and the displacements of its waves. A place that atoms share is a ball
-in sectors by occupancy, white where it is empty. Over MCP it is `structure`, with a picture only from a server that runs in the window.
+in sectors by occupancy, white where it is empty. "From … to …" draws any part of the crystal instead of whole cells, and the view can be
+turned to a direction [uvw] or to the normal of the planes (hkl). "Surface of" draws the last Fourier or bond valence map as surfaces of
+one value: yellow at the level and blue at the same level below 0, green for a bond valence map. Small balls leave more of them to see.
+"Save PNG…" writes what is seen in twice the size on white. Over MCP it is `structure`, and `export` of `picture` writes the file; both
+give a picture only from a server that runs in the window.
 `hrpd geometry lab6.h5 --reach 2.5` lists distances and angles, with esds after a fit.
 `hrpd restraints lab6.h5 --reach 2.1 --distances 0.02 --angles 2` writes the same as `[[restraint]]` entries, each to its present
 value with these σ (0 leaves a kind out): one for all that symmetry makes the same, none for those that no position changes. Put the values you know
