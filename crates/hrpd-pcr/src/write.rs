@@ -656,6 +656,9 @@ fn contribution(f: &mut Formatter, c: &Contribution) -> fmt::Result {
         coded(f, &c.cell.values())?;
         coded(f, &c.shape.values()[..if c.axial { 8 } else { 6 }])?;
     }
+    if !c.shifts.is_empty() {
+        coded(f, &c.shifts)?;
+    }
     if let Some(poles) = &c.poles {
         write!(f, " {}", poles.parts.len())?;
         if let Some(steps) = poles.steps {

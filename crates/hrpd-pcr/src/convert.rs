@@ -1335,6 +1335,42 @@ fn shifted(setting: &Setting, round: bool, is_seen: bool, log: &mut Log) {
     }
 }
 
+/// The shifts that a phase has besides those of its pattern.
+fn own_shifts(
+    setting: &Setting,
+    contribution: &Contribution,
+    phase: &str,
+    links: &mut Links,
+    log: &mut Log,
+) -> &'static str {
+    let &[zero, cosine, sine] = &contribution.shifts[..] else {
+        return "";
+    };
+    let about_axis = setting.shifts_about_an_axis;
+    if is_active(cosine) && about_axis {
+        let reason = "a shift by cos 2θ of the phase alone; the project has one by cos θ";
+        log.drop(cosine.line, "SyCos_ph", reason);
+    }
+    let taken = [
+        (zero, "zero"),
+        (cosine, "shift_cos_theta"),
+        (sine, "shift_sin_2theta"),
+    ];
+    let taken = taken.map(|(param, own)| (param, own, !(about_axis && own == "shift_cos_theta")));
+    if !taken
+        .iter()
+        .any(|&(param, _, is_taken)| is_taken && is_active(param))
+    {
+        return "";
+    }
+    for (param, own, _) in taken.into_iter().filter(|own| own.2) {
+        let name = format!("{phase}/{own}");
+        links.set(&name, param.item.value.get());
+        links.refine(&name, param, Unit::scale(1.0), log);
+    }
+    "own_shifts = true\n"
+}
+
 /// The `roughness` of a plate. Returns the constant part of the factor, which a project has in the
 /// scale.
 fn roughness(
@@ -2174,6 +2210,8 @@ fn structure(
         toml.push_str(&key);
         textured = factor;
     }
+
+    toml.push_str(own_shifts(setting, contribution, name, links, log));
 
     if let Some(own) = &own {
         writeln!(toml, "symmetry = {:?}", own.entries).ok()?;

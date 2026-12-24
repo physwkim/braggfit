@@ -1920,6 +1920,11 @@ fn contribution(
     )?;
     let shape = join(values, codes, lines);
     let axial = count == 8;
+    let shifts = if control.item.ph_shift == 1 {
+        coded(lines, "shifts", &["Zero_ph", "SyCos_ph", "SySin_ph"])?
+    } else {
+        Vec::new()
+    };
     let poles = poles(lines, pattern.control.item.nor)?;
     let second = if pattern.optics.item.ratio.get() < 0.0 {
         coded(lines, "second widths", &["U2", "V2", "W2"])?
@@ -1953,6 +1958,7 @@ fn contribution(
         right,
         cell: Cell::find(lookup(Cell::LABELS, cell)),
         shape: Shape::find(lookup(Shape::LABELS, shape)),
+        shifts,
         poles,
         flight: None,
         axial,
@@ -1992,6 +1998,7 @@ fn list_contribution(
         right: Vec::new(),
         cell: Cell::find(lookup(Cell::LABELS, cell)),
         shape: Shape::default(),
+        shifts: Vec::new(),
         poles: None,
         flight: None,
         axial: false,
@@ -2151,6 +2158,7 @@ fn flight_contribution(
         right: Vec::new(),
         cell: Cell::find(lookup(Cell::LABELS, cell)),
         shape,
+        shifts: Vec::new(),
         poles,
         flight: Some(FlightProfile::find(lookup(own, profile))),
         axial: false,

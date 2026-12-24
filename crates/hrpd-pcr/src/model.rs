@@ -670,6 +670,8 @@ pub struct Contribution {
     pub right: Vec<Param>,
     pub cell: Cell,
     pub shape: Shape,
+    /// Zero_ph, SyCos_ph and SySin_ph, there with `Ph_Shift` 1.
+    pub shifts: Vec<Param>,
     /// There with `Nor` 2 and 3, whose directions take the place of Pref1 and Pref2.
     pub poles: Option<Poles>,
     /// There with time of flight; `widths` are then zero, and `shape` but for the orientation.

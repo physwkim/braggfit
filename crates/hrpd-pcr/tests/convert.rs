@@ -1391,6 +1391,33 @@ fn the_phases_of_a_film_lie_in_the_order_of_the_file() {
     assert!(refusal(&film("-0.1", "0.1")).contains("negative thickness"));
 }
 
+#[test]
+fn a_phase_has_shifts_of_its_own() {
+    let text = |ilo: &str, cosine: &str| {
+        let text = lit(ilo, ["0.0", "0.0"], ["0.0", "0.0"]);
+        let old = "0        0.000   0   7   0\nP 63 m c";
+        let more = "0        0.000   0   7   1\n\
+             !Jvi Jdi Hel Sol Mom Ter  Brind   RMua    RMub    RMuc   Jtyp  Nsp_Ref Ph_Shift\n \
+             0 0 0 0 0 0 1.0 0.0 0.0 0.0 0 0 1\nP 63 m c";
+        let text = with(&text, old, more);
+        let codes = "161.00     0.00     0.00     0.00     0.00     0.00     0.00     0.00\n";
+        let own = format!("0.03 {cosine} -0.04\n 0.0 0.0 191.0\n");
+        with(&text, codes, &format!("{codes}{own}"))
+    };
+    let p = project(&text("0", "0.05"));
+    near(p.value("Hexagonal/zero"), 0.03);
+    near(p.value("Hexagonal/shift_cos_theta"), 0.05);
+    near(p.value("Hexagonal/shift_sin_2theta"), -0.04);
+    assert!(p.is_free("Hexagonal/shift_sin_2theta"));
+    assert!(!p.is_free("Hexagonal/zero") && !p.has("Cubic/zero"));
+    let read = |text: &str| Pcr::parse(text).unwrap().pcr;
+    let pcr = read(&text("0", "0.05"));
+    assert_eq!(read(&pcr.to_string()), pcr);
+
+    assert!(project(&text("3", "0.0")).is_free("Hexagonal/shift_sin_2theta"));
+    assert!(refusal(&text("3", "0.05")).contains("SyCos_ph"));
+}
+
 fn held(text: &str, geometry: Geometry) -> Result<Project, String> {
     let input = Input {
         geometry: Some(geometry),
