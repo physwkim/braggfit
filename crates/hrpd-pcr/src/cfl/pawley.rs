@@ -89,6 +89,8 @@ const EDGES: [&str; 6] = ["A", "B", "C", "ALPHA", "BETA", "GAMMA"];
 /// What stands for one number of the file with a unit of its own in the control file.
 const SIZE: &str = "ISO_SIZE";
 const STRAIN: &str = "ISO_STRAIN";
+/// Degrees.
+const WIDEST: f64 = 1.0e4;
 const DEGREE: f64 = 180.0 / std::f64::consts::PI;
 /// FWHM of a Gaussian by its standard deviation.
 const FWHM: f64 = 2.354_820_045_030_949;
@@ -1816,15 +1818,14 @@ impl Maker<'_> {
                         continue;
                     };
                     let value = self.model.value(place, keyword);
-                    let (width, linear, square) = if keyword == SIZE {
-                        let width = if value > 0.0 {
-                            DEGREE * wavelength / value
-                        } else {
-                            0.0
-                        };
-                        (width, "Y", "G")
-                    } else {
-                        (DEGREE * 1.0e-4 * FWHM * value, "X", "U")
+                    let made = |value: f64| match keyword {
+                        SIZE => DEGREE * wavelength / value,
+                        _ => DEGREE * 1.0e-4 * FWHM * value,
+                    };
+                    let (width, linear, square) = match keyword {
+                        SIZE if value <= 0.0 => (0.0, "Y", "G"),
+                        SIZE => (made(value), "Y", "G"),
+                        _ => (made(value), "X", "U"),
                     };
                     let gaussian = if keyword == SIZE {
                         fraction
@@ -1838,15 +1839,6 @@ impl Maker<'_> {
                     };
                     add(linear, (1.0 - gaussian) * width, &mut self.model);
                     add(square, (gaussian * width).powi(2), &mut self.model);
-                    let has_limit = self.model.limits.iter();
-                    let has_limit =
-                        has_limit.filter(|limit| limit.1 == (place, keyword.to_owned()));
-                    if has_limit.count() > 0 {
-                        let reason = "limits of a size or strain have no counterpart";
-                        self.made
-                            .unsupported
-                            .push(Issue::new(line, keyword, reason));
-                    }
                     let Some(factor) = factor else {
                         continue;
                     };
@@ -1856,6 +1848,21 @@ impl Maker<'_> {
                     let is_pure = gaussian == 0.0 || gaussian == 1.0;
                     if is_alone && is_pure && self.model.code(place, own).is_none() {
                         let key = (place, own.to_owned());
+                        let of_width = |width: f64| match own == linear {
+                            true => width,
+                            false => width.max(0.0).powi(2),
+                        };
+                        let rest = self.model.values[&key] - of_width(width);
+                        let is_own = |key: &Key| *key == (place, keyword.to_owned());
+                        for limit in self.model.limits.iter_mut().filter(|own| is_own(&own.1)) {
+                            // A size at zero makes a width without end.
+                            let ends = limit.2.map(|end| match keyword {
+                                SIZE if end <= 0.0 => WIDEST,
+                                _ => rest + of_width(made(end)).min(WIDEST),
+                            });
+                            limit.1 = key.clone();
+                            limit.2 = [ends[0].min(ends[1]), ends[0].max(ends[1])];
+                        }
                         self.model.codes.insert(key, code.expect("just seen"));
                         let reason = format!("refined as {own}, the width that it makes");
                         self.made.notes.push(Issue::new(line, keyword, reason));

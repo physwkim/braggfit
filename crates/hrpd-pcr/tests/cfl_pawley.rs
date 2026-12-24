@@ -232,6 +232,33 @@ fn a_size_and_a_strain_become_widths() {
 }
 
 #[test]
+fn limits_of_a_size_or_strain_are_of_the_width_that_it_makes() {
+    let degree = 180.0 / std::f64::consts::PI;
+    let ends = |line: &str, commands: &str, name: &str| {
+        let text = with(FILE, "END_PHASE_Salt", &format!("  {line}\nEND_PHASE_Salt"));
+        let project = Project::of(&ordered(&text, "", commands));
+        let entry = project.entry(name).clone();
+        ["min", "max"].map(|end| entry[end].as_float().unwrap())
+    };
+    let near = |found: [f64; 2], expected: [f64; 2]| {
+        for (a, b) in found.into_iter().zip(expected) {
+            assert!((a - b).abs() < 1.0e-6 * b.abs(), "{a} for {b}");
+        }
+    };
+    let size = "VARY ISO_SIZE\nLIMITS ISO_SIZE 300 1000";
+    let width = |size: f64| degree * 1.5 / size;
+    let linear = [1000.0, 300.0].map(|size| 0.05 + width(size));
+    near(ends("ISO_SIZE 500", size, "pattern/X"), linear);
+
+    let strain = "VARY ISO_STRAIN\nLIMITS ISO_STRAIN 0 20";
+    let fwhm = (8.0 * 2.0_f64.ln()).sqrt();
+    // A variance: the square of the width over that of a deviation of 1.
+    let square =
+        [0.0, 20.0].map(|strain| (0.2 + (degree * 1.0e-4 * fwhm * strain).powi(2)) / fwhm.powi(2));
+    near(ends("ISO_STRAIN 10", strain, "pattern/U"), square);
+}
+
+#[test]
 fn limits_of_values_that_start_apart_are_of_the_one_that_was_named() {
     for limits in ["LIMITS X 0.02 0.045", "LIMITS Y 0.04 0.065"] {
         let tied = format!("VARY X\nCONSTRAIN Y = X + 0.02\n{limits}");
