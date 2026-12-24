@@ -22,6 +22,7 @@ mod resolution;
 mod restraints;
 mod rigid;
 mod shubnikov;
+mod specimen;
 mod spline;
 mod sums;
 mod superspace;
@@ -50,6 +51,7 @@ use magnetic::{element, is_magnetic, is_nuclear, magnetic, satellites};
 use objects::Shell;
 use restraints::{restraints, restraints_of_moments};
 use rigid::{Bodies, Place, bodies};
+use specimen::Specimen;
 use spline::{Corners, Spline};
 use superspace::superspace;
 pub(crate) use symmetry::written;
@@ -275,9 +277,17 @@ impl Setting<'_> {
 
     /// The roughness of a plate or the absorption of a cylinder tells; if neither is there, the
     /// user, or else the shifts of the program.
+    fn specimen(&self) -> Specimen {
+        specimen::of(self.pattern).unwrap_or(Specimen::Common)
+    }
+
     fn geometry(&self) -> Geometry {
         let rough = self.pattern.microabsorption.is_some_and(is_rough);
-        let absorbs = self.pattern.optics.item.mu_r.get() != 0.0;
+        if self.pattern.flight.is_none() && self.specimen().is_plate() {
+            return Geometry::Plate;
+        }
+        let optics = self.pattern.optics.item;
+        let absorbs = optics.mu_r.get() != 0.0 || optics.second_mu_r.get() > 0.0;
         match (self.input.geometry, rough, absorbs) {
             (None, true, false) => Geometry::Plate,
             (None, _, true) => Geometry::Capillary,
@@ -889,14 +899,6 @@ fn check_pattern(setting: &Setting, links: &Links, log: &mut Log) {
         let reason = "a time of flight has no wavelength to refine";
         log.drop(shifts.lambda.line, "Lambda", reason);
     }
-    let range = pattern.range;
-    if range.item.sent0.get() > range.item.min.get().max(0.0) {
-        log.drop(
-            range.line,
-            "Sent0",
-            "the correction for a beam wider than the sample",
-        );
-    }
 }
 
 struct Observed {
@@ -1075,12 +1077,35 @@ fn optics(
     if !split {
         writeln!(toml, "wavelength = {first:?}").ok()?;
     }
-    let intensity = if setting.is_neutron() {
-        toml.push_str("radiation = \"neutron\"\n");
-        NEUTRON
-    } else {
-        polarization(setting, toml, log)?
+    let ilo = pattern.control.item.ilo;
+    let Some(specimen) = specimen::of(pattern) else {
+        let reason = format!("{ilo}: the program has -2 to 5 and 7");
+        log.fatal(pattern.control.line, "Ilo", reason);
+        return None;
     };
+    let mut intensity = specimen.factor(setting.is_neutron());
+    if setting.is_neutron() {
+        toml.push_str("radiation = \"neutron\"\n");
+        intensity *= NEUTRON;
+    } else {
+        let [whole, constant] = specimen::polarization(specimen, setting, log)?;
+        writeln!(toml, "polarization = {:?}", constant / whole).ok()?;
+        intensity *= whole;
+    }
+    match specimen {
+        Specimen::Corrected => toml.push_str("lorentz = \"corrected\"\n"),
+        Specimen::VariableSlit => toml.push_str("variable_slit = true\n"),
+        _ => (),
+    }
+    let sent0 = pattern.range.item.sent0.get();
+    if sent0 > pattern.range.item.min.get().max(0.0) {
+        if ilo == 0 && !setting.is_neutron() {
+            writeln!(toml, "overflow_below = {sent0:?}").ok()?;
+        } else {
+            let reason = "has an effect in the program with X-rays and Ilo = 0 alone";
+            log.note(pattern.range.line, "Sent0", reason);
+        }
+    }
     if res != 0 {
         let file = setting.file(RESOLUTION);
         write!(toml, "resolution = {{ file = \"{file}\", res = {res}").ok()?;
@@ -1113,6 +1138,16 @@ fn optics(
     let round = setting.geometry() == Geometry::Capillary;
     // The sign chooses between two formulas for the same cylinder.
     let mut mu_r = optics.mu_r.get().abs();
+    if mu_r > 0.0 && !specimen::has_mu_r(pattern) {
+        if !matches!(specimen, Specimen::Transmission(_)) {
+            log.note(
+                line,
+                "muR",
+                format!("has no effect in the program with Ilo = {ilo}"),
+            );
+        }
+        mu_r = 0.0;
+    }
     let mut constant = 1.0;
     let mut rough = pattern.microabsorption.filter(|&given| is_rough(given));
     if let Some(ignored) = rough
@@ -1125,14 +1160,31 @@ fn optics(
         log.drop(ignored.p0.line, "P0 Cp Tau", reason);
         rough = None;
     }
+    if let Some(ignored) = rough.filter(|_| !specimen.is_reflecting()) {
+        let reason = "the roughness of a plate in symmetric reflection, with another specimen";
+        log.drop(ignored.p0.line, "P0 Cp Tau", reason);
+        rough = None;
+    }
     if mu_r > 0.0 && !round {
         let reason = "this is the absorption of a capillary, but the specimen was given as a \
                       flat plate";
         log.drop(line, "muR", reason);
         mu_r = 0.0;
     }
+    // The program takes the first one for a second one that is not positive.
+    let other = Some(optics.second_mu_r.get()).filter(|&own| split && own > 0.0 && own != mu_r);
+    let second_mu_r = other.filter(|_| round && specimen::has_mu_r(pattern));
+    if other.is_some() && second_mu_r.is_none() {
+        let reason = "an absorption of its own for the second wavelength in a plate";
+        log.drop(line, "2nd-muR", reason);
+    }
     let is_shifted = is_active(shifts.sycos) || is_active(shifts.sysin);
-    let [offset, depth] = [shifts.sycos, shifts.sysin].map(|p| is_active(p) && !round);
+    let [offset, mut depth] = [shifts.sycos, shifts.sysin].map(|p| is_active(p) && !round);
+    if depth && !specimen.is_reflecting() {
+        let reason = "the transparency of a plate in symmetric reflection, with another specimen";
+        log.drop(shifts.sysin.line, "SySin", reason);
+        depth = false;
+    }
     let beside_axis = round && is_shifted;
     if is_shifted && !(setting.is_neutron() && setting.shifts_about_an_axis) {
         shifted(setting, round, rough.is_some() || mu_r > 0.0, log);
@@ -1171,6 +1223,10 @@ fn optics(
             )
             .ok()?;
         }
+        if let Some(own) = second_mu_r {
+            writeln!(toml, "mu_r = {own:?}").ok()?;
+            links.set("pattern/muR2", own);
+        }
         if links.refines(lambda) {
             toml.push_str("own_wavelength = true\n");
             links.set("pattern/wavelength2", second);
@@ -1186,23 +1242,17 @@ fn optics(
         }
     }
 
-    let other = optics.second_mu_r.get();
-    if split && other != 0.0 && other.abs() != mu_r {
-        log.drop(
-            line,
-            "2nd-muR",
-            "an absorption of its own for the second wavelength",
-        );
-    }
     let textured = texture::is_there(setting);
-    if mu_r > 0.0 || beside_axis || round && textured {
+    if !specimen.is_reflecting() {
+        toml.push_str(&specimen.table(setting, log));
+    } else if mu_r > 0.0 || second_mu_r.is_some() || beside_axis || round && textured {
         let table = setting.table("specimen.capillary");
         writeln!(toml, "\n[{table}]").ok()?;
     }
     if beside_axis {
         writeln!(toml, "offset = true").ok()?;
     }
-    if mu_r > 0.0 {
+    if mu_r > 0.0 || second_mu_r.is_some() {
         writeln!(toml, "mu_r = {mu_r:?}").ok()?;
         log.note(
             line,
@@ -1217,7 +1267,7 @@ fn optics(
                  cylinder here, a polynomial there"
             },
         );
-    } else if depth || rough.is_some() || textured && !round {
+    } else if specimen.is_reflecting() && (depth || rough.is_some() || textured && !round) {
         writeln!(toml, "\n[{}]", setting.table("specimen.plate")).ok()?;
     }
     if let Some(rough) = rough {
@@ -1315,38 +1365,6 @@ fn roughness(
         links.refine(name, param, unit, log);
     }
     Some(constant)
-}
-
-/// `polarization`. Returns by how much the program's intensities exceed ours for it.
-fn polarization(setting: &Setting, toml: &mut String, log: &mut Log) -> Option<f64> {
-    let pattern = setting.pattern;
-    let At { line, item: optics } = pattern.optics;
-    let (k, monochromator) = (optics.rpolarz.get(), optics.cthm.get());
-    let ilo = pattern.control.item.ilo;
-    let (constant, cosine) = match ilo {
-        0 => (0.5, 0.5 * monochromator),
-        // By calculations with the program −2 is 3 in all but its purpose.
-        3 | -2 => {
-            if ilo == -2 && k == 0.0 {
-                let reason = "0 leaves the intensities without polarization, as in the program; \
-                              an X-ray tube without a monochromator has 0.5";
-                log.note(line, "Rpolarz", reason);
-            }
-            (0.5 * (1.0 - k), 0.5 * k)
-        }
-        _ => {
-            let reason = format!("{ilo}: only 0, 3 and -2 are supported");
-            log.fatal(pattern.control.line, "Ilo", reason);
-            return None;
-        }
-    };
-    if constant < 0.0 || cosine < 0.0 {
-        log.fatal(line, "Cthm Rpolarz", "give a negative polarization factor");
-        return None;
-    }
-    let intensity = constant + cosine;
-    writeln!(toml, "polarization = {:?}", constant / intensity).ok()?;
-    Some(intensity)
 }
 
 /// Whether a value and its codeword are the same in every phase, so that the pattern can hold it.
@@ -1770,12 +1788,10 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
         orientation.item.rmu_b,
         orientation.item.rmu_c,
     ];
-    if !is_list && own.iter().any(|v| v.get() != 0.0) {
-        log.drop(
-            orientation.line,
-            "RMua RMub RMuc",
-            "absorption of this phase alone",
-        );
+    let has_effect = is_list || setting.specimen() == Specimen::Film;
+    if !has_effect && own.iter().any(|v| v.get() != 0.0) {
+        let reason = "have no effect in the program with this kind of pattern";
+        log.note(orientation.line, "RMua RMub RMuc", reason);
     }
     for command in &phase.commands {
         let mut reason = format!("{:?}", command.item);

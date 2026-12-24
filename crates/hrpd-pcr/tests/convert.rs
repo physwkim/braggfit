@@ -1038,7 +1038,12 @@ fn the_geometry_of_a_resolution_file_polarizes() {
     );
     // The program goes on shifting the peaks by the geometry of the control file.
     assert!(p.value("pattern/displacement") > 0.0);
-    assert!(resolved("GEOM PSD\n", same).is_err());
+    let inclined = |text: &str| with(text, "0.000   0.000", "8.000   0.000");
+    let p = resolved("GEOM PSD\n", inclined).ok().unwrap();
+    near(
+        number(&p.toml["specimen"]["fixed_incidence"]["incidence"]),
+        8.0,
+    );
 }
 
 #[test]
@@ -1275,6 +1280,117 @@ fn seen(sycos: &str, ilo: &str, mu_r: &str, rough: bool) -> String {
     with(&text, more, line)
 }
 
+/// The fixture without shifts, with this geometry, `muR`, `2nd-muR`, `PSD` and `Sent0`.
+fn lit(ilo: &str, [mu_r, second]: [&str; 2], [psd, sent0]: [&str; 2]) -> String {
+    let text = seen("0.0", ilo, mu_r, false);
+    let text = with(&text, "60.00    0.0000", &format!("60.00  0.0  {second}"));
+    let text = with(&text, "AsyLim   Rpolarz", "AsyLim   Rpolarz  2nd-muR");
+    let old = "100.0000   0.000   0.000";
+    with(&text, old, &format!("100.0000   {psd}   {sent0}"))
+}
+
+fn scale(p: &Project) -> f64 {
+    p.value("Cubic/scale")
+}
+
+#[test]
+fn the_beam_and_the_plate_are_what_the_geometry_says() {
+    let of = |ilo, mu_r, psd| project(&lit(ilo, [mu_r, "0.0"], [psd, "0.0"]));
+    let common = of("0", "0.0", "0.0");
+    let polarization = |p: &Project| number(&p.toml["instrument"]["polarization"]);
+
+    let fixed = of("1", "0.0", "8.0");
+    let table = &fixed.toml["specimen"]["fixed_incidence"];
+    near(number(&table["incidence"]), 8.0);
+    near(scale(&fixed), 0.5 * scale(&common));
+    near(polarization(&fixed), polarization(&common));
+    assert!(of("1", "0.0", "0.0").toml.get("specimen").is_none());
+
+    let through = of("2", "0.5", "0.0");
+    let table = &through.toml["specimen"]["transmission"];
+    near(number(&table["mu_t"]), 0.5);
+    assert!(table.get("incidence").is_none());
+    near(polarization(&through), 1.0 / (1.0 + 0.8_f64.sqrt()));
+    let clear = of("2", "0.0", "0.0");
+    assert!(clear.toml.get("specimen").is_none());
+    assert!(clear.notes().contains("1 / cos θ"));
+
+    let inclined = of("4", "0.5", "80.0");
+    let table = &inclined.toml["specimen"]["transmission"];
+    near(number(&table["incidence"]), 80.0);
+    near(scale(&inclined), 0.5 * scale(&through));
+    assert!(of("4", "0.5", "0.0").notes().contains("calculates nothing"));
+
+    let slit = of("7", "0.5", "0.0");
+    let instrument = &slit.toml["instrument"];
+    assert_eq!(instrument["variable_slit"].as_bool(), Some(true));
+    assert!(slit.toml.get("specimen").is_none());
+    assert!(
+        slit.notes()
+            .contains("has no effect in the program with Ilo = 7")
+    );
+
+    let corrected = of("-1", "0.0", "0.0");
+    let instrument = &corrected.toml["instrument"];
+    assert_eq!(instrument["lorentz"].as_str(), Some("corrected"));
+    near(scale(&corrected), scale(&common) / 0.9);
+}
+
+#[test]
+fn a_beam_longer_than_the_plate_is_taken_over_where_the_program_has_it() {
+    let below = |ilo| project(&lit(ilo, ["0.0", "0.0"], ["0.0", "40.0"]));
+    let p = below("0");
+    near(number(&p.toml["instrument"]["overflow_below"]), 40.0);
+    let p = below("3");
+    assert!(p.toml["instrument"].get("overflow_below").is_none());
+    assert!(p.notes().contains("Ilo = 0 alone"));
+}
+
+#[test]
+fn the_second_wavelength_has_its_own_absorption_when_it_is_positive() {
+    let of = |mu_r, second| project(&lit("0", [mu_r, second], ["0.0", "0.0"]));
+    let own = |p: &Project| {
+        let lines = p.toml["instrument"]["line"].as_array().unwrap();
+        assert!(lines[0].get("mu_r").is_none());
+        lines[1].get("mu_r").map(number)
+    };
+    for mu_r in ["0.5", "0.0"] {
+        let p = of(mu_r, "0.8");
+        near(own(&p).unwrap(), 0.8);
+        let first = number(&p.toml["specimen"]["capillary"]["mu_r"]);
+        near(first, mu_r.parse().unwrap());
+    }
+    for second in ["-0.8", "0.0", "0.5"] {
+        assert!(own(&of("0.5", second)).is_none());
+    }
+}
+
+#[test]
+fn the_phases_of_a_film_lie_in_the_order_of_the_file() {
+    let more = |text: &str, atoms: &str, mu_t: &str| {
+        let end = "0        0.000   0   7   ";
+        let old = format!("{atoms}   0   0 0.0 0.0 1.0   0   0   0   0   {end}0\n");
+        let new = format!(
+            "{atoms}   0   0 0.0 0.0 1.0   0   0   0   0   {end}1\n\
+             !Jvi Jdi Hel Sol Mom Ter  Brind   RMua    RMub    RMuc   Jtyp  Nsp_Ref Ph_Shift\n \
+             0 0 0 0 0 0 1.0 {mu_t} 0.0 0.0 0 0 0\n"
+        );
+        with(text, &old, &new)
+    };
+    let film = |upper, lower| {
+        let text = lit("5", ["0.0", "0.0"], ["0.0", "0.0"]);
+        more(&more(&text, "   3", upper), "   2", lower)
+    };
+    let p = project(&film("0.3", "0.05"));
+    let layers = p.toml["specimen"]["film"]["layers"].as_array().unwrap();
+    let of = |layer: &toml::Value| (layer["phase"].clone(), number(&layer["mu_t"]));
+    assert_eq!(of(&layers[0]), ("Cubic".into(), 0.3));
+    assert_eq!(of(&layers[1]), ("Hexagonal".into(), 0.05));
+    assert!(p.notes().contains("leaves the polarization out"));
+    assert!(project(&film("0.0", "0.0")).toml.get("specimen").is_none());
+    assert!(refusal(&film("-0.1", "0.1")).contains("negative thickness"));
+}
+
 fn held(text: &str, geometry: Geometry) -> Result<Project, String> {
     let input = Input {
         geometry: Some(geometry),
@@ -1320,7 +1436,7 @@ fn an_x_ray_tube_beside_a_capillary_is_read_as_a_synchrotron() {
         near(number(&p.toml["instrument"]["polarization"]), polarization);
         assert_eq!(p.notes().contains("an X-ray tube"), noted);
     }
-    assert!(refusal(&seen("0.0", "2", "0.0", false)).contains("only 0, 3 and -2"));
+    assert!(refusal(&seen("0.0", "6", "0.0", false)).contains("-2 to 5 and 7"));
 }
 
 #[test]
