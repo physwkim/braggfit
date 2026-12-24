@@ -19,11 +19,31 @@ struct Region {
     high: [f64; DIMENSIONS],
 }
 
+/// A reflection with its least and its greatest Q in a box, and the lines `first..past` it reaches:
+/// halving a box takes lines from either end and never adds one.
+#[derive(Clone, Copy, Debug)]
+struct Reach {
+    row: u32,
+    first: u8,
+    past: u8,
+    low: f64,
+    high: f64,
+}
+
+/// Where a reflection explains a line, for the zero shifts of a box: from and to, both rising.
+#[derive(Clone, Copy)]
+struct Windows([[f64; 2]; MOST]);
+
+/// Lines that a search has at most.
+const MOST: usize = 64;
+
 struct Walk<'a> {
     task: &'a Task<'a>,
     size: usize,
     dimensions: usize,
-    rows: Vec<[f64; 6]>,
+    /// How much Q changes with each side of a box: the row of a reflection, and nothing with the
+    /// zero shift.
+    rows: Vec<[f64; DIMENSIONS]>,
     /// Halving ends when the box is this small in Q at the last line.
     leaf: f64,
     found: Mutex<Vec<Cell>>,
@@ -159,21 +179,9 @@ impl Walk<'_> {
         Region { low, high }
     }
 
-    /// The box with its reflections, or none if it cannot explain the lines: `list` past `start`
-    /// has the reflections of the box around, and gets the ones left at its end.
-    fn holds(&self, region: &Region, list: &mut Vec<u32>, from: std::ops::Range<usize>) -> bool {
-        let task = self.task;
-        if !region.reduced(task.system) {
-            return false;
-        }
-        let det = region.det(task.system);
-        let [small, large] = task.volume;
-        if det[1] < large.powi(-2) || det[0] > small.powi(-2) {
-            return false;
-        }
-        let lines = task.lines;
-        let zero = region.side(self.size);
-        let mut windows = [[0.0; 2]; 64];
+    fn windows(&self, zero: [f64; 2]) -> Windows {
+        let lines = self.task.lines;
+        let mut windows = [[0.0; 2]; MOST];
         for (window, line) in windows.iter_mut().zip(lines) {
             let ends = zero.map(|z| line.q - line.slope * z);
             let wide = (line.slope * line.tolerance).abs();
@@ -184,38 +192,58 @@ impl Walk<'_> {
             let back = lines.len() - 1 - i;
             windows[back][0] = windows[back][0].min(windows[back + 1][0]);
         }
-        let windows = &windows[..lines.len()];
-        let end = windows[windows.len() - 1][1];
+        Windows(windows)
+    }
+
+    /// Whether the box may have a cell in question at all.
+    fn sound(&self, region: &Region) -> bool {
+        let task = self.task;
+        if !region.reduced(task.system) {
+            return false;
+        }
+        let det = region.det(task.system);
+        let [small, large] = task.volume;
+        det[1] >= large.powi(-2) && det[0] <= small.powi(-2)
+    }
+
+    /// Whether half a box can explain the lines. `list` in `from` has the reflections of the
+    /// whole box, and gets the ones left at its end; `cut` are the side that was halved, and how
+    /// far its lower and its upper end moved.
+    fn holds(
+        &self,
+        windows: &Windows,
+        list: &mut Vec<Reach>,
+        from: std::ops::Range<usize>,
+        (side, up, down): (usize, f64, f64),
+    ) -> bool {
+        let lines = self.task.lines.len();
+        let windows = &windows.0[..lines];
         let mut covered = 0u64;
         for at in from {
-            let hkl = list[at];
-            let row = &self.rows[hkl as usize];
-            let (mut min, mut max) = (0.0, 0.0);
-            let ranges = region.low.iter().zip(&region.high);
-            for (r, (low, high)) in row.iter().zip(ranges).take(self.size) {
-                let ends = [r * low, r * high];
-                min += ends[0].min(ends[1]);
-                max += ends[0].max(ends[1]);
+            let mut reach = list[at];
+            let step = self.rows[reach.row as usize][side];
+            let [less, more] = [step.min(0.0), step.max(0.0)];
+            reach.low += more * up - less * down;
+            reach.high += less * up - more * down;
+            while reach.first < reach.past && windows[reach.first as usize][1] < reach.low {
+                reach.first += 1;
             }
-            if min > end {
-                continue;
+            while reach.first < reach.past && windows[reach.past as usize - 1][0] > reach.high {
+                reach.past -= 1;
             }
-            let first = windows.partition_point(|w| w[1] < min);
-            let past = windows.partition_point(|w| w[0] <= max);
-            if past > first {
-                let upto = |n: usize| if n >= 64 { u64::MAX } else { (1u64 << n) - 1 };
-                covered |= upto(past) & !upto(first);
-                list.push(hkl);
+            if reach.first < reach.past {
+                covered |= (u64::MAX >> (64 - (reach.past - reach.first))) << reach.first;
+                list.push(reach);
             }
         }
-        covered.count_ones() as usize + task.rules.spare >= lines.len()
+        covered.count_ones() as usize + self.task.rules.spare >= lines
     }
 
     /// The side of the box that moves the lines most, and how far all sides move the last one.
-    fn widest(&self, region: &Region, list: &[u32]) -> (usize, f64) {
+    fn widest(&self, region: &Region, list: &[Reach]) -> (usize, f64) {
         let mut most = [0.0f64; DIMENSIONS];
-        for hkl in list {
-            for (most, r) in most.iter_mut().zip(&self.rows[*hkl as usize]) {
+        for reach in list {
+            for (most, r) in most.iter_mut().zip(&self.rows[reach.row as usize]) {
                 *most = most.max(r.abs());
             }
         }
@@ -230,16 +258,25 @@ impl Walk<'_> {
         widest
     }
 
-    fn halves(region: &Region, side: usize) -> [Region; 2] {
+    /// Both halves with their cuts, as `holds` takes them.
+    fn halves(region: &Region, side: usize) -> [(Region, (usize, f64, f64)); 2] {
         let middle = 0.5 * (region.low[side] + region.high[side]);
         let (mut below, mut above) = (*region, *region);
         below.high[side] = middle;
         above.low[side] = middle;
-        [below, above]
+        let half = middle - region.low[side];
+        [(below, (side, 0.0, half)), (above, (side, half, 0.0))]
     }
 
     /// Goes through the box, whose reflections `list` has past `start`.
-    fn walk(&self, region: &Region, list: &mut Vec<u32>, start: usize, count: &mut u64) {
+    fn walk(
+        &self,
+        region: &Region,
+        windows: &Windows,
+        list: &mut Vec<Reach>,
+        start: usize,
+        count: &mut u64,
+    ) {
         *count += 1;
         if *count & 0xfff == 0 && self.stopped() {
             return;
@@ -250,9 +287,11 @@ impl Walk<'_> {
             self.leaf(region);
             return;
         }
-        for half in Self::halves(region, side) {
-            if self.holds(&half, list, start..end) {
-                self.walk(&half, list, end, count);
+        for (half, cut) in Self::halves(region, side) {
+            let moved = (side == self.size).then(|| self.windows(half.side(side)));
+            let windows = moved.as_ref().unwrap_or(windows);
+            if self.sound(&half) && self.holds(windows, list, start..end, cut) {
+                self.walk(&half, windows, list, end, count);
             }
             list.truncate(end);
             if self.stopped() {
@@ -314,18 +353,37 @@ pub fn search(task: &Task<'_>) -> Vec<Cell> {
     };
     walk.rows = (task.system.reflections(up).into_iter())
         .filter(|hkl| lattice.allows(*hkl))
-        .map(|hkl| task.system.row(hkl))
+        .map(|hkl| {
+            let row = task.system.row(hkl);
+            std::array::from_fn(|i| if i < size { row[i] } else { 0.0 })
+        })
         .collect();
     // Broad first, so that the threads have parts of the box to share.
-    let all: Vec<u32> = (0..walk.rows.len() as u32).collect();
+    let all: Vec<Reach> = (walk.rows.iter().zip(0..))
+        .map(|(of, row)| {
+            let sides = of.iter().zip(whole.low.iter().zip(&whole.high));
+            let ends = sides.map(|(r, (low, high))| [r * low, r * high]);
+            let [low, high] = ends.fold([0.0; 2], |[low, high], [a, b]| {
+                [low + a.min(b), high + a.max(b)]
+            });
+            Reach {
+                row,
+                first: 0,
+                past: task.lines.len() as u8,
+                low,
+                high,
+            }
+        })
+        .collect();
     let mut parts = vec![(whole, all)];
     for _ in 0..12 {
         let mut next = Vec::new();
         for (region, list) in &parts {
             let (side, _) = walk.widest(region, list);
-            for half in Walk::halves(region, side) {
+            for (half, cut) in Walk::halves(region, side) {
                 let mut own = list.clone();
-                if walk.holds(&half, &mut own, 0..list.len()) {
+                let windows = walk.windows(half.side(size));
+                if walk.sound(&half) && walk.holds(&windows, &mut own, 0..list.len(), cut) {
                     next.push((half, own.split_off(list.len())));
                 }
             }
@@ -343,7 +401,8 @@ pub fn search(task: &Task<'_>) -> Vec<Cell> {
                 let mut count = 0;
                 while let Some((region, list)) = parts.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let mut list = list.clone();
-                    walk.walk(region, &mut list, 0, &mut count);
+                    let windows = walk.windows(region.side(size));
+                    walk.walk(region, &windows, &mut list, 0, &mut count);
                 }
                 boxes.fetch_add(count, Ordering::Relaxed);
             });
