@@ -60,6 +60,9 @@ fn converted(made: &Rewritten) -> Conversion {
         data: Some(pcr.pcr.data(0, &data).unwrap()),
         extraction: made.extraction.clone(),
         shifts_with_cos_theta: true,
+        size_shares: (made.sizes.iter())
+            .map(|((phase, _), share)| (*phase, *share))
+            .collect(),
         ..Input::default()
     };
     convert_with(&pcr.pcr, &[input], &Options::default())
@@ -213,6 +216,75 @@ fn a_size_and_a_strain_become_widths() {
     assert!(project.is_free("pattern/X") && !project.is_free("pattern/Y"));
     let twice = rewritten(&ordered(&text, "VARY Y", "VARY ISO_SIZE")).unwrap();
     assert_eq!(twice.unsupported.len(), 1);
+}
+
+/// `FILE` in a primitive orthorhombic cell with this line in the phase.
+fn sized(line: &str) -> String {
+    let text = with(FILE, "5.6 5.6 5.6 90 90 90", "5.0 5.5 6.0 90 90 90");
+    let line = format!("  Spgr P m m m\n  {line}\n");
+    with(&text, "  Spgr F m -3 m\n", &line)
+}
+
+#[test]
+fn a_size_by_direction_keeps_its_shape_and_its_gaussian_share() {
+    let mut file = sized("Aniso_SIZE Platelet Axis 0 0 1 Gauss_Fract 0.3 8.0");
+    file = ordered(&file, "", "VARY ANIS_SIZE");
+    let made = rewritten(&file).unwrap();
+    assert!(made.unsupported.is_empty(), "{:?}", made.unsupported);
+    assert_eq!(made.sizes[&(1, 0)], 0.3);
+    let project = Project::of(&file);
+    assert!(project.is_free("Salt/size_plate"));
+    // The breadths of a Gaussian and a Lorentzian line of one width at half height.
+    let gaussian = 0.3 / (std::f64::consts::PI * 2.0_f64.ln()).sqrt();
+    project.is("Salt/size_plate", 8.0 * (0.7 + gaussian));
+    project.is("Salt/size_mixing", 0.7 / (0.7 + gaussian));
+
+    let project = Project::of(&sized("Aniso_SIZE Quadratic_Form 0.4 0.1 0.2"));
+    project.is("Salt/size_200", 0.4);
+    project.is("Salt/size_020", 0.1);
+    project.is("Salt/size_002", 0.2);
+}
+
+#[test]
+fn a_size_by_direction_acts_beside_a_strain_by_direction() {
+    let line = "Aniso_SIZE Needle Axis 0 0 1 8.0\n  Aniso_STRAIN Quartic_Form 1.0 0.5 0.8";
+    let project = Project::of(&sized(line));
+    project.is("Salt/size_needle", 8.0);
+    project.is("Salt/s400", 1.0);
+    project.is("Salt/s004", 0.8);
+}
+
+#[test]
+fn rules_of_a_size_may_be_named_sets() {
+    let numbers = sized("Aniso_SIZE Condit_HKL 0 0 1 2 1 8.0 0 0 1 4 2 5.0");
+    let numbers = Project::of(&numbers);
+    numbers.is("Salt/size_rule1", 8.0);
+    numbers.is("Salt/size_rule2", 5.0);
+    let set = sized("Aniso_SIZE Condit_HKL 00L 5.0");
+    let set = Project::of(&ordered(&set, "", "VARY ANIS_SIZE"));
+    set.is("Salt/size_rule1", 5.0);
+    assert!(set.is_free("Salt/size_rule1"));
+    assert!(set.0["parameters"].get("Salt/size_rule2").is_none());
+}
+
+#[test]
+fn harmonics_of_a_size_are_those_of_a_cubic_crystal() {
+    let file = |line: &str| {
+        with(
+            FILE,
+            "  Spgr F m -3 m\n",
+            &format!("  Spgr F m -3 m\n  {line}\n"),
+        )
+    };
+    let project = Project::of(&file("Aniso_SIZE Spherical_Harmonics 8.0 2.0"));
+    project.is("Salt/size_0_0", 8.0);
+    for text in [
+        file("Aniso_SIZE Spherical_Harmonics 8.0 0 0 2.0"),
+        sized("Aniso_SIZE Spherical_Harmonics 8.0 2.0"),
+    ] {
+        let told = rewritten(&text).err().unwrap();
+        assert!(told.contains("cubic"), "{told}");
+    }
 }
 
 #[test]

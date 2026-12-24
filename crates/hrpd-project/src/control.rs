@@ -341,6 +341,10 @@ fn rewritten(
         data: data.transpose()?,
         extraction: made.extraction.clone(),
         shifts_with_cos_theta: true,
+        size_shares: (made.sizes.iter())
+            .filter(|((_, pattern), _)| *pattern == index)
+            .map(|((phase, _), share)| (*phase, *share))
+            .collect(),
         ..Input::default()
     })
 }

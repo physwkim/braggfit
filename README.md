@@ -175,9 +175,9 @@ not settled. There is no Coulomb cost; notes name what was left out.
 
 One with the patterns and phases of a Pawley refinement (`PATTERN_`, `PHASE_`, `PAWLEY`, `COMMANDS`) becomes a project for
 `hrpd lebail` in the same ways, with the data file that it names beside it: angles and times of flight, several patterns
-and phases, profiles, backgrounds of Chebyshev terms or points, isotropic size and strain and the quartic one, single
-reflections, `Pawley_Region`, `Fixed_Intensities`, the restraint of overlapping reflections, and `VARY`, `FIX`, `TIE`,
-`CONSTRAIN` and `LIMITS`. Satellites, a polynomial background, quadratic and platelet sizes, resolution files (`IRF_`),
+and phases, profiles, backgrounds of Chebyshev terms or points, isotropic size and strain and the quartic one, sizes that
+depend on the direction (quadratic, platelet, needle, by rules, harmonics of a cubic crystal), single reflections, `Pawley_Region`, `Fixed_Intensities`, the restraint of overlapping reflections, and `VARY`, `FIX`, `TIE`,
+`CONSTRAIN` and `LIMITS`. Satellites, a polynomial background, other harmonics, resolution files (`IRF_`),
 peaks of the background and a least background have no counterpart; what is only left out needs `--drop-unsupported`.
 
 `[specimen.capillary]` with `mu_r = 0.7` (radius times the packed powder's absorption coefficient, 0 to 20)

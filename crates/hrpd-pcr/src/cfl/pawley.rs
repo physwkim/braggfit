@@ -28,6 +28,9 @@ pub struct Rewritten {
     pub data: Vec<Option<String>>,
     /// By the number of the phase, from 1.
     pub extraction: BTreeMap<usize, Extraction>,
+    /// Gaussian share of the size that depends on the direction, by the number of the phase, from
+    /// 1, and the place of the pattern.
+    pub sizes: BTreeMap<(usize, usize), f64>,
     pub notes: Vec<Issue>,
     /// What has no counterpart.
     pub unsupported: Vec<Issue>,
@@ -175,11 +178,44 @@ struct Pattern<'a> {
     data: Option<String>,
 }
 
+#[derive(Clone, Copy)]
 struct Strain {
     line: usize,
     model: i32,
     count: usize,
     lorentzian: f64,
+}
+
+/// A size that depends on the direction.
+#[derive(Clone)]
+enum Shape {
+    /// d² times a form of the second degree.
+    Quadratic,
+    Platelet([f64; 3]),
+    Needle([f64; 3]),
+    /// n₁h + n₂k + n₃l = n₄n + n₅, one size for each.
+    Rules(Vec<[f64; 5]>),
+    /// Of a cubic crystal.
+    Harmonics,
+}
+
+#[derive(Clone)]
+struct Size {
+    line: usize,
+    shape: Shape,
+    gaussian: f64,
+}
+
+impl Size {
+    fn model(&self) -> i32 {
+        match &self.shape {
+            Shape::Quadratic => 0,
+            Shape::Platelet(_) => 1,
+            Shape::Needle(_) => -1,
+            Shape::Rules(rules) => -(rules.len() as i32),
+            Shape::Harmonics => 17,
+        }
+    }
 }
 
 /// What a line of one phase in one pattern says of its crystallites.
@@ -206,9 +242,36 @@ struct Phase<'a> {
     /// By edge or angle and free parameter.
     slopes: Vec<[f64; 6]>,
     strains: BTreeMap<usize, Strain>,
+    sizes: BTreeMap<usize, Size>,
     size: BTreeMap<usize, Isotropic>,
     strain: BTreeMap<usize, Isotropic>,
     special: BTreeMap<usize, Vec<Special>>,
+}
+
+impl Phase<'_> {
+    /// `Str` of the control file, which all patterns of the phase share.
+    fn generalised(&self) -> i32 {
+        let mut sizes = self.sizes.values();
+        let has_form = sizes.any(|size| matches!(size.shape, Shape::Quadratic));
+        match (has_form, self.strains.is_empty()) {
+            (false, true) => 0,
+            (false, false) => 1,
+            (true, true) => 2,
+            (true, false) => -1,
+        }
+    }
+
+    /// With `Str` for one pattern, every other has the lines too.
+    fn strain_of(&self, p: usize) -> Option<Strain> {
+        let own = self.strains.get(&p).copied();
+        own.or_else(|| {
+            let &other = self.strains.values().next()?;
+            Some(Strain {
+                lorentzian: 0.0,
+                ..other
+            })
+        })
+    }
 }
 
 struct Maker<'a> {
@@ -458,6 +521,7 @@ impl<'a> Maker<'a> {
             cell: constants(own),
             slopes: slopes.collect(),
             strains: BTreeMap::new(),
+            sizes: BTreeMap::new(),
             size: BTreeMap::new(),
             strain: BTreeMap::new(),
             special: BTreeMap::new(),
@@ -616,10 +680,19 @@ impl<'a> Maker<'a> {
                 .insert((place, keyword.to_owned()), own.value);
         }
         if let Some(line) = of_sample("ANISO_SIZE") {
-            self.unsupported(
-                line,
-                "a size that depends on the direction is not converted",
-            );
+            if is_timed {
+                self.unsupported(line, "over times of flight it is not converted");
+            } else if !matches!(kind, Profile::Thompson { .. }) {
+                self.note(line, "without effect with this profile");
+            } else {
+                let (size, values) = directed(line, &phase.symbol)?;
+                for (i, value) in values.into_iter().enumerate() {
+                    let key = (place, format!("SIZ{}", i + 1));
+                    self.model.values.insert(key, value);
+                }
+                self.made.sizes.insert((index + 1, p), size.gaussian);
+                phase.sizes.insert(p, size);
+            }
         }
         if let Some(line) = of_sample("ANISO_STRAIN") {
             let is_quartic = line.words.first().map(|w| w.to_uppercase());
@@ -854,6 +927,94 @@ const CLASSES: [(&str, i32); 14] = [
     ("M-3M", 14),
 ];
 
+/// Rows of reflections as one rule: |h| < 100 everywhere.
+const SETS: [(&str, [f64; 5]); 3] = [
+    ("H00", [0.0, 1.0, 100.0, 0.0, 0.0]),
+    ("0K0", [1.0, 0.0, 100.0, 0.0, 0.0]),
+    ("00L", [1.0, 100.0, 0.0, 0.0, 0.0]),
+];
+
+/// `model [Axis a b c] [Gauss_Fract x] p1 p2 …`
+fn directed(line: &Statement, symbol: &str) -> Result<(Size, Vec<f64>), Issue> {
+    let kind = line.word(0, "the model")?.to_uppercase();
+    let mut axis = None;
+    let mut gaussian = 0.0;
+    let mut values = Vec::new();
+    let mut rules = Vec::new();
+    let is_ruled = matches!(kind.as_str(), "CONDIT_HKL" | "HKL");
+    let mut next = 1;
+    while let Some(word) = line.words.get(next) {
+        match word.to_uppercase().as_str() {
+            "AXIS" => {
+                axis = Some(line.numbers(next + 1, "the axis")?);
+                next += 4;
+            }
+            "GAUSS_FRACT" => {
+                gaussian = line.number(next + 1, "the fraction")?;
+                next += 2;
+            }
+            "LAUE" => return Err(line.refuse("the Laue class is that of the group")),
+            name if is_ruled => {
+                let own = SETS.iter().find(|set| set.0 == name);
+                let rule = match own {
+                    Some(set) => set.1,
+                    None if name.parse::<f64>().is_ok() => line.numbers(next, "a rule")?,
+                    None => {
+                        let reason = format!("{name}: these reflections have no counterpart");
+                        return Err(line.refuse(reason));
+                    }
+                };
+                next += if own.is_some() { 1 } else { 5 };
+                rules.push(rule);
+                values.push(line.number(next, "the size of a rule")?);
+                next += 1;
+            }
+            _ => {
+                values.push(line.number(next, "a size")?);
+                next += 1;
+            }
+        }
+    }
+    if !(0.0..=1.0).contains(&gaussian) {
+        return Err(line.refuse("its fraction is not between 0 and 1"));
+    }
+    let axis = || axis.ok_or_else(|| line.refuse("give the axis behind `Axis`"));
+    let (shape, count) = match kind.as_str() {
+        "QUADRATIC_FORM" => (Shape::Quadratic, 6),
+        "PLATELET" => (Shape::Platelet(axis()?), 1),
+        "NEEDLE" => (Shape::Needle(axis()?), 1),
+        "CONDIT_HKL" | "HKL" => {
+            if rules.len() == 1 {
+                // One rule alone has no number in the control file. This one, 0 = 1, never holds.
+                rules.push([0.0, 0.0, 0.0, 0.0, 1.0]);
+            }
+            if !(2..=9).contains(&rules.len()) {
+                return Err(line.refuse("1 to 9 rules are read"));
+            }
+            (Shape::Rules(rules), 9)
+        }
+        "SPHERICAL_HARMONICS" => {
+            let is_cubic = space_group(symbol).is_some_and(|group| group.number >= 195);
+            if !is_cubic || values.len() > 3 {
+                let reason =
+                    "of the harmonics only the first three of a cubic crystal are converted";
+                return Err(line.refuse(reason));
+            }
+            (Shape::Harmonics, 3)
+        }
+        _ => return Err(line.refuse(format!("{kind}: this model is not converted"))),
+    };
+    if values.len() > count {
+        return Err(line.refuse(format!("more than the {count} sizes of the model")));
+    }
+    let size = Size {
+        line: line.line,
+        shape,
+        gaussian,
+    };
+    Ok((size, values))
+}
+
 /// `Quartic_Form [Laue "class"] [Lorentz_Fract z] p1 p2 …`
 fn quartic(line: &Statement, symbol: &str) -> Result<(Strain, Vec<f64>), Issue> {
     let mut model = None;
@@ -942,6 +1103,7 @@ fn single_names(name: &str, is_timed: bool) -> Vec<String> {
         "PH_ZERO" => list(&["PHZERO"]),
         "PH_SYCOS" => list(&["PHSYCOS"]),
         "PH_SYSIN" => list(&["PHSYSIN"]),
+        "ANIS_SIZE" => (1..=15).map(|i| format!("SIZ{i}")).collect(),
         "ANIS_STRAIN" => (1..=15).map(|i| format!("STR{i}")).collect(),
         _ => vec![name.to_owned()],
     }
@@ -1044,7 +1206,7 @@ impl<'a> Maker<'a> {
         let singles = single_names(name, is_timed);
         let all = singles.iter().map(|name| self.keys(name, scope));
         let all: Vec<Vec<Key>> = all.filter(|keys| !keys.is_empty()).collect();
-        let needed = if name == "ANIS_STRAIN" {
+        let needed = if matches!(name, "ANIS_STRAIN" | "ANIS_SIZE") {
             1
         } else {
             singles.len()
@@ -1058,16 +1220,7 @@ impl<'a> Maker<'a> {
     fn command(&mut self, line: &Statement, scope: Scope) -> Result<(), Issue> {
         let words: Vec<String> = line.words.iter().map(|word| word.to_uppercase()).collect();
         let is_left = |name: &str| {
-            let foreign = [
-                "BCKPV",
-                "BCKSPV",
-                "SIZ",
-                "ANIS_SIZE",
-                "GAUSS_",
-                "LORENTZ_",
-                "SGAUR",
-                "SLORR",
-            ];
+            let foreign = ["BCKPV", "BCKSPV", "GAUSS_", "LORENTZ_", "SGAUR", "SLORR"];
             foreign.iter().any(|stem| name.starts_with(stem)) || name == "RATIO"
         };
         match line.keyword.as_str() {
@@ -1449,7 +1602,7 @@ impl Maker<'_> {
                 name
             },
         );
-        let strain = i32::from(!self.phases[index].strains.is_empty());
+        let strain = self.phases[index].generalised();
         self.push(line, format!("0 0 0 2 0 {strain} 0 0.0 0 0"));
         let own = self.phases[index].patterns.clone();
         let flags = (0..self.patterns.len()).map(|p| if own.contains(&p) { "1" } else { "0" });
@@ -1528,8 +1681,9 @@ impl Maker<'_> {
             self.rows(line, &tails);
             self.push(line, "0.0 0.0 0.0 0.0");
         } else {
-            let own_strain = self.phases[index].strains.get(&p);
-            let own_strain = own_strain.map(|own| (own.line, own.model, own.count, own.lorentzian));
+            let own_strain = self.phases[index].strain_of(p);
+            let has_form = matches!(self.phases[index].generalised(), -1 | 2);
+            let size = self.phases[index].sizes.get(&p).cloned();
             let mut scale = Row::default();
             let first = match profile {
                 Profile::PseudoVoigt => "ETA0",
@@ -1539,7 +1693,7 @@ impl Maker<'_> {
             scale.fixed(&[1.0]);
             scale.add(self.model.value(place, first), self.code(place, first));
             scale.fixed(&[0.0; 4]);
-            let model = own_strain.map_or(0, |own| own.1);
+            let model = own_strain.map_or(0, |own| own.model);
             self.push(line, format!("{} {model}", Row::joined(&scale.values)));
             self.push(line, Row::joined(&scale.codes));
             let names = match profile {
@@ -1547,8 +1701,13 @@ impl Maker<'_> {
                 Profile::Split => ["SPVL_U", "SPVL_V", "SPVL_W", "SPVL_ETAX", "", "", ""],
                 _ => ["U", "V", "W", "X", "Y", "G", ""],
             };
-            let widths = self.row(place, &names);
-            self.push(line, format!("{} 0", Row::joined(&widths.values)));
+            let mut widths = self.row(place, &names);
+            let model = size.as_ref().map_or(0, Size::model);
+            if let 1 | -1 = model {
+                widths.values[6] = self.model.value(place, "SIZ1");
+                widths.codes[6] = self.code(place, "SIZ1");
+            }
+            self.push(line, format!("{} {model}", Row::joined(&widths.values)));
             self.push(line, Row::joined(&widths.codes));
             if profile == Profile::Split {
                 self.rows(
@@ -1578,20 +1737,54 @@ impl Maker<'_> {
             if profile == Profile::Split {
                 self.push(line, "0.0 0.0 0.0 0.0");
             }
-            if let Some((line, _, count, lorentzian)) = own_strain {
-                let sizes: &[usize] = match count {
+            let coded = |maker: &mut Self, line: usize, name: &str, counts: &[usize]| {
+                let mut next = 1;
+                for count in counts {
+                    let names = (next..next + count).map(|i| format!("{name}{i}"));
+                    let names: Vec<String> = names.collect();
+                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                    let row = maker.row(place, &names);
+                    maker.rows(line, &row);
+                    next += count;
+                }
+            };
+            match size.as_ref().map(|size| (size.line, &size.shape)) {
+                Some((line, Shape::Platelet(axis) | Shape::Needle(axis))) => {
+                    self.push(line, Row::joined(axis));
+                }
+                Some((line, Shape::Rules(rules))) => {
+                    for (i, rule) in rules.iter().enumerate() {
+                        let size = self.row(place, &[&format!("SIZ{}", i + 1)]);
+                        let rule = Row::joined(rule);
+                        self.push(line, format!("{rule} {}", size.pairs()));
+                    }
+                }
+                Some((line, Shape::Harmonics)) => coded(self, line, "SIZ", &[5]),
+                Some((_, Shape::Quadratic)) | None => {}
+            }
+            if has_form {
+                match size.filter(|size| matches!(size.shape, Shape::Quadratic)) {
+                    Some(size) => coded(self, size.line, "SIZ", &[6]),
+                    None => {
+                        let mut none = Row::default();
+                        none.fixed(&[0.0; 6]);
+                        self.rows(line, &none);
+                    }
+                }
+            }
+            if let Some(Strain {
+                line,
+                count,
+                lorentzian,
+                ..
+            }) = own_strain
+            {
+                let counts: &[usize] = match count {
                     15 => &[5, 5, 5],
                     9 => &[5, 4],
                     _ => &[count],
                 };
-                let mut next = 1;
-                for size in sizes {
-                    let names: Vec<String> =
-                        (next..next + size).map(|i| format!("STR{i}")).collect();
-                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-                    self.rows(line, &self.row(place, &names));
-                    next += size;
-                }
+                coded(self, line, "STR", counts);
                 self.push(line, format!("{} 0.0", number(lorentzian)));
             }
         }

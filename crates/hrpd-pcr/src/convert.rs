@@ -112,6 +112,9 @@ pub struct Input {
     pub extraction: BTreeMap<usize, Extraction>,
     /// The peaks move with cos θ for `SyCos`, also where the program would take cos 2θ.
     pub shifts_with_cos_theta: bool,
+    /// Gaussian share of the size that depends on the direction, by the number of the phase from 1,
+    /// for a program that has one. The size then acts beside a strain, too.
+    pub size_shares: BTreeMap<usize, f64>,
 }
 
 impl Options {
@@ -253,6 +256,8 @@ struct Member<'a> {
     number: usize,
     /// In the project.
     name: String,
+    /// Of [`Input::size_shares`].
+    size_share: Option<f64>,
 }
 
 impl Setting<'_> {
@@ -492,6 +497,12 @@ fn files(
                 number: i + 1,
                 contribution: phase.contributions.get(index)?.as_ref()?,
                 name: name.clone()?,
+                size_share: inputs
+                    .get(place)
+                    .unwrap_or(&none)
+                    .size_shares
+                    .get(&(i + 1))
+                    .copied(),
             })
         });
         let phases: Vec<Member> = phases.collect();
