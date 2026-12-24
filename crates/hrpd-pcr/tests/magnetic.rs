@@ -1101,6 +1101,32 @@ fn centring_of_the_symbol_and_centring_among_the_operators() {
     }
 }
 
+#[test]
+fn a_propagation_vector_is_refined_with_a_centred_lattice_too() {
+    let at = |k: &str| {
+        with(
+            MOMENTS,
+            &[
+                ("0.000   1   7   0", "0.000  -1   7   0"),
+                ("P -1  ", "C -1  "),
+                (
+                    "   0.5000000   0.0000000   0.0000000\n    0.000000    0.000000    0.000000",
+                    &format!(" 0.0 {k} 0.0\n 0.0 41.0 0.0"),
+                ),
+            ],
+        )
+    };
+    let project = project(&at("0.2"));
+    assert_eq!(
+        project.parameters()["Moments/ky"]["refine"].as_bool(),
+        Some(true)
+    );
+    let notes = &project.notes;
+    assert!(notes.contains("keep the phases"), "{notes}");
+    let reason = refusal(&at("0.5"));
+    assert!(reason.contains("its own opposite"), "{reason}");
+}
+
 /// The first phase with moments, its operators from the symbol or from the file.
 fn mixed(signs: &str, operators: &str) -> String {
     let isy = if operators.is_empty() { 0 } else { -1 };

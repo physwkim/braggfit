@@ -1118,15 +1118,16 @@ pub fn refine_wave(
         if !links.can_move(param) {
             continue;
         }
-        if is_centred {
-            let reason = "refined with a centred lattice, whose moments are written for its start";
-            log.drop(param.line, axis, reason);
-            continue;
-        }
         if is_self_opposite(start) {
             let reason = "refined away from a point where the wave is its own opposite";
             log.drop(param.line, axis, reason);
             continue;
+        }
+        if is_centred {
+            // The phases 2πk·t of the copies at t stay: a shift δk changes the intensity by (δk·t)².
+            let reason = "refined with a centred lattice: the moments of its copies keep the \
+                          phases of the starting value, so convert again after a large shift";
+            log.note(param.line, axis, reason);
         }
         links.set(&parameter, param.item.value.get());
         links.refine(parameter, param, Unit::scale(1.0), log);
