@@ -927,7 +927,7 @@ fn stages(
         }
         if outcome.factors.unexplained > UNEXPLAINED {
             println!(
-                "NOT A SOLUTION: {:.0}% of the peak misfit is left; check the starting cell, zero and structure",
+                "NOT A SOLUTION: {:.0}% of the peak misfit is left; check the starting cell, zero, peak widths and structure",
                 100.0 * outcome.factors.unexplained
             );
             return Ok(false);
