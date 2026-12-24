@@ -1744,18 +1744,17 @@ fn asymmetry_is_combined() {
 }
 
 #[test]
-fn an_angle_may_be_a_little_off_what_the_symmetry_asks() {
+fn an_angle_may_be_off_what_the_symmetry_asks() {
     let row = "90.000000  90.000000  90.000000";
     let codes = "   91.00000   91.00000   91.00000    0.00000";
     let cell = |gamma: &str| {
         let text = with(SINGLE, row, &format!("90.000000  90.000000  {gamma}"));
         with(&text, codes, "   91.00000   91.00000   91.00000   41.00000")
     };
-    let p = project(&cell("89.992000"));
-    assert!(p.notes().contains("angles of 90, 90 and 89.992°"));
+    let p = project(&cell("89.200000"));
+    let taken = "5.14 5.14 5.14 90 90 90, which the program takes for 5.14 5.14 5.14 90 90 89.2";
+    assert!(p.notes().contains(taken), "{}", p.notes());
     assert!(p.notes().contains("the symmetry fixes this angle"));
-    let reasons = refusal(&cell("89.980000"));
-    assert!(reasons.contains("does not go with"), "{reasons}");
 }
 
 #[test]
@@ -1772,7 +1771,7 @@ fn a_phase_without_axial_divergence_beside_one_with() {
 }
 
 #[test]
-fn equal_axes_may_differ_in_the_last_digit() {
+fn equal_axes_take_the_length_of_the_first() {
     let cell = |b: &str| {
         with(
             SINGLE,
@@ -1780,11 +1779,15 @@ fn equal_axes_may_differ_in_the_last_digit() {
             &format!("5.140000   {b}   5.140000"),
         )
     };
-    let p = project(&cell("5.139999"));
-    assert!(p.notes().contains("differ in the last digit alone"));
-    assert!(p.file("Cubic.cif").contains("_cell_length_b 5.14\n"));
-    assert!(p.is_free("Cubic/a"));
-    assert!(refusal(&cell("5.139000")).contains("cell: does not go with F m -3 m"));
+    for b in ["5.139999", "5.100000"] {
+        let p = project(&cell(b));
+        assert!(
+            p.notes()
+                .contains("the symmetry asks for 5.14 5.14 5.14 90")
+        );
+        assert!(p.file("Cubic.cif").contains("_cell_length_b 5.14\n"));
+        assert!(p.is_free("Cubic/a"));
+    }
 }
 
 #[test]

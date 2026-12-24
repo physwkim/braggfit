@@ -94,8 +94,8 @@ fn nuclei_with_an_axis_along_a_diagonal() {
     let mut lines: Vec<String> = text.lines().map(String::from).collect();
     let header = lines.iter().position(|l| l.contains("alpha")).unwrap();
     lines[header + 1] = " 5.4 5.4 9.3 90.0 90.0 90.0".into();
-    let refusal = symmetry(&(lines.join("\n") + "\n")).unwrap_err();
-    assert!(refusal.contains("no rule for the cell"), "{refusal}");
+    let entries = symmetry(&(lines.join("\n") + "\n")).unwrap();
+    assert_eq!(entries, ["x,y,z", "y,x,-z"]);
 }
 
 #[test]

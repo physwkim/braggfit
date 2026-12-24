@@ -34,10 +34,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{LN_2, PI};
 use std::fmt::Write;
 
-use hrpd_engine::{TabulatedLength, centring_vectors, tabulated_length};
+use hrpd_engine::{Lattice, TabulatedLength, centring_vectors, tabulated_length};
 use phasesmith_crystallography::{SpaceGroup, UnitCell, xray_species_metadata};
 use phasesmith_io::{SpaceGroupInfo, space_group_by_symbol};
-use phasesmith_workflows::{LatticeError, LatticeParameterization, SiteCoordinateModel};
+use phasesmith_workflows::SiteCoordinateModel;
 
 use crate::data::Data;
 use crate::model::{
@@ -188,9 +188,6 @@ const DEFAULT_RADIUS: f64 = 200.0;
 const DATA: &str = "data.xye";
 /// The type of an atom that is a mere place.
 const MARKER: &str = "ZE";
-/// In degrees, how far an angle of a cell may be from the value that the symmetry asks for. It
-/// moves a peak by less than 2e-4 of its place.
-const NEARLY: f64 = 0.01;
 const RESOLUTION: &str = "resolution.irf";
 const BACKGROUND: &str = "background.xye";
 /// The program's intensities over ours for neutrons at the same scale.
@@ -2085,18 +2082,47 @@ fn without_rounding(cell: UnitCell) -> UnitCell {
     }
 }
 
-/// The cell with each angle that is nearly 90 or 120° at that value.
-fn squared(cell: UnitCell) -> UnitCell {
-    let square = |angle: f64| {
-        let mut exact = [90.0, 120.0].into_iter();
-        exact.find(|e| (angle - e).abs() <= NEARLY).unwrap_or(angle)
+fn constants(cell: UnitCell) -> [f64; 6] {
+    [
+        cell.a_angstrom,
+        cell.b_angstrom,
+        cell.c_angstrom,
+        cell.alpha_deg,
+        cell.beta_deg,
+        cell.gamma_deg,
+    ]
+}
+
+/// The cell that the group makes of one that does not go with it, from its first constants: that
+/// of the system with as many free constants as the group has.
+fn asked_for(group: &SpaceGroup, cell: UnitCell) -> Option<(Lattice, UnitCell)> {
+    let [a, b, c, alpha, beta, gamma] = constants(cell);
+    let of = |[a, b, c, alpha, beta, gamma]: [f64; 6]| UnitCell {
+        a_angstrom: a,
+        b_angstrom: b,
+        c_angstrom: c,
+        alpha_deg: alpha,
+        beta_deg: beta,
+        gamma_deg: gamma,
     };
-    UnitCell {
-        alpha_deg: square(cell.alpha_deg),
-        beta_deg: square(cell.beta_deg),
-        gamma_deg: square(cell.gamma_deg),
-        ..cell
+    let rounded = without_rounding(cell);
+    if let Ok(lattice) = Lattice::new(group.clone(), rounded) {
+        return Some((lattice, rounded));
     }
+    let systems = [
+        (4, [a, b, c, 90.0, beta, 90.0]),
+        (4, [a, b, c, 90.0, 90.0, gamma]),
+        (4, [a, b, c, alpha, 90.0, 90.0]),
+        (3, [a, b, c, 90.0, 90.0, 90.0]),
+        (2, [a, a, c, 90.0, 90.0, 90.0]),
+        (2, [a, a, c, 90.0, 90.0, 120.0]),
+        (2, [a, a, a, alpha, alpha, alpha]),
+        (1, [a, a, a, 90.0, 90.0, 90.0]),
+    ];
+    systems.into_iter().find_map(|(free, system)| {
+        let lattice = Lattice::new(group.clone(), of(system)).ok()?;
+        (lattice.parameter_names().len() == free).then(|| (lattice, of(system)))
+    })
 }
 
 /// By how much a structure factor exceeds that over the operations without centring and inversion,
@@ -2224,42 +2250,27 @@ fn structure(
         beta_deg: value(beta),
         gamma_deg: value(gamma),
     };
-    let rounded = without_rounding(unit_cell);
-    let of = |cell| LatticeParameterization::new(group.clone(), cell).map(|l| (l, cell));
-    let found = of(unit_cell).or_else(|error| {
-        let found = of(rounded).map_err(|_| error)?;
+    let mut made = Lattice::new(group.clone(), unit_cell).map(|lattice| (lattice, unit_cell));
+    if made.is_err()
+        && let Some((lattice, asked)) = asked_for(group, unit_cell)
+    {
+        let list = |cell: UnitCell| constants(cell).map(|x| x.to_string()).join(" ");
         let reason = format!(
-            "values that differ in the last digit alone are equal in {}",
-            symbol.item
+            "the symmetry asks for {}, which the program takes for {}",
+            list(asked),
+            list(unit_cell)
         );
         log.note(a.line, "cell", reason);
-        Ok::<_, LatticeError>(found)
-    });
-    let found = found.or_else(|error| {
-        let found = of(squared(rounded)).map_err(|_| error)?;
-        let reason = format!(
-            "angles of {}, {} and {}°: those within {NEARLY}° of the 90 or 120° that the \
-             symmetry asks for are written as such",
-            unit_cell.alpha_deg, unit_cell.beta_deg, unit_cell.gamma_deg
-        );
-        log.note(a.line, "cell", reason);
-        Ok::<_, LatticeError>(found)
-    });
-    let (lattice, unit_cell) = match found {
-        Ok(found) => found,
+        made = Ok((lattice, asked));
+    }
+    let (lattice, unit_cell) = match made {
+        Ok(made) => made,
         Err(error) => {
             let of = match &phase.symmetry {
                 Some(_) => "the operators of the phase",
                 None => symbol.item.as_str(),
             };
-            let reason = match error {
-                LatticeError::UnsupportedSetting => format!(
-                    "the engine has no rule for the cell of {of}: an axis or mirror of the group \
-                     lies along a diagonal of the cell; choose cell axes along it"
-                ),
-                error => format!("does not go with {of}: {error}"),
-            };
-            log.fatal(a.line, "cell", reason);
+            log.fatal(a.line, "cell", format!("does not go with {of}: {error}"));
             return None;
         }
     };
@@ -2416,7 +2427,7 @@ fn structure(
 }
 
 fn refine_cell(
-    lattice: &LatticeParameterization,
+    lattice: &Lattice,
     cell: &UnitCell,
     params: &[Param],
     phase: &str,
