@@ -31,7 +31,7 @@ use crate::fixed::FixedIntensities;
 use crate::form_factors::{FormFactors, form_factor};
 use crate::harmonics::Metric;
 use crate::lattice::{Bounds, Lattice};
-use crate::magnetic::{By, Kind, MagneticModel, Now, Nuclear, SiteNow};
+use crate::magnetic::{By, Kind, MagneticModel, Now, Nuclear, Own, SiteNow};
 use crate::model::{
     DEFAULT_U_ISO, Line, Params, Phase, Setup, State, Texture, cell_array, unit_cell,
 };
@@ -1467,6 +1467,7 @@ impl<'a> Model<'a> {
             }
             Some(Slot::Wavelength(line)) => self.wavelength_bounds(line, params)?,
             Some(Slot::Wave(p, i)) => self.wave_bounds(p, i, params)?,
+            Some(Slot::Moment(p, i)) => self.own_parameter(p, i).limits,
             Some(Slot::Term(i)) => self.terms.parameters[i].limits,
             Some(Slot::Shape(k, i)) => self.shapes[k].parameters()[i].limits,
             Some(Slot::BackgroundPart(k, i)) => {
@@ -1568,12 +1569,15 @@ impl<'a> Model<'a> {
         Ok(reach)
     }
 
+    fn own_parameter(&self, p: usize, i: usize) -> &Own {
+        let own = self.phases[p].waves.iter().flat_map(|w| w.own()).nth(i);
+        own.expect("a slot of the waves")
+    }
+
     /// Between which a component of a propagation vector may move.
     fn wave_bounds(&self, p: usize, i: usize, params: &Params) -> Result<[f64; 2], EngineError> {
-        let own = self.phases[p].waves.iter().flat_map(|w| w.own()).nth(i);
-        let own = own.expect("a slot of the waves");
-        let reach = own.reach.unwrap_or(f64::INFINITY);
-        let mut bounds = [own.default - reach, own.default + reach];
+        let own = self.own_parameter(p, i);
+        let mut bounds = own.limits;
         let name = format!("{}/{}", self.setup.phases[p].name, own.name);
         if let State::Free { min, max } = params[&name].state {
             bounds = [min.unwrap_or(bounds[0]), max.unwrap_or(bounds[1])];
