@@ -280,7 +280,7 @@ impl Source<'_> {
         if given > wanted {
             return Err(format!("{name}: {given} data files for {wanted} patterns"));
         }
-        let table = beside.magnetic_form_factors.map(read).transpose()?;
+        let table = (beside.magnetic_form_factors.map(crate::magnetic::ion_table)).transpose()?;
         let inputs = chosen.iter().enumerate().map(|(place, &index)| {
             let given = beside.data.get(place).map(PathBuf::as_path);
             let of = |data| match &made {
