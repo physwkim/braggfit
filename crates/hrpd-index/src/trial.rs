@@ -151,10 +151,14 @@ fn inverse(rows: &[[f64; 6]], n: usize) -> Option<[[f64; 4]; 4]> {
 
 /// All choices of `n` of the first `of` lines, the lowest first.
 fn choices(n: usize, of: usize) -> Vec<Vec<usize>> {
-    let mut all: Vec<Vec<usize>> = (1u32..1 << of)
-        .filter(|mask| mask.count_ones() as usize == n)
-        .map(|mask| (0..of).filter(|i| mask & 1 << i != 0).collect())
-        .collect();
+    let mut all: Vec<Vec<usize>> = vec![Vec::new()];
+    for _ in 0..n {
+        let longer = |choice: Vec<usize>| {
+            let next = choice.last().map_or(0, |last| last + 1);
+            (next..of).map(move |i| [choice.as_slice(), &[i]].concat())
+        };
+        all = all.into_iter().flat_map(longer).collect();
+    }
     all.sort_by_key(|choice| choice.iter().sum::<usize>());
     all
 }
