@@ -9,6 +9,7 @@ use hrpd_project::reflections::{Listed, Reflections};
 use hrpd_project::{Command, Project, Reply, Snapshot};
 use serde_json::{Map, Value, json};
 
+use crate::charge_flipping;
 use crate::cif::{measurement, quoted};
 use crate::view::{self, one, words};
 
@@ -42,17 +43,19 @@ pub fn reflections(
     Ok(found)
 }
 
-/// A CIF if the name of the file ends so, else a table.
+/// By the end of the name a CIF (.cif), the input of a program that looks for a density without
+/// phases (.inflip) or for the atoms in it (.edma), or else a table.
 pub fn file_text(
     project: &Project,
     revision: Option<u64>,
     found: &Reflections,
     path: &Path,
 ) -> Result<String, String> {
-    match path.extension() {
-        Some(end) if end.eq_ignore_ascii_case("cif") => {
-            cif(&*view::shown(project, revision)?, found)
-        }
+    let end = path.extension().and_then(|end| end.to_str());
+    match end.unwrap_or("").to_ascii_lowercase().as_str() {
+        "cif" => cif(&*view::shown(project, revision)?, found),
+        "inflip" => charge_flipping::superflip(project, revision, found, path),
+        "edma" => charge_flipping::edma(project, revision, found, path),
         _ => Ok(text(found)),
     }
 }

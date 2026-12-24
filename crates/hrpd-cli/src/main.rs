@@ -285,7 +285,8 @@ enum Action {
         /// Between contour lines, in rms of the map [default: chosen for the map]
         #[arg(long, requires = "plane")]
         contour: Option<f64>,
-        /// Write a file instead: the map as .ccp4, .map or .mrc, the peaks as .txt; a plane as .png
+        /// Write a file instead: the map as .ccp4, .map or .mrc, the peaks as .txt,
+        /// the structure factors as .mem and settings as .prf for Dysnomia; a plane as .png
         /// or .svg with contour lines, its values as .txt
         #[arg(long)]
         out: Option<PathBuf>,

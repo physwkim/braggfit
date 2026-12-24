@@ -954,8 +954,22 @@ impl App {
                         if ui.button(text).on_hover_text(about).clicked() {
                             let reflections = Export::Reflections {
                                 pattern: pattern.clone(),
+                                phase: None,
                             };
                             self.ask(&ctx, Purpose::Export(reflections));
+                        }
+                        for phase in &member.setup.phases {
+                            let name = &phase.name;
+                            let text = format!("Charge flipping: {name} in {pattern}…");
+                            let about = "The observed F² of this phase as input of Superflip, or \
+                                         what EDMA needs to find the atoms in its result";
+                            if ui.button(text).on_hover_text(about).clicked() {
+                                let reflections = Export::Reflections {
+                                    pattern: pattern.clone(),
+                                    phase: Some(name.clone()),
+                                };
+                                self.ask(&ctx, Purpose::Export(reflections));
+                            }
                         }
                         if ui.button(format!("Data of {pattern}…")).clicked() {
                             self.ask(&ctx, Purpose::Export(data));
@@ -1925,7 +1939,12 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ask("Export the correlation matrix", new("-correlations.txt"))
         }
         Purpose::Export(Export::Density) => Question {
-            kinds: vec![("map", &["ccp4", "map", "mrc"]), ("peaks", &["txt"])],
+            kinds: vec![
+                ("map", &["ccp4", "map", "mrc"]),
+                ("peaks", &["txt"]),
+                ("Dysnomia, structure factors", &["mem"]),
+                ("Dysnomia, settings", &["prf"]),
+            ],
             ..ask("Export the density", new("-density.ccp4"))
         },
         Purpose::Export(Export::ValenceMap) => Question {
@@ -1940,7 +1959,16 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ],
             ..ask("Export the plane", new("-plane.png"))
         },
-        Purpose::Export(Export::Reflections { pattern }) => Question {
+        Purpose::Export(Export::Reflections {
+            phase: Some(phase), ..
+        }) => Question {
+            kinds: vec![("Superflip", &["inflip"]), ("EDMA", &["edma"])],
+            ..ask(
+                "Export for charge flipping",
+                new(&format!("-{phase}.inflip")),
+            )
+        },
+        Purpose::Export(Export::Reflections { pattern, .. }) => Question {
             kinds: vec![("table", &["txt"]), ("CIF", &["cif"])],
             ..ask(
                 "Export the reflections",

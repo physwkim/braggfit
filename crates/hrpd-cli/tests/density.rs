@@ -29,8 +29,37 @@ fn the_name_of_the_file_says_whether_it_is_the_map_or_its_peaks() {
     let vectors = String::from_utf8(vectors).unwrap();
     assert!(vectors.contains(" pair distance length\n"), "{vectors}");
     assert!(vectors.contains(" origin 0.000 0.000\n"), "{vectors}");
+    let (done, said, _) = written("density.mem");
+    assert!(!done && said.contains("observed or a difference"), "{said}");
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("entropy.mem");
+    let done = density(&["--map", "observed", "--out", path.to_str().unwrap()]);
+    assert!(done.status.success(), "{done:?}");
+    let text = std::fs::read_to_string(path).unwrap();
+    assert!(
+        text.contains("\n# h k l, F: real, imaginary, esd\n"),
+        "{text}"
+    );
     let (done, said, _) = written("density.dat");
     assert!(!done && said.contains(".ccp4"), "{said}");
+}
+
+#[test]
+fn reflections_go_out_for_charge_flipping() {
+    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tiny.toml");
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("flip.inflip");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hrpd"));
+    let done = command
+        .arg("reflections")
+        .arg(input)
+        .arg("--out")
+        .arg(&path);
+    let done = done.output().unwrap();
+    assert!(done.status.success(), "{done:?}");
+    let text = std::fs::read_to_string(path).unwrap();
+    assert!(
+        text.contains("\nperform CF\n") && text.ends_with("\nendf\n"),
+        "{text}"
+    );
 }
 
 #[test]

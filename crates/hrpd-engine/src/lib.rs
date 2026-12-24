@@ -106,8 +106,8 @@ pub use modulated::{Harmonic, Modulated, ModulatedAtom, ModulatedMoment, Period}
 pub use neutron::ScatteringLength;
 pub use nuclides::{TabulatedLength, tabulated_length};
 pub use offset::Offset;
+pub use pattern::{Amplitude, Density, MapKind, Mark, Peak, Plane, Section, Synthesis};
 pub use pattern::{Amplitudes, Extracted, amplitudes, esd_of_sum};
-pub use pattern::{Density, MapKind, Mark, Peak, Plane, Section, Synthesis};
 pub use plate::{Pitschke, Plate, Roughness};
 pub use refine::{
     Calculation, calculate, calculate_all, calculate_extracted, explain, initial_parameters,

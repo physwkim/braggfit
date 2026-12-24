@@ -626,6 +626,10 @@ that are weighted equally. The size λ/(β cos θ) and the strain β/(4 tan θ) 
 breadths β that the size and strain models give this reflection, or X/cos θ and U, Y once a resolution file has the widths
 of the instrument (V and W must be 0 then). A phase of a Le Bail fit has observed values only, |F|² up to its scale. Over
 MCP it is `reflections`, in the window Export ▸ Reflections.
+`--out lab6.inflip` writes the observed |F|² instead as an input of Superflip, which finds a density by charge flipping and needs
+no phases, so it suits a Le Bail fit; `--out lab6.edma` one of EDMA, which looks for the atoms in the result. The atoms of
+the phase, where it has any, give the composition. `--phase` chooses among several, and moments are left out. Both follow the
+manuals of the programs and are read back by these in the tests; neither was opened in the programs.
 `hrpd simulate model.toml --out made.xye --seed 1 --counts 10000` writes data as a counter would give them for the model: the
 calculated pattern with Poisson noise, 10000 counts expected at its highest point; without `--counts` the calculated
 intensities are the counts. The data keep the scale of the model, and σ is that of the expected counts, so that a refinement
@@ -642,6 +646,9 @@ writes one cell of the map as MRC2014, the format of CCP4, and `--out peaks.txt`
 overlap, the shares come from the model, so a peak is a hint to test by a refinement. The intensities of a Le Bail fit get
 the phases, and the scale, of the atoms that its phase has; without atoms there is only the Patterson map, in units of its
 own, as for a phase from a list of strengths or amplitudes. Magnetic moments have no map.
+`--map observed --out lab6.mem` writes the observed structure factors, with their esds, for a density of maximum entropy
+by Dysnomia, and `--out lab6.prf` the settings for it; `--map difference` those of the difference. All of the cell is
+written, in P1. The data need σ. Both follow the manual of Dysnomia and are read back by it in the tests; neither was opened in it.
 `--plane 1,-1,0 --height 0.5` cuts the map along a lattice plane, there where hx + ky + lz = 0.5 (0 without `--height`), and
 `--out plane.png` or `.svg` draws one cell of it with contour lines, `--contour` rms apart, and the atoms within 0.5 Å;
 `--out plane.txt` writes the values at its points. Over MCP it is `density` and `export` with `section`, in the window

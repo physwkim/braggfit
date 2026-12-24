@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use hrpd_engine::{Density, Member, Phase, Plane, Section, Synthesis};
+use hrpd_engine::{Density, MapKind, Member, Phase, Plane, Section, Synthesis};
 use hrpd_project::numbers::number;
 use hrpd_project::{Command, Project, Reply};
 use rmcp::schemars::{self, JsonSchema};
@@ -93,6 +93,23 @@ pub fn density(
         phase,
         density: *density,
     })
+}
+
+/// At least `points`, and no coarser than 0.1 Å: a multiple of 12, for the translations of every
+/// symmetry, with no prime factor above 7, for a fast transform.
+fn entropy_grid(edge: f64, points: usize) -> usize {
+    let least = points.max((edge / 0.1).ceil() as usize);
+    let is_smooth = |n: &usize| {
+        let mut rest = *n;
+        for prime in [2, 3, 5, 7] {
+            while rest.is_multiple_of(prime) {
+                rest /= prime;
+            }
+        }
+        rest == 1
+    };
+    let mut all = (1..).map(|n| 12 * n).filter(is_smooth);
+    all.find(|n| *n >= least).unwrap_or(least)
 }
 
 /// 1, 2, 5, 10 and so on, the first that is not below `least`.
@@ -208,11 +225,85 @@ impl Drawn {
                 let title = self.title().replace("Å³", "A^3");
                 Ok(hrpd_io::mrc(own.cell, own.size, &own.values, &title))
             }
+            "mem" => self.structure_factors().map(String::into_bytes),
+            "prf" => self.entropy_settings(path).map(String::into_bytes),
             _ => Err(format!(
-                "{}: a map is written as .ccp4, .map or .mrc, its peaks as .txt",
+                "{}: a map is written as .ccp4, .map or .mrc, its peaks as .txt, and for Dysnomia \
+                 its structure factors as .mem and the settings as .prf",
                 path.display()
             )),
         }
+    }
+
+    /// For Dysnomia (Momma et al., Powder Diffr. 28 (2013) 184). The reflections of the whole
+    /// sphere in P1, which is right for every setting of every group.
+    fn structure_factors(&self) -> Result<String, String> {
+        let own = self.for_entropy()?;
+        // The program takes neutrons in 10⁻¹² cm.
+        let unit = if own.unit == "fm" { 0.1 } else { 1.0 };
+        let title: String = self.title().chars().take(70).collect();
+        let mut text = format!("# title\n{title}\n# a b c alpha beta gamma\n");
+        for value in own.cell {
+            let _ = write!(text, " {value:.6}");
+        }
+        let [nx, ny, nz] = [0, 1, 2].map(|i| entropy_grid(own.cell[i], own.size[i]));
+        // By the manual a second one stands there only when the settings announce it.
+        let [up, down] = own.scattering.map(|sum| sum * unit);
+        let sums = match down < 0.0 {
+            true => format!("{up:.4} {down:.4}"),
+            false => format!("{up:.4}"),
+        };
+        let _ = writeln!(
+            text,
+            "\n# preferred orientation: none\n 0.0 0.0 -1 0 0 0 P\n\
+             # space group, its setting, points along a, b and c\n 1 1 {nx} {ny} {nz}\n\
+             # scattering amplitude of the cell, a negative one if there is any, multiplier\n\
+             \x20{sums} 0.001\n# reflections\n {}\n# h k l, F: real, imaginary, esd",
+            own.amplitudes().count()
+        );
+        for term in own.amplitudes() {
+            let esd = term.esd.filter(|esd| *esd > 0.0).ok_or(
+                "the data have no standard uncertainties, and a density of maximum entropy \
+                 needs them",
+            )?;
+            let ([h, k, l], [a, b]) = (term.hkl, term.factor.map(|f| f * unit));
+            let _ = writeln!(
+                text,
+                "{h:4}{k:4}{l:4} {a:13.6} {b:13.6} {:13.6}",
+                esd * unit
+            );
+        }
+        Ok(text)
+    }
+
+    fn for_entropy(&self) -> Result<&Density, String> {
+        match self.density.kind {
+            MapKind::Observed | MapKind::Difference => Ok(&self.density),
+            _ => Err("a density of maximum entropy needs an observed or a difference map".into()),
+        }
+    }
+
+    /// Of the same calculation, for the data that [`Self::structure_factors`] gives, in a file of
+    /// this name that ends in .mem.
+    fn entropy_settings(&self, path: &Path) -> Result<String, String> {
+        let own = self.for_entropy()?;
+        let stem = path.file_stem().and_then(|own| own.to_str());
+        let stem = stem.ok_or_else(|| format!("{}: no name", path.display()))?;
+        let has_negative = u8::from(own.scattering[1] < 0.0);
+        Ok(format!(
+            "$PREFERENCES\n# data, report, density, differences, errors\n{stem}.mem\n{stem}.out\n\
+             {stem}.pgrid\n{stem}.fba\n{stem}_eps.raw\n\
+             # 1 if an element scatters neutrons with a negative length\n{has_negative}\n\
+             # start from 0 a uniform density\n0\n\
+             # algorithm: 1 limited-memory BFGS\n1\n# not used\n1\n\
+             # first multiplier: 1 the program finds it\n1\n\
+             # its value if given, and the power of d in the weights\n0.001 0\n\
+             # step of the multiplier\n0.05\n# factor on the esds\n1\n\
+             # feedback file: 2 none\n2\n# file of the errors: 1 none\n1\n\
+             # most cycles\n2000\n# not used\n1\n\
+             # weights of the moments of the errors, orders 2 to 16\n1 0 0 0 0 0 0 0\n\
+             # prior: 0 a uniform density\n0\n"
+        ))
     }
 
     pub fn shown(&self) -> Value {

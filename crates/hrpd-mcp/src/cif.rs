@@ -88,7 +88,7 @@ pub(crate) fn element(text: &str) -> String {
 }
 
 /// By Hill, J. Am. Chem. Soc. 22 (1900) 478: carbon and hydrogen first, else by the alphabet.
-fn formula(phase: &Phase, units: f64) -> Result<Option<String>, String> {
+pub(crate) fn formula(phase: &Phase, units: f64) -> Result<Option<String>, String> {
     let mut all: BTreeMap<String, f64> = BTreeMap::new();
     for (site, made) in phase.sites().iter().zip(orbits(phase)?) {
         *all.entry(element(&site.element)).or_default() += site.occupancy * made as f64 / units;

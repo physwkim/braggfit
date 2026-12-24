@@ -3,7 +3,7 @@
 mod list;
 mod setup;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -1203,6 +1203,302 @@ fn a_map_has_its_peaks_at_the_atoms_and_is_written_as_a_volume() {
         let refused = client.call("export", asked).unwrap_err();
         assert!(refused.contains(says), "{refused}");
     }
+}
+
+/// P 21 21 21
+const GENERAL: [&str; 4] = [
+    "-x y+1/2 -z+1/2",
+    "-x+1/2 -y z+1/2",
+    "x y z",
+    "x+1/2 -y+1/2 -z",
+];
+
+fn numbers(line: &str) -> Vec<f64> {
+    let words = line.split_whitespace();
+    words
+        .map(|word| word.parse().unwrap_or_else(|_| panic!("{line}")))
+        .collect()
+}
+
+struct EntropyData {
+    cell: Vec<f64>,
+    group: Vec<usize>,
+    /// The positive scattering amplitude of the cell, and the negative one if the data have it.
+    amplitudes: Vec<f64>,
+    multiplier: f64,
+    /// h k l, real and imaginary part, esd.
+    terms: Vec<Vec<f64>>,
+}
+
+/// By chapter 5 of the Dysnomia manual and 9.6 of that of ERIS.
+fn entropy_data(text: &str, has_negative: bool) -> EntropyData {
+    let mut lines = text.lines().filter(|line| !line.starts_with('#'));
+    let mut next = || lines.next().unwrap();
+    assert!(next().chars().count() <= 70, "the title");
+    let cell = numbers(next());
+    assert_eq!(cell.len(), 6);
+    let preferred: Vec<&str> = next().split_whitespace().collect();
+    assert!((6..=7).contains(&preferred.len()), "{preferred:?}");
+    let group: Vec<usize> = (next().split_whitespace())
+        .map(|word| word.parse().unwrap())
+        .collect();
+    assert_eq!(group.len(), 5);
+    let mut amplitudes = numbers(next());
+    assert_eq!(amplitudes.len(), if has_negative { 3 } else { 2 });
+    let multiplier = amplitudes.pop().unwrap();
+    let count: usize = next().trim().parse().unwrap();
+    let terms: Vec<_> = lines.map(numbers).collect();
+    assert_eq!(terms.len(), count);
+    assert!(terms.iter().all(|term| term.len() == 6));
+    EntropyData {
+        cell,
+        group,
+        amplitudes,
+        multiplier,
+        terms,
+    }
+}
+
+/// The answers to the questions of 4.2.1 of the Dysnomia manual, in their order.
+fn entropy_settings(text: &str) -> BTreeMap<&'static str, String> {
+    const QUESTIONS: [&str; 20] = [
+        "head",
+        "data",
+        "report",
+        "density",
+        "feedback",
+        "errors",
+        "negative",
+        "start",
+        "algorithm",
+        "constraint",
+        "multiplier type",
+        "multiplier and x",
+        "t",
+        "E",
+        "save feedback",
+        "save errors",
+        "cycles",
+        "save density",
+        "fractions",
+        "prior",
+    ];
+    let lines: Vec<&str> = text.lines().filter(|line| !line.starts_with('#')).collect();
+    assert_eq!(lines.len(), QUESTIONS.len(), "{text}");
+    let answers = lines.into_iter().map(str::to_owned);
+    QUESTIONS.into_iter().zip(answers).collect()
+}
+
+/// The keywords of an input of Superflip or EDMA with their values, those between a keyword and
+/// its end one after the other, by chapter 4 of either manual.
+fn keywords(text: &str, comments: &[char], known: &[&str]) -> BTreeMap<String, Vec<String>> {
+    const ENDS: [[&str; 2]; 3] = [
+        ["centers", "endcenters"],
+        ["symmetry", "endsymmetry"],
+        ["fbegin", "endf"],
+    ];
+    let mut found = BTreeMap::new();
+    let mut lines = text.lines().map(|line| {
+        assert!(line.len() <= 132, "{line}");
+        line.split(comments).next().unwrap().trim()
+    });
+    while let Some(line) = lines.next() {
+        if line.is_empty() {
+            continue;
+        }
+        let (word, value) = line.split_once(' ').unwrap_or((line, ""));
+        assert!(known.contains(&word), "{line}");
+        let values = match ENDS.iter().find(|ends| ends[0] == word) {
+            Some([_, end]) => {
+                let mut inside = Vec::new();
+                loop {
+                    match lines.next().unwrap() {
+                        line if line == *end => break,
+                        line => inside.push(line.to_owned()),
+                    }
+                }
+                inside
+            }
+            None => vec![value.to_owned()],
+        };
+        assert!(found.insert(word.to_owned(), values).is_none(), "{word}");
+    }
+    found
+}
+
+const SUPERFLIP: [&str; 19] = [
+    "title",
+    "perform",
+    "outputfile",
+    "outputformat",
+    "dimension",
+    "voxel",
+    "cell",
+    "centers",
+    "symmetry",
+    "delta",
+    "weakratio",
+    "randomseed",
+    "searchsymmetry",
+    "derivesymmetry",
+    "convergencemode",
+    "composition",
+    "lambda",
+    "dataformat",
+    "fbegin",
+];
+const EDMA: [&str; 10] = [
+    "inputfile",
+    "outputbase",
+    "export",
+    "centerofcharge",
+    "plimit",
+    "cell",
+    "centers",
+    "symmetry",
+    "composition",
+    "numberofatoms",
+];
+
+/// The data are the calculated pattern of the parameters set here.
+#[test]
+fn files_for_other_ways_to_a_density_hold_the_observed_amplitudes() {
+    let shared = project(3000, 5);
+    let place = Place::new("entropy", Some(shared.clone()));
+    let client = place.client();
+    let a = shared.snapshot().params["g/a"].value;
+    let truth = json!([
+        { "name": "g/scale", "value": 2.0 },
+        { "name": "g/a", "value": a * 1.0002 },
+        { "name": "pattern/background/0", "value": 50.0 },
+    ]);
+    client.set(shared.snapshot().revision, truth).unwrap();
+    let write = |kind: &str, file: &str, map: Value| {
+        let mut asked = json!({ "kind": kind, "path": file });
+        if !map.is_null() {
+            asked["map"] = map;
+        }
+        let told = client.call("export", asked)?;
+        Ok::<_, String>(std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap())
+    };
+    let listed = client.call("reflections", json!({ "most": 100_000 }));
+    let listed = listed.unwrap()["reflections"].as_array().unwrap().clone();
+    let of = |hkl: &[f64], name: &str| {
+        let own = listed.iter().find(|own| own["hkl"] == json!(hkl));
+        own.and_then(|own| own[name].as_f64())
+    };
+
+    let text = write("density", "pb.mem", json!({ "kind": "observed" })).unwrap();
+    let data = entropy_data(&text, false);
+    assert!((data.cell[0] - a * 1.0002).abs() < 1.0e-5, "{text}");
+    assert_eq!(data.group[..2], [1, 1]);
+    for (points, edge) in data.group[2..].iter().zip(&data.cell) {
+        assert!(points % 12 == 0 && edge / *points as f64 <= 0.1, "{points}");
+    }
+    assert!(data.amplitudes[0] > 100.0 && data.multiplier > 0.0);
+    let mut compared = 0;
+    for own in &data.terms {
+        assert!(own[5] > 0.0, "{own:?}");
+        if let Some(squared) = of(&own[..3], "f2_observed") {
+            let here = own[3].powi(2) + own[4].powi(2);
+            assert!(
+                (here - squared).abs() < 1.0e-3 * squared.max(1.0),
+                "{own:?} {squared}"
+            );
+            compared += 1;
+        }
+    }
+    assert!(compared > 50, "{compared}");
+    let text = write("density", "pb.prf", json!({ "kind": "observed" })).unwrap();
+    let settings = entropy_settings(&text);
+    for (question, answer) in [
+        ("head", "$PREFERENCES"),
+        ("data", "pb.mem"),
+        ("density", "pb.pgrid"),
+        ("negative", "0"),
+        ("start", "0"),
+        ("algorithm", "1"),
+        ("multiplier type", "1"),
+        ("E", "1"),
+        ("fractions", "1 0 0 0 0 0 0 0"),
+        ("prior", "0"),
+    ] {
+        assert_eq!(settings[question], answer, "{question}");
+    }
+    let refused = write("density", "no.mem", json!({ "kind": "calculated" }));
+    assert!(refused.unwrap_err().contains("observed or a difference"));
+
+    let text = write("reflections", "pb.inflip", Value::Null).unwrap();
+    let flip = keywords(&text, &['#', '!'], &SUPERFLIP);
+    for (word, value) in [
+        ("perform", "CF"),
+        ("outputfile", "pb.xplor"),
+        ("outputformat", "xplor"),
+        ("dimension", "3"),
+        ("lambda", "1.000000"),
+        ("dataformat", "intensity fwhm"),
+    ] {
+        assert_eq!(flip[word], [value], "{word}");
+    }
+    assert!((numbers(&flip["cell"][0])[0] - a * 1.0002).abs() < 1.0e-5);
+    let whole = |found: &BTreeMap<String, Vec<String>>| {
+        assert_eq!(found["centers"], ["0 0 0"]);
+        let mut lines = found["symmetry"].clone();
+        assert_eq!(lines[0], "x y z");
+        lines.sort();
+        lines
+    };
+    assert_eq!(whole(&flip), GENERAL);
+    let terms: Vec<_> = flip["fbegin"].iter().map(|line| numbers(line)).collect();
+    assert!(terms.len() > 50);
+    for own in &terms {
+        assert_eq!(own.len(), 5);
+        let told = ["f2_observed", "fwhm"].map(|name| of(&own[..3], name).unwrap());
+        for (seen, told) in own[3..].iter().zip(told) {
+            assert!(
+                (seen - told).abs() < 1.0e-4 * told.max(1.0),
+                "{own:?} {told}"
+            );
+        }
+    }
+    let text = write("reflections", "pb.edma", Value::Null).unwrap();
+    let atoms = keywords(&text, &['#'], &EDMA);
+    for (word, value) in [
+        ("inputfile", "pb.xplor"),
+        ("outputbase", "pb"),
+        ("export", "pb.cif"),
+        ("numberofatoms", "composition"),
+    ] {
+        assert_eq!(atoms[word], [value], "{word}");
+    }
+    assert_eq!(atoms["composition"], flip["composition"]);
+    assert_eq!(whole(&atoms), GENERAL);
+    let refused = write("reflections", "p b.inflip", Value::Null).unwrap_err();
+    assert!(refused.contains("without spaces"), "{refused}");
+}
+
+/// Titanium scatters neutrons with −3.37 fm (Sears, Neutron News 3 (1992) 26), lead and oxygen
+/// with 9.405 and 5.803 fm; four of each in the cell.
+#[test]
+fn a_negative_scattering_length_has_its_place_in_the_files_for_entropy() {
+    let mut setup = project(1000, 1).snapshot().experiment.patterns[0]
+        .setup
+        .clone();
+    let cif = include_str!("../../hrpd-engine/tests/data/general.cif").replace("S1  S ", "Ti1 Ti");
+    setup.radiation = Radiation::Neutron;
+    setup.phases = vec![Phase::from_cif_text("g", cif.into()).unwrap()];
+    let place = Place::new("negative", Some(Project::new(setup).unwrap()));
+    let client = place.client();
+    let write = |file: &str| {
+        let asked = json!({ "kind": "density", "path": file, "map": { "kind": "observed" } });
+        let told = client.call("export", asked).unwrap();
+        std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap()
+    };
+    let data = entropy_data(&write("ti.mem"), true);
+    for (sum, known) in data.amplitudes.iter().zip([4.0 * 1.5208, 4.0 * -0.337]) {
+        assert!((sum - known).abs() < 0.02, "{sum} {known} 10⁻¹² cm");
+    }
+    assert_eq!(entropy_settings(&write("ti.prf"))["negative"], "1");
 }
 
 #[test]

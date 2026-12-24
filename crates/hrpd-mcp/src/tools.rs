@@ -1203,10 +1203,14 @@ enum Kind {
     /// The whole correlation matrix of the refined parameters.
     Correlations,
     /// The reflections with d, position, F² observed and calculated, width, apparent size and
-    /// strain; the path ends in .cif for a CIF, else it is a table.
+    /// strain; the path ends in .cif for a CIF, in .inflip for an input of Superflip (charge
+    /// flipping, which needs no phases: right for a Le Bail fit), in .edma for one of EDMA, which
+    /// finds the atoms in the result of Superflip; else it is a table.
     Reflections,
     /// The Fourier map that `map` describes, over one cell; the path ends in .ccp4, .map or .mrc,
-    /// or in .txt for its peaks. With `section` it is a plane of the map: .png or .svg for its
+    /// or in .txt for its peaks. For a density of maximum entropy, .mem has the structure factors of
+    /// an observed or a difference map for Dysnomia, on a grid of `step` (0.1 Å if left out), and
+    /// .prf of the same name its settings. With `section` it is a plane of the map: .png or .svg for its
     /// contour lines, .txt for its values.
     Density,
     /// The map that `valence_map` describes, over one cell; the path ends in .ccp4, .map or .mrc, or

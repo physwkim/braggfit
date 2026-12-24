@@ -129,6 +129,7 @@ pub enum Export {
     Correlations,
     Reflections {
         pattern: String,
+        phase: Option<String>,
     },
     /// The map in [`Place::density`], or its peaks, by the name of the file.
     Density,
@@ -1238,9 +1239,10 @@ impl Worker {
             }
             Export::Report => view::report_text(&self.project, None),
             Export::Correlations => Correlations::of(&snapshot).map(|found| found.text()),
-            Export::Reflections { pattern } => {
-                reflections(&self.project, None, Some(pattern), None)
-                    .and_then(|found| file_text(&self.project, None, &found, path))
+            Export::Reflections { pattern, phase } => {
+                let project = &self.project;
+                reflections(project, None, Some(pattern), phase.as_deref())
+                    .and_then(|found| file_text(project, None, &found, path))
             }
             Export::Curves { pattern } => {
                 view::curves_text(&self.project, &snapshot, Some(pattern))

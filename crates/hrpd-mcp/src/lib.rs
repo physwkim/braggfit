@@ -11,6 +11,7 @@ use serde_json::Value;
 
 mod bodies;
 pub mod cells;
+pub mod charge_flipping;
 mod cif;
 pub mod correlation;
 mod create;
