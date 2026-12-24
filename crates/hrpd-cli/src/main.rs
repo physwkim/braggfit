@@ -684,8 +684,25 @@ fn structures(outcome: &Outcome) {
     }
 }
 
+/// What was read of a CIF otherwise than it is written, with the name of its phase.
+fn of_cifs(experiment: &Experiment) -> Vec<String> {
+    let mut found = Vec::new();
+    for phase in (experiment.patterns.iter()).flat_map(|pattern| &pattern.setup.phases) {
+        for note in phase.cif_notes() {
+            let note = format!("{}: {note}", phase.name);
+            if !found.contains(&note) {
+                found.push(note);
+            }
+        }
+    }
+    found
+}
+
+/// Those of the CIFs come from [`note_files`].
 fn of_engine(warnings: &[String], experiment: &Experiment) {
+    let told = of_cifs(experiment);
     let (warnings, notes) = sorted(warnings, experiment);
+    let warnings = warnings.iter().filter(|own| !told.contains(own));
     for note in notes {
         println!("note: {note}");
     }
@@ -818,8 +835,15 @@ fn fractions(fractions: &[Fraction]) {
 }
 
 fn note_files(input: Option<&Input>, path: &Path, project: &Project) {
-    for note in (input.iter()).flat_map(|input| input.notes(folder(path), project)) {
+    let experiment = &project.snapshot().experiment;
+    let phases = (experiment.patterns.iter()).flat_map(|pattern| &pattern.setup.phases);
+    let told: Vec<&String> = phases.flat_map(|phase| phase.cif_notes()).collect();
+    let notes = (input.iter()).flat_map(|input| input.notes(folder(path), project));
+    for note in notes.filter(|note| !told.contains(&note)) {
         println!("note: {note}");
+    }
+    for note in of_cifs(experiment) {
+        println!("warning: {note}");
     }
 }
 
@@ -840,23 +864,6 @@ fn note_missing_anomalous(project: &Project) {
             }
         }
     }
-}
-
-/// What was read of a CIF otherwise than it is written.
-fn note_structures(project: &Project) {
-    let snapshot = project.snapshot();
-    let mut noted = Vec::new();
-    for pattern in &snapshot.experiment.patterns {
-        for phase in &pattern.setup.phases {
-            for note in phase.cif_notes() {
-                let note = format!("{}: {note}", phase.name);
-                if !noted.contains(&note) {
-                    noted.push(note);
-                }
-            }
-        }
-    }
-    of_engine(&noted, &snapshot.experiment);
 }
 
 fn note_no_phase(project: &Project, consequence: &str) {
@@ -1058,8 +1065,8 @@ fn serve(args: &Serve) -> Result<ExitCode, Error> {
 fn run(action: &Action) -> Result<ExitCode, Error> {
     match action {
         Action::Params { input } => {
-            let (_, project) = open(input)?;
-            note_structures(&project);
+            let (read, project) = open(input)?;
+            note_files(read.as_ref(), input, &project);
             parameters(&project);
         }
         Action::Calc { input, out, data } => {

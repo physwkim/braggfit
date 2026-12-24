@@ -108,13 +108,18 @@ fn an_input_tells_of_a_displacement_below_zero_in_its_structure_file() {
             .iter()
             .any(|note| note.contains("O2 has a displacement below zero"))
     );
-    let said = std::process::Command::new(env!("CARGO_BIN_EXE_hrpd"))
-        .args(["params", "a.toml"])
-        .current_dir(&folder)
-        .output()
-        .unwrap();
-    let said = String::from_utf8(said.stdout).unwrap();
-    for own in ["O2 has a displacement below zero", "no occupancy: 1 is put"] {
-        assert_eq!(said.matches(own).count(), 1, "{own}: {said}");
+    for args in [
+        &["params", "a.toml"][..],
+        &["calc", "a.toml", "--out", "a.txt"],
+    ] {
+        let said = std::process::Command::new(env!("CARGO_BIN_EXE_hrpd"))
+            .args(args)
+            .current_dir(&folder)
+            .output()
+            .unwrap();
+        let said = String::from_utf8(said.stdout).unwrap();
+        for own in ["O2 has a displacement below zero", "no occupancy: 1 is put"] {
+            assert_eq!(said.matches(own).count(), 1, "{own}: {said}");
+        }
     }
 }
