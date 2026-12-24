@@ -5,14 +5,15 @@ use egui::{
 use egui_extras::{Column, TableBuilder};
 use hrpd_engine::{Param, State};
 use hrpd_mcp::search::{doubts, still_fixed};
+use hrpd_mcp::valence;
 use hrpd_project::search::{Candidate, Found};
-use hrpd_project::{Command, End, JobStatus};
+use hrpd_project::{Command, End, JobStatus, Snapshot};
 
 use super::desk::{Desk, caption, colored, fact, heading, long_name, name};
 use super::{Purpose, Request};
 use crate::cells::{limits, number, parse_optional};
 use crate::plot::Colors;
-use crate::search::{Drawing, Form, Near, Vector, distance, drawing_of, taken};
+use crate::search::{Drawing, Form, KINDS, Near, Vector, distance, drawing_of, taken};
 use crate::session::{Action, Subject};
 
 pub struct Search {
@@ -79,6 +80,205 @@ fn choice<'a>(
         }
     });
     name(ui.ctx(), response.response.id, label);
+}
+
+/// The atoms that are chosen one by one, with a dash between them.
+fn chain(ui: &mut Ui, what: &str, atoms: &mut [String], labels: &[String]) {
+    for (place, atom) in atoms.iter_mut().enumerate() {
+        if place > 0 {
+            ui.label("–");
+        }
+        let label = format!("atom {} of {what}", place + 1);
+        choice(ui, &label, atom, labels.iter().map(String::as_str), 50.0);
+    }
+}
+
+/// What the search is told of the structure.
+fn known(
+    ui: &mut Ui,
+    colors: &Colors,
+    form: &mut Form,
+    snapshot: &Snapshot,
+    requests: &mut Vec<Request>,
+) {
+    heading(ui, "Known geometry");
+    let labels: Vec<String> = (form.phase(&snapshot.experiment).into_iter())
+        .flat_map(|phase| phase.sites())
+        .map(|site| site.label)
+        .collect();
+    let atoms = || labels.iter().map(String::as_str);
+    let mut gone = None;
+    for (index, near) in form.contacts.iter_mut().enumerate() {
+        let whole = format!("{} {}", near.noun(), index + 1);
+        let own = |what: &str| format!("{what} of {whole}");
+        let on_its_first_line = matches!(near, Near::Valences { .. } | Near::Repulsion { .. });
+        let mut remove = |ui: &mut Ui| {
+            let remove = ui.button("×");
+            name(ui.ctx(), remove.id, &format!("Remove {whole}"));
+            if remove.clicked() {
+                gone = Some(index);
+            }
+        };
+        ui.horizontal_wrapped(|ui| {
+            match near {
+                Near::Nearest {
+                    atom,
+                    number,
+                    to,
+                    distance,
+                    sigma,
+                } => {
+                    choice(ui, &own("atom"), atom, atoms(), 50.0);
+                    ui.label("has");
+                    text(ui, &own("number"), number, 24.0);
+                    ui.label("of");
+                    text(ui, &own("neighbours"), to, 100.0);
+                    ui.label("at");
+                    text(ui, &own("length"), distance, 45.0);
+                    ui.label("±");
+                    text(ui, &own("tolerance"), sigma, 40.0);
+                    ui.label("Å");
+                }
+                Near::Apart {
+                    atoms: [one, other],
+                    least,
+                    sigma,
+                } => {
+                    choice(ui, &own("atom"), one, atoms(), 50.0);
+                    ui.label("and");
+                    choice(ui, &own("other atom"), other, atoms(), 50.0);
+                    ui.label("not nearer than");
+                    text(ui, &own("length"), least, 45.0);
+                    ui.label("±");
+                    text(ui, &own("tolerance"), sigma, 40.0);
+                    ui.label("Å");
+                }
+                Near::Angle {
+                    atoms,
+                    angle,
+                    sigma,
+                } => {
+                    chain(ui, &whole, atoms, &labels);
+                    ui.label("at");
+                    text(ui, &own("degrees"), angle, 55.0);
+                    ui.label("±");
+                    text(ui, &own("tolerance"), sigma, 40.0);
+                    ui.label("°");
+                }
+                Near::Torsion {
+                    atoms,
+                    torsion,
+                    sigma,
+                } => {
+                    chain(ui, &whole, atoms, &labels);
+                    ui.label("turned by");
+                    text(ui, &own("degrees"), torsion, 55.0);
+                    ui.label("±");
+                    text(ui, &own("tolerance"), sigma, 40.0);
+                    ui.label("°");
+                }
+                Near::Coordination {
+                    atom,
+                    number,
+                    to,
+                    sigma,
+                } => {
+                    choice(ui, &own("atom"), atom, atoms(), 50.0);
+                    ui.label("is coordinated by");
+                    text(ui, &own("number"), number, 40.0);
+                    ui.label("±");
+                    text(ui, &own("tolerance"), sigma, 40.0);
+                    ui.label("of");
+                    text(ui, &own("neighbours"), to, 100.0);
+                }
+                Near::Valences {
+                    charges,
+                    pairs,
+                    table,
+                    sigma,
+                } => {
+                    ui.label("bond valence sums are the charges ±");
+                    text(ui, &own("tolerance"), sigma, 40.0);
+                    remove(ui);
+                    for (what, hint, text) in [
+                        ("charges", valence::CHARGES, charges),
+                        ("pairs", valence::PAIRS, pairs),
+                    ] {
+                        ui.end_row();
+                        ui.label(colored(what, colors.muted));
+                        let field = TextEdit::singleline(text).hint_text(hint);
+                        let response = ui.add(field.desired_width(260.0));
+                        name(ui.ctx(), response.id, &own(what));
+                    }
+                    ui.end_row();
+                    ui.label(colored("table", colors.muted));
+                    let button = ui.button("Choose a table…");
+                    if button.clicked() {
+                        requests.push(Request::Files(Purpose::SearchValences(index)));
+                    }
+                    let file = table.as_ref().and_then(|path| path.file_name());
+                    let file = file.map_or("none".into(), |file| file.to_string_lossy());
+                    ui.label(file);
+                    if table.is_some() && ui.button("No table").clicked() {
+                        *table = None;
+                    }
+                }
+                Near::Repulsion {
+                    charges,
+                    reach,
+                    sigma,
+                } => {
+                    ui.label("ions of like charge push each other within");
+                    text(ui, &own("length"), reach, 40.0);
+                    ui.label("Å, ±");
+                    text(ui, &own("tolerance"), sigma, 40.0);
+                    ui.label("e²/Å");
+                    remove(ui);
+                    ui.end_row();
+                    ui.label(colored("charges", colors.muted));
+                    let field = TextEdit::singleline(charges).hint_text(valence::CHARGES);
+                    let response = ui.add(field.desired_width(260.0));
+                    name(ui.ctx(), response.id, &own("charges"));
+                }
+            }
+            if !on_its_first_line {
+                remove(ui);
+            }
+        });
+    }
+    if let Some(index) = gone {
+        form.contacts.remove(index);
+    }
+    ui.horizontal_wrapped(|ui| {
+        for (label, new) in [
+            (
+                "Add neighbours at a distance",
+                Near::nearest as fn() -> Near,
+            ),
+            ("Add a least distance", Near::apart),
+            ("Add an angle", Near::angle),
+            ("Add a torsion", Near::torsion),
+            ("Add a coordination number", Near::coordination),
+            ("Add bond valence sums", Near::valences),
+            ("Add the repulsion of ions", Near::repulsion),
+        ] {
+            if ui.button(label).clicked() {
+                form.contacts.push(new());
+            }
+        }
+    });
+    let used: Vec<usize> = form.contacts.iter().map(Near::kind).collect();
+    for (place, weight) in form.weights.iter_mut().enumerate() {
+        if used.contains(&place) || weight != "1" {
+            line(
+                ui,
+                colors,
+                KINDS[place],
+                "weight against the other kinds",
+                weight,
+            );
+        }
+    }
 }
 
 /// The positions with the range in which each is searched.
@@ -258,76 +458,7 @@ impl Search {
             }
         }
 
-        heading(ui, "Known distances");
-        let labels: Vec<String> = (form.phase(&snapshot.experiment).into_iter())
-            .flat_map(|phase| phase.sites())
-            .map(|site| site.label)
-            .collect();
-        let atoms = || labels.iter().map(String::as_str);
-        let mut gone = None;
-        for (index, near) in form.contacts.iter_mut().enumerate() {
-            let own = |what: &str| format!("{what} of distance {}", index + 1);
-            ui.horizontal_wrapped(|ui| {
-                match near {
-                    Near::Nearest {
-                        atom,
-                        number,
-                        to,
-                        distance,
-                        sigma,
-                    } => {
-                        choice(ui, &own("atom"), atom, atoms(), 50.0);
-                        ui.label("has");
-                        text(ui, &own("number"), number, 24.0);
-                        ui.label("of");
-                        text(ui, &own("neighbours"), to, 100.0);
-                        ui.label("at");
-                        text(ui, &own("length"), distance, 45.0);
-                        ui.label("±");
-                        text(ui, &own("tolerance"), sigma, 40.0);
-                    }
-                    Near::Apart {
-                        atoms: [one, other],
-                        least,
-                        sigma,
-                    } => {
-                        choice(ui, &own("atom"), one, atoms(), 50.0);
-                        ui.label("and");
-                        choice(ui, &own("other atom"), other, atoms(), 50.0);
-                        ui.label("not nearer than");
-                        text(ui, &own("length"), least, 45.0);
-                        ui.label("±");
-                        text(ui, &own("tolerance"), sigma, 40.0);
-                    }
-                    Near::Given(contact) => {
-                        ui.label(Near::words(contact));
-                    }
-                }
-                if !matches!(near, Near::Given(_)) {
-                    ui.label("Å");
-                }
-                let remove = ui.button("×");
-                name(
-                    ui.ctx(),
-                    remove.id,
-                    &format!("Remove distance {}", index + 1),
-                );
-                if remove.clicked() {
-                    gone = Some(index);
-                }
-            });
-        }
-        if let Some(index) = gone {
-            form.contacts.remove(index);
-        }
-        ui.horizontal(|ui| {
-            if ui.button("Add neighbours at a distance").clicked() {
-                form.contacts.push(Near::nearest());
-            }
-            if ui.button("Add a least distance").clicked() {
-                form.contacts.push(Near::apart());
-            }
-        });
+        known(ui, colors, form, snapshot, requests);
 
         heading(ui, "Intensities");
         ui.horizontal(|ui| {
@@ -406,8 +537,13 @@ impl Search {
                 &mut form.cooling,
             ),
             (
-                "weight of distances",
-                "against the misfit",
+                "first temperature",
+                "in units of the cost; empty for the one that is found",
+                &mut form.first_temperature,
+            ),
+            (
+                "weight of geometry",
+                "of all that is known, against the misfit",
                 &mut form.contact_weight,
             ),
             (

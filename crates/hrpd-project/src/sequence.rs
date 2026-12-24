@@ -409,7 +409,7 @@ impl Sequence {
         items: &[Item],
         snapshot: &Snapshot,
         control: &Control,
-        fit: impl Fn(&Snapshot) -> Result<Outcome, EngineError>,
+        fit: impl Fn(usize, &Snapshot) -> Result<Outcome, EngineError>,
         report: impl Fn(Arc<FileResult>),
     ) -> End {
         let member = match self.member(&snapshot.experiment) {
@@ -442,7 +442,7 @@ impl Sequence {
         snapshot: &Snapshot,
         member: usize,
         control: &Control,
-        fit: impl Fn(&Snapshot) -> Result<Outcome, EngineError>,
+        fit: impl Fn(usize, &Snapshot) -> Result<Outcome, EngineError>,
         mut report: impl FnMut(Arc<FileResult>),
     ) -> bool {
         let mut last: Option<(usize, Snapshot)> = None;
@@ -464,7 +464,7 @@ impl Sequence {
                 values = (read.azint.as_ref()).map_or_else(Vec::new, |azint| azint.values.clone());
                 let (from, own) = with_data(from, snapshot, member, read)?;
                 notes = own;
-                let outcome = fit(&from).map_err(|error| error.to_string())?;
+                let outcome = fit(index + 1, &from).map_err(|error| error.to_string())?;
                 notes.extend(sorted(&outcome.warnings, &from.experiment).1);
                 let (model, covariance) = (&*from.experiment, outcome.covariance.as_ref());
                 let volumes = hrpd_engine::volumes(model, &outcome.params, covariance);
@@ -948,7 +948,7 @@ mod tests {
             &azint::items(&sequence.files, None),
             &snapshot,
             &Control::default(),
-            |_| match messages.borrow().len() {
+            |_, _| match messages.borrow().len() {
                 0 => panic!("index {} is out of range", 7),
                 _ => Err(EngineError::NoWeighting),
             },

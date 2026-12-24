@@ -1136,6 +1136,57 @@ fn a_pcr_file_is_imported_with_its_notes() {
     screen.settle();
     screen.picture("import-notes");
     assert!(!screen.session().view().rows.is_empty());
+
+    // They leave the height to what is opened, until they are asked for.
+    let height = |screen: &Screen| screen.harness.state().plot.areas[0].height();
+    screen.click("Result");
+    screen.settle();
+    let folded = height(&screen);
+    let show = screen.names();
+    let show = show
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Button Show "))
+        .unwrap();
+    assert!(show.contains("note"));
+    screen.click(&format!("Show {show}"));
+    screen.settle();
+    assert!(height(&screen) < folded);
+}
+
+#[test]
+fn a_pcr_file_that_is_opened_comes_with_the_data_that_it_names() {
+    let folder = folder("pcr-opened");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = source.join("../hrpd-pcr/tests/data/two-phases.pcr");
+    let text = std::fs::read_to_string(source).unwrap();
+    let (title, rest) = text.split_once('\n').unwrap();
+    let named = format!("{title}\n! Files => DAT-file: Run7.DAT,  PCR-file: model\n{rest}");
+    std::fs::write(folder.join("model.pcr"), named).unwrap();
+    let counts = "100 ".repeat(6001);
+    std::fs::write(folder.join("run7.dat"), format!("10 0.02 130\n{counts}\n")).unwrap();
+    let mut screen = Screen::new("pcr-opened-window", None);
+    screen.pick(&folder.join("model.pcr"));
+    screen.click("Open…");
+    screen.until("form", |s| s.sees("Import a FullProf PCR file"));
+    screen.until("data", |s| s.sees("run7.dat, beside the file"));
+    screen.harness.run_steps(4);
+    screen.picture("import-beside");
+    let observed = |screen: &mut Screen| {
+        screen.click("Import file");
+        screen.until("import", |s| !s.session().view().rows.is_empty());
+        let snapshot = &screen.session().view().snapshot;
+        snapshot.experiment.patterns[0].setup.data.intensity[100]
+    };
+    assert_eq!(observed(&mut screen), 100.0);
+
+    let mut screen = Screen::new("pcr-opened-first", Some(&folder.join("model.pcr")));
+    screen.until("data", |s| s.sees("run7.dat, beside the file"));
+    screen.harness.run_steps(4);
+    screen.click("Without data");
+    screen.until("none", |s| {
+        s.sees("none: the observed intensities are zero")
+    });
+    assert_eq!(observed(&mut screen), 0.0);
 }
 
 #[test]
@@ -1146,7 +1197,7 @@ fn a_pcr_file_of_a_list_is_imported_with_it() {
     std::fs::copy(source, folder.join("model.pcr")).unwrap();
     let list = "Made up\n(3i4,2f8.1,i4)\n 1.5000 0 1\n   1   0   0   -90.0     3.0   1\n   \
                 0   1   0    90.0     3.0   2\n   0   0   2   120.0     4.0   1\n";
-    std::fs::write(folder.join("model.int"), list).unwrap();
+    std::fs::write(folder.join("crystal.int"), list).unwrap();
     let mut screen = Screen::new("pcr-list-window", None);
     screen.pick(&folder.join("model.pcr"));
     screen.click("Import");
@@ -1157,9 +1208,9 @@ fn a_pcr_file_of_a_list_is_imported_with_it() {
     screen.until("refusal", |s| s.sees("is missing"));
     // The form is higher now.
     screen.harness.run_steps(4);
-    screen.pick(&folder.join("model.int"));
+    screen.pick(&folder.join("crystal.int"));
     screen.click("Choose data…");
-    screen.until("data", |s| s.sees("model.int"));
+    screen.until("data", |s| s.sees("crystal.int"));
     screen.click("Import file");
     screen.until("import", |s| !s.session().view().rows.is_empty());
     let snapshot = &screen.session().view().snapshot;
@@ -2028,6 +2079,25 @@ fn a_long_name_in_the_table_keeps_its_end() {
         screen.harness.run_steps(60);
         screen.picture("long-names");
     }
+}
+
+#[test]
+fn the_difference_fills_its_height_after_a_refinement() {
+    let folder = folder("difference");
+    let mut screen = open(&input(&folder));
+    screen.settle();
+    let heights = |screen: &Screen| {
+        let plot = &screen.harness.state().plot;
+        (plot.heights().unwrap(), plot.difference_heights().unwrap())
+    };
+    let before = heights(&screen);
+    steps(&mut screen);
+    screen.settle();
+    let after = heights(&screen);
+    assert!(after.1.1 < 0.5 * before.1.1, "{before:?} {after:?}");
+    screen.click("Fit height");
+    screen.settle();
+    assert_eq!(heights(&screen), after);
 }
 
 #[test]

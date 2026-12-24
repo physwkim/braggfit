@@ -1,7 +1,10 @@
 use std::path::PathBuf;
 
-use hrpd_io::Pattern;
+use hrpd_io::{Loaded, Pattern};
 use hrpd_project::combine::{Combination, Combined, How};
+
+#[path = "../../hrpd-io/tests/support/nxazint.rs"]
+mod nxazint;
 
 fn file(name: &str, text: &str) -> PathBuf {
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("combine");
@@ -91,4 +94,89 @@ fn what_cannot_be_combined_is_refused() {
     assert!(reason(&three, How::Difference, &[]).contains("of two patterns, not of 3"));
     assert!(reason(&three, How::Sum, &[1.0]).contains("1 factors for 3"));
     assert!(reason(&[a, b], How::Sum, &[]).contains("no range in common"));
+}
+
+/// Two patterns at 300 and 302 K, with a bin that the first has no value in.
+fn azint(name: &str, wavelengths: [f64; 2]) -> [PathBuf; 2] {
+    let axis: Vec<f64> = (0..8).map(|bin| 10.0 + 0.01 * f64::from(bin)).collect();
+    [0, 1].map(|index| {
+        let mut frame: Vec<f64> = (1..9).map(|own| f64::from(own) * 10.0).collect();
+        if index == 0 {
+            frame[3] = f64::NAN;
+        }
+        let own = nxazint::Azint {
+            wavelength: Some(wavelengths[index]),
+            errors: Some(vec![vec![3.0 + index as f64; 8]]),
+            temperature: Some(vec![300.0 + 2.0 * index as f64]),
+            ..nxazint::Azint::new(axis.clone(), vec![frame])
+        };
+        let path = file(&format!("{name}-{index}.h5"), "");
+        own.write(&path);
+        path
+    })
+}
+
+#[test]
+fn an_hdf5_file_keeps_what_the_files_say() {
+    let both = azint("keeps", [0.7, 0.7]);
+    let to = both[0].with_file_name("keeps.h5");
+    let temperature = |loaded: &Loaded| {
+        let values = &loaded.azint.as_ref().unwrap().values;
+        let found = values.iter().find(|own| own.0.name == "sample/temperature");
+        let (quantity, value) = found.unwrap();
+        assert_eq!(quantity.unit.as_deref(), Some("K"));
+        *value
+    };
+    let mean = run(&both, How::Mean, &[]).unwrap();
+    assert!(
+        (mean.notes.iter()).any(|note| note.contains("sample/temperature (K) from 300 to 302")),
+        "{:?}",
+        mean.notes
+    );
+    mean.write(&to).unwrap();
+    let read = Loaded::read(&to, None).unwrap();
+    assert_eq!(read.pattern, mean.pattern);
+    assert_eq!(read.pattern.two_theta.len(), 7);
+    let own = read.azint.as_ref().unwrap();
+    assert_eq!(own.wavelength, Some(0.7));
+    assert!((own.bin_width.unwrap() - 0.01).abs() < 1e-9);
+    assert!(own.normalized);
+    assert_eq!(own.probe.as_deref(), Some("x-ray"));
+    assert_eq!(own.polarization_applied, Some(true));
+    assert_eq!(own.solid_angle_applied, Some(true));
+    assert_eq!(temperature(&read), 301.0);
+
+    let less = run(&both, How::Difference, &[]).unwrap();
+    less.write(&to).unwrap();
+    assert_eq!(temperature(&Loaded::read(&to, None).unwrap()), 300.0);
+
+    let again = run(&[to.clone(), both[1].clone()], How::Sum, &[]).unwrap();
+    let text = to.with_extension("xye");
+    again.write(&text).unwrap();
+    assert_eq!(std::fs::read_to_string(&text).unwrap(), again.text());
+}
+
+#[test]
+fn an_hdf5_file_says_nothing_that_the_files_do_not_agree_on() {
+    let both = azint("differ", [0.7, 0.8]);
+    let to = both[0].with_file_name("differ.nxs");
+    let sum = run(&both, How::Sum, &[]).unwrap();
+    assert!(
+        sum.notes[0].contains("from 0.7 to 0.8 Å"),
+        "{:?}",
+        sum.notes
+    );
+    sum.write(&to).unwrap();
+    let read = Loaded::read(&to, None).unwrap();
+    assert_eq!(read.azint.unwrap().wavelength, None);
+
+    let text = [
+        file("none-a.xy", "1 1\n2 1\n"),
+        file("none-b.xy", "1 1\n2 1\n"),
+    ];
+    let sum = run(&text, How::Sum, &[]).unwrap();
+    let to = text[0].with_file_name("none.h5");
+    let told = sum.write(&to).unwrap_err();
+    assert!(told.contains(".xye"), "{told}");
+    assert!(!to.exists());
 }

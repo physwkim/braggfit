@@ -9,15 +9,16 @@ use hrpd_mcp::cells::LatticeName;
 use hrpd_mcp::conventional::{
     Cells, ConventionalCell, WITHIN, constants, conventional_cell, coordinates, kind,
 };
-use hrpd_project::AddCell;
 use hrpd_project::compare::Trial;
 use hrpd_project::index::{Conventional, Lattice};
+use hrpd_project::{AddCell, ChangeAxes, Command, Snapshot};
 
 use super::Request;
 use super::crystal::{Answer, field};
 use super::desk::{Desk, caption, colored, name};
 use super::index::{lebail, of_cell};
 use crate::cells::{number, parse_optional};
+use crate::session::{Action, Subject};
 
 const OF: &str = "the lattice";
 
@@ -28,6 +29,8 @@ pub struct Conversion {
     lattice: LatticeName,
     within: String,
     answer: Answer<Cells>,
+    /// The question about a phase, and the project that it was answered for.
+    asked: Option<(ConventionalCell, Arc<Snapshot>)>,
     chosen: usize,
     /// Of the new phase.
     phase_name: String,
@@ -41,6 +44,7 @@ impl Default for Conversion {
             lattice: LatticeName::P,
             within: number(WITHIN),
             answer: Answer::default(),
+            asked: None,
             chosen: 0,
             phase_name: "conventional".into(),
         }
@@ -120,6 +124,12 @@ impl Conversion {
         });
     }
 
+    fn ask(&mut self, ui: &Ui, desk: &Desk<'_>, asked: ConventionalCell) {
+        let snapshot = Arc::clone(&desk.view.snapshot);
+        self.asked = (asked.phase.is_some()).then(|| (asked.clone(), Arc::clone(&snapshot)));
+        (self.answer).ask(ui.ctx(), move || conventional_cell(&asked, || Ok(snapshot)));
+    }
+
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -144,11 +154,15 @@ impl Conversion {
             match self.read() {
                 Ok(asked) => {
                     self.chosen = 0;
-                    let snapshot = Arc::clone(&desk.view.snapshot);
-                    (self.answer).ask(ui.ctx(), move || conventional_cell(&asked, || Ok(snapshot)));
+                    self.ask(ui, desk, asked);
                 }
                 Err(reason) => requests.push(Request::Refuse(reason)),
             }
+        }
+        // The axes start from those of the phase, which may have changed since.
+        let old = (self.asked).take_if(|(_, of)| !Arc::ptr_eq(of, &desk.view.snapshot));
+        if let Some((asked, _)) = old {
+            self.ask(ui, desk, asked);
         }
         let Some(cells) = self.answer.ready(ui, colors) else {
             return;
@@ -167,6 +181,9 @@ impl Conversion {
             return;
         };
         ui.add_space(6.0);
+        if let Some(phase) = &cells.phase {
+            turned(ui, desk, phase, self.chosen, own);
+        }
         let patterns = &desk.view.snapshot.experiment.patterns;
         let member = (self.phase.as_ref().map(|[pattern, _]| pattern.clone()))
             .or_else(|| patterns.get(pattern).map(|member| member.name.clone()));
@@ -191,6 +208,34 @@ impl Conversion {
         lengths(ui, &cells.found.reduced);
         matrix(ui, desk, "axes", &rows(&cells.found.axes));
     }
+}
+
+fn turned(ui: &mut Ui, desk: &Desk<'_>, phase: &str, index: usize, own: &Conventional) {
+    ui.horizontal(|ui| {
+        let there = own.axes == [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let ready = desk.view.running().is_none() && !there;
+        let button = ui.add_enabled(ready, Button::new("Move the phase"));
+        let button = button.on_hover_text(
+            "Atoms, displacements, moments, symmetry, ties and restraints go to the new axes in \
+             every pattern, and the calculated pattern stays as it is. No symmetry is added. One \
+             undo takes it back",
+        );
+        if button.clicked() {
+            let change = ChangeAxes {
+                phase: phase.to_owned(),
+                axes: own.axes,
+                origin: [0.0; 3],
+            };
+            let commands = vec![Command::ChangeAxes(Box::new(change))];
+            let base = desk.view.snapshot.revision;
+            (desk.session).send(Action::Change(commands), base, Subject::Window);
+        }
+        let to = match there {
+            true => format!("{phase} has the axes of cell {}", index + 1),
+            false => format!("{phase} with its atoms, to the axes of cell {}", index + 1),
+        };
+        ui.label(colored(to, desk.colors.muted));
+    });
 }
 
 fn table(ui: &mut Ui, desk: &Desk<'_>, all: &[&Conventional], chosen: usize) -> Option<usize> {

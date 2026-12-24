@@ -80,8 +80,15 @@ fn what_the_file_says_of_every_frame_is_read() {
         assert_eq!(said(read(&name, &file, Some(2)).unwrap()), wanted[..1]);
         file.frames.truncate(1);
         file.temperature = Some(vec![293.5]);
-        assert_eq!(said(read(&name, &file, Some(1)).unwrap()), []);
-        assert_eq!(quantities(&place(&name)).unwrap(), []);
+        // Of a file with one frame these are the numbers in lists of one.
+        let energy = match nested {
+            true => "azint1d/instrument/monochromator/energy",
+            false => "instrument/monochromator/energy",
+        };
+        let wanted = [(energy, 12.0), (monitor, 5.0), (temperature, 293.5)];
+        let wanted = wanted.map(|(name, value)| (name.to_owned(), value));
+        assert_eq!(said(read(&name, &file, Some(1)).unwrap()), wanted);
+        assert_eq!(quantities(&place(&name)).unwrap().len(), 3);
     }
 }
 

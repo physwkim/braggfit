@@ -1,3 +1,4 @@
+mod axes;
 mod calculate;
 mod combine;
 mod crystal;
@@ -436,6 +437,8 @@ enum Action {
     /// List the reduced cell and the conventional cells of a lattice that is given by any of its
     /// cells.
     Cell(lattice::Args),
+    /// Put a phase with its atoms, moments and constraints on other axes of the same lattice.
+    Axes(axes::Args),
     /// List space groups or magnetic space groups by a part of the symbol, number, system or type.
     Groups(groups::Find),
     /// Print the operations of a magnetic space group, and the moment that it allows at a point.
@@ -1436,6 +1439,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Propagation(args) => return waves::run(args),
         Action::Combine(args) => combine::run(args)?,
         Action::Cell(args) => lattice::run(args)?,
+        Action::Axes(args) => axes::run(args)?,
         Action::Groups(args) => groups::find(args)?,
         Action::MagneticGroup(args) => groups::magnetic(args)?,
         Action::Reduce(args) => crystal::reduction(args)?,

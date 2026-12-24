@@ -1,9 +1,14 @@
 //! The tables of the space groups and the magnetic space groups.
 
-use hrpd_cli::input::Error;
-use hrpd_cli::print;
+use std::path::PathBuf;
+
+use hrpd_cli::input::{Error, Input};
+use hrpd_cli::{folder, open, print};
 use hrpd_crystal::input::numbers;
+use hrpd_mcp::groups::placed::places;
 use hrpd_mcp::groups::{AskMagneticGroup, FindGroups, System, find_groups, magnetic_group};
+use hrpd_mcp::magnetic::phase;
+use hrpd_project::is_project;
 
 #[derive(clap::Args)]
 pub struct Find {
@@ -41,6 +46,16 @@ pub struct Magnetic {
     /// "x y z" for its site and the moment there
     #[arg(long, value_parser = numbers::<3>, allow_hyphen_values = true)]
     point: Option<[f64; 3]>,
+    /// Input or project: where the group can lie in the axes of a phase of it, with the operations
+    /// for its moments
+    #[arg(long = "in", conflicts_with_all = ["axes", "origin", "point"])]
+    input: Option<PathBuf>,
+    /// Not needed when there is only one
+    #[arg(long, requires = "input")]
+    phase: Option<String>,
+    /// Propagation vector [default: that of the phase, or 0,0,0]
+    #[arg(long, value_parser = crate::direction, allow_hyphen_values = true, requires = "input")]
+    wave: Option<[f64; 3]>,
 }
 
 fn system(text: &str) -> Result<System, String> {
@@ -67,6 +82,15 @@ pub fn find(args: &Find) -> Result<(), Error> {
 }
 
 pub fn magnetic(args: &Magnetic) -> Result<(), Error> {
+    if let Some(input) = &args.input {
+        let project = match is_project(input) {
+            true => open(input)?.1,
+            false => Input::read(input)?.without_data().project(folder(input))?,
+        };
+        let phase = phase(&project.snapshot(), args.phase.as_deref())?;
+        print!("{}", places(&args.group, &phase, args.wave)?.text());
+        return Ok(());
+    }
     let found = magnetic_group(&AskMagneticGroup {
         group: args.group.clone(),
         axes: args.axes.clone(),

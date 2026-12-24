@@ -93,6 +93,29 @@ fn a_magnetic_group_becomes_the_symmetry_of_a_phase() {
     screen.until("the symmetry", |s| !operations(s).is_empty());
     assert_eq!(json!(operations(&screen)), theirs["generators"]);
 
+    // In the axes of the phase, the window and the tool say the same.
+    screen.typed("find of the groups", "65.486");
+    screen.settle();
+    screen.click("Cmm'm'");
+    screen.until("the group", |s| s.sees("BNS 65.486"));
+    screen.click("Places in p");
+    screen.until("the place", |s| s.sees("1 place in p"));
+    screen.settle();
+    screen.picture("groups-places");
+    let asked = json!({ "group": "65.486" });
+    let theirs = client.call("place_magnetic_group", asked).unwrap();
+    let place = &theirs["places"][0];
+    assert_eq!(place["moments"][0]["moment"], "mx, -mx, 0", "{place}");
+    assert!(screen.sees("Ti1: mx, -mx, 0"));
+    screen.click("Use place 1");
+    screen.until("the symmetry", |s| {
+        json!(operations(s)) == place["operations"]
+    });
+    let snapshot = screen.session().view().snapshot.clone();
+    let phase = &snapshot.experiment.patterns[0].setup.phases[0];
+    assert_eq!(json!(phase.magnetic), place["magnetic"]);
+    assert!(!place["magnetic"].is_null());
+
     // An operation that the phase has not is refused, and the phase stays as it was.
     let before = operations(&screen);
     screen.typed("find of the groups", "Pn'ma'");

@@ -366,3 +366,14 @@ fn shortened(
 pub fn colored(text: impl Into<String>, color: Color32) -> RichText {
     RichText::new(text).color(color)
 }
+
+/// A part that is brought into view when it is opened, for one that may lie at the lower end.
+pub fn fold(ui: &mut Ui, header: egui::CollapsingHeader, add: impl FnOnce(&mut Ui)) {
+    let shown = header.show(ui, add);
+    let id = shown.header_response.id;
+    let state = egui::collapsing_header::CollapsingState::load(ui.ctx(), id);
+    let moves = shown.header_response.clicked() || !shown.fully_open();
+    if moves && state.is_some_and(|state| state.is_open()) {
+        shown.header_response.scroll_to_me(Some(egui::Align::Min));
+    }
+}
