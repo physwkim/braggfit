@@ -25,6 +25,10 @@ const EASING: f64 = 10.0;
 const REMEMBERED: usize = 5;
 /// In esd. A longer step that is refused has met a wall and says nothing of the curvature before it.
 const NEAR: f64 = 0.1;
+/// Share of the curvature along a refused step above which one unknown answers for it.
+const ALONE: f64 = 0.5;
+/// Least factor by which the curvature of such an unknown is raised.
+const STIFFER: f64 = 4.0;
 /// Curvature along a step, over that of JᵀJ, beyond which the step is not remembered. It belongs to
 /// some of the unknowns that the step moves, and would hide how far the others have to go.
 const WALL: f64 = 100.0;
@@ -548,6 +552,7 @@ impl Problem<'_> {
         let mut bends: VecDeque<(f64, Bend)> = VecDeque::new();
         // Short steps from the present point.
         let mut refused: VecDeque<(f64, Bend)> = VecDeque::new();
+        let mut stiff = Stiff(vec![0.0; unknowns.len()]);
         let mut shorter = false;
         // χ² where the stationary unknowns were last tried beside their values.
         let mut tried = f64::INFINITY;
@@ -668,7 +673,7 @@ impl Problem<'_> {
                     }
                 })
                 .collect();
-            let bent = quadratic.bent(&measured);
+            let mut bent = quadratic.bent(&measured);
             // Steps taken came from elsewhere: they may put the minimum farther away, not closer.
             let here = quadratic.bent(&measured[..refused.len()]);
             let distance = [&here, &bent]
@@ -678,6 +683,12 @@ impl Problem<'_> {
                 })
                 .into_iter()
                 .fold(0.0, f64::max);
+            let held = order.iter().enumerate();
+            for (a, &i) in held.filter(|(_, i)| stiff.0[**i] > 0.0) {
+                // The steps remembered may tell of the same curvature.
+                let own = &mut bent.matrix[a * order.len() + a];
+                *own = own.max(1.0 + stiff.0[i]);
+            }
             let rounding = ROUNDING * (normal.chi2 * total).sqrt();
             let next = 'next: {
                 // Twice the decrease of the quadratic form to its minimum is, without limits,
@@ -808,18 +819,26 @@ impl Problem<'_> {
             shorter = ratio <= ACCEPTED;
             let moved = trial.iter().zip(&values).map(|(to, from)| to - from);
             let bend = self.bend(&point, &next, moved.collect());
+            let scaled = order.iter().zip(&scale);
+            let normalized = Bend {
+                step: scaled.clone().map(|(&i, s)| bend.step[i] * s).collect(),
+                change: scaled.map(|(&i, s)| bend.change[i] / s).collect(),
+            };
             let bend = (normal.chi2 - decrease, bend);
             let length = dot(&step, &quadratic.times(&step));
             let is_wall = dot(&bend.1.step, &bend.1.change) > WALL * length;
             if shorter {
-                damping.raise();
                 if length <= NEAR * NEAR * unit && !is_wall {
                     refused.push_front(bend);
                     refused.truncate(REMEMBERED);
+                } else if stiff.hold(&order, &normalized) {
+                    continue;
                 }
+                damping.raise();
                 continue;
             }
             refused.clear();
+            stiff.follow(&order, &normalized);
             if !is_wall {
                 bends.push_front(bend);
                 bends.truncate(REMEMBERED);
@@ -829,6 +848,36 @@ impl Problem<'_> {
             iterations += 1;
             normal = self.normal(&point);
             report(iterations, normal.chi2, &values);
+        }
+    }
+}
+
+/// Curvature of single unknowns beyond JᵀJ, over it. A width near 0 or one of a peak lost in the
+/// background has far more than JᵀJ says; if the common damping had to hold it, every other unknown
+/// would creep.
+struct Stiff(Vec<f64>);
+
+impl Stiff {
+    /// After a refused `step`, in normalized unknowns: whether one unknown alone made it too long,
+    /// which is then held by itself.
+    fn hold(&mut self, order: &[usize], step: &Bend) -> bool {
+        let share = |a: usize| step.step[a] * step.change[a];
+        let all: f64 = (0..order.len()).map(|a| share(a).max(0.0)).sum();
+        let one = (0..order.len()).find(|&a| share(a) > ALONE * all);
+        let Some(a) = one.filter(|&a| share(a) > step.step[a].powi(2)) else {
+            return false;
+        };
+        let held = &mut self.0[order[a]];
+        *held = (step.change[a] / step.step[a]).max(STIFFER * (1.0 + *held));
+        true
+    }
+
+    /// After a step that was taken.
+    fn follow(&mut self, order: &[usize], step: &Bend) {
+        for (a, &i) in order.iter().enumerate() {
+            if self.0[i] > 0.0 && step.step[a] != 0.0 {
+                self.0[i] = (step.change[a] / step.step[a]).clamp(0.0, self.0[i]);
+            }
         }
     }
 }
@@ -1643,6 +1692,45 @@ mod tests {
             assert!(fit.values[0].abs() < 1.0e-11 && (fit.values[1] - 2.1).abs() < 1.0e-3);
             //X            assert_eq!((fit.still, fit.active), (vec![0], vec![1]));
         }
+    }
+
+    /// p has 1 + 2 M times the curvature that JᵀJ gives it at 0, and the others go along a bent
+    /// valley, which small steps take long to follow.
+    #[test]
+    fn an_unknown_far_stiffer_than_expected_does_not_hold_up_the_others() {
+        const M: f64 = 60.0;
+        let observed = [0.0, -M, 0.0, 1.0];
+        let problem = Problem {
+            observed: &observed,
+            sigma: &[1.0; 4],
+            relative: false,
+            max_iterations: 200,
+            control: &Control::default(),
+            params: &|_| None,
+        };
+        let unknowns = [3.0, -1.2, 1.0].map(|value| Unknown {
+            value,
+            limits: [f64::NEG_INFINITY, f64::INFINITY],
+            degenerate: false,
+        });
+        let fit = problem.minimize(&unknowns, |x| {
+            let [p, q, r] = [x[0], x[1], x[2]];
+            let column = |values: Vec<f64>| Column { start: 0, values };
+            Ok(Point {
+                y: vec![p + 0.1 * q, p * p, 10.0 * (r - q * q), q],
+                columns: vec![
+                    column(vec![1.0, 2.0 * p, 0.0, 0.0]),
+                    column(vec![0.1, 0.0, -20.0 * q, 1.0]),
+                    column(vec![0.0, 0.0, 10.0, 0.0]),
+                ],
+                detail: (),
+                constraints: Vec::new(),
+                idle: Vec::new(),
+            })
+        });
+        let fit = fit.unwrap();
+        assert_eq!(fit.end, End::Converged);
+        assert!(fit.iterations <= 20, "{}", fit.iterations);
     }
 
     #[test]
