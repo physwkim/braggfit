@@ -39,6 +39,7 @@ pub mod steps;
 mod summary;
 mod tally;
 pub mod units;
+pub mod waves;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -79,6 +80,7 @@ pub use sequence::{
 pub use simulate::{Simulation, Steps};
 pub use summary::{Extreme, NUMBER, RWP, Summary, Summed, Trend};
 pub use tally::Tally;
+pub use waves::Waves;
 
 /// A converged fit that leaves more than this share of the peaks unexplained is a false minimum
 /// or a wrong structure.
@@ -684,6 +686,9 @@ pub enum Command {
     /// Starts a job that leaves the project as it is: it looks for the cell that explains the
     /// peaks of a pattern.
     Index(Box<Index>),
+    /// Starts a job that leaves the project as it is: it looks for the propagation vector of the
+    /// peaks that the phases leave over.
+    Waves(Box<Waves>),
     /// Starts a job that leaves the project as it is: it compares cells and the space groups that
     /// each may have by the whole pattern.
     Compare(Box<Compare>),
@@ -1344,6 +1349,7 @@ impl Project {
             Command::Sequence(sequence) => self.start(caller, job::Task::sequence(sequence)),
             Command::Search(search) => self.start(caller, job::Task::Search(search)),
             Command::Index(index) => self.start(caller, job::Task::Index(index)),
+            Command::Waves(waves) => self.start(caller, job::Task::Waves(waves)),
             Command::Compare(compare) => self.start(caller, job::Task::Compare(compare)),
             Command::Job { id } => Ok(Reply::Job(self.owned().job(id)?.status())),
             Command::Cancel { id } => {
@@ -1464,6 +1470,7 @@ impl Project {
             }
             job::Task::Search(search) => search.check(owned.current())?,
             job::Task::Index(index) => index.check(owned.current())?,
+            job::Task::Waves(waves) => waves.check(owned.current())?,
             job::Task::Compare(compare) => compare.check(owned.current())?,
         }
         if let Some(job) = owned.jobs.last().filter(|job| job.running()) {

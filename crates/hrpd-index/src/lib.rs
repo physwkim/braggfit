@@ -11,6 +11,7 @@ pub mod peaks;
 mod reduce;
 mod solve;
 mod trial;
+pub mod wave;
 pub mod whole;
 
 pub use form::{Lattice, System, inverse};

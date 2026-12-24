@@ -39,6 +39,7 @@ pub mod structure;
 mod tools;
 pub mod valence;
 pub mod view;
+pub mod waves;
 
 pub use create::{Created, create};
 pub use folders::Folders;

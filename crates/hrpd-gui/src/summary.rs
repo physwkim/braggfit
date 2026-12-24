@@ -44,6 +44,7 @@ pub fn progress(job: &JobStatus) -> String {
         Kind::Refinement | Kind::Sequence => "Refining…",
         Kind::Search => "Searching…",
         Kind::Index => "Looking for the cell…",
+        Kind::Waves => "Looking for the propagation vector…",
         Kind::Compare => "Comparing the cells…",
     };
     if !job.runs.is_empty() {

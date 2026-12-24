@@ -1,0 +1,306 @@
+//! The propagation vector of the peaks that the reflections of the phases leave over.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Instant;
+
+use hrpd_engine::{Control, Phase};
+use hrpd_index::form::{System, at, reach};
+use hrpd_index::wave::{Basic, search};
+pub use hrpd_index::wave::{Indexed, Kind, Options, Satellite, Solution, Wave};
+use hrpd_index::{Line, inverse};
+use phasesmith_crystallography::{Rational, SymmetryOperation};
+use serde::{Deserialize, Serialize};
+
+use crate::index::{all_lines, pattern};
+use crate::{ProjectError, Snapshot};
+
+/// What [`crate::Command::Waves`] looks for.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Waves {
+    /// Whose list of peaks it is; the only one if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+    /// Whose cell the satellites are of; the only one if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    /// Every peak in use is a satellite, also where a phase has a reflection.
+    #[serde(default)]
+    pub all: bool,
+    /// How many of the first extra peaks are used.
+    #[serde(default = "usual")]
+    pub lines: usize,
+    #[serde(default)]
+    pub options: Options,
+    /// 0 for all processors.
+    #[serde(default)]
+    pub threads: usize,
+    /// After which the search ends with what it has; 0 for no limit, [`Waves::MINUTES`] if left
+    /// out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<f64>,
+}
+
+fn usual() -> usize {
+    Waves::LINES
+}
+
+impl Default for Waves {
+    fn default() -> Self {
+        Self {
+            pattern: None,
+            phase: None,
+            all: false,
+            lines: Self::LINES,
+            options: Options::default(),
+            threads: 0,
+            minutes: None,
+        }
+    }
+}
+
+/// What a search for the propagation vector found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    pub pattern: String,
+    pub phase: String,
+    /// The best first.
+    pub solutions: Vec<Solution>,
+    /// Places of the peaks that the vectors had to explain.
+    pub extra: Vec<f64>,
+    /// Peaks in use that a phase has a reflection at.
+    pub known: usize,
+    /// The minutes after which the search ended before all was tried.
+    pub ended_after: Option<f64>,
+}
+
+/// A rank that some vector may reach by chance now and then.
+const CHANCE: f64 = 3.0;
+/// A second vector this near to the first in rank may as well be the right one.
+const RIVAL: f64 = 3.0;
+/// A peak within so many widths of a reflection is that reflection.
+const APART: f64 = 0.5;
+
+impl Found {
+    /// What speaks against the best vector.
+    #[must_use]
+    pub fn doubts(&self) -> Vec<String> {
+        let mut doubts = Vec::new();
+        if let Some(minutes) = self.ended_after {
+            doubts.push(format!(
+                "the search ended after {minutes} min, before all was tried: allow more time, or \
+                 only points and lines of the zone"
+            ));
+        }
+        if self.known == 0 {
+            doubts.push(format!(
+                "no peak is at a reflection of a phase: refine the cell of {} first, or the shift \
+                 of the pattern",
+                self.phase
+            ));
+        }
+        let Some(best) = self.solutions.first() else {
+            doubts.push(
+                "no propagation vector explains the extra peaks: allow more of them to be left \
+                 over, higher orders, or two vectors"
+                    .into(),
+            );
+            return doubts;
+        };
+        let free: usize = best.waves.iter().map(|own| own.kind as usize).sum();
+        if best.explained <= free {
+            doubts.push(format!(
+                "{} extra peaks are explained by a vector of {free} free components: more peaks \
+                 are needed than components",
+                best.explained
+            ));
+        } else if best.rank < CHANCE {
+            doubts.push(format!(
+                "the best vector has a rank of {:.1}: below {CHANCE} it may agree by chance",
+                best.rank
+            ));
+        }
+        let rival = self.solutions.get(1);
+        if rival.is_some_and(|own| own.rank > best.rank - RIVAL) {
+            doubts.push("the second vector explains the peaks about as well".into());
+        }
+        if !best.alike.is_empty() {
+            let others: Vec<String> = best.alike.iter().map(written).collect();
+            doubts.push(format!(
+                "the places of the peaks do not tell the best vector from {}: only the \
+                 intensities do",
+                others.join(", ")
+            ));
+        }
+        doubts
+    }
+}
+
+/// (0.5, 0, 0.2873)
+#[must_use]
+pub fn written(k: &[f64; 3]) -> String {
+    let [x, y, z] = k.map(component);
+    format!("({x}, {y}, {z})")
+}
+
+/// To four decimals, without zeros at the end.
+#[must_use]
+pub fn component(x: f64) -> String {
+    let text = format!("{x:.4}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" { "0" } else { text }.to_owned()
+}
+
+/// 1/d² of the reflections of a phase up to `most`.
+fn reflections(phase: &Phase, most: f64) -> Result<Vec<f64>, String> {
+    let long = || {
+        format!(
+            "{}: the cell is too large for the places of the peaks",
+            phase.name
+        )
+    };
+    let own = inverse(phase.cell()).ok_or_else(long)?;
+    let [h, k, l] = reach(own, most).ok_or_else(long)?;
+    let group = phase.space_group();
+    let mut all = Vec::new();
+    for h in -h..=h {
+        for k in -k..=k {
+            for l in 0..=l {
+                let q = at(&System::Triclinic.row([h, k, l]), &own);
+                let seen = group.is_systematically_absent([h, k, l]) != Ok(true);
+                if q > 0.0 && q <= most && seen {
+                    all.push(q);
+                }
+            }
+        }
+    }
+    Ok(all)
+}
+
+struct Sought<'a> {
+    pattern: &'a str,
+    phase: &'a Phase,
+    extra: Vec<Line>,
+    known: usize,
+}
+
+impl Waves {
+    /// Of a search that says nothing about its time.
+    pub const MINUTES: f64 = 5.0;
+    pub const LINES: usize = 24;
+
+    fn sought<'a>(&'a self, snapshot: &'a Snapshot) -> Result<Sought<'a>, String> {
+        let pattern = pattern(self.pattern.as_deref(), snapshot)?;
+        let mut patterns = snapshot.experiment.patterns.iter();
+        let phases = patterns.find(|own| own.name == pattern);
+        let phases = phases.map_or(&[][..], |own| &own.setup.phases);
+        let phase = match (&self.phase, phases) {
+            (Some(name), all) => (all.iter().find(|own| own.name == *name))
+                .ok_or_else(|| format!("{pattern} has no phase {name}"))?,
+            (None, [only]) => only,
+            (None, []) => {
+                return Err("a propagation vector needs a phase with the cell it is of".into());
+            }
+            (None, _) => return Err("say of which phase the extra peaks are".into()),
+        };
+        let lines = all_lines(snapshot, pattern);
+        let peaks = snapshot.peaks(pattern).iter().zip(lines);
+        let used = peaks.filter(|(own, _)| own.used);
+        let used = used.map(|(own, line)| Ok((line?, own.peak.fwhm)));
+        let used: Vec<(Line, f64)> = used.collect::<Result<_, String>>()?;
+        let most = used.iter().map(|(own, _)| own.q).fold(0.0, f64::max) * 1.02;
+        let mut places = Vec::new();
+        for phase in phases {
+            places.extend(reflections(phase, most)?);
+        }
+        let is_known = |(own, fwhm): &(Line, f64)| {
+            let within = own.slope.abs() * own.tolerance.max(APART * fwhm);
+            places.iter().any(|q| (q - own.q).abs() <= within)
+        };
+        let known = used.iter().filter(|own| is_known(own)).count();
+        let extra = used.iter().filter(|own| self.all || !is_known(own));
+        let mut extra: Vec<Line> = extra.map(|(own, _)| *own).collect();
+        extra.sort_by(|a, b| a.q.total_cmp(&b.q));
+        extra.truncate(self.lines);
+        Ok(Sought {
+            pattern,
+            phase,
+            extra,
+            known,
+        })
+    }
+
+    pub(crate) fn check(&self, snapshot: &Snapshot) -> Result<(), ProjectError> {
+        let check = || {
+            self.options.check().map_err(|error| error.to_string())?;
+            if (self.minutes).is_some_and(|own| !(own >= 0.0 && own.is_finite())) {
+                return Err("the minutes are a number from 0, which is no limit".into());
+            }
+            if !(1..=Options::MOST_LINES).contains(&self.lines) {
+                return Err(format!(
+                    "from 1 to {} extra peaks can be used",
+                    Options::MOST_LINES
+                ));
+            }
+            let sought = self.sought(snapshot)?;
+            if sought.extra.is_empty() {
+                return Err(match sought.known {
+                    0 => format!("{} has no peaks in use: find them first", sought.pattern),
+                    known => format!(
+                        "all {known} peaks in use are at reflections of the phases: add the extra \
+                         ones to the list"
+                    ),
+                });
+            }
+            Ok(())
+        };
+        check().map_err(ProjectError::Refused)
+    }
+
+    /// Whether it was cancelled, and what it had found by then.
+    pub(crate) fn run(
+        &self,
+        snapshot: &Snapshot,
+        control: &Control,
+        told: &(dyn Fn(u64) + Sync),
+    ) -> Result<(bool, Arc<Found>), String> {
+        let sought = self.sought(snapshot)?;
+        let group = sought.phase.space_group();
+        let turn = |own: &SymmetryOperation| own.rotation();
+        let still = turn(&SymmetryOperation::identity());
+        let shift = |own: &SymmetryOperation| own.translation().map(Rational::as_f64);
+        let centrings = group.operations().iter().filter(|own| turn(own) == still);
+        let centrings: Vec<_> = centrings.map(shift).filter(|t| *t != [0.0; 3]).collect();
+        let rotations = group.operations().iter().map(turn).collect();
+        let basic = Basic::new(sought.phase.cell(), &centrings, rotations);
+        let threads = match self.threads {
+            0 => std::thread::available_parallelism().map_or(1, usize::from),
+            threads => threads,
+        };
+        let minutes = self.minutes.unwrap_or(Self::MINUTES);
+        let start = Instant::now();
+        let ended = AtomicBool::new(false);
+        let stop = || {
+            let late = minutes > 0.0 && start.elapsed().as_secs_f64() > 60.0 * minutes;
+            if late {
+                ended.store(true, Ordering::Relaxed);
+            }
+            late || control.is_cancelled()
+        };
+        let tried = AtomicU64::new(0);
+        let count = |more| told(tried.fetch_add(more, Ordering::Relaxed) + more);
+        let options = &self.options;
+        let solutions = search(&basic, &sought.extra, options, threads, &count, &stop)
+            .map_err(|error| error.to_string())?;
+        let found = Found {
+            pattern: sought.pattern.to_owned(),
+            phase: sought.phase.name.clone(),
+            solutions,
+            extra: sought.extra.iter().map(|own| own.place).collect(),
+            known: sought.known,
+            ended_after: ended.into_inner().then_some(minutes),
+        };
+        Ok((control.is_cancelled(), Arc::new(found)))
+    }
+}

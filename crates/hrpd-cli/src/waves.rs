@@ -1,0 +1,142 @@
+//! `hrpd propagation`.
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use hrpd_cli::input::Error;
+use hrpd_cli::{open, println};
+use hrpd_mcp::waves::{satellite, special, vectors};
+use hrpd_project::peaks::Search;
+use hrpd_project::waves::{Kind, Options};
+use hrpd_project::{Command as Request, End, Reply, Waves};
+
+use crate::index::named;
+
+#[derive(clap::Args)]
+pub struct Args {
+    /// With the phase whose cell the satellites are of. A saved project with a list of peaks gives
+    /// this list; in any other input the peaks are found first, as by `hrpd peaks`.
+    input: PathBuf,
+    /// Name of the pattern, if there are several.
+    #[arg(long)]
+    pattern: Option<String>,
+    /// Name of the phase, if there are several.
+    #[arg(long)]
+    phase: Option<String>,
+    /// Every peak is a satellite, also where a phase has a reflection: for the difference of a
+    /// cold and a warm pattern.
+    #[arg(long)]
+    all_peaks: bool,
+    /// How many of the first extra peaks are used.
+    #[arg(long, default_value_t = Waves::LINES)]
+    lines: usize,
+    /// The least special vectors that are tried: "point" of the zone, "line", "plane" or
+    /// "general".
+    #[arg(long, default_value = "general", value_parser = named(Kind::ALL, special))]
+    up_to: Kind,
+    /// Only fractions with a denominator up to 8.
+    #[arg(long)]
+    commensurate: bool,
+    /// The highest order of the satellites.
+    #[arg(long, default_value_t = 1)]
+    orders: u8,
+    /// How many of the peaks may belong to something else. A fifth of them without it.
+    #[arg(long)]
+    impurities: Option<usize>,
+    /// Whether two vectors together are tried. Without it, where one alone leaves peaks over.
+    #[arg(long)]
+    two: Option<bool>,
+    /// Number of the solution whose satellites are shown.
+    #[arg(long, default_value_t = 1)]
+    solution: usize,
+    /// Processors to use; 0 for all.
+    #[arg(long, default_value_t = 0)]
+    threads: usize,
+    /// The search ends after so many minutes with what it has; 0 for no limit.
+    #[arg(long, default_value_t = Waves::MINUTES)]
+    minutes: f64,
+}
+
+pub fn run(args: &Args) -> Result<ExitCode, Error> {
+    let project = open(&args.input)?.1;
+    let pattern = hrpd_mcp::view::pattern_name(&project.snapshot(), args.pattern.as_deref())?;
+    if project.snapshot().peaks(&pattern).is_empty() {
+        project.execute(Request::FindPeaks {
+            pattern: pattern.clone(),
+            search: Search::default(),
+        })?;
+        let count = project.snapshot().peaks(&pattern).len();
+        println!("{pattern}: {count} peaks found");
+    }
+    let waves = Waves {
+        pattern: Some(pattern),
+        phase: args.phase.clone(),
+        all: args.all_peaks,
+        lines: args.lines,
+        options: Options {
+            upto: args.up_to,
+            commensurate: args.commensurate,
+            orders: args.orders,
+            impurities: args.impurities,
+            two: args.two,
+        },
+        threads: args.threads,
+        minutes: Some(args.minutes),
+    };
+    let Reply::Started(job) = project.execute(Request::Waves(Box::new(waves)))? else {
+        unreachable!("this request starts a job");
+    };
+    let found = match job.wait().end {
+        Some(End::Waves { found, .. }) => found,
+        Some(End::Failed(reason)) => return Err(reason.into()),
+        _ => unreachable!("the end of a search for a vector"),
+    };
+    println!(
+        "{} peaks at reflections of the phases, {} extra ones for a vector of {}",
+        found.known,
+        found.extra.len(),
+        found.phase
+    );
+    if !found.solutions.is_empty() {
+        println!("  n   rank  peaks  k in a*, b*, c*");
+    }
+    for (index, own) in found.solutions.iter().enumerate() {
+        let forms: Vec<String> = own.waves.iter().map(form).collect();
+        println!(
+            "{:>3} {:>6.1} {:>6}  {}  {}",
+            index + 1,
+            own.rank,
+            format!("{}/{}", own.explained, found.extra.len()),
+            vectors(own),
+            forms.join(" and ")
+        );
+    }
+    for doubt in found.doubts() {
+        println!("NOTE: {doubt}");
+    }
+    if found.solutions.is_empty() {
+        return Ok(ExitCode::from(2));
+    }
+    let own = (args.solution.checked_sub(1)).and_then(|index| found.solutions.get(index));
+    let own = own.ok_or_else(|| format!("there is no solution {}", args.solution))?;
+    println!("== satellites of solution {}", args.solution);
+    println!("       place  satellite         difference");
+    for line in &own.lines {
+        let name = satellite(line, own.waves.len());
+        let difference = line.of.map(|own| format!("{:>10.5}", own.difference));
+        println!(
+            "{:>12.5}  {:<16}  {}",
+            line.place,
+            name.unwrap_or_else(|| "not explained".into()),
+            difference.unwrap_or_default()
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn form(wave: &hrpd_project::waves::Wave) -> String {
+    match wave.kind {
+        Kind::General => "any place in the zone".into(),
+        kind => format!("{} {}", special(kind), wave.form),
+    }
+}

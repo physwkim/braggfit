@@ -32,6 +32,7 @@ pub use crate::result::{
     number, parse_list, parse_value, problems, state,
 };
 use crate::search;
+use crate::waves;
 pub use hrpd_project::axis::{Axis, Places};
 
 pub fn words(error: ProjectError) -> String {
@@ -517,7 +518,7 @@ pub fn of_job(status: &JobStatus) -> Result<Found, String> {
         Some(End::Sequence { .. }) => Err(format!(
             "job {id} is a sequence: say which `file`, or see job_status"
         )),
-        Some(End::Search { .. } | End::Index { .. }) => {
+        Some(End::Search { .. } | End::Index { .. } | End::Waves { .. }) => {
             Err(format!("job {id} is a search: see job_status"))
         }
         Some(End::Compare { .. }) => {
@@ -896,6 +897,7 @@ pub fn progress(status: &JobStatus, first: Option<usize>) -> Value {
         Some(
             End::Search { cancelled, .. }
             | End::Index { cancelled, .. }
+            | End::Waves { cancelled, .. }
             | End::Compare { cancelled, .. },
         ) => (if *cancelled { "cancelled" } else { "done" }, Value::Null),
         Some(End::Sequence { cancelled, table }) => (
@@ -929,6 +931,7 @@ pub fn progress(status: &JobStatus, first: Option<usize>) -> Value {
     match status.kind {
         Kind::Search => search::progress(status, &mut value),
         Kind::Index => cells::progress(status, &mut value),
+        Kind::Waves => waves::progress(status, &mut value),
         Kind::Compare => cells::comparison(status, &mut value),
         Kind::Refinement | Kind::Sequence => {}
     }

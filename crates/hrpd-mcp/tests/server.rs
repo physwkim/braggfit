@@ -338,6 +338,7 @@ fn the_tools_are_those_of_the_design() {
             "plot",
             "point_at",
             "polyhedra",
+            "propagation_vector",
             "redo",
             "reduce_crystal_data",
             "refine",
@@ -5265,6 +5266,9 @@ fn every_command_has_a_tool() {
     });
     asked("index", "index", index);
     let _ = shared.job().unwrap().wait();
+    let vector = json!({ "base_revision": base, "pattern": "first", "all_peaks": true });
+    asked("waves", "propagation_vector", vector);
+    let _ = shared.job().unwrap().wait();
     let given = json!([{ "constants": [5.0, 5.0, 5.0, 90.0, 90.0, 90.0], "system": "cubic", "lattice": "P" }]);
     let compare = json!({ "base_revision": base, "pattern": "first", "cells": given.clone() });
     asked("compare", "compare_cells", compare);
@@ -5485,6 +5489,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         ),
         ("find_peaks", json!({})),
         ("index", json!({})),
+        ("propagation_vector", json!({})),
         ("compare_cells", json!({})),
         ("add_cell", json!({ "name": "added" })),
         (

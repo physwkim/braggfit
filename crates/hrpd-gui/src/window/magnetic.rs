@@ -89,6 +89,12 @@ impl Now {
 }
 
 impl Structures {
+    /// For a phase without a structure, as if the vector had been typed.
+    pub fn offer(&mut self, phase: &str, k: [f64; 3]) {
+        let state = self.phases.entry(phase.to_owned()).or_default();
+        state.k = magnetic::shown(k);
+    }
+
     /// For a phase of a neutron pattern.
     pub fn show(
         &mut self,

@@ -1,0 +1,154 @@
+//! The propagation vector of the peaks that the phases leave over.
+
+#[path = "../../hrpd-index/tests/support/pattern.rs"]
+mod pattern;
+
+use std::sync::Arc;
+
+use hrpd_engine::{Line, Radiation, Sampling, Setup, Weighting};
+use hrpd_io::Pattern;
+use hrpd_project::compare::Trial;
+use hrpd_project::index::{Lattice, System};
+use hrpd_project::peaks::Search;
+use hrpd_project::waves::{Found, Kind as Vector};
+use hrpd_project::{AddCell, Command, End, Kind, Project, Reply, Waves};
+
+const CELL: [f64; 6] = [5.6, 5.6, 7.4, 90.0, 90.0, 90.0];
+const ZERO: f64 = 0.04;
+
+fn satellites(k: [f64; 3]) -> Vec<f64> {
+    let mut places = Vec::new();
+    for n in 0..5 * 5 * 5 {
+        let hkl = [n / 25, n / 5 % 5, n % 5].map(|x| f64::from(x - 2));
+        for sign in [1.0, -1.0] {
+            let own: [f64; 3] = std::array::from_fn(|i| hkl[i] + sign * k[i]);
+            let q = (0..3).map(|i| (own[i] / CELL[i]).powi(2)).sum::<f64>();
+            places.push(2.0 * (0.5 * q.sqrt()).asin().to_degrees() + ZERO);
+        }
+    }
+    places.sort_by(f64::total_cmp);
+    places.dedup_by(|b, a| *b - *a < 1.0e-6);
+    places.retain(|at| *at < 24.0);
+    places
+}
+
+/// With the peaks found and, if wanted, the phase that has the cell.
+fn measured(foreign: &[f64], phase: bool) -> Project {
+    let two_theta: Vec<f64> = (0..8_000).map(|i| 3.0 + 0.005 * f64::from(i)).collect();
+    let setup = Setup {
+        data: Arc::new(Pattern {
+            intensity: pattern::counts(&two_theta, CELL, |_| true, ZERO, foreign),
+            two_theta,
+            sigma: None,
+        }),
+        sampling: Sampling::Point,
+        weighting: Some(Weighting::Sqrt),
+        lines: vec![Line::sharp(1.0)],
+        radiation: Radiation::Neutron,
+        axial: None,
+        radius_mm: None,
+        shape: None,
+        phases: Vec::new(),
+        background_terms: 2,
+        background_parts: Vec::new(),
+        background_filter: None,
+        max_iterations: 5,
+        terms: Vec::new(),
+    };
+    let project = Project::new(setup).unwrap();
+    let find = Command::FindPeaks {
+        pattern: "pattern".into(),
+        search: Search::default(),
+    };
+    project.execute(find).unwrap();
+    if phase {
+        let add = AddCell {
+            name: "magnet".into(),
+            cell: Trial {
+                system: System::Tetragonal,
+                lattice: Lattice::P,
+                cell: CELL,
+                zero: ZERO,
+            },
+            group: None,
+            pattern: None,
+        };
+        project.execute(Command::AddCell(Box::new(add))).unwrap();
+    }
+    project
+}
+
+fn refused(project: &Project, waves: Waves) -> String {
+    let error = project.execute(Command::Waves(Box::new(waves)));
+    error.unwrap_err().to_string()
+}
+
+fn found(project: &Project, waves: Waves) -> Arc<Found> {
+    let Reply::Started(job) = project.execute(Command::Waves(Box::new(waves))).unwrap() else {
+        panic!("a job");
+    };
+    let status = job.wait();
+    assert_eq!(status.kind, Kind::Waves);
+    match status.end {
+        Some(End::Waves {
+            cancelled: false,
+            found,
+        }) => found,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn two_threads() -> Waves {
+    Waves {
+        threads: 2,
+        ..Waves::default()
+    }
+}
+
+#[test]
+fn the_peaks_that_no_phase_explains_give_the_vector() {
+    let k = [0.0, 0.0, 0.2873];
+    let places = satellites(k);
+    let project = measured(&places, true);
+    let before = project.snapshot().revision;
+    let found = found(&project, two_threads());
+    let best = &found.solutions[0];
+    let wave = &best.waves[0];
+    assert_eq!((wave.kind, wave.form.as_str()), (Vector::Line, "(0, 0, u)"));
+    let esd = wave.esd.unwrap()[2];
+    assert!((wave.k[2] - k[2]).abs() < 4.0 * esd && esd < 1.0e-3);
+    assert!(found.known >= 5, "{found:?}");
+    assert!(found.extra.len() >= 8 && found.extra.len() <= places.len());
+    assert_eq!(best.explained, found.extra.len());
+    assert_eq!(found.doubts(), Vec::<String>::new());
+    assert_eq!(project.snapshot().revision, before);
+}
+
+#[test]
+fn what_cannot_be_looked_for_is_refused_with_the_reason() {
+    let places = satellites([0.5, 0.5, 0.0]);
+    let bare = refused(&measured(&places, false), two_threads());
+    assert!(bare.contains("needs a phase"), "{bare}");
+    let project = measured(&[], true);
+    let none = refused(&project, two_threads());
+    assert!(none.contains("at reflections of the phases"), "{none}");
+    let other = Waves {
+        phase: Some("other".into()),
+        ..two_threads()
+    };
+    let other = refused(&project, other);
+    assert!(other.contains("no phase other"), "{other}");
+    let none = Waves {
+        lines: 0,
+        ..two_threads()
+    };
+    assert!(refused(&project, none).contains("from 1 to 64"));
+}
+
+#[test]
+fn a_few_peaks_leave_a_doubt() {
+    let places = satellites([0.137, 0.291, 0.223]);
+    let project = measured(&places[..3], true);
+    let found = found(&project, two_threads());
+    assert!(!found.doubts().is_empty(), "{found:?}");
+}

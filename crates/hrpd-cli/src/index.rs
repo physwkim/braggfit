@@ -76,7 +76,7 @@ pub struct Args {
     name: String,
 }
 
-fn named<T: Copy + Send + Sync + 'static, const N: usize>(
+pub fn named<T: Copy + Send + Sync + 'static, const N: usize>(
     all: [T; N],
     word: fn(T) -> &'static str,
 ) -> impl Fn(&str) -> Result<T, String> + Clone + Send + Sync + 'static {

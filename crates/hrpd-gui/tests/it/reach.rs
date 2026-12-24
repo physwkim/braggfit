@@ -370,6 +370,13 @@ fn every_command_has_a_widget() {
         view.compared().is_some_and(|job| job.end.is_some())
     });
     reached.insert("compare".into());
+    screen.tool("Propagation vector");
+    screen.settle();
+    screen.click("Look for the vector");
+    screen.until("vectors", |s| s.session().view().vectors().is_some());
+    reached.insert("waves".into());
+    screen.tool("Cell from the peaks");
+    screen.settle();
     changes(&mut screen, "cell", |s| {
         s.typed("phase of the cell", "found");
         s.click("Le Bail fit");
