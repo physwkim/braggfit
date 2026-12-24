@@ -296,9 +296,16 @@ mod tests {
 
     #[test]
     fn a_shell_without_a_radius_is_an_atom() {
-        for (case, setup) in cases().into_iter().enumerate() {
+        let cases = cases()
+            .into_iter()
+            .flat_map(|setup| [None, Some(-0.3)].map(|occupancy| (setup.clone(), occupancy)));
+        for (case, (setup, occupancy)) in cases.enumerate() {
             let structure = |setup: &Setup| {
-                let params = initial_parameters(setup).unwrap();
+                let mut params = initial_parameters(setup).unwrap();
+                for atom in ["S1", "O1"] {
+                    let own = &mut params.get_mut(&format!("g/{atom}/occ")).unwrap().value;
+                    *own = occupancy.unwrap_or(*own);
+                }
                 let model = Model::new(setup).unwrap();
                 let model = model.with_reflections(&params).unwrap();
                 let values = model.lattice_values(0, &params).unwrap();

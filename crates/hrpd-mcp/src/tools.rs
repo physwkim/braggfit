@@ -448,8 +448,9 @@ struct Change {
     usual: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     value: Option<f64>,
-    /// true refines the parameter, within `min` and `max` if given; false fixes it. A uiso stops at
-    /// 0 unless its `min` is below 0; one that ends there is not physical, and the result says so.
+    /// true refines the parameter, within `min` and `max` if given; false fixes it. A uiso or
+    /// occ stops at 0 unless its `min` is below 0; one that ends there is not physical, and the
+    /// result says so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     refine: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

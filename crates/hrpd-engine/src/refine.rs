@@ -132,7 +132,7 @@ fn calculated(
     let areas = model.areas(extracted, params)?;
     let result = model.filtered(model.evaluate(params, &Intensities::Extracted(&areas), &[])?);
     let mut warnings = model.structure_warnings();
-    warnings.extend(model.displacement_warnings(params)?);
+    warnings.extend(model.atom_warnings(params)?);
     warnings.extend(model.range_warnings());
     warnings.extend(model.lifted_warnings(params)?);
     warnings.extend(model.left_out(params)?);
@@ -730,12 +730,12 @@ fn refine_with(
     let now = stack.known.resolve(params)?;
     stack.check_wavelengths(&now)?;
     stack.check_cells(&now)?;
-    // A Uiso tied to one that may go below zero goes there with it.
+    // What is tied to one that may go below zero goes there with it.
     let below: Vec<bool> = (free.iter())
         .map(|name| {
             let asked =
                 matches!(params[name].state, State::Free { min: Some(min), .. } if min < 0.0);
-            asked && stack.is_isotropic_displacement(name)
+            asked && stack.may_go_below_zero(name)
         })
         .collect();
     let mut unknowns = Vec::new();
@@ -768,7 +768,7 @@ fn refine_with(
                     let mut by = slopes.iter().zip(&below);
                     !by.any(|(s, below)| *below && *s != 0.0)
                 });
-                if !held && stack.is_isotropic_displacement(name) {
+                if !held && stack.may_go_below_zero(name) {
                     low = f64::NEG_INFINITY;
                 }
                 tied_limits.push((name, [low, high]));
@@ -1044,7 +1044,7 @@ fn refine_with(
         let mut textures = Vec::new();
         if !model.is_extraction() {
             found.extend(model.structure_warnings());
-            found.extend(model.displacement_warnings(&local)?);
+            found.extend(model.atom_warnings(&local)?);
             textures = model.textures(&local)?;
             found.extend(texture_warnings(&textures));
             let quantities = match model.has_peaks() {

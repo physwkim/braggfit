@@ -45,7 +45,7 @@ impl Row {
             });
         }
         let last = self.name.rsplit('/').next();
-        if self.value < 0.0 && matches!(last, Some("uiso" | "u11" | "u22" | "u33")) {
+        if self.value < 0.0 && matches!(last, Some("occ" | "uiso" | "u11" | "u22" | "u33")) {
             remarks.push("below zero, which is not physical".to_owned());
         }
         if !self.correlated.is_empty() {

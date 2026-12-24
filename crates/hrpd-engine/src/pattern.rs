@@ -1528,24 +1528,23 @@ impl<'a> Model<'a> {
             Some(Slot::BackgroundPart(k, i)) => {
                 self.setup.background_parts[k].parameters()[i].limits
             }
-            Some(Slot::UIso(..)) => {
+            Some(Slot::UIso(..) | Slot::Occupancy(..)) => {
                 let asked = match params[name].state {
                     State::Free { min, .. } => min.unwrap_or(0.0),
                     _ => 0.0,
                 };
                 [asked.min(0.0), f64::INFINITY]
             }
-            // PhaseSmith evaluates no negative ones.
-            Some(Slot::Scale(_) | Slot::Occupancy(..) | Slot::Radius(..)) => [0.0, f64::INFINITY],
+            Some(Slot::Scale(_) | Slot::Radius(..)) => [0.0, f64::INFINITY],
             _ => [f64::NEG_INFINITY, f64::INFINITY],
         })
     }
 
-    pub fn is_isotropic_displacement(&self, name: &str) -> bool {
+    pub fn may_go_below_zero(&self, name: &str) -> bool {
         matches!(
             self.entries.get(name),
             Some(Entry {
-                slot: Slot::UIso(..),
+                slot: Slot::UIso(..) | Slot::Occupancy(..),
                 ..
             })
         )
@@ -2751,8 +2750,8 @@ impl<'a> Model<'a> {
             .collect()
     }
 
-    /// Atoms whose displacement no real atom has.
-    pub fn displacement_warnings(&self, params: &Params) -> Result<Vec<String>, EngineError> {
+    /// Atoms whose displacement or occupancy no real atom has.
+    pub fn atom_warnings(&self, params: &Params) -> Result<Vec<String>, EngineError> {
         let mut warnings = Vec::new();
         for (p, phase) in self.setup.phases.iter().enumerate() {
             if self.phases[p].extracted {
@@ -2769,6 +2768,15 @@ impl<'a> Model<'a> {
                 }
                 None => vec![Vec::new(); mean.len()],
             };
+            let occupancy = self.site_values(p, params, "occ")?;
+            for (site, value) in phase.atoms().iter().zip(occupancy) {
+                if value < -1.0e-9 {
+                    warnings.push(format!(
+                        "{}/{}: the occupancy is {value:.5}, and one below zero is not physical",
+                        phase.name, site.site_id
+                    ));
+                }
+            }
             for ((site, mean), along) in phase.atoms().iter().zip(mean).zip(along) {
                 let least = |displacement: &Displacement| match *displacement {
                     Displacement::Isotropic(u) => u,
@@ -3067,6 +3075,20 @@ impl<'a> Model<'a> {
                 }
             }
         }
+        // It takes no negative occupancy either: the scattering factor has the sign instead.
+        let negative: Vec<usize> = (0..sites).filter(|&site| occupancy[site] < 0.0).collect();
+        for &site in &negative {
+            for of in [
+                &mut scattering.real,
+                &mut scattering.imag,
+                &mut scattering.d_real_d_s,
+                &mut scattering.d_imag_d_s,
+            ] {
+                let own = of.iter_mut().skip(site).step_by(sites);
+                own.for_each(|value| *value = -*value);
+            }
+        }
+        let filling: Vec<f64> = occupancy.iter().map(|value| value.abs()).collect();
         let unit = displacement::unit(&geometry);
         let tensors: Vec<[f64; 6]> = (displacements.iter().zip(&lifts))
             .map(|(u, lift)| match u {
@@ -3096,7 +3118,7 @@ impl<'a> Model<'a> {
                 hkl: &phase.hkl,
                 multiplicity: &phase.multiplicity[..d.len()],
                 fractional_xyz: &xyz,
-                occupancy: &occupancy,
+                occupancy: &filling,
                 u_iso_angstrom2: &isotropic,
                 anisotropic_mask: &mask,
                 u_aniso_cif_angstrom2: &tensors,
@@ -3113,6 +3135,18 @@ impl<'a> Model<'a> {
             None,
         )
         .map_err(upstream)?;
+        let layout = P1ParameterLayout { site_count: sites };
+        for &site in &negative {
+            let from = layout.occupancy(site) * d.len();
+            for of in [
+                &mut result.d_intensity,
+                &mut result.d_f_real,
+                &mut result.d_f_imag,
+            ] {
+                let own = of[from..].iter_mut().take(d.len());
+                own.for_each(|slope| *slope = -*slope);
+            }
+        }
         // |F + P|² = |F|² + 2 Re(F P*) + |P|².
         let partial = phase.partial.iter().enumerate();
         for (r, &[a, b]) in partial.filter(|(_, own)| **own != [0.0; 2]) {
@@ -6371,7 +6405,7 @@ mod tests {
             own.displacement[0].sine[0] = sine;
             let params = initial_parameters(&setup).unwrap();
             let model = Model::new(&setup).unwrap();
-            model.displacement_warnings(&params).unwrap().join("; ")
+            model.atom_warnings(&params).unwrap().join("; ")
         };
         assert_eq!(warned(-0.002), "");
         let warning = warned(-0.03);

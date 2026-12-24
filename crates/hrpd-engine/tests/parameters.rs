@@ -382,12 +382,48 @@ fn a_displacement_goes_below_zero_where_the_user_allows_it() {
             .contains("starts at -0.002, below the lower limit 0 of the model"),
         "{error}"
     );
-    // No other quantity follows.
-    let occupancy = [("g/S1/occ", 0.5, bounds(-1.0, 2.0))];
-    let refused = calculate(&setup, &start(&truth, &[("g/S1/occ", -0.1, FREE)]));
-    assert!(refused.is_err());
-    let outcome = fit(&setup, &start(&truth, &occupancy));
-    assert!(result(&outcome, "g/S1/occ").value > 0.0);
+    // No scale follows.
+    let scale = start(&truth, &[("g/scale", -0.01, bounds(-1.0, 1.0))]);
+    let error = rietveld(&setup, &scale, &Control::default()).unwrap_err();
+    assert!(error.to_string().contains("starts at -0.01"), "{error}");
+}
+
+#[test]
+fn an_occupancy_goes_below_zero_where_the_user_allows_it() {
+    let (mut setup, mut truth) = exact();
+    truth.get_mut("g/S1/occ").unwrap().value = -0.2;
+    let made = calculate(&setup, &truth).unwrap();
+    Arc::make_mut(&mut setup.data).intensity = made.calculated;
+    let told = |warnings: &[String]| {
+        let text = "g/S1: the occupancy is -0.20000, and one below zero is not physical";
+        warnings.iter().any(|warning| warning == text)
+    };
+    assert!(told(&made.warnings), "{:?}", made.warnings);
+
+    let from = |value, state| {
+        start(
+            &truth,
+            &[("g/scale", 0.0101, FREE), ("g/S1/occ", value, state)],
+        )
+    };
+    let outcome = fit(&setup, &from(0.1, FREE));
+    let own = result(&outcome, "g/S1/occ");
+    assert!(own.at_bound && (0.0..1.0e-9).contains(&own.value));
+    assert!(!told(&outcome.warnings));
+    for value in [0.1, -0.1] {
+        let outcome = fit(&setup, &from(value, bounds(-1.0, 1.0)));
+        for name in ["g/scale", "g/S1/occ"] {
+            let found = result(&outcome, name);
+            let off = found.value - truth[name].value;
+            assert!(off.abs() < 0.01 * found.esd.unwrap(), "{name} {off}");
+        }
+        assert!(told(&outcome.warnings), "{:?}", outcome.warnings);
+    }
+    let fixed = fit(&setup, &from(-0.2, State::Fixed));
+    assert!(told(&fixed.warnings), "{:?}", fixed.warnings);
+    let error = rietveld(&setup, &from(-0.1, FREE), &Control::default()).unwrap_err();
+    let told = "g/S1/occ starts at -0.1, below the lower limit 0 of the model";
+    assert!(error.to_string().contains(told), "{error}");
 }
 
 /// Boron of LaB6 sits at (x, ½, ½) of a cubic cell: x moves, the others are not parameters.

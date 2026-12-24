@@ -97,12 +97,12 @@ pub static REFINE: About = about(
 );
 pub static LIMITS: About = about(
     "0 to 1, from 0 or to 1 limits the refined value.\n\
-     A uiso stops at 0 unless it has a limit below it, as in from -0.02.\n\
+     A uiso or occ stops at 0 unless it has a limit below it, as in from -0.02.\n\
      = 2 * {LaB6/a} + 1 ties it to other parameters; FullProf does so with one codeword for \
      several parameters, GSAS-II with a constraint.\n\
      Nothing takes the limits or the formula away.",
     "0 to 1, from 0, to 1처럼 쓰면 정련 값의 범위를 제한합니다.\n\
-     uiso는 from -0.02처럼 더 낮은 한계를 주지 않으면 0에서 멈춥니다.\n\
+     uiso와 occ는 from -0.02처럼 더 낮은 한계를 주지 않으면 0에서 멈춥니다.\n\
      = 2 * {LaB6/a} + 1처럼 쓰면 다른 파라미터에 묶입니다. FullProf에서 여러 파라미터에 같은 \
      codeword를 주는 것, GSAS-II의 constraint에 해당합니다.\n\
      비워 두면 한계나 식이 없어집니다.",
