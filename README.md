@@ -145,6 +145,10 @@ lowest of them near 8 keV: for Ce at 1.5405 Å it lies 0.18 below ours, and the 
 
 The X-ray form factor is that of the ion a CIF names (`Pb2+`, `O2-`). An ion that is not in the table counts as the
 neutral atom, with a warning. Neutrons see the nucleus alone. A CIF without atoms serves `hrpd lebail` only.
+An atom of a CIF that cannot be read (an occupancy below zero, a coordinate that is no number, no label) is refused with
+its values; none is left out. A displacement below zero is kept as it stands and named; refine it from zero or with a lower
+limit of its own. What else the reader takes otherwise than it is written is said when the phase is added and with every result.
+
 Wherever a CIF starts a phase, a structure file of SHELX (`.ins`, `.res`) does too: cell, `LATT`/`SYMM`, elements and atoms
 are taken over, with `DFIX`, `DANG` and `SUMP` as restraints and `EXYZ`, `EADP`, free variables, riding hydrogen atoms and
 U as a multiple of another atom's as ties. A note names every other instruction. An entry for all of `phase/*/x` leaves

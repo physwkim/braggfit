@@ -82,3 +82,30 @@ fn an_input_keeps_the_ties_and_restraints_of_its_shelx_file() {
         "{notes:?}"
     );
 }
+
+#[test]
+fn an_input_tells_of_a_displacement_below_zero_in_its_structure_file() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("below-zero");
+    std::fs::create_dir_all(&folder).unwrap();
+    let points = (0..50).map(|i| format!("{:.1} 5\n", 10.0 + f64::from(i)));
+    std::fs::write(folder.join("data.xy"), points.collect::<String>()).unwrap();
+    let cif = "data_a\n_cell_length_a 4\n_cell_length_b 5\n_cell_length_c 6\n\
+               _cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n\
+               _symmetry_space_group_name_H-M 'P 1'\nloop_\n_atom_site_label\n\
+               _atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n\
+               _atom_site_U_iso_or_equiv\nO1 0 0 0 0.01\nO2 0.5 0 0 -0.002\n";
+    std::fs::write(folder.join("a.cif"), cif).unwrap();
+    let text = "[data]\nfile = \"data.xy\"\nsampling = \"point\"\nweighting = \"sqrt\"\n\
+                [instrument]\nwavelength = 1.2\npolarization = 0.5\n[model]\nbackground_terms = 2\n\
+                [[phase]]\nname = \"g\"\ncif = \"a.cif\"\n";
+    std::fs::write(folder.join("a.toml"), text).unwrap();
+    let input = Input::read(&folder.join("a.toml")).unwrap();
+    let project = input.project(&folder).unwrap();
+    assert_eq!(project.snapshot().params["g/O2/uiso"].value, -0.002);
+    let notes = input.notes(&folder, &project);
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.contains("O2 has a displacement below zero"))
+    );
+}

@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 mod azint;
+pub mod cif;
 mod crystal;
 mod instprm;
 mod intensities;

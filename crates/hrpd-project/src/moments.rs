@@ -12,7 +12,7 @@ use hrpd_engine::{
 use hrpd_io::Pattern;
 use hrpd_magnetic::Operation;
 use phasesmith_crystallography::xray_species_metadata;
-use phasesmith_io::{CifReadLimits, CifStructure, parse_cif_text};
+use phasesmith_io::CifStructure;
 use serde::Deserialize;
 
 use crate::magnetic::{Moment, constant, moments, site, size};
@@ -421,7 +421,7 @@ struct Ion {
 
 /// What the CIF of a phase says, before the parameters moved anything.
 pub fn read_cif(phase: &Phase) -> Result<CifStructure, String> {
-    parse_cif_text(phase.cif(), None, false, CifReadLimits::default())
+    hrpd_engine::read_cif(phase.cif())
         .map(|read| read.structure)
         .map_err(|error| error.to_string())
 }

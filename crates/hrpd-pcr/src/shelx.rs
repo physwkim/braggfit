@@ -71,11 +71,12 @@ pub fn structure(name: &str, path: &Path) -> Result<Structure, EngineError> {
         .map(|own| ending.eq_ignore_ascii_case(own))
         .contains(&true)
     {
+        let phase = Phase::from_cif(name, path)?;
         return Ok(Structure {
-            phase: Phase::from_cif(name, path)?,
+            notes: phase.cif_notes().to_vec(),
+            phase,
             ties: Vec::new(),
             restraints: Vec::new(),
-            notes: Vec::new(),
         });
     }
     let refuse = |error: String| EngineError::Unsupported(format!("{}: {error}", path.display()));
@@ -106,6 +107,7 @@ fn read(name: &str, text: &str) -> Result<Structure, Refusal> {
     links.constraints(all);
     links.restraints(all)?;
     let mut notes = links.notes;
+    notes.extend_from_slice(phase.cif_notes());
     notes.extend(left(&listed));
     let ties = links.ties.into_iter();
     let ties = ties.map(|(name, to)| Ok((name, to.formula()?)));

@@ -5,6 +5,7 @@ mod anomalous;
 mod axial;
 mod background;
 mod bragg;
+mod cif;
 mod density;
 mod displacement;
 mod energy;
@@ -64,6 +65,7 @@ pub use background::{
 pub use bragg::{
     Observed, PhaseFit, Reflection, density, effective_reflections, observed_intensities,
 };
+pub use cif::{CifRead, read_cif};
 pub use density::{
     Multipole, OrbitalCoefficient, OrbitalRadial, Orbitals, SOrbital, SlaterDensity,
     SlaterMultipole,

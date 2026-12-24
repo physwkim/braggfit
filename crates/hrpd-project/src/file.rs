@@ -350,10 +350,8 @@ fn load_member(
     let mut phases = Vec::new();
     for own in saved.phases {
         let text = Arc::clone(at(cifs, own.cif, "CIF")?);
-        let phase = Phase::from_cif_text(&own.name, text);
+        let phase = Phase::reopen(&own.name, text, own.cell, &own.sites);
         let mut phase = phase.map_err(|error| error.to_string())?;
-        let restored = phase.restore(own.cell, &own.sites);
-        restored.map_err(|error| error.to_string())?;
         let symmetry = phase.set_symmetry(&own.symmetry);
         symmetry.map_err(|error| error.to_string())?;
         phase.anomalous = own.anomalous;

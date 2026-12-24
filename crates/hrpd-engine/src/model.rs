@@ -6,13 +6,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use hrpd_io::Pattern;
 use phasesmith_crystallography::UnitCell;
 use phasesmith_io::{
-    CifAnisotropicDisplacement, CifAtomSite, CifReadLimits, CifStructure, DisplacementConvention,
-    parse_cif_text,
+    CifAnisotropicDisplacement, CifAtomSite, CifStructure, DisplacementConvention,
 };
 use phasesmith_workflows::CancellationToken;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::cif::{read_cif, without_lost};
 use crate::displacement;
 use crate::extraction::Extraction;
 use crate::form_factors::FormFactor;
@@ -23,7 +23,6 @@ use crate::restraints::{Covariance, Restrained};
 use crate::shell::Cloud;
 use crate::{
     Anomalous, Background, Distribution, EngineError, Formula, Listing, PeakShape, RFactors, Term,
-    upstream,
 };
 
 /// Å² of an atom whose CIF gives none.
@@ -35,6 +34,8 @@ pub struct Phase {
     /// What `structure` was read from, before a refinement moved it.
     cif: Arc<str>,
     pub(crate) structure: CifStructure,
+    /// What had to be said of the CIF when it was read.
+    pub(crate) read: Vec<String>,
     /// What the space group was generated from in place of that of the CIF, or nothing.
     pub(crate) symmetry: Vec<String>,
     pub anomalous: Anomalous,
@@ -74,6 +75,7 @@ impl Phase {
             name,
             cif,
             structure: _,
+            read: _,
             symmetry,
             anomalous,
             form_factors,
@@ -113,6 +115,12 @@ impl Phase {
         )
     }
 
+    /// What the reader of the CIF took otherwise than it is written, or left out.
+    #[must_use]
+    pub fn cif_notes(&self) -> &[String] {
+        &self.read
+    }
+
     pub fn from_cif(name: &str, path: &Path) -> Result<Self, EngineError> {
         let text = std::fs::read_to_string(path)
             .map_err(|error| EngineError::Unsupported(format!("{}: {error}", path.display())))?;
@@ -125,8 +133,7 @@ impl Phase {
                 "invalid phase name {name:?}"
             )));
         }
-        let mut read =
-            parse_cif_text(&cif, None, false, CifReadLimits::default()).map_err(upstream)?;
+        let mut read = read_cif(&cif)?;
         let cell = read.structure.cell;
         for site in &mut read.structure.sites {
             if let (None, Some(tensor)) = (site.u_iso_angstrom2, &site.anisotropic_displacement) {
@@ -138,6 +145,7 @@ impl Phase {
             name: name.to_owned(),
             cif,
             structure: read.structure,
+            read: read.notes,
             symmetry: Vec::new(),
             anomalous: Anomalous::default(),
             form_factors: BTreeMap::new(),
@@ -215,6 +223,25 @@ impl Phase {
     #[must_use]
     pub fn cif(&self) -> &Arc<str> {
         &self.cif
+    }
+
+    /// From a saved project: its CIF and what [`Self::cell`] and [`Self::sites`] gave. A version that
+    /// lost atoms may have written it; they stay out, and [`Self::cif_notes`] names them.
+    pub fn reopen(
+        name: &str,
+        cif: Arc<str>,
+        cell: [f64; 6],
+        sites: &[Site],
+    ) -> Result<Self, EngineError> {
+        let read = |cif| {
+            let mut phase = Self::from_cif_text(name, cif)?;
+            phase.restore(cell, sites)?;
+            Ok(phase)
+        };
+        read(Arc::clone(&cif)).or_else(|error| match without_lost(&cif) {
+            Some(cif) => read(cif.into()),
+            None => Err(error),
+        })
     }
 
     /// Puts back what [`Self::cell`] and [`Self::sites`] gave.

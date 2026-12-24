@@ -5,6 +5,7 @@ use std::path::Path;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::cif::{Table, Word, name, tables, with_esd, words};
 use crate::intensities::{Kind, fail, fields, numbers, rows, split, squared};
 use crate::{Intensities, IntensityFormat, PatternError};
 
@@ -286,67 +287,10 @@ fn sxd(text: &str) -> Result<CrystalData, PatternError> {
     })
 }
 
-/// The words of a CIF; whether one stood in quotes or between semicolons goes with it.
-fn words(text: &str) -> Vec<(bool, &str)> {
-    let mut found = Vec::new();
-    let mut rest = text;
-    let mut starts_line = true;
-    loop {
-        let trimmed = rest.trim_start_matches(|c: char| c.is_whitespace() && c != '\n');
-        let Some(first) = trimmed.chars().next() else {
-            return found;
-        };
-        let at_start = starts_line && trimmed.len() == rest.len();
-        starts_line = false;
-        match first {
-            '\n' => {
-                rest = &trimmed[1..];
-                starts_line = true;
-            }
-            '#' => rest = trimmed.find('\n').map_or("", |end| &trimmed[end..]),
-            ';' if at_start => {
-                let end = trimmed.find("\n;").unwrap_or(trimmed.len());
-                found.push((true, &trimmed[1..end]));
-                rest = trimmed.get(end + 2..).unwrap_or("");
-            }
-            '\'' | '"' => {
-                let inner = &trimmed[1..];
-                let closes = |&(at, _): &(usize, &str)| {
-                    let next = inner[at + 1..].chars().next();
-                    next.is_none_or(char::is_whitespace)
-                };
-                let end = inner.match_indices(first).find(closes);
-                let end = end.map_or(inner.len(), |(at, _)| at);
-                found.push((true, &inner[..end]));
-                rest = inner.get(end + 1..).unwrap_or("");
-            }
-            _ => {
-                let end = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
-                found.push((false, &trimmed[..end]));
-                rest = &trimmed[end..];
-            }
-        }
-    }
-}
-
-/// A number and, in brackets, its uncertainty.
-fn with_esd(word: &str) -> Option<[f64; 2]> {
-    let Some((value, esd)) = word.split_once('(') else {
-        return Some([word.parse().ok()?, 0.0]);
-    };
-    let digits = value.split_once('.').map_or(0, |(_, part)| part.len());
-    let esd: f64 = esd.strip_suffix(')')?.parse().ok()?;
-    Some([value.parse().ok()?, esd / 10f64.powi(digits as i32)])
-}
-
 /// The unmerged list that SHELXL puts into a CIF, or else the first loop of reflections with
 /// measured values.
 fn cif(text: &str) -> Result<CrystalData, PatternError> {
     let words = words(text);
-    let name = |word: &(bool, &str)| {
-        let is_name = !word.0 && word.1.starts_with('_');
-        is_name.then(|| word.1.to_ascii_lowercase().replace('.', "_"))
-    };
     let item = |wanted: &str| {
         let at = (words.iter()).position(|word| name(word).as_deref() == Some(wanted))?;
         words.get(at + 1).copied()
@@ -368,7 +312,7 @@ fn cif(text: &str) -> Result<CrystalData, PatternError> {
             Intensities::parse(list, IntensityFormat::Hklf4).and_then(from_list)?
         }
         _ => CrystalData {
-            measured: reflections(&words, name)?,
+            measured: reflections(&words)?,
             ..CrystalData::default()
         },
     };
@@ -378,10 +322,7 @@ fn cif(text: &str) -> Result<CrystalData, PatternError> {
     Ok(found)
 }
 
-fn reflections(
-    words: &[(bool, &str)],
-    name: impl Fn(&(bool, &str)) -> Option<String>,
-) -> Result<Vec<Measured>, PatternError> {
+fn reflections(words: &[Word]) -> Result<Vec<Measured>, PatternError> {
     const VALUES: [(&str, &str, bool); 5] = [
         (
             "_diffrn_refln_intensity_net",
@@ -393,24 +334,8 @@ fn reflections(
         ("_refln_f_meas", "_refln_f_", true),
         ("_refln_f_meas_au", "_refln_f_", true),
     ];
-    let is_loop = |word: &(bool, &str)| !word.0 && word.1.eq_ignore_ascii_case("loop_");
-    let mut at = 0;
-    while let Some(next) = words[at..].iter().position(is_loop) {
-        at += next + 1;
-        let names: Vec<String> = words[at..].iter().map_while(&name).collect();
-        at += names.len();
+    for Table { names, body, .. } in tables(words) {
         let place = |wanted: &str| names.iter().position(|own| own == wanted);
-        let ends = |word: &(bool, &str)| {
-            let start = word.1.get(..5).unwrap_or_default();
-            name(word).is_some()
-                || is_loop(word)
-                || !word.0
-                    && ["data_", "save_"]
-                        .iter()
-                        .any(|own| start.eq_ignore_ascii_case(own))
-        };
-        let length = words[at..].iter().position(ends);
-        let body = &words[at..length.map_or(words.len(), |length| at + length)];
         let index = |prefix: &str| {
             let [h, k, l] = ["h", "k", "l"].map(|one| place(&format!("{prefix}_index_{one}")));
             Some([h?, k?, l?])
