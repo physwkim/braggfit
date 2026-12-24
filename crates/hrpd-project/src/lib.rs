@@ -51,8 +51,8 @@ use hrpd_engine::{
     Extracted, Extraction, FormFactor, Found, Fraction, IntensityList, Landscape, Line, ListFile,
     Listing, Magnetic, Measured, Member, Modulated, Outcome, Param, Params, PeakShape, Phase,
     Polyhedra, Probe, RFactors, Radiation, Restrained, Restraint, Sampling, ScatteringLength,
-    Setup, Soft, State, Status, Synthesis, TermSpec, Texture, TimeOfFlight, Valences, Value,
-    Weighting,
+    Setup, Soft, Stacked, State, Status, Synthesis, TermSpec, Texture, TimeOfFlight, Valences,
+    Value, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern, PatternError};
 use serde::{Deserialize, Serialize};
@@ -516,6 +516,12 @@ pub enum Command {
     SetShells {
         phase: String,
         shells: BTreeMap<String, Cloud>,
+    },
+    /// The layers of a phase and how they follow each other with faults, in every pattern that has
+    /// the phase, or none: a perfect crystal. Its parameters start with the numbers given.
+    SetFaults {
+        phase: String,
+        faults: Option<Stacked>,
     },
     /// The magnetic structure of a phase in every neutron pattern that has the phase, or none. The
     /// moments and k of one that is not as it was start with its own numbers.
@@ -1200,6 +1206,7 @@ impl Project {
             | Command::SetFormFactors { .. }
             | Command::SetScatteringLengths { .. }
             | Command::SetShells { .. }
+            | Command::SetFaults { .. }
             | Command::SetMagnetic { .. }
             | Command::SetModulated { .. }
             | Command::SetAnomalous { .. }
@@ -1923,6 +1930,9 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             let common = Arc::clone(&next.experiment);
             renew(&mut next, current, &common)?;
         }
+        Command::SetFaults { phase, faults } => {
+            set_faults(&mut next, current, phase, faults.as_ref())?;
+        }
         Command::SetShells { phase, shells } => set_shells(&mut next, current, phase, shells)?,
         Command::SetScatteringLengths {
             pattern,
@@ -2422,6 +2432,34 @@ fn set_modulated(
     if modulated.is_some() {
         keep_states(next, current);
     }
+    Ok(())
+}
+
+fn set_faults(
+    next: &mut Snapshot,
+    current: &Snapshot,
+    name: &str,
+    faults: Option<&Stacked>,
+) -> Result<(), EngineError> {
+    let mut known = false;
+    for member in &mut Arc::make_mut(&mut next.experiment).patterns {
+        if let Ok(phase) = phase_mut(&mut member.setup, name) {
+            known = true;
+            phase.faults = None;
+        }
+    }
+    if !known {
+        let reason = format!("no phase is named {name}");
+        return Err(EngineError::Unsupported(reason));
+    }
+    let common = Arc::clone(&next.experiment);
+    for member in &mut Arc::make_mut(&mut next.experiment).patterns {
+        if let Ok(phase) = phase_mut(&mut member.setup, name) {
+            phase.faults = faults.cloned();
+        }
+    }
+    renew(next, current, &common)?;
+    keep_states(next, current);
     Ok(())
 }
 

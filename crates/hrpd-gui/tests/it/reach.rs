@@ -436,6 +436,21 @@ fn every_command_has_a_widget() {
     enters(&mut screen, PARTICLES, "g: 28");
     enters(&mut screen, PARTICLES, "");
     chooses(&mut screen, "radiation first: radiation", "neutrons");
+    enters(&mut screen, "symmetry instead g: symmetry", "x,y,z");
+    changes(&mut screen, "layers", |s| {
+        s.reach("Layers with faults of g");
+        s.click("Layers with faults of g");
+    });
+    let shown = "transitions 1 probability g: faults 1/stack_of_layers/transitions/1/probability";
+    enters(&mut screen, shown, "0.1");
+    let now = std::sync::Arc::clone(&screen.session().view().snapshot);
+    assert_eq!(now.params["g/stacking_2_probability"].value, 0.1);
+    screen.picture("faults");
+    changes(&mut screen, "perfect crystal", |s| {
+        s.reach("Remove stack of layers");
+        s.click("Remove stack of layers");
+    });
+    enters(&mut screen, "symmetry instead g: symmetry", "");
     enters(&mut screen, LENGTH, "O1: 5 - 2i");
     modulated(&mut screen);
     magnetic(&mut screen);

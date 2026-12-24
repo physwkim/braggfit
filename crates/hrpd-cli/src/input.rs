@@ -16,9 +16,9 @@ use hrpd_engine::{
     PhaseLineWidths, PhaseShift, Pitschke, Plate, Points, PoleDensity, PoleShare, Poles,
     PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize,
     ScatteringLength, Setup, Single, Size, SizeShape, SmallestMagneticSpacing, SmallestSpacing,
-    SpecimenShape, SpectrumCurve, Spherical, SphericalAxes, State, Strain, StrainComponent, Term,
-    TermSpec, TextureAxis, TextureMixture, TimeOfFlight, Tls, Transmission, Turbostratic,
-    VariableSlit, Wavelength, Weighting,
+    SpecimenShape, SpectrumCurve, Spherical, SphericalAxes, Stacked, State, Strain,
+    StrainComponent, Term, TermSpec, TextureAxis, TextureMixture, TimeOfFlight, Tls, Transmission,
+    Turbostratic, VariableSlit, Wavelength, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_pcr::Structure;
@@ -1083,6 +1083,10 @@ struct PhaseFile {
     /// Atoms spread over a sphere (Å) about their site, with harmonics up to `order`:
     /// `{ C1 = { radius = 3.55, order = 10 } }`.
     shells: Option<BTreeMap<String, Cloud>>,
+    /// The layers of the phase and how they follow each other with faults:
+    /// `{ layers = [{ name = "A", atoms = ["C1"] }], transitions = [{ from = "A", to = "A",
+    /// shift = [0, 0, 1] }, …], count = { mean = 40 } }`.
+    faults: Option<Stacked>,
     /// For neutrons: coherent scattering lengths (fm) by atom, `{ Li1 = -2.22 }` or for an
     /// absorber `{ Gd1 = [6.5, -13.82] }` with its imaginary part, in place of
     /// those of the built-in table.
@@ -1938,6 +1942,7 @@ impl Input {
                 }
             }
             phase.shells = entry.shells.clone().unwrap_or_default();
+            phase.faults.clone_from(&entry.faults);
             // X-rays have no lines of a magnetic structure that neutrons share the phase with.
             let without = entry.magnetic.is_some() && phase.magnetic.is_none();
             if has_lines && entry.satellite_widths && !without {
@@ -2724,6 +2729,13 @@ mod tests {
                 1
             );
         }
+        let stack = "symmetry = [\"x,y,z\"]\nfaults = { layers = [{ name = \"A\", atoms = [\"Pb1\", \"S1\", \"O1\"] }], \
+                     transitions = [{ from = \"A\", to = \"A\", shift = [0, 0, 1] }, \
+                     { from = \"A\", to = \"A\", probability = 0.1, shift = [0, 0.5, 1] }], \
+                     count = { mean = 40 } }";
+        let given = project(neutron, stack).unwrap().snapshot();
+        assert_eq!(given.params["g/stacking_2_probability"].value, 0.1);
+        assert_eq!(given.params["g/layers"].value, 40.0);
         for (instrument, phase, message) in [
             ("", "", "an X-ray instrument needs a polarization"),
             (

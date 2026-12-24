@@ -171,12 +171,15 @@ pub fn makes_parameters_anew(command: &Command) -> bool {
         } | Command::SetModulated {
             modulated: Some(_),
             ..
+        } | Command::SetFaults {
+            faults: Some(_),
+            ..
         }
     )
 }
 
-/// What a snapshot holds, without its parameters. Only a magnetic or modulated structure has its
-/// numbers in it, as set_model takes them.
+/// What a snapshot holds, without its parameters. Only a magnetic or modulated structure and the
+/// faults of a stack have their numbers in it, as set_model takes them.
 pub fn model(snapshot: &Snapshot) -> Value {
     /// What a pattern of times of flight or energies does not have or use.
     const OF_ANGLES: [&str; 4] = ["lines", "shape", "axial", "radius_mm"];
@@ -235,6 +238,9 @@ pub fn model(snapshot: &Snapshot) -> Value {
             }
             if !phase.shells.is_empty() {
                 shown["shells"] = json!(phase.shells);
+            }
+            if let Some(faults) = &phase.faults {
+                shown["faults"] = json!(faults.with_values(&phase.name, &snapshot.params));
             }
             if setup.radiation.is_x_ray() {
                 shown["anomalous"] = json!(phase.anomalous);
@@ -374,6 +380,29 @@ pub fn example_form_factors() -> Value {
         "O1": { "gaussians": { "terms": [[3.0, 13.3], [2.3, 5.7]], "constant": 0.25 } },
         "O2": { "table": [[0.0, 8.0], [0.5, 2.3], [1.0, 1.4], [2.0, 0.5]] },
     })
+}
+
+/// Layers in the cubic order with faults, and layers of two kinds in a crystal of so many.
+pub fn example_faults() -> Value {
+    json!([
+        {
+            "layers": [{ "name": "A", "atoms": ["C1"] }],
+            "transitions": [
+                { "from": "A", "to": "A", "shift": [1.0 / 3.0, 2.0 / 3.0, 1.0] },
+                { "from": "A", "to": "A", "probability": 0.05, "shift": [0.0, 0.0, 1.0] },
+            ],
+            "count": "infinite",
+        },
+        {
+            "layers": [{ "name": "A", "atoms": ["Si1", "O1"] }, { "name": "B", "atoms": ["Si2", "O1"] }],
+            "transitions": [
+                { "from": "A", "to": "A", "probability": 0.2, "shift": [0.0, 0.0, 1.0], "spread": [0.0, 0.01] },
+                { "from": "A", "to": "B", "shift": [0.0, 0.5, 1.0] },
+                { "from": "B", "to": "A", "shift": [0.0, 0.5, 1.0] },
+            ],
+            "count": { "mean": 40.0 },
+        },
+    ])
 }
 
 /// Atoms spread evenly over a sphere, with harmonics of the density, and through bodies.
@@ -1051,7 +1080,7 @@ pub fn report_text(project: &Project, revision: Option<u64>) -> Result<String, S
 mod tests {
     use std::collections::BTreeMap;
 
-    use hrpd_engine::{Cloud, FormFactor, PeakShape, ScatteringLength};
+    use hrpd_engine::{Cloud, FormFactor, PeakShape, ScatteringLength, Stacked};
 
     use super::*;
 
@@ -1118,6 +1147,8 @@ mod tests {
         assert_eq!(json!(lengths), example_scattering_lengths());
         let shells: BTreeMap<String, Cloud> = serde_json::from_value(example_shells()).unwrap();
         assert_eq!(json!(shells), example_shells());
+        let faults: Vec<Stacked> = serde_json::from_value(example_faults()).unwrap();
+        assert_eq!(json!(faults), example_faults());
     }
 
     #[test]

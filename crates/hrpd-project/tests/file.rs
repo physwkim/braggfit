@@ -16,8 +16,9 @@ use hrpd_engine::{
     MagneticFormFactor, Member, Modulated, ModulatedAtom, ModulatedMoment, Moments, Multipole,
     OrbitalCoefficient, OrbitalRadial, Orbitals, Period, Phase, PoleDensity, PoleShare, Poles,
     PulseShape, Quantity, RadialTerm, Radiation, Restraint, SOrbital, Sampling, Shell, SizeShape,
-    SlaterDensity, SlaterMultipole, Solid, SpecimenShape, SpectrumCurve, State, StrainComponent,
-    StrainLaw, TermSpec, TextureAxis, TimeOfFlight, Tls, Weighting,
+    SlaterDensity, SlaterMultipole, Solid, SpecimenShape, SpectrumCurve, StackCount, StackLayer,
+    StackTransition, Stacked, State, StrainComponent, StrainLaw, TermSpec, TextureAxis,
+    TimeOfFlight, Tls, Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -1154,6 +1155,7 @@ versions! {
     version_46 46
     version_47 47
     version_48 48
+    version_49 49
 }
 
 #[test]
@@ -1440,4 +1442,65 @@ fn atoms_spread_through_bodies_survive() {
     let opened = Project::open(&path).unwrap().snapshot();
     assert_eq!(opened.experiment.patterns[0].setup.phases[0].shells, given);
     assert_eq!(opened.params, project.snapshot().params);
+}
+
+#[test]
+fn a_stack_with_faults_survives_with_its_values() {
+    let directory = directory("stack");
+    let setup = setup(50);
+    let atoms = setup.phases[0].sites().into_iter().map(|site| site.label);
+    let follows = |probability, shift| StackTransition {
+        from: "A".into(),
+        to: "A".into(),
+        probability,
+        shift,
+        spread: [0.0, 0.1 + 0.2],
+    };
+    let given = Stacked {
+        layers: vec![StackLayer {
+            name: "A".into(),
+            atoms: atoms.collect(),
+        }],
+        transitions: vec![
+            follows(None, [0.0, 0.0, 1.0]),
+            follows(Some(0.1), [0.0, 0.5, 1.0]),
+        ],
+        count: StackCount::Mean(30.0),
+    };
+    let project = Project::new(setup).unwrap();
+    let alone = Command::SetSymmetry {
+        phase: "g".into(),
+        operations: vec!["x,y,z".into()],
+    };
+    project.execute(alone).unwrap();
+    let set = |faults| Command::SetFaults {
+        phase: "g".into(),
+        faults,
+    };
+    project.execute(set(Some(given.clone()))).unwrap();
+    project
+        .execute(Command::Set {
+            name: "g/stacking_2_probability".into(),
+            value: 0.3,
+        })
+        .unwrap();
+    let path = directory.join("p.json");
+    save(&project, &path).unwrap();
+    survives_hdf5(&path);
+    let opened = Project::open(&path).unwrap();
+    let now = opened.snapshot();
+    let faults = now.experiment.patterns[0].setup.phases[0].faults.as_ref();
+    let shown = faults.unwrap().with_values("g", &now.params);
+    assert_eq!(faults, Some(&given));
+    assert_eq!(shown.transitions[1].probability, Some(0.3));
+    let unit = |name| hrpd_project::units::unit(&now.experiment, name);
+    assert_eq!(unit("g/stacking_1_spread_normal"), unit("g/b_overall"));
+    assert_eq!(unit("g/stacking_2_y"), Some(""));
+    // The numbers that come with the command count, not those from before it.
+    opened.execute(set(Some(given))).unwrap();
+    let anew = &opened.snapshot().params["g/stacking_2_probability"];
+    assert_eq!(anew.value, 0.1);
+    opened.execute(set(None)).unwrap();
+    let left = opened.snapshot();
+    assert!(!left.params.keys().any(|name| name.contains("stacking")));
 }

@@ -175,7 +175,11 @@ fn of_phase(name: &str, axis: Axis) -> Option<&'static str> {
             "a" | "b" | "c" => "angstrom",
             "alpha" | "beta" | "gamma" => DEGREE,
             "b_overall" => ANGSTROM2,
-            _ if name.starts_with("extinction") => "",
+            _ if name.starts_with("extinction") || name == "layers" => "",
+            _ if name.starts_with("stacking_") => match name.contains("_spread") {
+                true => ANGSTROM2,
+                false => "",
+            },
             "magnetic_shift" | "shift_cos" | "shift_sin" | "zero" | "shift_cos_theta"
             | "shift_sin_2theta" | "shift_cos_2theta"
                 if axis == Axis::Angle =>

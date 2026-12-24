@@ -50,9 +50,10 @@ use crate::structure::{self, Along, Eye, Part, Sight, Volume};
 use crate::valence;
 use crate::view::{
     Entry, REACH, Together, background_parts, bodies, compare, corrections, curves_text, data_text,
-    example_bodies, example_form_factors, example_restraints, example_scattering_lengths,
-    example_shells, found, geometry, history, job_status, makes_parameters_anew, matches, model,
-    one, parts, pattern_name, progress, report_text, shapes, shown, structure, terms, words,
+    example_bodies, example_faults, example_form_factors, example_restraints,
+    example_scattering_lengths, example_shells, found, geometry, history, job_status,
+    makes_parameters_anew, matches, model, one, parts, pattern_name, progress, report_text, shapes,
+    shown, structure, terms, words,
 };
 use crate::{Created, Opened, Server, Source, create, read_pcr};
 
@@ -455,7 +456,7 @@ struct SetModel {
     /// Not needed when there is only one.
     pattern: Option<String>,
     /// The phase that `symmetry`, `intensities`, `form_factors`, `scattering_lengths`, `shells`,
-    /// `anomalous`, `own_widths`, `lebail`, `magnetic` and `modulated` are for; not needed when there is only
+    /// `faults`, `anomalous`, `own_widths`, `lebail`, `magnetic` and `modulated` are for; not needed when there is only
     /// one. With `shape`, gives this phase its own peak shape instead of changing that of the pattern.
     phase: Option<String>,
     /// One of the shapes of list_models with its numbers, or "default": the default of a
@@ -571,6 +572,16 @@ struct SetModel {
     /// Adds <phase>/<atom>/radius and the shell_… that the symmetry of the site allows, or
     /// radius_1 to radius_3 and length; the occupancy is then the number of atoms in it.
     shells: Option<BTreeMap<String, Value>>,
+    /// The layers of the phase and how they follow each other, in every pattern that has it, or
+    /// "none": a perfect crystal. The cell is then that of one layer, a and b in its plane, and
+    /// the space group that of a single layer. `layers` name their atoms; each of the
+    /// `transitions` has the `probability` that `to` comes after `from` (one of the same `from`
+    /// has none: it takes the rest), the `shift` between the origins of the two in cell edges,
+    /// and `spread`, the mean square deviation (Å²) from it in the plane and normal to it.
+    /// `count` is "infinite", {"exactly": n} or {"mean": n} layers in a crystal. The parameters
+    /// are <phase>/stacking_1_probability, _x, _y, _z, _spread and _spread_normal of transition 1
+    /// and <phase>/layers of a mean, and start with the numbers given.
+    faults: Option<Value>,
     /// Replaces f′ and f″ of the phase. Not for neutrons.
     anomalous: Option<AnomalousName>,
     /// Whether the phase has <phase>/U, V, W, X and Y, which add to the widths of the pattern; in
@@ -2453,6 +2464,7 @@ impl Server {
                 "form_factors": example_form_factors(),
                 "scattering_lengths": example_scattering_lengths(),
                 "shells": example_shells(),
+                "faults": example_faults(),
                 "anomalous": [{ "table": true }, { "table": true, "sites": { "Pb1": [[-4.0, 8.5]] } }],
                 "magnetic": magnetic::examples(),
                 "modulated": modulated::examples(),
@@ -2464,7 +2476,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Choose the peak shape of a pattern or of one phase, its axial divergence, goniometer radius, sampling (step scan or bins), corrections (absorption, extinction, texture, strain, size, shifts, wavelength, single reflections, detector of times of flight or energies), resolution file, background, weighting, weight, iteration limit, radiation or particle sizes for microabsorption; the symmetry, fixed intensities, scattering curves, scattering lengths, atoms spread over a sphere (molecules that turn), f′ and f″, own widths, intensities from the data, magnetic structure or modulation (waves, satellites) of a phase; restraints and rigid bodies. New parameters start fixed."
+        description = "Choose the peak shape of a pattern or of one phase, its axial divergence, goniometer radius, sampling (step scan or bins), corrections (absorption, extinction, texture, strain, size, shifts, wavelength, single reflections, detector of times of flight or energies), resolution file, background, weighting, weight, iteration limit, radiation or particle sizes for microabsorption; the symmetry, fixed intensities, scattering curves, scattering lengths, atoms spread over a sphere (molecules that turn), stacking faults of layers, f′ and f″, own widths, intensities from the data, magnetic structure or modulation (waves, satellites) of a phase; restraints and rigid bodies. New parameters start fixed."
     )]
     async fn set_model(
         &self,
@@ -2478,6 +2490,7 @@ impl Server {
                 || asked.form_factors.is_some()
                 || asked.scattering_lengths.is_some()
                 || asked.shells.is_some()
+                || asked.faults.is_some()
                 || asked.anomalous.is_some()
                 || asked.own_widths.is_some()
                 || asked.lebail.is_some()
@@ -2487,7 +2500,7 @@ impl Server {
             if asked.phase.is_some() && asked.shape.is_none() && !of_phase {
                 return Err(
                     "`phase` needs `shape`, `symmetry`, `intensities`, `form_factors`, \
-                     `scattering_lengths`, `shells`, `anomalous`, `own_widths`, `lebail`, \
+                     `scattering_lengths`, `shells`, `faults`, `anomalous`, `own_widths`, `lebail`, \
                      `extraction`, `magnetic` or `modulated`"
                         .into(),
                 );
@@ -2658,6 +2671,21 @@ impl Server {
                         commands.insert(0, set(None));
                     }
                     waves = Some(set(wanted));
+                }
+            }
+            // Much of what a phase can have besides rules faults out.
+            let mut stack = None;
+            if let (Some(given), Some(phase)) = (asked.faults, &phase) {
+                let set = |faults| Command::SetFaults {
+                    phase: phase.clone(),
+                    faults,
+                };
+                if given == "none" {
+                    commands.insert(0, set(None));
+                } else {
+                    let faults = serde_json::from_value(given);
+                    let faults = faults.map_err(|error| format!("faults: {error}"))?;
+                    stack = Some(set(Some(faults)));
                 }
             }
             if let Some(file) = asked.resolution {
@@ -2832,6 +2860,7 @@ impl Server {
             }
             commands.extend(list);
             commands.extend(waves);
+            commands.extend(stack);
             if commands.is_empty() {
                 return Err("nothing to change".into());
             }

@@ -355,6 +355,10 @@ fn describe(snapshot: &Snapshot, notation: Notation) -> String {
             phase,
             lengths,
         } => given("scattering lengths", lengths, phase, pattern),
+        Command::SetFaults { phase, faults } => match faults {
+            None => format!("no faults in the order of the layers of {phase}"),
+            Some(faults) => format!("{} layers of {phase} with faults", faults.layers.len()),
+        },
         Command::SetShells { phase, shells } => match shells.len() {
             0 => format!("no atoms on spheres or in bodies in {phase}"),
             _ => {
