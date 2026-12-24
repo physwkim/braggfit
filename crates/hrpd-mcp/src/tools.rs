@@ -1205,7 +1205,8 @@ enum Kind {
     /// The reflections with d, position, F² observed and calculated, width, apparent size and
     /// strain; the path ends in .cif for a CIF, in .inflip for an input of Superflip (charge
     /// flipping, which needs no phases: right for a Le Bail fit), in .edma for one of EDMA, which
-    /// finds the atoms in the result of Superflip; else it is a table.
+    /// finds the atoms in the result of Superflip; else it is a table. Those of a list of
+    /// intensities are merged, as a table or, in .int, as a list to load again.
     Reflections,
     /// The Fourier map that `map` describes, over one cell; the path ends in .ccp4, .map or .mrc,
     /// or in .txt for its peaks. For a density of maximum entropy, .mem has the structure factors of
@@ -2641,7 +2642,7 @@ impl Server {
     }
 
     #[tool(
-        description = "The reflections of a snapshot in the order of their positions: indices, d, position, width, |F|² observed and calculated, and the size and strain that the refined widths stand for. For a reflection that overlaps with others the observed value leans on the model. `count` is how many there are in the range; export writes all to a file.",
+        description = "The reflections of a snapshot in the order of their positions: indices, d, position, width, |F|² observed and calculated, and the size and strain that the refined widths stand for. For a reflection that overlaps with others the observed value leans on the model. `count` is how many there are in the range; export writes all to a file. Of a list of integrated intensities it has the means over the equivalents by the magnetic or space group, with R_int.",
         annotations(read_only_hint = true)
     )]
     async fn reflections(
@@ -2652,6 +2653,16 @@ impl Server {
             let project = server.project()?;
             let (pattern, phase) = (asked.pattern.as_deref(), asked.phase.as_deref());
             let found = reflections::reflections(&project, asked.revision, pattern, phase)?;
+            if let Some(Ok(merged)) = &found.merged {
+                if asked.min.or(asked.max).is_some() {
+                    return Err("the reflections of a list have no position".into());
+                }
+                return answer(&json!({
+                    "pattern": found.pattern,
+                    "merged": reflections::shown_merged(merged, asked.most.unwrap_or(50)),
+                    "about": reflections::ABOUT_MERGED,
+                }));
+            }
             let (min, max) = (
                 asked.min.unwrap_or(f64::NEG_INFINITY),
                 asked.max.unwrap_or(f64::INFINITY),

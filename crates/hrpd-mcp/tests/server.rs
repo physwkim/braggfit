@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use hrpd_engine::{
-    Amount, BackgroundSpec, Body, Coordination, Experiment, FormFactor, Interpolation, Line,
-    Listed, Listing, MapKind, Member, Parameter, PeakShape, Phase, Quantity, Radiation, Restraint,
-    Sampling, Setup, State, Synthesis, Term, TermSpec, Weighting,
+    Amount, BackgroundSpec, Body, Coordination, Experiment, FormFactor, IntensityFormat,
+    Interpolation, Line, ListFile, Listed, Listing, MapKind, Member, Parameter, PeakShape, Phase,
+    Quantity, Radiation, Restraint, Sampling, Setup, State, Synthesis, Term, TermSpec, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_mcp::drawing::{Look, drawing};
@@ -5656,5 +5656,74 @@ fn the_peaks_of_a_pattern_are_found_changed_and_written() {
     assert!(
         list.to_string()
             .contains(&format!("\"peaks\":{}", peaks.len()))
+    );
+}
+
+#[test]
+fn equivalents_of_a_list_go_out_as_their_means() {
+    let shared = project(60, 20);
+    let place = Place::new("merged", Some(shared.clone()));
+    let client = place.client();
+    let folder = place.root.join("project");
+    let file = folder.join("list.txt");
+    list::write(&shared, &file);
+    let text = std::fs::read_to_string(&file).unwrap();
+    // P2₁2₁2₁: an axis along a makes h −k −l the equal of h k l.
+    let mates = text.lines().map(|line| {
+        let own: Vec<f64> = (line.split_whitespace())
+            .map(|own| own.parse().unwrap())
+            .collect();
+        format!("{} {} {} {} {}\n", own[0], -own[1], -own[2], own[3], own[4])
+    });
+    let mates: String = mates.collect();
+    std::fs::write(&file, format!("{text}{mates}")).unwrap();
+    shared.execute(list::load(&file)).unwrap();
+
+    let told = client.call("reflections", json!({})).unwrap();
+    let merged = &told["merged"][0];
+    assert_eq!(merged["observations"], 240, "{told}");
+    assert_eq!(merged["count"], 120, "{told}");
+    assert!(merged["r_int_percent"].as_f64().unwrap() < 1.0e-9);
+    let export = |name: &str| {
+        let asked = json!({ "kind": "reflections", "path": name });
+        client.call("export", asked).map(|_| folder.join(name))
+    };
+    let table = std::fs::read_to_string(export("merged.txt").unwrap()).unwrap();
+    assert_eq!(
+        table.lines().filter(|line| !line.starts_with('#')).count(),
+        120
+    );
+    assert!(table.contains("240 observations, 120 unique"), "{table}");
+    let refused = export("merged.cif").unwrap_err();
+    assert!(refused.contains("list of intensities"), "{refused}");
+
+    let path = export("merged.int").unwrap();
+    let load = Command::LoadIntensityList {
+        pattern: "pattern".into(),
+        path,
+        list: ListFile::new(IntensityFormat::Fullprof),
+        wavelength: None,
+    };
+    shared.execute(load).unwrap();
+    let again = client.call("reflections", json!({})).unwrap();
+    let again = &again["merged"][0];
+    assert_eq!(again["observations"], 120);
+    assert_eq!(again["count"], 120);
+    let first = |own: &Value| {
+        let mean = &own["reflections"][0];
+        ["observed", "esd"].map(|name| mean[name].as_f64().unwrap())
+    };
+    let ([before, esd], [after, _]) = (first(merged), first(again));
+    assert!((before - after).abs() < 0.02 * esd, "{before} {after}");
+    // Two equal observations: 1/√2 of the esd of one.
+    let hkl: Vec<i64> = (merged["reflections"][0]["hkl"].as_array().unwrap().iter())
+        .map(|own| own.as_f64().unwrap().abs() as i64)
+        .collect();
+    let start = format!("{} {} {} ", hkl[0], hkl[1], hkl[2]);
+    let line = text.lines().find(|line| line.starts_with(&start)).unwrap();
+    let one: f64 = line.split_whitespace().nth(4).unwrap().parse().unwrap();
+    assert!(
+        (esd * 2f64.sqrt() - one).abs() < 1.0e-3 * one,
+        "{esd} {one}"
     );
 }

@@ -952,7 +952,7 @@ fn check_given_sites(phase: &Phase) -> Result<(), EngineError> {
     Ok(())
 }
 
-fn waves(phase: &Phase, setup: &Setup) -> Result<Option<Waves>, EngineError> {
+pub(crate) fn waves(phase: &Phase, setup: &Setup) -> Result<Option<Waves>, EngineError> {
     let refuse = |why: &str| Err(unsupported(format!("{}: {why}", phase.name)));
     let neutrons = setup.radiation == Radiation::Neutron;
     match (&phase.magnetic, &phase.modulated) {

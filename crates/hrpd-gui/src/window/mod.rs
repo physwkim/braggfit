@@ -31,7 +31,7 @@ use egui::{
     Align, Button, FontDefinitions, FontFamily, Key, Layout, Modifiers, RichText, Ui,
     ViewportCommand,
 };
-use hrpd_engine::{Amount, EnergyDispersive, ListFile, State, TimeOfFlight};
+use hrpd_engine::{Amount, EnergyDispersive, IntensityList, ListFile, State, TimeOfFlight};
 use hrpd_mcp::Reader;
 use hrpd_mcp::view::{Axis, Grade, counted};
 use hrpd_project::background;
@@ -948,27 +948,43 @@ impl App {
                         if ui.button(format!("Curves of {pattern}…")).clicked() {
                             self.ask(&ctx, Purpose::Export(curves));
                         }
-                        let text = format!("Reflections of {pattern}…");
-                        let about = "Positions, widths, F² observed and calculated, size and strain, \
-                                     as a table or as CIF";
-                        if ui.button(text).on_hover_text(about).clicked() {
-                            let reflections = Export::Reflections {
-                                pattern: pattern.clone(),
-                                phase: None,
-                            };
-                            self.ask(&ctx, Purpose::Export(reflections));
-                        }
-                        for phase in &member.setup.phases {
+                        let is_list = IntensityList::of(&member.setup).is_some();
+                        for phase in member.setup.phases.iter().filter(|_| is_list) {
                             let name = &phase.name;
-                            let text = format!("Charge flipping: {name} in {pattern}…");
-                            let about = "The observed F² of this phase as input of Superflip, or \
-                                         what EDMA needs to find the atoms in its result";
+                            let text = format!("Merged reflections of {name} in {pattern}…");
+                            let about = "The means over the equivalent reflections, as a table or as \
+                                         a list to load again";
+                            if ui.button(text).on_hover_text(about).clicked() {
+                                let merged = Export::Merged {
+                                    pattern: pattern.clone(),
+                                    phase: name.clone(),
+                                };
+                                self.ask(&ctx, Purpose::Export(merged));
+                            }
+                        }
+                        if !is_list {
+                            let text = format!("Reflections of {pattern}…");
+                            let about = "Positions, widths, F² observed and calculated, size and strain, \
+                                         as a table or as CIF";
                             if ui.button(text).on_hover_text(about).clicked() {
                                 let reflections = Export::Reflections {
                                     pattern: pattern.clone(),
-                                    phase: Some(name.clone()),
+                                    phase: None,
                                 };
                                 self.ask(&ctx, Purpose::Export(reflections));
+                            }
+                            for phase in &member.setup.phases {
+                                let name = &phase.name;
+                                let text = format!("Charge flipping: {name} in {pattern}…");
+                                let about = "The observed F² of this phase as input of Superflip, or \
+                                             what EDMA needs to find the atoms in its result";
+                                if ui.button(text).on_hover_text(about).clicked() {
+                                    let reflections = Export::Reflections {
+                                        pattern: pattern.clone(),
+                                        phase: Some(name.clone()),
+                                    };
+                                    self.ask(&ctx, Purpose::Export(reflections));
+                                }
                             }
                         }
                         if ui.button(format!("Data of {pattern}…")).clicked() {
@@ -1966,6 +1982,13 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ..ask(
                 "Export for charge flipping",
                 new(&format!("-{phase}.inflip")),
+            )
+        },
+        Purpose::Export(Export::Merged { phase, .. }) => Question {
+            kinds: vec![("table", &["txt"]), ("intensities", &["int"])],
+            ..ask(
+                "Export the merged reflections",
+                new(&format!("-{phase}-merged.txt")),
             )
         },
         Purpose::Export(Export::Reflections { pattern, .. }) => Question {

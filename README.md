@@ -532,7 +532,7 @@ R(F) of each list. The wavelength is that of the file unless `[instrument]` has 
 X-ray intensities of a crystal are taken as corrected for polarization. A twin adds `<phase>/twin2`, `…3`, the shares of
 the domains, the first being the rest; `hklf5` brings the domains itself, and FullProf's list of several phases
 (`dim 3` on its second line) with `format = "fullprof"` the phases, in the order of the project, and their domains.
-Equivalent reflections are not merged.
+Equivalent reflections stay apart in the refinement; `hrpd reflections` writes their means.
 `extinction` can then also be `model = "anisotropic"`, with `<phase>/extinction11` to `extinction23`. Beside patterns, a
 phase's extinction acts on the lists only, its widths, strain, size and line shifts on the patterns only, and its texture
 on patterns and powder lists.
@@ -631,6 +631,11 @@ that are weighted equally. The size λ/(β cos θ) and the strain β/(4 tan θ) 
 breadths β that the size and strain models give this reflection, or X/cos θ and U, Y once a resolution file has the widths
 of the instrument (V and W must be 0 then). A phase of a Le Bail fit has observed values only, |F|² up to its scale. Over
 MCP it is `reflections`, in the window Export ▸ Reflections.
+Of a list of integrated intensities of a crystal it gives the means over equivalent reflections instead, as a table or with `--out merged.int`
+as a list to load again: by the magnetic group for satellites and wherever moments add to the main reflections, by the space group else.
+Mates h k l and −h −k −l are merged for satellites, and for main reflections where the group has the inversion. What the model forbids is left out
+and counted, with its mean I/σ. Reflections of a modulated phase, sums of reflections and flipping ratios are not merged.
+In the window it is Export ▸ Merged reflections.
 `--out lab6.inflip` writes the observed |F|² instead as an input of Superflip, which finds a density by charge flipping and needs
 no phases, so it suits a Le Bail fit; `--out lab6.edma` one of EDMA, which looks for the atoms in the result. The atoms of
 the phase, where it has any, give the composition. `--phase` chooses among several, and moments are left out. Both follow the

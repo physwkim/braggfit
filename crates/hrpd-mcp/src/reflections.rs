@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
+use hrpd_engine::{Mean, Merged};
 use hrpd_project::axis::Axis;
 use hrpd_project::numbers::number;
 use hrpd_project::reflections::{Listed, Reflections};
@@ -25,14 +26,19 @@ pub fn reflections(
         unreachable!("the reply to this request");
     };
     let mut found = one(patterns, pattern, "pattern", |own| &own.pattern)?;
+    let name = &found.pattern;
+    if let Some(merged) = &mut found.merged {
+        let merged = (merged.as_mut())
+            .map_err(|why| format!("{name}: {why}; its curves are the reflections as they are"))?;
+        merged.retain(|own| !own.list.is_empty() && phase.is_none_or(|phase| own.phase == phase));
+        if merged.is_empty() {
+            let of = phase.map_or(String::new(), |phase| format!(" of {phase}"));
+            return Err(format!("{name} has no reflections{of}"));
+        }
+        return Ok(found);
+    }
     if found.list.is_empty() {
-        let name = &found.pattern;
-        return Err(match found.axis {
-            Axis::Number => {
-                format!("{name} is a list of intensities: its curves are the reflections")
-            }
-            _ => format!("{name} has no reflections"),
-        });
+        return Err(format!("{name} has no reflections"));
     }
     if let Some(phase) = phase {
         found.list.retain(|own| own.phase == phase);
@@ -43,7 +49,8 @@ pub fn reflections(
     Ok(found)
 }
 
-/// By the end of the name a CIF (.cif), the input of a program that looks for a density without
+/// Of a list merged intensities, a table or a list to load again (.int). Of a pattern, by the end
+/// of the name, a CIF (.cif), the input of a program that looks for a density without
 /// phases (.inflip) or for the atoms in it (.edma), or else a table.
 pub fn file_text(
     project: &Project,
@@ -52,7 +59,22 @@ pub fn file_text(
     path: &Path,
 ) -> Result<String, String> {
     let end = path.extension().and_then(|end| end.to_str());
-    match end.unwrap_or("").to_ascii_lowercase().as_str() {
+    let end = end.unwrap_or("").to_ascii_lowercase();
+    if let Some(Ok(merged)) = &found.merged {
+        return match end.as_str() {
+            "cif" | "inflip" | "edma" => Err(format!(
+                "{} is a list of intensities: merged it is written as a table or as .int",
+                found.pattern
+            )),
+            "int" => intensities(&*view::shown(project, revision)?, &found.pattern, merged),
+            _ => Ok(text(found)),
+        };
+    }
+    match end.as_str() {
+        "int" => Err(format!(
+            "{} is no list of intensities, which alone goes out as .int",
+            found.pattern
+        )),
         "cif" => cif(&*view::shown(project, revision)?, found),
         "inflip" => charge_flipping::superflip(project, revision, found, path),
         "edma" => charge_flipping::edma(project, revision, found, path),
@@ -85,7 +107,154 @@ pub const ABOUT: &str = "d in Å; fwhm as the position; f2 = |F|² of one cell i
      size = λ/(β cos θ) in Å and strain = β/(4 tan θ) from the integral breadths of the model; \
      measured = share of the profile on measured points";
 
+pub const ABOUT_MERGED: &str = "means over the equivalents by the magnetic group of a phase with \
+     moments, or else by its space group, weighted by 1/σ²; esd from the σ, or from the scatter \
+     where that is larger; what the model forbids is left out";
+
+/// h, k and l with the propagation vector of a satellite.
+fn place(own: &Mean) -> [f64; 3] {
+    std::array::from_fn(|i| f64::from(own.component.hkl[i]) + own.wave[i])
+}
+
+fn merged_text(pattern: &str, merged: &[Merged]) -> String {
+    let mut text = format!("# {pattern}\n# {ABOUT_MERGED}\n");
+    text.push_str("# h k l domain count observed esd calculated\n");
+    for own in merged {
+        let _ = writeln!(text, "# phase {}: {}", own.phase, told(own));
+        for mean in &own.list {
+            let [h, k, l] = place(mean).map(number);
+            let [observed, esd, calculated] =
+                [mean.observed, mean.esd, mean.calculated].map(number);
+            let _ = writeln!(
+                text,
+                "{h} {k} {l} {} {} {observed} {esd} {calculated}",
+                mean.component.domain + 1,
+                mean.count
+            );
+        }
+    }
+    text
+}
+
+fn told(own: &Merged) -> String {
+    let mut told = format!(
+        "{} observations, {} unique",
+        own.observations,
+        own.list.len()
+    );
+    if let Some(r) = own.r_internal {
+        let _ = write!(told, ", R_int {:.2} %", 100.0 * r);
+    }
+    if let Some(mean) = own.nothing_over_sigma {
+        let _ = write!(
+            told,
+            ", {} forbidden left out with a mean I/σ of {mean:.1}",
+            own.nothing
+        );
+    }
+    told
+}
+
+/// The layout that `IntensityFormat::Fullprof` reads, of one phase.
+fn intensities(snapshot: &Snapshot, pattern: &str, merged: &[Merged]) -> Result<String, String> {
+    let [own] = merged else {
+        return Err("an .int file holds one phase: choose it".into());
+    };
+    if own
+        .list
+        .iter()
+        .any(|mean| mean.component.partial != [0.0; 2])
+    {
+        return Err("partial structure factors do not go into an .int file".into());
+    }
+    let mut members = snapshot.experiment.patterns.iter();
+    let member = members.find(|member| member.name == pattern);
+    let line = member.and_then(|member| member.setup.lines.first());
+    let wavelength = line.ok_or("the list has no wavelength")?.wavelength;
+    let mut waves: Vec<[f64; 3]> = Vec::new();
+    for mean in &own.list {
+        if !waves.contains(&mean.wave) {
+            waves.push(mean.wave);
+        }
+    }
+    if waves == [[0.0; 3]] {
+        waves.clear();
+    }
+    let least = (own.list.iter()).fold(f64::INFINITY, |least, mean| least.min(mean.esd));
+    let digits = (2.0 - least.log10().floor()).clamp(0.0, 9.0) as usize;
+    let largest = own
+        .list
+        .iter()
+        .flat_map(|mean| [mean.observed.abs(), mean.esd]);
+    let largest = largest.fold(0.0, f64::max);
+    let width = format!("{largest:.digits$}").len() + 2;
+    let indices = if waves.is_empty() { 3 } else { 4 };
+    let mut text = format!(
+        "{pattern} {}: {}\n({indices}i5,2f{width}.{digits},i4)\n{} 0 0\n",
+        own.phase,
+        told(own),
+        number(wavelength),
+    );
+    if !waves.is_empty() {
+        let _ = writeln!(text, "{}", waves.len());
+        for (n, wave) in (1..).zip(&waves) {
+            let [x, y, z] = wave.map(number);
+            let _ = writeln!(text, "{n} {x} {y} {z}");
+        }
+    }
+    for mean in &own.list {
+        for index in mean.component.hkl {
+            let _ = write!(text, "{index:5}");
+        }
+        if let Some(n) = waves.iter().position(|wave| *wave == mean.wave) {
+            let _ = write!(text, "{:5}", n + 1);
+        }
+        let _ = writeln!(
+            text,
+            "{:width$.digits$}{:width$.digits$}{:4}",
+            mean.observed,
+            mean.esd,
+            mean.component.domain + 1
+        );
+    }
+    Ok(text)
+}
+
+/// What an answer says of merged reflections, at most `most` of each phase.
+pub fn shown_merged(merged: &[Merged], most: usize) -> Value {
+    let phases = merged.iter().map(|own| {
+        let shown = own.list.iter().take(most).map(|mean| {
+            json!({
+                "hkl": place(mean),
+                "domain": mean.component.domain + 1,
+                "count": mean.count,
+                "observed": brief(mean.observed),
+                "esd": brief(mean.esd),
+                "calculated": brief(mean.calculated),
+            })
+        });
+        json!({
+            "phase": own.phase,
+            "observations": own.observations,
+            "count": own.list.len(),
+            "r_int_percent": own.r_internal.map(|r| brief(100.0 * r)),
+            "forbidden": own.nothing,
+            "forbidden_over_sigma": own.nothing_over_sigma.map(brief),
+            "reflections": shown.collect::<Vec<_>>(),
+        })
+    });
+    phases.collect()
+}
+
+fn brief(value: f64) -> Value {
+    let rounded = format!("{value:.5e}").parse().unwrap_or(value);
+    json!(rounded)
+}
+
 pub fn text(found: &Reflections) -> String {
+    if let Some(Ok(merged)) = &found.merged {
+        return merged_text(&found.pattern, merged);
+    }
     let mut text = format!("# {}\n# {ABOUT}\n", found.pattern);
     let mut phases: Vec<&str> = Vec::new();
     for own in &found.list {
@@ -182,10 +351,6 @@ pub fn cif(snapshot: &Snapshot, found: &Reflections) -> Result<String, String> {
 
 /// One reflection of an answer, without what it does not have.
 pub fn shown(axis: Axis, own: &Listed) -> Value {
-    let brief = |value: f64| -> Value {
-        let rounded = format!("{value:.5e}").parse().unwrap_or(value);
-        json!(rounded)
-    };
     let mut told = Map::new();
     told.insert("phase".into(), json!(own.phase));
     told.insert("hkl".into(), json!(own.hkl));

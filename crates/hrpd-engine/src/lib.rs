@@ -93,7 +93,7 @@ pub use known::{
 pub use lattice::Lattice;
 pub use layers::{CellAxis, Turbostratic};
 pub use likelihood::{Counts, Maximum};
-pub use list::{Component, Flipping, Integrated, IntensityList, ListFile, ListKind};
+pub use list::{Component, Flipping, Integrated, IntensityList, ListFile, ListKind, Mean, Merged};
 pub use magnetic::{
     BasisVector, FourierMoment, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor,
     MagneticSite, Moments, RadialTerm,

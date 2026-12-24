@@ -291,7 +291,8 @@ enum Action {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// List the reflections with d, position, width, F² observed and calculated, size and strain.
+    /// List the reflections with d, position, width, F² observed and calculated, size and strain;
+    /// of a list of intensities the means over the equivalents.
     Reflections {
         input: PathBuf,
         /// Not needed when there is only one
@@ -299,7 +300,8 @@ enum Action {
         pattern: Option<String>,
         #[arg(long)]
         phase: Option<String>,
-        /// Write a file instead, a CIF if its name ends in .cif
+        /// Write a file instead, a CIF if its name ends in .cif, the means of a list of
+        /// intensities as such a list if in .int
         #[arg(long)]
         out: Option<PathBuf>,
     },

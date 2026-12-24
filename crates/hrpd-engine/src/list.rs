@@ -1,6 +1,7 @@
 //! Integrated intensities, of a crystal or of groups of powder lines, in the place of a pattern.
 
 mod file;
+mod merged;
 
 use std::sync::Arc;
 
@@ -11,6 +12,7 @@ use crate::terms::{Condition, Effect, Parameter, Term, TermSpec};
 use crate::{EngineError, Radiation, unsupported};
 
 pub use file::ListFile;
+pub use merged::{Mean, Merged};
 
 const MOST_DOMAINS: usize = 100;
 

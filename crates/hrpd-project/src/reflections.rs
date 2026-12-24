@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use hrpd_engine::{Density, Experiment, Extracted, Synthesis};
+use hrpd_engine::{Density, Experiment, Extracted, IntensityList, Merged, Synthesis};
 
 use crate::axis::Axis;
 use crate::bragg::partition;
@@ -13,6 +13,9 @@ pub struct Reflections {
     pub pattern: String,
     pub axis: Axis,
     pub list: Vec<Listed>,
+    /// Of a list of integrated intensities, which has no `list`: its phases, or why they are not
+    /// merged.
+    pub merged: Option<Result<Vec<Merged>, String>>,
 }
 
 /// A reflection of a phase with its structure, or of one whose intensities a fit took from the
@@ -128,6 +131,18 @@ pub(crate) fn listed(snapshot: &Snapshot) -> Result<Vec<Reflections>, ProjectErr
     let mut modelled = partition(&experiment, &snapshot.params, Method::Rietveld, extracted)
         .map_err(ProjectError::Refused)?
         .into_iter();
+    let lists: Vec<_> = (experiment.patterns.iter())
+        .map(|member| IntensityList::of(&member.setup))
+        .collect();
+    let calculated = if lists.iter().any(Option::is_some) {
+        guarded(|| {
+            hrpd_engine::calculate_extracted(&*experiment, &snapshot.params, extracted)
+                .map_err(|error| error.to_string())
+        })
+        .map_err(ProjectError::Refused)?
+    } else {
+        Vec::new()
+    };
     let patterns = experiment.patterns.iter().enumerate();
     let patterns = patterns.map(|(index, member)| {
         let own = modelled.next().map_or(Vec::new(), |own| own.reflections);
@@ -147,6 +162,10 @@ pub(crate) fn listed(snapshot: &Snapshot) -> Result<Vec<Reflections>, ProjectErr
             pattern: member.name.clone(),
             axis: Axis::of(&member.setup),
             list,
+            merged: lists[index].as_ref().map(|list| {
+                list.merged(&member.setup, &calculated[index].calculated)
+                    .map_err(|error| error.to_string())
+            }),
         }
     });
     Ok(patterns.collect())

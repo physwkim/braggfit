@@ -127,6 +127,11 @@ pub struct Pcr {
 pub enum Export {
     Report,
     Correlations,
+    /// Those of a list of intensities.
+    Merged {
+        pattern: String,
+        phase: String,
+    },
     Reflections {
         pattern: String,
         phase: Option<String>,
@@ -1239,6 +1244,10 @@ impl Worker {
             }
             Export::Report => view::report_text(&self.project, None),
             Export::Correlations => Correlations::of(&snapshot).map(|found| found.text()),
+            Export::Merged { pattern, phase } => {
+                reflections(&self.project, None, Some(pattern), Some(phase))
+                    .and_then(|found| file_text(&self.project, None, &found, path))
+            }
             Export::Reflections { pattern, phase } => {
                 let project = &self.project;
                 reflections(project, None, Some(pattern), phase.as_deref())
