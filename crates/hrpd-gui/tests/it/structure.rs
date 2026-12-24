@@ -4,13 +4,16 @@ use std::sync::Arc;
 
 use egui::Pos2;
 use hrpd_engine::{
-    FourierMoment, Magnetic, MagneticAtom, MagneticFormFactor, Moments, Phase, RadialTerm,
-    Radiation, State,
+    FourierMoment, Magnetic, MagneticAtom, MagneticFormFactor, MapKind, Moments, Phase, RadialTerm,
+    Radiation, State, Synthesis,
 };
+use hrpd_gui::scene::shells;
 use hrpd_gui::session::{Action, Subject};
 use hrpd_gui::window::Side;
 use hrpd_gui::window::structure::Solid;
-use hrpd_mcp::structure::{Choice, Structure, best, placed, structure};
+use hrpd_mcp::density::density;
+use hrpd_mcp::landscape::Asked;
+use hrpd_mcp::structure::{Choice, Part, Structure, Volume, best, placed, structure};
 use hrpd_project::groups::Group;
 use hrpd_project::{Command, Project};
 use serde_json::json;
@@ -223,7 +226,7 @@ fn a_client_gets_the_atoms_of_the_window_and_a_picture() {
     screen.typed("cells along a", "2");
     screen.typed("ball size", "0.5");
     screen.until("cells", |s| {
-        solid(s).structure().unwrap().cells == [2, 1, 1]
+        solid(s).structure().unwrap().cells() == Some([2, 1, 1])
     });
     let asked = json!({
         "around": label, "without_bonds": [["S", "Pb"]], "polyhedra": ["Pb"],
@@ -234,7 +237,7 @@ fn a_client_gets_the_atoms_of_the_window_and_a_picture() {
         serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
     let choice = Choice {
         without: vec![["Pb".into(), "S".into()]],
-        cells: Some([2, 1, 1]),
+        part: Some(Part::Cells([2, 1, 1])),
         size: 0.5,
         polyhedra: vec!["Pb".into()],
         ..Choice::default()
@@ -318,11 +321,16 @@ fn the_structure_fills_its_area_and_has_what_the_list_beside_it_says() {
 
     screen.click("Reset view");
     screen.typed("ball size", "0.4");
+    let size = |own: &Structure| own.balls[0].reach();
+    let before = size(solid(&screen).structure().unwrap());
+    drawn(&mut screen, "small", |own| size(own) < 0.6 * before);
     drawn(&mut screen, "small balls", |own| own.balls[0].reach() < 0.4);
     screen.picture("solid-size");
     screen.typed("cells along a", "2");
     screen.typed("cells along b", "2");
-    drawn(&mut screen, "four cells", |own| own.cells == [2, 2, 1]);
+    drawn(&mut screen, "four cells", |own| {
+        own.cells() == Some([2, 2, 1])
+    });
     fills(&mut screen);
     assert_eq!(solid(&screen).structure().unwrap().polyhedra.len(), 4);
     no_clash(&screen);
@@ -367,7 +375,7 @@ fn moments_envelopes_ellipsoids_and_shared_places_are_drawn() {
     let mut screen = with("solid-moments", phase);
     turn(&mut screen);
     let own = solid(&screen).structure().unwrap();
-    assert_eq!((own.cells, own.pointers.len()), ([1, 1, 8], 8));
+    assert_eq!((own.cells(), own.pointers.len()), (Some([1, 1, 8]), 8));
     screen.picture("solid-long");
     fills(&mut screen);
     screen.click("bonds Ba-O");
@@ -378,7 +386,7 @@ fn moments_envelopes_ellipsoids_and_shared_places_are_drawn() {
     screen.typed("cells along c", "1");
     screen.click("Ellipsoids 50 %");
     drawn(&mut screen, "ellipsoids", |own| {
-        own.cells == [1; 3] && own.balls[0].reach() < 0.3
+        own.cells() == Some([1; 3]) && own.balls[0].reach() < 0.3
     });
     screen.picture("solid-ellipsoids");
     screen.click("Ellipsoids 50 %");
@@ -391,4 +399,259 @@ fn moments_envelopes_ellipsoids_and_shared_places_are_drawn() {
     press(&mut screen, middle);
     assert!(screen.sees("O1 (O)"));
     no_clash(&screen);
+}
+
+/// How many pixels of a picture have about this color, however light is on it.
+fn hued(image: &image::RgbaImage, is: impl Fn([i32; 3]) -> bool) -> usize {
+    let pixels = image.pixels();
+    let all = pixels.map(|own| [0, 1, 2].map(|i| i32::from(own.0[i])));
+    all.filter(|own| is(*own)).count()
+}
+
+fn yellow([r, g, b]: [i32; 3]) -> bool {
+    r > 150 && g > 140 && b < g - 50 && (r - g).abs() < 45
+}
+
+fn blue([r, g, b]: [i32; 3]) -> bool {
+    b > 140 && b > r + 50 && g > r + 20
+}
+
+#[test]
+fn a_map_has_its_surface_in_the_picture_that_is_saved_and_a_client_gets() {
+    let mut screen = opened("solid-map");
+    turn(&mut screen);
+    screen.click("surface of");
+    screen.settle();
+    screen.click("Fourier map");
+    screen.settle();
+    screen.reach("Calculate Fo − Fc");
+    screen.click("Calculate Fo − Fc");
+    drawn(&mut screen, "surface", |own| own.surface.is_some());
+    screen.picture("solid-difference");
+    let own = solid(&screen).structure().unwrap().surface.clone().unwrap();
+    assert!(own.map.both() && !own.about.is_empty());
+
+    let set = screen.session().view().snapshot.revision;
+    let map = Synthesis {
+        kind: MapKind::Observed,
+        ..Synthesis::default()
+    };
+    let action = Action::Density {
+        pattern: "pattern".into(),
+        phase: "p".into(),
+        synthesis: map,
+    };
+    screen.session().send(action, set, Subject::Window);
+    drawn(&mut screen, "atoms", |now| {
+        let now = now.surface.as_ref();
+        now.is_some_and(|now| now.map.title != own.map.title)
+    });
+    screen.typed("ball size", "0.35");
+    screen.settle();
+    screen.reach("level of the surface");
+    screen.picture("solid-observed");
+    let usual = solid(&screen).structure().unwrap().surface.clone().unwrap();
+    let level = (usual.level * 0.5 * 100.0).round() / 100.0;
+    screen.typed("level of the surface", &level.to_string());
+    drawn(&mut screen, "level", |now| {
+        now.surface.as_ref().unwrap().level == level
+    });
+    screen.reach("Usual level");
+
+    screen.reach("From … to …");
+    screen.click("From … to …");
+    screen.settle();
+    screen.reach("a from");
+    screen.typed("a from", "-0.5");
+    screen.typed("a to", "0.5");
+    drawn(&mut screen, "range", |now| now.range[0] == [-0.5, 0.5]);
+    screen.reach("direction of view");
+    screen.typed("direction of view", "1 1 1");
+    screen.click("[uvw]");
+    screen.settle();
+    screen.picture("solid-map-range");
+    fills(&mut screen);
+
+    let path = folder("solid-map").join("saved.png");
+    screen.pick(&path);
+    screen.click("Save PNG…");
+    screen.until("file", |_| path.exists());
+    screen.settle();
+    let saved = image::open(&path).unwrap().to_rgba8();
+    let area = screen.node("structure in 3D").rect().size();
+    assert_eq!(saved.width(), (2.0 * area.x).round() as u32);
+    assert!(hued(&saved, yellow) > 2000);
+
+    screen.tool("AI client");
+    screen.click("Let an AI client in");
+    screen.until("server", |s| s.session().place().server.is_some());
+    let client = Client::new(screen.session().place().server.as_ref().unwrap());
+    let asked = json!({
+        "range": [[-0.5, 0.5], [0, 1], [0, 1]], "direction": [1, 1, 1], "ball_size": 0.35,
+        "surface": { "density": { "kind": "observed" }, "level": level },
+    });
+    let content = client.content("structure", asked.clone()).unwrap();
+    let told: serde_json::Value =
+        serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+    let shown = solid(&screen).structure().unwrap();
+    let choice = Choice {
+        part: Some(Part::Range(shown.range)),
+        size: 0.35,
+        ..Choice::default()
+    };
+    let own = serde_json::to_value(shown.told(&choice, None).unwrap()).unwrap();
+    assert_eq!(told, own);
+
+    let write = json!({ "kind": "picture", "path": "seen.png", "structure": asked });
+    let told = client.call("export", write).unwrap();
+    assert_eq!(told["shows"]["surface"], own["surface"], "{told}");
+    let seen = image::open(told["path"].as_str().unwrap())
+        .unwrap()
+        .to_rgba8();
+    assert_eq!(seen.dimensions(), (900, 700));
+    assert!(hued(&seen, yellow) > 2000);
+    let landscape = json!({ "ion": "Li+", "charges": {}, "pairs": [] });
+    let maps = json!({ "density": {}, "valence_map": landscape });
+    for (asked, why) in [
+        (
+            json!({ "cells": [2, 1, 1], "range": [[0, 1], [0, 1], [0, 1]] }),
+            "not both",
+        ),
+        (
+            json!({ "along": "a", "direction": [1, 1, 0] }),
+            "one of along",
+        ),
+        (json!({ "direction": [0, 0, 0] }), "0"),
+        (json!({ "surface": maps }), "not of both"),
+    ] {
+        let refused = client.call("structure", asked.clone()).unwrap_err();
+        assert!(refused.contains(why), "{refused}");
+        let write = json!({ "kind": "picture", "path": "no.png", "structure": asked });
+        assert_eq!(client.call("export", write).unwrap_err(), refused);
+    }
+    for write in [
+        json!({ "kind": "picture", "path": "no.jpg" }),
+        json!({ "kind": "picture", "path": "no.png", "revision": 0 }),
+        json!({ "kind": "cif", "path": "no.cif", "structure": {} }),
+    ] {
+        client.call("export", write).unwrap_err();
+    }
+    // A difference can have a surface on each side of 0.
+    let low = json!({
+        "kind": "picture", "path": "low.png",
+        "structure": { "surface": { "density": { "kind": "difference" } } },
+    });
+    let told = client.call("export", low).unwrap();
+    let seen = image::open(told["path"].as_str().unwrap())
+        .unwrap()
+        .to_rgba8();
+    let sides = told["shows"]["surface"]["drawn_at"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert!(sides < 2 || hued(&seen, blue) > 100, "{told}");
+}
+
+#[test]
+fn too_many_cells_leave_the_picture_and_the_way_back() {
+    let mut screen = opened("solid-many");
+    turn(&mut screen);
+    for axis in ["a", "b", "c"] {
+        screen.typed(&format!("cells along {axis}"), "20");
+    }
+    screen.until("reason", |s| s.sees("can be drawn"));
+    screen.typed("cells along a", "1");
+    screen.typed("cells along b", "1");
+    drawn(&mut screen, "fewer", |own| own.cells() == Some([1, 1, 20]));
+    assert!(!screen.sees("can be drawn"));
+}
+
+#[test]
+fn a_surface_goes_around_its_atom_in_an_oblique_cell_and_across_its_faces() {
+    let text = PEROVSKITE
+        .replace("_a 4.0", "_a 4.6")
+        .replace("_beta 90", "_beta 112")
+        .replace("P m -3 m", "P 1");
+    // One atom near a corner, so that its surface goes on in the next cells.
+    let text = &text[..text.find("Ba1").unwrap()];
+    let text = format!("{text}Pb1 Pb 0.98 0.3 0.05 1 0.02\n");
+    let mut setup = setup(600, 1.0);
+    setup.phases = vec![Phase::from_cif_text("p", Arc::from(text)).unwrap()];
+    let project = Project::new(setup).unwrap();
+    let map = Synthesis {
+        kind: MapKind::Calculated,
+        ..Synthesis::default()
+    };
+    let map = density(&project, None, None, Some("p"), map).unwrap();
+    let phase = placed(&project.snapshot(), &Default::default(), Some("p")).unwrap();
+    let choice = Choice {
+        part: Some(Part::Range([[0.5, 1.5], [0.0, 1.0], [-0.5, 0.5]])),
+        ..Choice::default()
+    };
+    let mut found = structure(&phase, &choice).unwrap();
+    let volume = Arc::new(Volume::of_density(&map));
+    let level = 0.5 * volume.highest;
+    found.draw(Arc::clone(&volume), Some(level)).unwrap();
+    let middle = found.balls[0].place.map(|x| x as f32);
+    let shells = shells(&found).unwrap();
+    let shell = &shells[0];
+    assert!(shell.positions.len() > 50);
+    for (at, out) in shell.positions.iter().zip(&shell.normals) {
+        let from: Vec<f32> = at.iter().zip(middle).map(|(a, b)| a - b).collect();
+        let far = from.iter().map(|x| x * x).sum::<f32>().sqrt();
+        assert!((0.1..0.9).contains(&far), "{far} Å from the atom");
+        let along: f32 = from.iter().zip(out).map(|(a, b)| a * b).sum();
+        assert!(along > 0.7 * far, "{along} of {far}");
+    }
+
+    // Between points of the grid and in the next cell the values are those of the map.
+    let cut = volume.cut([[0.0, 1.0], [0.0, 1.0], [0.0, 1.0]]).unwrap();
+    let next = volume.cut([[1.0, 2.0], [0.0, 1.0], [-1.0, 0.0]]).unwrap();
+    assert_eq!(cut.values, next.values);
+    let whole = cut.along.each_ref().map(Vec::len);
+    assert_eq!(cut.values.len(), whole.iter().product::<usize>());
+    assert_eq!(cut.values[0], *cut.values.last().unwrap());
+    let part = volume
+        .cut([[0.013, 0.517], [0.2, 0.7], [0.31, 0.9]])
+        .unwrap();
+    for own in &part.along {
+        assert!(own.windows(2).all(|pair| pair[0] < pair[1]), "{own:?}");
+    }
+    assert!(volume.cut([[0.0, 90.0]; 3]).unwrap_err().contains("fewer"));
+}
+
+#[test]
+fn what_an_ion_meets_has_its_surface_where_it_can_go_on() {
+    let mut screen = opened("solid-ways");
+    let pairs = ["Li+ O2- 1.466 0.37"].map(String::from).to_vec();
+    let charges = [("Ba", 2), ("Ti", 4), ("O", -2)].map(|(own, z)| (own.to_owned(), z));
+    let asked = Asked {
+        ion: "Li+".into(),
+        charges: charges.into(),
+        pairs,
+        ..Asked::default()
+    };
+    let now = screen.session().view().snapshot.revision;
+    let action = Action::ValenceMap(Box::new(asked));
+    screen.session().send(action, now, Subject::Window);
+    screen.until("map", |s| s.session().place().landscape.is_some());
+    turn(&mut screen);
+    screen.click("surface of");
+    screen.settle();
+    screen.click("bond valence map");
+    drawn(&mut screen, "surface", |own| own.surface.is_some());
+    screen.reach("ball size");
+    screen.typed("ball size", "0.4");
+    let size = |own: &Structure| own.balls[0].reach();
+    let before = size(solid(&screen).structure().unwrap());
+    drawn(&mut screen, "small", |own| size(own) < 0.6 * before);
+    screen.picture("solid-ways");
+    let place = screen.session().place();
+    let found = &place.landscape.as_ref().unwrap().found;
+    let own = solid(&screen).structure().unwrap().surface.clone().unwrap();
+    assert_eq!(
+        own.level,
+        found.lowest + found.directions[0].max(found.above)
+    );
+    assert_eq!(own.levels().collect::<Vec<_>>(), [own.level]);
 }

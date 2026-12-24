@@ -46,7 +46,7 @@ use crate::reflections;
 use crate::restraints;
 use crate::search::{self, Search};
 use crate::simulate::{simulated, simulated_crystal};
-use crate::structure::{self, Along, Sight};
+use crate::structure::{self, Along, Eye, Part, Sight, Volume};
 use crate::valence;
 use crate::view::{
     Entry, REACH, Together, background_parts, bodies, compare, corrections, curves_text, data_text,
@@ -803,7 +803,22 @@ struct Geometry {
     sigma_angles: Option<f64>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+/// Where a map has one value; of the difference map of the phase if no map is named.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedSurface {
+    /// A Fourier map. It has a surface at −level too.
+    density: Option<AskedMap>,
+    /// For a Fourier map; not needed when there is only one.
+    pattern: Option<String>,
+    /// In the place of a Fourier map what an ion meets, as for the tool valence_map; revision and
+    /// phase are those of the structure.
+    valence_map: Option<landscape::Asked>,
+    /// In the unit of the map; if left out one that suits it, which the answer names.
+    level: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct AskedStructure {
     /// The current snapshot if left out.
@@ -813,8 +828,12 @@ struct AskedStructure {
     /// The structure of the best run that the last search has done so far, not that of a snapshot.
     #[serde(default)]
     best_run: bool,
-    /// The axis that points at the eye; a little beside a if left out.
+    /// The axis that points at the eye; a little beside a if no view is given.
     along: Option<Along>,
+    /// [u, v, w] of the direction that points at the eye.
+    direction: Option<[f64; 3]>,
+    /// [h, k, l] of the planes that are seen from above.
+    plane: Option<[f64; 3]>,
     /// The longest bond in Å, at most 10, 0 for none; the covalent radii decide if left out.
     longest_bond: Option<f64>,
     /// Pairs of elements whose bonds are left out, such as [["Ba", "O"]].
@@ -822,6 +841,11 @@ struct AskedStructure {
     without_bonds: Vec<[String; 2]>,
     /// Along a, b and c; if left out those after which moments and waves repeat.
     cells: Option<[usize; 3]>,
+    /// In the place of cells what is drawn along a, b and c, fractional, such as
+    /// [[-0.5, 0.5], [0, 1], [0, 2]].
+    range: Option<[[f64; 2]; 3]>,
+    /// The surface of a map in the picture; balls of a size of 0.3 leave more of it to see.
+    surface: Option<AskedSurface>,
     /// Factor on the radii of the balls, 0.1 to 2; 1 if left out.
     ball_size: Option<f64>,
     /// The ellipsoid that holds an atom half of the time, in the place of its ball.
@@ -853,12 +877,16 @@ struct AskedStructure {
 }
 
 impl AskedStructure {
-    fn choice(&self) -> structure::Choice {
+    fn choice(&self) -> Result<structure::Choice, String> {
         let known = structure::Choice::default();
-        structure::Choice {
+        Ok(structure::Choice {
             longest: self.longest_bond,
             without: self.without_bonds.clone(),
-            cells: self.cells,
+            part: match (self.cells, self.range) {
+                (Some(_), Some(_)) => return Err("give cells or range, not both".into()),
+                (Some(cells), None) => Some(Part::Cells(cells)),
+                (None, range) => range.map(Part::Range),
+            },
             size: self.ball_size.unwrap_or(known.size),
             ellipsoids: self.ellipsoids,
             moments: self.moments.unwrap_or(known.moments),
@@ -867,7 +895,25 @@ impl AskedStructure {
             displacements: self.displacements,
             displacement_length: self.displacement_length,
             polyhedra: self.polyhedra.clone(),
+        })
+    }
+
+    fn sight(&self) -> Result<Sight, String> {
+        let size = [self.width.unwrap_or(900), self.height.unwrap_or(700)];
+        if size.iter().any(|side| !(200..=2000).contains(side)) {
+            return Err("a picture has 200 to 2000 pixels a side".into());
         }
+        let eyes = [
+            self.along.map(Eye::Axis),
+            self.direction.map(Eye::Direction),
+            self.plane.map(Eye::Plane),
+        ];
+        let mut eyes = eyes.into_iter().flatten();
+        let eye = eyes.next().map(Eye::check).transpose()?;
+        if eyes.next().is_some() {
+            return Err("give one of along, direction and plane".into());
+        }
+        Ok(Sight { eye, size })
     }
 }
 
@@ -1211,6 +1257,8 @@ struct Export {
     valence_map: Option<landscape::Asked>,
     /// For drawing: what is in it.
     drawing: Option<AskedDrawing>,
+    /// For picture: what is in it, as for the tool structure.
+    structure: Option<AskedStructure>,
     /// For simulated; with the seed 1 and the points of the data if left out.
     simulation: Option<AskedSimulation>,
     /// For simulated_crystal, which needs it. `phase` may be left out when there is only one.
@@ -1397,6 +1445,9 @@ enum Kind {
     /// A phase with its moments for a program that draws it: the path ends in .vesta, in .fst for
     /// FullProf Studio, or in .mcif for a magnetic CIF of the cells drawn. `drawing` says what is in it.
     Drawing,
+    /// The picture that the tool structure shows, as .png; `structure` says what is in it. It
+    /// needs the window.
+    Picture,
     /// The results of a sequence that has ended, in a table (CSV) with a line for each file, and
     /// with the summary in NAME-sequence.h5 beside it.
     Series,
@@ -1681,6 +1732,74 @@ impl Server {
         }
     }
 
+    /// The structure as it is asked for, with the snapshot it is of.
+    fn drawn(
+        &self,
+        asked: &AskedStructure,
+    ) -> Result<(u64, structure::Structure, structure::Choice), String> {
+        let (project, phase) = (self.project()?, asked.phase.as_deref());
+        let choice = asked.choice()?;
+        let (revision, phase) = match (asked.best_run, asked.revision) {
+            (true, Some(_)) => return Err("give revision or best_run, not both".into()),
+            (true, None) => {
+                if asked.surface.is_some() {
+                    return Err("a map is of a snapshot, not of a run of a search".into());
+                }
+                let search = project
+                    .last(hrpd_project::Kind::Search)
+                    .map(|job| job.status());
+                let search = search.ok_or("there was no search")?;
+                let best = structure::best(&search).ok_or("no run is done yet")?;
+                let phase = structure::placed(&search.snapshot, &best.values, phase)?;
+                (search.snapshot.revision, phase)
+            }
+            (false, revision) => {
+                let snapshot = shown(&project, revision)?;
+                (snapshot.revision, magnetic::phase(&snapshot, phase)?)
+            }
+        };
+        let mut found = structure::structure(&phase, &choice)?;
+        found.knows(&choice)?;
+        if let Some(own) = &asked.surface {
+            found.draw(self.volume(own, revision, &phase.name)?, own.level)?;
+        }
+        Ok((revision, found, choice))
+    }
+
+    fn volume(
+        &self,
+        asked: &AskedSurface,
+        revision: u64,
+        phase: &str,
+    ) -> Result<Arc<Volume>, String> {
+        let project = self.project()?;
+        let made = match (&asked.valence_map, asked.density) {
+            (Some(_), density) if density.is_some() || asked.pattern.is_some() => {
+                return Err(
+                    "a surface is of a Fourier map or of `valence_map`, not of both".into(),
+                );
+            }
+            (Some(own), _) if own.revision.is_some() || own.phase.is_some() => {
+                return Err("revision and phase of the map are those of the structure".into());
+            }
+            (Some(own), _) => {
+                let asked = landscape::Asked {
+                    revision: Some(revision),
+                    phase: Some(phase.to_owned()),
+                    ..self.with_table(own.clone())
+                };
+                Volume::of_landscape(&landscape::landscape(&project, &asked)?)
+            }
+            (None, map) => {
+                let map = map.unwrap_or_default().synthesis()?;
+                let pattern = asked.pattern.as_deref();
+                let found = density::density(&project, Some(revision), pattern, Some(phase), map)?;
+                Volume::of_density(&found)
+            }
+        };
+        Ok(Arc::new(made))
+    }
+
     fn change(&self, base: u64, command: Command) -> Answer {
         let project = self.project()?;
         let snapshot = project.change(caller(base), vec![command]).map_err(words)?;
@@ -1841,6 +1960,9 @@ impl Server {
                     .into(),
             );
         }
+        if asked.structure.is_some() && asked.kind != Kind::Picture {
+            return Err("`structure` is for the kind picture".into());
+        }
         if asked.drawing.is_some() && asked.kind != Kind::Drawing {
             return Err("`drawing` is for the kind drawing".into());
         }
@@ -1905,6 +2027,30 @@ impl Server {
                 &json!({ "path": path, "shows": made.about, "revision": made.revision }),
             );
         }
+        if asked.kind == Kind::Picture {
+            if asked.pattern.is_some() || asked.phase.is_some() || asked.revision.is_some() {
+                return Err("say what is in a picture in `structure`".into());
+            }
+            if !(asked.path.extension()).is_some_and(|end| end.eq_ignore_ascii_case("png")) {
+                return Err("a picture of the structure is written as .png".into());
+            }
+            let paint = self.painter.as_ref();
+            let paint = paint.ok_or("there is no picture: this server runs without the window")?;
+            let own = asked.structure.clone().unwrap_or_default();
+            let (sight, (revision, found, choice)) = (own.sight()?, self.drawn(&own)?);
+            let told = serde_json::to_value(found.told(&choice, own.around.as_deref())?);
+            let mut told = told.map_err(|error| error.to_string())?;
+            let shows = ["phase", "range", "surface"].map(|own| (own, told[own].take()));
+            let shows: serde_json::Map<_, _> = shows
+                .map(|(own, value)| (own.to_owned(), value))
+                .into_iter()
+                .collect();
+            let file = paint(&found, sight)?;
+            let (path, ()) = self.folders.write(&asked.path, |path| {
+                std::fs::write(path, &file).map_err(|e| format!("{}: {e}", path.display()))
+            })?;
+            return answer(&json!({ "path": path, "shows": shows, "revision": revision }));
+        }
         if asked.kind == Kind::Plot {
             if asked.pattern.is_some() || asked.phase.is_some() || asked.revision.is_some() {
                 return Err("say what is in a picture in `plot`".into());
@@ -1926,6 +2072,7 @@ impl Server {
             | Kind::Density
             | Kind::ValenceMap
             | Kind::Drawing
+            | Kind::Picture
             | Kind::Series => unreachable!("handled above"),
             Kind::Cif => structure(&snapshot, pattern, asked.phase.as_deref())?,
             Kind::Xye => data_text(&snapshot, pattern)?,
@@ -3006,7 +3153,7 @@ impl Server {
     }
 
     #[tool(
-        description = "The structure of a phase in 3D: the atoms of one or more cells, the bonds, moments and displacements by waves as arrows, polyhedra, ellipsoids of displacement (50 %), the neighbours of an atom within 3.5 Å, and a picture. Atoms on a face of the cells are drawn on each. An atom of a shared or partly empty place has sectors, white for the empty part. The colours are listed by element. The picture is drawn by the window; without one the answer has only the numbers.",
+        description = "The structure of a phase in 3D: the atoms of one or more cells, the bonds, moments and displacements by waves as arrows, polyhedra, ellipsoids of displacement (50 %), a surface of a Fourier or bond valence map, the neighbours of an atom within 3.5 Å, and a picture. Atoms on a face of the cells are drawn on each. An atom of a shared or partly empty place has sectors, white for the empty part. The colours are listed by element. The picture is drawn by the window; without one the answer has only the numbers. export writes the picture alone.",
         annotations(read_only_hint = true)
     )]
     async fn structure(
@@ -3014,36 +3161,11 @@ impl Server {
         Parameters(asked): Parameters<AskedStructure>,
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
-            let size = [asked.width.unwrap_or(900), asked.height.unwrap_or(700)];
-            if size.iter().any(|side| !(200..=2000).contains(side)) {
-                return Err("a picture has 200 to 2000 pixels a side".into());
-            }
-            let (project, phase) = (server.project()?, asked.phase.as_deref());
-            let phase = match (asked.best_run, asked.revision) {
-                (true, Some(_)) => return Err("give revision or best_run, not both".into()),
-                (true, None) => {
-                    let search = project
-                        .last(hrpd_project::Kind::Search)
-                        .map(|job| job.status());
-                    let search = search.ok_or("there was no search")?;
-                    let best = structure::best(&search).ok_or("no run is done yet")?;
-                    structure::placed(&search.snapshot, &best.values, phase)?
-                }
-                (false, revision) => {
-                    let snapshot = shown(&project, revision)?;
-                    magnetic::phase(&snapshot, phase)?
-                }
-            };
-            let choice = asked.choice();
-            let found = structure::structure(&phase, &choice)?;
-            found.knows(&choice)?;
+            let sight = asked.sight()?;
+            let (_, found, choice) = server.drawn(&asked)?;
             let mut told = answer(&found.told(&choice, asked.around.as_deref())?)?;
             match &server.painter {
-                Some(paint) => {
-                    let along = asked.along;
-                    told.content
-                        .push(image(&paint(&found, Sight { along, size })?));
-                }
+                Some(paint) => told.content.push(image(&paint(&found, sight)?)),
                 None => {
                     let text = "There is no picture: this server runs without the window.";
                     told.content.push(ContentBlock::text(text));
@@ -3332,7 +3454,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Write a CIF, the data (xye), the calculated curves, simulated data with the noise of counting, the reflections of a simulated crystal, the anomalous difference of two patterns, the list of peaks, the plot (PNG or SVG), a text report or the whole project to a file in the project folder or the export folder."
+        description = "Write a CIF, the data (xye), the calculated curves, simulated data with the noise of counting, the reflections of a simulated crystal, the anomalous difference of two patterns, the list of peaks, the plot (PNG or SVG), the picture of the structure (PNG), a text report or the whole project to a file in the project folder or the export folder."
     )]
     async fn export(
         &self,

@@ -2274,6 +2274,10 @@ fn a_plot_is_written_as_a_picture_or_as_a_drawing() {
     ] {
         client.call("export", other).unwrap_err();
     }
+    let structure = json!({ "kind": "picture", "path": "s.png" });
+    let refused = client.call("export", structure).unwrap_err();
+    assert!(refused.contains("without the window"), "{refused}");
+    assert!(!folder.join("s.png").exists());
 }
 
 #[test]

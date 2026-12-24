@@ -8,7 +8,7 @@ use hrpd_engine::{
     Moments, Period, Phase, RadialTerm,
 };
 use hrpd_mcp::drawing::Arrows;
-use hrpd_mcp::structure::{Along, Choice, Structure, structure};
+use hrpd_mcp::structure::{Along, Choice, Eye, Part, Structure, structure};
 
 fn phase(group: &str, [a, b, c, alpha, beta, gamma]: [f64; 6], sites: &str) -> Phase {
     let text = format!(
@@ -130,8 +130,8 @@ fn an_oblique_cell_has_its_lengths_angles_and_views() {
     assert!((angle(b, c) - 80.0).abs() < 1.0e-9);
     assert!((angle(a, c) - 95.0).abs() < 1.0e-9);
     assert!((angle(a, b) - 110.0).abs() < 1.0e-9);
-    assert!(near(found.eye(Along::B).0, b));
-    let (star, up) = found.eye(Along::CStar);
+    assert!(near(found.eye(Eye::Axis(Along::B)).0, b));
+    let (star, up) = found.eye(Eye::Axis(Along::CStar));
     assert!(dot(star, a).abs() < 1.0e-9 && dot(star, b).abs() < 1.0e-9);
     assert!(dot(star, c) > 0.0 && near(up, b));
 }
@@ -167,7 +167,7 @@ fn a_pair_of_elements_is_left_out_and_still_listed() {
 #[test]
 fn cells_beside_each_other_share_the_atoms_between_them() {
     let choice = Choice {
-        cells: Some([2, 1, 1]),
+        part: Some(Part::Cells([2, 1, 1])),
         ..Choice::default()
     };
     let found = structure(&perovskite(), &choice).unwrap();
@@ -181,7 +181,7 @@ fn cells_beside_each_other_share_the_atoms_between_them() {
 
     for (cells, reason) in [([0, 1, 1], "at least one"), ([200, 200, 1], "can be drawn")] {
         let choice = Choice {
-            cells: Some(cells),
+            part: Some(Part::Cells(cells)),
             ..Choice::default()
         };
         let refused = structure(&perovskite(), &choice).unwrap_err();
@@ -303,7 +303,7 @@ fn moments_turn_from_cell_to_cell_about_the_middle_of_their_atoms() {
     };
     let found = structure(&screw(), &choice).unwrap();
     // The wave repeats after four cells; a corner of the cell is there four times.
-    assert_eq!((found.cells, found.balls.len()), ([1, 1, 4], 20));
+    assert_eq!((found.cells(), found.balls.len()), (Some([1, 1, 4]), 20));
     assert!(close(found.moment_length.unwrap(), 1.0) && found.turns);
     assert_eq!((found.pointers.len(), found.envelopes.len()), (20, 20));
     let turns = [[2.0, 0.0], [0.0, 2.0], [-2.0, 0.0], [0.0, -2.0]];
@@ -323,7 +323,7 @@ fn moments_turn_from_cell_to_cell_about_the_middle_of_their_atoms() {
     }
 
     let choice = Choice {
-        cells: Some([1, 1, 1]),
+        part: Some(Part::Cells([1, 1, 1])),
         moments: false,
         ..Choice::default()
     };
@@ -357,7 +357,7 @@ fn waves_move_the_atoms_or_are_drawn_as_arrows() {
         [0.02 * sine, 0.0, 0.05 * cosine]
     };
     let found = structure(&own, &Choice::default()).unwrap();
-    assert_eq!((found.cells, found.pointers.len()), ([3, 1, 1], 0));
+    assert_eq!((found.cells(), found.pointers.len()), (Some([3, 1, 1]), 0));
     let metals = |found: &Structure| {
         let own = found.balls.iter().filter(|own| own.label == "M");
         own.cloned().collect::<Vec<_>>()
@@ -382,4 +382,52 @@ fn waves_move_the_atoms_or_are_drawn_as_arrows() {
         let by = [3.0 * 4.0 * x, 3.0 * 5.0 * y, 3.0 * 6.0 * z];
         assert!(near([0, 1, 2].map(|i| own.to[i] - own.from[i]), by));
     }
+}
+
+#[test]
+fn a_part_of_the_crystal_has_the_atoms_in_it_and_on_its_faces() {
+    let part = |range| {
+        let choice = Choice {
+            part: Some(Part::Range(range)),
+            ..Choice::default()
+        };
+        structure(&perovskite(), &choice)
+    };
+    let found = part([[-0.5, 0.5], [0.0, 1.0], [0.25, 0.75]]).unwrap();
+    let count = |label: &str| found.balls.iter().filter(|b| b.label == label).count();
+    // Ba only at z = 0; Ti on both faces across a; O at (0 ½ ½) and (±½ 0 ½), (±½ 1 ½).
+    assert_eq!((count("Ba1"), count("Ti1"), count("O1")), (0, 2, 5));
+    assert_eq!(found.cells(), None);
+    let told = serde_json::to_value(found.told(&Choice::default(), None).unwrap()).unwrap();
+    assert_eq!(
+        told["range"],
+        serde_json::json!([[-0.5, 0.5], [0.0, 1.0], [0.25, 0.75]])
+    );
+    assert!(told.get("cells").is_none());
+    for range in [[0.5, 0.5], [1.0, 0.0], [0.0, 1.0e9], [f64::NAN, 1.0]] {
+        let refused = part([range, [0.0, 1.0], [0.0, 1.0]]).unwrap_err();
+        assert!(refused.contains("no range of cells"), "{refused}");
+    }
+}
+
+#[test]
+fn a_direction_and_the_planes_of_the_same_indices_differ_in_an_oblique_cell() {
+    let found = phase(
+        "P 1",
+        [4.0, 5.0, 6.0, 90.0, 110.0, 90.0],
+        "A1 Fe 0 0 0 1 0.01",
+    );
+    let found = structure(&found, &Choice::default()).unwrap();
+    let dot = |a: [f64; 3], b: [f64; 3]| -> f64 { a.iter().zip(b).map(|(a, b)| a * b).sum() };
+    let [a, b, c] = found.axes;
+    let (along, _) = found.eye(Eye::Direction([1.0, 0.0, 1.0]));
+    assert!(near(along, [0, 1, 2].map(|i| a[i] + c[i])));
+    // (1 0 1) holds b and a − c.
+    let (above, up) = found.eye(Eye::Plane([1.0, 0.0, 1.0]));
+    assert!(dot(above, b).abs() < 1.0e-9);
+    assert!(dot(above, [0, 1, 2].map(|i| a[i] - c[i])).abs() < 1.0e-9);
+    assert!(near(up, c));
+    // c is not up when the eye looks along it.
+    assert!(near(found.eye(Eye::Direction([0.0, 0.0, -2.0])).1, b));
+    assert!(Eye::Plane([0.0; 3]).check().is_err());
 }
