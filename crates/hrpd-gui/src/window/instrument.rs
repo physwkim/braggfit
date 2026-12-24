@@ -61,7 +61,7 @@ impl Source {
             return None;
         }
         let read = (self.choice()).and_then(|choice| Given::read(&self.path, choice));
-        self.reason = read.as_ref().err().cloned();
+        self.reason = (read.as_ref().err()).map(|reason| briefly(&self.path, reason));
         let given = read.ok()?;
         self.notes.clone_from(&given.notes);
         Some(given)
@@ -104,6 +104,19 @@ impl Source {
         ui.end_row();
         changed | response.changed()
     }
+}
+
+/// The reason alone, for a place that shows the file.
+pub fn without<'a>(path: &Path, reason: &'a str) -> &'a str {
+    (reason.strip_prefix(&path.display().to_string()))
+        .and_then(|rest| rest.strip_prefix(": "))
+        .unwrap_or(reason)
+}
+
+/// With the name of the file alone.
+pub fn briefly(path: &Path, reason: &str) -> String {
+    let file = path.file_name().unwrap_or_default().to_string_lossy();
+    format!("{file}: {}", without(path, reason))
 }
 
 /// Puts the values on a pattern of the open project.

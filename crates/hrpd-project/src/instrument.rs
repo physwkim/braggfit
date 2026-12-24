@@ -72,7 +72,13 @@ impl Given {
                 ..Self::default()
             })
         } else {
-            Err(fail("neither .json, .instprm nor .irf".into()))
+            let reason = match is(path, &["prm", "ins", "inst"]) {
+                true => {
+                    "the instrument files of the first GSAS are not read: import it in GSAS-II and save its instrument parameters as .instprm"
+                }
+                false => "an instrument is a file .json, .instprm (GSAS-II) or .irf (FullProf)",
+            };
+            Err(fail(reason.into()))
         }
     }
 }
