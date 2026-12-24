@@ -33,6 +33,29 @@ fn variants<T: DeserializeOwned>(other: Value) -> BTreeSet<String> {
     names.map(str::to_owned).collect()
 }
 
+/// What `every_command_of_the_indexing_has_a_widget` reaches, on data of its own.
+const INDEXING: [&str; 7] = [
+    "add_cell",
+    "compare",
+    "index",
+    "load_data",
+    "edit_peaks",
+    "find_peaks",
+    "waves",
+];
+
+/// The commands that made the snapshots of the project.
+fn changed(screen: &Screen) -> BTreeSet<String> {
+    let history = &screen.session().view().history;
+    let commands = history.iter().filter_map(|own| match &own.origin {
+        Origin::Changed(command) => Some(json!(command)),
+        _ => None,
+    });
+    let names =
+        commands.flat_map(|own| own.as_object().unwrap().keys().cloned().collect::<Vec<_>>());
+    names.collect()
+}
+
 fn revision(session: &Session) -> u64 {
     session.view().snapshot.revision
 }
@@ -196,6 +219,64 @@ Pb 2 O -2 2.112 0.37 made
 ";
 
 #[test]
+fn every_command_of_the_indexing_has_a_widget() {
+    let folder = folder("indexing");
+    let mut screen = Screen::opened("indexing", &saved(&folder), SIZES[1]);
+    let mut reached = BTreeSet::new();
+    screen.click("1 Data");
+    let sharp = folder.join("sharp.xy");
+    let two_theta: Vec<f64> = (0..9000).map(|i| 15.0 + 0.005 * f64::from(i)).collect();
+    let cell = [6.1, 6.1, 6.1, 90.0, 90.0, 90.0];
+    let counts = crate::cell::counts(&two_theta, cell, |_| true, 0.0, &[]);
+    let points = two_theta.iter().zip(counts);
+    let points: String = points.map(|(at, y)| format!("{at:.3} {y}\n")).collect();
+    std::fs::write(&sharp, points).unwrap();
+    loads(&mut screen, "Load data…", &sharp);
+    screen.tool("Peaks of the pattern");
+    changes(&mut screen, "peaks", |s| s.click("Find the peaks"));
+    changes(&mut screen, "unused", |s| s.click("Use peak 1"));
+    screen.tool("Cell from the peaks");
+    screen.settle();
+    for system in System::ALL.into_iter().skip(1) {
+        screen.click(hrpd_mcp::cells::system(system));
+    }
+    screen.click("Look for the cell");
+    screen.until("cells", |s| s.session().view().indexed().is_some());
+    reached.insert("index".into());
+    screen.click("Compare the cells");
+    screen.until("comparison", |s| {
+        let view = s.session().view();
+        view.compared().is_some_and(|job| job.end.is_some())
+    });
+    reached.insert("compare".into());
+    screen.tool("Propagation vector");
+    screen.settle();
+    // The other kinds take half a minute, and the tests of the search have them.
+    screen.click("kinds of vectors");
+    screen.settle();
+    screen.click("special points");
+    screen.settle();
+    screen.click("Look for the vector");
+    screen.until("vectors", |s| s.session().view().vectors().is_some());
+    reached.insert("waves".into());
+    screen.tool("Cell from the peaks");
+    screen.settle();
+    changes(&mut screen, "cell", |s| {
+        s.typed("phase of the cell", "found");
+        s.click("Le Bail fit");
+    });
+    screen.until("fit", |s| s.session().view().running().is_none());
+    let there = |s: &Screen| s.session().view().snapshot.params.contains_key("found/a");
+    assert!(there(&screen));
+    reached.insert("add_cell".into());
+    while there(&screen) {
+        changes(&mut screen, "undo", |s| s.click("Undo"));
+    }
+    reached.extend(changed(&screen));
+    assert_eq!(reached, INDEXING.map(str::to_owned).into());
+}
+
+#[test]
 fn every_command_has_a_widget() {
     let folder = folder("every");
     let path = saved(&folder);
@@ -349,55 +430,6 @@ fn every_command_has_a_widget() {
     loads(&mut screen, "Load resolution file…", &resolution);
     loads(&mut screen, "Load measured background…", &data);
     loads(&mut screen, "Load data…", &data);
-    let sharp = data.with_file_name("sharp.xy");
-    let two_theta: Vec<f64> = (0..9000).map(|i| 15.0 + 0.005 * f64::from(i)).collect();
-    // The project has a second line by now, 1.0025 times as long and half as strong.
-    let line = |edge: f64| {
-        let cell = [edge, edge, edge, 90.0, 90.0, 90.0];
-        crate::cell::counts(&two_theta, cell, |_| true, 0.0, &[])
-    };
-    let both = line(6.1).into_iter().zip(line(6.1 / 1.0025));
-    let points = two_theta.iter().zip(both.map(|(one, two)| one + 0.5 * two));
-    let points: String = points.map(|(at, y)| format!("{at:.3} {y}\n")).collect();
-    std::fs::write(&sharp, points).unwrap();
-    loads(&mut screen, "Load data…", &sharp);
-    screen.tool("Peaks of the pattern");
-    changes(&mut screen, "peaks", |s| s.click("Find the peaks"));
-    changes(&mut screen, "unused", |s| s.click("Use peak 1"));
-    screen.tool("Cell from the peaks");
-    screen.settle();
-    for system in System::ALL.into_iter().skip(1) {
-        screen.click(hrpd_mcp::cells::system(system));
-    }
-    screen.click("Look for the cell");
-    screen.until("cells", |s| s.session().view().indexed().is_some());
-    reached.insert("index".into());
-    screen.click("Compare the cells");
-    screen.until("comparison", |s| {
-        let view = s.session().view();
-        view.compared().is_some_and(|job| job.end.is_some())
-    });
-    reached.insert("compare".into());
-    screen.tool("Propagation vector");
-    screen.settle();
-    screen.click("Look for the vector");
-    screen.until("vectors", |s| s.session().view().vectors().is_some());
-    reached.insert("waves".into());
-    screen.tool("Cell from the peaks");
-    screen.settle();
-    changes(&mut screen, "cell", |s| {
-        s.typed("phase of the cell", "found");
-        s.click("Le Bail fit");
-    });
-    screen.until("fit", |s| s.session().view().running().is_none());
-    let there = |s: &Screen| s.session().view().snapshot.params.contains_key("found/a");
-    assert!(there(&screen));
-    reached.insert("add_cell".into());
-    while there(&screen) {
-        changes(&mut screen, "undo", |s| s.click("Undo"));
-    }
-    screen.click("1 Data");
-
     changes(&mut screen, "intensities", |s| {
         s.reach("Load intensities…");
         s.pick(&list);
@@ -640,13 +672,7 @@ fn every_command_has_a_widget() {
     screen.settle();
     let list = write("list.txt", "1 0 0 25 1\n0 1 0 36 2\n");
     load_list(&mut screen, "columns h k l F² σ", Some("phase2"), &list);
-    let session = screen.session();
-    for snapshot in &session.view().history {
-        if let Origin::Changed(command) = &snapshot.origin {
-            let command = json!(command);
-            reached.extend(command.as_object().unwrap().keys().cloned());
-        }
-    }
+    reached.extend(changed(&screen));
 
     // G(r) takes no magnetic structure, which the project has by now.
     let lines = (0..600).map(|i| format!("{:.2} 0.1\n", 1.0 + 0.02 * f64::from(i)));
@@ -666,6 +692,7 @@ fn every_command_has_a_widget() {
     reached.insert("focus".into());
     // What only an AI sends.
     reached.insert("point".into());
+    reached.extend(INDEXING.map(str::to_owned));
     assert_eq!(reached, commands());
 }
 
