@@ -519,6 +519,24 @@ fn strain_along_the_diagonals() {
 }
 
 #[test]
+fn the_strain_of_lanthanum_nickel() {
+    let more = "0.2 0 0 0 0\n0 0 0 0 0\n0 0\n";
+    let (phase, p, notes) = strained_phase(ORTHORHOMBIC, 5.0, "0.5 0.3 0 9", "191 0 0", more);
+    let parts = phase["directed_strain"]["parts"].as_array().unwrap();
+    let laws: Vec<_> = parts.iter().map(|p| p["law"].as_str().unwrap()).collect();
+    assert_eq!(laws, ["uniform", "l4", "h2k2"]);
+    let unit = 1.0e8 / (32.0 * std::f64::consts::LN_2 * 1.0_f64.to_degrees().powi(2));
+    check(&p, "strain_variance1", 0.5 * unit);
+    check(&p, "strain_variance3", 0.2 * unit);
+    assert!(p["Hexagonal/strain_variance1"].get("refine").is_some());
+    assert!(!notes.contains("differs between"), "{notes}");
+
+    let more = "0 0 0 0 0\n0 0 0 0 0\n0 0\n";
+    let (_, _, notes) = strained_phase(ORTHORHOMBIC, 5.0, "0 0 0.3 9", "0 0 0", more);
+    assert!(notes.contains("h2k2_k2l2"), "{notes}");
+}
+
+#[test]
 fn strain_about_an_axis() {
     let (phase, p, _) = strained_phase(ORTHORHOMBIC, 5.0, "8 0 0 7", "191 0 0", "0 0 2\n0 0\n");
     has_forms(&phase, &[[0.0, 0.0, 0.04, 0.0, 0.0, 0.0]]);
