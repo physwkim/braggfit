@@ -3,15 +3,31 @@
 
 use hrpd_io::PatternError;
 
+mod affine;
+mod calculate;
+mod factors;
+mod geometry;
 pub mod input;
 mod lattice;
+mod matter;
 mod reduce;
+mod settings;
+mod subgroups;
+mod symmetry;
 mod twins;
 
+pub use calculate::{Calculate, Calculated, Named, Radiation, Unit, calculate};
+pub use factors::{Factor, Factors};
+pub use geometry::{Angle, Angles, Nearest, Plane, Planes, Points, Position, Transformed};
 pub use lattice::{Hkl, Matrix, Rotation, Vector};
+pub use matter::{Absorption, Matter, Properties};
 pub use reduce::{
     Absent, Class, Condition, Disagreeing, Forbidding, Friedel, MeanIntensity, Place, Reduce,
     Reduced, Shell, reduce,
+};
+pub use symmetry::{
+    AskSymmetry, Cosets, Domain, DomainKind, Keeps, Operator, Site, Split, Subgroup, SymmetryOf,
+    Wyckoff,
 };
 pub use twins::{FindTwins, Kind, TwinLaw, TwinLaws, find_twins};
 

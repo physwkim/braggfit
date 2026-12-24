@@ -1,0 +1,260 @@
+//! `hrpd calculator`
+
+use std::path::PathBuf;
+
+use hrpd_cli::input::Error;
+use hrpd_cli::print;
+use hrpd_crystal::{
+    AskSymmetry, Calculate, Matrix, Matter, Named, Radiation, Unit, Vector, calculate, input,
+};
+
+#[derive(Clone, clap::Subcommand)]
+pub enum Calculator {
+    /// d, Q, sin θ/λ, 2θ, multiplicity and absence of reflections
+    Planes {
+        /// "a b c α β γ" in Å and degrees
+        #[arg(long, value_parser = input::cell)]
+        cell: [f64; 6],
+        /// A space group, for the multiplicities and absences
+        #[arg(long, allow_hyphen_values = true)]
+        group: Option<String>,
+        /// Å, for 2θ
+        #[arg(long)]
+        wavelength: Option<f64>,
+        /// All that are not absent down to this d, Å, instead of a list
+        #[arg(long, conflicts_with = "hkl")]
+        d_min: Option<f64>,
+        /// "1 1 0", one or more
+        #[arg(value_parser = input::vector, allow_hyphen_values = true)]
+        hkl: Vec<Vector>,
+    },
+    /// One of d, 2θ, Q and sin θ/λ to the others
+    Convert {
+        value: f64,
+        /// What the value is: "2theta", "d", "q" (4π sin θ/λ) or "s" (sin θ/λ)
+        #[arg(long, default_value = "2theta", value_parser = Unit::from_word)]
+        unit: Unit,
+        /// Å, for 2θ
+        #[arg(long)]
+        wavelength: Option<f64>,
+        /// Å, of the 2θ that is printed [default: --wavelength]
+        #[arg(long)]
+        to_wavelength: Option<f64>,
+    },
+    /// Angles between planes "(1 1 0)" and directions "[0 0 1]"
+    Angles {
+        /// "a b c α β γ" in Å and degrees
+        #[arg(long, value_parser = input::cell)]
+        cell: [f64; 6],
+        #[arg(required = true, num_args = 2..)]
+        of: Vec<String>,
+    },
+    /// Cell, indices and coordinates with other axes
+    Transform {
+        /// "a b c α β γ" in Å and degrees
+        #[arg(long, value_parser = input::cell)]
+        cell: [f64; 6],
+        /// The new axes in the old ones, "0 1/2 1/2; 1/2 0 1/2; 1/2 1/2 0"; `hrpd reduce
+        /// --transform` takes the same
+        #[arg(long, value_parser = input::matrix, allow_hyphen_values = true)]
+        axes: Matrix,
+        /// The new origin in the old coordinates
+        #[arg(long, value_parser = input::vector, allow_hyphen_values = true)]
+        origin: Option<Vector>,
+        /// h k l; once for each
+        #[arg(long, value_parser = input::vector, allow_hyphen_values = true)]
+        hkl: Vec<Vector>,
+        /// u v w; once for each
+        #[arg(long = "direction", value_parser = input::vector, allow_hyphen_values = true)]
+        directions: Vec<Vector>,
+        /// x y z; once for each
+        #[arg(long = "point", value_parser = input::vector, allow_hyphen_values = true)]
+        points: Vec<Vector>,
+    },
+    /// The distance of two points, the angle at the second of three, the torsion of four
+    Points {
+        /// "a b c α β γ" in Å and degrees
+        #[arg(long, value_parser = input::cell)]
+        cell: [f64; 6],
+        /// A space group, for the shortest distance of two points and their equivalents
+        #[arg(long, allow_hyphen_values = true)]
+        group: Option<String>,
+        /// "x y z"
+        #[arg(value_parser = input::vector, allow_hyphen_values = true, num_args = 2..=4)]
+        points: Vec<Vector>,
+    },
+    /// Density, F(000), absorption and scattering length density
+    Matter {
+        /// La0.7Sr0.3MnO3, Ca(OH)2; an isotope as [11B]2O3, or D
+        formula: String,
+        /// Formula units in the cell
+        #[arg(long)]
+        units: Option<f64>,
+        /// "a b c α β γ" in Å and degrees
+        #[arg(long, value_parser = input::cell)]
+        cell: Option<[f64; 6]>,
+        /// Å³, of the cell
+        #[arg(long)]
+        volume: Option<f64>,
+        /// g/cm³, instead of the cell
+        #[arg(long)]
+        density: Option<f64>,
+        /// Å, for the absorption
+        #[arg(long)]
+        wavelength: Option<f64>,
+        /// What part of the sample is solid [default: 1]
+        #[arg(long)]
+        packing: Option<f64>,
+        /// mm, that the beam goes through
+        #[arg(long)]
+        thickness: Option<f64>,
+        /// mm, of a cylinder
+        #[arg(long)]
+        radius: Option<f64>,
+        /// Barn for a formula unit and neutrons of 1.798 Å; the built-in tables have none
+        #[arg(long)]
+        neutron_absorption: Option<f64>,
+    },
+    /// Operations, Wyckoff positions, sites and maximal subgroups of a space group
+    Symmetry {
+        /// A number, a Hermann-Mauguin or Hall symbol, or operations "-x,y+1/2,-z; -x,-y,-z" from
+        /// which all others come
+        #[arg(allow_hyphen_values = true)]
+        group: String,
+        /// Other axes and origin, in the old ones: "a,-c,b;1/2,0,0"
+        #[arg(long, allow_hyphen_values = true)]
+        axes: Option<String>,
+        /// "x y z", for its site, orbit and what the site leaves free
+        #[arg(long, value_parser = input::vector, allow_hyphen_values = true)]
+        point: Option<Vector>,
+        /// Lists the maximal subgroups up to this index, 27 at most
+        #[arg(long)]
+        subgroups: Option<usize>,
+        /// The number of a subgroup in that list, for its cosets and what becomes of the point
+        #[arg(long, requires = "subgroups")]
+        subgroup: Option<usize>,
+    },
+    /// Structure factors of a CIF
+    Factors {
+        cif: PathBuf,
+        /// "xray" or "neutron"
+        #[arg(long, default_value = "xray", value_parser = Radiation::from_word)]
+        radiation: Radiation,
+        /// Å, for 2θ, and for the f′ and f″ of X-rays, which are zero without it
+        #[arg(long)]
+        wavelength: Option<f64>,
+        /// All that are not absent down to this d, Å, instead of a list
+        #[arg(long, conflicts_with = "hkl", required_unless_present = "hkl")]
+        d_min: Option<f64>,
+        /// "1 1 0", one or more
+        #[arg(value_parser = input::vector, allow_hyphen_values = true)]
+        hkl: Vec<Vector>,
+    },
+}
+
+pub fn calculator(asked: &Calculator) -> Result<(), Error> {
+    let asked = match asked.clone() {
+        Calculator::Symmetry {
+            group,
+            axes,
+            point,
+            subgroups,
+            subgroup,
+        } => Calculate::Symmetry(AskSymmetry {
+            group,
+            axes,
+            point,
+            subgroups,
+            subgroup,
+        }),
+        Calculator::Planes {
+            cell,
+            group,
+            wavelength,
+            d_min,
+            hkl,
+        } => Calculate::Planes {
+            cell,
+            group,
+            wavelength,
+            hkl,
+            d_min,
+        },
+        Calculator::Convert {
+            value,
+            unit,
+            wavelength,
+            to_wavelength,
+        } => Calculate::Convert {
+            value,
+            unit,
+            wavelength,
+            to_wavelength,
+        },
+        Calculator::Angles { cell, of } => Calculate::Angles { cell, of },
+        Calculator::Transform {
+            cell,
+            axes,
+            origin,
+            hkl,
+            directions,
+            points,
+        } => Calculate::Transform {
+            cell,
+            axes,
+            origin: origin.unwrap_or_default(),
+            hkl,
+            directions,
+            points,
+        },
+        Calculator::Points {
+            cell,
+            group,
+            points,
+        } => Calculate::Points {
+            cell,
+            group,
+            points,
+        },
+        Calculator::Matter {
+            formula,
+            units,
+            cell,
+            volume,
+            density,
+            wavelength,
+            packing,
+            thickness,
+            radius,
+            neutron_absorption,
+        } => Calculate::Matter(Matter {
+            formula,
+            units,
+            cell,
+            volume,
+            density,
+            wavelength,
+            packing,
+            thickness,
+            radius,
+            neutron_absorption,
+        }),
+        Calculator::Factors {
+            cif,
+            radiation,
+            wavelength,
+            d_min,
+            hkl,
+        } => Calculate::Factors {
+            cif: Some(cif),
+            phase: None,
+            radiation,
+            wavelength,
+            hkl,
+            d_min,
+        },
+    };
+    let found = calculate(&asked, |_| Err("there is no project".into()))?;
+    print!("{}", found.text());
+    Ok(())
+}

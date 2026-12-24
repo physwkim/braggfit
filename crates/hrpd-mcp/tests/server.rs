@@ -314,6 +314,7 @@ fn the_tools_are_those_of_the_design() {
         [
             "add_cell",
             "bond_valences",
+            "calculator",
             "cancel",
             "compare",
             "compare_cells",
@@ -5504,6 +5505,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
     }
     let reading = [
         "bond_valences",
+        "calculator",
         "compare",
         "correlations",
         "density",
@@ -6051,4 +6053,44 @@ fn twin_laws_go_into_a_reduction_as_they_are() {
     let written = std::fs::read_to_string(place.root.join("project/merged.txt")).unwrap();
     let lines = written.lines().filter(|line| !line.starts_with('#'));
     assert_eq!(lines.count(), 3, "{written}");
+}
+
+/// The engine's F² and the direct sum of the calculator are two calculations of the same.
+#[test]
+fn structure_factors_are_those_of_the_list_of_reflections() {
+    let shared = project(3000, 5);
+    let place = Place::new("calculator", Some(shared.clone()));
+    let client = place.client();
+    let listed = client.call("reflections", json!({ "most": 100_000 }));
+    let listed = listed.unwrap()["reflections"].as_array().unwrap().clone();
+    let factors = |own: Value| client.call("calculator", json!({ "calculation": own }));
+    let hkl: Vec<&Value> = listed.iter().take(20).map(|own| &own["hkl"]).collect();
+    // Without a wavelength there is no dispersion, as in this project.
+    let asked = json!({ "what": "factors", "radiation": "xray", "hkl": hkl });
+    let found = factors(asked).unwrap();
+    let found = found["reflections"].as_array().unwrap();
+    assert_eq!(found.len(), hkl.len());
+    for (own, wanted) in found.iter().zip(&listed) {
+        let square = own["squared"].as_f64().unwrap();
+        let wanted = wanted["f2_calculated"].as_f64().unwrap();
+        assert!(
+            (square - wanted).abs() < 1.0e-3 * wanted.max(1.0),
+            "{own} {wanted}"
+        );
+    }
+    let asked = json!({ "what": "convert", "value": 60.0, "unit": "two_theta", "wavelength": 1.5 });
+    let found = factors(asked).unwrap();
+    assert!(
+        (found["d"].as_f64().unwrap() - 1.5).abs() < 1.0e-12,
+        "{found}"
+    );
+    let asked =
+        json!({ "what": "symmetry", "group": "P m -3 m", "point": [0.5, 0, 0], "subgroups": 2 });
+    let found = factors(asked).unwrap();
+    assert_eq!(found["site"]["multiplicity"], 3, "{found}");
+    assert_eq!(found["operations"].as_array().unwrap().len(), 48);
+    assert!(!found["subgroups"].as_array().unwrap().is_empty());
+    let asked = json!({ "what": "factors", "cif": "none.cif", "radiation": "xray", "d_min": 1 });
+    let refused = factors(asked).unwrap_err();
+    assert!(refused.contains("project/none.cif"), "{refused}");
 }

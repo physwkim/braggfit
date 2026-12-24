@@ -1,0 +1,154 @@
+//! The reflections of a simulated crystal, and what a refinement makes of them.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+struct Place(PathBuf);
+
+fn input(head: &str, moment: f64, scale: f64) -> String {
+    let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data/oblique.cif");
+    format!(
+        r#"{head}
+[instrument]
+wavelength = 0.8
+radiation = "neutron"
+[model]
+background_terms = 0
+[[phase]]
+name = "g"
+cif = "{}"
+[phase.magnetic]
+waves = [[0, 0, 0], [0, 0, 0.31]]
+[[phase.magnetic.moments.atoms]]
+name = "m"
+site = "Pb1"
+form_factor = {{ table = [[0, 1], [0.3, 0.6], [0.6, 0.2], [1.3, 0]] }}
+moments = [{{ real = [0, 0, {moment}] }}, {{ real = [3, 0, 0] }}]
+[parameters]
+"g/scale" = {scale}
+"#,
+        cif.display()
+    )
+}
+
+impl Place {
+    fn run(&self, arguments: &[&str]) -> Result<String, String> {
+        let done = Command::new(env!("CARGO_BIN_EXE_hrpd"))
+            .current_dir(&self.0)
+            .args(arguments)
+            .output()
+            .unwrap();
+        match done.status.success() {
+            true => Ok(String::from_utf8(done.stdout).unwrap()),
+            false => Err(String::from_utf8(done.stderr).unwrap()),
+        }
+    }
+
+    fn made(&self, name: &str, more: &[&str]) -> Result<String, String> {
+        let range = ["--from", "4", "--to", "30"];
+        let asked = ["simulate-crystal", "model.toml", "--out", name];
+        self.run(&[&asked[..], &range, more].concat())?;
+        Ok(std::fs::read_to_string(self.0.join(name)).unwrap())
+    }
+}
+
+/// Name, value and esd in the output of a refinement.
+fn refined(said: &str, name: &str) -> [f64; 2] {
+    let line = said.lines().find(|line| line.starts_with(name)).unwrap();
+    let mut words = line
+        .split_whitespace()
+        .filter(|word| *word != "esd")
+        .skip(1);
+    let mut next = || words.next().unwrap().parse().unwrap();
+    [next(), next()]
+}
+
+fn rows(text: &str) -> Vec<Vec<f64>> {
+    let rows = text.lines().filter(|line| {
+        line.trim_start()
+            .starts_with(['-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'])
+    });
+    rows.map(|line| {
+        let words = line.split_whitespace();
+        words.map(|word| word.parse().unwrap()).collect()
+    })
+    .collect()
+}
+
+#[test]
+fn a_simulated_crystal_is_refined_to_the_model_it_is_of() {
+    let place = Place(Path::new(env!("CARGO_TARGET_TMPDIR")).join("crystal"));
+    std::fs::create_dir_all(&place.0).unwrap();
+    let write = |name: &str, text: String| std::fs::write(place.0.join(name), text).unwrap();
+    write("model.toml", input("", 2.0, 0.5));
+
+    let text = place
+        .made("made.hkl", &["--counts", "100000", "--seed", "7"])
+        .unwrap();
+    assert!(text.contains("wavelength 0.8\nwave 0 0 0.31"), "{text}");
+    assert!(rows(&text).iter().any(|row| row[3] > 0.0), "no satellite");
+    let of = |flipping: &str, list: &str| {
+        format!("[data]\nfile = \"{list}\"\n[data.intensities]\nformat = \"columns\"\n{flipping}")
+    };
+    let stage = "[[stage]]\nfree = [\"g/scale\"]\n[[stage]]\nfree = [\"g/scale\", \"g/m/mz\"]\n";
+    write("fit.toml", input(&of("", "made.hkl"), 1.5, 0.4) + stage);
+    let said = place.run(&["rietveld", "fit.toml"]).unwrap();
+    for (name, truth) in [("g/scale", 1.0), ("g/m/mz", 2.0)] {
+        let last = &said[said.rfind(name).unwrap()..];
+        let [value, esd] = refined(last, name);
+        assert!(
+            (value - truth).abs() < 4.0 * esd,
+            "{name} {value} {esd}\n{said}"
+        );
+    }
+
+    let bare = place.made("bare.hkl", &[]).unwrap();
+    assert!(rows(&bare).iter().all(|row| *row.last().unwrap() == 0.0));
+    assert_eq!(rows(&bare).len(), rows(&text).len());
+
+    // The vertical is along x of the usual axes: a along x, b in the plane of x and y.
+    let matrix = "0.0176711,-0.0189555,0.1447695,0.2000000,0.0000000,0.0000000,0.0649839,0.1752437,-0.0000000";
+    let polarized = ["--polarization", "0.9", "--counts", "1000000"];
+    let ratios = |more: &[&str]| {
+        let text = place
+            .made("ratios.hkl", &[&polarized[..], more].concat())
+            .unwrap();
+        rows(&text)
+    };
+    let turned = ratios(&["--orientation", matrix]);
+    assert!(turned.iter().any(|row| (row[4] - 1.0).abs() > 0.2));
+    assert_eq!(
+        turned,
+        ratios(&["--field", "0.0649839,0.1752437,-0.0000000"])
+    );
+
+    let cell = "0,0,0.4,0,0.3,0,0.2,0,0";
+    let refused = place.made("no.hkl", &["--orientation", cell]).unwrap_err();
+    assert!(refused.contains("not one of the cell"), "{refused}");
+}
+
+#[test]
+fn the_representations_of_shifts_and_of_moments_are_listed() {
+    let place = Place(Path::new(env!("CARGO_TARGET_TMPDIR")).join("representations"));
+    std::fs::create_dir_all(&place.0).unwrap();
+    let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data/oxide.cif");
+    let text = format!(
+        "[instrument]\nwavelength = 1.5\nradiation = \"neutron\"\n\
+         [[phase]]\nname = \"g\"\ncif = \"{}\"\n",
+        cif.display()
+    );
+    std::fs::write(place.0.join("model.toml"), text).unwrap();
+    let listed = |more: &[&str]| {
+        let asked = ["representations", "model.toml", "--atom", "Ti1"];
+        let wave = ["--wave", "0,0,0"];
+        place.run(&[&asked[..], &wave, more].concat()).unwrap()
+    };
+    let found = |text: &str| {
+        let own = text
+            .lines()
+            .find(|line| line.ends_with(": 3 basis vectors"));
+        own.unwrap().to_owned()
+    };
+    let (moments, shifts) = (listed(&[]), listed(&["--displacements"]));
+    assert_ne!(found(&moments), found(&shifts), "{moments}");
+}

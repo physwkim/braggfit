@@ -1,3 +1,4 @@
+mod calculate;
 mod crystal;
 mod index;
 mod peaks;
@@ -428,6 +429,9 @@ enum Action {
     Reduce(crystal::Reduction),
     /// Look for the laws by which a crystal may twin, from its cell and space group.
     Twins(crystal::Twins),
+    /// Small calculations with a cell, a formula or a structure.
+    #[command(subcommand)]
+    Calculator(calculate::Calculator),
     /// Serve a project to an AI client by the Model Context Protocol, over stdio or HTTP.
     Mcp(Serve),
 }
@@ -1385,6 +1389,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Index(args) => return index::run(args),
         Action::Reduce(args) => crystal::reduction(args)?,
         Action::Twins(args) => crystal::twins(args)?,
+        Action::Calculator(asked) => calculate::calculator(asked)?,
         Action::Mcp(args) => return serve(args),
     }
     Ok(ExitCode::SUCCESS)

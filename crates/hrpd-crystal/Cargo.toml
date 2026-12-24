@@ -8,6 +8,8 @@ license.workspace = true
 [dependencies]
 hrpd-engine.workspace = true
 hrpd-io.workspace = true
+moyo.workspace = true
+nalgebra.workspace = true
 phasesmith-crystallography.workspace = true
 phasesmith-io.workspace = true
 schemars.workspace = true

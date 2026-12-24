@@ -15,7 +15,7 @@ use crate::plot::Colors;
 use crate::session::Export;
 
 /// An answer that is worked out beside the window.
-struct Answer<T> {
+pub(super) struct Answer<T> {
     asking: Option<Receiver<Result<T, String>>>,
     found: Option<Result<T, String>>,
 }
@@ -30,7 +30,7 @@ impl<T> Default for Answer<T> {
 }
 
 impl<T: Send + 'static> Answer<T> {
-    fn ask(
+    pub(super) fn ask(
         &mut self,
         ctx: &egui::Context,
         work: impl FnOnce() -> Result<T, String> + Send + 'static,
@@ -56,7 +56,13 @@ impl<T: Send + 'static> Answer<T> {
     }
 
     /// The text of the answer, or why there is none.
-    fn show(&mut self, ui: &mut Ui, colors: &Colors, id: &str, text: impl Fn(&T) -> String) {
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        colors: &Colors,
+        id: &str,
+        text: impl Fn(&T) -> String,
+    ) {
         self.take();
         if self.asking.is_some() {
             ui.spinner();
@@ -77,7 +83,12 @@ impl<T: Send + 'static> Answer<T> {
     }
 }
 
-fn field(ui: &mut Ui, desk: &Desk<'_>, (label, hint, of): (&str, &str, &str), text: &mut String) {
+pub(super) fn field(
+    ui: &mut Ui,
+    desk: &Desk<'_>,
+    (label, hint, of): (&str, &str, &str),
+    text: &mut String,
+) {
     ui.horizontal(|ui| {
         caption(ui, desk.colors, label);
         let field = TextEdit::singleline(text).hint_text(hint);
@@ -131,13 +142,16 @@ impl Default for Reduction {
     }
 }
 
-fn given(text: &str) -> Option<&str> {
+pub(super) fn given(text: &str) -> Option<&str> {
     let text = text.trim();
     (!text.is_empty()).then_some(text)
 }
 
 /// One in each line.
-fn each<T>(text: &str, read: impl Fn(&str) -> Result<T, String>) -> Result<Vec<T>, String> {
+pub(super) fn each<T>(
+    text: &str,
+    read: impl Fn(&str) -> Result<T, String>,
+) -> Result<Vec<T>, String> {
     text.lines().filter_map(given).map(read).collect()
 }
 
