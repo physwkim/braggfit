@@ -37,13 +37,11 @@ pub struct Wave {
     pub k: [Param; 3],
     /// Whether the program has −k beside it.
     pub is_pair: bool,
-    /// What the project's vector has more, a node of the cell's reciprocal lattice.
-    pub node: [i32; 3],
 }
 
 impl Wave {
     fn start(&self) -> [f64; 3] {
-        std::array::from_fn(|i| self.k[i].item.value.get() + f64::from(self.node[i]))
+        self.k.map(|v| v.item.value.get())
     }
 }
 
@@ -463,7 +461,6 @@ pub fn waves(phase: &Phase, lattice: &[[f64; 3]]) -> (Vec<Wave>, Vec<Belongs>) {
         own.push(Wave {
             k: *k,
             is_pair: phase.control.item.nvk < 0,
-            node: [0; 3],
         });
     }
     (own, belongs)
@@ -1156,28 +1153,13 @@ pub fn satellites(
     if phase.waves.is_empty() {
         return Some(String::new());
     }
-    let mut node = [0; 3];
     if let Some(superspace) = &phase.superspace {
-        if let Some(other) = superspace.harmonics.iter().find(|n| n.item.abs() != 1) {
-            let reason = "harmonics of a phase whose intensities are extracted";
-            log.fatal(other.line, "Q_coeff", reason);
-            return None;
-        }
-        let reason = "satellites that the superspace group leaves out are extracted too";
-        log.note(phase.space_group.line, "superspace group", reason);
-        node = match superspace::node(superspace) {
-            Ok(node) => node,
-            Err(issue) => {
-                log.fatal(issue.line, &issue.item, issue.reason);
-                return None;
-            }
-        };
+        return superspace::extracted(setting, member, superspace, links, log);
     }
     let control = &member.contribution.control;
     let has_main = match control.item.irf {
         0 => true,
-        // The program leaves the main reflections out of a space group alone.
-        -1 => phase.superspace.is_some(),
+        -1 => false,
         irf => {
             let list = setting.input.intensities.get(&member.number);
             let Some(has_main) = list.and_then(|text| lists_main_reflections(text)) else {
@@ -1195,7 +1177,6 @@ pub fn satellites(
     lattice.extend(centring_vectors(group));
     let (mut own, _) = waves(phase, &lattice);
     for (i, wave) in own.iter_mut().enumerate() {
-        wave.node = node;
         refine_wave(name, i, wave, false, links, log);
     }
     let vectors: Vec<[f64; 3]> = own.iter().map(Wave::start).collect();

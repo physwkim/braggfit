@@ -179,9 +179,9 @@ One with the patterns and phases of a Pawley refinement (`PATTERN_`, `PHASE_`, `
 `hrpd lebail` in the same ways, with the data file that it names beside it: angles and times of flight, several patterns
 and phases, profiles, at constant wavelength also folded with that of the instrument (`IRF_`), backgrounds of Chebyshev
 terms, a refined polynomial or points, with broad peaks, isotropic size and strain and the quartic one, sizes that
-depend on the direction (quadratic, platelet, needle, by rules, harmonics of a cubic crystal), first-order satellites of
+depend on the direction (quadratic, platelet, needle, by rules, harmonics of a cubic crystal), satellites of
 one wave with the operators of a superspace group, single reflections, `Pawley_Region`, `Fixed_Intensities`, the restraint
-of overlapping reflections, and `VARY`, `FIX`, `TIE`, `CONSTRAIN` and `LIMITS`. Other harmonics, a shape
+of overlapping reflections, and `VARY`, `FIX`, `TIE`, `CONSTRAIN` and `LIMITS`. Other harmonics of a size, a shape
 of the instrument over times of flight and a least background have no counterpart; what is only left out needs
 `--drop-unsupported`.
 
@@ -582,7 +582,8 @@ its waves; only those that the operations leave free exist. Without an operation
 determine where an incommensurate wave starts: fix one of its parts.
 
 Without `atoms`, for a phase with `lebail = true` or in the file of `hrpd lebail`, it gives the places of the satellites up
-to `order` alone, less those that the `operations` forbid, and their intensities come from the data.
+to `order` alone, less those that the `operations` forbid, and their intensities come from the data. With time reversal in
+one of the `operations` those that only moments give are among them.
 
 The waves of displacement parameters are `<phase>/<atom>/uiso_c1` or `u11_c1` and so on. An atom with a `crenel` is there
 only for x₄ from `centre` − `width`/2 to `centre` + `width`/2, in periods, and its occupancy is that inside. Entry n of the

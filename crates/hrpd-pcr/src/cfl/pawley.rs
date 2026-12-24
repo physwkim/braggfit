@@ -254,8 +254,10 @@ struct Special {
     hkl: [i32; 3],
 }
 
-/// That of a superspace group whose satellites of first order the phase has.
+/// That of a superspace group whose satellites the phase has.
 struct Wave {
+    /// The highest of its satellites.
+    order: i32,
     /// With their lines, separated by commas.
     generators: Vec<At<String>>,
     /// By component: whether the group leaves it to itself.
@@ -1060,9 +1062,9 @@ fn superspace(block: &Block) -> Result<Option<Modulated>, Issue> {
             .and_then(|own| own.first().copied())
             .unwrap_or(order);
     }
-    if order > 1.0 {
+    if !(0.0..=12.0).contains(&order) || order.fract() != 0.0 {
         return Err(refuse(
-            "satellites beyond the first order are not converted",
+            "satellites up to an order from 0 to 12 are converted",
         ));
     }
     let group = Superspace {
@@ -1114,6 +1116,7 @@ fn superspace(block: &Block) -> Result<Option<Modulated>, Issue> {
     let is_free = std::array::from_fn(|i| (0..3).all(|j| is(mean[i][j], i32::from(i == j))));
     let is_still: [bool; 3] = std::array::from_fn(|i| mean.iter().all(|row| is(row[i], 0)));
     let wave = Wave {
+        order: order as i32,
         generators: group.generators,
         is_free,
         is_still,
@@ -2011,11 +2014,11 @@ impl Maker<'_> {
         let symbol = self.phases[index].symbol.clone();
         self.push(line, symbol);
         if let Some(wave) = &self.phases[index].wave {
-            let generators = wave.generators.clone();
+            let (generators, order) = (wave.generators.clone(), wave.order);
             for own in generators {
                 self.push(own.line, format!("GENR {}", own.item));
             }
-            for text in ["N_qc 1", "Q_coeff", "1"] {
+            for text in ["N_qc 1", "Q_coeff", &order.to_string()] {
                 self.push(line, text);
             }
         }

@@ -397,17 +397,43 @@ fn satellites_of_a_superspace_group_are_extracted_with_the_main_reflections() {
     let project = Project::of(&file);
     project.is("Salt/kz", 0.31);
     assert!(project.is_free("Salt/kz") && project.0["parameters"].get("Salt/kx").is_none());
-    let magnetic = &project.phase()["magnetic"];
-    assert_eq!(magnetic["nuclear"].as_bool(), Some(true));
+    let order = |project: &Project| {
+        let own = &project.phase()["modulated"];
+        assert!(own.get("atoms").is_none());
+        own["period"]["incommensurate"]["order"].as_integer()
+    };
+    assert_eq!(order(&project), Some(1));
+    for (old, new) in [
+        ("Q_COEFF 1", "Q_COEFF 1\n  Q_COEFF 2"),
+        ("Q_COEFF 1", "Q_COEFF 1\n  SATELLITES 2"),
+    ] {
+        let project = Project::of(&with(&modulated(""), old, new));
+        assert_eq!(order(&project), Some(2));
+    }
 
     let none = Project::of(&modulated("  SATELLITES 0\n"));
-    assert!(none.phase().get("magnetic").is_none());
+    assert!(none.phase().get("modulated").is_none());
 
     let half = modulated("  GENR x+1/2,y+1/2,z,t+1/2,1\n");
     let project = Project::of(&ordered(&half, "", "VARY KZ"));
-    let wave = &project.phase()["magnetic"]["waves"][0];
-    let nodes = [0, 1].map(|i| wave[i].as_float().unwrap());
-    assert_eq!((nodes[0] + nodes[1]).abs(), 1.0);
+    let operations = &project.phase()["modulated"]["operations"];
+    let mut operations = operations.as_array().unwrap().iter();
+    assert!(operations.any(|own| own.as_str() == Some("x+1/2,y+1/2,z,x4+1/2,1")));
+}
+
+/// The reflections that a centring with time reversal takes away can still have moments.
+#[test]
+fn time_reversal_is_for_neutrons_alone() {
+    let file = modulated("  GENR x+1/2,y+1/2,z,t,-1\n");
+    let centring = |text: &str| {
+        let project = Project::of(text);
+        let all = project.phase()["modulated"]["operations"].as_array();
+        let mut all = all.unwrap().iter().filter_map(|own| own.as_str());
+        all.find(|own| own.starts_with("x+1/2")).unwrap().to_owned()
+    };
+    assert_eq!(centring(&file), "x+1/2,y+1/2,z,x4,-1");
+    let rays = with(&file, "Patt_Type Neutrons", "Patt_Type X-rays");
+    assert_eq!(centring(&rays), "x+1/2,y+1/2,z,x4,1");
 }
 
 #[test]
@@ -425,12 +451,7 @@ fn known_satellites_have_their_order_in_the_file() {
 fn a_wave_that_cannot_be_converted_is_refused() {
     let text = modulated("");
     for (old, new, word) in [
-        ("Q_COEFF 1", "Q_COEFF 2", "beyond the first order"),
-        (
-            "Q_COEFF 1",
-            "Q_COEFF 1\n  SATELLITES 2",
-            "beyond the first order",
-        ),
+        ("Q_COEFF 1", "Q_COEFF 13", "from 0 to 12"),
         ("KVECT 0.0 0.0 0.31", "KVECT 0.1 0.0 0.31", "another wave"),
         ("  NKVECT 1 1\n", "", "with one wave"),
         ("  NKVECT 1 1\n", "  NKVECT 2 1\n", "with one wave"),
