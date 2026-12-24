@@ -1,3 +1,4 @@
+mod crystal;
 mod index;
 mod peaks;
 mod search;
@@ -348,6 +349,11 @@ enum Action {
     Peaks(peaks::Args),
     /// Look for the cell of an unknown phase from the peaks of a pattern, in all crystal systems.
     Index(index::Args),
+    /// Merge the measured intensities of a single crystal, and tell its Laue class and the space
+    /// groups that its absences allow.
+    Reduce(crystal::Reduction),
+    /// Look for the laws by which a crystal may twin, from its cell and space group.
+    Twins(crystal::Twins),
     /// Serve a project to an AI client by the Model Context Protocol, over stdio or HTTP.
     Mcp(Serve),
 }
@@ -1242,6 +1248,8 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Search(args) => return search::run(args),
         Action::Peaks(args) => peaks::run(args)?,
         Action::Index(args) => return index::run(args),
+        Action::Reduce(args) => crystal::reduction(args)?,
+        Action::Twins(args) => crystal::twins(args)?,
         Action::Mcp(args) => return serve(args),
     }
     Ok(ExitCode::SUCCESS)

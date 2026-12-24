@@ -562,6 +562,26 @@ Equivalent reflections stay apart in the refinement; `hrpd reflections` writes t
 phase's extinction acts on the lists only, its widths, strain, size and line shifts on the patterns only, and its texture
 on patterns and powder lists.
 
+`hrpd reduce crystal.hkl --format hklf4 --cell "5 6 7 90 90 90" --out merged.txt` merges the equivalents of a crystal
+before a refinement, without a project. It prints the Laue classes that the cell allows with the R_int of each, R_int,
+R_meas and R_sigma in shells of d, the reflection conditions that hold with the space groups that forbid the same, and
+what disagrees with its equivalents. Without `--group` it takes the highest Laue class in which equivalents agree.
+`--friedel-apart` keeps h k l from -h -k -l, `--transform` changes the axes, `--wave "0 0 0.31"` takes indices that are
+not whole for satellites, `--twin` gives the law of a further domain, and `--reject 5` leaves out what is 5 σ or more from
+its equivalents. The formats are those above, `sxd`, `cif` (`_refln_` or `_diffrn_refln_`) and any Fortran format of h k
+l, the intensity and σ, `"(6x,3f7.3,2f10.2)"`; `--amplitudes` is for F. The merged list is read back as `columns`. An AI
+client has `reduce_crystal_data`, and the window has Tools > Single-crystal data.
+
+`hrpd twins --cell "3.84 3.89 11.7 90 90 90" --group "P m m m"` looks for the laws by which a crystal may twin: rotations
+that bring its lattice, or one in `--index` (5) of its points, onto itself with a·a, a·b and so on within `--tolerance` (0.03)
+of the lengths of both axes. It prints each law once for all that the symmetry of the crystal makes equal, with the axis and
+angle, the obliquity of a twofold one, and the matrix for `--twin` and `twins`, which take h k l to the indices in the twin.
+An AI client has `twin_laws`, and the window has Tools > Twin laws.
+
+`columns` may begin with the lines `wavelength 0.8` and, for each propagation vector, `wave 0 0 0.31`; the fourth column
+is then the number of the wave, 0 for a main reflection. A negative domain says that its spot overlaps the
+next line.
+
 X-ray form factors come from the table of Waasmaier and Kirfel, by element and charge. `form_factors` under `[[phase]]`
 sets them by atom: `O1 = { gaussians = { terms = [[a, b], …], constant = c } }` for f₀ = Σ a exp(−b s²) + c with
 s = sin θ/λ (Å⁻¹), or `O1 = { table = [[s, f₀], …] }`, joined by a spline. f′ and f″ stay those of `anomalous`.
@@ -630,6 +650,7 @@ cells as the waves need to repeat (`--cells 1 1 4` for others), the second holds
 of a modulated phase do to its atoms. Occupancies are averages over the waves. Over MCP it is `export` of `drawing`, in the window "Export a drawing…" under the polyhedra.
 `--map lab6.grd` lets VESTA open a map of `hrpd density` or `hrpd valence-map` with the structure; it lies in the folder of the
 drawing, whose cell must be that of the map, so one cell is drawn, also of waves that need more. In the window it is the field "map".
+Its surface lies halfway between the highest maximum that is at no atom and the lowest atom above that, and what it leaves out is printed.
 The files follow the published descriptions, for `.vesta` an unofficial one (vestacrystparser), and the tests read them back by those.
 VESTA 3.5.8 read `.vesta` (atoms, ellipsoids, moments, bonds, polyhedra and the map), `.mcif`, the CIF of `hrpd cif` and `.grd`, and wrote
 the same numbers back; how long it draws the arrows and at what height the surface was not looked at. `.fst` was not opened in FullProf Studio.

@@ -336,6 +336,7 @@ fn the_tools_are_those_of_the_design() {
             "point_at",
             "polyhedra",
             "redo",
+            "reduce_crystal_data",
             "refine",
             "reflections",
             "representations",
@@ -346,6 +347,7 @@ fn the_tools_are_those_of_the_design() {
             "set_parameters",
             "structure",
             "take_solution",
+            "twin_laws",
             "undo",
             "valence_map",
             "view_state",
@@ -5417,6 +5419,10 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
             json!({ "intensities": "few.int", "runs": 1, "cycles": 1, "temperatures": 2 }),
         ),
         ("export", json!({ "kind": "report", "path": "report.txt" })),
+        (
+            "reduce_crystal_data",
+            json!({ "path": "few.int", "out": "merged.int" }),
+        ),
         ("find_peaks", json!({})),
         ("index", json!({})),
         ("compare_cells", json!({})),
@@ -5435,7 +5441,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
             continue;
         };
         let mut arguments = arguments.clone();
-        if !["cancel", "export"].contains(&name) {
+        if !["cancel", "export", "reduce_crystal_data"].contains(&name) {
             arguments["base_revision"] = json!(base);
         }
         let refused = client.raw(name, arguments).unwrap_err();
@@ -5459,6 +5465,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         "reflections",
         "representations",
         "structure",
+        "twin_laws",
         "valence_map",
         "view_state",
     ];
@@ -5939,4 +5946,54 @@ fn equivalents_of_a_list_go_out_as_their_means() {
         (esd * 2f64.sqrt() - one).abs() < 1.0e-3 * one,
         "{esd} {one}"
     );
+}
+
+#[test]
+fn intensities_of_a_crystal_are_merged_without_a_project() {
+    let place = Place::new("crystal", None);
+    let list = "1 2 3 100 1\n-1 -2 3 110 2\n1 0 0 50 5\n";
+    std::fs::write(place.root.join("project/a.txt"), list).unwrap();
+    let client = place.client();
+    let asked = json!({
+        "path": "a.txt",
+        "file": { "format": "columns" },
+        "how": { "group": "mmm" },
+        "out": "merged.txt",
+    });
+    let found = client.call("reduce_crystal_data", asked).unwrap();
+    assert_eq!(found["group"], "P m m m", "{found}");
+    assert_eq!(found["unique"], 2);
+    assert!(found.get("list").is_none());
+    let r = found["r_internal"].as_f64().unwrap();
+    assert!((r - 10.0 / 210.0).abs() < 1.0e-12);
+    let written = std::fs::read_to_string(place.root.join("project/merged.txt")).unwrap();
+    assert!(written.lines().count() >= 2, "{written}");
+}
+
+#[test]
+fn twin_laws_go_into_a_reduction_as_they_are() {
+    let place = Place::new("twin-laws", None);
+    // 1 1 1 of the first domain is 1 1 1 of the second, 2 0 0 is of the first alone.
+    std::fs::write(
+        place.root.join("project/a.txt"),
+        "1 1 1 100 1\n2 0 0 50 5\n",
+    )
+    .unwrap();
+    let client = place.client();
+    let asked = json!({ "cell": [5, 5, 5, 90, 90, 90], "group": "F m -3 m", "largest_index": 3 });
+    let found = client.call("twin_laws", asked).unwrap();
+    let laws = found["laws"].as_array().unwrap();
+    assert_eq!(laws.len(), 1, "{found}");
+    assert_eq!(laws[0]["kind"], "reticular");
+    assert_eq!(laws[0]["equivalents"].as_array().unwrap().len(), 3);
+    let asked = json!({
+        "path": "a.txt",
+        "file": { "format": "columns" },
+        "how": { "group": "F m -3 m", "twins": [laws[0]["matrix"]] },
+        "out": "merged.txt",
+    });
+    client.call("reduce_crystal_data", asked).unwrap();
+    let written = std::fs::read_to_string(place.root.join("project/merged.txt")).unwrap();
+    let lines = written.lines().filter(|line| !line.starts_with('#'));
+    assert_eq!(lines.count(), 3, "{written}");
 }

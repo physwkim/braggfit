@@ -113,6 +113,16 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
                 "space group",
                 "absences",
             ],
+            Side::Crystal => &[
+                "merge",
+                "equivalents",
+                "laue class",
+                "absences",
+                "space group",
+                "rint",
+                "datared",
+            ],
+            Side::Twins => &["twinning", "merohedry", "coincidence lattice", "obliquity"],
             Side::Simulate => &["poisson", "noise", "calculated pattern"],
             Side::Part(part) => match part {
                 Part::OtherData => &["tof", "time of flight", "energy dispersive", "hkl", "shelx"],

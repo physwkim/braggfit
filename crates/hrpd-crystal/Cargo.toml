@@ -1,0 +1,16 @@
+[package]
+name = "hrpd-crystal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+hrpd-engine.workspace = true
+hrpd-io.workspace = true
+phasesmith-crystallography.workspace = true
+phasesmith-io.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

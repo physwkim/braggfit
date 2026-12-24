@@ -95,6 +95,7 @@ pub use layers::{CellAxis, Turbostratic};
 pub use likelihood::{Counts, Maximum};
 pub use list::{
     Component, Flipping, Integrated, IntensityList, ListFile, ListKind, Mean, Merged, OwnBeam,
+    Spread, average,
 };
 pub use magnetic::{
     BasisVector, FourierMoment, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor,
@@ -137,7 +138,7 @@ pub use strain::{
 };
 pub use symmetry::{
     centring, centring_vectors, identity_first, inversion, inversion_centre, laue_class, operation,
-    parse_operation, space_group,
+    parse_operation, setting_symbol, space_group,
 };
 pub use terms::{
     Condition, Depth, Effect, LineRatio, LineWavelength, LineWidths, Parameter, PhaseLineWidths,

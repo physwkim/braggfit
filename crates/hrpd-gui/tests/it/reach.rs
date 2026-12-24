@@ -521,7 +521,7 @@ fn every_command_has_a_widget() {
     screen.pick(&drawn);
     screen.reach("Export a drawing…");
     screen.click("Export a drawing…");
-    screen.until("drawing with its map", |_| drawn.exists());
+    screen.until("drawing with its map", |s| s.sees("its surface at"));
     let text = std::fs::read_to_string(&drawn).unwrap();
     assert!(text.contains("\n+1.000000 valence-map.grd\n"), "{text}");
     screen.drawer("Result");

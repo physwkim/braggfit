@@ -4,6 +4,7 @@
 mod atoms;
 mod beside;
 mod create;
+mod crystal;
 pub mod density;
 pub mod desk;
 pub mod find;
@@ -93,6 +94,8 @@ pub enum Purpose {
         job: u64,
     },
     SearchList,
+    /// To be merged.
+    CrystalData,
     Data {
         pattern: String,
         frame: Option<usize>,
@@ -148,6 +151,9 @@ pub enum Side {
     Peaks,
     Index,
     Simulate,
+    /// The intensities of a single crystal.
+    Crystal,
+    Twins,
     Ai,
     /// What a step does not show until it is used.
     Part(Part),
@@ -176,6 +182,8 @@ fn tools() -> impl Iterator<Item = (Side, &'static str, &'static str)> {
         (Side::Index, "Cell from the peaks", "Cell from the peaks"),
         (Side::Search, "Search for a structure", "Search"),
         (Side::Simulate, "Simulated data", "Simulated data"),
+        (Side::Crystal, "Single-crystal data", "Single-crystal data"),
+        (Side::Twins, "Twin laws", "Twin laws"),
     ];
     let last = (Side::Ai, "AI client", "AI");
     first.into_iter().chain(parts).chain([last])
@@ -341,6 +349,8 @@ pub struct App {
     peaks: peaks::Peaks,
     index: index::Cells,
     simulate: simulate::Simulate,
+    reduction: crystal::Reduction,
+    twins: crystal::Twins,
     server: server::Server,
     method: Method,
     /// What the last action came to: whether it failed, and the words.
@@ -435,6 +445,8 @@ impl App {
             peaks: peaks::Peaks::default(),
             index: index::Cells::default(),
             simulate: simulate::Simulate::default(),
+            reduction: crystal::Reduction::default(),
+            twins: crystal::Twins::default(),
             server: server::Server::default(),
             method: Method::Rietveld,
             notice: None,
@@ -594,6 +606,10 @@ impl App {
             }
             Purpose::ValenceTable => {
                 self.model.atoms.table = Some(path);
+                return;
+            }
+            Purpose::CrystalData => {
+                self.reduction.file = Some(path);
                 return;
             }
             Purpose::SearchList => {
@@ -1648,6 +1664,8 @@ impl App {
             | Side::Peaks
             | Side::Index
             | Side::Simulate
+            | Side::Crystal
+            | Side::Twins
             | Side::Ai
             | Side::Part(_) => tool.map_or("", |(.., text)| text),
         }
@@ -1694,6 +1712,8 @@ impl App {
                 let pattern = self.plot.pattern;
                 self.simulate.show(ui, &desk, pattern, &mut requests);
             }
+            Side::Crystal => self.reduction.show(ui, &desk, &mut requests),
+            Side::Twins => self.twins.show(ui, &desk, &mut requests),
             Side::Ai => self.server.show(ui, &desk, place),
             Side::Part(part) => {
                 let (pattern, model) = (self.plot.pattern, &mut self.model);
@@ -2144,7 +2164,8 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         }
         Purpose::Resolution { .. } => ask("Choose the resolution file", None),
         Purpose::Background { .. } => ask("Choose the measured background", None),
-        Purpose::Intensities { .. } | Purpose::SearchList => {
+        Purpose::Export(Export::CrystalList(_)) => ask("Write the merged list", new("-merged.txt")),
+        Purpose::Intensities { .. } | Purpose::SearchList | Purpose::CrystalData => {
             ask("Choose the list of intensities", None)
         }
         Purpose::ValenceTable => Question {

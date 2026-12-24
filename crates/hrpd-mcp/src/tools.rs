@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 use crate::cells::{self, AddCell, CompareCells, Index};
 use crate::contrast::contrast;
 use crate::correlation::{self, Correlations};
+use crate::crystal;
 use crate::density::{self, AskedSection};
 use crate::drawing::{self, Arrows, Look};
 use crate::landscape;
@@ -3145,6 +3146,41 @@ impl Server {
                 fixed: search::still_fixed(&snapshot, &solved),
                 ..Changed::of(&snapshot)
             })
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Merge the measured intensities of a single crystal, which needs no project: one mean for each reflection with its esd, R_int and R_sigma, in shells of d too; the Laue classes that the cell allows with the R_int of each; the reflection conditions that hold and the space groups that forbid the same, with how many of the forbidden reflections are seen; what disagrees with its equivalents. It takes satellites and twins, and `out` writes a list for load_data. Without `group` it merges by the highest Laue class in which equivalents agree. A group is a proposal: say which others forbid the same, and that absences never tell an inversion."
+    )]
+    async fn reduce_crystal_data(
+        &self,
+        Parameters(asked): Parameters<crystal::AskedReduction>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let path = server.folders.input(&asked.path);
+            let found = crystal::reduction(&path, &asked.file, &asked.how)?;
+            let mut shown = found.shown();
+            if let Some(out) = &asked.out {
+                let text = found.list_text().map_err(|error| error.to_string())?;
+                shown["path"] = json!(server.folders.write_text(out, &text)?);
+            }
+            answer(&shown)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Laws by which a crystal may twin, from its cell and space group, without a project: every rotation that brings the lattice, or one in `largest_index` of its points, nearly onto itself (merohedral, pseudo-merohedral, reticular), once for all that the symmetry of the crystal makes equal, the lowest index first. Each has its axis, angle, obliquity, misfit and the matrix that turns h k l into the indices in the twin, as `twins` of load_data and reduce_crystal_data take it. The metric makes a law possible, no more: ask for the data that show it.",
+        annotations(read_only_hint = true)
+    )]
+    async fn twin_laws(
+        &self,
+        Parameters(asked): Parameters<hrpd_crystal::FindTwins>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |_| {
+            let found = hrpd_crystal::find_twins(&asked).map_err(|error| error.to_string())?;
+            answer(&found.shown())
         })
         .await
     }
