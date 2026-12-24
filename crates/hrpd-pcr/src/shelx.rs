@@ -488,8 +488,13 @@ impl Crystal {
                 }
                 let reach = radius(one) + radius(other) + LOOSE;
                 for operation in self.group.operations() {
-                    let image = operation.apply_fractional(other.xyz);
                     let is_same = operation == &SymmetryOperation::identity();
+                    // The identity too brings an atom beyond the cell back into it.
+                    let image = if is_same {
+                        other.xyz
+                    } else {
+                        operation.apply_fractional(other.xyz)
+                    };
                     let off = [0, 1, 2].map(|k| image[k] - one.xyz[k]);
                     let near = off.map(|x| x - x.round());
                     for step in 0..27 {
@@ -2193,6 +2198,23 @@ mod tests {
         );
         let short = made(&format!("{PLAIN}{first}SAME C1A > C3A\nC9 1 0.1 0.6 0.3\n"));
         assert!(short.restraints.is_empty() && told(&short, "as many atoms"));
+    }
+
+    #[test]
+    fn a_bond_across_the_edge_of_the_cell_is_one_within_the_molecule() {
+        let molecule = |name: char, x: f64, y: f64| {
+            let end = x + 0.25;
+            format!("C1{name} 1 {x} {y} 0.3 11 0.02\nC2{name} 1 {end} {y} 0.4 11 0.02\n")
+        };
+        let made = made(&format!(
+            "{PLAIN}PART -1\n{}SAME C1A C2A\n{}",
+            molecule('A', 0.85, 0.1),
+            molecule('B', -0.1, 0.5)
+        ));
+        assert_eq!(
+            restraints(&made),
+            ["p: C1A – C2A minus C1B – C2B = 0 ± 0.02"]
+        );
     }
 
     #[test]
