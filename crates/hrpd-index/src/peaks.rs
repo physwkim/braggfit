@@ -5,6 +5,7 @@ use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 
+use crate::smooth::{Kernel, Smoothing, runs};
 use crate::solve::{invert, times};
 use crate::{IndexError, refuse};
 
@@ -34,6 +35,9 @@ pub struct Search {
     pub from: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<f64>,
+    /// Of the counts that peaks are looked for in; they are fitted to the measured ones.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub smoothing: Option<Smoothing>,
 }
 
 impl Default for Search {
@@ -43,6 +47,7 @@ impl Default for Search {
             width: None,
             from: None,
             to: None,
+            smoothing: None,
         }
     }
 }
@@ -208,10 +213,14 @@ struct Pattern<'a> {
     sigma: Vec<f64>,
     /// Runs of points without a gap.
     runs: Vec<std::ops::Range<usize>>,
+    smoothing: Option<Smoothing>,
 }
 
 impl<'a> Pattern<'a> {
     fn new(data: &Data<'a>, search: &Search) -> Result<Self, IndexError> {
+        if let Some(smoothing) = search.smoothing {
+            smoothing.check()?;
+        }
         let Data {
             places,
             counts,
@@ -231,20 +240,7 @@ impl<'a> Pattern<'a> {
             return refuse("there are fewer than ten points in the range");
         }
         let (x, y) = (&places[start..end], &counts[start..end]);
-        let mut runs = Vec::new();
-        let mut first = 0;
-        for i in 1..x.len() {
-            let before = if i >= 2 + first {
-                x[i - 1] - x[i - 2]
-            } else {
-                x[i] - x[i - 1]
-            };
-            if x[i] - x[i - 1] > 3.0 * before {
-                runs.push(first..i);
-                first = i;
-            }
-        }
-        runs.push(first..x.len());
+        let runs = runs(x);
         let most = y.iter().copied().fold(0.0, f64::max);
         let sigma: Vec<f64> = match errors {
             Some(errors) => {
@@ -279,6 +275,7 @@ impl<'a> Pattern<'a> {
             y: y.into(),
             sigma,
             runs,
+            smoothing: search.smoothing,
         })
     }
 
@@ -303,6 +300,42 @@ impl<'a> Pattern<'a> {
 
     /// Curvature of `y` at a point, smoothed by a Gaussian of `s` points, and its error.
     fn bend(&self, y: &[f64], i: usize, s: f64) -> Option<[f64; 2]> {
+        let weights = self.bending(i, s)?;
+        Some(self.weighted(&weights, i - weights.len() / 2, y))
+    }
+
+    /// As [`Self::bend`] of the counts after smoothing. The error takes in that their neighbours
+    /// are no longer independent.
+    fn smooth_bend(&self, by: &Kernel, y: &[f64], i: usize, s: f64) -> Option<[f64; 2]> {
+        let run = self.run(i);
+        let weights = self.bending(i, s)?;
+        let first = i - weights.len() / 2;
+        let points = weights.iter().zip(first..);
+        let spread: Vec<_> = points.map(|(w, at)| (w, at, by.at(at, &run))).collect();
+        let low = spread.iter().map(|(_, at, own)| at + 1 - own.len()).min()?;
+        let high = spread.iter().map(|(_, at, own)| at + own.len()).max()?;
+        let mut all = vec![0.0; high - low];
+        for (w, at, own) in &spread {
+            all[at - low] += *w * own[0];
+            for (j, own) in own.iter().enumerate().skip(1) {
+                all[at - j - low] += *w * own;
+                all[at + j - low] += *w * own;
+            }
+        }
+        Some(self.weighted(&all, low, y))
+    }
+
+    /// The sum of the counts from the point `first` on with these weights, and its error.
+    fn weighted(&self, weights: &[f64], first: usize, y: &[f64]) -> [f64; 2] {
+        let points = weights.iter().zip(first..);
+        let [sum, error] = points.fold([0.0; 2], |[sum, error], (w, at)| {
+            [sum + w * y[at], error + (w * self.sigma[at]).powi(2)]
+        });
+        [sum, error.sqrt()]
+    }
+
+    /// The weights of the points around one of them in its curvature.
+    fn bending(&self, i: usize, s: f64) -> Option<Vec<f64>> {
         let run = self.run(i);
         let reach = (4.0 * s).ceil() as usize;
         let reach = reach.min(i - run.start).min(run.end - 1 - i);
@@ -315,15 +348,8 @@ impl<'a> Pattern<'a> {
         };
         let total: f64 = weight(0) + 2.0 * (1..=reach).map(weight).sum::<f64>();
         let mean = total / (2 * reach + 1) as f64;
-        let (mut sum, mut error) = (0.0, 0.0);
-        for j in 0..=reach {
-            let w = weight(j) - mean;
-            for at in [i - j, i + j].into_iter().take(1 + usize::from(j > 0)) {
-                sum += w * y[at];
-                error += (w * self.sigma[at]).powi(2);
-            }
-        }
-        Some([sum, error.sqrt()])
+        let around = (0..=2 * reach).map(|k| weight(k.abs_diff(reach)) - mean);
+        Some(around.collect())
     }
 
     /// The width of the peaks by place, from the scale at which the strongest bend most.
@@ -406,15 +432,21 @@ impl<'a> Pattern<'a> {
             y: Cow::Owned(y),
             sigma,
             runs: self.runs.clone(),
+            smoothing: self.smoothing,
         }
     }
 
     /// The tops of the curvature of `y` that stand out, with their curvature.
     fn tops(&self, y: &[f64], width: &dyn Fn(f64) -> f64, significance: f64) -> Vec<[f64; 2]> {
+        let kernel = self.smoothing.map(Kernel::new);
         let bends: Vec<[f64; 2]> = (0..self.x.len())
             .map(|i| {
                 let s = 0.8 * width(self.x[i]) / FWHM / self.step(i);
-                self.bend(y, i, s.max(0.8)).unwrap_or([0.0, 1.0])
+                let bend = match &kernel {
+                    Some(by) => self.smooth_bend(by, y, i, s.max(0.8)),
+                    None => self.bend(y, i, s.max(0.8)),
+                };
+                bend.unwrap_or([0.0, 1.0])
             })
             .collect();
         let mut tops = Vec::new();

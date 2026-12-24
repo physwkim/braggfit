@@ -1,6 +1,6 @@
 //! Work done through the widgets.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -9,7 +9,10 @@ use eframe::App as _;
 use egui::pos2;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use hrpd_gui::session::{Action, Session, Subject};
+use hrpd_mcp::stack::Look;
 use hrpd_project::background;
+use hrpd_project::combine::{Combination, How};
+use hrpd_project::stack::Stack;
 use hrpd_project::{Author, Command, End, Origin, Project};
 use serde_json::json;
 
@@ -1436,6 +1439,7 @@ fn the_result_names_a_moment_above_that_of_the_ion() {
     phase.magnetic = Some(made.unwrap());
     setup.phases = vec![phase];
     setup.radiation = hrpd_engine::Radiation::Neutron;
+    let setup = crate::common::filled(setup);
     for size in SIZES {
         let path = folder("moment-warning").join("p.json");
         save(&hrpd_project::Project::new(setup.clone()).unwrap(), &path);
@@ -2166,4 +2170,106 @@ fn a_panic_of_a_frame_loses_no_work() {
     assert!(screen.closes());
     drop(screen);
     assert_eq!(count(), 0, "it was given up");
+}
+
+/// Patterns with a peak that moves and one that goes.
+fn moving(folder: &Path, count: usize) -> Vec<PathBuf> {
+    let one = |index: usize| {
+        let along = index as f64 / (count - 1) as f64;
+        let line = |i: usize| {
+            let x = 10.0 + 0.02 * i as f64;
+            let peak = |at: f64, height: f64| height * (-((x - at) / 0.12).powi(2)).exp();
+            let y = 100.0
+                + peak(14.0 - 0.6 * along, 4000.0)
+                + peak(18.5, 2500.0 * (1.0 - along))
+                + peak(23.0 - 0.9 * along, 1500.0);
+            format!("{x:.4} {y:.3} {:.3}\n", y.sqrt())
+        };
+        let path = folder.join(format!("t{index:02}.xye"));
+        std::fs::write(&path, (0..900).map(line).collect::<String>()).unwrap();
+        path
+    };
+    (0..count).map(one).collect()
+}
+
+#[test]
+fn the_files_of_a_series_are_seen_side_by_side() {
+    let folder = folder("side-by-side");
+    let mut screen = open(&input(&folder));
+    steps(&mut screen);
+    let files = moving(&folder, 24);
+    screen.drawer("Series");
+    screen.click("Side by side");
+    assert!(screen.sees("Choose the files of a series"));
+    let stack = Stack::read(&files, None, None).unwrap();
+    let words = hrpd_mcp::stack::words(&stack, &Look::default());
+    screen.picks.lock().unwrap().push(files);
+    screen.click("Choose files…");
+    screen.until("patterns", |s| s.sees(&words));
+    screen.settle();
+    screen.picture("series-stacked");
+    screen.click("Surface");
+    screen.settle();
+    screen.picture("series-surface");
+    screen.click("Contour");
+    screen.typed("start of range", "12");
+    screen.typed("end of range", "20");
+    screen.settle();
+    screen.picture("series-contour");
+    let area = screen.node("picture of the series").rect();
+    screen
+        .harness
+        .hover_at(egui::pos2(area.center().x, area.bottom() - 70.0));
+    screen.harness.run_steps(3);
+    assert!(screen.sees("t00.xye: 2θ (°)"), "{}", screen.names());
+    let [from, to] = [0.4, 0.6].map(|share| {
+        let x = area.left() + share * area.width();
+        egui::pos2(x, area.center().y)
+    });
+    screen.harness.drag_at(from);
+    screen.harness.run_steps(2);
+    screen.harness.hover_at(to);
+    screen.harness.run_steps(2);
+    screen.harness.drop_at(to);
+    screen.harness.run_steps(3);
+    let ends = ["start of range", "end of range"].map(|field| {
+        let value = screen.node(field).value().unwrap();
+        value.parse::<f64>().unwrap()
+    });
+    assert!(
+        12.0 < ends[0] && ends[0] < ends[1] && ends[1] < 20.0,
+        "{ends:?}"
+    );
+    screen.typed("end of range", "x");
+    assert!(!screen.sees("t00.xye: 2θ (°)"));
+}
+
+#[test]
+fn two_files_are_put_together_as_new_data() {
+    let folder = folder("combined");
+    let mut screen = open(&input(&folder));
+    steps(&mut screen);
+    let files = moving(&folder, 2);
+    screen.drawer("Series");
+    screen.click("Side by side");
+    assert!(!screen.sees("Combine"));
+    screen.picks.lock().unwrap().push(files.clone());
+    screen.click("Choose files…");
+    screen.until("patterns", |s| s.sees("Combine"));
+    screen.settle();
+    screen.click("Difference");
+    screen.typed("factors of the patterns", "1 0.5");
+    screen.picture("series-combine");
+    let new = folder.join("less.xye");
+    screen.picks.lock().unwrap().push(vec![new.clone()]);
+    screen.click("Write data…");
+    screen.until("the file", |s| s.sees("t00.xye less t01.xye × 0.5"));
+    let asked = Combination {
+        files,
+        frames: None,
+        how: How::Difference,
+        factors: vec![1.0, 0.5],
+    };
+    let made = asked.run().unwrap();
+    assert_eq!(std::fs::read_to_string(&new).unwrap(), made.text());
 }

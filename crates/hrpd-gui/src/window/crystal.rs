@@ -45,6 +45,14 @@ impl<T: Send + 'static> Answer<T> {
         });
     }
 
+    pub(super) fn waits(&self) -> bool {
+        self.asking.is_some()
+    }
+
+    pub(super) fn get(&self) -> Option<&T> {
+        self.found.as_ref()?.as_ref().ok()
+    }
+
     fn take(&mut self) {
         let Some(asking) = &self.asking else { return };
         self.found = match asking.try_recv() {

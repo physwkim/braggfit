@@ -2553,16 +2553,27 @@ impl<'a> Model<'a> {
         if is_negative && self.is_beside(ray, values) {
             widths.variance = widths.variance.not_negative(0.0);
             widths.lorentzian = widths.lorentzian.not_negative(0.0);
+        } else if is_negative {
+            let narrowing = self.terms.narrowing(ray, &values.terms);
+            let [variance, lorentzian, ..] = narrowing.map(|part| slack(&part));
+            if widths.variance.value >= -variance {
+                widths.variance = widths.variance.not_negative(variance);
+            }
+            if widths.lorentzian.value >= -lorentzian {
+                widths.lorentzian = widths.lorentzian.not_negative(lorentzian);
+            }
         }
         widths
     }
 
     fn not_positive(&self, ray: &Ray, what: &str, value: f64) -> EngineError {
+        EngineError::Unsupported(format!("{}: {value:.3e}", self.in_total_below(ray, what)))
+    }
+
+    fn in_total_below(&self, ray: &Ray, what: &str) -> String {
         let phase = &self.setup.phases[ray.phase].name;
         let [h, k, l] = ray.hkl;
-        EngineError::Unsupported(format!(
-            "{phase}: the {what} of {h} {k} {l} and its equivalents is not positive in total: {value:.3e}"
-        ))
+        format!("{phase}: the {what} of {h} {k} {l} and its equivalents is not positive in total")
     }
 
     /// Without this a reflection in the data would only be left out, as it has no
@@ -3407,7 +3418,132 @@ impl<'a> Model<'a> {
             let faults = phase.faults.iter();
             all.extend(faults.flat_map(|faults| faults.conditions(&phase.name)));
         }
+        all.extend(self.conditions_in_total(params)?);
         Ok(all)
+    }
+
+    /// Of the lines in the data that a term without limits may narrow. Of the lines of one
+    /// reflection only the narrowest has some, for the refinement needs independent conditions.
+    fn conditions_in_total(&self, params: &Params) -> Result<Vec<Condition>, EngineError> {
+        let mut all = Vec::new();
+        if self.terms.list().is_some() {
+            return Ok(all);
+        }
+        let values = self.values(params)?;
+        let lines = self.lines(params)?;
+        for (p, phase) in self.phases.iter().enumerate() {
+            let indices = self.indices(p, params)?;
+            let lattice = self.lattice_values(p, params)?;
+            let (d, by_lattice) = spacing(phase, &lattice, &indices)?;
+            let by_cell = phase.lattice.cell_jacobian(&lattice).map_err(upstream)?;
+            let cell = self.cell(p, params)?;
+            for (r, (&d, &hkl)) in d.iter().zip(&indices).enumerate() {
+                let rays = lines.iter().enumerate().filter_map(|(l, &line)| {
+                    let ray = self.ray(p, (hkl, self.kind(p, r)), cell, (l, line), d)?;
+                    let is_kept = self.terms.may_narrow(&ray) && !self.is_beside(&ray, &values);
+                    is_kept.then_some(ray)
+                });
+                let mut least: [Option<Condition>; 4] = [const { None }; 4];
+                for ray in rays {
+                    let tan_theta = (0.5 * ray.two_theta).to_radians().tan();
+                    let d_bragg = match self.terms.bank() {
+                        None => (-2.0 * tan_theta / d).to_degrees(),
+                        Some(_) => 0.0,
+                    };
+                    let d_wave = f64::from(u8::from(self.terms.bank().is_some())) / d;
+                    let mut moves = Vec::new();
+                    for (j, name) in phase.lattice_names.iter().enumerate() {
+                        let slope = by_lattice[r * lattice.len() + j];
+                        moves.push(Move {
+                            name: name.clone(),
+                            two_theta: d_bragg * slope,
+                            wavelength: d_wave * slope,
+                            cell: std::array::from_fn(|c| by_cell[c * lattice.len() + j]),
+                        });
+                    }
+                    let name = wavelength_name(self.mover(ray.source));
+                    if self.entries.contains_key(&name) {
+                        let relative = value(params, &name)?.recip();
+                        moves.push(Move {
+                            name,
+                            two_theta: (2.0 * tan_theta).to_degrees() * relative,
+                            wavelength: relative,
+                            cell: [0.0; 6],
+                        });
+                    }
+                    for (own, least) in self
+                        .in_total(&ray, &values, params, &moves)?
+                        .zip(&mut least)
+                    {
+                        let Some(own) = own else { continue };
+                        let now = excess(&own, params)?;
+                        let before = least.as_ref().map(|least| excess(least, params));
+                        if before.transpose()?.is_none_or(|before| now < before) {
+                            *least = Some(own);
+                        }
+                    }
+                }
+                all.extend(least.into_iter().flatten());
+            }
+        }
+        Ok(all)
+    }
+
+    /// The widths of a line and the rates of its pulse, linearized; `None` for what no term narrows.
+    fn in_total(
+        &self,
+        ray: &Ray,
+        values: &Values,
+        params: &Params,
+        moves: &[Move],
+    ) -> Result<impl Iterator<Item = Option<Condition>>, EngineError> {
+        let widths = self.terms.widths(ray, &values.terms);
+        let tails = self.terms.tails(ray, &values.terms);
+        let [rise, fall] = match tails {
+            Some(tails) => [Some(tails.rise), Some(tails.fall)],
+            None => [None, None],
+        };
+        let whole = [Some(widths.variance), Some(widths.lorentzian), rise, fall];
+        let narrowing = self.terms.narrowing(ray, &values.terms);
+        let own = &self.terms.parameters;
+        let is_held = |name: &str| params[name].state == State::Fixed && params[name].value == 0.0;
+        let named = [
+            "Gaussian variance",
+            "Lorentzian width",
+            "rate of rise",
+            "rate of fall",
+        ];
+        let mut found = [const { None }; 4];
+        for (k, (whole, part)) in whole.into_iter().zip(narrowing).enumerate() {
+            let mut slopes = part.by_parameters.iter().zip(own);
+            let narrows = slopes.any(|(slope, own)| *slope != 0.0 && !is_held(&own.name));
+            let Some(whole) = whole.filter(|_| narrows) else {
+                continue;
+            };
+            // There is no pulse with a rate of 0.
+            let (least, slack) = match k {
+                0 | 1 => (0.0, slack(&part)),
+                _ => (1.0e-3 * whole.value.abs(), 1.0e-3 * whole.value.abs()),
+            };
+            let slopes = whole.by_parameters.iter().zip(own);
+            let slopes = slopes.map(|(slope, own)| (own.name.clone(), *slope));
+            let moved = moves.iter().map(|by| (by.name.clone(), by.slope(&whole)));
+            let mut terms: Vec<(String, f64)> = slopes.chain(moved).collect();
+            terms.retain(|(_, slope)| *slope != 0.0);
+            let mut offset = whole.value - least;
+            for (name, slope) in &terms {
+                offset -= slope * value(params, name)?;
+            }
+            let beside = moves.iter().map(|by| by.name.clone()).collect();
+            found[k] = Some(Condition {
+                offset,
+                terms,
+                beside,
+                slack,
+                broken: self.in_total_below(ray, named[k]),
+            });
+        }
+        Ok(found.into_iter())
     }
 
     /// See [`Shape::shares`].
@@ -4281,6 +4417,29 @@ fn governed(name: &str, value: f64, sources: &[String]) -> String {
         true => format!("{name} is fixed at {value}"),
         false => format!("{name} follows {}", sources.join(" and ")),
     }
+}
+
+/// Of a line by a parameter of the cell or a wavelength.
+struct Move {
+    name: String,
+    two_theta: f64,
+    /// Relative.
+    wavelength: f64,
+    cell: [f64; 6],
+}
+
+impl Move {
+    fn slope(&self, effect: &Effect) -> f64 {
+        let by_cell = effect.by_cell.iter().zip(self.cell);
+        effect.by_two_theta * self.two_theta
+            + effect.by_wavelength * self.wavelength
+            + by_cell.map(|(slope, by)| slope * by).sum::<f64>()
+    }
+}
+
+/// How far below 0 a width in total may be found, by what narrows it: its condition is linear.
+fn slack(narrowing: &Effect) -> f64 {
+    1.0e-5 * narrowing.value.abs()
 }
 
 fn is_met(condition: &Condition, params: &Params) -> Result<bool, EngineError> {

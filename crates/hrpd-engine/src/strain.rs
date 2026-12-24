@@ -267,6 +267,7 @@ impl Term for Strain {
         let condition = |(hkl, values): &([i32; 3], Vec<f64>)| Condition {
             offset: 0.0,
             terms: self.names().zip(values.iter().copied()).collect(),
+            beside: Vec::new(),
             slack: SLACK,
             broken: format!(
                 "{}: the strain variance is negative along {hkl:?}",
@@ -535,6 +536,7 @@ impl Term for CorrelatedStrain {
             Some(Condition {
                 offset,
                 terms,
+                beside: Vec::new(),
                 slack: 1.0e-9 * size,
                 broken: format!(
                     "{}: the strain variance is negative along {hkl:?} with these correlations",

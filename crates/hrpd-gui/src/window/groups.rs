@@ -1,0 +1,303 @@
+//! The tables of the space groups and the magnetic space groups.
+
+use egui::{Button, Checkbox, ComboBox, Sense, Ui};
+use egui_extras::{Column, TableBuilder};
+use hrpd_crystal::input::numbers;
+use hrpd_crystal::{AskSymmetry, Calculate, Calculated, calculate};
+use hrpd_engine::Moments;
+
+use hrpd_mcp::groups::{
+    AskMagneticGroup, FindGroups, Groups, KINDS, MagneticGroup, MagneticGroupOf, SpaceGroupOf,
+    System, find_groups, magnetic_group, standard,
+};
+
+use super::Request;
+use super::crystal::{Answer, field, given};
+use super::desk::{Desk, caption, colored, name};
+use crate::magnetic::set;
+
+const OF: &str = "the groups";
+/// Subgroups with the rotations or the translations of up to so many times fewer.
+const SUBGROUPS: usize = 4;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Chosen {
+    Space(&'static SpaceGroupOf),
+    Magnetic(&'static MagneticGroupOf),
+}
+
+#[derive(Default)]
+pub struct Browser {
+    asked: FindGroups,
+    text: String,
+    listed: Option<(FindGroups, Groups)>,
+    chosen: Option<Chosen>,
+    axes: String,
+    origin: String,
+    point: String,
+    space: Answer<Calculated>,
+    magnetic: Answer<MagneticGroup>,
+}
+
+fn choose<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    desk: &Desk<'_>,
+    label: &str,
+    now: &mut Option<T>,
+    all: &[(T, String)],
+) {
+    let id = format!("{label} of {OF}");
+    caption(ui, desk.colors, label);
+    let shown = all.iter().find(|own| Some(own.0) == *now);
+    let shown = shown.map_or("any", |own| own.1.as_str());
+    let combo = ComboBox::from_id_salt(&id)
+        .selected_text(shown)
+        .width(110.0);
+    let combo = combo.height(300.0).show_ui(ui, |ui| {
+        ui.selectable_value(now, None, "any");
+        for (own, text) in all {
+            ui.selectable_value(now, Some(*own), text);
+        }
+    });
+    name(ui.ctx(), combo.response.id, &id);
+}
+
+impl Browser {
+    fn filter(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
+        ui.horizontal(|ui| {
+            for (magnetic, text) in [(false, "Space groups"), (true, "Magnetic groups")] {
+                ui.selectable_value(&mut self.asked.magnetic, magnetic, text);
+            }
+        });
+        let hint = if self.asked.magnetic {
+            "62.448, n'ma' or 62"
+        } else {
+            "21/c or 62"
+        };
+        field(ui, desk, ("find", hint, OF), &mut self.text);
+        self.asked.text = given(&self.text).map(str::to_owned);
+        ui.horizontal(|ui| {
+            let all = System::ALL.map(|own| (own, own.word().to_owned()));
+            choose(ui, desk, "system", &mut self.asked.system, &all);
+        });
+        ui.horizontal(|ui| {
+            let all = ['P', 'A', 'B', 'C', 'I', 'F', 'R'].map(|own| (own, own.to_string()));
+            choose(ui, desk, "lattice", &mut self.asked.lattice, &all);
+        });
+        if self.asked.magnetic {
+            ui.horizontal(|ui| {
+                let all = [1, 2, 3, 4].map(|own| (own, KINDS[usize::from(own)].to_owned()));
+                choose(ui, desk, "type", &mut self.asked.kind, &all);
+            });
+        } else {
+            let own = Checkbox::new(&mut self.asked.settings, "Settings with other axes too");
+            ui.add(own);
+        }
+    }
+
+    fn choose(&mut self, ctx: &egui::Context, chosen: Chosen) {
+        self.chosen = Some(chosen);
+        match chosen {
+            Chosen::Space(own) => self.space.ask(ctx, move || {
+                let asked = Calculate::Symmetry(AskSymmetry {
+                    group: own.ask(),
+                    subgroups: Some(SUBGROUPS),
+                    ..AskSymmetry::default()
+                });
+                calculate(&asked, |_| Err("no phase is needed".into()))
+                    .map_err(|error| error.to_string())
+            }),
+            Chosen::Magnetic(own) => {
+                self.magnetic = Answer::default();
+                if let Ok(asked) = self.of(own) {
+                    self.magnetic.ask(ctx, move || magnetic_group(&asked));
+                }
+            }
+        }
+    }
+
+    fn of(&self, group: &MagneticGroupOf) -> Result<AskMagneticGroup, String> {
+        Ok(AskMagneticGroup {
+            group: group.bns.to_owned(),
+            axes: given(&self.axes).map(str::to_owned),
+            origin: given(&self.origin).map(str::to_owned),
+            point: given(&self.point).map(numbers::<3>).transpose()?,
+        })
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        desk: &Desk<'_>,
+        pattern: usize,
+        requests: &mut Vec<Request>,
+    ) {
+        self.filter(ui, desk);
+        if self.listed.as_ref().is_none_or(|own| own.0 != self.asked) {
+            self.listed = Some((self.asked.clone(), find_groups(&self.asked)));
+        }
+        let Some((_, groups)) = &self.listed else {
+            return;
+        };
+        if let Some(chosen) = table(ui, desk, groups, self.chosen) {
+            self.choose(ui.ctx(), chosen);
+        }
+        ui.separator();
+        match self.chosen {
+            Some(Chosen::Space(own)) if !self.asked.magnetic => self.space(ui, desk, own),
+            Some(Chosen::Magnetic(own)) if self.asked.magnetic => {
+                self.magnetic(ui, desk, own, pattern, requests);
+            }
+            _ => {
+                let about = "Click a group for its operations, sites and subgroups, or for the \
+                             moments that it allows.";
+                ui.label(colored(about, desk.colors.muted));
+            }
+        }
+    }
+
+    fn space(&mut self, ui: &mut Ui, desk: &Desk<'_>, own: &'static SpaceGroupOf) {
+        ui.strong(format!("{}, No. {}", own.symbol, own.number));
+        let mut next = None;
+        if let Some(Calculated::Symmetry(found)) = self.space.ready(ui, desk.colors) {
+            if !found.subgroups.is_empty() {
+                let about = format!("maximal subgroups up to index {SUBGROUPS}:");
+                ui.label(colored(&about, desk.colors.muted));
+            }
+            ui.horizontal_wrapped(|ui| {
+                let mut had = Vec::new();
+                for own in &found.subgroups {
+                    let id = (own.number, own.index);
+                    if had.contains(&id) {
+                        continue;
+                    }
+                    had.push(id);
+                    let button = ui.small_button(format!("{} ({})", own.symbol, own.index));
+                    let button = button.on_hover_text(format!(
+                        "No. {}, index {}, first with the axes and origin {}",
+                        own.number, own.index, own.setting
+                    ));
+                    if button.clicked() {
+                        next = standard(own.number);
+                    }
+                }
+            });
+        }
+        if let Some(next) = next {
+            self.choose(ui.ctx(), Chosen::Space(next));
+        }
+        (self.space).show(ui, desk.colors, "space group", Calculated::text);
+    }
+
+    fn magnetic(
+        &mut self,
+        ui: &mut Ui,
+        desk: &Desk<'_>,
+        own: &'static MagneticGroupOf,
+        pattern: usize,
+        requests: &mut Vec<Request>,
+    ) {
+        ui.strong(format!("{}, BNS {}", own.symbol, own.bns));
+        for (label, hint, text) in [
+            ("point", "x y z", &mut self.point),
+            ("axes", "0 1 0; 0 0 1; 1 0 0", &mut self.axes),
+            ("origin", "0 0 1/4", &mut self.origin),
+        ] {
+            field(ui, desk, (label, hint, OF), text);
+        }
+        let about = "Site and moment of the point, and the group in other axes: new ones in those \
+                     of the tables, by rows";
+        if ui
+            .add(Button::new("Calculate"))
+            .on_hover_text(about)
+            .clicked()
+        {
+            match self.of(own) {
+                Ok(asked) => self.magnetic.ask(ui.ctx(), move || magnetic_group(&asked)),
+                Err(reason) => requests.push(Request::Refuse(reason)),
+            }
+        }
+        let Some(found) = self.magnetic.ready(ui, desk.colors) else {
+            return;
+        };
+        let member = desk.view.snapshot.experiment.patterns.get(pattern);
+        let phases = member.map_or(&[][..], |member| &member.setup.phases);
+        for phase in phases {
+            let Some(before) = &phase.magnetic else {
+                continue;
+            };
+            if !matches!(before.moments, Moments::Atoms(_)) {
+                continue;
+            }
+            let about = "The operations as they are shown here become the magnetic symmetry of \
+                         the phase; each has to be an operation of its space group, in its axes.";
+            let button = ui.button(format!("Use for {}", phase.name));
+            if button.on_hover_text(about).clicked() {
+                let mut made = before.clone();
+                made.operations.clone_from(&found.generators);
+                desk.change(vec![set(&phase.name, Some(made))]);
+            }
+        }
+        (self.magnetic).show(ui, desk.colors, "magnetic group", MagneticGroup::text);
+    }
+}
+
+fn table(ui: &mut Ui, desk: &Desk<'_>, groups: &Groups, chosen: Option<Chosen>) -> Option<Chosen> {
+    ui.label(match groups.len() {
+        0 => "no group fits".into(),
+        1 => "1 group".into(),
+        count => format!("{count} groups"),
+    });
+    let (heads, at) = match groups {
+        Groups::Space(own) => (
+            ["No.", "symbol", "system", "setting"],
+            own.iter().map(|own| Chosen::Space(own)).collect::<Vec<_>>(),
+        ),
+        Groups::Magnetic(own) => (
+            ["BNS", "symbol", "system", "type"],
+            own.iter().map(|own| Chosen::Magnetic(own)).collect(),
+        ),
+    };
+    let mut clicked = None;
+    TableBuilder::new(ui)
+        .id_salt("groups")
+        .striped(true)
+        .sense(Sense::click())
+        .max_scroll_height(170.0)
+        .auto_shrink([false, true])
+        .column(Column::exact(62.0))
+        .column(Column::remainder().clip(true))
+        .column(Column::exact(92.0))
+        .column(Column::exact(50.0))
+        .header(20.0, |mut header| {
+            for text in heads {
+                header.col(|ui| {
+                    ui.label(colored(text, desk.colors.muted));
+                });
+            }
+        })
+        .body(|body| {
+            body.rows(20.0, at.len(), |mut row| {
+                let own = at[row.index()];
+                row.set_selected(chosen == Some(own));
+                let (number, symbol, of, last) = match own {
+                    Chosen::Space(own) => {
+                        (own.number.to_string(), &own.symbol, own.number, own.setting)
+                    }
+                    Chosen::Magnetic(own) => {
+                        let kind = KINDS[usize::from(own.kind)];
+                        (own.bns.to_owned(), &own.symbol, own.number, kind)
+                    }
+                };
+                for text in [&number, symbol, System::of(of).word(), last] {
+                    row.col(|ui| {
+                        ui.add(egui::Label::new(text).truncate().selectable(false));
+                    });
+                }
+                if row.response().clicked() {
+                    clicked = Some(own);
+                }
+            });
+        });
+    clicked
+}

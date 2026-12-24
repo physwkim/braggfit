@@ -117,6 +117,7 @@ impl Term for Extinction {
             Condition {
                 offset: 0.0,
                 terms: names.into_iter().zip(forms(index).map(|f| f / q)).collect(),
+                beside: Vec::new(),
                 slack: 1.0e-9,
                 broken: format!("{}: the extinction is negative along {hkl:?}", self.name),
             }

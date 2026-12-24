@@ -212,13 +212,14 @@ impl Part<'_> {
     /// Conditions of the model, by the names that all patterns together have.
     fn outside(&self, conditions: Vec<Condition>) -> impl Iterator<Item = Condition> {
         conditions.into_iter().map(|condition| {
-            let terms = condition.terms.into_iter().map(|(local, c)| {
-                let mut names = self.names.iter();
-                let name = names.find(|(l, _)| *l == local);
-                (name.map_or(local, |(_, name)| name.clone()), c)
-            });
+            let shared = |local: String| {
+                let name = self.names.iter().find(|(l, _)| *l == local);
+                name.map_or(local, |(_, name)| name.clone())
+            };
+            let terms = condition.terms.into_iter();
             Condition {
-                terms: terms.collect(),
+                terms: terms.map(|(local, c)| (shared(local), c)).collect(),
+                beside: condition.beside.into_iter().map(shared).collect(),
                 broken: self.say(condition.broken),
                 ..condition
             }

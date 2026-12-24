@@ -1,0 +1,107 @@
+//! The tables of the space groups and the magnetic space groups in the window.
+
+use std::sync::Arc;
+
+use hrpd_engine::{
+    FourierMoment, Magnetic, MagneticAtom, MagneticFormFactor, Moments, Phase, RadialTerm,
+};
+use serde_json::json;
+
+use crate::common::{Client, until};
+use crate::screen::{SIZES, Screen};
+use crate::structure::{PEROVSKITE, with};
+use hrpd_gui::session::{Action, Subject};
+
+#[test]
+fn a_space_group_leads_to_its_subgroups() {
+    let mut screen = Screen::sized("groups-space", None, SIZES[0]);
+    screen.tool("Space groups");
+    screen.settle();
+    assert!(screen.sees("230 groups"));
+    screen.typed("find of the groups", "pnma");
+    screen.settle();
+    assert!(screen.sees("1 group"));
+    screen.click("P n m a");
+    screen.until("the group", |s| s.sees("maximal subgroups"));
+    screen.settle();
+    screen.picture("groups-space");
+    screen.click("P m n 21 (2)");
+    screen.until("the subgroup", |s| s.sees("No. 31"));
+}
+
+/// A tetragonal phase with a moment that the symmetry of the atom alone leaves free.
+fn magnet() -> Phase {
+    let text = PEROVSKITE.replace("'P m -3 m'", "'P 4/m m m'");
+    let mut phase = Phase::from_cif_text("p", Arc::from(text)).unwrap();
+    let form_factor = MagneticFormFactor::from(vec![RadialTerm {
+        weight: 1.0,
+        order: 0,
+        gaussians: [[1.0, 8.0], [0.0; 2], [0.0; 2]],
+        constant: 0.0,
+    }]);
+    phase.magnetic = Some(Magnetic {
+        nuclear: true,
+        waves: vec![[0.0; 3]],
+        operations: Vec::new(),
+        moments: Moments::Atoms(vec![MagneticAtom {
+            name: "m".into(),
+            site: "Ti1".into(),
+            image: "x,y,z".into(),
+            multipoles: Vec::new(),
+            form_factor,
+            moments: vec![FourierMoment {
+                real: [0.0, 0.0, 3.0],
+                imaginary: [0.0; 3],
+            }],
+            spherical: false,
+        }]),
+    });
+    phase
+}
+
+#[test]
+fn a_magnetic_group_becomes_the_symmetry_of_a_phase() {
+    let mut screen = with("groups-magnetic", magnet());
+    screen.tool("Space groups");
+    screen.click("Magnetic groups");
+    screen.settle();
+    assert!(screen.sees("1651 groups"));
+    screen.typed("find of the groups", "P4/mm'm'");
+    screen.settle();
+    screen.click("P4/mm'm'");
+    screen.until("the group", |s| s.sees("net moment: 0, 0, mz"));
+    screen.typed("point of the groups", "0.5 0.5 0.5");
+    screen.click("Calculate");
+    screen.until("the site", |s| s.sees("multiplicity 1, moment 0, 0, mz"));
+    screen.settle();
+    screen.picture("groups-magnetic");
+
+    screen.session().send(Action::Serve(0), 0, Subject::Window);
+    let client = Client::new(&until("server", || screen.session().place().server.clone()));
+    let asked = json!({ "group": "123.345", "point": [0.5, 0.5, 0.5] });
+    let theirs = client.call("magnetic_group", asked).unwrap();
+    for own in theirs["operations"].as_array().unwrap() {
+        assert!(screen.sees(own["operation"].as_str().unwrap()), "{own}");
+    }
+
+    let operations = |screen: &Screen| {
+        let snapshot = screen.session().view().snapshot.clone();
+        let phase = &snapshot.experiment.patterns[0].setup.phases[0];
+        phase.magnetic.as_ref().unwrap().operations.clone()
+    };
+    screen.click("Use for p");
+    screen.until("the symmetry", |s| !operations(s).is_empty());
+    assert_eq!(json!(operations(&screen)), theirs["generators"]);
+
+    // An operation that the phase has not is refused, and the phase stays as it was.
+    let before = operations(&screen);
+    screen.typed("find of the groups", "Pn'ma'");
+    screen.settle();
+    screen.click("Pn'ma'");
+    screen.until("the group", |s| s.sees("net moment: 0, my, 0"));
+    screen.click("Use for p");
+    screen.until("the reason", |s| {
+        s.sees("not an operation of the space group")
+    });
+    assert_eq!(operations(&screen), before);
+}

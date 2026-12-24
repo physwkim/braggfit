@@ -8,6 +8,7 @@ use hrpd_engine::{
     PeakShape, Radiation, Sampling, ScatteringLength, Soft, State, Synthesis, TermSpec, Valences,
     Weighting,
 };
+use hrpd_project::axis::Axis;
 use hrpd_project::beside::Target;
 use hrpd_project::control::{self, Beside, Options, Place};
 use hrpd_project::create::{New, Structure};
@@ -37,6 +38,7 @@ use crate::correlation::{self, Correlations};
 use crate::crystal;
 use crate::density::{self, AskedSection};
 use crate::drawing::{self, Arrows, Look};
+use crate::groups::{AskMagneticGroup, FindGroups, find_groups, magnetic_group};
 use crate::landscape;
 use crate::magnetic;
 use crate::modulated;
@@ -44,10 +46,13 @@ use crate::peaks::{self, EditPeaks, FindPeaks};
 use crate::plot::{Format, Plot, contours, picture};
 use crate::polyhedra;
 use crate::reflections;
+use crate::resolution::{FitResolution, told};
 use crate::restraints;
 use crate::search::{self, Search};
 use crate::simulate::{simulated, simulated_crystal};
+use crate::stack::{self, CombinePatterns, PlotSeries, ValuesOfFiles};
 use crate::structure::{self, Along, Eye, Part, Sight, Volume};
+use crate::trial::{TrialCell, trial_cell};
 use crate::valence;
 use crate::view::{
     Entry, REACH, Together, background_parts, bodies, compare, corrections, curves_text, data_text,
@@ -1220,17 +1225,6 @@ struct RunSequence {
     table: Option<PathBuf>,
 }
 
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct ValuesOfFiles {
-    /// Such as "temperature".
-    name: String,
-    /// Such as "K".
-    unit: Option<String>,
-    /// One for each file, or for each chosen frame, in their order.
-    values: Vec<f64>,
-}
-
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum StartName {
@@ -1483,6 +1477,20 @@ struct ListPeaks {
     pattern: Option<String>,
     /// Of this snapshot instead of the current one.
     revision: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct OtherLines {
+    /// The latest if left out.
+    revision: Option<u64>,
+    /// Not needed when there is only one.
+    pattern: Option<String>,
+    /// The place of the peak in the first line of the pattern, in degrees.
+    two_theta: f64,
+    /// More wavelengths, in Å.
+    #[serde(default)]
+    wavelengths: Vec<f64>,
 }
 
 type Answer = Result<CallToolResult, String>;
@@ -2973,6 +2981,70 @@ impl Server {
     }
 
     #[tool(
+        description = "A picture of many patterns at once, from data files or from the frames of an NXazint1d file, to see what changes in a series before it is refined: lines one behind the other (stacked), a surface in 3D, or from above with the intensity as colour (contour). The data are not changed and the project is not needed. With `path` it goes to a PNG or SVG file in the project folder or the export folder.",
+        annotations(destructive_hint = false)
+    )]
+    async fn plot_series(
+        &self,
+        Parameters(asked): Parameters<PlotSeries>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let mut asked = asked;
+            for file in &mut asked.files {
+                *file = server.folders.input(file);
+            }
+            let axis = match server.project() {
+                Err(_) => Axis::default(),
+                Ok(project) => {
+                    let snapshot = shown(&project, None)?;
+                    let patterns = &snapshot.experiment.patterns;
+                    patterns
+                        .first()
+                        .map_or_else(Axis::default, |own| Axis::of(&own.setup))
+                }
+            };
+            let format = asked.path.as_deref().map_or(Ok(Format::Png), Format::of)?;
+            let (file, words) = stack::picture(&asked, axis.title(), format)?;
+            let Some(path) = &asked.path else {
+                return Ok(CallToolResult::success(vec![
+                    ContentBlock::text(words),
+                    image(&file),
+                ]));
+            };
+            let (path, ()) = server.folders.write(path, |path| {
+                std::fs::write(path, &file).map_err(|e| format!("{}: {e}", path.display()))
+            })?;
+            answer(&json!({ "path": path, "shows": words }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The sum, the mean or the difference (the first less the second) of the patterns of data files or of the frames of an NXazint1d file, written to a new data file (xye) in the project folder or the export folder, for new_project or load_data. Uncertainties are carried along; a file without them is taken as counts, and one that was normalised leaves the result without. Patterns with other points are brought to those of the first. The files themselves are not changed, and the project is not needed.",
+        annotations(destructive_hint = false)
+    )]
+    async fn combine_patterns(
+        &self,
+        Parameters(asked): Parameters<CombinePatterns>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let files = asked.files.iter().map(|file| server.folders.input(file));
+            let made = asked.combination(files.collect())?.run()?;
+            let path = server.folders.write_text(&asked.path, &made.text())?;
+            let places = &made.pattern.two_theta;
+            answer(&json!({
+                "path": path,
+                "made_of": made.title,
+                "points": places.len(),
+                "range": [places[0], places[places.len() - 1]],
+                "has_uncertainties": made.pattern.sigma.is_some(),
+                "notes": made.notes,
+            }))
+        })
+        .await
+    }
+
+    #[tool(
         description = "The history: every snapshot with who made it (human or ai) and by which command. Those marked same_step were made by the same call as the one before.",
         annotations(read_only_hint = true)
     )]
@@ -3150,6 +3222,27 @@ impl Server {
         self.run(move |server| {
             let snapshot = shown(&server.project()?, asked.revision)?;
             answer(&peaks::list(&snapshot, asked.pattern.as_deref())?)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Where the planes of a peak at two_theta also reflect the other lines of the X-ray tube: Kα2, Kβ and Lα of tungsten from the filament, and any wavelengths that you give, such as half of the wavelength behind a monochromator. A weak peak at one of these places is not of the sample, so keep it out of use with edit_peaks. The tube is known by the pattern's wavelength; others need wavelengths. two_theta is null where the line has no reflection.",
+        annotations(read_only_hint = true)
+    )]
+    async fn other_lines(
+        &self,
+        Parameters(asked): Parameters<OtherLines>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let snapshot = shown(&server.project()?, asked.revision)?;
+            let (pattern, own) = (asked.pattern.as_deref(), &asked.wavelengths);
+            answer(&peaks::other_lines(
+                &snapshot,
+                pattern,
+                asked.two_theta,
+                own,
+            )?)
         })
         .await
     }
@@ -3341,11 +3434,7 @@ impl Server {
                         StartName::Initial => Start::Initial,
                     },
                     rwp_factor: asked.rwp_factor.unwrap_or(RWP_FACTOR),
-                    x_axis: asked.x_axis.as_ref().map(|given| XAxis {
-                        name: given.name.clone(),
-                        unit: given.unit.clone(),
-                        values: given.values.clone(),
-                    }),
+                    x_axis: asked.x_axis.clone().map(XAxis::from),
                     table,
                 })
             };
@@ -3506,6 +3595,71 @@ impl Server {
             answer(&found.shown())
         })
         .await
+    }
+
+    #[tool(
+        description = "The peak widths of the instrument from the peaks of a standard, without a cell or a structure: all peaks in use of the list (find_peaks) are fitted together with one law of the widths, U V W X Y and the axial divergence, while their places and areas are free. `own_fwhm` is the width of a peak fitted by itself: one that is much broader than `fwhm` is of something else or two peaks, so take it out of use or split it with edit_peaks. The answer holds the text of a FullProf resolution file; path writes it or the values of an instrument, for new_project and other patterns. The project changes only with apply_at_revision.",
+        annotations(destructive_hint = false)
+    )]
+    async fn fit_resolution(
+        &self,
+        Parameters(asked): Parameters<FitResolution>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let project = server.project()?;
+            let snapshot = shown(&project, asked.revision)?;
+            let found = asked.asked(&snapshot)?.run(&snapshot)?;
+            let mut all = told(&found);
+            if let Some(path) = &asked.path {
+                all["path"] = json!(server.folders.write_text(path, &found.file(path)?)?);
+            }
+            if let Some(base) = asked.apply_at_revision {
+                let commands = found.commands(&project.snapshot())?;
+                let changed = project.change(caller(base), commands).map_err(words)?;
+                all["revision"] = json!(changed.revision);
+            }
+            answer(&all)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Where a pattern has the reflections of a cell that you try, without a change to the project: that of a phase with other constants, or any with a space group. Only the constants that the space group leaves `free` are given. `explained` counts the peaks in use of the list (list_peaks) that have a reflection within half their width; `off` is the place of the nearest reflection less that of the peak. To take the cell over, set the constants of the phase, or call add_cell with `given`.",
+        annotations(read_only_hint = true)
+    )]
+    async fn trial_cell(
+        &self,
+        Parameters(asked): Parameters<TrialCell>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let snapshot = shown(&server.project()?, asked.revision)?;
+            answer(&trial_cell(&snapshot, &asked)?)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The space groups, or with `magnetic` the 1651 magnetic space groups, that fit a part of a symbol, a number, a crystal system, a lattice letter or a type; `found` counts all, `groups` lists the first of them. calculator with `symmetry` has the operations, positions and subgroups of a space group, magnetic_group those of a magnetic one.",
+        annotations(read_only_hint = true)
+    )]
+    async fn find_groups(
+        &self,
+        Parameters(asked): Parameters<FindGroups>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |_| answer(&find_groups(&asked).shown(asked.most)))
+            .await
+    }
+
+    #[tool(
+        description = "One magnetic space group by its BNS number, OG number or BNS symbol: its operations with their elements, as x,-y+1/2,z,-1 with -1 for time reversal, the translations to be added, the space group without regard to time reversal, that of the operations without it, and the net moment that it allows. Of a `point` the site, the moment allowed there by its components along a, b, c, and the moments of the other atoms of the orbit. The setting is that of the BNS tables unless `axes` or `origin` say otherwise, and has to be brought to that of the phase before use. `generators` can go to set_magnetic as the operations of moments that are given by atom, if each is an operation of the space group of the phase: a translation with time reversal that the nuclear cell does not have is given by a wave vector instead.",
+        annotations(read_only_hint = true)
+    )]
+    async fn magnetic_group(
+        &self,
+        Parameters(asked): Parameters<AskMagneticGroup>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |_| answer(&magnetic_group(&asked)?.shown()))
+            .await
     }
 
     #[tool(

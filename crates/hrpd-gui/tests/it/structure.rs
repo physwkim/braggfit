@@ -23,7 +23,7 @@ use crate::pictures::{SMALL, no_clash};
 use crate::screen::{SIZES, Screen};
 use crate::search::{few, quick, search};
 
-const PEROVSKITE: &str = "data_p
+pub const PEROVSKITE: &str = "data_p
 _cell_length_a 4.0
 _cell_length_b 4.0
 _cell_length_c 4.0
@@ -57,7 +57,7 @@ fn opened(name: &str) -> Screen {
     with(name, phase)
 }
 
-fn with(name: &str, phase: Phase) -> Screen {
+pub fn with(name: &str, phase: Phase) -> Screen {
     let mut setup = setup(600, 1.0);
     if phase.magnetic.is_some() {
         setup.radiation = Radiation::Neutron;

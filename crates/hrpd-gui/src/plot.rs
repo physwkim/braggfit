@@ -9,6 +9,8 @@ use egui::{
 use hrpd_mcp::plot::Plot;
 use hrpd_mcp::view::{self, Axis, MarkRow, Places, Scattering};
 use hrpd_project::background::Pick;
+use hrpd_project::emission::Emission;
+use hrpd_project::peaks::Smoothing;
 use rsplot::widget::chrome::axis_text;
 use rsplot::{
     CurveSpec, ItemHandle, LineStyle, Margins, Plot1D, PlotInteractionMode, PlotResponse, Symbol,
@@ -134,6 +136,7 @@ struct Uploaded {
     pattern: usize,
     scale: Scale,
     dark: bool,
+    smoothing: Option<Smoothing>,
 }
 
 /// What dragging in the curves does.
@@ -204,6 +207,12 @@ pub struct PatternPlot {
     /// Of `other`, in the curves and in the difference.
     others: Vec<ItemHandle>,
     pub scale: Scale,
+    /// Of the observed curve, drawn over its points.
+    pub smoothing: Option<Smoothing>,
+    /// Lines whose places are drawn for the pointer, or else for the peak that is chosen.
+    pub emissions: Vec<Emission>,
+    /// Of a cell that is tried, under those of the phases.
+    pub trial: Option<MarkRow>,
     pub pattern: usize,
     /// Name and length of the pattern whose ranges are kept.
     framed: Option<(String, Axis, usize)>,
@@ -259,6 +268,9 @@ impl PatternPlot {
             curves: Vec::new(),
             others: Vec::new(),
             scale: Scale::default(),
+            smoothing: None,
+            emissions: Vec::new(),
+            trial: None,
             pattern: 0,
             framed: None,
             x: (0.0, 1.0),
@@ -312,6 +324,9 @@ impl PatternPlot {
             file,
             revision: job.is_none().then_some(shown.snapshot.revision),
             against: self.other.as_ref().map(|(revision, _)| *revision),
+            smoothing: (self.smoothing)
+                .filter(|_| !self.data.is_against())
+                .map(Into::into),
             ..Plot::default()
         };
         // The axes of a list are other quantities than its picture is asked by.
@@ -417,6 +432,7 @@ impl PatternPlot {
             pattern: self.pattern,
             scale: self.scale,
             dark,
+            smoothing: self.smoothing,
         };
         let before = self.uploaded.replace(wanted);
         if before == Some(wanted) {
@@ -550,6 +566,14 @@ impl PatternPlot {
             }
             self.lower.add_curve_spec(spec);
         }
+        if let Some(smoothing) = self.smoothing.filter(|_| !against)
+            && let Ok(smoothed) = smoothing.curve(&self.data.two_theta, &self.data.observed)
+        {
+            let smoothed = drawn(&smoothed);
+            let mut spec = CurveSpec::new(&x, &smoothed, colors.ink);
+            spec.line_width = 1.2;
+            self.main.add_curve_spec(spec);
+        }
         let label = match self.scale {
             Scale::Linear => "intensity",
             Scale::SquareRoot => "√ intensity",
@@ -604,6 +628,14 @@ impl PatternPlot {
         let marks = marks
             .and_then(|(_, rows)| rows.as_ref().ok())
             .unwrap_or(&none);
+        let with_trial: Vec<MarkRow>;
+        let marks = match &self.trial {
+            Some(row) => {
+                with_trial = marks.iter().chain([row]).cloned().collect();
+                &with_trial
+            }
+            None => marks,
+        };
         let size = ui.available_size();
         let pitch = mark_height(marks.len(), size.y);
         let strip = pitch * marks.len() as f32 + 6.0;
@@ -707,6 +739,7 @@ impl PatternPlot {
                 self.readout.clear();
             }
         }
+        self.mark_emissions(ui, &main, &colors);
         if let Err(reason) = &shown.curves {
             let text = RichText::new(reason).color(colors.critical);
             let at =
@@ -891,6 +924,37 @@ impl PatternPlot {
             if peak.chosen {
                 painter.vline(tip.x, tip.y..=area.bottom(), Stroke::new(1.0, color));
             }
+        }
+    }
+
+    /// Where the planes of one place reflect the other lines of the tube.
+    fn mark_emissions(&self, ui: &Ui, main: &PlotResponse, colors: &Colors) {
+        let chosen = || Some(self.peaks.iter().find(|peak| peak.chosen)?.at);
+        let Some((at, places)) = self.cursor.or_else(chosen).zip(self.places.as_ref()) else {
+            return;
+        };
+        let area = main.transform.area;
+        let painter = ui.painter().with_clip_rect(area);
+        let font = egui::FontId::proportional(12.0);
+        for (index, line) in self.emissions.iter().enumerate() {
+            let Some(place) = places.beside(at, line.wavelength) else {
+                continue;
+            };
+            let x = main.transform.data_to_pixel(place, 0.0).x;
+            if !area.x_range().contains(x) {
+                continue;
+            }
+            let ends = [pos2(x, area.top()), pos2(x, area.bottom())];
+            let stroke = Stroke::new(1.0, colors.notice);
+            painter.extend(egui::Shape::dashed_line(&ends, stroke, 5.0, 3.0));
+            let text = format!("{} {place:.3}°", line.name);
+            let text = painter.layout_no_wrap(text, font.clone(), colors.ink);
+            let right = area.right() - text.size().x - 4.0;
+            // One below the other, as Kα2 is close to where Kα1 is.
+            let corner = pos2((x + 4.0).min(right), area.top() + 4.0 + 17.0 * index as f32);
+            let back = Rect::from_min_size(corner, text.size()).expand(1.0);
+            painter.rect_filled(back, 2.0, colors.surface);
+            painter.galley(corner, text, colors.ink);
         }
     }
 
