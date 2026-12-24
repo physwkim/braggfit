@@ -327,6 +327,32 @@ fn the_settings_of_a_monoclinic_group_have_their_own_names() {
     }
 }
 
+/// The search calls a cell P where it sees too few lines for more.
+#[test]
+fn a_cell_called_p_is_compared_with_centred_groups_too() {
+    let body = |[h, k, l]: [i32; 3]| (h + k + l) % 2 == 0;
+    let groups = best(System::Orthorhombic, PBNM, body);
+    assert!(groups.contains(&"I m m m".into()), "{groups:?}");
+    assert!(groups.iter().all(|own| own.starts_with('I')), "{groups:?}");
+    let threefold = ([4.91, 4.91, 5.40, 90.0, 90.0, 120.0], Lattice::P);
+    let groups = best(System::Hexagonal, threefold, |hkl| Lattice::R.allows(hkl));
+    assert!(groups.contains(&"R -3 m".into()), "{groups:?}");
+
+    let project = measured(PBNM.0, body, &[]);
+    let called = trial(System::Orthorhombic, PBNM);
+    let centred = trial(System::Orthorhombic, (PBNM.0, Lattice::I));
+    let compared = compare(&project, vec![called, centred]).unwrap();
+    assert_eq!(compared.best().unwrap().cell, 1);
+    for own in compared.candidates.iter().filter(|own| own.cell == 0) {
+        assert!(own.groups.iter().all(|own| !own.symbol.starts_with('I')));
+    }
+    project.execute(add("new", Some("I m m m"))).unwrap();
+    project.execute(add("new", None)).unwrap();
+    let snapshot = project.snapshot();
+    let phase = &snapshot.experiment.patterns[0].setup.phases[0];
+    assert_eq!(phase.space_group().operations().len(), 8);
+}
+
 #[test]
 fn a_wrong_cell_falls_behind_the_right_one() {
     let project = measured(PBNM.0, pbnm, &[15.5]);

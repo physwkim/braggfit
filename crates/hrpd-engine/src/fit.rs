@@ -45,6 +45,13 @@ const SLACK: f64 = 1.0e-9;
 const SLOW: f64 = 0.01;
 /// Of an unknown, or of 1 if that is more: how far beside a point without slope the slope is read.
 const BESIDE: f64 = 1.0e-4;
+/// Iterations in which a fit on its way lowers χ² by more than the square of one uncertainty.
+const CREEPING: usize = 15;
+/// In uncertainties of the unknown by itself where those iterations began: one that has gone
+/// farther for so little is not determined by the data.
+const LOST: f64 = 3.0;
+/// Cosine of two columns above which one unknown may move for the sake of the other.
+const RELATED: f64 = 0.5;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Unknown {
@@ -89,8 +96,9 @@ pub(crate) enum End {
     /// No step lowers χ² although the predicted minimum is this many uncertainties away: the next
     /// one would be too short to tell.
     Stalled(f64),
-    /// Each group can move together without a change of what is calculated.
-    Undetermined(Vec<Vec<usize>>),
+    /// They can move together without a change of what is calculated, and no iteration was left to
+    /// go on with one of them held; or nothing else is refined.
+    Undetermined(Vec<usize>),
     Cancelled,
 }
 
@@ -115,8 +123,26 @@ pub(crate) struct Fit<T> {
     pub held: Vec<(usize, Hold)>,
     /// Unknowns left where nothing calculated has a slope in them, though it has one beside.
     pub still: Vec<usize>,
-    /// One of them and a value that fits better, where no iteration was left to go on from it.
+    /// Unknowns held where the data last had a say in them.
+    pub loose: Vec<Loose>,
+    /// One of `still` and a value that fits better, where no iteration was left to go on from it.
     pub better: Option<(usize, f64)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Loose {
+    pub unknown: usize,
+    /// Those that can make up for it.
+    pub apart_from: Vec<usize>,
+}
+
+/// A point that the fit has passed.
+struct Passed {
+    iteration: usize,
+    chi2: f64,
+    values: Vec<f64>,
+    /// Diagonal of JᵀJ.
+    curvature: Vec<f64>,
 }
 
 /// What lies beside a point where unknowns have no slope.
@@ -554,6 +580,8 @@ impl Problem<'_> {
         let mut refused: VecDeque<(f64, Bend)> = VecDeque::new();
         let mut stiff = Stiff::none(unknowns.len());
         let mut shorter = false;
+        let mut loose: Vec<Loose> = Vec::new();
+        let mut passed: VecDeque<Passed> = VecDeque::new();
         // χ² where the stationary unknowns were last tried beside their values.
         let mut tried = f64::INFINITY;
         let mut normal = self.normal(&point);
@@ -569,10 +597,26 @@ impl Problem<'_> {
             let constraints = point.constraints.clone();
             let n = unknowns.len();
             let diagonal = |i: usize| normal.matrix[i * n + i];
-            let (mut order, flat): (Vec<usize>, Vec<usize>) = (0..n).partition(|&i| {
-                diagonal(i) > 0.0
-                    && (unknowns[i].degenerate || !self.is_flat(diagonal(i), values[i], total))
-            });
+            if passed
+                .back()
+                .is_none_or(|last| last.iteration != iterations)
+            {
+                passed.push_back(Passed {
+                    iteration: iterations,
+                    chi2: normal.chi2,
+                    values: values.clone(),
+                    curvature: (0..n).map(diagonal).collect(),
+                });
+                if passed.len() > CREEPING + 1 {
+                    passed.pop_front();
+                }
+            }
+            let (mut order, flat): (Vec<usize>, Vec<usize>) = (0..n)
+                .filter(|&i| loose.iter().all(|own| own.unknown != i))
+                .partition(|&i| {
+                    diagonal(i) > 0.0
+                        && (unknowns[i].degenerate || !self.is_flat(diagonal(i), values[i], total))
+                });
             // Degenerate unknowns first, so that the pivots of the others are what the data
             // say about them once every intensity is free.
             order.sort_by_key(|&i| (!unknowns[i].degenerate, i));
@@ -589,7 +633,8 @@ impl Problem<'_> {
                           covariance,
                           values,
                           point,
-                          beside: Beside<T>| {
+                          beside: Beside<T>,
+                          loose: Vec<Loose>| {
                 // A fit that stops on the way has not come to all that holds at its minimum.
                 let there =
                     |far: f64| end == End::Converged || far.abs() <= 10.0 * DISTANCE * unit.sqrt();
@@ -637,6 +682,7 @@ impl Problem<'_> {
                     ),
                     held,
                     still: beside.sloped,
+                    loose,
                     better: beside.lower.map(|lower| (lower.unknown, lower.value)),
                 }
             };
@@ -708,6 +754,7 @@ impl Problem<'_> {
                         values,
                         point,
                         Beside::default(),
+                        loose,
                     ));
                 }
                 if iterations == self.max_iterations {
@@ -718,7 +765,12 @@ impl Problem<'_> {
                     if let Ok(minimum) = bent.minimum(damping.value, places.clone()) {
                         let step = bent.inside(&minimum.step);
                         let predicted = bent.gain(&step);
-                        if shorter && predicted <= rounding {
+                        // Those that go together have no distance to a minimum by which to end.
+                        let least = match together {
+                            Some(_) => rounding.max(DISTANCE * DISTANCE * unit),
+                            None => rounding,
+                        };
+                        if (shorter || together.is_some()) && predicted <= least {
                             break;
                         }
                         break 'next Ok((minimum, step, predicted));
@@ -727,6 +779,53 @@ impl Problem<'_> {
                 }
                 Err(End::Stalled((distance / unit).sqrt()))
             };
+            let first = passed.front().filter(|_| passed.len() > CREEPING);
+            let worth = match self.relative {
+                true => unit,
+                false => (normal.chi2 / freedom).max(1.0),
+            };
+            if next.is_ok()
+                && let Some(first) = first.filter(|first| first.chi2 - normal.chi2 < worth)
+            {
+                let mut lost: Vec<(f64, usize)> = (order.iter().enumerate())
+                    .filter(|(_, i)| !unknowns[**i].degenerate)
+                    .map(|(a, &i)| {
+                        let moved = (values[i] - first.values[i]).abs();
+                        (moved * (first.curvature[i] / worth).sqrt(), a)
+                    })
+                    .filter(|(moved, _)| *moved > LOST)
+                    .collect();
+                lost.sort_by(|a, b| b.0.total_cmp(&a.0));
+                let mut alone: Vec<(usize, Loose)> = Vec::new();
+                for (_, a) in lost {
+                    let row = &quadratic.matrix[a * order.len()..][..order.len()];
+                    let mut held = alone.iter_mut();
+                    match held.find(|(b, _)| row[*b].abs() > RELATED) {
+                        Some((_, own)) => own.apart_from.push(order[a]),
+                        None => {
+                            let (unknown, apart_from) = (order[a], Vec::new());
+                            let own = Loose {
+                                unknown,
+                                apart_from,
+                            };
+                            alone.push((a, own));
+                        }
+                    }
+                }
+                if !alone.is_empty() {
+                    values.clone_from(&first.values);
+                    point = evaluate(&values)?;
+                    loose.extend(alone.into_iter().map(|(_, own)| own));
+                    (bends, refused) = Default::default();
+                    damping = Damping::first();
+                    shorter = false;
+                    passed.clear();
+                    iterations += 1;
+                    normal = self.normal(&point);
+                    report(iterations, normal.chi2, &values);
+                    continue;
+                }
+            }
             // The others may take every iteration there is, so do not wait for their minimum.
             let slow = |predicted: f64| {
                 predicted < SLOW * normal.chi2 && normal.chi2 < (1.0 - SLOW) * tried
@@ -765,6 +864,7 @@ impl Problem<'_> {
                 (bends, refused) = Default::default();
                 damping = Damping::first();
                 shorter = false;
+                passed.clear();
                 iterations += 1;
                 normal = self.normal(&point);
                 report(iterations, normal.chi2, &values);
@@ -777,16 +877,39 @@ impl Problem<'_> {
                         (End::Converged, Some(minimum)) => quadratic.covariance(minimum, &scale),
                         _ => Vec::new(),
                     };
-                    let mut undetermined: Vec<Vec<usize>> = (flat.iter())
-                        .filter(|i| !beside.sloped.contains(i))
-                        .map(|&i| vec![i])
-                        .collect();
-                    undetermined.extend(together);
-                    let end = match undetermined.is_empty() {
-                        true => end,
-                        false => End::Undetermined(undetermined),
+                    // By how much all of its value changes what is calculated.
+                    let share = |i: &usize| diagonal(*i).sqrt() * values[*i].abs();
+                    let least = (together.iter().flatten().copied())
+                        .filter(|&i| !unknowns[i].degenerate)
+                        .min_by(|a, b| share(a).total_cmp(&share(b)));
+                    if let (End::Stalled(_), Some(unknown), Some(group)) = (&end, least, &together)
+                    {
+                        let others = group.iter().copied().filter(|&i| i != unknown);
+                        loose.push(Loose {
+                            unknown,
+                            apart_from: others.collect(),
+                        });
+                        (bends, refused) = Default::default();
+                        damping = Damping::first();
+                        shorter = false;
+                        passed.clear();
+                        continue;
+                    }
+                    let without = flat.iter().filter(|i| !beside.sloped.contains(i));
+                    loose.extend(without.map(|&unknown| Loose {
+                        unknown,
+                        apart_from: Vec::new(),
+                    }));
+                    let end = match together {
+                        Some(group) => End::Undetermined(group),
+                        None if order.is_empty() && !loose.is_empty() => {
+                            End::Undetermined(loose.iter().map(|own| own.unknown).collect())
+                        }
+                        None => end,
                     };
-                    return Ok(finish(end, newton, covariance, values, point, beside));
+                    return Ok(finish(
+                        end, newton, covariance, values, point, beside, loose,
+                    ));
                 }
             };
             let mut trial = values.clone();
@@ -1770,6 +1893,75 @@ mod tests {
         let fit = fit.unwrap();
         assert_eq!(fit.end, End::Converged);
         assert!(fit.iterations <= 20, "{}", fit.iterations);
+    }
+
+    /// The data give q - r, and next to nothing about q + r. `reach` is how far a step may go.
+    fn sum_and_difference(sum: f64, reach: f64, max_iterations: usize) -> Fit<()> {
+        let problem = Problem {
+            observed: &[0.0, 1.0],
+            sigma: &[1.0; 2],
+            relative: false,
+            max_iterations,
+            control: &Control::default(),
+            params: &|_| None,
+        };
+        let unknowns = [3.0, 3.5].map(|value| Unknown {
+            value,
+            limits: [f64::NEG_INFINITY, f64::INFINITY],
+            degenerate: false,
+        });
+        let mut nearest = 1.0 - 6.5 * sum;
+        let fit = problem.minimize(&unknowns, |x| {
+            let y = vec![10.0 * (x[0] - x[1]), sum * (x[0] + x[1])];
+            let misfit = (1.0 - y[1]).abs();
+            if nearest - misfit > sum * reach {
+                return Err(EngineError::Unsupported("too far".into()));
+            }
+            nearest = nearest.min(misfit);
+            let columns = [10.0, -10.0].map(|slope| Column {
+                start: 0,
+                values: vec![slope, sum],
+            });
+            Ok(Point {
+                y,
+                columns: columns.to_vec(),
+                detail: (),
+                constraints: Vec::new(),
+                idle: Vec::new(),
+            })
+        });
+        fit.unwrap()
+    }
+
+    #[test]
+    fn one_of_two_that_cannot_be_told_apart_is_held() {
+        let fit = sum_and_difference(0.0, 1.0, 100);
+        assert_eq!(fit.end, End::Converged);
+        let [own] = &fit.loose[..] else {
+            panic!("{:?}", fit.loose)
+        };
+        assert_eq!(own.apart_from, [1 - own.unknown]);
+        assert_eq!(fit.active, [1 - own.unknown]);
+        assert!((fit.values[0] - fit.values[1]).abs() < 1.0e-9);
+        // Without an iteration left there is nothing to go on with.
+        let fit = sum_and_difference(0.0, 1.0, 0);
+        assert_eq!(fit.end, End::Undetermined(vec![0, 1]));
+    }
+
+    #[test]
+    fn unknowns_that_run_away_for_nothing_go_back_and_one_is_held() {
+        let fit = sum_and_difference(1.0e-4, 1.0, 100);
+        assert_eq!(fit.end, End::Converged);
+        let [own] = &fit.loose[..] else {
+            panic!("{:?}", fit.loose)
+        };
+        assert_eq!(own.apart_from, [1 - own.unknown]);
+        assert!((3.0..=3.5).contains(&fit.values[own.unknown]));
+        assert!(fit.iterations < 30, "{}", fit.iterations);
+        // Where a step may go as far as it wants, the data have the last word.
+        let fit = sum_and_difference(1.0e-4, f64::INFINITY, 100);
+        assert_eq!((fit.end, fit.loose), (End::Converged, Vec::new()));
+        assert!((fit.values[0] - 5000.0).abs() < 1.0);
     }
 
     #[test]

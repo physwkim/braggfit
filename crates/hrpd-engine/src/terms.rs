@@ -2038,6 +2038,9 @@ pub(crate) trait Shape: Send + Sync {
     fn profile(&self, x: &[f64], peaks: &Peaks, values: &[f64]) -> Result<Profile, EngineError>;
 }
 
+/// S/L and H/L.
+pub(crate) const AXIAL: [&str; 2] = ["pattern/S_L", "pattern/H_L"];
+
 /// A pseudo-Voigt function, that of Thompson, Cox & Hastings, J. Appl. Cryst. 20 (1987) 79, or one
 /// with a rule for η, with the axial divergence of Finger, Cox & Jephcoat, J. Appl. Cryst. 27
 /// (1994) 892.
@@ -2088,9 +2091,8 @@ impl PseudoVoigt {
 
 impl Shape for PseudoVoigt {
     fn parameters(&self) -> Vec<Parameter> {
-        let names = ["pattern/S_L", "pattern/H_L"];
         let pair = |axial: [f64; 2]| {
-            names.iter().zip(axial).map(|(name, default)| Parameter {
+            AXIAL.iter().zip(axial).map(|(name, default)| Parameter {
                 limits: [0.0, f64::INFINITY],
                 ..Parameter::new(name, default)
             })
@@ -2140,7 +2142,9 @@ impl Shape for PseudoVoigt {
 
     fn profile(&self, x: &[f64], peaks: &Peaks, values: &[f64]) -> Result<Profile, EngineError> {
         match self.form.shape {
-            PeakShape::Symmetric(_, None) => self.profile_by::<6>(x, peaks, values),
+            PeakShape::Symmetric(_, None) | PeakShape::Diverging(_, None) => {
+                self.profile_by::<6>(x, peaks, values)
+            }
             _ => self.profile_by::<8>(x, peaks, values),
         }
     }

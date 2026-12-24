@@ -212,7 +212,8 @@ pub(crate) fn system(own: CrystalSystem) -> System {
     }
 }
 
-/// Every setting that has the system and the lattice of a cell.
+/// Every setting that has the system and the lattice of a cell. A search calls a cell P also where
+/// too few of its lines are seen to tell a centring, so that P stands for each lattice.
 pub(crate) fn settings(trial: &Trial) -> Result<Vec<SpaceGroupInfo>, String> {
     let [a, b, c, alpha, beta, gamma] = trial.cell;
     let cell = UnitCell {
@@ -228,7 +229,8 @@ pub(crate) fn settings(trial: &Trial) -> Result<Vec<SpaceGroupInfo>, String> {
     let fits = |own: &SpaceGroupInfo| {
         let own_system = system(own.space_group.crystal_system());
         let trigonal = [own_system, trial.system] == [System::Trigonal, System::Hexagonal];
-        (own_system == trial.system || trigonal) && has_lattice(&own.space_group, trial.lattice)
+        (own_system == trial.system || trigonal)
+            && (trial.lattice == Lattice::P || has_lattice(&own.space_group, trial.lattice))
     };
     Ok(all.into_iter().filter(fits).collect())
 }
@@ -260,7 +262,9 @@ fn sorted(decomposed: Decomposed, trial: &Trial) -> Result<Sorted, String> {
     let cell = decomposed.cell;
     let settings = settings(&Trial { cell, ..*trial })?;
     let order = |own: &SpaceGroupInfo| own.space_group.operations().len();
-    let whole = settings.iter().max_by_key(|own| order(own));
+    let whole = (settings.iter())
+        .filter(|own| has_lattice(&own.space_group, trial.lattice))
+        .max_by_key(|own| order(own));
     let whole = &whole.ok_or("no space group has this cell")?.space_group;
     let orbit = |hkls: &Vec<Hkl>| {
         let mut orbit = hkls.clone();
@@ -433,6 +437,29 @@ impl Compare {
                 Some(other) => Err(format!("the fit makes it the same as cell {}", other + 1)),
                 None => own,
             });
+        }
+        // A cell called P leaves the groups of a centring to the cell that is listed with it.
+        let centred: Vec<(Trial, [f64; 6])> = (self.cells.iter().zip(&sorted))
+            .filter(|(trial, _)| trial.lattice != Lattice::P)
+            .filter_map(|(trial, own)| Some((*trial, own.as_ref().ok()?.decomposed.cell)))
+            .collect();
+        for (trial, own) in self.cells.iter().zip(&mut sorted) {
+            let (Lattice::P, Ok(own)) = (trial.lattice, own) else {
+                continue;
+            };
+            let cell = own.decomposed.cell;
+            let lattices = trial.system.lattices().iter().chain(&[Lattice::R]);
+            for &lattice in lattices.filter(|own| **own != Lattice::P) {
+                let listed = |(other, place): &(Trial, [f64; 6])| {
+                    same_lattice((cell, lattice), (*place, other.lattice), 1.0e-3)
+                };
+                if centred.iter().any(listed) {
+                    for (_, groups) in &mut own.classes {
+                        groups.retain(|own| !has_lattice(&own.space_group, lattice));
+                    }
+                }
+            }
+            own.classes.retain(|(_, groups)| !groups.is_empty());
         }
         let compared = Compared {
             pattern: pattern.to_owned(),

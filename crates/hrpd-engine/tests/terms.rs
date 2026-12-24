@@ -537,13 +537,13 @@ fn an_overall_displacement_refines_and_cannot_be_told_from_that_of_all_atoms() {
     let but_one = fit(&every[..every.len() - 1]);
     assert_eq!(but_one.status, Status::Converged);
     let all = fit(&every);
-    let Status::NotConverged(why) = &all.status else {
-        panic!("{:?}", all.status)
-    };
-    assert!(why.contains("not determined by the data"), "{why}");
+    assert_eq!(all.status, Status::Converged);
+    let mut said = all.warnings.iter();
+    let why = said.find(|own| own.contains("the data do not determine it"));
+    let why = why.unwrap_or_else(|| panic!("{:?}", all.warnings));
     for name in &atoms {
         let mut pairs = all.unresolved.iter();
-        let told = pairs.any(|(a, b)| (a == PB && b == name) || (a == name && b == PB));
+        let told = pairs.any(|(a, b)| a == name || b == name);
         assert!(told, "{name}: {:?}, {why}", all.unresolved);
         assert!(why.contains(name.as_str()), "{why}");
     }

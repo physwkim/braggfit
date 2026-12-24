@@ -56,7 +56,7 @@ use crate::trial::{TrialCell, trial_cell};
 use crate::valence;
 use crate::view::{
     Entry, REACH, Together, background_parts, bodies, compare, corrections, curves_text, data_text,
-    example_bodies, example_faults, example_form_factors, example_restraints,
+    diverging_shapes, example_bodies, example_faults, example_form_factors, example_restraints,
     example_scattering_lengths, example_shells, found, geometry, history, job_status,
     makes_parameters_anew, matches, model, one, parts, pattern_name, progress, reached,
     report_text, shapes, shown, structure, terms, words,
@@ -448,8 +448,9 @@ struct Change {
     usual: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     value: Option<f64>,
-    /// true refines the parameter, within `min` and `max` if given; false fixes it. A uiso stops at
-    /// 0 unless its `min` is below 0; one that ends there is not physical, and the result says so.
+    /// true refines the parameter, within `min` and `max` if given; false fixes it. A uiso or
+    /// occ stops at 0 unless its `min` is below 0; one that ends there is not physical, and the
+    /// result says so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     refine: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -477,12 +478,14 @@ struct SetModel {
     phase: Option<String>,
     /// One of the shapes of list_models with its numbers, or "default": the default of a
     /// pattern, that of the pattern for a phase. `asymmetry` and `asymmetry_below` (degrees 2θ)
-    /// go with every shape but the split, the triple and the numerical one.
+    /// go with every shape but the split, the triple and the numerical one. `axial` true lays the
+    /// axial divergence of the pattern over a pseudo_voigt or thompson_cox_hastings of a phase,
+    /// which has none otherwise.
     shape: Option<Value>,
     /// Axial divergence of a pattern: "none", or {"start": [S/L, H/L]}, half the height of the
     /// sample and of the receiving slit over the radius, from which pattern/S_L and pattern/H_L
     /// start. Only with the default shape, thompson_cox_hastings or pseudo_voigt, with asymmetry
-    /// or without; "none" goes with a change to another shape.
+    /// or without, of the pattern or, with its `axial`, of a phase; "none" goes with a change to another shape.
     axial: Option<AxialName>,
     /// Goniometer radius of a pattern in Bragg-Brentano geometry: "none", or {"mm": 217.5}, which
     /// brings in pattern/displacement (mm). The radius in an absorption correction is its own.
@@ -582,9 +585,9 @@ struct SetModel {
     /// [real, imaginary]; an atom left out has that of the table. For neutrons only.
     scattering_lengths: Option<BTreeMap<String, Value>>,
     /// Replaces all atoms of the phase, in every pattern that has it, that are spread over a sphere
-    /// about their site or evenly through a body, by label:
+    /// about their site or through a body, by label:
     /// the start of `radius` (Å) and the highest `order` of the harmonics of the density on it,
-    /// or a `ball`, an `ellipsoid` or a `cylinder` with semi-axes in Å, `z` and `x` being the
+    /// or a `ball`, a `thinning_ball` (density as (1 - r/radius)²), an `ellipsoid` or a `cylinder` with semi-axes in Å, `z` and `x` being the
     /// lattice vectors along its last axis and towards its first.
     /// Adds <phase>/<atom>/radius and the shell_… that the symmetry of the site allows, or
     /// radius_1 to radius_3 and length; the occupancy is then the number of atoms in it.
@@ -2497,6 +2500,7 @@ impl Server {
                 "in_use": model(&snapshot),
                 "together": Together::of(&snapshot),
                 "shapes": shapes(),
+                "shapes_of_a_phase": diverging_shapes(),
                 "axial": ["none", { "start": [0.01, 0.01] }],
                 "radius": ["none", { "mm": 217.5 }],
                 "sampling": ["point", { "bins": { "width": 0.01 } }],

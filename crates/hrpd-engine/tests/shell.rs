@@ -164,6 +164,11 @@ fn filled(centre: [f64; 3], solid: Solid, n: f64) -> Vec<(String, &'static str, 
                         let across = r * radius * (1.0 - z * z).sqrt();
                         ([across * cos, across * sin, r * radius * z], 1.5 * r * r)
                     }
+                    Solid::ThinningBall { radius } => {
+                        let across = r * radius * (1.0 - z * z).sqrt();
+                        let density = 15.0 * (r * (1.0 - r)).powi(2);
+                        ([across * cos, across * sin, r * radius * z], density)
+                    }
                     Solid::Ellipsoid { radii, .. } => {
                         let across = r * (1.0 - z * z).sqrt();
                         let at = [radii[0] * across * cos, radii[1] * across * sin];
@@ -203,6 +208,7 @@ fn a_body_scatters_as_the_atoms_in_it() {
     let other = ("S1".to_owned(), "S", [0.7, 0.8, 0.1], 1.0);
     for solid in [
         Solid::Ball { radius: 2.2 },
+        Solid::ThinningBall { radius: 2.9 },
         Solid::Ellipsoid { radii, z, x },
         cylinder,
     ] {
