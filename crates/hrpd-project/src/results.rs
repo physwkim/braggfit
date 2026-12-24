@@ -2,10 +2,12 @@
 //! They are made from the project whenever it is saved, and never read back.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::panic::resume_unwind;
+use std::thread::ScopedJoinHandle;
 
 use hrpd_engine::{
-    EnergyDispersive, Experiment, Extracted, Fraction, Member, Observed, Params, RFactors,
-    Radiation, Sampling, Setup, State, Status, TimeOfFlight, Value,
+    EnergyDispersive, Experiment, Extracted, Fraction, Member, Observed, RFactors, Radiation,
+    Sampling, Setup, State, Status, TimeOfFlight, Value,
 };
 use hrpd_io::Pattern;
 
@@ -41,11 +43,16 @@ pub(crate) fn groups(snapshot: &Snapshot) -> Vec<Group> {
                 .to_owned(),
         );
     } else {
-        curves = calculated(experiment, snapshot)
+        let extracted = snapshot.extracted();
+        let (of_curves, of_reflections) = std::thread::scope(|scope| {
+            let curves = scope.spawn(|| calculated(experiment, snapshot));
+            let observed = partition(experiment, &snapshot.params, Method::Rietveld, extracted);
+            (joined(curves), observed)
+        });
+        curves = of_curves
             .map_err(|reason| notes.push(format!("No calculated curves: {reason}")))
             .ok();
-        let extracted = snapshot.extracted();
-        observed = partition(experiment, &snapshot.params, Method::Rietveld, extracted)
+        observed = of_reflections
             .map_err(|reason| notes.push(format!("No reflections: {reason}")))
             .ok();
     }
@@ -93,20 +100,56 @@ pub(crate) fn groups(snapshot: &Snapshot) -> Vec<Group> {
 
 const REFINEMENT: &str = "refinement";
 
+/// What the thread gave, or its panic as one of this thread.
+fn joined<T>(thread: ScopedJoinHandle<'_, T>) -> T {
+    thread.join().unwrap_or_else(|panic| resume_unwind(panic))
+}
+
+/// The intensity of a phase goes with its scale, so its own curve is what a second time its scale
+/// adds, and that of the last phase what the others leave. The scales of the others stay: beside
+/// the few lines of one phase alone, those of the others would be listed up to 180°.
 fn calculated(experiment: &Experiment, snapshot: &Snapshot) -> Result<Vec<Curves>, String> {
-    let params = &snapshot.params;
-    let all = |params: &Params, only: Option<&str>| {
-        let of_phase = |r: &&Extracted| only.is_none_or(|only| r.phase == only);
-        let patterns = snapshot.extracted().iter();
-        let areas: Vec<Vec<Extracted>> = patterns
-            .map(|own| own.iter().filter(of_phase).cloned().collect())
-            .collect();
+    let mut params =
+        hrpd_engine::resolve(experiment, &snapshot.params).map_err(|error| error.to_string())?;
+    for param in params.values_mut() {
+        param.state = State::Fixed;
+    }
+    let several = experiment.patterns.len() > 1;
+    let calculate = |twice: Option<&str>| {
+        let mut params = params.clone();
+        let mut areas = snapshot.extracted().to_vec();
+        if let Some(name) = twice {
+            for member in &experiment.patterns {
+                let scale = match several {
+                    true => format!("{}/{name}/scale", member.name),
+                    false => format!("{name}/scale"),
+                };
+                if let Some(scale) = params.get_mut(&scale) {
+                    scale.value *= 2.0;
+                }
+            }
+            let own = areas.iter_mut().flatten().filter(|r| r.phase == name);
+            own.for_each(|r| r.area *= 2.0);
+        }
         guarded(|| {
-            hrpd_engine::calculate_extracted(experiment, params, &areas)
+            hrpd_engine::calculate_extracted(experiment, &params, &areas)
                 .map_err(|error| error.to_string())
         })
     };
-    let mut curves: Vec<Curves> = all(params, None)?
+    let but_last = |member: &Member| member.setup.phases.len().saturating_sub(1);
+    let names: BTreeSet<&str> = (experiment.patterns.iter())
+        .flat_map(|member| &member.setup.phases[..but_last(member)])
+        .map(|phase| &*phase.name)
+        .collect();
+    let (whole, twice) = std::thread::scope(|scope| {
+        let calculate = &calculate;
+        let twice = (names.iter()).map(|name| scope.spawn(move || calculate(Some(name))));
+        let twice: Vec<_> = twice.collect();
+        let whole = calculate(None);
+        let twice: Vec<_> = twice.into_iter().map(joined).collect();
+        (whole, twice)
+    });
+    let mut curves: Vec<Curves> = whole?
         .into_iter()
         .map(|own| Curves {
             calculated: own.calculated,
@@ -114,57 +157,29 @@ fn calculated(experiment: &Experiment, snapshot: &Snapshot) -> Result<Vec<Curves
             phases: Vec::new(),
         })
         .collect();
-    let several = experiment.patterns.len() > 1;
-    let names: BTreeSet<&str> = (experiment.patterns.iter())
-        .filter(|member| member.setup.phases.len() > 1)
-        .flat_map(|member| member.setup.phases.iter().map(|phase| &*phase.name))
-        .collect();
-    let mut plain = hrpd_engine::resolve(experiment, params).map_err(|error| error.to_string())?;
-    for param in plain.values_mut() {
-        param.state = State::Fixed;
-    }
-    for name in names {
-        let mut alone = plain.clone();
-        for member in &experiment.patterns {
-            for phase in member
-                .setup
-                .phases
-                .iter()
-                .filter(|phase| phase.name != name)
-            {
-                let scale = match several {
-                    true => format!("{}/{}/scale", member.name, phase.name),
-                    false => format!("{}/scale", phase.name),
-                };
-                if let Some(scale) = alone.get_mut(&scale) {
-                    scale.value = 0.0;
-                }
-            }
-        }
-        let of_phase = all(&alone, Some(name))?;
-        let members = experiment.patterns.iter().zip(&mut curves).zip(of_phase);
-        for ((member, curves), own) in members {
-            if member.setup.phases.len() > 1
-                && member.setup.phases.iter().any(|phase| phase.name == name)
-            {
-                let peaks = above(&own.calculated, &own.background);
+    for (name, twice) in names.into_iter().zip(twice) {
+        let members = experiment.patterns.iter().zip(&mut curves);
+        for ((member, curves), twice) in members.zip(twice?) {
+            let mut others = member.setup.phases[..but_last(member)].iter();
+            if others.any(|phase| phase.name == name) {
+                let peaks = above(&twice.calculated, &curves.calculated);
                 curves.phases.push((name.to_owned(), peaks));
             }
         }
     }
     for (member, curves) in experiment.patterns.iter().zip(&mut curves) {
-        if let [phase] = &member.setup.phases[..] {
-            let peaks = above(&curves.calculated, &curves.background);
-            curves.phases.push((phase.name.clone(), peaks));
+        if let Some(last) = member.setup.phases.last() {
+            let whole = above(&curves.calculated, &curves.background);
+            let rest = (curves.phases.iter()).fold(whole, |rest, (_, own)| above(&rest, own));
+            curves.phases.push((last.name.clone(), rest));
         }
     }
     Ok(curves)
 }
 
-fn above(calculated: &[f64], background: &[f64]) -> Vec<f64> {
-    let both = calculated.iter().zip(background);
-    both.map(|(calculated, background)| calculated - background)
-        .collect()
+fn above(curve: &[f64], below: &[f64]) -> Vec<f64> {
+    let both = curve.iter().zip(below);
+    both.map(|(curve, below)| curve - below).collect()
 }
 
 fn instrument(snapshot: &Snapshot, member: &Member) -> Group {

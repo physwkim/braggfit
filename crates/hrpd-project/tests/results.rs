@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command as Process;
 use std::sync::Arc;
 
+use hrpd_engine::{Experiment, Extracted, calculate_extracted};
 use hrpd_project::{Command, End, Method, Project, Reply};
 use rust_hdf5::H5File;
 
@@ -86,6 +87,35 @@ fn two_phases() -> Project {
     project
 }
 
+/// `extracted` are the intensities that the fit took from the data.
+fn each_phase_is_as_if_alone(project: &Project, file: &H5File, extracted: &[Extracted]) {
+    let snapshot = project.snapshot();
+    let mut setup = snapshot.experiment.patterns[0].setup.clone();
+    for phase in &mut setup.phases {
+        phase.lebail = extracted.iter().any(|r| r.phase == phase.name);
+    }
+    let experiment = Experiment::from(setup);
+    for [name, other] in [["g", "large"], ["large", "g"]] {
+        let mut params = snapshot.params.clone();
+        params.get_mut(&format!("{other}/scale")).unwrap().value = 0.0;
+        let own = extracted.iter().filter(|r| r.phase == name).cloned();
+        let alone = calculate_extracted(&experiment, &params, &[own.collect()]).unwrap();
+        let saved = numbers(file, &format!("pattern/data/calculated_{name}"));
+        let saved: Vec<f64> = saved.into_iter().filter(|v| !v.is_nan()).collect();
+        assert_eq!(saved.len(), alone[0].calculated.len());
+        let height = saved.iter().copied().fold(0.0, f64::max);
+        assert!(height > 0.0, "{name}");
+        let expected = alone[0].calculated.iter().zip(&alone[0].background);
+        for (saved, (whole, background)) in saved.iter().zip(expected) {
+            let expected = whole - background;
+            assert!(
+                (saved - expected).abs() < 1e-6 * height,
+                "{name}: {saved} for {expected}"
+            );
+        }
+    }
+}
+
 fn calculated(project: &Project) -> hrpd_engine::Calculation {
     match project.execute(Command::Calculate { revision: None }) {
         Ok(Reply::Calculated { mut patterns, .. }) => patterns.remove(0),
@@ -153,6 +183,7 @@ fn a_fit_is_there_for_any_reader() {
         assert!((sum - curve[i]).abs() < 1e-9 * curve[i]);
     }
     assert!(fitted.next().is_none());
+    each_phase_is_as_if_alone(&project, &file, &[]);
 
     let names = texts(&file, "refinement/parameters/name");
     let values = numbers(&file, "refinement/parameters/value");
@@ -214,16 +245,7 @@ fn a_le_bail_fit_is_reopened_with_its_intensities() {
     let (path, file) = saved(&project, "le-bail.h5");
     let fitted = &outcome.patterns[0];
     assert_eq!(numbers(&file, "pattern/data/calculated"), fitted.calculated);
-    let [own, other] =
-        ["g", "large"].map(|name| numbers(&file, &format!("pattern/data/calculated_{name}")));
-    let height = fitted.calculated.iter().copied().fold(0.0, f64::max);
-    for (i, whole) in fitted.calculated.iter().enumerate() {
-        let sum = fitted.background[i] + own[i] + other[i];
-        assert!(
-            (sum - whole).abs() < 1e-3 * height,
-            "{i}: {sum} for {whole}"
-        );
-    }
+    each_phase_is_as_if_alone(&project, &file, &fitted.extracted);
     let areas = numbers(&file, "pattern/reflections_g/intensity_observed");
     let expected = fitted.extracted.iter().filter(|r| r.phase == "g");
     assert!(expected.map(|r| r.area).eq(areas));
@@ -332,16 +354,7 @@ fn a_mixture_has_the_reflections_of_both_kinds() {
     let (path, file) = saved(&project, "mixture.h5");
     let fitted = &outcome.patterns[0];
     assert_eq!(numbers(&file, "pattern/data/calculated"), fitted.calculated);
-    let [own, other] =
-        ["g", "large"].map(|name| numbers(&file, &format!("pattern/data/calculated_{name}")));
-    let height = fitted.calculated.iter().copied().fold(0.0, f64::max);
-    for (i, whole) in fitted.calculated.iter().enumerate() {
-        let sum = fitted.background[i] + own[i] + other[i];
-        assert!(
-            (sum - whole).abs() < 1e-3 * height,
-            "{i}: {sum} for {whole}"
-        );
-    }
+    each_phase_is_as_if_alone(&project, &file, &fitted.extracted);
     let areas = numbers(&file, "pattern/reflections_large/intensity_observed");
     assert!(fitted.extracted.iter().map(|r| r.area).eq(areas));
     let main = numbers(&file, "pattern/reflections_g/intensity_calculated");
