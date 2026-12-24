@@ -128,7 +128,7 @@ pub use pattern::{Generated, Generation, Spot, generate};
 pub use plate::{Pitschke, Plate, Roughness};
 pub use refine::{
     Calculation, calculate, calculate_all, calculate_extracted, explain, initial_parameters,
-    lebail, not_in_lebail, parameters, rietveld, shared, sigma_of,
+    lebail, not_in_lebail, parameters, phases_at, rietveld, shared, sigma_of,
 };
 pub use restraints::polyhedra::{
     Contacts, Coordination, Corner, Hull, Polyhedra, Polyhedron, Regularity,

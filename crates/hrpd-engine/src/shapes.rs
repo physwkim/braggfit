@@ -1263,6 +1263,20 @@ impl<const N: usize> Samples<N> {
         }
     }
 
+    /// The slopes that will be read.
+    pub fn wanted(&self) -> [bool; N] {
+        self.used
+    }
+
+    /// The next `count` points: a column of values, then one for each slope.
+    pub fn extend_columns<const M: usize>(&mut self, count: usize, columns: &[[f64; M]]) {
+        self.value.extend_from_slice(&columns[0][..count]);
+        let slopes = self.slopes.iter_mut().zip(&columns[1..]).zip(self.used);
+        for ((slopes, column), _) in slopes.filter(|(_, used)| *used) {
+            slopes.extend_from_slice(&column[..count]);
+        }
+    }
+
     /// `intensity` times the slope by what moves the N numbers so, term after term.
     fn add(&self, target: &mut [f64], intensity: f64, chain: &[f64; N]) {
         let terms = chain.iter().zip(&self.slopes).filter(|(c, _)| **c != 0.0);

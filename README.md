@@ -200,7 +200,8 @@ towards the side where 2θ is counted, and along the beam. They move a line by (
 
 `refine_wavelength = true` in `[instrument]` adds `pattern/wavelength`, that of the first line; the others and all widths
 change in proportion, f′ and f″ stay. The lines give only the ratio of cell to wavelength, so a refinement that frees
-both needs the cell of one phase fixed (a standard), or a second pattern of known wavelength with the same cell.
+both needs the cell of one phase fixed (a standard), or a second pattern of known wavelength with the same cell or with
+lengths that are tied to it, also as sums.
 `own_wavelength = true` under the second `[[instrument.line]]` or a later one adds `pattern/wavelength2` and so on: that
 line keeps its own value while the first is refined, and one that stays fixed holds the cell too.
 
@@ -339,7 +340,9 @@ them is held, as below.
 Where the data do not determine a parameter apart from others, or step after step moves some of them far without a better
 fit, one of them is held at its last sound value and the others converge. The result names it, without an esd, and what
 it cannot be told apart from: `PbSO4/b_overall is held at 0.3, without an esd: the data do not determine it apart from …`.
-Fix it, tie it or give it a restraint. The refinement ends as not converged only if nothing determined is left.
+Fix it, tie it or give it a restraint. The refinement ends as not converged only if nothing determined is left. Before it
+ends as converged, the held parameters are tried once more together with the others: one with which the sum of the
+weighted squares would fall by more than the reduced χ² (at least 1), the square of one esd, is refined again.
 
 `mixing` is the Lorentzian share, `start` the strain Δd/d (rms) in every direction to start from. The variance of the
 strain must not be negative in any direction, unless `<phase>/strain_mixing` is fixed at 0: then it adds to U, V and W
@@ -1245,7 +1248,8 @@ Known limits:
   are of a crystal without twins, with one magnetic phase of k = 0; powder patterns know no polarized beam. Of the
   extinction models they have that of SHELXL and its anisotropic form, not those of Becker and Coppens.
 - Le Bail intensities cannot be negative. Many reflections near zero bias the cell and the widths by up
-  to 0.5 esd; a refinement with intensities held at zero prints a warning. A reflection centred up to one of its widths outside the data takes part; those further out are
+  to 0.5 esd; a refinement with intensities held at zero prints a warning. A reflection centred up to one of its widths outside the data takes part, with a pulse one width beyond where 1 % of its
+  decay is left; those further out are
   left out with their tails, so end the data between lines.
 
 MIT OR Apache-2.0.

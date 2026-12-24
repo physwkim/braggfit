@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use hrpd_engine::{
     Amount, Control, EngineError, Experiment, Formula, Line, Listed, Listing, Member, Outcome,
     Param, Params, Phase, Radiation, Sampling, Setup, State, Status, Wavelength, Weighting,
-    calculate_all, initial_parameters, lebail, rietveld,
+    calculate_all, initial_parameters, lebail, phases_at, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -334,9 +334,14 @@ fn a_wavelength_needs_something_that_holds_it() {
     refused(&both, &own);
     own.get_mut("two/g/c").unwrap().state = State::Fixed;
     rietveld(&both, &own, &Control::default()).unwrap();
-    // Following a free length is moving.
-    own.get_mut("two/g/c").unwrap().state = State::Tied(Formula::parse("{two/g/a} + 2").unwrap());
+    // A share of a free length moves with it; a difference of two holds both.
+    let ratio = own["two/g/c"].value / own["two/g/a"].value;
+    let tied = |formula: String| State::Tied(Formula::parse(&formula).unwrap());
+    own.get_mut("two/g/c").unwrap().state = tied(format!("{ratio} * {{two/g/a}}"));
     refused(&both, &own);
+    let difference = own["two/g/c"].value - own["two/g/a"].value;
+    own.get_mut("two/g/c").unwrap().state = tied(format!("{{two/g/a}} + {difference}"));
+    rietveld(&both, &own, &Control::default()).unwrap();
     // Two lengths that follow the shared cell bring its scale over, whichever follows the other.
     let tied = |to: &str| State::Tied(Formula::parse(to).unwrap());
     for (follower, leader) in [("two/g/a", "g/a"), ("g/a", "two/g/a")] {
@@ -386,6 +391,52 @@ fn an_experiment_that_makes_no_sense_is_refused() {
     params.insert("two/g/b".into(), params["g/a"].clone());
     let error = rietveld(&both, &params, &Control::default()).unwrap_err();
     assert!(matches!(error, EngineError::Symmetry(_)), "{error}");
+}
+
+/// A sum of two lengths in the pattern whose wavelength stays gives their scale; one in the pattern
+/// of the refined wavelength itself does not.
+#[test]
+fn a_sum_of_two_open_lengths_can_hold_a_wavelength() {
+    let (mut both, truth) = exact(XRAY);
+    both.patterns[1].setup.terms = vec![Arc::new(Wavelength)];
+    let mut params = initial_parameters(&both).unwrap();
+    params.extend(truth.clone());
+    for name in ["g/a", "g/b", "g/c"] {
+        params.insert(name.replace("g/", "one/g/"), truth[name].clone());
+    }
+    for name in ["g/a", "g/b", "g/c", "two/wavelength"] {
+        params.get_mut(name).unwrap().state = FREE;
+    }
+    let sum = |of: &str| {
+        let rest = truth["g/a"].value - 0.5 * truth["g/b"].value;
+        let share = rest / truth["g/c"].value;
+        State::Tied(Formula::parse(&format!("0.5 * {{{of}/b}} + {share} * {{{of}/c}}")).unwrap())
+    };
+    params.get_mut("one/g/a").unwrap().state = sum("g");
+    params.get_mut("two/wavelength").unwrap().value += 3.0e-4;
+    let outcome = rietveld(&both, &params, &Control::default()).unwrap();
+    let found = fitted(&outcome, "two/wavelength");
+    assert!((found.value - 1.4).abs() < 1.0e-6, "{found:?}");
+
+    params.get_mut("one/g/a").unwrap().state = FREE;
+    params.get_mut("g/a").unwrap().state = sum("g");
+    let error = rietveld(&both, &params, &Control::default()).unwrap_err();
+    assert!(error.to_string().contains("only their ratio"), "{error}");
+}
+
+#[test]
+fn phases_at_the_values_of_a_fit_are_its_own() {
+    let (both, truth) = exact(XRAY);
+    let mut params = start(&truth);
+    let outcome = rietveld(&both, &params, &Control::default()).unwrap();
+    for value in &outcome.values {
+        params.get_mut(&value.name).unwrap().value = value.value;
+    }
+    let phases = phases_at(&both, &params).unwrap();
+    assert_eq!(phases.len(), 2);
+    for (own, fitted) in phases.iter().zip(&outcome.patterns) {
+        assert_eq!(format!("{own:?}"), format!("{:?}", fitted.phases));
+    }
 }
 
 /// Whichever step meets the width first, the placing of the peaks or the look at its sum.

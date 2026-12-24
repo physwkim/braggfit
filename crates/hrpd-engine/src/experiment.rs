@@ -349,47 +349,41 @@ impl<'a> Stack<'a> {
                 .find(|(l, _)| l == local)
                 .map(|(_, name)| name.clone())
         };
-        let refined: Vec<Option<String>> = (self.parts.iter())
-            .map(|part| {
-                let one = |local: &str| global(part, local).filter(|name| moves(name));
-                let lines = part.model.wavelengths().unwrap_or_default();
-                // A line that stays holds the pattern.
-                let lines: Option<Vec<String>> = lines.iter().map(|local| one(local)).collect();
-                let first = lines.and_then(|lines| lines.into_iter().next());
-                first.or_else(|| [DIF_C, GAIN].into_iter().find_map(one))
-            })
-            .collect();
-        let cells: Vec<Vec<String>> = (self.parts.iter())
-            .map(|part| {
-                let names = part.model.cell_lengths();
-                names.filter_map(|name| global(part, name)).collect()
-            })
-            .collect();
-        let holds = |i: usize, held: &BTreeSet<&String>| {
-            let mut own = cells[i].iter().chain(&refined[i]);
-            refined[i].is_none() || own.any(|n| now.follows(n).iter().all(|f| held.contains(f)))
-        };
-        let mut held: BTreeSet<&String> = BTreeSet::new();
-        loop {
-            let before = held.len();
-            for i in 0..self.parts.len() {
-                if !holds(i, &held) {
-                    continue;
-                }
-                for name in cells[i].iter().chain(&refined[i]) {
-                    let open = now.follows(name).into_iter().filter(|f| !held.contains(f));
-                    // A sum of two that are both open tells neither.
-                    if let [one] = open.collect::<Vec<_>>()[..] {
-                        held.insert(one);
-                    }
-                }
+        let count = now.free.len();
+        // Unknown are the changes of the free parameters and of the logarithm of the factor of
+        // each pattern; every row is a sum of them that has to stay 0.
+        let mut rows: Vec<Vec<f64>> = Vec::new();
+        let mut refined: Vec<Option<String>> = Vec::new();
+        for (i, part) in self.parts.iter().enumerate() {
+            let one = |local: &str| global(part, local).filter(|name| moves(name));
+            let lines = part.model.wavelengths().unwrap_or_default();
+            // A line that stays holds the pattern.
+            let lines: Option<Vec<String>> = lines.iter().map(|local| one(local)).collect();
+            let mut lines = lines.unwrap_or_default();
+            // These go with the inverse of the lengths.
+            let inverse = lines.is_empty();
+            if inverse {
+                lines.extend([DIF_C, GAIN].into_iter().find_map(one));
             }
-            if held.len() == before {
-                break;
+            if lines.is_empty() {
+                let mut held = vec![0.0; count + self.parts.len()];
+                held[count + i] = 1.0;
+                rows.push(held);
             }
+            let lengths = part.model.cell_lengths();
+            let lengths = lengths.filter_map(|name| global(part, name));
+            let lengths = lengths.map(|name| (name, -1.0));
+            let scale = if inverse { 1.0 } else { -1.0 };
+            for (name, sign) in lengths.chain(lines.iter().map(|name| (name.clone(), scale))) {
+                let mut row = now.slopes(&name);
+                row.resize(count + self.parts.len(), 0.0);
+                row[count + i] = sign * now.params[&name].value;
+                rows.push(row);
+            }
+            refined.push(lines.into_iter().next());
         }
-        let left = (0..self.parts.len()).find(|&i| !holds(i, &held));
-        let Some(name) = left.and_then(|i| refined[i].as_ref()) else {
+        let left = undetermined(rows, count).into_iter();
+        let Some(name) = left.filter_map(|i| refined[i].as_ref()).next() else {
             return Ok(());
         };
         Err(EngineError::Unsupported(format!(
@@ -597,4 +591,45 @@ pub(crate) fn add(target: &mut Column, offset: usize, source: &Column, factor: f
     for (t, s) in target.values[first..].iter_mut().zip(&source.values) {
         *t += factor * s;
     }
+}
+
+/// Which of the unknowns from number `first` on the homogeneous equations `rows` leave open.
+fn undetermined(mut rows: Vec<Vec<f64>>, first: usize) -> Vec<usize> {
+    /// Of the largest coefficient of its row.
+    const ROUNDING: f64 = 1.0e-9;
+    let largest = |row: &[f64]| row.iter().fold(0.0_f64, |most, v| most.max(v.abs()));
+    rows.retain(|row| largest(row) > 0.0);
+    for row in &mut rows {
+        let scale = largest(row);
+        row.iter_mut().for_each(|v| *v /= scale);
+    }
+    let count = rows.first().map_or(0, Vec::len);
+    let mut determined = vec![None; count];
+    let mut done = 0;
+    for (column, own) in determined.iter_mut().enumerate() {
+        let size = |row: usize| rows[row][column].abs();
+        let Some(best) = (done..rows.len()).max_by(|a, b| size(*a).total_cmp(&size(*b))) else {
+            break;
+        };
+        if size(best) <= ROUNDING {
+            continue;
+        }
+        rows.swap(done, best);
+        let pivot = rows[done][column];
+        rows[done].iter_mut().for_each(|v| *v /= pivot);
+        let lead = rows[done].clone();
+        for (_, row) in rows.iter_mut().enumerate().filter(|(i, _)| *i != done) {
+            let times = row[column];
+            for (v, lead) in row.iter_mut().zip(&lead) {
+                *v -= times * lead;
+            }
+        }
+        *own = Some(done);
+        done += 1;
+    }
+    let alone = |row: &[f64]| row.iter().filter(|v| v.abs() > ROUNDING).count() == 1;
+    (first..count)
+        .filter(|&column| determined[column].is_none_or(|row| !alone(&rows[row])))
+        .map(|column| column - first)
+        .collect()
 }

@@ -5,9 +5,9 @@ use std::f64::consts::TAU;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Control, Covariance, EngineError, Experiment, FourierMoment, Harmonic, Line, Magnetic,
-    MagneticFormFactor, Modulated, ModulatedMoment, Moments, Outcome, Params, Period, Phase,
-    Radiation, Sampling, Setup, State, Value, Weighting, parameters, rietveld,
+    Covariance, EngineError, FourierMoment, Harmonic, Line, Magnetic, MagneticFormFactor,
+    Modulated, ModulatedMoment, Moments, Outcome, Params, Period, Phase, Radiation, Sampling,
+    Setup, Value, Weighting, parameters, phases_at,
 };
 use hrpd_io::Pattern;
 use hrpd_magnetic::Operation;
@@ -226,8 +226,7 @@ pub(crate) fn alone(phase: &Phase) -> Setup {
     }
 }
 
-/// The phase after `change` of its parameters, with all that symmetry ties to them. Only the engine
-/// knows that, and it says so at the end of a fit: this one is cancelled before its first step.
+/// The phase after `change` of its parameters, with all that symmetry ties to them.
 pub(crate) fn placed(
     phase: &Phase,
     change: impl FnOnce(&mut Params) -> Result<(), String>,
@@ -235,22 +234,9 @@ pub(crate) fn placed(
     let words = |error: EngineError| error.to_string();
     let setup = alone(phase);
     let mut params = parameters(&setup).map_err(words)?;
-    for param in params.values_mut() {
-        if let State::Free { .. } = param.state {
-            param.state = State::Fixed;
-        }
-    }
     change(&mut params)?;
-    let background = params.get_mut("pattern/background/0");
-    background.ok_or("no background")?.state = State::Free {
-        min: None,
-        max: None,
-    };
-    let control = Control::default();
-    control.cancel();
-    let outcome = rietveld(&Experiment::from(setup), &params, &control).map_err(words)?;
-    let mut phases = (outcome.patterns.into_iter()).flat_map(|fitted| fitted.phases);
-    phases.next().ok_or_else(|| "no phase".into())
+    let phases = phases_at(&setup, &params).map_err(words)?;
+    (phases.into_iter().flatten().next()).ok_or_else(|| "no phase".into())
 }
 
 pub(crate) fn moved(phase: &Phase, name: &str, by: f64) -> Result<Phase, String> {

@@ -573,6 +573,45 @@ impl Problem<'_> {
         }
     }
 
+    /// A point where χ² is lower by more than `worth`, one step away with the held unknowns free
+    /// again, if there is one.
+    fn with_held<T: Sync>(
+        &self,
+        (loose, order): (&[Loose], &[usize]),
+        (unknowns, constraints): (&[Unknown], &[Constraint]),
+        (values, normal): (&[f64], &Normal),
+        (total, worth): (f64, f64),
+        mut evaluate: impl FnMut(&[f64]) -> Result<Point<T>, EngineError>,
+    ) -> Option<(Vec<f64>, Point<T>)> {
+        let curvature = |i: usize| normal.matrix[i * unknowns.len() + i];
+        let held = loose.iter().map(|own| own.unknown);
+        let held = held.filter(|&i| !self.is_flat(curvature(i), values[i], total));
+        let mut every: Vec<usize> = order.iter().copied().chain(held).collect();
+        if every.len() == order.len() {
+            return None;
+        }
+        every.sort_by_key(|&i| (!unknowns[i].degenerate, i));
+        let scale: Vec<f64> = every.iter().map(|&i| curvature(i).sqrt()).collect();
+        let whole = self.quadratic(normal, unknowns, constraints, values, &every, &scale);
+        let mut damping = 0.0;
+        while damping <= LARGEST_DAMPING {
+            if let Ok(minimum) = whole.minimum(damping, whole.start()) {
+                let step = whole.inside(&minimum.step);
+                if whole.gain(&step) <= worth {
+                    return None;
+                }
+                let there = whole.after(&minimum, &step, (values, unknowns), (&every, &scale));
+                if let Ok(at) = evaluate(&there)
+                    && normal.chi2 - self.chi2(&at.y) > worth
+                {
+                    return Some((there, at));
+                }
+            }
+            damping = (EASING * damping).max(FIRST_DAMPING);
+        }
+        None
+    }
+
     /// Levenberg-Marquardt with the damping controlled by the ratio of the actual to the predicted
     /// decrease of χ²: Nielsen, report IMM-REP-1999-05, Technical University of Denmark (1999).
     /// Every step is the minimum of the damped quadratic form within the limits and constraints.
@@ -705,13 +744,7 @@ impl Problem<'_> {
                 .filter(|i| !unknowns[*i].degenerate && !point.idle.contains(i))
                 .collect();
             let mut together: Option<Vec<usize>> = None;
-            let start: Vec<Place> = (quadratic.gradient.iter().zip(&quadratic.room))
-                .map(|(gradient, room)| match room {
-                    [low, _] if *low >= 0.0 && *gradient <= 0.0 => Place::Low,
-                    [_, high] if *high <= 0.0 && *gradient >= 0.0 => Place::High,
-                    _ => Place::Free,
-                })
-                .collect();
+            let start = quadratic.start();
             let newton = match quadratic.minimum(0.0, start.clone()) {
                 Ok(newton) => newton.settled.then_some(newton),
                 Err(rows) => {
@@ -894,6 +927,34 @@ impl Problem<'_> {
                     continue;
                 }
             }
+            let settled = match &next {
+                Err(End::Converged) => true,
+                Err(End::Stalled(far)) => *far <= BLURRED,
+                _ => false,
+            };
+            // The others have moved since an unknown was held: together with them it may have come
+            // to lower χ² by what counts.
+            if settled
+                && iterations < self.max_iterations
+                && let Some((there, at)) = self.with_held(
+                    (&loose, &order),
+                    (unknowns, &constraints),
+                    (&values, &normal),
+                    (total, worth),
+                    &mut evaluate,
+                )
+            {
+                (values, point) = (there, at);
+                loose.clear();
+                (bends, refused) = Default::default();
+                damping = Damping::first();
+                shorter = false;
+                passed.clear();
+                iterations += 1;
+                normal = self.normal(&point);
+                report(iterations, normal.chi2, &values);
+                continue;
+            }
             // The others may take every iteration there is, so do not wait for their minimum.
             let slow = |predicted: f64| {
                 predicted < SLOW * normal.chi2 && normal.chi2 < (1.0 - SLOW) * tried
@@ -985,22 +1046,7 @@ impl Problem<'_> {
                     ));
                 }
             };
-            let mut trial = values.clone();
-            for (a, &i) in order.iter().enumerate() {
-                let [low, high] = unknowns[i].limits;
-                trial[i] = match minimum.places[a] {
-                    Place::Free => (trial[i] + step[a] / scale[a]).clamp(low, high),
-                    Place::Low => low,
-                    Place::High => high,
-                };
-            }
-            for &k in &minimum.binding {
-                match quadratic.rows[k].source {
-                    Source::Constraint(_) => {}
-                    Source::Low(a) => trial[order[a]] = unknowns[order[a]].limits[0],
-                    Source::High(a) => trial[order[a]] = unknowns[order[a]].limits[1],
-                }
-            }
+            let trial = quadratic.after(&minimum, &step, (&values, unknowns), (&order, &scale));
             // Parameters PhaseSmith cannot evaluate are a rejected step, not an error.
             let next = evaluate(&trial).ok();
             let next = next.map(|next| (normal.chi2 - self.chi2(&next.y), next));
@@ -1147,6 +1193,44 @@ impl Damping {
 }
 
 impl Quadratic {
+    /// Unknowns at a limit that χ² pushes against stay there.
+    fn start(&self) -> Vec<Place> {
+        (self.gradient.iter().zip(&self.room))
+            .map(|(gradient, room)| match room {
+                [low, _] if *low >= 0.0 && *gradient <= 0.0 => Place::Low,
+                [_, high] if *high <= 0.0 && *gradient >= 0.0 => Place::High,
+                _ => Place::Free,
+            })
+            .collect()
+    }
+
+    /// `values` after a step to `minimum`.
+    fn after(
+        &self,
+        minimum: &Minimum,
+        step: &[f64],
+        (values, unknowns): (&[f64], &[Unknown]),
+        (order, scale): (&[usize], &[f64]),
+    ) -> Vec<f64> {
+        let mut after = values.to_vec();
+        for (a, &i) in order.iter().enumerate() {
+            let [low, high] = unknowns[i].limits;
+            after[i] = match minimum.places[a] {
+                Place::Free => (after[i] + step[a] / scale[a]).clamp(low, high),
+                Place::Low => low,
+                Place::High => high,
+            };
+        }
+        for &k in &minimum.binding {
+            match self.rows[k].source {
+                Source::Constraint(_) => {}
+                Source::Low(a) => after[order[a]] = unknowns[order[a]].limits[0],
+                Source::High(a) => after[order[a]] = unknowns[order[a]].limits[1],
+            }
+        }
+        after
+    }
+
     /// A step within `room`, which one that is not settled may leave.
     fn inside(&self, step: &[f64]) -> Vec<f64> {
         (step.iter().zip(&self.room))
@@ -2114,6 +2198,55 @@ mod tests {
         let told = fit(3.0);
         assert_eq!((told.end, told.loose), (End::Converged, Vec::new()));
         assert!(told.values[0] > 8.0);
+    }
+
+    /// The first unknown runs off past a line that is not there yet, and is put back when the
+    /// second has brought it.
+    #[test]
+    fn a_held_unknown_that_comes_to_matter_is_free_again() {
+        let observed = [0.0; 20];
+        let problem = Problem {
+            observed: &observed,
+            sigma: &[1.0; 20],
+            relative: false,
+            max_iterations: 200,
+            control: &Control::default(),
+            model: &|_| None,
+        };
+        let unknowns = [0.0, 1.0].map(|value| Unknown {
+            value,
+            limits: [0.0, f64::INFINITY],
+            degenerate: false,
+        });
+        let fit = problem.minimize(&unknowns, |x| {
+            let fading = 0.5 / (1.0 + x[0]);
+            let rise = (60.0 * (x[1] - 0.5)).exp();
+            let there = 1.0 / (1.0 + rise);
+            let off = (x[0] - 2.0) / 1.5;
+            let line = 3.0 * (-0.5 * off * off).exp();
+            let mut y = vec![0.0; 20];
+            y[..3].copy_from_slice(&[fading, 3.0 * x[1].powi(8), 3.0 - there * line]);
+            let columns = vec![
+                Column {
+                    start: 0,
+                    values: vec![-fading / (1.0 + x[0]), 0.0, there * line * off / 1.5],
+                },
+                Column {
+                    start: 1,
+                    values: vec![24.0 * x[1].powi(7), 60.0 * there * there * rise * line],
+                },
+            ];
+            Ok(Point {
+                y,
+                columns,
+                detail: (),
+                constraints: Vec::new(),
+                idle: Vec::new(),
+            })
+        });
+        let fit = fit.unwrap();
+        assert_eq!((fit.end, fit.loose), (End::Converged, Vec::new()));
+        assert!((fit.values[0] - 2.0).abs() < 0.3, "{:?}", fit.values);
     }
 
     #[test]
