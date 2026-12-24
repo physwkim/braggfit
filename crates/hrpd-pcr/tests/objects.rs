@@ -1,4 +1,4 @@
-//! Sites that are spherical shells of atoms.
+//! Sites that are spherical shells or balls of atoms.
 
 use hrpd_pcr::{Conversion, Input, Options, Pcr, convert_with};
 
@@ -133,6 +133,38 @@ fn a_plain_shell_has_its_radius_and_all_its_atoms() {
 }
 
 #[test]
+fn a_ball_scatters_as_so_many_electrons() {
+    let values = ["3.5 60 1 0 0 0 0", PLAIN.values[1], PLAIN.values[2]];
+    let ball = |name| {
+        Site {
+            name,
+            kind: "SPHE",
+            values,
+            ..PLAIN
+        }
+        .cubic()
+    };
+    let plain = project(&PLAIN.cubic());
+    for name in ["C", "Xx"] {
+        let project = project(&ball(name));
+        let phase = &project["phase"][0];
+        assert_eq!(
+            phase["shells"][name]["ball"]["radius"].as_float(),
+            Some(3.5)
+        );
+        let of = |project: &toml::Table, name| value(project, &format!("Oxide/{name}/occ"));
+        near(of(&project, name), of(&plain, "C"));
+        match phase.get("lengths") {
+            Some(lengths) => assert_eq!(lengths[name].as_float(), Some(10.0)),
+            None => {
+                let form = &phase["form_factors"][name]["gaussians"];
+                assert_eq!(form["constant"].as_float(), Some(1.0));
+            }
+        }
+    }
+}
+
+#[test]
 fn coefficients_are_taken_relative_to_that_of_the_sphere() {
     let project = project(&CUBIC.cubic());
     assert_eq!(
@@ -163,7 +195,10 @@ fn what_is_not_the_same_shell_here_is_refused() {
     let named = |name| Site { name, ..PLAIN }.cubic();
     refused(&named("C1"), "symbol of its element");
     let kind = |kind| Site { kind, ..PLAIN }.cubic();
-    refused(&kind("SPHE"), "only spherical shells");
+    refused(&kind("ELLI"), "scatters nothing in the program");
+    refused(&kind("DISK"), "stops");
+    refused(&kind("TORE"), "only spherical shells");
+    refused(&kind("SPHE"), "f3 = 0");
     let harmonics = |harmonics| Site { harmonics, ..CUBIC }.cubic();
     refused(
         &harmonics("klj 1 0 1 0 1 0 0 0 0 1\n 0 1\n"),

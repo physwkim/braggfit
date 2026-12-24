@@ -2869,7 +2869,16 @@ fn atoms(
         {
             other_curves.push(kind.clone());
         }
-        if setting.is_neutron() {
+        if shell.as_ref().is_some_and(|shell| shell.is_ball) {
+            if setting.is_neutron() {
+                lengths.push(format!("{label} = 10.0"));
+            } else {
+                forms.push(format!(
+                    "{label} = {{ gaussians = {{ terms = [], constant = 1.0 }} }}"
+                ));
+                anomalous.push(format!("{label} = [0.0, 0.0]"));
+            }
+        } else if setting.is_neutron() {
             match given {
                 Some(given) => {
                     let [real, imaginary] =
