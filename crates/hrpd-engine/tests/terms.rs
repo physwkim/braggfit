@@ -103,6 +103,7 @@ fn a_term_gives_back_what_it_was_made_from() {
             radius_mm: None,
         },
         TermSpec::LineAbsorption { line: 1, mu_r: 0.4 },
+        TermSpec::LineThickness { line: 1, mu_t: 0.4 },
         TermSpec::FixedIncidence { incidence: 5.0 },
         TermSpec::Transmission {
             mu_t: 0.3,

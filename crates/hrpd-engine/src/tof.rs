@@ -156,6 +156,7 @@ pub(crate) fn for_angles(setup: &Setup) -> Option<&'static str> {
         | TermSpec::Transmission { .. }
         | TermSpec::Film { .. }
         | TermSpec::Overflow { .. } => Some("a flat plate: use the absorption of the bank"),
+        TermSpec::LineThickness { .. } => Some("a thickness of an emission line"),
         TermSpec::LineAbsorption { .. } => Some("an absorption of an emission line"),
         TermSpec::VariableSlit => Some("a slit that follows the angle"),
         TermSpec::Lorentz { .. } => Some("a Lorentz factor of an axis of angles"),

@@ -22,11 +22,11 @@ use crate::{
     AngleCurve, Capillary, CellAxis, Component, CorrelatedStrain, DirectedPart, DirectedStrain,
     Distribution, EnergyDispersive, EngineError, Extinction, ExtinctionModel, Extinguished,
     ExtraSize, Film, FilmLayer, FixedIncidence, Harmonics, HklFactor, HklFactors, HklShift,
-    HklShifts, Integrated, IntensityCurve, IntensityList, LineAbsorption, Lorentz, LorentzLaw,
-    MagneticLines, March, Offset, Oriented, OverallDisplacement, Overflow, PhaseShift, Pitschke,
-    Plate, PoleDensity, PoleShare, Poles, PulseShape, Radiation, ResolutionFile, Roughness,
-    SatelliteSize, Single, Size, SizeShape, Strain, StrainComponent, TextureAxis, TextureMixture,
-    TimeOfFlight, Transmission, Turbostratic, VariableSlit, upstream,
+    HklShifts, Integrated, IntensityCurve, IntensityList, LineAbsorption, LineThickness, Lorentz,
+    LorentzLaw, MagneticLines, March, Offset, Oriented, OverallDisplacement, Overflow, PhaseShift,
+    Pitschke, Plate, PoleDensity, PoleShare, Poles, PulseShape, Radiation, ResolutionFile,
+    Roughness, SatelliteSize, Single, Size, SizeShape, Strain, StrainComponent, TextureAxis,
+    TextureMixture, TimeOfFlight, Transmission, Turbostratic, VariableSlit, upstream,
 };
 
 /// Largest axial span, in FWHM, that [`Axial`] integrates to 0.1 % of the height.
@@ -176,6 +176,11 @@ pub enum TermSpec {
     LineAbsorption {
         line: usize,
         mu_r: f64,
+    },
+    /// [`LineThickness::new`]
+    LineThickness {
+        line: usize,
+        mu_t: f64,
     },
     Plate {
         mu_per_cm: f64,
@@ -392,6 +397,7 @@ impl TermSpec {
         };
         Ok(match *self {
             Self::Capillary { mu_r } => Arc::new(Capillary::new(mu_r)),
+            Self::LineThickness { line, mu_t } => Arc::new(LineThickness::new(line, mu_t)),
             Self::LineAbsorption { line, mu_r } => Arc::new(LineAbsorption::new(line, mu_r)),
             Self::FixedIncidence { incidence } => Arc::new(FixedIncidence::new(incidence)?),
             Self::Transmission { mu_t, incidence } => Arc::new(Transmission::new(mu_t, incidence)?),
@@ -941,12 +947,28 @@ impl Terms {
             terms.push(Arc::new(Displacement { radius_mm }));
         }
         let except = LineAbsorption::of(&setup.terms);
-        terms.extend(setup.terms.iter().map(|term| match term.spec() {
-            Some(TermSpec::Capillary { mu_r }) if !except.is_empty() => {
-                Arc::new(Capillary::new(mu_r).except(except.clone()))
-            }
-            _ => term.clone(),
-        }));
+        let thicknesses = LineThickness::of(&setup.terms);
+        let specs = || setup.terms.iter().filter_map(|term| term.spec());
+        let plate = specs().find_map(|spec| match spec {
+            TermSpec::Transmission { incidence, .. } => Some(incidence),
+            _ => None,
+        });
+        for term in &setup.terms {
+            terms.push(match (term.spec(), plate) {
+                (Some(TermSpec::Capillary { mu_r }), _) if !except.is_empty() => {
+                    Arc::new(Capillary::new(mu_r).except(except.clone()))
+                }
+                (Some(TermSpec::Transmission { mu_t, incidence }), _)
+                    if !thicknesses.is_empty() =>
+                {
+                    Arc::new(Transmission::new(mu_t, incidence)?.except(thicknesses.clone()))
+                }
+                (Some(TermSpec::LineThickness { line, mu_t }), Some(incidence)) => {
+                    Arc::new(LineThickness::at_incidence(line, mu_t, incidence))
+                }
+                _ => term.clone(),
+            });
+        }
         for line in LineRatio::of(setup) {
             let given = setup.lines[line].weight / setup.lines[0].weight;
             terms.push(Arc::new(Ratio { line, given }));

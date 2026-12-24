@@ -64,6 +64,7 @@ impl Axis {
             _ if axis == Self::Angle => true,
             TermSpec::Capillary { .. }
             | TermSpec::LineAbsorption { .. }
+            | TermSpec::LineThickness { .. }
             | TermSpec::Plate { .. }
             | TermSpec::FixedIncidence { .. }
             | TermSpec::Transmission { .. }

@@ -1167,6 +1167,10 @@ impl<'a> Model<'a> {
                 crate::LineAbsorption::of(&setup.terms),
                 "an absorption of its own is",
             ),
+            (
+                crate::LineThickness::of(&setup.terms),
+                "a thickness of its own is",
+            ),
         ] {
             if let Some(line) = lines.iter().find(|line| !other.contains(line)) {
                 return Err(EngineError::Unsupported(format!(

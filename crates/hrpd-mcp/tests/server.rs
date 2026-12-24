@@ -3643,9 +3643,12 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
     let (of_crystal, corrections): (Vec<Value>, _) = corrections.into_iter().partition(of_crystal);
     for example in corrections {
         let mut all = vec![example.clone()];
-        if kind(&example) == "line_absorption" {
-            all.insert(0, json!({ "capillary": { "mu_r": 0.5 } }));
-        }
+        let needed = match kind(&example).as_str() {
+            "line_absorption" => Some(json!({ "capillary": { "mu_r": 0.5 } })),
+            "line_thickness" => Some(json!({ "transmission": { "mu_t": 0.5, "incidence": null } })),
+            _ => None,
+        };
+        all.splice(0..0, needed);
         let shown = set(json!({ "corrections": all }));
         assert_eq!(shown["in_use"][0]["corrections"], json!(all));
         taken.insert(kind(&example));

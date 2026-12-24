@@ -393,6 +393,22 @@ fn shapes_corrections_and_bodies_show_their_parameters() {
         .into();
     });
     owned(&two, &["/muR"]);
+    let two = with(&|setup| {
+        setup.lines.push(Line {
+            weight: 0.5,
+            ..Line::sharp(1.01)
+        });
+        setup.terms = [
+            TermSpec::Transmission {
+                mu_t: 0.3,
+                incidence: Some(80.0),
+            },
+            TermSpec::LineThickness { line: 1, mu_t: 0.4 },
+        ]
+        .map(|spec| spec.build(&setup.phases).unwrap())
+        .into();
+    });
+    owned(&two, &["/mu_t"]);
 
     let debye = BackgroundSpec::Debye {
         wavelength: 1.0,

@@ -193,7 +193,7 @@ keeps the illuminated length (sin θ), `overflow_below = 20` for a plate shorter
 `lorentz = "corrected"` for data already corrected for the Lorentz and polarization factors or `"in_plane"` for
 1/sin 2θ, and `intensity_curve = { points = [[10, 1], [90, 0.9]] }`, a factor over 2θ, or with `polynomial = [c₁, c₂, …]`
 or `maxwellian = [c₁, c₂, c₃, …]`, c₁ + c₂ exp(−c₃/x²)/x⁵ + c₄ exp(−c₅x²) + …. `mu_r = 0.4` under the second
-`[[instrument.line]]` or a later one gives that line its own absorption in the capillary, as `pattern/muR2` and so on.
+`[[instrument.line]]` or a later one gives that line its own absorption in the capillary, as `pattern/muR2` and so on, and `mu_t` in the same place that in a plate in transmission, as `pattern/mu_t2`.
 
 The peak shape is that of Thompson, Cox and Hastings, with the axial divergence of `axial`. Under `[instrument]`,
 `shape = { name = "pearson_vii", m = [2.0, 0, 0] }` takes another one; under `[[phase]]` it is that of one phase,

@@ -15,6 +15,7 @@ pub fn corrections() -> Vec<Value> {
         json!({ "capillary": { "mu_r": 0.5 } }),
         json!({ "plate": { "mu_per_cm": 100.0, "thickness_mm": 0.5, "radius_mm": null } }),
         json!({ "line_absorption": { "line": 1, "mu_r": 0.5 } }),
+        json!({ "line_thickness": { "line": 1, "mu_t": 0.5 } }),
         json!({ "fixed_incidence": { "incidence": 5.0 } }),
         json!({ "transmission": { "mu_t": 0.5, "incidence": null } }),
         json!({ "film": { "layers": [{ "phase": 0, "mu_t": 0.5 }] } }),

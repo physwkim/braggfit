@@ -10,15 +10,15 @@ use hrpd_engine::{
     EngineError, Experiment, Extinction, ExtinctionModel, ExtraSize, Extraction, Film, FilmLayer,
     FixedIncidence, FormFactor, Formula, Harmonics, Held, HklFactor, HklFactors, HklShift,
     HklShifts, Image, IncidentSpectrum, IntensityCurve, IntensityList, Internal, Interpolation,
-    Line, LineAbsorption, LineRatio, LineWavelength, LineWidths, Link, ListFile, ListKind, Listing,
-    Lorentz, LorentzLaw, Magnetic, MagneticLines, March, Measured, Member, Modulated, Offset,
-    Oriented, OverallDisplacement, Overflow, Overlap, Part, PeakShape, Phase, PhaseLineWidths,
-    PhaseShift, Pitschke, Plate, Points, PoleDensity, PoleShare, Poles, PulseShape, Quantity,
-    Radiation, ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize, ScatteringLength,
-    Setup, Single, Size, SizeShape, SmallestMagneticSpacing, SmallestSpacing, SpecimenShape,
-    SpectrumCurve, Spherical, SphericalAxes, State, Strain, StrainComponent, Term, TermSpec,
-    TextureAxis, TextureMixture, TimeOfFlight, Tls, Transmission, Turbostratic, VariableSlit,
-    Wavelength, Weighting,
+    Line, LineAbsorption, LineRatio, LineThickness, LineWavelength, LineWidths, Link, ListFile,
+    ListKind, Listing, Lorentz, LorentzLaw, Magnetic, MagneticLines, March, Measured, Member,
+    Modulated, Offset, Oriented, OverallDisplacement, Overflow, Overlap, Part, PeakShape, Phase,
+    PhaseLineWidths, PhaseShift, Pitschke, Plate, Points, PoleDensity, PoleShare, Poles,
+    PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize,
+    ScatteringLength, Setup, Single, Size, SizeShape, SmallestMagneticSpacing, SmallestSpacing,
+    SpecimenShape, SpectrumCurve, Spherical, SphericalAxes, State, Strain, StrainComponent, Term,
+    TermSpec, TextureAxis, TextureMixture, TimeOfFlight, Tls, Transmission, Turbostratic,
+    VariableSlit, Wavelength, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_pcr::Structure;
@@ -948,6 +948,8 @@ struct LineEntry {
     own_ratio: bool,
     /// That of the capillary for this line, as `pattern/muR2` for the second, and so on.
     mu_r: Option<f64>,
+    /// That of the plate in transmission for this line, as `pattern/mu_t2` for the second, and so on.
+    mu_t: Option<f64>,
 }
 
 impl Instrument {
@@ -1705,6 +1707,9 @@ impl Input {
             }
             if let Some(mu_r) = entry.mu_r {
                 terms.push(Arc::new(LineAbsorption::new(line, mu_r)));
+            }
+            if let Some(mu_t) = entry.mu_t {
+                terms.push(Arc::new(LineThickness::new(line, mu_t)));
             }
         }
         if let Some(resolution) = &instrument.resolution {
@@ -3107,6 +3112,11 @@ mod tests {
         };
         assert_eq!(of_phase("[]").unwrap(), [None; 3]);
         assert_eq!(of_phase("[2]").unwrap(), [Some(0.0); 3]);
+        let thick = own(
+            "mu_t = 0.4\n[specimen.transmission]\nmu_t = 0.2",
+            ["pattern/mu_t", "pattern/mu_t2", "pattern/mu_t3"],
+        );
+        assert_eq!(thick, [Some(0.2), Some(0.4), None]);
         for none in ["[1]", "[3]"] {
             let error = of_phase(none).unwrap_err().to_string();
             assert!(error.contains("no such line"), "{error}");

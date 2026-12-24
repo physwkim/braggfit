@@ -641,8 +641,15 @@ fn every_correction_shape_and_background_has_a_widget() {
             if matches!(kind, "time_of_flight" | "energy_dispersive") || of_crystal {
                 continue;
             }
-            let needed = view::corrections().into_iter().next();
-            let needed = needed.filter(|_| kind == "line_absorption");
+            let needed = match kind {
+                "line_absorption" => Some("capillary"),
+                "line_thickness" => Some("transmission"),
+                _ => None,
+            };
+            let needed = needed.map(|needed| {
+                let is_it = |example: &Value| example.get(needed).is_some();
+                view::corrections().into_iter().find(is_it).unwrap()
+            });
             if let Some(needed) = &needed {
                 chooses(&mut screen, button, &example_name(needed));
             }
@@ -654,8 +661,11 @@ fn every_correction_shape_and_background_has_a_widget() {
                 screen.picture(&format!("correction-{kind}"));
             }
             removes(&mut screen, kind);
-            if needed.is_some() {
-                removes(&mut screen, "capillary");
+            if let Some(needed) = &needed {
+                removes(
+                    &mut screen,
+                    needed.as_object().unwrap().keys().next().unwrap(),
+                );
             }
         }
     }

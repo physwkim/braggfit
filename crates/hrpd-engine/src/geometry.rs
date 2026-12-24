@@ -67,10 +67,15 @@ pub(crate) fn check(terms: &[Arc<dyn Term>]) -> Result<(), EngineError> {
                 .into(),
         ));
     }
-    if !LineAbsorption::of(terms).is_empty() && !known.contains(&"capillary") {
-        return Err(unsupported(
-            "an absorption of a further emission line needs that of the capillary".into(),
-        ));
+    for (lines, specimen, what) in [
+        (LineAbsorption::of(terms), "capillary", "an absorption"),
+        (LineThickness::of(terms), "transmission", "a thickness"),
+    ] {
+        if !lines.is_empty() && !known.contains(&specimen) {
+            return Err(unsupported(format!(
+                "{what} of a further emission line needs that of the {specimen}"
+            )));
+        }
     }
     Ok(())
 }
@@ -237,6 +242,8 @@ impl Term for FixedIncidence {
 pub struct Transmission {
     mu_t: f64,
     incidence: Option<f64>,
+    /// The lines that have a [`LineThickness`].
+    except: Vec<usize>,
 }
 
 impl Transmission {
@@ -244,6 +251,45 @@ impl Transmission {
         Ok(Self {
             mu_t,
             incidence: degrees.map(incidence).transpose()?,
+            except: Vec::new(),
+        })
+    }
+
+    pub(crate) fn except(self, lines: Vec<usize>) -> Self {
+        Self {
+            except: lines,
+            ..self
+        }
+    }
+
+    fn at(&self, two_theta: f64, mu_t: f64) -> Effect {
+        let Some(incidence) = self.incidence else {
+            let (sin, cos) = (0.5 * two_theta).to_radians().sin_cos();
+            let value = (-mu_t / cos).exp() / cos;
+            return seen(Effect {
+                by_parameters: vec![-value / cos],
+                ..of_angle(value, value * (1.0 - mu_t / cos) * sin / cos * PER_DEGREE)
+            });
+        };
+        let (sin, cos) = (two_theta + incidence).to_radians().sin_cos();
+        if sin <= 0.0 {
+            return seen(Effect::constant(0.0, 1));
+        }
+        let (path_in, path_out) = (1.0 / incidence.to_radians().sin(), 1.0 / sin);
+        let by_angle = (-path_out * cos / sin).to_radians();
+        // From the shorter path on, so that the exponent of the mean is not negative.
+        let (short, long) = (path_in.min(path_out), path_in.max(path_out));
+        let [mean, slope] = mean_of_decay(mu_t * (long - short));
+        let decay = path_in * (-mu_t * short).exp();
+        let (by_short, by_long) = (-mu_t * (mean + slope), mu_t * slope);
+        let by_out = if path_out < path_in {
+            by_short
+        } else {
+            by_long
+        };
+        seen(Effect {
+            by_parameters: vec![decay * ((long - short) * slope - short * mean)],
+            ..of_angle(decay * mean, decay * by_out * by_angle)
         })
     }
 }
@@ -271,35 +317,64 @@ impl Term for Transmission {
     }
 
     fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
-        let mu_t = values[0];
-        let Some(incidence) = self.incidence else {
-            let (sin, cos) = (0.5 * ray.two_theta).to_radians().sin_cos();
-            let value = (-mu_t / cos).exp() / cos;
-            return Some(seen(Effect {
-                by_parameters: vec![-value / cos],
-                ..of_angle(value, value * (1.0 - mu_t / cos) * sin / cos * PER_DEGREE)
-            }));
+        let own = !self.except.contains(&ray.source);
+        own.then(|| self.at(ray.two_theta, values[0]))
+    }
+}
+
+/// `pattern/mu_t2`, the μt of a [`Transmission`] for the second of [`crate::Setup::lines`],
+/// `line` = 1, and so on.
+#[derive(Debug)]
+pub struct LineThickness {
+    line: usize,
+    own: Transmission,
+}
+
+impl LineThickness {
+    #[must_use]
+    pub fn new(line: usize, mu_t: f64) -> Self {
+        let own = Transmission {
+            mu_t,
+            incidence: None,
+            except: Vec::new(),
         };
-        let (sin, cos) = (ray.two_theta + incidence).to_radians().sin_cos();
-        if sin <= 0.0 {
-            return Some(seen(Effect::constant(0.0, 1)));
-        }
-        let (path_in, path_out) = (1.0 / incidence.to_radians().sin(), 1.0 / sin);
-        let by_angle = (-path_out * cos / sin).to_radians();
-        // From the shorter path on, so that the exponent of the mean is not negative.
-        let (short, long) = (path_in.min(path_out), path_in.max(path_out));
-        let [mean, slope] = mean_of_decay(mu_t * (long - short));
-        let decay = path_in * (-mu_t * short).exp();
-        let (by_short, by_long) = (-mu_t * (mean + slope), mu_t * slope);
-        let by_out = if path_out < path_in {
-            by_short
-        } else {
-            by_long
-        };
-        Some(seen(Effect {
-            by_parameters: vec![decay * ((long - short) * slope - short * mean)],
-            ..of_angle(decay * mean, decay * by_out * by_angle)
-        }))
+        Self { line, own }
+    }
+
+    /// In the plate of the pattern, which stands at this angle.
+    pub(crate) fn at_incidence(line: usize, mu_t: f64, incidence: Option<f64>) -> Self {
+        let mut of_line = Self::new(line, mu_t);
+        of_line.own.incidence = incidence;
+        of_line
+    }
+
+    /// The lines that have one.
+    pub(crate) fn of(terms: &[Arc<dyn Term>]) -> Vec<usize> {
+        let specs = terms.iter().filter_map(|term| term.spec());
+        specs
+            .filter_map(|spec| match spec {
+                TermSpec::LineThickness { line, .. } => Some(line),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+impl Term for LineThickness {
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::LineThickness {
+            line: self.line,
+            mu_t: self.own.mu_t,
+        })
+    }
+
+    fn parameters(&self) -> Vec<Parameter> {
+        let name = format!("pattern/mu_t{}", self.line + 1);
+        vec![thickness(name, self.own.mu_t)]
+    }
+
+    fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
+        (ray.source == self.line).then(|| self.own.at(ray.two_theta, values[0]))
     }
 }
 
