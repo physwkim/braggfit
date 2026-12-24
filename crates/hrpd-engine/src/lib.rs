@@ -34,6 +34,8 @@ mod modulated;
 mod neutron;
 mod nuclides;
 mod offset;
+mod paired;
+pub mod pairs;
 mod pattern;
 mod plate;
 mod quantity;
@@ -115,6 +117,7 @@ pub use modulated::{
 pub use neutron::ScatteringLength;
 pub use nuclides::{TabulatedLength, tabulated_length};
 pub use offset::Offset;
+pub use paired::{PairDistribution, Sphere};
 pub use pattern::{
     Amplitude, Density, MapKind, MapOf, Mark, Neighbour, Peak, Plane, Section, Synthesis,
 };

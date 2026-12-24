@@ -13,6 +13,7 @@ use crate::axial::{self, Axial};
 use crate::energy::EnergyDetector;
 use crate::list::ListKind;
 use crate::model::{Line, Phase, Setup};
+use crate::paired::Paired;
 use crate::shapes::{
     Accumulation, Analytic, Drawn, PeakShape, Symmetric, accumulate, asymmetry_factor,
 };
@@ -23,10 +24,11 @@ use crate::{
     Distribution, EnergyDispersive, EngineError, Extinction, ExtinctionModel, Extinguished,
     ExtraSize, Film, FilmLayer, FixedIncidence, Harmonics, HklFactor, HklFactors, HklShift,
     HklShifts, Integrated, IntensityCurve, IntensityList, LineAbsorption, LineThickness, Lorentz,
-    LorentzLaw, MagneticLines, March, Offset, Oriented, OverallDisplacement, Overflow, PhaseShift,
-    Pitschke, Plate, PoleDensity, PoleShare, Poles, PulseShape, Radiation, ResolutionFile,
-    Roughness, SatelliteSize, Single, Size, SizeShape, Strain, StrainComponent, TextureAxis,
-    TextureMixture, TimeOfFlight, Transmission, Turbostratic, VariableSlit, upstream,
+    LorentzLaw, MagneticLines, March, Offset, Oriented, OverallDisplacement, Overflow,
+    PairDistribution, PhaseShift, Pitschke, Plate, PoleDensity, PoleShare, Poles, PulseShape,
+    Radiation, ResolutionFile, Roughness, SatelliteSize, Single, Size, SizeShape, Strain,
+    StrainComponent, TextureAxis, TextureMixture, TimeOfFlight, Transmission, Turbostratic,
+    VariableSlit, upstream,
 };
 
 /// Largest axial span, in FWHM, that [`Axial`] integrates to 0.1 % of the height.
@@ -388,6 +390,7 @@ pub enum TermSpec {
     /// [`EnergyDetector::new`]
     EnergyDispersive(EnergyDispersive),
     Intensities(IntensityList),
+    PairDistribution(PairDistribution),
 }
 
 impl TermSpec {
@@ -558,6 +561,7 @@ impl TermSpec {
             Self::TimeOfFlight(ref bank) => Arc::new(Bank::new(bank)?),
             Self::EnergyDispersive(ref detector) => Arc::new(EnergyDetector::new(detector)?),
             Self::Intensities(ref list) => Arc::new(Integrated::new(list, phases)?),
+            Self::PairDistribution(ref own) => Arc::new(Paired::new(own, phases)?),
         })
     }
 }
@@ -876,6 +880,8 @@ pub(crate) struct Terms {
     bank: Option<(Arc<dyn FixedAngle>, usize)>,
     /// It is the last of `terms`.
     list: Option<Arc<Integrated>>,
+    /// The only one of `terms`.
+    paired: Option<Arc<Paired>>,
 }
 
 impl Terms {
@@ -900,6 +906,13 @@ impl Terms {
                 "an extinction that depends on the direction needs the intensities of a crystal"
                     .into(),
             ));
+        }
+        if let Some(own) = PairDistribution::of(setup) {
+            own.check(setup)?;
+            let paired = Arc::new(Paired::new(&own, &setup.phases)?);
+            let mut own = Self::of(vec![paired.clone()], None);
+            own.paired = Some(paired);
+            return Ok(own);
         }
         if let Some(bank) = TimeOfFlight::of(setup) {
             bank.check(setup)?;
@@ -1005,7 +1018,17 @@ impl Terms {
             parameters,
             bank,
             list: None,
+            paired: None,
         }
+    }
+
+    pub fn paired(&self) -> Option<&Paired> {
+        self.paired.as_deref()
+    }
+
+    /// Whether the points are neither a list of intensities nor G(r).
+    pub fn has_peaks(&self) -> bool {
+        self.list.is_none() && self.paired.is_none()
     }
 
     pub fn list(&self) -> Option<&IntensityList> {
