@@ -323,6 +323,48 @@ fn a_limit_of_a_tied_parameter_holds_its_source() {
     }
 }
 
+/// The data ask for occupancies of 0.9 and 0.6, the second made of the first.
+#[test]
+fn a_tie_with_limits_keeps_what_comes_out_within_them() {
+    let (mut setup, mut truth) = exact();
+    truth.get_mut("g/Pb1/occ").unwrap().value = 0.9;
+    truth.get_mut("g/S1/occ").unwrap().value = 0.6;
+    Arc::make_mut(&mut setup.data).intensity = calculate(&setup, &truth).unwrap().calculated;
+    let changes = |limits: &str| {
+        [
+            ("g/scale", 0.0101, FREE),
+            ("g/Pb1/occ", 0.95, FREE),
+            (
+                "g/S1/occ",
+                0.0,
+                tied(&format!("1.5 - {{g/Pb1/occ}}{limits}")),
+            ),
+        ]
+    };
+    let outcome = fit(&setup, &start(&truth, &changes(" from 0 to 1")));
+    let inside = result(&outcome, "g/S1/occ");
+    assert!((inside.value - 0.6).abs() < 1e-6 && !inside.at_bound);
+
+    let outcome = fit(&setup, &start(&truth, &changes(" to 0.57")));
+    let [source, target] = ["g/Pb1/occ", "g/S1/occ"].map(|name| result(&outcome, name));
+    assert!((source.value - 0.93).abs() < 1e-7, "{}", source.value);
+    assert!(target.at_bound && target.value <= 0.57 && target.esd.is_none());
+    let told = "the condition on g/Pb1/occ: a step further, g/S1/occ is above 0.57";
+    assert_eq!(target.held_by, [told]);
+
+    let error = rietveld(
+        &setup,
+        &start(&truth, &changes(" from 0.6")),
+        &Control::default(),
+    );
+    let error = error.unwrap_err().to_string();
+    assert!(error.contains("g/S1/occ starts at 0.55"), "{error}");
+    assert!(
+        error.contains("below the lower limit 0.6 of its tie"),
+        "{error}"
+    );
+}
+
 /// Data that ask for a Uiso below zero get one only where the user has let it go there.
 #[test]
 fn a_displacement_goes_below_zero_where_the_user_allows_it() {

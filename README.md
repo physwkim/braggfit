@@ -124,7 +124,8 @@ that open: `geometry` and `temperature` in `import_model`.
 
 `*` stands for any text. A parameter takes the entry under its own name, else the one under the longest
 pattern that matches it; two matching patterns of equal length are an error. A formula has numbers,
-`{names}`, `+ - * /` and parentheses, and its parameters may themselves be tied. A free parameter must start
+`{names}`, `+ - * /` and parentheses, and its parameters may themselves be tied. `min` and `max` beside `tie`, or
+`from 0 to 1` at the end of a formula with braces, keep what comes out within limits. A free parameter must start
 within its bounds; one that ends on a bound is marked with that bound or condition and has no esd. Coordinates and cell
 constants that the space group fixes are not parameters.
 

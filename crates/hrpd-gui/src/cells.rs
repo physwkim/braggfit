@@ -128,6 +128,7 @@ mod tests {
             free(Some(-1e-9), None),
             free(None, Some(3.0)),
             State::Tied(Formula::parse("2 * {a/x} + 1").unwrap()),
+            State::Tied(Formula::parse("1 - {a/x} from 0 to 1").unwrap()),
         ] {
             assert_eq!(parse_limits(&limits(&state), &state), Ok(state));
         }

@@ -2385,13 +2385,15 @@ impl Input {
                 });
             }
             let state = if let Some(formula) = &entry.tie {
-                if entry.refine || entry.min.is_some() || entry.max.is_some() {
-                    return Err(format!("{name}: a tied parameter has no refine or bounds").into());
+                if entry.refine {
+                    return Err(format!("{name}: a tied parameter has no refine").into());
                 }
-                State::Tied(
-                    Formula::parse(formula)?
-                        .linear(entry.factor.unwrap_or(1.0), entry.offset.unwrap_or(0.0))?,
-                )
+                let formula = Formula::parse(formula)?
+                    .linear(entry.factor.unwrap_or(1.0), entry.offset.unwrap_or(0.0))?;
+                State::Tied(match (entry.min, entry.max) {
+                    (None, None) => formula,
+                    (min, max) => formula.within([min, max])?,
+                })
             } else if entry.refine {
                 State::Free {
                     min: entry.min,
@@ -2580,7 +2582,7 @@ mod tests {
             [parameters]
             "g/*" = { refine = true }
             "g/*/uiso" = { value = 0.02, min = 0.0, max = 0.05 }
-            "g/S1/uiso" = { tie = "2 * {g/Pb1/uiso}", offset = 0.001 }
+            "g/S1/uiso" = { tie = "2 * {g/Pb1/uiso}", offset = 0.001, max = 0.08 }
             "g/Pb1/occ" = { value = 0.9 }
             "#,
         )
@@ -2592,10 +2594,9 @@ mod tests {
         assert_eq!(params["g/Pb1/occ"].value, 0.9);
         assert_eq!(params["g/Pb1/uiso"].value, 0.02);
         assert_eq!(params["g/Pb1/uiso"].state, free(Some(0.0), Some(0.05)));
-        let formula = Formula::parse("2 * {g/Pb1/uiso}").unwrap();
         assert_eq!(
             params["g/S1/uiso"].state,
-            State::Tied(formula.linear(1.0, 0.001).unwrap())
+            State::Tied(Formula::parse("2 * {g/Pb1/uiso} + 0.001 to 0.08").unwrap())
         );
         assert_eq!(params["pattern/zero"].state, State::Fixed);
     }
@@ -2611,8 +2612,8 @@ mod tests {
                 "g/*/x and g/Pb* both match g/Pb1/x",
             ),
             (
-                r#""g/a" = { tie = "g/b", min = 1.0 }"#,
-                "g/a: a tied parameter has no refine or bounds",
+                r#""g/a" = { tie = "g/b", refine = true }"#,
+                "g/a: a tied parameter has no refine",
             ),
             (r#""g/a" = { tie = "2 * {g/b" }"#, "cannot read"),
             (r#""g/*/x" = { tie = "g/Pb1/x" }"#, "ties form a cycle"),

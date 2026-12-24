@@ -780,7 +780,13 @@ fn follow(phase: &Phase, list: &mut [Position], mut all: Params) -> Result<Vec<F
                     .collect();
                 continue;
             }
-            State::Tied(_) => {
+            State::Tied(ref formula) => {
+                if formula.limits() != [None; 2] {
+                    return Err(input(format!(
+                        "{}: the search does not keep the limits of a tie",
+                        own.name
+                    )));
+                }
                 for ((name, _), value) in free.iter().zip(&start) {
                     put(&mut all, name, *value);
                 }

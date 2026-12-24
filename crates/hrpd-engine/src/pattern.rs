@@ -1569,7 +1569,8 @@ impl<'a> Model<'a> {
             Some(Slot::UIso(..) | Slot::Occupancy(..)) => {
                 let asked = match params[name].state {
                     State::Free { min, .. } => min.unwrap_or(0.0),
-                    _ => 0.0,
+                    State::Tied(ref formula) => formula.limits()[0].unwrap_or(0.0),
+                    State::Fixed => 0.0,
                 };
                 [asked.min(0.0), f64::INFINITY]
             }

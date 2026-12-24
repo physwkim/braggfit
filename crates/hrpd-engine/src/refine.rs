@@ -763,6 +763,20 @@ fn refine_with(
                 });
             }
             State::Fixed | State::Tied(_) => {
+                let (value, given) = match &param.state {
+                    State::Tied(formula) => (now.params[name].value, formula.limits()),
+                    _ => (param.value, [None; 2]),
+                };
+                let [least, most] = [
+                    given[0].unwrap_or(f64::NEG_INFINITY),
+                    given[1].unwrap_or(f64::INFINITY),
+                ];
+                if !(least..=most).contains(&value) {
+                    let fault = beyond(value, [least, most]);
+                    return Err(EngineError::Unsupported(format!(
+                        "{name} starts at {value}, {fault} of its tie"
+                    )));
+                }
                 // What follows no free one stays where the user put it.
                 let held = slopes.get(name).is_some_and(|slopes| {
                     let mut by = slopes.iter().zip(&below);
@@ -771,7 +785,7 @@ fn refine_with(
                 if !held && stack.may_go_below_zero(name) {
                     low = f64::NEG_INFINITY;
                 }
-                tied_limits.push((name, [low, high]));
+                tied_limits.push((name, [low.max(least), high.min(most)]));
             }
         }
     }

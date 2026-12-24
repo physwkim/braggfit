@@ -167,6 +167,9 @@ impl<'a> Family<'a> {
         for &atom in all.iter().filter(|atom| **atom != first) {
             for (_, _, state) in self.own(self.params, atom) {
                 if let State::Tied(formula) = state {
+                    if formula.limits() != [None; 2] {
+                        return None;
+                    }
                     used.extend(names(&formula));
                 }
             }

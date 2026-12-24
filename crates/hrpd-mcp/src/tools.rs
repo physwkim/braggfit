@@ -458,7 +458,8 @@ struct Change {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     max: Option<f64>,
     /// Ties the parameter to others by a formula, such as "pattern/S_L" or
-    /// "1 - {LaB6/B/occ}": a name that is not a plain word goes in braces.
+    /// "1 - {LaB6/B/occ}": a name that is not a plain word goes in braces. `min` and `max`, or
+    /// words at the end as in "1 - {LaB6/B/occ} from 0 to 1", keep what comes out within limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tie: Option<String>,
     /// Returns a pattern from its own copy to the shared parameter; goes with nothing else.
@@ -1618,11 +1619,17 @@ impl Change {
                 min: self.min,
                 max: self.max,
             })),
-            _ if bounds => Err(format!("{name}: `min` and `max` need `refine`: true")),
-            (Some(false), None) => Ok(Some(State::Fixed)),
             (None, Some(formula)) => Formula::parse(formula)
+                .and_then(|formula| match bounds {
+                    true => formula.within([self.min, self.max]),
+                    false => Ok(formula),
+                })
                 .map(|formula| Some(State::Tied(formula)))
                 .map_err(|error| format!("{name}: {error}")),
+            _ if bounds => Err(format!(
+                "{name}: `min` and `max` need `refine`: true or `tie`"
+            )),
+            (Some(false), None) => Ok(Some(State::Fixed)),
             (None, None) => Ok(None),
         }
     }

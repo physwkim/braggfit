@@ -5785,7 +5785,7 @@ fn parameters_are_listed_and_freed_by_the_steps_of_a_refinement() {
     let base = client
         .set(
             base,
-            json!([{ "group": "cell", "refine": false }, { "name": "g/b", "tie": "g/a" }]),
+            json!([{ "group": "cell", "refine": false }, { "name": "g/b", "tie": "g/a", "max": 9.5 }]),
         )
         .unwrap();
     let free = json!([
@@ -5805,7 +5805,7 @@ fn parameters_are_listed_and_freed_by_the_steps_of_a_refinement() {
     let tied = client
         .call("list_parameters", json!({ "name": "g/b" }))
         .unwrap();
-    assert_eq!(tied["parameters"][0]["tie"], "g/a");
+    assert_eq!(tied["parameters"][0]["tie"], "{g/a} to 9.5");
 }
 
 #[test]
