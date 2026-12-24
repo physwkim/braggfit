@@ -1021,7 +1021,7 @@ For a mixture give more lines and leave more of them over, say `--lines 40 --imp
 the peaks that the first cell explains are taken out of use, and the next cell is looked for in the others.
 
 Then the first three cells (`--compare`, 0 for none) are fitted to the whole pattern without a structure, each with all space
-groups of its lattice. Groups that forbid the same reflections stand in one row, since only the structure tells them apart.
+groups of its lattice, and a cell called P with the centred groups too. Groups that forbid the same reflections stand in one row, since only the structure tells them apart.
 `behind` is the ln of the odds of the best row against this one; below 5 the pattern does not decide, and a `NOTE` says so.
 A wrong cell falls behind because it leaves peaks unexplained or needs reflections where there is nothing.
 `--lebail fit.json` writes a project with a phase of that cell without atoms and its Le Bail fit; `--cell` and `--group`
