@@ -2479,3 +2479,24 @@ fn the_refined_widths_become_the_instrument_under_the_sample() {
     changes(&mut screen, "the standard again", |s| s.click("Undo"));
     assert_eq!((shape(&screen), width(&screen, "Y")), (json!(null), 0.03));
 }
+
+#[test]
+fn it_says_when_the_curves_are_no_longer_those_of_the_fit() {
+    let mut screen = open(&input(&folder("moved")));
+    let text = "of the last fit: the model was changed since";
+    assert!(!screen.sees(text), "nothing was refined");
+    takes(&mut screen, |s| s.click("refine step 3 Scale, bkg"));
+    takes(&mut screen, |s| s.click("Refine"));
+    screen.settle();
+    assert!(!screen.sees(text));
+    takes(&mut screen, |s| s.click("refine step 5 Cell"));
+    screen.settle();
+    assert!(!screen.sees(text), "a tick leaves the curves");
+    screen.click("4 Zero");
+    takes(&mut screen, |s| s.enter("pattern/zero value", "0.05"));
+    screen.settle();
+    assert!(screen.sees(text));
+    takes(&mut screen, |s| s.click("Undo"));
+    screen.settle();
+    assert!(!screen.sees(text));
+}

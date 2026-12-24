@@ -1403,6 +1403,10 @@ impl App {
                 ui.label(format!("· {chi2}"))
                     .on_hover_text(words::CHI2.text(language));
             }
+            if shown.is_some_and(|shown| shown.moved) {
+                let text = "· of the last fit: the model was changed since";
+                ui.label(colored(text, colors.warning));
+            }
         });
         let mut wanted = None;
         if self.problems {
