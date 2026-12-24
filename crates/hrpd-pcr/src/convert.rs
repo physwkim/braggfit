@@ -783,14 +783,19 @@ fn curve(
     if !data.regions.is_empty() {
         writeln!(tables, "excluded = {:?}", data.regions).ok()?;
     }
-    let least = setting.phases.iter().filter_map(|member| {
-        let limit = commands::smallest_spacing(member.phase, setting.number)?;
-        let d = commands::spacing_of_cell(setting, limit)?;
-        Some(format!("{} = {d:?}", member.name))
-    });
-    let least: Vec<String> = least.collect();
-    if !least.is_empty() {
-        writeln!(tables, "smallest_d = {{ {} }}", least.join(", ")).ok()?;
+    for (which, key) in ["smallest_d", "smallest_magnetic_d"].iter().enumerate() {
+        let least = setting.phases.iter().filter_map(|member| {
+            let limit = commands::smallest_spacings(member.phase, setting.number)[which]?;
+            if which == 1 && !is_magnetic(member.phase) {
+                return None;
+            }
+            let d = commands::spacing_of_cell(setting, limit)?;
+            Some(format!("{} = {d:?}", member.name))
+        });
+        let least: Vec<String> = least.collect();
+        if !least.is_empty() {
+            writeln!(tables, "{key} = {{ {} }}", least.join(", ")).ok()?;
+        }
     }
     let control = &setting.pattern.control;
     if control.item.iwg == 1 && data.kept.intensity.iter().any(|y| *y < 0.0) {
@@ -1878,11 +1883,17 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
             log.note(command.line, "command", reason);
             continue;
         }
-        if keyword == "DLIM" && !is_list {
+        if ["DLIM", "MDLIM"].contains(&keyword.as_str()) && !is_list {
+            if keyword == "MDLIM" && !is_magnetic(phase) {
+                reason += " has no effect: the phase has no moments";
+                log.note(command.line, "command", reason);
+            } else if keyword == "MDLIM" && !(is_nuclear(phase) && phase.waves.is_empty()) {
+                reason += " holds for all that the moments scatter, where FullProf cuts it at the \
+                           reflections of the nuclei alone and leaves satellites and purely \
+                           magnetic phases whole";
+                log.note(command.line, "command", reason);
+            }
             continue;
-        }
-        if keyword == "MDLIM" {
-            reason += ", a smallest spacing for the magnetic reflections alone";
         }
         if ["LAYER_A", "LAYER_B", "LAYER_C"].contains(&keyword.as_str()) {
             reason += ", the phase as a single layer; a pattern of the three-dimensional crystal \

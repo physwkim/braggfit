@@ -192,17 +192,22 @@ fn spacings(text: &str) -> Vec<(usize, f64)> {
         .collect()
 }
 
-/// The spacing below which the program lists no reflection of the phase in a pattern, from 1.
+/// The spacing below which the program lists no reflection of the phase in a pattern, from 1, and
+/// that below which its moments scatter nothing.
 ///
 /// By calculations with the program a command counts over the name of the phase, the last of
 /// several over the others, and the name holds `DLIM` inside a word as well, thus `MDLIM`.
-pub fn smallest_spacing(phase: &Phase, pattern: usize) -> Option<f64> {
-    let is_for_all = |command: &&At<String>| !command.item.to_uppercase().starts_with('M');
-    let commands = phase.commands.iter().filter(is_for_all);
-    let texts = std::iter::once(&phase.name.item).chain(commands.map(|command| &command.item));
-    let all = texts.flat_map(|text| spacings(text));
-    let own = all.filter(|(number, d)| *number == pattern && *d > 0.0);
-    own.map(|(_, d)| d).reduce(|_, later| later)
+pub fn smallest_spacings(phase: &Phase, pattern: usize) -> [Option<f64>; 2] {
+    let commands = phase.commands.iter().map(|command| &command.item);
+    let (magnetic, for_all): (Vec<_>, Vec<_>) =
+        commands.partition(|command| command.to_uppercase().starts_with('M'));
+    let last = |texts: Vec<&String>| {
+        let all = texts.into_iter().flat_map(|text| spacings(text));
+        let own = all.filter(|(number, d)| *number == pattern && *d > 0.0);
+        own.map(|(_, d)| d).next_back()
+    };
+    let named = std::iter::once(&phase.name.item).chain(for_all);
+    [last(named.collect()), last(magnetic)]
 }
 
 /// The spacing of the cell down to which the program has reflections with the `limit` of a phase.

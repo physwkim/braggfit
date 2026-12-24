@@ -335,11 +335,9 @@ fn a_smallest_spacing_belongs_to_a_phase_in_a_pattern() {
     let p = project(&named("", "DLIM 1.2"));
     assert_eq!(least(&p), [None, None]);
     assert!(p.notes().contains("\"DLIM 1.2\" has no effect"));
-    let reasons = refusal(&named("", "MDLIM 1 1.2"));
-    assert!(
-        reasons.contains("for the magnetic reflections alone"),
-        "{reasons}"
-    );
+    let p = project(&named("", "MDLIM 1 1.2"));
+    assert_eq!(least(&p), [None, None]);
+    assert!(p.notes().contains("the phase has no moments"));
 }
 
 #[test]

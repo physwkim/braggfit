@@ -63,6 +63,7 @@ fn atom(label: &str, vek: i32, r: [f64; 3], i: [f64; 3], phase: f64) -> String {
 struct Project {
     toml: toml::Table,
     files: Vec<(String, String)>,
+    notes: String,
 }
 
 fn convert(text: &str, table: Option<&str>) -> Result<Project, String> {
@@ -76,7 +77,18 @@ fn convert(text: &str, table: Option<&str>) -> Result<Project, String> {
     Ok(Project {
         toml: conversion.files[0].1.parse().unwrap(),
         files: conversion.files,
+        notes: conversion.notes.iter().map(|n| format!("{n}\n")).collect(),
     })
+}
+
+#[test]
+fn a_command_limits_the_spacing_of_what_the_moments_scatter() {
+    let block = "\nMoments\nCOMMANDS\nMDLIM 1 2.5\nEND COMMANDS\n";
+    let p = project(&with(MOMENTS, &[("\nMoments\n", block)]));
+    let least = &p.toml["data"]["smallest_magnetic_d"];
+    assert_eq!(least["Moments"].as_float(), Some(2.5));
+    assert!(p.toml["data"].get("smallest_d").is_none());
+    assert!(p.notes.contains("purely magnetic phases whole"));
 }
 
 fn project(text: &str) -> Project {
