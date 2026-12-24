@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
-use hrpd_engine::{Calculation, Control, EngineError, Outcome, Params, Status, Step};
+use hrpd_engine::{Calculation, Control, EngineError, Outcome, Params, Status, Step, Watched};
 use hrpd_search::Run;
 
 use crate::azint::{self, Item};
@@ -177,19 +177,17 @@ pub struct JobStatus {
 pub struct Reached {
     pub step: Step,
     method: Method,
+    model: Arc<Watched>,
     /// The snapshot it started from, with the values of this step.
     pub values: Arc<Snapshot>,
 }
 
 impl Reached {
-    /// The patterns there. `None` if intensities are taken from the data: only the fit has them.
-    pub fn calculated(&self) -> Result<Option<Vec<Calculation>>, EngineError> {
+    /// The patterns there.
+    pub fn calculated(&self) -> Result<Vec<Calculation>, EngineError> {
         let experiment = as_fitted(&self.values.experiment, self.method);
-        let mut phases = (experiment.patterns.iter()).flat_map(|own| &own.setup.phases);
-        if phases.any(|phase| phase.lebail) {
-            return Ok(None);
-        }
-        hrpd_engine::calculate_all(&*experiment, &self.values.params).map(Some)
+        let Watched { params, extracted } = &*self.model;
+        hrpd_engine::calculate_extracted(&*experiment, params, extracted)
     }
 }
 
@@ -378,14 +376,14 @@ impl Job {
         self.report(&self.done())
     }
 
-    /// From the next step of its fit on, keeps the parameters for [`Self::watched`].
+    /// From the next step of its fit on, keeps the model for [`Self::watched`].
     pub fn watch(&self) {
         self.control.watch();
     }
 
-    /// The latest step of its fit and the parameters there, see [`Control::watched`].
+    /// The latest step of its fit and the model there, see [`Control::watched`].
     #[must_use]
-    pub fn watched(&self) -> Option<(Step, Arc<Params>)> {
+    pub fn watched(&self) -> Option<(Step, Arc<Watched>)> {
         self.control.watched()
     }
 
@@ -396,14 +394,15 @@ impl Job {
         let Task::Refine(method) = self.task else {
             return None;
         };
-        let (step, params) = self.watched().filter(|_| self.running())?;
+        let (step, model) = self.watched().filter(|_| self.running())?;
         let mut values = Snapshot::clone(&self.snapshot);
-        values.params = Params::clone(&params);
+        values.params = Params::clone(&model.params);
         // Those of the fit before.
         (values.fit, values.report) = (None, None);
         Some(Reached {
             step,
             method,
+            model,
             values: Arc::new(values),
         })
     }

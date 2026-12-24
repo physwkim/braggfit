@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 
 use crate::EngineError;
-use crate::model::{Control, Params, Step};
+use crate::model::{Control, Step, Watched};
 use crate::pattern::Column;
 
 /// Largest distance to the minimum, in standard uncertainties, accepted as converged.
@@ -223,7 +223,7 @@ pub(crate) struct Problem<'a> {
     pub max_iterations: usize,
     pub control: &'a Control,
     /// What the unknowns stand for, for who watches.
-    pub params: &'a dyn Fn(&[f64]) -> Option<Params>,
+    pub model: &'a dyn Fn(&[f64]) -> Option<Watched>,
 }
 
 /// A step taken and how much more the slope of ½χ² changed along it than JᵀJ says:
@@ -590,7 +590,7 @@ impl Problem<'_> {
                 iteration: self.control.total(iterations),
                 chi2: chi2 / freedom,
             };
-            self.control.report(step, || (self.params)(values));
+            self.control.report(step, || (self.model)(values));
         };
         report(iterations, normal.chi2, &values);
         loop {
@@ -1679,7 +1679,7 @@ mod tests {
                 relative: false,
                 max_iterations: 100,
                 control: &Control::default(),
-                params: &|_| None,
+                model: &|_| None,
             };
             let fit = problem
                 .minimize(&unknowns, |x| {
@@ -1746,7 +1746,7 @@ mod tests {
             relative: false,
             max_iterations: 100,
             control: &Control::default(),
-            params: &|_| None,
+            model: &|_| None,
         };
         let unknown = |value, high| Unknown {
             value,
@@ -1828,7 +1828,7 @@ mod tests {
                 relative: false,
                 max_iterations: 100,
                 control: &Control::default(),
-                params: &|_| None,
+                model: &|_| None,
             };
             let unknown = |value| Unknown {
                 value,
@@ -1868,7 +1868,7 @@ mod tests {
             relative: false,
             max_iterations: 200,
             control: &Control::default(),
-            params: &|_| None,
+            model: &|_| None,
         };
         let unknowns = [3.0, -1.2, 1.0].map(|value| Unknown {
             value,
@@ -1903,7 +1903,7 @@ mod tests {
             relative: false,
             max_iterations,
             control: &Control::default(),
-            params: &|_| None,
+            model: &|_| None,
         };
         let unknowns = [3.0, 3.5].map(|value| Unknown {
             value,
@@ -2141,7 +2141,7 @@ mod tests {
                 relative: false,
                 max_iterations: 1,
                 control: &Control::default(),
-                params: &|_| None,
+                model: &|_| None,
             };
             let start = Unknown {
                 value: 1.0,

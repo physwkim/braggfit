@@ -110,7 +110,7 @@ pub use magnetic::{
 };
 pub use model::{
     Control, DEFAULT_U_ISO, Fitted, Fraction, Line, Outcome, Param, Params, Phase, Radiation,
-    Sampling, Setup, Site, State, Status, Step, Texture, Value, Weighting,
+    Sampling, Setup, Site, State, Status, Step, Texture, Value, Watched, Weighting,
 };
 pub use modulated::{
     Crenel, DisplacementWave, Harmonic, Modulated, ModulatedAtom, ModulatedMoment, Period,

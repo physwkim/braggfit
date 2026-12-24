@@ -572,9 +572,7 @@ pub fn picture(project: &Project, asked: &Plot, format: Format) -> Result<Pictur
         (None, Some(_), _) => return Err(FILE_ALONE.into()),
         (Some(id), None, None) if refines(project, id) => {
             let reached = reached(project)?;
-            let curves = curves_at(&reached)?.ok_or(
-                "a running fit that takes intensities from the data shows its curves when it ends",
-            )?;
+            let curves = curves_at(&reached)?;
             let title = format!("job {id}, RUNNING, step {}", reached.step.iteration);
             let params = reached.values.params.clone();
             (reached.values, params, curves, title)

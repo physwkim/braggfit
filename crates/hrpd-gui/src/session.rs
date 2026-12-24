@@ -381,8 +381,6 @@ pub struct Shown {
     pub marks: Vec<(String, Result<Rows, String>)>,
     /// The last refinement; `None` before the first.
     pub judged: Option<Result<Arc<Judged>, String>>,
-    /// The running fit takes intensities from the data, so that its curves are not known.
-    pub waits: bool,
     /// Nothing can be calculated from the structure before the length of an atom is given.
     pub lacks_length: bool,
 }
@@ -882,7 +880,6 @@ fn calculate(project: &Project, shared: &Shared) {
                     marks: Vec::new(),
                     judged: None,
                     lacks_length: false,
-                    waits: false,
                     snapshot: project.snapshot(),
                     values: project.snapshot(),
                 }))
@@ -907,16 +904,10 @@ fn calculate(project: &Project, shared: &Shared) {
 
 /// `base` with the values that a running fit has reached.
 fn at_step(base: &Shown, wanted: Wanted, reached: &Reached) -> Shown {
-    let (curves, waits) = match view::curves_at(reached) {
-        Ok(Some(curves)) => (Ok(curves), false),
-        Ok(None) => (base.curves.clone(), true),
-        Err(reason) => (Err(reason), false),
-    };
     let step = wanted.step.map(|(job, _)| (job, reached.step.iteration));
     Shown {
         wanted: Wanted { step, ..wanted },
-        curves,
-        waits,
+        curves: view::curves_at(reached),
         marks: marks(&reached.values, &reached.values.params),
         values: Arc::clone(&reached.values),
         ..base.clone()
@@ -946,7 +937,6 @@ fn draw(project: &Project, wanted: Wanted) -> Shown {
         overlay,
         judged: Some(Ok(Arc::new(found.judged))),
         lacks_length: false,
-        waits: false,
     };
     if wanted.source == Source::Fit
         && let Some(Ok(found)) = found
@@ -963,7 +953,6 @@ fn draw(project: &Project, wanted: Wanted) -> Shown {
                 marks: Vec::new(),
                 judged: None,
                 lacks_length: false,
-                waits: false,
                 snapshot: project.snapshot(),
                 values: project.snapshot(),
             },
@@ -979,7 +968,6 @@ fn draw(project: &Project, wanted: Wanted) -> Shown {
         curves: view::curves(project, &snapshot),
         overlay,
         lacks_length: lacks_length(&snapshot.experiment),
-        waits: false,
         marks: marks(&snapshot, &snapshot.params),
         judged: found.map(|found| found.map(|found| Arc::new(found.judged))),
         values: Arc::clone(&snapshot),

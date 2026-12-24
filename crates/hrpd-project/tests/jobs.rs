@@ -403,9 +403,9 @@ fn a_watched_job_shows_the_parameters_beside_the_step() {
     job.watch();
     let seen = job.status().files.len();
     let _ = job.wait_beyond(seen + 1);
-    let (step, params) = job.watched().unwrap();
+    let (step, model) = job.watched().unwrap();
     assert!(step.chi2 > 0.0);
-    assert!(params.keys().eq(project.snapshot().params.keys()));
+    assert!(model.params.keys().eq(project.snapshot().params.keys()));
     job.cancel();
     let _ = job.wait();
 }
@@ -415,7 +415,7 @@ fn a_running_refinement_gives_the_model_and_the_pattern_of_its_step() {
     let mut setup = common::setup(200);
     setup.weighting = Some(Weighting::Sqrt);
     setup.background_terms = 800;
-    for (method, drawn) in [(Method::Rietveld, true), (Method::LeBail, false)] {
+    for method in [Method::Rietveld, Method::LeBail] {
         let project = Project::new(setup.clone()).unwrap();
         let start = project.snapshot();
         for name in start.params.keys() {
@@ -444,12 +444,15 @@ fn a_running_refinement_gives_the_model_and_the_pattern_of_its_step() {
         assert_eq!(reached.values.revision, before.revision);
         assert_ne!(reached.values.params, before.params);
         let there = reached.calculated().unwrap();
-        assert_eq!(there.is_some(), drawn);
-        if let Some(there) = there {
-            let setup = &before.experiment.patterns[0].setup;
+        let setup = &before.experiment.patterns[0].setup;
+        if method == Method::Rietveld {
             let own = hrpd_engine::calculate(setup, &reached.values.params).unwrap();
             assert_eq!(there[0].calculated, own.calculated);
         }
+        let points = setup.data.intensity.iter().zip(&there[0].calculated);
+        let chi2: f64 = points.map(|(y, c)| (y - c).powi(2) / y.max(1.0)).sum();
+        let most = reached.step.chi2 * setup.data.intensity.len() as f64;
+        assert!(chi2 > 0.0 && chi2 < 1.000001 * most, "{chi2} {most}");
         job.cancel();
         let _ = job.wait();
         assert!(job.reached().is_none());

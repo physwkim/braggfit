@@ -634,11 +634,10 @@ fn of_calculated(
     members.map(of).collect()
 }
 
-/// The curves at a step of a running refinement; `None` for one that takes intensities from the
-/// data.
-pub fn curves_at(reached: &Reached) -> Result<Option<Vec<Curves>>, String> {
+/// The curves at a step of a running refinement.
+pub fn curves_at(reached: &Reached) -> Result<Vec<Curves>, String> {
     let patterns = reached.calculated().map_err(|error| error.to_string())?;
-    Ok(patterns.map(|patterns| of_calculated(&reached.values.experiment, &patterns)))
+    Ok(of_calculated(&reached.values.experiment, &patterns))
 }
 
 /// Whether job `id` is a refinement that is running.

@@ -1627,10 +1627,7 @@ impl App {
                 }
                 self.overlay(ui, shown);
             } else if let Some((_, iteration)) = shown.wanted.step {
-                let text = match shown.waits {
-                    false => format!("Step {iteration} of the running fit"),
-                    true => format!("Marks at step {iteration}; the curve follows at the end"),
-                };
+                let text = format!("Step {iteration} of the running fit");
                 ui.label(colored(text, colors.muted));
                 self.overlay(ui, shown);
             } else if self.overlay(ui, shown) {

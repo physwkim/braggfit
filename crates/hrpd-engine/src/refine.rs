@@ -8,7 +8,9 @@ use crate::extraction::Tie;
 use crate::fit::{Constraint, End, Hold, Point, Problem, Unknown, nearest};
 use crate::known::resolve;
 use crate::likelihood::{Counts, following};
-use crate::model::{Control, Fitted, Outcome, Param, Params, Setup, State, Status, Texture, Value};
+use crate::model::{
+    Control, Fitted, Outcome, Param, Params, Setup, State, Status, Texture, Value, Watched,
+};
 use crate::pattern::{Areas, Column, Extracted, Intensities, Model, Pair, excess};
 use crate::quantity::Quantities;
 use crate::restraints::Covariance;
@@ -918,6 +920,20 @@ fn refine_with(
             detail: all.background,
         })
     };
+    let watched = |values: &[f64]| -> Result<Watched, EngineError> {
+        let (params, areas) = (at(values)?.params, areas_at(values));
+        let mut first = 0;
+        let extracted = stack.parts.iter().map(|part| {
+            let own = first..first + part.model.extracted_count();
+            first = own.end;
+            let (areas, unknowns) = (&areas[own.clone()], &unknown_of[own]);
+            let held = |i: usize| unknowns[i].is_none();
+            let placed = part.model.placed(&part.local(&params)?, areas, held)?;
+            Ok(placed.into_iter().map(|(_, one)| one).collect())
+        });
+        let extracted = extracted.collect::<Result<_, EngineError>>()?;
+        Ok(Watched { params, extracted })
+    };
     let setups = stack.parts.iter().map(|part| part.setup);
     let problem = Problem {
         observed: &observed,
@@ -925,7 +941,7 @@ fn refine_with(
         relative,
         max_iterations: setups.map(|s| s.max_iterations).max().unwrap_or(0),
         control,
-        params: &|values| Some(at(values).ok()?.params),
+        model: &|values| watched(values).ok(),
     };
     let mut fit = problem.minimize(&unknowns, evaluate)?;
     if stack.parts.iter().any(|part| part.weight != 1.0) && !fit.covariance.is_empty() {
