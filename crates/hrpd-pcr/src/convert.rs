@@ -2469,7 +2469,7 @@ fn structure(
     let npr = peaks::function(setting, member.contribution);
     if contribution.list.is_none() {
         let axis = match (&setting.pattern.flight, &setting.pattern.energy) {
-            (Some(_), _) => Some(Axis::Time),
+            (Some(flight), _) => Some(Axis::Time(value(flight.law.dtt1))),
             (_, Some(_)) => Some(Axis::Energy(energy::law(setting, log)?.strain())),
             _ => {
                 let wavelength = setting.pattern.optics.item.lambda1.get();

@@ -229,6 +229,10 @@ struct Size {
 }
 
 impl Size {
+    fn is_quadratic(&self) -> bool {
+        matches!(self.shape, Shape::Quadratic)
+    }
+
     fn model(&self) -> i32 {
         match &self.shape {
             Shape::Quadratic => 0,
@@ -287,7 +291,7 @@ impl Phase<'_> {
     /// `Str` of the control file, which all patterns of the phase share.
     fn generalised(&self) -> i32 {
         let mut sizes = self.sizes.values();
-        let has_form = sizes.any(|size| matches!(size.shape, Shape::Quadratic));
+        let has_form = sizes.any(Size::is_quadratic);
         match (has_form, self.strains.is_empty()) {
             (false, true) => 0,
             (false, false) => 1,
@@ -781,7 +785,10 @@ impl<'a> Maker<'a> {
             let Some(line) = of_sample(keyword) else {
                 continue;
             };
-            if !matches!(kind, Profile::Thompson { .. } | Profile::Pulse { .. }) {
+            if !matches!(
+                kind,
+                Profile::Thompson { .. } | Profile::Pulse { lorentzian: true }
+            ) {
                 self.note(line, "without effect with this profile");
                 continue;
             }
@@ -812,9 +819,10 @@ impl<'a> Maker<'a> {
                 .insert((place, keyword.to_owned()), own.value);
         }
         if let Some(line) = of_sample("ANISO_SIZE") {
-            if is_timed {
-                self.unsupported(line, "over times of flight it is not converted");
-            } else if !matches!(kind, Profile::Thompson { .. }) {
+            if !matches!(
+                kind,
+                Profile::Thompson { .. } | Profile::Pulse { lorentzian: true }
+            ) {
                 self.note(line, "without effect with this profile");
             } else {
                 let (size, values) = directed(line, &phase.symbol)?;
@@ -830,10 +838,14 @@ impl<'a> Maker<'a> {
             let is_quartic = line.words.first().map(|w| w.to_uppercase());
             if is_quartic.as_deref() != Some("QUARTIC_FORM") {
                 self.unsupported(line, "of these models only Quartic_Form is converted");
-            } else if is_timed {
-                self.unsupported(line, "over times of flight it is not converted");
-            } else if !matches!(kind, Profile::Thompson { .. }) {
+            } else if !matches!(
+                kind,
+                Profile::Thompson { .. } | Profile::Pulse { lorentzian: true }
+            ) {
                 self.note(line, "without effect with this profile");
+            } else if is_timed && phase.sizes.get(&p).is_some_and(Size::is_quadratic) {
+                let reason = "over times of flight not converted beside a size by Quadratic_Form";
+                self.unsupported(line, reason);
             } else {
                 let (strain, values) = quartic(line, &phase.symbol)?;
                 for i in 0..strain.count {
@@ -2117,14 +2129,27 @@ impl Maker<'_> {
             .map_or(Vec::new(), |all| {
                 all.iter().map(|own| (own.line, own.hkl)).collect()
             });
+        let strain_model = self.phases[index].strain_of(p).map_or(0, |own| own.model);
+        let size_model = self.phases[index].sizes.get(&p).map_or(0, Size::model);
+        let is_axial = matches!(size_model, 1 | -1);
         if let Profile::Pulse { .. } = profile {
             let mut scale = Row::default();
             scale.fixed(&[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
-            self.push(line, format!("{} 0", Row::joined(&scale.values)));
+            self.push(
+                line,
+                format!("{} {strain_model}", Row::joined(&scale.values)),
+            );
             self.push(line, Row::joined(&scale.codes));
             let mut widths = self.row(place, &SIGMAS);
             widths.fixed(&[0.0; 3]);
-            self.push(line, format!("{} 0", Row::joined(&widths.values)));
+            if is_axial {
+                widths.values[6] = self.model.value(place, "SIZ1");
+                widths.codes[6] = self.code(place, "SIZ1");
+            }
+            self.push(
+                line,
+                format!("{} {size_model}", Row::joined(&widths.values)),
+            );
             self.push(line, Row::joined(&widths.codes));
             let mut widths = self.row(place, &GAMMAS);
             widths.fixed(&[0.0; 2]);
@@ -2142,9 +2167,6 @@ impl Maker<'_> {
             self.rows(line, &tails);
             self.push(line, "0.0 0.0 0.0 0.0");
         } else {
-            let own_strain = self.phases[index].strain_of(p);
-            let has_form = matches!(self.phases[index].generalised(), -1 | 2);
-            let size = self.phases[index].sizes.get(&p).cloned();
             let mut scale = Row::default();
             let first = match profile {
                 Profile::PseudoVoigt => "ETA0",
@@ -2154,8 +2176,10 @@ impl Maker<'_> {
             scale.fixed(&[1.0]);
             scale.add(self.model.value(place, first), self.code(place, first));
             scale.fixed(&[0.0; 4]);
-            let model = own_strain.map_or(0, |own| own.model);
-            self.push(line, format!("{} {model}", Row::joined(&scale.values)));
+            self.push(
+                line,
+                format!("{} {strain_model}", Row::joined(&scale.values)),
+            );
             self.push(line, Row::joined(&scale.codes));
             let names = match profile {
                 Profile::PseudoVoigt => ["U", "V", "W", "ETAX", "", "", ""],
@@ -2163,12 +2187,14 @@ impl Maker<'_> {
                 _ => ["U", "V", "W", "X", "Y", "G", ""],
             };
             let mut widths = self.row(place, &names);
-            let model = size.as_ref().map_or(0, Size::model);
-            if let 1 | -1 = model {
+            if is_axial {
                 widths.values[6] = self.model.value(place, "SIZ1");
                 widths.codes[6] = self.code(place, "SIZ1");
             }
-            self.push(line, format!("{} {model}", Row::joined(&widths.values)));
+            self.push(
+                line,
+                format!("{} {size_model}", Row::joined(&widths.values)),
+            );
             self.push(line, Row::joined(&widths.codes));
             if profile == Profile::Split {
                 self.rows(
@@ -2198,57 +2224,8 @@ impl Maker<'_> {
             if profile == Profile::Split {
                 self.push(line, "0.0 0.0 0.0 0.0");
             }
-            let coded = |maker: &mut Self, line: usize, name: &str, counts: &[usize]| {
-                let mut next = 1;
-                for count in counts {
-                    let names = (next..next + count).map(|i| format!("{name}{i}"));
-                    let names: Vec<String> = names.collect();
-                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-                    let row = maker.row(place, &names);
-                    maker.rows(line, &row);
-                    next += count;
-                }
-            };
-            match size.as_ref().map(|size| (size.line, &size.shape)) {
-                Some((line, Shape::Platelet(axis) | Shape::Needle(axis))) => {
-                    self.push(line, Row::joined(axis));
-                }
-                Some((line, Shape::Rules(rules))) => {
-                    for (i, rule) in rules.iter().enumerate() {
-                        let size = self.row(place, &[&format!("SIZ{}", i + 1)]);
-                        let rule = Row::joined(rule);
-                        self.push(line, format!("{rule} {}", size.pairs()));
-                    }
-                }
-                Some((line, Shape::Harmonics)) => coded(self, line, "SIZ", &[5]),
-                Some((_, Shape::Quadratic)) | None => {}
-            }
-            if has_form {
-                match size.filter(|size| matches!(size.shape, Shape::Quadratic)) {
-                    Some(size) => coded(self, size.line, "SIZ", &[6]),
-                    None => {
-                        let mut none = Row::default();
-                        none.fixed(&[0.0; 6]);
-                        self.rows(line, &none);
-                    }
-                }
-            }
-            if let Some(Strain {
-                line,
-                count,
-                lorentzian,
-                ..
-            }) = own_strain
-            {
-                let counts: &[usize] = match count {
-                    15 => &[5, 5, 5],
-                    9 => &[5, 4],
-                    _ => &[count],
-                };
-                coded(self, line, "STR", counts);
-                self.push(line, format!("{} 0.0", number(lorentzian)));
-            }
         }
+        self.write_directed(index, p, line);
         for (i, (line, [h, k, l])) in special.into_iter().enumerate() {
             let own = |name: &str| format!("{name}_{}", i + 1);
             let shift = self.row(place, &[&own("SPOS")]);
@@ -2272,6 +2249,64 @@ impl Maker<'_> {
             );
         }
         Ok(())
+    }
+
+    /// The sizes and strains that depend on the direction.
+    fn write_directed(&mut self, index: usize, p: usize, line: usize) {
+        let place = Place::Both(index, p);
+        let own_strain = self.phases[index].strain_of(p);
+        let has_form = matches!(self.phases[index].generalised(), -1 | 2);
+        let size = self.phases[index].sizes.get(&p).cloned();
+        let coded = |maker: &mut Self, line: usize, name: &str, counts: &[usize]| {
+            let mut next = 1;
+            for count in counts {
+                let names = (next..next + count).map(|i| format!("{name}{i}"));
+                let names: Vec<String> = names.collect();
+                let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                let row = maker.row(place, &names);
+                maker.rows(line, &row);
+                next += count;
+            }
+        };
+        match size.as_ref().map(|size| (size.line, &size.shape)) {
+            Some((line, Shape::Platelet(axis) | Shape::Needle(axis))) => {
+                self.push(line, Row::joined(axis));
+            }
+            Some((line, Shape::Rules(rules))) => {
+                for (i, rule) in rules.iter().enumerate() {
+                    let size = self.row(place, &[&format!("SIZ{}", i + 1)]);
+                    let rule = Row::joined(rule);
+                    self.push(line, format!("{rule} {}", size.pairs()));
+                }
+            }
+            Some((line, Shape::Harmonics)) => coded(self, line, "SIZ", &[5]),
+            Some((_, Shape::Quadratic)) | None => {}
+        }
+        if has_form {
+            match size.filter(Size::is_quadratic) {
+                Some(size) => coded(self, size.line, "SIZ", &[6]),
+                None => {
+                    let mut none = Row::default();
+                    none.fixed(&[0.0; 6]);
+                    self.rows(line, &none);
+                }
+            }
+        }
+        if let Some(Strain {
+            line,
+            count,
+            lorentzian,
+            ..
+        }) = own_strain
+        {
+            let counts: &[usize] = match count {
+                15 => &[5, 5, 5],
+                9 => &[5, 4],
+                _ => &[count],
+            };
+            coded(self, line, "STR", counts);
+            self.push(line, format!("{} 0.0", number(lorentzian)));
+        }
     }
 
     /// What the square of the Gaussian width of a reflection gains by `more` degrees.

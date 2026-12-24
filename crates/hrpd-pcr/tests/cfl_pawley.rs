@@ -602,6 +602,36 @@ fn timed(sample: &str) -> String {
 }
 
 #[test]
+fn sizes_and_strains_by_direction_are_taken_over_times() {
+    let of = |sample: &str| {
+        let text = with(&timed(sample), "  Spgr F m -3 m\n", "  Spgr P m m m\n");
+        Project::of(&with(&text, "5.6 5.6 5.6 90 90 90", "5.6 5.8 6.1 90 90 90"))
+    };
+    let both = "Aniso_SIZE Platelet Axis 0 0 1 0.5\n  \
+                Aniso_STRAIN Quartic_Form Lorentz_Fract 0.4 2.0 1.0 1.5 1.0 0.5 0.7";
+    let project = of(both);
+    project.is("Salt/size_plate", 0.5);
+    project.is("Salt/s400", 2.0);
+    project.is("Salt/s004", 1.5);
+    of("Aniso_SIZE Quadratic_Form 0.05 0.03 0.02").is("Salt/size_020", 0.03);
+    let rules = of("Aniso_SIZE Condit_HKL 0 0 1 2 1 0.8 0 0 1 4 2 0.5");
+    rules.is("Salt/size_rule1", 0.8);
+    rules.is("Salt/size_rule2", 0.5);
+
+    let two = "Aniso_SIZE Quadratic_Form 0.05 0.05 0.05\n  Aniso_STRAIN Quartic_Form 2.0 1.0";
+    let told = &rewritten(&timed(two)).unwrap().unsupported;
+    assert_eq!(told.len(), 1, "{told:?}");
+}
+
+#[test]
+fn without_a_lorentzian_part_a_size_over_times_does_nothing() {
+    let text = with(&timed("ISO_SIZE 500"), "Jorgensen_VonDreele", "Jorgensen");
+    let project = Project::of(&with(&text, "  GAMMA 1 4 0\n", ""));
+    project.is("pattern/sigma2", 40.0);
+    project.is("pattern/gamma2", 0.0);
+}
+
+#[test]
 fn a_size_or_strain_over_times_is_a_width_in_microseconds() {
     let of_size = 5000.0 * std::f64::consts::FRAC_2_PI;
     let of_strain = 5000.0 * 1.0e-4 * (2.0 * 2.0_f64.ln()).sqrt();

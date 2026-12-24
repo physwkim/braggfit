@@ -2238,15 +2238,17 @@ fn flight_contribution(
     let (sample, strain_model) = coded_with(lines, "scale", FLIGHT_SAMPLE, "Strain-Model")?;
     let own = FlightProfile::LABELS;
     let (gaussian, size_model) = coded_with(lines, "widths", &own[1..8], "Size-Model")?;
-    let depends = [
-        (phase.str, control.line, "Str"),
-        (strain_model.item, strain_model.line, "Strain-Model"),
-        (size_model.item, size_model.line, "Size-Model"),
-        (sol, control.line, "Sol"),
-    ];
-    if let Some((model, line, item)) = depends.into_iter().find(|(model, ..)| *model != 0) {
-        let reason = format!("{model}: not supported with time of flight");
-        return Err(Issue::new(line, item, reason));
+    if sol != 0 {
+        let reason = format!("{sol}: not supported with time of flight");
+        return Err(Issue::new(control.line, "Sol", reason));
+    }
+    if phase.str == 3 || phase.str == 1 && strain_model.item == 0 {
+        let reason = format!(
+            "{}: the program does not read the strain parameters by the lines of the manual over \
+             times of flight",
+            phase.str
+        );
+        return Err(Issue::new(control.line, "Str", reason));
     }
     let lorentzian = coded(lines, "Lorentzian widths", &own[8..13])?;
     let cell = coded(lines, "cell", Cell::LABELS)?;
@@ -2274,6 +2276,10 @@ fn flight_contribution(
     };
     let poles = poles(lines, nor)?;
     let absorption = pairs(lines, "absorption", &own[19..21])?;
+    let mut anisotropic = Vec::new();
+    size_blocks(lines, size_model, &mut anisotropic)?;
+    strain_blocks(lines, phase.str, strain_model, npr, &mut anisotropic)?;
+    anisotropic.extend(special(lines, control.item.nsp_ref)?);
     let profile = [
         vec![sample[1]],
         gaussian,
@@ -2301,7 +2307,7 @@ fn flight_contribution(
         thermal,
         second: Vec::new(),
         shape_more: Vec::new(),
-        anisotropic: special(lines, control.item.nsp_ref)?,
+        anisotropic,
         list: None,
     })
 }
