@@ -838,7 +838,11 @@ impl Problem<'_> {
             {
                 let far = |&i: &usize| {
                     let moved = (values[i] - began.values[i]).abs();
-                    !unknowns[i].degenerate && moved * (began.curvature[i] / worth).sqrt() > LOST
+                    let esds = |curvature: f64| moved * (curvature / worth).sqrt();
+                    // Only where χ² is flat by now is a calculation needed to know what it cost.
+                    !unknowns[i].degenerate
+                        && esds(began.curvature[i]) > LOST
+                        && esds(diagonal(i)) <= LOST
                 };
                 let mut back = None;
                 for unknown in order.iter().copied().filter(far) {
