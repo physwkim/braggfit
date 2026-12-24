@@ -292,6 +292,8 @@ struct PcrForm {
     temperature: String,
     drop_unsupported: bool,
     open: Questions,
+    /// The first answer has come.
+    known: bool,
     asked: Option<Asked>,
     asking: Option<Receiver<(Vec<Option<PathBuf>>, Questions)>>,
     reason: Option<String>,
@@ -2001,6 +2003,12 @@ impl App {
             return;
         };
         form.ask(ctx);
+        // What the file leaves open changes the height, and a click would miss.
+        if form.asking.is_some() && !form.known {
+            self.pcr = Some(form);
+            return;
+        }
+        form.known = true;
         let mut open = true;
         let mut wanted = None;
         let modal = egui::Modal::new(egui::Id::unique("pcr")).show(ctx, |ui| {
