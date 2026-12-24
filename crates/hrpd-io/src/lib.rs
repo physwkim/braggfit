@@ -43,6 +43,11 @@ pub enum PatternError {
     Content(String),
 }
 
+fn is_cif(line: &str) -> bool {
+    line.get(..5)
+        .is_some_and(|start| start.eq_ignore_ascii_case("data_"))
+}
+
 impl Pattern {
     /// Columns are separated by blanks or commas; lines starting with `#` are comments, as is the
     /// first line `XYDATA` of times of flight. Zeros without an uncertainty at either end lie
@@ -62,6 +67,11 @@ impl Pattern {
             let trimmed = raw.trim();
             if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "XYDATA" {
                 continue;
+            }
+            if two_theta.is_empty() && is_cif(trimmed) {
+                return Err(fail(
+                    "this is a CIF, which is read as a structure and not as data",
+                ));
             }
             let values = trimmed
                 .split([' ', '\t', ','])
@@ -172,6 +182,13 @@ mod tests {
         assert_eq!(pattern.sigma, None);
         let pattern = Pattern::parse("1 2 0.5\n2 3 0.6\n").unwrap();
         assert_eq!(pattern.sigma, Some(vec![0.5, 0.6]));
+    }
+
+    #[test]
+    fn a_cif_is_named_as_one() {
+        let refused = Pattern::parse("# of a database\ndata_NAC\n_cell_length_a 10\n");
+        let reason = refused.unwrap_err().to_string();
+        assert!(reason.starts_with("line 2: this is a CIF"), "{reason}");
     }
 
     #[test]
