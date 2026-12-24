@@ -93,6 +93,7 @@ pub enum Purpose {
         job: u64,
     },
     SearchList,
+    SearchPoints,
     Data {
         pattern: String,
         frame: Option<usize>,
@@ -598,6 +599,10 @@ impl App {
             }
             Purpose::SearchList => {
                 self.search.form.list = Some(path);
+                return;
+            }
+            Purpose::SearchPoints => {
+                self.search.form.points = Some(path);
                 return;
             }
             Purpose::Data {
@@ -2147,6 +2152,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::Intensities { .. } | Purpose::SearchList => {
             ask("Choose the list of intensities", None)
         }
+        Purpose::SearchPoints => ask("Choose the points of the profile", None),
         Purpose::ValenceTable => Question {
             kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
             ..ask("Choose the table of bond valence parameters", None)

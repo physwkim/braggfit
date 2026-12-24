@@ -57,6 +57,7 @@ pub fn search_of(file: &Path, search: Search) -> Search {
     let beside = |list: PathBuf| folder(file).join(list);
     Search {
         intensities: search.intensities.map(beside),
+        points: search.points.map(beside),
         ..search
     }
 }

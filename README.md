@@ -871,6 +871,7 @@ limits = { "A/so4/theta" = [0, 90] }
 options = { runs = 10, seed = 1, cycles = 400 }   # also threads, cooling, temperatures, contact_weight, same_within
 overlap = { within = 0.7, error = 0.03 }      # widths below which reflections count as one; relative error added
 intensities = "list.int"                      # in place of those of the pattern
+# points = "list.spr"                         # the points of a profile as sums over the reflections of that list
 # profile = true                              # compares every point of the pattern; without the two lines above
 [[search.contacts]]
 nearest = { atom = "S", to = ["O1", "O2"], number = 4, distance = 1.47, sigma = 0.05 }
@@ -888,8 +889,10 @@ but without extinction. One of a powder is not taken, and a pattern beside a lis
 
 With several phases or patterns, `phase` and `pattern` name the one meant. The file `intensities` has a title, the
 Fortran format of h, k, l, value and σ, and a line with the wavelength, 0 for |F|² or 1 for |F|, and 0 for a crystal or 2
-for a powder. An input with such a file needs no `[data]`, but then there is nothing to save, fit or plot. A saved project
-has no `[search]`; `--settings FILE` gives its fields.
+for a powder; 1 there means that the values of overlapping reflections are sums of |F|. `points` is the `.spr` file that
+FullProf writes with such a list: every point of the profile as a sum over the reflections of the list. An input with
+such a file needs no `[data]`, but then there is nothing to save, fit or plot. A saved project has no `[search]`;
+`--settings FILE` gives its fields.
 
 Runs that end at the same structure, whatever its origin or hand, are one solution. A solution that several runs find is
 one to believe; if only one run found the best, the exit code is 2. `--save` takes the best over, or `--take N` the N-th,

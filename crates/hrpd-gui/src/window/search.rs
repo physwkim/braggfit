@@ -344,11 +344,31 @@ impl Search {
                     ui.add(egui::Label::new(file.as_ref()).truncate())
                         .on_hover_text(path.display().to_string());
                     if remove.clicked() {
-                        form.list = None;
+                        (form.list, form.points) = (None, None);
                     }
                 }
             }
         });
+        if form.list.is_some() {
+            ui.horizontal(|ui| {
+                caption(ui, colors, "points");
+                if ui.button("Choose a profile…").clicked() {
+                    requests.push(Request::Files(Purpose::SearchPoints));
+                }
+                let Some(path) = &form.points else {
+                    ui.label("none, the values of the list");
+                    return;
+                };
+                let remove = ui.button("×");
+                name(ui.ctx(), remove.id, "Use the values of the list");
+                let file = path.file_name().unwrap_or_default().to_string_lossy();
+                ui.add(egui::Label::new(file.as_ref()).truncate())
+                    .on_hover_text(path.display().to_string());
+                if remove.clicked() {
+                    form.points = None;
+                }
+            });
+        }
         ui.checkbox(&mut form.profile, "compare every point of the pattern")
             .on_hover_text(
                 "In place of the intensities of the fit: slower, but nothing is lost where \

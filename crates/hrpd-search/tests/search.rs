@@ -10,8 +10,8 @@ use hrpd_engine::{
 };
 use hrpd_io::Pattern;
 use hrpd_search::{
-    Contact, Observed, Options, Overlap, Problem, Reflection, Report, SearchError, group,
-    positions, read_intensities, search,
+    Contact, Observed, Options, Overlap, Problem, Reflection, Report, SearchError, Sum, group,
+    positions, read_intensities, read_points, search,
 };
 
 type Values = BTreeMap<String, f64>;
@@ -374,6 +374,7 @@ fn a_molecule_is_found_with_its_torsions() {
             hkl: [1, 0, 0],
             factor: 1.0,
         }],
+        sum: Sum::Intensities,
         value: 1.0,
         sigma: 1.0,
     }];
@@ -772,6 +773,63 @@ fn a_list_of_intensities_is_read() {
     assert_eq!(list[0].reflections[0].factor, 1.0);
     let open = powder.replace("30.00", "-1.00");
     assert!(read_intensities(&open, &phase).is_err());
+
+    let sums = powder.replace("1.5000 0 2", "1.5000 0 1");
+    let list = read_intensities(&sums, &phase).unwrap();
+    assert_eq!((list[1].value, list[1].sum), (30.0, Sum::Amplitudes));
+    assert_eq!(list[1].reflections[0].factor, 1.0);
+}
+
+#[test]
+fn a_list_may_hold_sums_of_amplitudes() {
+    let phase = salt();
+    let places = atoms(&phase);
+    let params = kept_near(positions(&phase, &[]).unwrap(), 1.0e-3);
+    let misfit = |sum| {
+        let mut observed = simulated(&phase, &places, 1.3);
+        for own in &mut observed {
+            let sizes = (own.reflections.iter())
+                .map(|one| one.factor * square(&phase, &places, one.hkl).sqrt());
+            own.value = 0.37 * sizes.sum::<f64>();
+            own.sigma = 0.02 * own.value + 1.0e-3;
+            own.sum = sum;
+        }
+        let problem = problem_of(&phase, &[], &params, Radiation::Neutron, &observed, &[]);
+        let options = Options {
+            runs: 1,
+            cycles: 20,
+            ..Options::default()
+        };
+        run(&problem.unwrap(), &options).runs[0].misfit
+    };
+    let [right, wrong] = [Sum::Amplitudes, Sum::Intensities].map(misfit);
+    assert!(right < 1.0e-3 && wrong > 1.0e-2, "{right} {wrong}");
+}
+
+#[test]
+fn points_of_a_profile_are_sums_over_a_list() {
+    let phase = salt();
+    let list = "made up\n(3i4,2f10.2)\n 1.5000 0 2\n   1   0   0     12.00      0.50\n   \
+                0   1   1     -1.00      0.50\n   1   1   0     30.00      0.60\n";
+    let list = read_intensities(list, &phase).unwrap();
+    let points = "! two of them\n 3 3 0\n! N i first last\n 1 7 1 2 50.0 4.0 48.0 30.0 20.0 19 21\n \
+                  0.5 1.5\n 2 9 3 3 90.0 9.0 80.0 30.0 21.0 21 21\n 2.5\n 3 9 3 4 90 9 80 30\n 1 2\n";
+    let read = read_points(points, &list).unwrap();
+    assert_eq!(read.len(), 2);
+    assert_eq!((read[0].value, read[0].sigma), (20.0, 2.0));
+    let own: Vec<_> = read[0]
+        .reflections
+        .iter()
+        .map(|one| (one.hkl, one.factor))
+        .collect();
+    assert_eq!(own, [([1, 0, 0], 0.5), ([0, 1, 1], 1.5)]);
+    for (from, to) in [
+        (" 50.0 4.0", " 50.0 0.0"),
+        ("0.5 1.5", "0.5 1.5 1"),
+        ("1 7 1 2", "1 7 2 1"),
+    ] {
+        assert!(read_points(&points.replace(from, to), &list).is_err());
+    }
 }
 
 #[test]
