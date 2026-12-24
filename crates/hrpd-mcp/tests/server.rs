@@ -24,7 +24,9 @@ use hrpd_mcp::view::{self, Added, Scattering};
 use hrpd_mcp::{Folders, Http, Opened, Server, Source, magnetic};
 use hrpd_project::beside::{Seen, Target};
 use hrpd_project::peaks::PeakEdit;
-use hrpd_project::{Author, Command, Method, Origin, Project, Reply, Simulation};
+use hrpd_project::{
+    Author, Command, CrystalSimulation, Method, Origin, Project, Reply, Simulation,
+};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -1707,6 +1709,44 @@ fn simulated_data_are_written_and_loaded() {
     let mixed = json!({ "kind": "report", "path": "r.txt", "simulation": { "seed": 1 } });
     let refused = client.call("export", mixed).unwrap_err();
     assert!(refused.contains("`simulation` is for"), "{refused}");
+}
+
+#[test]
+fn the_reflections_of_a_crystal_are_written() {
+    let shared = project(200, 5);
+    let place = Place::new("simulated-crystal", Some(shared.clone()));
+    let client = place.client();
+    let export = |crystal: Value| {
+        let asked = json!({ "kind": "simulated_crystal", "path": "a.hkl", "crystal": crystal });
+        client.call("export", asked)
+    };
+    let told = export(json!({ "from": 5.0, "to": 40.0, "counts": 1.0e4, "seed": 3 })).unwrap();
+    let text = std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap();
+    let asked = CrystalSimulation {
+        phase: None,
+        from: 5.0,
+        to: 40.0,
+        wavelength: None,
+        counts: Some(1.0e4),
+        seed: 3,
+        polarized: None,
+    };
+    let same = hrpd_mcp::simulate::simulated_crystal(&shared, None, None, asked).unwrap();
+    assert_eq!(text, same.text().unwrap());
+    for (crystal, reason) in [
+        (Value::Null, "needs `crystal`"),
+        (
+            json!({ "from": 5.0, "to": 40.0, "flipper": 0.9 }),
+            "need `field`",
+        ),
+        (
+            json!({ "from": 5.0, "to": 40.0, "field": [0, 0, 1], "orientation": [[1, 0, 0], [0, 1, 0], [0, 0, 1]] }),
+            "not both",
+        ),
+    ] {
+        let refused = export(crystal).unwrap_err();
+        assert!(refused.contains(reason), "{refused}");
+    }
 }
 
 /// The data are the calculated pattern of the parameters set here, so that every reflection is
@@ -5245,6 +5285,14 @@ fn every_command_has_a_tool() {
             "simulate",
             "export",
             json!({ "kind": "simulated", "path": "made.xye", "pattern": "first" }),
+        ),
+        (
+            "simulate_crystal",
+            "export",
+            json!({
+                "kind": "simulated_crystal", "path": "made.hkl", "pattern": "first",
+                "crystal": { "from": 5.0, "to": 30.0, "counts": 1.0e4 },
+            }),
         ),
         (
             "contrast",

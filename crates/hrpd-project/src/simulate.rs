@@ -11,7 +11,7 @@ use crate::{ProjectError, Snapshot};
 
 const MOST_POINTS: f64 = 1.0e6;
 /// Above it lnΓ no longer tells one count from the next.
-const MOST_COUNTS: f64 = 1.0e12;
+pub(crate) const MOST_COUNTS: f64 = 1.0e12;
 
 /// Points at equal distances, in the unit of the axis.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -136,7 +136,7 @@ pub(crate) fn simulated(
 
 /// By products of uniform deviates (Knuth), or from a mean of 10 by transformed rejection: PTRS
 /// of Hörmann, Insurance: Math. Econ. 12 (1993) 39.
-fn poisson(mean: f64, random: &mut Random) -> f64 {
+pub(crate) fn poisson(mean: f64, random: &mut Random) -> f64 {
     if mean < 10.0 {
         let limit = (-mean).exp();
         let mut product = random.unit();

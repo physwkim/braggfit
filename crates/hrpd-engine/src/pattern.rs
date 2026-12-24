@@ -3,6 +3,7 @@
 mod contrast;
 mod density;
 mod extracted;
+mod generated;
 mod integrated;
 mod listed;
 mod polarized;
@@ -14,6 +15,7 @@ pub use density::{
 };
 pub use extracted::{Amplitudes, Extracted, amplitudes, esd_of_sum};
 pub(crate) use extracted::{Areas, Pair};
+pub use generated::{Generated, Generation, Spot, generate};
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};

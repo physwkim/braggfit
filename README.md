@@ -705,6 +705,15 @@ of the same model gives χ² near 1; where under one count is expected σ is tha
 gives the same data. `--from`, `--to` and `--step` set the points, and `[data]` may then be left out. Over MCP it is
 `export` of `simulated`, in the window Tools ▸ Simulated data; both open an input without `[data]` or start one from CIF
 files alone, to simulate from given steps.
+`hrpd simulate-crystal model.toml --out made.hkl --from 5 --to 60` writes every reflection that a single crystal of a phase
+has between two angles, equivalents and satellites each for itself, as a list for `[data.intensities]` with
+`format = "columns"`; the values are F² of the cell, at a scale of 1, with extinction. `--wavelength` takes another than
+the pattern's, and `--phase` chooses among several. With `--counts 10000` for the strongest the values have Poisson noise
+and σ, else σ is 0, which needs `weighting = "unit"`.
+`--field 0,0,1` with `--polarization` and `--flipper` writes flipping ratios of the main reflections instead, for a field along a, b, c, and
+`--orientation` with the nine numbers of UB, by rows and in Å⁻¹ without 2π, takes the field along the vertical third axis;
+with `--counts` the ratios of fewer than 10 expected counts are left out. Setting angles are not written. Over MCP it is
+`export` of `simulated_crystal`, in the window the second part of Tools ▸ Simulated data.
 `hrpd anomalous-difference joint.h5 --pattern edge --reference far --out difference.txt` says what resonant scattering changes
 in a pattern near an absorption edge, from a joint fit with a second X-ray pattern away from it. `without_resonance` is the
 pattern with the f′ and f″ that the model has in the second, and both the data and the model less it are written. The

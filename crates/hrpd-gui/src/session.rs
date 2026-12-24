@@ -18,7 +18,7 @@ use hrpd_mcp::density::{AskedSection, Cut, Drawn, density};
 use hrpd_mcp::drawing::{Look, drawing};
 use hrpd_mcp::plot::{Format, Plot, picture};
 use hrpd_mcp::reflections::{file_text, reflections};
-use hrpd_mcp::simulate::simulated;
+use hrpd_mcp::simulate::{simulated, simulated_crystal};
 use hrpd_mcp::structure::Painter;
 use hrpd_mcp::view::{self, Judged};
 use hrpd_mcp::{Created, Folders, Http, Opened, Reader, Server, Source as From};
@@ -30,8 +30,8 @@ use hrpd_project::instrument::Given;
 use hrpd_project::notes::lacks_length;
 use hrpd_project::steps::{Steps, steps};
 use hrpd_project::{
-    Author, Caller, Command, Compare, End, Index, Job, JobStatus, Kind, Method, Project,
-    ProjectError, Reply, Search, Sequence, Simulation, Snapshot, azint, guarded, index,
+    Author, Caller, Command, Compare, CrystalSimulation, End, Index, Job, JobStatus, Kind, Method,
+    Project, ProjectError, Reply, Search, Sequence, Simulation, Snapshot, azint, guarded, index,
 };
 use serde_json::Value;
 
@@ -154,6 +154,11 @@ pub enum Export {
     Simulated {
         pattern: String,
         simulation: Simulation,
+    },
+    /// The reflections of a crystal, as a list to load.
+    SimulatedCrystal {
+        pattern: String,
+        simulation: CrystalSimulation,
     },
     /// What resonant scattering changes against the pattern `reference`.
     AnomalousDifference {
@@ -1291,6 +1296,11 @@ impl Worker {
             } => {
                 simulated(&self.project, None, Some(pattern), *simulation).map(|found| found.text())
             }
+            Export::SimulatedCrystal {
+                pattern,
+                simulation,
+            } => simulated_crystal(&self.project, None, Some(pattern), simulation.clone())
+                .and_then(|found| found.text()),
             Export::AnomalousDifference { pattern, reference } => {
                 contrast(&self.project, None, pattern, reference).map(|found| found.text())
             }

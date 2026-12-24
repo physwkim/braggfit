@@ -15,8 +15,9 @@ use hrpd_project::groups::{self, Group, group};
 use hrpd_project::instrument::{Choice, Given, Second};
 use hrpd_project::units::NOTE;
 use hrpd_project::{
-    Author, Caller, Command, Frames, Method, Project, ProjectError, RWP_FACTOR, Reply, Sequence,
-    Simulation, Snapshot, Start, Steps, XAxis, azint, forms, guarded,
+    Author, Caller, Command, CrystalSimulation, FieldAt, Frames, Method, Polarized, Project,
+    ProjectError, RWP_FACTOR, Reply, Sequence, Simulation, Snapshot, Start, Steps, XAxis, azint,
+    forms, guarded,
 };
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
@@ -44,7 +45,7 @@ use crate::polyhedra;
 use crate::reflections;
 use crate::restraints;
 use crate::search::{self, Search};
-use crate::simulate::simulated;
+use crate::simulate::{simulated, simulated_crystal};
 use crate::structure::{self, Along, Sight};
 use crate::valence;
 use crate::view::{
@@ -1144,9 +1145,9 @@ struct Export {
     /// For anomalous_difference, which needs it and `pattern`: the pattern to compare with, of the
     /// same phases at a wavelength away from the absorption edge.
     reference: Option<String>,
-    /// For cif, density and drawing, not needed when there is only one, and for reflections, all if left out.
+    /// For cif, density, simulated_crystal and drawing, not needed when there is only one, and for reflections, all if left out.
     phase: Option<String>,
-    /// For cif, xye, curves, simulated, peaks, reflections and density; not needed when there is only one.
+    /// For cif, xye, curves, simulated, simulated_crystal, peaks, reflections and density; not needed when there is only one.
     pattern: Option<String>,
     /// For plot: what is in the picture, as for the tool plot; all of the pattern if left out.
     plot: Option<Plot>,
@@ -1162,6 +1163,8 @@ struct Export {
     drawing: Option<AskedDrawing>,
     /// For simulated; with the seed 1 and the points of the data if left out.
     simulation: Option<AskedSimulation>,
+    /// For simulated_crystal, which needs it. `phase` may be left out when there is only one.
+    crystal: Option<AskedCrystal>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
@@ -1220,6 +1223,57 @@ struct AskedSimulation {
     steps: Option<AskedSteps>,
 }
 
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedCrystal {
+    /// 2θ in degrees, as `to`; there are the reflections between them, all equivalents apart.
+    from: f64,
+    to: f64,
+    /// Å; that of the pattern if left out.
+    wavelength: Option<f64>,
+    /// Expected of the strongest reflection, for the noise of counting; without them the values are
+    /// the calculated ones and have no standard uncertainty.
+    counts: Option<f64>,
+    /// The same seed gives the same noise; 1 if left out.
+    seed: Option<u64>,
+    /// For neutrons and a magnetic phase: flipping ratios of the main reflections in place of F², with the field in
+    /// components along a, b, c. Either this or `orientation`.
+    field: Option<[f64; 3]>,
+    /// The same with the field along the vertical, the third axis of the diffractometer: the matrix
+    /// UB, by rows, that turns h, k, l into Å⁻¹ without 2π.
+    orientation: Option<[[f64; 3]; 3]>,
+    /// Of the beam, with `field` or `orientation`; 1 if left out.
+    polarization: Option<f64>,
+    /// Efficiency of the flipper, with `field` or `orientation`; 1 if left out.
+    flipper: Option<f64>,
+}
+
+impl AskedCrystal {
+    fn read(self, phase: Option<String>) -> Result<CrystalSimulation, String> {
+        let field = match (self.field, self.orientation) {
+            (Some(_), Some(_)) => return Err("give `field` or `orientation`, not both".into()),
+            (Some(field), None) => Some(FieldAt::Along(field)),
+            (None, own) => own.map(FieldAt::Orientation),
+        };
+        if field.is_none() && (self.polarization.is_some() || self.flipper.is_some()) {
+            return Err("`polarization` and `flipper` need `field` or `orientation`".into());
+        }
+        Ok(CrystalSimulation {
+            phase,
+            from: self.from,
+            to: self.to,
+            wavelength: self.wavelength,
+            counts: self.counts,
+            seed: self.seed.unwrap_or(1),
+            polarized: field.map(|field| Polarized {
+                field,
+                polarization: self.polarization.unwrap_or(1.0),
+                flipper: self.flipper.unwrap_or(1.0),
+            }),
+        })
+    }
+}
+
 /// In the unit of the axis of the pattern.
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1256,6 +1310,10 @@ enum Kind {
     /// The calculated pattern with the noise of counting (Poisson), as data for load_data: a
     /// refinement of them shows what such a measurement could tell.
     Simulated,
+    /// Every reflection of a single crystal of one phase between two angles, satellites included:
+    /// F² or flipping ratios as a list that a pattern of integrated intensities reads (format
+    /// columns), with the noise of counting if asked.
+    SimulatedCrystal,
     /// Of a joint fit of X-ray patterns near an absorption edge and away from it, what the
     /// resonance changes in `pattern`: against the same model with the f′ and f″ of `reference`,
     /// and against the data of `reference` at the same 1/d, freed of background and
@@ -1722,6 +1780,11 @@ impl Server {
         if asked.simulation.is_some() && asked.kind != Kind::Simulated {
             return Err("`simulation` is for the kind simulated".into());
         }
+        if asked.crystal.is_some() != (asked.kind == Kind::SimulatedCrystal) {
+            return Err(
+                "the kind simulated_crystal needs `crystal`, and no other kind takes it".into(),
+            );
+        }
         if asked.reference.is_some() != (asked.kind == Kind::AnomalousDifference) {
             return Err(
                 "the kind anomalous_difference needs `reference`, and no other kind takes it"
@@ -1825,6 +1888,11 @@ impl Server {
                 };
                 let simulation = asked.simulation.map_or(usual, AskedSimulation::read);
                 simulated(&project, asked.revision, pattern, simulation)?.text()
+            }
+            Kind::SimulatedCrystal => {
+                let crystal = asked.crystal.clone().expect("checked above");
+                let simulation = crystal.read(asked.phase.clone())?;
+                simulated_crystal(&project, asked.revision, pattern, simulation)?.text()?
             }
             Kind::AnomalousDifference => {
                 let pattern = pattern.ok_or("say in `pattern` which one is near the edge")?;
@@ -3186,7 +3254,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Write a CIF, the data (xye), the calculated curves, simulated data with the noise of counting, the anomalous difference of two patterns, the list of peaks, the plot (PNG or SVG), a text report or the whole project to a file in the project folder or the export folder."
+        description = "Write a CIF, the data (xye), the calculated curves, simulated data with the noise of counting, the reflections of a simulated crystal, the anomalous difference of two patterns, the list of peaks, the plot (PNG or SVG), a text report or the whole project to a file in the project folder or the export folder."
     )]
     async fn export(
         &self,

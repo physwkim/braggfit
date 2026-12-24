@@ -2091,6 +2091,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             "Write simulated data",
             new(&format!("-{pattern}-simulated.xye")),
         ),
+        Purpose::Export(Export::SimulatedCrystal { pattern, .. }) => ask(
+            "Write simulated reflections",
+            new(&format!("-{pattern}-simulated.hkl")),
+        ),
         Purpose::Export(Export::AnomalousDifference { pattern, reference }) => ask(
             "Export the anomalous difference",
             new(&format!("-{pattern}-against-{reference}.txt")),

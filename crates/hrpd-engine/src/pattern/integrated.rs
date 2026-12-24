@@ -496,7 +496,7 @@ impl Model<'_> {
     }
 }
 
-fn satellite(wave: usize, order: i32) -> Satellite {
+pub(super) fn satellite(wave: usize, order: i32) -> Satellite {
     Satellite {
         hkl: [0; 3],
         wave,

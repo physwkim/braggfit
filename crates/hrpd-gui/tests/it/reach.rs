@@ -552,6 +552,25 @@ fn every_command_has_a_widget() {
     let text = std::fs::read_to_string(&made).unwrap();
     assert!(text.starts_with(title), "{}", text.lines().next().unwrap());
     reached.insert("simulate".into());
+    let made = folder.join("simulated.hkl");
+    screen.pick(&made);
+    for (field, text) in [
+        ("lowest 2θ", "5"),
+        ("highest 2θ", "30"),
+        ("strongest counts", "10000"),
+    ] {
+        screen.typed(&format!("{field} of the simulation"), text);
+    }
+    screen.reach("Write reflections for first…");
+    screen.click("Write reflections for first…");
+    screen.until("simulated crystal", |s| s.sees("simulated.hkl"));
+    let text = std::fs::read_to_string(&made).unwrap();
+    assert!(
+        text.starts_with("# simulated F² of a crystal of first, 2θ from 5° to 30°, seed 1"),
+        "{}",
+        text.lines().next().unwrap()
+    );
+    reached.insert("simulate_crystal".into());
     screen.click("Result");
     loads(&mut screen, "Add from CIF…", &cif);
     screen.click("pattern");

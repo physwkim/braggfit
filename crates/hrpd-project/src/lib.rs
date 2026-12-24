@@ -13,6 +13,7 @@ pub mod compare;
 mod container;
 pub mod control;
 pub mod create;
+mod crystal;
 mod cut;
 mod file;
 pub mod forms;
@@ -64,6 +65,7 @@ use peaks::{Listed, PeakEdit};
 pub use azint::Frames;
 pub use cell::AddCell;
 pub use compare::Compare;
+pub use crystal::{CrystalSimulation, FieldAt, Polarized};
 pub use file::{VERSION, is_project};
 pub use guard::{Panicked, guarded};
 pub use index::Index;
@@ -605,6 +607,12 @@ pub enum Command {
         pattern: String,
         simulation: Simulation,
     },
+    /// Every reflection of a crystal of one phase, as a diffractometer would measure them.
+    SimulateCrystal {
+        revision: Option<u64>,
+        pattern: String,
+        simulation: CrystalSimulation,
+    },
     /// The reflections of the current snapshot, or of an earlier one, with what the data say of
     /// each.
     Reflections {
@@ -715,6 +723,10 @@ pub enum Reply {
     Simulated {
         snapshot: Arc<Snapshot>,
         data: Pattern,
+    },
+    SimulatedCrystal {
+        snapshot: Arc<Snapshot>,
+        list: Intensities,
     },
     Reflections {
         snapshot: Arc<Snapshot>,
@@ -1223,6 +1235,15 @@ impl Project {
                 let snapshot = self.owned().at(revision)?;
                 let data = simulate::simulated(&snapshot, &pattern, &simulation)?;
                 Ok(Reply::Simulated { snapshot, data })
+            }
+            Command::SimulateCrystal {
+                revision,
+                pattern,
+                simulation,
+            } => {
+                let snapshot = self.owned().at(revision)?;
+                let list = crystal::simulated(&snapshot, &pattern, &simulation)?;
+                Ok(Reply::SimulatedCrystal { snapshot, list })
             }
             Command::Reflections { revision } => {
                 let snapshot = self.owned().at(revision)?;

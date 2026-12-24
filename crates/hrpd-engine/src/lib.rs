@@ -116,6 +116,7 @@ pub use pattern::{
 };
 pub use pattern::{Amplitudes, Extracted, amplitudes, esd_of_sum};
 pub use pattern::{Contrast, Difference, contrast};
+pub use pattern::{Generated, Generation, Spot, generate};
 pub use plate::{Pitschke, Plate, Roughness};
 pub use refine::{
     Calculation, calculate, calculate_all, calculate_extracted, explain, initial_parameters,
