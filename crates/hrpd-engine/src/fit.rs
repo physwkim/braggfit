@@ -8,6 +8,9 @@ use crate::pattern::Column;
 
 /// Largest distance to the minimum, in standard uncertainties, accepted as converged.
 const DISTANCE: f64 = 1.0e-3;
+/// The same where no step lowers χ² any more: an esd is written with two digits, a value to no less
+/// than a twentieth of it.
+const BLURRED: f64 = 0.05;
 /// Pivot of the normalized normal matrix below which a parameter is not determined; the
 /// pivot is 1 - R², R being its multiple correlation with the parameters before it.
 const PIVOT: f64 = 1.0e-10;
@@ -640,8 +643,7 @@ impl Problem<'_> {
                           beside: Beside<T>,
                           loose: Vec<Loose>| {
                 // A fit that stops on the way has not come to all that holds at its minimum.
-                let there =
-                    |far: f64| end == End::Converged || far.abs() <= 10.0 * DISTANCE * unit.sqrt();
+                let there = |far: f64| end == End::Converged || far.abs() <= BLURRED * unit.sqrt();
                 let mut held: Vec<(usize, Hold)> = Vec::new();
                 if let Some(minimum) = newton {
                     for row in minimum.binding.iter().map(|&k| &quadratic.rows[k]) {
@@ -913,6 +915,11 @@ impl Problem<'_> {
             let (minimum, step, predicted) = match next {
                 Ok(next) => next,
                 Err(end) => {
+                    // χ² is not smooth enough to tell more: a line narrower than the points.
+                    let end = match end {
+                        End::Stalled(far) if far <= BLURRED => End::Converged,
+                        end => end,
+                    };
                     let covariance = match (&end, newton) {
                         (End::Converged, Some(minimum)) => quadratic.covariance(minimum, &scale),
                         _ => Vec::new(),

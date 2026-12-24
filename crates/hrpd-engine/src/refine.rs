@@ -1198,15 +1198,9 @@ fn refine_with(
         End::Converged => Status::Converged,
         End::Cancelled => Status::Cancelled,
         End::Iterations => Status::NotConverged("max_iterations".into()),
-        End::Stalled(distance) => {
-            let distance = match distance < 0.01 {
-                true => "less than 0.01".to_owned(),
-                false => format!("{distance:.2}"),
-            };
-            Status::NotConverged(format!(
-                "no step lowers χ², predicted minimum {distance} esd away"
-            ))
-        }
+        End::Stalled(distance) => Status::NotConverged(format!(
+            "no step lowers χ², predicted minimum {distance:.2} esd away"
+        )),
         End::Undetermined(ref group) => {
             let names = named_of(group).join(", ");
             Status::NotConverged(format!("not determined by the data: {names}"))
