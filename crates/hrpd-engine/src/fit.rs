@@ -137,6 +137,7 @@ pub(crate) struct Loose {
 }
 
 /// A point that the fit has passed.
+#[derive(Clone)]
 struct Passed {
     iteration: usize,
     chi2: f64,
@@ -582,6 +583,7 @@ impl Problem<'_> {
         let mut shorter = false;
         let mut loose: Vec<Loose> = Vec::new();
         let mut passed: VecDeque<Passed> = VecDeque::new();
+        let mut began: Option<Passed> = None;
         // χ² where the stationary unknowns were last tried beside their values.
         let mut tried = f64::INFINITY;
         let mut normal = self.normal(&point);
@@ -601,12 +603,14 @@ impl Problem<'_> {
                 .back()
                 .is_none_or(|last| last.iteration != iterations)
             {
-                passed.push_back(Passed {
+                let here = Passed {
                     iteration: iterations,
                     chi2: normal.chi2,
                     values: values.clone(),
                     curvature: (0..n).map(diagonal).collect(),
-                });
+                };
+                began.get_or_insert_with(|| here.clone());
+                passed.push_back(here);
                 if passed.len() > CREEPING + 1 {
                     passed.pop_front();
                 }
@@ -816,6 +820,42 @@ impl Problem<'_> {
                     values.clone_from(&first.values);
                     point = evaluate(&values)?;
                     loose.extend(alone.into_iter().map(|(_, own)| own));
+                    (bends, refused) = Default::default();
+                    damping = Damping::first();
+                    shorter = false;
+                    passed.clear();
+                    iterations += 1;
+                    normal = self.normal(&point);
+                    report(iterations, normal.chi2, &values);
+                    continue;
+                }
+            }
+            if matches!(next, Err(End::Converged))
+                && iterations < self.max_iterations
+                && let Some(began) = &began
+            {
+                let far = |&i: &usize| {
+                    let moved = (values[i] - began.values[i]).abs();
+                    !unknowns[i].degenerate && moved * (began.curvature[i] / worth).sqrt() > LOST
+                };
+                let mut back = None;
+                for unknown in order.iter().copied().filter(far) {
+                    let mut trial = values.clone();
+                    trial[unknown] = began.values[unknown];
+                    if constraints.iter().all(|k| k.slack(&trial) >= 0.0)
+                        && let Ok(there) = evaluate(&trial)
+                        && self.chi2(&there.y) - normal.chi2 < worth
+                    {
+                        back = Some((unknown, trial, there));
+                        break;
+                    }
+                }
+                if let Some((unknown, trial, there)) = back {
+                    (values, point) = (trial, there);
+                    loose.push(Loose {
+                        unknown,
+                        apart_from: Vec::new(),
+                    });
                     (bends, refused) = Default::default();
                     damping = Damping::first();
                     shorter = false;
@@ -1962,6 +2002,55 @@ mod tests {
         let fit = sum_and_difference(1.0e-4, f64::INFINITY, 100);
         assert_eq!((fit.end, fit.loose), (End::Converged, Vec::new()));
         assert!((fit.values[0] - 5000.0).abs() < 1.0);
+    }
+
+    /// A line that fades as its width grows without end: with `height` below one uncertainty the
+    /// data do not say that it is there or not.
+    #[test]
+    fn an_unknown_that_went_far_for_nothing_goes_back_to_its_start() {
+        let fit = |height: f64| {
+            let problem = Problem {
+                observed: &[0.0, 1.0],
+                sigma: &[1.0; 2],
+                relative: false,
+                max_iterations: 50,
+                control: &Control::default(),
+                model: &|_| None,
+            };
+            let unknowns = [2.0, 0.0].map(|value| Unknown {
+                value,
+                limits: [f64::NEG_INFINITY, f64::INFINITY],
+                degenerate: false,
+            });
+            let fit = problem.minimize(&unknowns, |x| {
+                let line = height * (2.0 - x[0]).exp();
+                Ok(Point {
+                    y: vec![line, x[1]],
+                    columns: vec![
+                        Column {
+                            start: 0,
+                            values: vec![-line, 0.0],
+                        },
+                        Column {
+                            start: 0,
+                            values: vec![0.0, 1.0],
+                        },
+                    ],
+                    detail: (),
+                    constraints: Vec::new(),
+                    idle: Vec::new(),
+                })
+            });
+            fit.unwrap()
+        };
+        let held = fit(0.9);
+        assert_eq!(held.end, End::Converged);
+        assert_eq!(held.loose.len(), 1);
+        assert_eq!((held.loose[0].unknown, held.values[0]), (0, 2.0));
+        assert!((held.values[1] - 1.0).abs() < 1.0e-3);
+        let told = fit(3.0);
+        assert_eq!((told.end, told.loose), (End::Converged, Vec::new()));
+        assert!(told.values[0] > 8.0);
     }
 
     #[test]
