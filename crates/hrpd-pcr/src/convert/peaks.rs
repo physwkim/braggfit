@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 use super::links::{Links, Unit};
 use super::{Log, Member, Setting, VARIANCE, flight, is_active, is_shared, nonnegative};
-use crate::model::{Contribution, Param};
+use crate::model::{Coded, Contribution, Param};
 
 /// `Npr` of the Thompson-Cox-Hastings function, the only one with Lorentzian widths of its own.
 const TCH: i32 = 7;
@@ -14,6 +14,8 @@ const PEARSON_VII: i32 = 6;
 const SPLIT: i32 = 11;
 const TRIPLE: i32 = 4;
 const NUMERICAL: i32 = 8;
+/// A pseudo-Voigt function with the axial divergence laid over it.
+const CONVOLUTED: i32 = 12;
 /// The program takes an S_L or D_L below this as none.
 const ZERO: f64 = 2.0e-4;
 
@@ -29,9 +31,23 @@ pub fn function(setting: &Setting, contribution: &Contribution) -> i32 {
     }
 }
 
-fn is_axial(contribution: &Contribution) -> bool {
+/// S_L and D_L, from where the function of the phase has them.
+fn divergence(setting: &Setting, contribution: &Contribution) -> Option<[Param; 2]> {
     let shape = contribution.shape;
-    value(shape.s_l) > 0.0 || value(shape.d_l) > 0.0
+    let pair = match function(setting, contribution) {
+        TCH => [shape.s_l, shape.d_l],
+        // The program reads D_L here and does not use it.
+        CONVOLUTED => {
+            let source = *contribution.shape_more.first()?;
+            [source, source.at(Coded::default())]
+        }
+        _ => return None,
+    };
+    pair.iter().any(|p| value(*p) > 0.0).then_some(pair)
+}
+
+fn is_axial(setting: &Setting, contribution: &Contribution) -> bool {
+    divergence(setting, contribution).is_some()
 }
 
 fn has_asymmetry(contribution: &Contribution) -> bool {
@@ -43,20 +59,27 @@ fn has_asymmetry(contribution: &Contribution) -> bool {
 /// The `axial` of the pattern, which acts on the phases without a shape of their own.
 pub fn axial(setting: &Setting, toml: &mut String, links: &mut Links, log: &mut Log) {
     let members = setting.phases.iter().map(|m| m.contribution);
-    let all: Vec<&Contribution> = members
-        .filter(|c| function(setting, c) == TCH && is_axial(c))
+    let all: Vec<(&Contribution, [Param; 2])> = members
+        .filter_map(|c| Some((c, divergence(setting, c)?)))
         .collect();
-    let Some(shape) = all.first().map(|c| c.shape) else {
+    let Some(&(first, pair)) = all.first() else {
         return;
     };
-    let pair = [shape.s_l, shape.d_l];
-    let same = |a: Param, b: Param| a.item == b.item;
-    if let Some(other) =
-        (all.iter()).find(|c| !same(c.shape.s_l, pair[0]) || !same(c.shape.d_l, pair[1]))
-    {
+    if let Some((_, [other, _])) = all.iter().find(|(_, own)| *own != pair) {
         let reason = "differ between phases in value or codeword; a project has one pair, that of \
                       the first";
-        log.drop(other.shape.s_l.line, "S_L D_L", reason);
+        log.drop(other.line, "S_L D_L", reason);
+    }
+    let number = function(setting, first);
+    let form = |c: &Contribution| (function(setting, c), c.sample.shape1, c.widths.x);
+    let is_alike = |c: &Contribution| match number {
+        CONVOLUTED => form(c) == form(first),
+        _ => function(setting, c) == number,
+    };
+    if let Some((other, _)) = all.iter().find(|(c, _)| !is_alike(c)) {
+        let reason = "the phases with S_L and D_L differ in Npr or in Shape1 and X of Npr 12; a \
+                      project has one shape for them, that of the first";
+        log.drop(other.sample.shape1.line, "Shape1", reason);
     }
     let [s, h] = pair;
     // With one of the two at zero the program weights the heights as a triangle, which is what
@@ -90,20 +113,40 @@ pub fn axial(setting: &Setting, toml: &mut String, links: &mut Links, log: &mut 
             links.refine(name, param, one, log);
         }
     }
+    if number == CONVOLUTED {
+        if setting.pattern.control.item.res != 0 {
+            let reason = "with a resolution file the program lays no divergence over Npr 12";
+            log.drop(s.line, "SHP1", reason);
+        }
+        if let Some(unused) = first.shape_more.get(1).filter(|p| is_active(**p)) {
+            log.note(
+                unused.line,
+                "SHP2",
+                "not used, as the program does not with Npr 12",
+            );
+        }
+        share(first, "pattern", links, log);
+    }
     let given = |c: &Contribution| {
         let shape = c.shape;
         [shape.asy1, shape.asy2, shape.asy3, shape.asy4].map(|p| p.item)
     };
-    if let Some(other) = all.iter().find(|c| given(c) != given(all[0])) {
+    if let Some((other, _)) = all.iter().find(|(c, _)| given(c) != given(first)) {
         let reason = "differ in value or codeword between phases with S_L and D_L, which have one \
                       shape in a project, that of the first";
         log.drop(other.shape.asy1.line, "Asy1 to Asy4", reason);
     }
-    if has_asymmetry(all[0]) {
-        asymmetry(all[0], "pattern", links, log);
-        let keys = asymmetry_keys(setting);
-        writeln!(toml, "shape = {{ name = \"thompson_cox_hastings\"{keys} }}")
-            .expect("a String takes all");
+    let mut keys = String::new();
+    if has_asymmetry(first) {
+        asymmetry(first, "pattern", links, log);
+        keys = asymmetry_keys(setting);
+    }
+    if number == CONVOLUTED || !keys.is_empty() {
+        let name = match number {
+            CONVOLUTED => "pseudo_voigt",
+            _ => "thompson_cox_hastings",
+        };
+        writeln!(toml, "shape = {{ name = \"{name}\"{keys} }}").expect("a String takes all");
     }
     let reason = "the program integrates this asymmetry coarsely, which moves narrow peaks at low \
                   angles by up to 0.01° and those above 100° by up to 0.07°; refine the zero and \
@@ -113,6 +156,19 @@ pub fn axial(setting: &Setting, toml: &mut String, links: &mut Links, log: &mut 
     let reason =
         format!("the program has asymmetric peaks only below {limit}°, a project everywhere");
     log.note(setting.pattern.optics.line, "AsyLim", reason);
+}
+
+/// The Lorentzian share of `owner`, η = `eta` + `eta_slope`·2θ.
+fn share(contribution: &Contribution, owner: &str, links: &mut Links, log: &mut Log) {
+    let terms = [
+        ("eta", contribution.sample.shape1),
+        ("eta_slope", contribution.widths.x),
+    ];
+    for (label, param) in terms {
+        let name = format!("{owner}/{label}");
+        links.set(&name, value(param));
+        links.refine(name, param, Unit::scale(1.0), log);
+    }
 }
 
 fn asymmetry_keys(setting: &Setting) -> String {
@@ -136,6 +192,9 @@ pub fn shape(
     } = member;
     let (widths, sample) = (contribution.widths, contribution.sample);
     let number = function(setting, contribution);
+    if is_axial(setting, contribution) {
+        return None;
+    }
     let one = Unit::scale(1.0);
     let mut free = |label: &str, param: Param, unit: Unit, log: &mut Log| {
         let name = format!("{name}/{label}");
@@ -147,9 +206,8 @@ pub fn shape(
         1 => "lorentzian".into(),
         2 => "modified_lorentzian".into(),
         3 => "intermediate_lorentzian".into(),
-        PSEUDO_VOIGT => {
-            free("eta", sample.shape1, one, log);
-            free("eta_slope", widths.x, one, log);
+        PSEUDO_VOIGT | CONVOLUTED => {
+            share(contribution, name, links, log);
             "pseudo_voigt".into()
         }
         PEARSON_VII => {
@@ -211,12 +269,9 @@ pub fn shape(
         }
     };
     text = format!("name = \"{text}\"");
-    if number != PSEUDO_VOIGT && number != PEARSON_VII && is_active(sample.shape1) {
+    if ![PSEUDO_VOIGT, CONVOLUTED, PEARSON_VII].contains(&number) && is_active(sample.shape1) {
         let reason = format!("has no effect with Npr = {number} and is left out");
         log.note(sample.shape1.line, "Shape1", reason);
-    }
-    if number == TCH && is_axial(contribution) {
-        return None;
     }
     if has_asymmetry(contribution) {
         asymmetry(contribution, name, links, log);
@@ -224,7 +279,7 @@ pub fn shape(
         return Some(format!("{{ {text} }}"));
     }
     let others = setting.phases.iter().map(|m| m.contribution);
-    let is_plain = number == TCH && !others.into_iter().any(is_axial);
+    let is_plain = number == TCH && !others.into_iter().any(|c| is_axial(setting, c));
     (!is_plain).then(|| format!("{{ {text} }}"))
 }
 
@@ -408,7 +463,7 @@ fn beyond(
         1 => Some(bell(1.0, limit)),
         2 => Some(bell(2.0, limit)),
         3 => Some(bell(1.5, limit)),
-        PSEUDO_VOIGT => Some(largest(&|x| mixed(eta + value(widths.x) * x))),
+        PSEUDO_VOIGT | CONVOLUTED => Some(largest(&|x| mixed(eta + value(widths.x) * x))),
         TCH if setting.pattern.control.item.res == 0
             && contribution.broadening_blocks().next().is_none() =>
         {

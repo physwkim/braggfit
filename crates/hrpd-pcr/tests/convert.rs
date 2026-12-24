@@ -1648,6 +1648,39 @@ fn axial_divergence_of_the_source_alone() {
     assert_eq!(p.tie("pattern/H_L"), ("pattern/S_L", 1.0));
 }
 
+#[test]
+fn a_pseudo_voigt_function_takes_the_divergence_of_the_source() {
+    let own = |sources: [&str; 2]| {
+        let mut sources = sources.into_iter();
+        let text = shaped("12");
+        let lines: Vec<&str> = text.lines().collect();
+        let mut made = String::new();
+        for (i, line) in lines.iter().enumerate() {
+            made += &format!("{line}\n");
+            if i > 0 && lines[i - 1].ends_with("0.02000  0.03000") {
+                made += &format!("  {}  0.02 0.0\n", sources.next().unwrap());
+            }
+        }
+        made
+    };
+    let p = dropping(&own(["0.03 911.0"; 2]));
+    assert_eq!(
+        p.toml["instrument"]["shape"]["name"].as_str(),
+        Some("pseudo_voigt")
+    );
+    near(p.value("pattern/S_L"), 0.015);
+    near(p.value("pattern/H_L"), 0.015);
+    assert!(p.is_free("pattern/S_L"));
+    near(p.value("pattern/eta_slope"), 0.05);
+    assert!(p.notes().contains("SHP2: not used"));
+    // The second phase has its own share, which the shape of the pattern has not.
+    assert!(p.notes().contains("differ in Npr or in Shape1 and X"));
+
+    let p = project(&own(["0.03 0.0", "0.0 0.0"]));
+    assert_eq!(shape(&p, 1)["name"].as_str(), Some("pseudo_voigt"));
+    assert!(p.has("Hexagonal/eta"));
+}
+
 /// The fixture with another function for both phases.
 fn shaped(function: &str) -> String {
     let text = with(
