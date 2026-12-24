@@ -6,14 +6,15 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     EngineError, Experiment, ExtraSize, Formula, HklShift, Image, IntensityList, Magnetic, Moments,
-    Param, Params, Phase, Quantity, SizeShape, State, TermSpec, identity_first, parse_operation,
-    read_filled, space_group,
+    Param, Params, Phase, Quantity, Setup, State, StrainLaw, TermSpec, identity_first,
+    parse_operation, read_filled, space_group,
 };
 use hrpd_magnetic::{Fourth, Operation};
 use serde::{Deserialize, Serialize};
 
 use crate::{Snapshot, renew, specs, structures};
 
+mod direction;
 mod matrix;
 
 use matrix::{
@@ -160,6 +161,17 @@ impl Turn {
         }
         let turned = product(&self.direct, &product(&full, &transposed(&self.direct)));
         PAIRS.map(|(i, j)| turned[i][j] / (new[i] * new[j]))
+    }
+
+    /// Coefficients of h², k², l², kl, hl, hk.
+    fn form(&self, own: [f64; 6]) -> [f64; 6] {
+        let mut full = [[0.0; 3]; 3];
+        for (value, (i, j)) in own.into_iter().zip(PAIRS) {
+            full[i][j] += 0.5 * value;
+            full[j][i] += 0.5 * value;
+        }
+        let turned = product(&self.direct, &product(&full, &transposed(&self.direct)));
+        PAIRS.map(|(i, j)| clean(turned[i][j] * if i == j { 1.0 } else { 2.0 }))
     }
 
     /// Components along unit vectors parallel to the axes.
@@ -471,25 +483,16 @@ fn term(turn: &Turn, spec: TermSpec, index: usize) -> Result<TermSpec, EngineErr
             for own in shifts {
                 match own {
                     HklShift::Cosine(v) | HklShift::Sine(v) => *v = along(*v)?,
-                    HklShift::Rule(_) | HklShift::Form(_) => {
-                        return refuse("shifts by a rule or a form of h, k, l cannot be turned");
-                    }
+                    HklShift::Rule(own) => *own = direction::rule(turn, own)?,
+                    HklShift::Form(_) => {}
                 }
             }
         }
-        TermSpec::Size {
-            phase,
-            shape,
-            extra,
-            ..
-        } if *phase == index => {
-            if *shape != SizeShape::Harmonics(0) {
-                return refuse("a size that depends on the direction cannot be turned");
-            }
+        TermSpec::Size { phase, extra, .. } if *phase == index => {
             for own in extra {
                 match own {
                     ExtraSize::Platelet(v) | ExtraSize::Needle(v) => *v = along(*v)?,
-                    ExtraSize::Rule(_) => return refuse("a size by a rule cannot be turned"),
+                    ExtraSize::Rule(own) => *own = direction::rule(turn, own)?,
                 }
             }
         }
@@ -510,15 +513,19 @@ fn term(turn: &Turn, spec: TermSpec, index: usize) -> Result<TermSpec, EngineErr
         TermSpec::Turbostratic { phase, .. } if *phase == index => {
             return refuse("layers without order cannot be turned: take the term away first");
         }
-        TermSpec::Harmonics { phase, .. } if *phase == index => {
-            return refuse("a texture of harmonics cannot be turned: take the term away first");
+        TermSpec::CorrelatedStrain {
+            phase, components, ..
+        } if *phase == index => {
+            for own in components {
+                own.form = turn.form(own.form);
+            }
         }
-        TermSpec::Strain { phase, .. }
-        | TermSpec::CorrelatedStrain { phase, .. }
-        | TermSpec::DirectedStrain { phase, .. }
-            if *phase == index =>
-        {
-            return refuse("strain by direction cannot be turned: take the term away first");
+        TermSpec::DirectedStrain { phase, parts, .. } if *phase == index => {
+            for own in parts {
+                if let StrainLaw::Stretch(v) | StrainLaw::Cosine(v) = &mut own.law {
+                    *v = along(*v)?;
+                }
+            }
         }
         _ => {}
     }
@@ -536,11 +543,14 @@ enum Part {
     Spherical(String, usize),
     Wave(usize),
     Scale,
+    /// By the place of the term.
+    Term(usize),
 }
 
 impl Part {
-    fn names(&self) -> &'static [&'static str] {
-        match self {
+    /// As in the parameters of one pattern alone.
+    fn names(&self, phase: &str, setup: &Setup) -> Vec<String> {
+        let last: &[&str] = match self {
             Self::Cell => &CELL,
             Self::Place(_) => &PLACE,
             Self::Tensor(_) => &TENSOR,
@@ -548,13 +558,24 @@ impl Part {
             Self::Spherical(..) => &SPHERICAL,
             Self::Wave(_) => &WAVE,
             Self::Scale => &["scale"],
-        }
+            Self::Term(at) => {
+                let own = setup.terms[*at]
+                    .parameters()
+                    .into_iter()
+                    .map(|own| own.name);
+                let is_own = |name: &String| {
+                    let last = name.strip_prefix(phase)?.strip_prefix('/')?;
+                    Some(direction::is_component(last))
+                };
+                return own.filter(|name| is_own(name) == Some(true)).collect();
+            }
+        };
+        last.iter().map(|last| self.name(phase, last)).collect()
     }
 
-    /// As in the parameters of one pattern alone.
     fn name(&self, phase: &str, last: &str) -> String {
         match self {
-            Self::Cell | Self::Scale => format!("{phase}/{last}"),
+            Self::Cell | Self::Scale | Self::Term(_) => format!("{phase}/{last}"),
             Self::Place(atom) | Self::Tensor(atom) => {
                 format!("{phase}/{}/{last}", atom.replace('/', "_"))
             }
@@ -565,8 +586,9 @@ impl Part {
         }
     }
 
-    fn all(phase: &Phase) -> Vec<Self> {
+    fn all(phase: &Phase, setup: &Setup) -> Vec<Self> {
         let mut all = vec![Self::Cell, Self::Scale];
+        all.extend((0..setup.terms.len()).map(Self::Term));
         for site in phase.sites() {
             all.push(Self::Place(site.label.clone()));
             all.push(Self::Tensor(site.label));
@@ -603,7 +625,7 @@ impl Part {
                 Some([own.real, own.imaginary].concat())
             }
             Self::Wave(wave) => Some(phase.magnetic.as_ref()?.waves.get(*wave)?.to_vec()),
-            Self::Spherical(..) | Self::Scale => None,
+            Self::Spherical(..) | Self::Scale | Self::Term(_) => None,
         }
     }
 
@@ -643,7 +665,7 @@ impl Part {
                     angle(2),
                 ]
             }),
-            Self::Spherical(..) | Self::Scale => None,
+            Self::Spherical(..) | Self::Scale | Self::Term(_) => None,
         }
     }
 }
@@ -677,6 +699,19 @@ struct Block {
     linear: Option<Linear>,
 }
 
+impl Block {
+    fn set(&mut self, linear: Option<Linear>, params: &Params) {
+        if let Some(Linear { forward, .. }) = &linear {
+            let of = |row: &Vec<f64>| {
+                let values = self.old.iter().map(|name| params[name].value);
+                row.iter().zip(values).map(|(by, v)| by * v).sum()
+            };
+            self.values = forward.iter().map(of).collect();
+        }
+        self.linear = linear;
+    }
+}
+
 struct Linear {
     forward: Vec<Vec<f64>>,
     back: Vec<Vec<f64>>,
@@ -689,6 +724,12 @@ fn tidy(v: f64) -> f64 {
 }
 
 fn inverted(matrix: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
+    let mut own = inverse_of(matrix)?;
+    own.iter_mut().flatten().for_each(|v| *v = tidy(*v));
+    Some(own)
+}
+
+fn inverse_of(matrix: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
     let n = matrix.len();
     let unit = |i: usize| (0..n).map(move |j| f64::from(u8::from(i == j)));
     let mut rows: Vec<Vec<f64>> = (matrix.iter().enumerate())
@@ -703,11 +744,7 @@ fn inverted(matrix: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
         rows.swap(column, best);
         eliminate(&mut rows, column, column);
     }
-    Some(
-        rows.into_iter()
-            .map(|row| row[n..].iter().map(|v| tidy(*v)).collect())
-            .collect(),
-    )
+    Some(rows.into_iter().map(|row| row[n..].to_vec()).collect())
 }
 
 /// Leaves 1 at `row`, `column` and 0 in the other rows.
@@ -1058,28 +1095,34 @@ fn blocks(
         let own = own.expect("it has a turn");
         let before = alone(&current.experiment, at)?;
         let after = alone(&next.experiment, at)?;
-        for part in Part::all(own) {
-            let local = |params: &Params| -> Vec<usize> {
-                let names = part.names().iter().enumerate();
-                let has = |last: &str| params.contains_key(&part.name(phase, last));
-                names
-                    .filter(|(_, last)| has(last))
-                    .map(|(i, _)| i)
-                    .collect()
+        let turned = &next.experiment.patterns[at].setup;
+        for part in Part::all(own, &member.setup) {
+            let local = |setup: &Setup, params: &Params| -> (Vec<usize>, Vec<String>) {
+                let names = part.names(phase, setup).into_iter().enumerate();
+                names.filter(|(_, name)| params.contains_key(name)).unzip()
             };
-            let (from, to) = (local(&before), local(&after));
-            let name = |i: usize| part.name(phase, part.names()[i]);
-            let own_name = |i: usize| format!("{}/{}", member.name, name(i));
-            let own: Vec<bool> = (from.iter())
-                .map(|&i| current.params.contains_key(&own_name(i)))
+            let (from, old) = local(&member.setup, &before);
+            let (to, new) = local(turned, &after);
+            let own_name = |name: &String| format!("{}/{name}", member.name);
+            let own: Vec<bool> = (old.iter())
+                .map(|name| current.params.contains_key(&own_name(name)))
                 .collect();
+            let linear = match part {
+                Part::Term(term) => {
+                    let index = member.setup.phases.iter().position(|own| own.name == phase);
+                    let index = index.expect("it has a turn");
+                    let [old, new] = [&member.setup, turned].map(|setup| &*setup.terms[term]);
+                    direction::turned(&turns[&at], index, old, new)?
+                }
+                _ => None,
+            };
             if from.is_empty() && to.is_empty() {
                 continue;
             }
             if from.len() != to.len() {
                 return refuse(format!(
                     "{} has {} free numbers on the old axes and {} on the new ones",
-                    part.name(phase, part.names()[0]),
+                    old.first().or(new.first()).map_or("", String::as_str),
                     from.len(),
                     to.len()
                 ));
@@ -1088,17 +1131,17 @@ fn blocks(
                 return refuse(format!(
                     "{} has some of {} for itself and shares the others: share all or none first",
                     member.name,
-                    from.iter().map(|&i| name(i)).collect::<Vec<_>>().join(", ")
+                    old.join(", ")
                 ));
             }
-            let global = |i: &usize| match own.contains(&true) {
-                true => own_name(*i),
-                false => name(*i),
+            let global = |name: &String| match own.contains(&true) {
+                true => own_name(name),
+                false => name.clone(),
             };
-            let block = Block {
-                old: from.iter().map(global).collect(),
-                new: to.iter().map(global).collect(),
-                values: to.iter().map(|&i| after[&name(i)].value).collect(),
+            let mut block = Block {
+                old: old.iter().map(global).collect(),
+                new: new.iter().map(global).collect(),
+                values: new.iter().map(|name| after[name].value).collect(),
                 part,
                 linear: None,
             };
@@ -1112,6 +1155,7 @@ fn blocks(
             {
                 return refuse(format!("there is no parameter {lost}"));
             }
+            block.set(linear, &current.params);
             let places = [from, to].concat();
             all.push((at, places, block));
         }
@@ -1144,7 +1188,7 @@ fn measure(
         let mut moved = start.clone();
         for (_, places, block) in all.iter() {
             if let Some(name) = block.old.get(k)
-                && block.part != Part::Scale
+                && !matches!(block.part, Part::Scale | Part::Term(_))
             {
                 let param = moved.params.get_mut(name).expect("a parameter");
                 param.value += block.part.step(places[k]);
@@ -1169,7 +1213,8 @@ fn measure(
             }
         }
     }
-    for ((at, _, block), columns) in all.iter_mut().zip(columns) {
+    let measured = all.iter_mut().zip(columns);
+    for ((at, _, block), columns) in measured.filter(|((_, _, own), _)| own.linear.is_none()) {
         let count = block.old.len();
         let columns = match block.part {
             Part::Scale => {

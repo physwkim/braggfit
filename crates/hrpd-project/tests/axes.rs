@@ -3,8 +3,9 @@
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Experiment, FourierMoment, Line, Magnetic, MagneticAtom, MagneticFormFactor, Member, Moments,
-    Phase, RadialTerm, Radiation, Sampling, Setup, State,
+    DirectedPart, Experiment, ExtraSize, FourierMoment, HklRule, HklShift, Line, Magnetic,
+    MagneticAtom, MagneticFormFactor, Member, Moments, Phase, RadialTerm, Radiation, Sampling,
+    Setup, SizeShape, State, StrainComponent, StrainLaw, TermSpec, TextureAxis,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{ChangeAxes, Command, Project, Reply, Snapshot};
@@ -559,4 +560,162 @@ fn what_cannot_go_along_is_refused() {
         state(&own, name, FREE);
     }
     change(&own, TO_C, [0.0; 3]);
+}
+
+fn with_terms(cif: &str, terms: Vec<TermSpec>) -> Project {
+    let project = xray(cif);
+    let pattern = now(&project).experiment.patterns[0].name.clone();
+    project
+        .execute(Command::SetTerms { pattern, terms })
+        .unwrap();
+    project
+}
+
+fn components(project: &Project, start: &str) -> Vec<String> {
+    let own = now(project);
+    let names = own.params.keys().filter(|name| name.starts_with(start));
+    names.cloned().collect()
+}
+
+/// There and back, by which every parameter has its value again.
+#[track_caller]
+fn returned(project: &Project, axes: [[f64; 3]; 3]) {
+    let before = now(project);
+    change(project, axes, [0.0; 3]);
+    change(project, back(axes), [0.0; 3]);
+    let after = now(project);
+    assert_eq!(before.params.len(), after.params.len());
+    for (name, own) in &before.params {
+        let again = after.params[name].value;
+        let near = 1.0e-8 * own.value.abs().max(1.0);
+        assert!((again - own.value).abs() < near, "{name}: {again}");
+    }
+}
+
+#[test]
+fn strain_by_direction_goes_along() {
+    let strain = TermSpec::Strain {
+        phase: 0,
+        strain: 0.002,
+        mixing: 0.3,
+    };
+    let project = with_terms(MONOCLINIC, vec![strain]);
+    for (name, by) in [("g/s400", 1.7), ("g/s301", 0.4), ("g/s022", 1.3)] {
+        let own = value(&project, name);
+        set(&project, name, own * by + 0.01);
+    }
+    let alike = patterns(&project);
+    for name in components(&project, "g/s4") {
+        state(&project, &name, FREE);
+    }
+    returned(&project, TO_C);
+    set(&project, "g/s400", 9.0 * value(&project, "g/s400"));
+    assert!(off(&alike, &patterns(&project)) > 1.0e-3);
+}
+
+#[test]
+fn a_tie_among_strains_goes_along() {
+    let strain = TermSpec::Strain {
+        phase: 0,
+        strain: 0.002,
+        mixing: 0.0,
+    };
+    let project = with_terms(MONOCLINIC, vec![strain]);
+    let all = components(&project, "g/s");
+    let quartic = |name: &&String| name[3..].bytes().all(|own| own.is_ascii_digit());
+    for name in all.iter().filter(quartic) {
+        state(&project, name, FREE);
+    }
+    state(&project, "g/s004", tied("2 * {g/s400}"));
+    set(&project, "g/s040", 3.0);
+    change(&project, TO_C, [0.0; 3]);
+    let count = |project: &Project| {
+        let own = now(project);
+        let ties = own.params.values();
+        ties.filter(|own| matches!(own.state, State::Tied(_)))
+            .count()
+    };
+    assert_eq!(count(&project), 1);
+    change(&project, back(TO_C), [0.0; 3]);
+    let [a, c] = ["g/s400", "g/s004"].map(|name| value(&project, name));
+    assert!((c - 2.0 * a).abs() < 1.0e-9, "{a} {c}");
+}
+
+#[test]
+fn a_size_and_a_texture_by_direction_go_along() {
+    let rule = |n| HklRule::new(n, 2, 1).unwrap();
+    for shape in [SizeShape::Quadratic, SizeShape::Harmonics(4)] {
+        let size = TermSpec::Size {
+            phase: 0,
+            diameter: 400.0,
+            mixing: 0.8,
+            shape,
+            extra: vec![
+                ExtraSize::Needle([1, 0, 1]),
+                ExtraSize::Rule(rule([1, 0, 1])),
+            ],
+        };
+        let texture = TermSpec::Harmonics {
+            phase: 0,
+            order: 4,
+            axis: TextureAxis::Spindle,
+        };
+        let shifts = TermSpec::HklShifts {
+            phase: 0,
+            shifts: vec![HklShift::Form(2), HklShift::Rule(rule([0, 1, 1]))],
+        };
+        let project = with_terms(MONOCLINIC, vec![size, texture, shifts]);
+        let sizes = match shape {
+            SizeShape::Quadratic => ["g/size_200", "g/size_101"],
+            SizeShape::Harmonics(_) => ["g/size_0_0", "g/size_2_2+"],
+        };
+        for (name, by) in sizes.into_iter().zip([1.3, 0.2]) {
+            set(&project, name, value(&project, name) + by);
+        }
+        for (name, own) in [
+            ("g/size_needle", 0.7),
+            ("g/size_rule1", 0.9),
+            ("g/texture_2_2-", 0.2),
+            ("g/texture_4_4+", -0.1),
+            ("g/shift_101", 0.03),
+            ("g/shift_rule1", 0.05),
+        ] {
+            set(&project, name, own);
+        }
+        returned(&project, TO_C);
+        change(&project, TO_C, [0.0; 3]);
+        assert_ne!(value(&project, "g/size_rule1"), 0.0);
+    }
+}
+
+#[test]
+fn a_strain_by_a_law_goes_where_the_law_is_the_same() {
+    let by = |law| TermSpec::DirectedStrain {
+        phase: 0,
+        parts: vec![DirectedPart { law, start: 0.004 }],
+        mixing: 0.5,
+    };
+    let component = StrainComponent {
+        form: [1.0, 0.0, 0.3, 0.0, 0.2, 0.0],
+        start: 0.002,
+    };
+    let correlated = TermSpec::CorrelatedStrain {
+        phase: 0,
+        components: vec![component],
+        mixing: 0.5,
+    };
+    for spec in [
+        by(StrainLaw::Uniform),
+        by(StrainLaw::Stretch([1, 0, 2])),
+        correlated,
+    ] {
+        change(&with_terms(MONOCLINIC, vec![spec]), TO_C, [0.0; 3]);
+    }
+    let turned = [[0.0, 0.0, 1.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]];
+    let opposite = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]];
+    let along_c = with_terms(MONOCLINIC, vec![by(StrainLaw::L4)]);
+    change(&along_c, opposite, [0.0; 3]);
+    refused(&along_c, turned, "a law of h, k, l");
+    let along_b = with_terms(MONOCLINIC, vec![by(StrainLaw::H2k2K2l2)]);
+    change(&along_b, turned, [0.0; 3]);
 }

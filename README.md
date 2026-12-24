@@ -1098,10 +1098,10 @@ atoms, and Move the phase takes one of the project to the new axes as it is.
 
 `hrpd axes project.json phase "1 0 1; 0 1 0; -1 0 0" --save new.json` is that move: new axes in the old ones by rows, any vectors of the
 lattice that are right-handed, and `--origin "0 0 0.25"` in the old axes. Atoms, displacements, moments with their waves, symmetry,
-special positions, ties, limits, restraints and texture go along in every pattern, and the calculated pattern is compared: if it
+special positions, ties, limits, restraints, texture, and strain, size and shifts by direction go along in every pattern, and the calculated pattern is compared: if it
 moves by more than a millionth of its highest point, nothing is changed. A phase by Le Bail has no such check. No symmetry is added.
-Limits that have no meaning on the new axes are dropped with a note. Modulated phases, faults, rigid bodies, spherical harmonics and
-strain or size by direction are refused by name. Over MCP this is `change_axes`.
+Limits that have no meaning on the new axes are dropped with a note. Modulated phases, faults, rigid bodies and
+a strain whose law of h, k, l is another one there are refused by name. Over MCP this is `change_axes`.
 
 In the window, Tools, Trial cell moves a cell by hand: a phase's own or one with a space group that you type. There is a slider for each
 constant that the space group leaves free, and the last row under the curves shows where the reflections go. With a list of peaks it
