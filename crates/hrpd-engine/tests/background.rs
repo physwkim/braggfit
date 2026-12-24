@@ -140,10 +140,11 @@ fn the_filter_takes_a_hump_that_a_polynomial_cannot() {
     // The filter already holds what the first two polynomials could add.
     params.get_mut("pattern/background/0").unwrap().state = FREE;
     let outcome = rietveld(&setup, &params, &Control::default()).unwrap();
-    let Status::NotConverged(reason) = outcome.status else {
-        panic!("{:?}", outcome.status);
-    };
-    assert!(reason.contains("pattern/background/0"), "{reason}");
+    assert_eq!(outcome.status, Status::Converged);
+    let held = format!("{:?}", outcome.warnings);
+    assert!(held.contains("pattern/background/0 is held at"), "{held}");
+    let scale = outcome.params["g/scale"].value;
+    assert!((scale / with - 1.0).abs() < 1.0e-6, "{scale} {with}");
 }
 
 #[test]
