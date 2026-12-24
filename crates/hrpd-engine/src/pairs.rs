@@ -4,6 +4,9 @@
 
 use std::f64::consts::PI;
 
+#[path = "pairs/edge.rs"]
+mod edge;
+
 /// Half width of a peak in σ, beyond which it is left out.
 const REACH: f64 = 6.5;
 /// Points within a σ of the narrowest peak, and within half a wave of Qmax.
@@ -13,7 +16,7 @@ const SHARED: f64 = 0.1;
 /// Least width of a peak (Å).
 const LEAST: f64 = 0.01;
 /// Beyond the last distance the curve fades to 0 over this many waves of Qmax, as its end would
-/// otherwise ripple back through the cut-off.
+/// otherwise ripple back through the cut-off. [`edge`] adds what this takes from it.
 const FADE: f64 = 40.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,8 +64,8 @@ pub struct Terms {
     pub qbroad: f64,
     /// G(r) falls as exp(-(r qdamp)²/2), with qdamp in Å⁻¹.
     pub qdamp: f64,
-    /// Å⁻¹. `None` is no cut-off. Without qdamp a reflection within about 0.2 Å⁻¹ of it is cut
-    /// in part, for some 0.5 % of the curve.
+    /// Å⁻¹. `None` is no cut-off. Without qdamp a reflection within about 0.006 Å⁻¹ of it is
+    /// cut in part.
     pub qmax: Option<f64>,
     /// Of spherical particles (Å).
     pub diameter: Option<f64>,
@@ -494,20 +497,26 @@ pub fn calculate(
             [1.0 - 1.5 * x + 0.5 * x * x * x, by]
         })
     };
+    let faded = |r: f64| {
+        if fade == 0.0 || r <= flat {
+            1.0
+        } else {
+            smooth((end - r) / (end - flat))
+        }
+    };
+    // With its slopes by qdamp and the diameter.
+    let envelope = |r: f64, part: f64| -> [f64; 3] {
+        let damped = part * (-0.5 * (r * terms.qdamp).powi(2)).exp();
+        let [value, by] = sphere(r);
+        let value = damped * value;
+        [value, -r * r * terms.qdamp * value, damped * by]
+    };
     let envelopes: Vec<[f64; 3]> = (0..points)
-        .map(|k| {
-            let r = step * k as f64;
-            let faded = if fade == 0.0 || r <= flat {
-                1.0
-            } else {
-                smooth((end - r) / (end - flat))
-            };
-            let damped = faded * (-0.5 * (r * terms.qdamp).powi(2)).exp();
-            let [value, by] = sphere(r);
-            [damped * value, -r * r * terms.qdamp, damped * by]
-        })
+        .map(|k| step * k as f64)
+        .map(|r| envelope(r, faded(r)))
         .collect();
-    for (which, slope) in wanted.iter().zip(&mut slopes) {
+    let mut by_norm = vec![0.0; wanted.len()];
+    for ((which, slope), by_norm) in wanted.iter().zip(&mut slopes).zip(&mut by_norm) {
         let (mut by_factor, mut by_density) = (0.0, 0.0);
         if let Which::Structure { cell, atoms: moved } = which {
             let by_count: f64 = moved.iter().map(|m| m.occupancy).sum();
@@ -516,6 +525,7 @@ pub fn calculate(
                 by_count / (mean * mean) - 2.0 * by_composition / mean * by_mean.sum::<f64>();
             let swelling = pairs.metric.slope(&crystal.cell, cell).volume;
             by_density = by_count / pairs.metric.volume - density * swelling;
+            *by_norm = by_factor / by_composition - swelling;
         }
         for (k, (y, [envelope, by_damping, by_diameter])) in
             slope.iter_mut().zip(&envelopes).enumerate()
@@ -523,7 +533,7 @@ pub fn calculate(
             let line = 4.0 * PI * step * k as f64;
             let whole = by_composition * curve[k] - line * density;
             *y = match which {
-                Which::Qdamp => whole * envelope * by_damping,
+                Which::Qdamp => whole * by_damping,
                 Which::Diameter => whole * by_diameter,
                 _ => envelope * (by_composition * *y + by_factor * curve[k] - line * by_density),
             };
@@ -536,10 +546,22 @@ pub fn calculate(
     if let Some(q) = terms.qmax {
         cut(&mut columns, q * step);
     }
-    let mut taken = columns.into_iter().map(|own| at(own, step, r));
+    let mut taken: Vec<Vec<f64>> = columns.into_iter().map(|own| at(own, step, r)).collect();
+    if let Some(q) = terms.qmax {
+        let norm = edge::Norm {
+            value: by_composition,
+            slopes: &by_norm,
+        };
+        let left_out = |r: f64| envelope(r, 1.0 - faded(r));
+        let more = edge::beyond(&pairs, wanted, q, &norm, &left_out, r);
+        for (own, more) in taken.iter_mut().zip(more) {
+            own.iter_mut().zip(more).for_each(|(y, by)| *y += by);
+        }
+    }
+    let slopes = taken.split_off(1);
     Ok(Curve {
-        value: taken.next().expect("the curve itself"),
-        slopes: taken.collect(),
+        value: taken.remove(0),
+        slopes,
     })
 }
 
