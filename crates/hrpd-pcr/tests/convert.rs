@@ -2782,30 +2782,38 @@ fn a_bank_of_channels_is_divided_by_their_widths() {
     assert!(refused(&text.replace("106", "102")).contains("twice"));
 }
 
+/// The coordinates of a layer stand in Å across it.
 #[test]
-fn layer_command_is_said_to_spoil_the_comparison() {
-    let convert = |command: &str| {
-        let text = with(
-            SINGLE,
-            "Hexagonal\n",
-            &format!("Hexagonal\nCOMMANDS\n{command}\nEND_COMMANDS\n"),
-        );
-        let pcr = Pcr::parse(&text).unwrap().pcr;
-        let options = Options {
-            drop_unsupported: true,
-            ..Options::default()
-        };
-        let notes = convert_with(&pcr, &[Input::default()], &options)
-            .unwrap()
-            .notes;
-        notes
-            .iter()
-            .map(ToString::to_string)
-            .find(|n| n.contains(command))
-            .unwrap()
+fn a_layer_is_a_turbostratic_phase() {
+    let layer = |commands: &str, symbol: &str| {
+        let block = format!("Hexagonal\nCOMMANDS\n{commands}\nEND_COMMANDS\n");
+        let text = with(SINGLE, "Hexagonal\n", &block);
+        with(&text, "P 63 m c", symbol)
     };
-    assert!(convert("LAYER_C 10").contains("cannot be compared"));
-    assert!(!convert("UNKNOWN 1").contains("cannot be compared"));
+    let p = project(&layer("layer_c 10", "P 3 m 1"));
+    let phases = p.toml["phase"].as_array().unwrap();
+    let layers = phases[1]["turbostratic"].as_table().unwrap();
+    assert_eq!(layers["stacking"].as_str(), Some("c"));
+    assert_eq!(number(&layers["layers"]), 10.0);
+    assert_eq!(number(&layers["broadening"]), 2.0);
+    assert!(phases[0].get("turbostratic").is_none());
+    let z = p.entry("Hexagonal/O/z");
+    near(number(&z["value"]), 0.382 / 5.207);
+    near(number(&z["min"]), 0.3 / 5.207);
+    near(number(&z["max"]), 0.45 / 5.207);
+    assert!(p.notes().contains("grows with the refined edge"));
+    assert!(!p.notes().contains("square to the others"));
+    let oblique = layer("LAYER_A 4", "P 3").replace("P 3", "P 1");
+    let notes = dropping(&oblique).notes();
+    assert!(notes.contains("square to the others"), "{notes}");
+
+    let refused = |commands: &str, symbol: &str| refusal(&layer(commands, symbol));
+    assert!(refused("LAYER_C 10", "P 63 m c").contains("along its normal"));
+    assert!(refused("LAYER_C", "P 3 m 1").contains("number of spacings"));
+    assert!(refused("LAYER_C 0", "P 3 m 1").contains("number of spacings"));
+    assert!(refused("LAYER_A 4\nLAYER_C 4", "P 3 m 1").contains("second axis"));
+    let dropped = dropping(&layer("LAYER_C 10", "P 63 m c")).notes();
+    assert!(dropped.contains("cannot be compared"), "{dropped}");
 }
 
 /// The codewords move 1/d² = Ah² + … + Fhk, in which F = A = B keeps a hexagonal cell.

@@ -9,6 +9,7 @@ mod density;
 mod energy;
 mod flight;
 mod flipping;
+mod layers;
 mod links;
 mod list;
 mod magnetic;
@@ -1960,9 +1961,8 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
                 continue;
             }
         }
-        if ["LAYER_A", "LAYER_B", "LAYER_C"].contains(&keyword.as_str()) {
-            reason += ", the phase as a single layer; a pattern of the three-dimensional crystal \
-                       cannot be compared with FullProf's";
+        if layers::is_layer(&command.item) && !is_extracted(phase) {
+            continue;
         }
         log.drop(command.line, "command", reason);
     }
@@ -2726,13 +2726,22 @@ fn atoms(
     } else {
         Bodies::default()
     };
+    let mut units = [Unit::scale(1.0); 3];
+    if let Some(layer) = layers::layer(setting, phase, group, log) {
+        toml.push_str(&layer.toml());
+        units = layer.units(&edges);
+        layer.check(&contribution.cell.values(), links, log);
+    }
     let order = group.operations().len() as f64;
     let mut placed: Vec<Placed> = Vec::new();
     for (i, atom) in phase.atoms.iter().enumerate() {
         let line = atom.numbers.line;
         let place = places.get(i).copied().flatten();
         let xyz = place.map_or_else(
-            || [atom.site.x, atom.site.y, atom.site.z].map(|p| exact(p.item.value.get())),
+            || {
+                let given = [atom.site.x, atom.site.y, atom.site.z];
+                std::array::from_fn(|i| exact(units[i].of(given[i].item.value.get())))
+            },
             |place| place.xyz,
         );
         let orbit = match group.expand_sites(&[xyz], TOLERANCE) {
@@ -2883,7 +2892,7 @@ fn atoms(
             refine_site(
                 ["x", "y", "z"].map(|axis| format!("{prefix}/{axis}")),
                 [site.x, site.y, site.z],
-                [Unit::scale(1.0); 3],
+                units,
                 &directions(model.basis()),
                 links,
                 log,
