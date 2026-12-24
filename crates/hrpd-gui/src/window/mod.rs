@@ -59,6 +59,7 @@ use crate::notation::Notation;
 use crate::picture::Scale;
 use crate::plot::{Colors, Drag, PatternPlot, colors};
 use crate::scene::painter;
+use crate::search::Near;
 use crate::session::{Action, Export, Pcr, Place, Session, Shown, Source, Subject, View};
 use crate::settings::{self, Settings};
 use crate::words::{self, Language};
@@ -107,6 +108,8 @@ pub enum Purpose {
     },
     SearchList,
     SearchPoints,
+    /// Of what is known, by its place.
+    SearchValences(usize),
     /// To be merged.
     CrystalData,
     CalculatorCif,
@@ -749,6 +752,13 @@ impl App {
             }
             Purpose::SearchList => {
                 self.search.form.list = Some(path);
+                return;
+            }
+            Purpose::SearchValences(index) => {
+                let known = self.search.form.contacts.get_mut(index);
+                if let Some(Near::Valences { table, .. }) = known {
+                    *table = Some(path);
+                }
                 return;
             }
             Purpose::SearchPoints => {
@@ -2477,7 +2487,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
             ..ask("Choose the structure", None)
         },
-        Purpose::ValenceTable => Question {
+        Purpose::ValenceTable | Purpose::SearchValences(_) => Question {
             kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
             ..ask("Choose the table of bond valence parameters", None)
         },

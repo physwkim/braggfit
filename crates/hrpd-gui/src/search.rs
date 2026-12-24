@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use hrpd_engine::{Body, Experiment, IntensityList, Member, Params, Phase, State};
 use hrpd_mcp::search::{positions, positions_of};
+use hrpd_mcp::valence;
 use hrpd_project::search::Candidate;
 use hrpd_project::{Command, Origin, Search, Snapshot, Solved};
 use hrpd_search::{Contact, Options, Overlap, Weights};
@@ -27,8 +28,29 @@ pub enum Near {
         least: String,
         sigma: String,
     },
-    /// Of an input file, as it stands there.
-    Given(Contact),
+    Angle {
+        atoms: [String; 3],
+        angle: String,
+        sigma: String,
+    },
+    Torsion {
+        atoms: [String; 4],
+        torsion: String,
+        sigma: String,
+    },
+    Coordination {
+        atom: String,
+        number: String,
+        to: String,
+        sigma: String,
+    },
+    /// The charges and the pairs as [`hrpd_mcp::valence`] reads them.
+    Valences {
+        charges: String,
+        pairs: String,
+        table: Option<PathBuf>,
+        sigma: String,
+    },
 }
 
 impl Near {
@@ -47,6 +69,62 @@ impl Near {
             atoms: Default::default(),
             least: String::new(),
             sigma: "0.1".into(),
+        }
+    }
+
+    pub fn angle() -> Self {
+        Self::Angle {
+            atoms: Default::default(),
+            angle: String::new(),
+            sigma: "5".into(),
+        }
+    }
+
+    pub fn torsion() -> Self {
+        Self::Torsion {
+            atoms: Default::default(),
+            torsion: String::new(),
+            sigma: "10".into(),
+        }
+    }
+
+    pub fn coordination() -> Self {
+        Self::Coordination {
+            atom: String::new(),
+            number: "6".into(),
+            to: String::new(),
+            sigma: "0.5".into(),
+        }
+    }
+
+    pub fn valences() -> Self {
+        Self::Valences {
+            charges: String::new(),
+            pairs: String::new(),
+            table: None,
+            sigma: "0.2".into(),
+        }
+    }
+
+    /// Its place in [`KINDS`].
+    pub fn kind(&self) -> usize {
+        match self {
+            Self::Nearest { .. } => 0,
+            Self::Apart { .. } => 1,
+            Self::Angle { .. } => 2,
+            Self::Torsion { .. } => 3,
+            Self::Coordination { .. } => 4,
+            Self::Valences { .. } => 5,
+        }
+    }
+
+    pub fn noun(&self) -> &'static str {
+        match self {
+            Self::Nearest { .. } | Self::Apart { .. } => "distance",
+            Self::Angle { .. } => "angle",
+            Self::Torsion { .. } => "torsion",
+            Self::Coordination { .. } => "coordination",
+            Self::Valences { .. } => "valences",
         }
     }
 
@@ -74,34 +152,49 @@ impl Near {
                 least: least.to_string(),
                 sigma: sigma.to_string(),
             },
-            given => Self::Given(given),
-        }
-    }
-
-    /// What a contact says that is not typed here.
-    pub fn words(contact: &Contact) -> String {
-        match contact {
             Contact::Angle {
                 atoms,
                 angle,
                 sigma,
-            } => format!("Angle {} {angle} ± {sigma}°", atoms.join("–")),
+            } => Self::Angle {
+                atoms,
+                angle: angle.to_string(),
+                sigma: sigma.to_string(),
+            },
             Contact::Torsion {
                 atoms,
                 torsion,
                 sigma,
-            } => format!("Torsion {} {torsion} ± {sigma}°", atoms.join("–")),
+            } => Self::Torsion {
+                atoms,
+                torsion: torsion.to_string(),
+                sigma: sigma.to_string(),
+            },
             Contact::Coordination {
                 atom,
                 to,
                 number,
                 sigma,
-            } => format!("{atom} has {number} ± {sigma} of {}", to.join(" ")),
-            Contact::Valences { sigma, .. } => {
-                format!("Bond valence sums are the charges ± {sigma}")
+            } => Self::Coordination {
+                atom,
+                number: number.to_string(),
+                to: to.join(" "),
+                sigma: sigma.to_string(),
+            },
+            Contact::Valences {
+                charges,
+                pairs,
+                table,
+                sigma,
+            } => {
+                let charges = charges.iter().map(|(name, own)| format!("{name}={own}"));
+                Self::Valences {
+                    charges: charges.collect::<Vec<_>>().join(", "),
+                    pairs: pairs.join("; "),
+                    table,
+                    sigma: sigma.to_string(),
+                }
             }
-            Contact::Nearest { atom, .. } => format!("Neighbours of {atom}"),
-            Contact::Apart { atoms, .. } => format!("Least distance {}", atoms.join("–")),
         }
     }
 
@@ -109,14 +202,24 @@ impl Near {
         let sites = phase.sites();
         let atom = |label: &str| match sites.iter().any(|site| site.label == label) {
             true => Ok(label.to_owned()),
-            false if label.is_empty() => Err("a known distance needs its atoms".to_owned()),
+            false if label.is_empty() => Err("choose the atoms of what is known".to_owned()),
             false => Err(format!("{} has no atom {label}", phase.name)),
         };
         let above = |text: &str, what: &str| match parse_value(text) {
             Ok(value) if value > 0.0 => Ok(value),
-            _ => Err(format!(
-                "{what} “{text}” of a known distance is not above 0"
-            )),
+            _ => Err(format!("{what} “{text}” is not above 0")),
+        };
+        let tolerance = |text: &str| above(text, "the tolerance");
+        let degrees = |text: &str, what: &str| {
+            parse_value(text).map_err(|reason| format!("{what} “{text}”: {reason}"))
+        };
+        let near = |to: &str, from: &str| {
+            let to = to.split([' ', ',']).filter(|label| !label.is_empty());
+            let to = to.map(atom).collect::<Result<Vec<_>, _>>()?;
+            match to.is_empty() {
+                true => Err(format!("name the atoms that are near {from}")),
+                false => Ok(to),
+            }
         };
         match self {
             Self::Nearest {
@@ -125,20 +228,13 @@ impl Near {
                 to,
                 distance,
                 sigma,
-            } => {
-                let to = to.split([' ', ',']).filter(|label| !label.is_empty());
-                let to = to.map(atom).collect::<Result<Vec<_>, _>>()?;
-                if to.is_empty() {
-                    return Err(format!("name the atoms that are near {from}"));
-                }
-                Ok(Contact::Nearest {
-                    atom: atom(from)?,
-                    to,
-                    number: parse_whole(number)?,
-                    distance: above(distance, "the length")?,
-                    sigma: above(sigma, "the tolerance")?,
-                })
-            }
+            } => Ok(Contact::Nearest {
+                to: near(to, from)?,
+                atom: atom(from)?,
+                number: parse_whole(number)?,
+                distance: above(distance, "the length")?,
+                sigma: tolerance(sigma)?,
+            }),
             Self::Apart {
                 atoms: [one, other],
                 least,
@@ -146,11 +242,82 @@ impl Near {
             } => Ok(Contact::Apart {
                 atoms: [atom(one)?, atom(other)?],
                 least: above(least, "the length")?,
-                sigma: above(sigma, "the tolerance")?,
+                sigma: tolerance(sigma)?,
             }),
-            Self::Given(contact) => Ok(contact.clone()),
+            Self::Angle {
+                atoms: [one, middle, other],
+                angle,
+                sigma,
+            } => Ok(Contact::Angle {
+                atoms: [atom(one)?, atom(middle)?, atom(other)?],
+                angle: degrees(angle, "the angle")?,
+                sigma: tolerance(sigma)?,
+            }),
+            Self::Torsion {
+                atoms: [one, two, three, four],
+                torsion,
+                sigma,
+            } => Ok(Contact::Torsion {
+                atoms: [atom(one)?, atom(two)?, atom(three)?, atom(four)?],
+                torsion: degrees(torsion, "the torsion")?,
+                sigma: tolerance(sigma)?,
+            }),
+            Self::Coordination {
+                atom: from,
+                number,
+                to,
+                sigma,
+            } => Ok(Contact::Coordination {
+                to: near(to, from)?,
+                atom: atom(from)?,
+                number: above(number, "the coordination number")?,
+                sigma: tolerance(sigma)?,
+            }),
+            Self::Valences {
+                charges,
+                pairs,
+                table,
+                sigma,
+            } => {
+                valence::pairs(pairs)?;
+                let pairs = pairs.split(';').map(str::trim);
+                let pairs = pairs.filter(|pair| !pair.is_empty());
+                Ok(Contact::Valences {
+                    charges: valence::charges(charges)?,
+                    pairs: pairs.map(str::to_owned).collect(),
+                    table: table.clone(),
+                    sigma: tolerance(sigma)?,
+                })
+            }
         }
     }
+}
+
+/// The kinds of what is known, with a weight for each.
+pub const KINDS: [&str; 6] = [
+    "neighbours",
+    "least distances",
+    "angles",
+    "torsions",
+    "coordination",
+    "bond valences",
+];
+
+fn typed(weights: Weights) -> [String; 6] {
+    let Weights {
+        nearest,
+        apart,
+        angle,
+        torsion,
+        coordination,
+        valences,
+    } = weights;
+    [nearest, apart, angle, torsion, coordination, valences].map(|own| own.to_string())
+}
+
+fn first_temperature(options: &Options) -> String {
+    let own = options.first_temperature.map(|own| own.to_string());
+    own.unwrap_or_default()
 }
 
 /// The search as it is typed.
@@ -169,9 +336,10 @@ pub struct Form {
     pub cooling: String,
     pub temperatures: String,
     pub contact_weight: String,
-    /// Of an input file, as they stand there.
-    pub weights: Weights,
-    pub first_temperature: Option<f64>,
+    /// In the order of [`KINDS`].
+    pub weights: [String; 6],
+    /// Empty for the one that the search finds.
+    pub first_temperature: String,
     pub same_within: String,
     pub overlap_within: String,
     pub overlap_error: String,
@@ -202,8 +370,8 @@ impl Default for Form {
             cooling: options.cooling.to_string(),
             temperatures: options.temperatures.to_string(),
             contact_weight: options.contact_weight.to_string(),
-            weights: options.weights,
-            first_temperature: options.first_temperature,
+            weights: typed(options.weights),
+            first_temperature: first_temperature(&options),
             same_within: options.same_within.to_string(),
             overlap_within: overlap.within.to_string(),
             overlap_error: overlap.error.to_string(),
@@ -241,8 +409,8 @@ impl Form {
             cooling: options.cooling.to_string(),
             temperatures: options.temperatures.to_string(),
             contact_weight: options.contact_weight.to_string(),
-            weights: options.weights,
-            first_temperature: options.first_temperature,
+            weights: typed(options.weights),
+            first_temperature: first_temperature(&options),
             same_within: options.same_within.to_string(),
             overlap_within: overlap.within.to_string(),
             overlap_error: overlap.error.to_string(),
@@ -337,6 +505,25 @@ impl Form {
         Ok(found)
     }
 
+    fn weights(&self) -> Result<Weights, String> {
+        let mut read = [0.0; 6];
+        for ((text, kind), own) in self.weights.iter().zip(KINDS).zip(&mut read) {
+            *own = match parse_value(text) {
+                Ok(value) if value >= 0.0 => value,
+                _ => return Err(format!("the weight “{text}” of {kind} is not 0 or more")),
+            };
+        }
+        let [nearest, apart, angle, torsion, coordination, valences] = read;
+        Ok(Weights {
+            nearest,
+            apart,
+            angle,
+            torsion,
+            coordination,
+            valences,
+        })
+    }
+
     pub fn read(&self, snapshot: &Snapshot) -> Result<Search, String> {
         let experiment = &snapshot.experiment;
         let phase = self.phase(experiment).ok_or("choose a phase")?;
@@ -394,9 +581,12 @@ impl Form {
                 cycles: whole("moves", &self.cycles, 1)?,
                 cooling: number("cooling", &self.cooling)?,
                 temperatures: whole("temperatures", &self.temperatures, 1)?,
-                contact_weight: number("weight of distances", &self.contact_weight)?,
-                weights: self.weights,
-                first_temperature: self.first_temperature,
+                contact_weight: number("weight of geometry", &self.contact_weight)?,
+                weights: self.weights()?,
+                first_temperature: match self.first_temperature.trim() {
+                    "" => None,
+                    text => Some(number("first temperature", text)?),
+                },
                 same_within: number("one structure within", &self.same_within)?,
             },
         })
@@ -721,6 +911,23 @@ mod tests {
                     torsion: -60.0,
                     sigma: 5.0,
                 },
+                Contact::Angle {
+                    atoms: ["O1", "S", "O2"].map(String::from),
+                    angle: 109.5,
+                    sigma: 3.0,
+                },
+                Contact::Coordination {
+                    atom: "Pb".into(),
+                    to: vec!["O1".into(), "O2".into()],
+                    number: 7.5,
+                    sigma: 0.5,
+                },
+                Contact::Valences {
+                    charges: [("Pb".to_owned(), 2), ("O1".to_owned(), -2)].into(),
+                    pairs: vec!["Pb2+ O2- 2.112 0.37".into()],
+                    table: Some("a table.cif".into()),
+                    sigma: 0.2,
+                },
             ],
             overlap: Overlap {
                 within: 0.6,
@@ -777,7 +984,7 @@ mod tests {
         };
         assert!(refused(&limits).contains("sulfate/Pb/x: “from 0” is not a range"));
         assert!(refused(&|f| f.contacts.push(Near::nearest())).contains("name the atoms"));
-        assert!(refused(&|f| f.contacts.push(Near::apart())).contains("needs its atoms"));
+        assert!(refused(&|f| f.contacts.push(Near::apart())).contains("choose the atoms"));
         let unknown = |f: &mut Form| {
             f.contacts.push(Near::Apart {
                 atoms: ["Pb".into(), "Fe".into()],
