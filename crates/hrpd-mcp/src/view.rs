@@ -410,7 +410,7 @@ pub fn example_faults() -> Value {
 /// Atoms spread evenly over a sphere, with harmonics of the density, and through bodies.
 pub fn example_shells() -> Value {
     json!({ "C1": { "radius": 3.55, "order": 0 }, "C2": { "radius": 3.55, "order": 10 },
-        "C3": { "ball": { "radius": 3.5 } },
+        "C3": { "ball": { "radius": 3.5 } }, "C6": { "thinning_ball": { "radius": 3.5 } },
         "C4": { "ellipsoid": { "radii": [3.0, 4.0, 5.0], "z": [0.0, 0.0, 1.0], "x": [1.0, 0.0, 0.0] } },
         "C5": { "cylinder": { "radii": [3.0, 4.0], "length": 10.0, "z": [0.0, 0.0, 1.0], "x": [1.0, 0.0, 0.0] } } })
 }

@@ -272,9 +272,10 @@ static SHELL_RADIUS: About = about(
     &["shell", "sphere", "radius", "c60"],
 );
 static BODY_SIZE: About = about(
-    "Size in Å of the body about the site that the atom is spread through evenly: a semi-axis of \
-     an ellipsoid or of the section of a cylinder, or the full length of a cylinder.",
-    "원자가 자리 둘레에 고르게 퍼져 있는 물체의 크기로, Å 단위입니다. 타원체나 원기둥 단면의 \
+    "Size in Å of the body about the site that the atom is spread through: the radius of a \
+     ball, a semi-axis of an ellipsoid or of the section of a cylinder, or the full length of a \
+     cylinder.",
+    "원자가 자리 둘레에 퍼져 있는 물체의 크기로, Å 단위입니다. 공의 반지름, 타원체나 원기둥 단면의 \
      반축 길이, 또는 원기둥의 전체 길이입니다.",
     &["ball", "ellipsoid", "cylinder", "disk", "body"],
 );

@@ -583,9 +583,9 @@ struct SetModel {
     /// [real, imaginary]; an atom left out has that of the table. For neutrons only.
     scattering_lengths: Option<BTreeMap<String, Value>>,
     /// Replaces all atoms of the phase, in every pattern that has it, that are spread over a sphere
-    /// about their site or evenly through a body, by label:
+    /// about their site or through a body, by label:
     /// the start of `radius` (Å) and the highest `order` of the harmonics of the density on it,
-    /// or a `ball`, an `ellipsoid` or a `cylinder` with semi-axes in Å, `z` and `x` being the
+    /// or a `ball`, a `thinning_ball` (density as (1 - r/radius)²), an `ellipsoid` or a `cylinder` with semi-axes in Å, `z` and `x` being the
     /// lattice vectors along its last axis and towards its first.
     /// Adds <phase>/<atom>/radius and the shell_… that the symmetry of the site allows, or
     /// radius_1 to radius_3 and length; the occupancy is then the number of atoms in it.

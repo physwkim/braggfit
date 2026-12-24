@@ -649,7 +649,8 @@ over the sphere is 1. It works for X-rays and neutrons, beside
 moments and waves too; an atom with a moment of its own cannot be one. `C1 = { ball = { radius = 3.5 } }`,
 `{ ellipsoid = { radii = [3, 4, 5], z = [0, 0, 1], x = [1, 0, 0] } }` and
 `{ cylinder = { radii = [3, 4], length = 10, z = …, x = … } }` fill a body evenly instead: `radius_1` to `radius_3` are its
-semi-axes and `z` and `x` the lattice vectors along its last axis and towards its first. A body of lower symmetry than its
+semi-axes and `z` and `x` the lattice vectors along its last axis and towards its first. `{ thinning_ball = { radius = 3.5 } }`
+has a density that falls as (1 − r/radius)² from its centre. A body of lower symmetry than its
 site lies in every way the site allows, in equal parts.
 
 `faults` calculates a phase as layers that follow each other with given probabilities and shifts (stacking faults):
