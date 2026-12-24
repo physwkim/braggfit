@@ -543,6 +543,34 @@ fn vesta_opens_a_map_of_the_same_cell_with_the_structure() {
     assert_eq!(own.map, Some(("own.grd".into(), 5.5)));
     assert_eq!(own.sites.len(), 5);
 
+    // Fe at 0, O and its images at (±0.25, ±0.1, 0.2) and turned, and something at no atom.
+    let size = [8, 20, 20];
+    let peaks = |oxygen: f32| {
+        let mut values = vec![0.0; size.iter().product()];
+        let mut set = |[x, y, z]: [usize; 3], own| values[(z * size[1] + y) * size[0] + x] = own;
+        set([0, 0, 0], 30.0);
+        for place in [[2, 2, 4], [6, 18, 4]] {
+            set(place, oxygen);
+        }
+        for place in [[1, 15, 4], [7, 5, 4]] {
+            set(place, oxygen + 1.0);
+        }
+        set([4, 10, 10], 6.0);
+        values
+    };
+    for (name, oxygen, level, says) in [
+        ("strong.grd", 10.0, 8.0, "encloses every atom"),
+        ("weak.grd", 4.0, 18.0, "leaves out O"),
+    ] {
+        let cell = [4.0, 4.0, 6.0, 90.0, 90.0, 90.0];
+        let file = hrpd_io::volume("grd", cell, size, &peaks(oxygen), "map").unwrap();
+        std::fs::write(folder.join(name), file).unwrap();
+        let made = make(&look(name, None), "a.vesta").unwrap();
+        assert!(made.about.contains(says), "{}", made.about);
+        assert!(made.about.contains("at no atom is 6"), "{}", made.about);
+        assert_eq!(vesta(&made.text).map, Some((name.into(), level)));
+    }
+
     let one = Some([1; 3]);
     for (name, cells, file, says) in [
         ("own.grd", Some([1, 1, 4]), "a.vesta", "one cell"),

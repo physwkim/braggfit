@@ -617,6 +617,7 @@ cells as the waves need to repeat (`--cells 1 1 4` for others), the second holds
 of a modulated phase do to its atoms. Occupancies are averages over the waves. Over MCP it is `export` of `drawing`, in the window "Export a drawing…" under the polyhedra.
 `--map lab6.grd` lets VESTA open a map of `hrpd density` or `hrpd valence-map` with the structure; it lies in the folder of the
 drawing, whose cell must be that of the map, so one cell is drawn, also of waves that need more. In the window it is the field "map".
+Its surface lies halfway between the highest maximum that is at no atom and the lowest atom above that, and what it leaves out is printed.
 The files follow the published descriptions, for `.vesta` an unofficial one (vestacrystparser), and the tests read them back by those.
 VESTA 3.5.8 read `.vesta` (atoms, ellipsoids, moments, bonds, polyhedra and the map), `.mcif`, the CIF of `hrpd cif` and `.grd`, and wrote
 the same numbers back; how long it draws the arrows and at what height the surface was not looked at. `.fst` was not opened in FullProf Studio.
