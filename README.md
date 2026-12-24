@@ -163,12 +163,15 @@ A crystal file (`.cfl`) of the programs around FullProf (`Bond_Str`, `GLOpSAnn`)
 `DFIX` and `AFIX` as restraints, a molecule (`MOLEX`) as a rigid body whose Z-matrix can be refined. Occupancies are m/M times
 the occupancy there and are turned back. The images a restraint names by the number of an operation are found by its
 distance, as the order of the operations differs between versions of those programs; a note says when the coordinates of
-the file do not settle one.
+the file do not settle one. `BVPARM` and `BVEL` come back as the options of `hrpd valences` and `hrpd valence-map`
+that ask for the same.
 
 One that also says how `GLOpSAnn` is to look for its structure (`HKL-OBS`, `OPTIMIZE`, `VARY`, ...) becomes a project for
 `hrpd search` by `hrpd-pcr convert one.cfl --out FOLDER`, by the import of a PCR file in the window or by `import_model`: list,
-points of a profile (`PROFILE-OBS`), what moves within which limits, ties, `DFIX` and `Damin` as contacts, the number of
-runs and their cycles. Bond valences, coordination and torsions are no costs here; notes name what was left out.
+points of a profile (`PROFILE-OBS`), what moves within which limits, ties, `DFIX`, `AFIX`, `Damin`, `Coordination` and bond
+valences as contacts with the weights of `OPTIMIZE` among them, the number of runs, cycles and temperatures. Bond valences
+need your own table as `bvparm.cif` beside the file. A torsion is taken over at 0° and 180° only, as the sign of others is
+not settled. There is no Coulomb cost; notes name what was left out.
 
 One with the patterns and phases of a Pawley refinement (`PATTERN_`, `PHASE_`, `PAWLEY`, `COMMANDS`) becomes a project for
 `hrpd lebail` in the same ways, with the data file that it names beside it: angles and times of flight, several patterns

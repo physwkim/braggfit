@@ -106,11 +106,105 @@ fn distances_and_least_distances_become_contacts() {
     assert_eq!(near["sigma"].as_float(), Some(0.05));
     assert_eq!(contacts[4]["apart"]["least"].as_float(), Some(2.4));
 
-    let rest = rest.replace(" dis-restr 1 Anti_Bump 1", " bond-valence 1");
+    let rest = rest.replace(" dis-restr 1 Anti_Bump 1", " beauty 1");
     let made = self::made(&rest).unwrap();
     assert!(!file(&made, "project.toml").contains("contacts"));
-    assert!(told(&made, "bond-valence: no such cost"));
+    assert!(told(&made, "beauty: no such cost"));
     assert!(told(&made, "DFIX: no cost asks") && told(&made, "Damin: no cost asks"));
+}
+
+fn contacts(made: &Conversion) -> Vec<toml::Table> {
+    let search = project(made)["search"].clone();
+    let own = search.get("contacts").and_then(toml::Value::as_array);
+    let own = own.into_iter().flatten();
+    own.map(|own| own.as_table().unwrap().clone()).collect()
+}
+
+#[test]
+fn angles_become_contacts_and_torsions_that_have_no_sign() {
+    let rest = format!(
+        "{DATA}Optimize Fobs-Fcal 1 Ang-restr 2 Tor-restr 1\nAFIX 109.5 0.1 O1 P O2_3.555\n\
+         TFIX 180 5 Ni O1 P O2\nTFIX 60 5 Ni O2 P O1\n"
+    );
+    let made = made(&rest).unwrap();
+    let contacts = contacts(&made);
+    assert_eq!(contacts.len(), 2);
+    let angle = &contacts[0]["angle"];
+    assert_eq!(angle["atoms"].as_array().unwrap()[2].as_str(), Some("O2"));
+    assert_eq!(angle["angle"].as_float(), Some(109.5));
+    assert_eq!(angle["sigma"].as_float(), Some(2.0));
+    let torsion = &contacts[1]["torsion"];
+    assert_eq!(torsion["torsion"].as_float(), Some(180.0));
+    assert_eq!(torsion["sigma"].as_float(), Some(5.0));
+    assert!(told(&made, "which way round is positive"));
+    let weights = &project(&made)["search"]["options"]["weights"];
+    assert_eq!(weights["angle"].as_float(), Some(1.0));
+    assert_eq!(weights["torsion"].as_float(), Some(0.5));
+
+    let rest = rest.replace(" Ang-restr 2 Tor-restr 1", "");
+    let made = self::made(&rest).unwrap();
+    assert!(self::contacts(&made).is_empty());
+    assert!(told(&made, "AFIX: no cost asks") && told(&made, "TFIX: no cost asks"));
+}
+
+/// With a table of made-up parameters beside it, if wanted.
+fn charged(rest: &str, has_table: bool) -> Result<Conversion, String> {
+    let beside = |name: &str| match name {
+        "a.hkl" => Some(LIST.to_owned()),
+        "bvparm.cif" if has_table => Some("data_made_up\n".to_owned()),
+        _ => None,
+    };
+    let text = format!("{CRYSTAL}{DATA}{rest}");
+    convert_search("one", &text, &beside).map_err(|issue| issue.to_string())
+}
+
+#[test]
+fn charges_say_who_is_a_neighbour_and_what_a_sum_should_be() {
+    let rest = "Charges Ni 2 P 5 O -2\nCoordination 6 4\n\
+                Optimize FoFc-Powder 0.8 bvs_coulomb 0.1 0.1 COORDINATION 0.4\n";
+    let made = charged(rest, true).unwrap();
+    let own = contacts(&made);
+    assert_eq!(own.len(), 3);
+    let nickel = &own[0]["coordination"];
+    assert_eq!(nickel["atom"].as_str(), Some("Ni"));
+    assert_eq!(nickel["to"].as_array().unwrap().len(), 2);
+    assert_eq!(nickel["number"].as_float(), Some(6.0));
+    let valences = &own[2]["valences"];
+    assert_eq!(valences["charges"]["O2"].as_integer(), Some(-2));
+    assert_eq!(valences["table"].as_str(), Some("bvparm.cif"));
+    assert_eq!(file(&made, "bvparm.cif"), "data_made_up\n");
+    let weights = &project(&made)["search"]["options"]["weights"];
+    assert_eq!(weights["valences"].as_float(), Some(0.25));
+    assert!(told(&made, "the Coulomb part of bvs_coulomb: no such cost"));
+
+    let made = charged(rest, false).unwrap();
+    assert_eq!(contacts(&made).len(), 2);
+    assert!(told(&made, "with the table of the IUCr as bvparm.cif"));
+
+    let made = charged(&rest.replace("Charges Ni 2 P 5 O -2\n", ""), true).unwrap();
+    assert!(contacts(&made).is_empty());
+    assert!(told(&made, "not every atom has a charge") && told(&made, "Ni, P: left out"));
+    let error = charged(&rest.replace("6 4", "6 4 1 1 1"), true)
+        .err()
+        .unwrap();
+    assert!(error.contains("more numbers than atoms"));
+}
+
+#[test]
+fn the_charge_of_an_atom_is_that_of_its_line() {
+    let text = CRYSTAL
+        .replace("Atom Ni Ni 0 0 0 0.4 0.5", "Atom Ni NI+2 0 0 0 0.4 0.5")
+        .replace("0.4 0.4 0.5\n", "0.4 0.4 0.5 0 5\n")
+        .replace("0.8 0.5\n", "0.8 0.5 0.0 -2.0\n")
+        .replace("Atom O2 O ", "Atom O2 O-2 ");
+    let text = format!("{text}{DATA}Coordination 6 0 3\nOptimize Fobs-Fcal 1 coordination 1\n");
+    let beside = |_: &str| Some(LIST.to_owned());
+    let made = convert_search("one", &text, &beside).unwrap();
+    let own = contacts(&made);
+    assert_eq!(own.len(), 2);
+    let to = |place: usize| own[place]["coordination"]["to"].as_array().unwrap().clone();
+    assert_eq!(to(0), [toml::Value::from("O1"), "O2".into()]);
+    assert_eq!(to(1), [toml::Value::from("Ni"), "P".into()]);
 }
 
 #[test]
@@ -124,6 +218,7 @@ fn settings_of_the_annealing() {
     assert_eq!(options["runs"].as_integer(), Some(6));
     assert_eq!(options["cycles"].as_integer(), Some(120));
     assert_eq!(options["cooling"].as_float(), Some(0.9));
+    assert_eq!(options["temperatures"].as_integer(), Some(80));
     assert_eq!(options["seed"].as_integer(), Some(7));
     assert!(told(&made, "not known and passed over") && told(&made, "every run starts at random"));
 }
