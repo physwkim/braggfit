@@ -747,16 +747,16 @@ give a picture only from a server that runs in the window.
 value with these σ (0 leaves a kind out): one for all that symmetry makes the same, none for those that no position changes. Put the values you know
 from elsewhere in their place. Over MCP `geometry` gives them with `sigma_distances` and `sigma_angles`; in the window "Restrain
 to the present values" adds them to the model.
-`hrpd polyhedra lab6.h5 --centre Al --corners O --reach 2.2` gives the coordination polyhedron of each such atom: the volume of the
+`hrpd polyhedra pbso4.h5 --centre S --corners O --reach 2.2` gives the coordination polyhedron of each such atom: the volume of the
 convex hull and the mean distance with their esds, the distortion ⟨((d − d̄)/d̄)²⟩, how far the atom is from the middle of its corners, and for
 tetrahedra and octahedra the quadratic elongation and the variance of the angles; then the spread of the distances of each pair of
 elements. Over MCP it is `polyhedra`, in the window below the distances.
-`hrpd valences lab6.h5 --charges Pb=2,S=6,O=-2 --table bvparm.cif` gives the bond valence sum of every atom, s = exp((r0 − d)/b) over
+`hrpd valences pbso4.h5 --charges Pb=2,S=6,O=-2 --table bvparm.cif` gives the bond valence sum of every atom, s = exp((r0 − d)/b) over
 the bonds to `--reach` (4.5 Å), with the esd of the distances, and the global instability index. `--charges` is for atoms
 whose charge the CIF does not give; `--pair "Pb2+ O2- 2.112 0.37"` gives r0 and b by hand and goes before the table. No table
 comes with the program: the one of the IUCr (`bvparm*.cif`) may be passed on for non-profit purposes only, so name your own copy of
 it. Over MCP it is `bond_valences`, in the window "Distances, angles and bond valences" of the model.
-`hrpd valence-map lab6.h5 --ion Li+ --charges Li=1,O=-2 --pair "Li+ O2- 1.17 0.52"` takes the atoms of that ion out and gives |sum − charge| for one
+`hrpd valence-map li2o.h5 --ion Li+ --charges Li=1,O=-2 --pair "Li+ O2- 1.17 0.52"` takes the atoms of that ion out and gives |sum − charge| for one
 ion at every place of the cell: the share of the cell near the minimum, and how far above the minimum a way without end first
 opens along a, b and c and in one, two and three directions (percolation). With `--well "O2- 2.07"`, the distance of the lowest energy,
 it is an energy in eV instead, with a list of its minima: Morse potentials of the bonds and a repulsion of like charges, for which it needs `--radii` and
