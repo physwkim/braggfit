@@ -56,7 +56,7 @@ use crate::trial::{TrialCell, trial_cell};
 use crate::valence;
 use crate::view::{
     Entry, REACH, Together, background_parts, bodies, compare, corrections, curves_text, data_text,
-    example_bodies, example_faults, example_form_factors, example_restraints,
+    diverging_shapes, example_bodies, example_faults, example_form_factors, example_restraints,
     example_scattering_lengths, example_shells, found, geometry, history, job_status,
     makes_parameters_anew, matches, model, one, parts, pattern_name, progress, reached,
     report_text, shapes, shown, structure, terms, words,
@@ -478,12 +478,14 @@ struct SetModel {
     phase: Option<String>,
     /// One of the shapes of list_models with its numbers, or "default": the default of a
     /// pattern, that of the pattern for a phase. `asymmetry` and `asymmetry_below` (degrees 2θ)
-    /// go with every shape but the split, the triple and the numerical one.
+    /// go with every shape but the split, the triple and the numerical one. `axial` true lays the
+    /// axial divergence of the pattern over a pseudo_voigt or thompson_cox_hastings of a phase,
+    /// which has none otherwise.
     shape: Option<Value>,
     /// Axial divergence of a pattern: "none", or {"start": [S/L, H/L]}, half the height of the
     /// sample and of the receiving slit over the radius, from which pattern/S_L and pattern/H_L
     /// start. Only with the default shape, thompson_cox_hastings or pseudo_voigt, with asymmetry
-    /// or without; "none" goes with a change to another shape.
+    /// or without, of the pattern or, with its `axial`, of a phase; "none" goes with a change to another shape.
     axial: Option<AxialName>,
     /// Goniometer radius of a pattern in Bragg-Brentano geometry: "none", or {"mm": 217.5}, which
     /// brings in pattern/displacement (mm). The radius in an absorption correction is its own.
@@ -2498,6 +2500,7 @@ impl Server {
                 "in_use": model(&snapshot),
                 "together": Together::of(&snapshot),
                 "shapes": shapes(),
+                "shapes_of_a_phase": diverging_shapes(),
                 "axial": ["none", { "start": [0.01, 0.01] }],
                 "radius": ["none", { "mm": 217.5 }],
                 "sampling": ["point", { "bins": { "width": 0.01 } }],

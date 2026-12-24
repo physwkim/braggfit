@@ -1013,7 +1013,10 @@ impl Model {
             None => format!("{}: shape", member.name),
         };
         let set = |shape| model::set_shape(member, phase.map(|p| p.name.as_str()), shape);
-        let examples = view::shapes();
+        let mut examples = view::shapes();
+        if phase.is_some() {
+            examples.extend(view::diverging_shapes());
+        }
         let absent = match phase {
             Some(_) => "that of the pattern",
             None => "default",

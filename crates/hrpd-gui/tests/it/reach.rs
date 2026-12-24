@@ -748,6 +748,15 @@ fn every_correction_shape_and_background_has_a_widget() {
             enters(&mut screen, AXIAL, "");
         }
     }
+    for shape in view::diverging_shapes() {
+        chooses(&mut screen, "shape first/g: shape", &shape_name(&shape));
+        let own = &screen.session().view().snapshot.experiment.patterns[0]
+            .setup
+            .phases[0]
+            .shape;
+        assert_eq!(json!(own), shape);
+    }
+    chooses(&mut screen, "shape first/g: shape", "that of the pattern");
 
     let lines = (0..600).map(|i| format!("{:.3} 5\n", 8000.0 * 1.001f64.powi(i)));
     let file = folder.join("times.xy");

@@ -66,10 +66,13 @@ pub fn set_shape(member: &Member, phase: Option<&str>, shape: Value) -> Commands
 
 pub fn shape_name(shape: &Value) -> String {
     let name = shape["name"].as_str().unwrap_or_default().replace('_', " ");
-    match shape.get("asymmetry") {
-        None | Some(Value::Null) => name,
-        Some(_) => format!("{name}, asymmetric"),
-    }
+    let asymmetric = shape.get("asymmetry").is_some_and(|own| !own.is_null());
+    let axial = shape["axial"] == true;
+    let more = [(asymmetric, ", asymmetric"), (axial, ", axial")];
+    let more = more
+        .into_iter()
+        .filter_map(|(has, word)| has.then_some(word));
+    std::iter::once(name.as_str()).chain(more).collect()
 }
 
 /// `text` is S/L and H/L, or nothing for no axial divergence.
