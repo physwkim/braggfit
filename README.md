@@ -1198,7 +1198,8 @@ Undo and Redo (Ctrl+Z, Ctrl+Shift+Z; over MCP `undo` and `redo`) take back and b
 changed. They only add snapshots: nothing leaves the history, and it still works after saving and opening the project.
 
 The intensities of a Le Bail fit belong to the snapshot it made: they are saved, and undo comes back to them. A change of the
-model starts without them.
+model starts without them. Refined scales, atoms and whatever else only the intensities determine are held during the fit, which
+says so, and are refined again by the Rietveld fit after it.
 
 In the window "Search for a structure" in the menu Tools does the same: choose phase and pattern and start it. It draws each
 solution and warns when one run alone found the best. The solution is one step in History, and a button then frees its positions.

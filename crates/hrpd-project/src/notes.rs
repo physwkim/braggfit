@@ -4,8 +4,21 @@ use hrpd_engine::{Experiment, Radiation, TabulatedLength, tabulated_length};
 
 use crate::moments::read_cif;
 
+const NOT_REFINED: &str = "not refined, as the intensities are taken from the data: ";
+
+/// Says which refined parameters a fit held; see [`crate::bragg::held`].
+pub(crate) fn not_refined(held: &[String]) -> Option<String> {
+    const SHOWN: usize = 6;
+    let more = match held.len().saturating_sub(SHOWN) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    let names = held[..held.len().min(SHOWN)].join(", ");
+    (!held.is_empty()).then(|| format!("{NOT_REFINED}{names}{more}"))
+}
+
 /// The `warnings` of a calculation of `experiment` that speak against its result, and then those
-/// that only name the source of a number, so that nothing is wrong and there is nothing to do.
+/// that only name the source of a number or what the fit held, so that nothing is wrong and there is nothing to do.
 #[must_use]
 pub fn sorted(warnings: &[String], experiment: &Experiment) -> (Vec<String>, Vec<String>) {
     if warnings.is_empty() {
@@ -23,7 +36,9 @@ pub fn sorted(warnings: &[String], experiment: &Experiment) -> (Vec<String>, Vec
         )
         .collect();
     let all = warnings.iter().cloned();
-    all.partition(|warning| !disputed.iter().any(|note| warning.ends_with(note)))
+    all.partition(|warning| {
+        !warning.starts_with(NOT_REFINED) && !disputed.iter().any(|note| warning.ends_with(note))
+    })
 }
 
 /// Whether an atom of a neutron pattern has no length in the table and none of its own, so that

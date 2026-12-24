@@ -1139,7 +1139,8 @@ enum WeightingName {
 enum MethodName {
     #[default]
     Rietveld,
-    /// The intensities are fitted without a structure.
+    /// The intensities are fitted without a structure. Scales, atoms and what else they alone
+    /// determine are held in this fit and stay refined for the next one.
     LeBail,
 }
 

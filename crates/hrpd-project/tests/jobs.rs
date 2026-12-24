@@ -3,12 +3,13 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hrpd_engine::{State, Status, Weighting};
+use hrpd_engine::{Param, State, Status, Weighting};
 use hrpd_project::{
     Command, End, FileEnd, FileFit, JobStatus, Method, NUMBER, Opened, Origin, Project,
     ProjectError, RWP, RWP_FACTOR, Reply, Sequence, Start, XAxis,
 };
 
+use hrpd_project::notes::sorted;
 use rust_hdf5::H5File;
 
 use common::{project, refine, sqrt};
@@ -105,6 +106,43 @@ fn open(project: &Project, id: u64, file: usize) -> Result<Opened, String> {
     }
 }
 
+/// A new refinement starts with its scale refined, which only the intensities determine.
+#[test]
+fn a_le_bail_fit_holds_what_only_the_intensities_determine_and_keeps_its_state() {
+    let project = project(50);
+    project.execute(sqrt()).unwrap();
+    let scale = project.snapshot().params["g/scale"].clone();
+    let free = |param: &Param| matches!(param.state, State::Free { .. });
+    assert!(free(&scale));
+    let note = "not refined, as the intensities are taken from the data: g/scale";
+    let kept = |method, held: bool| {
+        let outcome = match refine(&project, method) {
+            End::Refined { outcome, committed } => {
+                assert!(committed.is_some());
+                outcome
+            }
+            other => panic!("{other:?}"),
+        };
+        let snapshot = project.snapshot();
+        assert!(free(&snapshot.params["g/scale"]));
+        assert_eq!(snapshot.params["g/scale"].value == scale.value, held);
+        assert_eq!(outcome.values.iter().all(|v| v.name != "g/scale"), held);
+        let (warnings, notes) = sorted(&outcome.warnings, &snapshot.experiment);
+        assert!(!warnings.iter().any(|own| own == note));
+        assert_eq!(notes.iter().any(|own| own == note), held);
+    };
+    kept(Method::LeBail, true);
+    let lebail = |lebail| Command::SetLeBail {
+        pattern: "pattern".into(),
+        phase: "g".into(),
+        lebail,
+    };
+    project.execute(lebail(true)).unwrap();
+    kept(Method::Rietveld, true);
+    project.execute(lebail(false)).unwrap();
+    kept(Method::Rietveld, false);
+}
+
 #[test]
 fn the_seventh_file_of_a_sequence_is_opened_as_if_refined_alone() {
     let project = project(50);
@@ -123,12 +161,6 @@ fn the_seventh_file_of_a_sequence_is_opened_as_if_refined_alone() {
         })
         .unwrap();
     for method in [Method::Rietveld, Method::LeBail] {
-        if method == Method::LeBail {
-            let (name, state) = ("g/scale".to_owned(), State::Fixed);
-            let fix = Command::SetState { name, state };
-            project.execute(fix.clone()).unwrap();
-            alone.execute(fix).unwrap();
-        }
         let sequence = Sequence {
             method,
             ..sequence(&files, Start::Initial)

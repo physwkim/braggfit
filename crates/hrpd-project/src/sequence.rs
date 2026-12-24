@@ -15,6 +15,7 @@ use hrpd_io::{Loaded, Quantity, quantities};
 use serde::{Deserialize, Serialize};
 
 use crate::azint::{self, Frames, Item};
+use crate::bragg::held;
 use crate::guard::guarded;
 use crate::job::End;
 use crate::nexus::{self, Data, Group};
@@ -621,7 +622,9 @@ impl Table {
     ) -> Result<Self, ProjectError> {
         let method = sequence.method;
         let params = snapshot.params.iter();
+        let held = held(snapshot, method)?;
         let refined = params.filter(|(_, param)| param.state != State::Fixed);
+        let refined = refined.filter(|(name, _)| !held.contains(name));
         let values: Vec<String> = refined.map(|(name, _)| name.clone()).collect();
         let mut fractions = Vec::new();
         if method == Method::Rietveld {
