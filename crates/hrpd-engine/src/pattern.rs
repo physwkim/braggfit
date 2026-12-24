@@ -3474,6 +3474,8 @@ impl<'a> Model<'a> {
         let phases = self.phases.iter().filter(|phase| !phase.extracted);
         let mut warnings: Vec<_> = phases.flat_map(|phase| phase.warnings.clone()).collect();
         for (phase, model) in self.setup.phases.iter().zip(&self.phases) {
+            let read = phase.read.iter();
+            warnings.extend(read.map(|note| format!("{}: {note}", phase.name)));
             if !model.lacking.is_empty() {
                 let lacking = model.lacking.iter().map(|hkl| hkl.map(f64::from));
                 warnings.push(format!(

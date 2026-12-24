@@ -2274,6 +2274,10 @@ fn a_plot_is_written_as_a_picture_or_as_a_drawing() {
     ] {
         client.call("export", other).unwrap_err();
     }
+    let structure = json!({ "kind": "picture", "path": "s.png" });
+    let refused = client.call("export", structure).unwrap_err();
+    assert!(refused.contains("without the window"), "{refused}");
+    assert!(!folder.join("s.png").exists());
 }
 
 #[test]
@@ -6093,4 +6097,32 @@ fn structure_factors_are_those_of_the_list_of_reflections() {
     let asked = json!({ "what": "factors", "cif": "none.cif", "radiation": "xray", "d_min": 1 });
     let refused = factors(asked).unwrap_err();
     assert!(refused.contains("project/none.cif"), "{refused}");
+}
+
+#[test]
+fn a_phase_is_added_with_what_its_file_has_wrong() {
+    let shared = project(50, 5);
+    let place = Place::new("below-zero", Some(shared.clone()));
+    let client = place.client();
+    let source = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../hrpd-engine/tests/data/general.cif"
+    );
+    let source = std::fs::read_to_string(source).unwrap();
+    let import = |row: &str| {
+        let text = format!("{}\n{row}\n", source.trim_end());
+        std::fs::write(place.root.join("project/k.cif"), text).unwrap();
+        let base = shared.snapshot().revision;
+        client.raw(
+            "import_model",
+            json!({ "base_revision": base, "path": "k.cif" }),
+        )
+    };
+    let refused = import("Z1 O 0.1 0.6 0.1 -0.5 0.01").unwrap_err();
+    assert!(refused.contains("Z1 O 0.1 0.6 0.1 -0.5"), "{refused}");
+    let told = import("Z1 O 0.1 0.6 0.1 1 -0.003").unwrap().to_string();
+    assert!(
+        told.contains("Z1 has a displacement below zero in the file"),
+        "{told}"
+    );
 }

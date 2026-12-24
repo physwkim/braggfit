@@ -160,7 +160,7 @@ pub fn landscape(project: &Project, asked: &Asked) -> Result<Mapped, String> {
 }
 
 impl Mapped {
-    pub fn title(&self) -> String {
+    pub fn name(&self) -> String {
         let Landscape {
             phase, ion, unit, ..
         } = &self.found;
@@ -168,7 +168,11 @@ impl Mapped {
             "eV" => "energy",
             _ => "bond valence mismatch",
         };
-        format!("{what} of {ion} in {phase}, {unit}")
+        format!("{what} of {ion} in {phase}")
+    }
+
+    pub fn title(&self) -> String {
+        format!("{}, {}", self.name(), self.found.unit)
     }
 
     /// The grid, what the ion has at its own atoms, and how far it has to rise to go on.

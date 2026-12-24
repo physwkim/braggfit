@@ -584,10 +584,20 @@ fn size(cell: [f64; 6], [x, y, z]: [f64; 3]) -> f64 {
     (x * x + y * y + z * z + 2.0 * mixed).max(0.0).sqrt()
 }
 
-/// Places and heights of what is above 0 and above all points around it.
-fn maxima(grid: &hrpd_io::Grid) -> Vec<([f64; 3], f64)> {
-    let [nx, ny, nz] = grid.size;
-    let at = |x: usize, y: usize, z: usize| grid.values[(x * ny + y) * nz + z];
+/// A map on a grid, whatever the order of its values.
+pub(crate) struct Points<'a> {
+    /// Of the phase.
+    pub(crate) cell: [f64; 6],
+    /// How many of them the map holds along a, b and c.
+    pub(crate) cells: [usize; 3],
+    pub(crate) size: [usize; 3],
+    pub(crate) at: &'a dyn Fn([usize; 3]) -> f32,
+}
+
+/// Places in the cell of the phase and heights of what is above 0 and above all points around it.
+fn maxima(map: &Points<'_>) -> Vec<([f64; 3], f64)> {
+    let [nx, ny, nz] = map.size;
+    let at = |x: usize, y: usize, z: usize| (map.at)([x, y, z]);
     let around = |i: usize, n: usize| [(i + n - 1) % n, i, (i + 1) % n];
     let mut found = Vec::new();
     for x in 0..nx {
@@ -601,8 +611,12 @@ fn maxima(grid: &hrpd_io::Grid) -> Vec<([f64; 3], f64)> {
                     })
                 };
                 if own > 0.0 && highest() {
-                    let place = [(x, nx), (y, ny), (z, nz)].map(|(i, n)| i as f64 / n as f64);
-                    found.push((place, f64::from(own)));
+                    let own = f64::from(own);
+                    let place = std::array::from_fn(|axis| {
+                        let step = map.cells[axis] as f64 / map.size[axis] as f64;
+                        [x, y, z][axis] as f64 * step
+                    });
+                    found.push((place, own));
                 }
             }
         }
@@ -610,19 +624,28 @@ fn maxima(grid: &hrpd_io::Grid) -> Vec<([f64; 3], f64)> {
     found
 }
 
+/// What VESTA gives a map by itself, ⟨|ρ|⟩ + 2σ(|ρ|).
+pub(crate) fn plain_level(values: &[f32]) -> f64 {
+    let count = values.len() as f64;
+    let sizes = || values.iter().map(|own| f64::from(own.abs()));
+    let mean = sizes().sum::<f64>() / count;
+    let spread = sizes().map(|own| (own - mean).powi(2)).sum::<f64>() / count;
+    mean + 2.0 * spread.sqrt()
+}
+
 /// Halfway from the highest maximum at no atom to the lowest atom above it. A map without peaks at
-/// atoms has the level that VESTA gives it by itself, ⟨|ρ|⟩ + 2σ(|ρ|).
-fn surface(grid: &hrpd_io::Grid, atoms: &[Atom]) -> (f64, String) {
+/// atoms has the plain level.
+pub(crate) fn surface(map: &Points<'_>, atoms: &[Atom]) -> (f64, String) {
     let mut peaks = vec![0.0_f64; atoms.len()];
     let mut elsewhere = 0.0_f64;
-    for (place, height) in maxima(grid) {
+    for (place, height) in maxima(map) {
         let mut free = true;
         for (atom, peak) in atoms.iter().zip(&mut peaks) {
             let between: [f64; 3] = std::array::from_fn(|i| {
                 let own = place[i] - atom.position[i];
-                (own - own.round()) * grid.cell[i]
+                (own - own.round()) * map.cell[i]
             });
-            if size(grid.cell, between) < NEAR {
+            if size(map.cell, between) < NEAR {
                 *peak = peak.max(height);
                 free = false;
             }
@@ -634,11 +657,9 @@ fn surface(grid: &hrpd_io::Grid, atoms: &[Atom]) -> (f64, String) {
     let lowest = (peaks.iter().copied()).filter(|peak| *peak > elsewhere);
     let lowest = lowest.fold(f64::INFINITY, f64::min);
     if lowest.is_infinite() {
-        let count = grid.values.len() as f64;
-        let sizes = || grid.values.iter().map(|own| f64::from(own.abs()));
-        let mean = sizes().sum::<f64>() / count;
-        let spread = sizes().map(|own| (own - mean).powi(2)).sum::<f64>() / count;
-        let level = mean + 2.0 * spread.sqrt();
+        let [nx, ny, nz] = map.size;
+        let all = (0..nx).flat_map(|x| (0..ny).flat_map(move |y| (0..nz).map(move |z| [x, y, z])));
+        let level = plain_level(&all.map(map.at).collect::<Vec<_>>());
         return (level, "no atom stands out of the map".into());
     }
     let level = f64::midpoint(elsewhere, lowest);
@@ -647,7 +668,7 @@ fn surface(grid: &hrpd_io::Grid, atoms: &[Atom]) -> (f64, String) {
         let own = match *peak {
             peak if peak > level => continue,
             0.0 => format!("{} without a peak", atom.label),
-            peak => format!("{} with a peak of {}", atom.label, number(peak)),
+            peak => format!("{} with a peak of {peak:.3}", atom.label),
         };
         if !outside.contains(&own) {
             outside.push(own);
@@ -658,10 +679,9 @@ fn surface(grid: &hrpd_io::Grid, atoms: &[Atom]) -> (f64, String) {
     } else {
         format!("it leaves out {}", outside.join(", "))
     };
-    let other = number(elsewhere);
     (
         level,
-        format!("{left}; the highest maximum at no atom is {other}"),
+        format!("{left}; the highest maximum at no atom is {elsewhere:.3}"),
     )
 }
 
@@ -683,7 +703,14 @@ fn map(folder: &Path, name: &str, cell: [f64; 6], atoms: &[Atom]) -> Result<Map,
     if (grid.cell.iter().zip(cell)).any(|(one, other)| (one - other).abs() > SAME_CELL) {
         return Err(told("the map is of another cell than the phase".into()));
     }
-    let (level, about) = surface(&grid, atoms);
+    let [_, ny, nz] = grid.size;
+    let points = Points {
+        cell: grid.cell,
+        cells: [1; 3],
+        size: grid.size,
+        at: &|[x, y, z]| grid.values[(x * ny + y) * nz + z],
+    };
+    let (level, about) = surface(&points, atoms);
     Ok(Map {
         name: name.to_owned(),
         level,

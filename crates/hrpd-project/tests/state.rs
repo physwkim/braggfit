@@ -1189,3 +1189,37 @@ fn a_phase_brings_the_rigid_groups_of_its_shelx_file() {
     let moved = project.snapshot();
     assert!((moved.params["k/H1/x"].value - 0.4).abs() < 1.0e-6);
 }
+
+#[test]
+fn no_atom_of_a_cif_goes_without_a_word() {
+    let project = project(50);
+    let cif = |rest: &str| {
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("lost-atom.cif");
+        let source =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data/general.cif");
+        let source = std::fs::read_to_string(source).unwrap();
+        let text = format!("{}\n{rest}\n", source.trim_end());
+        std::fs::write(&path, text).unwrap();
+        let name = "k".into();
+        project.execute(Command::AddPhase { name, path })
+    };
+    let refused = cif("Z1 O 0.1 0.6 0.1 -0.5 0.01").unwrap_err().to_string();
+    assert!(
+        refused.contains("Z1") && refused.contains("-0.5"),
+        "{refused}"
+    );
+    cif("Z1 O 0.1 0.6 0.1 1 -0.003").unwrap();
+    let added = project.snapshot();
+    assert_eq!(added.params["k/Z1/uiso"].value, -0.003);
+    let told = |notes: &[String]| {
+        notes
+            .iter()
+            .any(|note| note.contains("Z1 has a displacement"))
+    };
+    assert!(told(added.notes()));
+    project.execute(sqrt()).unwrap();
+    let End::Refined { outcome, .. } = refine(&project, Method::Rietveld) else {
+        panic!("no result");
+    };
+    assert!(told(&outcome.warnings), "{:?}", outcome.warnings);
+}

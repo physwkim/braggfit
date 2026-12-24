@@ -145,6 +145,10 @@ lowest of them near 8 keV: for Ce at 1.5405 Å it lies 0.18 below ours, and the 
 
 The X-ray form factor is that of the ion a CIF names (`Pb2+`, `O2-`). An ion that is not in the table counts as the
 neutral atom, with a warning. Neutrons see the nucleus alone. A CIF without atoms serves `hrpd lebail` only.
+An atom of a CIF that cannot be read (an occupancy below zero, a coordinate that is no number, no label) is refused with
+its values; none is left out. A displacement below zero is kept as it stands and named; refine it from zero or with a lower
+limit of its own. What else the reader takes otherwise than it is written is said when the phase is added and with every result.
+
 Wherever a CIF starts a phase, a structure file of SHELX (`.ins`, `.res`) does too: cell, `LATT`/`SYMM`, elements and atoms
 are taken over, with `DFIX`, `DANG`, `SUMP`, `SIMU` and `DELU` as restraints, `EXYZ`, `EADP`, free variables, riding
 hydrogen atoms and U as a multiple of another atom's as ties, and the groups of `AFIX` 6 and 9 as rigid bodies about their
@@ -671,6 +675,10 @@ angle = ["O1", "S", "O3 x,1/2-y,z"]   # at S, degrees; an operation picks the im
 target = 109.5
 sigma = 1.0
 [[restraint]]
+difference = [["S", "O1"], ["S", "O2"]]   # the first distance less the second: SADI and SAME of SHELX
+target = 0.0
+sigma = 0.02
+[[restraint]]
 sum = [[1.0, "A/M1/occ"], [1.0, "A/N1/occ"]]
 target = 1.0
 sigma = 0.001
@@ -698,7 +706,11 @@ drawn up to 1.15 times the sum of the covalent radii, between two metals only wh
 length instead, and each pair of elements in the list beside the view can be switched off. The list also has several cells, polyhedra
 around the atoms of an element, the size of the balls or ellipsoids that hold an atom half of the time, and, where the phase has them,
 moments with the envelopes of those that turn from cell to cell and the displacements of its waves. A place that atoms share is a ball
-in sectors by occupancy, white where it is empty. Over MCP it is `structure`, with a picture only from a server that runs in the window.
+in sectors by occupancy, white where it is empty. "From … to …" draws any part of the crystal instead of whole cells, and the view can be
+turned to a direction [uvw] or to the normal of the planes (hkl). "Surface of" draws the last Fourier or bond valence map as surfaces of
+one value: yellow at the level and blue at the same level below 0, green for a bond valence map. Small balls leave more of them to see.
+"Save PNG…" writes what is seen in twice the size on white. Over MCP it is `structure`, and `export` of `picture` writes the file; both
+give a picture only from a server that runs in the window.
 `hrpd geometry lab6.h5 --reach 2.5` lists distances and angles, with esds after a fit.
 `hrpd restraints lab6.h5 --reach 2.1 --distances 0.02 --angles 2` writes the same as `[[restraint]]` entries, each to its present
 value with these σ (0 leaves a kind out): one for all that symmetry makes the same, none for those that no position changes. Put the values you know
@@ -811,7 +823,8 @@ radiation = "neutron"              # constant wavelength; X-rays without this li
 
 They share the structure and cell of every `[[phase]]`; instrument, zero, background, terms and scales belong to
 each pattern, as `n/zero` and `n/PbSO4/scale`. An entry `"n/PbSO4/a"` in `[parameters]` gives the pattern its own
-value, which can be free, fixed or tied to the shared one: `{ tie = "0.999 * {PbSO4/a}" }`. The esds of unequally
+value, which can be free, fixed or tied to the shared one: `{ tie = "0.999 * {PbSO4/a}" }`. `patterns = ["n"]` under a
+`[[phase]]` leaves it out of the others, as for a phase that only one temperature or one sample has. The esds of unequally
 weighted patterns stay those of the data. Neutron scattering lengths come from
 [periodictable](THIRD-PARTY-NOTICES.md); `lengths = { Li1 = -2.22 }` under `[[phase]]` sets them by atom (fm), and
 `Gd1 = [6.5, -13.82]` gives an absorber its imaginary part too, with either sign, for one wavelength. Nuclei with

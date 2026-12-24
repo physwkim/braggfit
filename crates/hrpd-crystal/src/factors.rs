@@ -4,10 +4,10 @@ use std::f64::consts::{PI, TAU};
 use std::fmt::{Result as Written, Write};
 
 use hrpd_engine::{
-    TabulatedLength, anomalous_factors, form_factor, setting_symbol, tabulated_length,
+    TabulatedLength, anomalous_factors, form_factor, read_cif, setting_symbol, tabulated_length,
 };
 use phasesmith_crystallography::PreparedXrayScattering;
-use phasesmith_io::{CifAtomSite, CifReadLimits, parse_cif_text};
+use phasesmith_io::CifAtomSite;
 use serde::Serialize;
 
 use crate::calculate::{Radiation, plain, two_theta};
@@ -126,7 +126,7 @@ pub fn factors(
 ) -> Result<Factors, CrystalError> {
     /// Fraction of an edge within which images are one atom, as elsewhere.
     const SAME: f64 = 1.0e-4;
-    let read = parse_cif_text(cif, None, false, CifReadLimits::default()).map_err(refused)?;
+    let read = read_cif(cif).map_err(refused)?;
     let structure = read.structure;
     let (sites, group) = (&structure.sites, &structure.space_group);
     if sites.is_empty() {
@@ -147,7 +147,7 @@ pub fn factors(
         Some(d_min) => families(&metric, group, d_min)?,
         None => hkl.to_vec(),
     };
-    let mut warnings = Vec::new();
+    let mut warnings = read.notes;
     let scatterers = Scatterers::new(sites, radiation, wavelength, &mut warnings)?;
     let positions: Vec<[f64; 3]> = sites.iter().map(|own| own.fractional_xyz).collect();
     let atoms = group.expand_sites(&positions, SAME).map_err(refused)?;
@@ -334,7 +334,7 @@ mod tests {
         let hkl = [[1, 0, 1], [0, 1, 1], [2, -1, 3], [1, 2, -4], [3, 1, 2]];
         let own = factors(&text, Radiation::Neutron, None, &hkl, None).unwrap();
 
-        let read = parse_cif_text(&text, None, false, CifReadLimits::default()).unwrap();
+        let read = read_cif(&text).unwrap();
         let structure = read.structure;
         assert_eq!(structure.sites[1].fractional_xyz, [0.41, 0.27, 0.78]);
         let xyz: Vec<_> = structure

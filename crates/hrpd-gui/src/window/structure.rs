@@ -6,14 +6,21 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use eframe::egui::{self, DragValue, Sense, Ui};
 use eframe::egui_wgpu::RenderState;
+use hrpd_engine::Synthesis;
+use hrpd_mcp::density::Drawn;
 use hrpd_mcp::drawing::Arrows;
-use hrpd_mcp::structure::{self as model, Along, Ball, Choice, Neighbour, Structure};
+use hrpd_mcp::landscape::Mapped;
+use hrpd_mcp::plot::number;
+use hrpd_mcp::structure::{
+    self as model, Along, Ball, Choice, Eye, Neighbour, Part, Structure, Volume,
+};
+use hrpd_mcp::view::parse_list;
 use hrpd_project::Snapshot;
 
 use super::desk::{colored, name};
 use crate::plot::Colors;
-use crate::scene::{IN_WINDOW, Scene, arrow_color};
-use crate::session::{Shown, View};
+use crate::scene::{IN_WINDOW, Scene, Shell, arrow_color, shell_color, shells};
+use crate::session::{Action, Session, Shown, Subject, View};
 
 /// Å
 const LONGEST: f64 = 2.5;
@@ -26,6 +33,49 @@ const NARROW: f32 = 400.0;
 const CORNERS: [&str; 9] = ["H", "D", "N", "O", "F", "S", "Cl", "Br", "I"];
 const MOST_CELLS: usize = 20;
 
+/// Fractional: the least that is drawn along an axis.
+const THIN: f64 = 0.05;
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Which {
+    #[default]
+    None,
+    Density,
+    Ways,
+}
+
+const MAPS: [(Which, &str); 3] = [
+    (Which::None, "none"),
+    (Which::Density, "Fourier map"),
+    (Which::Ways, "bond valence map"),
+];
+
+/// A map that was calculated.
+#[derive(Clone)]
+enum Map {
+    Density(Arc<Drawn>),
+    Ways(Arc<Mapped>),
+}
+
+impl Map {
+    fn volume(&self) -> Volume {
+        match self {
+            Self::Density(own) => Volume::of_density(own),
+            Self::Ways(own) => Volume::of_landscape(own),
+        }
+    }
+}
+
+impl PartialEq for Map {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Density(one), Self::Density(two)) => Arc::ptr_eq(one, two),
+            (Self::Ways(one), Self::Ways(two)) => Arc::ptr_eq(one, two),
+            _ => false,
+        }
+    }
+}
+
 /// What a structure is made from.
 #[derive(Clone)]
 struct Wanted {
@@ -34,6 +84,8 @@ struct Wanted {
     values: BTreeMap<String, f64>,
     phase: String,
     choice: Choice,
+    /// With the level that was chosen.
+    map: Option<(Map, Option<f64>)>,
 }
 
 impl PartialEq for Wanted {
@@ -42,10 +94,38 @@ impl PartialEq for Wanted {
             && self.values == other.values
             && self.phase == other.phase
             && self.choice == other.choice
+            && self.map == other.map
     }
 }
 
-type Made = Result<Structure, String>;
+struct Built {
+    structure: Structure,
+    shells: Vec<Shell>,
+    /// Why there is no surface.
+    refused: Option<String>,
+}
+
+impl Wanted {
+    fn build(&self) -> Made {
+        let phase = model::placed(&self.snapshot, &self.values, Some(&self.phase))?;
+        let mut structure = model::structure(&phase, &self.choice)?;
+        let drawn = self.map.as_ref().map(|(map, level)| {
+            structure.draw(Arc::new(map.volume()), *level)?;
+            shells(&structure)
+        });
+        let (shells, refused) = match drawn.transpose() {
+            Ok(shells) => (shells.unwrap_or_default(), None),
+            Err(reason) => (Vec::new(), Some(reason)),
+        };
+        Ok(Built {
+            structure,
+            shells,
+            refused,
+        })
+    }
+}
+
+type Made = Result<Built, String>;
 
 pub struct Solid {
     scene: Scene,
@@ -58,6 +138,12 @@ pub struct Solid {
     around: Vec<Neighbour>,
     made: Option<(Wanted, Made)>,
     making: Option<(Wanted, Receiver<Made>)>,
+    /// Why what is drawn is not what is chosen.
+    refused: Option<String>,
+    which: Which,
+    level: Option<f64>,
+    /// The direction of view as it is typed.
+    direction: String,
     /// Whether the scene was filled in dark colors; `None` when it has to be filled.
     filled: Option<bool>,
 }
@@ -88,7 +174,7 @@ fn again(before: &Structure, ball: usize, now: &Structure) -> Option<usize> {
 }
 
 /// The view that was asked for: `Some(None)` is the one of the start.
-fn views(ui: &mut Ui) -> Option<Option<Along>> {
+fn views(ui: &mut Ui, typed: &mut String) -> Option<Option<Eye>> {
     let mut look = None;
     ui.label("Look along");
     egui::Grid::new("views in 3D")
@@ -98,12 +184,31 @@ fn views(ui: &mut Ui) -> Option<Option<Along>> {
                 for (along, text) in row {
                     let button = egui::Button::new(*text).min_size(egui::vec2(36.0, 0.0));
                     if ui.add(button).clicked() {
-                        look = Some(Some(*along));
+                        look = Some(Some(Eye::Axis(*along)));
                     }
                 }
                 ui.end_row();
             }
         });
+    ui.horizontal(|ui| {
+        let edit = egui::TextEdit::singleline(typed).hint_text("1 1 0");
+        let response = ui.add(edit.desired_width(46.0));
+        name(ui.ctx(), response.id, "direction of view");
+        let own = parse_list(typed).ok();
+        let own = own.and_then(|own: Vec<f64>| <[f64; 3]>::try_from(own).ok());
+        for (text, about, planes) in [
+            ("[uvw]", "Along this direction of the cell", false),
+            ("(hkl)", "From above these planes", true),
+        ] {
+            let eye = if planes { Eye::Plane } else { Eye::Direction };
+            let eye = own.and_then(|own| eye(own).check().ok());
+            let button = ui.add_enabled(eye.is_some(), egui::Button::new(text));
+            let reason = "Type three numbers such as 1 1 0";
+            if (button.on_hover_text(about).on_disabled_hover_text(reason)).clicked() {
+                look = Some(eye);
+            }
+        }
+    });
     let whole = ui.button("Reset view");
     if whole
         .on_hover_text("A little beside a, with c up")
@@ -184,20 +289,56 @@ fn contents(ui: &mut Ui, structure: &Structure, choice: &mut Choice) {
     }
     ui.separator();
     ui.label("Cells");
-    ui.horizontal(|ui| {
-        // What is drawn may be older than the choice.
-        let mut cells = choice.cells.unwrap_or(structure.cells);
-        let mut changed = false;
-        for (own, axis) in cells.iter_mut().zip(["a", "b", "c"]) {
-            let field = DragValue::new(own).range(1..=MOST_CELLS).speed(0.05);
-            let response = ui.add(field);
-            name(ui.ctx(), response.id, &format!("cells along {axis}"));
-            changed |= response.changed();
+    // What is drawn may be older than the choice.
+    let now = structure
+        .cells()
+        .map_or(Part::Range(structure.range), Part::Cells);
+    let mut part = choice.part.unwrap_or(now);
+    let mut ends = matches!(part, Part::Range(_));
+    let mut changed = false;
+    if ui.checkbox(&mut ends, "From … to …").changed() {
+        changed = true;
+        part = match part {
+            Part::Cells(cells) => Part::Range(cells.map(|own| [0.0, own as f64])),
+            Part::Range(range) => {
+                let whole = |[from, to]: [f64; 2]| (to - from).ceil().max(1.0) as usize;
+                Part::Cells(range.map(|own| whole(own).min(MOST_CELLS)))
+            }
+        };
+    }
+    let axes = ["a", "b", "c"];
+    match &mut part {
+        Part::Cells(cells) => {
+            ui.horizontal(|ui| {
+                for (own, axis) in cells.iter_mut().zip(axes) {
+                    let field = DragValue::new(own).range(1..=MOST_CELLS).speed(0.05);
+                    let response = ui.add(field);
+                    name(ui.ctx(), response.id, &format!("cells along {axis}"));
+                    changed |= response.changed();
+                }
+            });
         }
-        if changed {
-            choice.cells = Some(cells);
+        Part::Range(range) => {
+            let most = MOST_CELLS as f64;
+            for ([from, to], axis) in range.iter_mut().zip(axes) {
+                ui.horizontal(|ui| {
+                    ui.label(axis);
+                    let limits = [-most..=*to - THIN, *from + THIN..=most];
+                    for ((own, limits), end) in
+                        [from, to].into_iter().zip(limits).zip(["from", "to"])
+                    {
+                        let field = DragValue::new(own).range(limits).speed(0.01);
+                        let response = ui.add(field.max_decimals(3));
+                        name(ui.ctx(), response.id, &format!("{axis} {end}"));
+                        changed |= response.changed();
+                    }
+                });
+            }
         }
-    });
+    }
+    if changed {
+        choice.part = Some(part);
+    }
     ui.separator();
     ui.checkbox(&mut choice.ellipsoids, "Ellipsoids 50 %")
         .on_hover_text("What holds an atom half of the time");
@@ -241,6 +382,104 @@ fn contents(ui: &mut Ui, structure: &Structure, choice: &mut Choice) {
             arrows(ui, "length of 1 Å", " Å/Å", own, now);
         }
     }
+}
+
+/// The pattern of the project that a phase is in.
+fn shown_in(session: &Session, phase: &str) -> String {
+    let snapshot = &session.view().snapshot;
+    let mut all = snapshot.experiment.patterns.iter();
+    let has = |own: &hrpd_engine::Phase| own.name == phase;
+    let found = all.find(|own| own.setup.phases.iter().any(has));
+    found.map_or_else(String::new, |own| own.name.clone())
+}
+
+/// The choice of a map and where it has its surface; whether to calculate the Fourier map.
+fn surface(
+    ui: &mut Ui,
+    structure: &Structure,
+    (which, level): (&mut Which, &mut Option<f64>),
+    colors: &Colors,
+    revision: u64,
+) -> bool {
+    ui.label("Surface of");
+    let chosen = MAPS.iter().find(|own| own.0 == *which);
+    let combo = egui::ComboBox::from_id_salt("map in 3D").width(130.0);
+    let combo = combo.selected_text(chosen.map_or("", |own| own.1));
+    let response = combo.show_ui(ui, |ui| {
+        for (own, text) in MAPS {
+            if ui.selectable_value(which, own, text).changed() {
+                *level = None;
+            }
+        }
+    });
+    name(ui.ctx(), response.response.id, "surface of");
+    let mut calculate = false;
+    let mut button = |ui: &mut Ui, text: &str| calculate |= ui.button(text).clicked();
+    let Some(own) = &structure.surface else {
+        match which {
+            Which::None => {}
+            Which::Density => {
+                let text =
+                    "None is there for this phase. Other kinds are under Density of the Result.";
+                ui.label(colored(text, colors.muted));
+                button(ui, "Calculate Fo − Fc");
+            }
+            Which::Ways => {
+                let text = "None is there for this phase. It is calculated under Bond valence map of the atoms.";
+                ui.label(colored(text, colors.muted));
+            }
+        }
+        return calculate;
+    };
+    let map = &own.map;
+    ui.label(&map.title);
+    if map.revision != revision {
+        let text = format!(
+            "⚠ of snapshot {}, the project is at {revision}",
+            map.revision
+        );
+        ui.label(colored(text, colors.warning));
+    }
+    ui.horizontal(|ui| {
+        let mut now = level.unwrap_or(own.level);
+        let far = match map.both() {
+            true => map.highest.max(-map.lowest),
+            false => own.level - map.lowest,
+        };
+        let limits = match map.both() {
+            true => 0.0..=far,
+            false => map.lowest..=map.highest,
+        };
+        let field = DragValue::new(&mut now).range(limits).max_decimals(4);
+        let response = ui.add(field.speed(0.005 * far.abs().max(1.0e-6)));
+        name(ui.ctx(), response.id, "level of the surface");
+        if response.changed() {
+            *level = Some(now);
+        }
+        ui.label(&map.unit);
+    });
+    if level.is_some() && ui.button("Usual level").clicked() {
+        *level = None;
+    }
+    if !own.about.is_empty() {
+        ui.label(colored(&own.about, colors.muted));
+    }
+    for at in own.levels() {
+        ui.horizontal(|ui| {
+            let [r, g, b] = shell_color(map.both(), at);
+            dot(ui, egui::Color32::from_rgb(r, g, b));
+            ui.label(format!("at {}", number(at, 3)));
+        });
+    }
+    ui.label(colored(
+        format!(
+            "map {} to {}",
+            number(map.lowest, 3),
+            number(map.highest, 3)
+        ),
+        colors.muted,
+    ));
+    calculate
 }
 
 /// What the picture shows of an atom besides its place.
@@ -289,12 +528,46 @@ impl Solid {
             around: Vec::new(),
             made: None,
             making: None,
+            refused: None,
+            which: Which::None,
+            level: None,
+            direction: String::new(),
             filled: None,
         }
     }
 
     pub fn structure(&self) -> Option<&Structure> {
+        Some(&self.built()?.structure)
+    }
+
+    fn built(&self) -> Option<&Built> {
         self.made.as_ref()?.1.as_ref().ok()
+    }
+
+    /// What is shown now as a PNG.
+    pub fn picture(&mut self) -> Result<Vec<u8>, String> {
+        self.filled = None;
+        let Some((_, Ok(built))) = &self.made else {
+            return Err("there is no structure in 3D yet".into());
+        };
+        self.scene.picture(&built.structure, &built.shells)
+    }
+
+    /// The map that was calculated last for this phase.
+    fn map(&self, session: &Session) -> Option<Map> {
+        let place = session.place();
+        match self.which {
+            Which::None => None,
+            Which::Density => {
+                let own = place.density.as_ref().filter(|own| own.phase == self.phase);
+                own.map(|own| Map::Density(Arc::clone(own)))
+            }
+            Which::Ways => {
+                let own = place.landscape.as_ref();
+                let own = own.filter(|own| own.found.phase == self.phase);
+                own.map(|own| Map::Ways(Arc::clone(own)))
+            }
+        }
     }
 
     /// The atom that was clicked, by its number in the structure.
@@ -331,8 +604,7 @@ impl Solid {
         let (give, given) = channel();
         let (of, ctx) = (wanted.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let phase = model::placed(&of.snapshot, &of.values, Some(&of.phase));
-            let _ = give.send(phase.and_then(|phase| model::structure(&phase, &of.choice)));
+            let _ = give.send(of.build());
             ctx.request_repaint();
         });
         self.making = Some((wanted, given));
@@ -340,21 +612,28 @@ impl Solid {
 
     fn take(&mut self, of: Wanted, made: Made) {
         let before = self.made.take().and_then(|(_, before)| before.ok());
-        let picked = match (&before, &made) {
+        self.refused = None;
+        let (picked, made) = match (before, made) {
             (Some(before), Ok(now)) => {
-                if before.phase != now.phase || far(before.cell, now.cell) {
+                let (was, is) = (&before.structure, &now.structure);
+                if was.phase != is.phase || far(was.cell, is.cell) {
                     self.scene.anew();
                 }
-                self.picked.and_then(|ball| again(before, ball, now))
+                (self.picked.and_then(|ball| again(was, ball, is)), Ok(now))
             }
-            _ => None,
+            // What was drawn stays, with what to choose beside it.
+            (Some(before), Err(reason)) if before.structure.phase == of.phase => {
+                self.refused = Some(reason);
+                (self.picked, Ok(before))
+            }
+            (_, made) => (None, made),
         };
         self.made = Some((of, made));
         self.pick(picked);
     }
 
     /// The part of the bar that belongs to the structure.
-    pub fn bar(&mut self, ui: &mut Ui, view: &View, shown: &Shown) {
+    pub fn bar(&mut self, ui: &mut Ui, view: &View, shown: &Shown, session: &Session) {
         let patterns = shown.values.experiment.patterns.iter();
         let phases = patterns.flat_map(|member| &member.setup.phases);
         let phases: BTreeSet<&str> = phases.map(|phase| phase.name.as_str()).collect();
@@ -362,7 +641,7 @@ impl Solid {
             && let Some(first) = phases.first()
         {
             self.phase = (*first).to_owned();
-            self.choice.cells = None;
+            self.choice.part = None;
         }
         if phases.len() > 1 {
             let combo = egui::ComboBox::from_id_salt("phase in 3D").width(80.0);
@@ -370,7 +649,7 @@ impl Solid {
                 for phase in phases {
                     let other = ui.selectable_value(&mut self.phase, phase.to_owned(), phase);
                     if other.changed() {
-                        self.choice.cells = None;
+                        self.choice.part = None;
                     }
                 }
             });
@@ -395,21 +674,26 @@ impl Solid {
             name(ui.ctx(), response.id, "longest bond");
         }
 
-        let (snapshot, values) = match reached.filter(|_| self.searched) {
-            Some(reached) => reached,
-            None => (Arc::clone(&shown.values), BTreeMap::new()),
+        let ((snapshot, values), map) = match reached.filter(|_| self.searched) {
+            // The map is of the model.
+            Some(reached) => (reached, None),
+            None => {
+                let model = (Arc::clone(&shown.values), BTreeMap::new());
+                (model, self.map(session))
+            }
         };
         let wanted = Wanted {
             snapshot,
             values,
             phase: self.phase.clone(),
             choice: self.choice.clone(),
+            map: map.map(|map| (map, self.level)),
         };
         self.follow(ui.ctx(), wanted);
     }
 
-    pub fn show(&mut self, ui: &mut Ui, colors: &Colors) {
-        let structure = match &self.made {
+    pub fn show(&mut self, ui: &mut Ui, colors: &Colors, session: &Session, revision: u64) {
+        let built = match &self.made {
             None => {
                 ui.centered_and_justified(|ui| ui.spinner());
                 return;
@@ -418,11 +702,12 @@ impl Solid {
                 ui.centered_and_justified(|ui| ui.label(reason));
                 return;
             }
-            Some((_, Ok(structure))) => structure,
+            Some((_, Ok(built))) => built,
         };
+        let structure = &built.structure;
         let dark = ui.visuals().dark_mode;
         if self.filled != Some(dark) {
-            self.scene.fill(structure, self.picked, dark);
+            self.scene.fill(structure, &built.shells, self.picked, dark);
             self.filled = Some(dark);
         }
         let mut look = None;
@@ -434,16 +719,30 @@ impl Solid {
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
                 .show(ui, |ui| {
-                    look = views(ui);
+                    look = views(ui, &mut self.direction);
                     ui.separator();
+                    for reason in [&self.refused, &built.refused].into_iter().flatten() {
+                        ui.label(colored(format!("⚠ {reason}"), colors.warning));
+                    }
                     contents(ui, structure, &mut self.choice);
+                    ui.separator();
+                    let chosen = (&mut self.which, &mut self.level);
+                    if surface(ui, structure, chosen, colors, revision) {
+                        let pattern = shown_in(session, &self.phase);
+                        let action = Action::Density {
+                            pattern,
+                            phase: self.phase.clone(),
+                            synthesis: Synthesis::default(),
+                        };
+                        session.send(action, revision, Subject::Window);
+                    }
                     ui.separator();
                     let (picked, choice) = (self.picked, &self.choice);
                     beside(ui, structure, picked, &self.around, choice, colors);
                 });
         });
-        if let Some(along) = look {
-            self.scene.look(structure, along);
+        if let Some(eye) = look {
+            self.scene.look(structure, eye);
         }
         let mut clicked = None;
         let frame = egui::CentralPanel::default().frame(egui::Frame::NONE);

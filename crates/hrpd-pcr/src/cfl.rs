@@ -944,8 +944,10 @@ pub fn read(name: &str, text: &str) -> Result<Structure, Refusal> {
         Some(reason) => format!("not taken over, {reason}: {named}"),
         None => format!("not known and passed over: {named}"),
     }));
+    let phase = Phase::from_cif_text(name, crystal.cif().into())?;
+    notes.extend_from_slice(phase.cif_notes());
     Ok(Structure {
-        phase: Phase::from_cif_text(name, crystal.cif().into())?,
+        phase,
         ties: Vec::new(),
         restraints,
         bodies: crystal.bodies.into_iter().map(|(_, body)| body).collect(),

@@ -114,6 +114,11 @@ pub enum Quantity {
     Distance { phase: String, atoms: [Image; 2] },
     /// At the second atom, degrees.
     Angle { phase: String, atoms: [Image; 3] },
+    /// The first distance less the second, Å.
+    Difference {
+        phase: String,
+        atoms: [[Image; 2]; 2],
+    },
     /// Σ factor × parameter
     Sum(Vec<(f64, String)>),
 }
@@ -125,6 +130,10 @@ impl fmt::Display for Quantity {
             Self::Angle { phase, atoms } => {
                 write!(f, "{phase}: {} – {} – {}", atoms[0], atoms[1], atoms[2])
             }
+            Self::Difference {
+                phase,
+                atoms: [[a, b], [c, d]],
+            } => write!(f, "{phase}: {a} – {b} minus {c} – {d}"),
             Self::Sum(terms) => {
                 for (i, (factor, name)) in terms.iter().enumerate() {
                     let plus = if i == 0 { "" } else { " + " };
@@ -489,6 +498,16 @@ impl Quantity {
         match self {
             Self::Distance { phase, atoms } => frame(phase)?.distance(atoms),
             Self::Angle { phase, atoms } => frame(phase)?.angle(atoms),
+            Self::Difference { phase, atoms } => {
+                let frame = frame(phase)?;
+                let mut first = frame.distance(&atoms[0])?;
+                let second = frame.distance(&atoms[1])?;
+                first.value -= second.value;
+                for (name, slope) in second.by {
+                    *first.by.entry(name).or_insert(0.0) -= slope;
+                }
+                Ok(first)
+            }
             Self::Sum(terms) => {
                 let mut sum = Estimate {
                     value: 0.0,
@@ -653,6 +672,7 @@ impl Quantity {
         let labels: Vec<String> = match self {
             Self::Distance { atoms, .. } => of(atoms),
             Self::Angle { atoms, .. } => of(atoms),
+            Self::Difference { atoms, .. } => of(atoms.as_flattened()),
             Self::Sum(_) => Vec::new(),
         };
         let backwards = labels.iter().rev().cloned().collect();
@@ -943,6 +963,24 @@ pub(crate) mod tests {
             let phase = phase(file);
             let params = params(&phase);
             let [mut list, corners] = all(&phase, &params, 3.2);
+            let difference = |pair: &[Quantity; 2]| {
+                let [first, second] = pair.each_ref().map(|quantity| match quantity {
+                    Quantity::Distance { atoms, .. } => atoms.clone(),
+                    _ => unreachable!("a list of distances"),
+                });
+                Quantity::Difference {
+                    phase: phase.name.clone(),
+                    atoms: [first, second],
+                }
+            };
+            let differences: Vec<_> = list
+                .as_chunks()
+                .0
+                .iter()
+                .step_by(3)
+                .map(difference)
+                .collect();
+            list.extend(differences);
             list.extend(corners.into_iter().step_by(7));
             list.push(Quantity::Sum(
                 (params.keys().enumerate())

@@ -6,10 +6,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use eframe::egui::{Color32, Response, Ui};
 use eframe::egui_wgpu::RenderState;
 use hrpd_mcp::drawing::Arrows;
-use hrpd_mcp::structure::{Along, Ball, Painter, Sight, Structure};
+use hrpd_mcp::structure::{Along, Ball, Eye, Painter, Sight, Structure};
 use rsplot::{
     GeometryItem, ItemId, Mesh3D, MeshColor, MeshDrawMode, Projection, Scene3dGeometry, Scene3dId,
-    SceneProjection, SceneWidget, Vec3, encode_png, window_to_ndc,
+    SceneProjection, SceneWidget, Vec3, encode_png, isosurface, window_to_ndc,
 };
 
 /// Numbers of the scenes.
@@ -29,6 +29,17 @@ const MANY: usize = 600;
 const EMPTY: Color32 = Color32::from_gray(240);
 /// Of 255
 const CLEAR: u8 = 110;
+/// Of the surfaces of a map: more are not turned smoothly.
+const MOST_FACES: usize = 400_000;
+/// A picture that is saved against the window.
+const LARGER: f32 = 2.0;
+/// Pixels
+const LARGEST_SIDE: f32 = 8000.0;
+const VEIL: u8 = 150;
+/// Above and below 0, and what an ion meets: Okabe & Ito (2008).
+const ABOVE: [u8; 3] = [240, 228, 66];
+const BELOW: [u8; 3] = [86, 180, 233];
+const WAYS: [u8; 3] = [0, 158, 115];
 /// Pixels between the structure and the edge of the picture.
 const EDGE: f32 = 16.0;
 /// Of the axes, in the order a, b, c.
@@ -51,26 +62,166 @@ pub struct Scene {
     widget: SceneWidget,
     render: RenderState,
     empty: bool,
-    cells: [usize; 3],
+    range: [[f64; 2]; 3],
     /// What has to be in the picture: middles and radii.
     reach: Vec<(Vec3, f32)>,
-    /// Of the cells.
+    /// Of what is drawn.
     middle: Vec3,
     /// The size of the area that the structure fills; `None` once a person has moved the view.
     fitted: Option<(f32, f32)>,
     shown: bool,
-    panes: Vec<Pane>,
+    clear: Clear,
+    /// Pixels of the picture for one of the window.
+    scale: f32,
     /// The item that they make, and the direction of view that it is for.
     drawn: Option<(ItemId, Vec3)>,
 }
 
-/// A flat face that one sees through.
-struct Pane {
-    middle: Vec3,
-    /// In turn around it.
-    ring: Vec<Vec3>,
-    out: Vec3,
-    color: Color32,
+/// Faces that one sees through.
+#[derive(Default)]
+struct Clear {
+    mesh: Mesh,
+    /// By which each triangle is before or behind others; those of one flat face are as one.
+    depths: Vec<Vec3>,
+}
+
+impl Clear {
+    /// A flat face; `ring` goes around it.
+    fn pane(&mut self, middle: Vec3, ring: &[Vec3], out: Vec3, color: Color32) {
+        let mesh = &mut self.mesh;
+        let (first, count) = (mesh.positions.len() as u32, ring.len() as u32);
+        for at in std::iter::once(&middle).chain(ring) {
+            mesh.positions.push(at.to_array());
+            mesh.normals.push(out.to_array());
+            mesh.colors.push(color);
+        }
+        // Two points make one triangle with the middle.
+        for own in 0..if count == 2 { 1 } else { count } {
+            let corners = [0, 1 + own, 1 + (own + 1) % count];
+            mesh.indices.extend(corners.map(|corner| first + corner));
+            self.depths.push(middle);
+        }
+    }
+
+    fn shell(&mut self, shell: &Shell, light: u8) {
+        let first = self.mesh.positions.len() as u32;
+        let mesh = &mut self.mesh;
+        mesh.positions.extend(&shell.positions);
+        mesh.normals.extend(&shell.normals);
+        let [r, g, b] = shell.color;
+        let color = Color32::from_rgba_unmultiplied(r, g, b, light);
+        mesh.colors
+            .extend(std::iter::repeat_n(color, shell.positions.len()));
+        mesh.indices
+            .extend(shell.indices.iter().map(|own| first + own));
+        let middles = shell.indices.as_chunks::<3>().0.iter().map(|corners| {
+            let [a, b, c] = corners.map(|own| Vec3::from_array(shell.positions[own as usize]));
+            (a + b + c) * (1.0 / 3.0)
+        });
+        self.depths.extend(middles);
+    }
+
+    /// The far ones first, each lit on the side that is seen.
+    fn seen_from(&self, eye: Vec3) -> Mesh {
+        let mut order: Vec<(f32, u32)> = (self.depths.iter().zip(0..))
+            .map(|(at, own)| (at.dot(eye), own))
+            .collect();
+        // Triangles of one face are at one depth and stay together.
+        order.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let triangles = self.mesh.indices.as_chunks::<3>().0;
+        let normals = self.mesh.normals.iter().map(|own| {
+            let out = Vec3::from_array(*own);
+            if out.dot(eye) < 0.0 {
+                (out * -1.0).to_array()
+            } else {
+                *own
+            }
+        });
+        Mesh {
+            positions: self.mesh.positions.clone(),
+            normals: normals.collect(),
+            colors: self.mesh.colors.clone(),
+            indices: (order.iter())
+                .flat_map(|(_, own)| triangles[*own as usize])
+                .collect(),
+        }
+    }
+}
+
+/// Where a map has one value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shell {
+    /// Å
+    pub positions: Vec<[f32; 3]>,
+    /// To where the values are lower.
+    pub normals: Vec<[f32; 3]>,
+    indices: Vec<u32>,
+    pub color: [u8; 3],
+}
+
+/// `both` for a map that has values on both sides of 0.
+pub fn shell_color(both: bool, level: f64) -> [u8; 3] {
+    match (both, level < 0.0) {
+        (true, false) => ABOVE,
+        (true, true) => BELOW,
+        (false, _) => WAYS,
+    }
+}
+
+/// Those of the map of a structure; takes a while for a large map.
+pub fn shells(structure: &Structure) -> Result<Vec<Shell>, String> {
+    let Some(own) = &structure.surface else {
+        return Ok(Vec::new());
+    };
+    if own.levels().next().is_none() {
+        return Ok(Vec::new());
+    }
+    let cut = own.map.cut(structure.range)?;
+    let [a, b, c] = &cut.along;
+    let origin = point(structure.place([0.0; 3]));
+    let axes = structure.axes.map(point);
+    let stars = [
+        axes[1].cross(axes[2]),
+        axes[2].cross(axes[0]),
+        axes[0].cross(axes[1]),
+    ];
+    let mut found = Vec::new();
+    let mut count = 0;
+    for level in own.levels() {
+        let made = isosurface(&cut.values, c.len(), b.len(), a.len(), level as f32, true);
+        let Some((positions, normals, indices)) = made else {
+            continue;
+        };
+        count += indices.len() / 3;
+        if count > MOST_FACES {
+            return Err(format!(
+                "the surface has more than {MOST_FACES} faces: draw fewer cells, another level, \
+                 or make the map with a longer step"
+            ));
+        }
+        // Where it is between two points of the grid, which are nearer at the edges of the cut.
+        let at = |along: &[f64], own: f32| {
+            let first = (own.max(0.0) as usize).min(along.len() - 2);
+            let step = along[first + 1] - along[first];
+            (along[first] + step * f64::from(own - first as f32), step)
+        };
+        let placed = positions.iter().zip(&normals).map(|(own, out)| {
+            let [(x, dx), (y, dy), (z, dz)] = [at(a, own[2]), at(b, own[1]), at(c, own[0])];
+            let place = axes[0] * x as f32 + axes[1] * y as f32 + axes[2] * z as f32;
+            let out = stars[0] * (out[2] / dx as f32)
+                + stars[1] * (out[1] / dy as f32)
+                + stars[2] * (out[0] / dz as f32);
+            ((origin + place).to_array(), out.normalized().to_array())
+        });
+        let (positions, normals) = placed.unzip();
+        found.push(Shell {
+            positions,
+            normals,
+            indices,
+            color: shell_color(own.map.both(), level),
+        });
+    }
+    Ok(found)
 }
 
 #[derive(Default)]
@@ -279,7 +430,7 @@ impl Mesh {
 }
 
 /// The three cuts through the half axes of an ellipsoid.
-fn outline(lines: &mut Scene3dGeometry, shape: &Shape) {
+fn outline(lines: &mut Scene3dGeometry, shape: &Shape, width: f32) {
     const PARTS: u32 = 32;
     for (one, two) in [(0, 1), (1, 2), (2, 0)] {
         let at = |part: u32| {
@@ -288,12 +439,12 @@ fn outline(lines: &mut Scene3dGeometry, shape: &Shape) {
             (shape.centre + (on - shape.centre) * 1.01).to_array()
         };
         for part in 0..PARTS {
-            lines.add_wide_line(at(part), at(part + 1), Color32::from_gray(40), 1.0, true);
+            lines.add_wide_line(at(part), at(part + 1), Color32::from_gray(40), width, true);
         }
     }
 }
 
-fn ring(lines: &mut Scene3dGeometry, centre: Vec3, radius: f32, color: Color32) {
+fn ring(lines: &mut Scene3dGeometry, centre: Vec3, radius: f32, color: Color32, width: f32) {
     let axes = [
         Vec3::new(1.0, 0.0, 0.0),
         Vec3::new(0.0, 1.0, 0.0),
@@ -306,7 +457,7 @@ fn ring(lines: &mut Scene3dGeometry, centre: Vec3, radius: f32, color: Color32) 
             (centre + (axes[one] * cos + axes[two] * sin) * radius).to_array()
         };
         for part in 0..PARTS {
-            lines.add_wide_line(at(part), at(part + 1), color, 2.0, true);
+            lines.add_wide_line(at(part), at(part + 1), color, width, true);
         }
     }
 }
@@ -322,12 +473,13 @@ impl Scene {
             widget,
             render: render.clone(),
             empty: true,
-            cells: [0; 3],
+            range: [[0.0; 2]; 3],
+            scale: 1.0,
             reach: Vec::new(),
             middle: Vec3::new(0.0, 0.0, 0.0),
             fitted: None,
             shown: false,
-            panes: Vec::new(),
+            clear: Clear::default(),
             drawn: None,
         }
     }
@@ -387,7 +539,7 @@ impl Scene {
 
     /// Faces that one sees through are drawn from the far ones to the near ones.
     fn sort(&mut self) {
-        if self.panes.is_empty() {
+        if self.clear.depths.is_empty() {
             return;
         }
         let view = self.widget.camera().extrinsic.matrix();
@@ -405,31 +557,19 @@ impl Scene {
             }
             self.widget.tree_mut().remove(item);
         }
-        self.panes
-            .sort_by(|a, b| a.middle.dot(eye).total_cmp(&b.middle.dot(eye)));
-        let mut mesh = Mesh::default();
-        for pane in &self.panes {
-            let normal = match pane.out.dot(eye) < 0.0 {
-                true => pane.out * -1.0,
-                false => pane.out,
-            };
-            let first = mesh.positions.len() as u32;
-            for at in std::iter::once(&pane.middle).chain(&pane.ring) {
-                mesh.positions.push(at.to_array());
-                mesh.normals.push(normal.to_array());
-                mesh.colors.push(pane.color);
-            }
-            let count = pane.ring.len() as u32;
-            for own in 0..count {
-                let corners = [0, 1 + own, 1 + (own + 1) % count];
-                mesh.indices.extend(corners.map(|corner| first + corner));
-            }
-        }
+        let mesh = self.clear.seen_from(eye);
         self.drawn = Some((self.widget.add_item(mesh.item()), eye));
     }
 
     /// The view stays where a person turned it, but for the first structure.
-    pub fn fill(&mut self, structure: &Structure, picked: Option<usize>, dark: bool) {
+    pub fn fill(
+        &mut self,
+        structure: &Structure,
+        shells: &[Shell],
+        picked: Option<usize>,
+        dark: bool,
+    ) {
+        let scale = self.scale;
         let ink = match dark {
             true => Color32::from_gray(225),
             false => Color32::from_gray(40),
@@ -447,7 +587,10 @@ impl Scene {
         let mut mesh = Mesh::default();
         let mut lines = Scene3dGeometry::default();
         self.reach.clear();
-        self.panes.clear();
+        self.clear = Clear::default();
+        for shell in shells {
+            self.clear.shell(shell, VEIL);
+        }
         self.drawn = None;
         let color = |element: &str| {
             let mut all = structure.elements.iter();
@@ -484,10 +627,10 @@ impl Scene {
             largest = largest.max(radius);
             let [long, short, _] = shape.half.map(|own| own.1);
             if few && (long - short).abs() > 1.0e-4 {
-                outline(&mut lines, &shape);
+                outline(&mut lines, &shape, scale);
             }
             if picked == Some(number) {
-                ring(&mut lines, shape.centre, radius * 1.12, ink);
+                ring(&mut lines, shape.centre, radius * 1.12, ink, 2.0 * scale);
             }
         }
         for bond in &structure.bonds {
@@ -513,7 +656,7 @@ impl Scene {
                 .fold(Vec3::new(0.0, 0.0, 0.0), |all, at| all + *at)
                 * (1.0 / points.len() as f32);
             for (at, next) in points.iter().zip(points.iter().cycle().skip(1)) {
-                lines.add_wide_line(at.to_array(), next.to_array(), hue, 1.5, true);
+                lines.add_wide_line(at.to_array(), next.to_array(), hue, 1.5 * scale, true);
             }
             self.reach.extend(points.iter().map(|at| (*at, 0.0)));
             // A cone about the atom, or a flat area when the moments have no common part.
@@ -521,12 +664,8 @@ impl Scene {
             let top = if flat { middle } else { point(own.middle) };
             for (at, next) in points.iter().zip(points.iter().cycle().skip(1)) {
                 let out = (*at - top).cross(*next - top);
-                self.panes.push(Pane {
-                    middle: top,
-                    ring: vec![*at, *next],
-                    out: out.normalized(),
-                    color: clear(hue),
-                });
+                let out = out.normalized();
+                self.clear.pane(top, &[*at, *next], out, clear(hue));
             }
         }
         for own in &structure.polyhedra {
@@ -541,62 +680,77 @@ impl Scene {
                     .fold(Vec3::new(0.0, 0.0, 0.0), |all, at| all + *at)
                     * (1.0 / ring.len() as f32);
                 for (at, next) in ring.iter().zip(ring.iter().cycle().skip(1)) {
-                    lines.add_wide_line(at.to_array(), next.to_array(), hue, 1.5, true);
+                    lines.add_wide_line(at.to_array(), next.to_array(), hue, 1.5 * scale, true);
                 }
                 let out = (ring[0] - middle).cross(ring[1] - middle).normalized();
                 let color = clear(hue);
-                self.panes.push(Pane {
-                    middle,
-                    ring,
-                    out,
-                    color,
-                });
+                self.clear.pane(middle, &ring, out, color);
             }
         }
-        let corner = |x: [usize; 3]| point(structure.place(x.map(|x| x as f64)));
+        let corner = |x: [f64; 3]| point(structure.place(x));
         let grey = Color32::from_gray(if dark { 150 } else { 110 });
-        let [a, b, c] = structure.cells;
-        for x in 0..=a {
-            for y in 0..=b {
-                for z in 0..=c {
-                    let from = [x, y, z];
-                    self.reach.push((corner(from), 0.0));
-                    for (axis, own) in AXES.iter().enumerate() {
-                        let mut to = from;
-                        to[axis] += 1;
-                        if to[axis] > structure.cells[axis] {
-                            continue;
-                        }
-                        let color = if from == [0; 3] { *own } else { grey };
-                        let ends = [from, to].map(|end| corner(end).to_array());
-                        lines.add_wide_line(ends[0], ends[1], color, 2.0, true);
+        let range = structure.range;
+        for x in range[0] {
+            for y in range[1] {
+                for z in range[2] {
+                    self.reach.push((corner([x, y, z]), 0.0));
+                }
+            }
+        }
+        let lattice = range.map(|[from, to]| from.ceil() as i32..=to.floor() as i32);
+        for (axis, own) in AXES.iter().enumerate() {
+            let [one, two] = [(axis + 1) % 3, (axis + 2) % 3];
+            let [from, to] = range[axis];
+            let inside = lattice[axis].clone().map(f64::from);
+            let inside = inside.filter(|at| from < *at && *at < to);
+            let stops: Vec<f64> = [from].into_iter().chain(inside).chain([to]).collect();
+            for first in lattice[one].clone() {
+                for second in lattice[two].clone() {
+                    for ends in stops.windows(2) {
+                        let ends = [ends[0], ends[1]].map(|at| {
+                            let mut end = [0.0; 3];
+                            (end[axis], end[one], end[two]) = (at, first.into(), second.into());
+                            end
+                        });
+                        let is_axis = [first, second] == [0; 2]
+                            && ends[0][axis] >= 0.0
+                            && ends[0][axis] < 1.0;
+                        let color = if is_axis { *own } else { grey };
+                        let ends = ends.map(|end| corner(end).to_array());
+                        lines.add_wide_line(ends[0], ends[1], color, 2.0 * scale, true);
                     }
                 }
             }
         }
         for (axis, (name, color)) in ["a", "b", "c"].iter().zip(AXES).enumerate() {
-            let mut end = [0; 3];
-            end[axis] = 1;
-            let end = corner(end);
+            let there = |other: usize| lattice[other].contains(&0);
+            let [from, to] = [range[axis][0].max(0.0), range[axis][1].min(1.0)];
+            if !((0..3).all(|other| other == axis || there(other)) && from < to) {
+                continue;
+            }
+            let along = point(structure.axes[axis]);
             // Beside the edge if it goes on into the next cell.
-            let at = match structure.cells[axis] {
-                1 => end + end.normalized() * (largest + 0.35),
-                _ => {
+            let at = match range[axis][1] <= 1.0 {
+                true => {
+                    let ball = if to == 1.0 { largest } else { 0.0 };
+                    along * to as f32 + along.normalized() * (ball + 0.35)
+                }
+                false => {
                     let others = (0..3).filter(|other| *other != axis);
                     let out = others.fold(Vec3::new(0.0, 0.0, 0.0), |all, other| {
                         all - point(structure.axes[other]).normalized()
                     });
-                    end * 0.5 + out.normalized() * 0.6
+                    along * (0.5 * (from + to)) as f32 + out.normalized() * 0.6
                 }
             };
-            lines.add_text(at.to_array(), name, 18.0, color);
+            lines.add_text(at.to_array(), name, 18.0 * scale, color);
             self.reach.push((at, 0.0));
         }
 
         self.widget.add_item(mesh.item());
         self.widget.add_item(GeometryItem::new(lines));
-        // The cells turn about their middle.
-        self.middle = corner(structure.cells) * 0.5;
+        // What is drawn turns about its middle.
+        self.middle = corner(range.map(|[from, to]| f64::midpoint(from, to)));
         let mut half = [0.0_f32; 3];
         for (at, by) in &self.reach {
             for (half, from) in half.iter_mut().zip((*at - self.middle).to_array()) {
@@ -605,13 +759,13 @@ impl Scene {
         }
         let half = Vec3::from_array(half);
         let bounds = (self.middle - half, self.middle + half);
-        let cells = std::mem::replace(&mut self.cells, structure.cells);
+        let before = std::mem::replace(&mut self.range, range);
         if std::mem::take(&mut self.empty) {
             self.widget.set_bounds(&self.render, bounds);
             self.look(structure, None);
         } else {
             self.widget.set_bounds_keep_view(&self.render, bounds);
-            if cells != structure.cells {
+            if before != range {
                 self.fit();
             }
         }
@@ -623,14 +777,14 @@ impl Scene {
     }
 
     /// `None` for a little beside a, with c up.
-    pub fn look(&mut self, structure: &Structure, along: Option<Along>) {
-        let (eye, up) = match along {
-            Some(along) => {
-                let (eye, up) = structure.eye(along);
+    pub fn look(&mut self, structure: &Structure, eye: Option<Eye>) {
+        let (eye, up) = match eye {
+            Some(eye) => {
+                let (eye, up) = structure.eye(eye);
                 (point(eye), point(up))
             }
             None => {
-                let star = |along| point(structure.eye(along).0).normalized();
+                let star = |along| point(structure.eye(Eye::Axis(along)).0).normalized();
                 let eye = star(Along::AStar) + star(Along::BStar) * 0.38 + star(Along::CStar) * 0.3;
                 (eye, point(structure.axes[2]))
             }
@@ -658,6 +812,17 @@ impl Scene {
             .map(|(number, _)| number)
     }
 
+    /// What the window shows, larger and on white; the scene has to be filled again then.
+    pub fn picture(&mut self, structure: &Structure, shells: &[Shell]) -> Result<Vec<u8>, String> {
+        let (width, height) = self.widget.camera().size();
+        let scale = LARGER.min(LARGEST_SIDE / width.max(height));
+        self.scale = scale;
+        self.fill(structure, shells, None, false);
+        let made = self.png([width, height].map(|side| (side * scale).round().max(1.0) as u32));
+        self.scale = 1.0;
+        made
+    }
+
     pub fn png(&mut self, [width, height]: [u32; 2]) -> Result<Vec<u8>, String> {
         self.sort();
         let pixels = self.widget.snapshot(&self.render, (width, height));
@@ -675,8 +840,8 @@ pub fn painter(render: &RenderState) -> Painter {
         let [width, height] = sight.size;
         let size = (width as f32, height as f32);
         scene.widget.camera_mut().set_size(size);
-        scene.fill(structure, None, false);
-        scene.look(structure, sight.along);
+        scene.fill(structure, &shells(structure)?, None, false);
+        scene.look(structure, sight.eye);
         scene.png(sight.size)
     })
 }

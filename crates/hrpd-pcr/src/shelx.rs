@@ -86,12 +86,13 @@ pub fn structure(name: &str, path: &Path) -> Result<Structure, EngineError> {
         "ins" | "res" => read,
         "cfl" => crate::cfl::read,
         _ => {
+            let phase = Phase::from_cif(name, path)?;
             return Ok(Structure {
-                phase: Phase::from_cif(name, path)?,
+                notes: phase.cif_notes().to_vec(),
+                phase,
                 ties: Vec::new(),
                 restraints: Vec::new(),
                 bodies: Vec::new(),
-                notes: Vec::new(),
             });
         }
     };
@@ -123,6 +124,7 @@ fn read(name: &str, text: &str) -> Result<Structure, Refusal> {
     links.constraints(all, &phase)?;
     links.restraints(all)?;
     let mut notes = links.notes;
+    notes.extend_from_slice(phase.cif_notes());
     notes.extend(left(&listed));
     let ties = links.ties.into_iter();
     let ties = ties.map(|(name, to)| Ok((name, to.formula()?)));

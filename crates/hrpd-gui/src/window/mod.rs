@@ -1380,6 +1380,13 @@ impl App {
         true
     }
 
+    fn save_picture(&mut self, ctx: &egui::Context) {
+        match self.solid.picture() {
+            Ok(file) => self.ask(ctx, Purpose::Export(Export::Picture(file))),
+            Err(reason) => self.notice = Some((true, reason)),
+        }
+    }
+
     fn curves(&mut self, ui: &mut Ui, view: &View, shown: Option<&Arc<Shown>>, colors: &Colors) {
         let Some(shown) = shown else {
             ui.centered_and_justified(|ui| ui.spinner());
@@ -1397,9 +1404,13 @@ impl App {
         if self.middle == Middle::Structure {
             ui.horizontal_wrapped(|ui| {
                 self.middle.choose(ui);
-                self.solid.bar(ui, view, shown);
+                self.solid.bar(ui, view, shown, &self.session);
+                if ui.button("Save PNG…").clicked() {
+                    self.save_picture(ui.ctx());
+                }
             });
-            self.solid.show(ui, colors);
+            self.solid
+                .show(ui, colors, &self.session, view.snapshot.revision);
             return;
         }
         ui.horizontal_wrapped(|ui| {
@@ -2189,6 +2200,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         }
         Purpose::Resolution { .. } => ask("Choose the resolution file", None),
         Purpose::Background { .. } => ask("Choose the measured background", None),
+        Purpose::Export(Export::Picture(_)) => Question {
+            kinds: vec![("PNG picture", &["png"])],
+            ..ask("Save the picture", new("-structure.png"))
+        },
         Purpose::Export(Export::CrystalList(_)) => ask("Write the merged list", new("-merged.txt")),
         Purpose::Intensities { .. } | Purpose::SearchList | Purpose::CrystalData => {
             ask("Choose the list of intensities", None)

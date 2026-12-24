@@ -808,13 +808,21 @@ fn restrained() -> Command {
     };
     let angle = Quantity::Angle {
         phase: phase(),
-        atoms: [Image::new("Pb1"), Image::new("S1"), turned],
+        atoms: [Image::new("Pb1"), Image::new("S1"), turned.clone()],
+    };
+    let difference = Quantity::Difference {
+        phase: phase(),
+        atoms: [
+            [Image::new("S1"), turned],
+            [Image::new("Pb1"), Image::new("O1")],
+        ],
     };
     let sum = Quantity::Sum(vec![(1.0, "g/S1/occ".into()), (-0.5, "g/O1/occ".into())]);
     Command::SetRestraints(vec![
         restraint(bond, 1.5, 0.1 + 0.2),
         restraint(angle, 109.5, 20.0),
         restraint(sum, 0.5, 0.01),
+        restraint(difference, 0.0, 0.5),
     ])
 }
 
@@ -857,7 +865,7 @@ fn restraints_and_what_a_fit_says_of_them_survive() {
     refine(&project, Method::Rietveld);
     let fitted = project.snapshot();
     let fit = fitted.fit.as_ref().unwrap();
-    assert_eq!(fit.restraints.len(), 3);
+    assert_eq!(fit.restraints.len(), 4);
     assert!(fit.covariance.is_some());
     let found = geometry(&project, None);
     assert!(!found.is_empty() && found.iter().all(|f| f.esd.is_some()));
@@ -1020,6 +1028,33 @@ fn a_bank_of_times_survives() {
     }
 }
 
+#[test]
+fn a_file_that_was_saved_without_an_atom_opens_and_names_it() {
+    let project = project(5);
+    let path = directory("lost-atom").join("p.json");
+    save(&project, &path).unwrap();
+    let mut saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let cif = saved["cifs"][0].as_str().unwrap().trim_end().to_owned();
+    saved["cifs"][0] = format!("{cif}\nZ1 O 0.1 0.6 0.1 1 -0.003\n").into();
+    std::fs::write(&path, saved.to_string()).unwrap();
+    let opened = Project::open(&path).unwrap();
+    let calculated = |own: &Project| match own.execute(Command::Calculate { revision: None }) {
+        Ok(Reply::Calculated { patterns, .. }) => patterns[0].calculated.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(calculated(&opened), calculated(&project));
+    save(&opened, &path).unwrap();
+    survives_hdf5(&path);
+    let again = Project::open(&path).unwrap().snapshot();
+    let phase = &again.experiment.patterns[0].setup.phases[0];
+    let notes = phase.cif_notes();
+    assert!(
+        notes.iter().any(|note| note.contains("Z1 O 0.1")),
+        "{notes:?}"
+    );
+}
+
 /// If this fails, what a file holds has changed: raise `VERSION`, keep reading the old ones, and
 /// add a file of the new one beside them.
 fn can_still_be_read(version: u32) {
@@ -1118,6 +1153,7 @@ versions! {
     version_45 45
     version_46 46
     version_47 47
+    version_48 48
 }
 
 #[test]
