@@ -1,10 +1,13 @@
 //! Layers that lie on each other at random.
 
+use std::f64::consts::LN_2;
+
 use serde::{Deserialize, Serialize};
 
 use crate::EngineError;
+use crate::harmonics::Metric;
 use crate::model::{Phase, Setup};
-use crate::terms::{Effect, Parameter, Ray, Term, TermSpec};
+use crate::terms::{Effect, Parameter, Ray, Term, TermSpec, Widths};
 use crate::texture::orbit;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,6 +28,7 @@ pub struct Turbostratic {
     phase: usize,
     stacking: CellAxis,
     layers: u32,
+    broadening: f64,
 }
 
 impl Turbostratic {
@@ -55,7 +59,24 @@ impl Turbostratic {
             phase: index,
             stacking,
             layers,
+            broadening: 0.0,
         })
+    }
+
+    /// Gives the reflections of the rods a Gaussian width besides the others, whose FWHM is
+    /// `steps` times the distance along 2θ to the next one of its rod.
+    pub fn with_broadening(mut self, steps: f64) -> Result<Self, EngineError> {
+        if !(steps >= 0.0 && steps.is_finite()) {
+            return Err(EngineError::Unsupported(format!(
+                "a broadening of layers by {steps} steps"
+            )));
+        }
+        self.broadening = steps;
+        Ok(self)
+    }
+
+    fn is_on_axis(&self, hkl: [f64; 3]) -> bool {
+        (0..3).all(|i| i == self.stacking as usize || is_near(hkl[i]))
     }
 
     /// Volume of the cell over that of the layer in it.
@@ -69,12 +90,17 @@ impl Turbostratic {
     }
 }
 
+fn is_near(value: f64) -> bool {
+    value.abs() < 1.0e-6
+}
+
 impl Term for Turbostratic {
     fn spec(&self) -> Option<TermSpec> {
         Some(TermSpec::Turbostratic {
             phase: self.phase,
             stacking: self.stacking,
             layers: self.layers,
+            broadening: self.broadening,
         })
     }
 
@@ -86,19 +112,98 @@ impl Term for Turbostratic {
         if ray.phase != self.phase {
             return None;
         }
-        let axis = self.stacking as usize;
-        let near = |value: f64| value.abs() < 1.0e-6;
-        if (0..3).any(|i| i != axis && !near(ray.hkl[i])) {
+        if !self.is_on_axis(ray.hkl) {
             return Some(Effect::constant(1.0, 0));
         }
         let layers = f64::from(self.layers);
-        let order = ray.hkl[axis] / layers;
+        let order = ray.hkl[self.stacking as usize] / layers;
         // Not 0, which other terms divide by.
-        let factor = if near(order - order.round()) {
+        let factor = if is_near(order - order.round()) {
             layers
         } else {
             1.0e-200
         };
         Some(Effect::constant(factor, 0))
+    }
+
+    /// The points of a rod are s* apart, so that Δ(1/d) = s*·s/|s| to the next one and
+    /// Δ2θ = λ Δ(1/d) / cos θ.
+    fn widths(&self, ray: &Ray, _values: &[f64]) -> Option<Widths> {
+        if ray.phase != self.phase || self.broadening == 0.0 || self.is_on_axis(ray.hkl) {
+            return None;
+        }
+        let metric = Metric::new(ray.cell);
+        let moved = |step: f64| {
+            let mut hkl = ray.hkl;
+            hkl[self.stacking as usize] += step;
+            metric.q_squared(hkl)
+        };
+        let (q, q_by_cell) = metric.q_squared(ray.hkl);
+        let (up, down) = (moved(1.0), moved(-1.0));
+        let product = 0.25 * (up.0 - down.0);
+        let theta = (0.5 * ray.two_theta).to_radians();
+        let per_step = (self.broadening * ray.line.wavelength / theta.cos()).to_degrees();
+        let unit = per_step * per_step / (8.0 * LN_2 * q);
+        let value = unit * product * product;
+        Some(Widths {
+            variance: Effect {
+                value,
+                by_two_theta: value * theta.tan() * 1.0_f64.to_radians(),
+                by_wavelength: 2.0 * value,
+                by_cell: std::array::from_fn(|i| {
+                    let by_product = 0.5 * unit * product * (up.1[i] - down.1[i]);
+                    by_product - value * q_by_cell[i] / q
+                }),
+                by_parameters: Vec::new(),
+            },
+            lorentzian: Effect::constant(0.0, 0),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::terms::tests::{RAY, check_at};
+
+    #[test]
+    fn widths_of_the_rods_match_finite_differences() {
+        let layers = Turbostratic {
+            phase: RAY.phase,
+            stacking: CellAxis::C,
+            layers: 10,
+            broadening: 2.0,
+        };
+        let of = |ray: &Ray| layers.widths(ray, &[]);
+        let cell = [5.0, 9.0, 70.0, 88.0, 97.0, 93.0];
+        for hkl in [[1.0, 2.0, 7.0], [-1.0, 0.0, 3.0]] {
+            let ray = Ray { hkl, cell, ..RAY };
+            check_at("rod", &ray, &[], &|r, _| of(r).unwrap().variance);
+        }
+        // 2 (180/π) λ cos φ / (c cos θ), cos φ = l d / c
+        let ray = Ray {
+            hkl: [1.0, 1.0, 8.0],
+            cell: [5.0, 9.0, 70.0, 90.0, 90.0, 90.0],
+            two_theta: 60.0,
+            ..RAY
+        };
+        let d = ray.cell[..3]
+            .iter()
+            .zip(ray.hkl)
+            .map(|(a, h)| (h / a).powi(2));
+        let d = d.sum::<f64>().sqrt().recip();
+        let expected = 2.0 * ray.line.wavelength * 8.0 * d / (70.0 * 70.0 * 0.75_f64.sqrt());
+        let fwhm = (8.0 * LN_2 * of(&ray).unwrap().variance.value).sqrt();
+        assert!((fwhm - expected.to_degrees()).abs() < 1.0e-12);
+        let along = |l| Ray {
+            hkl: [0.0, 0.0, l],
+            ..ray.clone()
+        };
+        assert!(of(&along(10.0)).is_none());
+        let flat = Ray {
+            hkl: [1.0, 0.0, 0.0],
+            ..ray
+        };
+        assert!(of(&flat).unwrap().variance.value < 1.0e-20);
     }
 }

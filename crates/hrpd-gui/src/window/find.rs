@@ -136,7 +136,13 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
                 "subgroup",
                 "symmetry",
             ],
-            Side::Simulate => &["poisson", "noise", "calculated pattern"],
+            Side::Simulate => &[
+                "poisson",
+                "noise",
+                "calculated pattern",
+                "single crystal",
+                "hkl list",
+            ],
             Side::Part(part) => match part {
                 Part::OtherData => &["tof", "time of flight", "energy dispersive", "hkl", "shelx"],
                 Part::Corrections => &["absorption", "texture", "march", "extinction", "b factor"],

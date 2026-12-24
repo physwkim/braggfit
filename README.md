@@ -155,6 +155,7 @@ corrects the absorption in a capillary; every emission line gets the same value.
 fixed: over a limited range of angles the scale and the displacement parameters imitate it. `offset = true` adds
 `pattern/offset_across` and `pattern/offset_along`, how far (mm) the capillary is off the axis at right angles to the beam,
 towards the side where 2θ is counted, and along the beam. They move a line by (across cos 2θ − along sin 2θ) / `radius_mm`.
+`[specimen.transmission]` and `[specimen.fixed_incidence]` take `offset = true` too.
 
 `refine_wavelength = true` in `[instrument]` adds `pattern/wavelength`, that of the first line; the others and all widths
 change in proportion, f′ and f″ stay. The lines give only the ratio of cell to wavelength, so a refinement that frees
@@ -192,7 +193,7 @@ keeps the illuminated length (sin θ), `overflow_below = 20` for a plate shorter
 `lorentz = "corrected"` for data already corrected for the Lorentz and polarization factors or `"in_plane"` for
 1/sin 2θ, and `intensity_curve = { points = [[10, 1], [90, 0.9]] }`, a factor over 2θ, or with `polynomial = [c₁, c₂, …]`
 or `maxwellian = [c₁, c₂, c₃, …]`, c₁ + c₂ exp(−c₃/x²)/x⁵ + c₄ exp(−c₅x²) + …. `mu_r = 0.4` under the second
-`[[instrument.line]]` or a later one gives that line its own absorption in the capillary, as `pattern/muR2` and so on.
+`[[instrument.line]]` or a later one gives that line its own absorption in the capillary, as `pattern/muR2` and so on, and `mu_t` in the same place that in a plate in transmission, as `pattern/mu_t2`.
 
 The peak shape is that of Thompson, Cox and Hastings, with the axial divergence of `axial`. Under `[instrument]`,
 `shape = { name = "pearson_vii", m = [2.0, 0, 0] }` takes another one; under `[[phase]]` it is that of one phase,
@@ -255,7 +256,8 @@ of the pattern instead, and an extraction gives them nothing.
 al. 2004). The cell of the phase is then 15 layer spacings long along c and holds the atoms of one layer, whose rods are
 summed at the points l/15. Of the reflections 0 0 l only the orders of the spacing are left, as strong as in the ordered
 crystal. Give the phase widths above the distance between two points of a rod, about λ/(c cos θ), or a longer cell;
-otherwise the points show as ripples. The scale and the weight fraction are those of one layer to a cell.
+otherwise the points show as ripples. `broadening = 2` in the table does that for each reflection off the axis: a
+Gaussian width of its own, besides the others, whose FWHM is twice the distance to the next point of its rod. The scale and the weight fraction are those of one layer to a cell.
 
 These keys of `[[phase]]` broaden, shift and weigh reflections by their direction:
 
@@ -269,6 +271,7 @@ texture_order = 6                            # spherical harmonics, PbSO4/textur
 extinction = { model = "empirical", start = 0.01 }   # PbSO4/extinction
 b_overall = 0.0                              # Å², exp(−2B sin²θ/λ²): PbSO4/b_overall
 own_shifts = true                            # PbSO4/zero + shift_cos_theta cos θ + shift_sin_2theta sin 2θ, degrees
+own_shift_cos_2theta = true                  # the same + shift_cos_2theta cos 2θ
 ```
 
 `b_overall` comes on top of the displacements of the atoms, is one parameter for each pattern (`<pattern>/PbSO4/b_overall`
@@ -326,6 +329,8 @@ fit leaves all waves longer than that many points.
 differ in size or strain. In time of flight it adds `<phase>/sigma0` to `<phase>/gamma2`, the alpha, beta and kappa of the
 pulse and, where the pattern has one, the absorption; all are 0 at first and add to those of the pattern. With widths of
 every phase free, those of the pattern must be fixed.
+`own_line_widths = [2]` adds `<phase>/U2`, `<phase>/V2` and `<phase>/W2`, for the second emission line of this phase
+alone.
 
 `anisotropic = ["*"]` (labels, `*` for any) refines displacement tensors as `<phase>/<site>/u11` to `u23`, in Å²
 and kept to the site symmetry; a CIF that gives Uani or Bani does so by itself. A tensor that is not positive
@@ -353,7 +358,9 @@ Pawley fit do: `extraction = { region = [20, 60], only = "satellites", held = "k
 the area `held` for them, a list of `[h, k, l, area]` or a file with these on each line, and have none without one. What is in
 `held` stays as it is everywhere. `listed = "take.hkl"`, a file with h, k and l on each line, or `listed = [[1, 0, 0]]`
 takes only these reflections and their equivalents from the data, and a warning names those that the data do not have. `overlap` restrains neighbours nearer than 0.3 FWHM to |F|² that differ by about 1.4 times
-their mean, the spread that chance gives without a centre of symmetry; the data still overrule it.
+their mean, the spread that chance gives without a centre of symmetry; the data still overrule it. `overlap = { within = 0.1,
+weight = 1.0 }` instead is the restraint of FullProf's Pawley program (`Overlap_Fraction`, `Restraint_Weight`): stiffer the
+closer two reflections are, and measured against what the data say of each.
 
 A phase of a neutron pattern can have a magnetic structure, whose intensity adds to the nuclear one with the same scale,
 cell, positions, occupancies and displacements:
@@ -453,6 +460,11 @@ moment is measured against it. No table of magnetic form factors is shipped, bec
   changes the atoms that are tied to it in the same way, with their ties. Then `set_parameters` with
   `"refine": true`, `refine` and `get_result`.
 
+`hrpd representations model.toml --atom Mn1 --wave 0,0,0.5` prints the same list. With `--displacements`, `"displacements":
+true` over MCP or the box in the window it has the basis vectors of shifts of the atoms, which are polar vectors, as for a
+phonon or a structure that a wave of shifts distorts. Nothing is refined along them directly: MCP adds each as the
+`position` wave that an atom of `modulated` takes, for a shift of 1 Å.
+
 The part Result below the plot, `get_result` and `hrpd rietveld` name before the R values a site without a form factor, a moment that is
 zero within its esd, one above that of the free ion by more than its esd, and coefficients correlated by more than 0.9.
 For moments in waves the largest along the wave counts, or the largest that occurs if the wave is commensurate.
@@ -493,6 +505,8 @@ operations = ["-x1,1/2+x2,1/2-x3,-x4,1"]     # generators in superspace, the fif
 site = "Pb1"                         # label in the CIF; an atom left out has no waves
 occupancy = [[0.1, 0]]               # [cosine, sine] for n = 1, 2, …, added to the occupancy
 position = [{ cosine = [0.01, 0, 0], sine = [0.02, 0, 0] }]  # in parts of a, b, c, added to the position
+displacement = [{ cosine = [0.002], sine = [0] }]  # Å², added to Uiso; u11, u22, u33, u23, u13, u12 for an anisotropic atom
+crenel = { centre = 0.3, width = 0.7, position = [[0, 0.01, 0]], displacement = [[0.001]] }  # in place only for a part of the wave
 [phase.modulated.atoms.moment]       # μ_B along unit vectors parallel to a, b and c
 form_factor = { table = "magnetic_form_factors.json", ion = "Mn3+" }
 mean = [0, 0, 0]
@@ -507,6 +521,13 @@ and `<phase>/<atom>/occ_c1`, `occ_s1`, `x_c1`, `x_s1` and so on, `mx` to `mz` fo
 its waves; only those that the operations leave free exist. Without an operation that turns x₄ round, the data do not
 determine where an incommensurate wave starts: fix one of its parts.
 
+The waves of displacement parameters are `<phase>/<atom>/uiso_c1` or `u11_c1` and so on. An atom with a `crenel` is there
+only for x₄ from `centre` − `width`/2 to `centre` + `width`/2, in periods, and its occupancy is that inside. Entry n of the
+crenel's `position` and `displacement` is multiplied by the Legendre polynomial P_n(t), where t goes from −1 to 1 across the
+crenel (Petříček, van der Lee and Evain, Acta Cryst. A51 (1995) 529). Its parameters are `crenel_centre`, `crenel_width`,
+`x_l1`, `uiso_l1` and so on. In a commensurate structure centre and width are no parameters, as cells enter and leave the
+crenel in steps, and where symmetry reverses x₄ at the atom it leaves only a few places for the centre.
+
 Integrated intensities, of a single crystal or a powder, take the place of a pattern, alone or beside patterns:
 
 ```toml
@@ -515,7 +536,7 @@ file = "crystal.hkl"
 weighting = { shelx = { a = 0.05, b = 0.2 } }   # w = 1 / (σ² + (aP)² + bP), P = (max(I, 0) + 2 I_calc) / 3
 excluded = [[17, 17]]                # like min and max, places in the list, from 1
 [data.intensities]
-format = "hklf4"                     # "hklf3", "hklf5", "fullprof", or "columns": h k l I σ
+format = "hklf4"                     # "hklf3", "hklf5", "fullprof", "white", or "columns": h k l I σ
 twins = [[[0, 1, 0], [1, 0, 0], [0, 0, -1]]]    # turns h k l into those of domain 2, 3, …
 # kind = "powder"                    # with the multiplicity and Lorentz factor of a powder; "crystal" without it
 # phase = "PbSO4"                    # needed with several phases
@@ -523,6 +544,7 @@ twins = [[[0, 1, 0], [1, 0, 0], [0, 0, -1]]]    # turns h k l into those of doma
 # flipping = { field = [0, 0, 1], polarization = 0.95, flipper = 0.98 }   # the values are flipping ratios
 # min_over_sigma = 3                 # leaves out what is below 3 σ
 # partial = 1                        # adds the partial structure factors of a FullProf file, times this
+# transmission = true                # multiplies the calculated values by the absorption column of a "white" file
 ```
 
 The first fit has the σ of the data, and the weights follow the calculated intensities from then on, also when that first
@@ -537,6 +559,9 @@ R(F) of each list. The wavelength is that of the file unless `[instrument]` has 
 X-ray intensities of a crystal are taken as corrected for polarization. A twin adds `<phase>/twin2`, `…3`, the shares of
 the domains, the first being the rest; `hklf5` brings the domains itself, and FullProf's list of several phases
 (`dim 3` on its second line) with `format = "fullprof"` the phases, in the order of the project, and their domains.
+`white` is FullProf's file of a crystal in a white beam (Laue or time of flight): each reflection has its own wavelength,
+which its extinction follows, and the number of its scale becomes the domain. Its equivalents are not averaged, and it is
+refused for electrons and for X-rays with f′ and f″ from the table.
 Equivalent reflections stay apart in the refinement; `hrpd reflections` writes their means.
 `extinction` can then also be `model = "anisotropic"`, with `<phase>/extinction11` to `extinction23`. Beside patterns, a
 phase's extinction acts on the lists only, its widths, strain, size and line shifts on the patterns only, and its texture
@@ -585,6 +610,11 @@ next line.
 X-ray form factors come from the table of Waasmaier and Kirfel, by element and charge. `form_factors` under `[[phase]]`
 sets them by atom: `O1 = { gaussians = { terms = [[a, b], …], constant = c } }` for f₀ = Σ a exp(−b s²) + c with
 s = sin θ/λ (Å⁻¹), or `O1 = { table = [[s, f₀], …] }`, joined by a spline. f′ and f″ stay those of `anomalous`.
+
+`radiation = "electron"` is for intensities of electron diffraction, scattered once (kinematical); it needs no
+`polarization`. Neutral atoms scatter with the amplitudes of Lobato and Van Dyck (2014). What an ion differs by from the
+atom, and a form factor given by hand, go in by the formula of Mott and Bethe, f = (Z − f₀)/(8π²a₀s²), and all of them
+with the relativistic mass at the wavelength of the first line. Structure factors are in Å.
 
 `shells = { C1 = { radius = 3.55, order = 10 } }` spreads an atom over a sphere about its site, as in a molecule that turns;
 its occupancy is then the number of atoms on the sphere. `<phase>/C1/radius` can be refined, and with an `order` above 0 the
@@ -703,6 +733,15 @@ of the same model gives χ² near 1; where under one count is expected σ is tha
 gives the same data. `--from`, `--to` and `--step` set the points, and `[data]` may then be left out. Over MCP it is
 `export` of `simulated`, in the window Tools ▸ Simulated data; both open an input without `[data]` or start one from CIF
 files alone, to simulate from given steps.
+`hrpd simulate-crystal model.toml --out made.hkl --from 5 --to 60` writes every reflection that a single crystal of a phase
+has between two angles, equivalents and satellites each for itself, as a list for `[data.intensities]` with
+`format = "columns"`; the values are F² of the cell, at a scale of 1, with extinction. `--wavelength` takes another than
+the pattern's, and `--phase` chooses among several. With `--counts 10000` for the strongest the values have Poisson noise
+and σ, else σ is 0, which needs `weighting = "unit"`.
+`--field 0,0,1` with `--polarization` and `--flipper` writes flipping ratios of the main reflections instead, for a field along a, b, c, and
+`--orientation` with the nine numbers of UB, by rows and in Å⁻¹ without 2π, takes the field along the vertical third axis;
+with `--counts` the ratios of fewer than 10 expected counts are left out. Setting angles are not written. Over MCP it is
+`export` of `simulated_crystal`, in the window the second part of Tools ▸ Simulated data.
 `hrpd anomalous-difference joint.h5 --pattern edge --reference far --out difference.txt` says what resonant scattering changes
 in a pattern near an absorption edge, from a joint fit with a second X-ray pattern away from it. `without_resonance` is the
 pattern with the f′ and f″ that the model has in the second, and both the data and the model less it are written. The

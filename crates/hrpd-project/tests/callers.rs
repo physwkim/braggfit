@@ -282,7 +282,12 @@ fn the_iteration_limit_and_the_radiation_are_changed_and_checked() {
             .clone()
     };
     let curve = polarized(&project);
-    for accepted in [x_ray(0.0), x_ray(1.0), radiation(Radiation::Neutron)] {
+    for accepted in [
+        x_ray(0.0),
+        x_ray(1.0),
+        radiation(Radiation::Neutron),
+        radiation(Radiation::Electron),
+    ] {
         project.execute(accepted).unwrap();
         assert_ne!(polarized(&project), curve);
     }

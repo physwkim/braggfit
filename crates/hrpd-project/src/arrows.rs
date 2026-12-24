@@ -71,6 +71,12 @@ fn modulated(phase: &Phase) -> Result<Option<Superspace>, String> {
     let Some(own) = &phase.modulated else {
         return Ok(None);
     };
+    if let Some(atom) = own.atoms.iter().find(|atom| atom.crenel.is_some()) {
+        return Err(format!(
+            "{}/{}: an atom with a crenel, which is in some of the cells alone, cannot be drawn",
+            phase.name, atom.site
+        ));
+    }
     let built = own.structure(phase).map_err(words)?;
     let start = match own.period {
         Period::Incommensurate { .. } => 0.0,

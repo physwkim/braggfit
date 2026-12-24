@@ -275,6 +275,8 @@ mod tests {
                 displacement,
                 fillings: vec![[0.1, 0.2]],
                 shifts: vec![own],
+                vibrations: Vec::new(),
+                window: None,
                 magnetism: Some(Magnetism {
                     form_factor: factor(),
                     mean: [0.0, 0.0, 0.5],

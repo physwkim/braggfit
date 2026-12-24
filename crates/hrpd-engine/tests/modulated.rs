@@ -5,9 +5,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    FourierMoment, Harmonic, Line, Magnetic, MagneticAtom, MagneticFormFactor, Modulated,
-    ModulatedAtom, ModulatedMoment, Moments, Period, Phase, RadialTerm, Radiation, Sampling, Setup,
-    Weighting, calculate, initial_parameters,
+    Crenel, DisplacementWave, FourierMoment, Harmonic, Line, Magnetic, MagneticAtom,
+    MagneticFormFactor, Modulated, ModulatedAtom, ModulatedMoment, Moments, Period, Phase,
+    RadialTerm, Radiation, Sampling, Setup, Weighting, calculate, initial_parameters,
 };
 use hrpd_io::Pattern;
 
@@ -29,8 +29,11 @@ fn form_factor() -> MagneticFormFactor {
     }])
 }
 
-/// Atoms by label, position and occupancy in P 1.
-fn oblique(name: &str, c: f64, atoms: &[(String, [f64; 3], f64)]) -> Phase {
+/// u11, u22, u33, u23, u13, u12.
+const STILL: [f64; 6] = [0.012, 0.014, 0.016, 0.001, -0.002, 0.003];
+
+/// Atoms by label, position, occupancy and displacement tensor in P 1.
+fn oblique(name: &str, c: f64, atoms: &[(String, [f64; 3], f64, [f64; 6])]) -> Phase {
     let mut text = format!(
         "data_o\n_cell_length_a 5\n_cell_length_b 6\n_cell_length_c {c}\n\
          _cell_angle_alpha 82\n_cell_angle_beta 97\n_cell_angle_gamma 108\n\
@@ -38,9 +41,17 @@ fn oblique(name: &str, c: f64, atoms: &[(String, [f64; 3], f64)]) -> Phase {
          _atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n\
          _atom_site_occupancy\n_atom_site_U_iso_or_equiv\n"
     );
-    for (label, [x, y, z], occupancy) in atoms {
+    for (label, [x, y, z], occupancy, _) in atoms {
         let element = label.split('1').next().unwrap();
         text += &format!("{label} {element} {x:.12} {y:.12} {z:.12} {occupancy:.12} 0.012\n");
+    }
+    text += "loop_\n_atom_site_aniso_label\n";
+    for part in ["11", "22", "33", "23", "13", "12"] {
+        text += &format!("_atom_site_aniso_U_{part}\n");
+    }
+    for (label, .., tensor) in atoms {
+        let numbers = tensor.map(|u| format!("{u:.12}"));
+        text += &format!("{label} {}\n", numbers.join(" "));
     }
     let mut phase = Phase::from_cif_text(name, text.into()).unwrap();
     let lengths = atoms.iter().map(|(label, ..)| {
@@ -53,7 +64,7 @@ fn oblique(name: &str, c: f64, atoms: &[(String, [f64; 3], f64)]) -> Phase {
 
 fn average() -> Phase {
     let atoms: Vec<_> = (0..3)
-        .map(|i| (LABELS[i].to_string(), PLACES[i], OCCUPANCIES[i]))
+        .map(|i| (LABELS[i].to_string(), PLACES[i], OCCUPANCIES[i], STILL))
         .collect();
     oblique("g", 7.0, &atoms)
 }
@@ -114,6 +125,8 @@ fn atom(site: &str) -> ModulatedAtom {
         site: site.into(),
         occupancy: Vec::new(),
         position: Vec::new(),
+        displacement: Vec::new(),
+        crenel: None,
         moment: None,
     }
 }
@@ -131,14 +144,29 @@ fn waves() -> Vec<ModulatedAtom> {
                 mean: [0.5, 0.0, -1.1],
                 waves: vec![harmonic([1.2, -0.7, 2.1], [0.4, 1.5, -0.3])],
             }),
+            displacement: vec![DisplacementWave {
+                cosine: vec![0.002, -0.001, 0.003, 0.001, -0.002, 0.0005],
+                sine: vec![-0.001, 0.002, 0.001, -0.0015, 0.001, 0.002],
+            }],
             ..atom("Pb1")
         },
         ModulatedAtom {
             position: vec![harmonic([0.0, 0.017, 0.0], [-0.012, 0.0, 0.009])],
             ..atom("O1")
         },
+        ModulatedAtom {
+            crenel: Some(Crenel {
+                centre: 0.4,
+                width: 0.6,
+                position: vec![[0.010, -0.004, 0.006], [0.002, 0.005, -0.003]],
+                displacement: vec![Vec::from(LINEAR)],
+            }),
+            ..atom("S1")
+        },
     ]
 }
+
+const LINEAR: [f64; 6] = [0.002, -0.001, 0.001, 0.0005, 0.001, -0.002];
 
 fn at(waves: &[Harmonic], x4: f64) -> [f64; 3] {
     std::array::from_fn(|i| {
@@ -164,11 +192,13 @@ fn a_commensurate_wave_is_a_supercell() {
     });
     let mut atoms = Vec::new();
     let mut moments = Vec::new();
+    let mut absent = 0;
     for site in 0..3 {
         for cell in 0..3 {
             let label = format!("{}{}", LABELS[site], ["a", "b", "c"][cell]);
             let mut place = PLACES[site];
             let mut occupancy = OCCUPANCIES[site];
+            let mut tensor = STILL;
             place[2] += cell as f64;
             let x4 = place[2] / 3.0 + PHASE;
             if let Some(own) = waves().iter().find(|own| own.site == LABELS[site]) {
@@ -176,6 +206,22 @@ fn a_commensurate_wave_is_a_supercell() {
                 (0..3).for_each(|i| place[i] += shift[i]);
                 let fillings = own.occupancy.iter().map(|&[c, s]| harmonic([c; 3], [s; 3]));
                 occupancy += at(&fillings.collect::<Vec<_>>(), x4)[0];
+                for wave in &own.displacement {
+                    let (sin, cos) = (std::f64::consts::TAU * x4).sin_cos();
+                    (0..6).for_each(|i| tensor[i] += wave.cosine[i] * cos + wave.sine[i] * sin);
+                }
+                if let Some(crenel) = &own.crenel {
+                    let away = x4 - crenel.centre;
+                    let t = 2.0 * (away - away.round()) / crenel.width;
+                    if t.abs() > 1.0 {
+                        absent += 1;
+                        continue;
+                    }
+                    let second = 0.5 * (3.0 * t * t - 1.0);
+                    let [one, two] = [crenel.position[0], crenel.position[1]];
+                    (0..3).for_each(|i| place[i] += one[i] * t + two[i] * second);
+                    (0..6).for_each(|i| tensor[i] += LINEAR[i] * t);
+                }
                 if let Some(moment) = &own.moment {
                     let wave = at(&moment.waves, x4);
                     moments.push(MagneticAtom {
@@ -193,9 +239,10 @@ fn a_commensurate_wave_is_a_supercell() {
                 }
             }
             place[2] /= 3.0;
-            atoms.push((label, place, occupancy));
+            atoms.push((label, place, occupancy, tensor));
         }
     }
+    assert_eq!(absent, 1);
     let supercell = oblique("h", 21.0, &atoms);
     let mut magnetic = supercell.clone();
     magnetic.magnetic = Some(Magnetic {
@@ -303,7 +350,8 @@ fn own_names(setup: &Setup) -> Vec<String> {
     let names = initial_parameters(setup).unwrap().into_keys();
     let own = |name: &String| {
         let last = name.rsplit('/').next().unwrap();
-        last.starts_with(['k', 'm']) || last.contains("_c") || last.contains("_s")
+        let parts = ["_c", "_s", "_l", "crenel"];
+        last.starts_with(['k', 'm']) || parts.iter().any(|part| last.contains(part))
     };
     names.filter(own).collect()
 }
@@ -379,6 +427,63 @@ fn symmetry_leaves_the_free_part_of_a_wave() {
         along_c(&HEXAGONAL, vec![atom("O1"), atom("O1")]),
         "in the list twice",
     );
+}
+
+/// A centre at Fe1 turns the wave round, and none at O1.
+#[test]
+fn symmetry_leaves_a_crenel_its_centres() {
+    let text = "data_t\n_cell_length_a 5\n_cell_length_b 6\n_cell_length_c 7\n\
+                _cell_angle_alpha 82\n_cell_angle_beta 97\n_cell_angle_gamma 108\n\
+                _symmetry_space_group_name_H-M 'P -1'\nloop_\n_atom_site_label\n\
+                _atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n\
+                _atom_site_fract_z\nFe1 Fe 0 0 0.5\nO1 O 0.2 0.3 0.15\n";
+    let mut phase = Phase::from_cif_text("g", text.into()).unwrap();
+    let of = |site: &str, centre: f64| ModulatedAtom {
+        displacement: vec![DisplacementWave::default()],
+        crenel: Some(Crenel {
+            centre,
+            width: 0.4,
+            position: vec![[0.0; 3]; 2],
+            displacement: vec![vec![0.0]; 2],
+        }),
+        ..atom(site)
+    };
+    let with = |centre| {
+        along_c(
+            &["-x,-y,-z,-x4+0.2"],
+            vec![of("Fe1", centre), of("O1", 0.33)],
+        )
+    };
+    let error = |phase: &Phase| {
+        let error = initial_parameters(&setup(phase.clone(), &X_RAYS)).unwrap_err();
+        error.to_string()
+    };
+    let centres = with(0.0).crenel_centres(&phase, "Fe1").unwrap().unwrap();
+    assert_eq!(with(0.0).crenel_centres(&phase, "O1").unwrap(), None);
+    phase.modulated = Some(with(0.0));
+    let words = format!("the centres {:.4} and {:.4} alone", centres[0], centres[1]);
+    assert!(error(&phase).contains(&words), "{}", error(&phase));
+
+    phase.modulated = Some(with(centres[1]));
+    let names = own_names(&setup(phase.clone(), &X_RAYS));
+    let iron: Vec<&str> = names
+        .iter()
+        .filter_map(|n| n.strip_prefix("g/Fe1/"))
+        .collect();
+    // Shifts are odd and displacement parameters even about the centre.
+    let own = ["crenel_width", "uiso_c1", "uiso_l2", "x_l1", "y_l1", "z_l1"];
+    assert_eq!(iron, own);
+    let oxygen = names.iter().filter(|n| n.starts_with("g/O1/")).count();
+    assert_eq!(oxygen, 2 + 2 + 6 + 2);
+
+    let mut wide = with(centres[1]);
+    wide.atoms[1].crenel.as_mut().unwrap().width = 1.2;
+    phase.modulated = Some(wide);
+    assert!(error(&phase).contains("a width from 0.001 to 1"));
+    let mut long = with(centres[1]);
+    long.atoms[1].displacement[0].cosine = vec![0.0; 6];
+    phase.modulated = Some(long);
+    assert!(error(&phase).contains("needs 1 numbers (uiso), not 6"));
 }
 
 #[test]

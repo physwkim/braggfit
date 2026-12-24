@@ -1395,10 +1395,19 @@ fn the_representations_of_a_wave_vector_are_listed() {
         screen.reach(vector);
         screen.picture("representations-last");
         // The first representation has 3 vectors with this one, fewer than the choice before.
+        screen.reach(wave);
         screen.typed(wave, "0 0 0");
         screen.reach(vector);
         screen.click(vector);
         assert!(screen.sees("3 of 3") && !screen.sees("of 12"));
+        let shifts = "displacements in place of moments g";
+        screen.reach(shifts);
+        assert!(screen.sees("Use this representation"));
+        screen.click(shifts);
+        screen.reach(vector);
+        assert!(screen.sees("the displacement in the cell"));
+        assert!(!screen.sees("Use this representation"));
+        screen.picture("displacements");
         assert_eq!(screen.session().view().snapshot.revision, before);
     }
 }
@@ -1688,7 +1697,14 @@ fn type_waves(size: [f32; 2]) {
     screen.settle();
     screen.reach("Add wave g");
     screen.picture("waves-start");
-    for of in ["occupancy", "position", "moment"] {
+    for of in [
+        "occupancy",
+        "position",
+        "displacement parameter",
+        "position in the crenel",
+        "displacement parameter in the crenel",
+        "moment",
+    ] {
         let list = "wave of g modulated";
         screen.reach(list);
         if of != "occupancy" {
@@ -1698,8 +1714,23 @@ fn type_waves(size: [f32; 2]) {
         screen.reach("Add wave g");
         takes(&mut screen, |s| s.click("Add wave g"));
     }
-    assert!(screen.sees("every wave is zero"));
+    // A crenel of half the wave makes satellites without any other size.
+    assert!(!screen.sees("every wave is zero"));
     for (field, text) in [
+        ("centre g/Pb1: crenel centre", "0.3"),
+        ("width g/Pb1: crenel width", "0.7"),
+        (
+            "cosine Uiso g/Pb1: displacement parameter 1 cosine",
+            "0.002",
+        ),
+        (
+            "polynomial x, y, z g/Pb1: position in the crenel 1",
+            "0 0.01 0",
+        ),
+        (
+            "polynomial Uiso g/Pb1: displacement parameter in the crenel 1",
+            "0.001",
+        ),
         ("cosine, sine g/Pb1: occupancy 1", "0.1 0.05"),
         ("cosine x, y, z g/Pb1: position 1 cosine", "0.01 0 0"),
         ("sine x, y, z g/Pb1: position 1 sine", "0 0.02 0"),
@@ -1710,7 +1741,6 @@ fn type_waves(size: [f32; 2]) {
         screen.reach(field);
         takes(&mut screen, |s| s.enter(field, text));
     }
-    assert!(!screen.sees("every wave is zero"));
     screen.reach("Choose table… g");
     screen.pick(&ions);
     screen.click("Choose table… g");
@@ -1723,6 +1753,11 @@ fn type_waves(size: [f32; 2]) {
     let atom = &now.atoms[0];
     assert_eq!(atom.occupancy, [[0.1, 0.05]]);
     assert_eq!(atom.position[0].sine, [0.0, 0.02, 0.0]);
+    assert_eq!(atom.displacement[0].cosine, [0.002]);
+    let crenel = atom.crenel.as_ref().unwrap();
+    assert_eq!((crenel.centre, crenel.width), (0.3, 0.7));
+    assert_eq!(crenel.position, [[0.0, 0.01, 0.0]]);
+    assert_eq!(crenel.displacement, [[0.001]]);
     assert_eq!(atom.moment.as_ref().unwrap().waves[0].cosine[0], 3.0);
     screen.settle();
     screen.reach("wave vector k g: modulation k");
@@ -1744,6 +1779,10 @@ fn type_waves(size: [f32; 2]) {
     screen.reach(last);
     takes(&mut screen, |s| s.click(last));
     assert!(waves(&screen).atoms[0].occupancy.is_empty());
+    let last = "Remove crenel wave g/Pb1";
+    screen.reach(last);
+    takes(&mut screen, |s| s.click(last));
+    assert!(waves(&screen).atoms[0].crenel.is_none());
     let all = "Remove waves g/Pb1";
     screen.reach(all);
     takes(&mut screen, |s| s.click(all));
@@ -1764,7 +1803,7 @@ fn a_wave_has_fields_only_for_what_symmetry_allows() {
     let operations = hrpd_gui::modulated::operations(&operations);
     let made = hrpd_gui::modulated::started(k, operations, false);
     let of = hrpd_gui::modulated::Of::Position;
-    phase.modulated = Some(hrpd_gui::modulated::with_wave(made, "Pb1", of));
+    phase.modulated = Some(hrpd_gui::modulated::with_wave(made, &phase, "Pb1", of).unwrap());
     setup.phases = vec![phase];
     for size in SIZES {
         let path = folder("waves-allowed").join("p.json");

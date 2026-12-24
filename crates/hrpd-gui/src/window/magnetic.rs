@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use egui::{CollapsingHeader, ComboBox, Grid, TextEdit, Ui};
 use hrpd_engine::{Magnetic, MagneticFormFactor, Moments, Multipole, Phase};
-use hrpd_mcp::magnetic::{self as shared, Choices, Moment, Wanted};
+use hrpd_mcp::magnetic::{self as shared, Choices, Moment, Quantity, Wanted};
 use hrpd_project::{Command, Snapshot, forms};
 
 use super::desk::{Desk, caption, colored, fact, heading, name};
@@ -30,6 +30,8 @@ struct State {
     /// The one whose amplitudes are shown.
     vector: usize,
     start: String,
+    /// Displacements are only shown.
+    quantity: Quantity,
     /// What the choices were worked out from, and they.
     found: Option<(Asked, Result<Choices, String>)>,
     /// The structure at a revision.
@@ -45,6 +47,7 @@ impl Default for State {
             representation: 0,
             vectors: BTreeSet::new(),
             vector: 0,
+            quantity: Quantity::Moment,
             start: "1".into(),
             found: None,
             now: None,
@@ -57,6 +60,7 @@ struct Asked {
     revision: u64,
     site: usize,
     k: [f64; 3],
+    quantity: Quantity,
 }
 
 #[derive(Clone)]
@@ -187,6 +191,14 @@ impl State {
             return;
         }
         pick(ui, desk, "atom", &of(phase), &labels, &mut self.site);
+        let mut shifts = self.quantity == Quantity::Displacement;
+        let response = ui.checkbox(&mut shifts, "displacements in place of moments");
+        let words = format!("displacements in place of moments {}", phase.name);
+        name(ui.ctx(), response.id, &words);
+        self.quantity = match shifts {
+            true => Quantity::Displacement,
+            false => Quantity::Moment,
+        };
         self.find(desk.view.snapshot.revision, phase, sites[self.site].xyz, k);
         let Some((_, found)) = &self.found else {
             return;
@@ -234,6 +246,9 @@ impl State {
             self.representation,
             &mut self.vector,
         );
+        if shifts {
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
             caption(ui, desk.colors, "use basis vectors");
             for index in 0..chosen.vectors.len() {
@@ -294,13 +309,15 @@ impl State {
             revision,
             site: self.site,
             k,
+            quantity: self.quantity,
         };
         let before = self.found.as_ref().map(|(asked, _)| asked.clone());
         if before.as_ref() == Some(&asked) {
             return;
         }
-        let found = shared::choices(phase, position, k);
-        let same = before.is_some_and(|b| (b.site, b.k) == (asked.site, asked.k));
+        let found = shared::choices(phase, position, k, self.quantity);
+        let same = before
+            .is_some_and(|b| (b.site, b.k, b.quantity) == (asked.site, asked.k, asked.quantity));
         if let (Ok(choices), false) = (&found, same) {
             let mut all = choices.representations.iter();
             self.vector = 0;
@@ -386,7 +403,7 @@ pub fn kept(was: [f64; 3], wanted: [f64; 3]) -> [f64; 3] {
     std::array::from_fn(|i| kept_number(was[i], wanted[i]))
 }
 
-fn kept_number(was: f64, wanted: f64) -> f64 {
+pub fn kept_number(was: f64, wanted: f64) -> f64 {
     let shown = cells::parse_value(&cells::number(was));
     if shown == Ok(wanted) { was } else { wanted }
 }
@@ -874,7 +891,12 @@ fn vectors(
             ui.end_row();
         }
     });
-    let words = "the moment in the cell at R goes as the real part of amplitude · exp(−2πi k·R)";
+    let what = match choices.quantity {
+        Quantity::Moment => "moment",
+        Quantity::Displacement => "displacement",
+    };
+    let words =
+        format!("the {what} in the cell at R goes as the real part of amplitude · exp(−2πi k·R)");
     ui.label(colored(words, desk.colors.muted));
 }
 

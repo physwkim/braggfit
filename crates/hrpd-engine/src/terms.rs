@@ -22,11 +22,11 @@ use crate::{
     AngleCurve, Capillary, CellAxis, Component, CorrelatedStrain, DirectedPart, DirectedStrain,
     Distribution, EnergyDispersive, EngineError, Extinction, ExtinctionModel, Extinguished,
     ExtraSize, Film, FilmLayer, FixedIncidence, Harmonics, HklFactor, HklFactors, HklShift,
-    HklShifts, Integrated, IntensityCurve, IntensityList, LineAbsorption, Lorentz, LorentzLaw,
-    MagneticLines, March, Offset, Oriented, OverallDisplacement, Overflow, PhaseShift, Pitschke,
-    Plate, PoleDensity, PoleShare, Poles, PulseShape, Radiation, ResolutionFile, Roughness,
-    SatelliteSize, Single, Size, SizeShape, Strain, StrainComponent, TextureAxis, TextureMixture,
-    TimeOfFlight, Transmission, Turbostratic, VariableSlit, upstream,
+    HklShifts, Integrated, IntensityCurve, IntensityList, LineAbsorption, LineThickness, Lorentz,
+    LorentzLaw, MagneticLines, March, Offset, Oriented, OverallDisplacement, Overflow, PhaseShift,
+    Pitschke, Plate, PoleDensity, PoleShare, Poles, PulseShape, Radiation, ResolutionFile,
+    Roughness, SatelliteSize, Single, Size, SizeShape, Strain, StrainComponent, TextureAxis,
+    TextureMixture, TimeOfFlight, Transmission, Turbostratic, VariableSlit, upstream,
 };
 
 /// Largest axial span, in FWHM, that [`Axial`] integrates to 0.1 % of the height.
@@ -177,6 +177,11 @@ pub enum TermSpec {
         line: usize,
         mu_r: f64,
     },
+    /// [`LineThickness::new`]
+    LineThickness {
+        line: usize,
+        mu_t: f64,
+    },
     Plate {
         mu_per_cm: f64,
         thickness_mm: Option<f64>,
@@ -213,6 +218,9 @@ pub enum TermSpec {
     /// [`PhaseShift::new`]
     PhaseShift {
         phase: usize,
+        /// [`PhaseShift::with_cos_2theta`]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cos_2theta: bool,
     },
     Roughness {
         p: f64,
@@ -248,6 +256,11 @@ pub enum TermSpec {
     /// `pattern/U2`, `pattern/V2` and `pattern/W2`, which add to U, V and W for the second of
     /// [`Setup::lines`], `line` = 1, and so on.
     LineWidths {
+        line: usize,
+    },
+    /// The same for the lines of one phase alone: `<phase>/U2`, `<phase>/V2` and `<phase>/W2`.
+    PhaseLineWidths {
+        phase: usize,
         line: usize,
     },
     /// [`Offset::new`]
@@ -287,6 +300,9 @@ pub enum TermSpec {
         phase: usize,
         stacking: CellAxis,
         layers: u32,
+        /// [`Turbostratic::with_broadening`]
+        #[serde(default, skip_serializing_if = "crate::model::is_zero")]
+        broadening: f64,
     },
     Harmonics {
         phase: usize,
@@ -381,6 +397,7 @@ impl TermSpec {
         };
         Ok(match *self {
             Self::Capillary { mu_r } => Arc::new(Capillary::new(mu_r)),
+            Self::LineThickness { line, mu_t } => Arc::new(LineThickness::new(line, mu_t)),
             Self::LineAbsorption { line, mu_r } => Arc::new(LineAbsorption::new(line, mu_r)),
             Self::FixedIncidence { incidence } => Arc::new(FixedIncidence::new(incidence)?),
             Self::Transmission { mu_t, incidence } => Arc::new(Transmission::new(mu_t, incidence)?),
@@ -389,7 +406,16 @@ impl TermSpec {
             Self::Overflow { two_theta } => Arc::new(Overflow::new(two_theta)?),
             Self::Lorentz { factor } => Arc::new(Lorentz { factor }),
             Self::IntensityCurve { ref curve } => Arc::new(IntensityCurve::new(curve.clone())?),
-            Self::PhaseShift { phase: index } => Arc::new(PhaseShift::new(index, phase(index)?)),
+            Self::PhaseShift {
+                phase: index,
+                cos_2theta,
+            } => {
+                let shift = PhaseShift::new(index, phase(index)?);
+                Arc::new(match cos_2theta {
+                    true => shift.with_cos_2theta(),
+                    false => shift,
+                })
+            }
             Self::Plate {
                 mu_per_cm,
                 thickness_mm,
@@ -406,6 +432,10 @@ impl TermSpec {
                 Arc::new(SmallestMagneticSpacing::new(index, phase(index)?, d)?)
             }
             Self::LineWidths { line } => Arc::new(LineWidths { line }),
+            Self::PhaseLineWidths { phase: index, line } => {
+                phase(index)?;
+                Arc::new(PhaseLineWidths { phase: index, line })
+            }
             Self::LineRatio { line } => Arc::new(LineRatio { line }),
             Self::Offset { radius_mm } => Arc::new(Offset::new(radius_mm)?),
             Self::March {
@@ -448,7 +478,11 @@ impl TermSpec {
                 phase: index,
                 stacking,
                 layers,
-            } => Arc::new(Turbostratic::new(index, phase(index)?, stacking, layers)?),
+                broadening,
+            } => {
+                let term = Turbostratic::new(index, phase(index)?, stacking, layers)?;
+                Arc::new(term.with_broadening(broadening)?)
+            }
             Self::Harmonics {
                 phase: index,
                 order,
@@ -913,12 +947,28 @@ impl Terms {
             terms.push(Arc::new(Displacement { radius_mm }));
         }
         let except = LineAbsorption::of(&setup.terms);
-        terms.extend(setup.terms.iter().map(|term| match term.spec() {
-            Some(TermSpec::Capillary { mu_r }) if !except.is_empty() => {
-                Arc::new(Capillary::new(mu_r).except(except.clone()))
-            }
-            _ => term.clone(),
-        }));
+        let thicknesses = LineThickness::of(&setup.terms);
+        let specs = || setup.terms.iter().filter_map(|term| term.spec());
+        let plate = specs().find_map(|spec| match spec {
+            TermSpec::Transmission { incidence, .. } => Some(incidence),
+            _ => None,
+        });
+        for term in &setup.terms {
+            terms.push(match (term.spec(), plate) {
+                (Some(TermSpec::Capillary { mu_r }), _) if !except.is_empty() => {
+                    Arc::new(Capillary::new(mu_r).except(except.clone()))
+                }
+                (Some(TermSpec::Transmission { mu_t, incidence }), _)
+                    if !thicknesses.is_empty() =>
+                {
+                    Arc::new(Transmission::new(mu_t, incidence)?.except(thicknesses.clone()))
+                }
+                (Some(TermSpec::LineThickness { line, mu_t }), Some(incidence)) => {
+                    Arc::new(LineThickness::at_incidence(line, mu_t, incidence))
+                }
+                _ => term.clone(),
+            });
+        }
         for line in LineRatio::of(setup) {
             let given = setup.lines[line].weight / setup.lines[0].weight;
             terms.push(Arc::new(Ratio { line, given }));
@@ -1255,7 +1305,7 @@ impl LorentzPolarization {
         Self {
             polarization: match setup.radiation {
                 Radiation::XRay { polarization } => polarization,
-                Radiation::Neutron => 1.0,
+                Radiation::Neutron | Radiation::Electron => 1.0,
             },
             law: LorentzLaw::of(&setup.terms),
         }
@@ -1553,12 +1603,13 @@ pub struct LineWidths {
 }
 
 impl LineWidths {
-    /// The lines that have them.
-    pub(crate) fn of(setup: &Setup) -> Vec<usize> {
+    /// The lines that have them, and for which phase if not for all.
+    pub(crate) fn of(setup: &Setup) -> Vec<(usize, Option<usize>)> {
         let specs = setup.terms.iter().filter_map(|term| term.spec());
         specs
             .filter_map(|spec| match spec {
-                TermSpec::LineWidths { line } => Some(line),
+                TermSpec::LineWidths { line } => Some((line, None)),
+                TermSpec::PhaseLineWidths { phase, line } => Some((line, Some(phase))),
                 _ => None,
             })
             .collect()
@@ -1573,6 +1624,27 @@ impl Term for LineWidths {
 
     fn spec(&self) -> Option<TermSpec> {
         Some(TermSpec::LineWidths { line: self.line })
+    }
+}
+
+/// [`TermSpec::PhaseLineWidths`]
+#[derive(Debug)]
+pub struct PhaseLineWidths {
+    pub phase: usize,
+    pub line: usize,
+}
+
+impl Term for PhaseLineWidths {
+    /// Those of [`Resolution`], as for [`LineWidths`].
+    fn parameters(&self) -> Vec<Parameter> {
+        Vec::new()
+    }
+
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::PhaseLineWidths {
+            phase: self.phase,
+            line: self.line,
+        })
     }
 }
 
@@ -1629,10 +1701,16 @@ enum Whose {
     Pattern,
     Phase(usize),
     Line(usize),
+    LineOfPhase(usize, usize),
 }
 
 impl Resolution {
-    fn new(phases: &[Phase], lines: &[usize], floor: f64, range: [f64; 2]) -> Self {
+    fn new(
+        phases: &[Phase],
+        lines: &[(usize, Option<usize>)],
+        floor: f64,
+        range: [f64; 2],
+    ) -> Self {
         let named = |prefix: &str| {
             let names = ["U", "V", "W", "X", "Y"].map(|name| format!("{prefix}/{name}"));
             names.to_vec()
@@ -1640,9 +1718,14 @@ impl Resolution {
         let mut all = vec![(Whose::Pattern, named("pattern"))];
         let own = phases.iter().enumerate().filter(|(_, p)| p.own_widths);
         all.extend(own.map(|(p, phase)| (Whose::Phase(p), named(&phase.name))));
-        all.extend(lines.iter().map(|line| {
-            let names = ["U", "V", "W"].map(|name| format!("pattern/{name}{}", line + 1));
-            (Whose::Line(*line), names.to_vec())
+        all.extend(lines.iter().map(|&(line, phase)| {
+            let owner = phase.map_or("pattern", |phase| &phases[phase].name);
+            let names = ["U", "V", "W"].map(|name| format!("{owner}/{name}{}", line + 1));
+            let whose = match phase {
+                None => Whose::Line(line),
+                Some(phase) => Whose::LineOfPhase(phase, line),
+            };
+            (whose, names.to_vec())
         }));
         let mut first = 0;
         let set = |(whose, names): (Whose, Vec<String>)| {
@@ -1659,14 +1742,19 @@ impl Resolution {
             range,
             phases: phases.len(),
             // The first has none of its own, and stands for all without.
-            lines: lines.iter().max().map_or(1, |last| last + 1),
+            lines: lines.iter().map(|own| own.0 + 1).max().unwrap_or(1),
             sets: all.into_iter().map(set).collect(),
         }
     }
 
     /// Those that a line of a phase has.
     fn of(&self, phase: usize, line: usize) -> Vec<&WidthSet> {
-        let whose = [Whose::Pattern, Whose::Phase(phase), Whose::Line(line)];
+        let whose = [
+            Whose::Pattern,
+            Whose::Phase(phase),
+            Whose::Line(line),
+            Whose::LineOfPhase(phase, line),
+        ];
         let sets = self.sets.iter();
         sets.filter(|set| whose.contains(&set.whose)).collect()
     }
@@ -1735,13 +1823,18 @@ impl Term for Resolution {
                     Whose::Pattern => None,
                     Whose::Phase(_) => Some(set.names[0].trim_end_matches("/U").to_owned()),
                     Whose::Line(line) => Some(format!("line {}", line + 1)),
+                    Whose::LineOfPhase(_, line) => {
+                        let phase = set.names[0].rsplit_once('/').map_or("", |name| name.0);
+                        Some(format!("line {} of {phase}", line + 1))
+                    }
                 })
                 .collect();
             let who = match others.as_slice() {
                 [] => String::new(),
                 others => format!(" of the pattern and {} together", others.join(" and ")),
             };
-            let of_line = sets.iter().any(|set| matches!(set.whose, Whose::Line(_)));
+            let of_line = (sets.iter())
+                .any(|set| matches!(set.whose, Whose::Line(_) | Whose::LineOfPhase(..)));
             // X and Y are the same for every line.
             let all = match of_line {
                 true => gaussian.clone(),
@@ -2222,9 +2315,15 @@ pub(crate) mod tests {
         });
         let mut second = phase();
         second.own_widths = true;
-        let resolution = Resolution::new(&[phase(), second], &[1], 1.0e-6, [5.0, 160.0]);
+        let resolution = Resolution::new(
+            &[phase(), second],
+            &[(1, None), (1, Some(1))],
+            1.0e-6,
+            [5.0, 160.0],
+        );
         let values = [
-            0.03, -0.02, 0.05, 0.04, 0.06, 0.01, 0.0, 0.02, -0.02, 0.01, 0.02, -0.01, -0.03,
+            0.03, -0.02, 0.05, 0.04, 0.06, 0.01, 0.0, 0.02, -0.02, 0.01, 0.02, -0.01, -0.03, 0.01,
+            0.02, 0.03,
         ];
         for (phase, source) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
             let ray = |two_theta| Ray {

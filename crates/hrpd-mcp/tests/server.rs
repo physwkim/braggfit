@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use hrpd_engine::{
     Amount, BackgroundSpec, Body, Coordination, Experiment, FormFactor, IntensityFormat,
-    Interpolation, Line, ListFile, Listed, Listing, MapKind, MapOf, Member, Parameter, PeakShape,
-    Phase, Quantity, Radiation, Restraint, Sampling, Setup, State, Synthesis, Term, TermSpec,
-    Weighting,
+    IntensityList, Interpolation, Line, ListFile, Listed, Listing, MapKind, MapOf, Member,
+    Parameter, PeakShape, Phase, Quantity, Radiation, Restraint, Sampling, Setup, State, Synthesis,
+    Term, TermSpec, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_mcp::drawing::{Look, drawing};
@@ -24,7 +24,9 @@ use hrpd_mcp::view::{self, Added, Scattering};
 use hrpd_mcp::{Folders, Http, Opened, Server, Source, magnetic};
 use hrpd_project::beside::{Seen, Target};
 use hrpd_project::peaks::PeakEdit;
-use hrpd_project::{Author, Command, Method, Origin, Project, Reply, Simulation};
+use hrpd_project::{
+    Author, Command, CrystalSimulation, Method, Origin, Project, Reply, Simulation,
+};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -1710,6 +1712,44 @@ fn simulated_data_are_written_and_loaded() {
     assert!(refused.contains("`simulation` is for"), "{refused}");
 }
 
+#[test]
+fn the_reflections_of_a_crystal_are_written() {
+    let shared = project(200, 5);
+    let place = Place::new("simulated-crystal", Some(shared.clone()));
+    let client = place.client();
+    let export = |crystal: Value| {
+        let asked = json!({ "kind": "simulated_crystal", "path": "a.hkl", "crystal": crystal });
+        client.call("export", asked)
+    };
+    let told = export(json!({ "from": 5.0, "to": 40.0, "counts": 1.0e4, "seed": 3 })).unwrap();
+    let text = std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap();
+    let asked = CrystalSimulation {
+        phase: None,
+        from: 5.0,
+        to: 40.0,
+        wavelength: None,
+        counts: Some(1.0e4),
+        seed: 3,
+        polarized: None,
+    };
+    let same = hrpd_mcp::simulate::simulated_crystal(&shared, None, None, asked).unwrap();
+    assert_eq!(text, same.text().unwrap());
+    for (crystal, reason) in [
+        (Value::Null, "needs `crystal`"),
+        (
+            json!({ "from": 5.0, "to": 40.0, "flipper": 0.9 }),
+            "need `field`",
+        ),
+        (
+            json!({ "from": 5.0, "to": 40.0, "field": [0, 0, 1], "orientation": [[1, 0, 0], [0, 1, 0], [0, 0, 1]] }),
+            "not both",
+        ),
+    ] {
+        let refused = export(crystal).unwrap_err();
+        assert!(refused.contains(reason), "{refused}");
+    }
+}
+
 /// The data are the calculated pattern of the parameters set here, so that every reflection is
 /// observed as it is calculated, and the area is scale × multiplicity × |F|² × its corrections
 /// also in a Le Bail fit.
@@ -1937,6 +1977,8 @@ fn the_iteration_limit_and_the_radiation_are_set() {
     assert_eq!(model["weighting"], "likelihood");
     let model = ask(json!({ "radiation": "neutron" })).unwrap()["model"][0].clone();
     assert_eq!(model["radiation"], "neutron");
+    let model = ask(json!({ "radiation": "electron" })).unwrap()["model"][0].clone();
+    assert_eq!(model["radiation"], "electron");
     let given = json!([{ "wavelength": 0.7 }, { "wavelength": 0.71, "weight": 0.5 }]);
     let model = ask(json!({ "lines": given })).unwrap()["model"][0].clone();
     let lines = json!([
@@ -2949,6 +2991,13 @@ fn waves_of_one() -> Value {
             "site": "Pb1",
             "occupancy": [[0.1, 0.0]],
             "position": [{ "cosine": [0.01, 0.0, 0.0], "sine": [0.0, 0.02, 0.0] }],
+            "displacement": [{ "cosine": [0.002], "sine": [0.001] }],
+            "crenel": {
+                "centre": 0.3,
+                "width": 0.7,
+                "position": [[0.0, 0.01, 0.0]],
+                "displacement": [[0.001]],
+            },
             "moment": {
                 "form_factor": { "table": "ions.txt", "ion": "MX2", "c2": 0.5 },
                 "mean": [0.0, 0.0, 0.0],
@@ -3431,7 +3480,7 @@ fn a_phase_gets_waves_and_satellites_with_their_order() {
     // The symmetry of the phase and what follows from it change in one step.
     let offered = client.call("list_models", json!({})).unwrap()["modulated"].clone();
     let examples = offered.as_array().unwrap();
-    assert_eq!(examples.len(), 3);
+    assert_eq!(examples.len(), 4);
     for example in examples {
         let text = example.to_string();
         let text = text.replace("Mn1", "Pb1").replace("Mn3+", "MX2");
@@ -3459,6 +3508,13 @@ fn a_representation_becomes_the_magnetic_structure_of_a_phase() {
     let all = found["representations"].as_array().unwrap();
     assert_eq!(all.len(), 2);
     let count = all[1]["vectors"].as_array().unwrap().len();
+    assert!(all[1]["vectors"][0].get("position").is_none());
+
+    // A wave of shifts is taken as it is told.
+    let asked = json!({ "atom": "Pb1", "k": k, "displacements": true });
+    let shifts = client.call("representations", asked).unwrap();
+    let wave = &shifts["representations"][0]["vectors"][0]["position"][0];
+    let _: hrpd_engine::Harmonic = serde_json::from_value(wave.clone()).unwrap();
 
     let ion = json!({ "table": "ions.txt", "ion": "MX2" });
     let chosen = |given: Value| {
@@ -3637,9 +3693,12 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
     let (of_crystal, corrections): (Vec<Value>, _) = corrections.into_iter().partition(of_crystal);
     for example in corrections {
         let mut all = vec![example.clone()];
-        if kind(&example) == "line_absorption" {
-            all.insert(0, json!({ "capillary": { "mu_r": 0.5 } }));
-        }
+        let needed = match kind(&example).as_str() {
+            "line_absorption" => Some(json!({ "capillary": { "mu_r": 0.5 } })),
+            "line_thickness" => Some(json!({ "transmission": { "mu_t": 0.5, "incidence": null } })),
+            _ => None,
+        };
+        all.splice(0..0, needed);
         let shown = set(json!({ "corrections": all }));
         assert_eq!(shown["in_use"][0]["corrections"], json!(all));
         taken.insert(kind(&example));
@@ -5236,6 +5295,14 @@ fn every_command_has_a_tool() {
             json!({ "kind": "simulated", "path": "made.xye", "pattern": "first" }),
         ),
         (
+            "simulate_crystal",
+            "export",
+            json!({
+                "kind": "simulated_crystal", "path": "made.hkl", "pattern": "first",
+                "crystal": { "from": 5.0, "to": 30.0, "counts": 1.0e4 },
+            }),
+        ),
+        (
             "contrast",
             "export",
             json!({
@@ -5833,6 +5900,40 @@ fn the_peaks_of_a_pattern_are_found_changed_and_written() {
         list.to_string()
             .contains(&format!("\"peaks\":{}", peaks.len()))
     );
+}
+
+#[test]
+fn a_crystal_in_a_white_beam_is_loaded() {
+    let shared = project(60, 20);
+    let place = Place::new("white", Some(shared.clone()));
+    let client = place.client();
+    let row = "   1   1   1    20.00     1.00  1   1.2000  40.0000   0.9000   0.1500";
+    let text = format!("t\n(3i4,2f9.2,i3,4f9.4)\n0\n{row}\n{row}\n");
+    std::fs::write(place.root.join("project/white.int"), text).unwrap();
+    let call = |tool: &str, change: Value| {
+        let mut asked = json!({ "base_revision": shared.snapshot().revision });
+        let fields = asked.as_object_mut().unwrap();
+        fields.extend(change.as_object().unwrap().clone());
+        client.call(tool, asked)
+    };
+    call("set_model", json!({ "radiation": "neutron" })).unwrap();
+    let list = json!({ "format": "white", "transmission": true });
+    call(
+        "load_data",
+        json!({ "path": "white.int", "intensity_list": list }),
+    )
+    .unwrap();
+    let setup = shared.snapshot().experiment.patterns[0].setup.clone();
+    let beam = IntensityList::of(&setup).unwrap().observations[0][0].beam;
+    let beam = beam.unwrap();
+    assert_eq!((beam.wavelength, beam.transmission), (1.2, 0.9));
+    let told = client.call("reflections", json!({})).unwrap_err();
+    assert!(told.contains("a wavelength each"), "{told}");
+    client
+        .call("export", json!({ "kind": "cif", "path": "g.cif" }))
+        .unwrap();
+    let cif = std::fs::read_to_string(place.root.join("project/g.cif")).unwrap();
+    assert!(cif.contains("\n_diffrn_radiation_wavelength .\n"), "{cif}");
 }
 
 #[test]

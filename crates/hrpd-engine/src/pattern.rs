@@ -3,6 +3,7 @@
 mod contrast;
 mod density;
 mod extracted;
+mod generated;
 mod integrated;
 mod listed;
 mod polarized;
@@ -14,6 +15,7 @@ pub use density::{
 };
 pub use extracted::{Amplitudes, Extracted, amplitudes, esd_of_sum};
 pub(crate) use extracted::{Areas, Pair};
+pub use generated::{Generated, Generation, Spot, generate};
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -33,10 +35,10 @@ use crate::background::{Curve, fourier_filter};
 use crate::displacement::{self, COMPONENTS, Displacement, INDICES};
 use crate::energy::Plain;
 use crate::fixed::FixedIntensities;
-use crate::form_factors::{FormFactors, form_factor};
+use crate::form_factors::{ElectronFactors, FormFactors, form_factor};
 use crate::harmonics::Metric;
 use crate::lattice::{Bounds, Lattice};
-use crate::magnetic::{By, Kind, MagneticModel, Now, Nuclear, Own, SiteNow};
+use crate::magnetic::{By, Kind, MagneticModel, Now, Nuclear, Own, SiteNow, from_crate};
 use crate::model::{
     DEFAULT_U_ISO, Line, Params, Phase, Setup, State, Texture, cell_array, unit_cell,
 };
@@ -149,6 +151,7 @@ struct SiteModel {
 
 enum Scattering {
     XRay(FormFactors),
+    Electron(ElectronFactors),
     /// With f′ and f″, since each reflection has its own wavelength.
     EnergyDispersive(FormFactors, Dispersion),
     /// Real part of the length (fm) by site, the same at every angle.
@@ -161,6 +164,7 @@ impl Scattering {
     fn evaluate(&self, s: &[f64]) -> Result<ScatteringBatch, EngineError> {
         match self {
             Self::XRay(factors) => factors.evaluate(s),
+            Self::Electron(factors) => factors.evaluate(s),
             Self::EnergyDispersive(factors, dispersion) => {
                 let mut batch = factors.evaluate(s)?;
                 let sites = batch.site_count;
@@ -781,6 +785,7 @@ impl PhaseModel {
             _ if fixed.is_some() || phase.lebail || detector.is_some() => {
                 constant(vec![[0.0; 2]; atoms.len()])
             }
+            Radiation::Electron => constant(vec![[0.0; 2]; atoms.len()]),
             Radiation::XRay { .. } => anomalous::resolve(phase, &setup.lines)?,
             Radiation::Neutron => {
                 let own = neutron::lengths(phase)?;
@@ -858,6 +863,11 @@ impl PhaseModel {
                         Scattering::EnergyDispersive(factors, dispersion)
                     }
                 }
+            }
+            Radiation::Electron if fixed.is_none() && !phase.lebail => {
+                let species = species(phase, &mut warnings);
+                let wavelength = setup.lines[0].wavelength;
+                Scattering::Electron(ElectronFactors::new(phase, species, wavelength)?)
             }
             _ => neutrons,
         };
@@ -962,7 +972,7 @@ pub(crate) fn waves(phase: &Phase, setup: &Setup) -> Result<Option<Waves>, Engin
         }
         (Some(own), _) if !neutrons && (own.has_moments() || !phase.lebail) => {
             return refuse(
-                "a magnetic structure is for neutrons, not for X-rays, but without moments in a \
+                "a magnetic structure is for neutrons alone, but without moments in a \
                  phase whose intensities are extracted",
             );
         }
@@ -1143,7 +1153,13 @@ impl<'a> Model<'a> {
         }
         let other = 1..setup.lines.len();
         for (lines, what) in [
-            (crate::LineWidths::of(setup), "widths of its own are"),
+            (
+                crate::LineWidths::of(setup)
+                    .iter()
+                    .map(|own| own.0)
+                    .collect(),
+                "widths of its own are",
+            ),
             (
                 crate::LineWavelength::of(setup),
                 "a wavelength of its own is",
@@ -1152,6 +1168,10 @@ impl<'a> Model<'a> {
             (
                 crate::LineAbsorption::of(&setup.terms),
                 "an absorption of its own is",
+            ),
+            (
+                crate::LineThickness::of(&setup.terms),
+                "a thickness of its own is",
             ),
         ] {
             if let Some(line) = lines.iter().find(|line| !other.contains(line)) {
@@ -1645,21 +1665,38 @@ impl<'a> Model<'a> {
         Ok(reach)
     }
 
+    fn sites(&self, p: usize, params: &Params) -> Result<Vec<SiteNow>, EngineError> {
+        let sites = (self.coordinates(p, params)?.into_iter())
+            .zip(self.site_values(p, params, "occ")?)
+            .zip(self.displacements(p, params)?);
+        let sites = sites.map(|((position, occupancy), displacement)| SiteNow {
+            position,
+            occupancy,
+            displacement,
+        });
+        Ok(sites.collect())
+    }
+
+    /// Of every site of a modulated phase the filled part and its displacements along the waves.
+    fn seen(
+        &self,
+        p: usize,
+        params: &Params,
+    ) -> Result<Option<Vec<crate::modulated::AlongWave>>, EngineError> {
+        let Some(waves) = &self.phases[p].waves else {
+            return Ok(None);
+        };
+        let sites = self.sites(p, params)?;
+        let seen = waves.seen(self.cell(p, params)?, &sites, &self.own(p, params)?);
+        seen.map_err(|error| unsupported(format!("{}: {error}", self.setup.phases[p].name)))
+    }
+
     /// The magnetic or modulated structure; `None` for a phase without one.
     fn waves(&self, p: usize, params: &Params) -> Result<Option<Now>, EngineError> {
         let Some(waves) = &self.phases[p].waves else {
             return Ok(None);
         };
-        let sites = (self.coordinates(p, params)?.into_iter())
-            .zip(self.site_values(p, params, "occ")?)
-            .zip(self.displacements(p, params)?);
-        let sites: Vec<SiteNow> = sites
-            .map(|((position, occupancy), displacement)| SiteNow {
-                position,
-                occupancy,
-                displacement,
-            })
-            .collect();
+        let sites = self.sites(p, params)?;
         let made = waves.at(self.cell(p, params)?, &sites, &self.own(p, params)?);
         made.map(Some)
             .map_err(|error| unsupported(format!("{}: {error}", self.setup.phases[p].name)))
@@ -2617,7 +2654,10 @@ impl<'a> Model<'a> {
         phases
             .map(|(p, phase)| {
                 let group = &phase.structure.space_group;
-                let mut atoms = self.site_values(p, params, "occ")?;
+                let mut atoms = match self.seen(p, params)? {
+                    Some(seen) => seen.into_iter().map(|(filling, _)| filling).collect(),
+                    None => self.site_values(p, params, "occ")?,
+                };
                 for (count, xyz) in atoms.iter_mut().zip(self.coordinates(p, params)?) {
                     let images = group.expand_sites(&[xyz], COORDINATE_TOLERANCE);
                     *count *= images.map_err(upstream)?.fractional_xyz.len() as f64;
@@ -2640,19 +2680,36 @@ impl<'a> Model<'a> {
                 continue;
             }
             let geometry = self.unit_cell(p, params)?.geometry().map_err(upstream)?;
-            let sites = phase.atoms().iter();
-            for (site, displacement) in sites.zip(self.displacements(p, params)?) {
-                let (least, what) = match displacement {
-                    Displacement::Isotropic(u) => (u, "the mean-square displacement"),
-                    Displacement::Anisotropic(tensor) => (
-                        displacement::smallest(tensor, &geometry),
-                        "the displacement tensor is not positive definite, its smallest \
-                         principal value",
-                    ),
+            let mean = self.displacements(p, params)?;
+            let along: Vec<Vec<Displacement>> = match self.seen(p, params)? {
+                Some(seen) => {
+                    let all = seen
+                        .into_iter()
+                        .map(|(_, all)| all.into_iter().map(from_crate));
+                    all.map(Iterator::collect).collect()
+                }
+                None => vec![Vec::new(); mean.len()],
+            };
+            for ((site, mean), along) in phase.atoms().iter().zip(mean).zip(along) {
+                let least = |displacement: &Displacement| match *displacement {
+                    Displacement::Isotropic(u) => u,
+                    Displacement::Anisotropic(tensor) => displacement::smallest(tensor, &geometry),
+                };
+                let what = match mean {
+                    Displacement::Isotropic(_) => "the mean-square displacement",
+                    Displacement::Anisotropic(_) => {
+                        "the displacement tensor is not positive definite, its smallest principal \
+                         value"
+                    }
+                };
+                let lowest = along.iter().map(least).fold(f64::INFINITY, f64::min);
+                let (least, place) = match least(&mean) {
+                    least if least < -1.0e-9 || along.is_empty() => (least, ""),
+                    _ => (lowest, " in places along the wave"),
                 };
                 if least < -1.0e-9 {
                     warnings.push(format!(
-                        "{}/{}: {what} is {least:.5} Å², and one below zero is not physical",
+                        "{}/{}: {what} is {least:.5} Å²{place}, and one below zero is not physical",
                         phase.name, site.site_id
                     ));
                 }
@@ -3017,6 +3074,7 @@ impl<'a> Model<'a> {
         let unit = match self.setup.radiation {
             Radiation::XRay { .. } => ELECTRON,
             Radiation::Neutron => FEMTOMETRE,
+            Radiation::Electron => 1.0,
         };
         let multiplicity = |r: usize| self.phases[ray.phase].multiplicity[r] as f64;
         let square = strengths[r] / multiplicity(r);
@@ -4765,6 +4823,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn epithermal_neutrons_without_a_share_may_have_a_negative_time() {
+        let (setup, mut params) = two_in_a_bank(PulseShape::Crossover);
+        let bank = |params: &mut Params, constants: [f64; 4]| {
+            let names = ["alpha0_e", "alpha1_e", "alpha0_t", "alpha1_t"];
+            for (name, value) in names.iter().zip(constants) {
+                params.get_mut(&format!("pattern/{name}")).unwrap().value = value;
+                params.get_mut(&format!("h/{name}")).unwrap().value = 0.0;
+            }
+            params.get_mut("pattern/crossover_width").unwrap().value = 4.0;
+        };
+        // All thermal, then all epithermal.
+        for (place, constants) in [
+            (9.0, [-60.0, 1.0, 5.0, 0.1]),
+            (-9.0, [5.0, 0.1, -60.0, 1.0]),
+        ] {
+            bank(&mut params, constants);
+            params.get_mut("pattern/crossover").unwrap().value = place;
+            calculate(&setup, &params).unwrap();
+            params.get_mut("pattern/crossover").unwrap().value = -place;
+            let error = calculate(&setup, &params).err().unwrap().to_string();
+            assert!(error.contains("time of rise"), "{error}");
+        }
+    }
+
     /// Values of a single reflection do what those of the whole axis do to a pattern that has no
     /// other line, but for the `tails` of the lines beside it, which broaden with the axis only.
     fn check_single(
@@ -5243,6 +5326,9 @@ mod tests {
         second.own_widths = true;
         second.shape = Some(PEARSON);
         setup.phases.push(second);
+        setup
+            .terms
+            .push(Arc::new(crate::PhaseLineWidths { phase: 1, line: 1 }));
         check_setup(&setup, intensities, structural);
     }
 
@@ -5964,6 +6050,11 @@ mod tests {
             site: "Pb1".into(),
             occupancy: vec![[-0.12, 0.05]],
             position: position.clone(),
+            displacement: vec![crate::DisplacementWave {
+                cosine: vec![0.002, -0.001, 0.003, 0.001, -0.002, 0.0005],
+                sine: vec![-0.001, 0.002, 0.001, -0.0015, 0.001, 0.002],
+            }],
+            crenel: None,
             moment: Some(ModulatedMoment {
                 form_factor: atoms[0].form_factor.clone(),
                 mean: [0.5, 0.3, -1.1],
@@ -5977,6 +6068,16 @@ mod tests {
             site: "O1".into(),
             occupancy: Vec::new(),
             position: position[..1].to_vec(),
+            displacement: vec![crate::DisplacementWave {
+                cosine: vec![0.003],
+                sine: vec![-0.002],
+            }],
+            crenel: Some(crate::Crenel {
+                centre: 0.23,
+                width: 0.6,
+                position: vec![[0.010, -0.004, 0.006], [0.002, 0.005, -0.003]],
+                displacement: vec![vec![0.002]],
+            }),
             moment: None,
         };
         setup.phases[0].modulated = Some(crate::Modulated {
@@ -5991,6 +6092,41 @@ mod tests {
     }
 
     const X_RAYS: Radiation = Radiation::XRay { polarization: 0.5 };
+
+    #[test]
+    fn a_crenel_counts_for_what_it_fills() {
+        let setup = modulated(X_RAYS);
+        let of = |setup: &Setup| {
+            let model = Model::new(setup).unwrap();
+            let contents = model.contents(&initial_parameters(setup).unwrap()).unwrap();
+            contents[0].atoms.clone()
+        };
+        let mut still = setup.clone();
+        still.phases[0].modulated = None;
+        let (found, whole) = (of(&setup), of(&still));
+        for (site, part) in [1.0, 1.0, 0.6].into_iter().enumerate() {
+            assert!((found[site] - part * whole[site]).abs() < 1e-9, "{found:?}");
+        }
+    }
+
+    #[test]
+    fn displacements_below_zero_within_a_wave_are_told() {
+        let warned = |sine: f64| {
+            let mut setup = modulated(X_RAYS);
+            let own = &mut setup.phases[0].modulated.as_mut().unwrap().atoms[1];
+            own.displacement[0].sine[0] = sine;
+            let params = initial_parameters(&setup).unwrap();
+            let model = Model::new(&setup).unwrap();
+            model.displacement_warnings(&params).unwrap().join("; ")
+        };
+        assert_eq!(warned(-0.002), "");
+        let warning = warned(-0.03);
+        assert!(
+            warning.contains("g/O1: the mean-square displacement"),
+            "{warning}"
+        );
+        assert!(warning.contains("in places along the wave"), "{warning}");
+    }
 
     #[test]
     fn modulated_derivatives_match_finite_differences() {
@@ -6078,7 +6214,9 @@ mod tests {
     fn strengths_and_spacings_of_satellites_have_their_derivatives() {
         // A wave on the zone boundary stays there.
         let magnetic = directional(&[[0.13, 0.21, 0.0], [0.0, 0.5, 0.0]], true);
-        let nuclear = 3 + 9 + 3 + 2 + 6 + 1 + 2 + 12 + 6;
+        let displacements = 12 + 2;
+        let crenel = 2 + 6 + 1;
+        let nuclear = 3 + 9 + 3 + 2 + 6 + 1 + 2 + 12 + 6 + displacements + crenel;
         let cases = [
             (magnetic, 3 + 9 + 3 + 2 + 6 + 3 + 18),
             (modulated(Radiation::Neutron), nuclear + 3 + 6),

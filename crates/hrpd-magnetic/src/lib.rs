@@ -13,8 +13,8 @@
 //! The moments follow from operations with time reversal ([`Model`]), or are sums of basis
 //! vectors ([`ModeModel`]), which a [`Star`] computes from the space group and the wave vector.
 //!
-//! In a [`ModulatedStructure`] positions, occupancies and moments are waves with harmonics, under
-//! operations of superspace. It gives nuclear and magnetic intensity together.
+//! In a [`ModulatedStructure`] positions, occupancies, displacement parameters and moments are
+//! waves with harmonics, or an atom fills a window of the wave, under operations of superspace. It gives nuclear and magnetic intensity together.
 //!
 //! The two count a wave from different places. For an atom at r in the cell at R:
 //!
@@ -31,6 +31,7 @@ mod cell;
 mod factor;
 mod filled;
 mod form_factor;
+mod legendre;
 mod mode;
 mod modulated;
 mod operation;
@@ -44,14 +45,14 @@ mod structure;
 mod superspace;
 mod table;
 
-pub use basis::Amplitudes;
+pub use basis::{Amplitudes, Quantity};
 pub use factor::{Aspherical, LENGTH_PER_MAGNETON, Polarized};
 pub use filled::{Filled, FilledWaves};
 pub use form_factor::{FormFactor, RadialIntegral};
 pub use mode::{Mode, ModeModel, ModeParameter, ModeStructure, Site, SitePart};
 pub use modulated::{
     Harmonic, Magnetism, ModulatedAtom, ModulatedModel, ModulatedParameter, ModulatedPart,
-    ModulatedStructure, Period, Satellite, Term,
+    ModulatedStructure, Period, Satellite, Term, Vibration, Window,
 };
 pub use num_complex::Complex64;
 pub use operation::{Fourth, Operation};
@@ -104,6 +105,8 @@ pub enum Error {
     Forbidden { atom: usize, wave: usize },
     #[error("the symmetry of its site does not allow the modulation of the {what} of atom {atom}")]
     Modulation { atom: usize, what: &'static str },
+    #[error("the crenel of atom {atom} is {width} wide, not between 0 and 1")]
+    Window { atom: usize, width: f64 },
     #[error("wave vector {0:?} is not a fraction with a denominator up to 1000")]
     Fraction([f64; 3]),
     #[error("a smallest spacing of {0} Å gives too many reflections")]

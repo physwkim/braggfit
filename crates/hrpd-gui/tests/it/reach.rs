@@ -428,7 +428,10 @@ fn every_command_has_a_widget() {
     assert_eq!(extraction.only, Some(hrpd_engine::Part::Main));
     assert_eq!(extraction.listed, [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]]);
     assert_eq!(extraction.held.len(), 2);
-    assert_eq!(extraction.overlap.map(|own| own.spread), Some(1.4));
+    assert_eq!(
+        extraction.overlap.map(|own| own.tie),
+        Some(hrpd_engine::Tie::Spread(1.4))
+    );
     chooses(&mut screen, LE_BAIL, "its structure");
     enters(&mut screen, PARTICLES, "g: 28");
     enters(&mut screen, PARTICLES, "");
@@ -549,6 +552,25 @@ fn every_command_has_a_widget() {
     let text = std::fs::read_to_string(&made).unwrap();
     assert!(text.starts_with(title), "{}", text.lines().next().unwrap());
     reached.insert("simulate".into());
+    let made = folder.join("simulated.hkl");
+    screen.pick(&made);
+    for (field, text) in [
+        ("lowest 2θ", "5"),
+        ("highest 2θ", "30"),
+        ("strongest counts", "10000"),
+    ] {
+        screen.typed(&format!("{field} of the simulation"), text);
+    }
+    screen.reach("Write reflections for first…");
+    screen.click("Write reflections for first…");
+    screen.until("simulated crystal", |s| s.sees("simulated.hkl"));
+    let text = std::fs::read_to_string(&made).unwrap();
+    assert!(
+        text.starts_with("# simulated F² of a crystal of first, 2θ from 5° to 30°, seed 1"),
+        "{}",
+        text.lines().next().unwrap()
+    );
+    reached.insert("simulate_crystal".into());
     screen.click("Result");
     loads(&mut screen, "Add from CIF…", &cif);
     screen.click("pattern");
@@ -638,8 +660,15 @@ fn every_correction_shape_and_background_has_a_widget() {
             if matches!(kind, "time_of_flight" | "energy_dispersive") || of_crystal {
                 continue;
             }
-            let needed = view::corrections().into_iter().next();
-            let needed = needed.filter(|_| kind == "line_absorption");
+            let needed = match kind {
+                "line_absorption" => Some("capillary"),
+                "line_thickness" => Some("transmission"),
+                _ => None,
+            };
+            let needed = needed.map(|needed| {
+                let is_it = |example: &Value| example.get(needed).is_some();
+                view::corrections().into_iter().find(is_it).unwrap()
+            });
             if let Some(needed) = &needed {
                 chooses(&mut screen, button, &example_name(needed));
             }
@@ -651,8 +680,11 @@ fn every_correction_shape_and_background_has_a_widget() {
                 screen.picture(&format!("correction-{kind}"));
             }
             removes(&mut screen, kind);
-            if needed.is_some() {
-                removes(&mut screen, "capillary");
+            if let Some(needed) = &needed {
+                removes(
+                    &mut screen,
+                    needed.as_object().unwrap().keys().next().unwrap(),
+                );
             }
         }
     }

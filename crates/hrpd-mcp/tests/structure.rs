@@ -347,6 +347,8 @@ fn waves_move_the_atoms_or_are_drawn_as_arrows() {
                 cosine: [0.0, 0.0, 0.05],
                 sine: [0.02, 0.0, 0.0],
             }],
+            displacement: Vec::new(),
+            crenel: None,
             moment: None,
         }],
     });

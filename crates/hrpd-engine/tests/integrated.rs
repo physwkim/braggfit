@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
     Anomalous, Component, Control, EngineError, Experiment, Extinction, ExtinctionModel,
-    IntensityFormat, IntensityList, Line, ListFile, ListKind, Member, Outcome, Param, Params,
-    Phase, Radiation, Sampling, Setup, Shell, State, Status, TermSpec, Weighting, calculate_all,
-    initial_parameters, lebail, rietveld, sigma_of,
+    IntensityFormat, IntensityList, Line, ListFile, ListKind, Member, Outcome, OwnBeam, Param,
+    Params, Phase, Radiation, Sampling, Setup, Shell, State, Status, TermSpec, Weighting,
+    calculate_all, initial_parameters, lebail, rietveld, sigma_of,
 };
 use hrpd_io::{Intensities, Pattern};
 
@@ -97,6 +97,29 @@ fn twinned() -> Setup {
 }
 
 /// The same with another extinction in each direction.
+/// Neutrons, every reflection three times, each at another wavelength.
+fn in_a_white_beam() -> Setup {
+    let one = twinned();
+    let own = IntensityList::of(&one).unwrap().observations.clone();
+    let mut all = Vec::new();
+    for wavelength in [0.6, 0.9, 1.2] {
+        for components in own.iter() {
+            let mut components = components.clone();
+            for component in &mut components {
+                component.beam = Some(OwnBeam {
+                    wavelength,
+                    transmission: 1.0 - 0.1 * wavelength,
+                });
+            }
+            all.push(components);
+        }
+    }
+    let mut own = list(ListKind::Crystal, all);
+    own.radiation = Radiation::Neutron;
+    own.phases[0].anomalous.table = false;
+    own
+}
+
 fn directional() -> Setup {
     let mut own = twinned();
     let term = Extinction::new(0, &own.phases[0], ExtinctionModel::Anisotropic, 0.02);
@@ -105,7 +128,11 @@ fn directional() -> Setup {
 }
 
 fn with_half_wavelength() -> Setup {
-    let mut own = twinned();
+    halved(&twinned())
+}
+
+fn halved(own: &Setup) -> Setup {
+    let mut own = own.clone();
     let mut given = IntensityList::of(&own).unwrap();
     given.half_wavelength = true;
     own.terms[0] = TermSpec::Intensities(given).build(&own.phases).unwrap();
@@ -214,6 +241,11 @@ fn recovers_the_truth(experiment: Experiment, parameters: usize) {
 #[test]
 fn a_twinned_crystal_recovers_the_truth() {
     recovers_the_truth(Experiment::from(twinned()), 15);
+}
+
+#[test]
+fn a_crystal_in_a_white_beam_recovers_the_truth() {
+    recovers_the_truth(Experiment::from(in_a_white_beam()), 15);
 }
 
 #[test]
@@ -580,6 +612,20 @@ fn a_list_that_makes_no_sense_is_refused() {
         own.phases[0].anomalous.table = false;
     });
     assert!(far.contains("has no Bragg angle at 5 Å"), "{far}");
+    let white = |change: fn(&mut Setup)| {
+        let mut own = in_a_white_beam();
+        change(&mut own);
+        reason(initial_parameters(&own).and_then(|params| calculate_all(&own, &params)))
+    };
+    let electrons = white(|own| own.radiation = Radiation::Electron);
+    assert!(electrons.contains("of electrons"), "{electrons}");
+    let x_rays = white(|own| {
+        own.radiation = Radiation::XRay { polarization: 0.5 };
+        own.phases[0].anomalous.table = true;
+    });
+    assert!(x_rays.contains("f′ and f″ from the table"), "{x_rays}");
+    let halves = white(|own| *own = halved(own));
+    assert!(halves.contains("a share of λ/2"), "{halves}");
     let satellite = Component {
         satellite: 1,
         ..single([1, 1, 1])
@@ -866,6 +912,32 @@ fn the_matrix_of_a_twin_gives_the_reflections_of_its_domain() {
     assert_eq!(data.two_theta, [1.0, 2.0, 3.0]);
     assert_eq!(data.intensity, [5.0, 6.0, 7.0]);
     assert_eq!(data.sigma, Some(vec![1.0, 1.0, 2.0]));
+}
+
+#[test]
+fn a_file_of_a_white_beam_gives_each_reflection_its_own() {
+    let row = "   1   2   0     5.00     1.00  1   1.2000  40.0000   0.9000   0.1500";
+    let text = format!("t\n(3i4,2f9.2,i3,4f9.4)\n0\n{row}\n{row}\n");
+    for (transmission, wanted) in [(false, 1.0), (true, 0.9)] {
+        let change = |own: &mut ListFile| own.transmission = transmission;
+        let (list, _) = taken(&text, IntensityFormat::White, change).unwrap();
+        let beam = Some(OwnBeam {
+            wavelength: 1.2,
+            transmission: wanted,
+        });
+        assert_eq!(list.observations[0][0].beam, beam);
+    }
+    let said = reason(taken(
+        "1 2 0 5 1\n0 2 1 6 1\n",
+        IntensityFormat::Columns,
+        |own| {
+            own.transmission = true;
+        },
+    ));
+    assert!(
+        said.contains("an absorption for every reflection"),
+        "{said}"
+    );
 }
 
 #[test]

@@ -5,9 +5,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Coordination, FourierMoment, Harmonic, Line, Magnetic, MagneticAtom, MagneticFormFactor,
-    Modulated, ModulatedAtom, Moments, Period, Phase, RadialTerm, Radiation, Sampling, Setup,
-    Weighting,
+    Coordination, Crenel, FourierMoment, Harmonic, Line, Magnetic, MagneticAtom,
+    MagneticFormFactor, Modulated, ModulatedAtom, Moments, Period, Phase, RadialTerm, Radiation,
+    Sampling, Setup, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_mcp::drawing::{Arrows, Look, drawing};
@@ -427,9 +427,26 @@ fn displaced_atoms_are_drawn_where_the_waves_put_them() {
                 cosine: [0.0, 0.0, 0.05],
                 sine: [0.02, 0.0, 0.0],
             }],
+            displacement: Vec::new(),
+            crenel: None,
             moment: None,
         }],
     });
+    let mut partly = phase.clone();
+    partly.modulated.as_mut().unwrap().atoms[0].crenel = Some(Crenel {
+        centre: 0.2,
+        width: 0.5,
+        position: Vec::new(),
+        displacement: Vec::new(),
+    });
+    let refused = drawing(
+        &project(partly),
+        None,
+        None,
+        &Look::default(),
+        Path::new("a.mcif"),
+    );
+    assert!(refused.unwrap_err().contains("M: an atom with a crenel"));
     let project = project(phase);
     let moved = |cell: usize| {
         let (sine, cosine) = (TAU * ((0.2 + cell as f64) / 3.0 + 0.15)).sin_cos();

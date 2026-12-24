@@ -103,6 +103,7 @@ fn a_term_gives_back_what_it_was_made_from() {
             radius_mm: None,
         },
         TermSpec::LineAbsorption { line: 1, mu_r: 0.4 },
+        TermSpec::LineThickness { line: 1, mu_t: 0.4 },
         TermSpec::FixedIncidence { incidence: 5.0 },
         TermSpec::Transmission {
             mu_t: 0.3,
@@ -135,13 +136,21 @@ fn a_term_gives_back_what_it_was_made_from() {
         TermSpec::IntensityCurve {
             curve: AngleCurve::Maxwellian(vec![1.0, 1.0, 9.0]),
         },
-        TermSpec::PhaseShift { phase: 0 },
+        TermSpec::PhaseShift {
+            phase: 0,
+            cos_2theta: false,
+        },
+        TermSpec::PhaseShift {
+            phase: 0,
+            cos_2theta: true,
+        },
         TermSpec::Roughness { p: 0.1, q: 0.2 },
         TermSpec::Pitschke { c: 0.8, tau: 0.02 },
         TermSpec::Wavelength,
         TermSpec::LineWavelength { line: 1 },
         TermSpec::SmallestSpacing { phase: 0, d: 1.5 },
         TermSpec::LineWidths { line: 1 },
+        TermSpec::PhaseLineWidths { phase: 0, line: 1 },
         TermSpec::LineRatio { line: 1 },
         TermSpec::Offset { radius_mm: 500.0 },
         TermSpec::March {
@@ -179,6 +188,7 @@ fn a_term_gives_back_what_it_was_made_from() {
             phase: 0,
             stacking: CellAxis::B,
             layers: 12,
+            broadening: 1.5,
         },
         TermSpec::Harmonics {
             phase: 0,

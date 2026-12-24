@@ -48,14 +48,66 @@ pub struct Held {
 }
 
 /// Neighbours of one phase nearer than `within` × FWHM have about the same |F|²: that is a
-/// restraint on their difference whose σ is `spread` × their mean (Pawley, J. Appl. Cryst. 14
-/// (1981) 357, restrains overlapped intensities so). By chance alone the spread is √2 without a
-/// centre of symmetry (Wilson, Acta Cryst. 2 (1949) 318).
+/// restraint on their difference (Pawley, J. Appl. Cryst. 14 (1981) 357, restrains overlapped
+/// intensities so).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "Written", into = "Written")]
 pub struct Overlap {
     pub within: f64,
-    pub spread: f64,
+    pub tie: Tie,
+}
+
+/// How strong the restraint is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tie {
+    /// The σ of the difference over the mean of the two. By chance alone it is √2 without a centre
+    /// of symmetry (Wilson, Acta Cryst. 2 (1949) 318).
+    Spread(f64),
+    /// Of (1 − D/(`within` × FWHM))² √(K₁K₂) for two at a distance D, where K is the curvature of
+    /// χ² by the |F|² of each: the closer they are, the stiffer, and the same for data of any
+    /// scale and precision. The Pawley program of FullProf has `Restraint_Weight` so.
+    Weight(f64),
+}
+
+/// With one of the two.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Written {
+    within: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spread: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    weight: Option<f64>,
+}
+
+impl TryFrom<Written> for Overlap {
+    type Error = &'static str;
+
+    fn try_from(written: Written) -> Result<Self, Self::Error> {
+        let tie = match (written.spread, written.weight) {
+            (Some(spread), None) => Tie::Spread(spread),
+            (None, Some(weight)) => Tie::Weight(weight),
+            _ => return Err("overlap needs either `spread` or `weight` beside `within`"),
+        };
+        Ok(Self {
+            within: written.within,
+            tie,
+        })
+    }
+}
+
+impl From<Overlap> for Written {
+    fn from(Overlap { within, tie }: Overlap) -> Self {
+        let (spread, weight) = match tie {
+            Tie::Spread(spread) => (Some(spread), None),
+            Tie::Weight(weight) => (None, Some(weight)),
+        };
+        Self {
+            within,
+            spread,
+            weight,
+        }
+    }
 }
 
 impl Extraction {
@@ -72,10 +124,11 @@ impl Extraction {
         {
             return refuse(format!("no region goes from {low} to {high}"));
         }
-        if let Some(Overlap { within, spread }) = self.overlap
-            && !([within, spread].iter()).all(|v| v.is_finite() && *v > 0.0)
+        if let Some(Overlap { within, tie }) = self.overlap
+            && let Tie::Spread(value) | Tie::Weight(value) = tie
+            && !([within, value].iter()).all(|v| v.is_finite() && *v > 0.0)
         {
-            return refuse(format!("overlap needs {within} and {spread} above zero"));
+            return refuse(format!("overlap needs {within} and {value} above zero"));
         }
         for hkl in &self.listed {
             if hkl.iter().any(|v| !v.is_finite()) || *hkl == [0.0; 3] {

@@ -440,6 +440,11 @@ impl Model<'_> {
                     if part.is_half {
                         line.wavelength *= 0.5;
                     }
+                    let mut transmission = 1.0;
+                    if let Some(own) = part.component.beam {
+                        line.wavelength = own.wavelength;
+                        transmission = own.transmission;
+                    }
                     let ray = self.ray(p, (hkl, kind), cells[p], (0, line), spacing);
                     let Some(ray) = ray else {
                         return Err(unsupported(format!(
@@ -460,7 +465,7 @@ impl Model<'_> {
                         } = self.extinguish(factor.clone(), &ray, (r, &arms), intensity, &at);
                         let factor = (self.terms)
                             .shared(factor, &part.component, part.is_half, &at.terms)
-                            .scaled(share);
+                            .scaled(share * transmission);
                         let tan = (0.5 * ray.two_theta).to_radians().tan();
                         peaks.point.push(state * count + point);
                         peaks
@@ -491,7 +496,7 @@ impl Model<'_> {
     }
 }
 
-fn satellite(wave: usize, order: i32) -> Satellite {
+pub(super) fn satellite(wave: usize, order: i32) -> Satellite {
     Satellite {
         hkl: [0; 3],
         wave,
@@ -516,6 +521,7 @@ pub(super) mod tests {
     };
 
     use super::*;
+    use crate::OwnBeam;
 
     const X_RAYS: Radiation = Radiation::XRay { polarization: 0.5 };
 
@@ -606,7 +612,7 @@ pub(super) mod tests {
     #[test]
     fn derivatives_of_a_list_match_finite_differences() {
         for cif in ["general.cif", "oblique.cif"] {
-            for radiation in [X_RAYS, Radiation::Neutron] {
+            for radiation in [X_RAYS, Radiation::Neutron, Radiation::Electron] {
                 let own = list(of(cif, radiation), ListKind::Crystal, twinned(some(&[0])));
                 check(
                     &with_extinction(own, 0.02),
@@ -719,6 +725,58 @@ pub(super) mod tests {
         );
         let twin = [("g/twin2", 0.3), (HALF, 0.05)];
         check(&with_half_wavelength(own), &twin);
+    }
+
+    fn white(mut all: Vec<Vec<Component>>) -> Vec<Vec<Component>> {
+        for (i, component) in all.iter_mut().flatten().enumerate() {
+            component.beam = Some(OwnBeam {
+                wavelength: 0.8 + 0.5 * (0.7 * i as f64).sin().abs(),
+                transmission: 1.0 - 0.02 * (i % 7) as f64,
+            });
+        }
+        all
+    }
+
+    #[test]
+    fn derivatives_in_a_white_beam_match_finite_differences() {
+        for cif in ["oblique.cif", "general.cif"] {
+            let own = of(cif, Radiation::Neutron);
+            let own = list(own, ListKind::Crystal, white(twinned(some(&[0]))));
+            let twin = [("g/twin2", 0.3), ("g/extinction", 0.02)];
+            check(&with_extinction(own, 0.02), &twin);
+        }
+        let own = directional(&[[0.13, 0.21, 0.0]], true);
+        let all = white(twinned(some(&[0, 1])));
+        check(&list(own, ListKind::Crystal, all), &[("g/twin2", 0.3)]);
+    }
+
+    /// Against a list for each reflection, whose only line is the one it was measured with.
+    #[test]
+    fn a_white_beam_is_as_many_lists_with_a_line_each() {
+        let all = white(some(&[0]).into_iter().map(|own| vec![own]).collect());
+        let calculated = |all: Vec<Vec<Component>>, wavelength| {
+            let own = of("general.cif", Radiation::Neutron);
+            let mut own = with_extinction(list(own, ListKind::Crystal, all), 0.02);
+            own.lines = vec![Line::sharp(wavelength)];
+            let mut params = initial_parameters(&own).unwrap();
+            params.get_mut("g/scale").unwrap().value = 1.0;
+            params.get_mut("g/extinction").unwrap().value = 0.02;
+            calculate(&own, &params).unwrap().calculated
+        };
+        let together = calculated(all.clone(), 1.3);
+        let alone: Vec<f64> = (all.iter())
+            .map(|own| {
+                let beam = own[0].beam.unwrap();
+                let one = calculated(vec![vec![single(own[0].hkl)]; 2], beam.wavelength);
+                beam.transmission * one[0]
+            })
+            .collect();
+        same(&together, &alone);
+        let fixed = calculated(
+            all.iter().map(|own| vec![single(own[0].hkl)]).collect(),
+            1.3,
+        );
+        assert!((fixed.iter().zip(&alone)).any(|(a, b)| (a / b - 1.0).abs() > 0.05));
     }
 
     /// Against lists of the same crystal at λ and, with all indices doubled, at λ/2.
@@ -1111,7 +1169,7 @@ pub(super) mod tests {
             let polarized = |place: i64| {
                 let sine = 1.3 / (2.0 * place as f64 * 1.0e-9);
                 let p = match pattern.radiation {
-                    Radiation::Neutron => 1.0,
+                    Radiation::Neutron | Radiation::Electron => 1.0,
                     Radiation::XRay { polarization } => polarization,
                 };
                 let cos_squared = (2.0 * sine.asin()).cos().powi(2);

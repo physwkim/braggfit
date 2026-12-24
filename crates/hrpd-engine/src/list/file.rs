@@ -5,7 +5,7 @@ use std::sync::Arc;
 use hrpd_io::{Indexed, Intensities, IntensityFormat, Pattern};
 use serde::{Deserialize, Serialize};
 
-use super::{Component, Flipping, IntensityList, ListKind, MOST_DOMAINS};
+use super::{Component, Flipping, IntensityList, ListKind, MOST_DOMAINS, OwnBeam};
 use crate::model::Phase;
 use crate::terms::TermSpec;
 use crate::{EngineError, Radiation, unsupported};
@@ -47,6 +47,10 @@ pub struct ListFile {
     /// for electrons, 10 for the 10⁻¹² cm of neutron lengths.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partial: Option<f64>,
+    /// Multiplies the calculated intensities by the absorption column of a file in the format
+    /// [`IntensityFormat::White`], for values that are not corrected by it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub transmission: bool,
 }
 
 impl ListFile {
@@ -61,6 +65,7 @@ impl ListFile {
             flipping: None,
             min_over_sigma: None,
             partial: None,
+            transmission: false,
         }
     }
 
@@ -72,10 +77,9 @@ impl ListFile {
     ) -> Result<(Radiation, Option<TermSpec>), EngineError> {
         let is_neutron = radiation == Radiation::Neutron;
         let radiation = match file.polarization {
-            Some(_) if is_neutron => {
+            Some(_) if !radiation.is_x_ray() => {
                 return Err(unsupported(
-                    "the file has the polarization of X-rays, and the radiation is of neutrons"
-                        .into(),
+                    "the file has the polarization of X-rays, and the radiation is another".into(),
                 ));
             }
             Some(polarization) => Radiation::XRay { polarization },
@@ -83,8 +87,8 @@ impl ListFile {
         };
         if file.mu_r.is_some() && !is_neutron {
             return Err(unsupported(
-                "the fourth number of the third line is μR for neutrons, and the radiation is of \
-                 X-rays: take it out there and give the absorption of the capillary itself"
+                "the fourth number of the third line is μR for neutrons, and the radiation is \
+                 another: take it out there and give the absorption of the capillary itself"
                     .into(),
             ));
         }
@@ -162,6 +166,13 @@ impl ListFile {
             (Some(factor), Some(own)) => own.map(|part| factor * part),
             _ => [0.0; 2],
         };
+        let is_told = |own: &Indexed| own.beam.is_some_and(|beam| beam.absorption.is_some());
+        let mut all = file.observations.iter().flat_map(|own| &own.reflections);
+        if self.transmission && !all.all(is_told) {
+            return Err(unsupported(
+                "transmission needs a file with an absorption for every reflection".into(),
+            ));
+        }
         let mut seen = vec![false; self.twins.len()];
         let components = |own: &Indexed, seen: &mut [bool]| {
             let first = Component {
@@ -171,6 +182,10 @@ impl ListFile {
                 domain: own.domain,
                 multiplicity: own.multiplicity,
                 partial: partial(own),
+                beam: own.beam.map(|beam| OwnBeam {
+                    wavelength: beam.wavelength,
+                    transmission: beam.absorption.filter(|_| self.transmission).unwrap_or(1.0),
+                }),
             };
             let mut all = vec![first];
             for (domain, twin) in (1..).zip(&self.twins) {

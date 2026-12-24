@@ -15,8 +15,9 @@ use hrpd_project::groups::{self, Group, group};
 use hrpd_project::instrument::{Choice, Given, Second};
 use hrpd_project::units::NOTE;
 use hrpd_project::{
-    Author, Caller, Command, Frames, Method, Project, ProjectError, RWP_FACTOR, Reply, Sequence,
-    Simulation, Snapshot, Start, Steps, XAxis, azint, forms, guarded,
+    Author, Caller, Command, CrystalSimulation, FieldAt, Frames, Method, Polarized, Project,
+    ProjectError, RWP_FACTOR, Reply, Sequence, Simulation, Snapshot, Start, Steps, XAxis, azint,
+    forms, guarded,
 };
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
@@ -44,7 +45,7 @@ use crate::polyhedra;
 use crate::reflections;
 use crate::restraints;
 use crate::search::{self, Search};
-use crate::simulate::simulated;
+use crate::simulate::{simulated, simulated_crystal};
 use crate::structure::{self, Along, Sight};
 use crate::valence;
 use crate::view::{
@@ -150,6 +151,7 @@ struct WidthValues {
 enum BeamName {
     Xray,
     Neutron,
+    Electron,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -281,6 +283,10 @@ struct ListName {
     /// 10 for the 10⁻¹² cm of neutron lengths.
     #[serde(skip_serializing_if = "Option::is_none")]
     partial: Option<f64>,
+    /// Multiplies what is calculated by the absorption column of a `white` file, for values that
+    /// are not corrected by it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    transmission: bool,
     /// In Å. Without it that of the file, else of the pattern before.
     #[serde(skip_serializing)]
     wavelength: Option<f64>,
@@ -298,6 +304,9 @@ enum FormatName {
     Hklf4,
     /// The same with F² and the number of the twin domain.
     Hklf5,
+    /// FullProf's file of a crystal in a white beam (Laue or time of flight): h, k, l, F², σ, the
+    /// number of the scale, which becomes the domain, wavelength, 2θ, absorption and mean path.
+    White,
     /// h, k, l, F², σ and, if there are several, the domain from 1, or phase and domain,
     /// separated by blanks or commas.
     Columns,
@@ -490,14 +499,17 @@ struct SetModel {
     /// wavelength of its own (`line` 1 is `pattern/wavelength2`), which stays where
     /// `pattern/wavelength` moves the others, and `line_ratio` its intensity over that of the first
     /// line, `pattern/ratio2`, in place of the ratio of their weights, and `line_absorption` its own μR
-    /// in the `capillary`, `pattern/muR2`. Of `capillary`, `plate`, `fixed_incidence` (an opaque plate, the
+    /// in the `capillary`, `pattern/muR2`, or `line_thickness` its own μt in the `transmission`,
+    /// `pattern/mu_t2`. `line_widths` adds `pattern/U2`, `pattern/V2` and `pattern/W2`
+    /// to U, V and W for that line, and `phase_line_widths` `<phase>/U2` … for one phase alone. Of `capillary`, `plate`, `fixed_incidence` (an opaque plate, the
     /// beam `incidence` degrees to its surface), `transmission` (`mu_t` attenuation lengths thick,
     /// `incidence` null where the scattering vector stays in the plate) and `film` (layers of
     /// single phases from the surface down, `<phase>/mu_t`) a pattern takes one. `variable_slit`
     /// keeps the illuminated length, `overflow` says below which 2θ the plate is shorter than the
     /// beam, `lorentz` is `corrected` for data without Lorentz and polarization factors or `in_plane`
     /// for 1/sin 2θ, and `intensity_curve` a factor over 2θ. `phase_shift` moves the lines of one
-    /// phase by `<phase>/zero` + `shift_cos_theta` cos θ + `shift_sin_2theta` sin 2θ, in degrees.
+    /// phase by `<phase>/zero` + `shift_cos_theta` cos θ + `shift_sin_2theta` sin 2θ, in degrees,
+    /// and with `cos_2theta` true also `shift_cos_2theta` cos 2θ.
     /// `texture_mixture` has several directions of preferred orientation side by side, with a
     /// `density` that is `march` (`coefficient` r) or `exponential` (exp(G α²), G < 0 for platelets
     /// on a plate): `<phase>/pole1`, …, and the shares `<phase>/pole_share1`, …; what the shares leave
@@ -509,7 +521,8 @@ struct SetModel {
     /// the others out of the pattern; `hkl` is not whole for a satellite.
     /// `turbostratic` is for layers lying on each other at random: the cell is `layers` layer
     /// spacings long along `stacking` (`a`, `b` or `c`) and holds one layer. Give the phase widths
-    /// above the steps of its rods.
+    /// above the steps of its rods, or a `broadening`: the FWHM of a Gaussian part of its own, in
+    /// such steps, 2 for FullProf's.
     /// `smallest_spacing` leaves the reflections of a phase
     /// with a spacing below `d` (Å) out of this pattern, and `smallest_magnetic_spacing` only what
     /// its moments scatter there. `single` with `of_axis` true has its shift and
@@ -575,7 +588,9 @@ struct SetModel {
     /// `held`, areas that stay as given, [{"hkl": [1, 0, 0], "area": 25.5}], with those of all
     /// equivalents in one; reflections outside `region`, `only` or `listed` and not among `held`
     /// have none; `overlap` {"within": 0.3, "spread": 1.4}:
-    /// neighbours nearer than 0.3 FWHM have |F|² that are alike within 1.4 times their mean.
+    /// neighbours nearer than 0.3 FWHM have |F|² that are alike within 1.4 times their mean, or
+    /// {"within": 0.3, "weight": 1.0}: the closer they are the more alike, against what the data
+    /// say of each, as with Restraint_Weight in the Pawley program of FullProf.
     extraction: Option<Value>,
     /// Replaces the particle diameters (µm) of the pattern, by phase: {"A": 28.0, "B": 5.0}. They
     /// correct the weight fractions of a mixture for microabsorption and change no fit; give every
@@ -595,13 +610,19 @@ struct SetModel {
     /// Slater density or orbitals; exponents zeta are in Å⁻¹. `multipoles` add to its density.
     /// Give those of the numbers that stay as list_models shows them.
     magnetic: Option<Value>,
-    /// Waves of occupancy, position and moment along the phase in every pattern, as list_models
-    /// shows them, or "none"; in place of `magnetic`, not beside it. The atoms of the phase are the
+    /// Waves of occupancy, position, displacement parameters and moment along the phase in every
+    /// pattern, and atoms that are there for a part of a wave alone, as list_models shows them, or
+    /// "none"; in place of `magnetic`, not beside it. The atoms of the phase are the
     /// average structure. Harmonic n (from 1, in the order of each list) adds cosine·cos(2πn x₄) +
     /// sine·sin(2πn x₄), x₄ = k·r, with r the average position of the atom and not its cell R as
     /// in `magnetic`: the same moment there has real + i·imaginary = (cosine + i·sine)·exp(-2πi
     /// k·x). `occupancy` has [cosine, sine], `position` parts of a, b and c, `moment` μ_B along
-    /// unit vectors parallel to them, for neutrons alone. `operations` generate the superspace
+    /// unit vectors parallel to them, for neutrons alone, and `displacement` Å², one number for an
+    /// isotropic atom, u11 u22 u33 u23 u13 u12 for an anisotropic one. With a `crenel` an atom is
+    /// there only for x₄ from centre - width/2 to centre + width/2 (in periods), its occupancy
+    /// being that inside, and item n of its `position` and `displacement` is multiplied by the
+    /// Legendre polynomial Pₙ of what goes from -1 to 1 across it (g/Mn1/crenel_centre,
+    /// crenel_width, x_l1, uiso_l1). `operations` generate the superspace
     /// group ("-x1,x2+1/2,-x3,-x4,1", the last item 1 or -1 for time reversal); without x4 they
     /// have to be the space group of the phase. `period` is {"incommensurate": {"order": 1}},
     /// with satellites up to that order, or {"commensurate": {"phase": 0}}, with x₄ = k·r + phase
@@ -896,6 +917,10 @@ struct Representations {
     atom: String,
     /// Propagation vector in reciprocal lattice units.
     k: [f64; 3],
+    /// Of shifts of the atoms, which are polar vectors, in place of moments. `position` of a
+    /// vector is then the same as a wave of `position` in `modulated`, of a shift of 1 Å.
+    #[serde(default)]
+    displacements: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -973,6 +998,8 @@ enum SamplingName {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum RadiationName {
     Neutron,
+    /// Scattered once, by the electrostatic potential.
+    Electron,
     XRay {
         /// The fraction p of the factor p + (1 - p) cos²2θ; 1 for data that are corrected already.
         polarization: f64,
@@ -1168,9 +1195,9 @@ struct Export {
     /// For anomalous_difference, which needs it and `pattern`: the pattern to compare with, of the
     /// same phases at a wavelength away from the absorption edge.
     reference: Option<String>,
-    /// For cif, density and drawing, not needed when there is only one, and for reflections, all if left out.
+    /// For cif, density, simulated_crystal and drawing, not needed when there is only one, and for reflections, all if left out.
     phase: Option<String>,
-    /// For cif, xye, curves, simulated, peaks, reflections and density; not needed when there is only one.
+    /// For cif, xye, curves, simulated, simulated_crystal, peaks, reflections and density; not needed when there is only one.
     pattern: Option<String>,
     /// For plot: what is in the picture, as for the tool plot; all of the pattern if left out.
     plot: Option<Plot>,
@@ -1186,6 +1213,8 @@ struct Export {
     drawing: Option<AskedDrawing>,
     /// For simulated; with the seed 1 and the points of the data if left out.
     simulation: Option<AskedSimulation>,
+    /// For simulated_crystal, which needs it. `phase` may be left out when there is only one.
+    crystal: Option<AskedCrystal>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
@@ -1244,6 +1273,57 @@ struct AskedSimulation {
     steps: Option<AskedSteps>,
 }
 
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedCrystal {
+    /// 2θ in degrees, as `to`; there are the reflections between them, all equivalents apart.
+    from: f64,
+    to: f64,
+    /// Å; that of the pattern if left out.
+    wavelength: Option<f64>,
+    /// Expected of the strongest reflection, for the noise of counting; without them the values are
+    /// the calculated ones and have no standard uncertainty.
+    counts: Option<f64>,
+    /// The same seed gives the same noise; 1 if left out.
+    seed: Option<u64>,
+    /// For neutrons and a magnetic phase: flipping ratios of the main reflections in place of F², with the field in
+    /// components along a, b, c. Either this or `orientation`.
+    field: Option<[f64; 3]>,
+    /// The same with the field along the vertical, the third axis of the diffractometer: the matrix
+    /// UB, by rows, that turns h, k, l into Å⁻¹ without 2π.
+    orientation: Option<[[f64; 3]; 3]>,
+    /// Of the beam, with `field` or `orientation`; 1 if left out.
+    polarization: Option<f64>,
+    /// Efficiency of the flipper, with `field` or `orientation`; 1 if left out.
+    flipper: Option<f64>,
+}
+
+impl AskedCrystal {
+    fn read(self, phase: Option<String>) -> Result<CrystalSimulation, String> {
+        let field = match (self.field, self.orientation) {
+            (Some(_), Some(_)) => return Err("give `field` or `orientation`, not both".into()),
+            (Some(field), None) => Some(FieldAt::Along(field)),
+            (None, own) => own.map(FieldAt::Orientation),
+        };
+        if field.is_none() && (self.polarization.is_some() || self.flipper.is_some()) {
+            return Err("`polarization` and `flipper` need `field` or `orientation`".into());
+        }
+        Ok(CrystalSimulation {
+            phase,
+            from: self.from,
+            to: self.to,
+            wavelength: self.wavelength,
+            counts: self.counts,
+            seed: self.seed.unwrap_or(1),
+            polarized: field.map(|field| Polarized {
+                field,
+                polarization: self.polarization.unwrap_or(1.0),
+                flipper: self.flipper.unwrap_or(1.0),
+            }),
+        })
+    }
+}
+
 /// In the unit of the axis of the pattern.
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1280,6 +1360,10 @@ enum Kind {
     /// The calculated pattern with the noise of counting (Poisson), as data for load_data: a
     /// refinement of them shows what such a measurement could tell.
     Simulated,
+    /// Every reflection of a single crystal of one phase between two angles, satellites included:
+    /// F² or flipping ratios as a list that a pattern of integrated intensities reads (format
+    /// columns), with the noise of counting if asked.
+    SimulatedCrystal,
     /// Of a joint fit of X-ray patterns near an absorption edge and away from it, what the
     /// resonance changes in `pattern`: against the same model with the f′ and f″ of `reference`,
     /// and against the data of `reference` at the same 1/d, freed of background and
@@ -1746,6 +1830,11 @@ impl Server {
         if asked.simulation.is_some() && asked.kind != Kind::Simulated {
             return Err("`simulation` is for the kind simulated".into());
         }
+        if asked.crystal.is_some() != (asked.kind == Kind::SimulatedCrystal) {
+            return Err(
+                "the kind simulated_crystal needs `crystal`, and no other kind takes it".into(),
+            );
+        }
         if asked.reference.is_some() != (asked.kind == Kind::AnomalousDifference) {
             return Err(
                 "the kind anomalous_difference needs `reference`, and no other kind takes it"
@@ -1849,6 +1938,11 @@ impl Server {
                 };
                 let simulation = asked.simulation.map_or(usual, AskedSimulation::read);
                 simulated(&project, asked.revision, pattern, simulation)?.text()
+            }
+            Kind::SimulatedCrystal => {
+                let crystal = asked.crystal.clone().expect("checked above");
+                let simulation = crystal.read(asked.phase.clone())?;
+                simulated_crystal(&project, asked.revision, pattern, simulation)?.text()?
             }
             Kind::AnomalousDifference => {
                 let pattern = pattern.ok_or("say in `pattern` which one is near the edge")?;
@@ -2343,6 +2437,7 @@ impl Server {
                     pattern: pattern.clone(),
                     radiation: match radiation {
                         RadiationName::Neutron => Radiation::Neutron,
+                        RadiationName::Electron => Radiation::Electron,
                         RadiationName::XRay { polarization } => Radiation::XRay { polarization },
                     },
                 });
@@ -3006,7 +3101,7 @@ impl Server {
     }
 
     #[tool(
-        description = "What a propagation vector allows the magnetic moments of an atom to do: the star and whether −k is in it, the operations that keep k, and for each irreducible representation its characters and its basis vectors as complex components along a, b and c on every atom. The numbers are those of this program; compare characters with other tables. set_model takes a choice in `magnetic`.",
+        description = "What a propagation vector allows the magnetic moments of an atom, or with `displacements` its shifts, to do: the star and whether −k is in it, the operations that keep k, and for each irreducible representation its characters and its basis vectors as complex components along a, b and c on every atom. The numbers are those of this program; compare characters with other tables. set_model takes a choice in `magnetic`.",
         annotations(read_only_hint = true)
     )]
     async fn representations(
@@ -3017,7 +3112,11 @@ impl Server {
             let snapshot = server.project()?.snapshot();
             let phase = magnetic::phase(&snapshot, asked.phase.as_deref())?;
             let site = magnetic::site(&phase, &asked.atom)?;
-            let choices = magnetic::choices(&phase, site.xyz, asked.k)?;
+            let quantity = match asked.displacements {
+                true => magnetic::Quantity::Displacement,
+                false => magnetic::Quantity::Moment,
+            };
+            let choices = magnetic::choices(&phase, site.xyz, asked.k, quantity)?;
             answer(&magnetic::shown(&choices))
         })
         .await
@@ -3233,7 +3332,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Write a CIF, the data (xye), the calculated curves, simulated data with the noise of counting, the anomalous difference of two patterns, the list of peaks, the plot (PNG or SVG), a text report or the whole project to a file in the project folder or the export folder."
+        description = "Write a CIF, the data (xye), the calculated curves, simulated data with the noise of counting, the reflections of a simulated crystal, the anomalous difference of two patterns, the list of peaks, the plot (PNG or SVG), a text report or the whole project to a file in the project folder or the export folder."
     )]
     async fn export(
         &self,

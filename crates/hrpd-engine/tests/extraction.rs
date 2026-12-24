@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Control, Extracted, Extraction, Held, HklFactor, HklFactors, Line, Magnetic, Moments, Outcome,
-    Overlap, Params, Part, Phase, Radiation, Sampling, Setup, State, Status, Weighting,
+    Overlap, Params, Part, Phase, Radiation, Sampling, Setup, State, Status, Tie, Weighting,
     area_squares, calculate_extracted, initial_parameters, lebail, read_held, read_indices,
     rietveld,
 };
@@ -218,7 +218,7 @@ fn neighbours_that_overlap_share_by_their_structure_factors() {
     let asked = Extraction {
         overlap: Some(Overlap {
             within: 0.3,
-            spread: 0.02,
+            tie: Tie::Spread(0.02),
         }),
         ..Extraction::default()
     };
@@ -261,11 +261,70 @@ fn neighbours_that_overlap_share_by_their_structure_factors() {
     Arc::make_mut(&mut setup.data).intensity = y.into_iter().next().unwrap().calculated;
     setup.phases[0].extraction.overlap = Some(Overlap {
         within: 5.0,
-        spread: 1.4,
+        tie: Tie::Spread(1.4),
     });
     let found = fit(&setup, &start).patterns.remove(0).extracted;
     let ratio = of(&found, [1.0, 0.0, 0.0]).0 / of(&found, [0.0, 1.0, 0.0]).0;
     assert!((ratio - 4.0).abs() < 0.1, "{ratio}");
+}
+
+/// δ/(1 + w·c) is what a restraint of the weight w leaves of a difference δ, in data of any scale.
+#[test]
+fn a_weighted_restraint_counts_against_what_the_data_say_of_a_pair() {
+    let (setup, start, _) = made(0.2, false);
+    let mut truth = fit(&setup, &start).patterns.remove(0).extracted;
+    let first = |one: &Extracted| one.hkl.map(f64::abs) == [1.0, 0.0, 0.0];
+    let ratio = |scale: f64, tie: Option<f64>, truth: &mut Vec<Extracted>| {
+        for one in truth.iter_mut() {
+            one.area = scale * if first(one) { 4000.0 } else { 1000.0 };
+        }
+        let overlap = tie.map(|weight| Overlap {
+            within: 5.0,
+            tie: Tie::Weight(weight),
+        });
+        let extraction = Extraction {
+            overlap,
+            listed: vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            ..Extraction::default()
+        };
+        let mut setup = with(&setup, extraction);
+        let listed: Vec<Extracted> = (truth.iter())
+            .filter(|one| first(one) || one.hkl.map(f64::abs) == [0.0, 1.0, 0.0])
+            .cloned()
+            .collect();
+        let y = calculate_extracted(&setup, &start, &[listed]).unwrap();
+        let data = Arc::make_mut(&mut setup.data);
+        data.intensity = y.into_iter().next().unwrap().calculated;
+        data.sigma = Some(vec![scale; data.intensity.len()]);
+        let mut fixed = start.clone();
+        for param in fixed.values_mut() {
+            param.state = State::Fixed;
+        }
+        let found = fit(&setup, &fixed).patterns.remove(0).extracted;
+        let of = |hkl: [f64; 3]| {
+            let one = found.iter().find(|one| one.hkl.map(f64::abs) == hkl);
+            one.map(|one| one.area / one.factor).unwrap()
+        };
+        let [a, b] = [of([1.0, 0.0, 0.0]), of([0.0, 1.0, 0.0])];
+        (a - b) / scale
+    };
+    let free = ratio(1.0, None, &mut truth);
+    let left = [0.05, 0.1].map(|weight| free / ratio(1.0, Some(weight), &mut truth) - 1.0);
+    // Of two lines that hardly touch, 2 w (1 − D/(5 FWHM))².
+    let of = |k: f64| {
+        let one = truth
+            .iter()
+            .find(|one| one.hkl.map(f64::abs) == [1.0 - k, k, 0.0]);
+        one.map(|one| (one.position, one.width)).unwrap()
+    };
+    let ((at, wide), (other, also)) = (of(0.0), of(1.0));
+    let near = 1.0 - (at - other).abs() / (2.5 * (wide + also));
+    let wanted = 2.0 * 0.05 * near.powi(2);
+    assert!((left[0] / wanted - 1.0).abs() < 0.02, "{left:?} {wanted}");
+    assert!((left[1] / left[0] - 2.0).abs() < 1.0e-3, "{left:?}");
+    let larger = free / ratio(1000.0, Some(0.05), &mut truth) - 1.0;
+    assert!((larger / left[0] - 1.0).abs() < 1.0e-3, "{larger} {left:?}");
+    assert!(ratio(1.0, Some(1.0e8), &mut truth).abs() < 1.0e-5 * free);
 }
 
 #[test]
@@ -291,10 +350,27 @@ fn what_cannot_be_held_is_refused() {
     };
     assert!(refused(region([30.0, 20.0])).contains("region"));
     let overlap = |within, spread| Extraction {
-        overlap: Some(Overlap { within, spread }),
+        overlap: Some(Overlap {
+            within,
+            tie: Tie::Spread(spread),
+        }),
         ..Extraction::default()
     };
     assert!(refused(overlap(0.1, 0.0)).contains("above zero"));
+    let read = |text: &str| serde_json::from_str::<Overlap>(text);
+    let weighted = Overlap {
+        within: 0.1,
+        tie: Tie::Weight(2.0),
+    };
+    let text = r#"{"within":0.1,"weight":2.0}"#;
+    assert_eq!(serde_json::to_string(&weighted).unwrap(), text);
+    assert_eq!(read(text).unwrap(), weighted);
+    for text in [
+        r#"{"within":0.1}"#,
+        r#"{"within":0.1,"weight":2.0,"spread":1.0}"#,
+    ] {
+        assert!(read(text).unwrap_err().to_string().contains("either"));
+    }
     let found = fit(&with(&setup, one([1.0, 0.5, 0.0], 3.0)), &start);
     assert!(
         found

@@ -130,6 +130,10 @@ fn of_term<'a>(term: &'a mut TermSpec, phases: &[String]) -> Vec<Slot<'a>> {
             let name = format!("{pattern}/muR{}", *line + 1);
             vec![Slot(name, mu_r, Unit::Times(1.0))]
         }
+        TermSpec::LineThickness { line, mu_t } => {
+            let name = format!("{pattern}/mu_t{}", *line + 1);
+            vec![Slot(name, mu_t, Unit::Times(1.0))]
+        }
         TermSpec::Transmission { mu_t, .. } => slots(pattern, [("mu_t", mu_t)]),
         TermSpec::Film { layers } => (layers.iter_mut())
             .flat_map(|layer| slots(owner(layer.phase), [("mu_t", &mut layer.mu_t)]))
@@ -253,6 +257,7 @@ fn of_term<'a>(term: &'a mut TermSpec, phases: &[String]) -> Vec<Slot<'a>> {
         | TermSpec::SmallestSpacing { .. }
         | TermSpec::SmallestMagneticSpacing { .. }
         | TermSpec::LineWidths { .. }
+        | TermSpec::PhaseLineWidths { .. }
         | TermSpec::LineRatio { .. }
         | TermSpec::Offset { .. }
         | TermSpec::Harmonics { .. }

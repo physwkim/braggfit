@@ -74,13 +74,13 @@ pub use energy::{
 };
 pub use experiment::{Experiment, Member, Patterns};
 pub use extinction::{ELECTRON, Extinction, ExtinctionModel, Extinguished, FEMTOMETRE};
-pub use extraction::{Extraction, Held, Overlap, Part, read_held, read_indices};
+pub use extraction::{Extraction, Held, Overlap, Part, Tie, read_held, read_indices};
 pub use factors::{HklFactor, HklFactors};
 pub use fixed::{Amount, FixedIntensities, Listed, Listing, read_intensities};
 pub use form_factors::{FormFactor, form_factor};
 pub use geometry::{
-    AngleCurve, Film, FilmLayer, FixedIncidence, IntensityCurve, Lorentz, LorentzLaw, Overflow,
-    PhaseShift, Transmission, VariableSlit,
+    AngleCurve, Film, FilmLayer, FixedIncidence, IntensityCurve, LineThickness, Lorentz,
+    LorentzLaw, Overflow, PhaseShift, Transmission, VariableSlit,
 };
 pub use harmonics::{Distribution, Harmonics};
 pub use hrpd_io::IntensityFormat;
@@ -94,8 +94,8 @@ pub use lattice::Lattice;
 pub use layers::{CellAxis, Turbostratic};
 pub use likelihood::{Counts, Maximum};
 pub use list::{
-    Component, Flipping, Integrated, IntensityList, ListFile, ListKind, Mean, Merged, Spread,
-    average,
+    Component, Flipping, Integrated, IntensityList, ListFile, ListKind, Mean, Merged, OwnBeam,
+    Spread, average,
 };
 pub use magnetic::{
     BasisVector, FourierMoment, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor,
@@ -105,7 +105,9 @@ pub use model::{
     Control, DEFAULT_U_ISO, Fitted, Fraction, Line, Outcome, Param, Params, Phase, Radiation,
     Sampling, Setup, Site, State, Status, Step, Texture, Value, Weighting,
 };
-pub use modulated::{Harmonic, Modulated, ModulatedAtom, ModulatedMoment, Period};
+pub use modulated::{
+    Crenel, DisplacementWave, Harmonic, Modulated, ModulatedAtom, ModulatedMoment, Period,
+};
 pub use neutron::ScatteringLength;
 pub use nuclides::{TabulatedLength, tabulated_length};
 pub use offset::Offset;
@@ -114,6 +116,7 @@ pub use pattern::{
 };
 pub use pattern::{Amplitudes, Extracted, amplitudes, esd_of_sum};
 pub use pattern::{Contrast, Difference, contrast};
+pub use pattern::{Generated, Generation, Spot, generate};
 pub use plate::{Pitschke, Plate, Roughness};
 pub use refine::{
     Calculation, calculate, calculate_all, calculate_extracted, explain, initial_parameters,
@@ -139,8 +142,9 @@ pub use symmetry::{
     parse_operation, setting_symbol, space_group,
 };
 pub use terms::{
-    Condition, Depth, Effect, LineRatio, LineWavelength, LineWidths, Parameter, Ray, RayKind,
-    SmallestMagneticSpacing, SmallestSpacing, Tails, Term, TermSpec, Wavelength, Widths,
+    Condition, Depth, Effect, LineRatio, LineWavelength, LineWidths, Parameter, PhaseLineWidths,
+    Ray, RayKind, SmallestMagneticSpacing, SmallestSpacing, Tails, Term, TermSpec, Wavelength,
+    Widths,
 };
 pub use texture::{March, Oriented, PoleDensity, PoleShare, Poles, TextureAxis, TextureMixture};
 pub use tie::{Formula, check_ties};

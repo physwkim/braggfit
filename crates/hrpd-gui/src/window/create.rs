@@ -128,7 +128,7 @@ impl Fields {
             (None, None) => None,
             _ => return Err("Axial divergence: give both S/L and H/L, or neither".into()),
         };
-        let is_xray = self.radiation != Some(Beam::Neutron);
+        let is_xray = matches!(self.radiation, None | Some(Beam::Xray));
         Ok(Instrument {
             name: self.name.trim().to_owned(),
             radiation: self.radiation,
@@ -746,6 +746,7 @@ impl Form {
         ui.horizontal(|ui| {
             ui.radio_value(&mut fields.radiation, Some(Beam::Xray), "X-rays");
             ui.radio_value(&mut fields.radiation, Some(Beam::Neutron), "Neutrons");
+            ui.radio_value(&mut fields.radiation, Some(Beam::Electron), "Electrons");
             if fields.radiation.is_none() {
                 ui.label(colored(UNKNOWN, colors.critical));
             }
@@ -756,7 +757,7 @@ impl Form {
         });
         ui.end_row();
 
-        if fields.radiation != Some(Beam::Neutron) {
+        if matches!(fields.radiation, None | Some(Beam::Xray)) {
             ui.label("Polarization")
                 .on_hover_text("p of the factor p + (1 - p)cos²2θ");
             ui.horizontal(|ui| {

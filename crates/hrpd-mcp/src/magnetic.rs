@@ -4,15 +4,19 @@
 //! vectors parallel to a, b and c.
 
 use hrpd_engine::{
-    BasisVector, FourierMoment, Magnetic, MagneticAtom, MagneticFormFactor, MagneticSite, Moments,
-    Multipole, Phase, Spherical, SphericalAxes,
+    BasisVector, FourierMoment, Harmonic, Magnetic, MagneticAtom, MagneticFormFactor, MagneticSite,
+    Moments, Multipole, Phase, Spherical, SphericalAxes,
 };
+pub use hrpd_magnetic::Quantity;
 use hrpd_magnetic::{
     Amplitudes, Complex64, ModeStructure, Operation, Orbit, Reflection, SpaceGroup, Structure,
 };
 use hrpd_project::Snapshot;
 pub use hrpd_project::magnetic::{Moment, constant, moments, site, size};
 use hrpd_project::magnetic::{applied, form_factor, mode_model, multipoles};
+use std::f64::consts::TAU;
+use std::fmt::Write;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -22,6 +26,9 @@ use crate::{models, view};
 /// The representations of a wave vector with their basis vectors on the atoms of one site.
 #[derive(Debug)]
 pub struct Choices {
+    pub quantity: Quantity,
+    /// Å.
+    lengths: [f64; 3],
     /// The given wave vector first.
     pub arms: Vec<[f64; 3]>,
     pub opposite: bool,
@@ -63,7 +70,12 @@ fn words(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-pub fn choices(phase: &Phase, position: [f64; 3], k: [f64; 3]) -> Result<Choices, String> {
+pub fn choices(
+    phase: &Phase,
+    position: [f64; 3],
+    k: [f64; 3],
+    quantity: Quantity,
+) -> Result<Choices, String> {
     let operations = phase.space_group().operations().iter();
     let operations: Vec<Operation> = operations
         .map(|operation| Operation {
@@ -79,7 +91,7 @@ pub fn choices(phase: &Phase, position: [f64; 3], k: [f64; 3]) -> Result<Choices
     let representations = star.representations().into_iter().map(|representation| {
         let mut vectors = Vec::new();
         for (orbit, atoms) in orbits.iter().enumerate() {
-            for partners in star.basis(atoms, &representation) {
+            for partners in star.basis_of(quantity, atoms, &representation) {
                 for (partner, amplitudes) in partners.into_iter().enumerate() {
                     vectors.push(Vector {
                         orbit,
@@ -101,12 +113,36 @@ pub fn choices(phase: &Phase, position: [f64; 3], k: [f64; 3]) -> Result<Choices
         operation.map(view::operation_text)
     });
     Ok(Choices {
+        quantity,
+        lengths: {
+            let [a, b, c, ..] = phase.cell();
+            [a, b, c]
+        },
         arms: star.arms.iter().map(|arm| arm.k).collect(),
         opposite: star.opposite.is_some(),
         operations: operations.collect::<Result<_, _>>().map_err(words)?,
         orbits,
         representations,
     })
+}
+
+impl Choices {
+    /// The waves of the atoms of `vector` in place of the amplitudes, which are of 1 Å: x4 is
+    /// k·(R + x) where the amplitudes go with k·R, and the components are along the whole axes.
+    fn waves(&self, vector: &Vector) -> Vec<Harmonic> {
+        let atoms = self.orbits[vector.orbit].positions.iter();
+        let waves = atoms.zip(&vector.amplitudes).map(|(position, amplitude)| {
+            let turns: f64 = (0..3).map(|i| self.arms[0][i] * position[i]).sum();
+            let turn = Complex64::cis(TAU * turns);
+            let own: [Complex64; 3] =
+                std::array::from_fn(|i| amplitude[i] * turn / self.lengths[i]);
+            Harmonic {
+                cosine: own.map(|c| c.re),
+                sine: own.map(|c| c.im),
+            }
+        });
+        waves.collect()
+    }
 }
 
 /// As the tool `representations` answers.
@@ -120,12 +156,19 @@ pub fn shown(choices: &Choices) -> Value {
     let all = all.map(|(index, choice)| {
         let vectors = choice.vectors.iter().enumerate().map(|(index, vector)| {
             let amplitudes = vector.amplitudes.iter().map(|a| a.map(pair));
-            json!({
+            let mut shown = json!({
                 "vector": index + 1,
                 "atoms": vector.orbit,
                 "dimension": vector.partner + 1,
                 "amplitudes": amplitudes.collect::<Vec<_>>(),
-            })
+            });
+            if choices.quantity == Quantity::Displacement {
+                let waves = choices.waves(vector).into_iter().map(
+                    |own| json!({ "cosine": own.cosine.map(number), "sine": own.sine.map(number) }),
+                );
+                shown["position"] = waves.collect();
+            }
+            shown
         });
         json!({
             "number": index + 1,
@@ -141,6 +184,47 @@ pub fn shown(choices: &Choices) -> Value {
         "atoms": orbits,
         "representations": all.collect::<Vec<_>>(),
     })
+}
+
+/// The same as [`shown`] to read.
+pub fn listed(choices: &Choices) -> String {
+    let row = |all: &[f64; 3]| all.map(|c| format!("{c:9.5}")).join(" ");
+    let arms = choices.arms.iter().copied().map(wave);
+    let mut text = format!("star of k: {}\n", arms.collect::<Vec<_>>().join(" "));
+    let opposite = if choices.opposite { "" } else { "not " };
+    let _ = writeln!(text, "-k is {opposite}in the star");
+    for (index, own) in choices.representations.iter().enumerate() {
+        let count = own.vectors.len();
+        let _ = writeln!(
+            text,
+            "== representation {} of dimension {}: {count} basis vectors",
+            index + 1,
+            own.dimension
+        );
+        let characters = choices.operations.iter().zip(&own.characters);
+        let characters =
+            characters.map(|(operation, value)| format!("{operation} : {}", complex(*value)));
+        let _ = writeln!(
+            text,
+            "characters  {}",
+            characters.collect::<Vec<_>>().join("  ")
+        );
+        for (index, vector) in own.vectors.iter().enumerate() {
+            let _ = writeln!(
+                text,
+                "vector {} (dimension {}): atom at, real and imaginary parts along a, b, c",
+                index + 1,
+                vector.partner + 1
+            );
+            let atoms = choices.orbits[vector.orbit].positions.iter();
+            for (position, amplitude) in atoms.zip(&vector.amplitudes) {
+                let [real, imaginary] = [amplitude.map(|c| c.re), amplitude.map(|c| c.im)];
+                let parts = [position, &real, &imaginary].map(row);
+                let _ = writeln!(text, "  {}", parts.join("   "));
+            }
+        }
+    }
+    text
 }
 
 /// Basis vectors of one representation for the atoms of one site.
@@ -644,7 +728,7 @@ pub fn read(
     for one in chosen {
         let k = magnetic.waves.get(one.wave).copied();
         let k = k.ok_or_else(|| format!("magnetic: there is no wave {}; from 0", one.wave))?;
-        let found = choices(phase, site(phase, &one.site)?.xyz, k)?;
+        let found = choices(phase, site(phase, &one.site)?.xyz, k, Quantity::Moment)?;
         let from_one = |number: usize| number.checked_sub(1).ok_or("magnetic: numbers from 1");
         let representation = from_one(one.number)?;
         let vectors = match one.vectors {
@@ -732,7 +816,7 @@ mod tests {
             ([0.0, 0.0, 0.31], vec![1, 1], 2),
             ([0.11, 0.23, 0.31], vec![1], 4),
         ] {
-            let found = choices(&phase, general, k).unwrap();
+            let found = choices(&phase, general, k, Quantity::Moment).unwrap();
             let all = &found.representations;
             let of: Vec<usize> = all.iter().map(|r| r.dimension).collect();
             assert_eq!((of, found.arms.len()), (dimensions, arms), "{k:?}");
@@ -745,14 +829,14 @@ mod tests {
                 }
             }
         }
-        let found = choices(&phase, general, [0.0; 3]).unwrap();
+        let found = choices(&phase, general, [0.0; 3], Quantity::Moment).unwrap();
         assert_eq!(found.operations[0], "x,y,z");
         assert!(found.operations.contains(&"-x+1/2,-y,z+1/2".to_owned()));
         // A centring translation belongs to the group and not to the list.
         phase
             .set_symmetry(&["I".into(), "-x,-y,-z".into()])
             .unwrap();
-        let found = choices(&phase, [0.0; 3], [0.0; 3]).unwrap();
+        let found = choices(&phase, [0.0; 3], [0.0; 3], Quantity::Moment).unwrap();
         assert_eq!(found.operations, ["x,y,z", "-x,-y,-z"]);
         // The centring fixes the second atom by the first, and a moment does not change under
         // inversion, so one of the two representations cannot be here.
@@ -765,6 +849,28 @@ mod tests {
         assert_eq!(counts, [0, 3]);
     }
 
+    #[test]
+    fn a_displacement_is_the_same_as_a_wave_of_the_superspace_model() {
+        let phase = general();
+        let [a, b, c, ..] = phase.cell();
+        let k = [0.0, 0.0, 0.31];
+        let found = choices(&phase, phase.sites()[0].xyz, k, Quantity::Displacement).unwrap();
+        for vector in found.representations.iter().flat_map(|own| &own.vectors) {
+            let waves = found.waves(vector);
+            let atoms = found.orbits[vector.orbit].positions.iter();
+            for ((x, amplitude), wave) in atoms.zip(&vector.amplitudes).zip(waves) {
+                for cell in [0.0, 1.0, 7.0] {
+                    let by_cell = Complex64::cis(-TAU * k[2] * cell);
+                    let (sin, cos) = (TAU * k[2] * (cell + x[2])).sin_cos();
+                    for (i, edge) in [a, b, c].into_iter().enumerate() {
+                        let moved = wave.cosine[i] * cos + wave.sine[i] * sin;
+                        assert!((moved * edge - (amplitude[i] * by_cell).re).abs() < 1.0e-12);
+                    }
+                }
+            }
+        }
+    }
+
     fn general() -> Phase {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"));
         let path = path.join("../hrpd-engine/tests/data/general.cif");
@@ -772,7 +878,7 @@ mod tests {
     }
 
     fn chosen(phase: &Phase, before: Option<&Magnetic>, wave: usize, k: [f64; 3]) -> Magnetic {
-        let found = choices(phase, site(phase, "Pb1").unwrap().xyz, k).unwrap();
+        let found = choices(phase, site(phase, "Pb1").unwrap().xyz, k, Quantity::Moment).unwrap();
         let wanted = Wanted {
             site: "Pb1",
             wave,

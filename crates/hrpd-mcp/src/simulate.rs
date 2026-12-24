@@ -1,11 +1,11 @@
-//! Simulated data as a file.
+//! Simulated data as files.
 
 use std::fmt::Write as _;
 
 use hrpd_engine::Member;
-use hrpd_io::Pattern;
+use hrpd_io::{Intensities, Pattern};
 use hrpd_project::axis::Axis;
-use hrpd_project::{Command, Project, Reply, Simulation, Steps};
+use hrpd_project::{Command, CrystalSimulation, FieldAt, Project, Reply, Simulation, Steps};
 
 use crate::view::{one, shown, words};
 
@@ -78,5 +78,89 @@ impl Simulated {
             &[two_theta, intensity, sigma],
         );
         format!("# {}\n{table}", self.title())
+    }
+}
+
+/// The reflections of a crystal, as a list that [`hrpd_io::IntensityFormat::Columns`] reads.
+pub struct SimulatedCrystal {
+    pub revision: u64,
+    pub pattern: String,
+    pub list: Intensities,
+    asked: CrystalSimulation,
+}
+
+/// Of `pattern`, which may be left out when there is only one.
+pub fn simulated_crystal(
+    project: &Project,
+    revision: Option<u64>,
+    pattern: Option<&str>,
+    asked: CrystalSimulation,
+) -> Result<SimulatedCrystal, String> {
+    let snapshot = shown(project, revision)?;
+    let member = one(
+        snapshot.experiment.patterns.clone(),
+        pattern,
+        "pattern",
+        |own: &Member| &own.name,
+    )?;
+    let request = Command::SimulateCrystal {
+        revision: Some(snapshot.revision),
+        pattern: member.name.clone(),
+        simulation: asked.clone(),
+    };
+    let Reply::SimulatedCrystal { snapshot, list } = project.execute(request).map_err(words)?
+    else {
+        unreachable!("the reply to this request");
+    };
+    Ok(SimulatedCrystal {
+        revision: snapshot.revision,
+        pattern: member.name,
+        list,
+        asked,
+    })
+}
+
+impl SimulatedCrystal {
+    /// What makes the same list again.
+    pub fn title(&self) -> String {
+        let CrystalSimulation {
+            phase,
+            from,
+            to,
+            wavelength: _,
+            counts,
+            seed,
+            polarized,
+        } = &self.asked;
+        let of = phase.as_deref().unwrap_or(&self.pattern);
+        let what = match polarized {
+            Some(_) => "flipping ratios",
+            None => "F²",
+        };
+        let mut text = format!("simulated {what} of a crystal of {of}, 2θ from {from}° to {to}°");
+        match counts {
+            Some(counts) => {
+                let _ = write!(text, ", seed {seed}, {counts} counts of the strongest");
+            }
+            None => text.push_str(", without noise"),
+        }
+        if let Some(own) = polarized {
+            let ([a, b, c], what) = match own.field {
+                FieldAt::Along(field) => (field, "field along"),
+                FieldAt::Orientation(matrix) => (matrix[2], "field along the vertical,"),
+            };
+            let (polarization, flipper) = (own.polarization, own.flipper);
+            let _ = write!(
+                text,
+                "\n{what} {a} {b} {c}, polarization {polarization}, flipper {flipper}"
+            );
+        }
+        text
+    }
+
+    pub fn text(&self) -> Result<String, String> {
+        self.list
+            .to_columns(&self.title())
+            .map_err(|error| error.to_string())
     }
 }

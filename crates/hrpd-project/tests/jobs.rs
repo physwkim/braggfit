@@ -391,6 +391,26 @@ fn a_table_is_not_written_while_its_sequence_runs() {
 }
 
 #[test]
+fn a_watched_job_shows_the_parameters_beside_the_step() {
+    let project = project(50);
+    project.execute(sqrt()).unwrap();
+    let directory = directory("watched");
+    let files = vec![directory.join("a.xye"); 200];
+    data(&project, &files[0], 1.0, 7);
+    let started = project.execute(Command::Sequence(sequence(&files, Start::Last)));
+    let started = started.unwrap();
+    let job = started.job().unwrap();
+    job.watch();
+    let seen = job.status().files.len();
+    let _ = job.wait_beyond(seen + 1);
+    let (step, params) = job.watched().unwrap();
+    assert!(step.chi2 > 0.0);
+    assert!(params.keys().eq(project.snapshot().params.keys()));
+    job.cancel();
+    let _ = job.wait();
+}
+
+#[test]
 fn a_sequence_continues_after_a_failure_and_agrees_with_single_fits() {
     let project = project(50);
     project.execute(sqrt()).unwrap();

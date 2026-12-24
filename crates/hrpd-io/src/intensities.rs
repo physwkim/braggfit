@@ -20,6 +20,9 @@ pub enum IntensityFormat {
     /// F² with the number of the twin domain in a further I4; a negative one adds the reflection
     /// to the lines after it, up to the next positive one.
     Hklf5,
+    /// FullProf's file of a crystal in a white beam (Laue or time of flight): h, k, l, F², σ, the
+    /// number of the scale, which becomes the domain, wavelength, 2θ, absorption and mean path.
+    White,
     /// h, k, l, F², σ and, if there are several, the number of the domain from 1, or those of the
     /// phase and the domain, separated by blanks or commas; `#` starts a comment. A negative domain
     /// adds the reflection to the lines after it, up to the next positive one. Before them there may
@@ -43,6 +46,16 @@ pub struct Indexed {
     /// The two numbers after σ and the code in a file of FullProf, which are the real and the
     /// imaginary part of a partial structure factor if the job says so.
     pub partial: Option<[f64; 2]>,
+    /// Of [`IntensityFormat::White`].
+    pub beam: Option<Beam>,
+}
+
+/// What a file tells of the beam that one reflection was measured with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Beam {
+    /// Å
+    pub wavelength: f64,
+    pub absorption: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -56,6 +69,7 @@ pub struct Observation {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Intensities {
+    /// Where every reflection has its own, that of the first.
     pub wavelength: Option<f64>,
     /// Sums of powder lines, multiplicity and Lorentz factor included, or F² of a crystal; `None`
     /// where the format does not say.
@@ -85,6 +99,7 @@ impl Intensities {
     pub fn parse(text: &str, format: IntensityFormat) -> Result<Self, PatternError> {
         let found = match format {
             IntensityFormat::Fullprof => fullprof(text)?,
+            IntensityFormat::White => white(text)?,
             IntensityFormat::Columns => columns(text)?,
             IntensityFormat::Hklf3 | IntensityFormat::Hklf4 | IntensityFormat::Hklf5 => {
                 shelx(text, format)?
@@ -117,6 +132,12 @@ impl Intensities {
         }
         let sigma = self.observations.iter().map(|own| own.sigma);
         let least = (sigma.filter(|own| *own > 0.0)).fold(f64::INFINITY, f64::min);
+        let values = self.observations.iter().map(|own| own.value.abs());
+        // Without any σ seven digits of the largest value.
+        let least = match least.is_finite() {
+            true => least,
+            false => 1.0e-4 * values.fold(0.0, f64::max),
+        };
         let digits = (2.0 - least.log10().floor()).clamp(0.0, 12.0) as usize;
         let has_domains = (self.observations.iter())
             .flat_map(|own| &own.reflections)
@@ -456,6 +477,106 @@ fn monochromatic(values: &[f64]) -> Option<f64> {
     (is_part(cthm) && is_part(k) && is_part(polarization)).then_some(polarization)
 }
 
+/// FullProf, notes of 16 February 2004: title, comments, a format, how many propagation vectors, these
+/// and the reflections.
+fn white(text: &str) -> Result<Intensities, PatternError> {
+    let is_note = |raw: &str| raw.trim().is_empty() || raw.trim_start().starts_with(['!', '#']);
+    let mut lines = (1..).zip(text.lines()).skip(1).peekable();
+    while lines.next_if(|(_, raw)| is_note(raw)).is_some() {}
+    let end = text.lines().count();
+    let (line, format) = lines
+        .next()
+        .ok_or_else(|| fail(end, "needs a format on a line after it"))?;
+    let own = fields(format);
+    let own = own.ok_or_else(|| fail(line, "is not a Fortran format of i, f and x"))?;
+    let kinds = own.iter().map(|field| field.0);
+    let kinds: Vec<Kind> = kinds.filter(|kind| *kind != Kind::Skip).collect();
+    let reals = kinds
+        .iter()
+        .take_while(|kind| **kind == Kind::Whole)
+        .count();
+    let is_real = |i: usize| matches!(kinds.get(i), Some(Kind::Real(_)));
+    let is_known = matches!(reals, 3 | 4)
+        && [0, 1, 3].iter().all(|i| is_real(reals + i))
+        && kinds.get(reals + 2) == Some(&Kind::Whole);
+    if !is_known {
+        return Err(fail(
+            line,
+            "is not a format of h, k, l, F², σ, a whole number and the wavelength",
+        ));
+    }
+    let single = |raw: &str| matches!(numbers(raw)[..], [_] if raw.split_whitespace().count() == 1);
+    let mut waves = Vec::new();
+    if let Some((line, count)) = lines.next_if(|(_, raw)| single(raw)) {
+        let count: usize = (count.trim().parse())
+            .map_err(|_| fail(line, "is not the number of propagation vectors"))?;
+        for n in 1..=count {
+            let (line, raw) = lines
+                .next()
+                .ok_or_else(|| fail(end, "ends before the propagation vectors"))?;
+            waves.push(match numbers(raw)[..] {
+                [x, y, z] => [x, y, z],
+                [number, x, y, z] if number == n as f64 => [x, y, z],
+                _ => return Err(fail(line, "is not a propagation vector")),
+            });
+        }
+    }
+    if (reals == 4) == waves.is_empty() {
+        return Err(fail(
+            line,
+            "needs a fourth whole number, that of the propagation vector, if and only if the \
+             vectors are listed",
+        ));
+    }
+    let mut sums = Sums::default();
+    let mut wavelength = None;
+    for (line, raw) in lines {
+        if is_note(raw) {
+            continue;
+        }
+        let read = || {
+            let found = split(raw, &own)?;
+            let index = |i: usize| found[i].and_then(whole);
+            let place = |i: usize| usize::try_from(index(i)?).ok()?.checked_sub(1);
+            let of = |i: usize| found.get(reals + i).copied().flatten();
+            let positive = |value: &f64| *value > 0.0 && value.is_finite();
+            let reflection = Indexed {
+                hkl: [index(0)?, index(1)?, index(2)?],
+                wave: match waves.len() {
+                    0 => None,
+                    count => Some(place(3).filter(|n| *n < count)?),
+                },
+                domain: place(reals + 2)?,
+                beam: Some(Beam {
+                    wavelength: of(3).filter(positive)?,
+                    absorption: of(5).filter(positive),
+                }),
+                ..Indexed::default()
+            };
+            Some((reflection, [of(0)?, of(1).unwrap_or(0.0)]))
+        };
+        let (reflection, values) = read().ok_or_else(|| {
+            fail(
+                line,
+                "does not follow the format, or has no wavelength, or a scale or vector that is \
+                 none",
+            )
+        })?;
+        if reflection.hkl == [0; 3] && reflection.wave.is_none() {
+            return Err(fail(line, "is no reflection"));
+        }
+        wavelength = wavelength.or(reflection.beam.map(|beam| beam.wavelength));
+        sums.ends(line, reflection, values)?;
+    }
+    Ok(Intensities {
+        wavelength,
+        powder: Some(false),
+        waves,
+        observations: sums.finish()?,
+        ..Intensities::default()
+    })
+}
+
 /// The word that starts a line of the head of a list of several phases, and what follows it.
 fn item<'a>(line: &'a str, word: &str) -> Option<&'a str> {
     let line = line.trim_start();
@@ -733,6 +854,54 @@ mod tests {
     }
 
     #[test]
+    fn a_list_of_a_white_beam_has_a_wavelength_for_each() {
+        let rows = [
+            "title",
+            "! of a bank",
+            "# and another",
+            "(3i4,2f9.2,i3,4f9.4)",
+            "0",
+            "   1   0   2   120.50     2.50  1   1.2000  40.0000   0.9000   0.1500",
+            "   0   0  -4    -1.25     1.00 11   0.8000  35.0000",
+        ];
+        let list = Intensities::parse(&rows.join("\n"), IntensityFormat::White).unwrap();
+        assert_eq!((list.wavelength, list.powder), (Some(1.2), Some(false)));
+        let [first, second] = &list.observations[..] else {
+            panic!("two");
+        };
+        let beam = |wavelength, absorption| {
+            Some(Beam {
+                wavelength,
+                absorption,
+            })
+        };
+        assert_eq!(first.reflections[0].beam, beam(1.2, Some(0.9)));
+        assert_eq!(second.reflections[0].beam, beam(0.8, None));
+        assert_eq!((second.value, second.reflections[0].domain), (-1.25, 10));
+
+        let refused = |row: usize, text: &str| {
+            let mut rows = rows;
+            rows[row] = text;
+            refused(&rows.join("\n"), IntensityFormat::White)
+        };
+        assert!(refused(3, "(3i4,2f9.2,4f9.4)").contains("whole number and the wavelength"));
+        assert!(refused(4, "1").contains("propagation vector"));
+        let none = "   0   0  -4    -1.25     1.00  0   0.8000";
+        assert!(refused(6, none).contains("a scale or vector"));
+    }
+
+    #[test]
+    fn a_white_beam_with_propagation_vectors() {
+        let row = "   0   0   0   2   120.50     2.50  1   1.2000";
+        for vectors in ["0.5 0 0\n0 0 0.333", "1 0.5 0 0\n2 0 0 0.333"] {
+            let text = format!("t\n(4i4,2f9.2,i3,4f9.4)\n2\n{vectors}\n{row}\n{row}\n");
+            let list = Intensities::parse(&text, IntensityFormat::White).unwrap();
+            assert_eq!(list.waves, [[0.5, 0.0, 0.0], [0.0, 0.0, 0.333]]);
+            assert_eq!(list.observations[0].reflections[0].wave, Some(1));
+        }
+    }
+
+    #[test]
     fn amplitudes_become_their_squares() {
         let text = "title\n(3i4,2f8.2)\n 1.54 1 0\n   1   0   0    3.00    0.10\n   2   0   0    0.00    0.50\n";
         let list = Intensities::parse(text, IntensityFormat::Fullprof).unwrap();
@@ -941,6 +1110,20 @@ mod tests {
         assert!(written.starts_with("# a title\nwavelength 0.8\n"));
         let again = Intensities::parse(&written, IntensityFormat::Columns).unwrap();
         assert_eq!(again, list);
+        let bare = Intensities {
+            observations: vec![
+                Observation {
+                    sigma: 0.0,
+                    value: 0.012345678,
+                    ..list.observations[1].clone()
+                };
+                2
+            ],
+            ..list
+        };
+        let written = bare.to_columns("without σ").unwrap();
+        let again = Intensities::parse(&written, IntensityFormat::Columns).unwrap();
+        assert!((again.observations[0].value / 0.012345678 - 1.0).abs() < 1.0e-6);
         for (text, reason) in [
             ("1 0 0 5 1\nwave 0 0 0.5", "belongs before"),
             ("wave 0 0 0.5\n1 0 0 5 1", "number of a wave"),

@@ -296,13 +296,14 @@ impl Given {
         let mut commands = Vec::new();
         let radiation = match (own.radiation, own.polarization) {
             (Some(Beam::Neutron), _) => Some(Radiation::Neutron),
+            (Some(Beam::Electron), _) => Some(Radiation::Electron),
             (_, Some(Polarization::Fraction(polarization))) => {
                 Some(Radiation::XRay { polarization })
             }
             (_, Some(Polarization::Applied(_))) => Some(Radiation::XRay { polarization: 1.0 }),
             (Some(Beam::Xray), None) => match member.setup.radiation {
                 Radiation::XRay { .. } => None,
-                Radiation::Neutron => {
+                Radiation::Neutron | Radiation::Electron => {
                     return Err("the file is for X-rays and does not say how they are \
                                 polarized: set the radiation first"
                         .into());

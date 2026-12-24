@@ -4,7 +4,7 @@ use crate::support::{
 use hrpd_magnetic::{
     Atom, Complex64, Displacement, Error, Harmonic, LENGTH_PER_MAGNETON, Magnetism, Model,
     ModulatedAtom, ModulatedModel, ModulatedParameter, ModulatedPart, ModulatedStructure, Moment,
-    Operation, Period, Satellite, Structure, Term,
+    Operation, Period, Satellite, Structure, Term, Vibration, Window,
 };
 use std::f64::consts::{PI, TAU};
 
@@ -31,6 +31,12 @@ fn two_over_m() -> Vec<Op> {
         op("-x,-y,-z,-x4", [-1.0, -1.0, -1.0], 1.0, -1.0, 0.0),
         op("x,-y,z,-x4+1/2,-1", [1.0, -1.0, 1.0], -1.0, -1.0, 0.5),
     ]
+}
+
+/// With the inversion alone, which a window can be symmetric under.
+fn inversion() -> Vec<Op> {
+    let ops = two_over_m().into_iter();
+    ops.step_by(2).collect()
 }
 
 /// A mirror that takes k = (0, β, 1/2) to itself less c*, a glide by half a period and a centring
@@ -75,6 +81,17 @@ fn general(turn: f64) -> ModulatedAtom {
             harmonic([0.012, -0.02 * turn, 0.007], [0.005, 0.011, -0.016 * turn]),
             harmonic([-0.004, 0.003, 0.006 * turn], [0.002 * turn, -0.005, 0.001]),
         ],
+        vibrations: vec![
+            Vibration {
+                cosine: [0.004, -0.002, 0.003, 0.001, -0.002 * turn, 0.001],
+                sine: [-0.002, 0.003 * turn, 0.001, -0.001, 0.002, 0.003],
+            },
+            Vibration {
+                cosine: [0.001, 0.002, -0.001 * turn, 0.002, 0.001, -0.001],
+                sine: [0.002 * turn, -0.001, 0.002, 0.001, -0.001, 0.002],
+            },
+        ],
+        window: None,
         magnetism: Some(Magnetism {
             form_factor: factor(22.0),
             mean: [0.4, 0.9 * turn, -0.6],
@@ -84,6 +101,25 @@ fn general(turn: f64) -> ModulatedAtom {
             ],
         }),
     }
+}
+
+/// With no waves that a window makes nearly the same as the Legendre polynomials in it.
+fn windowed(turn: f64) -> ModulatedAtom {
+    let mut atom = general(turn);
+    atom.window = Some(Window {
+        centre: 0.31 * turn,
+        width: 0.57,
+        shifts: vec![
+            [0.011, -0.006 * turn, 0.008],
+            [-0.004, 0.007, 0.003 * turn],
+            [0.002 * turn, 0.004, -0.005],
+        ],
+        vibrations: vec![
+            [0.002, -0.001, 0.003, 0.001, 0.002 * turn, -0.001],
+            [-0.001 * turn, 0.002, 0.001, -0.001, 0.001, 0.002],
+        ],
+    });
+    atom
 }
 
 /// On the inversion centre of [`two_over_m`], with all that its symmetry leaves.
@@ -98,6 +134,14 @@ fn special() -> ModulatedAtom {
             harmonic(zero, [0.014, 0.0, -0.01]),
             harmonic(zero, [0.0, 0.008, 0.0]),
         ],
+        vibrations: vec![
+            Vibration::default(),
+            Vibration {
+                cosine: [0.003, 0.0, 0.0, 0.0, 0.0, 0.0],
+                sine: [0.0; 6],
+            },
+        ],
+        window: None,
         magnetism: Some(Magnetism {
             form_factor: factor(15.0),
             mean: [0.7, 0.0, -0.3],
@@ -107,6 +151,29 @@ fn special() -> ModulatedAtom {
             ],
         }),
     }
+}
+
+/// On the centre of [`inversion`], with a window.
+fn special_windowed() -> ModulatedAtom {
+    let mut atom = special();
+    atom.displacement = Displacement::Anisotropic([0.012, 0.015, 0.018, 0.0, -0.003, 0.0]);
+    atom.vibrations = vec![
+        Vibration {
+            cosine: [0.0, 0.0, 0.0, 0.002, 0.0, 0.003],
+            sine: [0.0; 6],
+        },
+        Vibration {
+            cosine: [0.002, -0.001, 0.003, 0.0, 0.002, 0.0],
+            sine: [0.0; 6],
+        },
+    ];
+    atom.window = Some(Window {
+        centre: 0.5,
+        width: 0.64,
+        shifts: vec![[0.01, 0.0, -0.007], [0.0; 3], [0.003, 0.0, 0.004]],
+        vibrations: vec![[0.0; 6], [0.002, 0.001, -0.002, 0.0, 0.001, 0.0]],
+    });
+    atom
 }
 
 /// Made up; the first atom absorbs, and the lengths of both fall off as X-ray form factors do.
@@ -151,6 +218,53 @@ fn at(mean: V, waves: &[Harmonic], fourth: f64) -> V {
     })
 }
 
+/// How much of the atom the window leaves at x₄.
+fn share(atom: &ModulatedAtom, fourth: f64) -> f64 {
+    let Some(window) = &atom.window else {
+        return 1.0;
+    };
+    let from_start = (fourth - window.centre + window.width / 2.0).rem_euclid(1.0);
+    let ends = [0.0, window.width, 1.0];
+    match ends.iter().any(|end| (from_start - end).abs() < 1.0e-9) {
+        true => 0.5,
+        false => f64::from(from_start < window.width),
+    }
+}
+
+/// The polynomials of the window written out.
+fn legendre<const N: usize>(
+    atom: &ModulatedAtom,
+    fourth: f64,
+    list: impl Fn(&Window) -> &Vec<[f64; N]>,
+) -> [f64; N] {
+    let Some(window) = &atom.window else {
+        return [0.0; N];
+    };
+    let away = (fourth - window.centre + window.width / 2.0).rem_euclid(1.0);
+    let t = 2.0 * away / window.width - 1.0;
+    let polynomials = [t, 1.5 * t * t - 0.5, 2.5 * t.powi(3) - 1.5 * t];
+    std::array::from_fn(|c| {
+        let pairs = list(window).iter().zip(&polynomials);
+        pairs.map(|(u, p)| u[c] * p).sum()
+    })
+}
+
+fn displacement(atom: &ModulatedAtom, fourth: f64) -> [f64; 6] {
+    let mean = match atom.displacement {
+        Displacement::Isotropic(u) => [u, 0.0, 0.0, 0.0, 0.0, 0.0],
+        Displacement::Anisotropic(u) => u,
+    };
+    let within = legendre(atom, fourth, |w| &w.vibrations);
+    std::array::from_fn(|c| {
+        let mut sum = mean[c] + within[c];
+        for (i, wave) in atom.vibrations.iter().enumerate() {
+            let angle = TAU * (i + 1) as f64 * fourth;
+            sum += wave.cosine[c] * angle.cos() + wave.sine[c] * angle.sin();
+        }
+        sum
+    })
+}
+
 struct Point {
     place: V,
     atom: usize,
@@ -166,22 +280,25 @@ fn block(model: &ModulatedModel, ops: &[Op], size: [i32; 3], phase: f64) -> Vec<
     let edges: V = std::array::from_fn(|i| dot(axes[i], axes[i]).sqrt());
     let mut points = Vec::new();
     for (number, atom) in model.atoms.iter().enumerate() {
-        let spread: M = match atom.displacement {
-            Displacement::Isotropic(u) => diagonal([u; 3]),
-            Displacement::Anisotropic(u) => {
-                let full = [[u[0], u[5], u[4]], [u[5], u[1], u[3]], [u[4], u[3], u[2]]];
-                let star = |i: usize| dot(inverse[i], inverse[i]).sqrt();
-                let mut sum = [[0.0; 3]; 3];
-                for (i, row) in full.iter().enumerate() {
-                    for (j, u) in row.iter().enumerate() {
-                        for (c, line) in sum.iter_mut().enumerate() {
-                            for (d, entry) in line.iter_mut().enumerate() {
-                                *entry += axes[i][c] * axes[j][d] * u * star(i) * star(j);
+        let spread = |fourth: f64| -> M {
+            let u = displacement(atom, fourth);
+            match atom.displacement {
+                Displacement::Isotropic(_) => diagonal([u[0]; 3]),
+                Displacement::Anisotropic(_) => {
+                    let full = [[u[0], u[5], u[4]], [u[5], u[1], u[3]], [u[4], u[3], u[2]]];
+                    let star = |i: usize| dot(inverse[i], inverse[i]).sqrt();
+                    let mut sum = [[0.0; 3]; 3];
+                    for (i, row) in full.iter().enumerate() {
+                        for (j, u) in row.iter().enumerate() {
+                            for (c, line) in sum.iter_mut().enumerate() {
+                                for (d, entry) in line.iter_mut().enumerate() {
+                                    *entry += axes[i][c] * axes[j][d] * u * star(i) * star(j);
+                                }
                             }
                         }
                     }
+                    sum
                 }
-                sum
             }
         };
         let moved = |op: &Op, x: V| -> V {
@@ -199,13 +316,6 @@ fn block(model: &ModulatedModel, ops: &[Op], size: [i32; 3], phase: f64) -> Vec<
                 combine(&axes, of(&op.rotation, fractional))
             };
             let columns: M = std::array::from_fn(|i| turn(ONE[i]));
-            let turned_spread: M = std::array::from_fn(|c| {
-                std::array::from_fn(|d| {
-                    (0..9)
-                        .map(|n| columns[n / 3][c] * spread[n / 3][n % 3] * columns[n % 3][d])
-                        .sum()
-                })
-            });
             let determinant = dot(op.rotation[0], cross(op.rotation[1], op.rotation[2]));
             for n in 0..size[0] * size[1] * size[2] {
                 let cell = [n % size[0], n / size[0] % size[1], n / (size[0] * size[1])];
@@ -214,7 +324,16 @@ fn block(model: &ModulatedModel, ops: &[Op], size: [i32; 3], phase: f64) -> Vec<
                 // The x₄ of the new place, taken back to that of the old one.
                 let there = dot(model.wave, new) + phase;
                 let fourth = op.sign * (there - dot(op.index, x) - op.shift);
-                let shift = of(&op.rotation, at([0.0; 3], &atom.shifts, fourth));
+                let spread = spread(fourth);
+                let turned_spread: M = std::array::from_fn(|c| {
+                    std::array::from_fn(|d| {
+                        (0..9)
+                            .map(|n| columns[n / 3][c] * spread[n / 3][n % 3] * columns[n % 3][d])
+                            .sum()
+                    })
+                });
+                let within = legendre(atom, fourth, |w| &w.shifts);
+                let shift = of(&op.rotation, at(within, &atom.shifts, fourth));
                 let fillings: Vec<Harmonic> = atom
                     .fillings
                     .iter()
@@ -227,7 +346,9 @@ fn block(model: &ModulatedModel, ops: &[Op], size: [i32; 3], phase: f64) -> Vec<
                 points.push(Point {
                     place: combine(&axes, std::array::from_fn(|i| new[i] + shift[i])),
                     atom: number,
-                    weight: at([atom.occupancy, 0.0, 0.0], &fillings, fourth)[0] / copies,
+                    weight: share(atom, fourth)
+                        * at([atom.occupancy, 0.0, 0.0], &fillings, fourth)[0]
+                        / copies,
                     spread: turned_spread,
                     moment: moment.map(|m| m * determinant * op.time),
                 });
@@ -347,6 +468,66 @@ fn a_supercell_with_a_centring_and_a_turned_wave_vector() {
     check_block(ORTHORHOMBIC, &mirror(), wave, [1, 5, 2], 0.07, atoms);
 }
 
+#[test]
+fn a_supercell_with_windows() {
+    let atoms = vec![windowed(1.0), special_windowed()];
+    let wave = [0.0, 2.0 / 7.0, 0.0];
+    check_block(MONOCLINIC, &inversion(), wave, [1, 7, 1], 0.0, atoms);
+    let atoms = vec![windowed(1.0)];
+    check_block(MONOCLINIC, &two_over_m(), wave, [1, 7, 1], 0.02, atoms);
+    let wave = [0.0, 0.4, 0.5];
+    check_block(
+        ORTHORHOMBIC,
+        &mirror(),
+        wave,
+        [1, 5, 2],
+        0.07,
+        vec![windowed(1.0)],
+    );
+}
+
+#[test]
+fn an_atom_on_the_end_of_its_window_counts_half() {
+    let atom = |width: f64| {
+        let mut atom = general(1.0);
+        atom.position = [0.21, 0.0, 0.34];
+        atom.window = Some(Window {
+            centre: 0.0,
+            width,
+            shifts: vec![[0.01, 0.0, 0.0]],
+            vibrations: Vec::new(),
+        });
+        atom
+    };
+    let ops = &two_over_m()[..1];
+    let wave = [0.0, 0.25, 0.0];
+    check_block(MONOCLINIC, ops, wave, [1, 4, 1], 0.0, vec![atom(0.5)]);
+    // Both ends are at one place, where the displacement jumps.
+    let one = |shift: f64| {
+        let mut atom = atom(1.0);
+        atom.fillings.clear();
+        atom.shifts.clear();
+        atom.vibrations.clear();
+        atom.magnetism = None;
+        atom.displacement = Displacement::Isotropic(0.0);
+        atom.window.as_mut().unwrap().shifts[0][0] = shift;
+        let period = Period::Commensurate { phase: 0.0 };
+        ModulatedStructure::new(model(MONOCLINIC, ops, wave, period, vec![atom])).unwrap()
+    };
+    let shift = 0.03;
+    let structure = one(shift);
+    for r in structure.reflections(1.5).unwrap() {
+        let found = structure.evaluate(&r, |_, _| (Complex64::ONE, Complex64::ZERO));
+        let turns = |x4: f64, u: f64| {
+            Complex64::cis(TAU * (f64::from(r.order) * x4 + f64::from(r.hkl[0]) * u))
+        };
+        let ends = 0.5 * (turns(0.5, shift) + turns(0.5, -shift));
+        let sum = turns(0.0, 0.0) + turns(0.25, shift / 2.0) + turns(-0.25, -shift / 2.0) + ends;
+        let expected = (0.7 / 4.0 * sum).norm_sqr() * f64::from(r.multiplicity);
+        assert!((found.intensity - expected).abs() < 1.0e-12, "{r:?}");
+    }
+}
+
 /// Order 9 has less than 1e-16 of the intensity of the main reflections here.
 const FAR: Period = Period::Incommensurate { order: 9 };
 
@@ -392,6 +573,8 @@ fn a_sine_wave_of_one_atom_gives_bessel_functions() {
         displacement: Displacement::Isotropic(0.0),
         fillings: Vec::new(),
         shifts: vec![harmonic([0.0; 3], shift)],
+        vibrations: Vec::new(),
+        window: None,
         magnetism: None,
     };
     let wave = [0.0, 0.2137, 0.0];
@@ -412,17 +595,116 @@ fn a_sine_wave_of_one_atom_gives_bessel_functions() {
     }
 }
 
+fn alone(wave: V, atom: ModulatedAtom, order: u32) -> ModulatedStructure {
+    let period = Period::Incommensurate { order };
+    ModulatedStructure::new(model(MONOCLINIC, &[], wave, period, vec![atom])).unwrap()
+}
+
+/// Petříček, van der Lee & Evain, Acta Cryst. A51 (1995) 529: a sawtooth of the width Δ gives
+/// satellite m the amplitude Δ·sin(z)/z with z = π(mΔ + 2H·u).
+#[test]
+fn a_sawtooth_gives_its_integral() {
+    let (width, shift) = (0.43, [0.05, 0.0, -0.08]);
+    let atom = ModulatedAtom {
+        position: [0.3, 0.1, 0.2],
+        occupancy: 0.8,
+        displacement: Displacement::Isotropic(0.0),
+        fillings: Vec::new(),
+        shifts: Vec::new(),
+        vibrations: Vec::new(),
+        window: Some(Window {
+            centre: 0.7,
+            width,
+            shifts: vec![shift],
+            vibrations: Vec::new(),
+        }),
+        magnetism: None,
+    };
+    let wave = [0.0, 0.2137, 0.0];
+    let structure = alone(wave, atom, 6);
+    for r in &structure.reflections(1.0).unwrap() {
+        let found = structure.evaluate(r, |_, _| (Complex64::ONE, Complex64::ZERO));
+        let along = dot(r.hkl.map(f64::from), shift);
+        let z = PI * (f64::from(r.order) * width + 2.0 * along);
+        let part = if z == 0.0 { 1.0 } else { z.sin() / z };
+        let expected = (0.8 * width * part).powi(2);
+        let intensity = found.intensity / f64::from(r.multiplicity);
+        assert!((intensity - expected).abs() < 1.0e-13, "{r:?}");
+    }
+}
+
+/// By Simpson's rule, which the incommensurate structure does not use.
+#[test]
+fn a_window_with_everything_in_it_gives_its_integral() {
+    let wave = [0.0, 0.2137, 0.0];
+    for width in [0.08, 0.57, 1.0] {
+        let mut atom = windowed(1.0);
+        atom.window.as_mut().unwrap().width = width;
+        atom.magnetism = None;
+        let structure = alone(wave, atom.clone(), 4);
+        let axes = axes(MONOCLINIC);
+        let stars = reciprocal(&axes);
+        let list = structure.reflections(1.4).unwrap();
+        let strongest = list.iter().fold(0.0, |most: f64, r| {
+            most.max(structure.evaluate(r, lengths).intensity)
+        });
+        for r in list.iter().step_by(7) {
+            let h: V = std::array::from_fn(|a| f64::from(r.hkl[a]) + f64::from(r.order) * wave[a]);
+            let h_star: V = std::array::from_fn(|a| h[a] * dot(stars[a], stars[a]).sqrt());
+            let square = dot(combine(&stars, h), combine(&stars, h));
+            let mut sum = Complex64::ZERO;
+            let steps = 2000;
+            for i in 0..=steps {
+                // Just inside the ends, so that the helpers find the right one of them.
+                let t = (2.0 * f64::from(i) / f64::from(steps) - 1.0) * (1.0 - 1.0e-13);
+                let fourth = 0.31 + 0.5 * width * t;
+                let weight = match i {
+                    0 | 2000 => 1.0,
+                    i if i % 2 == 1 => 4.0,
+                    _ => 2.0,
+                };
+                let u = displacement(&atom, fourth);
+                let full = [[u[0], u[5], u[4]], [u[5], u[1], u[3]], [u[4], u[3], u[2]]];
+                let shift = at(legendre(&atom, fourth, |w| &w.shifts), &atom.shifts, fourth);
+                let mut filling = atom.occupancy;
+                for (n, [c, s]) in (1..).zip(&atom.fillings) {
+                    let angle = TAU * f64::from(n) * fourth;
+                    filling += c * angle.cos() + s * angle.sin();
+                }
+                let damping = (-2.0 * PI * PI * dot(h_star, of(&full, h_star))).exp();
+                let turns = f64::from(r.order) * fourth + dot(h, shift);
+                sum += weight * filling * damping * Complex64::cis(TAU * turns);
+            }
+            sum *= width / f64::from(3 * steps);
+            let length = lengths(0, square / 4.0).0;
+            let expected = sum.norm_sqr() * length.norm_sqr() * f64::from(r.multiplicity);
+            let found = structure.evaluate(r, lengths).intensity;
+            assert!(
+                (found - expected).abs() < 1.0e-9 * strongest,
+                "{width} {r:?}: {found} {expected}"
+            );
+        }
+    }
+}
+
 #[test]
 fn equal_reflections_have_equal_intensity_and_the_rest_none() {
+    let along = [0.0, 0.2137, 0.0];
+    let turned = [0.0, 0.2137, 0.5];
+    let windows = || vec![windowed(1.0), special_windowed()];
     let cases = [
-        (MONOCLINIC, two_over_m(), [0.0, 0.2137, 0.0]),
-        (ORTHORHOMBIC, mirror(), [0.0, 0.2137, 0.5]),
+        (
+            MONOCLINIC,
+            two_over_m(),
+            along,
+            vec![general(1.0), special()],
+        ),
+        (ORTHORHOMBIC, mirror(), turned, vec![general(1.0)]),
+        (MONOCLINIC, two_over_m(), along, vec![windowed(1.0)]),
+        (MONOCLINIC, inversion(), along, windows()),
+        (ORTHORHOMBIC, mirror(), turned, vec![windowed(1.0)]),
     ];
-    for (cell, ops, wave) in cases {
-        let mut atoms = vec![general(1.0)];
-        if cell == MONOCLINIC {
-            atoms.push(special());
-        }
+    for (cell, ops, wave, atoms) in cases {
         let period = Period::Incommensurate { order: 3 };
         let structure = ModulatedStructure::new(model(cell, &ops, wave, period, atoms)).unwrap();
         let list = structure.reflections(1.8).unwrap();
@@ -475,7 +757,7 @@ fn equal_reflections_have_equal_intensity_and_the_rest_none() {
                 absent += 1;
             }
         }
-        assert!(absent > 0);
+        assert!(absent > 0 || ops.len() == 2);
     }
 }
 
@@ -492,7 +774,7 @@ fn the_origin_of_the_fourth_coordinate_has_no_effect() {
         moved.collect()
     };
     let atoms = |moves: bool| {
-        let mut second = general(-0.8);
+        let mut second = windowed(-0.8);
         second.position = [0.55, 0.71, 0.08];
         let mut atoms = vec![general(1.0), second];
         for atom in atoms.iter_mut().filter(|_| moves) {
@@ -506,6 +788,16 @@ fn the_origin_of_the_fourth_coordinate_has_no_effect() {
                 .iter()
                 .map(|h| [h.cosine[0], h.sine[0]])
                 .collect();
+            for (i, h) in atom.vibrations.iter_mut().enumerate() {
+                let (sine, cosine) = (TAU * (i + 1) as f64 * 0.17).sin_cos();
+                *h = Vibration {
+                    cosine: std::array::from_fn(|c| cosine * h.cosine[c] - sine * h.sine[c]),
+                    sine: std::array::from_fn(|c| sine * h.cosine[c] + cosine * h.sine[c]),
+                };
+            }
+            if let Some(window) = &mut atom.window {
+                window.centre += 0.17;
+            }
             let magnetism = atom.magnetism.as_mut().unwrap();
             magnetism.waves = turned(&magnetism.waves);
         }
@@ -529,6 +821,7 @@ fn a_wave_of_moments_alone_is_that_of_a_plain_structure() {
         position,
         fillings: Vec::new(),
         shifts: Vec::new(),
+        vibrations: Vec::new(),
         magnetism: Some(Magnetism {
             form_factor: factor(22.0),
             mean: [0.0; 3],
@@ -586,6 +879,28 @@ fn what_symmetry_forbids_is_refused() {
     let mut atom = special();
     atom.magnetism.as_mut().unwrap().mean[1] = 0.5;
     assert_eq!(build(atom, wave, period), refused("moment"));
+    let mut atom = special();
+    atom.vibrations[0].sine[0] = 0.001;
+    let u = refused("displacement parameters");
+    assert_eq!(build(atom, wave, period), u);
+    // A site that half a period takes to itself has no window.
+    let mut atom = special();
+    atom.window = special_windowed().window;
+    atom.window.as_mut().unwrap().vibrations.clear();
+    assert_eq!(build(atom, wave, period), refused("window"));
+    let change = |change: fn(&mut Window)| {
+        let mut atom = special_windowed();
+        change(atom.window.as_mut().unwrap());
+        let model = model(MONOCLINIC, &inversion(), wave, period, vec![atom]);
+        ModulatedStructure::new(model).err()
+    };
+    assert_eq!(change(|_| ()), None);
+    assert_eq!(change(|w| w.vibrations[0][0] = 0.001), u);
+    assert_eq!(change(|w| w.shifts[1][0] = 0.001), refused("displacement"));
+    assert_eq!(change(|w| w.centre = 0.1), refused("window"));
+    let width = |width| Some(Error::Window { atom: 0, width });
+    assert_eq!(change(|w| w.width = 0.0), width(0.0));
+    assert_eq!(change(|w| w.width = 1.1), width(1.1));
 
     let fixed = Period::Commensurate { phase: 0.0 };
     assert_eq!(build(special(), wave, fixed), Some(Error::Fraction(wave)));
@@ -632,6 +947,25 @@ fn value(model: &mut ModulatedModel, parameter: ModulatedParameter) -> &mut f64 
             term,
             axis,
         } => pick(&mut atom.shifts[harmonic], term, axis),
+        ModulatedPart::Vibration {
+            harmonic,
+            term,
+            component,
+        } => {
+            let wave = &mut atom.vibrations[harmonic];
+            match term {
+                Term::Cosine => &mut wave.cosine[component],
+                Term::Sine => &mut wave.sine[component],
+            }
+        }
+        ModulatedPart::Centre => &mut atom.window.as_mut().unwrap().centre,
+        ModulatedPart::Width => &mut atom.window.as_mut().unwrap().width,
+        ModulatedPart::WindowShift { order, axis } => {
+            &mut atom.window.as_mut().unwrap().shifts[order][axis]
+        }
+        ModulatedPart::WindowVibration { order, component } => {
+            &mut atom.window.as_mut().unwrap().vibrations[order][component]
+        }
         ModulatedPart::MeanMoment(a) => &mut atom.magnetism.as_mut().unwrap().mean[a],
         ModulatedPart::Moment {
             harmonic,
@@ -709,4 +1043,54 @@ fn derivatives_of_a_commensurate_structure() {
     let wave = [0.0, 0.25, 0.0];
     let atoms = vec![general(1.0)];
     check_derivatives(&model(MONOCLINIC, &two_over_m(), wave, period, atoms));
+}
+
+#[test]
+fn derivatives_of_an_incommensurate_structure_with_a_window() {
+    let period = Period::Incommensurate { order: 2 };
+    let wave = [0.0, 0.2137, 0.5];
+    let atoms = vec![windowed(1.0)];
+    check_derivatives(&model(ORTHORHOMBIC, &mirror(), wave, period, atoms));
+}
+
+#[test]
+fn derivatives_of_a_commensurate_structure_with_a_window() {
+    let period = Period::Commensurate { phase: 0.03 };
+    let wave = [0.0, 0.25, 0.0];
+    let atoms = vec![windowed(1.0)];
+    check_derivatives(&model(MONOCLINIC, &two_over_m(), wave, period, atoms));
+}
+
+/// Peterse & Palm, Acta Cryst. 20 (1966) 147: on a threefold axis U₁₁ = U₂₂ = 2U₁₂ and
+/// U₁₃ = U₂₃ = 0.
+#[test]
+fn a_threefold_axis_ties_the_waves_of_the_tensor() {
+    let build = |cosine: [f64; 6]| {
+        let mut atom = general(1.0);
+        atom.position = [0.0, 0.0, 0.2];
+        atom.displacement = Displacement::Anisotropic([0.01, 0.01, 0.02, 0.0, 0.0, 0.005]);
+        atom.shifts.clear();
+        atom.magnetism = None;
+        atom.vibrations = vec![Vibration {
+            cosine,
+            sine: [0.0; 6],
+        }];
+        let model = ModulatedModel {
+            cell: [5.0, 5.0, 7.0, 90.0, 90.0, 120.0],
+            operations: vec![Operation::parse("-y,x-y,z,x4").unwrap()],
+            wave: [0.0, 0.0, 0.2137],
+            period: Period::Incommensurate { order: 1 },
+            atoms: vec![atom],
+        };
+        ModulatedStructure::new(model).err()
+    };
+    assert_eq!(build([0.002, 0.002, 0.003, 0.0, 0.0, 0.001]), None);
+    for forbidden in [
+        [0.002, 0.002, 0.003, 0.0, 0.0, 0.0],
+        [0.002, 0.001, 0.003, 0.0, 0.0, 0.001],
+        [0.0, 0.0, 0.0, 0.001, 0.0, 0.0],
+    ] {
+        let what = "displacement parameters";
+        assert_eq!(build(forbidden), Some(Error::Modulation { atom: 0, what }));
+    }
 }

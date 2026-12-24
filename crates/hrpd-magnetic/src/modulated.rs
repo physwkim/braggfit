@@ -1,4 +1,5 @@
 use crate::cell::{Cell, dot};
+use crate::factor::PAIRS;
 use crate::operation::{Rotation, is_whole, rotate, snap, turn_moment};
 use crate::structure::{SAME_SITE, fits};
 use crate::superspace::{Indices, Member, close};
@@ -42,14 +43,40 @@ pub enum Period {
 pub struct ModulatedAtom {
     /// Without the modulation.
     pub position: [f64; 3],
-    /// The mean filled part of the site.
+    /// The mean filled part of the site; inside its window, if there is one.
     pub occupancy: f64,
     pub displacement: Displacement,
     /// Added to `occupancy`: the coefficients of cos(2πn·x₄) and sin(2πn·x₄).
     pub fillings: Vec<[f64; 2]>,
     /// Added to `position`, in parts of a, b and c.
     pub shifts: Vec<Harmonic>,
+    /// Added to `displacement`.
+    pub vibrations: Vec<Vibration>,
+    pub window: Option<Window>,
     pub magnetism: Option<Magnetism>,
+}
+
+/// `cosine`·cos(2πn·x₄) + `sine`·sin(2πn·x₄), in the components of the displacement of the atom:
+/// an isotropic one has the first alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Vibration {
+    pub cosine: [f64; 6],
+    pub sine: [f64; 6],
+}
+
+/// Petříček, van der Lee & Evain, Acta Cryst. A51 (1995) 529: a crenel function. The atom is there
+/// for x₄ from `centre` − `width`/2 to `centre` + `width`/2 alone; an atom of a commensurate
+/// structure on one of the ends counts half. Inside, t goes from −1 to 1, and order n of the
+/// Legendre polynomials Pₙ(t) is at n − 1 of each list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Window {
+    pub centre: f64,
+    /// In periods, up to 1.
+    pub width: f64,
+    /// Added to `position`.
+    pub shifts: Vec<[f64; 3]>,
+    /// Added to `displacement`.
+    pub vibrations: Vec<[f64; 6]>,
 }
 
 /// The moment of the atom where the site is filled, in Bohr magnetons along unit vectors.
@@ -94,6 +121,25 @@ pub enum ModulatedPart {
         harmonic: usize,
         term: Term,
         axis: usize,
+    },
+    /// `component` as in `Displacement`.
+    Vibration {
+        harmonic: usize,
+        term: Term,
+        component: usize,
+    },
+    /// The centre and the width of the window: not for a commensurate structure, which they change
+    /// by jumps.
+    Centre,
+    Width,
+    /// `order` is the place in the list: 0 for P₁.
+    WindowShift {
+        order: usize,
+        axis: usize,
+    },
+    WindowVibration {
+        order: usize,
+        component: usize,
     },
     MeanMoment(usize),
     Moment {
@@ -160,7 +206,7 @@ impl ModulatedStructure {
             .atoms
             .iter()
             .enumerate()
-            .map(|(number, atom)| share(number, atom, &members, cell.lengths))
+            .map(|(number, atom)| share(number, atom, &members, &cell))
             .collect();
         let parameters = parameters(&model);
         Ok(Self {
@@ -347,6 +393,29 @@ fn parameters(model: &ModulatedModel) -> Vec<ModulatedParameter> {
                 }));
             }
         }
+        for harmonic in 0..atom.vibrations.len() {
+            for term in terms {
+                parts.extend((0..components).map(|component| ModulatedPart::Vibration {
+                    harmonic,
+                    term,
+                    component,
+                }));
+            }
+        }
+        if let Some(window) = &atom.window {
+            if matches!(model.period, Period::Incommensurate { .. }) {
+                parts.extend([ModulatedPart::Centre, ModulatedPart::Width]);
+            }
+            for order in 0..window.shifts.len() {
+                parts.extend((0..3).map(|axis| ModulatedPart::WindowShift { order, axis }));
+            }
+            for order in 0..window.vibrations.len() {
+                parts.extend(
+                    (0..components)
+                        .map(|component| ModulatedPart::WindowVibration { order, component }),
+                );
+            }
+        }
         if let Some(magnetism) = &atom.magnetism {
             parts.extend((0..3).map(ModulatedPart::MeanMoment));
             for harmonic in 0..magnetism.waves.len() {
@@ -372,7 +441,7 @@ fn share(
     number: usize,
     atom: &ModulatedAtom,
     members: &[Member],
-    lengths: [f64; 3],
+    cell: &Cell,
 ) -> Result<f64, Error> {
     // With each, how far it moves x₄ at the site.
     let keepers: Vec<(&Member, f64)> = members
@@ -390,57 +459,111 @@ fn share(
         })
         .collect();
     let share = 1.0 / keepers.len() as f64;
-    let check = |what, harmonic: usize, given: [Complex64; 3], turn: &Turning| {
-        let mut kept = [Complex64::ZERO; 3];
+    let refused = |what| Error::Modulation { atom: number, what };
+    // `image` is what a keeper makes of the coefficients.
+    let check = |what, given: &[Complex64], image: &dyn Fn(&Member, f64) -> Vec<Complex64>| {
+        let mut kept = vec![Complex64::ZERO; given.len()];
         for (member, shift) in &keepers {
-            let image = turn(member, given);
-            let delay = Complex64::cis(TAU * harmonic as f64 * shift);
-            for a in 0..3 {
-                let own = if member.sign < 0 {
-                    image[a].conj()
-                } else {
-                    image[a]
-                };
-                kept[a] += share * delay * own;
+            for (kept, image) in kept.iter_mut().zip(image(member, *shift)) {
+                *kept += share * image;
             }
         }
         let largest = given.iter().map(|c| c.norm()).fold(0.0, f64::max);
-        if (0..3).any(|a| (kept[a] - given[a]).norm() > FORBIDDEN * largest) {
-            Err(Error::Modulation { atom: number, what })
-        } else {
-            Ok(())
+        let mut pairs = kept.iter().zip(given);
+        match pairs.any(|(kept, given)| (kept - given).norm() > FORBIDDEN * largest) {
+            true => Err(refused(what)),
+            false => Ok(()),
         }
     };
+    let check_wave = |what, harmonic: usize, given: &[Complex64], turn: &Turning| {
+        check(what, given, &|member, shift| {
+            let delay = Complex64::cis(TAU * harmonic as f64 * shift);
+            let image = turn(member, given).into_iter();
+            image
+                .map(|c| delay * if member.sign < 0 { c.conj() } else { c })
+                .collect()
+        })
+    };
+    // Order n of the polynomials goes with (−1)ⁿ where x₄ is turned round.
+    let check_window = |what, order: usize, given: &[Complex64], turn: &Turning| {
+        check(what, given, &|member, _| {
+            let is_odd = member.sign < 0 && order % 2 == 1;
+            let sign = if is_odd { -1.0 } else { 1.0 };
+            turn(member, given).into_iter().map(|c| sign * c).collect()
+        })
+    };
+    let three = |v: &[Complex64]| [v[0], v[1], v[2]];
+    let polar: &Turning =
+        &|member, shift| turn_moment(&member.rotation, three(shift), [1.0; 3]).into();
+    let edges: [f64; 3] = std::array::from_fn(|a| cell.reciprocal[a][a].sqrt());
+    let components = match atom.displacement {
+        Displacement::Isotropic(_) => 1,
+        Displacement::Anisotropic(_) => 6,
+    };
+    let tensor: &Turning = &|member, u| {
+        if u.len() == 1 {
+            return u.into();
+        }
+        let r = |i: usize, j: usize| f64::from(member.rotation[i][j]) * edges[j] / edges[i];
+        let made = PAIRS.map(|(i, j)| {
+            let parts = PAIRS.iter().zip(u).map(|(&(k, l), u)| {
+                let other = if k == l { 0.0 } else { r(i, l) * r(j, k) };
+                (r(i, k) * r(j, l) + other) * u
+            });
+            parts.sum()
+        });
+        made.into()
+    };
     for (i, [cosine, sine]) in atom.fillings.iter().enumerate() {
-        let given = [
-            Complex64::new(*cosine, *sine),
-            Complex64::ZERO,
-            Complex64::ZERO,
-        ];
-        check("occupancy", i + 1, given, &|_, filling| filling)?;
+        let given = [Complex64::new(*cosine, *sine)];
+        check_wave("occupancy", i + 1, &given, &|_, filling| filling.into())?;
     }
     for (i, shift) in atom.shifts.iter().enumerate() {
-        check(
-            "displacement",
-            i + 1,
-            shift.amplitude(),
-            &|member, shift| turn_moment(&member.rotation, shift, [1.0; 3]),
-        )?;
+        check_wave("displacement", i + 1, &shift.amplitude(), polar)?;
+    }
+    for (i, Vibration { cosine, sine }) in atom.vibrations.iter().enumerate() {
+        let given: Vec<Complex64> = (0..components)
+            .map(|c| Complex64::new(cosine[c], sine[c]))
+            .collect();
+        check_wave("displacement parameters", i + 1, &given, tensor)?;
+    }
+    if let Some(window) = &atom.window {
+        let Window { centre, width, .. } = *window;
+        if !(width > 0.0 && width <= 1.0 && centre.is_finite()) {
+            return Err(Error::Window {
+                atom: number,
+                width,
+            });
+        }
+        let is_kept = |(member, shift): &(&Member, f64)| {
+            let moved = shift + f64::from(member.sign) * centre - centre;
+            (moved - moved.round()).abs() < SAME_SITE
+        };
+        if !keepers.iter().all(is_kept) {
+            return Err(refused("window"));
+        }
+        for (i, shift) in window.shifts.iter().enumerate() {
+            check_window("displacement", i + 1, &shift.map(Complex64::from), polar)?;
+        }
+        for (i, u) in window.vibrations.iter().enumerate() {
+            let given = &u.map(Complex64::from)[..components];
+            check_window("displacement parameters", i + 1, given, tensor)?;
+        }
     }
     if let Some(magnetism) = &atom.magnetism {
         let turn: &Turning = &|member, moment| {
-            let turned = turn_moment(&member.rotation, moment, lengths);
-            turned.map(|c| member.moment_sign() * c)
+            let turned = turn_moment(&member.rotation, three(moment), cell.lengths);
+            turned.map(|c| member.moment_sign() * c).into()
         };
-        check("moment", 0, magnetism.mean.map(Complex64::from), turn)?;
+        check_wave("moment", 0, &magnetism.mean.map(Complex64::from), turn)?;
         for (i, wave) in magnetism.waves.iter().enumerate() {
-            check("moment", i + 1, wave.amplitude(), turn)?;
+            check_wave("moment", i + 1, &wave.amplitude(), turn)?;
         }
     }
     Ok(share)
 }
 
-type Turning<'a> = dyn Fn(&Member, [Complex64; 3]) -> [Complex64; 3] + 'a;
+type Turning<'a> = dyn Fn(&Member, &[Complex64]) -> Vec<Complex64> + 'a;
 
 impl Harmonic {
     /// S in Re[S·exp(−2πin·x₄)].

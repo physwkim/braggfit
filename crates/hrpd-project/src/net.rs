@@ -102,7 +102,10 @@ pub fn net_moments<'a>(
 ) -> Result<Vec<NetMoment>, String> {
     let mut found: Vec<NetMoment> = Vec::new();
     for phase in phases {
-        if found.iter().any(|own| own.phase == phase.name) {
+        // Atoms that some cells lack would need the mean over their crenels.
+        let mut waves = phase.modulated.iter().flat_map(|own| &own.atoms);
+        let has_crenel = waves.any(|atom| atom.crenel.is_some());
+        if has_crenel || found.iter().any(|own| own.phase == phase.name) {
             continue;
         }
         let names: Vec<String> = (entries(phase).iter())
@@ -164,7 +167,10 @@ pub fn net_moments<'a>(
 
 #[cfg(test)]
 mod tests {
-    use hrpd_engine::{Formula, Magnetic, MagneticAtom, Moments, Setup, parameters, resolve};
+    use hrpd_engine::{
+        Crenel, Formula, Magnetic, MagneticAtom, Modulated, ModulatedAtom, ModulatedMoment,
+        Moments, Period, Setup, parameters, resolve,
+    };
 
     use super::*;
     use crate::magnetic::constant;
@@ -262,6 +268,39 @@ mod tests {
         assert!(net(&own([0.0, 0.0, 0.5])).is_empty());
         assert!(net(&own([0.0, 0.0, 0.17])).is_empty());
         near(net(&own([0.0; 3]))[0].size, 3.0);
+    }
+
+    #[test]
+    fn a_phase_with_a_crenel_is_left_out() {
+        let of = |crenel| {
+            let mut own = phase("P 1", 90.0, 1.0);
+            own.modulated = Some(Modulated {
+                operations: Vec::new(),
+                wave: [0.0, 0.0, 0.29],
+                period: Period::Incommensurate { order: 1 },
+                atoms: vec![ModulatedAtom {
+                    site: "A".into(),
+                    occupancy: Vec::new(),
+                    position: Vec::new(),
+                    displacement: Vec::new(),
+                    crenel,
+                    moment: Some(ModulatedMoment {
+                        form_factor: constant(),
+                        mean: [0.0, 0.0, 3.0],
+                        waves: Vec::new(),
+                    }),
+                }],
+            });
+            net(&own)
+        };
+        near(of(None)[0].size, 3.0);
+        let crenel = Crenel {
+            centre: 0.2,
+            width: 0.5,
+            position: Vec::new(),
+            displacement: Vec::new(),
+        };
+        assert!(of(Some(crenel)).is_empty());
     }
 
     #[test]
