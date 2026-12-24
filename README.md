@@ -633,7 +633,8 @@ X-ray intensities of a crystal are taken as corrected for polarization. A twin a
 the domains, the first being the rest; `hklf5` brings the domains itself, and FullProf's list of several phases
 (`dim 3` on its second line) with `format = "fullprof"` the phases, in the order of the project, and their domains.
 `white` is FullProf's file of a crystal in a white beam (Laue or time of flight): each reflection has its own wavelength,
-which its extinction follows, and the number of its scale becomes the domain. Its equivalents are not averaged, and it is
+which its extinction follows, and the number of its scale becomes the domain. It names no phases: with several, give each its own
+list in its own `[[pattern]]`, with `phase` in `[pattern.data.intensities]` and `patterns` under the `[[phase]]`. Its equivalents are not averaged, and it is
 refused for electrons and for X-rays with f′ and f″ from the table.
 Equivalent reflections stay apart in the refinement; `hrpd reflections` writes their means.
 `extinction` can then also be `model = "anisotropic"`, with `<phase>/extinction11` to `extinction23`. Beside patterns, a
