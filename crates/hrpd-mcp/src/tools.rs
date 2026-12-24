@@ -349,9 +349,12 @@ struct ImportModel {
     base_revision: Option<u64>,
     /// CIF: the name of the new phase; without it the name of the file.
     name: Option<String>,
-    /// PCR: the data file, in the format the control file names. Without it the observed
-    /// intensities are zero; a control file of integrated intensities needs its list here.
+    /// PCR: the data file, in the format the control file names. Without it, the one beside the
+    /// control file with the name that is given there, or with the name of the control file.
     data: Option<PathBuf>,
+    /// PCR: look for no data; without a file the observed intensities are zero.
+    #[serde(default)]
+    without_data: bool,
     /// PCR with moments: the table that scripts/fetch-magnetic-form-factors.sh makes.
     magnetic_form_factors: Option<PathBuf>,
     /// PCR: which of its patterns, from 1.
@@ -1919,6 +1922,7 @@ impl Server {
             .map(|path| path.as_deref().map(|path| self.folders.input(path)));
         let beside = Beside {
             data: data.as_slice(),
+            seek: !asked.without_data,
             magnetic_form_factors: table.as_deref(),
             table_with: "magnetic_form_factors",
             place: Place::Before,

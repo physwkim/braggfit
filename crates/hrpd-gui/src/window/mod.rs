@@ -281,6 +281,10 @@ enum Leaving {
 struct PcrForm {
     path: PathBuf,
     data: Option<PathBuf>,
+    /// The data beside the file are not wanted either.
+    without_data: bool,
+    /// What lies beside the file, for each pattern.
+    beside: Vec<Option<PathBuf>>,
     ions: Option<PathBuf>,
     pattern: String,
     radius: String,
@@ -289,15 +293,61 @@ struct PcrForm {
     drop_unsupported: bool,
     open: Questions,
     asked: Option<Asked>,
-    asking: Option<Receiver<Questions>>,
+    asking: Option<Receiver<(Vec<Option<PathBuf>>, Questions)>>,
     reason: Option<String>,
     sent: bool,
 }
 
 /// What the questions of a file depend on: the data, the table, the pattern and the radius.
-type Asked = (Option<PathBuf>, Option<PathBuf>, Option<usize>, Option<f64>);
+type Asked = (
+    Option<PathBuf>,
+    bool,
+    Option<PathBuf>,
+    Option<usize>,
+    Option<f64>,
+);
 
 impl PcrForm {
+    fn of(path: PathBuf) -> Self {
+        Self {
+            path,
+            ..Self::default()
+        }
+    }
+
+    /// The data that are read, in words.
+    fn data_words(&self) -> String {
+        let name = |path: &Path| {
+            let name = path.file_name().unwrap_or_default();
+            name.to_string_lossy().into_owned()
+        };
+        let beside = match self.without_data {
+            true => &[],
+            false => self.beside.as_slice(),
+        };
+        let given = self.data.as_deref();
+        let mut files: Vec<_> = beside
+            .iter()
+            .map(|path| path.as_deref().map(|path| name(path) + ", beside the file"))
+            .collect();
+        if let Some(given) = given {
+            files.resize(files.len().max(1), None);
+            files[0] = Some(name(given));
+        }
+        match files.as_slice() {
+            files if files.iter().all(Option::is_none) => {
+                "none: the observed intensities are zero".into()
+            }
+            [Some(one)] => one.clone(),
+            files => {
+                let each = files.iter().enumerate().map(|(index, file)| {
+                    format!("{}: {}", index + 1, file.as_deref().unwrap_or("none"))
+                });
+                each.collect::<Vec<_>>().join("\n")
+            }
+        }
+    }
+
     fn options(&self) -> Result<Options, String> {
         let pattern = match self.pattern.trim() {
             "" => None,
@@ -319,6 +369,7 @@ impl PcrForm {
         Ok(Pcr {
             path: self.path.clone(),
             data: self.data.clone(),
+            seek: !self.without_data,
             magnetic_form_factors: self.ions.clone(),
             geometry: self.geometry.filter(|_| !self.open.geometry.is_empty()),
             temperature,
@@ -330,10 +381,12 @@ impl PcrForm {
     fn ask(&mut self, ctx: &egui::Context) {
         if let Some(asking) = &self.asking {
             match asking.try_recv() {
-                Ok(open) => self.open = open,
+                Ok((beside, open)) => {
+                    self.beside = beside;
+                    self.open = open;
+                }
                 Err(TryRecvError::Empty) => return,
-                // Why a file cannot be read is told when it is imported.
-                Err(TryRecvError::Disconnected) => self.open = Questions::default(),
+                Err(TryRecvError::Disconnected) => {}
             }
             self.asking = None;
         }
@@ -341,7 +394,8 @@ impl PcrForm {
             return;
         };
         let (data, ions) = (self.data.clone(), self.ions.clone());
-        let now = Some((data, ions, options.pattern, options.radius_mm));
+        let without_data = self.without_data;
+        let now = Some((data, without_data, ions, options.pattern, options.radius_mm));
         if self.asked == now {
             return;
         }
@@ -353,13 +407,13 @@ impl PcrForm {
         std::thread::spawn(move || {
             let beside = Beside {
                 data: data.as_slice(),
+                seek: !without_data,
                 magnetic_form_factors: ions.as_deref(),
                 ..Beside::default()
             };
-            if let Ok(open) = control::questions(&path, beside, &options) {
-                let _ = sender.send(open);
-            }
-            drop(sender);
+            // Why a file cannot be read is told when it is imported.
+            let open = control::questions(&path, beside, &options).unwrap_or_default();
+            let _ = sender.send((control::data_beside(&path, &options), open));
             ctx.request_repaint();
         });
     }
@@ -639,15 +693,13 @@ impl App {
                 return;
             }
             Purpose::Pcr => {
-                self.pcr = Some(PcrForm {
-                    path,
-                    ..PcrForm::default()
-                });
+                self.pcr = Some(PcrForm::of(path));
                 return;
             }
             Purpose::PcrData => {
                 if let Some(form) = &mut self.pcr {
                     form.data = Some(path);
+                    form.without_data = false;
                 }
                 return;
             }
@@ -1951,33 +2003,31 @@ impl App {
                 .num_columns(2)
                 .spacing([10.0, 8.0])
                 .show(ui, |ui| {
-                    for (label, button, file, none, purpose) in [
-                        (
-                            "Data file",
-                            "Choose data…",
-                            &form.data,
-                            "none: the observed intensities are zero",
-                            Purpose::PcrData,
-                        ),
-                        (
-                            "Magnetic form factors",
-                            "Choose table…",
-                            &form.ions,
-                            "for phases with moments",
-                            Purpose::PcrIons,
-                        ),
-                    ] {
-                        ui.label(label);
-                        ui.horizontal(|ui| {
-                            if ui.button(button).clicked() {
-                                wanted = Some(purpose);
-                            }
-                            let file = file.as_ref().and_then(|path| path.file_name());
-                            let file = file.map(|file| file.to_string_lossy().into_owned());
-                            ui.label(file.unwrap_or(none.into()));
-                        });
-                        ui.end_row();
-                    }
+                    ui.label("Data file");
+                    ui.horizontal(|ui| {
+                        if ui.button("Choose data…").clicked() {
+                            wanted = Some(Purpose::PcrData);
+                        }
+                        ui.label(form.data_words());
+                        let some = form.beside.iter().any(Option::is_some);
+                        if (form.data.is_some() || some && !form.without_data)
+                            && ui.button("Without data").clicked()
+                        {
+                            form.data = None;
+                            form.without_data = true;
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Magnetic form factors");
+                    ui.horizontal(|ui| {
+                        if ui.button("Choose table…").clicked() {
+                            wanted = Some(Purpose::PcrIons);
+                        }
+                        let file = form.ions.as_ref().and_then(|path| path.file_name());
+                        let file = file.map(|file| file.to_string_lossy().into_owned());
+                        ui.label(file.unwrap_or("for phases with moments".into()));
+                    });
+                    ui.end_row();
                     for (label, hint, text) in [
                         ("Pattern number", "all", &mut form.pattern),
                         ("Radius (mm)", "not given", &mut form.radius),

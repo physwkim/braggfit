@@ -165,6 +165,8 @@ pub enum Action {
 pub struct Pcr {
     pub path: PathBuf,
     pub data: Option<PathBuf>,
+    /// Without `data`, whether they are looked for beside the file.
+    pub seek: bool,
     pub magnetic_form_factors: Option<PathBuf>,
     pub geometry: Option<control::Geometry>,
     pub temperature: Option<f64>,
@@ -1414,6 +1416,7 @@ impl Worker {
             &asked.path,
             Beside {
                 data: asked.data.as_slice(),
+                seek: asked.seek,
                 magnetic_form_factors: asked.magnetic_form_factors.as_deref(),
                 table_with: "“Choose table…”",
                 place: control::Place::Behind,

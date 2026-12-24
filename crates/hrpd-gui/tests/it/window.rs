@@ -1146,7 +1146,7 @@ fn a_pcr_file_of_a_list_is_imported_with_it() {
     std::fs::copy(source, folder.join("model.pcr")).unwrap();
     let list = "Made up\n(3i4,2f8.1,i4)\n 1.5000 0 1\n   1   0   0   -90.0     3.0   1\n   \
                 0   1   0    90.0     3.0   2\n   0   0   2   120.0     4.0   1\n";
-    std::fs::write(folder.join("model.int"), list).unwrap();
+    std::fs::write(folder.join("crystal.int"), list).unwrap();
     let mut screen = Screen::new("pcr-list-window", None);
     screen.pick(&folder.join("model.pcr"));
     screen.click("Import");
@@ -1157,9 +1157,9 @@ fn a_pcr_file_of_a_list_is_imported_with_it() {
     screen.until("refusal", |s| s.sees("is missing"));
     // The form is higher now.
     screen.harness.run_steps(4);
-    screen.pick(&folder.join("model.int"));
+    screen.pick(&folder.join("crystal.int"));
     screen.click("Choose data…");
-    screen.until("data", |s| s.sees("model.int"));
+    screen.until("data", |s| s.sees("crystal.int"));
     screen.click("Import file");
     screen.until("import", |s| !s.session().view().rows.is_empty());
     let snapshot = &screen.session().view().snapshot;

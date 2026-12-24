@@ -9,13 +9,15 @@ use hrpd_pcr::{
 
 pub use hrpd_pcr::{Geometry, Options};
 
-/// What a control file does not name. The rest (`.irf`, `.bac`, `.shp`, `.hkl`) is looked for
+/// What a control file does not say for certain. The rest (`.irf`, `.bac`, `.shp`, `.hkl`) is looked for
 /// beside it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Beside<'a> {
     /// One for each pattern that is converted, in their order: a profile or, for a pattern of
     /// integrated intensities, their list. Without its file a profile is zero.
     pub data: &'a [PathBuf],
+    /// Whether the data of a pattern that has none in `data` are looked for with [`data_beside`].
+    pub seek: bool,
     /// The table that `scripts/fetch-magnetic-form-factors.sh` makes, for phases with moments.
     pub magnetic_form_factors: Option<&'a Path>,
     /// How the user gives that table.
@@ -280,10 +282,33 @@ impl Source<'_> {
         }
         let table = beside.magnetic_form_factors.map(read).transpose()?;
         let inputs = chosen.iter().enumerate().map(|(place, &index)| {
-            let data = beside.data.get(place).map(PathBuf::as_path);
-            let own = match &made {
-                Some(made) => rewritten(made, &pcr, index, path, data)?,
-                None => input(&pcr, index, path, data)?,
+            let given = beside.data.get(place).map(PathBuf::as_path);
+            let of = |data| match &made {
+                Some(made) => rewritten(made, &pcr, index, path, data),
+                None => input(&pcr, index, path, data),
+            };
+            // A crystal file names its data itself.
+            let seek = beside.seek && given.is_none() && made.is_none();
+            let found = seek.then(|| sought(path, &text, &pcr, index)).flatten();
+            let own = match &found {
+                None => of(given)?,
+                Some((line, data)) => {
+                    let own = of(Some(data));
+                    let file = data.file_name().unwrap_or_default().to_string_lossy();
+                    let reason = match &own {
+                        Ok(_) => format!("read from {file}, beside the control file"),
+                        Err(reason) => {
+                            format!("{file} beside the control file is not read: {reason}")
+                        }
+                    };
+                    remarks.push(Issue {
+                        line: *line,
+                        item: "data".into(),
+                        reason,
+                        kind: IssueKind::Other,
+                    });
+                    own.or_else(|_| of(None))?
+                }
             };
             Ok(Input {
                 magnetic_form_factors: table.clone(),
@@ -354,6 +379,75 @@ fn read(path: &Path) -> Result<String, String> {
         Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
         Err(error) => Err(format!("{}: {error}", path.display())),
     }
+}
+
+/// The data of each pattern that is converted, in their order, as far as a file of the name that
+/// the control file at `path` gives them, or of its own name, lies beside it.
+pub fn data_beside(path: &Path, options: &Options) -> Vec<Option<PathBuf>> {
+    let found = || {
+        let text = read(path).ok()?;
+        let pcr = Pcr::parse(&text).ok()?.pcr;
+        let chosen = options.patterns(&pcr).ok()?;
+        let files = chosen.iter().map(|&index| sought(path, &text, &pcr, index));
+        Some(files.map(|found| Some(found?.1)).collect())
+    };
+    match is_crystal(path) {
+        true => Vec::new(),
+        false => found().unwrap_or_default(),
+    }
+}
+
+/// The data of a pattern beside the control file, with the line that names them. EdPCR and WinPLOTR
+/// name those of a single pattern in a comment, `! Files => DAT-file: a.dat,  PCR-file: b`.
+fn sought(control: &Path, text: &str, pcr: &Pcr, index: usize) -> Option<(usize, PathBuf)> {
+    const PROFILES: [&str; 7] = ["dat", "xye", "xys", "xy", "gsa", "gss", "uxd"];
+    let pattern = &pcr.patterns[index];
+    let ends = match pattern.list {
+        Some(_) => &["int"][..],
+        None => &PROFILES,
+    };
+    let folder = control.parent()?;
+    let folder = match folder.as_os_str().is_empty() {
+        true => Path::new("."),
+        false => folder,
+    };
+    let there = std::fs::read_dir(folder).ok()?.flatten();
+    let there: Vec<PathBuf> = there.map(|entry| entry.path()).collect();
+    // On Windows, where many of these files are made, case makes no difference.
+    let of = |name: &str| {
+        let is = |path: &&PathBuf, same: fn(&str, &str) -> bool| {
+            let own = path.file_name().unwrap_or_default().to_string_lossy();
+            path.is_file() && path.as_path() != control && same(&own, name)
+        };
+        let exact = there.iter().find(|path| is(path, |a, b| a == b));
+        exact.or_else(|| {
+            there
+                .iter()
+                .find(|path| is(path, str::eq_ignore_ascii_case))
+        })
+    };
+    let with_ends = |name: &str| {
+        let named = ends.iter().find_map(|end| of(&format!("{name}.{end}")));
+        named.cloned()
+    };
+
+    let commented = text.lines().enumerate().find_map(|(line, words)| {
+        let name = words.strip_prefix('!')?.split_once("DAT-file:")?.1;
+        Some((line + 1, name.split(',').next()?.trim()))
+    });
+    let single = pcr.patterns.len() == 1;
+    let named = match &pattern.data {
+        Some(name) => Some((name.line, name.item.trim())),
+        None => commented.filter(|_| single),
+    };
+    if let Some((line, name)) = named {
+        let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
+        if let Some(path) = of(name).cloned().or_else(|| with_ends(name)) {
+            return Some((line, path));
+        }
+    }
+    let stem = control.file_stem()?.to_string_lossy();
+    with_ends(&stem).filter(|_| single).map(|path| (1, path))
 }
 
 /// The files of one pattern.
