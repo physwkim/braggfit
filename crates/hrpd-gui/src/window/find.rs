@@ -26,6 +26,8 @@ pub enum Go {
     Redo,
     Whole,
     Side(Side),
+    /// The structure in the middle of the window.
+    Structure,
     Drawer(Drawer),
     Notation(Notation),
     Language(Language),
@@ -148,6 +150,8 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
         };
         add(true, text, "Tools", Go::Side(tool), others);
     }
+    let others = ["atoms", "bonds", "cell", "crystal", "studio"];
+    add(true, "Structure in 3D", "Tools", Go::Structure, &others);
     let series = ["sequence", "temperature", "batch"];
     for (drawer, text) in super::DRAWERS {
         let others: &[&'static str] = match drawer {
