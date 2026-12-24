@@ -5,9 +5,9 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    EngineError, Experiment, ExtraSize, Formula, HklShift, Image, IntensityList, Magnetic, Moments,
-    Param, Params, Phase, Quantity, Setup, State, StrainLaw, TermSpec, identity_first,
-    parse_operation, read_filled, space_group,
+    CellAxis, EngineError, Experiment, ExtraSize, Formula, HklShift, Image, IntensityList,
+    Magnetic, Moments, Param, Params, Phase, Quantity, Setup, State, StrainLaw, TermSpec,
+    identity_first, parse_operation, read_filled, space_group,
 };
 use hrpd_magnetic::{Fourth, Operation};
 use serde::{Deserialize, Serialize};
@@ -444,6 +444,10 @@ fn turned(
     new.magnetic = (own.magnetic.as_ref())
         .map(|own| magnetic(turn, own))
         .transpose()?;
+    new.faults = own.faults.clone();
+    for transition in new.faults.iter_mut().flat_map(|own| &mut own.transitions) {
+        transition.shift = turn.vector(transition.shift);
+    }
     Ok((new, cells))
 }
 
@@ -510,8 +514,17 @@ fn term(turn: &Turn, spec: TermSpec, index: usize) -> Result<TermSpec, EngineErr
                 flipping.field = turn.vector(flipping.field);
             }
         }
-        TermSpec::Turbostratic { phase, .. } if *phase == index => {
-            return refuse("layers without order cannot be turned: take the term away first");
+        TermSpec::Turbostratic {
+            phase, stacking, ..
+        } if *phase == index => {
+            let all = [CellAxis::A, CellAxis::B, CellAxis::C];
+            let Some(axis) = turn.stacks(*stacking as usize) else {
+                return refuse(
+                    "layers without order need the axis of their stacking and the plane of the \
+                     layers on the new axes as well",
+                );
+            };
+            *stacking = all[axis];
         }
         TermSpec::CorrelatedStrain {
             phase, components, ..
@@ -545,6 +558,8 @@ enum Part {
     Scale,
     /// By the place of the term.
     Term(usize),
+    /// From layer to layer, by the place of the transition.
+    Shift(usize),
 }
 
 impl Part {
@@ -558,6 +573,7 @@ impl Part {
             Self::Spherical(..) => &SPHERICAL,
             Self::Wave(_) => &WAVE,
             Self::Scale => &["scale"],
+            Self::Shift(_) => &PLACE,
             Self::Term(at) => {
                 let own = setup.terms[*at]
                     .parameters()
@@ -583,12 +599,15 @@ impl Part {
                 format!("{phase}/{atom}/{last}{}", suffix(*wave))
             }
             Self::Wave(wave) => format!("{phase}/{last}{}", suffix(*wave)),
+            Self::Shift(at) => format!("{phase}/stacking_{}_{last}", at + 1),
         }
     }
 
     fn all(phase: &Phase, setup: &Setup) -> Vec<Self> {
         let mut all = vec![Self::Cell, Self::Scale];
         all.extend((0..setup.terms.len()).map(Self::Term));
+        let transitions = phase.faults.iter().flat_map(|own| &own.transitions);
+        all.extend(transitions.enumerate().map(|(at, _)| Self::Shift(at)));
         for site in phase.sites() {
             all.push(Self::Place(site.label.clone()));
             all.push(Self::Tensor(site.label));
@@ -625,7 +644,7 @@ impl Part {
                 Some([own.real, own.imaginary].concat())
             }
             Self::Wave(wave) => Some(phase.magnetic.as_ref()?.waves.get(*wave)?.to_vec()),
-            Self::Spherical(..) | Self::Scale | Self::Term(_) => None,
+            Self::Spherical(..) | Self::Scale | Self::Term(_) | Self::Shift(_) => None,
         }
     }
 
@@ -665,7 +684,7 @@ impl Part {
                     angle(2),
                 ]
             }),
-            Self::Spherical(..) | Self::Scale | Self::Term(_) => None,
+            Self::Spherical(..) | Self::Scale | Self::Term(_) | Self::Shift(_) => None,
         }
     }
 }
@@ -680,6 +699,19 @@ impl Turn {
         };
         let [a, b, c] = self.axes.map(one);
         Some([a?, b?, c?])
+    }
+
+    /// The new axis that is this old one, forwards or backwards, with the other two in the plane
+    /// of the other two.
+    fn stacks(&self, old: usize) -> Option<usize> {
+        let new = (0..3).find(|&i| self.axes[i][old].abs() > TINY)?;
+        let is_same = (0..3).all(|j| {
+            let along = f64::from(u8::from(j == old));
+            let across = f64::from(u8::from(j == new));
+            (self.axes[new][j].abs() - along).abs() < TINY
+                && (self.axes[j][old].abs() - across).abs() < TINY
+        });
+        is_same.then_some(new)
     }
 
     /// Of the volume, new over old.
@@ -715,6 +747,16 @@ impl Block {
 struct Linear {
     forward: Vec<Vec<f64>>,
     back: Vec<Vec<f64>>,
+}
+
+impl Linear {
+    fn of(matrix: &Matrix) -> Self {
+        let rows = |own: &Matrix| own.map(|row| row.map(tidy).to_vec()).to_vec();
+        Self {
+            forward: rows(matrix),
+            back: rows(&inverse(matrix)),
+        }
+    }
 }
 
 /// Coefficients are small fractions, but for those of a ratio of axes.
@@ -1114,6 +1156,7 @@ fn blocks(
                     let [old, new] = [&member.setup, turned].map(|setup| &*setup.terms[term]);
                     direction::turned(&turns[&at], index, old, new)?
                 }
+                Part::Shift(_) => Some(Linear::of(&turns[&at].direct)),
                 _ => None,
             };
             if from.is_empty() && to.is_empty() {
@@ -1188,7 +1231,7 @@ fn measure(
         let mut moved = start.clone();
         for (_, places, block) in all.iter() {
             if let Some(name) = block.old.get(k)
-                && !matches!(block.part, Part::Scale | Part::Term(_))
+                && !matches!(block.part, Part::Scale | Part::Term(_) | Part::Shift(_))
             {
                 let param = moved.params.get_mut(name).expect("a parameter");
                 param.value += block.part.step(places[k]);
@@ -1264,9 +1307,11 @@ impl ChangeAxes {
                 self.phase
             ));
         }
-        if own.faults.is_some() {
+        let turn = Turn::new(self, own.cell());
+        if own.faults.is_some() && !(turn.stacks(2) == Some(2) && self.axes[2][2] > 0.0) {
             return refuse(format!(
-                "{} has layers with faults, which are along its c axis",
+                "{} has layers with faults along its c axis: that has to be the new c as well, and \
+                 the new a and b have to lie in the layers",
                 self.phase
             ));
         }
@@ -1300,7 +1345,8 @@ impl ChangeAxes {
             };
             self.check(&own)?;
             let turn = Turn::new(self, own.cell());
-            let (new, moved) = turned(&turn, &own, magnetic)?;
+            let keep = magnetic || own.faults.is_some();
+            let (new, moved) = turned(&turn, &own, keep)?;
             setup.phases[place] = new;
             let terms = specs(setup)?.into_iter();
             let terms = terms.map(|spec| term(&turn, spec, place)?.build(&setup.phases));

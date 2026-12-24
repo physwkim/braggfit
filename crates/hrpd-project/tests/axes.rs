@@ -3,9 +3,10 @@
 use std::sync::Arc;
 
 use hrpd_engine::{
-    DirectedPart, Experiment, ExtraSize, FourierMoment, HklRule, HklShift, Line, Magnetic,
-    MagneticAtom, MagneticFormFactor, Member, Moments, Phase, RadialTerm, Radiation, Sampling,
-    Setup, SizeShape, State, StrainComponent, StrainLaw, TermSpec, TextureAxis,
+    CellAxis, DirectedPart, Experiment, ExtraSize, FourierMoment, HklRule, HklShift, Line,
+    Magnetic, MagneticAtom, MagneticFormFactor, Member, Moments, Phase, RadialTerm, Radiation,
+    Sampling, Setup, SizeShape, StackCount, StackLayer, StackTransition, Stacked, State,
+    StrainComponent, StrainLaw, TermSpec, TextureAxis,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{ChangeAxes, Command, Project, Reply, Snapshot};
@@ -718,4 +719,98 @@ fn a_strain_by_a_law_goes_where_the_law_is_the_same() {
     refused(&along_c, turned, "a law of h, k, l");
     let along_b = with_terms(MONOCLINIC, vec![by(StrainLaw::H2k2K2l2)]);
     change(&along_b, turned, [0.0; 3]);
+}
+
+const LAYER: &str = "data_l
+_cell_length_a 3.1
+_cell_length_b 5.2
+_cell_length_c 6.4
+_cell_angle_alpha 90
+_cell_angle_beta 97
+_cell_angle_gamma 90
+_space_group_name_H-M_alt 'P 1 2/m 1'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+_atom_site_occupancy
+_atom_site_U_iso_or_equiv
+Fe1 Fe3+ 0 0 0 1 0.01
+O1 O2- 0.62 0.5 0.21 1 0.015
+";
+/// c stays, the layers have other axes.
+const IN_LAYER: [[f64; 3]; 3] = [[1.0, 1.0, 0.0], [-1.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+const LONG: [[f64; 3]; 3] = [[2.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+#[test]
+fn faults_go_along_while_the_stacking_axis_stays() {
+    let next = |probability, shift| StackTransition {
+        from: "L".into(),
+        to: "L".into(),
+        probability,
+        shift,
+        spread: [0.01, 0.002],
+    };
+    let faults = Stacked {
+        layers: vec![StackLayer {
+            name: "L".into(),
+            atoms: vec!["Fe1".into(), "O1".into()],
+        }],
+        transitions: vec![next(Some(0.8), [0.0; 3]), next(None, [0.31, 0.12, 0.02])],
+        count: StackCount::Infinite,
+    };
+    let project = xray(LAYER);
+    project
+        .execute(Command::SetFaults {
+            phase: "g".into(),
+            faults: Some(faults),
+        })
+        .unwrap();
+    state(&project, "g/stacking_2_x", FREE);
+    let sheared = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 1.0]];
+    refused(&project, sheared, "faults along its c axis");
+    refused(&project, back(TO_C), "faults along its c axis");
+    // The command compares the patterns itself, and these are slow to calculate.
+    let turn = |axes| project.execute(asked(axes, [0.0; 3])).unwrap();
+    let before = now(&project);
+    turn(IN_LAYER);
+    turn(back(IN_LAYER));
+    let probability = "g/stacking_1_probability";
+    assert_eq!(
+        before.params[probability],
+        now(&project).params[probability]
+    );
+    let moved = value(&project, "g/stacking_2_x");
+    assert!((moved - 0.31).abs() < 1.0e-12);
+    turn(LONG);
+    assert!((value(&project, "g/stacking_2_x") - 0.5 * moved).abs() < 1.0e-12);
+    assert_eq!(now(&project).params["g/stacking_2_x"].state, FREE);
+}
+
+#[test]
+fn layers_without_order_go_along_while_their_axis_stays() {
+    let long = LAYER
+        .replace("c 6.4", "c 64")
+        .replace("beta 97", "beta 90.7");
+    let layers = TermSpec::Turbostratic {
+        phase: 0,
+        stacking: CellAxis::C,
+        layers: 10,
+        broadening: 2.0,
+    };
+    let project = with_terms(&long, vec![layers]);
+    refused(&project, TO_C, "axis of their stacking");
+    change(&project, IN_LAYER, [0.0; 3]);
+    change(
+        &project,
+        [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        [0.0; 3],
+    );
+    let setup = &now(&project).experiment.patterns[0].setup;
+    let Some(TermSpec::Turbostratic { stacking, .. }) = setup.terms[0].spec() else {
+        panic!("the term is still there");
+    };
+    assert_eq!(stacking, CellAxis::A);
 }
