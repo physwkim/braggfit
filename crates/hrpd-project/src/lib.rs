@@ -42,6 +42,7 @@ pub mod stack;
 pub mod steps;
 mod summary;
 mod tally;
+pub mod trial;
 pub mod units;
 pub mod waves;
 

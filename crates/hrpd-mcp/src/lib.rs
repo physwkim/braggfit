@@ -40,6 +40,7 @@ pub mod simulate;
 pub mod stack;
 pub mod structure;
 mod tools;
+pub mod trial;
 pub mod valence;
 pub mod view;
 pub mod waves;

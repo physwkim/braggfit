@@ -211,6 +211,8 @@ pub struct PatternPlot {
     pub smoothing: Option<Smoothing>,
     /// Lines whose places are drawn for the pointer, or else for the peak that is chosen.
     pub emissions: Vec<Emission>,
+    /// Of a cell that is tried, under those of the phases.
+    pub trial: Option<MarkRow>,
     pub pattern: usize,
     /// Name and length of the pattern whose ranges are kept.
     framed: Option<(String, Axis, usize)>,
@@ -268,6 +270,7 @@ impl PatternPlot {
             scale: Scale::default(),
             smoothing: None,
             emissions: Vec::new(),
+            trial: None,
             pattern: 0,
             framed: None,
             x: (0.0, 1.0),
@@ -625,6 +628,14 @@ impl PatternPlot {
         let marks = marks
             .and_then(|(_, rows)| rows.as_ref().ok())
             .unwrap_or(&none);
+        let with_trial: Vec<MarkRow>;
+        let marks = match &self.trial {
+            Some(row) => {
+                with_trial = marks.iter().chain([row]).cloned().collect();
+                &with_trial
+            }
+            None => marks,
+        };
         let size = ui.available_size();
         let pitch = mark_height(marks.len(), size.y);
         let strip = pitch * marks.len() as f32 + 6.0;

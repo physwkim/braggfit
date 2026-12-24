@@ -27,6 +27,7 @@ pub mod server;
 mod simulate;
 pub mod steps;
 pub mod structure;
+mod trial;
 mod waves;
 
 use std::path::{Path, PathBuf};
@@ -160,6 +161,7 @@ pub enum Side {
     Index,
     Waves,
     Lattice,
+    Trial,
     Groups,
     Simulate,
     /// The intensities of a single crystal.
@@ -209,6 +211,7 @@ fn tools() -> impl Iterator<Item = (Side, &'static str, &'static str)> {
             "Propagation vector from the extra peaks",
         ),
         (Side::Lattice, "Conventional cell", "Conventional cell"),
+        (Side::Trial, "Trial cell", "Reflections of a trial cell"),
         (Side::Groups, "Space groups", "Space and magnetic groups"),
         (Side::Search, "Search for a structure", "Search"),
         (Side::Simulate, "Simulated data", "Simulated data"),
@@ -384,6 +387,7 @@ pub struct App {
     simulate: simulate::Simulate,
     reduction: crystal::Reduction,
     lattice: lattice::Conversion,
+    trial: trial::Trying,
     groups: groups::Browser,
     twins: crystal::Twins,
     calculator: calculate::Calculator,
@@ -485,6 +489,7 @@ impl App {
             simulate: simulate::Simulate::default(),
             reduction: crystal::Reduction::default(),
             lattice: lattice::Conversion::default(),
+            trial: trial::Trying::default(),
             groups: groups::Browser::default(),
             twins: crystal::Twins::default(),
             calculator: calculate::Calculator::default(),
@@ -1710,6 +1715,10 @@ impl App {
             }
             _ => Vec::new(),
         };
+        self.plot.trial = match self.side {
+            Side::Trial if !self.folded => self.trial.row(&view.snapshot, &member.name),
+            _ => None,
+        };
         self.plot.show(ui, shown);
         if let Some(pick) = self.plot.peak.take()
             && let Some(command) = self.peaks.picked(pattern, peaks, pick)
@@ -1770,6 +1779,7 @@ impl App {
             | Side::Index
             | Side::Waves
             | Side::Lattice
+            | Side::Trial
             | Side::Groups
             | Side::Simulate
             | Side::Crystal
@@ -1838,6 +1848,7 @@ impl App {
                     self.lattice.show(ui, &desk, pattern, &mut requests)
                 });
             }
+            Side::Trial => whole(ui, |ui| self.trial.show(ui, &desk, self.plot.pattern)),
             Side::Groups => {
                 let pattern = self.plot.pattern;
                 self.groups.show(ui, &desk, pattern, &mut requests);

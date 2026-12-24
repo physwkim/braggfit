@@ -1018,6 +1018,12 @@ in the old ones by rows. The lattice may have more symmetry than the crystal. An
 project as well, and so has the window: Tools, Conventional cell. From there a Le Bail fit adds a phase in the new cell, without
 atoms; a phase with atoms stays as it is, and the Calculator turns its coordinates.
 
+In the window, Tools, Trial cell moves a cell by hand: a phase's own or one with a space group that you type. There is a slider for each
+constant that the space group leaves free, and the last row under the curves shows where the reflections go. With a list of peaks it
+counts those that have a reflection within half their width and names the others. The project stays as it is until the phase takes the
+cell, or a typed cell becomes a phase for a Le Bail fit. An AI client has `trial_cell`. Satellites and magnetic reflections of the
+trial cell are not shown.
+
 `hrpd groups` lists the space groups, or with `--magnetic` the 1651 magnetic ones, by a part of the symbol (`"n'ma'"`), a number,
 the crystal system, the lattice or the type. `hrpd magnetic-group "Pn'ma'" --point "0.5 0 0"` prints the operations of one, the net
 moment that it allows, and the site and moment at a point; `--axes` and `--origin` bring it from the setting of the BNS tables to

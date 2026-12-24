@@ -28,6 +28,7 @@ mod steps;
 mod strip;
 mod structure;
 mod times;
+mod trial;
 mod window;
 
 #[path = "../../../hrpd-io/tests/support/nxazint.rs"]

@@ -342,7 +342,7 @@ impl Cells {
                 group: None,
                 pattern: Some(found.pattern.clone()),
             };
-            lebail(ui, desk, &mut self.phase, self.chosen, add);
+            lebail(ui, desk, &mut self.phase, &of_cell(self.chosen), add);
         }
         self.rest(ui, desk);
         if let Some((_, cell)) = self.cell(desk) {
@@ -543,11 +543,15 @@ impl Cells {
             group: Some(group.hall.clone()),
             pattern: Some(compared.pattern.clone()),
         };
-        lebail(ui, desk, &mut self.phase, own.cell, add);
+        lebail(ui, desk, &mut self.phase, &of_cell(own.cell), add);
     }
 }
 
-pub(super) fn lebail(ui: &mut Ui, desk: &Desk<'_>, phase: &mut String, cell: usize, add: AddCell) {
+pub(super) fn of_cell(index: usize) -> String {
+    format!("of cell {}", index + 1)
+}
+
+pub(super) fn lebail(ui: &mut Ui, desk: &Desk<'_>, phase: &mut String, of: &str, add: AddCell) {
     ui.horizontal(|ui| {
         caption(ui, desk.colors, "name of the phase");
         let field = ui.add(TextEdit::singleline(phase).desired_width(110.0));
@@ -564,8 +568,7 @@ pub(super) fn lebail(ui: &mut Ui, desk: &Desk<'_>, phase: &mut String, cell: usi
             let action = Action::Stage(commands, Fit::LeBail);
             desk.session.send(action, base, Subject::Window);
         }
-        let text = format!("of cell {}", cell + 1);
-        ui.label(colored(text, desk.colors.muted));
+        ui.label(colored(of, desk.colors.muted));
     });
 }
 

@@ -144,6 +144,12 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
                 "lattice symmetry",
                 "get_conv_cell",
             ],
+            Side::Trial => &[
+                "lattice constants",
+                "sliders",
+                "reflection positions",
+                "hkl gen",
+            ],
             Side::Groups => &[
                 "magnetic space group",
                 "shubnikov",

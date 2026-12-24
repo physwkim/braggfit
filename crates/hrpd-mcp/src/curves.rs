@@ -2,7 +2,9 @@ use hrpd_engine::{
     Component, Experiment, IntensityList, Observed, Outcome, Params, Phase, Reflection, Setup,
     SmallestMagneticSpacing, SmallestSpacing, sigma_of,
 };
-use phasesmith_crystallography::{PreparedReflectionGenerator, ReflectionRange, UnitCell};
+use phasesmith_crystallography::{
+    PreparedReflectionGenerator, ReflectionRange, SpaceGroup, UnitCell,
+};
 use serde::Serialize;
 
 use crate::magnetic;
@@ -400,9 +402,34 @@ pub fn marks(
     if scattering == Scattering::Satellites {
         return Ok(Vec::new());
     }
-    let group = phase.space_group().clone();
-    let [a, b, c, alpha, beta, gamma] = phase.cell();
-    let generator = PreparedReflectionGenerator::new(group, true, MAX_CANDIDATES)
+    let spacings = [shortest, longest];
+    lattice(
+        &places,
+        phase.space_group(),
+        phase.cell(),
+        spacings,
+        [from, to],
+    )
+}
+
+/// The reflections of a cell and a space group alone between `from` and `to`.
+pub(crate) fn generated(
+    places: &Places,
+    group: &SpaceGroup,
+    cell: [f64; 6],
+    range: [f64; 2],
+) -> Result<Vec<Mark>, String> {
+    lattice(places, group, cell, places.spacings(range)?, range)
+}
+
+fn lattice(
+    places: &Places,
+    group: &SpaceGroup,
+    [a, b, c, alpha, beta, gamma]: [f64; 6],
+    [shortest, longest]: [f64; 2],
+    [from, to]: [f64; 2],
+) -> Result<Vec<Mark>, String> {
+    let generator = PreparedReflectionGenerator::new(group.clone(), true, MAX_CANDIDATES)
         .map_err(|error| error.to_string())?;
     let range = ReflectionRange::DSpacing {
         min_angstrom: shortest,
@@ -421,8 +448,13 @@ pub fn marks(
         .map_err(|error| error.to_string())?;
     Ok(reflections
         .iter()
-        .map(|r| place(r.conventional_hkl, Added::Nothing, r.d_spacing_angstrom))
-        .filter(within)
+        .map(|r| Mark {
+            two_theta: places.place(r.d_spacing_angstrom),
+            hkl: r.conventional_hkl,
+            added: Added::Nothing,
+            d: r.d_spacing_angstrom,
+        })
+        .filter(|mark| (from..=to).contains(&mark.two_theta))
         .collect())
 }
 

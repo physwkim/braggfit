@@ -200,6 +200,18 @@ pub fn has_lattice(group: &SpaceGroup, lattice: Lattice) -> bool {
         && near.all(|hkl| !allowed(&hkl) || lattice.allows(hkl))
 }
 
+pub(crate) fn system(own: CrystalSystem) -> System {
+    match own {
+        CrystalSystem::Cubic => System::Cubic,
+        CrystalSystem::Hexagonal => System::Hexagonal,
+        CrystalSystem::Trigonal => System::Trigonal,
+        CrystalSystem::Tetragonal => System::Tetragonal,
+        CrystalSystem::Orthorhombic => System::Orthorhombic,
+        CrystalSystem::Monoclinic => System::Monoclinic,
+        CrystalSystem::Triclinic => System::Triclinic,
+    }
+}
+
 /// Every setting that has the system and the lattice of a cell.
 pub(crate) fn settings(trial: &Trial) -> Result<Vec<SpaceGroupInfo>, String> {
     let [a, b, c, alpha, beta, gamma] = trial.cell;
@@ -213,19 +225,10 @@ pub(crate) fn settings(trial: &Trial) -> Result<Vec<SpaceGroupInfo>, String> {
     };
     let all = space_group_settings_for_cell(cell)
         .map_err(|_| format!("there is no such cell as {:?}", trial.cell))?;
-    let system = |own: CrystalSystem| match own {
-        CrystalSystem::Cubic => System::Cubic,
-        CrystalSystem::Hexagonal => System::Hexagonal,
-        CrystalSystem::Trigonal if trial.system == System::Hexagonal => System::Hexagonal,
-        CrystalSystem::Trigonal => System::Trigonal,
-        CrystalSystem::Tetragonal => System::Tetragonal,
-        CrystalSystem::Orthorhombic => System::Orthorhombic,
-        CrystalSystem::Monoclinic => System::Monoclinic,
-        CrystalSystem::Triclinic => System::Triclinic,
-    };
     let fits = |own: &SpaceGroupInfo| {
-        system(own.space_group.crystal_system()) == trial.system
-            && has_lattice(&own.space_group, trial.lattice)
+        let own_system = system(own.space_group.crystal_system());
+        let trigonal = [own_system, trial.system] == [System::Trigonal, System::Hexagonal];
+        (own_system == trial.system || trigonal) && has_lattice(&own.space_group, trial.lattice)
     };
     Ok(all.into_iter().filter(fits).collect())
 }

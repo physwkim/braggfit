@@ -16,7 +16,7 @@ use hrpd_project::index::{Conventional, Lattice};
 use super::Request;
 use super::crystal::{Answer, field};
 use super::desk::{Desk, caption, colored, name};
-use super::index::lebail;
+use super::index::{lebail, of_cell};
 use crate::cells::{number, parse_optional};
 
 const OF: &str = "the lattice";
@@ -182,7 +182,7 @@ impl Conversion {
                 group: None,
                 pattern: member,
             };
-            lebail(ui, desk, &mut self.phase_name, self.chosen, add);
+            lebail(ui, desk, &mut self.phase_name, &of_cell(self.chosen), add);
         }
         ui.separator();
         details(ui, desk, self.chosen, own);

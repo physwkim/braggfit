@@ -357,6 +357,7 @@ fn the_tools_are_those_of_the_design() {
             "set_parameters",
             "structure",
             "take_solution",
+            "trial_cell",
             "twin_laws",
             "undo",
             "valence_map",
@@ -5636,6 +5637,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         "reflections",
         "representations",
         "structure",
+        "trial_cell",
         "twin_laws",
         "valence_map",
         "view_state",
@@ -6194,6 +6196,42 @@ fn the_conventional_cell_is_of_a_cell_or_of_the_present_phase() {
         let refused = ask(asked).unwrap_err();
         assert!(refused.contains(why), "{refused}");
     }
+}
+
+#[test]
+fn a_cell_is_tried_without_a_change_to_the_project() {
+    let shared = project(3_000, 20);
+    let start = shared.snapshot();
+    let phase = start.experiment.patterns[0].setup.phases[0].name.clone();
+    let place = Place::new("trial-cell", Some(shared.clone()));
+    let client = place.client();
+    let ask = |own: Value| client.call("trial_cell", own);
+    let same = ask(json!({ "phase": phase })).unwrap();
+    let free = same["free"].as_array().unwrap();
+    let typed = json!({ "space_group": "F m -3 m", "constants": { "a": 5.64 }, "most": 1 });
+    let typed = ask(typed).unwrap();
+    assert_eq!(typed["cell"], json!([5.64, 5.64, 5.64, 90.0, 90.0, 90.0]));
+    let first = &typed["reflections"];
+    assert_eq!(first.as_array().unwrap().len(), 1);
+    assert!(typed["found"].as_u64().unwrap() > 1);
+    assert!(free.contains(&json!("a")));
+    for (asked, why) in [
+        (json!({}), "either phase or space_group"),
+        (json!({ "phase": "nothing" }), "no phase nothing"),
+        (json!({ "space_group": "F m -3 m" }), "give the constant a"),
+        (
+            json!({ "space_group": "F m -3 m", "constants": { "b": 5.0 } }),
+            "b is not free",
+        ),
+        (
+            json!({ "space_group": "F m -3 m", "constants": { "a": -5.0 } }),
+            "above 0",
+        ),
+    ] {
+        let refused = ask(asked).unwrap_err();
+        assert!(refused.contains(why), "{refused}");
+    }
+    assert_eq!(shared.snapshot().revision, start.revision);
 }
 
 #[test]
