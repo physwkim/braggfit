@@ -401,6 +401,8 @@ fn one() -> f64 {
 
 /// What a pattern does not share.
 struct Own<'a> {
+    /// `None` for a single pattern.
+    name: Option<&'a str>,
     data: &'a Data,
     instrument: &'a Instrument,
     specimen: Option<&'a Specimen>,
@@ -1071,6 +1073,8 @@ impl Default for Model {
 struct PhaseFile {
     name: String,
     cif: PathBuf,
+    /// Names of the `[[pattern]]` that have it, where not all do.
+    patterns: Option<Vec<String>>,
     /// For X-rays.
     anomalous: Option<AnomalousEntry>,
     /// For X-rays, by atom: `{ O1 = { gaussians = { terms = [[a, b], …], constant = c } } }`, or
@@ -1749,15 +1753,17 @@ impl Input {
         let xray = instrument.radiation != RadiationEntry::Neutron;
         let listed = own.data.intensities.as_ref();
         let listed = listed.and_then(|list| list.phase.as_ref());
-        let seen = |phase: &Phase| {
+        let seen = |entry: &PhaseFile, phase: &Phase| {
             let magnetic = phase.magnetic.as_ref();
-            listed.is_none_or(|name| phase.name == *name)
+            let patterns = entry.patterns.as_ref();
+            patterns.is_none_or(|all| all.iter().any(|one| Some(one.as_str()) == own.name))
+                && listed.is_none_or(|name| phase.name == *name)
                 && (!xray
                     || self.has_waves_alone(phase)
                     || magnetic.is_none_or(|magnetic| magnetic.nuclear))
         };
         let (entries, mut phases): (Vec<_>, Vec<_>) = (self.phases.iter().zip(phases.to_vec()))
-            .filter(|(_, phase)| seen(phase))
+            .filter(|(entry, phase)| seen(entry, phase))
             .unzip();
         if let Some(specimen) = own.specimen {
             terms.splice(0..0, specimen.terms(instrument.radius_mm, &phases)?);
@@ -2065,6 +2071,7 @@ impl Input {
             };
             self.used_somewhere(&[instrument], &phases)?;
             let own = Own {
+                name: None,
                 data,
                 instrument,
                 specimen: self.specimen.as_ref(),
@@ -2091,6 +2098,7 @@ impl Input {
         self.used_somewhere(&instruments, &phases)?;
         let members = self.patterns.iter().map(|pattern| {
             let own = Own {
+                name: Some(&pattern.name),
                 data: &pattern.data,
                 instrument: &pattern.instrument,
                 specimen: pattern.specimen.as_ref(),
@@ -2149,6 +2157,18 @@ impl Input {
                 continue;
             };
             return Err(format!("{}: {field} is for {meant}", phase.name).into());
+        }
+        for phase in &self.phases {
+            let Some(patterns) = &phase.patterns else {
+                continue;
+            };
+            let is_none = |name: &&String| self.patterns.iter().all(|own| own.name != **name);
+            let wrong = match patterns.iter().find(is_none) {
+                Some(name) => format!("there is no [[pattern]] {name}"),
+                None if patterns.is_empty() => "it names none".into(),
+                None => continue,
+            };
+            return Err(format!("{}: patterns: {wrong}", phase.name).into());
         }
         for phase in &self.phases {
             let is_one = |line| {
@@ -3508,6 +3528,28 @@ mod tests {
         );
         let told = given("0.0").unwrap_err().to_string();
         assert!(told.contains("a smallest d of 0 Å"), "{told}");
+    }
+
+    #[test]
+    fn a_phase_can_be_in_only_some_of_the_patterns() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let given = |patterns: &str| {
+            let phase = TWO[TWO.find("[[phase]]").unwrap()..].replacen("\"g\"", "\"extra\"", 1);
+            let phase = phase.split_inclusive('\n').take(3).collect::<String>();
+            let text = format!("{TWO}\n{phase}\npatterns = {patterns}\nlebail = true\n");
+            let project = toml::from_str::<Input>(&text)?.project(&directory)?;
+            let snapshot = project.snapshot();
+            let names = snapshot.experiment.patterns.iter().map(|member| {
+                let phases = member.setup.phases.iter();
+                phases.map(|own| own.name.clone()).collect::<Vec<_>>()
+            });
+            Ok::<_, Error>(names.collect::<Vec<_>>())
+        };
+        assert_eq!(given("[\"n\"]").unwrap(), [vec!["g"], vec!["g", "extra"]]);
+        for (entry, words) in [("[\"m\"]", "no [[pattern]] m"), ("[]", "names none")] {
+            let told = given(entry).unwrap_err().to_string();
+            assert!(told.contains(words), "{told}");
+        }
     }
 
     #[test]

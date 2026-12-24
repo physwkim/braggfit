@@ -806,7 +806,8 @@ radiation = "neutron"              # constant wavelength; X-rays without this li
 
 They share the structure and cell of every `[[phase]]`; instrument, zero, background, terms and scales belong to
 each pattern, as `n/zero` and `n/PbSO4/scale`. An entry `"n/PbSO4/a"` in `[parameters]` gives the pattern its own
-value, which can be free, fixed or tied to the shared one: `{ tie = "0.999 * {PbSO4/a}" }`. The esds of unequally
+value, which can be free, fixed or tied to the shared one: `{ tie = "0.999 * {PbSO4/a}" }`. `patterns = ["n"]` under a
+`[[phase]]` leaves it out of the others, as for a phase that only one temperature or one sample has. The esds of unequally
 weighted patterns stay those of the data. Neutron scattering lengths come from
 [periodictable](THIRD-PARTY-NOTICES.md); `lengths = { Li1 = -2.22 }` under `[[phase]]` sets them by atom (fm), and
 `Gd1 = [6.5, -13.82]` gives an absorber its imaginary part too, with either sign, for one wavelength. Nuclei with
