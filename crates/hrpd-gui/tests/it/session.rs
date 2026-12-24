@@ -3,11 +3,13 @@
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 use hrpd_engine::{Experiment, Parameter, State, Term};
 use hrpd_gui::session::{Action, Answer, Session, Source, Subject};
 use hrpd_mcp::Opened;
+use hrpd_mcp::structure::{Sight, Structure};
 use hrpd_project::{Author, Command, End, Method, Project};
 use serde_json::json;
 
@@ -314,4 +316,31 @@ fn closing_ends_a_running_fit() {
     if let Some(End::Failed(reason)) = &status.end {
         panic!("{reason}");
     }
+}
+
+#[test]
+fn nothing_holds_the_graphics_card_once_the_session_is_closed() {
+    let card = Arc::new(());
+    let held = Arc::downgrade(&card);
+    let (drawing, begun) = channel();
+    let painter = move |_: &Structure, _: Sight| {
+        let _card = &card;
+        drawing.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        Ok(Vec::new())
+    };
+    let (home, reader) = (folder("card"), Arc::new(hrpd_cli::read));
+    let session = Session::start(home, reader, Some(Arc::new(painter)), || {}).unwrap();
+    let path = folder("card-project").join("project.json");
+    save(&project(300), &path);
+    open(&session, &path);
+    let base = session.view().snapshot.revision;
+    act(&session, Action::Serve(0), base).result.unwrap();
+    let client = Client::new(session.place().server.as_ref().unwrap());
+    // Its answer may be cut off by the close.
+    let asked = std::thread::spawn(move || client.call("structure", json!({})));
+    begun.recv_timeout(Duration::from_secs(60)).unwrap();
+    drop(session);
+    assert_eq!(held.strong_count(), 0);
+    let _ = asked.join();
 }
