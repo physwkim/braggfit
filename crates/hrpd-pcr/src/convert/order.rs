@@ -5,6 +5,9 @@
 //! another orthorhombic setting those of the Hall symbol. Operators that differ by the inversion
 //! at the origin count once; without it the proper ones come first. Found from the program's own
 //! listings, and checked against its patterns.
+//!
+//! With the inversion elsewhere than at the origin all operators count: the proper ones from the
+//! generators of the Hall symbol, then each times the inversion.
 
 use hrpd_magnetic::Operation;
 
@@ -46,26 +49,44 @@ pub fn product(a: &Rotation, b: &Rotation) -> Rotation {
     std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
 }
 
+fn rotations(text: &str) -> Option<Vec<Rotation>> {
+    (text.split(';'))
+        .map(|xyz| Some(Operation::parse(xyz).ok()?.rotation))
+        .collect()
+}
+
+/// All rotations of a group with the inversion, but not at the origin. Such groups are
+/// orthorhombic, tetragonal or cubic.
+pub fn numbered_about_a_centre_elsewhere(own: &[Rotation]) -> Option<Vec<Rotation>> {
+    let proper: Vec<Rotation> = (own.iter().filter(|r| determinant(r) == 1).copied()).collect();
+    let generators = match proper.len() {
+        4 if proper.contains(&rotations("-y,x,z")?[0]) => "-y,x,z",
+        4 => "-x,-y,z; x,-y,-z",
+        8 => "-y,x,z; x,-y,-z",
+        12 => "-x,-y,z; x,-y,-z; z,x,y",
+        24 => "-y,x,z; x,-y,-z; z,x,y",
+        _ => return None,
+    };
+    let mut found = closed(rotations(generators)?, &proper, false)?;
+    let turned: Vec<Rotation> = found.iter().map(|r| r.map(|row| row.map(|v| -v))).collect();
+    found.extend(turned);
+    Some(found)
+}
+
 /// The rotations in their order, those with the inversion left out if the group has it at the
 /// origin. `None` where the order is not known.
 pub fn numbered(symbol: &str, own: &[Rotation], is_centric: bool) -> Option<Vec<Rotation>> {
     let count = own.len() / if is_centric { 2 } else { 1 };
-    let is_known = |r: &Rotation, found: &[Rotation]| {
-        found.contains(r) || is_centric && found.contains(&r.map(|row| row.map(|v| -v)))
-    };
     let generators: Vec<Rotation> = if count <= 2 {
-        let proper = |r: &&Rotation| !is_known(r, &[UNIT]) && (!is_centric || determinant(r) == 1);
+        let proper = |r: &&Rotation| {
+            !is_known(r, &[UNIT], is_centric) && (!is_centric || determinant(r) == 1)
+        };
         own.iter().filter(proper).copied().collect()
     } else {
         let name = symbol.replace([' ', '_'], "").to_lowercase();
         let lattice = name.chars().next()?.to_ascii_uppercase();
         let is_orthorhombic =
             (own.iter()).all(|r| (0..3).all(|i| (0..3).all(|j| (r[i][j] != 0) == (i == j))));
-        let rotations = |text: &str| -> Option<Vec<Rotation>> {
-            (text.split(';'))
-                .map(|xyz| Some(Operation::parse(xyz).ok()?.rotation))
-                .collect()
-        };
         match family(lattice, &name[lattice.len_utf8()..]) {
             Some(info) => rotations(tabulated(info.number))?,
             None if is_orthorhombic => {
@@ -79,6 +100,16 @@ pub fn numbered(symbol: &str, own: &[Rotation], is_centric: bool) -> Option<Vec<
             None => return None,
         }
     };
+    closed(generators, own, is_centric)
+}
+
+fn is_known(r: &Rotation, found: &[Rotation], is_centric: bool) -> bool {
+    found.contains(r) || is_centric && found.contains(&r.map(|row| row.map(|v| -v)))
+}
+
+/// The unit, the generators, and their products as they come up.
+fn closed(generators: Vec<Rotation>, own: &[Rotation], is_centric: bool) -> Option<Vec<Rotation>> {
+    let count = own.len() / if is_centric { 2 } else { 1 };
     if generators.iter().any(|r| !own.contains(r)) {
         return None;
     }
@@ -89,7 +120,7 @@ pub fn numbered(symbol: &str, own: &[Rotation], is_centric: bool) -> Option<Vec<
         for i in 1..before {
             for j in 1..before {
                 let next = product(&found[i], &found[j]);
-                if !is_known(&next, &found) {
+                if !is_known(&next, &found, is_centric) {
                     found.push(next);
                 }
             }

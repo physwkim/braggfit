@@ -12,7 +12,7 @@ use phasesmith_crystallography::{SpaceGroup, SymmetryOperation};
 use super::cone::cones;
 use super::density;
 use super::links::{Links, Unit};
-use super::order::{numbered, product};
+use super::order::{numbered, numbered_about_a_centre_elsewhere, product};
 use super::symmetry::shub;
 use super::{Log, Member, Setting, species, table};
 use crate::model::{Atom, Form, Moment, MomentSymmetry, Param, Phase};
@@ -370,18 +370,21 @@ fn of_group(phase: &Phase, group: &SpaceGroup) -> Result<Vec<Move>, Issue> {
         let is_at_origin = |o: &SymmetryOperation| {
             o.rotation() == TURN && translation(o).iter().all(|t| is_whole(*t, 1.0e-9))
         };
-        if is_centric && !group.operations().iter().any(is_at_origin) {
-            return Err(refuse("a centre of symmetry away from the origin".into()));
-        }
+        let is_elsewhere = is_centric && !group.operations().iter().any(is_at_origin);
         let rotations: Vec<Rotation> = own.iter().map(|(r, _)| *r).collect();
-        order = numbered(&phase.space_group.item, &rotations, is_centric).ok_or_else(|| {
+        let known = if is_elsewhere {
+            numbered_about_a_centre_elsewhere(&rotations)
+        } else {
+            numbered(&phase.space_group.item, &rotations, is_centric)
+        };
+        order = known.ok_or_else(|| {
             refuse(
                 "the order the program gives the operators of this symbol is not known; write \
                  the operators with SYMM and MSYM"
                     .into(),
             )
         })?;
-        let expected = order.len() + usize::from(is_centric);
+        let expected = order.len() + usize::from(is_centric && !is_elsewhere);
         if signs.len() < expected {
             return Err(refuse(format!("{} signs for {expected}", signs.len())));
         }
@@ -1448,7 +1451,7 @@ pub fn magnetic(
             if !is_real {
                 let reason = format!(
                     "{label}: the Fourier components of k and −k are not conjugate, or −k is \
-                     missing; no real moment has them"
+                     missing, which Nvk -1 adds; no real moment has them"
                 );
                 log.fatal(line, "propagation vector", reason);
             }

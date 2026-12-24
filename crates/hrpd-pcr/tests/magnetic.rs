@@ -1232,6 +1232,23 @@ fn signs_of_time_reversal() {
             ),
         ],
     );
+    // With the inversion away from the origin every operator has a sign.
+    check(
+        "P n n n:1",
+        "1 1 -1 -1 -1 -1 1 1",
+        "7.400000",
+        square,
+        &[
+            same_moment(),
+            diagonal("-x,-y,z", [-1.0, -1.0, 1.0], 0.0),
+            diagonal("x,-y,-z", [-1.0, 1.0, 1.0], 0.0),
+            diagonal("-x,y,-z", [1.0, -1.0, 1.0], 0.0),
+            diagonal("-x+1/2,-y+1/2,-z+1/2", [-1.0; 3], 0.0),
+            diagonal("x+1/2,y+1/2,-z+1/2", [1.0, 1.0, -1.0], 0.0),
+            diagonal("-x+1/2,y+1/2,z+1/2", [1.0, -1.0, -1.0], 0.0),
+            diagonal("x+1/2,-y+1/2,z+1/2", [-1.0, 1.0, -1.0], 0.0),
+        ],
+    );
     // Without the inversion the turns come before the rest.
     check(
         "P -6",
