@@ -214,8 +214,8 @@ struct PhaseModel {
     listed: Vec<Option<f64>>,
     /// Reflections inside the data that `fixed` does not have.
     lacking: Vec<[i32; 3]>,
-    /// Without an intensity of their own, since their reference line is outside the data, which a
-    /// line of theirs reaches all the same.
+    /// Without an intensity of their own, since too little of their reference line is inside the
+    /// data, which a line of theirs reaches all the same.
     beside: Vec<[f64; 3]>,
     lattice: Lattice,
     lattice_names: Vec<String>,
@@ -389,6 +389,9 @@ pub(crate) struct Model<'a> {
     observed: Vec<Vec<integrated::Part>>,
     /// (sin θ/λ)² (Å⁻²) at the end of the data of a bank.
     farthest: f64,
+    /// The intensities of extracted phases are known, so that every reflection near the data takes
+    /// part, whichever of them the fit had.
+    known: bool,
     /// First and last Bragg angle of the data, where the reflections were chosen.
     ends: [f64; 2],
 }
@@ -1387,6 +1390,7 @@ impl<'a> Model<'a> {
             layers: Vec::new(),
             observed: Vec::new(),
             farthest: 0.0,
+            known: false,
             ends: data_ends(setup),
         })
     }
@@ -2042,6 +2046,12 @@ impl<'a> Model<'a> {
         self.with_tails_to(TAIL, params)
     }
 
+    /// The same to calculate with intensities that were extracted before.
+    pub fn with_known_reflections(mut self, params: &Params) -> Result<Self, EngineError> {
+        self.known = true;
+        self.with_reflections(params)
+    }
+
     /// `limit` is what [`TAIL`] is.
     fn with_tails_to(mut self, limit: f64, params: &Params) -> Result<Self, EngineError> {
         self.check_conditions(params)?;
@@ -2114,12 +2124,17 @@ impl<'a> Model<'a> {
         for (p, keep) in keep.iter_mut().enumerate() {
             let phase = &self.phases[p];
             if phase.extracted {
-                let inside = self.inside(p, params)?;
-                let beside = self.reaching(p, params)?.into_iter().zip(&inside);
-                let beside = beside.filter(|((_, reaches), inside)| *reaches && !**inside);
+                let distances = self.widths_beside(p, params)?;
+                // Of a Gaussian this far outside the data has 1 % of its area.
+                let determined = distances.iter().map(|[reference, _]| *reference <= 1.0);
+                let determined: Vec<bool> = determined.collect();
+                let indices = self.indices(p, params)?.into_iter();
+                let beside = indices.zip(distances).zip(&determined);
+                let beside = beside.filter(|((_, [_, any]), kept)| *any <= 2.0 && !**kept);
                 let beside = beside.map(|((hkl, _), _)| hkl).collect();
                 let apart = self.apart(p, params)?;
-                *keep = inside.into_iter().zip(apart).map(|(a, b)| a && b).collect();
+                let taken = determined.into_iter().map(|own| own || self.known);
+                *keep = taken.zip(apart).map(|(a, b)| a && b).collect();
                 self.phases[p].beside = beside;
                 continue;
             }
@@ -2230,23 +2245,29 @@ impl<'a> Model<'a> {
         Ok(d.iter().enumerate().map(observed).collect())
     }
 
-    /// Every reflection, and whether one of its lines comes within its width of the data.
-    fn reaching(&self, p: usize, params: &Params) -> Result<Vec<([f64; 3], bool)>, EngineError> {
+    /// By reflection, how many of its widths the reference line and the nearest of all lines lie
+    /// outside the data.
+    fn widths_beside(&self, p: usize, params: &Params) -> Result<Vec<[f64; 2]>, EngineError> {
         let x = &self.setup.data.two_theta;
+        let (start, last) = (x[0], x[x.len() - 1]);
         let values = self.values(params)?;
         let indices = self.indices(p, params)?;
         let (d, _) = spacing(&self.phases[p], &self.lattice_values(p, params)?, &indices)?;
         let cell = self.cell(p, params)?;
-        let mut all: Vec<_> = indices.into_iter().map(|hkl| (hkl, false)).collect();
+        let mut all = vec![[f64::INFINITY; 2]; d.len()];
         for (l, &line) in self.lines(params)?.iter().enumerate() {
-            for (r, (hkl, reaches)) in all.iter_mut().enumerate() {
+            for (r, distances) in all.iter_mut().enumerate() {
                 let placed = self
-                    .ray(p, (*hkl, self.kind(p, r)), cell, (l, line), d[r])
+                    .ray(p, (indices[r], self.kind(p, r)), cell, (l, line), d[r])
                     .and_then(|ray| self.place(ray, &values));
                 let arc = placed.map(|placed| self.arc(placed, &values)).transpose()?;
                 if let Some(arc) = arc.flatten() {
-                    let width = arc.wide();
-                    *reaches |= arc.low() - width <= x[x.len() - 1] && x[0] <= arc.high() + width;
+                    let outside = (arc.position - last).max(start - arc.position).max(0.0);
+                    let widths = outside / arc.wide();
+                    if l == 0 {
+                        distances[0] = widths;
+                    }
+                    distances[1] = distances[1].min(widths);
                 }
             }
         }
@@ -3890,7 +3911,7 @@ impl<'a> Model<'a> {
                 ),
                 (
                     &phase.beside,
-                    "they reach into the data, but their lines of the first wavelength are outside",
+                    "they reach into the data, but their lines of the first wavelength are more than a width outside",
                 ),
             ] {
                 if !hkl.is_empty() {

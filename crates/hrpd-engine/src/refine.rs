@@ -130,7 +130,7 @@ fn calculated(
     params: &Params,
     extracted: &[Extracted],
 ) -> Result<Calculation, EngineError> {
-    let model = Model::new(setup)?.with_reflections(params)?;
+    let model = Model::new(setup)?.with_known_reflections(params)?;
     let areas = model.areas(extracted, params)?;
     let result = model.filtered(model.evaluate(params, &Intensities::Extracted(&areas), &[])?);
     let mut warnings = model.structure_warnings();

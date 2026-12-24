@@ -277,6 +277,46 @@ fn a_reflection_held_at_zero_has_the_esd_it_would_have_alone() {
 }
 
 #[test]
+fn a_reflection_centred_just_outside_the_data_takes_part() {
+    let (whole, truth) = made(Radiation::XRay { polarization: 0.5 });
+    let params = &truth;
+    let all = extracted(&whole, params);
+    let is = |one: &&Extracted| one.hkl.iter().map(|h| h * h).sum::<f64>() == 5.0;
+    let own = all.iter().find(is).unwrap();
+    let named = own.hkl.map(|h| h.to_string()).join(" ");
+    // By how many widths the data end before the centre, at their last and at their first point.
+    for (widths, takes_part) in [(0.3, true), (1.3, false)] {
+        for last in [true, false] {
+            let mut setup = whole.clone();
+            let data = Arc::make_mut(&mut setup.data);
+            let kept = |x: f64| match last {
+                true => x <= own.position - widths * own.width,
+                false => x >= own.position + widths * own.width,
+            };
+            let keep: Vec<bool> = data.two_theta.iter().map(|x| kept(*x)).collect();
+            let cut = |values: &mut Vec<f64>| {
+                let mut keep = keep.iter();
+                values.retain(|_| *keep.next().unwrap());
+            };
+            cut(&mut data.two_theta);
+            cut(&mut data.intensity);
+            cut(data.sigma.as_mut().unwrap());
+            let outcome = lebail(&setup, params, &Control::default()).unwrap();
+            let pattern = &outcome.patterns[0];
+            let found = pattern.extracted.iter().find(is);
+            assert_eq!(found.is_some(), takes_part, "{widths} {last}");
+            let warned = (outcome.warnings.iter())
+                .any(|text| text.contains("reach into the data") && text.ends_with(&named));
+            assert_eq!(warned, !takes_part, "{:?}", outcome.warnings);
+            if let Some(found) = found {
+                let ratio = found.area / own.area;
+                assert!((ratio - 1.0).abs() < 0.05, "{last}: {ratio}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_rietveld_refinement_has_no_list() {
     let (setup, mut truth) = made(Radiation::Neutron);
     truth.get_mut("g/a").unwrap().state = State::Free {

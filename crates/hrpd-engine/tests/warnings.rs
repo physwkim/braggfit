@@ -175,9 +175,10 @@ fn a_reflection_beside_the_data_is_told_where_it_gets_no_intensity() {
             .warnings
     };
     let told = |warnings: &[String]| {
-        (warnings.iter()).any(|w| w.contains("they reach into the data") && w.ends_with(": 0 0 1"))
+        (warnings.iter()).any(|w| w.contains("they reach into the data") && w.contains(": 0 0 1"))
     };
-    assert!(told(&outcome(2.05)));
+    assert!(told(&outcome(2.3)));
+    assert!(!told(&outcome(2.05)));
     assert!(!told(&outcome(1.95)));
-    assert!(!told(&outcome(2.3)));
+    assert!(!told(&outcome(2.7)));
 }
