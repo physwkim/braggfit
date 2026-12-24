@@ -701,3 +701,18 @@ fn a_general_strain_without_a_model_is_refused_over_times() {
         assert!(unread(&text).contains("strain parameters"));
     }
 }
+
+#[test]
+fn directions_of_orientation_stand_before_the_absorption() {
+    let kind = "  -1   9   0   0   0   1   0   0   0   0   1";
+    let text = with(BANKS, kind, "  -1   9   0   0   0   2   0   0   0   0   1");
+    let poles = "   1\n 0 0 1 0.6 0.0 1.0 0.0\n";
+    let text = with(
+        &text,
+        FIRST_ABSORPTION,
+        &format!("{poles}{FIRST_ABSORPTION}"),
+    );
+    let pcr = read(&text);
+    let own = pcr.phases[0].contributions[0].as_ref().unwrap();
+    assert_eq!(own.poles.as_ref().unwrap().parts.len(), 1);
+}

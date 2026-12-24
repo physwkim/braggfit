@@ -693,7 +693,6 @@ fn contribution(f: &mut Formatter, c: &Contribution) -> fmt::Result {
         if c.thermal {
             coded(f, &own[21..])?;
         }
-        line(f, pairs(&own[19..21]))?;
     } else {
         coded_with(f, &sample, c.strain_model.item)?;
         coded_with(f, &c.widths.values(), c.size_model.item)?;
@@ -716,6 +715,9 @@ fn contribution(f: &mut Formatter, c: &Contribution) -> fmt::Result {
             let own = [pole.item.coefficient, pole.item.fraction];
             line(f, pole.item.direction.into_iter().chain(pairs(&own)))?;
         }
+    }
+    if let Some(flight) = &c.flight {
+        line(f, pairs(&flight.values()[19..21]))?;
     }
     if !c.second.is_empty() {
         coded(f, &c.second)?;
