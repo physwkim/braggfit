@@ -4382,6 +4382,13 @@ fn a_new_project_is_what_an_input_of_the_same_content_is() {
     let made = client.call("list_snapshots", json!({})).unwrap();
     assert_eq!(refined(&json!({ "revision": made["current"] })), by_input);
 
+    // What only the intensities determine is ticked by now, and a Le Bail fit goes all the same.
+    let base = client.call("list_snapshots", json!({})).unwrap()["current"].clone();
+    let asked = json!({ "base_revision": base, "method": "le_bail" });
+    let job = client.call("refine", asked).unwrap()["job"].clone();
+    let status = client.until(job.as_u64().unwrap(), |status| status["state"] != "running");
+    assert_eq!(status["state"], "converged", "{status}");
+
     // No file holds it, so it is not given up in silence either.
     let base = client.call("list_snapshots", json!({})).unwrap()["current"].clone();
     let mut again = json!({
