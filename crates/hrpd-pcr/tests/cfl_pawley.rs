@@ -371,3 +371,66 @@ fn what_has_no_counterpart_is_listed() {
     let made = rewritten(&ordered(FILE, tied, "")).unwrap();
     assert_eq!(made.unsupported.len(), 1);
 }
+
+/// `FILE` in an orthorhombic cell with satellites along c.
+fn modulated(more: &str) -> String {
+    let text = with(FILE, "5.6 5.6 5.6 90 90 90", "5.0 5.5 6.0 90 90 90");
+    let operators = "  GENR -x,-y,-z,-t,1\n  GENLIST -x,-y,z,t,1;-x,y,-z,-t,1\n";
+    let wave = "  NKVECT 1 1\n  KVECT 0.0 0.0 0.31\n  Q_COEFF 1\n  NHARM 1\n";
+    let phase = format!("{more}{operators}{wave}");
+    with(&text, "  Spgr F m -3 m\n", &phase)
+}
+
+#[test]
+fn satellites_of_a_superspace_group_are_extracted_with_the_main_reflections() {
+    let file = ordered(&modulated(""), "", "VARY KVECT\nLIMITS KZ 0.3 0.32");
+    let project = Project::of(&file);
+    project.is("Salt/kz", 0.31);
+    assert!(project.is_free("Salt/kz") && project.0["parameters"].get("Salt/kx").is_none());
+    let magnetic = &project.phase()["magnetic"];
+    assert_eq!(magnetic["nuclear"].as_bool(), Some(true));
+
+    let none = Project::of(&modulated("  SATELLITES 0\n"));
+    assert!(none.phase().get("magnetic").is_none());
+
+    let half = modulated("  GENR x+1/2,y+1/2,z,t+1/2,1\n");
+    let project = Project::of(&ordered(&half, "", "VARY KZ"));
+    let wave = &project.phase()["magnetic"]["waves"][0];
+    let nodes = [0, 1].map(|i| wave[i].as_float().unwrap());
+    assert_eq!((nodes[0] + nodes[1]).abs(), 1.0);
+}
+
+#[test]
+fn known_satellites_have_their_order_in_the_file() {
+    let file = modulated("  Pawley_Only Satellites\n  Fixed_Intensities known.hkl\n");
+    let beside = |_: &str| Some("1 0 2 -1 7.5\n0 0 2 0 3.0\n".to_owned());
+    let made = rewrite_pawley(&file, &beside).unwrap();
+    let own = &made.extraction[&1];
+    assert_eq!(own.only, Some(hrpd_engine::Part::Satellites));
+    assert_eq!((own.held[0].hkl, own.held[0].area), ([1.0, 0.0, 1.69], 7.5));
+    assert_eq!(own.held[1].hkl, [0.0, 0.0, 2.0]);
+}
+
+#[test]
+fn a_wave_that_cannot_be_converted_is_refused() {
+    let text = modulated("");
+    for (old, new, word) in [
+        ("Q_COEFF 1", "Q_COEFF 2", "beyond the first order"),
+        (
+            "Q_COEFF 1",
+            "Q_COEFF 1\n  SATELLITES 2",
+            "beyond the first order",
+        ),
+        ("KVECT 0.0 0.0 0.31", "KVECT 0.1 0.0 0.31", "another wave"),
+        ("  NKVECT 1 1\n", "", "with one wave"),
+        ("  NKVECT 1 1\n", "  NKVECT 2 1\n", "with one wave"),
+        ("-x,-y,-z,-t,1", "-x,-y,-z,1", "without t"),
+    ] {
+        let told = rewritten(&with(&text, old, new)).unwrap_err();
+        assert!(told.contains(word), "{told}");
+    }
+    let told = rewritten(&ordered(&text, "", "VARY KX2")).unwrap_err();
+    assert!(told.contains("one wave"), "{told}");
+    let told = rewritten(&ordered(FILE, "", "VARY KZ")).unwrap_err();
+    assert!(told.contains("no such parameter"), "{told}");
+}

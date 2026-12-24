@@ -61,6 +61,7 @@ pub(crate) use rigid::{
 use specimen::Specimen;
 use spline::{Corners, Spline};
 use superspace::{Site, superspace};
+pub(crate) use superspace::{average, members, standard};
 pub(crate) use symmetry::written;
 use symmetry::{centred_triclinic, closure, own_group};
 
