@@ -1,7 +1,7 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use hrpd_engine::Phase;
+use hrpd_engine::{Phase, identity_first};
 use phasesmith_crystallography::{Rational, SymmetryOperation};
 
 use hrpd_project::numbers::rounded;
@@ -88,8 +88,8 @@ fn block(
         let _ = writeln!(text, "_space_group_name_H-M_alt {}", quoted(symbol));
     }
     text += "loop_\n_space_group_symop_operation_xyz\n";
-    for operation in phase.space_group().operations() {
-        let _ = writeln!(text, "'{}'", operation_text(*operation));
+    for operation in identity_first(phase.space_group()) {
+        let _ = writeln!(text, "'{}'", operation_text(operation));
     }
     let sites = phase.sites();
     if !sites.is_empty() {
@@ -200,6 +200,21 @@ mod tests {
             _ => None,
         };
         write(&phase, esd).unwrap()
+    }
+
+    #[test]
+    fn the_identity_is_the_first_of_the_operations() {
+        for group in ["F m -3 m", "P 21 21 21", "R -3 m", "I a -3"] {
+            let angle = if group.starts_with('R') { 120 } else { 90 };
+            let cell = format!(
+                "_cell_length_c 4.1569459705\n_cell_angle_alpha 90\n_cell_angle_beta 90\n\
+                 _cell_angle_gamma {angle}"
+            );
+            let text = written(group, &cell, "0 0 0");
+            let (_, list) = text.split_once("_operation_xyz\n").unwrap();
+            assert!(list.starts_with("'x,y,z'\n"), "{group}: {text}");
+            assert_eq!(list.matches("'x,y,z'\n").count(), 1, "{group}");
+        }
     }
 
     #[test]

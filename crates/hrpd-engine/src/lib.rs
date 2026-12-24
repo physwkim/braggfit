@@ -129,7 +129,7 @@ pub use strain::{
     CorrelatedStrain, DirectedPart, DirectedStrain, Strain, StrainComponent, StrainLaw,
 };
 pub use symmetry::{
-    centring, centring_vectors, inversion, inversion_centre, laue_class, operation,
+    centring, centring_vectors, identity_first, inversion, inversion_centre, laue_class, operation,
     parse_operation, space_group,
 };
 pub use terms::{
