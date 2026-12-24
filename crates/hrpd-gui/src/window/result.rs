@@ -175,7 +175,8 @@ fn phases(ui: &mut Ui, desk: &Desk<'_>, pattern: &PatternResult, several: bool) 
         ("intensity %", |own| own.share_percent),
     ];
     let grid = Grid::new(("phases", &pattern.name)).striped(true);
-    grid.spacing([18.0, 4.0]).show(ui, |ui| {
+    let grid = grid.spacing([18.0, 4.0]);
+    wide(ui, ("wide phases", &pattern.name), grid, |ui| {
         ui.label(colored("Phase", desk.colors.muted));
         ui.label(colored("Bragg R %", desk.colors.muted))
             .on_hover_text(words::BRAGG_R.text(desk.language));
@@ -237,30 +238,34 @@ fn values(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged) {
         ui.label(colored(text, desk.colors.muted))
             .on_hover_text(desk.notation.widths());
     }
-    Grid::new("values")
-        .striped(true)
-        .spacing([18.0, 4.0])
-        .show(ui, |ui| {
-            for value in &judged.values {
-                let shown = desk.notation.of(experiment, &value.name);
-                let esd = shown.esd(value.esd);
-                let about = |ui: &mut Ui| {
-                    let (notation, language) = (desk.notation, desk.language);
-                    ui.label(parameter_text(experiment, &value.name, notation, language));
-                };
-                ui.label(shown.spaced()).on_hover_ui(about);
-                ui.label(cells::value(shown.value(value.value), esd));
-                ui.label(match esd {
-                    Some(_) => format!("± {}", cells::uncertainty(esd)),
-                    None => String::new(),
-                });
-                if !value.held_by.is_empty() {
-                    ui.label(colored("⚠ held", desk.colors.warning))
-                        .on_hover_text(format!("by {}", value.held_by.join("; ")));
-                }
-                ui.end_row();
+    let grid = Grid::new("values").striped(true).spacing([18.0, 4.0]);
+    wide(ui, "wide values", grid, |ui| {
+        for value in &judged.values {
+            let shown = desk.notation.of(experiment, &value.name);
+            let esd = shown.esd(value.esd);
+            let about = |ui: &mut Ui| {
+                let (notation, language) = (desk.notation, desk.language);
+                ui.label(parameter_text(experiment, &value.name, notation, language));
+            };
+            ui.label(shown.spaced()).on_hover_ui(about);
+            ui.label(cells::value(shown.value(value.value), esd));
+            ui.label(match esd {
+                Some(_) => format!("± {}", cells::uncertainty(esd)),
+                None => String::new(),
+            });
+            if !value.held_by.is_empty() {
+                ui.label(colored("⚠ held", desk.colors.warning))
+                    .on_hover_text(format!("by {}", value.held_by.join("; ")));
             }
-        });
+            ui.end_row();
+        }
+    });
+}
+
+/// A table that is moved within its column where it is wider, not drawn over the next one.
+fn wide(ui: &mut Ui, id: impl egui::AsIdSalt, grid: Grid, add: impl FnOnce(&mut Ui)) {
+    let scroll = ScrollArea::horizontal().id_salt(id);
+    scroll.show(ui, |ui| grid.show(ui, add));
 }
 
 /// The matrix as a picture, blue below and red above 0, and its strong pairs.
