@@ -20,7 +20,7 @@ use crate::{magnetic, polyhedra};
 const REPEAT: usize = 12;
 const MOST_ATOMS: usize = 100_000;
 /// Å of the longest arrow when no length is asked for.
-const LONGEST: f64 = 2.0;
+pub(crate) const LONGEST: f64 = 2.0;
 const SAME: f64 = 1.0e-4;
 /// Å or degrees.
 const SAME_CELL: f64 = 1.0e-3;
@@ -98,16 +98,17 @@ struct Map {
 }
 
 /// An atom of the first cell.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Atom {
     pub(crate) label: String,
     pub(crate) element: String,
     pub(crate) position: [f64; 3],
     pub(crate) occupancy: f64,
-    u_iso: f64,
+    pub(crate) u_iso: f64,
     /// 11, 22, 33, 23, 13, 12
-    u_aniso: Option<[f64; 6]>,
-    arrow: Option<Arrow>,
-    shift: Option<Arrow>,
+    pub(crate) u_aniso: Option<[f64; 6]>,
+    pub(crate) arrow: Option<Arrow>,
+    pub(crate) shift: Option<Arrow>,
 }
 
 /// A label with spaces would count as two entries of a line.
@@ -195,7 +196,7 @@ pub(crate) fn atoms(phase: &Phase, moments: &[Arrow], shifts: &[Arrow]) -> Vec<A
 }
 
 /// Of the atom at `position`, which may be a cell beside that of its arrow, in the cell `r`.
-fn arrow_at(arrow: &Arrow, position: [f64; 3], r: [f64; 3]) -> [f64; 3] {
+pub(crate) fn arrow_at(arrow: &Arrow, position: [f64; 3], r: [f64; 3]) -> [f64; 3] {
     arrow.at([0, 1, 2].map(|i| r[i] + (position[i] - arrow.position[i]).round()))
 }
 
@@ -204,7 +205,7 @@ fn seen(moment: &FourierMoment) -> bool {
 }
 
 /// The fewest cells after which every wave is nearest to where it began.
-fn repeat(arrows: &[&Arrow], axis: usize) -> usize {
+pub(crate) fn repeat(arrows: &[&Arrow], axis: usize) -> usize {
     let waves = arrows.iter().flat_map(|arrow| &arrow.waves);
     let numbers: Vec<f64> = (waves.filter(|(_, own)| seen(own)))
         .map(|(k, _)| k[axis])

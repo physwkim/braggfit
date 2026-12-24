@@ -652,7 +652,10 @@ the same numbers back; how long it draws the arrows and at what height the surfa
 In the window "Structure" beside "Pattern" shows the phase in 3D: atoms as balls by element, bonds, the cell with its axes. It follows
 every change and undo, and shows the best run of a search on request. A click on an atom gives its place and the distances around it. A bond is
 drawn up to 1.15 times the sum of the covalent radii, between two metals only where the phase has no non-metal; "Longest bond" sets a
-length instead. Over MCP it is `structure`, with a picture only from a server that runs in the window.
+length instead, and each pair of elements in the list beside the view can be switched off. The list also has several cells, polyhedra
+around the atoms of an element, the size of the balls or ellipsoids that hold an atom half of the time, and, where the phase has them,
+moments with the envelopes of those that turn from cell to cell and the displacements of its waves. A place that atoms share is a ball
+in sectors by occupancy, white where it is empty. Over MCP it is `structure`, with a picture only from a server that runs in the window.
 `hrpd geometry lab6.h5 --reach 2.5` lists distances and angles, with esds after a fit.
 `hrpd restraints lab6.h5 --reach 2.1 --distances 0.02 --angles 2` writes the same as `[[restraint]]` entries, each to its present
 value with these σ (0 leaves a kind out): one for all that symmetry makes the same, none for those that no position changes. Put the values you know
