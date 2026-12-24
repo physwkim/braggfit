@@ -552,7 +552,7 @@ impl Problem<'_> {
         let mut bends: VecDeque<(f64, Bend)> = VecDeque::new();
         // Short steps from the present point.
         let mut refused: VecDeque<(f64, Bend)> = VecDeque::new();
-        let mut stiff = Stiff(vec![0.0; unknowns.len()]);
+        let mut stiff = Stiff::none(unknowns.len());
         let mut shorter = false;
         // χ² where the stationary unknowns were last tried beside their values.
         let mut tried = f64::INFINITY;
@@ -684,10 +684,10 @@ impl Problem<'_> {
                 .into_iter()
                 .fold(0.0, f64::max);
             let held = order.iter().enumerate();
-            for (a, &i) in held.filter(|(_, i)| stiff.0[**i] > 0.0) {
+            for (a, &i) in held.filter(|(_, i)| stiff.beyond[**i] > 0.0) {
                 // The steps remembered may tell of the same curvature.
                 let own = &mut bent.matrix[a * order.len() + a];
-                *own = own.max(1.0 + stiff.0[i]);
+                *own = own.max(1.0 + stiff.beyond[i]);
             }
             let rounding = ROUNDING * (normal.chi2 * total).sqrt();
             let next = 'next: {
@@ -855,28 +855,67 @@ impl Problem<'_> {
 /// Curvature of single unknowns beyond JᵀJ, over it. A width near 0 or one of a peak lost in the
 /// background has far more than JᵀJ says; if the common damping had to hold it, every other unknown
 /// would creep.
-struct Stiff(Vec<f64>);
+struct Stiff {
+    beyond: Vec<f64>,
+    blamed: Blamed,
+}
+
+/// Of the steps refused at one point.
+enum Blamed {
+    Nothing,
+    One {
+        unknown: usize,
+        before: f64,
+    },
+    /// Unknowns that make up for each other, as U, V and W do: with one held the others go too
+    /// far, so that only the common damping helps.
+    Several,
+}
 
 impl Stiff {
+    fn none(unknowns: usize) -> Self {
+        Self {
+            beyond: vec![0.0; unknowns],
+            blamed: Blamed::Nothing,
+        }
+    }
+
     /// After a refused `step`, in normalized unknowns: whether one unknown alone made it too long,
     /// which is then held by itself.
     fn hold(&mut self, order: &[usize], step: &Bend) -> bool {
         let share = |a: usize| step.step[a] * step.change[a];
-        let all: f64 = (0..order.len()).map(|a| share(a).max(0.0)).sum();
+        let all: f64 = (0..order.len()).map(|a| share(a).abs()).sum();
         let one = (0..order.len()).find(|&a| share(a) > ALONE * all);
-        let Some(a) = one.filter(|&a| share(a) > step.step[a].powi(2)) else {
+        let Some(a) = one.filter(|&a| share(a) > step.step[a] * step.step[a]) else {
             return false;
         };
-        let held = &mut self.0[order[a]];
+        let i = order[a];
+        match self.blamed {
+            Blamed::Nothing => {
+                self.blamed = Blamed::One {
+                    unknown: i,
+                    before: self.beyond[i],
+                }
+            }
+            Blamed::One { unknown, .. } if unknown == i => {}
+            Blamed::One { unknown, before } => {
+                self.beyond[unknown] = before;
+                self.blamed = Blamed::Several;
+                return false;
+            }
+            Blamed::Several => return false,
+        }
+        let held = &mut self.beyond[i];
         *held = (step.change[a] / step.step[a]).max(STIFFER * (1.0 + *held));
         true
     }
 
     /// After a step that was taken.
     fn follow(&mut self, order: &[usize], step: &Bend) {
+        self.blamed = Blamed::Nothing;
         for (a, &i) in order.iter().enumerate() {
-            if self.0[i] > 0.0 && step.step[a] != 0.0 {
-                self.0[i] = (step.change[a] / step.step[a]).clamp(0.0, self.0[i]);
+            if self.beyond[i] > 0.0 && step.step[a] != 0.0 {
+                self.beyond[i] = (step.change[a] / step.step[a]).clamp(0.0, self.beyond[i]);
             }
         }
     }
