@@ -3083,7 +3083,8 @@ fn atoms(
                 anomalous.push(format!("{label} = [0.0, 0.0]"));
             }
         } else if setting.is_neutron() {
-            match given {
+            // Beside a magnetic form factor the program takes no notice of the length.
+            match given.filter(|given| given.item.ity != 1) {
                 Some(given) => {
                     let [real, imaginary] =
                         [given.item.dfp, given.item.dfpp].map(|part| 10.0 * part.get());
