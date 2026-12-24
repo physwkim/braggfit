@@ -6,6 +6,7 @@
 //! that only those near Qmax have a part there after the cut.
 
 use super::{Pairs, Tensor, Thermal, Which, along, dot, fourier, smooth, times};
+use crate::pattern::execution;
 use std::f64::consts::PI;
 
 /// Points of the envelope with their mirror images, and their distance (Å).
@@ -23,9 +24,11 @@ const ENTRY: f64 = 0.25;
 const SPAN: f64 = 2.0;
 /// Greatest value of an envelope that has no effect.
 const NOTHING: f64 = 1.0e-6;
+/// Distances whose sums run side by side.
+const LANES: usize = 8;
 
 /// The envelope of the pairs left out at a distance, and its slopes with qdamp and the diameter.
-pub(super) type Envelope<'a> = &'a dyn Fn(f64) -> [f64; 3];
+pub(super) type Envelope<'a> = &'a (dyn Fn(f64) -> [f64; 3] + Sync);
 
 /// The composition: count/mean², and by wanted parameter its relative slope less that of the
 /// volume.
@@ -87,50 +90,70 @@ pub(super) fn beyond(
     let whole = spectrum(&whole);
     let lines = lines(pairs, wanted, qmax, norm, width);
     let nodes = (SPAN / width).ceil() as usize;
-    let waves: Vec<Vec<f64>> = (r.iter())
-        .map(|r| {
-            let each = (0..=2 * nodes).map(|j| qmax + (j as f64 - nodes as f64) * width);
-            each.map(|q| (q * r).sin()).collect()
-        })
-        .collect();
-    let finish = |areas: &[f64], spectrum: &[f64]| -> Vec<f64> {
-        let cut = across(areas, spectrum, nodes, width);
-        let one = |wave: &Vec<f64>| wave.iter().zip(&cut).map(|(a, b)| a * b).sum();
-        waves.iter().map(one).collect()
-    };
     let mut areas = vec![0.0; 2 * nodes + 1];
     for line in &lines {
         spread(&mut areas, nodes, line.place, [line.area, 0.0]);
     }
-    let mut out = vec![finish(&areas, &whole)];
-    let by_width = (wanted.iter())
-        .find(|which| matches!(which, Which::Structure { .. }))
-        .map(|which| finish(&areas, &spectrum(&sample(Some(which)))))
-        .unwrap_or_default();
-    for (column, which) in wanted.iter().enumerate() {
-        out.push(match which {
-            Which::Structure { .. } => {
-                let mut moved = vec![0.0; 2 * nodes + 1];
-                for line in &lines {
-                    let [by_place, by_area] = line.slopes[column];
-                    spread(
-                        &mut moved,
-                        nodes,
-                        line.place,
-                        [by_area, line.area * by_place],
-                    );
+    // What is below the cut-off by the curve, by the width of its lines and by each parameter.
+    let structure = |which: &&Which| matches!(which, Which::Structure { .. });
+    let by_width = wanted.iter().find(structure);
+    let cuts = execution().map_ordered(2 + wanted.len(), 2, |i| {
+        let through = |which: &Which| across(&areas, &spectrum(&sample(Some(which))), nodes, width);
+        match i {
+            0 => Some(across(&areas, &whole, nodes, width)),
+            1 => by_width.map(through),
+            _ => match &wanted[i - 2] {
+                Which::Structure { .. } => {
+                    let mut moved = vec![0.0; 2 * nodes + 1];
+                    for line in &lines {
+                        let [by_place, by_area] = line.slopes[i - 2];
+                        let by = [by_area, line.area * by_place];
+                        spread(&mut moved, nodes, line.place, by);
+                    }
+                    Some(across(&moved, &whole, nodes, width))
                 }
-                let mut own = finish(&moved, &whole);
+                Which::Ratio => None,
+                which => Some(through(which)),
+            },
+        }
+    });
+    let blocks = execution().map_ordered(r.len().div_ceil(LANES), 2, |block| {
+        let near: [f64; LANES] =
+            std::array::from_fn(|i| r.get(block * LANES + i).copied().unwrap_or(0.0));
+        let waves: Vec<[f64; LANES]> = (0..=2 * nodes)
+            .map(|j| qmax + (j as f64 - nodes as f64) * width)
+            .map(|q| near.map(|r| (q * r).sin()))
+            .collect();
+        let one = |cut: &Option<Vec<f64>>| {
+            let mut sums = [0.0; LANES];
+            for (wave, cut) in waves.iter().zip(cut.iter().flatten()) {
+                for (sum, wave) in sums.iter_mut().zip(wave) {
+                    *sum += wave * cut;
+                }
+            }
+            sums
+        };
+        cuts.iter().map(one).collect::<Vec<_>>()
+    });
+    let mut out = (0..cuts.len()).map(|i| {
+        let own = blocks.iter().flat_map(|block| block[i]);
+        own.take(r.len()).collect::<Vec<f64>>()
+    });
+    let curve = out.next().expect("the curve comes first");
+    let by_width = out.next().expect("the width comes next");
+    let slopes = wanted
+        .iter()
+        .zip(out)
+        .enumerate()
+        .map(|(column, (which, mut own))| {
+            if structure(&which) {
                 for (y, by) in own.iter_mut().zip(&by_width) {
                     *y += by_mean[column] * by;
                 }
-                own
             }
-            Which::Ratio => vec![0.0; r.len()],
-            _ => finish(&areas, &spectrum(&sample(Some(which)))),
+            own
         });
-    }
-    out
+    std::iter::once(curve).chain(slopes).collect()
 }
 
 /// The mean U of the atoms by the square of their weight, and its slopes by wanted parameter.
@@ -197,14 +220,16 @@ fn spectrum(half: &[f64]) -> Vec<f64> {
 /// that is above it.
 fn across(areas: &[f64], spectrum: &[f64], nodes: usize, width: f64) -> Vec<f64> {
     let mut out = vec![0.0; areas.len()];
+    let back: Vec<f64> = spectrum[..=2 * nodes].iter().rev().copied().collect();
     for (j, area) in areas.iter().enumerate().filter(|(_, a)| **a != 0.0) {
-        let (range, sign) = if j > nodes {
-            (0..=nodes, width)
+        let (range, own, sign) = if j > nodes {
+            (0..=nodes, &back[2 * nodes - j..], width)
         } else {
-            (nodes..=2 * nodes, -width)
+            (nodes..=2 * nodes, &spectrum[nodes - j..], -width)
         };
-        for k in range {
-            out[k] += sign * area * spectrum[k.abs_diff(j)];
+        let factor = sign * area;
+        for (out, by) in out[range].iter_mut().zip(own) {
+            *out += factor * by;
         }
     }
     out[nodes] *= 0.5;
@@ -239,84 +264,83 @@ fn lines(pairs: &Pairs, wanted: &[Which], qmax: f64, norm: &Norm, width: f64) ->
         let own = times(&metric.reciprocal, h);
         -dot(own, times(&change.direct, own))
     };
-    let mut out = Vec::new();
+    let mut near = Vec::new();
     for h in 0..=hs {
         for k in if h == 0 { 0 } else { -ks }..=ks {
             for l in if h == 0 && k == 0 { 1 } else { -ls }..=ls {
                 let hkl = [h, k, l].map(f64::from);
                 let square = 4.0 * PI * PI * dot(hkl, times(&metric.reciprocal, hkl));
-                if square <= low || square >= high {
-                    continue;
+                if square > low && square < high {
+                    near.push((hkl, square));
                 }
-                let q = square.sqrt();
-                let s: [f64; 3] = std::array::from_fn(|i| hkl[i] * metric.lengths[i]);
-                let waves: Vec<[f64; 2]> = (atoms.iter())
-                    .map(|atom| {
-                        let still = match &atom.thermal {
-                            Thermal::Isotropic(u) => 0.5 * u * square,
-                            Thermal::Anisotropic(u) => 2.0 * PI * PI * along(u, s, s)[0],
-                        };
-                        let size = atom.weight * (-still).exp();
-                        let (sin, cos) = (2.0 * PI * dot(hkl, atom.xyz)).sin_cos();
-                        [size * cos, size * sin]
-                    })
-                    .collect();
-                let mut sum = [0.0; 2];
-                for (atom, wave) in atoms.iter().zip(&waves) {
-                    sum[0] += atom.occupancy * wave[0];
-                    sum[1] += atom.occupancy * wave[1];
-                }
-                // Twice, for the reflection opposite.
-                let x = (NEAR - (q - qmax).abs()) / ENTRY;
-                let part = smooth(x);
-                let factor = part * 8.0 * PI * norm.value / (metric.volume * q);
-                // The slope of `part` with q, over it.
-                let entry = if part > 0.0 && x < 1.0 {
-                    let by = 1.0 / (x * x) + 1.0 / ((1.0 - x) * (1.0 - x));
-                    -(1.0 - part) * by * (q - qmax).signum() / ENTRY
-                } else {
-                    0.0
-                };
-                let area = factor * (sum[0] * sum[0] + sum[1] * sum[1]);
-                let mut slopes = vec![[0.0; 2]; wanted.len()];
-                for change in &pairs.changes {
-                    let metric_slope = change.metric.as_ref();
-                    let by_q = metric_slope.map_or(0.0, |m| 2.0 * PI * PI * turned(m, hkl) / q);
-                    let by_s: [f64; 3] = metric_slope
-                        .map_or([0.0; 3], |m| std::array::from_fn(|i| hkl[i] * m.lengths[i]));
-                    let mut by = 0.0;
-                    for ((atom, wave), shift) in atoms.iter().zip(&waves).zip(&change.atoms) {
-                        if shift.is_none() && metric_slope.is_none() {
-                            continue;
-                        }
-                        let shift = shift.unwrap_or_default();
-                        let by_still = match &atom.thermal {
-                            Thermal::Isotropic(u) => {
-                                u * q * by_q + 0.5 * shift.displacement[0] * square
-                            }
-                            Thermal::Anisotropic(u) => {
-                                let own = along(u, s, by_s)[1];
-                                2.0 * PI * PI * (own + along(&shift.displacement, s, s)[0])
-                            }
-                        };
-                        let size = shift.occupancy - atom.occupancy * by_still;
-                        let turn = atom.occupancy * 2.0 * PI * dot(hkl, shift.xyz);
-                        by += size * (sum[0] * wave[0] + sum[1] * wave[1])
-                            + turn * (sum[1] * wave[0] - sum[0] * wave[1]);
-                    }
-                    slopes[change.column] = [
-                        by_q / width,
-                        2.0 * factor * by
-                            + area * (norm.slopes[change.column] + by_q * (entry - 1.0 / q)),
-                    ];
-                }
-                out.push(Line {
-                    place: (q - qmax) / width,
-                    area,
-                    slopes,
-                });
             }
         }
     }
-    out
+    execution().map_ordered(near.len(), 16, |i| {
+        let (hkl, square) = near[i];
+        let q = square.sqrt();
+        let s: [f64; 3] = std::array::from_fn(|i| hkl[i] * metric.lengths[i]);
+        let waves: Vec<[f64; 2]> = (atoms.iter())
+            .map(|atom| {
+                let still = match &atom.thermal {
+                    Thermal::Isotropic(u) => 0.5 * u * square,
+                    Thermal::Anisotropic(u) => 2.0 * PI * PI * along(u, s, s)[0],
+                };
+                let size = atom.weight * (-still).exp();
+                let (sin, cos) = (2.0 * PI * dot(hkl, atom.xyz)).sin_cos();
+                [size * cos, size * sin]
+            })
+            .collect();
+        let mut sum = [0.0; 2];
+        for (atom, wave) in atoms.iter().zip(&waves) {
+            sum[0] += atom.occupancy * wave[0];
+            sum[1] += atom.occupancy * wave[1];
+        }
+        // Twice, for the reflection opposite.
+        let x = (NEAR - (q - qmax).abs()) / ENTRY;
+        let part = smooth(x);
+        let factor = part * 8.0 * PI * norm.value / (metric.volume * q);
+        // The slope of `part` with q, over it.
+        let entry = if part > 0.0 && x < 1.0 {
+            let by = 1.0 / (x * x) + 1.0 / ((1.0 - x) * (1.0 - x));
+            -(1.0 - part) * by * (q - qmax).signum() / ENTRY
+        } else {
+            0.0
+        };
+        let area = factor * (sum[0] * sum[0] + sum[1] * sum[1]);
+        let mut slopes = vec![[0.0; 2]; wanted.len()];
+        for change in &pairs.changes {
+            let metric_slope = change.metric.as_ref();
+            let by_q = metric_slope.map_or(0.0, |m| 2.0 * PI * PI * turned(m, hkl) / q);
+            let by_s: [f64; 3] =
+                metric_slope.map_or([0.0; 3], |m| std::array::from_fn(|i| hkl[i] * m.lengths[i]));
+            let mut by = 0.0;
+            for ((atom, wave), shift) in atoms.iter().zip(&waves).zip(&change.atoms) {
+                if shift.is_none() && metric_slope.is_none() {
+                    continue;
+                }
+                let shift = shift.unwrap_or_default();
+                let by_still = match &atom.thermal {
+                    Thermal::Isotropic(u) => u * q * by_q + 0.5 * shift.displacement[0] * square,
+                    Thermal::Anisotropic(u) => {
+                        let own = along(u, s, by_s)[1];
+                        2.0 * PI * PI * (own + along(&shift.displacement, s, s)[0])
+                    }
+                };
+                let size = shift.occupancy - atom.occupancy * by_still;
+                let turn = atom.occupancy * 2.0 * PI * dot(hkl, shift.xyz);
+                by += size * (sum[0] * wave[0] + sum[1] * wave[1])
+                    + turn * (sum[1] * wave[0] - sum[0] * wave[1]);
+            }
+            slopes[change.column] = [
+                by_q / width,
+                2.0 * factor * by + area * (norm.slopes[change.column] + by_q * (entry - 1.0 / q)),
+            ];
+        }
+        Line {
+            place: (q - qmax) / width,
+            area,
+            slopes,
+        }
+    })
 }
