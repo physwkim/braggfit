@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 
 use hrpd_engine::{
-    AreaSquares, Body, Internal, Link, Param, Params, Phase, Quantity, Restraint, Setup, State,
+    AreaSquares, Body, Internal, Link, Pair, Param, Params, Phase, Quantity, Restraint, Setup,
+    State, Valences, read_pairs,
 };
 use phasesmith_workflows::SiteCoordinateModel;
 
-use crate::contacts::Rule;
+use crate::contacts::{Partner, Rule};
 use crate::data::{cell, of_areas};
 use crate::geometry::{Cell, Matrix, Operation, Turn, Vector, angles, euler, matrix, plus, times};
 use crate::random::Random;
@@ -520,9 +521,10 @@ impl Problem {
                 ))
             })
         };
-        let rules = (contacts.iter())
-            .map(|contact| rule(contact, numbers))
-            .collect::<Result<_, _>>()?;
+        let mut rules = Vec::new();
+        for contact in contacts {
+            rules.extend(rule(phase, contact, numbers)?);
+        }
         let same = Same::new(phase, &symmetry, unresolved)?;
         let mut problem = Self {
             scattering: Scattering::new(setup, phase, &[], &symmetry, &[])?,
@@ -827,15 +829,20 @@ fn follow(phase: &Phase, list: &mut [Position], mut all: Params) -> Result<Vec<F
 }
 
 fn rule(
+    phase: &Phase,
     contact: &Contact,
     number_of: impl Fn(&String) -> Result<usize, SearchError>,
-) -> Result<Rule, SearchError> {
+) -> Result<Vec<Rule>, SearchError> {
     let fits = |distance: f64, sigma: f64| {
         let fits = distance > 0.0 && distance.is_finite() && sigma > 0.0 && sigma.is_finite();
         let refuse = || input("a contact needs a distance and a σ above 0");
         fits.then_some(()).ok_or_else(refuse)
     };
-    match contact {
+    let many = |to: &[String], atom: &String| match to.is_empty() {
+        true => Err(input(format!("a contact of {atom} goes to no atom"))),
+        false => to.iter().map(&number_of).collect::<Result<Vec<_>, _>>(),
+    };
+    let one = match contact {
         Contact::Nearest {
             atom,
             to,
@@ -844,16 +851,14 @@ fn rule(
             sigma,
         } => {
             fits(*distance, *sigma)?;
-            if to.is_empty() || *number == 0 {
-                return Err(input(format!("a contact of {atom} goes to no atom")));
-            }
-            Ok(Rule::Nearest {
+            let to = if *number == 0 { &[] } else { &to[..] };
+            Rule::Nearest {
                 atom: number_of(atom)?,
-                to: to.iter().map(&number_of).collect::<Result<_, _>>()?,
+                to: many(to, atom)?,
                 number: *number,
                 distance: *distance,
                 sigma: *sigma,
-            })
+            }
         }
         Contact::Apart {
             atoms: [a, b],
@@ -861,12 +866,107 @@ fn rule(
             sigma,
         } => {
             fits(*least, *sigma)?;
-            Ok(Rule::Apart {
+            Rule::Apart {
                 atoms: [number_of(a)?, number_of(b)?],
                 least: *least,
                 sigma: *sigma,
-            })
+            }
         }
+        Contact::Angle {
+            atoms: [a, b, c],
+            angle,
+            sigma,
+        } => {
+            fits(*angle, *sigma)?;
+            if *angle > 180.0 {
+                return Err(input(format!("an angle of {angle}° is above 180°")));
+            }
+            Rule::Angle {
+                atoms: [number_of(a)?, number_of(b)?, number_of(c)?],
+                angle: *angle,
+                sigma: *sigma,
+            }
+        }
+        Contact::Torsion {
+            atoms: [a, b, c, d],
+            torsion,
+            sigma,
+        } => {
+            fits(1.0, *sigma)?;
+            if !torsion.is_finite() {
+                return Err(input("a torsion needs an angle"));
+            }
+            Rule::Torsion {
+                atoms: [number_of(a)?, number_of(b)?, number_of(c)?, number_of(d)?],
+                torsion: *torsion,
+                sigma: *sigma,
+            }
+        }
+        Contact::Coordination {
+            atom,
+            to,
+            number,
+            sigma,
+        } => {
+            fits(*number, *sigma)?;
+            Rule::Coordination {
+                atom: number_of(atom)?,
+                to: many(to, atom)?,
+                number: *number,
+                sigma: *sigma,
+            }
+        }
+        Contact::Valences {
+            charges,
+            pairs,
+            table,
+            sigma,
+        } => {
+            fits(1.0, *sigma)?;
+            let mut pairs = (pairs.iter())
+                .map(|pair| pair.parse())
+                .collect::<Result<Vec<Pair>, _>>()?;
+            if let Some(path) = table {
+                let failed =
+                    |error: &dyn std::fmt::Display| input(format!("{}: {error}", path.display()));
+                let text = std::fs::read_to_string(path).map_err(|error| failed(&error))?;
+                pairs.extend(read_pairs(&text).map_err(|error| failed(&error))?);
+            }
+            let valences = Valences {
+                charges: charges.clone(),
+                pairs,
+                ..Valences::default()
+            };
+            return valence_rules(phase, &valences, *sigma);
+        }
+    };
+    Ok(vec![one])
+}
+
+fn valence_rules(phase: &Phase, valences: &Valences, sigma: f64) -> Result<Vec<Rule>, SearchError> {
+    let sites = phase.sites();
+    let rules: Vec<Rule> = (valences.partners(phase)?.into_iter().enumerate())
+        .filter(|(_, (_, partners))| !partners.is_empty())
+        .map(|(atom, (charge, partners))| Rule::Valence {
+            atom,
+            charge: f64::from(charge.abs()),
+            partners: (partners.into_iter())
+                .map(|(other, pair)| Partner {
+                    atom: other,
+                    occupancy: sites[other].occupancy,
+                    r0: pair.r0,
+                    b: pair.b,
+                })
+                .collect(),
+            sigma,
+        })
+        .collect();
+    match rules.is_empty() {
+        true => Err(input(format!(
+            "{} has no cation beside an anion",
+            phase.name
+        ))),
+        false => Ok(rules),
     }
 }
 

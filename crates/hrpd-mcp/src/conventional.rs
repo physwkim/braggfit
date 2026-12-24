@@ -1,11 +1,11 @@
 //! The conventional cells of a lattice, for the tool, the command and the window.
 
-use hrpd_crystal::input::rows;
+use hrpd_crystal::input::{matrix, rows};
 use hrpd_engine::Phase;
 use hrpd_project::compare::has_lattice;
 use hrpd_project::index::{Conventional, Conventionals, Lattice, conventional};
 use hrpd_project::numbers::number;
-use hrpd_project::{Snapshot, structures};
+use hrpd_project::{ChangeAxes as Changing, Snapshot, structures};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -30,6 +30,28 @@ pub struct ConventionalCell {
     /// By how many degrees, at most, an axis may be off the direction that a symmetry asks for: 1
     /// if left out, from 0 to 10.
     pub within: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeAxes {
+    pub base_revision: u64,
+    pub phase: String,
+    /// The new axes in the old ones, by rows, as `axes` of conventional_cell gives them:
+    /// "1 0 1; 0 1 0; -1 0 0".
+    pub axes: String,
+    /// The new origin in the old axes, 0 0 0 if left out.
+    pub origin: Option<[f64; 3]>,
+}
+
+impl ChangeAxes {
+    pub(crate) fn read(self) -> Result<Changing, String> {
+        Ok(Changing {
+            phase: self.phase,
+            axes: matrix(&self.axes)?,
+            origin: self.origin.unwrap_or_default(),
+        })
+    }
 }
 
 pub struct Cells {

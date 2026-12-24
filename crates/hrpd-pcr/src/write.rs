@@ -668,7 +668,17 @@ fn rigid_atom(f: &mut Formatter, atom: &Atom) -> fmt::Result {
 fn contribution(f: &mut Formatter, c: &Contribution) -> fmt::Result {
     let mut sample = c.sample.values();
     if let Some(list) = &c.list {
-        coded(f, &list.domains.values())?;
+        match &list.domains {
+            DomainScales::Shares(scale, shares) => coded(f, &[&[*scale], &shares[..]].concat())?,
+            DomainScales::Each(scales) => {
+                for (i, some) in scales.chunks(6).enumerate() {
+                    match i32::try_from(scales.len()) {
+                        Ok(count) if i == 0 && count > 6 => coded_with(f, some, count)?,
+                        _ => coded(f, some)?,
+                    }
+                }
+            }
+        }
         coded_with(f, &list.extinction.values(), list.model.item)?;
         coded(f, &c.cell.values())?;
         coded(f, &list.half_wavelength)?;

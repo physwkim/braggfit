@@ -3,19 +3,21 @@
 use std::path::{Path, PathBuf};
 
 use hrpd_pcr::{
-    Background, Data, Input, Issue, IssueKind, Pcr, Reading, asks_for_search, convert_search,
-    convert_with,
+    Background, Data, Input, Issue, IssueKind, Pcr, Rewritten, asks_for_pawley, asks_for_search,
+    convert_search, convert_with, rewrite_pawley,
 };
 
 pub use hrpd_pcr::{Geometry, Options};
 
-/// What a control file does not name. The rest (`.irf`, `.bac`, `.shp`, `.hkl`) is looked for
+/// What a control file does not say for certain. The rest (`.irf`, `.bac`, `.shp`, `.hkl`) is looked for
 /// beside it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Beside<'a> {
     /// One for each pattern that is converted, in their order: a profile or, for a pattern of
     /// integrated intensities, their list. Without its file a profile is zero.
     pub data: &'a [PathBuf],
+    /// Whether the data of a pattern that has none in `data` are looked for with [`data_beside`].
+    pub seek: bool,
     /// The table that `scripts/fetch-magnetic-form-factors.sh` makes, for phases with moments.
     pub magnetic_form_factors: Option<&'a Path>,
     /// How the user gives that table.
@@ -67,14 +69,18 @@ pub fn convert(
     }
     let source = Source { path, name, beside };
     if is_crystal(path) {
-        return source.search(options);
+        let text = read(path)?;
+        if asks_for_search(&text) || !asks_for_pawley(&text) {
+            return source.search(options);
+        }
     }
-    let (reading, inputs) = source.read(options)?;
-    let done = convert_with(&reading.pcr, &inputs, options)
-        .map_err(|issues| source.listed(&issues).join("\n"))?;
+    let given = source.read(options)?;
+    let done = convert_with(&given.pcr, &given.inputs, options)
+        .map_err(|issues| source.listed(&given.placed(issues)).join("\n"))?;
+    let notes = [given.remarks.clone(), given.placed(done.notes)].concat();
     Ok(Converted {
         files: done.files,
-        notes: source.listed(&[reading.remarks, done.notes].concat()),
+        notes: source.listed(&notes),
     })
 }
 
@@ -94,7 +100,7 @@ pub fn questions(path: &Path, beside: Beside<'_>, options: &Options) -> Result<Q
         name: &path.file_name().unwrap_or_default().to_string_lossy(),
         beside,
     };
-    let (reading, inputs) = source.read(options)?;
+    let Given { pcr, inputs, .. } = source.read(options)?;
     let converted = |drop_unsupported, geometry, temperature| {
         let options = Options {
             drop_unsupported,
@@ -105,7 +111,7 @@ pub fn questions(path: &Path, beside: Beside<'_>, options: &Options) -> Result<Q
             temperature,
             ..input.clone()
         });
-        convert_with(&reading.pcr, &inputs.collect::<Vec<_>>(), &options)
+        convert_with(&pcr, &inputs.collect::<Vec<_>>(), &options)
     };
     let notes = |geometry| converted(true, geometry, None).map_or_else(|_| Vec::new(), |d| d.notes);
     let refused = |temperature| {
@@ -143,12 +149,13 @@ fn is_crystal(path: &Path) -> bool {
 }
 
 /// Whether [`convert`] makes a project of the file at `path`: a control file, or a crystal file
-/// (.cfl) that says how to search for its structure.
+/// (.cfl) that says how to search for its structure or refine a pattern without one.
 pub fn converts(path: &Path) -> bool {
     let is_control = path
         .extension()
         .is_some_and(|end| end.eq_ignore_ascii_case("pcr"));
-    is_control || is_crystal(path) && read(path).is_ok_and(|text| asks_for_search(&text))
+    let asks = |text: String| asks_for_search(&text) || asks_for_pawley(&text);
+    is_control || is_crystal(path) && read(path).is_ok_and(asks)
 }
 
 fn sentence(text: &str) -> String {
@@ -230,7 +237,7 @@ impl Source<'_> {
         let text = read(self.path)?;
         if !asks_for_search(&text) {
             return Err(format!(
-                "{}: no search is asked for here; a crystal file alone starts a phase",
+                "{}: neither a search nor a pattern is here; a crystal file alone starts a phase",
                 self.name
             ));
         }
@@ -247,29 +254,124 @@ impl Source<'_> {
         })
     }
 
-    fn read(&self, options: &Options) -> Result<(Reading, Vec<Input>), String> {
+    fn read(&self, options: &Options) -> Result<Given, String> {
         let (path, name, beside) = (self.path, self.name, self.beside);
         let one = |issue| self.listed(&[issue]).join("\n");
-        let reading = Pcr::parse(&read(path)?).map_err(one)?;
-        let pcr = &reading.pcr;
-        let chosen = options.patterns(pcr).map_err(one)?;
+        let text = read(path)?;
+        let made = is_crystal(path).then(|| {
+            let named = |name: &str| read(&path.with_file_name(name)).ok();
+            rewrite_pawley(&text, &named)
+        });
+        let made = made.transpose().map_err(one)?;
+        let reading = match &made {
+            Some(made) => Pcr::parse(&made.text).map_err(|issue| one(made.placed(issue)))?,
+            None => Pcr::parse(&text).map_err(one)?,
+        };
+        let mut remarks = reading.remarks;
+        if let Some(made) = &made {
+            if !(options.drop_unsupported || made.unsupported.is_empty()) {
+                return Err(self.listed(&made.unsupported).join("\n"));
+            }
+            remarks = [&made.unsupported[..], &made.notes].concat();
+        }
+        let pcr = reading.pcr;
+        let chosen = options.patterns(&pcr).map_err(one)?;
         let (given, wanted) = (beside.data.len(), chosen.len());
         if given > wanted {
             return Err(format!("{name}: {given} data files for {wanted} patterns"));
         }
         let table = beside.magnetic_form_factors.map(read).transpose()?;
         let inputs = chosen.iter().enumerate().map(|(place, &index)| {
-            let data = beside.data.get(place).map(PathBuf::as_path);
+            let given = beside.data.get(place).map(PathBuf::as_path);
+            let of = |data| match &made {
+                Some(made) => rewritten(made, &pcr, index, path, data),
+                None => input(&pcr, index, path, data),
+            };
+            // A crystal file names its data itself.
+            let seek = beside.seek && given.is_none() && made.is_none();
+            let found = seek.then(|| sought(path, &text, &pcr, index)).flatten();
+            let own = match &found {
+                None => of(given)?,
+                Some((line, data)) => {
+                    let own = of(Some(data));
+                    let file = data.file_name().unwrap_or_default().to_string_lossy();
+                    let reason = match &own {
+                        Ok(_) => format!("read from {file}, beside the control file"),
+                        Err(reason) => {
+                            format!("{file} beside the control file is not read: {reason}")
+                        }
+                    };
+                    remarks.push(Issue {
+                        line: *line,
+                        item: "data".into(),
+                        reason,
+                        kind: IssueKind::Other,
+                    });
+                    own.or_else(|_| of(None))?
+                }
+            };
             Ok(Input {
                 magnetic_form_factors: table.clone(),
                 geometry: beside.geometry,
                 temperature: beside.temperature,
-                ..input(pcr, index, path, data)?
+                ..own
             })
         });
         let inputs = inputs.collect::<Result<Vec<_>, String>>()?;
-        Ok((reading, inputs))
+        Ok(Given {
+            pcr,
+            remarks,
+            inputs,
+            made,
+        })
     }
+}
+
+/// A control file with what is beside it.
+struct Given {
+    pcr: Pcr,
+    remarks: Vec<Issue>,
+    inputs: Vec<Input>,
+    /// Where it was made of a crystal file.
+    made: Option<Rewritten>,
+}
+
+impl Given {
+    /// With the lines of the file that the user has.
+    fn placed(&self, issues: Vec<Issue>) -> Vec<Issue> {
+        let Some(made) = &self.made else {
+            return issues;
+        };
+        issues.into_iter().map(|issue| made.placed(issue)).collect()
+    }
+}
+
+/// The data of a pattern of a crystal file, which names them itself.
+fn rewritten(
+    made: &Rewritten,
+    pcr: &Pcr,
+    index: usize,
+    crystal: &Path,
+    data: Option<&Path>,
+) -> Result<Input, String> {
+    let named = made.data[index]
+        .as_ref()
+        .map(|name| crystal.with_file_name(name));
+    let data = data.map(Path::to_path_buf).or(named);
+    let data = data.map(|path| {
+        let parsed = pcr.data(index, &read(&path)?);
+        parsed.map_err(|issue| format!("{}: {}: {}", path.display(), issue.item, issue.reason))
+    });
+    Ok(Input {
+        data: data.transpose()?,
+        extraction: made.extraction.clone(),
+        shifts_with_cos_theta: true,
+        size_shares: (made.sizes.iter())
+            .filter(|((_, pattern), _)| *pattern == index)
+            .map(|((phase, _), share)| (*phase, *share))
+            .collect(),
+        ..Input::default()
+    })
 }
 
 fn read(path: &Path) -> Result<String, String> {
@@ -277,6 +379,75 @@ fn read(path: &Path) -> Result<String, String> {
         Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
         Err(error) => Err(format!("{}: {error}", path.display())),
     }
+}
+
+/// The data of each pattern that is converted, in their order, as far as a file of the name that
+/// the control file at `path` gives them, or of its own name, lies beside it.
+pub fn data_beside(path: &Path, options: &Options) -> Vec<Option<PathBuf>> {
+    let found = || {
+        let text = read(path).ok()?;
+        let pcr = Pcr::parse(&text).ok()?.pcr;
+        let chosen = options.patterns(&pcr).ok()?;
+        let files = chosen.iter().map(|&index| sought(path, &text, &pcr, index));
+        Some(files.map(|found| Some(found?.1)).collect())
+    };
+    match is_crystal(path) {
+        true => Vec::new(),
+        false => found().unwrap_or_default(),
+    }
+}
+
+/// The data of a pattern beside the control file, with the line that names them. EdPCR and WinPLOTR
+/// name those of a single pattern in a comment, `! Files => DAT-file: a.dat,  PCR-file: b`.
+fn sought(control: &Path, text: &str, pcr: &Pcr, index: usize) -> Option<(usize, PathBuf)> {
+    const PROFILES: [&str; 7] = ["dat", "xye", "xys", "xy", "gsa", "gss", "uxd"];
+    let pattern = &pcr.patterns[index];
+    let ends = match pattern.list {
+        Some(_) => &["int"][..],
+        None => &PROFILES,
+    };
+    let folder = control.parent()?;
+    let folder = match folder.as_os_str().is_empty() {
+        true => Path::new("."),
+        false => folder,
+    };
+    let there = std::fs::read_dir(folder).ok()?.flatten();
+    let there: Vec<PathBuf> = there.map(|entry| entry.path()).collect();
+    // On Windows, where many of these files are made, case makes no difference.
+    let of = |name: &str| {
+        let is = |path: &&PathBuf, same: fn(&str, &str) -> bool| {
+            let own = path.file_name().unwrap_or_default().to_string_lossy();
+            path.is_file() && path.as_path() != control && same(&own, name)
+        };
+        let exact = there.iter().find(|path| is(path, |a, b| a == b));
+        exact.or_else(|| {
+            there
+                .iter()
+                .find(|path| is(path, str::eq_ignore_ascii_case))
+        })
+    };
+    let with_ends = |name: &str| {
+        let named = ends.iter().find_map(|end| of(&format!("{name}.{end}")));
+        named.cloned()
+    };
+
+    let commented = text.lines().enumerate().find_map(|(line, words)| {
+        let name = words.strip_prefix('!')?.split_once("DAT-file:")?.1;
+        Some((line + 1, name.split(',').next()?.trim()))
+    });
+    let single = pcr.patterns.len() == 1;
+    let named = match &pattern.data {
+        Some(name) => Some((name.line, name.item.trim())),
+        None => commented.filter(|_| single),
+    };
+    if let Some((line, name)) = named {
+        let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
+        if let Some(path) = of(name).cloned().or_else(|| with_ends(name)) {
+            return Some((line, path));
+        }
+    }
+    let stem = control.file_stem()?.to_string_lossy();
+    with_ends(&stem).filter(|_| single).map(|path| (1, path))
 }
 
 /// The files of one pattern.

@@ -116,6 +116,7 @@ fn a_map_is_that_of_the_tool_and_says_when_it_is_old() {
     screen.reach("Density");
     screen.click("Density");
     screen.settle();
+    assert!(screen.node("kind of map").rect().max.y < SIZES[0][1]);
     for (list, next) in [("kind of map", "Fo"), ("phase of the map", "h in pattern")] {
         screen.reach(list);
         screen.click(list);

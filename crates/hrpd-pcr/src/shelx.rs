@@ -22,7 +22,7 @@ use equal::Equal;
 const LEFT: [(&str, &[&str]); 6] = [
     (
         "restraints without a counterpart here",
-        &["BUMP", "CHIV", "FLAT", "ISOR", "NCSY", "RIGU", "XNPD"],
+        &["BUMP", "CHIV", "FLAT", "NCSY", "XNPD"],
     ),
     (
         "they belong to the data of the single crystal and their refinement",
@@ -50,12 +50,15 @@ const LEFT: [(&str, &[&str]); 6] = [
 ];
 /// Instructions that are followed.
 const TAKEN: &[&str] = &[
-    "DANG", "DEFS", "DELU", "DFIX", "EADP", "EQIV", "EXYZ", "SADI", "SAME", "SIMU", "SUMP",
+    "DANG", "DEFS", "DELU", "DFIX", "EADP", "EQIV", "EXYZ", "ISOR", "RIGU", "SADI", "SAME", "SIMU",
+    "SUMP",
 ];
 /// Last digits of AFIX for atoms that move with the one before.
 const RIDING: [i32; 4] = [3, 4, 7, 8];
 /// How near (Å) an atom is taken to be on a special position without `SPEC`.
 const NEAR: f64 = 0.2;
+/// The order of the components in a CIF.
+const PAIRS: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)];
 const AXES: [&str; 3] = ["x", "y", "z"];
 const WITHOUT_U: f64 = 0.05;
 /// Fractions of a cell by which the engine tells two images of an atom apart.
@@ -459,19 +462,58 @@ impl Crystal {
         self.product(one, other) / (self.length(one) * self.length(other))
     }
 
-    /// The form that gives the mean square of the displacement along `off` for an image of an
-    /// atom, by the U of the atom itself.
-    fn along(&self, off: [f64; 3], rotation: &[[f64; 3]; 3]) -> [f64; 6] {
-        let plane = self
-            .cell
-            .direct_metric
-            .map(|row| (0..3).map(|k| row[k] * off[k]).sum::<f64>());
-        let length = self.length(off);
-        let [a, b, c] = [0, 1, 2].map(|i| {
-            let turned: f64 = (0..3).map(|k| rotation[k][i] * plane[k]).sum();
-            turned * self.cell.reciprocal_metric[i][i].sqrt() / length
+    /// The form that gives eᵀ·U·f of an image of an atom by the U of the atom itself, for the
+    /// unit vectors e and f along two directions.
+    fn form(&self, directions: [[f64; 3]; 2], rotation: &[[f64; 3]; 3]) -> [f64; 6] {
+        let [e, f] = directions.map(|own| {
+            let plane =
+                (self.cell.direct_metric).map(|row| (0..3).map(|k| row[k] * own[k]).sum::<f64>());
+            let length = self.length(own);
+            [0, 1, 2].map(|i| {
+                let turned: f64 = (0..3).map(|k| rotation[k][i] * plane[k]).sum();
+                turned * self.cell.reciprocal_metric[i][i].sqrt() / length
+            })
         });
-        [a * a, b * b, c * c, 2.0 * b * c, 2.0 * a * c, 2.0 * a * b]
+        let mixed = |i: usize, j: usize| e[i] * f[j] + e[j] * f[i];
+        [
+            e[0] * f[0],
+            e[1] * f[1],
+            e[2] * f[2],
+            mixed(1, 2),
+            mixed(0, 2),
+            mixed(0, 1),
+        ]
+    }
+
+    /// Two directions at right angles to `off` and to each other.
+    fn across(&self, off: [f64; 3]) -> [[f64; 3]; 2] {
+        let mut frame = vec![off];
+        while frame.len() < 3 {
+            let rest = [0, 1, 2].map(|axis| {
+                let mut own = [0.0; 3];
+                own[axis] = self.cell.reciprocal_metric[axis][axis].sqrt();
+                for given in &frame {
+                    let part = self.product(own, *given) / self.product(*given, *given);
+                    own = [0, 1, 2].map(|k| own[k] - part * given[k]);
+                }
+                own
+            });
+            let longest = |one: [f64; 3], own| {
+                if self.length(own) > self.length(one) {
+                    own
+                } else {
+                    one
+                }
+            };
+            frame.push(rest.into_iter().fold([0.0; 3], longest));
+        }
+        [frame[1], frame[2]]
+    }
+
+    /// U11 U22 U33 U23 U13 U12 of a sphere of U = 1.
+    fn sphere(&self) -> [f64; 6] {
+        let metric = self.cell.reciprocal_metric;
+        PAIRS.map(|(i, j)| metric[i][j] / (metric[i][i] * metric[j][j]).sqrt())
     }
 
     /// The atoms but hydrogen that are bonded to each, their images too.
@@ -1306,7 +1348,9 @@ impl<'a> Links<'a> {
                         *own = given.get(at).copied().unwrap_or(*own);
                     }
                 }
-                "DELU" => self.rigid_bonds(own, all, along)?,
+                "DELU" => self.rigid_bonds(own, all, along, false)?,
+                "RIGU" => self.rigid_bonds(own, all, 0.004, true)?,
+                "ISOR" => self.round(own, all)?,
                 "SIMU" => self.similar(own, all, similar)?,
                 "DFIX" => self.distances(own, all, sigma)?,
                 "DANG" => self.distances(own, all, 2.0 * sigma)?,
@@ -1536,12 +1580,7 @@ impl<'a> Links<'a> {
         let along = |u: &[f64; 6]| form.iter().zip(u).map(|(form, u)| form * u).sum::<f64>();
         match self.crystal.atoms[atom].u {
             Displacement::Isotropic(_) => {
-                let metric = self.crystal.cell.reciprocal_metric;
-                let pairs = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)];
-                let round = pairs.map(|(i, j): (usize, usize)| {
-                    metric[i][j] / (metric[i][i] * metric[j][j]).sqrt()
-                });
-                vec![(along(&round), self.parameter(atom, "uiso"))]
+                vec![(along(&self.crystal.sphere()), self.parameter(atom, "uiso"))]
             }
             Displacement::Tensor(_) => (self.components[atom].iter())
                 .map(|(free, u)| (along(u), self.parameter(atom, COMPONENTS[*free])))
@@ -1549,8 +1588,8 @@ impl<'a> Links<'a> {
         }
     }
 
-    /// Restrains two of them to be equal, unless they are that by symmetry or by the ties.
-    fn alike(&mut self, [one, other]: [Vec<(f64, String)>; 2], sigma: f64) {
+    /// The difference of two of them, unless it is zero by symmetry or by the ties.
+    fn difference(&self, [one, other]: [Vec<(f64, String)>; 2]) -> Option<Quantity> {
         let mut sum: BTreeMap<String, f64> = BTreeMap::new();
         let other = other.into_iter().map(|(factor, name)| (-factor, name));
         for (factor, name) in one.into_iter().chain(other) {
@@ -1568,19 +1607,61 @@ impl<'a> Links<'a> {
             }
         }
         if free.values().all(|factor| factor.abs() < 1.0e-6) {
-            return;
+            return None;
         }
         // A bond between two images of an atom comes from both its ends.
         let sign = (sum.values().next()).map_or(1.0, |first| first.signum());
         let round = |factor: f64| (sign * factor * 1.0e6).round() / 1.0e6;
-        let quantity = Quantity::Sum(sum.into_iter().map(|own| (round(own.1), own.0)).collect());
-        if !self.restraints.iter().any(|own| own.quantity == quantity) {
-            self.restraints.push(Restraint {
-                quantity,
-                target: 0.0,
-                sigma,
-            });
+        let terms = sum.into_iter().map(|own| (round(own.1), own.0));
+        Some(Quantity::Sum(terms.collect()))
+    }
+
+    fn alike(&mut self, sides: [Vec<(f64, String)>; 2], sigma: f64) {
+        let Some(quantity) = self.difference(sides) else {
+            return;
+        };
+        let restraint = Restraint {
+            quantity,
+            target: 0.0,
+            sigma,
+        };
+        if !self.restraints.contains(&restraint) {
+            self.restraints.push(restraint);
         }
+    }
+
+    /// `ISOR`: every component as in the sphere of the same equivalent U.
+    fn round(&mut self, own: &Instruction, all: &[Instruction]) -> Result<(), Issue> {
+        let (numbers, names) = own.numbers_and_names();
+        let inside = numbers.first().copied().unwrap_or(0.1);
+        let at_end = numbers.get(1).copied().unwrap_or(2.0 * inside);
+        if inside < 0.0 || at_end < 0.0 {
+            return Err(own.refuse("a standard deviation below 0"));
+        }
+        let crystal = self.crystal;
+        let bonds = crystal.bonds();
+        let sphere = crystal.sphere();
+        let equivalent = [0, 1, 2, 3, 4, 5].map(|own| {
+            let mut unit = [0.0; 6];
+            unit[own] = 1.0;
+            Displacement::Tensor(unit).equivalent(&crystal.cell)
+        });
+        for atom in self.lists(own, &names, all).into_iter().flatten() {
+            let sigma = if bonds[atom].len() < 2 {
+                at_end
+            } else {
+                inside
+            };
+            if sigma == 0.0 {
+                continue;
+            }
+            for component in 0..6 {
+                let mut form = equivalent.map(|own| -sphere[component] * own);
+                form[component] += 1.0;
+                self.alike([self.displacement(atom, form), Vec::new()], sigma);
+            }
+        }
+        Ok(())
     }
 
     /// `SIMU`: the components of atoms near each other.
@@ -1627,11 +1708,14 @@ impl<'a> Links<'a> {
 
     /// `DELU`: the mean squares of the displacements along bonds, and along the lines between
     /// atoms bonded to the same one. The directions stay as they are in the file.
+    /// `RIGU` is `across` too: with z along such a line, U13 and U23 are to be equal as U33 is
+    /// (Thorn, Dittrich and Sheldrick 2012, Acta Cryst. A68, 448).
     fn rigid_bonds(
         &mut self,
         own: &Instruction,
         all: &[Instruction],
         sigma: f64,
+        across: bool,
     ) -> Result<(), Issue> {
         let (numbers, names) = own.numbers_and_names();
         let near = numbers.first().copied().unwrap_or(sigma);
@@ -1663,10 +1747,26 @@ impl<'a> Links<'a> {
             }
             pairs
                 .retain(|(sigma, _, ends)| *sigma > 0.0 && ends.iter().all(|end| is_tensor(end.0)));
+            let mut taken = Vec::new();
             for (sigma, off, ends) in pairs {
-                let sides = ends
-                    .map(|(atom, rotation)| self.displacement(atom, crystal.along(off, &rotation)));
-                self.alike(sides, sigma);
+                let sides = |to| {
+                    ends.map(|(atom, rotation)| {
+                        self.displacement(atom, crystal.form([off, to], &rotation))
+                    })
+                };
+                let mut wanted = vec![sides(off)];
+                if across {
+                    // Seen from its other end the same line has other axes across it.
+                    let along = self.difference(wanted[0].clone());
+                    if along.is_some() && taken.contains(&along) {
+                        continue;
+                    }
+                    taken.push(along);
+                    wanted.extend(crystal.across(off).map(sides));
+                }
+                for sides in wanted {
+                    self.alike(sides, sigma);
+                }
             }
         }
         Ok(())
@@ -2250,14 +2350,14 @@ mod tests {
     #[test]
     fn what_is_left_behind_is_named() {
         let made = made(&format!(
-            "{PLAIN}REM text\nTWIN\nBASF 0.2\nISOR C1\nISOR C1\nC1 1 10.1 0.2 0.3\n\
+            "{PLAIN}REM text\nTWIN\nBASF 0.2\nFLAT C1\nFLAT C1\nC1 1 10.1 0.2 0.3\n\
              HKLF 4\nREM more\n"
         ));
         assert_eq!(
             made.notes,
             [
                 "the file holds C1/x: keep them fixed here",
-                "not taken over, restraints without a counterpart here: ISOR (lines 9, 10)",
+                "not taken over, restraints without a counterpart here: FLAT (lines 9, 10)",
                 "not taken over, they belong to the data of the single crystal and their \
                  refinement: BASF (line 8), TWIN (line 7)",
                 "not taken over, they describe the crystal or the file: REM (line 6), \
@@ -2551,5 +2651,148 @@ mod tests {
             });
             assert!(is_there, "{difference} {sigma} in {found:?}");
         }
+    }
+
+    const SCREW: &str = "TITL a\nCELL 0.7 5 3 7 90 110 90\nZERR 1 0 0 0 0 0 0\nLATT -1\n\
+                         SYMM -X, 0.5+Y, -Z\nSFAC C\nOWN\n\
+                         C1 1 -0.1 -0.3 0.0 11 0.01 0.02 0.03 0.001 0.004 0.003\n\
+                         C2 1 0.38 0.2 0.05 11 0.03 0.01 0.02 0.002 0.001 -0.004\n\
+                         C3 1 0.6 0.3 0.2 11 0.02 0.015 0.03 -0.002 0.003 0.001\n";
+
+    fn screw(own: &str) -> Structure {
+        super::read("p", &SCREW.replace("OWN", own)).unwrap_or_else(|issue| panic!("{issue}"))
+    }
+
+    /// What the restraints on sums give at the values of the file, by their standard deviation.
+    fn found(made: &Structure) -> Vec<(f64, f64)> {
+        let value = |name: &str| {
+            let parts: Vec<&str> = name.split('/').collect();
+            let sites = made.phase.sites();
+            let site = sites.iter().find(|site| site.label == parts[1]).unwrap();
+            let at = COMPONENTS.iter().position(|own| *own == parts[2]).unwrap();
+            site.u_aniso.unwrap()[at]
+        };
+        let one = |own: &Restraint| {
+            let Quantity::Sum(terms) = &own.quantity else {
+                panic!("{}", own.quantity);
+            };
+            let sum = terms
+                .iter()
+                .map(|(factor, name)| factor * value(name))
+                .sum();
+            (sum, own.sigma)
+        };
+        made.restraints.iter().map(one).collect()
+    }
+
+    fn basis() -> ([[f64; 3]; 3], [f64; 3]) {
+        let beta = 110.0_f64.to_radians();
+        let basis = [
+            [5.0, 0.0, 7.0 * beta.cos()],
+            [0.0, 3.0, 0.0],
+            [0.0, 0.0, 7.0 * beta.sin()],
+        ];
+        (
+            basis,
+            [
+                1.0 / (5.0 * beta.sin()),
+                1.0 / 3.0,
+                1.0 / (7.0 * beta.sin()),
+            ],
+        )
+    }
+
+    /// The tensor of a site in Cartesian axes with y along the twofold screw axis.
+    fn cartesian(made: &Structure, site: usize) -> [[f64; 3]; 3] {
+        let (basis, reciprocal) = basis();
+        let [u11, u22, u33, u23, u13, u12] = made.phase.sites()[site].u_aniso.unwrap();
+        let u = [[u11, u12, u13], [u12, u22, u23], [u13, u23, u33]];
+        [0, 1, 2].map(|i| {
+            [0, 1, 2].map(|j| {
+                let mut sum = 0.0;
+                for k in 0..3 {
+                    for l in 0..3 {
+                        let own = basis[i][k] * reciprocal[k] * basis[j][l] * reciprocal[l];
+                        sum += own * u[k][l];
+                    }
+                }
+                sum
+            })
+        })
+    }
+
+    #[test]
+    fn rigu_makes_the_displacements_across_a_line_go_along_with_it() {
+        let made = screw("RIGU 0.01 0.02");
+        let found = found(&made);
+        // C1 is bonded to its images along the screw axis too.
+        assert_eq!(found.len(), 18, "{:?}", sums(&made));
+        let (basis, _) = basis();
+        let sites = made.phase.sites();
+        let places = [[0.1, 0.2, 0.0], sites[1].xyz, sites[2].xyz]
+            .map(|xyz| basis.map(|row| (0..3).map(|k| row[k] * xyz[k]).sum::<f64>()));
+        // The screw axis turns C1 round y.
+        let mut tensors = [0, 1, 2].map(|site| cartesian(&made, site));
+        for (i, j) in [(0, 1), (1, 0), (1, 2), (2, 1)] {
+            tensors[0][i][j] *= -1.0;
+        }
+        for (one, other, sigma) in [(0, 1, 0.01), (1, 2, 0.01), (0, 2, 0.02)] {
+            let line = [0, 1, 2].map(|k| places[other][k] - places[one][k]);
+            let length = line.iter().map(|x| x * x).sum::<f64>().sqrt();
+            let pull = [0, 1, 2].map(|i| {
+                (0..3)
+                    .map(|j| (tensors[one][i][j] - tensors[other][i][j]) * line[j] / length)
+                    .sum::<f64>()
+            });
+            // However the axes across the line are chosen, the three add up to this.
+            let all: f64 = pull.iter().map(|x| x * x).sum();
+            let along: f64 = (0..3).map(|k| pull[k] * line[k] / length).sum();
+            let is_there = found.chunks(3).any(|own| {
+                let sum: f64 = own.iter().map(|own| own.0 * own.0).sum();
+                own.iter().all(|own| own.1 == sigma)
+                    && (sum - all).abs() < 1.0e-7
+                    && (own[0].0.abs() - along.abs()).abs() < 1.0e-6
+            });
+            assert!(is_there, "{one} {other}: {all} {along} in {found:?}");
+        }
+        assert_eq!(screw("RIGU 0.01 0").restraints.len(), 9);
+        assert_eq!(screw("DELU 0.01\nRIGU").restraints.len(), 24);
+    }
+
+    #[test]
+    fn rigu_takes_a_bond_between_images_of_an_atom_once() {
+        let made = made(
+            "LATT -1\nSYMM 0.5+X, -Y, -Z\nSFAC FE\nRIGU\n\
+             FE1 1 0.1 0.1 0.0 11 0.01 0.02 0.03 0.001 0.004 0.003\n",
+        );
+        assert_eq!(made.restraints.len(), 3, "{:?}", sums(&made));
+    }
+
+    #[test]
+    fn isor_draws_a_tensor_towards_a_sphere() {
+        let one = screw("ISOR 0.05 0.3 C2");
+        let found = found(&one);
+        assert_eq!(found.len(), 6);
+        assert!(found.iter().all(|own| own.1 == 0.05), "{found:?}");
+        let tensor = cartesian(&one, 1);
+        let mean = (tensor[0][0] + tensor[1][1] + tensor[2][2]) / 3.0;
+        // cos β* = sin 20°, and it is only between a* and c* that a sphere has a component.
+        let sphere = [1.0, 1.0, 1.0, 0.0, 20.0_f64.to_radians().sin(), 0.0];
+        let own = one.phase.sites()[1].u_aniso.unwrap();
+        for component in 0..6 {
+            let expected = own[component] - mean * sphere[component];
+            assert!(
+                (found[component].0.abs() - expected.abs()).abs() < 1.0e-6,
+                "{component}: {found:?} {expected}"
+            );
+        }
+        // C3 alone has a single bond.
+        assert_eq!(screw("ISOR").restraints.len(), 18);
+        assert_eq!(screw("ISOR 0.1 0").restraints.len(), 12);
+        assert!(
+            made("LATT -1\nSFAC C\nISOR\nC1 1 0.1 0.2 0.3 11 0.02\n")
+                .restraints
+                .is_empty()
+        );
     }
 }

@@ -18,7 +18,6 @@ use super::desk::{colored, name};
 use super::{Purpose, Request};
 use crate::cells;
 use crate::plot::Colors;
-use crate::session::Export;
 
 /// What is read for the picture.
 pub(super) type Asked = (Vec<PathBuf>, Option<Frames>, Option<XAxis>);
@@ -122,12 +121,12 @@ impl Series {
         name(ui.ctx(), response.id, "factors of the patterns");
         if ui.button("Write data…").clicked() {
             requests.push(match parse_list(&self.factors) {
-                Ok(factors) => Request::Files(Purpose::Export(Export::Combined(Combination {
+                Ok(factors) => Request::Files(Purpose::Combine(Combination {
                     files: files.clone(),
                     frames: *frames,
                     how: self.how,
                     factors,
-                }))),
+                })),
                 Err(reason) => Request::Refuse(format!("Factors of the patterns: {reason}")),
             });
         }

@@ -489,6 +489,31 @@ fn extracted_satellites_of_a_superspace_group() {
     assert!(refused.contains("standard setting"), "{refused}");
 }
 
+/// The centring moves t by a third, so the satellites stand around the nodes that it takes away.
+#[test]
+fn extracted_satellites_of_a_centred_superspace_group() {
+    let centred = |centring: &'static str| Phase {
+        jbt: 2,
+        symbol: "R3(0,0,g)t",
+        generators: centring,
+        atoms: String::new(),
+        ..Phase::default()
+    };
+    let made = centred("generators -y,x-y,z,t,1;x+2/3,y+1/3,z+1/3,t+1/3,1\n").conversion();
+    let made = made.unwrap_or_else(|reasons| panic!("{reasons}"));
+    let project: toml::Table = made.files[0].1.parse().unwrap();
+    let phase = &project["phase"][1];
+    let wave = numbers(&phase["magnetic"]["waves"][0]);
+    let node = [wave[0], wave[1], wave[2] - 0.31];
+    let sum = (2.0 * node[0] + node[1] + node[2] + 1.0) / 3.0;
+    assert!((sum - sum.round()).abs() < 1.0e-9, "{wave:?}");
+    assert_eq!(free(&project), ["Moments/kz"]);
+
+    let reversing = "generators -y,x-y,z,t,1;x+2/3,y+1/3,z+1/3,t,-1\n";
+    let refused = centred(reversing).refusal();
+    assert!(refused.contains("reverses time"), "{refused}");
+}
+
 #[test]
 fn a_list_gives_the_order_of_a_satellite() {
     let extracted = Phase {

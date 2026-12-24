@@ -6,6 +6,29 @@ use std::f64::consts::PI;
 #[path = "../src/pairs.rs"]
 mod pairs;
 use pairs::{Atom, Crystal, Curve, Shift, Structure, Terms, Thermal, Which, calculate, transform};
+use phasesmith_execution::ExecutionContext;
+
+/// In place of the threads of the crate, as many as a test asks for.
+mod pattern {
+    use super::ExecutionContext;
+    use std::cell::Cell;
+
+    thread_local! {
+        static OWN: Cell<&'static ExecutionContext> = Cell::new(of(2));
+    }
+
+    fn of(threads: usize) -> &'static ExecutionContext {
+        Box::leak(Box::new(ExecutionContext::new(threads).unwrap()))
+    }
+
+    pub fn take(threads: usize) {
+        OWN.set(of(threads));
+    }
+
+    pub fn execution() -> &'static ExecutionContext {
+        OWN.get()
+    }
+}
 
 fn atom(xyz: [f64; 3], occupancy: f64, weight: f64, u: f64) -> Atom {
     Atom {
@@ -417,8 +440,8 @@ fn moved(crystal: &Crystal, terms: &Terms, which: &Which, by: f64) -> (Crystal, 
     (crystal, terms)
 }
 
-#[test]
-fn slopes_are_those_of_differences() {
+/// Low symmetry with an anisotropic atom, and every kind of parameter.
+fn everything() -> (Crystal, Vec<Which>) {
     let mut crystal = mixed();
     crystal.atoms[2].thermal = Thermal::Anisotropic([0.01, 0.02, 0.015, 0.002, -0.001, 0.004]);
     let mut wanted: Vec<Which> = (0..6)
@@ -469,6 +492,12 @@ fn slopes_are_those_of_differences() {
         Which::Qdamp,
         Which::Diameter,
     ]);
+    (crystal, wanted)
+}
+
+#[test]
+fn slopes_are_those_of_differences() {
+    let (crystal, wanted) = everything();
     let r = distances(1.1, 0.05, 300);
     let cases = [
         (None, 0.04, 40.0),
@@ -501,6 +530,31 @@ fn slopes_are_those_of_differences() {
             let limit = if qdamp < 0.02 { 2.0e-4 } else { 1.0e-4 };
             assert!(off < limit, "{qmax:?} {qdamp} {which:?}: {off}");
         }
+    }
+}
+
+#[test]
+fn the_number_of_threads_changes_no_bit() {
+    let (crystal, wanted) = everything();
+    let r = distances(1.1, 0.05, 300);
+    for qmax in [None, Some(18.0)] {
+        let terms = Terms {
+            delta2: 0.6,
+            ratio: 0.9,
+            within: 3.0,
+            qbroad: 0.03,
+            qdamp: 0.01,
+            qmax,
+            diameter: Some(300.0),
+            ..Terms::default()
+        };
+        let [one, three, six] = [1, 3, 6].map(|threads| {
+            pattern::take(threads);
+            let own = calculate(&crystal, &terms, &r, &wanted).unwrap();
+            let all = own.slopes.into_iter().chain([own.value]).flatten();
+            all.map(f64::to_bits).collect::<Vec<u64>>()
+        });
+        assert!(one == three && one == six, "{qmax:?}");
     }
 }
 

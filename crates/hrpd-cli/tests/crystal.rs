@@ -81,6 +81,45 @@ fn the_usual_cell_of_a_primitive_one_is_printed() {
 }
 
 #[test]
+fn a_phase_is_saved_on_other_axes() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("axes");
+    std::fs::create_dir_all(&folder).unwrap();
+    let kept = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../hrpd-project/tests/data/version-51.json")
+        .canonicalize()
+        .unwrap();
+    let turn = |from: &Path, axes: &str, to: &str| {
+        let from = from.to_str().unwrap();
+        let done = hrpd(&folder, &["axes", from, "g", axes, "--save", to]);
+        (
+            done.status.success(),
+            String::from_utf8(done.stdout).unwrap() + &String::from_utf8(done.stderr).unwrap(),
+        )
+    };
+    let (done, first) = turn(&kept, "0 1 0; 0 0 1; 1 0 0", "turned.json");
+    assert!(done && first.contains("pattern: a "), "{first}");
+    let (done, last) = turn(
+        &folder.join("turned.json"),
+        "0 0 1; 1 0 0; 0 1 0",
+        "back.json",
+    );
+    assert!(done, "{last}");
+    let edges = |said: &str| -> Vec<String> {
+        let words = said.lines().find(|line| line.contains(": a ")).unwrap();
+        let words: Vec<&str> = words.split_whitespace().collect();
+        [2, 4, 6].map(|i| words[i].to_owned()).to_vec()
+    };
+    let [first, last] = [edges(&first), edges(&last)];
+    assert_eq!(
+        [&first[2], &first[0], &first[1]],
+        [&last[0], &last[1], &last[2]]
+    );
+    let (done, refused) = turn(&kept, "1 0 0; 0 1 0; 0 0 0.5", "none.json");
+    assert!(!done && refused.contains("lattice"), "{refused}");
+    assert!(!folder.join("none.json").exists());
+}
+
+#[test]
 fn groups_are_listed_and_one_is_printed() {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
     let said = |args: &[&str]| {
@@ -94,6 +133,20 @@ fn groups_are_listed_and_one_is_printed() {
     assert!(magnetic.contains("62.448"), "{magnetic}");
     let one = said(&["magnetic-group", "Pn'ma'", "--point", "0.5 0 0"]);
     assert!(one.contains("moment mx, my, mz"), "{one}");
+    std::fs::write(
+        folder.join("placed.cif"),
+        "data_p\n_cell_length_a 4\n_cell_length_b 4\n_cell_length_c 6\n_cell_angle_alpha 90\n\
+         _cell_angle_beta 90\n_cell_angle_gamma 90\n_space_group_name_H-M_alt 'P 4/m m m'\nloop_\n\
+         _atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n\
+         _atom_site_fract_z\nM1 Fe 0 0 0\n",
+    )
+    .unwrap();
+    let input = "[instrument]\nradiation = \"neutron\"\nwavelength = 1.5\n\
+                 [[phase]]\nname = \"p\"\ncif = \"placed.cif\"\n";
+    std::fs::write(folder.join("placed.toml"), input).unwrap();
+    let layers = ["--in", "placed.toml", "--wave", "0,0,0.5"];
+    let places = said(&[&["magnetic-group", "P_c4/mcc"][..], &layers].concat());
+    assert!(places.contains("M1: 0, 0, mz"), "{places}");
 
     let refused = hrpd(folder, &["groups", "Pnmb"]);
     assert!(!refused.status.success());

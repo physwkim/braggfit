@@ -1,7 +1,9 @@
 //! Crystal files (.cfl) of the programs around FullProf, by the guides of `Bond_Str` and
 //! `GLOpSAnn`.
 
+mod pawley;
 mod search;
+mod valence;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -19,15 +21,15 @@ use crate::convert::{
 use crate::shelx::{Refusal, Structure, at_lines, cif_head};
 use crate::text::{Issue, Number};
 
+pub use pawley::{Rewritten, asks_for_pawley, rewrite_pawley};
 pub use search::{asks_for_search, convert_search};
 
 /// Instructions of the crystal that are known and not taken over, by what is said of them.
-const LEFT: [(&str, &[&str]); 5] = [
+const LEFT: [(&str, &[&str]); 4] = [
     (
         "they ask for tables, maps or drawings",
         &[
-            "BVEL",
-            "BVPARM",
+            "BVELPAR",
             "BVRS",
             "BVS_MAP",
             "DISTANCE",
@@ -37,7 +39,6 @@ const LEFT: [(&str, &[&str]); 5] = [
             "MAP",
             "RESTRAINS",
             "RESTRAINTS",
-            "SOFTBVS",
             "TITLE",
             "TOL",
         ],
@@ -47,7 +48,9 @@ const LEFT: [(&str, &[&str]); 5] = [
         "they act where the file is converted into a project",
         &[
             "ALGOR_T",
+            "CHARGES",
             "COMMANDS",
+            "COORDINATION",
             "DAMIN",
             "EQUAL",
             "FIX",
@@ -70,10 +73,6 @@ const LEFT: [(&str, &[&str]); 5] = [
             "VARY",
             "WAVE",
         ],
-    ),
-    (
-        "bond valences are no part of a search or a refinement here",
-        &["CHARGES", "COORDINATION"],
     ),
     ("only a name", &["COSTNAM"]),
 ];
@@ -214,7 +213,12 @@ fn block<'a>(
             return Err(own.refuse("closes what is not open"));
         }
         let end = format!("END_{}", own.keyword);
-        let Some(length) = all[next..].iter().position(|line| line.keyword == end) else {
+        let is_end = |line: &Statement| {
+            let is_other =
+                own.keyword == "EXCLUDED_REGIONS" && line.keyword == "END_EXCLUDED_REGION";
+            line.keyword == end || is_other
+        };
+        let Some(length) = all[next..].iter().position(is_end) else {
             items.push(Item::Line(own.clone()));
             continue;
         };
@@ -245,6 +249,8 @@ pub struct Atom {
     biso: f64,
     /// m/M times the occupancy.
     occ: f64,
+    /// Of its species or of its own column.
+    pub charge: Option<f64>,
 }
 
 /// One phase.
@@ -344,6 +350,12 @@ impl Crystal {
             self.notes.push(Issue::new(line.line, item, reason));
         }
         self.push(line, label, kind, xyz, [biso, occ])?;
+        if line.words.len() > 8 {
+            let charge = line.number(8, "the charge")?;
+            if let Some(atom) = self.atoms.last_mut().filter(|_| charge != 0.0) {
+                atom.charge = Some(charge);
+            }
+        }
         Ok(())
     }
 
@@ -361,6 +373,7 @@ impl Crystal {
         } else {
             species(kind)
         };
+        let charge = charge(kind);
         let kind = known.ok_or_else(|| line.refuse(format!("{kind} is not in the tables")))?;
         if self.atoms.iter().any(|atom| atom.written == label) {
             return Err(line.refuse(format!("{label} is there twice")));
@@ -379,6 +392,7 @@ impl Crystal {
             xyz,
             biso,
             occ,
+            charge,
         });
         Ok(own)
     }
@@ -919,6 +933,23 @@ fn angles(m: &Matrix) -> Vector {
     [theta, phi, chi].map(f64::to_degrees)
 }
 
+/// Of a species as `LA+3`, `O-2` or `Li1+`.
+fn charge(kind: &str) -> Option<f64> {
+    let kind = kind.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+    let sign = kind.find(['+', '-'])?;
+    let size = [&kind[..sign], &kind[sign + 1..]].concat();
+    let size: f64 = if size.is_empty() {
+        1.0
+    } else {
+        size.parse().ok()?
+    };
+    Some(if kind[sign..].starts_with('-') {
+        -size
+    } else {
+        size
+    })
+}
+
 /// The first crystal of a file.
 pub fn read(name: &str, text: &str) -> Result<Structure, Refusal> {
     let file = parse(text)?;
@@ -939,7 +970,10 @@ pub fn read(name: &str, text: &str) -> Result<Structure, Refusal> {
         notes.push(Issue::new(next.head.line, next.name, reason).to_string());
     }
     lines.retain(|line| !crystal.bare.contains(&line.line));
-    let others = left(&file, own, &lines, &["AFIX", "DFIX"]).into_iter();
+    let asked = valence::commands(&crystal, &lines)?;
+    notes.extend(asked.iter().map(ToString::to_string));
+    let taken = [&["AFIX", "DFIX"][..], &valence::KEYWORDS].concat();
+    let others = left(&file, own, &lines, &taken).into_iter();
     notes.extend(others.map(|(_, named, reason)| match reason {
         Some(reason) => format!("not taken over, {reason}: {named}"),
         None => format!("not known and passed over: {named}"),
@@ -1067,6 +1101,26 @@ mod tests {
         assert_eq!(atoms[1], Image::parse("O1 1/2-x,-y,z-1/2").unwrap());
         assert!((made.restraints[1].sigma - 1.0e-4).abs() < 1.0e-12);
         assert!(told(&made, "a sigma of 0"));
+    }
+
+    #[test]
+    fn parameters_of_bond_valences_go_to_their_commands() {
+        let text = "Atom La La+3 0.1 0.25 0.2\nAtom O O 0.3 0.25 0.4 0.5 0.5 0 -2\n\
+                    BVPARM LA+3 O-2 2.1 0.36\nBVEL 27 7 24 LA3+ 14 2.5\nPERCOLATION 3\n";
+        let made = made(text);
+        let asked = "--charges \"La=3,O=-2\" --pair \"La3+ O2- 2.1 0.36\"";
+        assert!(told(
+            &made,
+            &format!("`hrpd valences` gives the sums, with {asked}")
+        ));
+        let map = format!("--ion La3+ --step 0.900 --reach 12 {asked}");
+        assert!(told(&made, &map) && told(&made, "and --above 2.5"));
+        assert!(!told(&made, "passed over"));
+
+        let made = self::made("Atom O O-2 0.3 0.25 0.4\nSOFTBVS\n");
+        assert!(told(&made, "with --charges \"O=-2\"; other pairs"));
+        let error = refusal(&format!("{HEAD}Atom O O-2 0 0 0\nBVPARM La O-2 2.1\n"));
+        assert!(error.contains("La is no ion"));
     }
 
     #[test]

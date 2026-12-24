@@ -3,6 +3,7 @@
 //! history.
 
 pub mod arrows;
+mod axes;
 pub mod axis;
 pub mod azint;
 pub mod background;
@@ -70,6 +71,7 @@ use cut::Cuts;
 use mirror::Form;
 use peaks::{Listed, PeakEdit};
 
+pub use axes::ChangeAxes;
 pub use azint::Frames;
 pub use cell::AddCell;
 pub use compare::Compare;
@@ -126,11 +128,12 @@ impl Snapshot {
         self.cuts.regions(pattern)
     }
 
-    /// What the change that made this snapshot has to say of the file it read.
+    /// What the change that made this snapshot has to say of the file it read, or of what did not go
+    /// over to other axes.
     #[must_use]
     pub fn notes(&self) -> &[String] {
         match self.origin {
-            Origin::Changed(Command::AddPhase { .. }) => &self.notes,
+            Origin::Changed(Command::AddPhase { .. } | Command::ChangeAxes(_)) => &self.notes,
             _ => &[],
         }
     }
@@ -159,11 +162,27 @@ impl Snapshot {
 
     /// Refuses `what` where there are no data.
     pub fn need_data(&self, what: &str) -> Result<(), ProjectError> {
-        match self.no_data {
-            false => Ok(()),
-            true => Err(ProjectError::Refused(format!(
+        if self.no_data {
+            return Err(ProjectError::Refused(format!(
                 "{what} needs data, and there are none: add [data] to the input and open it again, \
                  or start a new refinement with them"
+            )));
+        }
+        Ok(())
+    }
+
+    /// A control file without its data file gives zeros, which can be calculated and kept only.
+    fn need_counts(&self) -> Result<(), ProjectError> {
+        self.need_data("a refinement")?;
+        let blank = |own: &&hrpd_engine::Member| {
+            let intensity = &own.setup.data.intensity;
+            intensity.iter().all(|value| *value == 0.0)
+        };
+        match self.experiment.patterns.iter().find(blank) {
+            None => Ok(()),
+            Some(own) => Err(ProjectError::Refused(format!(
+                "a refinement needs data, and every intensity of {} is 0: load its data file first",
+                own.name
             ))),
         }
     }
@@ -504,6 +523,9 @@ pub enum Command {
         phase: String,
         operations: Vec<String>,
     },
+    /// Puts a phase, in every pattern, on other axes of the same lattice: atoms, moments,
+    /// displacements, symmetry, ties and scale go along, and the calculated pattern stays.
+    ChangeAxes(Box<ChangeAxes>),
     /// Gives a phase of a pattern intensities in place of those of its atoms, or the atoms back.
     SetIntensities {
         pattern: String,
@@ -1227,6 +1249,7 @@ impl Project {
             | Command::AddPhase { .. }
             | Command::AddCell(_)
             | Command::SetSymmetry { .. }
+            | Command::ChangeAxes(_)
             | Command::SetIntensities { .. }
             | Command::LoadIntensities { .. }
             | Command::SetFormFactors { .. }
@@ -1491,7 +1514,7 @@ impl Project {
             return Err(ProjectError::Refused(reason.into()));
         }
         match &task {
-            job::Task::Refine(_) => owned.current().need_data("a refinement")?,
+            job::Task::Refine(_) => owned.current().need_counts()?,
             job::Task::Sequence(sequence, items) => {
                 owned.current().need_data("a sequence")?;
                 sequence.check(items, owned.current())?;
@@ -1910,6 +1933,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             next.notes = read.notes.clone().into();
         }
         Command::AddCell(add) => add.apply(&mut next, current)?,
+        Command::ChangeAxes(change) => change.apply(&mut next, current)?,
         Command::SetSymmetry { phase, operations } => {
             let mut found = false;
             for member in &mut Arc::make_mut(&mut next.experiment).patterns {

@@ -34,7 +34,7 @@ mod waves;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use egui::{
     Align, Button, FontDefinitions, FontFamily, Key, Layout, Modifiers, RichText, Ui,
@@ -48,6 +48,7 @@ use hrpd_mcp::Reader;
 use hrpd_mcp::view::{Axis, Grade, counted};
 use hrpd_project::background;
 use hrpd_project::beside::{Pointed, Seen, Target};
+use hrpd_project::combine::Combination;
 use hrpd_project::control::{self, Beside, Geometry, Options, Questions};
 use hrpd_project::groups::Group;
 use hrpd_project::{Command, Kind, Method, Snapshot};
@@ -58,6 +59,7 @@ use crate::notation::Notation;
 use crate::picture::Scale;
 use crate::plot::{Colors, Drag, PatternPlot, colors};
 use crate::scene::painter;
+use crate::search::Near;
 use crate::session::{Action, Export, Pcr, Place, Session, Shown, Source, Subject, View};
 use crate::settings::{self, Settings};
 use crate::words::{self, Language};
@@ -84,6 +86,8 @@ pub enum Purpose {
     Open,
     SaveAs,
     Export(Export),
+    /// New data of these, which are not of the project.
+    Combine(Combination),
     /// For a new refinement.
     NewData,
     NewStructures,
@@ -104,6 +108,8 @@ pub enum Purpose {
     },
     SearchList,
     SearchPoints,
+    /// Of what is known, by its place.
+    SearchValences(usize),
     /// To be merged.
     CrystalData,
     CalculatorCif,
@@ -245,6 +251,8 @@ const KEYS: [Key; 7] = [
 /// The curves keep at least this much where the window allows it.
 /// The endings that `hrpd_pcr::phase` reads.
 const STRUCTURES: &[&str] = &["cif", "CIF", "ins", "INS", "res", "RES", "cfl", "CFL"];
+/// What is done sooner needs no word.
+const AT_ONCE: Duration = Duration::from_millis(400);
 const PLOT_HEIGHT: f32 = 330.0;
 const DRAWER_HEIGHT: f32 = 130.0;
 /// What the lower part needs; below it, it scrolls.
@@ -278,6 +286,10 @@ enum Leaving {
 struct PcrForm {
     path: PathBuf,
     data: Option<PathBuf>,
+    /// The data beside the file are not wanted either.
+    without_data: bool,
+    /// What lies beside the file, for each pattern.
+    beside: Vec<Option<PathBuf>>,
     ions: Option<PathBuf>,
     pattern: String,
     radius: String,
@@ -285,16 +297,64 @@ struct PcrForm {
     temperature: String,
     drop_unsupported: bool,
     open: Questions,
+    /// The first answer has come.
+    known: bool,
     asked: Option<Asked>,
-    asking: Option<Receiver<Questions>>,
+    asking: Option<Receiver<(Vec<Option<PathBuf>>, Questions)>>,
     reason: Option<String>,
     sent: bool,
 }
 
 /// What the questions of a file depend on: the data, the table, the pattern and the radius.
-type Asked = (Option<PathBuf>, Option<PathBuf>, Option<usize>, Option<f64>);
+type Asked = (
+    Option<PathBuf>,
+    bool,
+    Option<PathBuf>,
+    Option<usize>,
+    Option<f64>,
+);
 
 impl PcrForm {
+    fn of(path: PathBuf) -> Self {
+        Self {
+            path,
+            ..Self::default()
+        }
+    }
+
+    /// The data that are read, in words.
+    fn data_words(&self) -> String {
+        let name = |path: &Path| {
+            let name = path.file_name().unwrap_or_default();
+            name.to_string_lossy().into_owned()
+        };
+        let beside = match self.without_data {
+            true => &[],
+            false => self.beside.as_slice(),
+        };
+        let given = self.data.as_deref();
+        let mut files: Vec<_> = beside
+            .iter()
+            .map(|path| path.as_deref().map(|path| name(path) + ", beside the file"))
+            .collect();
+        if let Some(given) = given {
+            files.resize(files.len().max(1), None);
+            files[0] = Some(name(given));
+        }
+        match files.as_slice() {
+            files if files.iter().all(Option::is_none) => {
+                "none: the observed intensities are zero".into()
+            }
+            [Some(one)] => one.clone(),
+            files => {
+                let each = files.iter().enumerate().map(|(index, file)| {
+                    format!("{}: {}", index + 1, file.as_deref().unwrap_or("none"))
+                });
+                each.collect::<Vec<_>>().join("\n")
+            }
+        }
+    }
+
     fn options(&self) -> Result<Options, String> {
         let pattern = match self.pattern.trim() {
             "" => None,
@@ -316,6 +376,7 @@ impl PcrForm {
         Ok(Pcr {
             path: self.path.clone(),
             data: self.data.clone(),
+            seek: !self.without_data,
             magnetic_form_factors: self.ions.clone(),
             geometry: self.geometry.filter(|_| !self.open.geometry.is_empty()),
             temperature,
@@ -327,10 +388,12 @@ impl PcrForm {
     fn ask(&mut self, ctx: &egui::Context) {
         if let Some(asking) = &self.asking {
             match asking.try_recv() {
-                Ok(open) => self.open = open,
+                Ok((beside, open)) => {
+                    self.beside = beside;
+                    self.open = open;
+                }
                 Err(TryRecvError::Empty) => return,
-                // Why a file cannot be read is told when it is imported.
-                Err(TryRecvError::Disconnected) => self.open = Questions::default(),
+                Err(TryRecvError::Disconnected) => {}
             }
             self.asking = None;
         }
@@ -338,7 +401,8 @@ impl PcrForm {
             return;
         };
         let (data, ions) = (self.data.clone(), self.ions.clone());
-        let now = Some((data, ions, options.pattern, options.radius_mm));
+        let without_data = self.without_data;
+        let now = Some((data, without_data, ions, options.pattern, options.radius_mm));
         if self.asked == now {
             return;
         }
@@ -350,13 +414,13 @@ impl PcrForm {
         std::thread::spawn(move || {
             let beside = Beside {
                 data: data.as_slice(),
+                seek: !without_data,
                 magnetic_form_factors: ions.as_deref(),
                 ..Beside::default()
             };
-            if let Ok(open) = control::questions(&path, beside, &options) {
-                let _ = sender.send(open);
-            }
-            drop(sender);
+            // Why a file cannot be read is told when it is imported.
+            let open = control::questions(&path, beside, &options).unwrap_or_default();
+            let _ = sender.send((control::data_beside(&path, &options), open));
             ctx.request_repaint();
         });
     }
@@ -406,6 +470,10 @@ pub struct App {
     /// What the last action came to: whether it failed, and the words.
     notice: Option<(bool, String)>,
     notes: Vec<String>,
+    /// Since when something that was asked for is being done.
+    busy: Option<Instant>,
+    /// Only their number is shown.
+    notes_folded: bool,
     /// Why the settings could not be read, for the notes of the project of the command line.
     unread: Option<String>,
     pcr: Option<PcrForm>,
@@ -464,6 +532,10 @@ impl App {
         let session = Session::start(folder, reader, Some(painter(render)), move || {
             ctx.request_repaint()
         })?;
+        let (control, input) = match input {
+            Some(input) if control::converts(&input) => (Some(input), None),
+            input => (None, input),
+        };
         if let Some(input) = input {
             session.send(Action::Open(input), 0, Subject::Window);
         }
@@ -508,8 +580,10 @@ impl App {
             method: Method::Rietveld,
             notice: None,
             notes: unread.iter().cloned().collect(),
+            notes_folded: false,
+            busy: None,
             unread,
-            pcr: None,
+            pcr: control.map(PcrForm::of),
             onto: None,
             new: None,
             wish: None,
@@ -587,6 +661,10 @@ impl App {
         };
         let change = |command| Action::Change(vec![command]);
         let action = match purpose {
+            Purpose::Open if control::converts(&path) => {
+                self.pcr = Some(PcrForm::of(path));
+                return;
+            }
             Purpose::Open => Action::Open(path),
             Purpose::SaveAs => match files::as_project(path) {
                 Ok(path) => Action::Save(path),
@@ -597,6 +675,7 @@ impl App {
                 }
             },
             Purpose::Export(export) => Action::Export(export, path),
+            Purpose::Combine(asked) => Action::Combine(asked, path),
             Purpose::TableOf { job } => Action::Table { job, path },
             Purpose::NewData => {
                 if let Some(form) = &mut self.new {
@@ -635,15 +714,13 @@ impl App {
                 return;
             }
             Purpose::Pcr => {
-                self.pcr = Some(PcrForm {
-                    path,
-                    ..PcrForm::default()
-                });
+                self.pcr = Some(PcrForm::of(path));
                 return;
             }
             Purpose::PcrData => {
                 if let Some(form) = &mut self.pcr {
                     form.data = Some(path);
+                    form.without_data = false;
                 }
                 return;
             }
@@ -675,6 +752,13 @@ impl App {
             }
             Purpose::SearchList => {
                 self.search.form.list = Some(path);
+                return;
+            }
+            Purpose::SearchValences(index) => {
+                let known = self.search.form.contacts.get_mut(index);
+                if let Some(Near::Valences { table, .. }) = known {
+                    *table = Some(path);
+                }
                 return;
             }
             Purpose::SearchPoints => {
@@ -772,7 +856,7 @@ impl App {
                 (Subject::Field(edit), Ok(done)) => {
                     self.edits.accept(&edit.key);
                     if !done.notes.is_empty() {
-                        self.notes = done.notes;
+                        self.set_notes(done.notes);
                     }
                 }
                 (Subject::Field(edit), Err(reason)) => {
@@ -795,12 +879,12 @@ impl App {
                     if let Some(form) = done.opened {
                         self.search.form = *form;
                         self.edits.clear();
-                        self.notes = self.unread.take().into_iter().collect();
-                        self.notes.extend(done.notes);
+                        let unread = self.unread.take().into_iter();
+                        self.set_notes(unread.chain(done.notes).collect());
                         self.history = history::History::default();
                         self.session.show(Source::Current);
                     } else if !done.notes.is_empty() {
-                        self.notes = done.notes;
+                        self.set_notes(done.notes);
                     }
                     self.pcr = self.pcr.take().filter(|form| !form.sent);
                     self.onto = self.onto.take().filter(|form| !form.sent);
@@ -867,10 +951,21 @@ impl App {
         }
     }
 
+    /// The notes make room for what is opened.
+    fn set_drawer(&mut self, open: bool) {
+        self.notes_folded |= open && !self.drawer_open;
+        self.drawer_open = open;
+    }
+
+    fn set_notes(&mut self, notes: Vec<String>) {
+        self.notes = notes;
+        self.notes_folded = false;
+    }
+
     /// The view needs the height of the lower part.
     fn go_beside(&mut self) {
         self.middle = Middle::Series;
-        self.drawer_open = false;
+        self.set_drawer(false);
     }
 
     fn look_into(&mut self, side: Side) {
@@ -911,7 +1006,7 @@ impl App {
             Go::SideBySide => self.go_beside(),
             Go::Drawer(drawer) => {
                 self.drawer = drawer;
-                self.drawer_open = true;
+                self.set_drawer(true);
             }
             Go::Notation(notation) => self.set(Settings {
                 notation,
@@ -1233,6 +1328,16 @@ impl App {
                     ""
                 };
                 ui.add(egui::Label::new(format!("{file}{mark}")).truncate());
+                match self.session.pending() {
+                    false => self.busy = None,
+                    true => {
+                        let since = *self.busy.get_or_insert_with(Instant::now);
+                        match AT_ONCE.checked_sub(since.elapsed()) {
+                            Some(left) => ui.ctx().request_repaint_after(left),
+                            None => _ = ui.label("Working…"),
+                        }
+                    }
+                }
             });
         });
     }
@@ -1343,7 +1448,7 @@ impl App {
             }
         }
         if pressed(Modifiers::COMMAND, Key::J) {
-            self.drawer_open = !self.drawer_open;
+            self.set_drawer(!self.drawer_open);
         }
         // A text field has its own undo, Home and Escape.
         if !ctx.text_edit_focused() {
@@ -1411,11 +1516,21 @@ impl App {
         if !self.notes.is_empty() {
             ui.horizontal(|ui| {
                 ui.strong("Notes");
+                let words = match self.notes_folded {
+                    true => format!("Show {}", counted(self.notes.len(), "note")),
+                    false => "Fold".into(),
+                };
+                if ui.button(words).clicked() {
+                    self.notes_folded = !self.notes_folded;
+                }
                 if ui.button("Close the notes").clicked() {
                     self.notes.clear();
                     self.unread = None;
                 }
             });
+            if self.notes_folded {
+                return;
+            }
             let scroll = egui::ScrollArea::vertical().max_height(110.0);
             scroll.show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -1626,8 +1741,8 @@ impl App {
                     self.session.show(Source::Current);
                 }
                 self.overlay(ui, shown);
-            } else if let Some((_, iteration)) = shown.wanted.step {
-                let text = format!("Step {iteration} of the running fit");
+            } else if let Some(at) = shown.wanted.step {
+                let text = at.text();
                 ui.label(colored(text, colors.muted));
                 self.overlay(ui, shown);
             } else if self.overlay(ui, shown) {
@@ -1846,8 +1961,8 @@ impl App {
             Side::Waves => match self.waves.show(ui, &mut desk, self.plot.pattern) {
                 None => {}
                 Some(waves::Next::Peaks) => self.side = Side::Peaks,
-                Some(waves::Next::Moments(phase, k)) => {
-                    self.model.magnetic.offer(&phase, k);
+                Some(waves::Next::Moments(phase, waves)) => {
+                    self.model.magnetic.offer(&phase, &waves);
                     self.side = Side::Part(Part::Magnetic);
                 }
             },
@@ -1896,7 +2011,7 @@ impl App {
                 let word = ui.selectable_label(open, text);
                 if word.on_hover_text("Ctrl+J opens and closes it").clicked() {
                     self.drawer = drawer;
-                    self.drawer_open = !open;
+                    self.set_drawer(!open);
                 }
             }
         });
@@ -1934,6 +2049,12 @@ impl App {
             return;
         };
         form.ask(ctx);
+        // What the file leaves open changes the height, and a click would miss.
+        if form.asking.is_some() && !form.known {
+            self.pcr = Some(form);
+            return;
+        }
+        form.known = true;
         let mut open = true;
         let mut wanted = None;
         let modal = egui::Modal::new(egui::Id::unique("pcr")).show(ctx, |ui| {
@@ -1944,33 +2065,31 @@ impl App {
                 .num_columns(2)
                 .spacing([10.0, 8.0])
                 .show(ui, |ui| {
-                    for (label, button, file, none, purpose) in [
-                        (
-                            "Data file",
-                            "Choose data…",
-                            &form.data,
-                            "none: the observed intensities are zero",
-                            Purpose::PcrData,
-                        ),
-                        (
-                            "Magnetic form factors",
-                            "Choose table…",
-                            &form.ions,
-                            "for phases with moments",
-                            Purpose::PcrIons,
-                        ),
-                    ] {
-                        ui.label(label);
-                        ui.horizontal(|ui| {
-                            if ui.button(button).clicked() {
-                                wanted = Some(purpose);
-                            }
-                            let file = file.as_ref().and_then(|path| path.file_name());
-                            let file = file.map(|file| file.to_string_lossy().into_owned());
-                            ui.label(file.unwrap_or(none.into()));
-                        });
-                        ui.end_row();
-                    }
+                    ui.label("Data file");
+                    ui.horizontal(|ui| {
+                        if ui.button("Choose data…").clicked() {
+                            wanted = Some(Purpose::PcrData);
+                        }
+                        ui.label(form.data_words());
+                        let some = form.beside.iter().any(Option::is_some);
+                        if (form.data.is_some() || some && !form.without_data)
+                            && ui.button("Without data").clicked()
+                        {
+                            form.data = None;
+                            form.without_data = true;
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Magnetic form factors");
+                    ui.horizontal(|ui| {
+                        if ui.button("Choose table…").clicked() {
+                            wanted = Some(Purpose::PcrIons);
+                        }
+                        let file = form.ions.as_ref().and_then(|path| path.file_name());
+                        let file = file.map(|file| file.to_string_lossy().into_owned());
+                        ui.label(file.unwrap_or("for phases with moments".into()));
+                    });
+                    ui.end_row();
                     for (label, hint, text) in [
                         ("Pattern number", "all", &mut form.pattern),
                         ("Radius (mm)", "not given", &mut form.radius),
@@ -2182,7 +2301,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
     match purpose {
         Purpose::Open => Question {
             kinds: vec![
-                ("project or input file", &["h5", "json", "toml"]),
+                ("project or input file", files::OPENED),
                 ("any file", &["*"]),
             ],
             ..ask("Open a project", None)
@@ -2316,7 +2435,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::Pcr => Question {
             kinds: vec![
                 ("FullProf PCR", &["pcr", "PCR"]),
-                ("search of GLOpSAnn", &["cfl", "CFL"]),
+                ("search or Pawley refinement", &["cfl", "CFL"]),
                 ("any file", &["*"]),
             ],
             ..ask("Import a FullProf PCR file", None)
@@ -2343,7 +2462,19 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             kinds: vec![("resolution file", &["irf"]), ("instrument", &["json"])],
             ..ask("Write the widths", new("-resolution.irf"))
         },
-        Purpose::Export(Export::Combined(_)) => ask("Write the new data", new("-combined.xye")),
+        Purpose::Combine(asked) => {
+            let title = "Write the new data";
+            let hdf5 = |file: &PathBuf| hrpd_io::is_hdf5(file).unwrap_or(false);
+            let nexus = ("NXazint1d with the wavelength", &["h5"][..]);
+            let text = ("text", &["xye"][..]);
+            match asked.files.iter().any(hdf5) {
+                true => Question {
+                    kinds: vec![nexus, text],
+                    ..ask(title, new("-combined.h5"))
+                },
+                false => ask(title, new("-combined.xye")),
+            }
+        }
         Purpose::Export(Export::CrystalList(_)) => ask("Write the merged list", new("-merged.txt")),
         Purpose::Intensities { .. } | Purpose::SearchList | Purpose::CrystalData => {
             ask("Choose the list of intensities", None)
@@ -2353,7 +2484,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
             ..ask("Choose the structure", None)
         },
-        Purpose::ValenceTable => Question {
+        Purpose::ValenceTable | Purpose::SearchValences(_) => Question {
             kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
             ..ask("Choose the table of bond valence parameters", None)
         },

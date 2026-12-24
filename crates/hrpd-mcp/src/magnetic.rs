@@ -271,12 +271,9 @@ pub fn with_representation(
     if wanted.vectors.is_empty() {
         return Err("choose at least one basis vector".into());
     }
-    let mut magnetic = before.cloned().unwrap_or_else(|| Magnetic {
-        nuclear: true,
-        waves: vec![choices.arms[0]],
-        operations: Vec::new(),
-        moments: Moments::Modes(Vec::new()),
-    });
+    let mut magnetic = before
+        .cloned()
+        .unwrap_or_else(|| started(vec![choices.arms[0]]));
     if wave >= magnetic.waves.len() {
         return Err(format!("the structure has no wave vector {}", wave + 1));
     }
@@ -369,12 +366,7 @@ pub fn with_atom(
     form_factor: Option<MagneticFormFactor>,
 ) -> Result<Magnetic, String> {
     site(phase, label)?;
-    let mut magnetic = before.cloned().unwrap_or_else(|| Magnetic {
-        nuclear: true,
-        waves: vec![k],
-        operations: Vec::new(),
-        moments: Moments::Atoms(Vec::new()),
-    });
+    let mut magnetic = before.cloned().unwrap_or_else(|| started(vec![k]));
     let mut atoms = match magnetic.moments {
         Moments::Atoms(atoms) => atoms,
         Moments::Modes(_) => Vec::new(),
@@ -774,6 +766,21 @@ pub fn parse_wave(text: &str) -> Result<[f64; 3], String> {
     parts.try_into().map_err(|_| refuse())
 }
 
+/// One wave vector or several, with a semicolon between them.
+pub fn parse_waves(text: &str) -> Result<Vec<[f64; 3]>, String> {
+    text.split(';').map(parse_wave).collect()
+}
+
+/// A structure of these wave vectors, before it has a moment.
+pub fn started(waves: Vec<[f64; 3]>) -> Magnetic {
+    Magnetic {
+        nuclear: true,
+        waves,
+        operations: Vec::new(),
+        moments: Moments::Modes(Vec::new()),
+    }
+}
+
 /// To three decimal places: `0`, `-0.5`, `0.5 - 0.866i`.
 pub fn complex(value: Complex64) -> String {
     let short = |x: f64| ((1000.0 * x).round() / 1000.0 + 0.0).to_string();
@@ -942,6 +949,9 @@ mod tests {
     #[test]
     fn a_wave_vector_may_have_fractions() {
         assert_eq!(parse_wave("1/3, -1/2 0.25"), Ok([1.0 / 3.0, -0.5, 0.25]));
+        let two = vec![[0.0, 0.0, 0.5], [0.5, 0.0, 0.0]];
+        assert_eq!(parse_waves("0 0 1/2; 1/2 0 0"), Ok(two));
+        assert!(parse_waves("0 0 1/2;").is_err());
         for text in ["", "0 0", "0 0 0 0", "1/0 0 0", "a 0 0", "0 0 nan"] {
             assert!(parse_wave(text).is_err(), "{text}");
         }

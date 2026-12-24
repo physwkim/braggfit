@@ -12,7 +12,7 @@ mod shelx;
 mod text;
 mod write;
 
-pub use cfl::{asks_for_search, convert_search};
+pub use cfl::{Rewritten, asks_for_pawley, asks_for_search, convert_search, rewrite_pawley};
 pub use convert::{Conversion, Geometry, Input, Options, convert, convert_with};
 pub use data::Data;
 pub use elements::{atomic_number, covalent_radius};

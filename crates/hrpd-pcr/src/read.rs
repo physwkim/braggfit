@@ -978,7 +978,7 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
                 orientation,
                 pattern,
                 &control,
-                extra.map_or(0, |extra| extra.item.sol),
+                extra.map(|extra| extra.item),
             )?),
             None => None,
         });
@@ -1961,7 +1961,7 @@ fn contribution(
     orientation: At<Orientation>,
     pattern: &Pattern,
     phase: &PhaseControl,
-    sol: i32,
+    extra: Option<PhaseExtra>,
 ) -> Result<Contribution> {
     if let Some(line) = lines.peek()
         && line.first_word().contains("MODES")
@@ -1974,8 +1974,10 @@ fn contribution(
         npr => npr,
     };
     if pattern.list.is_some() {
-        return list_contribution(lines, control, orientation);
+        let domains = extra.map_or(0, |extra| extra.domains);
+        return list_contribution(lines, control, orientation, domains);
     }
+    let sol = extra.map_or(0, |extra| extra.sol);
     if pattern.flight.is_some() {
         if npr != pattern.control.item.npr {
             let reason = format!("{npr}: another function than that of the pattern");
@@ -2057,12 +2059,59 @@ fn contribution(
     })
 }
 
+/// Six scales on a line, the first line with their number at its end when there are more; or a
+/// scale and the shares of `count` domains.
+fn domain_scales(lines: &mut Lines, count: i32) -> Result<DomainScales> {
+    const ON_A_LINE: usize = 6;
+    let label = |i: usize| format!("Sc{}", i + 1);
+    if count > 1 {
+        let count = usize::try_from(count).unwrap_or(usize::MAX);
+        if count > ON_A_LINE {
+            let line = lines.line("scale")?.number;
+            let reason = format!("{count}: the program reads the shares of up to {ON_A_LINE}");
+            return Err(Issue::new(line, "N_Domains", reason));
+        }
+        let shares = (1..=count).map(|i| format!("Dom{i}"));
+        let names: Vec<String> = std::iter::once("Scale".to_owned()).chain(shares).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        // The last share is the rest, whatever stands there, and has no codeword.
+        let mut values = lines.numbers("scale and shares", &names, 1)?;
+        values.item.truncate(count);
+        let codes = codes(lines, values.line, "scale and shares", &names[..count])?;
+        let mut all = join(values, codes, lines);
+        let shares = all.split_off(1);
+        return Ok(DomainScales::Shares(all[0], shares));
+    }
+    let names: Vec<String> = (0..ON_A_LINE).map(label).collect();
+    let mut names: Vec<&str> = names.iter().map(String::as_str).collect();
+    names.push("number of scales");
+    let mut values = lines.numbers("scale", &names, 1)?;
+    let count = match values.item.len() > ON_A_LINE {
+        true => whole(values.line, names[ON_A_LINE], values.item.remove(ON_A_LINE))?,
+        false => 0,
+    };
+    let first = codes(lines, values.line, "scale", &names[..ON_A_LINE])?;
+    let mut scales = join(values, first, lines);
+    let mut left = usize::try_from(count)
+        .unwrap_or(0)
+        .saturating_sub(ON_A_LINE);
+    while left > 0 {
+        let here = left.min(ON_A_LINE);
+        let names: Vec<String> = (scales.len()..scales.len() + here).map(label).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        scales.extend(coded(lines, "scale", &names)?);
+        left -= here;
+    }
+    Ok(DomainScales::Each(scales))
+}
+
 fn list_contribution(
     lines: &mut Lines,
     control: At<ContributionControl>,
     orientation: At<Orientation>,
+    domains: i32,
 ) -> Result<Contribution> {
-    let domains = coded(lines, "scale", DomainScales::LABELS)?;
+    let domains = domain_scales(lines, domains)?;
     let own = ListExtinction::LABELS;
     let (extinction, model) = coded_with(lines, "extinction", own, "Ext-Model")?;
     let cell = coded(lines, "cell", Cell::LABELS)?;
@@ -2094,7 +2143,7 @@ fn list_contribution(
         shape_more: Vec::new(),
         anisotropic: special(lines, control.item.nsp_ref)?,
         list: Some(ListScale {
-            domains: DomainScales::find(lookup(DomainScales::LABELS, domains)),
+            domains,
             extinction: ListExtinction::find(lookup(own, extinction)),
             model,
             half_wavelength: join(values, codes, lines),

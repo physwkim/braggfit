@@ -10,7 +10,7 @@ use crate::geometry::{Vector, about, compose};
 use crate::problem::{Exchange, Moving, Point, Problem, Variable};
 use crate::random::Random;
 use crate::scattering::Complex;
-use crate::{SearchError, input};
+use crate::{SearchError, Weights, input};
 
 /// Moves tried to find the first temperature.
 const TRIALS: usize = 200;
@@ -35,8 +35,12 @@ pub struct Options {
     pub cooling: f64,
     /// At most.
     pub temperatures: usize,
+    /// In units of the cost. Left out, it is where 85 % of the moves for the worse are taken.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_temperature: Option<f64>,
     /// Of the mean squared deviation of the contacts, against the misfit of the data.
     pub contact_weight: f64,
+    pub weights: Weights,
     /// Two runs with no atom farther apart than this (Å) have found the same structure.
     pub same_within: f64,
 }
@@ -50,7 +54,9 @@ impl Default for Options {
             cycles: 400,
             cooling: 0.95,
             temperatures: 400,
+            first_temperature: None,
             contact_weight: 0.05,
+            weights: Weights::default(),
             same_within: 0.3,
         }
     }
@@ -64,7 +70,13 @@ impl Options {
         if !(self.cooling > 0.0 && self.cooling < 1.0) {
             return Err(input("the cooling has to be between 0 and 1"));
         }
+        if (self.first_temperature).is_some_and(|own| !(own > 0.0 && own.is_finite())) {
+            return Err(input("the first temperature has to be above 0"));
+        }
         let fits = |v: f64| v.is_finite() && v >= 0.0;
+        if !self.weights.all().into_iter().all(fits) {
+            return Err(input("the weight of a kind of contact cannot be below 0"));
+        }
         if !fits(self.contact_weight) || !fits(self.same_within) {
             return Err(input(
                 "the weight of the contacts and the distance between equal structures cannot be \
@@ -82,7 +94,7 @@ pub struct Run {
     /// Σw(Iₒ − kI_c)² / ΣwIₒ², w = 1/σ²; of a whole profile the same of its points, without the
     /// background and the other phases.
     pub misfit: f64,
-    /// Mean squared deviation of the contacts, in σ.
+    /// Mean squared deviation of the contacts, in σ, each with the weight of its kind.
     pub contacts: f64,
     /// What the search makes small: the misfit and the weighted contacts.
     pub cost: f64,
@@ -123,6 +135,8 @@ struct Now<'a> {
     problem: &'a Problem,
     /// Of the sum of the squared deviations of the contacts.
     weight: f64,
+    /// By rule, against one another.
+    weights: Vec<f64>,
     point: Point,
     xyz: Vec<Vector>,
     /// By atom and row.
@@ -147,13 +161,16 @@ struct Next {
 }
 
 impl<'a> Now<'a> {
-    fn new(problem: &'a Problem, point: Point, weight: f64) -> Result<Self, SearchError> {
+    fn new(problem: &'a Problem, point: Point, options: &Options) -> Result<Self, SearchError> {
         let deviations: usize = problem.rules.iter().map(crate::contacts::Rule::count).sum();
         let atoms = problem.images.len();
         let rows = problem.scattering.rows();
         let mut now = Self {
             problem,
-            weight: weight / deviations.max(1) as f64,
+            weight: options.contact_weight / deviations.max(1) as f64,
+            weights: (problem.rules.iter())
+                .map(|rule| rule.weight(&options.weights))
+                .collect(),
             xyz: vec![[f64::NAN; 3]; atoms],
             sums: vec![Vec::new(); atoms],
             total: vec![[[0.0; 2]; 2]; rows],
@@ -194,9 +211,9 @@ impl<'a> Now<'a> {
 
     fn penalty(&self, rule: usize, xyz: &[Vector]) -> f64 {
         let (problem, mut sum) = (self.problem, 0.0);
-        let rule = &problem.rules[rule];
-        rule.deviations(&problem.cell, &problem.images, xyz, |v| sum += v * v);
-        sum
+        let own = &problem.rules[rule];
+        own.deviations(&problem.cell, &problem.images, xyz, |v| sum += v * v);
+        self.weights[rule] * sum
     }
 
     /// The cost at `point`, which differs from the present one only in these units.
@@ -272,8 +289,8 @@ impl<'a> Now<'a> {
         let calculated = &mut self.next.calculated;
         problem.scattering.intensities(&self.total, calculated);
         let mut list = problem.target.residuals(calculated);
-        let root = self.weight.sqrt();
-        for rule in &problem.rules {
+        for (rule, weight) in problem.rules.iter().zip(&self.weights) {
+            let root = (self.weight * weight).sqrt();
             rule.deviations(&problem.cell, &problem.images, &self.xyz, |v| {
                 list.push(root * v);
             });
@@ -368,8 +385,9 @@ fn anneal(
 ) -> Result<Option<Run>, SearchError> {
     let mut random = Random::new(options.seed, number as u64 + 1);
     let start = problem.anywhere(&mut random);
-    let mut now = Now::new(problem, start, options.contact_weight)?;
-    let mut temperature = first_temperature(&mut now, &mut random)?;
+    let mut now = Now::new(problem, start, options)?;
+    let found = first_temperature(&mut now, &mut random)?;
+    let mut temperature = options.first_temperature.unwrap_or(found);
     let count = problem.variables.len();
     let mut steps = vec![1.0_f64; count];
     let exchanges = problem.units.len().min(problem.exchanges.len());

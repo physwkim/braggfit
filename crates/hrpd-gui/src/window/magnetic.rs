@@ -20,7 +20,7 @@ pub struct Structures {
 }
 
 struct State {
-    /// Wave vector for a phase without a structure.
+    /// Wave vectors for a phase without a structure, with a semicolon between them.
     k: String,
     wave: usize,
     site: usize,
@@ -89,10 +89,12 @@ impl Now {
 }
 
 impl Structures {
-    /// For a phase without a structure, as if the vector had been typed.
-    pub fn offer(&mut self, phase: &str, k: [f64; 3]) {
+    /// For a phase without a structure, as if the vectors had been typed.
+    pub fn offer(&mut self, phase: &str, waves: &[[f64; 3]]) {
         let state = self.phases.entry(phase.to_owned()).or_default();
-        state.k = magnetic::shown(k);
+        let waves: Vec<String> = waves.iter().copied().map(magnetic::shown).collect();
+        state.k = waves.join("; ");
+        state.wave = 0;
     }
 
     /// For a phase of a neutron pattern.
@@ -115,36 +117,37 @@ impl Structures {
                 remove(ui, desk, phase);
             }
             Ok(None) => {
-                state.typed_wave(ui, desk, phase);
-                let k = match state.k.trim() {
+                state.typed_waves(ui, desk, phase);
+                let waves = match state.k.trim() {
                     "" => None,
-                    k => Some(shared::parse_wave(k)),
+                    waves => Some(shared::parse_waves(waves)),
                 };
-                match k {
+                match waves {
                     None => {}
                     Some(Err(reason)) => {
                         ui.label(colored(reason, desk.colors.critical));
                     }
-                    Some(Ok(k)) => {
-                        state.representations(ui, desk, phase, None, k, requests);
+                    Some(Ok(waves)) => {
+                        let start = shared::started(waves);
+                        state.representations(ui, desk, phase, &start, requests);
                         heading(ui, "Moments by atom");
-                        another_atom(ui, desk, phase, None, k);
+                        if start.waves.len() > 1 {
+                            let words = "The moment is that of the first wave vector; the others \
+                                         start at zero";
+                            ui.label(colored(words, desk.colors.muted));
+                        }
+                        another_atom(ui, desk, phase, &start);
                     }
                 }
             }
             Ok(Some(now)) => {
                 waves(ui, desk, &now);
-                state.wave = state.wave.min(now.magnetic.waves.len() - 1);
                 moments(ui, desk, &now, table.as_ref(), requests);
                 let words = format!("Representations of {}", phase.name);
-                CollapsingHeader::new(words).show(ui, |ui| {
-                    let all = now.magnetic.waves.iter().copied().map(shared::wave);
-                    let all: Vec<String> = all.collect();
-                    if all.len() > 1 {
-                        pick(ui, desk, "for", &of(phase), &all, &mut state.wave);
-                    }
-                    let k = now.magnetic.waves[state.wave];
-                    state.representations(ui, desk, &now.phase, Some(&now.magnetic), k, requests);
+                let next = without_moment(&now.magnetic);
+                let section = CollapsingHeader::new(words).default_open(next.is_some());
+                section.show(ui, |ui| {
+                    state.representations(ui, desk, &now.phase, &now.magnetic, requests);
                 });
                 remove(ui, desk, phase);
             }
@@ -168,7 +171,7 @@ impl State {
         }
     }
 
-    fn typed_wave(&mut self, ui: &mut Ui, desk: &Desk<'_>, phase: &Phase) {
+    fn typed_waves(&mut self, ui: &mut Ui, desk: &Desk<'_>, phase: &Phase) {
         ui.horizontal(|ui| {
             caption(ui, desk.colors, "wave vector k");
             let edit = TextEdit::singleline(&mut self.k).desired_width(150.0);
@@ -176,7 +179,7 @@ impl State {
             let words = format!("wave vector k {}", phase.name);
             name(ui.ctx(), response.id, &words);
         });
-        let words = "along a*, b* and c*. The model changes when a representation or a moment is \
+        let words = "along a*, b* and c*, a second one after a semicolon. The model changes when a representation or a moment is \
                      given below";
         ui.label(colored(words, desk.colors.muted));
     }
@@ -186,10 +189,15 @@ impl State {
         ui: &mut Ui,
         desk: &mut Desk<'_>,
         phase: &Phase,
-        before: Option<&Magnetic>,
-        k: [f64; 3],
+        before: &Magnetic,
         requests: &mut Vec<Request>,
     ) {
+        let waves: Vec<String> = before.waves.iter().copied().map(shared::wave).collect();
+        self.wave = self.wave.min(waves.len() - 1);
+        if waves.len() > 1 {
+            pick(ui, desk, "for", &of(phase), &waves, &mut self.wave);
+        }
+        let k = before.waves[self.wave];
         let sites = phase.sites();
         let labels: Vec<String> = sites.iter().map(|site| site.label.clone()).collect();
         if labels.is_empty() {
@@ -284,11 +292,10 @@ impl State {
             let label = &labels[self.site];
             let made = cells::parse_value(&self.start).and_then(|start| {
                 let vectors: Vec<usize> = self.vectors.iter().copied().collect();
-                let (form_factor, multipoles) =
-                    before.and_then(|own| density_of(own, label)).unzip();
+                let (form_factor, multipoles) = density_of(before, label).unzip();
                 let wanted = Wanted {
                     site: label,
-                    wave: self.wave.min(before.map_or(0, |own| own.waves.len() - 1)),
+                    wave: self.wave,
                     choices,
                     representation: self.representation,
                     vectors: &vectors,
@@ -296,14 +303,17 @@ impl State {
                     multipoles: multipoles.unwrap_or_default(),
                     start,
                 };
-                shared::with_representation(phase, before, wanted)
+                shared::with_representation(phase, Some(before), wanted)
             });
             match made {
-                Ok(made) => desk.change(vec![set(&phase.name, Some(made))]),
+                Ok(made) => {
+                    self.wave = without_moment(&made).unwrap_or(self.wave);
+                    desk.change(vec![set(&phase.name, Some(made))]);
+                }
                 Err(reason) => requests.push(Request::Refuse(reason)),
             }
         });
-        if before.is_some_and(|own| matches!(own.moments, Moments::Atoms(_))) {
+        if matches!(before.moments, Moments::Atoms(_)) {
             let words = "The moments that are given by atom are lost with it, for all atoms. \
                          Undo brings them back";
             ui.label(colored(words, desk.colors.warning));
@@ -334,6 +344,15 @@ impl State {
         }
         self.found = Some((asked, found));
     }
+}
+
+/// The first wave vector that no basis vector belongs to yet.
+fn without_moment(magnetic: &Magnetic) -> Option<usize> {
+    let Moments::Modes(sites) = &magnetic.moments else {
+        return None;
+    };
+    let modes = sites.iter().flat_map(|site| &site.modes);
+    (0..magnetic.waves.len()).find(|wave| !modes.clone().any(|mode| mode.wave == *wave))
 }
 
 /// That of the same atom, which stays when its moments are given in another way.
@@ -513,8 +532,7 @@ fn moments(
         ui.label(colored(words, desk.colors.muted));
     }
     if by_atom {
-        let k = now.magnetic.waves[0];
-        another_atom(ui, desk, &now.phase, Some(&now.magnetic), k);
+        another_atom(ui, desk, &now.phase, &now.magnetic);
         return;
     }
     let words = "The representation and its coefficients are lost with it: each atom keeps the \
@@ -807,17 +825,18 @@ pub fn ion(
     ui.label(colored(words, desk.colors.muted));
 }
 
-fn another_atom(
-    ui: &mut Ui,
-    desk: &mut Desk<'_>,
-    phase: &Phase,
-    before: Option<&Magnetic>,
-    k: [f64; 3],
-) {
+fn another_atom(ui: &mut Ui, desk: &mut Desk<'_>, phase: &Phase, before: &Magnetic) {
     let key = format!("{}: moment of an atom", phase.name);
     desk.line(ui, &key, "moment of an atom", "", |text| {
         let atom = magnetic::atom(text)?;
-        let mut made = shared::with_atom(phase, before, k, atom.label, atom.moment, None)?;
+        let mut made = shared::with_atom(
+            phase,
+            Some(before),
+            before.waves[0],
+            atom.label,
+            atom.moment,
+            None,
+        )?;
         if let (Some(image), Moments::Atoms(atoms)) = (atom.image, &mut made.moments)
             && let Some(last) = atoms.last_mut()
         {

@@ -188,7 +188,7 @@ fn a_displacement_may_be_below_zero() {
 
     let p = project(SINGLE);
     assert!(entry(&p, "Cubic/Zr/uiso", "min").unwrap() < 0.0);
-    assert_eq!(entry(&p, "Cubic/Zr/occ", "min"), None);
+    assert!(entry(&p, "Cubic/Zr/occ", "min").unwrap() < 0.0);
     let limits = "  13    0.3000     0.4500     0.0000    0  Z_O";
     let own = "   4    0.1000     0.9000     0.0000    0  B_Zr";
     let p = project(&with(SINGLE, limits, own));
@@ -396,7 +396,7 @@ fn a_code_against_the_site_symmetry_is_noted() {
 }
 
 #[test]
-fn an_occupancy_below_zero_is_held_there_without_its_tie() {
+fn an_occupancy_below_zero_keeps_its_tie() {
     let coded = |occ: &str, code: &str| {
         let zinc = "0.50000   0.16667   0   0   0    0\n                  0.00     0.00     0.00   121.00     0.00";
         let oxygen = "0.70000   0.16667   0   0   0    0\n                  0.00     0.00   131.00     0.00     0.00";
@@ -408,15 +408,12 @@ fn an_occupancy_below_zero_is_held_there_without_its_tie() {
         let new = (oxygen.replace("0.16667", occ)).replace("131.00     0.00     0.00", code);
         with(&text, oxygen, &new)
     };
-    let tied = |p: &Project| p.toml["parameters"]["Hexagonal/O/occ"].get("tie").is_some();
-    let p = project(&coded("0.01000", "131.00     0.00  -271.00"));
-    assert!(tied(&p));
-    let text = coded("-0.01000", "131.00     0.00  -271.00");
-    assert!(refusal(&text).contains("without its tie to the other values of number 27"));
-    let p = dropping(&text);
-    assert_eq!(p.value("Hexagonal/O/occ"), 0.0);
-    assert!(!tied(&p) && !p.is_free("Hexagonal/O/occ"));
-    assert!(p.is_free("Hexagonal/Zn/occ"));
+    for occ in ["0.01000", "-0.01000"] {
+        let p = project(&coded(occ, "131.00     0.00  -271.00"));
+        let entry = p.entry("Hexagonal/O/occ");
+        assert!(entry.get("tie").is_some());
+        assert_eq!(p.value("Hexagonal/O/occ") < 0.0, occ.starts_with('-'));
+    }
 }
 
 #[test]
@@ -1286,6 +1283,25 @@ fn shifts_of_a_cylinder_are_offsets_from_the_axis() {
 }
 
 #[test]
+fn a_plate_in_a_neutron_beam_moves_the_peaks_by_another_rule_and_says_so() {
+    let notes = |geometry| held(&neutrons(), geometry).unwrap().notes();
+    let rule = "rule for a flat plate off the axis";
+    assert!(notes(Geometry::Plate).contains(rule));
+    assert!(!notes(Geometry::Capillary).contains("rule for"));
+}
+
+#[test]
+fn an_occupancy_below_zero_stays_and_has_no_lower_limit_of_the_model() {
+    let text = with(SINGLE, "0.40000   0.01500", "0.40000  -0.01500");
+    let p = project(&text);
+    let of = |text: &str| project(text).value("Cubic/Zr/occ");
+    near(p.value("Cubic/Zr/occ"), -of(SINGLE));
+    let least = number(&p.toml["parameters"]["Cubic/Zr/occ"]["min"]);
+    assert!(least < p.value("Cubic/Zr/occ"));
+    assert!(!p.notes().contains("negative"));
+}
+
+#[test]
 fn the_sign_of_mu_r_does_not_change_the_absorption() {
     let absorbing = |mu_r: &str| {
         let line = "0.8000  0.0000   60.00";
@@ -1504,6 +1520,17 @@ fn a_phase_has_shifts_of_its_own() {
     let read = |text: &str| Pcr::parse(text).unwrap().pcr;
     let pcr = read(&text("0", "0.05"));
     assert_eq!(read(&pcr.to_string()), pcr);
+
+    // `SySin` of the pattern moves the peaks of every phase, whatever its sign, and no more.
+    let zero = " 0.0  0.0  0.00000";
+    let whole = |sine: &str| with(&text("0", "0.05"), zero, &format!(" 0.0  0.0  {sine}"));
+    let p = project(&whole("0.10"));
+    near(p.value("Cubic/shift_sin_2theta"), 0.10);
+    near(p.value("Cubic/zero"), 0.0);
+    near(p.value("Hexagonal/shift_sin_2theta"), 0.06);
+    assert!(!p.is_free("Cubic/shift_sin_2theta"));
+    assert!(p.is_free("Hexagonal/shift_sin_2theta"));
+    assert!(!p.has("pattern/mu"));
 
     assert!(project(&text("3", "0.0")).is_free("Hexagonal/shift_sin_2theta"));
     let p = project(&text("3", "0.05"));
@@ -2934,4 +2961,17 @@ fn a_simulation_does_not_read_the_data() {
     let done = supplied(&text, &input, &Options::default()).ok().unwrap();
     assert!(done.conversion.notes.iter().any(|note| note.item == "Job"));
     assert!(done.file("data.xye").lines().count() > 4000);
+}
+
+#[test]
+fn the_sine_shift_of_a_pattern_is_one_number_of_all_its_phases() {
+    let old = "  0.01200   21.0 -0.03000   31.0  0.00000    0.0";
+    let new = "  0.01200   21.0 -0.03000   31.0 -0.02000  161.0";
+    let p = project(&with(SINGLE, old, new));
+    near(p.value("Cubic/shift_sin_2theta"), -0.02);
+    assert!(p.is_free("Cubic/shift_sin_2theta"));
+    let one = ("Cubic/shift_sin_2theta", 1.0);
+    assert_eq!(p.tie("Hexagonal/shift_sin_2theta"), one);
+    assert!(p.is_free("pattern/displacement"));
+    assert!(p.toml.get("specimen").is_none());
 }

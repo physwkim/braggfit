@@ -54,6 +54,10 @@ impl Specimen {
         matches!(self, Self::Common | Self::Corrected | Self::VariableSlit)
     }
 
+    pub fn is_through(self) -> bool {
+        matches!(self, Self::Transmission(_) | Self::FixedIncidence(_))
+    }
+
     /// By how much the program's intensities exceed ours besides their polarization.
     pub fn factor(self, mu_r: f64, is_neutron: bool) -> f64 {
         match self {

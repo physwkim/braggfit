@@ -947,11 +947,15 @@ fn bounds(link: &Link, limit: &Limit) -> String {
     format!(", min = {:?}, max = {:?}", a.min(b), a.max(b))
 }
 
-/// The program lets a B that has no limits go below zero, where the engine stops without a `min`.
+/// The program lets a B or an occupancy that has no limits go below zero, where the engine stops
+/// without a `min`.
 fn unlimited(link: &Link) -> String {
-    if link.name.ends_with("/uiso") {
-        format!(", min = {:?}", link.value.min(0.0) - 0.1)
+    let below = if link.name.ends_with("/uiso") {
+        0.1
+    } else if link.name.ends_with("/occ") {
+        1.0
     } else {
-        String::new()
-    }
+        return String::new();
+    };
+    format!(", min = {:?}", link.value.min(0.0) - below)
 }

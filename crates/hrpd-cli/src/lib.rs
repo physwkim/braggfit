@@ -51,13 +51,16 @@ pub fn folder(file: &Path) -> &Path {
     file.parent().unwrap_or_else(|| Path::new("."))
 }
 
-/// What `file` asks of a search, whose list is relative to the folder of the file.
+/// What `file` asks of a search, whose files are relative to the folder of the file.
 #[must_use]
 pub fn search_of(file: &Path, search: Search) -> Search {
     let beside = |list: PathBuf| folder(file).join(list);
     Search {
         intensities: search.intensities.map(beside),
         points: search.points.map(beside),
+        contacts: (search.contacts.into_iter())
+            .map(|contact| contact.with_table(beside))
+            .collect(),
         ..search
     }
 }

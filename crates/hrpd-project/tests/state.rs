@@ -1146,7 +1146,7 @@ fn a_phase_starts_from_a_shelx_file() {
 fn a_phase_brings_the_ties_and_restraints_of_its_shelx_file() {
     let project = project(50);
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("made-up-ties.res");
-    let text = "TITL made up\nCELL 0.71 4 5 6 90 90 90\nLATT -1\nSFAC O H\nISOR O1 H1\nDFIX 0.9 O1 H1\n\
+    let text = "TITL made up\nCELL 0.71 4 5 6 90 90 90\nLATT -1\nSFAC O H\nFLAT O1 H1\nDFIX 0.9 O1 H1\n\
                 O1 1 0.1 0.2 0.3 11 0.01\nAFIX 3\nH1 2 0.3 0.2 0.3 11 -1.2\nHKLF 4\n";
     std::fs::write(&path, text).unwrap();
     let name = "k".into();
@@ -1161,7 +1161,7 @@ fn a_phase_brings_the_ties_and_restraints_of_its_shelx_file() {
         added
             .notes()
             .iter()
-            .any(|note| note.contains("ISOR (line 5)"))
+            .any(|note| note.contains("FLAT (line 5)"))
     );
 
     let name = "k/O1/x".into();

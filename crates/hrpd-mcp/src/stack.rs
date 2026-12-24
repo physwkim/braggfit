@@ -62,7 +62,8 @@ pub struct CombinePatterns {
     /// times; 1 if left out.
     #[serde(default)]
     pub factors: Vec<f64>,
-    /// The new data file, such as sum.xye.
+    /// The new data file: sum.h5 keeps what NXazint1d files say besides the points, such as the
+    /// wavelength; sum.xye is text.
     pub path: PathBuf,
 }
 

@@ -116,6 +116,63 @@ fn scales_of_domains_with_one_codeword_are_one_scale() {
     assert!(dropped.notes.iter().any(|note| note.item == "Sc1"));
 }
 
+const SCALES: &str = "   3.000       1.000       0.000       0.000       0.000       0.000
+       31.00       41.00        0.00        0.00        0.00        0.00
+";
+
+fn of_domains(count: usize) -> String {
+    let lines = (1..=count).map(|i| format!("{:4}{:4}{:4}{:8.1}{:8.1}{i:4}\n", 1, 0, 0, 90.0, 3.0));
+    format!(
+        "Made up\n(3i4,2f8.1,i4)\n 1.5000 0 1\n{}",
+        lines.collect::<String>()
+    )
+}
+
+#[test]
+fn more_than_six_scales_take_further_lines() {
+    let eight = "1 2 3 4 5 6 8\n11 21 31 41 51 61\n7 12\n71 81\n";
+    let text = with(CRYSTAL, SCALES, eight);
+    let text = with(&text, "       6    !Number", "       8    !Number");
+    let text = with(&text, "      51.00       0.00", "       0.00       0.00");
+    let written = Pcr::parse(&text).unwrap().pcr.to_string();
+    for text in [text, written] {
+        let p = project(&text, &of_domains(8));
+        near(value(&p, "Oxide/twin7"), 7.0 / 40.0);
+        near(value(&p, "Oxide/twin8"), 12.0 / 40.0);
+        assert!(is_free(&p, "Oxide/scale") && is_free(&p, "Oxide/twin8"));
+    }
+    let refused = refusal(CRYSTAL, &of_domains(8));
+    assert!(refused.contains("8 domains"), "{refused}");
+}
+
+#[test]
+fn the_share_of_the_last_domain_is_the_rest() {
+    let head = "0.0000    1      0      0      0\n";
+    let shares = |codes: &str| {
+        let text = with(CRYSTAL, head, "0.0000    1      0      0      3\n");
+        let text = with(&text, "       6    !Number", "       7    !Number");
+        with(&text, SCALES, &format!("2 0.2 0.3 0.9\n{codes}\n"))
+    };
+    let all = shares("31 41 71");
+    let written = Pcr::parse(&all).unwrap().pcr.to_string();
+    for text in [all, written] {
+        let p = project(&text, &of_domains(3));
+        near(value(&p, "Oxide/twin2"), 0.3);
+        near(value(&p, "Oxide/twin3"), 0.5);
+        for name in ["Oxide/scale", "Oxide/twin2", "Oxide/twin3"] {
+            assert!(is_free(&p, name), "{name}");
+        }
+    }
+    let p = project(&shares("31 0 41"), &of_domains(3));
+    assert_ne!(is_free(&p, "Oxide/twin2"), is_free(&p, "Oxide/twin3"));
+    let is_tied = |name: &str| p["parameters"][name].get("tie").is_some();
+    assert!(is_tied("Oxide/twin2") || is_tied("Oxide/twin3"));
+    let p = project(&shares("31 41 0"), &of_domains(3));
+    assert!(!is_free(&p, "Oxide/twin2") && is_free(&p, "Oxide/twin3"));
+    let refused = refusal(&shares("31 0 0"), TWINNED);
+    assert!(refused.contains("N_Domains"), "{refused}");
+}
+
 #[test]
 fn powder_lines_have_half_the_factor_and_no_extinction() {
     let refused = refusal(CRYSTAL, POWDER);

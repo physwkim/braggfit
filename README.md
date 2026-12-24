@@ -18,6 +18,7 @@ $hrpd peaks    data.toml --table peaks.txt   # places, widths and heights of the
 $hrpd index    data.toml   # the cells that explain those places
 $hrpd propagation cold.toml   # the propagation vector of the peaks that no phase explains
 $hrpd cell     "3.988 3.988 3.988 60 60 60"   # the usual cells of a lattice, from any of its cells
+$hrpd axes     lab6.h5 LaB6 "1 0 1; 0 1 0; -1 0 0" --save turned.h5   # a phase on other axes of its lattice
 $hrpd search   examples/search.toml --save solved.h5   # positions of the atoms from the intensities
 $hrpd rietveld solved.h5 --stages examples/search-stages.toml   # and their refinement
 scripts/validate-nist-660c.sh   # certified lattice parameter on all 20 specimens
@@ -155,7 +156,7 @@ limit of its own. What else the reader takes otherwise than it is written is sai
 saved project is opened and with every result.
 
 Wherever a CIF starts a phase, a structure file of SHELX (`.ins`, `.res`) does too: cell, `LATT`/`SYMM`, elements and atoms
-are taken over, with `DFIX`, `DANG`, `SADI`, `SAME`, `SUMP`, `SIMU` and `DELU` as restraints, `EXYZ`, `EADP`, free variables, riding
+are taken over, with `DFIX`, `DANG`, `SADI`, `SAME`, `SUMP`, `SIMU`, `ISOR`, `DELU` and `RIGU` as restraints, `EXYZ`, `EADP`, free variables, riding
 hydrogen atoms and U as a multiple of another atom's as ties, and the groups of `AFIX` 6 and 9 as rigid bodies about their
 first atom (`phase/C1_group/x`, `theta`, ...); a `[[body]]` with one of the atoms takes the place of such a group. `DELU`
 keeps the directions of the bonds as they are in the file. A note names every other instruction. An entry for all of `phase/*/x` leaves
@@ -165,12 +166,24 @@ A crystal file (`.cfl`) of the programs around FullProf (`Bond_Str`, `GLOpSAnn`)
 `DFIX` and `AFIX` as restraints, a molecule (`MOLEX`) as a rigid body whose Z-matrix can be refined. Occupancies are m/M times
 the occupancy there and are turned back. The images a restraint names by the number of an operation are found by its
 distance, as the order of the operations differs between versions of those programs; a note says when the coordinates of
-the file do not settle one.
+the file do not settle one. `BVPARM` and `BVEL` come back as the options of `hrpd valences` and `hrpd valence-map`
+that ask for the same.
 
 One that also says how `GLOpSAnn` is to look for its structure (`HKL-OBS`, `OPTIMIZE`, `VARY`, ...) becomes a project for
 `hrpd search` by `hrpd-pcr convert one.cfl --out FOLDER`, by the import of a PCR file in the window or by `import_model`: list,
-points of a profile (`PROFILE-OBS`), what moves within which limits, ties, `DFIX` and `Damin` as contacts, the number of
-runs and their cycles. Bond valences, coordination and torsions are no costs here; notes name what was left out.
+points of a profile (`PROFILE-OBS`), what moves within which limits, ties, `DFIX`, `AFIX`, `Damin`, `Coordination` and bond
+valences as contacts with the weights of `OPTIMIZE` among them, the number of runs and cycles. Bond valences
+need your own table as `bvparm.cif` beside the file. A torsion is taken over at 0° and 180° only, as the sign of others is
+not settled. There is no Coulomb cost; notes name what was left out.
+
+One with the patterns and phases of a Pawley refinement (`PATTERN_`, `PHASE_`, `PAWLEY`, `COMMANDS`) becomes a project for
+`hrpd lebail` in the same ways, with the data file that it names beside it: angles and times of flight, several patterns
+and phases, profiles, backgrounds of Chebyshev terms or points, isotropic size and strain and the quartic one, sizes that
+depend on the direction (quadratic, platelet, needle, by rules, harmonics of a cubic crystal), first-order satellites of
+one wave with the operators of a superspace group, single reflections, `Pawley_Region`, `Fixed_Intensities`, the restraint
+of overlapping reflections, and `VARY`, `FIX`, `TIE`, `CONSTRAIN` and `LIMITS`. A polynomial background, other harmonics,
+resolution files (`IRF_`), peaks of the background and a least background have no counterpart; what is only left out needs
+`--drop-unsupported`.
 
 `[specimen.capillary]` with `mu_r = 0.7` (radius times the packed powder's absorption coefficient, 0 to 20)
 corrects the absorption in a capillary; every emission line gets the same value. It appears as `pattern/muR`,
@@ -502,8 +515,8 @@ moment is measured against it. No table of magnetic form factors is shipped, bec
 - **MCP:** `representations` with `{ "atom": "Mn1", "k": [0, 0, 0.5] }` lists them. `set_model` takes one as
   `"magnetic": { "waves": [[0, 0, 0.5]], "moments": { "representations": [{ "site": "Mn1", "number": 1,
   "form_factor": { "table": "magnetic_form_factors.json", "ion": "Mn3+" }, "start": 2.0 }] } }`, with the table in the
-  folder that the server was given. An atom takes `"spherical": true`, and a moment `{ "size": 3.8, "theta": 90,
-  "phi": 30 }`; adding or removing `spherical` in the structure that `list_models` shows keeps the moment and
+  folder that the server was given. An atom takes `"spherical": true`, and a moment
+  `{ "real": { "size": 3.8, "theta": 90, "phi": 30 } }`; adding or removing `spherical` in the structure that `list_models` shows keeps the moment and
   changes the atoms that are tied to it in the same way, with their ties. Then `set_parameters` with
   `"refine": true`, `refine` and `get_result`.
 
@@ -694,8 +707,6 @@ layers is slow, and one that would take minutes is refused. `<phase>/stacking_2_
 `…_spread`, `…_spread_normal` and `<phase>/layers`, the mean, can be refined. Such a phase has a curve and no
 reflections, so what acts by reflection (texture, extinction, size or strain by direction, extraction) is refused beside it.
 
-What is known beforehand goes in as further observations, each with its own uncertainty:
-
 A rigid body takes atoms of a phase and gives their coordinates; they stay fixed and are reported with the errors the body
 gives them:
 
@@ -715,6 +726,8 @@ angle = 109, to = [0] }, { distance = 1.5, angle = 109, torsion = 120, to = [0, 
 atoms; an empty label is a point without one. The parameters are `<phase>/<body>/x|y|z|theta|phi|chi`,
 `<phase>/<body>/<atom>/distance|angle|torsion|theta|phi|x|y|z` and `<phase>/<body>/t11…s32`, as far as the symmetry of the
 centre leaves them free.
+
+What is known beforehand goes in as further observations, each with its own uncertainty:
 
 ```toml
 [[restraint]]
@@ -754,7 +767,7 @@ the same numbers back; how long it draws the arrows and at what height the surfa
 In the window "Structure" beside "Pattern" shows the phase in 3D: atoms as balls by element, bonds, the cell with its axes. It follows
 every change and undo, and shows the best run of a search on request. While a refinement of the project runs, the pattern and the structure
 show its latest step, and go back to the model if it is stopped or fails; drawing gets at most a twentieth of the time, so a short fit shows
-only its end. Over MCP `plot` with the running `job` and `structure` with `running` show the same. A click on an atom gives its place and the distances around it. A bond is
+only its end. While a series runs they go from file to file, each with its own data. Over MCP `plot` with the running `job` and `structure` with `running` show the same. A click on an atom gives its place and the distances around it. A bond is
 drawn up to 1.15 times the sum of the covalent radii, between two metals only where the phase has no non-metal; "Longest bond" sets a
 length instead, and each pair of elements in the list beside the view can be switched off. The list also has several cells, polyhedra
 around the atoms of an element, the size of the balls or ellipsoids that hold an atom half of the time, and, where the phase has them,
@@ -770,16 +783,16 @@ give a picture only from a server that runs in the window.
 value with these σ (0 leaves a kind out): one for all that symmetry makes the same, none for those that no position changes. Put the values you know
 from elsewhere in their place. Over MCP `geometry` gives them with `sigma_distances` and `sigma_angles`; in the window "Restrain
 to the present values" adds them to the model.
-`hrpd polyhedra lab6.h5 --centre Al --corners O --reach 2.2` gives the coordination polyhedron of each such atom: the volume of the
+`hrpd polyhedra pbso4.h5 --centre S --corners O --reach 2.2` gives the coordination polyhedron of each such atom: the volume of the
 convex hull and the mean distance with their esds, the distortion ⟨((d − d̄)/d̄)²⟩, how far the atom is from the middle of its corners, and for
 tetrahedra and octahedra the quadratic elongation and the variance of the angles; then the spread of the distances of each pair of
 elements. Over MCP it is `polyhedra`, in the window below the distances.
-`hrpd valences lab6.h5 --charges Pb=2,S=6,O=-2 --table bvparm.cif` gives the bond valence sum of every atom, s = exp((r0 − d)/b) over
+`hrpd valences pbso4.h5 --charges Pb=2,S=6,O=-2 --table bvparm.cif` gives the bond valence sum of every atom, s = exp((r0 − d)/b) over
 the bonds to `--reach` (4.5 Å), with the esd of the distances, and the global instability index. `--charges` is for atoms
 whose charge the CIF does not give; `--pair "Pb2+ O2- 2.112 0.37"` gives r0 and b by hand and goes before the table. No table
 comes with the program: the one of the IUCr (`bvparm*.cif`) may be passed on for non-profit purposes only, so name your own copy of
 it. Over MCP it is `bond_valences`, in the window "Distances, angles and bond valences" of the model.
-`hrpd valence-map lab6.h5 --ion Li+ --charges Li=1,O=-2 --pair "Li+ O2- 1.17 0.52"` takes the atoms of that ion out and gives |sum − charge| for one
+`hrpd valence-map li2o.h5 --ion Li+ --charges Li=1,O=-2 --pair "Li+ O2- 1.17 0.52"` takes the atoms of that ion out and gives |sum − charge| for one
 ion at every place of the cell: the share of the cell near the minimum, and how far above the minimum a way without end first
 opens along a, b and c and in one, two and three directions (percolation). With `--well "O2- 2.07"`, the distance of the lowest energy,
 it is an energy in eV instead, with a list of its minima: Morse potentials of the bonds and a repulsion of like charges, for which it needs `--radii` and
@@ -992,7 +1005,10 @@ picture alone. An AI client has `plot_series`, which also writes PNG and SVG.
 
 "Combine" below it writes the sum, the mean or the difference (the first less the second) of these patterns as a new data file,
 each multiplied by a factor first if you give them. `hrpd combine difference sample.xye can.xye --factors 1,0.8 --out less.xye`
-and the tool `combine_patterns` do the same. Uncertainties are carried along; a file without them is taken as counts. Combine only
+and the tool `combine_patterns` do the same. Uncertainties are carried along; a file without them is taken as counts. A new file
+named `.h5` is an NXazint1d file: it keeps the wavelength, the corrections and values such as the temperature that the NXazint1d
+files have (of a sum or mean the mean value, of a difference that of the first), and leaves out what they do not agree on, with a
+note. Any other name gives text (`.xye`), which holds the points alone. Combine only
 what was measured alike: a measured background is better refined with a factor of its own than taken off.
 
 Accepted does not mean that the model still fits: a refinement also converges on a phase that has changed. An accepted file
@@ -1067,7 +1083,7 @@ The rank is the ln of one over the number of vectors that would do as well by ch
 general one: with six peaks a vector without a special place cannot be told from chance, and a `NOTE` says so below a rank of 3.
 Special places are given as expressions such as (0, 0, u), without the letters of the published tables.
 Over MCP this is `propagation_vector`, followed by `set_magnetic`. In the window: Tools, Propagation vector; from there the vector goes to
-the phase, as satellites of a Le Bail fit or on to the moments of its atoms.
+the phase, as satellites of a Le Bail fit or on to the moments of its atoms; two vectors that belong together go on together.
 
 `hrpd cell "a b c α β γ"` takes any cell of a lattice, with its centring (`--lattice`), and lists the reduced cell of Niggli and the
 usual cell of each symmetry that the lattice has, the highest first, then one for each two-fold axis; rhombohedral cells are on
@@ -1075,7 +1091,14 @@ hexagonal axes and monoclinic ones are P or C. `off` is the largest angle by whi
 how much is let pass: 0 is exact, more may be chance or a small distortion, which the splitting of peaks decides. The new axes stand
 in the old ones by rows. The lattice may have more symmetry than the crystal. An AI client has `conventional_cell`, for a phase of the
 project as well, and so has the window: Tools, Conventional cell. From there a Le Bail fit adds a phase in the new cell, without
-atoms; a phase with atoms stays as it is, and the Calculator turns its coordinates.
+atoms, and Move the phase takes one of the project to the new axes as it is.
+
+`hrpd axes project.json phase "1 0 1; 0 1 0; -1 0 0" --save new.json` is that move: new axes in the old ones by rows, any vectors of the
+lattice that are right-handed, and `--origin "0 0 0.25"` in the old axes. Atoms, displacements, moments with their waves, symmetry,
+special positions, ties, limits, restraints and texture go along in every pattern, and the calculated pattern is compared: if it
+moves by more than a millionth of its highest point, nothing is changed. A phase by Le Bail has no such check. No symmetry is added.
+Limits that have no meaning on the new axes are dropped with a note. Modulated phases, faults, rigid bodies, spherical harmonics and
+strain or size by direction are refused by name. Over MCP this is `change_axes`.
 
 In the window, Tools, Trial cell moves a cell by hand: a phase's own or one with a space group that you type. There is a slider for each
 constant that the space group leaves free, and the last row under the curves shows where the reflections go. With a list of peaks it
@@ -1090,6 +1113,14 @@ that of a phase. P21' may be P2 with 1' or P2_1', and is refused for the number 
 `magnetic_group`, and the window Tools, Space groups. There the operations of a magnetic group go to a phase whose moments are given
 by atom; a translation with time reversal that the nuclear cell does not have is given by a wave vector instead.
 
+`hrpd magnetic-group "P_c4/mcc" --in project.hrpd --phase name --wave 0,0,0.5` finds where the group can lie in the axes of a phase:
+for each place that is not a domain of another one the axes and the origin, the operations for the phase, and the moment that each
+atom may have. The wave vector is that of the phase if left out, and has to be 0 or half a vector of the reciprocal lattice. An AI
+client has `place_magnetic_group`, and the window the button Places in, with Use place for a phase whose moments are given by atom: its moments
+keep their sizes and turn to where the group lets them be.
+A group of types I to III has the same symbol after Opechowski and Guccione as in the BNS tables; for type IV the number stands
+alone.
+
 `hrpd search` looks for the positions of the atoms of one phase by simulated annealing. It knows the cell, the space
 group and what the CIF says about element, occupancy and displacement of every site; coordinates in the CIF do not
 count, except that an atom on a special position stays on it. The stages of the input come first, as Le Bail fits, and
@@ -1100,7 +1131,7 @@ angle inside one is searched only if it has limits.
 [search]
 fixed = ["A/Pb/y"]                            # stay where they are
 limits = { "A/so4/theta" = [0, 90] }
-options = { runs = 10, seed = 1, cycles = 400 }   # also threads, cooling, temperatures, contact_weight, same_within
+options = { runs = 10, seed = 1, cycles = 400 }   # also threads, cooling, temperatures, first_temperature, contact_weight, weights, same_within
 overlap = { within = 0.7, error = 0.03 }      # widths below which reflections count as one; relative error added
 intensities = "list.int"                      # in place of those of the pattern
 # points = "list.spr"                         # the points of a profile as sums over the reflections of that list
@@ -1109,7 +1140,21 @@ intensities = "list.int"                      # in place of those of the pattern
 nearest = { atom = "S", to = ["O1", "O2"], number = 4, distance = 1.47, sigma = 0.05 }
 [[search.contacts]]
 apart = { atoms = ["Pb", "Pb"], least = 3.5, sigma = 0.1 }
+[[search.contacts]]
+angle = { atoms = ["O1", "S", "O2"], angle = 109.5, sigma = 3 }
+[[search.contacts]]
+torsion = { atoms = ["C1", "C2", "C3", "C4"], torsion = 180, sigma = 10 }
+[[search.contacts]]
+coordination = { atom = "Pb", to = ["O1", "O2"], number = 8, sigma = 0.5 }
+[[search.contacts]]
+valences = { charges = { Pb = 2, S = 6, O = -2 }, table = "bvparm.cif", sigma = 1 }   # or pairs = ["Pb2+ O2- 2.112 0.37"]
 ```
+
+What counts is the mean of (deviation/σ)². `weights = { valences = 0.5 }` in the options sets the kinds of contacts against
+one another, `contact_weight` all of them against the data. Angles and torsions go by the nearest images; a torsion is positive
+when the last bond is turned clockwise from the first, seen along the middle one. The coordination number is the effective one,
+in which a farther neighbour counts for less (Hoppe, 1979). Leave valence sums a `sigma` of about 1: a tight one keeps most runs
+from finding the structure.
 
 With `profile = true` a structure is compared with every point of the pattern in place of the intensities, while the
 background, the peak shapes and the other phases stay as the Le Bail fit left them. That is slower, but nothing is grouped or
@@ -1128,7 +1173,7 @@ such a file needs no `[data]`, but then there is nothing to save, fit or plot. A
 
 Runs that end at the same structure, whatever its origin or hand, are one solution. A solution that several runs find is
 one to believe; if only one run found the best, the exit code is 2. `--save` takes the best over, or `--take N` the N-th,
-as one step of the history, and the phase gets the scale that fits. `nearest` contacts become restraints, in place of those
+as one step of the history, and the phase gets the scale that fits. `nearest` and `angle` contacts become restraints, in place of those
 of a solution taken before; your own stay, unless they are of the same distance. What the Le Bail stages refined of the
 cell, the zero and the displacement comes along. The positions stay fixed until a stage frees them:
 `hrpd rietveld solved.h5 --stages FILE` takes a TOML file with only `[[stage]]`.
