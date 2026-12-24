@@ -55,6 +55,8 @@ what it converted and what it left out; "Import" (`import_model`) puts such a fi
 "background points" above the curves places points of the background: a click makes one, dragging moves it, Shift+click removes
 it. The first two take the place of the polynomial. New points are fixed; their heights are the parameters
 `pattern/background/point1`, …, which step 3 refines, and a point placed later leaves the refined heights of the others alone.
+"broad peak" beside it adds one where glass or a sample holder scatters: drag from one foot of it to the other. Its position,
+area and widths are then parameters too, and the widths take two numbers, "8 12", where the sides differ.
 Over MCP they are the part `points` of the background in `set_model`.
 
 Export > "Plot image…" writes the pattern, range and scale on the screen as a PNG, or as an SVG made of lines and text if the

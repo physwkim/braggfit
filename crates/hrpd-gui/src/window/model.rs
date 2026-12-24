@@ -1565,6 +1565,18 @@ fn list(
             });
         }
         desk.form(ui, &key, spec, phases, changed);
+        if let Some(peaks) = spec["peaks"].as_array().filter(|peaks| peaks.len() > 1) {
+            ui.horizontal_wrapped(|ui| {
+                for peak in 0..peaks.len() {
+                    if ui.button(format!("Remove peak {}", peak + 1)).clicked()
+                        && let Ok(commands) =
+                            changed(json!({ "peaks": model::without(peaks, peak) }))
+                    {
+                        desk.change(commands);
+                    }
+                }
+            });
+        }
         // What a file holds is not shown, so it cannot be typed either.
         if !matches!(&*kind, "resolution file" | "measured" | "intensities") {
             desk.json(ui, &key, spec, changed);

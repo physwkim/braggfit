@@ -150,6 +150,8 @@ pub enum Drag {
     Exclude,
     /// Places points of the background.
     Points,
+    /// Marks where a broad peak of the background is.
+    Broad,
     /// Adds peaks to the list, and takes them out.
     Peaks,
 }
@@ -646,7 +648,7 @@ impl PatternPlot {
         let mode = match self.drag {
             Drag::Zoom => PlotInteractionMode::Zoom,
             Drag::Move => PlotInteractionMode::Pan,
-            Drag::Exclude | Drag::Points | Drag::Peaks => PlotInteractionMode::Draw,
+            Drag::Exclude | Drag::Points | Drag::Broad | Drag::Peaks => PlotInteractionMode::Draw,
         };
         self.main.set_interaction_mode(mode);
         self.lower.set_interaction_mode(mode);
@@ -819,7 +821,9 @@ impl PatternPlot {
     /// The region between the start of a drag and the pointer; when the drag ends it is
     /// [`Self::marked`], and Escape forgets it.
     fn mark(&mut self, ui: &Ui, plots: &[&PlotResponse]) -> Option<[f64; 2]> {
-        if self.drag != Drag::Exclude || ui.input(|input| input.key_pressed(Key::Escape)) {
+        if !matches!(self.drag, Drag::Exclude | Drag::Broad)
+            || ui.input(|input| input.key_pressed(Key::Escape))
+        {
             self.from = None;
             return None;
         }

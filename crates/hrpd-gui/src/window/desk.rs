@@ -230,8 +230,11 @@ impl Desk<'_> {
                 .iter()
                 .any(|part| leaf.pointer.starts_with(part));
             let short = last.replace('_', " ");
+            let of_peak = forms::of_peak(&leaf.pointer);
+            let numbered = of_peak.map(|(peak, what)| format!("{what} {peak}"));
             let label = match label {
                 _ if part => &short,
+                label if numbered.is_some() => numbered.as_deref().unwrap_or(label),
                 "" => &kind,
                 "line" => "line, from 0",
                 label => label,
@@ -251,7 +254,7 @@ impl Desk<'_> {
             } else {
                 let shown = forms::show(&leaf.value);
                 self.line(ui, &field, label, &shown, |text| {
-                    with(forms::read(text, &leaf.value)?)
+                    with(forms::read_at(&leaf.pointer, text, &leaf.value)?)
                 });
             }
         }

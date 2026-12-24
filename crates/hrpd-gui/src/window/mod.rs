@@ -1676,7 +1676,12 @@ impl App {
             // What is marked has to be marked in what is changed.
             let present = shown.wanted.source == Source::Current;
             let regions = present && !is_list;
-            let marks = |drag| matches!(drag, Drag::Exclude | Drag::Points | Drag::Peaks);
+            let marks = |drag| {
+                matches!(
+                    drag,
+                    Drag::Exclude | Drag::Points | Drag::Broad | Drag::Peaks
+                )
+            };
             let listed = self.side == Side::Peaks && !self.folded;
             let hidden = self.plot.drag == Drag::Peaks && !listed;
             if !regions && marks(self.plot.drag) || hidden {
@@ -1700,13 +1705,21 @@ impl App {
                      removes it. The first two take the place of the polynomial",
                 ),
                 (
+                    Drag::Broad,
+                    "broad peak",
+                    "Dragging from one foot of a broad peak to the other, as amorphous material \
+                     makes it, adds it to the background",
+                ),
+                (
                     Drag::Peaks,
                     "peaks",
                     "A click adds a peak to the list or chooses the one that is there, \
                      Shift+click removes it",
                 ),
             ] {
-                if is_list && drag == Drag::Points || drag == Drag::Peaks && !listed {
+                if is_list && matches!(drag, Drag::Points | Drag::Broad)
+                    || drag == Drag::Peaks && !listed
+                {
                     continue;
                 }
                 let mut on = self.plot.drag == drag;
@@ -1796,6 +1809,10 @@ impl App {
                     ui.label(colored(text, colors.muted));
                 }
             }
+            if self.plot.drag == Drag::Broad && self.plot.readout.is_empty() {
+                let text = "Drag from one foot of the broad peak to the other";
+                ui.label(colored(text, colors.muted));
+            }
             if self.plot.drag == Drag::Peaks && self.plot.readout.is_empty() {
                 let text = "Click: new peak, or choose it · Shift+click: remove";
                 ui.label(colored(text, colors.muted));
@@ -1871,13 +1888,23 @@ impl App {
         }
         if let Some(region) = self.plot.marked.take() {
             let snapshot = &view.snapshot;
-            let pattern = patterns[self.plot.pattern].name.clone();
-            let mut regions = snapshot.excluded(&pattern).to_vec();
-            regions.push(region);
-            let commands = vec![Command::SetExcluded { pattern, regions }];
-            let action = Action::Change(commands);
-            self.session
-                .send(action, snapshot.revision, Subject::Window);
+            let commands = match self.plot.drag {
+                Drag::Broad => background::add_peak(snapshot, pattern, region),
+                _ => {
+                    let mut regions = snapshot.excluded(pattern).to_vec();
+                    regions.push(region);
+                    let pattern = pattern.clone();
+                    Ok(vec![Command::SetExcluded { pattern, regions }])
+                }
+            };
+            match commands {
+                Ok(commands) => {
+                    let action = Action::Change(commands);
+                    self.session
+                        .send(action, snapshot.revision, Subject::Window);
+                }
+                Err(reason) => self.notice = Some((true, reason)),
+            }
         }
     }
 

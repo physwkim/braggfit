@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use eframe::App as _;
 use egui::pos2;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use hrpd_engine::{BackgroundSpec, Sides};
 use hrpd_gui::session::{Action, Session, Subject};
 use hrpd_mcp::stack::Look;
 use hrpd_project::background;
@@ -19,6 +20,7 @@ use serde_json::json;
 use crate::common::{
     Client, anonymous, by_command_line, filled, folder, input, project, save, setup, until,
 };
+use crate::reach::{changes, enters};
 use crate::screen::{SIZES, Screen, card};
 
 fn open(input: &Path) -> Screen {
@@ -2344,4 +2346,73 @@ fn two_files_are_put_together_as_new_data() {
     };
     let made = asked.run().unwrap();
     assert_eq!(std::fs::read_to_string(&new).unwrap(), made.text());
+}
+
+#[test]
+fn a_broad_peak_is_marked_in_the_curves_and_edited_in_the_model() {
+    let folder = folder("broad-peak");
+    let path = input(&folder);
+    let data = folder.join("data.xye");
+    let lines = std::fs::read_to_string(&data).unwrap();
+    let raised = lines.lines().map(|line| {
+        let mut numbers = line.split(' ').map(|number| number.parse::<f64>().unwrap());
+        let [x, y, _] = std::array::from_fn(|_| numbers.next().unwrap());
+        let y = y + 3e7 * (-((x - 35.0) / 6.0).powi(2)).exp();
+        format!("{x} {y} {}\n", y.sqrt())
+    });
+    let raised: String = raised.collect();
+    std::fs::write(&data, raised).unwrap();
+    let mut screen = open(&path);
+    let peaks = |s: &Screen| {
+        let snapshot = &s.session().view().snapshot;
+        let parts = &snapshot.experiment.patterns[0].setup.background_parts;
+        parts.iter().find_map(|part| match part.spec() {
+            Some(BackgroundSpec::Peaks(peaks)) => Some(peaks.clone()),
+            _ => None,
+        })
+    };
+    screen.click_button("broad peak");
+    assert!(screen.sees("Drag from one foot of the broad peak to the other"));
+    let area = screen.harness.state().plot.areas[0];
+    let at = |share: f32| pos2(area.left() + share * area.width(), area.center().y);
+    drag(&mut screen, [at(0.05), at(0.15)], |_| ());
+    screen.until("a refusal", |s| s.sees("do not rise"));
+    drag(&mut screen, [at(0.2), at(0.7)], |s| {
+        s.picture("broad-peak-marking")
+    });
+    screen.until("a peak", |s| peaks(s).is_some());
+    screen.settle();
+    let found = peaks(&screen).unwrap()[0];
+    assert!(
+        (found.position - 35.0).abs() < 2.5 && found.area > 1e8,
+        "{found:?}"
+    );
+    screen.click_button("broad peak");
+    screen.click("3 Scale, bkg");
+    enters(
+        &mut screen,
+        "fwhm 1 pattern: background 1/peaks/0/fwhm",
+        "8 12",
+    );
+    enters(
+        &mut screen,
+        "position 1 pattern: background 1/peaks/0/position",
+        "36",
+    );
+    changes(&mut screen, "a second peak", |s| {
+        s.click_button("broad peak");
+        drag(s, [at(0.25), at(0.6)], |_| ());
+    });
+    assert_eq!(peaks(&screen).unwrap().len(), 2);
+    screen.reach("Remove peak 2");
+    screen.picture("broad-peak");
+    let first = peaks(&screen).unwrap()[0];
+    assert_eq!(
+        (first.position, first.fwhm),
+        (36.0, Sides::Each([8.0, 12.0]))
+    );
+    changes(&mut screen, "one peak", |s| s.click("Remove peak 2"));
+    assert_eq!(peaks(&screen).unwrap(), [first]);
+    let params = &screen.session().view().snapshot.params;
+    assert_eq!(params["pattern/background/fwhm_right1"].value, 12.0);
 }
