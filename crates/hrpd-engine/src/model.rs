@@ -336,7 +336,7 @@ pub enum Weighting {
     Common,
 }
 
-fn is_zero(value: &f64) -> bool {
+pub(crate) fn is_zero(value: &f64) -> bool {
     *value == 0.0
 }
 

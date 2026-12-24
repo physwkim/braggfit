@@ -1240,6 +1240,9 @@ struct LayersEntry {
     stacking: CellAxis,
     /// How many layer spacings the cell is long.
     layers: u32,
+    /// FWHM of its reflections in steps of the rods.
+    #[serde(default)]
+    broadening: f64,
 }
 
 #[derive(Deserialize)]
@@ -1815,8 +1818,13 @@ impl Input {
                 });
             }
             if let Some(given) = entry.turbostratic.as_ref().filter(|_| has_texture) {
-                let &LayersEntry { stacking, layers } = given;
-                terms.push(Arc::new(Turbostratic::new(index, phase, stacking, layers)?));
+                let &LayersEntry {
+                    stacking,
+                    layers,
+                    broadening,
+                } = given;
+                let term = Turbostratic::new(index, phase, stacking, layers)?;
+                terms.push(Arc::new(term.with_broadening(broadening)?));
             }
             let shape = own.shapes.and_then(|given| given.get(&entry.name));
             if let Some(shape) = shape {
@@ -3171,7 +3179,7 @@ mod tests {
         let found = of(
             "texture = { density = \"exponential\", axis = \"beam\", parts = \
              [{ direction = [0, 0, 1], coefficient = -2, share = 0.6 }] }\noriented = [0, 0, 1]\n\
-             turbostratic = { stacking = \"c\", layers = 15 }",
+             turbostratic = { stacking = \"c\", layers = 15, broadening = 2 }",
         );
         let direction = [0, 0, 1];
         let expected = [
@@ -3196,6 +3204,7 @@ mod tests {
                 phase: 0,
                 stacking: CellAxis::C,
                 layers: 15,
+                broadening: 2.0,
             },
         ];
         assert_eq!(found.unwrap(), expected);

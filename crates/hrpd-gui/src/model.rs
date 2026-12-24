@@ -287,6 +287,9 @@ pub fn fillable(spec: &Value) -> Value {
     {
         detector.entry("curve").or_insert(Value::Null);
     }
+    if let Some(layers) = shown.get_mut("turbostratic").and_then(Value::as_object_mut) {
+        layers.entry("broadening").or_insert(json!(0.0));
+    }
     shown
 }
 

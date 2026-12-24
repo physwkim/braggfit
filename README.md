@@ -253,7 +253,8 @@ of the pattern instead, and an extraction gives them nothing.
 al. 2004). The cell of the phase is then 15 layer spacings long along c and holds the atoms of one layer, whose rods are
 summed at the points l/15. Of the reflections 0 0 l only the orders of the spacing are left, as strong as in the ordered
 crystal. Give the phase widths above the distance between two points of a rod, about λ/(c cos θ), or a longer cell;
-otherwise the points show as ripples. The scale and the weight fraction are those of one layer to a cell.
+otherwise the points show as ripples. `broadening = 2` in the table does that for each reflection off the axis: a
+Gaussian width of its own, besides the others, whose FWHM is twice the distance to the next point of its rod. The scale and the weight fraction are those of one layer to a cell.
 
 These keys of `[[phase]]` broaden, shift and weigh reflections by their direction:
 

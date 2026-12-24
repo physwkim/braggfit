@@ -287,6 +287,9 @@ pub enum TermSpec {
         phase: usize,
         stacking: CellAxis,
         layers: u32,
+        /// [`Turbostratic::with_broadening`]
+        #[serde(default, skip_serializing_if = "crate::model::is_zero")]
+        broadening: f64,
     },
     Harmonics {
         phase: usize,
@@ -448,7 +451,11 @@ impl TermSpec {
                 phase: index,
                 stacking,
                 layers,
-            } => Arc::new(Turbostratic::new(index, phase(index)?, stacking, layers)?),
+                broadening,
+            } => {
+                let term = Turbostratic::new(index, phase(index)?, stacking, layers)?;
+                Arc::new(term.with_broadening(broadening)?)
+            }
             Self::Harmonics {
                 phase: index,
                 order,

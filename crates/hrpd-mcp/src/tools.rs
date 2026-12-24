@@ -514,7 +514,8 @@ struct SetModel {
     /// the others out of the pattern; `hkl` is not whole for a satellite.
     /// `turbostratic` is for layers lying on each other at random: the cell is `layers` layer
     /// spacings long along `stacking` (`a`, `b` or `c`) and holds one layer. Give the phase widths
-    /// above the steps of its rods.
+    /// above the steps of its rods, or a `broadening`: the FWHM of a Gaussian part of its own, in
+    /// such steps, 2 for FullProf's.
     /// `smallest_spacing` leaves the reflections of a phase
     /// with a spacing below `d` (Å) out of this pattern, and `smallest_magnetic_spacing` only what
     /// its moments scatter there. `single` with `of_axis` true has its shift and

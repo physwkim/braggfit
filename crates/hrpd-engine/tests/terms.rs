@@ -179,6 +179,7 @@ fn a_term_gives_back_what_it_was_made_from() {
             phase: 0,
             stacking: CellAxis::B,
             layers: 12,
+            broadening: 1.5,
         },
         TermSpec::Harmonics {
             phase: 0,

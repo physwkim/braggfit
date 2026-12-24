@@ -130,6 +130,7 @@ fn everything() -> Project {
             phase: 0,
             stacking: CellAxis::C,
             layers: 15,
+            broadening: 2.0,
         },
         TermSpec::Harmonics {
             phase: 0,
@@ -1111,6 +1112,7 @@ versions! {
     version_43 43
     version_44 44
     version_45 45
+    version_46 46
 }
 
 #[test]
