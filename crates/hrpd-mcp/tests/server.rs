@@ -5572,6 +5572,14 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
             "reduce_crystal_data",
             json!({ "path": "few.int", "out": "merged.int" }),
         ),
+        (
+            "combine_patterns",
+            json!({ "files": ["data.xye", "data.xye"], "how": "sum", "path": "sum.xye" }),
+        ),
+        (
+            "plot_series",
+            json!({ "files": ["data.xye", "data.xye"], "path": "series.svg" }),
+        ),
         ("find_peaks", json!({})),
         ("index", json!({})),
         ("propagation_vector", json!({})),
@@ -5591,7 +5599,14 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
             continue;
         };
         let mut arguments = arguments.clone();
-        if !["cancel", "export", "reduce_crystal_data"].contains(&name) {
+        let own = [
+            "cancel",
+            "combine_patterns",
+            "export",
+            "plot_series",
+            "reduce_crystal_data",
+        ];
+        if !own.contains(&name) {
             arguments["base_revision"] = json!(base);
         }
         let refused = client.raw(name, arguments).unwrap_err();
