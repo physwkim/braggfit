@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use hrpd_cli::input::Error;
 use hrpd_cli::{open, println};
 use hrpd_project::Command as Request;
-use hrpd_project::peaks::{PeakEdit, Search, spacings};
+use hrpd_project::peaks::{Filter, PeakEdit, Search, Smoothing, spacings};
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -27,8 +27,12 @@ pub struct Args {
     /// Look only below this place.
     #[arg(long)]
     to: Option<f64>,
+    /// Look for the peaks in smoothed counts, and fit them to the measured ones: "polynomial:7" for
+    /// a parabola through 7 points, "fourier:6" to leave no period shorter than 6 points.
+    #[arg(long, value_parser = smoothing)]
+    smooth: Option<Smoothing>,
     /// Take the list of a saved project as it is, without a search.
-    #[arg(long, conflicts_with_all = ["significance", "width", "from", "to"])]
+    #[arg(long, conflicts_with_all = ["significance", "width", "from", "to", "smooth"])]
     keep: bool,
     /// Numbers of peaks that the cell need not explain, as those of an impurity: "3,7". The
     /// numbers are those of the list before --remove and --add.
@@ -48,6 +52,18 @@ pub struct Args {
     save: Option<PathBuf>,
 }
 
+fn smoothing(text: &str) -> Result<Smoothing, String> {
+    let wrong = || format!("{text}: polynomial or fourier, a colon and a number of points");
+    let (name, points) = text.split_once(':').ok_or_else(wrong)?;
+    let by = Filter::ALL.into_iter().find(|by| by.name() == name);
+    let smoothing = Smoothing {
+        by: by.ok_or_else(wrong)?,
+        points: points.parse().map_err(|_| wrong())?,
+    };
+    smoothing.check().map_err(|error| error.to_string())?;
+    Ok(smoothing)
+}
+
 pub fn run(args: &Args) -> Result<(), Error> {
     let project = open(&args.input)?.1;
     let pattern = hrpd_mcp::view::pattern_name(&project.snapshot(), args.pattern.as_deref())?;
@@ -59,6 +75,7 @@ pub fn run(args: &Args) -> Result<(), Error> {
                 width: args.width,
                 from: args.from,
                 to: args.to,
+                smoothing: args.smooth,
             },
         })?;
     }

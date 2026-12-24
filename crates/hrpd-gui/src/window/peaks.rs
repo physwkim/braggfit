@@ -3,7 +3,7 @@
 use egui::{Align, Button, Layout, TextEdit, Ui};
 use egui_extras::{Column, TableBuilder};
 use hrpd_project::Command;
-use hrpd_project::peaks::{Listed, PeakEdit, Search, spacings};
+use hrpd_project::peaks::{Filter, Listed, PeakEdit, Search, Smoothing, spacings};
 
 use super::Request;
 use super::desk::{Desk, caption, colored, name};
@@ -16,6 +16,8 @@ pub struct Peaks {
     width: String,
     from: String,
     to: String,
+    smooth: Option<Filter>,
+    points: String,
     refused: Option<String>,
     /// By its place in a pattern, as the numbers change with the list.
     chosen: Option<(String, f64)>,
@@ -30,6 +32,8 @@ impl Default for Peaks {
             width: String::new(),
             from: String::new(),
             to: String::new(),
+            smooth: None,
+            points: "7".into(),
             refused: None,
             chosen: None,
             unseen: false,
@@ -48,7 +52,25 @@ impl Peaks {
             width: parse_optional(&self.width)?,
             from: parse_optional(&self.from)?,
             to: parse_optional(&self.to)?,
+            smoothing: self.smoothing()?,
         })
+    }
+
+    /// Of the curve that is drawn and of the counts that peaks are looked for in.
+    pub fn smoothing(&self) -> Result<Option<Smoothing>, String> {
+        let Some(by) = self.smooth else {
+            return Ok(None);
+        };
+        let points = self.points.trim();
+        let points = points
+            .parse()
+            .map_err(|_| "smoothing takes a whole number of points");
+        let smoothing = Smoothing {
+            by,
+            points: points?,
+        };
+        smoothing.check().map_err(|error| error.to_string())?;
+        Ok(Some(smoothing))
     }
 
     fn is_chosen(&self, pattern: &str, own: &Listed) -> bool {
@@ -131,6 +153,33 @@ impl Peaks {
             }
             ui.label(colored(unit, colors.muted));
         });
+        ui.horizontal(|ui| {
+            caption(ui, colors, "smoothing");
+            let about = "Of the curve shown and of the counts that peaks are looked for in. \
+                         They are fitted to the measured ones, and so is the model";
+            for (word, by) in [
+                ("None", None),
+                ("Polynomial", Some(Filter::Polynomial)),
+                ("Fourier", Some(Filter::Fourier)),
+            ] {
+                ui.selectable_value(&mut self.smooth, by, word)
+                    .on_hover_text(about);
+            }
+            let about = match self.smooth {
+                None => return,
+                Some(Filter::Polynomial) => {
+                    "How many points a parabola is fitted to, an odd number"
+                }
+                Some(Filter::Fourier) => "The shortest period that is left",
+            };
+            let field = TextEdit::singleline(&mut self.points).desired_width(40.0);
+            let field = ui.add(field).on_hover_text(about);
+            name(ui.ctx(), field.id, "smoothing points");
+            ui.label(colored("points", colors.muted));
+        });
+        if let Err(reason) = self.smoothing() {
+            ui.label(colored(format!("⚠ {reason}"), colors.critical));
+        }
         ui.horizontal(|ui| {
             let find = ui.button("Find the peaks");
             let about = "Peaks outside of the range stay as they are";

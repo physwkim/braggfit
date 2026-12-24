@@ -85,6 +85,26 @@ fn peaks_are_found_changed_and_exported() {
     }
     assert!(screen.sees("5 peaks, 5 used"));
 
+    screen.click("Polynomial");
+    screen.typed("smoothing points", "6");
+    assert!(screen.sees("⚠ a parabola is fitted to an odd number of points, from 5 to 501"));
+    screen.typed("smoothing points", "9");
+    screen.settle();
+    assert!(screen.sees("—\u{a0}smoothed"));
+    screen.picture("peaks-smoothed");
+    let plain = listed(&screen);
+    let revision = screen.session().view().snapshot.revision;
+    screen.click("Find the peaks");
+    screen.until("peaks", |s| s.session().view().snapshot.revision > revision);
+    screen.settle();
+    assert_eq!(listed(&screen).len(), 5);
+    for (now, own) in listed(&screen).iter().zip(&plain) {
+        assert!((now.peak.at - own.peak.at).abs() < 1e-3, "{now:?}");
+    }
+    screen.click("None");
+    screen.settle();
+    assert!(!screen.sees("—\u{a0}smoothed"));
+
     screen.click("Use peak 2");
     screen.until("not used", |s| !listed(s)[1].used);
     screen.click("Remove peak 5");

@@ -1,4 +1,4 @@
-use hrpd_index::{Data, Peak, Search, Wavelengths, find, fit, merged, profile};
+use hrpd_index::{Data, Filter, Peak, Search, Smoothing, Wavelengths, find, fit, merged, profile};
 
 /// A generator of the same numbers every time (splitmix64).
 struct Draw(u64);
@@ -244,5 +244,80 @@ fn the_lines_of_a_merged_peak_are_as_far_from_its_top_as_its_width_says() {
             assert_eq!(i == 4, *apart > 0.25 * found.fwhm, "{found:?} {apart}");
         }
         assert!((found[4].at - pair[0]).abs() > found[4].tolerance(true));
+    }
+}
+
+fn smoothing() -> [Smoothing; 2] {
+    let by = |(by, points)| Smoothing { by, points };
+    [(Filter::Polynomial, 7), (Filter::Fourier, 6)].map(by)
+}
+
+#[test]
+fn smoothing_only_tells_where_to_look() {
+    let made = made();
+    let waves = Wavelengths(vec![[1.0, 1.0]]);
+    for seed in 0..6 {
+        let counts = counts(&made, &waves, seed);
+        let places = places();
+        let data = Data {
+            places: &places,
+            counts: &counts,
+            errors: None,
+        };
+        let plain = find(&data, &waves, &Search::default()).unwrap();
+        for smoothing in smoothing() {
+            let search = Search {
+                smoothing: Some(smoothing),
+                ..Search::default()
+            };
+            let found = find(&data, &waves, &search).unwrap();
+            agree(&found, &made);
+            for (found, plain) in found.iter().zip(&plain) {
+                assert!((found.at - plain.at).abs() < 0.2 * plain.at_esd);
+                assert!((found.at_esd / plain.at_esd - 1.0).abs() < 0.05);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_smoothed_curve_keeps_what_varies_slowly_and_stops_at_a_gap() {
+    let places: Vec<f64> = (0..200)
+        .map(|i| f64::from(i) + if i < 80 { 0.0 } else { 50.0 })
+        .collect();
+    let [parabola, fourier] = smoothing();
+    let bent: Vec<f64> = places.iter().map(|x| 3.0 + x * (0.2 * x - 7.0)).collect();
+    for (now, own) in (parabola.curve(&places, &bent).unwrap().iter()).zip(&bent) {
+        assert!((now - own).abs() < 1.0e-8 * own.abs().max(1.0));
+    }
+    let wave = |period: f64| -> Vec<f64> {
+        let wave = |x: &f64| (std::f64::consts::TAU * x / period).cos();
+        places.iter().map(wave).collect()
+    };
+    // What is left of a wave far from the ends.
+    for (period, left) in [(60.0, 0.98), (12.0, 0.5), (6.0, 0.0), (2.5, 0.0)] {
+        let given = wave(period);
+        let curve = fourier.curve(&places, &given).unwrap();
+        for i in 30..50 {
+            assert!((curve[i] - left * given[i]).abs() < 0.01, "{period}");
+        }
+    }
+    let step: Vec<f64> = (0..200).map(|i| if i < 80 { 0.0 } else { 9.0 }).collect();
+    for by in smoothing() {
+        for (now, own) in by.curve(&places, &step).unwrap().iter().zip(&step) {
+            assert!((now - own).abs() < 1.0e-9);
+        }
+    }
+}
+
+#[test]
+fn a_smoothing_that_is_none_is_refused() {
+    for (by, points) in [
+        (Filter::Polynomial, 6),
+        (Filter::Polynomial, 3),
+        (Filter::Fourier, 2),
+        (Filter::Fourier, 502),
+    ] {
+        assert!(Smoothing { by, points }.curve(&[1.0], &[1.0]).is_err());
     }
 }

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use hrpd_engine::EngineError;
 use hrpd_index::{Data, Wavelengths};
-pub use hrpd_index::{Peak, Search};
+pub use hrpd_index::{Filter, Peak, Search, Smoothing};
 use serde::{Deserialize, Serialize};
 
 use crate::axis::{Axis, Places};

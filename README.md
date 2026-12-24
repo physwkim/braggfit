@@ -954,7 +954,10 @@ get them from their scatter. A top
 broader than the others is listed as two lines where these fit it better than one. A peak
 only about one data point wide is not told from scatter. The list belongs to the project: `--save` keeps it, `--add`,
 `--remove` and `--unused` change it, and over MCP `find_peaks`, `edit_peaks` and `list_peaks` do the same as the window's
-Tools, Peaks of the pattern. A new search replaces the list, and none of this changes the model or its refinement.
+Tools, Peaks of the pattern. `--smooth polynomial:7` (a parabola fitted around each point) or `--smooth fourier:6` (no period
+shorter than 6 points is left) looks for the peaks in smoothed counts. The window draws the smoothed curve while Peaks of the
+pattern is open, and `find_peaks` and `plot` take `smoothing`. It is for looking and searching only: peaks and model are always
+fitted to the measured counts, and the search allows for neighbours that smoothing has made alike. A new search replaces the list, and none of this changes the model or its refinement.
 
 An unknown sample needs no `[[phase]]` for either command; this is a complete `data.toml`:
 

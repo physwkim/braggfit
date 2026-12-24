@@ -9,6 +9,7 @@ use egui::{
 use hrpd_mcp::plot::Plot;
 use hrpd_mcp::view::{self, Axis, MarkRow, Places, Scattering};
 use hrpd_project::background::Pick;
+use hrpd_project::peaks::Smoothing;
 use rsplot::widget::chrome::axis_text;
 use rsplot::{
     CurveSpec, ItemHandle, LineStyle, Margins, Plot1D, PlotInteractionMode, PlotResponse, Symbol,
@@ -134,6 +135,7 @@ struct Uploaded {
     pattern: usize,
     scale: Scale,
     dark: bool,
+    smoothing: Option<Smoothing>,
 }
 
 /// What dragging in the curves does.
@@ -204,6 +206,8 @@ pub struct PatternPlot {
     /// Of `other`, in the curves and in the difference.
     others: Vec<ItemHandle>,
     pub scale: Scale,
+    /// Of the observed curve, drawn over its points.
+    pub smoothing: Option<Smoothing>,
     pub pattern: usize,
     /// Name and length of the pattern whose ranges are kept.
     framed: Option<(String, Axis, usize)>,
@@ -259,6 +263,7 @@ impl PatternPlot {
             curves: Vec::new(),
             others: Vec::new(),
             scale: Scale::default(),
+            smoothing: None,
             pattern: 0,
             framed: None,
             x: (0.0, 1.0),
@@ -312,6 +317,9 @@ impl PatternPlot {
             file,
             revision: job.is_none().then_some(shown.snapshot.revision),
             against: self.other.as_ref().map(|(revision, _)| *revision),
+            smoothing: (self.smoothing)
+                .filter(|_| !self.data.is_against())
+                .map(Into::into),
             ..Plot::default()
         };
         // The axes of a list are other quantities than its picture is asked by.
@@ -417,6 +425,7 @@ impl PatternPlot {
             pattern: self.pattern,
             scale: self.scale,
             dark,
+            smoothing: self.smoothing,
         };
         let before = self.uploaded.replace(wanted);
         if before == Some(wanted) {
@@ -549,6 +558,14 @@ impl PatternPlot {
                 spec.symbol_size = 4.0;
             }
             self.lower.add_curve_spec(spec);
+        }
+        if let Some(smoothing) = self.smoothing.filter(|_| !against)
+            && let Ok(smoothed) = smoothing.curve(&self.data.two_theta, &self.data.observed)
+        {
+            let smoothed = drawn(&smoothed);
+            let mut spec = CurveSpec::new(&x, &smoothed, colors.ink);
+            spec.line_width = 1.2;
+            self.main.add_curve_spec(spec);
         }
         let label = match self.scale {
             Scale::Linear => "intensity",

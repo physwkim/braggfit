@@ -2256,7 +2256,16 @@ fn a_plot_is_written_as_a_picture_or_as_a_drawing() {
         json!({ "min": 30, "max": 40, "intensities": [0, 50] }),
     )
     .unwrap();
+    let smooth = |points: u32| {
+        let by = json!({ "by": "polynomial", "points": points });
+        write("s.svg", json!({ "min": 30, "max": 40, "smoothing": by }))
+    };
+    smooth(9).unwrap();
+    let svg = std::fs::read_to_string(folder.join("s.svg")).unwrap();
+    assert!(svg.contains(">smoothed<"), "{svg}");
+    assert!(smooth(8).unwrap_err().contains("an odd number of points"));
     let svg = std::fs::read_to_string(folder.join("a.svg")).unwrap();
+    assert!(!svg.contains(">smoothed<"));
     assert!(
         svg.starts_with("<svg ") && svg.ends_with("</svg>\n"),
         "{svg}"
@@ -5895,7 +5904,9 @@ fn a_cell_is_found_from_the_peaks() {
     let early = index(base).unwrap_err();
     assert!(early.contains("the list has 0 in use"), "{early}");
 
-    let found = client.call("find_peaks", json!({ "base_revision": base }));
+    let by = json!({ "by": "fourier", "points": 4 });
+    let asked = json!({ "base_revision": base, "smoothing": by });
+    let found = client.call("find_peaks", asked);
     let base = found.unwrap()["revision"].as_u64().unwrap();
     let job = index(base).unwrap()["job"].clone();
     let _ = own.job().unwrap().wait();

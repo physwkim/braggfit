@@ -10,11 +10,13 @@ use tiny_skia::{
 
 use hrpd_project::Project;
 use hrpd_project::axis::Axis;
+use hrpd_project::peaks::Smoothing;
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 
 use crate::curves::{MarkRow, Scattering};
 use crate::density::Cut;
+use crate::peaks::Smooth;
 use crate::view::{
     FILE_ALONE, ONE_OF, curves, curves_at, excluded, job_status, mark_rows, of_file, of_job, one,
     overlay, reached, refines, shown,
@@ -55,6 +57,8 @@ struct Figure<'a> {
     observed: &'a [f64],
     calculated: &'a [f64],
     background: &'a [f64],
+    /// The observed ones after smoothing.
+    smoothed: Option<&'a [f64]>,
     marks: &'a [MarkRow],
     /// Regions left out of the fit, apart from each other.
     excluded: &'a [[f64; 2]],
@@ -524,6 +528,8 @@ pub struct Plot {
     pub revision: Option<u64>,
     /// Also draws the calculated curve of this snapshot, and its difference from the data.
     pub against: Option<u64>,
+    /// Also draws the observed intensities after smoothing.
+    pub smoothing: Option<Smooth>,
     /// In pixels, 480 to 3000.
     pub width: Option<u32>,
     /// In pixels, 400 to 3000, to which the rows of the reflection marks are added.
@@ -668,6 +674,16 @@ pub fn picture(project: &Project, asked: &Plot, format: Format) -> Result<Pictur
         None => title,
         Some(other) => format!("{title} against {}", other.name),
     };
+    let smoothed = match asked.smoothing {
+        None => None,
+        Some(_) if curves.axis == Axis::Number => {
+            return Err("a list of intensities is not smoothed".into());
+        }
+        Some(asked) => {
+            let smoothed = Smoothing::from(asked).curve(&curves.two_theta, &curves.observed);
+            Some(smoothed.map_err(|error| error.to_string())?)
+        }
+    };
     let figure = Figure {
         title: &title,
         range,
@@ -676,6 +692,7 @@ pub fn picture(project: &Project, asked: &Plot, format: Format) -> Result<Pictur
         observed: &curves.observed[start..end],
         calculated: &curves.calculated[start..end],
         background: &curves.background[start..end],
+        smoothed: smoothed.as_ref().map(|all| &all[start..end]),
         marks: &rows,
         excluded: &excluded,
         other,
@@ -968,6 +985,9 @@ fn canvas(figure: &Figure) -> Result<Canvas<'static>, String> {
         canvas.dots(observed, OBSERVED, 2.0);
         let calculated = points(y, rooted(figure.calculated));
         canvas.runs(&calculated, &runs, CALCULATED, 1.5);
+        if let Some(smoothed) = figure.smoothed {
+            canvas.runs(&points(y, rooted(smoothed)), &runs, INK, 1.2);
+        }
     }
     if figure.heights.is_some() {
         canvas.shapes.push(Shape::Clip(None));
@@ -1021,7 +1041,8 @@ fn canvas(figure: &Figure) -> Result<Canvas<'static>, String> {
     let mut pen = width - RIGHT;
     let named = beside.iter().map(|name| (&**name, OTHER));
     let shaded = shaded.then_some(("excluded", EXCLUDED));
-    for (name, color) in named.chain(shaded).chain([
+    let smoothed = figure.smoothed.map(|_| ("smoothed", INK));
+    for (name, color) in named.chain(shaded).chain(smoothed).chain([
         ("background", BACKGROUND),
         ("calculated", CALCULATED),
         ("observed", OBSERVED),
@@ -1083,6 +1104,7 @@ mod tests {
                 observed: &[1.0, 2.0],
                 calculated: &[1.0, 2.0],
                 background: &[0.0, 0.0],
+                smoothed: None,
                 marks,
                 excluded: &[],
                 other: None,

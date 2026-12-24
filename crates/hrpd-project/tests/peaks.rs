@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use hrpd_engine::State;
 use hrpd_index::Search;
-use hrpd_project::peaks::{Listed, PeakEdit, spacings};
+use hrpd_project::peaks::{Filter, Listed, PeakEdit, Smoothing, spacings};
 use hrpd_project::{Command, Method, Origin, Project};
 
 use common::{refine, setup, sqrt};
@@ -233,4 +233,25 @@ fn a_place_has_a_spacing() {
     let d = spacings(&snapshot, "pattern")[0].unwrap();
     let bragg = 0.5 / (0.5 * (at - 0.1)).to_radians().sin();
     assert!((d - bragg).abs() < 1.0e-9, "{d} {bragg}");
+}
+
+#[test]
+fn a_file_tells_how_the_counts_were_smoothed_for_a_search() {
+    let project = Project::new(setup(5)).unwrap();
+    let find = Command::FindPeaks {
+        pattern: "pattern".into(),
+        search: Search {
+            smoothing: Some(Smoothing {
+                by: Filter::Fourier,
+                points: 4,
+            }),
+            ..Search::default()
+        },
+    };
+    project.execute(find.clone()).unwrap();
+    let path = path("smoothed.json");
+    let save = Command::Save { path: path.clone() };
+    project.execute(save).unwrap();
+    let read = Project::open(&path).unwrap().snapshot();
+    assert_eq!(read.origin, Origin::Changed(find));
 }

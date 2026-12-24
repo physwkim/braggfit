@@ -1491,6 +1491,10 @@ impl App {
                 }
                 ui.toggle_value(visible, word);
             }
+            if !is_list && self.plot.smoothing.is_some() {
+                // One word, so that the line stays with its name where the bar breaks.
+                ui.label("—\u{a0}smoothed");
+            }
             if !is_list
                 && !shown
                     .snapshot
@@ -1676,6 +1680,10 @@ impl App {
             Side::Index if marked => self.index.marks(view.indexed(), pattern, peaks),
             Side::Waves if marked => self.waves.marks(view.vectors(), pattern, peaks),
             _ => Vec::new(),
+        };
+        self.plot.smoothing = match self.side {
+            Side::Peaks if !self.folded => self.peaks.smoothing().ok().flatten(),
+            _ => None,
         };
         self.plot.show(ui, shown);
         if let Some(pick) = self.plot.peak.take()
