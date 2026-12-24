@@ -219,6 +219,41 @@ impl Irf {
     }
 }
 
+/// A file with [`Law::Tangent`], which a control file reads with Res = 1.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TangentLaw {
+    pub title: String,
+    /// As [`Bank::job`].
+    pub job: Option<&'static str>,
+    pub wavelengths: Option<[f64; 3]>,
+    /// S_L and D_L.
+    pub asymmetry: Option<[f64; 2]>,
+    /// U, V, W, X, Y and Z of both wavelengths.
+    pub constants: [f64; 6],
+}
+
+impl TangentLaw {
+    #[must_use]
+    pub fn text(&self) -> String {
+        let mut text = format!("! {}\n", self.title.replace(['\n', '\r', '!'], " "));
+        if let Some(job) = self.job {
+            text += &format!("JOBT {job}\n");
+        }
+        if let Some([first, second, ratio]) = self.wavelengths {
+            text += &format!("WAVE {first} {second} {ratio}\n");
+        }
+        if let Some([s, d]) = self.asymmetry {
+            text += &format!("ASYM {s:.6} {d:.6}\n");
+        }
+        text += "!       U           V           W           X           Y           Z\n";
+        let line: Vec<String> = self.constants.iter().map(|c| format!("{c:11.8}")).collect();
+        for _ in 0..2 {
+            text += &format!("{}\n", line.join(" "));
+        }
+        text
+    }
+}
+
 /// Columns of a list after d.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Columns {
@@ -590,6 +625,27 @@ mod tests {
         for (a, b) in found.iter().zip(expected) {
             assert!((a - b).abs() < 1e-14, "{found:?} {expected:?}");
         }
+    }
+
+    #[test]
+    fn a_written_law_is_read_again() {
+        let law = TangentLaw {
+            title: "fitted\nto peaks".into(),
+            job: Some("xr"),
+            wavelengths: Some([1.5406, 1.5444, 0.5]),
+            asymmetry: Some([0.011, 0.012]),
+            constants: [0.0123, -0.0045, 0.0067, 0.01, 0.02, 0.0],
+        };
+        let irf = parse(&law.text(), 1).unwrap();
+        assert_eq!(irf.title, "fitted to peaks");
+        let bank = &irf.banks[0];
+        assert_eq!(
+            bank.resolution,
+            Resolution::Law(Law::Tangent, [law.constants; 2])
+        );
+        assert_eq!(bank.wavelengths, law.wavelengths);
+        assert_eq!(bank.asymmetry, law.asymmetry);
+        assert_eq!(bank.job.as_deref(), law.job);
     }
 
     #[test]

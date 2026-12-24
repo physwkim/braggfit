@@ -81,6 +81,25 @@ fn the_usual_cell_of_a_primitive_one_is_printed() {
 }
 
 #[test]
+fn groups_are_listed_and_one_is_printed() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let said = |args: &[&str]| {
+        let done = hrpd(folder, args);
+        assert!(done.status.success(), "{done:?}");
+        String::from_utf8(done.stdout).unwrap()
+    };
+    let cubic = said(&["groups", "--system", "cubic", "--lattice", "F"]);
+    assert_eq!(cubic.lines().count(), 12, "{cubic}");
+    let magnetic = said(&["groups", "n'ma'", "--magnetic", "--kind", "3"]);
+    assert!(magnetic.contains("62.448"), "{magnetic}");
+    let one = said(&["magnetic-group", "Pn'ma'", "--point", "0.5 0 0"]);
+    assert!(one.contains("moment mx, my, mz"), "{one}");
+
+    let refused = hrpd(folder, &["groups", "Pnmb"]);
+    assert!(!refused.status.success());
+}
+
+#[test]
 fn a_twin_law_is_printed_as_reduce_takes_it() {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
     let cell = ["--cell", "5 5 5 90 90 90", "--group"];

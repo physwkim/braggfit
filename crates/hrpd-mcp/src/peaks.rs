@@ -1,6 +1,7 @@
 //! The tools for the peaks of a pattern.
 
-use hrpd_project::axis::Axis;
+use hrpd_project::axis::{Axis, Places};
+use hrpd_project::emission;
 use hrpd_project::peaks::{self, PeakEdit};
 use hrpd_project::{Project, Snapshot};
 use rmcp::schemars::{self, JsonSchema};
@@ -25,6 +26,51 @@ pub struct FindPeaks {
     /// Only the peaks above this place are looked for; those below it stay in the list.
     pub from: Option<f64>,
     pub to: Option<f64>,
+    /// Looks for the peaks in smoothed counts; they are fitted to the measured ones.
+    pub smoothing: Option<Smooth>,
+}
+
+/// Counts smoothed to look at or to find peaks in. A refinement always takes the measured ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Smooth {
+    pub by: SmoothBy,
+    /// For a polynomial how many points it is fitted to, an odd number from 5; for the Fourier
+    /// filter the shortest period that is left, in points, from 3. 501 at most.
+    pub points: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SmoothBy {
+    /// A parabola fitted around each point (Savitzky and Golay). Keeps the heights of peaks best.
+    Polynomial,
+    /// Takes the short periods out of the Fourier transform.
+    Fourier,
+}
+
+impl From<Smooth> for peaks::Smoothing {
+    fn from(asked: Smooth) -> Self {
+        Self {
+            by: match asked.by {
+                SmoothBy::Polynomial => peaks::Filter::Polynomial,
+                SmoothBy::Fourier => peaks::Filter::Fourier,
+            },
+            points: asked.points,
+        }
+    }
+}
+
+impl From<peaks::Smoothing> for Smooth {
+    fn from(own: peaks::Smoothing) -> Self {
+        Self {
+            by: match own.by {
+                peaks::Filter::Polynomial => SmoothBy::Polynomial,
+                peaks::Filter::Fourier => SmoothBy::Fourier,
+            },
+            points: own.points,
+        }
+    }
 }
 
 impl FindPeaks {
@@ -35,6 +81,7 @@ impl FindPeaks {
             width: self.width,
             from: self.from,
             to: self.to,
+            smoothing: self.smoothing.map(Into::into),
         }
     }
 }
@@ -127,6 +174,36 @@ pub fn list(snapshot: &Snapshot, asked: Option<&str>) -> Result<Value, String> {
         "revision": snapshot.revision,
         "pattern": pattern,
         "peaks": shown.collect::<Vec<_>>(),
+    }))
+}
+
+/// Where the planes of a peak reflect the other lines of the tube.
+pub fn other_lines(
+    snapshot: &Snapshot,
+    asked: Option<&str>,
+    at: f64,
+    own: &[f64],
+) -> Result<Value, String> {
+    let pattern = pattern_name(snapshot, asked)?;
+    let mut members = snapshot.experiment.patterns.iter();
+    let member = members.find(|own| own.name == pattern);
+    let setup = &member.ok_or_else(|| format!("no pattern {pattern}"))?.setup;
+    let lines = emission::others(setup, own)?;
+    let places = Places::of(setup, &snapshot.params, &pattern)?;
+    let d = places.spacing(places.unshifted(at));
+    let d = d.ok_or_else(|| format!("{at} is not a place of a reflection"))?;
+    let lines = lines.into_iter().map(|line| {
+        json!({
+            "line": line.name,
+            "wavelength": line.wavelength,
+            "two_theta": places.beside(at, line.wavelength),
+        })
+    });
+    Ok(json!({
+        "revision": snapshot.revision,
+        "pattern": pattern,
+        "d": d,
+        "lines": lines.collect::<Vec<_>>(),
     }))
 }
 

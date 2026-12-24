@@ -10,6 +10,8 @@ mod index;
 mod merit;
 pub mod peaks;
 mod reduce;
+pub mod resolution;
+pub mod smooth;
 mod solve;
 mod trial;
 pub mod wave;
@@ -21,6 +23,7 @@ pub use index::{Method, Options, Stage, index};
 pub use merit::{Assigned, Cell, Line, explained};
 pub use peaks::{Data, Peak, Search, Wavelengths, find, fit, merged, profile};
 pub use reduce::{niggli, same_lattice};
+pub use smooth::{Filter, Smoothing};
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]

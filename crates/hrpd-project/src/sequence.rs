@@ -69,28 +69,39 @@ pub struct XAxis {
 }
 
 impl XAxis {
-    fn quantity(&self) -> Quantity {
+    pub(crate) fn quantity(&self) -> Quantity {
         Quantity {
             name: self.name.clone(),
             unit: self.unit.clone(),
         }
     }
 
-    fn check(&self, items: &[Item], files: &[PathBuf]) -> Result<(), String> {
+    /// The name with the unit.
+    #[must_use]
+    pub fn title(&self) -> String {
+        self.quantity().to_string()
+    }
+
+    /// A value for each of `count` patterns, under a name.
+    pub(crate) fn counted(&self, count: usize) -> Result<(), String> {
         let name = &self.name;
         if name.trim().is_empty() {
             return Err("the values for the x axis need a name".into());
         }
-        if self.values.len() != items.len() {
+        if self.values.len() != count {
             return Err(format!(
-                "{name} has {} values for {} patterns",
-                self.values.len(),
-                items.len()
+                "{name} has {} values for {count} patterns",
+                self.values.len()
             ));
         }
         if let Some(at) = self.values.iter().position(|value| !value.is_finite()) {
             return Err(format!("value {} of {name} is not a number", at + 1));
         }
+        Ok(())
+    }
+
+    fn check(&self, items: &[Item], files: &[PathBuf]) -> Result<(), String> {
+        self.counted(items.len())?;
         let own = self.quantity().to_string();
         let of_files = files
             .iter()

@@ -932,6 +932,17 @@ What the files do not say, such as the temperature of a `.xye` file, is pasted u
 for each file in their order (`x_axis` in `run_sequence`). It is a column of the table, and the parameters can be plotted
 against it. The command line takes it as `--x-name temperature --x-unit K --x-values "300 290 280"`.
 
+"Side by side" in the lower part "Series" shows the files of a series together, before or after they are refined: as lines one behind the
+other, as a surface, or from above with the intensity as colour. A drag turns the first two; in the third the pattern under the
+pointer is named below, a dragged range is enlarged, and a double click shows all again. The patterns stand in their order or
+by a value they have, such as the temperature. Those with other points are brought to the points of the first one for the
+picture alone. An AI client has `plot_series`, which also writes PNG and SVG.
+
+"Combine" below it writes the sum, the mean or the difference (the first less the second) of these patterns as a new data file,
+each multiplied by a factor first if you give them. `hrpd combine difference sample.xye can.xye --factors 1,0.8 --out less.xye`
+and the tool `combine_patterns` do the same. Uncertainties are carried along; a file without them is taken as counts. Combine only
+what was measured alike: a measured background is better refined with a factor of its own than taken off.
+
 Accepted does not mean that the model still fits: a refinement also converges on a phase that has changed. An accepted file
 gets a warning if its Rwp is more than 1.5 times (`--rwp-factor`) the lowest one so far in the series, and if a parameter is at its bound.
 The table has both, `starts here` marks where the Rwp begins to be too high, and the last line of the output counts the
@@ -943,7 +954,13 @@ get them from their scatter. A top
 broader than the others is listed as two lines where these fit it better than one. A peak
 only about one data point wide is not told from scatter. The list belongs to the project: `--save` keeps it, `--add`,
 `--remove` and `--unused` change it, and over MCP `find_peaks`, `edit_peaks` and `list_peaks` do the same as the window's
-Tools, Peaks of the pattern. A new search replaces the list, and none of this changes the model or its refinement.
+Tools, Peaks of the pattern. `--smooth polynomial:7` (a parabola fitted around each point) or `--smooth fourier:6` (no period
+shorter than 6 points is left) looks for the peaks in smoothed counts. The window draws the smoothed curve while Peaks of the
+pattern is open, and `find_peaks` and `plot` take `smoothing`. It is for looking and searching only: peaks and model are always
+fitted to the measured counts, and the search allows for neighbours that smoothing has made alike. "Other lines" in the same tool
+shows where the planes under the pointer, or of the chosen peak, reflect Kα2, Kβ and Lα of tungsten as well, for tubes of Cr, Fe, Co,
+Ni, Cu, Ga, Mo, Rh and Ag, and any wavelength typed there; `other_lines` gives the same places over MCP. A weak peak there is not of the
+sample. A new search replaces the list, and none of this changes the model or its refinement.
 
 An unknown sample needs no `[[phase]]` for either command; this is a complete `data.toml`:
 
@@ -957,6 +974,13 @@ weighting = "sqrt"       # only without a column of uncertainties
 wavelength = 0.8265      # Å
 polarization = 0.95      # 0.5 for an unpolarized tube without monochromator
 ```
+
+In the window, Tools, Instrument widths fits all peaks in use of the list together with one law of their widths: U, V, W, X, Y
+and, if the pattern has it, the axial divergence. The place and the area of each peak are free, so neither a cell nor a structure is
+needed; the pattern should be that of a standard whose grains are large and free of strain. A constant can be held at a value. The picture
+has the width of each peak by itself beside the law; a peak far above it is of something else or is two, and is better taken out of the
+list. The result goes to the pattern, to a resolution file of FullProf (`.irf`, read with Res = 1) or to the values of an
+instrument (`.json`) for new projects. An AI client has `fit_resolution`.
 
 `hrpd index` looks for the cell from the first 20 of these peaks (`--lines`), in all crystal systems or in those of `--systems`.
 Up to five of them may belong to another phase (`--impurities`, up to all but five), and the places may have a zero shift. Two methods look for
@@ -1000,6 +1024,19 @@ how much is let pass: 0 is exact, more may be chance or a small distortion, whic
 in the old ones by rows. The lattice may have more symmetry than the crystal. An AI client has `conventional_cell`, for a phase of the
 project as well, and so has the window: Tools, Conventional cell. From there a Le Bail fit adds a phase in the new cell, without
 atoms; a phase with atoms stays as it is, and the Calculator turns its coordinates.
+
+In the window, Tools, Trial cell moves a cell by hand: a phase's own or one with a space group that you type. There is a slider for each
+constant that the space group leaves free, and the last row under the curves shows where the reflections go. With a list of peaks it
+counts those that have a reflection within half their width and names the others. The project stays as it is until the phase takes the
+cell, or a typed cell becomes a phase for a Le Bail fit. An AI client has `trial_cell`. Satellites and magnetic reflections of the
+trial cell are not shown.
+
+`hrpd groups` lists the space groups, or with `--magnetic` the 1651 magnetic ones, by a part of the symbol (`"n'ma'"`), a number,
+the crystal system, the lattice or the type. `hrpd magnetic-group "Pn'ma'" --point "0.5 0 0"` prints the operations of one, the net
+moment that it allows, and the site and moment at a point; `--axes` and `--origin` bring it from the setting of the BNS tables to
+that of a phase. P21' may be P2 with 1' or P2_1', and is refused for the number instead. An AI client has `find_groups` and
+`magnetic_group`, and the window Tools, Space groups. There the operations of a magnetic group go to a phase whose moments are given
+by atom; a translation with time reversal that the nuclear cell does not have is given by a wave vector instead.
 
 `hrpd search` looks for the positions of the atoms of one phase by simulated annealing. It knows the cell, the space
 group and what the CIF says about element, occupancy and displacement of every site; coordinates in the CIF do not

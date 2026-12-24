@@ -5,6 +5,7 @@ mod common;
 mod create;
 mod crystal;
 mod energies;
+mod groups;
 mod index;
 mod lattice;
 #[path = "../../../hrpd-mcp/tests/list/mod.rs"]
@@ -17,6 +18,7 @@ mod peaks;
 mod phaseless;
 mod pictures;
 mod reach;
+mod resolution;
 mod result;
 mod screen;
 mod search;
@@ -27,6 +29,7 @@ mod steps;
 mod strip;
 mod structure;
 mod times;
+mod trial;
 mod window;
 
 #[path = "../../../hrpd-io/tests/support/nxazint.rs"]

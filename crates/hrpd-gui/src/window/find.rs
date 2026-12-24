@@ -28,6 +28,7 @@ pub enum Go {
     Side(Side),
     /// The structure in the middle of the window.
     Structure,
+    SideBySide,
     Drawer(Drawer),
     Notation(Notation),
     Language(Language),
@@ -109,7 +110,7 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
     for (tool, text, _) in super::tools() {
         let others: &[&'static str] = match tool {
             Side::Search => &["annealing", "solve"],
-            Side::Peaks => &["peak search", "positions"],
+            Side::Peaks => &["peak search", "positions", "K-beta", "tungsten line"],
             Side::Index => &[
                 "indexing",
                 "unit cell",
@@ -142,6 +143,30 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
                 "centring",
                 "lattice symmetry",
                 "get_conv_cell",
+            ],
+            Side::Trial => &[
+                "lattice constants",
+                "sliders",
+                "reflection positions",
+                "hkl gen",
+            ],
+            Side::Resolution => &[
+                "resolution file",
+                "irf",
+                "fwhm",
+                "caglioti",
+                "u v w x y",
+                "instrument profile",
+                "standard",
+            ],
+            Side::Groups => &[
+                "magnetic space group",
+                "shubnikov",
+                "bns",
+                "symmetry operations",
+                "wyckoff",
+                "subgroups",
+                "time reversal",
             ],
             Side::Twins => &["twinning", "merohedry", "coincidence lattice", "obliquity"],
             Side::Calculator => &[
@@ -202,6 +227,14 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
     }
     let others = ["atoms", "bonds", "cell", "crystal", "studio"];
     add(true, "Structure in 3D", "Tools", Go::Structure, &others);
+    let others = ["stack", "waterfall", "surface", "contour", "sequence"];
+    add(
+        true,
+        "Files of a series side by side",
+        "Series",
+        Go::SideBySide,
+        &others,
+    );
     let series = ["sequence", "temperature", "batch"];
     for (drawer, text) in super::DRAWERS {
         let others: &[&'static str] = match drawer {

@@ -48,6 +48,12 @@ The covalent radii that say what is drawn as a bond, and how large an atom is dr
 (2008) 2832–2838, <https://doi.org/10.1039/b801115j>, taken from `periodictable/covalent_radius.py` of periodictable at the commit
 above, whose file states "This program is in the public domain". The colours of the elements are our own.
 
+## Wavelengths of X-ray tubes
+
+The measured wavelengths of Kα1, Kα2 and Kβ of nine anodes and of Lα1 of tungsten are those that R. D. Deslattes et al., *Rev. Mod.
+Phys.* **75** (2003) 35–99, <https://doi.org/10.1103/RevModPhys.75.35>, give, looked up one by one in NIST's X-ray Transition Energies
+Database (SRD 128), <https://www.nist.gov/pml/x-ray-transition-energies-database>. No file of the database is contained.
+
 ## Fonts: epaint_default_fonts
 
 The package is `(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0`; the licence texts are in its folder `fonts`. The

@@ -4,6 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use egui::pos2;
+use hrpd_engine::{Experiment, Line};
 use hrpd_gui::session::{Action, Session, Subject};
 use hrpd_gui::window::Side;
 use hrpd_io::Pattern;
@@ -85,6 +86,26 @@ fn peaks_are_found_changed_and_exported() {
     }
     assert!(screen.sees("5 peaks, 5 used"));
 
+    screen.click("Polynomial");
+    screen.typed("smoothing points", "6");
+    assert!(screen.sees("⚠ a parabola is fitted to an odd number of points, from 5 to 501"));
+    screen.typed("smoothing points", "9");
+    screen.settle();
+    assert!(screen.sees("—\u{a0}smoothed"));
+    screen.picture("peaks-smoothed");
+    let plain = listed(&screen);
+    let revision = screen.session().view().snapshot.revision;
+    screen.click("Find the peaks");
+    screen.until("peaks", |s| s.session().view().snapshot.revision > revision);
+    screen.settle();
+    assert_eq!(listed(&screen).len(), 5);
+    for (now, own) in listed(&screen).iter().zip(&plain) {
+        assert!((now.peak.at - own.peak.at).abs() < 1e-3, "{now:?}");
+    }
+    screen.click("None");
+    screen.settle();
+    assert!(!screen.sees("—\u{a0}smoothed"));
+
     screen.click("Use peak 2");
     screen.until("not used", |s| !listed(s)[1].used);
     screen.click("Remove peak 5");
@@ -138,4 +159,29 @@ fn peaks_are_found_changed_and_exported() {
     let state = screen.harness.state();
     assert!(state.plot.peaks.is_empty());
     assert_eq!(state.plot.drag, hrpd_gui::plot::Drag::Zoom);
+}
+
+#[test]
+fn the_other_lines_of_a_chosen_peak_are_in_the_curves() {
+    let path = folder("emission").join("p.json");
+    let flat = measured(&[40.0]).snapshot();
+    let mut experiment = Experiment::clone(&flat.experiment);
+    experiment.patterns[0].setup.lines = vec![Line::sharp(1.5405929)];
+    save(&Project::new(experiment).unwrap(), &path);
+    let mut screen = Screen::opened("emission", &path, SIZES[0]);
+    screen.tool("Peaks of the pattern");
+    screen.click("Find the peaks");
+    screen.until("a peak", |s| listed(s).len() == 1);
+    screen.click("Show other lines");
+    screen.typed("more wavelengths", "0.77, x");
+    assert!(screen.sees("⚠"));
+    screen.typed("more wavelengths", "0.77");
+    screen.click_button("peaks");
+    click_in_curves(&mut screen, 40.0);
+    screen.settle();
+    let names: Vec<_> = (screen.harness.state().plot.emissions.iter())
+        .map(|line| line.name.clone())
+        .collect();
+    assert_eq!(names, ["Cu Kα2", "Cu Kβ", "W Lα", "0.77 Å"]);
+    screen.picture("other-lines");
 }

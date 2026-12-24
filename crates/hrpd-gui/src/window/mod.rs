@@ -9,6 +9,7 @@ mod crystal;
 pub mod density;
 pub mod desk;
 pub mod find;
+mod groups;
 pub mod history;
 pub mod index;
 mod instrument;
@@ -18,13 +19,16 @@ pub mod model;
 mod modulated;
 pub mod parameters;
 pub mod peaks;
+mod resolution;
 pub mod result;
 pub mod search;
 pub mod sequence;
+mod series;
 pub mod server;
 mod simulate;
 pub mod steps;
 pub mod structure;
+mod trial;
 mod waves;
 
 use std::path::{Path, PathBuf};
@@ -137,6 +141,7 @@ pub enum Request {
     Refuse(String),
     /// Shows the parameters that match.
     Parameters(String),
+    SideBySide,
 }
 
 struct Picked {
@@ -157,6 +162,9 @@ pub enum Side {
     Index,
     Waves,
     Lattice,
+    Trial,
+    Resolution,
+    Groups,
     Simulate,
     /// The intensities of a single crystal.
     Crystal,
@@ -172,12 +180,23 @@ pub enum Side {
 enum Middle {
     Pattern,
     Structure,
+    Series,
+}
+
+/// Of a tool without a part that scrolls by itself: its end is reached in a low window too.
+fn whole(ui: &mut Ui, show: impl FnOnce(&mut Ui)) {
+    let scroll = egui::ScrollArea::vertical().auto_shrink(false);
+    scroll.show(ui, show);
 }
 
 impl Middle {
     fn choose(&mut self, ui: &mut Ui) {
         ui.selectable_value(self, Self::Pattern, "Pattern");
         ui.selectable_value(self, Self::Structure, "Structure");
+        // The bar above the curves has no room for a third at 960 px; the lower part leads there.
+        if *self == Self::Series {
+            ui.selectable_value(self, Self::Series, "Side by side");
+        }
         ui.separator();
     }
 }
@@ -194,6 +213,13 @@ fn tools() -> impl Iterator<Item = (Side, &'static str, &'static str)> {
             "Propagation vector from the extra peaks",
         ),
         (Side::Lattice, "Conventional cell", "Conventional cell"),
+        (Side::Trial, "Trial cell", "Reflections of a trial cell"),
+        (
+            Side::Resolution,
+            "Instrument widths",
+            "Peak widths of the instrument",
+        ),
+        (Side::Groups, "Space groups", "Space and magnetic groups"),
         (Side::Search, "Search for a structure", "Search"),
         (Side::Simulate, "Simulated data", "Simulated data"),
         (Side::Crystal, "Single-crystal data", "Single-crystal data"),
@@ -348,6 +374,7 @@ pub struct App {
     picks: Sender<Picked>,
     pub plot: PatternPlot,
     middle: Middle,
+    series: series::Series,
     pub solid: structure::Solid,
     pub side: Side,
     /// The right side is closed.
@@ -367,6 +394,9 @@ pub struct App {
     simulate: simulate::Simulate,
     reduction: crystal::Reduction,
     lattice: lattice::Conversion,
+    trial: trial::Trying,
+    resolution: resolution::Resolving,
+    groups: groups::Browser,
     twins: crystal::Twins,
     calculator: calculate::Calculator,
     server: server::Server,
@@ -448,6 +478,7 @@ impl App {
             picks,
             plot: PatternPlot::new(render),
             middle: Middle::Pattern,
+            series: series::Series::default(),
             solid: structure::Solid::new(render),
             side: Side::Step(Group::Data),
             folded: false,
@@ -466,6 +497,9 @@ impl App {
             simulate: simulate::Simulate::default(),
             reduction: crystal::Reduction::default(),
             lattice: lattice::Conversion::default(),
+            trial: trial::Trying::default(),
+            resolution: resolution::Resolving::new(render),
+            groups: groups::Browser::default(),
             twins: crystal::Twins::default(),
             calculator: calculate::Calculator::default(),
             server: server::Server::default(),
@@ -819,8 +853,15 @@ impl App {
                     self.parameters.only = table::Only::All;
                     self.look_into(Side::All);
                 }
+                Request::SideBySide => self.go_beside(),
             }
         }
+    }
+
+    /// The view needs the height of the lower part.
+    fn go_beside(&mut self) {
+        self.middle = Middle::Series;
+        self.drawer_open = false;
     }
 
     fn look_into(&mut self, side: Side) {
@@ -858,6 +899,7 @@ impl App {
             Go::Whole => self.plot.whole(),
             Go::Side(side) => self.look_into(side),
             Go::Structure => self.middle = Middle::Structure,
+            Go::SideBySide => self.go_beside(),
             Go::Drawer(drawer) => {
                 self.drawer = drawer;
                 self.drawer_open = true;
@@ -1415,6 +1457,20 @@ impl App {
             return;
         }
         self.plot.pattern = self.plot.pattern.min(patterns.len() - 1);
+        if self.middle == Middle::Series {
+            let mut requests = Vec::new();
+            ui.horizontal_wrapped(|ui| {
+                self.middle.choose(ui);
+                self.series.bar(ui, self.sequence.patterns(), &mut requests);
+            });
+            ui.horizontal_wrapped(|ui| {
+                self.series.combine(ui, &mut requests);
+            });
+            let axis = Axis::of(&patterns[self.plot.pattern].setup);
+            self.series.show(ui, colors, self.sequence.asked(), axis);
+            self.requests(ui.ctx(), requests);
+            return;
+        }
         if self.middle == Middle::Structure {
             ui.horizontal_wrapped(|ui| {
                 self.middle.choose(ui);
@@ -1466,6 +1522,10 @@ impl App {
                     }
                 }
                 ui.toggle_value(visible, word);
+            }
+            if !is_list && self.plot.smoothing.is_some() {
+                // One word, so that the line stays with its name where the bar breaks.
+                ui.label("—\u{a0}smoothed");
             }
             if !is_list
                 && !shown
@@ -1653,6 +1713,21 @@ impl App {
             Side::Waves if marked => self.waves.marks(view.vectors(), pattern, peaks),
             _ => Vec::new(),
         };
+        self.plot.smoothing = match self.side {
+            Side::Peaks if !self.folded => self.peaks.smoothing().ok().flatten(),
+            _ => None,
+        };
+        let member = &view.snapshot.experiment.patterns[self.plot.pattern];
+        self.plot.emissions = match self.side {
+            Side::Peaks if !self.folded => {
+                (self.peaks.emissions(&member.setup)).unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
+        self.plot.trial = match self.side {
+            Side::Trial if !self.folded => self.trial.row(&view.snapshot, &member.name),
+            _ => None,
+        };
         self.plot.show(ui, shown);
         if let Some(pick) = self.plot.peak.take()
             && let Some(command) = self.peaks.picked(pattern, peaks, pick)
@@ -1713,6 +1788,9 @@ impl App {
             | Side::Index
             | Side::Waves
             | Side::Lattice
+            | Side::Trial
+            | Side::Resolution
+            | Side::Groups
             | Side::Simulate
             | Side::Crystal
             | Side::Twins
@@ -1769,12 +1847,27 @@ impl App {
             },
             Side::Simulate => {
                 let pattern = self.plot.pattern;
-                self.simulate.show(ui, &desk, pattern, &mut requests);
+                whole(ui, |ui| {
+                    self.simulate.show(ui, &desk, pattern, &mut requests)
+                });
             }
             Side::Crystal => self.reduction.show(ui, &desk, &mut requests),
             Side::Lattice => {
                 let pattern = self.plot.pattern;
-                self.lattice.show(ui, &desk, pattern, &mut requests);
+                whole(ui, |ui| {
+                    self.lattice.show(ui, &desk, pattern, &mut requests)
+                });
+            }
+            Side::Resolution => {
+                let pattern = self.plot.pattern;
+                whole(ui, |ui| {
+                    self.resolution.show(ui, &desk, pattern, &mut requests)
+                });
+            }
+            Side::Trial => whole(ui, |ui| self.trial.show(ui, &desk, self.plot.pattern)),
+            Side::Groups => {
+                let pattern = self.plot.pattern;
+                self.groups.show(ui, &desk, pattern, &mut requests);
             }
             Side::Twins => self.twins.show(ui, &desk, &mut requests),
             Side::Calculator => self.calculator.show(ui, &desk, &mut requests),
@@ -2240,6 +2333,11 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             kinds: vec![("PNG picture", &["png"])],
             ..ask("Save the picture", new("-structure.png"))
         },
+        Purpose::Export(Export::Resolution(_)) => Question {
+            kinds: vec![("resolution file", &["irf"]), ("instrument", &["json"])],
+            ..ask("Write the widths", new("-resolution.irf"))
+        },
+        Purpose::Export(Export::Combined(_)) => ask("Write the new data", new("-combined.xye")),
         Purpose::Export(Export::CrystalList(_)) => ask("Write the merged list", new("-merged.txt")),
         Purpose::Intensities { .. } | Purpose::SearchList | Purpose::CrystalData => {
             ask("Choose the list of intensities", None)

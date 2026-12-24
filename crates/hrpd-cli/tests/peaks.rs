@@ -54,6 +54,20 @@ fn the_peaks_are_found_changed_and_kept_in_the_project() {
         assert!((at - place).abs() < 0.002 && *used, "{said}");
     }
 
+    let smooth = |by| {
+        let to = ["--smooth", by, "--table", "smooth.txt"];
+        hrpd(&folder, &[&["peaks", "a.toml"][..], &to].concat())
+    };
+    assert!(smooth("polynomial:7").status.success());
+    let smoothed = table(&folder.join("smooth.txt"));
+    assert_eq!(smoothed.len(), 4);
+    for ((at, _), (plain, _)) in smoothed.iter().zip(&found) {
+        assert!((at - plain).abs() < 0.001, "{at} {plain}");
+    }
+    for wrong in ["polynomial:6", "fourier", "mean:5"] {
+        assert!(!smooth(wrong).status.success(), "{wrong}");
+    }
+
     let change = ["--unused", "4", "--remove", "1,2", "--add", "21.4"];
     let to = ["--table", "kept.txt", "--save", "kept.json"];
     let said = ok(&[&["peaks", "found.h5", "--keep"][..], &change, &to].concat());
