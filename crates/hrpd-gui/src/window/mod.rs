@@ -521,6 +521,10 @@ impl App {
         let session = Session::start(folder, reader, Some(painter(render)), move || {
             ctx.request_repaint()
         })?;
+        let (control, input) = match input {
+            Some(input) if control::converts(&input) => (Some(input), None),
+            input => (None, input),
+        };
         if let Some(input) = input {
             session.send(Action::Open(input), 0, Subject::Window);
         }
@@ -566,7 +570,7 @@ impl App {
             notice: None,
             notes: unread.iter().cloned().collect(),
             unread,
-            pcr: None,
+            pcr: control.map(PcrForm::of),
             onto: None,
             new: None,
             wish: None,
@@ -644,6 +648,10 @@ impl App {
         };
         let change = |command| Action::Change(vec![command]);
         let action = match purpose {
+            Purpose::Open if control::converts(&path) => {
+                self.pcr = Some(PcrForm::of(path));
+                return;
+            }
             Purpose::Open => Action::Open(path),
             Purpose::SaveAs => match files::as_project(path) {
                 Ok(path) => Action::Save(path),
@@ -2239,7 +2247,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
     match purpose {
         Purpose::Open => Question {
             kinds: vec![
-                ("project or input file", &["h5", "json", "toml"]),
+                ("project or input file", files::OPENED),
                 ("any file", &["*"]),
             ],
             ..ask("Open a project", None)

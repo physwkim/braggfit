@@ -1139,6 +1139,42 @@ fn a_pcr_file_is_imported_with_its_notes() {
 }
 
 #[test]
+fn a_pcr_file_that_is_opened_comes_with_the_data_that_it_names() {
+    let folder = folder("pcr-opened");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = source.join("../hrpd-pcr/tests/data/two-phases.pcr");
+    let text = std::fs::read_to_string(source).unwrap();
+    let (title, rest) = text.split_once('\n').unwrap();
+    let named = format!("{title}\n! Files => DAT-file: Run7.DAT,  PCR-file: model\n{rest}");
+    std::fs::write(folder.join("model.pcr"), named).unwrap();
+    let counts = "100 ".repeat(6001);
+    std::fs::write(folder.join("run7.dat"), format!("10 0.02 130\n{counts}\n")).unwrap();
+    let mut screen = Screen::new("pcr-opened-window", None);
+    screen.pick(&folder.join("model.pcr"));
+    screen.click("Open…");
+    screen.until("form", |s| s.sees("Import a FullProf PCR file"));
+    screen.until("data", |s| s.sees("run7.dat, beside the file"));
+    screen.harness.run_steps(4);
+    screen.picture("import-beside");
+    let observed = |screen: &mut Screen| {
+        screen.click("Import file");
+        screen.until("import", |s| !s.session().view().rows.is_empty());
+        let snapshot = &screen.session().view().snapshot;
+        snapshot.experiment.patterns[0].setup.data.intensity[100]
+    };
+    assert_eq!(observed(&mut screen), 100.0);
+
+    let mut screen = Screen::new("pcr-opened-first", Some(&folder.join("model.pcr")));
+    screen.until("data", |s| s.sees("run7.dat, beside the file"));
+    screen.harness.run_steps(4);
+    screen.click("Without data");
+    screen.until("none", |s| {
+        s.sees("none: the observed intensities are zero")
+    });
+    assert_eq!(observed(&mut screen), 0.0);
+}
+
+#[test]
 fn a_pcr_file_of_a_list_is_imported_with_it() {
     let folder = folder("pcr-list");
     let source = Path::new(env!("CARGO_MANIFEST_DIR"));
