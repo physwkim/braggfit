@@ -3,8 +3,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Control, Experiment, Extracted, Line, Member, Params, Phase, Radiation, Sampling, Setup, State,
-    Status, amplitudes, calculate, esd_of_sum, initial_parameters, lebail, rietveld,
+    Control, Experiment, Extracted, Line, Member, Params, Phase, PulseShape, Radiation, Sampling,
+    Setup, State, Status, TermSpec, TimeOfFlight, amplitudes, calculate, esd_of_sum,
+    initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -312,6 +313,67 @@ fn a_reflection_centred_just_outside_the_data_takes_part() {
                 let ratio = found.area / own.area;
                 assert!((ratio - 1.0).abs() < 0.05, "{last}: {ratio}");
             }
+        }
+    }
+}
+
+/// The slow decay of a pulse reaches much further into the data than the width of the peak.
+#[test]
+fn a_pulse_before_the_first_time_takes_part_as_far_as_it_decays() {
+    let (mut whole, _) = made(Radiation::Neutron);
+    let time: Vec<f64> = (0..3000).map(|i| 9000.0 + 5.0 * f64::from(i)).collect();
+    let data = Arc::make_mut(&mut whole.data);
+    data.intensity = vec![1.0; time.len()];
+    data.sigma = None;
+    data.two_theta = time;
+    let bank = TermSpec::TimeOfFlight(TimeOfFlight::new(90.0, 7000.0, PulseShape::BackToBack));
+    whole.terms = vec![bank.build(&whole.phases).unwrap()];
+    let mut truth = initial_parameters(&whole).unwrap();
+    for (name, value) in [
+        ("g/B/x", X),
+        ("pattern/sigma1", 60.0),
+        ("pattern/alpha1", 0.3),
+        ("pattern/beta0", 0.02),
+        ("pattern/background/0", 100.0),
+    ] {
+        truth.get_mut(name).unwrap().value = value;
+    }
+    let peaks = |setup: &Setup, params: &Params| {
+        let y = calculate(setup, params).unwrap();
+        let net = y.calculated.iter().zip(&y.background).map(|(y, b)| y - b);
+        net.fold(0.0f64, f64::max)
+    };
+    let unit = peaks(&whole, &truth);
+    truth.get_mut("g/scale").unwrap().value *= 1.0e4 / unit;
+    let y = calculate(&whole, &truth).unwrap().calculated;
+    let data = Arc::make_mut(&mut whole.data);
+    data.sigma = Some(y.iter().map(|y| y.sqrt()).collect());
+    data.intensity = y;
+    let outcome = lebail(&whole, &truth, &Control::default()).unwrap();
+    let all = &outcome.patterns[0].extracted;
+    let is = |one: &&Extracted| one.hkl.iter().map(|h| h * h).sum::<f64>() == 5.0;
+    let own = all.iter().find(is).unwrap();
+    // In decay times of 50 µs: with 5 % and with 0.02 % of its area left.
+    for (decays, takes_part) in [(3.0, true), (8.5, false)] {
+        let mut setup = whole.clone();
+        let data = Arc::make_mut(&mut setup.data);
+        let first = own.position + 50.0 * decays;
+        let from = data.two_theta.partition_point(|x| *x < first);
+        data.two_theta.drain(..from);
+        data.intensity.drain(..from);
+        data.sigma.as_mut().unwrap().drain(..from);
+        let outcome = lebail(&setup, &truth, &Control::default()).unwrap();
+        let pattern = &outcome.patterns[0];
+        let found = pattern.extracted.iter().find(is);
+        assert_eq!(found.is_some(), takes_part, "{decays}");
+        let off = (pattern.calculated.iter().zip(&setup.data.intensity))
+            .fold(0.0f64, |most, (a, b)| most.max((a - b).abs()));
+        assert!(off < 10.0, "{decays}: {off} of 10000");
+        if let Some(found) = found {
+            assert!(
+                (found.area / own.area - 1.0).abs() < 0.05,
+                "{found:?} {own:?}"
+            );
         }
     }
 }

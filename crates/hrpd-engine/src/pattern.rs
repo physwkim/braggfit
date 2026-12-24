@@ -709,6 +709,12 @@ impl Arc {
         self.fwhm[0].max(self.fwhm[1])
     }
 
+    /// The position, and with a pulse as far as its exponentials have 1 % of their area left.
+    fn body(&self, pulsed: bool) -> [f64; 2] {
+        let part = if pulsed { 100.0_f64.ln() / FALL } else { 0.0 };
+        (self.span).map(|end| self.position + part * (end - self.position))
+    }
+
     fn low(&self) -> f64 {
         self.span[0] + self.depth.min(0.0)
     }
@@ -2258,8 +2264,8 @@ impl<'a> Model<'a> {
         Ok(d.iter().enumerate().map(observed).collect())
     }
 
-    /// By reflection, how many of its widths the reference line and the nearest of all lines lie
-    /// outside the data.
+    /// By reflection, how many of its widths [`Arc::body`] of the reference line and of the nearest
+    /// of all lines lies outside the data.
     fn widths_beside(&self, p: usize, params: &Params) -> Result<Vec<[f64; 2]>, EngineError> {
         let x = &self.setup.data.two_theta;
         let (start, last) = (x[0], x[x.len() - 1]);
@@ -2267,6 +2273,7 @@ impl<'a> Model<'a> {
         let indices = self.indices(p, params)?;
         let (d, _) = spacing(&self.phases[p], &self.lattice_values(p, params)?, &indices)?;
         let cell = self.cell(p, params)?;
+        let pulsed = self.terms.bank().is_some();
         let mut all = vec![[f64::INFINITY; 2]; d.len()];
         for (l, &line) in self.lines(params)?.iter().enumerate() {
             for (r, distances) in all.iter_mut().enumerate() {
@@ -2275,7 +2282,8 @@ impl<'a> Model<'a> {
                     .and_then(|ray| self.place(ray, &values));
                 let arc = placed.map(|placed| self.arc(placed, &values)).transpose()?;
                 if let Some(arc) = arc.flatten() {
-                    let outside = (arc.position - last).max(start - arc.position).max(0.0);
+                    let [low, high] = arc.body(pulsed);
+                    let outside = (low - last).max(start - high).max(0.0);
                     let widths = outside / arc.wide();
                     if l == 0 {
                         distances[0] = widths;
