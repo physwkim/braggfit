@@ -446,6 +446,9 @@ fn describe(snapshot: &Snapshot, notation: Notation) -> String {
                 PeakEdit::Use { peaks, used: false } => {
                     format!("peak {} not used", numbers(peaks))
                 }
+                PeakEdit::Rest { .. } => {
+                    format!("peaks of {pattern} that a cell explains not used")
+                }
                 PeakEdit::Place { peak, at } => format!("peak {peak} of {pattern} at {at}"),
                 PeakEdit::Fit => format!("peaks of {pattern} fitted again"),
                 PeakEdit::Clear => format!("no peaks of {pattern}"),

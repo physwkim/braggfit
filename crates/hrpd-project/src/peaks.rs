@@ -9,6 +9,7 @@ pub use hrpd_index::{Peak, Search};
 use serde::{Deserialize, Serialize};
 
 use crate::axis::{Axis, Places};
+use crate::compare::Trial;
 use crate::{Snapshot, mirror};
 
 /// A peak of the list of a pattern.
@@ -38,6 +39,11 @@ pub enum PeakEdit {
     Use {
         peaks: Vec<usize>,
         used: bool,
+    },
+    /// Leaves only those in use that the cell does not explain, so that a cell of another phase
+    /// can be looked for.
+    Rest {
+        cell: Trial,
     },
     /// Puts a peak where it is said to be, without a fit.
     Place {
@@ -197,6 +203,17 @@ pub(crate) fn edit(
             known(numbers)?;
             for number in numbers {
                 peaks[number - 1].used = *used;
+            }
+        }
+        PeakEdit::Rest { cell } => {
+            let explained = crate::index::explained(snapshot, pattern, cell)
+                .or_else(|reason| refuse(pattern, reason))?;
+            let mut any = false;
+            for (own, _) in peaks.iter_mut().zip(explained).filter(|(_, own)| *own) {
+                any |= std::mem::take(&mut own.used);
+            }
+            if !any {
+                return refuse(pattern, "the cell explains no peak in use");
             }
         }
         PeakEdit::Place { peak, at } => {

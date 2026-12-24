@@ -29,8 +29,9 @@ fn measured() -> Project {
     Project::new(setup).unwrap()
 }
 
-/// What a client gets from the same file: the cells, their comparison and the cell of the fit.
-fn by_client(input: &Path) -> [Value; 3] {
+/// What a client gets from the same file: the cells, their comparison, the cell of the fit and the
+/// peaks that the first cell leaves.
+fn by_client(input: &Path) -> [Value; 4] {
     let folder = input.parent().unwrap().to_owned();
     let session = Session::start(folder, Arc::new(hrpd_cli::read), || {}).unwrap();
     session.send(Action::Serve(0), 0, Subject::Window);
@@ -62,7 +63,10 @@ fn by_client(input: &Path) -> [Value; 3] {
     });
     assert_eq!(done["state"], "converged", "{done}");
     let fitted = client.call("get_result", json!({})).unwrap();
-    [found, compared, fitted]
+    let base = client.call("list_peaks", json!({})).unwrap()["revision"].clone();
+    let rest = json!({ "base_revision": base, "change": { "rest": { "job": found["job"] } } });
+    let rest = client.call("edit_peaks", rest).unwrap();
+    [found, compared, fitted, rest]
 }
 
 #[test]
@@ -100,7 +104,7 @@ fn a_cell_is_found_and_marks_the_peaks() {
         assert!((own - known).abs() < 0.01, "{:?}", best.cell);
     }
     assert_eq!(view.snapshot.revision, before);
-    let [theirs, compared, fitted] = by_client(&path);
+    let [theirs, compared, fitted, rest] = by_client(&path);
     assert_eq!(theirs["cells"].as_array().unwrap().len(), found.cells.len());
     assert_eq!(theirs["cells"][0]["constants"], json!(best.cell));
     let marks = &screen.harness.state().plot.peaks;
@@ -149,4 +153,19 @@ fn a_cell_is_found_and_marks_the_peaks() {
         let own = view.snapshot.params[name].value;
         assert!((own - known).abs() < 0.001, "{name} {own}");
     }
+
+    screen.click("Go on with the rest");
+    let used = |s: &Screen| -> Vec<bool> {
+        let peaks = s.session().view().snapshot.peaks("pattern").to_vec();
+        peaks.iter().map(|peak| peak.used).collect()
+    };
+    screen.until("rest", |s| used(s).contains(&false));
+    screen.settle();
+    screen.picture("rest");
+    let theirs = rest["peaks"].as_array().unwrap().iter();
+    let theirs: Vec<bool> = theirs.map(|p| p["used"].as_bool().unwrap()).collect();
+    assert_eq!(used(&screen), theirs);
+    assert_eq!(theirs.iter().filter(|used| **used).count(), 1);
+    let marks = screen.harness.state().plot.peaks.iter();
+    assert_eq!(marks.map(|mark| mark.used).collect::<Vec<_>>(), theirs);
 }

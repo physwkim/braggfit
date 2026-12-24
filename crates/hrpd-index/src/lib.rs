@@ -15,7 +15,7 @@ pub mod whole;
 
 pub use form::{Lattice, System, inverse};
 pub use index::{Method, Options, Stage, index};
-pub use merit::{Assigned, Cell, Line};
+pub use merit::{Assigned, Cell, Line, explained};
 pub use peaks::{Data, Peak, Search, Wavelengths, find, fit, merged, profile};
 pub use reduce::{niggli, same_lattice};
 

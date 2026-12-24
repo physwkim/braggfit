@@ -230,11 +230,12 @@ fn the_largest_volume_holds_where_most_of_the_later_lines_are_missing() {
         };
         let found = index(&lines, &options, 2, &mut |_| {}, &|| false).unwrap();
         let best = found.first().expect("a cell is found");
+        // So few lines do not tell that a cell is centred.
+        let whole = 1.0 / q(cell.0, [1, 0, 0]).sqrt() * cell.0[1] * cell.0[2];
         assert!(
-            same_lattice((best.cell, best.lattice), cell, 5.0e-3),
-            "{:?} {:?} for {cell:?}",
-            best.cell,
-            best.lattice
+            (best.volume / whole - 1.0).abs() < 0.01,
+            "{:?} for {cell:?}",
+            best.cell
         );
     }
 }
@@ -285,7 +286,7 @@ fn what_makes_no_sense_is_refused_in_words() {
             ..usual()
         },
         Options {
-            impurities: 9,
+            impurities: 16,
             ..usual()
         },
         Options {
@@ -306,4 +307,50 @@ fn what_makes_no_sense_is_refused_in_words() {
     let mut wrong = lines.clone();
     wrong[3].tolerance = 0.0;
     assert!(refused(&wrong, usual()).contains("tolerance"));
+}
+
+#[test]
+fn the_rank_tells_cells_by_chance_with_many_lines_left_over() {
+    let mut scatter = Scatter(5);
+    let mut places: Vec<f64> = (0..20).map(|_| 15.0 + 45.0 * scatter.next()).collect();
+    places.sort_by(f64::total_cmp);
+    let random: Vec<Line> = places.iter().map(|at| line(*at, TOLERANCE)).collect();
+    let options = Options {
+        systems: System::ALL.into_iter().filter(|s| s.size() <= 2).collect(),
+        methods: vec![Method::Trial],
+        impurities: 10,
+        ..Options::default()
+    };
+    let by_chance = index(&random, &options, 2, &mut |_| {}, &|| false).unwrap();
+    assert!(by_chance.iter().any(|cell| cell.m > 20.0));
+    assert!(by_chance[0].rank < 1.0, "{}", by_chance[0].rank);
+
+    let cell = cells(System::Cubic)[0];
+    let half = lines(cell, 0.0, 10, 3, |_| 0.1);
+    let best = &index(&half, &options, 2, &mut |_| {}, &|| false).unwrap()[0];
+    assert!(same_lattice((best.cell, best.lattice), cell, 3.0e-3));
+    assert!(best.rank > 5.0, "{}", best.rank);
+}
+
+#[test]
+fn more_lines_may_be_left_over_than_a_word_has_bits() {
+    let cell = cells(System::Cubic)[0];
+    let mut all = lines(cell, 0.0, 6, 3, |_| 0.1);
+    let mut scatter = Scatter(9);
+    let end = all[all.len() - 1].place;
+    all.extend((0..20).map(|_| line(20.0 + (end - 20.0) * scatter.next(), TOLERANCE)));
+    all.sort_by(|a, b| a.q.total_cmp(&b.q));
+    let options = Options {
+        systems: vec![System::Cubic],
+        methods: vec![Method::Trial],
+        lines: 40,
+        impurities: 34,
+        ..Options::default()
+    };
+    let best = &index(&all, &options, 2, &mut |_| {}, &|| false).unwrap()[0];
+    assert!(
+        same_lattice((best.cell, best.lattice), cell, 3.0e-3),
+        "{:?}",
+        best.cell
+    );
 }

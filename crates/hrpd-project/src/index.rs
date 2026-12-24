@@ -10,6 +10,7 @@ use hrpd_index::{IndexError, Line, Peak, merged};
 use serde::{Deserialize, Serialize};
 
 use crate::axis::Axis;
+use crate::compare::Trial;
 use crate::{ProjectError, Snapshot, peaks};
 
 /// What [`crate::Command::Index`] looks for.
@@ -44,8 +45,10 @@ pub struct Found {
 
 /// Below it a cell is not to be relied on (de Wolff, J. Appl. Cryst. 1 (1968) 108).
 const TRUSTED: f64 = 10.0;
+/// A rank that some cell of so many reaches by chance now and then.
+const CHANCE: f64 = 10.0;
 /// A second cell this near to the first in rank may as well be the right one.
-const RIVAL: f64 = 0.7;
+const RIVAL: f64 = 3.0;
 
 impl Found {
     /// What speaks against the best cell.
@@ -72,13 +75,20 @@ impl Found {
                 best.explained, best.m
             ));
         }
+        if best.rank < CHANCE {
+            doubts.push(format!(
+                "the best cell has a rank of {:.1}: below {CHANCE} it may agree by chance; compare \
+                 the first cells by the whole pattern",
+                best.rank
+            ));
+        }
         if self.lines < 15 {
             doubts.push(format!(
                 "it rests on {} peaks only: 20 make sure of a cell",
                 self.lines
             ));
         }
-        let rival = self.cells.get(1).filter(|c| c.rank > RIVAL * best.rank);
+        let rival = self.cells.get(1).filter(|c| c.rank > best.rank - RIVAL);
         if rival.is_some() {
             doubts.push("the second cell explains the peaks about as well".into());
         }
@@ -101,15 +111,48 @@ pub(crate) fn pattern<'a>(
 
 /// The peaks in use, for the search.
 pub(crate) fn lines(snapshot: &Snapshot, pattern: &str) -> Result<Vec<Line>, String> {
+    let peaks = snapshot.peaks(pattern).iter();
+    let used = peaks
+        .zip(all_lines(snapshot, pattern))
+        .filter(|(own, _)| own.used);
+    used.map(|(_, line)| line).collect()
+}
+
+/// Which peaks a cell explains, of those in use and the others.
+pub(crate) fn explained(
+    snapshot: &Snapshot,
+    pattern: &str,
+    cell: &Trial,
+) -> Result<Vec<bool>, String> {
+    let lines: Vec<Line> = all_lines(snapshot, pattern)
+        .into_iter()
+        .collect::<Result<_, _>>()?;
+    let by = |zero: f64| {
+        hrpd_index::explained((cell.system, cell.lattice), cell.cell, zero, &lines)
+            .ok_or("this is no cell, or one with too many reflections")
+    };
+    // A fit since the search may have taken the shift into the parameters of the pattern.
+    let (own, none) = (by(cell.zero)?, by(0.0)?);
+    let count = |all: &[bool]| all.iter().filter(|own| **own).count();
+    Ok(if count(&none) > count(&own) {
+        none
+    } else {
+        own
+    })
+}
+
+fn all_lines(snapshot: &Snapshot, pattern: &str) -> Vec<Result<Line, String>> {
     let mut patterns = snapshot.experiment.patterns.iter();
     let member = patterns.find(|own| own.name == pattern);
     let angles = member.is_some_and(|own| Axis::of(&own.setup) == Axis::Angle);
-    let places = peaks::places(snapshot, pattern)?;
+    let places = match peaks::places(snapshot, pattern) {
+        Ok(places) => places,
+        Err(reason) => return vec![Err(reason)],
+    };
     let all: Vec<Peak> = (snapshot.peaks(pattern).iter())
         .map(|own| own.peak.clone())
         .collect();
     let all = snapshot.peaks(pattern).iter().zip(merged(&all));
-    let used = all.filter(|(own, _)| own.used);
     let line = |(own, merged): (&peaks::Listed, f64)| {
         let sharp = own.peak.tolerance(angles);
         let tolerance = sharp.hypot(merged);
@@ -127,7 +170,7 @@ pub(crate) fn lines(snapshot: &Snapshot, pattern: &str) -> Result<Vec<Line>, Str
         };
         line().ok_or_else(|| format!("{pattern}: the peak at {at} has no spacing"))
     };
-    used.map(line).collect()
+    all.map(line).collect()
 }
 
 impl Index {

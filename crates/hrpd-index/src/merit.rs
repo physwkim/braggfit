@@ -46,7 +46,9 @@ pub struct Cell {
     /// What to take off the places of the pattern.
     pub zero: f64,
     pub zero_esd: f64,
-    /// By which cells are ranked: M(N), less for chance agreement and lines left over.
+    /// By which cells are ranked: how much less likely it is that a cell agrees so well by chance
+    /// than that it does not, as a natural logarithm. A chance cell has a few units at most, with
+    /// any number of lines left over.
     pub rank: f64,
     /// M(N) of de Wolff, over the lines that are explained.
     pub m: f64,
@@ -77,6 +79,51 @@ impl Cell {
     pub fn primitive_volume(&self) -> f64 {
         self.volume / self.lattice.points()
     }
+
+    /// Whether it holds the other one twice or more, by the first places of the smaller cell.
+    pub(crate) fn is_multiple_of(&self, small: &Self) -> bool {
+        const SHARE: f64 = 5.0e-3;
+        let times = self.primitive_volume() / small.primitive_volume();
+        if times < 1.5 || (times / times.round() - 1.0).abs() > 2.0 * SHARE {
+            return false;
+        }
+        let places = |cell: &Self, most: f64| {
+            possible(
+                cell.system,
+                cell.lattice,
+                &cell.form()?,
+                most * (1.0 + SHARE),
+            )
+        };
+        let last = small.lines.iter().map(|line| line.q).fold(0.0, f64::max);
+        let Some(mut first) = places(small, last) else {
+            return false;
+        };
+        first.truncate(10);
+        let most = first.last().map_or(0.0, |place| place.0);
+        places(self, most).is_some_and(|all| {
+            let has = |q: f64| nearest(&all, q).is_some_and(|p| (p.0 / q - 1.0).abs() < SHARE);
+            first.iter().all(|place| has(place.0))
+        })
+    }
+}
+
+/// Which of the lines a cell has a place for within their tolerance; None for no cell.
+#[must_use]
+pub fn explained(
+    (system, lattice): (System, Lattice),
+    cell: [f64; 6],
+    zero: f64,
+    lines: &[Line],
+) -> Option<Vec<bool>> {
+    let reached = |line: &Line| line.q + line.slope.abs() * (line.tolerance + zero.abs());
+    let most = lines.iter().map(reached).fold(0.0, f64::max);
+    let places = possible(system, lattice, &form::inverse(cell)?, most)?;
+    let has = |line: &Line| {
+        let q = line.q - line.slope * zero;
+        nearest(&places, q).is_some_and(|p| (p.0 - q).abs() <= line.slope.abs() * line.tolerance)
+    };
+    Some(lines.iter().map(has).collect())
 }
 
 /// Smallest difference counted in M(N) and F(N), over the tolerance.
@@ -84,6 +131,8 @@ const FLOOR: f64 = 0.01;
 /// Smallest difference counted in the rank: a chance agreement much better than the places are
 /// known says nothing for a cell.
 const KNOWN: f64 = 0.1;
+/// No crystal has a shorter edge, in Å.
+pub(crate) const SHORTEST: f64 = 2.0;
 
 /// Every kind of reflection by rising Q, as far as `most`.
 pub(crate) fn kinds(
@@ -336,6 +385,45 @@ fn renamed(hkl: Hkl, change: &[[i32; 4]; 3]) -> Option<Hkl> {
     Some(new)
 }
 
+/// How improbable it is that so many of the lines agree so well by chance, as −ln of a bound of the
+/// probability. `agreed` has 1/d², the difference in it and the weight of the lines that are
+/// explained, by rising Q; `left` the weights of the others; `base` the 1/d² of the last line that
+/// a cell is solved from; `places` how many the cell has as far as `end`.
+///
+/// Among places as dense as those of the cell a chance difference has the probability p, and
+/// −Σ ln p over n lines follows a gamma distribution, whose tail is bounded after Chernoff. Paid
+/// for are the choice of the lines left over, and for every constant the number of reflections that
+/// a line it is solved from may be taken for.
+fn evidence(
+    system: System,
+    agreed: &[(f64, f64, f64)],
+    left: &[f64],
+    base: f64,
+    (places, end): (f64, f64),
+) -> f64 {
+    let density = 1.5 * places / end.powf(1.5);
+    let explained = agreed.len();
+    let (mut sum, mut weights) = (0.0, 0.0);
+    for (q, difference, weight) in agreed {
+        let near = 2.0 * difference * density * q.max(0.0).sqrt();
+        sum -= weight * (-(-near).exp_m1()).ln();
+        weights += weight;
+    }
+    let free = explained.saturating_sub(system.size() + 1) as f64;
+    let mean = sum / weights;
+    let agreement = if mean > 1.0 {
+        free * weights / explained as f64 * (mean - 1.0 - mean.ln())
+    } else {
+        0.0
+    };
+    let choice: f64 = (1..)
+        .zip(left)
+        .map(|(i, weight)| weight * ((explained + i) as f64 / i as f64).ln())
+        .sum();
+    let taken = (places * (base / end).min(1.0).powf(1.5)).max(1.0);
+    agreement - choice - system.size() as f64 * taken.ln()
+}
+
 fn judge(
     system: System,
     own: &[f64; 6],
@@ -425,10 +513,11 @@ fn judge(
     let explained = count(&hkls);
     let full = system.full(&own);
     let cell = form::cell(full)?;
-    if explained < need {
+    if explained < need || cell[..3].iter().any(|edge| *edge < SHORTEST) {
         return None;
     }
-    let mut sums = [0.0; 4];
+    let mut sums = [0.0; 2];
+    let (mut agreed, mut left) = (Vec::new(), Vec::new());
     let assigned: Vec<Assigned> = lines
         .iter()
         .zip(&hkls)
@@ -438,8 +527,10 @@ fn judge(
             if let Some(d) = difference {
                 sums[0] += d.abs().max(FLOOR * (line.slope * line.tolerance).abs());
                 sums[1] += (d / line.slope).abs().max(FLOOR * line.tolerance);
-                sums[2] += line.weight * d.abs().max(KNOWN * (line.slope * line.tolerance).abs());
-                sums[3] += line.weight;
+                let known = d.abs().max(KNOWN * (line.slope * line.tolerance).abs());
+                agreed.push((q, known, line.weight));
+            } else {
+                left.push(line.weight);
             }
             Assigned {
                 place: line.place,
@@ -450,7 +541,6 @@ fn judge(
         })
         .collect();
     let [mean_dq, mean_difference] = [sums[0], sums[1]].map(|s| s / explained as f64);
-    let known = sums[2] / sums[3];
     let end = assigned.iter().rev().find(|a| a.hkl.is_some())?.q;
     let places = chosen
         .1
@@ -462,10 +552,8 @@ fn judge(
     if m.is_nan() || m < rules.least {
         return None;
     }
-    // Less for every constant that was free, and for every line that is left over.
-    let free = explained.saturating_sub(system.size() + usize::from(rules.zero > 0.0)) as f64;
-    let share = explained as f64 / lines.len() as f64;
-    let rank = m * mean_dq / known * free / explained as f64 * share.powi(4);
+    let base = assigned[(system.size() + 1).min(lines.len() - 1)].q;
+    let rank = evidence(system, &agreed, &left, base, (places as f64, end));
     let scale = (fit.chi2 / fit.free.max(1) as f64).max(FLOOR * FLOOR);
     let size = system.size();
     let n = size + usize::from(rules.zero > 0.0 && fit.covariance.len() > size * size);

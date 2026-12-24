@@ -76,7 +76,7 @@ impl Default for Options {
             methods: Method::ALL.to_vec(),
             systems: System::ALL.to_vec(),
             lines: 20,
-            impurities: 2,
+            impurities: 5,
             zero: None,
             volume: None,
             merit: 5.0,
@@ -94,8 +94,12 @@ impl Options {
         if !(Self::LEAST_LINES..=40).contains(&self.lines) {
             return refuse("a cell is looked for with 5 to 40 lines");
         }
-        if self.impurities > 5 {
-            return refuse("at most 5 lines may be left over");
+        if self.impurities + Self::LEAST_LINES > self.lines {
+            return refuse(format!(
+                "of {} lines at most {} may be left over: a cell needs five",
+                self.lines,
+                self.lines - Self::LEAST_LINES
+            ));
         }
         if self.zero.is_some_and(|z| !(z >= 0.0 && z.is_finite())) {
             return refuse("the largest zero shift is a number not below zero");
@@ -122,12 +126,30 @@ pub struct Stage {
 }
 
 /// A cell of this rank leaves lower systems and more impurities untried.
-const SURE: f64 = 30.0;
+const SURE: f64 = 20.0;
 /// With more lines left over than by a cell of this rank, only smaller ones are looked for.
-const GOOD: f64 = 20.0;
+const GOOD: f64 = 15.0;
 /// A cell of this rank from one method is confirmed by the other, and not looked for anew.
-const LIKELY: f64 = 15.0;
+const LIKELY: f64 = 10.0;
+/// A cell that chance explains better by this much is a much worse one.
+const BETTER: f64 = 5.0;
 const KEPT: usize = 20;
+
+/// Cells that a search holds at most, or up to twice as many until the worst are dropped: with
+/// many lines left over there is no end of chance cells.
+const HELD: usize = 200;
+
+/// Adds a cell that a search found, unless one like it is there.
+pub(crate) fn hold(found: &mut Vec<Cell>, cell: Cell) {
+    if found.iter().any(|known| known.is_near(&cell)) {
+        return;
+    }
+    found.push(cell);
+    if found.len() >= 2 * HELD {
+        found.sort_by(|a, b| b.rank.total_cmp(&a.rank));
+        found.truncate(HELD);
+    }
+}
 
 /// The cells that explain the lines, the best first. The first call of `told` at every stage; a
 /// search that `stop` ends gives what it has.
@@ -209,8 +231,12 @@ impl Hunt<'_, '_> {
     /// of them would fit one of the others: they come with all numbers of impurities first.
     fn stages(&self) -> Vec<(usize, System)> {
         let mut all = Vec::new();
+        let most = self.options.impurities;
+        // More and more of them at a time: what fits with fewer is found again with more.
+        let step = |spare: &usize| Some(spare + 1 + spare / 4).filter(|s| *s < most);
+        let spares = std::iter::successors(Some(0), step).chain((most > 0).then_some(most));
         for simple in [true, false] {
-            for spare in 0..=self.options.impurities {
+            for spare in spares.clone() {
                 let systems = System::ALL
                     .into_iter()
                     .filter(|s| (s.size() <= 2) == simple);
@@ -271,7 +297,10 @@ impl Hunt<'_, '_> {
 
     fn search(&mut self, method: Method, system: System, spare: usize) {
         let even = self.even(system);
-        let largest = even / system.seen() * system.centred();
+        // With fewer lines left over a cell was looked for before, by the steps of `stages`.
+        let left = 4 * spare.saturating_sub(1) / 5;
+        let own = 1.0 - left as f64 / self.lines.len() as f64;
+        let largest = own * even / system.seen() * system.centred();
         let largest = self.options.volume.unwrap_or(largest);
         let largest = match self.cells.first() {
             Some(cell) if cell.rank >= GOOD && spare > cell.lines.len() - cell.explained => {
@@ -313,7 +342,7 @@ impl Hunt<'_, '_> {
                 sure |= cell.rank >= SURE;
                 self.keep(cell);
             }
-            self.cells.sort_by(|a, b| b.rank.total_cmp(&a.rank));
+            self.sort();
             self.thin();
             if self.control.stopped() || sure {
                 break;
@@ -340,7 +369,7 @@ impl Hunt<'_, '_> {
                 ..rules
             },
             volume: [0.95 * known.volume, 1.05 * known.volume],
-            enough: 0.9 * known.rank,
+            enough: known.rank - 1.0,
             control: &self.control,
         };
         for cell in task.search(method) {
@@ -354,8 +383,25 @@ impl Hunt<'_, '_> {
                 self.keep(cell);
             }
         }
-        self.cells.sort_by(|a, b| b.rank.total_cmp(&a.rank));
+        self.sort();
         self.thin();
+    }
+
+    /// The best first, but for the multiples of a cell that only explain a line or two
+    /// more: one of many does so by chance.
+    fn sort(&mut self) {
+        self.cells.sort_by(|a, b| b.rank.total_cmp(&a.rank));
+        let mut sorted: Vec<Cell> = Vec::new();
+        for cell in std::mem::take(&mut self.cells) {
+            let before = |known: &Cell| {
+                known.explained > cell.explained
+                    && known.rank < cell.rank + BETTER
+                    && known.is_multiple_of(&cell)
+            };
+            let at = sorted.iter().position(before).unwrap_or(sorted.len());
+            sorted.insert(at, cell);
+        }
+        self.cells = sorted;
     }
 
     /// Drops the larger cells that explain no more than a much better one: every multiple of a
@@ -366,16 +412,17 @@ impl Hunt<'_, '_> {
             let better = |known: &Cell| {
                 cell.primitive_volume() > 1.5 * known.primitive_volume()
                     && cell.explained <= known.explained
-                    && cell.rank < 0.6 * known.rank
+                    && cell.rank + BETTER < known.rank
             };
             if !kept.iter().any(better) {
                 kept.push(cell);
             }
         }
+        kept.truncate(HELD);
         self.cells = kept;
     }
 
-    /// Of one lattice found twice, the cell of the higher system stays if it explains as much.
+    /// Of one lattice found twice, in two systems as well, the cell that chance explains less stays.
     fn keep(&mut self, cell: Cell) {
         let same = |known: &Cell| {
             same_lattice(
@@ -389,11 +436,7 @@ impl Hunt<'_, '_> {
             return;
         };
         let known = &mut self.cells[at];
-        let better = if known.system == cell.system {
-            cell.rank > known.rank
-        } else {
-            cell.system < known.system && cell.explained >= known.explained
-        };
+        let better = cell.rank > known.rank;
         let (mut stays, goes) = if better {
             (cell, known.clone())
         } else {
