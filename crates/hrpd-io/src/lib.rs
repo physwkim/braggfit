@@ -155,10 +155,12 @@ impl Pattern {
             let reason = "an HDF5 file cannot be read here, only columns of text";
             return Err(PatternError::Content(reason.into()));
         }
-        let text = std::fs::read_to_string(path).map_err(|source| PatternError::Read {
+        let text = std::fs::read(path).map_err(|source| PatternError::Read {
             path: path.display().to_string(),
             source,
         })?;
+        // The points are digits in any code; what is not UTF-8 is a word of a header.
+        let text = String::from_utf8_lossy(&text);
         if uxd::is_uxd(&text) {
             return Uxd::in_order(&text).map(|read| (read.pattern, read.remark));
         }
@@ -250,15 +252,23 @@ mod tests {
         let unknown = four.replace("0.03", "0").replace("0.04", "0");
         assert_eq!(both("x2.txt", &unknown).1, bare);
 
-        let settings = "[DEFAULT]\nversion = 2\nmode = neutron\nqmaxinst = 26.5\nqmax = 26.0\n";
+        let settings =
+            "[DEFAULT]\nversion = 2\nmode = neutron\nqmaxinst = 26.5\nqmax = 26.0\nqdamp=0.03\n";
         for marker in ["#### start data\n#S 1\n", ""] {
             let text = format!("{settings}\n{marker}0.1 -0.5\n0.2 1.5\n");
             let wanted = Distances {
                 qmax: Some(26.0),
+                qdamp: Some(0.03),
                 probe: Some("neutron"),
+                ..Distances::default()
             };
             assert_eq!(both("x3.txt", &text), (Some(wanted), bare.clone()));
         }
+
+        let latin = [b"sample=5 \xb5m, 20 \xb0C\n".as_slice(), four.as_bytes()].concat();
+        let path = folder.join("latin.gr");
+        std::fs::write(&path, latin).unwrap();
+        assert_eq!(Loaded::read(&path, None).unwrap().pattern, made);
 
         let plain = "0.1 -0.5\n0.2 1.5\n";
         assert_eq!(both("plain.GR", plain), (Some(Distances::default()), bare));

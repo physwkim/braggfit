@@ -10,6 +10,9 @@ use crate::{PatternError, Row};
 pub struct Distances {
     /// Å⁻¹, where the measurement was cut off.
     pub qmax: Option<f64>,
+    /// Å⁻¹, of the fall and of the widening of the peaks with r.
+    pub qdamp: Option<f64>,
+    pub qbroad: Option<f64>,
     /// In the words of [`crate::Azint::probe`].
     pub probe: Option<&'static str>,
 }
@@ -28,6 +31,13 @@ impl Distances {
         (named || start.is_some()).then(|| Self::said(&text, start.unwrap_or(0)))
     }
 
+    /// What the file states of `qdamp` and `qbroad`, by the names of the parameters.
+    pub fn falls(&self) -> impl Iterator<Item = (&'static str, f64)> {
+        let both = [("qdamp", self.qdamp), ("qbroad", self.qbroad)];
+        both.into_iter()
+            .filter_map(|(name, value)| Some((name, value?)))
+    }
+
     fn said(text: &str, start: usize) -> Self {
         let mut own = Self::default();
         for line in text.lines().take(start) {
@@ -35,10 +45,9 @@ impl Distances {
             let words: Vec<&str> = line.split_whitespace().collect();
             for three in words.windows(3) {
                 match three {
-                    ["qmax", "=", value] => {
-                        let value = value.parse().ok();
-                        own.qmax = value.filter(|q: &f64| q.is_finite() && *q > 0.0);
-                    }
+                    ["qmax", "=", value] => own.qmax = positive(value),
+                    ["qdamp", "=", value] => own.qdamp = positive(value),
+                    ["qbroad", "=", value] => own.qbroad = positive(value),
                     ["mode", "=", "xray"] => own.probe = Some("x-ray"),
                     ["mode", "=", "neutron"] => own.probe = Some("neutron"),
                     _ => {}
@@ -47,6 +56,11 @@ impl Distances {
         }
         own
     }
+}
+
+fn positive(text: &str) -> Option<f64> {
+    let value: f64 = text.parse().ok()?;
+    (value.is_finite() && value > 0.0).then_some(value)
 }
 
 fn numbers(line: &str) -> Option<Vec<f64>> {

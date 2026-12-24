@@ -133,7 +133,9 @@ impl Snapshot {
     #[must_use]
     pub fn notes(&self) -> &[String] {
         match self.origin {
-            Origin::Changed(Command::AddPhase { .. } | Command::ChangeAxes(_)) => &self.notes,
+            Origin::Changed(
+                Command::AddPhase { .. } | Command::ChangeAxes(_) | Command::LoadPairs { .. },
+            ) => &self.notes,
             _ => &[],
         }
     }
@@ -482,7 +484,8 @@ pub enum Command {
     /// Puts G(r) of a file, r in Å and cut to a range of it, in the place of the data of a pattern,
     /// whose radiation tells how the atoms are weighted. Of what the pattern had, only the phases
     /// and its weight stay; its scales start anew and it loses its background, instrument and
-    /// excluded regions. [`Self::LoadData`] then loads another G(r).
+    /// excluded regions. A `qmax` that is not given, qdamp and qbroad are those that the file
+    /// states. [`Self::LoadData`] then loads another G(r).
     LoadPairs {
         pattern: String,
         path: PathBuf,
@@ -889,6 +892,7 @@ enum Content {
     Data {
         data: Arc<Pattern>,
         holds: Holds,
+        distances: Option<Distances>,
     },
     List(Box<Intensities>),
     /// Of a resolution file that can be read.
@@ -972,7 +976,7 @@ impl Change {
                         reason: IS_PAIRS.into(),
                     });
                 }
-                let data = loaded.pattern;
+                let (data, distances) = (loaded.pattern, loaded.distances);
                 let (min, max) = (min.unwrap_or(f64::MIN), max.unwrap_or(f64::MAX));
                 let data = data.window(min, max);
                 if data.two_theta.len() < 2 {
@@ -984,6 +988,7 @@ impl Change {
                 Content::Data {
                     data: Arc::new(data),
                     holds,
+                    distances,
                 }
             }
             Command::LoadIntensityList { path, list, .. } => {
@@ -993,6 +998,7 @@ impl Change {
             Command::LoadBackground { path, .. } => Content::Data {
                 data: Arc::new(pattern(path)?),
                 holds: Holds::Points,
+                distances: None,
             },
             Command::LoadResolution {
                 path,
@@ -1898,11 +1904,31 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             set_bank(&mut next, pattern, Arc::clone(data), &detector)?;
         }
         Command::LoadPairs { pattern, pairs, .. } => {
-            let Content::Data { data, .. } = &change.content else {
+            let Content::Data {
+                data, distances, ..
+            } = &change.content
+            else {
                 unreachable!("read before");
             };
-            let pairs = TermSpec::PairDistribution(pairs.clone());
+            let told = distances.unwrap_or_default();
+            let mut pairs = pairs.clone();
+            let from_file = told.qmax.filter(|_| pairs.qmax.is_none());
+            pairs.qmax = pairs.qmax.or(from_file);
+            let pairs = TermSpec::PairDistribution(pairs);
             set_bank(&mut next, pattern, Arc::clone(data), &pairs)?;
+            let own = match &next.experiment.patterns[..] {
+                [_] => "pattern",
+                _ => pattern,
+            };
+            let mut stated = Vec::from_iter(from_file.map(|qmax| ("Qmax", qmax)));
+            for (name, value) in told.falls() {
+                parameter(&mut next, &format!("{own}/{name}"))?.value = value;
+                stated.push((name, value));
+            }
+            let stated = stated.into_iter();
+            next.notes = stated
+                .map(|(what, value)| create::cut(what, value))
+                .collect();
         }
         Command::LoadIntensityList {
             pattern,
@@ -1936,7 +1962,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             hrpd_engine::initial_parameters(&*next.experiment)?;
         }
         Command::LoadData { pattern, .. } => {
-            let Content::Data { data, holds } = &change.content else {
+            let Content::Data { data, holds, .. } = &change.content else {
                 unreachable!("read before");
             };
             let setup = &member(&mut next, pattern)?.setup;

@@ -110,7 +110,7 @@ specimen are then set in the correction `energy_dispersive`.
 A list of integrated intensities is loaded with "Load a list of intensities…", or `load_data` with `intensity_list`. Its axis
 is the place in the list, from 1. A G(r) is loaded with "Load G(r)…", or `load_data` with
 `pair_distribution`; a new refinement starts from one too, if its name ends in `.gr` or it has the settings of PDFgetX before
-its points, and takes Qmax and the radiation from these. A list, times, energies or a G(r) give way to angles with "Load data…" or `load_data`.
+its points. Both take Qmax, qdamp and qbroad from these, a new refinement the radiation too. A list, times, energies or a G(r) give way to angles with "Load data…" or `load_data`.
 
 A PCR file with moments needs the table of magnetic form factors (see below): "Choose table…" in the window's form for a PCR file,
 `magnetic_form_factors` in `import_model`. The form also asks how the sample was held and for its temperature where the file leaves

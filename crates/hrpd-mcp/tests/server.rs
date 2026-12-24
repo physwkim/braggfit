@@ -15,8 +15,8 @@ use base64::Engine as _;
 use hrpd_engine::{
     Amount, BackgroundSpec, Body, Coordination, Experiment, FormFactor, IntensityFormat,
     IntensityList, Interpolation, Line, ListFile, Listed, Listing, MapKind, MapOf, Member,
-    Parameter, PeakShape, Phase, Quantity, Radiation, Restraint, Sampling, Setup, State, Synthesis,
-    Term, TermSpec, Weighting,
+    PairDistribution, Parameter, PeakShape, Phase, Quantity, Radiation, Restraint, Sampling, Setup,
+    State, Synthesis, Term, TermSpec, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_mcp::drawing::{Look, drawing};
@@ -3849,6 +3849,24 @@ fn a_pattern_becomes_g_of_r() {
         refused.contains("qmax") || refused.contains("far"),
         "{refused}"
     );
+    let settings = "[DEFAULT]\ntitle = 5 \u{b5}m\nqmax = 21.5\nqdamp = 0.04\n#### start data\n";
+    std::fs::write(
+        place.root.join("project/made.gr"),
+        settings.to_owned() + &distances(),
+    )
+    .unwrap();
+    let own = load(json!({})).unwrap();
+    let notes = own["notes"].to_string();
+    assert!(
+        notes.contains("Qmax, 21.5") && notes.contains("qdamp, 0.04"),
+        "{notes}"
+    );
+    let snapshot = shared.snapshot();
+    let setup = &snapshot.experiment.patterns[0].setup;
+    assert_eq!(PairDistribution::of(setup).unwrap().qmax, Some(21.5));
+    assert_eq!(snapshot.params["pattern/qdamp"].value, 0.04);
+    let scale = &snapshot.params["g/scale"].state;
+    assert!(matches!(scale, State::Free { .. }), "{scale:?}");
     load(json!({ "qmax": 20.0, "spheres": [{ "phase": 0, "diameter": 40.0 }] })).unwrap();
     let now = client.call("list_models", json!({})).unwrap()["in_use"][0].clone();
     assert_eq!(now["r_angstrom"], json!([1.0, 9.0]));
@@ -4427,7 +4445,7 @@ fn a_new_project_is_what_an_input_of_the_same_content_is() {
 fn a_new_project_takes_g_of_r_alone_or_beside_angles() {
     let place = example("new-pairs");
     let folder = place.root.join("project");
-    let settings = "[DEFAULT]\nmode = xray\nqmax = 21.5\n#### start data\n";
+    let settings = "[DEFAULT]\nmode = xray\nqmax = 21.5\nqdamp = 0.04\n#### start data\n";
     std::fs::write(folder.join("made.gr"), settings.to_owned() + &distances()).unwrap();
     let client = place.client();
     let refused = client.raw("new_project", json!({ "patterns": ["made.gr"] }));
@@ -4444,6 +4462,11 @@ fn a_new_project_takes_g_of_r_alone_or_beside_angles() {
         notes.contains("Qmax, 21.5") && notes.contains("X-rays"),
         "{notes}"
     );
+    let asked_for = json!({ "name": "pattern/qdamp" });
+    let falls = client.call("list_parameters", asked_for).unwrap();
+    assert_eq!(falls["parameters"][0]["value"], json!(0.04), "{falls}");
+    let undone = client.raw("undo", json!({ "base_revision": made["revision"] }));
+    assert!(undone.is_err(), "what New made is the start: {undone:?}");
     let models = client.call("list_models", json!({})).unwrap();
     let pairs = &models["in_use"][0]["corrections"][0];
     assert_eq!(pairs["pair_distribution"]["qmax"], json!(21.5), "{models}");
