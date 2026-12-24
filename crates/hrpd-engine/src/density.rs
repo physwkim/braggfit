@@ -7,7 +7,7 @@ use hrpd_magnetic::{self as magnetic, Aspherical, Complex64};
 use serde::{Deserialize, Serialize};
 
 use crate::harmonics::{Basis, Metric, harmonics};
-use crate::magnetic::{Kind, MagneticCurve, MagneticFormFactor, Own, RadialTerm};
+use crate::magnetic::{Kind, MagneticCurve, MagneticFormFactor, Own, RadialTerm, UNBOUNDED};
 use crate::{EngineError, unsupported};
 
 /// A function of the distance times the harmonics that the space group allows at the site: it adds
@@ -265,26 +265,25 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
-    fn add(&mut self, name: &str, default: f64, reach: Option<f64>) -> usize {
+    fn add(&mut self, name: &str, default: f64, limits: [f64; 2]) -> usize {
         self.own.push(Own {
             name: format!("{}/{name}", self.name),
             default,
             kind: Kind::Coefficient,
-            reach,
+            limits,
         });
         self.own.len() - 1 - self.first
     }
 
-    /// Stays above 0.
     fn exponent(&mut self, name: &str, zeta: f64) -> usize {
-        self.add(name, zeta, Some(0.9 * zeta))
+        self.add(name, zeta, [0.1 * zeta, f64::INFINITY])
     }
 
     fn orbital(&mut self, m: &str, real: f64, imaginary: Option<f64>) -> [Number; 2] {
         [
-            Number::Own(self.add(&format!("orbital_{m}"), real, None)),
+            Number::Own(self.add(&format!("orbital_{m}"), real, UNBOUNDED)),
             match imaginary {
-                Some(value) => Number::Own(self.add(&format!("orbital_i_{m}"), value, None)),
+                Some(value) => Number::Own(self.add(&format!("orbital_i_{m}"), value, UNBOUNDED)),
                 None => Number::Fixed(0.0),
             },
         ]
@@ -376,7 +375,7 @@ impl Shape {
             let labels = basis.labels().skip(first).take(count);
             let coefficients = |prefix: &str| {
                 labels
-                    .map(|m| Number::Own(builder.add(&format!("{prefix}_{m}"), 0.0, None)))
+                    .map(|m| Number::Own(builder.add(&format!("{prefix}_{m}"), 0.0, UNBOUNDED)))
                     .collect()
             };
             parts.push(match multipole {
@@ -391,7 +390,7 @@ impl Shape {
                     coefficients: vec![Number::Own(builder.add(
                         &format!("isotropic_{}", isotropic.order),
                         0.0,
-                        None,
+                        UNBOUNDED,
                     ))],
                     degree,
                     radial: Radial::Integral(isotropic.alone()),

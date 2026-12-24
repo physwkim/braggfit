@@ -136,6 +136,22 @@ pub fn held(all: &[Held]) -> String {
     all.iter().map(one).collect::<Vec<_>>().join("; ")
 }
 
+pub fn indices(all: &[[f64; 3]]) -> String {
+    let one = |[h, k, l]: &[f64; 3]| format!("{h} {k} {l}");
+    all.iter().map(one).collect::<Vec<_>>().join("; ")
+}
+
+pub fn indices_of(text: &str) -> Result<Vec<[f64; 3]>, String> {
+    let parts = text.split(';').filter(|part| !part.trim().is_empty());
+    let read = parts.map(|part| {
+        let numbers = part.split_whitespace().map(str::parse);
+        let numbers: Result<Vec<f64>, _> = numbers.collect();
+        let hkl = numbers.ok().and_then(|own| own.try_into().ok());
+        hkl.ok_or_else(|| format!("“{part}” is not of the form 1 0 0"))
+    });
+    read.collect()
+}
+
 pub fn held_of(text: &str) -> Result<Vec<Held>, String> {
     let parts = text.split(';').filter(|part| !part.trim().is_empty());
     let read = parts.map(|part| {

@@ -458,8 +458,8 @@ pub struct Setup {
     /// Finger-Cox-Jephcoat sample and receiving-slit half-height over radius, the starting
     /// values of `pattern/S_L` and `pattern/H_L`.
     pub axial: Option<[f64; 2]>,
-    /// `None` for the Thompson-Cox-Hastings function; only this one, with an [`Asymmetry`] or without,
-    /// takes `axial`.
+    /// `None` for the Thompson-Cox-Hastings function; only this one and
+    /// [`PseudoVoigt`](crate::Symmetric::PseudoVoigt), with an [`Asymmetry`] or without, take `axial`.
     ///
     /// [`Asymmetry`]: crate::Asymmetry
     pub shape: Option<PeakShape>,

@@ -400,6 +400,8 @@ fn every_command_has_a_widget() {
     enters(&mut screen, &own("only from", "extracted from"), "20 to 60");
     let kind = own("reflections", "reflections");
     chooses(&mut screen, &kind, "main ones");
+    let listed = own("only these", "reflections listed");
+    enters(&mut screen, &listed, "1 0 0; 1 1 0");
     enters(
         &mut screen,
         &own("held areas", "held areas"),
@@ -414,6 +416,7 @@ fn every_command_has_a_widget() {
     let extraction = &now.experiment.patterns[0].setup.phases[0].extraction;
     assert_eq!(extraction.region, Some([20.0, 60.0]));
     assert_eq!(extraction.only, Some(hrpd_engine::Part::Main));
+    assert_eq!(extraction.listed, [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]]);
     assert_eq!(extraction.held.len(), 2);
     assert_eq!(extraction.overlap.map(|own| own.spread), Some(1.4));
     chooses(&mut screen, LE_BAIL, "its structure");

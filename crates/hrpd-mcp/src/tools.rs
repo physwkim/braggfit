@@ -452,8 +452,8 @@ struct SetModel {
     shape: Option<Value>,
     /// Axial divergence of a pattern: "none", or {"start": [S/L, H/L]}, half the height of the
     /// sample and of the receiving slit over the radius, from which pattern/S_L and pattern/H_L
-    /// start. Only with the default shape or thompson_cox_hastings, with asymmetry or without;
-    /// "none" goes with a change to another shape.
+    /// start. Only with the default shape, thompson_cox_hastings or pseudo_voigt, with asymmetry
+    /// or without; "none" goes with a change to another shape.
     axial: Option<AxialName>,
     /// Goniometer radius of a pattern in Bragg-Brentano geometry: "none", or {"mm": 217.5}, which
     /// brings in pattern/displacement (mm). The radius in an absorption correction is its own.
@@ -502,7 +502,8 @@ struct SetModel {
     /// `harmonics` is `scattering_vector`, `spindle` or `beam`, for an anvil cell pressed along the
     /// beam. `oriented` leaves of a phase only the reflections parallel to `direction`.
     /// `hkl_factors` multiplies the intensities of the reflections in a list and of their
-    /// equivalents, for a texture that was measured on its own; `hkl` is not whole for a satellite.
+    /// equivalents, for a texture that was measured on its own, and with `only_listed` true leaves
+    /// the others out of the pattern; `hkl` is not whole for a satellite.
     /// `turbostratic` is for layers lying on each other at random: the cell is `layers` layer
     /// spacings long along `stacking` (`a`, `b` or `c`) and holds one layer. Give the phase widths
     /// above the steps of its rods.
@@ -567,9 +568,10 @@ struct SetModel {
     /// What an extraction of the intensities of the phase leaves as it is and how it divides
     /// overlaps, in place of what was said before; {} takes every intensity from the data. Any of
     /// `region` [low, high] on the axis of the pattern: only reflections there are taken from the
-    /// data; `only` "main" or "satellites"; `held`, areas that stay as given,
-    /// [{"hkl": [1, 0, 0], "area": 25.5}], with those of all equivalents in one; reflections outside
-    /// `region` or `only` and not among `held` have none; `overlap` {"within": 0.3, "spread": 1.4}:
+    /// data; `only` "main" or "satellites"; `listed` [[1, 0, 0]], only these and their equivalents;
+    /// `held`, areas that stay as given, [{"hkl": [1, 0, 0], "area": 25.5}], with those of all
+    /// equivalents in one; reflections outside `region`, `only` or `listed` and not among `held`
+    /// have none; `overlap` {"within": 0.3, "spread": 1.4}:
     /// neighbours nearer than 0.3 FWHM have |F|² that are alike within 1.4 times their mean.
     extraction: Option<Value>,
     /// Replaces the particle diameters (µm) of the pattern, by phase: {"A": 28.0, "B": 5.0}. They

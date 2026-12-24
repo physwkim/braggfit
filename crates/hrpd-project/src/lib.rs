@@ -358,7 +358,7 @@ pub enum Command {
         phase: Option<String>,
         shape: Option<PeakShape>,
     },
-    /// Axial divergence of a pattern whose shape is that of Thompson, Cox and Hastings: the
+    /// Axial divergence of a pattern whose shape is a pseudo-Voigt function of one width: the
     /// values of `pattern/S_L` and `pattern/H_L`, or nothing to take it out.
     SetAxial {
         pattern: String,

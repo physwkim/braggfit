@@ -22,6 +22,7 @@ const TOLERANCE: f64 = 1.0e-3;
 const ROUNDING: f64 = 2.0e-3;
 /// Reach of a refined propagation vector in each component, unless its parameter has limits.
 const REACH: f64 = 0.01;
+pub(crate) const UNBOUNDED: [f64; 2] = [f64::NEG_INFINITY, f64::INFINITY];
 
 /// Moments (μ_B) of a phase of a neutron pattern. The cell and the position, occupancy and
 /// displacement of an atom are those of the phase.
@@ -425,8 +426,8 @@ pub(crate) struct Own {
     pub(crate) name: String,
     pub(crate) default: f64,
     pub(crate) kind: Kind,
-    /// Distance from `default`.
-    pub(crate) reach: Option<f64>,
+    /// Unless the parameter has its own.
+    pub(crate) limits: [f64; 2],
 }
 
 /// An atom whose position, occupancy and displacement are those of a site of the phase.
@@ -1264,7 +1265,7 @@ impl MagneticModel {
                     name: named(last),
                     default: tidy(value),
                     kind: Kind::Coefficient,
-                    reach: None,
+                    limits: UNBOUNDED,
                 });
                 self.own.len() - 1
             };
@@ -1920,12 +1921,13 @@ pub(crate) fn wave_ties(
         directions = allowed(rows.collect(), 3);
     }
     let away = (k.iter().map(|v| from_integer(2.0 * v) / 2.0)).fold(0.0, f64::max);
+    let reach = REACH.min(0.9 * away);
     let first = own.len();
     own.extend(directions.iter().map(|(axis, _)| Own {
         name: format!("k{}{suffix}", AXES[*axis]),
         default: k[*axis],
         kind: Kind::Wave,
-        reach: Some(REACH.min(0.9 * away)),
+        limits: [-reach, reach].map(|step| k[*axis] + step),
     }));
     let component = |i: usize| {
         let by: Vec<_> = (directions.iter().enumerate())
@@ -1956,7 +1958,7 @@ pub(crate) fn tie(
         name: names[*axis].clone(),
         default: given[*axis],
         kind: Kind::Coefficient,
-        reach: None,
+        limits: UNBOUNDED,
     }));
     let tied = names.into_iter().enumerate().map(|(i, name)| Tied {
         name,

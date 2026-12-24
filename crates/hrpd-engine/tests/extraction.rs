@@ -3,9 +3,10 @@
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Control, Extracted, Extraction, Held, Line, Magnetic, Moments, Outcome, Overlap, Params, Part,
-    Phase, Radiation, Sampling, Setup, State, Status, Weighting, area_squares, calculate_extracted,
-    initial_parameters, lebail, read_held, rietveld,
+    Control, Extracted, Extraction, Held, HklFactor, HklFactors, Line, Magnetic, Moments, Outcome,
+    Overlap, Params, Part, Phase, Radiation, Sampling, Setup, State, Status, Weighting,
+    area_squares, calculate_extracted, initial_parameters, lebail, read_held, read_indices,
+    rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -370,4 +371,72 @@ fn the_squares_of_the_areas_are_those_of_the_profile() {
             .sum();
         assert!((form / direct - 1.0).abs() < 1.0e-6, "{form} {direct}");
     }
+}
+
+#[test]
+fn a_reflection_that_a_factor_takes_away_is_not_extracted() {
+    let (mut setup, start, mut truth) = made(0.8, false);
+    let gone = truth[2].hkl;
+    truth[2].area = 0.0;
+    let y = calculate_extracted(&setup, &start, &[truth.clone()]).unwrap();
+    Arc::make_mut(&mut setup.data).intensity = y.into_iter().next().unwrap().calculated;
+    let factors = [HklFactor {
+        hkl: gone,
+        value: 0.0,
+    }];
+    let known = HklFactors::new(0, &setup.phases[0], &factors).unwrap();
+    setup.terms.push(Arc::new(known));
+    let found = fit(&setup, &start).patterns.remove(0).extracted;
+    for (one, truth) in found.iter().zip(&truth) {
+        assert_eq!(one.held, one.hkl == gone, "{one:?}");
+        assert!((one.area - truth.area).abs() < 0.1, "{one:?}");
+    }
+
+    let factors: Vec<_> = (truth.iter().step_by(3))
+        .map(|one| HklFactor {
+            hkl: one.hkl,
+            value: 1.0,
+        })
+        .collect();
+    let known = HklFactors::new(0, &setup.phases[0], &factors).unwrap();
+    setup.terms = vec![Arc::new(known.with_only_listed())];
+    let found = fit(&setup, &start).patterns.remove(0).extracted;
+    for one in &found {
+        let listed = factors.iter().any(|own| own.hkl == one.hkl);
+        assert_eq!(one.held, !listed, "{one:?}");
+    }
+}
+
+#[test]
+fn only_listed_reflections_are_taken_from_the_data() {
+    for wave in [false, true] {
+        let (mut setup, start, mut truth) = made(0.8, wave);
+        let wanted: Vec<[f64; 3]> = truth.iter().step_by(4).map(|one| one.hkl).collect();
+        for one in &mut truth {
+            if !wanted.contains(&one.hkl) {
+                one.area = 0.0;
+            }
+        }
+        let y = calculate_extracted(&setup, &start, &[truth.clone()]).unwrap();
+        Arc::make_mut(&mut setup.data).intensity = y.into_iter().next().unwrap().calculated;
+        // An equivalent of each, and one that the data do not reach.
+        let mut listed: Vec<_> = wanted.iter().map(|&[h, k, l]| [h, -k, l]).collect();
+        listed.push([9.0, 0.0, 0.0]);
+        let asked = Extraction {
+            listed,
+            ..Extraction::default()
+        };
+        let found = fit(&with(&setup, asked), &start);
+        agree(&found, &truth, |one| wanted.contains(&one.hkl));
+        let said = |text: &str| found.warnings.iter().any(|own| own.contains(text));
+        assert!(said("1 of the") && said("9 0 0"), "{:?}", found.warnings);
+    }
+}
+
+#[test]
+fn a_list_of_indices_is_read() {
+    let read = read_indices("# h k l\n1 0 0 25.5\n\n0,1,0.31\n").unwrap();
+    assert_eq!(read, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.31]]);
+    let error = read_indices("1 0 0\n1 0\n").unwrap_err().to_string();
+    assert!(error.contains("line 2"), "{error}");
 }

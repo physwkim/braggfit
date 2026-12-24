@@ -426,7 +426,7 @@ struct Data {
     smallest_magnetic_d: Option<SmallestD>,
     /// By phase: what the intensities of single reflections are multiplied with.
     #[serde(default)]
-    reflection_factors: BTreeMap<String, HeldEntry>,
+    reflection_factors: BTreeMap<String, FactorsEntry>,
     /// `"sqrt"`, `"unit"`, `"likelihood"` or `{ shelx = { a = …, b = …, f = … } }`.
     weighting: Option<Weighting>,
     /// See [`Input::without_data`].
@@ -1104,6 +1104,7 @@ struct PhaseFile {
 struct ExtractionEntry {
     region: Option<[f64; 2]>,
     only: Option<Part>,
+    listed: Option<ListedEntry>,
     held: Option<HeldEntry>,
     overlap: Option<Overlap>,
 }
@@ -1116,22 +1117,56 @@ enum HeldEntry {
     List(Vec<[f64; 4]>),
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum FactorsEntry {
+    Bare(HeldEntry),
+    With {
+        list: HeldEntry,
+        /// The reflections that are not in the list are left out of the pattern.
+        only_listed: bool,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ListedEntry {
+    /// A file with h, k and l on each line.
+    Path(PathBuf),
+    List(Vec<[f64; 3]>),
+}
+
+impl ListedEntry {
+    fn read(&self, directory: &Path) -> Result<Vec<[f64; 3]>, EngineError> {
+        match self {
+            Self::List(list) => Ok(list.clone()),
+            Self::Path(path) => lines_of(&directory.join(path), hrpd_engine::read_indices),
+        }
+    }
+}
+
+/// What `read` makes of a file, with its name in every error.
+fn lines_of<T>(
+    path: &Path,
+    read: impl Fn(&str) -> Result<T, EngineError>,
+) -> Result<T, EngineError> {
+    let explain = |error: String| EngineError::Unsupported(format!("{}: {error}", path.display()));
+    let text = std::fs::read_to_string(path).map_err(|error| explain(error.to_string()))?;
+    read(&text).map_err(|error| explain(error.to_string()))
+}
+
 impl HeldEntry {
     fn read(&self, directory: &Path) -> Result<Vec<Held>, EngineError> {
-        let path = match self {
+        match self {
             Self::List(list) => {
                 let of = |&[h, k, l, area]: &[f64; 4]| Held {
                     hkl: [h, k, l],
                     area,
                 };
-                return Ok(list.iter().map(of).collect());
+                Ok(list.iter().map(of).collect())
             }
-            Self::Path(path) => directory.join(path),
-        };
-        let explain =
-            |error: String| EngineError::Unsupported(format!("{}: {error}", path.display()));
-        let text = std::fs::read_to_string(&path).map_err(|error| explain(error.to_string()))?;
-        hrpd_engine::read_held(&text).map_err(|error| explain(error.to_string()))
+            Self::Path(path) => lines_of(&directory.join(path), hrpd_engine::read_held),
+        }
     }
 }
 
@@ -1281,9 +1316,11 @@ impl PhaseFile {
         if let Some(entry) = &self.extraction {
             let held = entry.held.as_ref().map(|own| own.read(directory));
             let held = held.transpose()?.unwrap_or_default();
+            let listed = entry.listed.as_ref().map(|own| own.read(directory));
             phase.extraction = Extraction {
                 region: entry.region,
                 only: entry.only,
+                listed: listed.transpose()?.unwrap_or_default(),
                 held,
                 overlap: entry.overlap,
             };
@@ -1757,10 +1794,21 @@ impl Input {
                 terms.push(Arc::new(Oriented::new(index, phase, direction)?));
             }
             if let Some(given) = own.data.reflection_factors.get(&entry.name) {
-                let list = given.read(directory)?.into_iter();
+                let (list, only_listed) = match given {
+                    FactorsEntry::Bare(list) => (list, false),
+                    &FactorsEntry::With {
+                        ref list,
+                        only_listed,
+                    } => (list, only_listed),
+                };
+                let list = list.read(directory)?.into_iter();
                 let list = list.map(|Held { hkl, area }| HklFactor { hkl, value: area });
                 let list: Vec<_> = list.collect();
-                terms.push(Arc::new(HklFactors::new(index, phase, &list)?));
+                let known = HklFactors::new(index, phase, &list)?;
+                terms.push(match only_listed {
+                    true => Arc::new(known.with_only_listed()),
+                    false => Arc::new(known),
+                });
             }
             if let Some(given) = entry.turbostratic.as_ref().filter(|_| has_texture) {
                 let &LayersEntry { stacking, layers } = given;
@@ -2739,17 +2787,24 @@ mod tests {
             let snapshot = input.project(&directory)?.snapshot();
             let terms = &snapshot.experiment.patterns[0].setup.terms;
             Ok::<_, Error>(terms.iter().find_map(|term| match term.spec() {
-                Some(TermSpec::HklFactors { phase: 0, factors }) => Some(factors),
+                Some(TermSpec::HklFactors {
+                    phase: 0,
+                    factors,
+                    only_listed,
+                }) => Some((factors, only_listed)),
                 _ => None,
             }))
         };
         let hkl = [1.0; 3];
-        for entry in [
-            "[[1, 1, 1, 0.8]]",
-            &format!("{:?}", file.display().to_string()),
+        let path = format!("{:?}", file.display().to_string());
+        for (entry, only) in [
+            ("[[1, 1, 1, 0.8]]", false),
+            (&path, false),
+            (&format!("{{ list = {path}, only_listed = true }}"), true),
         ] {
             let found = given(&format!("{{ g = {entry} }}")).unwrap();
-            assert_eq!(found, Some(vec![HklFactor { hkl, value: 0.8 }]), "{entry}");
+            let list = vec![HklFactor { hkl, value: 0.8 }];
+            assert_eq!(found, Some((list, only)), "{entry}");
         }
         std::fs::remove_file(&file).unwrap();
         let told = given("{ h = [[1, 1, 1, 0.8]] }").unwrap_err().to_string();
