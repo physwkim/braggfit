@@ -172,6 +172,9 @@ fn trend(widths: &[[f64; 2]], [first, last]: [f64; 2]) -> impl Fn(f64) -> f64 + 
     move |x: f64| (level + slope * x.clamp(first, last)).exp()
 }
 
+/// By how much the widths of single peaks scatter around the usual one.
+const SCATTER: f64 = 1.1;
+
 /// How far the lines of each peak may lie from its top because it is wider than the usual peak at
 /// its place: two equal lines of the usual width lie this far on both sides of a top as wide.
 pub fn merged(peaks: &[Peak]) -> Vec<f64> {
@@ -182,9 +185,19 @@ pub fn merged(peaks: &[Peak]) -> Vec<f64> {
     }
     let ends = [f64::min, f64::max].map(|end| known.iter().map(|k| k[0]).reduce(end));
     let usual = trend(&known, ends.map(|end| end.expect("there is a known width")));
+    // Widths need not rise or fall all the way, so that the neighbours are asked as well.
+    let around = |at: f64| {
+        let mut near = known.clone();
+        near.sort_by(|a, b| (a[0] - at).abs().total_cmp(&(b[0] - at).abs()));
+        median(&mut near[..SLOPED].iter().map(|k| k[1]).collect::<Vec<_>>())
+    };
     let apart = |peak: &Peak| {
-        let sure = (peak.fwhm - peak.fwhm_esd).max(0.0);
-        0.425 * (sure * sure - usual(peak.at).powi(2)).max(0.0).sqrt()
+        let one = usual(peak.at).max(around(peak.at));
+        if peak.fwhm - peak.fwhm_esd > SCATTER * one {
+            0.425 * (peak.fwhm * peak.fwhm - one * one).sqrt()
+        } else {
+            0.0
+        }
     };
     peaks.iter().map(apart).collect()
 }
