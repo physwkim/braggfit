@@ -8,8 +8,8 @@ use crate::pattern::Column;
 
 /// Largest distance to the minimum, in standard uncertainties, accepted as converged.
 const DISTANCE: f64 = 1.0e-3;
-/// The same where no step lowers χ² any more: an esd is written with two digits, a value to no less
-/// than a twentieth of it.
+/// The same where no step lowers χ² any more, or the last [`CREEPING`] together by no more than the
+/// square of this: an esd is written with two digits, a value to no less than a twentieth of it.
 const BLURRED: f64 = 0.05;
 /// Pivot of the normalized normal matrix below which a parameter is not determined; the
 /// pivot is 1 - R², R being its multiple correlation with the parameters before it.
@@ -887,6 +887,17 @@ impl Problem<'_> {
                     continue;
                 }
             }
+            let first = passed.front().filter(|_| passed.len() > CREEPING);
+            let least = BLURRED * BLURRED * worth;
+            let next = match next {
+                Ok(_)
+                    if distance <= least
+                        && first.is_some_and(|first| first.chi2 - normal.chi2 <= least) =>
+                {
+                    Err(End::Converged)
+                }
+                next => next,
+            };
             if matches!(next, Err(End::Converged))
                 && iterations < self.max_iterations
                 && let Some(began) = &began
@@ -2141,6 +2152,28 @@ mod tests {
         let fit = sum_and_difference(1.0e-4, f64::INFINITY, 100);
         assert_eq!((fit.end, fit.loose), (End::Converged, Vec::new()));
         assert!((fit.values[0] - 5000.0).abs() < 1.0);
+    }
+
+    /// Steps that may go no farther than a small part of what is left.
+    #[test]
+    fn a_fit_that_creeps_within_a_twentieth_of_an_esd_has_converged() {
+        // Of the sum of both, in esds.
+        let end = |start: f64| {
+            let sum = (1.0 - start) / 6.5;
+            let fit = sum_and_difference(sum, 1.0e-3 / sum, 100);
+            let left = 1.0 - sum * (fit.values[0] + fit.values[1]);
+            (fit.end, fit.iterations, left)
+        };
+        let (found, iterations, left) = end(0.045);
+        assert_eq!(found, End::Converged);
+        assert!(iterations <= CREEPING + 5, "{iterations}");
+        assert!(left < 0.045, "{left}");
+        let (found, _, left) = end(0.08);
+        assert_eq!(found, End::Converged);
+        assert!(left < BLURRED, "{left}");
+        let (found, _, left) = end(0.3);
+        assert_eq!(found, End::Iterations);
+        assert!(left > BLURRED, "{left}");
     }
 
     #[test]

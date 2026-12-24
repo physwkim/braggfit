@@ -1237,7 +1237,8 @@ Known limits:
   for each phase bring all weight fractions within the limits, with or without it. The correction alone brings
   corundum within them and puts brucite 0.4 wt% below.
 - Where U, V, W leave no Gaussian width at some angle a refinement can creep: 65 iterations for one PbSO4
-  case, which was within 0.02 esd of the end after 13.
+  case, which was within 0.02 esd of the end after 13. One that is within 0.05 esd of the end ends as
+  converged when 15 iterations have not brought more than that.
 - PbSO4 (Hill 1992) with neutrons: O2 x and O3 y end up to 0.0002 outside the range of the round robin,
   0.4 to 2 esd, alone and together with the X-rays.
 - NdB4 on WISH (time of flight, four banks): `a` is 0.56 % above the published single crystal, where 0.5 % was
