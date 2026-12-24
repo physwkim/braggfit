@@ -1,109 +1,20 @@
 //! `hrpd mcp` over stdio against the same work done by the command line.
 
-use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::time::Duration;
+use std::process::Command;
 
 use serde_json::{Value, json};
 
+#[path = "mcp/client.rs"]
+mod client;
 #[path = "mcp/distances.rs"]
 mod distances;
 #[path = "mcp/stacks.rs"]
 mod stacks;
 
+use client::Client;
+
 const HRPD: &str = env!("CARGO_BIN_EXE_hrpd");
-
-struct Client {
-    child: Child,
-    input: Option<ChildStdin>,
-    output: BufReader<ChildStdout>,
-    id: u64,
-}
-
-impl Client {
-    fn new(folder: &Path, arguments: &[&str]) -> Self {
-        let mut child = Command::new(HRPD)
-            .arg("mcp")
-            .args(arguments)
-            .current_dir(folder)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let (input, output) = (child.stdin.take(), child.stdout.take().unwrap());
-        let output = BufReader::new(output);
-        let mut client = Self {
-            child,
-            input,
-            output,
-            id: 0,
-        };
-        let hello = json!({
-            "protocolVersion": "2025-06-18",
-            "capabilities": {},
-            "clientInfo": { "name": "test", "version": "0" },
-        });
-        let answer = client.message("initialize", hello);
-        assert_eq!(answer["result"]["serverInfo"]["name"], "hrpd");
-        client.write(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
-        client
-    }
-
-    fn write(&mut self, line: &str) {
-        let input = self.input.as_mut().unwrap();
-        writeln!(input, "{line}").unwrap();
-        input.flush().unwrap();
-    }
-
-    fn message(&mut self, method: &str, params: Value) -> Value {
-        self.id += 1;
-        let request =
-            json!({ "jsonrpc": "2.0", "id": self.id, "method": method, "params": params });
-        self.write(&request.to_string());
-        loop {
-            let mut line = String::new();
-            assert_ne!(self.output.read_line(&mut line).unwrap(), 0, "it ended");
-            let answer: Value = serde_json::from_str(&line).unwrap();
-            if answer["id"] == self.id {
-                return answer;
-            }
-        }
-    }
-
-    /// The content of the answer; panics if the tool refused.
-    fn content(&mut self, tool: &str, arguments: Value) -> Value {
-        let params = json!({ "name": tool, "arguments": arguments });
-        let answer = self.message("tools/call", params);
-        let result = &answer["result"];
-        assert!(
-            result.is_object() && result["isError"] != true,
-            "{tool}: {answer}"
-        );
-        result["content"].clone()
-    }
-
-    fn call(&mut self, tool: &str, arguments: Value) -> Value {
-        let content = self.content(tool, arguments);
-        serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap()
-    }
-
-    fn end(&mut self, job: &Value) -> Value {
-        loop {
-            let status = self.call("job_status", json!({ "job": job }));
-            if status["state"] != "running" {
-                return status;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-
-    /// Closes the input, which ends the server.
-    fn close(mut self) {
-        drop(self.input.take());
-        assert!(self.child.wait().unwrap().success());
-    }
-}
 
 fn place(name: &str) -> PathBuf {
     // The packages of the workspace share this directory.
