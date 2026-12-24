@@ -15,14 +15,14 @@ use hrpd_io::{Loaded, Quantity, quantities};
 use serde::{Deserialize, Serialize};
 
 use crate::azint::{self, Frames, Item};
+use crate::bragg::held;
 use crate::guard::guarded;
 use crate::job::End;
 use crate::nexus::{self, Data, Group};
 use crate::notes::sorted;
 use crate::summary::{self, Summary};
 use crate::{
-    Method, ProjectError, Report, Snapshot, Tally, UNEXPLAINED, container, is_of_bank, refined,
-    results,
+    Holds, Method, ProjectError, Report, Snapshot, Tally, UNEXPLAINED, container, refined, results,
 };
 
 /// What [`Sequence::rwp_factor`] is unless someone chooses another.
@@ -531,8 +531,8 @@ fn with_data(
     read: Loaded,
 ) -> Result<(Snapshot, Vec<String>), String> {
     let setup = &from.experiment.patterns[member].setup;
-    if read.azint.is_some() && is_of_bank(setup) {
-        return Err("the file is of angles, and the pattern is not".into());
+    if let Some(reason) = Holds::of(&read).misplaced(setup) {
+        return Err(reason.into());
     }
     let mut next = from.clone();
     let pattern = &from.experiment.patterns[member].name;
@@ -621,7 +621,9 @@ impl Table {
     ) -> Result<Self, ProjectError> {
         let method = sequence.method;
         let params = snapshot.params.iter();
+        let held = held(snapshot, method)?;
         let refined = params.filter(|(_, param)| param.state != State::Fixed);
+        let refined = refined.filter(|(name, _)| !held.contains(name));
         let values: Vec<String> = refined.map(|(name, _)| name.clone()).collect();
         let mut fractions = Vec::new();
         if method == Method::Rietveld {

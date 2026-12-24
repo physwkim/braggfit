@@ -3,8 +3,8 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use hrpd_engine::Weighting;
-use hrpd_io::{Azint, Loaded};
+use hrpd_engine::{EngineError, Weighting};
+use hrpd_io::{Azint, Distances, Loaded};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -187,6 +187,8 @@ pub struct Structure {
 pub struct New {
     /// Several are refined together. Without any there is only the model, to simulate data of.
     pub patterns: Vec<PathBuf>,
+    /// Files of G(r), refined together with the patterns.
+    pub pairs: Vec<PathBuf>,
     /// Of the patterns with more than one, from 1.
     pub frame: Option<usize>,
     pub structures: Vec<Structure>,
@@ -197,6 +199,10 @@ pub struct New {
     pub weighting: Option<Weighting>,
     /// Of the packed powder.
     pub mu_per_cm: Option<f64>,
+    /// Å⁻¹, of the `pairs`.
+    pub qmax: Option<f64>,
+    /// The first and the last distance (Å) that is taken of the `pairs`.
+    pub distances: [Option<f64>; 2],
 }
 
 /// `wanted` in the letters that a name may have, and unlike the `taken` ones.
@@ -228,13 +234,15 @@ pub struct Data {
     pub to: f64,
     pub has_sigma: bool,
     pub frames: usize,
+    /// G(r) over distances, not a pattern over angles.
+    pub is_pairs: bool,
     pub told: Told,
 }
 
 /// The first frame of `path`.
 pub fn look(path: &Path) -> Result<Data, String> {
     let read = Loaded::read(path, Some(1)).map_err(|error| error.to_string())?;
-    let (data, azint) = (read.pattern, read.azint);
+    let (data, azint, distances) = (read.pattern, read.azint, read.distances);
     let end = |angle: Option<&f64>| *angle.expect("a pattern has points");
     Ok(Data {
         points: data.two_theta.len(),
@@ -242,7 +250,16 @@ pub fn look(path: &Path) -> Result<Data, String> {
         to: end(data.two_theta.last()),
         has_sigma: data.sigma.is_some(),
         frames: azint.as_ref().map_or(1, |azint| azint.frames),
-        told: azint.as_ref().map(Told::of).unwrap_or_default(),
+        is_pairs: distances.is_some(),
+        told: match (&azint, distances) {
+            (Some(azint), _) => Told::of(azint),
+            (None, Some(own)) => Told {
+                radiation: own.probe.and_then(beam),
+                qmax: own.qmax,
+                ..Told::default()
+            },
+            (None, None) => Told::default(),
+        },
     })
 }
 
@@ -253,16 +270,21 @@ pub struct Told {
     pub radiation: Option<Beam>,
     pub polarization: Option<Polarization>,
     pub sampling: Option<Sampling>,
+    pub qmax: Option<f64>,
+}
+
+fn beam(probe: &str) -> Option<Beam> {
+    match probe {
+        "x-ray" => Some(Beam::Xray),
+        "neutron" => Some(Beam::Neutron),
+        "electron" => Some(Beam::Electron),
+        _ => None,
+    }
 }
 
 impl Told {
     fn of(azint: &Azint) -> Self {
-        let radiation = azint.probe.as_deref().and_then(|probe| match probe {
-            "x-ray" => Some(Beam::Xray),
-            "neutron" => Some(Beam::Neutron),
-            "electron" => Some(Beam::Electron),
-            _ => None,
-        });
+        let radiation = azint.probe.as_deref().and_then(beam);
         let corrected = azint.polarization_applied == Some(true);
         Self {
             wavelength: azint.wavelength,
@@ -272,6 +294,7 @@ impl Told {
             sampling: azint
                 .bin_width
                 .map(|bin_width| Sampling::Bins { bin_width }),
+            qmax: None,
         }
     }
 
@@ -285,21 +308,46 @@ impl Told {
             radiation: same(one.radiation, other.radiation),
             polarization: same(one.polarization, other.polarization),
             sampling: same(one.sampling, other.sampling),
+            qmax: same(one.qmax, other.qmax),
         };
         files.into_iter().reduce(both).unwrap_or_default()
     }
 }
 
+/// From a CIF, a structure file of SHELXL or a crystal file (.cfl). A refusal names the file.
+pub fn read_structure(name: &str, path: &Path) -> Result<hrpd_pcr::Structure, EngineError> {
+    hrpd_pcr::structure(name, path).map_err(|error| {
+        let reason = match error {
+            EngineError::PhaseSmith(reason) => reason,
+            other => other.to_string(),
+        };
+        let place = format!("{}: ", path.display());
+        let reason = reason.strip_prefix(&place).unwrap_or(&reason);
+        EngineError::Unsupported(format!("{place}{reason}"))
+    })
+}
+
 impl New {
-    /// Takes what nobody gave from the files of data. What was taken, in words.
+    /// Puts the files of G(r) among the patterns where they belong, and takes what nobody gave
+    /// from the files of data. What was taken, in words.
     pub fn fill(&mut self) -> Vec<String> {
-        let files = self.patterns.iter();
+        let is_pairs = |path: &PathBuf| Distances::of(path).is_some();
+        let (pairs, patterns) = std::mem::take(&mut self.patterns)
+            .into_iter()
+            .partition(is_pairs);
+        self.patterns = patterns;
+        self.pairs.extend::<Vec<PathBuf>>(pairs);
+        let files = self.patterns.iter().chain(&self.pairs);
         let told =
             Told::by_all(files.map(|path| look(path).map(|own| own.told).unwrap_or_default()));
         let mut taken = Vec::new();
         if let (None, Some(value)) = (self.wavelength, told.wavelength) {
             self.wavelength = Some(value);
             taken.push(format!("the wavelength, {value} Å, is from the data file"));
+        }
+        if let (None, Some(value)) = (self.qmax, told.qmax) {
+            self.qmax = Some(value);
+            taken.push(format!("Qmax, {value} Å⁻¹, is from the data file"));
         }
         let own = &mut self.instrument;
         if let (None, Some(value)) = (own.radiation, told.radiation) {
@@ -356,12 +404,27 @@ impl New {
     /// A model without data.
     #[must_use]
     pub fn is_bare(&self) -> bool {
-        self.patterns.is_empty() && !self.structures.is_empty()
+        self.patterns.is_empty() && self.pairs.is_empty() && !self.structures.is_empty()
+    }
+
+    /// Whether there are data and all of them are G(r), which knows no wavelength and no instrument
+    /// but its radiation.
+    #[must_use]
+    pub fn is_pairs(&self) -> bool {
+        self.patterns.is_empty() && !self.pairs.is_empty()
     }
 
     /// What has to be known first.
     #[must_use]
     pub fn needed(&self) -> Vec<&'static str> {
+        if self.is_pairs() {
+            let missing = [
+                (self.structures.is_empty(), "a structure"),
+                (self.instrument.radiation.is_none(), "radiation"),
+            ];
+            let missing = missing.into_iter().filter(|(missing, _)| *missing);
+            return missing.map(|(_, what)| what).collect();
+        }
         let none = self.patterns.is_empty() && self.structures.is_empty();
         let missing = self.instrument.missing().into_iter();
         let missing = missing.filter(|m| !(self.is_bare() && m.what == "sampling"));
@@ -449,22 +512,41 @@ impl New {
                 "specimen": specimen,
             }));
         }
+        for path in &self.pairs {
+            let data = Loaded::read(path, None);
+            let data = data.map_err(|error| format!("{}: {error}", path.display()))?;
+            let bare = data.pattern.sigma.is_none();
+            patterns.push(json!({
+                "data": {
+                    "file": path,
+                    "min": self.distances[0],
+                    "max": self.distances[1],
+                    "weighting": bare.then_some(Weighting::Unit),
+                    "pair_distribution": { "qmax": self.qmax },
+                },
+                "instrument": { "radiation": instrument.radiation },
+            }));
+        }
         let mut input = match &mut patterns[..] {
             [] => json!({ "instrument": read, "specimen": specimen }),
             [alone] => alone.take(),
             several => {
-                for (path, pattern) in self.patterns.iter().zip(several) {
+                for (path, pattern) in self.patterns.iter().chain(&self.pairs).zip(several) {
                     pattern["name"] = json!(named(&stem(path), &mut taken));
                 }
                 json!({ "pattern": patterns })
             }
         };
         input["phase"] = json!(phases);
-        input["parameters"] = json!({ "*/background/*": { "refine": true } });
+        input["parameters"] = json!({});
+        let is_pairs = self.is_pairs();
+        if !is_pairs {
+            input["parameters"]["*/background/*"] = json!({ "refine": true });
+        }
         if !self.structures.is_empty() {
             input["parameters"]["*/scale"] = json!({ "refine": true });
         }
-        for (name, value) in instrument.starts() {
+        for (name, value) in instrument.starts().filter(|_| !is_pairs) {
             input["parameters"][format!("*/{name}")] = json!(value);
         }
         Ok(input)
@@ -473,6 +555,12 @@ impl New {
     /// What a person has to know about the refinement that this made.
     #[must_use]
     pub fn notes(&self) -> Vec<String> {
+        let cut = (!self.pairs.is_empty() && self.qmax.is_none()).then(|| {
+            "Qmax is not known: G(r) is calculated without the ripples of a cut-off".to_owned()
+        });
+        if self.is_pairs() {
+            return cut.into_iter().collect();
+        }
         let missing = self.instrument.missing().into_iter();
         let mut notes: Vec<String> = missing
             .filter_map(|m| {
@@ -480,6 +568,7 @@ impl New {
                 Some(format!("the {} is not known: {without}", m.what))
             })
             .collect();
+        notes.extend(cut);
         if self.is_bare() {
             notes.push(
                 "there are no data: the model can be changed and data simulated, but nothing \

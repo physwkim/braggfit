@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Amount, Capillary, Control, Line, Listed, Listing, Params, Phase, Radiation, Sampling, Setup,
-    State, calculate, initial_parameters, lebail, rietveld,
+    State, calculate, initial_parameters, lebail, not_in_lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -102,6 +102,13 @@ fn refining_the_absorption_is_cautioned_and_refused_without_a_structure() {
     assert!(
         error.starts_with("pattern/muR is not a Le Bail parameter: it changes only"),
         "{error}"
+    );
+    assert!(not_in_lebail(&setup, &params).unwrap().is_empty());
+    setup.phases[0].lebail = true;
+    let refused = not_in_lebail(&setup, &params).unwrap();
+    assert_eq!(
+        refused.into_iter().collect::<Vec<_>>(),
+        [("pattern/muR".into(), error)]
     );
 }
 

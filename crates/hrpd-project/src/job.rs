@@ -3,14 +3,17 @@
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
-use hrpd_engine::{Calculation, Control, EngineError, Outcome, Params, Status, Step, Watched};
+use hrpd_engine::{
+    Calculation, Control, EngineError, Outcome, Params, State, Status, Step, Watched,
+};
 use hrpd_search::Run;
 
 use crate::azint::{self, Item};
-use crate::bragg::as_fitted;
+use crate::bragg::{as_fitted, held};
 use crate::compare::{Compare, Compared, Trial};
 use crate::guard::guarded;
 use crate::index::{self, Index, Stage};
+use crate::notes::not_refined;
 use crate::search::{Found, Search};
 use crate::sequence::{FileResult, Opened, Sequence};
 use crate::waves::{self, Waves};
@@ -334,11 +337,23 @@ impl Job {
     }
 
     fn fit(&self, method: Method, snapshot: &Snapshot) -> Result<Outcome, EngineError> {
-        let (experiment, params): (_, &Params) = (&*snapshot.experiment, &snapshot.params);
-        match method {
-            Method::Rietveld => hrpd_engine::rietveld(experiment, params, &self.control),
-            Method::LeBail => hrpd_engine::lebail(experiment, params, &self.control),
+        let experiment = &*snapshot.experiment;
+        let held = held(snapshot, method)?;
+        let mut params = snapshot.params.clone();
+        for (_, param) in params.iter_mut().filter(|(name, _)| held.contains(name)) {
+            param.state = State::Fixed;
         }
+        let mut outcome = match method {
+            Method::Rietveld => hrpd_engine::rietveld(experiment, &params, &self.control),
+            Method::LeBail => hrpd_engine::lebail(experiment, &params, &self.control),
+        }?;
+        for (name, param) in &mut outcome.params {
+            if held.contains(name) {
+                param.state.clone_from(&snapshot.params[name].state);
+            }
+        }
+        outcome.warnings.extend(not_refined(&held));
+        Ok(outcome)
     }
 
     fn begin(&self, file: usize, start: &Snapshot) {

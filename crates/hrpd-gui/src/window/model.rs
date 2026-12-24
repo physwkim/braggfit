@@ -118,16 +118,24 @@ const PULSES: [(PulseShape, &str); 3] = [
 const MOMENTS: &str = "A phase with waves has its moments among them, under Modulated structures; for a magnetic structure \
                        remove the modulation first";
 
+/// A field that the file cannot be read without, and what is typed in it.
+const ANGLE: (&str, &str) = ("angle", "2θ in degrees");
+const DIF_C: (&str, &str) = ("difC", "µs/Å");
+
+fn needed(text: &str, (label, what): (&str, &str)) -> Result<f64, String> {
+    match text.trim() {
+        "" => Err(format!("type the {label} first: {what}")),
+        own => cells::parse_value(own).map_err(|_| format!("{label}: “{own}” is not a number")),
+    }
+}
+
 impl BankForm {
     fn read(&self) -> Result<TimeOfFlight, String> {
-        let number = |text: &str, what: &str| {
-            cells::parse_value(text.trim()).map_err(|_| format!("{what}: “{text}” is not a number"))
-        };
-        let angle = number(&self.two_theta, "angle")?;
-        let dif_c = number(&self.dif_c, "difC")?;
+        let angle = needed(&self.two_theta, ANGLE)?;
+        let dif_c = needed(&self.dif_c, DIF_C)?;
         let bins = match self.bins.trim() {
             "" => None,
-            text => Some(number(text, "bin width Δt/t")?),
+            text => Some(needed(text, ("bin width Δt/t", ""))?),
         };
         Ok(TimeOfFlight {
             relative_bins: bins,
@@ -137,10 +145,10 @@ impl BankForm {
 
     /// The bank once its file is to be chosen.
     fn show(&mut self, ui: &mut Ui, desk: &Desk<'_>) -> Option<Result<TimeOfFlight, String>> {
-        for (label, text, hint) in [
-            ("angle", &mut self.two_theta, "2θ in degrees"),
-            ("difC", &mut self.dif_c, "µs/Å"),
-            ("bin width Δt/t", &mut self.bins, "none: single points"),
+        for ((label, hint), text) in [
+            (ANGLE, &mut self.two_theta),
+            (DIF_C, &mut self.dif_c),
+            (("bin width Δt/t", "none: single points"), &mut self.bins),
         ] {
             ui.horizontal(|ui| {
                 super::desk::caption(ui, desk.colors, label);
@@ -179,8 +187,9 @@ fn energies(
     angle: &mut String,
 ) -> Option<Result<EnergyDispersive, String>> {
     ui.horizontal(|ui| {
-        super::desk::caption(ui, desk.colors, "angle");
-        let edit = egui::TextEdit::singleline(angle).hint_text("2θ in degrees");
+        let (label, hint) = ANGLE;
+        super::desk::caption(ui, desk.colors, label);
+        let edit = egui::TextEdit::singleline(angle).hint_text(hint);
         let response = ui.add(edit.desired_width(150.0));
         name(ui.ctx(), response.id, "angle of the detector");
     });
@@ -191,9 +200,7 @@ fn energies(
     ui.horizontal(|ui| {
         super::desk::caption(ui, desk.colors, "");
         if ui.button("Choose the energies…").clicked() {
-            let angle = cells::parse_value(angle.trim())
-                .map_err(|_| format!("angle: “{angle}” is not a number"));
-            chosen = Some(angle.map(EnergyDispersive::new));
+            chosen = Some(needed(angle, ANGLE).map(EnergyDispersive::new));
         }
     });
     chosen
@@ -1021,6 +1028,14 @@ impl Model {
             Some(_) => "that of the pattern",
             None => "default",
         };
+        let snapshot = Arc::clone(&desk.view.snapshot);
+        let mut measured = vec![false; examples.len()];
+        for (example, measured) in examples.iter_mut().zip(&mut measured) {
+            if let Some(own) = model::with_present_instrument(example, &snapshot, member) {
+                (*example, *measured) = (own, true);
+            }
+        }
+        let folded = |shape: &Value| shape["instrument"].is_object();
         let words = examples.iter().map(model::shape_name);
         let words: Vec<String> = std::iter::once(absent.to_owned()).chain(words).collect();
         let now = match own {
@@ -1028,12 +1043,31 @@ impl Model {
             None => absent.to_owned(),
         };
         desk.choice(ui, &key, "shape", &now, &words, |index| {
-            set(match index {
-                0 => Value::Null,
-                _ => examples[index - 1].clone(),
-            })
+            if index == 0 {
+                return set(Value::Null);
+            }
+            let next = &examples[index - 1];
+            let mut commands = set(next.clone())?;
+            if phase.is_none() && measured[index - 1] {
+                commands.extend(model::narrow_sample(&snapshot, member));
+            }
+            Ok(commands)
         });
         if own.is_some() {
+            if folded(&shape) {
+                let words = match (phase, json!(member.setup.shape)["instrument"].is_object()) {
+                    (Some(_), false) => {
+                        "The instrument below is folded in for this phase alone, and the parameters \
+                         U to Y of the pattern count as its sample. Give the pattern the same \
+                         instrument if other phases are in it"
+                    }
+                    _ => {
+                        "The instrument below stays as it is. The parameters U to Y of the pattern \
+                         are the widths of the sample alone"
+                    }
+                };
+                ui.label(colored(words, desk.colors.muted));
+            }
             desk.form(ui, &key, &shape, &[], set);
             desk.json(ui, &key, &shape, set);
         }
@@ -1565,6 +1599,18 @@ fn list(
             });
         }
         desk.form(ui, &key, spec, phases, changed);
+        if let Some(peaks) = spec["peaks"].as_array().filter(|peaks| peaks.len() > 1) {
+            ui.horizontal_wrapped(|ui| {
+                for peak in 0..peaks.len() {
+                    if ui.button(format!("Remove peak {}", peak + 1)).clicked()
+                        && let Ok(commands) =
+                            changed(json!({ "peaks": model::without(peaks, peak) }))
+                    {
+                        desk.change(commands);
+                    }
+                }
+            });
+        }
         // What a file holds is not shown, so it cannot be typed either.
         if !matches!(&*kind, "resolution file" | "measured" | "intensities") {
             desk.json(ui, &key, spec, changed);

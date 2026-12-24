@@ -3837,6 +3837,13 @@ fn a_pattern_becomes_g_of_r() {
         });
         client.call("load_data", asked)
     };
+    let plain = || {
+        let revision = shared.snapshot().revision;
+        let asked = json!({ "base_revision": revision, "path": "made.gr", "max": 9 });
+        client.call("load_data", asked)
+    };
+    let refused = plain().unwrap_err();
+    assert!(refused.contains("the file is a G(r)"), "{refused}");
     let refused = load(json!({ "qmax": "far" })).unwrap_err();
     assert!(
         refused.contains("qmax") || refused.contains("far"),
@@ -3845,6 +3852,7 @@ fn a_pattern_becomes_g_of_r() {
     load(json!({ "qmax": 20.0, "spheres": [{ "phase": 0, "diameter": 40.0 }] })).unwrap();
     let now = client.call("list_models", json!({})).unwrap()["in_use"][0].clone();
     assert_eq!(now["r_angstrom"], json!([1.0, 9.0]));
+    plain().unwrap();
     for name in ["two_theta", "lines", "shape", "axial", "polarization"] {
         assert_eq!(now.get(name), None, "{name}");
     }
@@ -4374,6 +4382,13 @@ fn a_new_project_is_what_an_input_of_the_same_content_is() {
     let made = client.call("list_snapshots", json!({})).unwrap();
     assert_eq!(refined(&json!({ "revision": made["current"] })), by_input);
 
+    // What only the intensities determine is ticked by now, and a Le Bail fit goes all the same.
+    let base = client.call("list_snapshots", json!({})).unwrap()["current"].clone();
+    let asked = json!({ "base_revision": base, "method": "le_bail" });
+    let job = client.call("refine", asked).unwrap()["job"].clone();
+    let status = client.until(job.as_u64().unwrap(), |status| status["state"] != "running");
+    assert_eq!(status["state"], "converged", "{status}");
+
     // No file holds it, so it is not given up in silence either.
     let base = client.call("list_snapshots", json!({})).unwrap()["current"].clone();
     let mut again = json!({
@@ -4392,6 +4407,59 @@ fn a_new_project_is_what_an_input_of_the_same_content_is() {
     again["discard_unsaved"] = json!(false);
     let refused = client.raw("new_project", again).unwrap_err();
     assert!(refused.contains("no file holds"), "{refused}");
+}
+
+#[test]
+fn a_new_project_takes_g_of_r_alone_or_beside_angles() {
+    let place = example("new-pairs");
+    let folder = place.root.join("project");
+    let settings = "[DEFAULT]\nmode = xray\nqmax = 21.5\n#### start data\n";
+    std::fs::write(folder.join("made.gr"), settings.to_owned() + &distances()).unwrap();
+    let client = place.client();
+    let refused = client.raw("new_project", json!({ "patterns": ["made.gr"] }));
+    let refused = refused.unwrap_err();
+    assert!(refused.contains("missing: a structure"), "{refused}");
+
+    let mut asked = json!({
+        "patterns": ["made.gr"],
+        "structures": [{ "path": "search.cif", "name": "sulfate" }],
+    });
+    let made = client.call("new_project", asked.clone()).unwrap();
+    let notes = made["notes"].to_string();
+    assert!(
+        notes.contains("Qmax, 21.5") && notes.contains("X-rays"),
+        "{notes}"
+    );
+    let models = client.call("list_models", json!({})).unwrap();
+    let pairs = &models["in_use"][0]["corrections"][0];
+    assert_eq!(pairs["pair_distribution"]["qmax"], json!(21.5), "{models}");
+    let job = client
+        .call("refine", json!({ "base_revision": made["revision"] }))
+        .unwrap()["job"]
+        .clone();
+    client.until(job.as_u64().unwrap(), |status| status["state"] != "running");
+    let result = client.call("get_result", json!({})).unwrap();
+    assert!(
+        result["patterns"][0]["factors"]["rwp_percent"].is_number(),
+        "{result}"
+    );
+
+    asked["patterns"] = json!(["made.gr", "search.xy"]);
+    asked["weighting"] = json!("sqrt");
+    asked["wavelength"] = json!(1.5);
+    asked["qmax"] = json!(20.0);
+    asked["distances"] = json!([2.0, 9.0]);
+    asked["instrument"] = json!({ "radiation": "xray", "polarization": 0.9, "sampling": "point" });
+    asked["base_revision"] = client.call("list_snapshots", json!({})).unwrap()["current"].clone();
+    asked["discard_unsaved"] = json!(true);
+    client.call("new_project", asked).unwrap();
+    let models = client.call("list_models", json!({})).unwrap();
+    let axes = [0, 1].map(|index| {
+        let own = &models["in_use"][index];
+        [!own["two_theta"].is_null(), !own["r_angstrom"].is_null()]
+    });
+    assert_eq!(axes, [[true, false], [false, true]], "{models}");
+    assert_eq!(models["in_use"][1]["r_angstrom"], json!([2.0, 9.0]));
 }
 
 #[test]

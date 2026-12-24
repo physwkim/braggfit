@@ -68,7 +68,8 @@ use crate::{Created, Opened, Server, Source, create, read_pcr};
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NewProject {
-    /// Files of 2theta, intensity and optional sigma, or of an area detector (NXazint1d, HDF5).
+    /// Files of 2theta, intensity and optional sigma, or of an area detector (NXazint1d, HDF5), or
+    /// G(r) (.gr), which needs a structure and of the instrument only its radiation.
     /// Several are refined together; a series of measurements that are fitted one by one is for
     /// run_sequence. Without any there is only the model: export of `simulated` with steps writes
     /// data of it, and nothing can be refined or saved as a project.
@@ -102,6 +103,11 @@ struct NewProject {
     weighting: Option<NewWeighting>,
     /// Absorption coefficient (1/cm) of the packed powder; without it absorption is not corrected.
     mu_per_cm: Option<f64>,
+    /// 1/Angstrom, where the measurement of a G(r) was cut off, unless its file says it.
+    qmax: Option<f64>,
+    /// The first and the last distance (Angstrom) that is taken of a G(r). The time that it takes
+    /// grows with the cube of the last: beyond some 50 it is long.
+    distances: Option<[f64; 2]>,
     /// The current revision; needed when a project is open, which this replaces.
     base_revision: Option<u64>,
     /// Gives up the changes of the open project that are not saved. Never without being asked to.
@@ -1139,7 +1145,8 @@ enum WeightingName {
 enum MethodName {
     #[default]
     Rietveld,
-    /// The intensities are fitted without a structure.
+    /// The intensities are fitted without a structure. Scales, atoms and what else they alone
+    /// determine are held in this fit and stay refined for the next one.
     LeBail,
 }
 
@@ -1549,9 +1556,7 @@ fn with_units<T: Serialize>(value: &T) -> Answer {
 
 /// A table of magnetic form factors.
 fn table(server: &Server, path: &str) -> Result<String, String> {
-    let path = server.folders.input(Path::new(path));
-    let text = std::fs::read_to_string(&path);
-    text.map_err(|error| format!("{}: {error}", path.display()))
+    hrpd_project::magnetic::ion_table(&server.folders.input(Path::new(path)))
 }
 
 fn caller(base: u64) -> Caller {
@@ -2240,6 +2245,7 @@ impl Server {
             });
             let mut new = New {
                 patterns: asked.patterns.iter().map(|p| folders.input(p)).collect(),
+                pairs: Vec::new(),
                 frame: asked.frame,
                 structures: structures.collect(),
                 instrument: given.instrument.clone(),
@@ -2247,6 +2253,8 @@ impl Server {
                 second: (asked.second_line).map(|[wavelength, ratio]| Second { wavelength, ratio }),
                 weighting: asked.weighting.map(Weighting::from),
                 mu_per_cm: asked.mu_per_cm,
+                qmax: asked.qmax,
+                distances: asked.distances.map_or([None; 2], |own| own.map(Some)),
             };
             let mut notes = new.fill();
             notes.extend(new.propose(&given));
@@ -3637,7 +3645,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Put a phase, in every pattern, on other axes of the same lattice: a conventional, primitive, larger or otherwise turned cell with, if wanted, another origin. Atoms, displacements, moments, waves, symmetry, special positions, restraints, preferred orientation, ties, limits and what is free go along, and the calculated pattern has to stay as it was, or nothing changes. No symmetry is added: set_model does that. The notes tell what could not be kept, such as limits of a value that now belongs to several. A phase that holds something with no form on the new axes is refused by name. One step of the history."
+        description = "Put a phase, in every pattern, on other axes of the same lattice: a conventional, primitive, larger or otherwise turned cell with, if wanted, another origin. Atoms, displacements, moments, waves, rigid bodies, symmetry, special positions, restraints, preferred orientation, strain and size by direction, ties, limits and what is free go along, layer faults only while c stays the stacking axis, and the calculated pattern has to stay as it was, or nothing changes. No symmetry is added: set_model does that. The notes tell what could not be kept, such as limits of a value that now belongs to several. A phase that holds something with no form on the new axes is refused by name. One step of the history."
     )]
     async fn change_axes(
         &self,

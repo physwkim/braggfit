@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     BackgroundSpec, BeamAbsorption, Body, Experiment, ExtinctionModel, Folded, Internal, Line,
-    Link, PeakShape, Phase, SizeShape, SpecimenShape, State, Symmetric, TermSpec,
+    Link, Params, PeakShape, Phase, SizeShape, SpecimenShape, State, Symmetric, TermSpec,
 };
 
 use crate::Snapshot;
@@ -436,14 +436,25 @@ fn each(experiment: &mut Experiment, see: &mut dyn FnMut(&str, &mut f64, Unit)) 
     }
 }
 
-/// Writes the parameters into the model.
+/// Gives tied parameters the values of their formulas, and writes all into the model.
 pub(crate) fn settle(next: &mut Snapshot) {
-    if next.experiment.patterns.is_empty() {
-        return;
-    }
-    let Ok(now) = hrpd_engine::resolve(&*next.experiment, &next.params) else {
+    let Some(now) = write(next) else {
         return;
     };
+    for (name, param) in &mut next.params {
+        if let (State::Tied(_), Some(now)) = (&param.state, now.get(name)) {
+            param.value = now.value;
+        }
+    }
+}
+
+/// Writes the parameters into the model, and leaves them as they are: a file is read as it was
+/// saved. What comes back are their values with the formulas calculated.
+pub(crate) fn write(next: &mut Snapshot) -> Option<Params> {
+    if next.experiment.patterns.is_empty() {
+        return None;
+    }
+    let now = hrpd_engine::resolve(&*next.experiment, &next.params).ok()?;
     let mut settled = (*next.experiment).clone();
     let mut changed = false;
     each(&mut settled, &mut |name, number, unit| {
@@ -476,6 +487,7 @@ pub(crate) fn settle(next: &mut Snapshot) {
     if changed {
         next.experiment = Arc::new(settled);
     }
+    Some(now)
 }
 
 /// The model of `of` as it would be with the values that `other` has.

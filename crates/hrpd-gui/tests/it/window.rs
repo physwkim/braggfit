@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use eframe::App as _;
 use egui::pos2;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use hrpd_engine::{BackgroundSpec, Sides};
 use hrpd_gui::session::{Action, Session, Subject};
 use hrpd_mcp::stack::Look;
 use hrpd_project::background;
@@ -19,6 +20,7 @@ use serde_json::json;
 use crate::common::{
     Client, anonymous, by_command_line, filled, folder, input, project, save, setup, until,
 };
+use crate::reach::{changes, chooses, enters};
 use crate::screen::{SIZES, Screen, card};
 
 fn open(input: &Path) -> Screen {
@@ -1120,6 +1122,8 @@ fn a_pcr_file_is_imported_with_its_notes() {
     screen.click("Import");
     screen.click("FullProf PCR…");
     screen.until("form", |s| s.sees("Import a FullProf PCR file"));
+    let place = folder.display().to_string();
+    assert!(screen.sees("model.pcr") && !screen.sees(&place));
     screen.pick(&folder.join("some.dat"));
     screen.click("Choose data…");
     screen.until("data", |s| s.sees("some.dat"));
@@ -1963,10 +1967,20 @@ fn a_representation_becomes_the_moments_of_a_phase() {
         takes(&mut screen, |s| s.enter(&ion, "Mn3+: table 0 1, 1 0.2"));
         screen.settle();
         assert!(screen.sees("table of 2 values") && !screen.sees("no form factor given"));
+        let wrong = path.with_file_name("wrong.cif");
+        std::fs::write(&wrong, "data_g\n_cell_length_a 7\n").unwrap();
+        screen.pick(&wrong);
+        screen.reach("Choose table… g");
+        screen.click("Choose table… g");
+        screen.until("a refusal", |s| {
+            s.sees("wrong.cif: this is no table of magnetic form factors")
+        });
+        assert!(screen.sees("no table chosen"));
         screen.pick(&ions);
         screen.reach("Choose table… g");
         screen.click("Choose table… g");
         screen.until("table", |s| s.sees("made_up_ions.txt"));
+        assert!(!screen.sees("this is no table"));
         screen.reach(&ion);
         takes(&mut screen, |s| s.enter(&ion, "MX2, 0.1"));
         screen.settle();
@@ -2342,4 +2356,157 @@ fn two_files_are_put_together_as_new_data() {
     };
     let made = asked.run().unwrap();
     assert_eq!(std::fs::read_to_string(&new).unwrap(), made.text());
+}
+
+#[test]
+fn a_broad_peak_is_marked_in_the_curves_and_edited_in_the_model() {
+    let folder = folder("broad-peak");
+    let path = input(&folder);
+    let data = folder.join("data.xye");
+    let lines = std::fs::read_to_string(&data).unwrap();
+    let raised = lines.lines().map(|line| {
+        let mut numbers = line.split(' ').map(|number| number.parse::<f64>().unwrap());
+        let [x, y, _] = std::array::from_fn(|_| numbers.next().unwrap());
+        let y = y + 3e7 * (-((x - 35.0) / 6.0).powi(2)).exp();
+        format!("{x} {y} {}\n", y.sqrt())
+    });
+    let raised: String = raised.collect();
+    std::fs::write(&data, raised).unwrap();
+    let mut screen = open(&path);
+    let peaks = |s: &Screen| {
+        let snapshot = &s.session().view().snapshot;
+        let parts = &snapshot.experiment.patterns[0].setup.background_parts;
+        parts.iter().find_map(|part| match part.spec() {
+            Some(BackgroundSpec::Peaks(peaks)) => Some(peaks.clone()),
+            _ => None,
+        })
+    };
+    screen.click_button("broad peak");
+    assert!(screen.sees("Drag from one foot of the broad peak to the other"));
+    let area = screen.harness.state().plot.areas[0];
+    let at = |share: f32| pos2(area.left() + share * area.width(), area.center().y);
+    drag(&mut screen, [at(0.05), at(0.15)], |_| ());
+    screen.until("a refusal", |s| s.sees("do not rise"));
+    drag(&mut screen, [at(0.2), at(0.7)], |s| {
+        s.picture("broad-peak-marking")
+    });
+    screen.until("a peak", |s| peaks(s).is_some());
+    screen.settle();
+    let found = peaks(&screen).unwrap()[0];
+    assert!(
+        (found.position - 35.0).abs() < 2.5 && found.area > 1e8,
+        "{found:?}"
+    );
+    screen.click_button("broad peak");
+    screen.click("3 Scale, bkg");
+    enters(
+        &mut screen,
+        "fwhm 1 pattern: background 1/peaks/0/fwhm",
+        "8 12",
+    );
+    enters(
+        &mut screen,
+        "position 1 pattern: background 1/peaks/0/position",
+        "36",
+    );
+    changes(&mut screen, "a second peak", |s| {
+        s.click_button("broad peak");
+        drag(s, [at(0.25), at(0.6)], |_| ());
+    });
+    assert_eq!(peaks(&screen).unwrap().len(), 2);
+    screen.reach("Remove peak 2");
+    screen.picture("broad-peak");
+    let first = peaks(&screen).unwrap()[0];
+    assert_eq!(
+        (first.position, first.fwhm),
+        (36.0, Sides::Each([8.0, 12.0]))
+    );
+    changes(&mut screen, "one peak", |s| s.click("Remove peak 2"));
+    assert_eq!(peaks(&screen).unwrap(), [first]);
+    let params = &screen.session().view().snapshot.params;
+    assert_eq!(params["pattern/background/fwhm_right1"].value, 12.0);
+}
+
+#[test]
+fn a_tied_value_is_that_of_its_formula_at_once() {
+    let folder = folder("tied");
+    let path = folder.join("two.json");
+    save(&project(600), &path);
+    let mut screen = open(&path);
+    screen.click("All parameters");
+    screen.enter("filter", "background/1");
+    enters(
+        &mut screen,
+        "pattern/background/1 limits",
+        "= 2 * {g/scale} from 0 to 10",
+    );
+    screen.enter("filter", "");
+    enters(&mut screen, "g/scale value", "3");
+    let params = &screen.session().view().snapshot.params;
+    assert_eq!(params["pattern/background/1"].value, 6.0);
+}
+
+#[test]
+fn the_refined_widths_become_the_instrument_under_the_sample() {
+    let folder = folder("folded");
+    let path = folder.join("standard.json");
+    let standard = project(600);
+    let widths = [
+        ("U", 0.004),
+        ("V", -0.002),
+        ("W", 0.003),
+        ("X", 0.02),
+        ("Y", 0.03),
+    ];
+    for (name, value) in widths {
+        let name = format!("pattern/{name}");
+        standard.execute(Command::Set { name, value }).unwrap();
+    }
+    save(&standard, &path);
+    let mut screen = open(&path);
+    let shape = |s: &Screen| {
+        json!(
+            s.session().view().snapshot.experiment.patterns[0]
+                .setup
+                .shape
+        )
+    };
+    let width = |s: &Screen, name: &str| {
+        s.session().view().snapshot.params[&format!("pattern/{name}")].value
+    };
+    screen.click("6 Widths");
+    let folded = "split pseudo voigt, with an instrument";
+    chooses(&mut screen, "shape pattern: shape", folded);
+    let instrument = json!({ "U": 0.004, "V": -0.002, "W": 0.003, "X": 0.02, "Y": 0.03 });
+    assert_eq!(shape(&screen)["instrument"], instrument);
+    assert_eq!(
+        ["U", "W", "Y"].map(|name| width(&screen, name)),
+        [0.0, 0.003 * 0.01, 0.0]
+    );
+    assert!(screen.sees("widths of the sample alone"));
+    screen.settle();
+    screen.picture("folded");
+    changes(&mut screen, "the standard again", |s| s.click("Undo"));
+    assert_eq!((shape(&screen), width(&screen, "Y")), (json!(null), 0.03));
+}
+
+#[test]
+fn it_says_when_the_curves_are_no_longer_those_of_the_fit() {
+    let mut screen = open(&input(&folder("moved")));
+    let text = "of the last fit: the model was changed since";
+    assert!(!screen.sees(text), "nothing was refined");
+    takes(&mut screen, |s| s.click("refine step 3 Scale, bkg"));
+    takes(&mut screen, |s| s.click("Refine"));
+    screen.settle();
+    assert!(!screen.sees(text));
+    takes(&mut screen, |s| s.click("refine step 5 Cell"));
+    screen.settle();
+    assert!(!screen.sees(text), "a tick leaves the curves");
+    screen.click("4 Zero");
+    takes(&mut screen, |s| s.enter("pattern/zero value", "0.05"));
+    screen.settle();
+    assert!(screen.sees(text));
+    takes(&mut screen, |s| s.click("Undo"));
+    screen.settle();
+    assert!(!screen.sees(text));
 }

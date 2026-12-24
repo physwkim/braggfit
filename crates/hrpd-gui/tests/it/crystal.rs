@@ -43,6 +43,9 @@ fn small_calculations_are_made_beside_the_pattern() {
     screen.tool("Calculator");
     screen.typed("cell of the calculation", "5 5 5 90 90 90");
     screen.typed("group of the calculation", "F m -3 m");
+    screen.settle();
+    screen.click("Calculate");
+    screen.until("what is needed", |s| s.sees("type h k l, or the d"));
     screen.typed("h k l of the calculation", "1 1 1");
     screen.settle();
     screen.click("Calculate");
@@ -66,4 +69,15 @@ fn small_calculations_are_made_beside_the_pattern() {
     screen.click("Calculate");
     screen.until("the group", |s| s.sees("No. 62") && s.sees("4c"));
     screen.picture("symmetry");
+    let wrong = folder("calculator-file").join("data.xye");
+    std::fs::write(&wrong, "10 1 1\n11 1 1\n").unwrap();
+    screen.click("kind of calculation");
+    screen.take("structure factors");
+    screen.pick(&wrong);
+    screen.click("structure of the calculation");
+    screen.take("a CIF…");
+    screen.typed("down to d of the calculation", "1");
+    screen.settle();
+    screen.click("Calculate");
+    screen.until("the file", |s| s.sees("data.xye: PhaseSmith: invalid CIF"));
 }

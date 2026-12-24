@@ -11,6 +11,9 @@ use crate::notation::Notation;
 use crate::session::{Shown, View};
 use crate::{summary, table, words};
 
+/// Between the text of a column and its scroll bar, which lies over the column.
+const BESIDE: f32 = 14.0;
+
 /// What speaks against the last refinement, then what it gave. Returns what is to be shown of it.
 pub fn show(
     ui: &mut Ui,
@@ -48,7 +51,10 @@ pub fn show(
         ];
         for (index, (ui, part)) in columns.iter_mut().zip(parts).enumerate() {
             let scroll = ScrollArea::vertical().id_salt(("result", index));
-            scroll.auto_shrink(false).show(ui, |ui| part(ui));
+            scroll.auto_shrink(false).show(ui, |ui| {
+                ui.set_max_width(ui.available_width() - BESIDE);
+                part(ui);
+            });
         }
     });
     named.or(region)

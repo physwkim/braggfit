@@ -410,6 +410,8 @@ pub struct Shown {
     pub judged: Option<Result<Arc<Judged>, String>>,
     /// Nothing can be calculated from the structure before the length of an atom is given.
     pub lacks_length: bool,
+    /// The curves are no longer those of the last refinement.
+    pub moved: bool,
 }
 
 /// Where the project is kept and who else may reach it.
@@ -912,6 +914,7 @@ fn calculate(project: &Project, shared: &Shared) {
                     marks: Vec::new(),
                     judged: None,
                     lacks_length: false,
+                    moved: false,
                     snapshot: project.snapshot(),
                     values: project.snapshot(),
                 }))
@@ -977,6 +980,7 @@ fn draw(project: &Project, wanted: Wanted) -> Shown {
         overlay,
         judged: Some(Ok(Arc::new(found.judged))),
         lacks_length: false,
+        moved: false,
     };
     if wanted.source == Source::Fit
         && let Some(Ok(found)) = found
@@ -993,6 +997,7 @@ fn draw(project: &Project, wanted: Wanted) -> Shown {
                 marks: Vec::new(),
                 judged: None,
                 lacks_length: false,
+                moved: false,
                 snapshot: project.snapshot(),
                 values: project.snapshot(),
             },
@@ -1003,9 +1008,17 @@ fn draw(project: &Project, wanted: Wanted) -> Shown {
         Source::Current | Source::Fit | Source::File { .. } => None,
     };
     let snapshot = view::shown(project, revision).unwrap_or_else(|_| project.snapshot());
+    let curves = view::curves(project, &snapshot);
+    let moved = match (&found, &curves) {
+        (Some(Ok(found)), Ok(now)) => {
+            found.judged.revision.is_some() && revision.is_none() && differ(&found.curves, now)
+        }
+        _ => false,
+    };
     Shown {
         wanted,
-        curves: view::curves(project, &snapshot),
+        moved,
+        curves,
         overlay,
         lacks_length: lacks_length(&snapshot.experiment),
         marks: marks(&snapshot, &snapshot.params),
@@ -1013,6 +1026,25 @@ fn draw(project: &Project, wanted: Wanted) -> Shown {
         values: Arc::clone(&snapshot),
         snapshot,
     }
+}
+
+/// Whether a model or its data gives other curves, beyond what rounding does.
+fn differ(before: &[view::Curves], now: &[view::Curves]) -> bool {
+    let far = |a: &[f64], b: &[f64]| {
+        let largest = a.iter().fold(0.0_f64, |most, value| most.max(value.abs()));
+        a.len() != b.len() || (a.iter().zip(b)).any(|(a, b)| (a - b).abs() > 1.0e-9 * largest)
+    };
+    let weights = |own: &view::Curves| own.weighted_by.clone().or_else(|| own.sigma.clone());
+    before.len() != now.len()
+        || before.iter().zip(now).any(|(a, b)| {
+            far(&a.two_theta, &b.two_theta)
+                || far(&a.observed, &b.observed)
+                || far(&a.calculated, &b.calculated)
+                || far(
+                    &weights(a).unwrap_or_default(),
+                    &weights(b).unwrap_or_default(),
+                )
+        })
 }
 
 fn marks(snapshot: &Snapshot, params: &Params) -> Vec<(String, Result<Rows, String>)> {
@@ -1339,6 +1371,7 @@ impl Worker {
         let mut files = new
             .patterns
             .iter()
+            .chain(&new.pairs)
             .chain(new.structures.iter().map(|one| &one.path));
         let beside = files
             .next()

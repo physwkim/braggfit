@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
-use hrpd_engine::{PairDistribution, Sphere};
+use egui::{Key, Modifiers};
+use hrpd_engine::{PairDistribution, Radiation, Sphere};
 
-use crate::common::{folder, project, save};
+use crate::common::{folder, input, project, save};
 use crate::screen::{SIZES, Screen};
 
 /// Nothing on the screen speaks of what only reflections have.
@@ -88,4 +89,53 @@ fn g_of_r_is_loaded_and_refined() {
         of_distances(&screen);
         screen.picture("pairs-result");
     }
+}
+
+#[test]
+fn a_new_refinement_starts_from_g_of_r() {
+    let folder = folder("pairs-new-files");
+    input(&folder);
+    let points = (0..500).map(|i| {
+        let r = 1.5 + 0.02 * f64::from(i);
+        format!("{r:.2} {:.5}\n", (3.0 * r).sin() * (-0.1 * r).exp())
+    });
+    let points: String = points.collect();
+    let settings = "[DEFAULT]\nmode = neutron\nqmax = 21.5\n#### start data\n";
+    std::fs::write(folder.join("told.gr"), format!("{settings}{points}")).unwrap();
+    std::fs::write(folder.join("made.gr"), points).unwrap();
+    let mut screen = Screen::new("pairs-new", None);
+    let keys = &mut screen.harness;
+    keys.key_press_modifiers(Modifiers::COMMAND, Key::N);
+    screen.until("form", |s| s.sees("New refinement"));
+    screen.pick(&folder.join("made.gr"));
+    screen.click("Choose data files…");
+    screen.until("data", |s| {
+        s.sees("G(r), 500 points, 1.50–11.48 Å, without σ")
+    });
+    assert!(screen.sees("Missing: a structure, radiation"));
+    for gone in ["Wavelength (Å)", "One point is", "Weights"] {
+        assert!(!screen.sees(gone), "{gone}");
+    }
+    screen.click("Remove made.gr");
+    screen.settle();
+    screen.pick(&folder.join("told.gr"));
+    screen.click("Choose data files…");
+    screen.until("what the file says", |s| s.sees("Missing: a structure"));
+    screen.pick(&folder.join("g.cif"));
+    screen.click("Choose CIF files…");
+    screen.until("structure", |s| s.sees("Remove g.cif"));
+    screen.typed("Last distance", "9");
+    screen.settle();
+    screen.picture("pairs-new");
+    screen.click("Create");
+    screen.until("made", |s| {
+        !s.session().view().snapshot.experiment.patterns.is_empty() && !s.sees("New refinement")
+    });
+    let setup = &screen.session().view().snapshot.experiment.patterns[0].setup;
+    assert_eq!(
+        PairDistribution::of(setup).and_then(|own| own.qmax),
+        Some(21.5)
+    );
+    assert_eq!(setup.radiation, Radiation::Neutron);
+    assert_eq!(setup.data.two_theta.last(), Some(&9.0));
 }

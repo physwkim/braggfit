@@ -6,13 +6,13 @@ use egui::{Button, ComboBox, Grid, ScrollArea, Ui};
 use hrpd_engine::Weighting;
 use hrpd_project::create::{
     Beam, Data, Geometry, Instrument, New, Polarization, Resolution, Sampling, Structure, Told,
-    Widths, look,
+    Widths, look, read_structure,
 };
 use hrpd_project::instrument::{Given, Second};
 
 use super::Purpose;
 use super::desk::{colored, name};
-use super::instrument::Source;
+use super::instrument::{Source, briefly, without};
 use crate::cells::{number, parse_optional};
 use crate::files;
 use crate::plot::Colors;
@@ -159,6 +159,9 @@ impl Fields {
     }
 }
 
+/// Å: the pairs of atoms grow with the cube of the distance.
+const LONG: f64 = 50.0;
+
 #[derive(Default)]
 pub struct Form {
     patterns: Vec<(PathBuf, Result<Data, String>)>,
@@ -166,7 +169,7 @@ pub struct Form {
     frame: String,
     /// What the files say of the experiment, which fills only what is empty.
     told: Told,
-    structures: Vec<PathBuf>,
+    structures: Vec<(PathBuf, Result<(), String>)>,
     /// The files of instruments that were kept.
     kept: Vec<PathBuf>,
     fields: Fields,
@@ -178,6 +181,10 @@ pub struct Form {
     /// Wavelength and relative intensity.
     second: Option<[String; 2]>,
     mu: String,
+    /// Of the files of G(r).
+    qmax: String,
+    /// The first and the last distance of them.
+    distances: [String; 2],
     weighting: Option<Weighting>,
     pub reason: Option<String>,
     pub sent: bool,
@@ -235,6 +242,33 @@ impl Form {
             self.wavelength = own;
         }
         self.fields.told(&before, &self.told);
+        let text = |told: &Told| told.qmax.map(|value| value.to_string());
+        if text(&before).is_some_and(|own| own == self.qmax) {
+            self.qmax.clear();
+        }
+        if let (true, Some(own)) = (self.qmax.trim().is_empty(), text(&self.told)) {
+            self.qmax = own;
+        }
+    }
+
+    /// The files that are G(r), or those that are not.
+    fn data(&self, pairs: bool) -> Vec<PathBuf> {
+        let is = |data: &Result<Data, String>| data.as_ref().is_ok_and(|own| own.is_pairs);
+        let files = self.patterns.iter().filter(|(_, data)| is(data) == pairs);
+        files.map(|(path, _)| path.clone()).collect()
+    }
+
+    fn is_pairs(&self) -> bool {
+        !self.patterns.is_empty() && self.data(false).is_empty()
+    }
+
+    fn distances(&self) -> Result<[Option<f64>; 2], String> {
+        let [from, to] = &self.distances;
+        let read = [("First distance", from), ("Last distance", to)].map(|(label, text)| {
+            parse_optional(text).map_err(|reason| format!("{label}: {reason}"))
+        });
+        let [from, to] = read;
+        Ok([from?, to?])
     }
 
     /// The most in one file.
@@ -248,8 +282,10 @@ impl Form {
 
     pub fn add_structures(&mut self, paths: Vec<PathBuf>) {
         for path in paths {
-            if !self.structures.contains(&path) {
-                self.structures.push(path);
+            if self.structures.iter().all(|(own, _)| *own != path) {
+                let read = read_structure("phase", &path).map(drop);
+                self.structures
+                    .push((path, read.map_err(|error| error.to_string())));
             }
         }
     }
@@ -266,7 +302,7 @@ impl Form {
                 instrument,
                 ..Given::default()
             }),
-            Err(reason) => self.reason = Some(reason),
+            Err(reason) => self.reason = Some(briefly(path, &reason)),
         }
     }
 
@@ -315,10 +351,23 @@ impl Form {
         let number = |label: &str, text: &str| {
             parse_optional(text).map_err(|reason| format!("{label}: {reason}"))
         };
-        let structures = self.structures.iter().map(|path| Structure {
+        let structures = self.structures.iter().map(|(path, _)| Structure {
             path: path.clone(),
             name: None,
         });
+        if self.is_pairs() {
+            return Ok(New {
+                pairs: self.data(true),
+                structures: structures.collect(),
+                instrument: Instrument {
+                    radiation: self.fields.radiation,
+                    ..Instrument::default()
+                },
+                qmax: number("Qmax", &self.qmax)?,
+                distances: self.distances()?,
+                ..New::default()
+            });
+        }
         let frame = match self.frames() {
             1 => None,
             _ => Some(
@@ -329,7 +378,8 @@ impl Form {
             ),
         };
         Ok(New {
-            patterns: self.patterns.iter().map(|(path, _)| path.clone()).collect(),
+            patterns: self.data(false),
+            pairs: self.data(true),
             frame,
             structures: structures.collect(),
             instrument: self.fields.read()?,
@@ -346,6 +396,8 @@ impl Form {
             },
             weighting: self.weighting.filter(|_| self.has_no_sigma()),
             mu_per_cm: number("Absorption", &self.mu)?,
+            qmax: number("Qmax", &self.qmax)?,
+            distances: self.distances()?,
         })
     }
 
@@ -354,7 +406,7 @@ impl Form {
             .patterns
             .iter()
             .filter_map(|(_, data)| data.as_ref().ok());
-        read.any(|data| !data.has_sigma)
+        read.any(|data| !data.has_sigma && !data.is_pairs)
     }
 
     pub fn show(
@@ -376,9 +428,16 @@ impl Form {
                     .spacing([10.0, 7.0])
                     .show(ui, |ui| {
                         self.files(ui, colors, &mut wanted);
-                        self.wavelength(ui, colors, last_wavelength);
-                        self.second(ui, colors);
-                        self.instrument(ui, colors, &mut wanted);
+                        if !self.data(true).is_empty() {
+                            self.qmax(ui, colors);
+                        }
+                        if self.is_pairs() {
+                            self.radiation(ui, colors);
+                        } else {
+                            self.wavelength(ui, colors, last_wavelength);
+                            self.second(ui, colors);
+                            self.instrument(ui, colors, &mut wanted);
+                        }
                     });
             });
             ui.separator();
@@ -390,10 +449,11 @@ impl Form {
             if self.weighting.is_none() && self.has_no_sigma() {
                 needed.push("weights");
             }
-            if self.source.as_ref().is_some_and(Source::waits) {
+            let source = self.source.as_ref().filter(|_| !self.is_pairs());
+            if source.is_some_and(Source::waits) {
                 needed.push("Res");
             }
-            let unread = self.source.as_ref().and_then(|own| own.reason.clone());
+            let unread = source.and_then(|own| own.reason.clone());
             let is_read = unread.is_none();
             let trouble = match &new {
                 Err(reason) => Some(reason.clone()),
@@ -421,13 +481,17 @@ impl Form {
                     wanted = Some(Wanted::Close);
                 }
                 ui.label(colored(
-                    "Starts with only the scale and the background refined",
+                    if self.is_pairs() {
+                        "Starts with only the scale refined"
+                    } else {
+                        "Starts with only the scale and the background refined"
+                    },
                     colors.muted,
                 ));
             });
         });
         match wanted {
-            None if modal.should_close() => Some(Wanted::Close),
+            None if super::left(&modal) => Some(Wanted::Close),
             wanted => wanted,
         }
     }
@@ -451,8 +515,13 @@ impl Form {
                             } else {
                                 "without σ"
                             };
+                            let (what, unit) = if data.is_pairs {
+                                ("G(r), ", " Å")
+                            } else {
+                                ("", "°")
+                            };
                             let text = format!(
-                                "{} points, {:.2}–{:.2}°, {sigma}",
+                                "{what}{} points, {:.2}–{:.2}{unit}, {sigma}",
                                 data.points, data.from, data.to
                             );
                             ui.label(colored(text, colors.muted));
@@ -468,9 +537,7 @@ impl Form {
                     }
                 });
                 if let Err(reason) = data {
-                    let place = format!("{}: ", path.display());
-                    let reason = reason.strip_prefix(&place).unwrap_or(reason);
-                    refusal(ui, reason, colors);
+                    refusal(ui, without(path, reason), colors);
                 }
             }
             if let Some(index) = gone {
@@ -534,28 +601,86 @@ impl Form {
         ui.label("Structures");
         ui.vertical(|ui| {
             let mut gone = None;
-            for (index, path) in self.structures.iter().enumerate() {
+            for (index, (path, read)) in self.structures.iter().enumerate() {
                 ui.horizontal(|ui| {
                     ui.label(short(path))
                         .on_hover_text(path.display().to_string());
+                    if read.is_err() {
+                        ui.label(colored("⚠ not read", colors.critical));
+                    }
                     let button = ui.small_button("Remove");
                     name(ui.ctx(), button.id, &format!("Remove {}", short(path)));
                     if button.clicked() {
                         gone = Some(index);
                     }
                 });
+                if let Err(reason) = read {
+                    refusal(ui, without(path, reason), colors);
+                }
             }
             if let Some(index) = gone {
-                self.structures.remove(index);
+                drop(self.structures.remove(index));
             }
             ui.horizontal(|ui| {
                 if ui.button("Choose CIF files…").clicked() {
                     *wanted = Some(Wanted::Files(Purpose::NewStructures));
                 }
-                if self.structures.is_empty() {
+                if self.structures.is_empty() && !self.is_pairs() {
                     ui.label(colored("none yet is possible too", colors.muted));
                 }
             });
+        });
+        ui.end_row();
+    }
+
+    fn qmax(&mut self, ui: &mut Ui, colors: &Colors) {
+        ui.label("Qmax of G(r) (1/Å)")
+            .on_hover_text("Where the measurement in Q was cut off");
+        ui.horizontal(|ui| {
+            field(ui, "Qmax", UNKNOWN, &mut self.qmax);
+            let own = self.told.qmax.map(|value| value.to_string());
+            if own.is_some_and(|own| own == self.qmax) {
+                ui.label(colored(FROM_FILE, colors.muted));
+            } else if self.qmax.trim().is_empty() {
+                let text = format!("{UNKNOWN}: no ripples of the cut-off are calculated");
+                ui.label(colored(text, colors.notice));
+            }
+        });
+        ui.end_row();
+
+        let read = self
+            .patterns
+            .iter()
+            .filter_map(|(_, data)| data.as_ref().ok());
+        let ends = read.filter(|own| own.is_pairs).map(|own| own.to);
+        let end = ends.reduce(f64::max).unwrap_or_default();
+        let last = self.distances().ok().and_then(|[_, last]| last);
+        ui.label("Distances (Å)");
+        ui.horizontal(|ui| {
+            let [from, to] = &mut self.distances;
+            field(ui, "First distance", "from", from);
+            field(ui, "Last distance", "to", to);
+            if last.map_or(end, |last| last.min(end)) > LONG {
+                let text = "many pairs of atoms: every step of a fit will be slow";
+                ui.label(colored(text, colors.notice));
+            }
+        });
+        ui.end_row();
+    }
+
+    fn radiation(&mut self, ui: &mut Ui, colors: &Colors) {
+        let fields = &mut self.fields;
+        ui.label("Radiation");
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut fields.radiation, Some(Beam::Xray), "X-rays");
+            ui.radio_value(&mut fields.radiation, Some(Beam::Neutron), "Neutrons");
+            ui.radio_value(&mut fields.radiation, Some(Beam::Electron), "Electrons");
+            if fields.radiation.is_none() {
+                ui.label(colored(UNKNOWN, colors.critical));
+            }
+            if self.told.radiation.is_some() && self.told.radiation == fields.radiation {
+                ui.label(colored(FROM_FILE, colors.muted));
+            }
         });
         ui.end_row();
     }
@@ -742,21 +867,8 @@ impl Form {
         field(ui, "Instrument name", "", &mut fields.name);
         ui.end_row();
 
-        ui.label("Radiation");
-        ui.horizontal(|ui| {
-            ui.radio_value(&mut fields.radiation, Some(Beam::Xray), "X-rays");
-            ui.radio_value(&mut fields.radiation, Some(Beam::Neutron), "Neutrons");
-            ui.radio_value(&mut fields.radiation, Some(Beam::Electron), "Electrons");
-            if fields.radiation.is_none() {
-                ui.label(colored(UNKNOWN, colors.critical));
-            }
-            from_file(
-                ui,
-                told.radiation.is_some() && told.radiation == fields.radiation,
-            );
-        });
-        ui.end_row();
-
+        self.radiation(ui, colors);
+        let fields = &mut self.fields;
         if matches!(fields.radiation, None | Some(Beam::Xray)) {
             ui.label("Polarization")
                 .on_hover_text("p of the factor p + (1 - p)cos²2θ");
