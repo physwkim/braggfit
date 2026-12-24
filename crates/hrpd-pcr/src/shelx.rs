@@ -15,15 +15,14 @@ use crate::convert::{COMPONENTS, directions, tensors, written};
 use crate::elements::covalent_radius;
 use crate::text::Issue;
 
+mod equal;
+use equal::Equal;
+
 /// Instructions that are known and not taken over, by what is said of them.
-const LEFT: [(&str, &[&str]); 7] = [
+const LEFT: [(&str, &[&str]); 6] = [
     (
         "restraints without a counterpart here",
         &["BUMP", "CHIV", "FLAT", "ISOR", "NCSY", "RIGU", "XNPD"],
-    ),
-    (
-        "a restraint here has a number as its target, not another distance",
-        &["SADI", "SAME"],
     ),
     (
         "they belong to the data of the single crystal and their refinement",
@@ -51,7 +50,7 @@ const LEFT: [(&str, &[&str]); 7] = [
 ];
 /// Instructions that are followed.
 const TAKEN: &[&str] = &[
-    "DANG", "DEFS", "DELU", "DFIX", "EADP", "EQIV", "EXYZ", "SIMU", "SUMP",
+    "DANG", "DEFS", "DELU", "DFIX", "EADP", "EQIV", "EXYZ", "SADI", "SAME", "SIMU", "SUMP",
 ];
 /// Last digits of AFIX for atoms that move with the one before.
 const RIDING: [i32; 4] = [3, 4, 7, 8];
@@ -386,6 +385,7 @@ struct Atom {
     rides_on: Option<usize>,
     /// The line of the AFIX that begins its rigid group.
     group: Option<usize>,
+    line: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -838,6 +838,7 @@ fn atom(
         of_u,
         rides_on: None,
         group: None,
+        line: own.line,
     })
 }
 
@@ -1291,6 +1292,7 @@ impl<'a> Links<'a> {
 
     fn restraints(&mut self, all: &[Instruction]) -> Result<(), Issue> {
         let (mut sigma, mut along, mut similar) = (0.02, 0.01, 0.04);
+        let mut equal = Equal::default();
         for own in all {
             match own.keyword.as_str() {
                 "DEFS" => {
@@ -1303,9 +1305,21 @@ impl<'a> Links<'a> {
                 "SIMU" => self.similar(own, all, similar)?,
                 "DFIX" => self.distances(own, all, sigma)?,
                 "DANG" => self.distances(own, all, 2.0 * sigma)?,
+                "SADI" => self.equal_distances(own, all, sigma, &mut equal)?,
+                "SAME" => self.same_shapes(own, all, sigma, &mut equal)?,
                 "SUMP" => self.sum(own)?,
                 _ => {}
             }
+        }
+        for (atoms, sigma) in equal.pairs() {
+            self.restraints.push(Restraint {
+                quantity: Quantity::Difference {
+                    phase: self.phase.to_owned(),
+                    atoms,
+                },
+                target: 0.0,
+                sigma,
+            });
         }
         let (ties, restraints) = (self.ties.len(), self.restraints.len());
         let names: Vec<&str> = self.bodies.iter().map(|body| body.name.as_str()).collect();
@@ -1363,6 +1377,121 @@ impl<'a> Links<'a> {
                     target,
                     sigma,
                 });
+            }
+        }
+        Ok(())
+    }
+
+    fn equal_distances(
+        &mut self,
+        own: &Instruction,
+        all: &[Instruction],
+        sigma: f64,
+        equal: &mut Equal,
+    ) -> Result<(), Issue> {
+        let (numbers, names) = own.numbers_and_names();
+        let sigma = match numbers[..] {
+            [] => sigma,
+            [sigma] => sigma,
+            _ => return Err(own.refuse("needs at most one deviation")),
+        };
+        if sigma <= 0.0 {
+            return Err(own.refuse(format!("a standard deviation of {sigma}")));
+        }
+        if names.is_empty() {
+            self.note(own, "not taken over, it names no atoms");
+            return Ok(());
+        }
+        for (is_one_of_many, atoms) in self.named(own, &names, all) {
+            let atoms = match atoms {
+                Ok(atoms) if atoms.len() % 2 == 0 => atoms,
+                Ok(_) => return Err(own.refuse("does not name pairs of atoms")),
+                Err(_) if is_one_of_many => continue,
+                Err(reason) => {
+                    self.note(own, format!("not taken over, {reason}"));
+                    continue;
+                }
+            };
+            let mut pairs = (atoms.as_chunks().0.iter())
+                .map(|[one, other]: &[(usize, Image); 2]| [one.1.clone(), other.1.clone()]);
+            let Some(first) = pairs.next() else { continue };
+            for pair in pairs {
+                equal.link(first.clone(), pair, sigma);
+            }
+        }
+        Ok(())
+    }
+
+    /// `SAME`: the bonds between the atoms that it names, and the distances between two bonded to
+    /// the same one, are those between the atoms that follow it. With the name of a residue they are
+    /// those between the atoms of each such residue, in the order of the file.
+    fn same_shapes(
+        &mut self,
+        own: &Instruction,
+        all: &[Instruction],
+        sigma: f64,
+        equal: &mut Equal,
+    ) -> Result<(), Issue> {
+        let (numbers, names) = own.numbers_and_names();
+        let near = numbers.first().copied().unwrap_or(sigma);
+        let far = numbers.get(1).copied().unwrap_or(2.0 * sigma);
+        if numbers.len() > 2 || near < 0.0 || far < 0.0 {
+            return Err(own.refuse("needs at most two deviations, none below 0"));
+        }
+        if names.is_empty() {
+            self.note(own, "not taken over, it names no atoms");
+            return Ok(());
+        }
+        let crystal = self.crystal;
+        let heavy = |atom: &usize| !crystal.atoms[*atom].is_hydrogen();
+        let mut lists = self.lists(own, &names, all);
+        for list in &mut lists {
+            list.retain(heavy);
+        }
+        let Some(first) = lists.first().cloned() else {
+            return Ok(());
+        };
+        let suffix = own.words[0].split_once('_').map(|own| own.1);
+        let followers = if suffix.is_some_and(|own| own.parse::<u32>().is_err()) {
+            for list in &mut lists {
+                list.sort_unstable();
+            }
+            lists
+        } else {
+            let after = |atom: &usize| crystal.atoms[*atom].line > own.line;
+            let atoms = (0..crystal.atoms.len()).filter(after).filter(heavy);
+            vec![atoms.take(first.len()).collect()]
+        };
+        if followers.iter().any(|list| list.len() != first.len()) {
+            self.note(own, "not taken over, it has not as many atoms to compare");
+            return Ok(());
+        }
+        let bonds = crystal.bonds();
+        // Bonds to images by symmetry have no counterpart among the atoms of the other list.
+        let is_bonded = |one: usize, other: usize| {
+            bonds[one].iter().any(|own| {
+                let apart = |k: usize| crystal.atoms[other].xyz[k] - crystal.atoms[one].xyz[k];
+                own.atom == other && (0..3).all(|k| (own.off[k] - apart(k)).abs() < APART)
+            })
+        };
+        for (i, &one) in first.iter().enumerate() {
+            for (j, &other) in first.iter().enumerate().skip(i + 1) {
+                let is_shared = |atom: &usize| is_bonded(*atom, one) && is_bonded(*atom, other);
+                let sigma = if is_bonded(one, other) {
+                    near
+                } else if first.iter().any(is_shared) {
+                    far
+                } else {
+                    continue;
+                };
+                if sigma == 0.0 {
+                    continue;
+                }
+                let ends =
+                    |list: &[usize]| [i, j].map(|k| Image::new(&crystal.atoms[list[k]].label));
+                for list in &followers {
+                    equal.link(ends(&first), ends(list), sigma);
+                }
             }
         }
         Ok(())
@@ -2007,6 +2136,84 @@ mod tests {
             "{:?}",
             made.notes
         );
+    }
+
+    #[test]
+    fn sadi_makes_every_two_distances_equal() {
+        let atoms = "C1 1 0.1 0.2 0.3\nC2 1 0.3 0.2 0.3\nC3 1 0.1 0.4 0.3\nC4 1 0.1 0.2 0.5\n";
+        let made = made(&format!(
+            "{PLAIN}EQIV $1 1-x, y, z\nSADI C1 C2 C1 C3 0.05\nDEFS 0.03\nSADI C3 C1 C1 C4_$1\n\
+             SADI\nSADI C1 C2 C1 C9\n{atoms}"
+        ));
+        assert_eq!(
+            restraints(&made),
+            [
+                "p: C1 – C3 minus C1 – C4 -x+1,y,z = 0 ± 0.03",
+                "p: C1 – C2 minus C1 – C3 = 0 ± 0.05",
+                "p: C1 – C2 minus C1 – C4 -x+1,y,z = 0 ± 0.05",
+            ]
+        );
+        assert!(told(&made, "names no atoms") && told(&made, "C9"));
+        for (line, reason) in [
+            ("SADI 0 C1 C2 C1 C3", "deviation of 0"),
+            ("SADI C1 C2 C3", "pairs"),
+            ("SADI 0.1 0.2 C1 C2 C1 C3", "at most one"),
+            ("SAME 0.1 -0.2 C1 C2", "below 0"),
+        ] {
+            let refusal = refusal(&format!("{PLAIN}{line}\n{atoms}"));
+            assert!(refusal.contains(reason), "{refusal}");
+        }
+    }
+
+    #[test]
+    fn same_gives_a_molecule_the_distances_of_another() {
+        // C1 and C3 are bonded to C2, the hydrogen atom does not count.
+        let molecule = |name: char, y: f64, hydrogen: &str| {
+            format!(
+                "C1{name} 1 0.1 {y} 0.3\nC2{name} 1 0.35 {y} 0.4\n{hydrogen}C3{name} 1 0.6 {y} 0.3\n"
+            )
+        };
+        let first = molecule('A', 0.1, "H1A 2 0.35 0.1 0.5\n");
+        let same = made(&format!(
+            "{PLAIN}{first}SAME C1A > C3A\n{}SAME 0.01 0 C3A < C1A\n{}",
+            molecule('B', 0.45, ""),
+            molecule('C', 0.75, ""),
+        ));
+        assert_eq!(
+            restraints(&same),
+            [
+                "p: C2A – C3A minus C1C – C2C = 0 ± 0.01",
+                "p: C1A – C2A minus C2C – C3C = 0 ± 0.01",
+                "p: C1A – C2A minus C1B – C2B = 0 ± 0.02",
+                "p: C1B – C2B minus C2C – C3C = 0 ± 0.02",
+                "p: C2A – C3A minus C2B – C3B = 0 ± 0.02",
+                "p: C2B – C3B minus C1C – C2C = 0 ± 0.02",
+                "p: C1A – C3A minus C1B – C3B = 0 ± 0.04",
+            ]
+        );
+        let short = made(&format!("{PLAIN}{first}SAME C1A > C3A\nC9 1 0.1 0.6 0.3\n"));
+        assert!(short.restraints.is_empty() && told(&short, "as many atoms"));
+    }
+
+    #[test]
+    fn same_of_a_residue_compares_all_of_that_name() {
+        let residue = |number: u32, y: f64| {
+            format!("RESI {number} ABC\nC1 1 0.1 {y} 0.3\nC2 1 0.35 {y} 0.4\nC3 1 0.6 {y} 0.3\n")
+        };
+        let text = [residue(1, 0.1), residue(2, 0.45), residue(3, 0.75)].concat();
+        let whole = made(&format!("{PLAIN}{text}SAME_ABC C1 > C3\n"));
+        assert_eq!(whole.restraints.len(), 9, "{:?}", restraints(&whole));
+        // Turned round, both bonds of all three are one length.
+        let turned = made(&format!("{PLAIN}SAME_ABC C3 < C1\n{text}"));
+        let of = |sigma: f64| {
+            let own = turned.restraints.iter().filter(|own| own.sigma == sigma);
+            own.count()
+        };
+        assert_eq!((of(0.02), of(0.04)), (15, 3), "{:?}", restraints(&turned));
+    }
+
+    fn told(made: &Structure, words: &str) -> bool {
+        made.notes.iter().any(|note| note.contains(words))
     }
 
     #[test]
