@@ -25,6 +25,9 @@ const EASING: f64 = 10.0;
 const REMEMBERED: usize = 5;
 /// In esd. A longer step that is refused has met a wall and says nothing of the curvature before it.
 const NEAR: f64 = 0.1;
+/// Curvature along a step, over that of JᵀJ, beyond which the step is not remembered. It belongs to
+/// some of the unknowns that the step moves, and would hide how far the others have to go.
+const WALL: f64 = 100.0;
 /// Over that of JᵀJ, the least that is believed, since a step is lengthened by its inverse.
 const LEAST_CURVATURE: f64 = 0.01;
 /// Share of a step's square that must be conjugate to the later ones to measure anything new.
@@ -385,6 +388,69 @@ impl Problem<'_> {
         found
     }
 
+    /// The first of `unknowns` that the fit cannot tell from a stationary value v next to it, put
+    /// there. The slope 2a(x - v) of y promises a step of about 1/(x - v) and none lowers χ².
+    fn onto<T>(
+        &self,
+        near: &[usize],
+        unknowns: &[Unknown],
+        values: &[f64],
+        from: &Point<T>,
+        [chi2, total, least]: [f64; 3],
+        evaluate: &mut impl FnMut(&[f64]) -> Result<Point<T>, EngineError>,
+    ) -> Option<Lower<T>> {
+        const ROUNDS: usize = 6;
+        let slope = |point: &Point<T>, i: usize| -> Vec<f64> {
+            let mut whole = vec![0.0; self.sigma.len()];
+            let column = &point.columns[i];
+            for (k, value) in (column.start..).zip(&column.values) {
+                whole[k] = value / self.sigma[k];
+            }
+            whole
+        };
+        near.iter().find_map(|&i| {
+            let mut at = |value: f64| {
+                let mut trial = values.to_vec();
+                trial[i] = value;
+                let [low, high] = unknowns[i].limits;
+                let within = low <= value && value <= high;
+                within.then(|| evaluate(&trial).ok()).flatten()
+            };
+            let here = slope(from, i);
+            let h = BESIDE * values[i].abs().max(1.0);
+            let far = [h, -h]
+                .into_iter()
+                .find_map(|h| Some((h, at(values[i] + h)?)));
+            let (h, far) = far?;
+            let by: Vec<f64> = (slope(&far, i).iter().zip(&here))
+                .map(|(far, here)| (far - here) / h)
+                .collect();
+            let curvature = dot(&by, &by);
+            if curvature <= 0.0 {
+                return None;
+            }
+            let (mut value, mut along) = (values[i], here);
+            for _ in 0..ROUNDS {
+                value -= dot(&along, &by) / curvature;
+                value = (value / ROUNDING).round() * ROUNDING;
+                let point = at(value)?;
+                if self.chi2(&point.y) > chi2 + least {
+                    return None;
+                }
+                along = slope(&point, i);
+                if self.is_flat(dot(&along, &along), value, total) {
+                    let unknown = i;
+                    return Some(Lower {
+                        unknown,
+                        value,
+                        point,
+                    });
+                }
+            }
+            None
+        })
+    }
+
     fn quadratic(
         &self,
         normal: &Normal,
@@ -663,9 +729,24 @@ impl Problem<'_> {
                 }
             };
             let mut beside = stationary.unwrap_or_default();
-            if iterations < self.max_iterations
-                && let Some(lower) = beside.lower.take()
-            {
+            let lower = match (&next, newton) {
+                _ if iterations == self.max_iterations => None,
+                (Err(End::Stalled(_)), Some(minimum)) if beside.lower.is_none() => {
+                    let mut near: Vec<(f64, usize)> = (minimum.step.iter().zip(&order))
+                        .map(|(step, &i)| (step * step, i))
+                        .filter(|&(far, i)| {
+                            far > DISTANCE * DISTANCE * unit && !unknowns[i].degenerate
+                        })
+                        .collect();
+                    near.sort_by(|a, b| b.0.total_cmp(&a.0));
+                    let near: Vec<usize> = near.into_iter().map(|(_, i)| i).collect();
+                    let least = (DISTANCE * DISTANCE * unit).max(rounding);
+                    let known = [normal.chi2, total, least];
+                    self.onto(&near, unknowns, &values, &point, known, &mut evaluate)
+                }
+                _ => beside.lower.take(),
+            };
+            if let Some(lower) = lower {
                 values[lower.unknown] = lower.value;
                 point = lower.point;
                 (bends, refused) = Default::default();
@@ -726,17 +807,21 @@ impl Problem<'_> {
             let moved = trial.iter().zip(&values).map(|(to, from)| to - from);
             let bend = self.bend(&point, &next, moved.collect());
             let bend = (normal.chi2 - decrease, bend);
+            let length = dot(&step, &quadratic.times(&step));
+            let is_wall = dot(&bend.1.step, &bend.1.change) > WALL * length;
             if shorter {
                 damping.raise();
-                if dot(&step, &quadratic.times(&step)) <= NEAR * NEAR * unit {
+                if length <= NEAR * NEAR * unit && !is_wall {
                     refused.push_front(bend);
                     refused.truncate(REMEMBERED);
                 }
                 continue;
             }
             refused.clear();
-            bends.push_front(bend);
-            bends.truncate(REMEMBERED);
+            if !is_wall {
+                bends.push_front(bend);
+                bends.truncate(REMEMBERED);
+            }
             damping.follow(ratio);
             (values, point) = (trial, next);
             iterations += 1;
@@ -1516,6 +1601,44 @@ mod tests {
             let pull = quadratic.pull(0.0, &minimum.step, i);
             assert!(*step >= 0.0 && pull <= 1e-6, "{i}: {step}, {pull}");
             assert!(*step == 0.0 || pull.abs() <= 1e-6, "{i}: {step}, {pull}");
+        }
+    }
+
+    /// y = (p², q) with -1 observed for the first: p goes to 0, where it has no slope.
+    #[test]
+    fn an_unknown_that_ends_beside_a_stationary_value_is_put_there() {
+        for start in [0.7, -3.0e-5] {
+            let problem = Problem {
+                observed: &[-1.0, 2.0, 2.2],
+                sigma: &[1.0; 3],
+                relative: false,
+                max_iterations: 100,
+                control: &Control::default(),
+                params: &|_| None,
+            };
+            let unknown = |value| Unknown {
+                value,
+                limits: [f64::NEG_INFINITY, f64::INFINITY],
+                degenerate: false,
+            };
+            let fit = problem
+                .minimize(&[unknown(start), unknown(0.0)], |x| {
+                    let column = |values: [f64; 3]| Column {
+                        start: 0,
+                        values: values.to_vec(),
+                    };
+                    Ok(Point {
+                        y: vec![x[0] * x[0], x[1], x[1]],
+                        columns: vec![column([2.0 * x[0], 0.0, 0.0]), column([0.0, 1.0, 1.0])],
+                        constraints: Vec::new(),
+                        idle: Vec::new(),
+                        detail: (),
+                    })
+                })
+                .unwrap();
+            assert_eq!(fit.end, End::Converged, "{start}: {:?}", fit.values);
+            assert!(fit.values[0].abs() < 1.0e-11 && (fit.values[1] - 2.1).abs() < 1.0e-3);
+            //X            assert_eq!((fit.still, fit.active), (vec![0], vec![1]));
         }
     }
 
