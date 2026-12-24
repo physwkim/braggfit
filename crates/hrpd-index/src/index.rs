@@ -131,6 +131,8 @@ const SURE: f64 = 20.0;
 const GOOD: f64 = 15.0;
 /// A cell of this rank from one method is confirmed by the other, and not looked for anew.
 const LIKELY: f64 = 10.0;
+/// By how much more than zero, where cells of chance end, and than any other cell.
+const STANDS: f64 = 2.0;
 /// A cell that chance explains better by this much is a much worse one.
 const BETTER: f64 = 5.0;
 const KEPT: usize = 20;
@@ -252,7 +254,7 @@ impl Hunt<'_, '_> {
     fn by(&mut self, method: Method) {
         let above = |cells: &[Cell], rank: f64| cells.first().filter(|c| c.rank >= rank).cloned();
         let left = |cell: &Cell| cell.lines.len() - cell.explained;
-        let known = above(&self.cells, LIKELY);
+        let known = self.likely().cloned();
         for (spare, system) in self.stages() {
             let size = system.size();
             // What the other method found is only looked for where it is.
@@ -282,6 +284,19 @@ impl Hunt<'_, '_> {
                 return;
             }
         }
+    }
+
+    /// The first cell if it is worth confirming only. Six constants cost so much of the rank that
+    /// few triclinic cells reach `LIKELY`: a cell of a low system may stand out of all others.
+    fn likely(&self) -> Option<&Cell> {
+        let first = self.cells.first()?;
+        let others = self.cells[1..].iter();
+        let next = others
+            .filter(|cell| !cell.is_multiple_of(first))
+            .map(|cell| cell.rank)
+            .fold(0.0, f64::max);
+        let out = first.system.size() > 2 && first.rank >= next + STANDS;
+        (first.rank >= LIKELY || out).then_some(first)
     }
 
     /// The volume at which the asymptotic number of places is that of the lines, where the lines
