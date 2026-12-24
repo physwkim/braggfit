@@ -162,11 +162,27 @@ impl Snapshot {
 
     /// Refuses `what` where there are no data.
     pub fn need_data(&self, what: &str) -> Result<(), ProjectError> {
-        match self.no_data {
-            false => Ok(()),
-            true => Err(ProjectError::Refused(format!(
+        if self.no_data {
+            return Err(ProjectError::Refused(format!(
                 "{what} needs data, and there are none: add [data] to the input and open it again, \
                  or start a new refinement with them"
+            )));
+        }
+        Ok(())
+    }
+
+    /// A control file without its data file gives zeros, which can be calculated and kept only.
+    fn need_counts(&self) -> Result<(), ProjectError> {
+        self.need_data("a refinement")?;
+        let blank = |own: &&hrpd_engine::Member| {
+            let intensity = &own.setup.data.intensity;
+            intensity.iter().all(|value| *value == 0.0)
+        };
+        match self.experiment.patterns.iter().find(blank) {
+            None => Ok(()),
+            Some(own) => Err(ProjectError::Refused(format!(
+                "a refinement needs data, and every intensity of {} is 0: load its data file first",
+                own.name
             ))),
         }
     }
@@ -1498,7 +1514,7 @@ impl Project {
             return Err(ProjectError::Refused(reason.into()));
         }
         match &task {
-            job::Task::Refine(_) => owned.current().need_data("a refinement")?,
+            job::Task::Refine(_) => owned.current().need_counts()?,
             job::Task::Sequence(sequence, items) => {
                 owned.current().need_data("a sequence")?;
                 sequence.check(items, owned.current())?;
