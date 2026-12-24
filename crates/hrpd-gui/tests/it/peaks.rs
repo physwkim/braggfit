@@ -4,6 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use egui::pos2;
+use hrpd_engine::{Experiment, Line};
 use hrpd_gui::session::{Action, Session, Subject};
 use hrpd_gui::window::Side;
 use hrpd_io::Pattern;
@@ -158,4 +159,29 @@ fn peaks_are_found_changed_and_exported() {
     let state = screen.harness.state();
     assert!(state.plot.peaks.is_empty());
     assert_eq!(state.plot.drag, hrpd_gui::plot::Drag::Zoom);
+}
+
+#[test]
+fn the_other_lines_of_a_chosen_peak_are_in_the_curves() {
+    let path = folder("emission").join("p.json");
+    let flat = measured(&[40.0]).snapshot();
+    let mut experiment = Experiment::clone(&flat.experiment);
+    experiment.patterns[0].setup.lines = vec![Line::sharp(1.5405929)];
+    save(&Project::new(experiment).unwrap(), &path);
+    let mut screen = Screen::opened("emission", &path, SIZES[0]);
+    screen.tool("Peaks of the pattern");
+    screen.click("Find the peaks");
+    screen.until("a peak", |s| listed(s).len() == 1);
+    screen.click("Show other lines");
+    screen.typed("more wavelengths", "0.77, x");
+    assert!(screen.sees("⚠"));
+    screen.typed("more wavelengths", "0.77");
+    screen.click_button("peaks");
+    click_in_curves(&mut screen, 40.0);
+    screen.settle();
+    let names: Vec<_> = (screen.harness.state().plot.emissions.iter())
+        .map(|line| line.name.clone())
+        .collect();
+    assert_eq!(names, ["Cu Kα2", "Cu Kβ", "W Lα", "0.77 Å"]);
+    screen.picture("other-lines");
 }

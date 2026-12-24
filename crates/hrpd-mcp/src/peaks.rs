@@ -1,6 +1,7 @@
 //! The tools for the peaks of a pattern.
 
-use hrpd_project::axis::Axis;
+use hrpd_project::axis::{Axis, Places};
+use hrpd_project::emission;
 use hrpd_project::peaks::{self, PeakEdit};
 use hrpd_project::{Project, Snapshot};
 use rmcp::schemars::{self, JsonSchema};
@@ -173,6 +174,36 @@ pub fn list(snapshot: &Snapshot, asked: Option<&str>) -> Result<Value, String> {
         "revision": snapshot.revision,
         "pattern": pattern,
         "peaks": shown.collect::<Vec<_>>(),
+    }))
+}
+
+/// Where the planes of a peak reflect the other lines of the tube.
+pub fn other_lines(
+    snapshot: &Snapshot,
+    asked: Option<&str>,
+    at: f64,
+    own: &[f64],
+) -> Result<Value, String> {
+    let pattern = pattern_name(snapshot, asked)?;
+    let mut members = snapshot.experiment.patterns.iter();
+    let member = members.find(|own| own.name == pattern);
+    let setup = &member.ok_or_else(|| format!("no pattern {pattern}"))?.setup;
+    let lines = emission::others(setup, own)?;
+    let places = Places::of(setup, &snapshot.params, &pattern)?;
+    let d = places.spacing(places.unshifted(at));
+    let d = d.ok_or_else(|| format!("{at} is not a place of a reflection"))?;
+    let lines = lines.into_iter().map(|line| {
+        json!({
+            "line": line.name,
+            "wavelength": line.wavelength,
+            "two_theta": places.beside(at, line.wavelength),
+        })
+    });
+    Ok(json!({
+        "revision": snapshot.revision,
+        "pattern": pattern,
+        "d": d,
+        "lines": lines.collect::<Vec<_>>(),
     }))
 }
 

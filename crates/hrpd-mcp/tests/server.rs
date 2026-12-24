@@ -339,6 +339,7 @@ fn the_tools_are_those_of_the_design() {
             "magnetic_group",
             "new_project",
             "open_project",
+            "other_lines",
             "plot",
             "plot_series",
             "point_at",
@@ -5628,6 +5629,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         "list_peaks",
         "list_snapshots",
         "magnetic_group",
+        "other_lines",
         "plot",
         "point_at",
         "polyhedra",
@@ -5895,6 +5897,38 @@ fn a_control_file_is_told_the_geometry_and_the_temperature() {
         let refused = import(more).unwrap_err();
         assert!(refused.contains("are for a PCR"), "{refused}");
     }
+}
+
+#[test]
+fn the_other_lines_of_the_tube_have_their_places() {
+    let flat = project(300, 5).snapshot();
+    let mut experiment = Experiment::clone(&flat.experiment);
+    let own = |wavelength| vec![hrpd_engine::Line::sharp(wavelength)];
+    experiment.patterns[0].setup.lines = own(1.5405929);
+    let copper = Project::new(experiment.clone()).unwrap();
+    let place = Place::new("emission", Some(copper));
+    let client = place.client();
+    let asked = json!({ "two_theta": 40.0, "wavelengths": [0.77, 4.6] });
+    let lines = client.call("other_lines", asked).unwrap();
+    let lines = lines["lines"].as_array().unwrap();
+    let names: Vec<_> = lines.iter().map(|line| &line["line"]).collect();
+    assert_eq!(names, ["Cu Kα2", "Cu Kβ", "W Lα", "0.77 Å", "4.6 Å"]);
+    for (line, wavelength) in lines.iter().zip([1.5444274, 1.392234, 1.476311, 0.77]) {
+        let sine = 20.0_f64.to_radians().sin() * wavelength / 1.5405929;
+        let angle = line["two_theta"].as_f64().unwrap();
+        assert!(
+            (angle - 2.0 * sine.asin().to_degrees()).abs() < 1e-6,
+            "{line}"
+        );
+    }
+    assert!(lines[4]["two_theta"].is_null());
+
+    experiment.patterns[0].setup.lines = own(0.7);
+    let place = Place::new("no_tube", Some(Project::new(experiment).unwrap()));
+    let refused = place
+        .client()
+        .call("other_lines", json!({ "two_theta": 40.0 }));
+    assert!(refused.unwrap_err().contains("give the other wavelengths"));
 }
 
 #[test]

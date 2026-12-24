@@ -1477,6 +1477,20 @@ struct ListPeaks {
     revision: Option<u64>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct OtherLines {
+    /// The latest if left out.
+    revision: Option<u64>,
+    /// Not needed when there is only one.
+    pattern: Option<String>,
+    /// The place of the peak in the first line of the pattern, in degrees.
+    two_theta: f64,
+    /// More wavelengths, in Å.
+    #[serde(default)]
+    wavelengths: Vec<f64>,
+}
+
 type Answer = Result<CallToolResult, String>;
 
 /// JSON text rather than structured content, whose fields a client may put in another order.
@@ -3206,6 +3220,27 @@ impl Server {
         self.run(move |server| {
             let snapshot = shown(&server.project()?, asked.revision)?;
             answer(&peaks::list(&snapshot, asked.pattern.as_deref())?)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Where the planes of a peak at two_theta also reflect the other lines of the X-ray tube: Kα2, Kβ and Lα of tungsten from the filament, and any wavelengths that you give, such as half of the wavelength behind a monochromator. A weak peak at one of these places is not of the sample, so keep it out of use with edit_peaks. The tube is known by the pattern's wavelength; others need wavelengths. two_theta is null where the line has no reflection.",
+        annotations(read_only_hint = true)
+    )]
+    async fn other_lines(
+        &self,
+        Parameters(asked): Parameters<OtherLines>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let snapshot = shown(&server.project()?, asked.revision)?;
+            let (pattern, own) = (asked.pattern.as_deref(), &asked.wavelengths);
+            answer(&peaks::other_lines(
+                &snapshot,
+                pattern,
+                asked.two_theta,
+                own,
+            )?)
         })
         .await
     }

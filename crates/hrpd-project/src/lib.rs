@@ -16,6 +16,7 @@ pub mod control;
 pub mod create;
 mod crystal;
 mod cut;
+pub mod emission;
 mod file;
 pub mod forms;
 pub mod groups;

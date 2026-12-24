@@ -1703,6 +1703,13 @@ impl App {
             Side::Peaks if !self.folded => self.peaks.smoothing().ok().flatten(),
             _ => None,
         };
+        let member = &view.snapshot.experiment.patterns[self.plot.pattern];
+        self.plot.emissions = match self.side {
+            Side::Peaks if !self.folded => {
+                (self.peaks.emissions(&member.setup)).unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
         self.plot.show(ui, shown);
         if let Some(pick) = self.plot.peak.take()
             && let Some(command) = self.peaks.picked(pattern, peaks, pick)

@@ -957,7 +957,10 @@ only about one data point wide is not told from scatter. The list belongs to the
 Tools, Peaks of the pattern. `--smooth polynomial:7` (a parabola fitted around each point) or `--smooth fourier:6` (no period
 shorter than 6 points is left) looks for the peaks in smoothed counts. The window draws the smoothed curve while Peaks of the
 pattern is open, and `find_peaks` and `plot` take `smoothing`. It is for looking and searching only: peaks and model are always
-fitted to the measured counts, and the search allows for neighbours that smoothing has made alike. A new search replaces the list, and none of this changes the model or its refinement.
+fitted to the measured counts, and the search allows for neighbours that smoothing has made alike. "Other lines" in the same tool
+shows where the planes under the pointer, or of the chosen peak, reflect Kα2, Kβ and Lα of tungsten as well, for tubes of Cr, Fe, Co,
+Ni, Cu, Ga, Mo, Rh and Ag, and any wavelength typed there; `other_lines` gives the same places over MCP. A weak peak there is not of the
+sample. A new search replaces the list, and none of this changes the model or its refinement.
 
 An unknown sample needs no `[[phase]]` for either command; this is a complete `data.toml`:
 

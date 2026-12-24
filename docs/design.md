@@ -328,6 +328,7 @@ AI가 정련을 직접 진행하거나 사람의 정련을 돕게 한다. `rmcp`
 | `undo`, `redo` | 한 번의 호출이 한 변경 전체를 되돌리기와 다시 하기 |
 | `run_sequence` | 여러 데이터 파일, 또는 NXazint1d 파일의 여러 프레임 순차 정련 |
 | `find_peaks`, `edit_peaks`, `list_peaks` | 피크 찾기, 목록 고치기, 조회 |
+| `other_lines` | 한 피크를 낸 면이 관의 다른 선(Kα2, Kβ, 텅스텐 Lα)이나 준 파장을 어디에 반사하는지. 시료의 것이 아닌 피크를 가려냄 |
 | `index` | 피크에서 격자 찾기(진행과 결과는 `job_status`) |
 | `propagation_vector` | 남는 피크에서 전파 벡터 찾기(진행과 결과는 `job_status`) |
 | `compare_cells`, `add_cell` | 격자와 공간군을 전체 패턴으로 비교, 고른 격자를 원자 없는 상으로 더하기 |
