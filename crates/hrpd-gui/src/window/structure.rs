@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, DragValue, Sense, Ui};
 use eframe::egui_wgpu::RenderState;
@@ -20,7 +21,7 @@ use hrpd_project::Snapshot;
 use super::desk::{colored, name};
 use crate::plot::Colors;
 use crate::scene::{IN_WINDOW, Scene, Shell, arrow_color, shell_color, shells};
-use crate::session::{Action, Session, Shown, Subject, View};
+use crate::session::{Action, Pace, Session, Shown, Subject, View};
 
 /// Å
 const LONGEST: f64 = 2.5;
@@ -86,15 +87,22 @@ struct Wanted {
     choice: Choice,
     /// With the level that was chosen.
     map: Option<(Map, Option<f64>)>,
+    /// Of a running fit, the job and the step the values are from.
+    step: Option<(u64, usize)>,
 }
 
 impl PartialEq for Wanted {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.snapshot, &other.snapshot)
             && self.values == other.values
-            && self.phase == other.phase
-            && self.choice == other.choice
-            && self.map == other.map
+            && self.asks_as(other)
+    }
+}
+
+impl Wanted {
+    /// Whether nothing but the values of the model differs.
+    fn asks_as(&self, other: &Self) -> bool {
+        self.phase == other.phase && self.choice == other.choice && self.map == other.map
     }
 }
 
@@ -131,13 +139,17 @@ pub struct Solid {
     scene: Scene,
     phase: String,
     choice: Choice,
+    /// Of the balls, if it was chosen.
+    size: Option<f64>,
     /// The best run of the last search instead of the model.
     searched: bool,
     /// Its number in the structure.
     picked: Option<usize>,
     around: Vec<Neighbour>,
     made: Option<(Wanted, Made)>,
-    making: Option<(Wanted, Receiver<Made>)>,
+    making: Option<(Wanted, Receiver<(Made, Duration)>)>,
+    /// Of the steps of a running fit.
+    pace: Pace,
     /// Why what is drawn is not what is chosen.
     refused: Option<String>,
     which: Which,
@@ -523,11 +535,13 @@ impl Solid {
             scene: Scene::new(render, IN_WINDOW),
             phase: String::new(),
             choice: Choice::default(),
+            size: None,
             searched: false,
             picked: None,
             around: Vec::new(),
             made: None,
             making: None,
+            pace: Pace::new(),
             refused: None,
             which: Which::None,
             level: None,
@@ -588,7 +602,10 @@ impl Solid {
     fn follow(&mut self, ctx: &egui::Context, wanted: Wanted) {
         if let Some((of, given)) = self.making.take() {
             let made = match given.try_recv() {
-                Ok(made) => Some(made),
+                Ok((made, took)) => {
+                    self.pace.drawn(took);
+                    Some(made)
+                }
                 Err(TryRecvError::Disconnected) => Some(Err("the structure cannot be made".into())),
                 Err(TryRecvError::Empty) => None,
             };
@@ -601,10 +618,20 @@ impl Solid {
         if done || self.making.is_some() {
             return;
         }
+        let only_step = (self.made.as_ref()).is_some_and(|(of, _)| of.asks_as(&wanted));
+        if let Some((job, _)) = wanted.step.filter(|_| only_step) {
+            let early = self.pace.early(job);
+            if !early.is_zero() {
+                ctx.request_repaint_after(early);
+                return;
+            }
+        }
         let (give, given) = channel();
         let (of, ctx) = (wanted.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let _ = give.send(of.build());
+            let began = Instant::now();
+            let made = of.build();
+            let _ = give.send((made, began.elapsed()));
             ctx.request_repaint();
         });
         self.making = Some((wanted, given));
@@ -682,18 +709,20 @@ impl Solid {
                 (model, self.map(session))
             }
         };
+        self.choice.size = model::ball_size(self.size, map.is_some());
         let wanted = Wanted {
             snapshot,
             values,
             phase: self.phase.clone(),
             choice: self.choice.clone(),
             map: map.map(|map| (map, self.level)),
+            step: shown.wanted.step,
         };
         self.follow(ui.ctx(), wanted);
     }
 
     pub fn show(&mut self, ui: &mut Ui, colors: &Colors, session: &Session, revision: u64) {
-        let built = match &self.made {
+        let (step, built) = match &self.made {
             None => {
                 ui.centered_and_justified(|ui| ui.spinner());
                 return;
@@ -702,7 +731,7 @@ impl Solid {
                 ui.centered_and_justified(|ui| ui.label(reason));
                 return;
             }
-            Some((_, Ok(built))) => built,
+            Some((of, Ok(built))) => (of.step, built),
         };
         let structure = &built.structure;
         let dark = ui.visuals().dark_mode;
@@ -719,12 +748,20 @@ impl Solid {
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
                 .show(ui, |ui| {
+                    if let Some((_, iteration)) = step {
+                        let text = format!("Step {iteration} of the running fit");
+                        ui.label(colored(text, colors.muted));
+                    }
                     look = views(ui, &mut self.direction);
                     ui.separator();
                     for reason in [&self.refused, &built.refused].into_iter().flatten() {
                         ui.label(colored(format!("⚠ {reason}"), colors.warning));
                     }
+                    let size = self.choice.size;
                     contents(ui, structure, &mut self.choice);
+                    if self.choice.size != size {
+                        self.size = Some(self.choice.size);
+                    }
                     ui.separator();
                     let chosen = (&mut self.which, &mut self.level);
                     if surface(ui, structure, chosen, colors, revision) {

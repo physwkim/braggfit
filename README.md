@@ -147,7 +147,8 @@ The X-ray form factor is that of the ion a CIF names (`Pb2+`, `O2-`). An ion tha
 neutral atom, with a warning. Neutrons see the nucleus alone. A CIF without atoms serves `hrpd lebail` only.
 An atom of a CIF that cannot be read (an occupancy below zero, a coordinate that is no number, no label) is refused with
 its values; none is left out. A displacement below zero is kept as it stands and named; refine it from zero or with a lower
-limit of its own. What else the reader takes otherwise than it is written is said when the phase is added and with every result.
+limit of its own. What else the reader takes otherwise than it is written is said when the phase is added, when a
+saved project is opened and with every result.
 
 Wherever a CIF starts a phase, a structure file of SHELX (`.ins`, `.res`) does too: cell, `LATT`/`SYMM`, elements and atoms
 are taken over, with `DFIX`, `DANG` and `SUMP` as restraints and `EXYZ`, `EADP`, free variables, riding hydrogen atoms and
@@ -704,14 +705,18 @@ The files follow the published descriptions, for `.vesta` an unofficial one (ves
 VESTA 3.5.8 read `.vesta` (atoms, ellipsoids, moments, bonds, polyhedra and the map), `.mcif`, the CIF of `hrpd cif` and `.grd`, and wrote
 the same numbers back; how long it draws the arrows and at what height the surface was not looked at. `.fst` was not opened in FullProf Studio.
 In the window "Structure" beside "Pattern" shows the phase in 3D: atoms as balls by element, bonds, the cell with its axes. It follows
-every change and undo, and shows the best run of a search on request. A click on an atom gives its place and the distances around it. A bond is
+every change and undo, and shows the best run of a search on request. While a refinement of the project runs, the pattern and the structure
+show its latest step, and go back to the model if it is stopped or fails; drawing gets at most a twentieth of the time, so a short fit shows
+only its end. Of a fit that takes intensities from the data the marks and the structure follow, and the curve comes at the end. Over MCP
+`plot` with the running `job` and `structure` with `running` show the same. A click on an atom gives its place and the distances around it. A bond is
 drawn up to 1.15 times the sum of the covalent radii, between two metals only where the phase has no non-metal; "Longest bond" sets a
 length instead, and each pair of elements in the list beside the view can be switched off. The list also has several cells, polyhedra
 around the atoms of an element, the size of the balls or ellipsoids that hold an atom half of the time, and, where the phase has them,
 moments with the envelopes of those that turn from cell to cell and the displacements of its waves. A place that atoms share is a ball
 in sectors by occupancy, white where it is empty. "From … to …" draws any part of the crystal instead of whole cells, and the view can be
 turned to a direction [uvw] or to the normal of the planes (hkl). "Surface of" draws the last Fourier or bond valence map as surfaces of
-one value: yellow at the level and blue at the same level below 0, green for a bond valence map. Small balls leave more of them to see.
+one value: yellow at the level and blue at the same level below 0, green for a bond valence map. The balls have 0.35 of their size beside it
+unless you chose one, so that they do not hide it.
 "Save PNG…" writes what is seen in twice the size on white. Over MCP it is `structure`, and `export` of `picture` writes the file; both
 give a picture only from a server that runs in the window.
 `hrpd geometry lab6.h5 --reach 2.5` lists distances and angles, with esds after a fit.

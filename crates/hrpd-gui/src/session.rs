@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hrpd_engine::{
     Coordination, Experiment, Found, Member, Params, Soft, State, Synthesis, Valences,
@@ -31,7 +31,8 @@ use hrpd_project::notes::lacks_length;
 use hrpd_project::steps::{Steps, steps};
 use hrpd_project::{
     Author, Caller, Command, Compare, CrystalSimulation, End, Index, Job, JobStatus, Kind, Method,
-    Project, ProjectError, Reply, Search, Sequence, Simulation, Snapshot, azint, guarded, index,
+    Project, ProjectError, Reached, Reply, Search, Sequence, Simulation, Snapshot, azint, guarded,
+    index,
 };
 use serde_json::Value;
 
@@ -39,6 +40,47 @@ use crate::edits::Edit;
 use crate::picture::Rows;
 use crate::search::Form;
 use crate::table::{self, Line, Row};
+
+/// When the next step of a running fit may be drawn, so that drawing takes at most one part in
+/// [`Pace::SHARE`] of the time the fit has run.
+pub struct Pace {
+    job: Option<u64>,
+    /// The end of the last drawing, or the start of the fit if that is later.
+    from: Instant,
+    cost: Duration,
+}
+
+impl Pace {
+    pub const SHARE: u32 = 20;
+
+    pub fn new() -> Self {
+        Self {
+            job: None,
+            from: Instant::now(),
+            cost: Duration::ZERO,
+        }
+    }
+
+    pub fn drawn(&mut self, cost: Duration) {
+        self.from = Instant::now();
+        self.cost = cost;
+    }
+
+    /// What is left to wait before a step of this job is drawn.
+    pub fn early(&mut self, job: u64) -> Duration {
+        if self.job != Some(job) {
+            self.job = Some(job);
+            self.from = Instant::now();
+        }
+        (self.from + self.cost * Self::SHARE).saturating_duration_since(Instant::now())
+    }
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// How often a running job is looked at.
 const POLL: Duration = Duration::from_millis(100);
@@ -291,14 +333,25 @@ pub struct Wanted {
     pub revision: u64,
     /// The last refinement, once it ended.
     pub ended: Option<u64>,
+    /// The running refinement of the present model and its iteration.
+    pub step: Option<(u64, usize)>,
+}
+
+impl Wanted {
+    /// Without what changes by itself while a fit runs.
+    pub fn at_rest(self) -> Self {
+        Self { step: None, ..self }
+    }
 }
 
 /// The curves of another snapshot.
+#[derive(Clone)]
 pub struct Overlay {
     pub snapshot: Arc<Snapshot>,
     pub curves: Vec<view::Curves>,
 }
 
+#[derive(Clone)]
 pub struct Shown {
     pub wanted: Wanted,
     pub snapshot: Arc<Snapshot>,
@@ -310,7 +363,9 @@ pub struct Shown {
     /// By pattern.
     pub marks: Vec<(String, Result<Rows, String>)>,
     /// The last refinement; `None` before the first.
-    pub judged: Option<Result<Judged, String>>,
+    pub judged: Option<Result<Arc<Judged>, String>>,
+    /// The running fit takes intensities from the data, so that its curves are not known.
+    pub waits: bool,
     /// Nothing can be calculated from the structure before the length of an atom is given.
     pub lacks_length: bool,
 }
@@ -358,6 +413,8 @@ struct Shared {
     place: Mutex<Arc<Place>>,
     answers: Mutex<Vec<Answer>>,
     wanted: Mutex<Option<Wanted>>,
+    /// Where the refinement of `Wanted::step` is.
+    reached: Mutex<Option<Reached>>,
     /// `wanted` changed, or there is nothing more to calculate (`None`).
     asked: Condvar,
     /// What still waits for the worker is dropped.
@@ -386,14 +443,31 @@ impl Shared {
         let revision = view.snapshot.revision;
         let ended = view.refinement.as_ref().filter(|job| job.end.is_some());
         let ended = ended.map(|job| job.id);
+        let step = self.reach(&view);
         *locked(&self.view) = Arc::new(view);
         self.want(|wanted| {
             wanted.revision = revision;
             wanted.ended = ended;
+            wanted.step = step.filter(|_| wanted.source == Source::Current);
         });
         drop(looking);
         (self.repaint)();
         running
+    }
+
+    /// The one place where the values of a running fit come in.
+    fn reach(&self, view: &View) -> Option<(u64, usize)> {
+        let job = view.handle.as_ref().filter(|job| job.running());
+        let reached = job.and_then(|job| {
+            job.watch();
+            // Before the first step it is the model itself.
+            let reached = job.reached().filter(|own| own.step.iteration > 0)?;
+            // A change meanwhile has made another model of it.
+            (reached.values.revision == view.snapshot.revision).then_some((job.id(), reached))
+        });
+        let step = (reached.as_ref()).map(|(job, reached)| (*job, reached.step.iteration));
+        *locked(&self.reached) = reached.map(|(_, reached)| reached);
+        step
     }
 
     fn answer(&self, answer: Answer) {
@@ -458,6 +532,7 @@ impl Session {
             place: Mutex::new(Arc::new(place)),
             answers: Mutex::default(),
             wanted: Mutex::new(Some(Wanted::default())),
+            reached: Mutex::default(),
             asked: Condvar::new(),
             closing: AtomicBool::new(false),
             repaint: Box::new(repaint),
@@ -749,37 +824,84 @@ fn watch(project: &Project, shared: &Shared, woken: &Receiver<Wake>) {
 }
 
 fn calculate(project: &Project, shared: &Shared) {
-    let mut done = None;
+    let mut done: Option<Wanted> = None;
+    // Without the values of a running fit.
+    let mut rest: Option<Arc<Shown>> = None;
+    let mut pace = Pace::new();
     loop {
         let wanted = {
             let mut now = locked(&shared.wanted);
             loop {
-                match *now {
-                    None => return,
-                    Some(wanted) if done != Some(wanted) => break wanted,
-                    Some(_) => {
-                        now = shared
-                            .asked
-                            .wait(now)
-                            .unwrap_or_else(PoisonError::into_inner);
+                let Some(wanted) = *now else {
+                    return;
+                };
+                let early = match wanted.step {
+                    Some((job, _)) if done.map(Wanted::at_rest) == Some(wanted.at_rest()) => {
+                        pace.early(job)
                     }
+                    _ => Duration::ZERO,
+                };
+                if done == Some(wanted) {
+                    now = (shared.asked.wait(now)).unwrap_or_else(PoisonError::into_inner);
+                } else if !early.is_zero() {
+                    let waited = shared.asked.wait_timeout(now, early);
+                    now = waited.unwrap_or_else(PoisonError::into_inner).0;
+                } else {
+                    break wanted;
                 }
             }
         };
-        let shown = guarded(|| Ok(draw(project, wanted)));
-        let shown = shown.unwrap_or_else(|reason: String| Shown {
-            wanted,
-            curves: Err(reason),
-            overlay: None,
-            marks: Vec::new(),
-            judged: None,
-            lacks_length: false,
-            snapshot: project.snapshot(),
-            values: project.snapshot(),
-        });
-        *locked(&shared.shown) = Some(Arc::new(shown));
+        let began = Instant::now();
+        let still = wanted.at_rest();
+        let base = match rest.take().filter(|rest| rest.wanted == still) {
+            Some(rest) => rest,
+            None => {
+                let shown = guarded(|| Ok(draw(project, still)));
+                Arc::new(shown.unwrap_or_else(|reason: String| Shown {
+                    wanted: still,
+                    curves: Err(reason),
+                    overlay: None,
+                    marks: Vec::new(),
+                    judged: None,
+                    lacks_length: false,
+                    waits: false,
+                    snapshot: project.snapshot(),
+                    values: project.snapshot(),
+                }))
+            }
+        };
+        let reached = locked(&shared.reached).clone();
+        let shown = match reached.filter(|_| wanted.step.is_some()) {
+            Some(reached) => {
+                let drawn = guarded(|| Ok(at_step(&base, wanted, &reached)));
+                // A step that cannot be drawn leaves what was there.
+                drawn.map_or_else(|_: String| Arc::clone(&base), Arc::new)
+            }
+            None => Arc::clone(&base),
+        };
+        rest = Some(base);
+        *locked(&shared.shown) = Some(shown);
         done = Some(wanted);
+        pace.drawn(began.elapsed());
         (shared.repaint)();
+    }
+}
+
+/// `base` with the values that a running fit has reached.
+fn at_step(base: &Shown, wanted: Wanted, reached: &Reached) -> Shown {
+    let (curves, waits) = match view::curves_at(reached) {
+        Ok(Some(curves)) => (Ok(curves), false),
+        Ok(None) => (base.curves.clone(), true),
+        Err(reason) => (Err(reason), false),
+    };
+    let step = wanted.step.map(|(job, _)| (job, reached.step.iteration));
+    Shown {
+        wanted: Wanted { step, ..wanted },
+        curves,
+        waits,
+        marks: marks(&reached.values, &reached.values.params),
+        values: Arc::clone(&reached.values),
+        ..base.clone()
     }
 }
 
@@ -804,8 +926,9 @@ fn draw(project: &Project, wanted: Wanted) -> Shown {
         snapshot: found.snapshot,
         curves: Ok(found.curves),
         overlay,
-        judged: Some(Ok(found.judged)),
+        judged: Some(Ok(Arc::new(found.judged))),
         lacks_length: false,
+        waits: false,
     };
     if wanted.source == Source::Fit
         && let Some(Ok(found)) = found
@@ -822,6 +945,7 @@ fn draw(project: &Project, wanted: Wanted) -> Shown {
                 marks: Vec::new(),
                 judged: None,
                 lacks_length: false,
+                waits: false,
                 snapshot: project.snapshot(),
                 values: project.snapshot(),
             },
@@ -837,8 +961,9 @@ fn draw(project: &Project, wanted: Wanted) -> Shown {
         curves: view::curves(project, &snapshot),
         overlay,
         lacks_length: lacks_length(&snapshot.experiment),
+        waits: false,
         marks: marks(&snapshot, &snapshot.params),
-        judged: found.map(|found| found.map(|found| found.judged)),
+        judged: found.map(|found| found.map(|found| Arc::new(found.judged))),
         values: Arc::clone(&snapshot),
         snapshot,
     }

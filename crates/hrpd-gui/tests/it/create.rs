@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use egui::{Key, Modifiers};
 use hrpd_engine::Experiment;
 use hrpd_project::create::Instrument;
-use hrpd_project::{Simulation, Steps};
+use hrpd_project::{Project, Simulation, Steps};
+use serde_json::json;
 
-use crate::common::{folder, input};
+use crate::common::{Client, cif, folder, input, save, setup};
 use crate::pictures::{SMALL, no_clash};
 use crate::screen::{SIZES, Screen};
 
@@ -370,4 +371,55 @@ fn an_instrument_goes_onto_the_pattern_that_is_shown() {
         format!("{:?}", experiment(s).patterns[0].setup).contains("ResolutionFile")
     });
     assert_eq!(value(&screen, "/U"), 0.0);
+}
+
+#[test]
+fn what_a_cif_has_wrong_is_said_when_it_is_added_and_when_a_project_is_opened() {
+    let there = folder("cif");
+    let path = there.join("p.json");
+    save(&Project::new(setup(300, 1.0)).unwrap(), &path);
+    let mut screen = Screen::opened("cif-notes", &path, SIZES[0]);
+    let text = std::fs::read_to_string(cif()).unwrap();
+    let add = |screen: &mut Screen, row: &str| {
+        let own = there.join("added.cif");
+        std::fs::write(&own, format!("{}\n{row}\n", text.trim_end())).unwrap();
+        screen.click("+ Phase");
+        screen.settle();
+        screen.reach("Add from CIF…");
+        screen.pick(&own);
+        screen.click("Add from CIF…");
+    };
+    add(&mut screen, "Z1 O 0.1 0.6 0.1 -0.5 0.01");
+    screen.until("reason", |s| s.sees("Z1 O 0.1 0.6 0.1 -0.5"));
+    add(&mut screen, "Z1 O 0.1 0.6 0.1 1 -0.003");
+    let below = "Z1 has a displacement below zero in the file";
+    screen.until("note", |s| s.sees(below));
+    screen.settle();
+    screen.picture("cif-note");
+    screen.click("Close the notes");
+
+    // As a version saved it that lost the atom without a word.
+    let read = std::fs::read_to_string(&path).unwrap();
+    let mut saved: serde_json::Value = serde_json::from_str(&read).unwrap();
+    let whole = saved["cifs"][0].as_str().unwrap().trim_end().to_owned();
+    saved["cifs"][0] = format!("{whole}\nZ1 O 0.1 0.6 0.1 1 -0.003\n").into();
+    let lost = there.join("lost.json");
+    std::fs::write(&lost, saved.to_string()).unwrap();
+    let mut screen = Screen::opened("cif-lost", &lost, SIZES[0]);
+    screen.until("lost atom", |s| s.sees("Z1 O 0.1"));
+    screen.settle();
+    screen.picture("cif-lost");
+
+    screen.tool("AI client");
+    screen.click("Let an AI client in");
+    screen.until("server", |s| s.session().place().server.is_some());
+    let client = Client::new(screen.session().place().server.as_ref().unwrap());
+    let base = screen.session().view().snapshot.revision;
+    let asked = json!({ "path": "lost.json", "base_revision": base });
+    let told = client.call("open_project", asked).unwrap();
+    assert!(
+        told["notes"].to_string().contains("Z1 O 0.1"),
+        "{}",
+        told["notes"]
+    );
 }

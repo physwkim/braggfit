@@ -7,8 +7,8 @@ use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Site};
 use hrpd_project::bragg::{extracted, partition};
 use hrpd_project::net::net_moments;
 use hrpd_project::{
-    Author, Command, End, FileEnd, JobStatus, Kind, Method, Origin, Project, ProjectError, Reply,
-    Report, Snapshot, mirror, moments,
+    Author, Command, End, FileEnd, JobStatus, Kind, Method, Origin, Project, ProjectError, Reached,
+    Reply, Report, Snapshot, mirror, moments,
     steps::{last_freed, lineage},
 };
 use serde::Serialize;
@@ -594,17 +594,47 @@ pub fn curves(project: &Project, snapshot: &Snapshot) -> Result<Vec<Curves>, Str
     let Reply::Calculated { patterns, .. } = project.execute(request).map_err(words)? else {
         unreachable!("the reply to this request");
     };
-    let members = snapshot.experiment.patterns.iter().zip(patterns);
-    Ok(members
-        .map(|(member, done)| {
-            Curves::new(
-                &member.name,
-                &member.setup,
-                &done.calculated,
-                &done.background,
-            )
-        })
-        .collect())
+    Ok(of_calculated(&snapshot.experiment, &patterns))
+}
+
+fn of_calculated(
+    experiment: &hrpd_engine::Experiment,
+    patterns: &[hrpd_engine::Calculation],
+) -> Vec<Curves> {
+    let members = experiment.patterns.iter().zip(patterns);
+    let of = |(member, done): (&hrpd_engine::Member, &hrpd_engine::Calculation)| {
+        Curves::new(
+            &member.name,
+            &member.setup,
+            &done.calculated,
+            &done.background,
+        )
+    };
+    members.map(of).collect()
+}
+
+/// The curves at a step of a running refinement; `None` for one that takes intensities from the
+/// data.
+pub fn curves_at(reached: &Reached) -> Result<Option<Vec<Curves>>, String> {
+    let patterns = reached.calculated().map_err(|error| error.to_string())?;
+    Ok(patterns.map(|patterns| of_calculated(&reached.values.experiment, &patterns)))
+}
+
+/// Whether job `id` is a refinement that is running.
+pub fn refines(project: &Project, id: u64) -> bool {
+    let last = project.last(Kind::Refinement);
+    last.is_some_and(|job| job.id() == id && job.running())
+}
+
+/// Where the refinement that is running now is.
+pub fn reached(project: &Project) -> Result<Reached, String> {
+    let job = project.last(Kind::Refinement).filter(|job| job.running());
+    let job = job.ok_or("no refinement is running")?;
+    job.watch();
+    job.reached().ok_or_else(|| {
+        let id = job.id();
+        format!("job {id} has not made a step since it is looked at, or has just ended: ask again")
+    })
 }
 
 /// Of the curves of snapshot `revision`, those that can be laid over `pattern` on `axis`.
