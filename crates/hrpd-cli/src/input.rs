@@ -25,7 +25,7 @@ use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_pcr::Structure;
 use hrpd_project::create::read_structure;
 use hrpd_project::magnetic::{form_factor, ion_table, multipoles};
-use hrpd_project::{Caller, Command, Project, Reply, Search};
+use hrpd_project::{Axis, Caller, Command, Project, Reply, Search};
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -517,6 +517,14 @@ impl Data {
             pattern: self.cut(read.pattern),
             ..read
         })
+    }
+
+    fn read_over(&self, axis: Axis, directory: &Path) -> Result<Loaded, Error> {
+        let read = self.read(directory)?;
+        match hrpd_project::misplaced(&read, axis) {
+            Some(reason) => Err(format!("{}: {reason}", self.file.display()).into()),
+            None => Ok(read),
+        }
     }
 
     fn cut(&self, data: Pattern) -> Pattern {
@@ -2097,10 +2105,7 @@ impl Input {
             terms.push(TermSpec::Intensities(list).build(&phases)?);
             (data, lines, radiation)
         } else if let Some(pairs) = pairs {
-            let Loaded { pattern, azint, .. } = own.data.read(directory)?;
-            if azint.is_some() {
-                return Err("the file has a pattern over angles, not G(r)".into());
-            }
+            let Loaded { pattern, .. } = own.data.read_over(Axis::Distance, directory)?;
             if instrument.has_wavelength() || instrument.polarization.is_some() {
                 return Err("G(r) takes neither a wavelength nor a polarization".into());
             }
@@ -2112,10 +2117,12 @@ impl Input {
             };
             (pattern, vec![Line::sharp(1.0)], radiation)
         } else {
-            let Loaded { pattern, azint, .. } = own.data.read(directory)?;
-            if azint.is_some() && instrument.is_bank() {
-                return Err("the file has a pattern over angles, and the instrument is one of times or energies".into());
-            }
+            let axis = match (&instrument.time_of_flight, &instrument.energy_dispersive) {
+                (Some(_), _) => Axis::Time,
+                (None, Some(_)) => Axis::Energy,
+                (None, None) => Axis::Angle,
+            };
+            let Loaded { pattern, azint, .. } = own.data.read_over(axis, directory)?;
             let lines = match azint.and_then(|azint| azint.wavelength) {
                 Some(wavelength) if !instrument.has_wavelength() => vec![Line::sharp(wavelength)],
                 _ => instrument.lines()?,

@@ -62,10 +62,10 @@ use hrpd_engine::{
     ScatteringLength, Setup, Soft, Stacked, State, Status, Synthesis, TermSpec, Texture,
     TimeOfFlight, Valences, Value, Weighting,
 };
-use hrpd_io::{Intensities, Loaded, Pattern, PatternError};
+use hrpd_io::{Distances, Intensities, Loaded, Pattern, PatternError};
 use serde::{Deserialize, Serialize};
 
-use axis::Axis;
+pub use axis::Axis;
 use beside::{Beside, Seen, Target};
 use cut::Cuts;
 use mirror::Form;
@@ -914,16 +914,21 @@ impl Holds {
         }
     }
 
-    /// Why the file cannot be the data of the pattern as it is.
-    fn misplaced(self, setup: &Setup) -> Option<&'static str> {
-        match self {
-            Self::Angles if is_of_bank(setup) => {
+    fn misplaced(self, axis: Axis) -> Option<&'static str> {
+        match (self, axis) {
+            (Self::Angles, Axis::Time | Axis::Energy | Axis::Distance) => {
                 Some("the file is of angles, and this pattern is not")
             }
-            Self::Distances if Axis::of(setup) != Axis::Distance => Some(IS_PAIRS),
+            (Self::Distances, axis) if axis != Axis::Distance => Some(IS_PAIRS),
             _ => None,
         }
     }
+}
+
+/// Why a file cannot be the data of a pattern with this axis, as far as the file tells.
+#[must_use]
+pub fn misplaced(read: &Loaded, axis: Axis) -> Option<&'static str> {
+    Holds::of(read).misplaced(axis)
 }
 
 const IS_PAIRS: &str = "the file is a G(r): load it as one, with its Qmax";
@@ -1933,7 +1938,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
                         .into(),
                 ));
             }
-            if let Some(reason) = holds.misplaced(setup) {
+            if let Some(reason) = holds.misplaced(Axis::of(setup)) {
                 return Err(EngineError::Unsupported(reason.into()));
             }
             let no_angles = data.two_theta.last().is_some_and(|last| *last > 180.0);
