@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use hrpd_engine::{Density, Experiment, Extracted, IntensityList, Merged, Synthesis};
+use hrpd_engine::{Contrast, Density, Experiment, Extracted, IntensityList, Merged, Synthesis};
 
 use crate::axis::Axis;
 use crate::bragg::partition;
@@ -119,6 +119,19 @@ pub(crate) fn density(
     let found = guarded(|| {
         let extracted = snapshot.extracted();
         hrpd_engine::density(&*experiment, &snapshot.params, extracted, of, synthesis)
+            .map_err(|error| error.to_string())
+    });
+    found.map(Box::new).map_err(ProjectError::Refused)
+}
+
+pub(crate) fn contrast(
+    snapshot: &Snapshot,
+    [pattern, reference]: [&str; 2],
+) -> Result<Box<Contrast>, ProjectError> {
+    snapshot.need_data("a difference of two patterns")?;
+    let experiment = snapshot.as_fitted();
+    let found = guarded(|| {
+        hrpd_engine::contrast(&*experiment, &snapshot.params, pattern, reference)
             .map_err(|error| error.to_string())
     });
     found.map(Box::new).map_err(ProjectError::Refused)

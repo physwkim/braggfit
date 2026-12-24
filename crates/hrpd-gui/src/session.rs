@@ -12,6 +12,7 @@ use std::time::Duration;
 use hrpd_engine::{
     Coordination, Experiment, Found, MapKind, Member, Params, Soft, State, Synthesis, Valences,
 };
+use hrpd_mcp::contrast::contrast;
 use hrpd_mcp::correlation::Correlations;
 use hrpd_mcp::density::{AskedSection, Cut, Drawn, density};
 use hrpd_mcp::drawing::{Look, drawing};
@@ -152,6 +153,11 @@ pub enum Export {
     Simulated {
         pattern: String,
         simulation: Simulation,
+    },
+    /// What resonant scattering changes against the pattern `reference`.
+    AnomalousDifference {
+        pattern: String,
+        reference: String,
     },
     /// The list of its peaks.
     Peaks {
@@ -1262,6 +1268,9 @@ impl Worker {
                 simulation,
             } => {
                 simulated(&self.project, None, Some(pattern), *simulation).map(|found| found.text())
+            }
+            Export::AnomalousDifference { pattern, reference } => {
+                contrast(&self.project, None, pattern, reference).map(|found| found.text())
             }
             Export::Peaks { pattern } => hrpd_mcp::peaks::text(&snapshot, Some(pattern)),
             Export::Drawing { phase, look } => {

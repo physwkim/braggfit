@@ -12,6 +12,7 @@ use hrpd_engine::{
     Outcome, Pair, Phase, RFactors, Radiation, Setup, Soft, State, Status, Synthesis, Texture,
     TimeOfFlight, Valences,
 };
+use hrpd_mcp::contrast::contrast;
 use hrpd_mcp::correlation::{self, Correlations};
 use hrpd_mcp::density::{AskedSection, density};
 use hrpd_mcp::drawing::{Arrows, Look, drawing};
@@ -94,6 +95,20 @@ enum Action {
         to: Option<f64>,
         #[arg(long, requires = "from")]
         step: Option<f64>,
+    },
+    /// Write what resonant scattering changes in a pattern near an absorption edge, against another
+    /// X-ray pattern of the same phases.
+    AnomalousDifference {
+        input: PathBuf,
+        /// The one near the edge
+        #[arg(long)]
+        pattern: String,
+        /// The one away from it
+        #[arg(long)]
+        reference: String,
+        /// Write a file instead
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// Write the structure of a phase as CIF, with esds when a saved project ends in a fit.
     Cif {
@@ -976,6 +991,20 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             for member in &experiment.patterns {
                 let found = simulated(&project, None, Some(&member.name), simulation)?;
                 std::fs::write(place(out, &experiment, &member.name), found.text())?;
+            }
+        }
+        Action::AnomalousDifference {
+            input,
+            pattern,
+            reference,
+            out,
+        } => {
+            let project = open(input)?.1;
+            note_missing_anomalous(&project);
+            let text = contrast(&project, None, pattern, reference)?.text();
+            match out {
+                Some(path) => std::fs::write(path, text)?,
+                None => print!("{text}"),
             }
         }
         Action::Correlations {

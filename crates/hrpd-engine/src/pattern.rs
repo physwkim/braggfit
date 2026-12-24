@@ -1,11 +1,13 @@
 //! The calculated pattern and its derivatives, shared by Rietveld and Le Bail refinement.
 
+mod contrast;
 mod density;
 mod extracted;
 mod integrated;
 mod polarized;
 mod shelled;
 
+pub use contrast::{Contrast, Difference, contrast};
 pub use density::{Amplitude, Density, MapKind, Mark, Peak, Plane, Section, Synthesis};
 pub use extracted::{Amplitudes, Extracted, amplitudes, esd_of_sum};
 pub(crate) use extracted::{Areas, Pair};

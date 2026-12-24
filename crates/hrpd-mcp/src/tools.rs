@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cells::{self, AddCell, CompareCells, Index};
+use crate::contrast::contrast;
 use crate::correlation::{self, Correlations};
 use crate::density::{self, AskedSection};
 use crate::drawing::{self, Arrows, Look};
@@ -1086,6 +1087,9 @@ struct Export {
     path: PathBuf,
     /// Of this snapshot instead of the current one; not for a project, which has its history.
     revision: Option<u64>,
+    /// For anomalous_difference, which needs it and `pattern`: the pattern to compare with, of the
+    /// same phases at a wavelength away from the absorption edge.
+    reference: Option<String>,
     /// For cif, density and drawing, not needed when there is only one, and for reflections, all if left out.
     phase: Option<String>,
     /// For cif, xye, curves, simulated, peaks, reflections and density; not needed when there is only one.
@@ -1198,6 +1202,11 @@ enum Kind {
     /// The calculated pattern with the noise of counting (Poisson), as data for load_data: a
     /// refinement of them shows what such a measurement could tell.
     Simulated,
+    /// Of a joint fit of X-ray patterns near an absorption edge and away from it, what the
+    /// resonance changes in `pattern`: against the same model with the f′ and f″ of `reference`,
+    /// and against the data of `reference` at the same 1/d, freed of background and
+    /// Lorentz-polarization, with esds.
+    AnomalousDifference,
     /// The list of peaks: place, standard uncertainty, spacing d, width, height, area, and 1 where
     /// the cell has to explain the peak.
     Peaks,
@@ -1659,6 +1668,12 @@ impl Server {
         if asked.simulation.is_some() && asked.kind != Kind::Simulated {
             return Err("`simulation` is for the kind simulated".into());
         }
+        if asked.reference.is_some() != (asked.kind == Kind::AnomalousDifference) {
+            return Err(
+                "the kind anomalous_difference needs `reference`, and no other kind takes it"
+                    .into(),
+            );
+        }
         if asked.drawing.is_some() && asked.kind != Kind::Drawing {
             return Err("`drawing` is for the kind drawing".into());
         }
@@ -1756,6 +1771,11 @@ impl Server {
                 };
                 let simulation = asked.simulation.map_or(usual, AskedSimulation::read);
                 simulated(&project, asked.revision, pattern, simulation)?.text()
+            }
+            Kind::AnomalousDifference => {
+                let pattern = pattern.ok_or("say in `pattern` which one is near the edge")?;
+                let reference = asked.reference.as_deref().unwrap_or_default();
+                contrast(&project, asked.revision, pattern, reference)?.text()
             }
             Kind::Peaks => peaks::text(&snapshot, pattern)?,
             Kind::Report => report_text(&project, asked.revision)?,
@@ -3029,7 +3049,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Write a CIF, the data (xye), the calculated curves, simulated data with the noise of counting, the list of peaks, the plot (PNG or SVG), a text report or the whole project to a file in the project folder or the export folder."
+        description = "Write a CIF, the data (xye), the calculated curves, simulated data with the noise of counting, the anomalous difference of two patterns, the list of peaks, the plot (PNG or SVG), a text report or the whole project to a file in the project folder or the export folder."
     )]
     async fn export(
         &self,

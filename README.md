@@ -653,6 +653,14 @@ of the same model gives χ² near 1; where under one count is expected σ is tha
 gives the same data. `--from`, `--to` and `--step` set the points, and `[data]` may then be left out. Over MCP it is
 `export` of `simulated`, in the window Tools ▸ Simulated data; both open an input without `[data]` or start one from CIF
 files alone, to simulate from given steps.
+`hrpd anomalous-difference joint.h5 --pattern edge --reference far --out difference.txt` says what resonant scattering changes
+in a pattern near an absorption edge, from a joint fit with a second X-ray pattern away from it. `without_resonance` is the
+pattern with the f′ and f″ that the model has in the second, and both the data and the model less it are written. The
+`reduced` columns need no model for the second: from the data of both, and from both calculated patterns, the background and
+the Lorentz-polarization factor are taken off, the first is scaled to the same integral over the common 1/d, and the second
+is subtracted, interpolated to the same 1/d; the esd is that of the counts of both, with the scale taken as exact. Peaks of
+unlike widths leave a wave at the place of each. Other wavelengths of a line are left in, so it is meant for
+monochromatic data. Over MCP it is `export` of `anomalous_difference`, in the window Export ▸ Resonance in … against ….
 `hrpd density lab6.h5` lists the peaks and holes of the difference map Fo − Fc of a phase, with the height, the height over
 the rms of the map and the nearest atom; `--map` asks for `observed` (Fo), `calculated` (Fc), `double` (2Fo − Fc) or
 `patterson` (Fo², or `patterson_calculated`, Fc²), whose peaks are the vectors between the atoms, with their length and the
