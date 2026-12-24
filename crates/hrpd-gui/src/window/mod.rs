@@ -34,7 +34,7 @@ mod waves;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use egui::{
     Align, Button, FontDefinitions, FontFamily, Key, Layout, Modifiers, RichText, Ui,
@@ -248,6 +248,8 @@ const KEYS: [Key; 7] = [
 /// The curves keep at least this much where the window allows it.
 /// The endings that `hrpd_pcr::phase` reads.
 const STRUCTURES: &[&str] = &["cif", "CIF", "ins", "INS", "res", "RES", "cfl", "CFL"];
+/// What is done sooner needs no word.
+const AT_ONCE: Duration = Duration::from_millis(400);
 const PLOT_HEIGHT: f32 = 330.0;
 const DRAWER_HEIGHT: f32 = 130.0;
 /// What the lower part needs; below it, it scrolls.
@@ -465,6 +467,8 @@ pub struct App {
     /// What the last action came to: whether it failed, and the words.
     notice: Option<(bool, String)>,
     notes: Vec<String>,
+    /// Since when something that was asked for is being done.
+    busy: Option<Instant>,
     /// Only their number is shown.
     notes_folded: bool,
     /// Why the settings could not be read, for the notes of the project of the command line.
@@ -574,6 +578,7 @@ impl App {
             notice: None,
             notes: unread.iter().cloned().collect(),
             notes_folded: false,
+            busy: None,
             unread,
             pcr: control.map(PcrForm::of),
             onto: None,
@@ -1313,6 +1318,16 @@ impl App {
                     ""
                 };
                 ui.add(egui::Label::new(format!("{file}{mark}")).truncate());
+                match self.session.pending() {
+                    false => self.busy = None,
+                    true => {
+                        let since = *self.busy.get_or_insert_with(Instant::now);
+                        match AT_ONCE.checked_sub(since.elapsed()) {
+                            Some(left) => ui.ctx().request_repaint_after(left),
+                            None => _ = ui.label("Working…"),
+                        }
+                    }
+                }
             });
         });
     }
