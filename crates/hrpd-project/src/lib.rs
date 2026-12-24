@@ -1520,6 +1520,15 @@ impl Project {
         self.replace(caller, history, filed, discard)
     }
 
+    /// Makes the current state the start of the history: what led to it cannot be undone.
+    pub fn begin(&self) {
+        let mut owned = self.owned();
+        let mut start = (**owned.current()).clone();
+        start.origin = Origin::Start;
+        start.same_step = false;
+        owned.history = vec![Arc::new(start)];
+    }
+
     /// Says that no file holds what this project was made of.
     pub fn without_file(&self) {
         self.owned().saved = None;

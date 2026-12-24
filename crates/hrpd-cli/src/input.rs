@@ -2435,6 +2435,7 @@ impl Input {
         if !restraints.is_empty() {
             project.execute(Command::SetRestraints(restraints))?;
         }
+        project.begin();
         Ok(project)
     }
 
@@ -2518,17 +2519,13 @@ mod tests {
     }
 
     #[test]
-    fn the_entries_of_an_input_are_undone_together() {
+    fn the_entries_of_an_input_are_its_start() {
         let project = project(
             "[parameters]\n\"pattern/zero\" = 0.02\n\"g/scale\" = { value = 3.0, refine = true }",
         );
         let project = project.unwrap();
-        let mut undone = 0;
-        while project.execute(Command::Undo).is_ok() {
-            undone += 1;
-        }
-        assert_eq!(undone, 1);
-        assert_eq!(project.snapshot().params["pattern/zero"].value, 0.0);
+        assert!(project.execute(Command::Undo).is_err());
+        assert_eq!(project.snapshot().params["pattern/zero"].value, 0.02);
     }
 
     #[test]

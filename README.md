@@ -1201,7 +1201,8 @@ The solutions of a search are kept until the next search, so the second can be t
 project does not have them: take over what you want to keep, `list_snapshots` and History lead back to it.
 
 Undo and Redo (Ctrl+Z, Ctrl+Shift+Z; over MCP `undo` and `redo`) take back and bring back all that one call or one click
-changed. They only add snapshots: nothing leaves the history, and it still works after saving and opening the project.
+changed. They only add snapshots: nothing leaves the history, and it still works after saving and opening the project. What New or an
+input file makes is the start, which Undo does not go behind.
 
 The intensities of a Le Bail fit belong to the snapshot it made: they are saved, and undo comes back to them. A change of the
 model starts without them. Refined scales, atoms and whatever else only the intensities determine are held during the fit, which
