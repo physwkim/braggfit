@@ -497,7 +497,8 @@ struct SetModel {
     /// wavelength of its own (`line` 1 is `pattern/wavelength2`), which stays where
     /// `pattern/wavelength` moves the others, and `line_ratio` its intensity over that of the first
     /// line, `pattern/ratio2`, in place of the ratio of their weights, and `line_absorption` its own μR
-    /// in the `capillary`, `pattern/muR2`. Of `capillary`, `plate`, `fixed_incidence` (an opaque plate, the
+    /// in the `capillary`, `pattern/muR2`. `line_widths` adds `pattern/U2`, `pattern/V2` and `pattern/W2`
+    /// to U, V and W for that line, and `phase_line_widths` `<phase>/U2` … for one phase alone. Of `capillary`, `plate`, `fixed_incidence` (an opaque plate, the
     /// beam `incidence` degrees to its surface), `transmission` (`mu_t` attenuation lengths thick,
     /// `incidence` null where the scattering vector stays in the plate) and `film` (layers of
     /// single phases from the surface down, `<phase>/mu_t`) a pattern takes one. `variable_slit`

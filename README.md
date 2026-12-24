@@ -329,6 +329,8 @@ fit leaves all waves longer than that many points.
 differ in size or strain. In time of flight it adds `<phase>/sigma0` to `<phase>/gamma2`, the alpha, beta and kappa of the
 pulse and, where the pattern has one, the absorption; all are 0 at first and add to those of the pattern. With widths of
 every phase free, those of the pattern must be fixed.
+`own_line_widths = [2]` adds `<phase>/U2`, `<phase>/V2` and `<phase>/W2`, for the second emission line of this phase
+alone.
 
 `anisotropic = ["*"]` (labels, `*` for any) refines displacement tensors as `<phase>/<site>/u11` to `u23`, in Å²
 and kept to the site symmetry; a CIF that gives Uani or Bani does so by itself. A tensor that is not positive

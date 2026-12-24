@@ -33,6 +33,7 @@ pub fn corrections() -> Vec<Value> {
         json!({ "smallest_spacing": { "phase": 0, "d": 1.0 } }),
         json!({ "smallest_magnetic_spacing": { "phase": 0, "d": 1.0 } }),
         json!({ "line_widths": { "line": 1 } }),
+        json!({ "phase_line_widths": { "phase": 0, "line": 1 } }),
         json!({ "line_ratio": { "line": 1 } }),
         json!({ "magnetic_lines": { "phase": 0 } }),
         json!({ "satellite_size": { "phase": 0 } }),

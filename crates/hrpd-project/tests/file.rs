@@ -93,6 +93,7 @@ fn everything() -> Project {
         TermSpec::LineWavelength { line: 1 },
         TermSpec::SmallestSpacing { phase: 0, d: 0.9 },
         TermSpec::LineWidths { line: 1 },
+        TermSpec::PhaseLineWidths { phase: 0, line: 1 },
         TermSpec::LineRatio { line: 1 },
         TermSpec::Offset { radius_mm: 500.0 },
         TermSpec::March {

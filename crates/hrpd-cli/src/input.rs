@@ -12,12 +12,13 @@ use hrpd_engine::{
     HklShifts, Image, IncidentSpectrum, IntensityCurve, IntensityList, Internal, Interpolation,
     Line, LineAbsorption, LineRatio, LineWavelength, LineWidths, Link, ListFile, ListKind, Listing,
     Lorentz, LorentzLaw, Magnetic, MagneticLines, March, Measured, Member, Modulated, Offset,
-    Oriented, OverallDisplacement, Overflow, Overlap, Part, PeakShape, Phase, PhaseShift, Pitschke,
-    Plate, Points, PoleDensity, PoleShare, Poles, PulseShape, Quantity, Radiation, ResolutionFile,
-    Restraint, Roughness, Sampling, SatelliteSize, ScatteringLength, Setup, Single, Size,
-    SizeShape, SmallestMagneticSpacing, SmallestSpacing, SpecimenShape, SpectrumCurve, Spherical,
-    SphericalAxes, State, Strain, StrainComponent, Term, TermSpec, TextureAxis, TextureMixture,
-    TimeOfFlight, Tls, Transmission, Turbostratic, VariableSlit, Wavelength, Weighting,
+    Oriented, OverallDisplacement, Overflow, Overlap, Part, PeakShape, Phase, PhaseLineWidths,
+    PhaseShift, Pitschke, Plate, Points, PoleDensity, PoleShare, Poles, PulseShape, Quantity,
+    Radiation, ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize, ScatteringLength,
+    Setup, Single, Size, SizeShape, SmallestMagneticSpacing, SmallestSpacing, SpecimenShape,
+    SpectrumCurve, Spherical, SphericalAxes, State, Strain, StrainComponent, Term, TermSpec,
+    TextureAxis, TextureMixture, TimeOfFlight, Tls, Transmission, Turbostratic, VariableSlit,
+    Wavelength, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_pcr::Structure;
@@ -1091,6 +1092,9 @@ struct PhaseFile {
     /// Parameters U, V, W, X, Y of this phase besides those of the pattern.
     #[serde(default)]
     own_widths: bool,
+    /// Adds `<phase>/U2`, `<phase>/V2` and `<phase>/W2` for the second line, 2, and so on.
+    #[serde(default)]
+    own_line_widths: Vec<usize>,
     /// A fit takes the intensities of this phase from the data and those of the others from their
     /// structure.
     #[serde(default)]
@@ -1817,6 +1821,12 @@ impl Input {
                     terms.push(Arc::new(single));
                 }
             }
+            for &line in entry.own_line_widths.iter().filter(|_| has_lines) {
+                if (2..=instrument.lines.len()).contains(&line) {
+                    let line = line - 1;
+                    terms.push(Arc::new(PhaseLineWidths { phase: index, line }));
+                }
+            }
             if has_lines && entry.own_shift_cos_2theta {
                 terms.push(Arc::new(PhaseShift::new(index, phase).with_cos_2theta()));
             } else if has_lines && entry.own_shifts {
@@ -2114,6 +2124,21 @@ impl Input {
                 continue;
             };
             return Err(format!("{}: {field} is for {meant}", phase.name).into());
+        }
+        for phase in &self.phases {
+            let is_one = |line| {
+                instruments
+                    .iter()
+                    .any(|i| (2..=i.lines.len()).contains(line))
+            };
+            if let Some(line) = phase.own_line_widths.iter().find(|line| !is_one(line)) {
+                return Err(format!(
+                    "{}: own_line_widths is for the second [[instrument.line]] and the following, \
+                     there is no such line {line}",
+                    phase.name
+                )
+                .into());
+            }
         }
         Ok(())
     }
@@ -3066,6 +3091,26 @@ mod tests {
         let widths = ["pattern/U2", "pattern/V2", "pattern/W2"];
         assert_eq!(own("", widths), [None; 3]);
         assert_eq!(own("own_widths = true", widths), [Some(0.0); 3]);
+        let of_phase = |lines: &str| {
+            let put = |text: String| {
+                let line = |wavelength| {
+                    format!("[[instrument.line]]\nwavelength = {wavelength}\nweight = 1\n")
+                };
+                let text = text.replace("wavelength = 1.2\n", "");
+                let lines = format!("{}{}[[phase]]", line("1.2"), line("1.5"));
+                text.replace("[[phase]]", &lines)
+            };
+            let project = project_with(&format!("own_line_widths = {lines}"), put)?;
+            let params = &project.snapshot().params;
+            let names = ["g/U2", "g/V2", "g/W2"];
+            Ok::<_, Error>(names.map(|name| params.get(name).map(|p| p.value)))
+        };
+        assert_eq!(of_phase("[]").unwrap(), [None; 3]);
+        assert_eq!(of_phase("[2]").unwrap(), [Some(0.0); 3]);
+        for none in ["[1]", "[3]"] {
+            let error = of_phase(none).unwrap_err().to_string();
+            assert!(error.contains("no such line"), "{error}");
+        }
         let lengths = ["", "2", "3"].map(|line| format!("pattern/wavelength{line}"));
         let lengths = lengths.each_ref().map(String::as_str);
         assert_eq!(own("", lengths), [None; 3]);

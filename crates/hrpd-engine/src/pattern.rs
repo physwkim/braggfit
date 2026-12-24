@@ -1151,7 +1151,13 @@ impl<'a> Model<'a> {
         }
         let other = 1..setup.lines.len();
         for (lines, what) in [
-            (crate::LineWidths::of(setup), "widths of its own are"),
+            (
+                crate::LineWidths::of(setup)
+                    .iter()
+                    .map(|own| own.0)
+                    .collect(),
+                "widths of its own are",
+            ),
             (
                 crate::LineWavelength::of(setup),
                 "a wavelength of its own is",
@@ -5314,6 +5320,9 @@ mod tests {
         second.own_widths = true;
         second.shape = Some(PEARSON);
         setup.phases.push(second);
+        setup
+            .terms
+            .push(Arc::new(crate::PhaseLineWidths { phase: 1, line: 1 }));
         check_setup(&setup, intensities, structural);
     }
 

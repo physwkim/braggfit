@@ -78,6 +78,7 @@ impl Axis {
             | TermSpec::Wavelength
             | TermSpec::LineWavelength { .. }
             | TermSpec::LineWidths { .. }
+            | TermSpec::PhaseLineWidths { .. }
             | TermSpec::LineRatio { .. }
             | TermSpec::Offset { .. }
             | TermSpec::ResolutionFile { .. } => false,
