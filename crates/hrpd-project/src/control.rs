@@ -255,8 +255,15 @@ fn input(pcr: &Pcr, index: usize, control: &Path, data: Option<&Path>) -> Result
     for number in 1..=pcr.phases.len() {
         let names = [stem.as_ref(), "hkl", "HKL"];
         let kind = if pattern.list.is_some() { "int" } else { "hkl" };
-        let paths = names.map(|name| control.with_file_name(format!("{name}{number}.{kind}")));
-        if let Some(path) = first(&paths) {
+        let of =
+            |end: String| names.map(|name| control.with_file_name(format!("{name}{end}.{kind}")));
+        // Of several patterns, each may have its own.
+        let of_pattern = (pcr.patterns.len() > 1).then(|| of(format!("{number}_{}", index + 1)));
+        let paths = of_pattern
+            .into_iter()
+            .flatten()
+            .chain(of(number.to_string()));
+        if let Some(path) = first(&paths.collect::<Vec<_>>()) {
             input.intensities.insert(number, read(&path)?);
         }
     }

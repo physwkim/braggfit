@@ -891,19 +891,26 @@ fn shifts(
                 Ok(rules) => rules.into_iter().flatten().collect::<Vec<_>>(),
                 Err(reason) => return refuse(reason, log),
             };
-            let rule = match &rules[..] {
-                [] => return None,
-                [rule] => rule,
-                // Measured: past a rule with a sum below n₅ it does not look at the others.
-                _ => return refuse("the program does not apply several rules as written", log),
-            };
+            if rules.is_empty() {
+                return None;
+            }
             if let Err(reason) = check_rules(&rules, &crystal.rotations) {
                 return refuse(reason, log);
             }
-            let name = format!("{owner}/shift_rule1");
-            links.set(&name, value(rule.size));
-            links.refine(&name, rule.size, Unit::scale(1.0), log);
-            Some(format!("shifts = [{{ {} }}]", rule.toml()))
+            if rules.len() > 1 {
+                let reason = "each rule holds for its reflections; the program looks at no rule \
+                              behind one whose sum of indices is below its n5";
+                log.note(line, "hkl-dependent shifts", reason);
+            }
+            for (i, rule) in rules.iter().enumerate() {
+                let name = format!("{owner}/shift_rule{}", i + 1);
+                links.set(&name, value(rule.size));
+                links.refine(&name, rule.size, Unit::scale(1.0), log);
+            }
+            let rules: Vec<String> = (rules.iter())
+                .map(|rule| format!("{{ {} }}", rule.toml()))
+                .collect();
+            Some(format!("shifts = [{}]", rules.join(", ")))
         }
         _ => {
             idle(first, SHIFTS, log);
@@ -1177,7 +1184,12 @@ fn strain(
         return entry;
     }
     if kind == 0 {
-        let param = active(&three)?;
+        let fourth = reader.blocks.clone().next().filter(|_| model == 9);
+        let fourth = fourth.and_then(|block| match block {
+            Block::Coded(own) => own.first().copied(),
+            _ => None,
+        });
+        let param = active(&three).or(fourth.as_ref().filter(|p| is_active(**p)))?;
         if model == 0 {
             let reason = "have no effect without a model and are left out";
             log.note(param.line, STRAINS, reason);
@@ -1190,6 +1202,15 @@ fn strain(
             axis = std::array::from_fn(|i| given.item[i].get());
         } else if model > 8 {
             params.extend(reader.coded(5));
+        }
+        if model == 9 {
+            idle(&params[4..], "Str5 to Str8", log);
+            if gain != 1.0 {
+                return refuse("strain model 9 in a pattern of energies", log);
+            }
+            let entry = after_thompson(crystal, owner, &params[..4], links, log)?;
+            share(reader, owner, links, log);
+            return Some(entry);
         }
         match model {
             1 | 2 | 3 | 7 => idle(&three[1..], STRAINS, log),
@@ -1215,6 +1236,64 @@ fn strain(
         return entry;
     }
     None
+}
+
+/// Whether the law has the same value for the images of a reflection under the rotation.
+fn is_kept(law: &str, rotation: &Rotation) -> bool {
+    let of = |hkl: [i32; 3]| {
+        let [h, k, l] = hkl.map(|i| f64::from(i * i));
+        let whole = (h + k + l).powi(2);
+        match law {
+            "l4" => l * l / whole,
+            "h2k2" => h * k / whole,
+            _ => h * k + k * l / whole,
+        }
+    };
+    [[1, 2, 4], [3, 1, 5]]
+        .iter()
+        .all(|&hkl| (of(hkl) - of(image(hkl, rotation))).abs() < 1e-9)
+}
+
+/// Strain model 9. The parameters are squares of the width (degrees of 2θ) over tan² θ. By
+/// calculations with the program, the denominators of the manual are squares, and that of the third
+/// law stands under its second part alone.
+fn after_thompson(
+    crystal: &Crystal,
+    owner: &str,
+    params: &[Param],
+    links: &mut Links,
+    log: &mut Log,
+) -> Option<String> {
+    let laws = ["uniform", "l4", "h2k2_plus_k2l2_over_n2", "h2k2"];
+    let gain = 1.0e8 * VARIANCE / (4.0 * 1.0_f64.to_degrees().powi(2));
+    let mut parts = Vec::new();
+    for (&param, law) in params.iter().zip(laws) {
+        if value(param) == 0.0 && !links.is_coded(param) {
+            continue;
+        }
+        if value(param) < 0.0 {
+            log.fatal(param.line, STRAINS, "a negative variance of a width");
+            return None;
+        }
+        if law != "uniform" && !crystal.rotations.iter().all(|r| is_kept(law, r)) {
+            let reason = "differs between equivalent reflections; the project has the mean, the \
+                          program that of the one in its list";
+            log.note(param.line, STRAINS, format!("the law {law} {reason}"));
+        }
+        if law.contains("plus") {
+            let reason = "the manual has h²k² + k²l² over the square of h² + k² + l², the program \
+                          k²l² alone; the project follows the program, `h2k2_k2l2` is the other";
+            log.note(param.line, "Str3", reason);
+        }
+        parts.push(format!("{{ law = \"{law}\", start = 1e-3 }}"));
+        let name = format!("{owner}/strain_variance{}", parts.len());
+        links.set(&name, gain * value(param));
+        links.refine(name, param, Unit::scale(gain), log);
+    }
+    let parts = parts.join(", ");
+    Some(format!(
+        "directed_strain = {{ parts = [{parts}], mixing = 0 }}"
+    ))
 }
 
 /// Which unit the program gives the widths of single reflections in.

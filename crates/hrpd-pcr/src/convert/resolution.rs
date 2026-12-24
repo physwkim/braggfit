@@ -18,12 +18,6 @@ fn lines(text: &str) -> impl Iterator<Item = Vec<&str>> {
         .take_while(move |words| words.first().is_some_and(is_head))
 }
 
-/// The file without the lines that only the converter reads.
-pub fn text(given: &str) -> String {
-    let own = |line: &&str| !matches!(line.split_whitespace().next(), Some("GEOM" | "RKK"));
-    given.split_inclusive('\n').filter(own).collect()
-}
-
 /// The control file with the values of the resolution files of the `chosen` patterns, if there are
 /// any.
 pub fn applied(pcr: &Pcr, chosen: &[usize], inputs: &[Input], log: &mut Log) -> Option<Pcr> {

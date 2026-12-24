@@ -367,9 +367,19 @@ fn intensities_read(setting: &Setting, member: &Member, text: &str, log: &mut Lo
             format!("{unknown} with an uncertainty of zero, for which the program takes 2");
         log.note(control.line, "data", reason);
     }
-    let (text, polarized) = match with_polarization(&text) {
-        Some(changed) if !setting.is_neutron() => changed,
-        _ => (text, 1.0),
+    // By calculations the program takes 1 + Cthm·cos² 2θ without Rpolarz, and 1 - K + K·cos² 2θ
+    // with it.
+    let polarized = match optics(&text).filter(|_| !setting.is_neutron()) {
+        Some([cthm, 0.0]) => 1.0 + cthm,
+        Some([cthm, _]) if cthm != 1.0 => {
+            let reason = format!(
+                "a list with Cthm = {cthm}, which the program leaves out beside Rpolarz: here the \
+                 monochromator polarizes, and the intensities change with 2θ in another way"
+            );
+            log.note(control.line, "data", reason);
+            1.0
+        }
+        _ => 1.0,
     };
     let read = match Intensities::parse(&text, IntensityFormat::Fullprof) {
         Ok(read) => read,
@@ -485,24 +495,12 @@ fn with_vectors(text: &str, wave: Option<[f64; 3]>) -> Option<String> {
     Some(lines.join("\n") + "\n")
 }
 
-/// The list with Cthm and Rpolarz by which K = Rpolarz has 1 - K + K·cos² 2θ, and by how much the
-/// program's factor exceeds it: without Rpolarz the program takes 1 + Cthm·cos² 2θ, with one it
-/// ignores Cthm.
-fn with_polarization(text: &str) -> Option<(String, f64)> {
-    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
-    let is_powder = lines.get(2)?.split_whitespace().nth(2) == Some("2");
-    let words: Vec<&str> = lines.get(3)?.split_whitespace().collect();
+/// Cthm and Rpolarz of a list of powder lines.
+fn optics(text: &str) -> Option<[f64; 2]> {
+    let is_powder = text.lines().nth(2)?.split_whitespace().nth(2) == Some("2");
+    let words: Vec<&str> = text.lines().nth(3)?.split_whitespace().collect();
     let [cthm, k] = words[..] else { return None };
-    let (cthm, k): (f64, f64) = (cthm.parse().ok()?, k.parse().ok()?);
-    if !is_powder || cthm < 0.0 {
-        return None;
-    }
-    let (k, factor) = match k {
-        0.0 => (cthm / (1.0 + cthm), 1.0 + cthm),
-        k => (k, 1.0),
-    };
-    lines[3] = format!("1.0 {k:?}");
-    Some((lines.join("\n") + "\n", factor))
+    is_powder.then_some([cthm.parse().ok()?, k.parse().ok()?])
 }
 
 /// The list with a σ of 2 in place of each zero, and how many these are.

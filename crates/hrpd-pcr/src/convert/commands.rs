@@ -192,17 +192,22 @@ fn spacings(text: &str) -> Vec<(usize, f64)> {
         .collect()
 }
 
-/// The spacing below which the program lists no reflection of the phase in a pattern, from 1.
+/// The spacing below which the program lists no reflection of the phase in a pattern, from 1, and
+/// that below which its moments scatter nothing.
 ///
 /// By calculations with the program a command counts over the name of the phase, the last of
 /// several over the others, and the name holds `DLIM` inside a word as well, thus `MDLIM`.
-pub fn smallest_spacing(phase: &Phase, pattern: usize) -> Option<f64> {
-    let is_for_all = |command: &&At<String>| !command.item.to_uppercase().starts_with('M');
-    let commands = phase.commands.iter().filter(is_for_all);
-    let texts = std::iter::once(&phase.name.item).chain(commands.map(|command| &command.item));
-    let all = texts.flat_map(|text| spacings(text));
-    let own = all.filter(|(number, d)| *number == pattern && *d > 0.0);
-    own.map(|(_, d)| d).reduce(|_, later| later)
+pub fn smallest_spacings(phase: &Phase, pattern: usize) -> [Option<f64>; 2] {
+    let commands = phase.commands.iter().map(|command| &command.item);
+    let (magnetic, for_all): (Vec<_>, Vec<_>) =
+        commands.partition(|command| command.to_uppercase().starts_with('M'));
+    let last = |texts: Vec<&String>| {
+        let all = texts.into_iter().flat_map(|text| spacings(text));
+        let own = all.filter(|(number, d)| *number == pattern && *d > 0.0);
+        own.map(|(_, d)| d).next_back()
+    };
+    let named = std::iter::once(&phase.name.item).chain(for_all);
+    [last(named.collect()), last(magnetic)]
 }
 
 /// The spacing of the cell down to which the program has reflections with the `limit` of a phase.
@@ -399,22 +404,27 @@ fn target(word: &str, phase: &Phase, patterns: usize) -> Word {
         return Word::Target(Target::Displacement(label.to_owned()));
     }
     let (name, pattern) = suffixed(word);
-    if pattern.is_some_and(|n| n == 0 || n > patterns) {
-        return Word::Unknown;
-    }
-    Word::Target(match name {
-        "xyz" if pattern.is_none() => Target::Coordinates,
-        "b" if pattern.is_none() => Target::Displacements,
-        "mxmymz" => Target::Moments,
-        "McosMsin" => Target::Waves,
-        "cell" => Target::Cell,
-        "DcosDsin" | "OcosOsin" | "BcosBsin" | "UcosUsin" | "CrenLeg" => {
+    // The program looks for its words inside the one given, and takes a word that begins with b
+    // and holds no other for the displacements.
+    let has = |key: &str| name.contains(key);
+    let field = term(name).or_else(|| {
+        let entry = (TERMS.iter()).find(|(key, _)| has(key) && !name.contains('_'));
+        entry.map(|(_, field)| *field)
+    });
+    let absent = ["DcosDsin", "OcosOsin", "BcosBsin", "UcosUsin", "CrenLeg"];
+    Word::Target(match field {
+        Some(_) if pattern.is_some_and(|n| n == 0 || n > patterns) => return Word::Unknown,
+        Some(field) => Target::Term(field, pattern),
+        None if has("mxmymz") => Target::Moments,
+        None if has("McosMsin") => Target::Waves,
+        None if has("cell") => Target::Cell,
+        None if absent.into_iter().any(has) => {
             return Word::Nothing("a modulation that is not in the file");
         }
-        name => match term(name) {
-            Some(field) => Target::Term(field, pattern),
-            None => return Word::Unknown,
-        },
+        None if word.contains('_') => return Word::Unknown,
+        None if has("xyz") => Target::Coordinates,
+        None if name.starts_with('b') => Target::Displacements,
+        None => return Word::Unknown,
     })
 }
 
@@ -422,7 +432,8 @@ fn target(word: &str, phase: &Phase, patterns: usize) -> Word {
 fn is_fixed_b(phase: &Phase, steps: &[(bool, At<String>)]) -> bool {
     let is_named = NameLine::read(&phase.name.item).is_some_and(|own| own.fix.b);
     let mut fixes = steps.iter().filter(|(is_vary, _)| !is_vary);
-    is_named || fixes.any(|(_, command)| words(&command.item).contains(&"b"))
+    let is_b = |word| matches!(target(word, phase, 1), Word::Target(Target::Displacements));
+    is_named || fixes.any(|(_, command)| words(&command.item).into_iter().any(is_b))
 }
 
 fn is_free(param: &Param) -> bool {
@@ -502,7 +513,7 @@ impl Table<'_> {
 
     fn unknown(&mut self, line: usize, word: &str) {
         let reason = format!("{word:?} is no known target here; the program passes over it");
-        self.log.drop(line, "command", reason);
+        self.log.note(line, "command", reason);
     }
 
     fn nothing(&mut self, line: usize, word: &str, why: &str) {
@@ -588,9 +599,8 @@ impl Table<'_> {
                     Background::Linear(points) => (points.iter_mut())
                         .filter(|point| is_used(point.two_theta.get()))
                         .for_each(|point| set(&mut point.value, is_vary)),
-                    Background::Spline(_) => {
-                        let reason = format!("{word:?} for the points of a spline");
-                        self.log.drop(line, "command", reason);
+                    Background::Spline(points) => {
+                        (points.iter_mut()).for_each(|point| set(&mut point.value, is_vary));
                     }
                     _ => self.nothing(line, word, "the background is not given by points"),
                 }
@@ -749,10 +759,8 @@ impl Table<'_> {
                 self.nothing(command.line, pair[0], "it has no value behind it");
                 continue;
             };
-            let Some(value) = number(value).and_then(Number::new) else {
-                self.unknown(line, value);
-                continue;
-            };
+            let start = number(value).filter(|b| *b < 0.0);
+            let start = start.and_then(|b| Number::new(-b));
             if done.contains(&kind) {
                 self.nothing(line, kind, "the first value of an element counts");
                 continue;
@@ -763,16 +771,18 @@ impl Table<'_> {
             let own: Vec<&mut Atom> = atoms.filter(|atom| atom.kind == kind).collect();
             if own.is_empty() {
                 self.nothing(line, kind, "no atom of the phase has this scattering type");
-            } else if own.iter().any(|atom| atom.beta.is_some()) {
-                let reason = format!("one displacement for {kind}, of which an atom has a tensor");
-                self.log.drop(line, "command", reason);
-            } else {
-                for atom in own {
-                    if value.get() < 0.0 {
-                        atom.site.biso.item.value = Number::new(-value.get()).unwrap_or_default();
-                    }
-                    put(&mut atom.site.biso, if is_fixed { FIXED } else { code });
+                continue;
+            }
+            for atom in own {
+                if atom.beta.is_some() {
+                    let reason = format!("{}: its tensor stays as it is", atom.label);
+                    self.log.note(line, "command", reason);
+                    continue;
                 }
+                if let Some(start) = start {
+                    atom.site.biso.item.value = start;
+                }
+                put(&mut atom.site.biso, if is_fixed { FIXED } else { code });
             }
         }
     }
@@ -851,6 +861,19 @@ impl Table<'_> {
 
     fn act(&mut self, index: usize, is_vary: bool, line: usize, target: &Target) {
         let phase = &mut self.pcr.phases[index];
+        let is_of_atoms = matches!(
+            target,
+            Target::Coordinates
+                | Target::Coordinate(..)
+                | Target::Displacements
+                | Target::Displacement(_)
+                | Target::Occupancy(_)
+        );
+        if is_of_atoms && phase.control.item.jbt.abs() == 4 {
+            let why = "in a phase with rigid bodies the program leaves the atoms as they are";
+            self.nothing(line, if is_vary { "VARY" } else { "FIX" }, why);
+            return;
+        }
         let sites: Option<(Option<&str>, [bool; 3])> = match target {
             Target::Coordinates => Some((None, [true; 3])),
             Target::Coordinate(label, axes) => Some((Some(label), *axes)),
@@ -865,19 +888,10 @@ impl Table<'_> {
                 return;
             }
             let atoms = phase.atoms.iter_mut();
-            let mut in_body = false;
             for atom in atoms.filter(|atom| label.is_none_or(|l| l == atom.label)) {
-                if atom.rigid.is_some() {
-                    in_body = true;
-                    continue;
-                }
                 let own = [&mut atom.site.x, &mut atom.site.y, &mut atom.site.z];
                 let own = own.into_iter().zip(axes).filter(|(_, asked)| *asked);
                 own.for_each(|(param, _)| set(param, is_vary));
-            }
-            if in_body {
-                let reason = "the coordinates of atoms in a rigid body";
-                self.log.drop(line, "command", reason);
             }
             return;
         }
@@ -996,13 +1010,28 @@ impl Table<'_> {
         }
     }
 
-    /// Report why a name is not found.
-    fn missed(&mut self, line: usize, name: &str, miss: Miss) {
-        match miss {
-            Miss::PassedOver(why) => self.nothing(line, name, why),
-            Miss::Unsupported(why) => {
+    /// The value with a name, or a report why there is none.
+    fn find(&mut self, line: usize, name: &str) -> Option<&mut Param> {
+        match named(self.pcr, name) {
+            Ok(param) => {
+                if let (_, Some(_), Some(2..)) = placed(name) {
+                    let reason = format!(
+                        "{name:?} is taken for the value it names; the program takes that of \
+                         another pattern"
+                    );
+                    self.log.note(line, "command", reason);
+                }
+                Some(param)
+            }
+            Err(Miss::PassedOver(why)) => {
+                let reason = format!("{name:?} has no effect: {why}");
+                self.log.note(line, "command", reason);
+                None
+            }
+            Err(Miss::Unsupported(why)) => {
                 let reason = format!("{name:?}: {why}");
                 self.log.drop(line, "command", reason);
+                None
             }
         }
     }
@@ -1019,14 +1048,21 @@ impl Table<'_> {
             return;
         }
         let next = self.next;
-        let parent = match named(self.pcr, name) {
-            Ok(param) => param,
-            Err(miss) => return self.missed(line, name, miss),
+        let largest = (children.chunks(2))
+            .map_while(|pair| number(pair.get(1)?))
+            .fold(0.0, |most: f64, by| most.max(by.abs()));
+        let mut scale = 1.0;
+        let Some(parent) = self.find(line, name) else {
+            return;
         };
         if parent.item.parameter() == 0 {
+            // A codeword holds multipliers below 10 only, and here none is given out yet.
+            while largest * scale >= 10.0 {
+                scale /= 10.0;
+            }
             let multiplier = match parent.item.multiplier() {
-                0.0 => FREE,
-                own => own,
+                0.0 => FREE * scale,
+                own => own * scale,
             };
             put(
                 parent,
@@ -1045,7 +1081,7 @@ impl Table<'_> {
                 self.nothing(line, pair[0], "no multiplier follows, which ends the line");
                 return;
             };
-            if multiplier.abs() >= 10.0 {
+            if multiplier.abs() * scale >= 10.0 {
                 let reason = format!(
                     "the multiplier {multiplier} of {:?} is not below 10",
                     pair[0]
@@ -1053,16 +1089,23 @@ impl Table<'_> {
                 self.log.drop(line, "command", reason);
                 continue;
             }
-            let code = match multiplier {
+            if multiplier.abs() >= 10.0 {
+                let reason = format!(
+                    "{:?} follows {name:?} with {multiplier}, as written; the program reads the \
+                     number of another parameter into a multiplier from 10",
+                    pair[0]
+                );
+                self.log.note(line, "command", reason);
+            }
+            let code = match multiplier * scale {
                 0.0 => FIXED,
                 by => by.signum() * (shared + by.abs()),
             };
             if pair[0] == name {
                 continue;
             }
-            match named(self.pcr, pair[0]) {
-                Ok(param) => put(param, code),
-                Err(miss) => self.missed(line, pair[0], miss),
+            if let Some(param) = self.find(line, pair[0]) {
+                put(param, code);
             }
         }
     }
@@ -1074,17 +1117,10 @@ impl Table<'_> {
                 let why = "no multiplier follows, which ends the line";
                 return self.nothing(command.line, pair[0], why);
             };
-            if multiplier.abs() >= 10.0 {
-                let reason = format!(
-                    "the multiplier {multiplier} of {:?} is not below 10",
-                    pair[0]
-                );
-                self.log.drop(command.line, "command", reason);
-                continue;
-            }
-            match named(self.pcr, pair[0]) {
-                Ok(param) => put(param, multiplier),
-                Err(miss) => self.missed(command.line, pair[0], miss),
+            // One value alone is as free with any multiplier.
+            let is_code = multiplier.abs() < 10.0;
+            if let Some(param) = self.find(command.line, pair[0]) {
+                put(param, if is_code { multiplier } else { FREE });
             }
         }
     }
@@ -1092,9 +1128,8 @@ impl Table<'_> {
     /// `MFIX name multiplier …`
     fn fix_listed(&mut self, command: &At<String>) {
         for pair in words(&command.item).chunks(2) {
-            match named(self.pcr, pair[0]) {
-                Ok(param) => put(param, FIXED),
-                Err(miss) => self.missed(command.line, pair[0], miss),
+            if let Some(param) = self.find(command.line, pair[0]) {
+                put(param, FIXED);
             }
         }
     }
@@ -1160,17 +1195,17 @@ fn named<'a>(pcr: &'a mut Pcr, name: &str) -> Result<&'a mut Param, Miss> {
         .find_map(|(i, p)| Some((i, atom(p)?)));
     if let (Some((kind, label)), None) = (found, pattern) {
         let phase = phase.and_then(|n| pcr.phases.get_mut(n.checked_sub(1)?));
-        let phase = phase.ok_or_else(unknown)?;
+        let phase = phase.ok_or(Miss::PassedOver("there is no such phase"))?;
         let is_modulated = phase.superspace.is_some();
         let has_modes = phase.modes.is_some();
         let atom = phase.atoms.iter_mut().find(|atom| atom.label == label);
-        let atom = atom.ok_or_else(unknown)?;
+        let atom = atom.ok_or(Miss::PassedOver("the phase has no such atom"))?;
         if kind < 3 && (has_modes || atom.rigid.is_some()) {
-            let why = "a coordinate that modes or a rigid body give";
-            return Err(Miss::Unsupported(why.to_owned()));
+            let why = "modes or a rigid body give the coordinate";
+            return Err(Miss::PassedOver(why));
         }
         if kind == 3 && atom.beta.is_some() {
-            return Err(Miss::Unsupported("the atom has β in place of B".to_owned()));
+            return Err(Miss::PassedOver("the atom has β in place of B"));
         }
         return match kind {
             0 => Ok(&mut atom.site.x),
@@ -1223,9 +1258,8 @@ fn named<'a>(pcr: &'a mut Pcr, name: &str) -> Result<&'a mut Param, Miss> {
                 let own = own.microabsorption.as_mut();
                 own.map(|own| &mut own.cp).ok_or_else(unknown)
             }
-            ("Lambda_rat", None) => Err(Miss::Unsupported(
-                "the ratio of the two wavelengths, which a project keeps fixed".to_owned(),
-            )),
+            // By either name the program refines the first wavelength.
+            ("Lambda" | "Lambda_rat", None) => Ok(&mut own.shifts.lambda),
             _ => Err(unknown()),
         };
     };
@@ -1260,9 +1294,5 @@ fn named<'a>(pcr: &'a mut Pcr, name: &str) -> Result<&'a mut Param, Miss> {
         "Alpha1" => |c| c.flight.as_mut().map(|f| &mut f.alph1),
         _ => return Err(unknown()),
     };
-    if place > 0 {
-        let why = "the program takes such a name for a value of another pattern";
-        return Err(Miss::Unsupported(why.to_owned()));
-    }
     field(own).ok_or_else(unknown)
 }

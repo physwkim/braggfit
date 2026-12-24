@@ -462,7 +462,7 @@ pub struct Phase {
     pub atoms: Vec<Atom>,
     /// There when `Jbt` is 6 or −6.
     pub modes: Option<Modes>,
-    /// `NAMEPAR VALUE CODE`, `Furth` lines.
+    /// `NAMEPAR VALUE CODE`, `Furth` lines of a phase of rigid bodies.
     pub user: Vec<(String, Param)>,
     /// Line 44: propagation vectors.
     pub waves: Vec<[Param; 3]>,
@@ -670,6 +670,10 @@ pub struct Contribution {
     pub right: Vec<Param>,
     pub cell: Cell,
     pub shape: Shape,
+    /// Zero_ph, SyCos_ph and SySin_ph, there with `Ph_Shift` 1.
+    pub shifts: Vec<Param>,
+    /// There with `Nor` 2 and 3, whose directions take the place of Pref1 and Pref2.
+    pub poles: Option<Poles>,
     /// There with time of flight; `widths` are then zero, and `shape` but for the orientation.
     pub flight: Option<FlightProfile>,
     /// Whether the file has `S_L D_L`, which are zero otherwise.
@@ -726,8 +730,26 @@ pub enum Block {
     Texture(At<i32>, Vec<HarmonicTerm>),
 }
 
+/// `Nor` with several directions of preferred orientation about the scattering vector.
+pub const SEVERAL: i32 = 2;
+/// The same about the beam.
+pub const BEAM: i32 = 3;
 /// `Nor` with preferred orientation in harmonics.
 pub const SERIES: i32 = 4;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Poles {
+    /// Of the integration about the beam.
+    pub steps: Option<i32>,
+    pub parts: Vec<At<Pole>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pole {
+    pub direction: [Number; 3],
+    pub coefficient: Param,
+    pub fraction: Param,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HarmonicTerm {

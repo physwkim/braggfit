@@ -488,3 +488,25 @@ fn extracted_satellites_of_a_superspace_group() {
     let refused = turning(halved, &[1]).refusal();
     assert!(refused.contains("standard setting"), "{refused}");
 }
+
+#[test]
+fn a_list_gives_the_order_of_a_satellite() {
+    let extracted = Phase {
+        jbt: 2,
+        atoms: String::new(),
+        ..Phase::default()
+    };
+    let text = extracted.text().replace(" 2 -1 2 0 0 ", " 2 2 2 0 0 ");
+    let list = "Made up\n 5 0 0.00 SPGr: P3(0,0,g)t\nNumber of propagation vectors: 1\n 1 0.0 0.0 0.31\n \
+                0 0 1 0 2 5.0\n 0 0 1 -1 2 4.0\n 0 0 1 1 2 4.0\n 1 0 0 1 6 4.0\n 0 0 3 -2 2 4.0\n";
+    let input = Input {
+        intensities: [(2, list.to_owned())].into_iter().collect(),
+        ..Input::default()
+    };
+    let pcr = Pcr::parse(&text).unwrap().pcr;
+    let made = convert_with(&pcr, &[input], &Options::default()).unwrap();
+    let own = made.files.iter().find(|(name, _)| name == "Moments.hkl");
+    assert_eq!(own.unwrap().1, "0 0 1\n0 0 0.69\n0 0 1.31\n1 0 0.31\n");
+    let left_out = |note: &&hrpd_pcr::Issue| note.to_string().contains("1 lines of the file");
+    assert_eq!(made.notes.iter().filter(left_out).count(), 1);
+}

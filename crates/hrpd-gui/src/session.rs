@@ -937,6 +937,7 @@ impl Worker {
             let before = view::shown(&self.project, Some(last - count))?;
             done.notes = changed.lost_ties(&before);
         }
+        done.notes.extend_from_slice(changed.notes());
         for (pattern, path, frame) in loaded {
             let mut patterns = changed.experiment.patterns.iter();
             if let Some(own) = patterns.find(|own| own.name == pattern) {

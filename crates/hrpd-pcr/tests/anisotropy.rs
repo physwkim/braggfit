@@ -235,8 +235,13 @@ fn shifts() {
     let p = toml["parameters"].as_table().unwrap();
     check(p, "shift_200", 0.1);
     check(p, "shift_202", 0.03);
-    let (_, dropped) = sol("0 0 0 -2\n0 0 0\n0 0 1 2 1 0.3 0\n0 0 1 4 2 0.3 0\n");
-    assert!(dropped.contains("several rules"), "{dropped}");
+    let (toml, dropped) = sol("0 0 0 -2\n0 0 0\n0 0 1 2 1 0.3 0\n0 0 1 4 2 0.2 0\n");
+    assert_eq!(dropped, "");
+    let p = toml["parameters"].as_table().unwrap();
+    check(p, "shift_rule1", 0.3);
+    check(p, "shift_rule2", 0.2);
+    let (_, dropped) = sol("0 0 0 -2\n0 0 0\n0 0 1 2 1 0.3 0\n0 0 1 6 3 0.2 0\n");
+    assert!(dropped.contains("two rules for the same"), "{dropped}");
 }
 
 #[test]
@@ -519,6 +524,24 @@ fn strain_along_the_diagonals() {
 }
 
 #[test]
+fn the_strain_of_lanthanum_nickel() {
+    let more = "0.2 0 0 0 0\n0 0 0 0 0\n0 0\n";
+    let (phase, p, notes) = strained_phase(ORTHORHOMBIC, 5.0, "0.5 0.3 0 9", "191 0 0", more);
+    let parts = phase["directed_strain"]["parts"].as_array().unwrap();
+    let laws: Vec<_> = parts.iter().map(|p| p["law"].as_str().unwrap()).collect();
+    assert_eq!(laws, ["uniform", "l4", "h2k2"]);
+    let unit = 1.0e8 / (32.0 * std::f64::consts::LN_2 * 1.0_f64.to_degrees().powi(2));
+    check(&p, "strain_variance1", 0.5 * unit);
+    check(&p, "strain_variance3", 0.2 * unit);
+    assert!(p["Hexagonal/strain_variance1"].get("refine").is_some());
+    assert!(!notes.contains("differs between"), "{notes}");
+
+    let more = "0 0 0 0 0\n0 0 0 0 0\n0 0\n";
+    let (_, _, notes) = strained_phase(ORTHORHOMBIC, 5.0, "0 0 0.3 9", "0 0 0", more);
+    assert!(notes.contains("h2k2_k2l2"), "{notes}");
+}
+
+#[test]
 fn strain_about_an_axis() {
     let (phase, p, _) = strained_phase(ORTHORHOMBIC, 5.0, "8 0 0 7", "191 0 0", "0 0 2\n0 0\n");
     has_forms(&phase, &[[0.0, 0.0, 0.04, 0.0, 0.0, 0.0]]);
@@ -563,6 +586,28 @@ fn strain_by_deviations_without_the_symmetry_of_the_group() {
     check(&p, "s004", 0.0);
     assert!(is_free(&p, "s400"));
     tied(&p, "s220", "s400", -2.0);
+}
+
+#[test]
+fn a_square_follows_a_value_with_the_number_of_its_root() {
+    let extra = "0 -1 0 0 0\n0 0 0 0 0\n0 0\n";
+    let (_, p, notes) = strained_phase(TETRAGONAL, 4.0, "1 1 0 11", "20.5 20.5 0", extra);
+    assert!(!notes.contains("without its tie"), "{notes}");
+    let tie = p["Hexagonal/s400"]["tie"].as_str().unwrap();
+    assert!(hrpd_engine::Formula::parse(tie).is_ok(), "{tie}");
+    for (zero, square) in [(0.012, 1.0), (1.012, 2.25)] {
+        let text = tie.replace("{pattern/zero}", &format!("{zero:?}"));
+        let factors: Vec<f64> = (text.split(['(', ')']))
+            .filter(|part| part.contains('+') && part.contains(&format!("{zero:?}")))
+            .map(|part| {
+                let (start, change) = part.split_once(" + ").unwrap();
+                let change: Vec<f64> = change.split(" * ").map(|v| v.parse().unwrap()).collect();
+                start.parse::<f64>().unwrap() + change[0] * change[1]
+            })
+            .collect();
+        assert_eq!(factors.len(), 2, "{tie}");
+        assert!((factors[0] * factors[1] - square).abs() < 1.0e-9, "{tie}");
+    }
 }
 
 #[test]

@@ -48,7 +48,7 @@ impl Pattern {
     /// outside what was measured and are left out. A `.uxd` file is known by its first keyword.
     pub fn parse(text: &str) -> Result<Self, PatternError> {
         if uxd::is_uxd(text) {
-            return Uxd::pattern(text);
+            return Uxd::in_order(text).map(|read| read.pattern);
         }
         let mut two_theta: Vec<f64> = Vec::new();
         let mut intensity = Vec::new();
@@ -113,6 +113,10 @@ impl Pattern {
 
     /// Text alone; [`Loaded::read`] also reads the pattern of an area detector from HDF5.
     pub fn read(path: &Path) -> Result<Self, PatternError> {
+        Self::read_with_remark(path).map(|(pattern, _)| pattern)
+    }
+
+    fn read_with_remark(path: &Path) -> Result<(Self, Option<String>), PatternError> {
         if azint::hdf5(path)? {
             let reason = "an HDF5 file cannot be read here, only columns of text";
             return Err(PatternError::Content(reason.into()));
@@ -121,7 +125,10 @@ impl Pattern {
             path: path.display().to_string(),
             source,
         })?;
-        Self::parse(&text)
+        if uxd::is_uxd(&text) {
+            return Uxd::in_order(&text).map(|read| (read.pattern, read.remark));
+        }
+        Ok((Self::parse(&text)?, None))
     }
 
     /// Keep the points with `min <= 2θ <= max`.

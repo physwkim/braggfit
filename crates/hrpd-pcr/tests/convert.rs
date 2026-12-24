@@ -514,6 +514,11 @@ fn a_point_of_the_background_behind_the_one_before_it_makes_a_step() {
     near(p.value(&name(5)), 75.0);
     assert!(p.is_free(&name(4)));
 
+    let tied = with_point(last, "       30.0000        50.0000        181.00");
+    let (master, factor) = tied.tie(&name(4));
+    assert_eq!(master, name(2));
+    near(factor, 40.0 / 70.0);
+
     let twice = with_point(last, "       60.0000        50.0000          0.00");
     assert_eq!(twice.points()[3], 60.0);
     near(twice.value(&name(4)), 50.0);
@@ -896,6 +901,31 @@ fn a_fixed_term_of_the_background_stays_fixed() {
 }
 
 #[test]
+fn a_term_of_the_background_follows_what_else_has_its_number() {
+    let rows = |codes: &str| format!("  50.0 -20.0  8.0 0.0 0.0 0.0\n  {codes}\n");
+    let p = background("0", &rows("20.5 0.0 0.0 0.0 0.0 0.0"));
+    let (master, factor) = p.tie("pattern/background/0");
+    assert_eq!(master, "pattern/zero");
+    near(factor, 0.5);
+
+    // The second coefficient moves the first two terms, so that one of three values follows.
+    let p = background("0", &rows("20.5 171.0 0.0 0.0 0.0 0.0"));
+    assert!(p.is_free("pattern/background/0") && p.is_free("pattern/background/1"));
+    let [start, slope] = ["0", "1"].map(|i| p.value(&format!("pattern/background/{i}")));
+    let zero = |start: f64, slope: f64| {
+        let at = [
+            ("pattern/background/0", start),
+            ("pattern/background/1", slope),
+        ];
+        tied(&p, "pattern/zero", &at)
+    };
+    near(zero(start, slope), 0.012);
+    near(zero(start + 0.5, slope), 1.012);
+    // Over 20 to 100 degrees the coefficient makes 0.2 of the first for 0.8 of the second.
+    near(zero(start + 0.2, slope + 0.8), 0.012);
+}
+
+#[test]
 fn negative_powers_end_the_long_polynomial() {
     let none = "  0 0 0 0 0 0\n";
     let p = background(
@@ -1038,9 +1068,12 @@ fn the_geometry_of_a_resolution_file_polarizes() {
     );
     // The program goes on shifting the peaks by the geometry of the control file.
     assert!(p.value("pattern/displacement") > 0.0);
-    let file = p.file("resolution.irf");
-    assert!(!file.contains("GEOM") && !file.contains("RKK") && file.contains("UVWXYZ"));
-    assert!(resolved("GEOM PSD\n", same).is_err());
+    let inclined = |text: &str| with(text, "0.000   0.000", "8.000   0.000");
+    let p = resolved("GEOM PSD\n", inclined).ok().unwrap();
+    near(
+        number(&p.toml["specimen"]["fixed_incidence"]["incidence"]),
+        8.0,
+    );
 }
 
 #[test]
@@ -1277,6 +1310,144 @@ fn seen(sycos: &str, ilo: &str, mu_r: &str, rough: bool) -> String {
     with(&text, more, line)
 }
 
+/// The fixture without shifts, with this geometry, `muR`, `2nd-muR`, `PSD` and `Sent0`.
+fn lit(ilo: &str, [mu_r, second]: [&str; 2], [psd, sent0]: [&str; 2]) -> String {
+    let text = seen("0.0", ilo, mu_r, false);
+    let text = with(&text, "60.00    0.0000", &format!("60.00  0.0  {second}"));
+    let text = with(&text, "AsyLim   Rpolarz", "AsyLim   Rpolarz  2nd-muR");
+    let old = "100.0000   0.000   0.000";
+    with(&text, old, &format!("100.0000   {psd}   {sent0}"))
+}
+
+fn scale(p: &Project) -> f64 {
+    p.value("Cubic/scale")
+}
+
+#[test]
+fn the_beam_and_the_plate_are_what_the_geometry_says() {
+    let of = |ilo, mu_r, psd| project(&lit(ilo, [mu_r, "0.0"], [psd, "0.0"]));
+    let common = of("0", "0.0", "0.0");
+    let polarization = |p: &Project| number(&p.toml["instrument"]["polarization"]);
+
+    let fixed = of("1", "0.0", "8.0");
+    let table = &fixed.toml["specimen"]["fixed_incidence"];
+    near(number(&table["incidence"]), 8.0);
+    near(scale(&fixed), 0.5 * scale(&common));
+    near(polarization(&fixed), polarization(&common));
+    assert!(of("1", "0.0", "0.0").toml.get("specimen").is_none());
+
+    let through = of("2", "0.5", "0.0");
+    let table = &through.toml["specimen"]["transmission"];
+    near(number(&table["mu_t"]), 0.5);
+    assert!(table.get("incidence").is_none());
+    near(polarization(&through), 1.0 / (1.0 + 0.8_f64.sqrt()));
+    let clear = of("2", "0.0", "0.0");
+    assert!(clear.toml.get("specimen").is_none());
+    assert!(clear.notes().contains("1 / cos θ"));
+
+    let inclined = of("4", "0.5", "80.0");
+    let table = &inclined.toml["specimen"]["transmission"];
+    near(number(&table["incidence"]), 80.0);
+    near(scale(&inclined), 0.5 * scale(&through));
+    assert!(of("4", "0.5", "0.0").notes().contains("calculates nothing"));
+
+    let slit = of("7", "0.5", "0.0");
+    let instrument = &slit.toml["instrument"];
+    assert_eq!(instrument["variable_slit"].as_bool(), Some(true));
+    assert!(slit.toml.get("specimen").is_none());
+    assert!(
+        slit.notes()
+            .contains("has no effect in the program with Ilo = 7")
+    );
+
+    let corrected = of("-1", "0.0", "0.0");
+    let instrument = &corrected.toml["instrument"];
+    assert_eq!(instrument["lorentz"].as_str(), Some("corrected"));
+    near(scale(&corrected), scale(&common) / 0.9);
+}
+
+#[test]
+fn a_beam_longer_than_the_plate_is_taken_over_where_the_program_has_it() {
+    let below = |ilo| project(&lit(ilo, ["0.0", "0.0"], ["0.0", "40.0"]));
+    let p = below("0");
+    near(number(&p.toml["instrument"]["overflow_below"]), 40.0);
+    let p = below("3");
+    assert!(p.toml["instrument"].get("overflow_below").is_none());
+    assert!(p.notes().contains("Ilo = 0 alone"));
+}
+
+#[test]
+fn the_second_wavelength_has_its_own_absorption_when_it_is_positive() {
+    let of = |mu_r, second| project(&lit("0", [mu_r, second], ["0.0", "0.0"]));
+    let own = |p: &Project| {
+        let lines = p.toml["instrument"]["line"].as_array().unwrap();
+        assert!(lines[0].get("mu_r").is_none());
+        lines[1].get("mu_r").map(number)
+    };
+    for mu_r in ["0.5", "0.0"] {
+        let p = of(mu_r, "0.8");
+        near(own(&p).unwrap(), 0.8);
+        let first = number(&p.toml["specimen"]["capillary"]["mu_r"]);
+        near(first, mu_r.parse().unwrap());
+    }
+    for second in ["-0.8", "0.0", "0.5"] {
+        assert!(own(&of("0.5", second)).is_none());
+    }
+}
+
+#[test]
+fn the_phases_of_a_film_lie_in_the_order_of_the_file() {
+    let more = |text: &str, atoms: &str, mu_t: &str| {
+        let end = "0        0.000   0   7   ";
+        let old = format!("{atoms}   0   0 0.0 0.0 1.0   0   0   0   0   {end}0\n");
+        let new = format!(
+            "{atoms}   0   0 0.0 0.0 1.0   0   0   0   0   {end}1\n\
+             !Jvi Jdi Hel Sol Mom Ter  Brind   RMua    RMub    RMuc   Jtyp  Nsp_Ref Ph_Shift\n \
+             0 0 0 0 0 0 1.0 {mu_t} 0.0 0.0 0 0 0\n"
+        );
+        with(text, &old, &new)
+    };
+    let film = |upper, lower| {
+        let text = lit("5", ["0.0", "0.0"], ["0.0", "0.0"]);
+        more(&more(&text, "   3", upper), "   2", lower)
+    };
+    let p = project(&film("0.3", "0.05"));
+    let layers = p.toml["specimen"]["film"]["layers"].as_array().unwrap();
+    let of = |layer: &toml::Value| (layer["phase"].clone(), number(&layer["mu_t"]));
+    assert_eq!(of(&layers[0]), ("Cubic".into(), 0.3));
+    assert_eq!(of(&layers[1]), ("Hexagonal".into(), 0.05));
+    assert!(p.notes().contains("leaves the polarization out"));
+    assert!(project(&film("0.0", "0.0")).toml.get("specimen").is_none());
+    assert!(refusal(&film("-0.1", "0.1")).contains("negative thickness"));
+}
+
+#[test]
+fn a_phase_has_shifts_of_its_own() {
+    let text = |ilo: &str, cosine: &str| {
+        let text = lit(ilo, ["0.0", "0.0"], ["0.0", "0.0"]);
+        let old = "0        0.000   0   7   0\nP 63 m c";
+        let more = "0        0.000   0   7   1\n\
+             !Jvi Jdi Hel Sol Mom Ter  Brind   RMua    RMub    RMuc   Jtyp  Nsp_Ref Ph_Shift\n \
+             0 0 0 0 0 0 1.0 0.0 0.0 0.0 0 0 1\nP 63 m c";
+        let text = with(&text, old, more);
+        let codes = "161.00     0.00     0.00     0.00     0.00     0.00     0.00     0.00\n";
+        let own = format!("0.03 {cosine} -0.04\n 0.0 0.0 191.0\n");
+        with(&text, codes, &format!("{codes}{own}"))
+    };
+    let p = project(&text("0", "0.05"));
+    near(p.value("Hexagonal/zero"), 0.03);
+    near(p.value("Hexagonal/shift_cos_theta"), 0.05);
+    near(p.value("Hexagonal/shift_sin_2theta"), -0.04);
+    assert!(p.is_free("Hexagonal/shift_sin_2theta"));
+    assert!(!p.is_free("Hexagonal/zero") && !p.has("Cubic/zero"));
+    let read = |text: &str| Pcr::parse(text).unwrap().pcr;
+    let pcr = read(&text("0", "0.05"));
+    assert_eq!(read(&pcr.to_string()), pcr);
+
+    assert!(project(&text("3", "0.0")).is_free("Hexagonal/shift_sin_2theta"));
+    assert!(refusal(&text("3", "0.05")).contains("SyCos_ph"));
+}
+
 fn held(text: &str, geometry: Geometry) -> Result<Project, String> {
     let input = Input {
         geometry: Some(geometry),
@@ -1322,7 +1493,7 @@ fn an_x_ray_tube_beside_a_capillary_is_read_as_a_synchrotron() {
         near(number(&p.toml["instrument"]["polarization"]), polarization);
         assert_eq!(p.notes().contains("an X-ray tube"), noted);
     }
-    assert!(refusal(&seen("0.0", "2", "0.0", false)).contains("only 0, 3 and -2"));
+    assert!(refusal(&seen("0.0", "6", "0.0", false)).contains("-2 to 5 and 7"));
 }
 
 #[test]
@@ -1477,6 +1648,39 @@ fn axial_divergence_of_the_source_alone() {
     assert_eq!(p.tie("pattern/H_L"), ("pattern/S_L", 1.0));
 }
 
+#[test]
+fn a_pseudo_voigt_function_takes_the_divergence_of_the_source() {
+    let own = |sources: [&str; 2]| {
+        let mut sources = sources.into_iter();
+        let text = shaped("12");
+        let lines: Vec<&str> = text.lines().collect();
+        let mut made = String::new();
+        for (i, line) in lines.iter().enumerate() {
+            made += &format!("{line}\n");
+            if i > 0 && lines[i - 1].ends_with("0.02000  0.03000") {
+                made += &format!("  {}  0.02 0.0\n", sources.next().unwrap());
+            }
+        }
+        made
+    };
+    let p = dropping(&own(["0.03 911.0"; 2]));
+    assert_eq!(
+        p.toml["instrument"]["shape"]["name"].as_str(),
+        Some("pseudo_voigt")
+    );
+    near(p.value("pattern/S_L"), 0.015);
+    near(p.value("pattern/H_L"), 0.015);
+    assert!(p.is_free("pattern/S_L"));
+    near(p.value("pattern/eta_slope"), 0.05);
+    assert!(p.notes().contains("SHP2: not used"));
+    // The second phase has its own share, which the shape of the pattern has not.
+    assert!(p.notes().contains("differ in Npr or in Shape1 and X"));
+
+    let p = project(&own(["0.03 0.0", "0.0 0.0"]));
+    assert_eq!(shape(&p, 1)["name"].as_str(), Some("pseudo_voigt"));
+    assert!(p.has("Hexagonal/eta"));
+}
+
 /// The fixture with another function for both phases.
 fn shaped(function: &str) -> String {
     let text = with(
@@ -1540,18 +1744,17 @@ fn asymmetry_is_combined() {
 }
 
 #[test]
-fn an_angle_may_be_a_little_off_what_the_symmetry_asks() {
+fn an_angle_may_be_off_what_the_symmetry_asks() {
     let row = "90.000000  90.000000  90.000000";
     let codes = "   91.00000   91.00000   91.00000    0.00000";
     let cell = |gamma: &str| {
         let text = with(SINGLE, row, &format!("90.000000  90.000000  {gamma}"));
         with(&text, codes, "   91.00000   91.00000   91.00000   41.00000")
     };
-    let p = project(&cell("89.992000"));
-    assert!(p.notes().contains("angles of 90, 90 and 89.992°"));
+    let p = project(&cell("89.200000"));
+    let taken = "5.14 5.14 5.14 90 90 90, which the program takes for 5.14 5.14 5.14 90 90 89.2";
+    assert!(p.notes().contains(taken), "{}", p.notes());
     assert!(p.notes().contains("the symmetry fixes this angle"));
-    let reasons = refusal(&cell("89.980000"));
-    assert!(reasons.contains("does not go with"), "{reasons}");
 }
 
 #[test]
@@ -1568,7 +1771,14 @@ fn a_phase_without_axial_divergence_beside_one_with() {
 }
 
 #[test]
-fn equal_axes_may_differ_in_the_last_digit() {
+fn parameters_of_the_users_own_are_for_rigid_bodies() {
+    let row = "2   0   0 0.0 0.0 1.0   0   0   0   0   0        0.000   0   7   0\nP 63 m c";
+    let own = row.replace("0   0        0.000", "0   2        0.000");
+    assert_eq!(project(&with(SINGLE, row, &own)).toml, project(SINGLE).toml);
+}
+
+#[test]
+fn equal_axes_take_the_length_of_the_first() {
     let cell = |b: &str| {
         with(
             SINGLE,
@@ -1576,11 +1786,15 @@ fn equal_axes_may_differ_in_the_last_digit() {
             &format!("5.140000   {b}   5.140000"),
         )
     };
-    let p = project(&cell("5.139999"));
-    assert!(p.notes().contains("differ in the last digit alone"));
-    assert!(p.file("Cubic.cif").contains("_cell_length_b 5.14\n"));
-    assert!(p.is_free("Cubic/a"));
-    assert!(refusal(&cell("5.139000")).contains("cell: does not go with F m -3 m"));
+    for b in ["5.139999", "5.100000"] {
+        let p = project(&cell(b));
+        assert!(
+            p.notes()
+                .contains("the symmetry asks for 5.14 5.14 5.14 90")
+        );
+        assert!(p.file("Cubic.cif").contains("_cell_length_b 5.14\n"));
+        assert!(p.is_free("Cubic/a"));
+    }
 }
 
 #[test]
@@ -1605,6 +1819,22 @@ fn one_pattern_of_several() {
     assert_eq!(phases[1]["lebail"].as_bool(), Some(true));
     assert!(choose(3).err().unwrap().contains("no pattern 3"));
     assert!(choose(0).is_err());
+}
+
+#[test]
+fn profile_matching_of_several_patterns() {
+    let reason = refusal(MULTI);
+    assert!(reason.contains("not all of the patterns"), "{reason}");
+    // The second phase with its control lines and values once more, for the first pattern.
+    let (before, second) = MULTI.split_once("\n 0 1\n").unwrap();
+    let (control, values) = second.split_once("P m -3 m\n").unwrap();
+    let (values, limits) = values.split_once("       5.000      60.000").unwrap();
+    let p = project(&format!(
+        "{before}\n 1 1\n{control}{control}P m -3 m\n{values}{values}       5.000      60.000{limits}"
+    ));
+    let phases = p.toml["phase"].as_array().unwrap();
+    assert!(phases[0].get("lebail").is_none());
+    assert_eq!(phases[1]["lebail"].as_bool(), Some(true));
 }
 
 /// The made-up patterns with a structure in place of the profile matching.
@@ -2024,6 +2254,11 @@ fn linear_restraints_in_the_units_of_a_project() {
     near(biso[0].as_float().unwrap(), 2.0 / B_TO_U);
     assert!(p.notes().contains("divide sigma by √χ²"), "{}", p.notes());
 
+    let row = "Shift 1 1000012 0.004\n 2.0 13\n";
+    let follows = project(&with_sums(SINGLE, row));
+    near(off_target(&follows, 0), 2.0 * 0.382 - 0.5);
+    assert!(follows.notes().contains("which it pulls too"));
+
     let halved = project(&with(&text, "131.00", "130.50"));
     assert!(halved.notes().contains("the multiplier 0.5"));
     near(off_target(&halved, 0), 0.382 - 0.390);
@@ -2128,7 +2363,8 @@ fn linear_restraints_that_a_project_cannot_hold() {
             "nothing here is refined as number 77",
         ),
         ("A 1 0.4 0.0\n 1.0 13\n", "sigma is not above 0"),
-        ("A 1 1000012 0.1\n 1.0 13\n", "that of parameter 12"),
+        ("A 1 1000012.5 0.1\n 1.0 13\n", "that of parameter 12.5"),
+        ("A 1 1000077 0.1\n 1.0 13\n", "refined as number 77"),
         ("A 2 0.4 0.1\n 1.0 13 -1.0 13\n", "its terms cancel"),
     ] {
         let text = with_sums(SINGLE, rows);
@@ -2143,7 +2379,16 @@ fn linear_restraints_that_a_project_cannot_hold() {
         "1   1   1   0   0   0   0   0   0   1",
         "1   1   1   0   2   0   0   0   0   1",
     );
-    assert!(refusal(&weights).contains("unit weights"));
+    let p = project(&weights);
+    assert!(p.toml["data"].get("weighting").is_none());
+    near(off_target(&p, 0), 0.382 - 0.4);
+    let sigma = |line: &str| line.split_whitespace().nth(2).map(str::to_owned);
+    let mut points = p
+        .file("data.xye")
+        .lines()
+        .filter(|line| !line.starts_with('#'));
+    let first = sigma(points.next().unwrap());
+    assert!(first.is_some() && points.all(|line| sigma(line) == first));
     let issue = |rows: &str| {
         Pcr::parse(&with_sums(SINGLE, rows))
             .unwrap_err()
@@ -2204,6 +2449,56 @@ fn intensities_of_a_list_in_place_of_the_atoms() {
     }
     let single = header.replacen("1.0   0", "1.0   3", 1);
     assert!(refusal(&with(SINGLE, header, &single)).contains("Irf"));
+}
+
+/// The second phase of `SINGLE` beside this file of its reflections.
+fn beside_reflections(control: &str, list: &str) -> Result<Project, String> {
+    let header = "2   0   0 0.0 0.0 1.0   0   0   0   0   0        0.000   0   7   0\nP 63 m c";
+    let changed = header.replacen("1.0   0   0", &format!("1.0   {control}"), 1);
+    let input = Input {
+        intensities: [(2, list.to_owned())].into(),
+        ..Input::default()
+    };
+    let text = with(SINGLE, header, &changed);
+    supplied(&text, &input, &Options::default())
+}
+
+#[test]
+fn reflections_from_a_file_have_factors() {
+    let path = |p: &Project| {
+        let own = &p.toml["data"]["reflection_factors"]["Hexagonal"];
+        assert_eq!(own["only_listed"].as_bool(), Some(true));
+        own["list"].as_str().unwrap().to_owned()
+    };
+    // Half of the reflection, then a line of an equivalent and one of its opposite.
+    let list =
+        "Made up\nh k l m factor\n 1 0 0 3 0.5\n 0 0 2 1 0.5\n 0 0 -2 1 1.5\nend\n 1 1 0 6 1\n";
+    let p = beside_reflections("0   2", list).unwrap();
+    assert_eq!(p.file(&path(&p)), "1 0 0 0.25\n0 0 2 1\n");
+
+    let p = beside_reflections("0   1", list).unwrap();
+    assert_eq!(p.file(&path(&p)), "1 0 0 0.5\n0 0 2 1\n");
+
+    let list = "Made up\n! h k l m factor\n 1 0 0 6 0.5\n 0 0 2 2 0.5\n";
+    let p = beside_reflections("0   2", list).unwrap();
+    assert_eq!(p.file(&path(&p)), "1 0 0 0.5\n0 0 2 0.5\n");
+    assert!(p.notes().contains("line 3 of the file"), "{}", p.notes());
+
+    let below = beside_reflections("0   2", "a\nb\n 1 0 0 6 -0.5\n")
+        .err()
+        .unwrap();
+    assert!(below.contains("is negative"), "{below}");
+    let empty = beside_reflections("0   2", "a\nb\n").err().unwrap();
+    assert!(empty.contains("no reflections"), "{empty}");
+}
+
+#[test]
+fn an_extraction_takes_the_reflections_of_the_file() {
+    let list = "Made up\nh k l m start\n 1 0 0 6 20.0\n 0 0 2 2 0.0\n";
+    let p = beside_reflections("2   2", list).unwrap();
+    let phase = &p.toml["phase"][1];
+    let path = phase["extraction"]["listed"].as_str().unwrap();
+    assert_eq!(p.file(path), "1 0 0\n0 0 2\n");
 }
 
 const HEXAGONAL: &str = "0.000   0   7   0\nP 63 m c";

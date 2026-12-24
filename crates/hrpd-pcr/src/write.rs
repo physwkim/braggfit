@@ -656,6 +656,20 @@ fn contribution(f: &mut Formatter, c: &Contribution) -> fmt::Result {
         coded(f, &c.cell.values())?;
         coded(f, &c.shape.values()[..if c.axial { 8 } else { 6 }])?;
     }
+    if !c.shifts.is_empty() {
+        coded(f, &c.shifts)?;
+    }
+    if let Some(poles) = &c.poles {
+        write!(f, " {}", poles.parts.len())?;
+        if let Some(steps) = poles.steps {
+            write!(f, " {steps}")?;
+        }
+        writeln!(f)?;
+        for pole in &poles.parts {
+            let own = [pole.item.coefficient, pole.item.fraction];
+            line(f, pole.item.direction.into_iter().chain(pairs(&own)))?;
+        }
+    }
     if !c.second.is_empty() {
         coded(f, &c.second)?;
     }

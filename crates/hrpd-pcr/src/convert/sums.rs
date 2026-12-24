@@ -21,11 +21,6 @@ pub fn restraints(settings: &[Setting], links: &Links, log: &mut Log) -> String 
         log.note(first.line, WHAT, reason);
         return tables;
     }
-    let is_unweighted = |s: &Setting| s.pattern.list.is_none() && s.pattern.control.item.iwg == 2;
-    if settings.iter().any(is_unweighted) {
-        log.drop(first.line, WHAT, "restraints with unit weights");
-        return tables;
-    }
     let mut members = settings.iter().flat_map(|setting| &setting.phases);
     if members.all(|member| is_extracted(member.phase)) {
         log.drop(first.line, WHAT, "a Le Bail fit has no restraints");
@@ -66,6 +61,11 @@ pub fn restraints(settings: &[Setting], links: &Links, log: &mut Log) -> String 
         }
         match restraint(&sum.item, links) {
             Ok((table, scaled)) => {
+                if sum.item.target.get() > f64::from(LAST) {
+                    let reason = "its value is that of another parameter, which it pulls too; in \
+                                  the program it pulls only those of its list";
+                    log.note(sum.line, &what, reason);
+                }
                 tables.push_str(&table);
                 for (number, multiplier) in scaled {
                     let reason = format!(
@@ -83,12 +83,19 @@ pub fn restraints(settings: &[Setting], links: &Links, log: &mut Log) -> String 
 
 /// The table, and the numbers whose multiplier is not 1.
 fn restraint(sum: &RestrainedSum, links: &Links) -> Result<(String, Vec<(i32, f64)>), String> {
-    let (target, sigma) = (sum.target.get(), sum.sigma.get());
+    let (mut target, sigma) = (sum.target.get(), sum.sigma.get());
+    let mut given: Vec<(f64, i32)> = (sum.terms.iter())
+        .map(|(factor, number)| (factor.get(), *number))
+        .collect();
     if target > f64::from(LAST) {
         let number = target - f64::from(LAST);
-        return Err(format!(
-            "its value is that of parameter {number}, which the program does not pull in turn"
-        ));
+        if number.fract() != 0.0 || number > f64::from(LAST) {
+            return Err(format!(
+                "its value is that of parameter {number}, which is none"
+            ));
+        }
+        given.push((-1.0, number as i32));
+        target = 0.0;
     }
     if sigma <= 0.0 {
         return Err("its sigma is not above 0".into());
@@ -96,12 +103,12 @@ fn restraint(sum: &RestrainedSum, links: &Links) -> Result<(String, Vec<(i32, f6
     let mut factors: BTreeMap<String, f64> = BTreeMap::new();
     let mut constant = 0.0;
     let mut scaled = Vec::new();
-    for (coefficient, number) in &sum.terms {
+    for (coefficient, number) in &given {
         let of = links.sum(u32::try_from(*number).unwrap_or(0))?;
         for (factor, name) in of.terms {
-            *factors.entry(name).or_default() += coefficient.get() * factor;
+            *factors.entry(name).or_default() += coefficient * factor;
         }
-        constant += coefficient.get() * of.constant;
+        constant += coefficient * of.constant;
         if of.multiplier != 1.0 {
             scaled.push((*number, of.multiplier));
         }

@@ -104,6 +104,7 @@ pub struct Snapshot {
     peaks: Arc<BTreeMap<String, Vec<Listed>>>,
     /// The data are only a stand-in, see [`Project::without_data`].
     no_data: bool,
+    notes: Arc<[String]>,
 }
 
 impl Snapshot {
@@ -111,6 +112,15 @@ impl Snapshot {
     #[must_use]
     pub fn excluded(&self, pattern: &str) -> &[[f64; 2]] {
         self.cuts.regions(pattern)
+    }
+
+    /// What the change that made this snapshot has to say of the file it read.
+    #[must_use]
+    pub fn notes(&self) -> &[String] {
+        match self.origin {
+            Origin::Changed(Command::AddPhase { .. }) => &self.notes,
+            _ => &[],
+        }
     }
 
     #[must_use]
@@ -819,7 +829,7 @@ enum Content {
     },
     List(Box<Intensities>),
     Text(String),
-    Phase(Box<Phase>),
+    Phase(Box<hrpd_pcr::Structure>),
 }
 
 impl Change {
@@ -874,7 +884,7 @@ impl Change {
                 Content::Text(std::fs::read_to_string(path).map_err(ProjectError::io(path))?)
             }
             Command::AddPhase { name, path } => {
-                Content::Phase(Box::new(hrpd_pcr::phase(name, path)?))
+                Content::Phase(Box::new(hrpd_pcr::structure(name, path)?))
             }
             _ => Content::None,
         };
@@ -1010,6 +1020,7 @@ impl Project {
             report: None,
             peaks: Arc::default(),
             no_data,
+            notes: Arc::default(),
         })]))
     }
 
@@ -1807,7 +1818,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             hrpd_engine::initial_parameters(&*next.experiment)?;
         }
         Command::AddPhase { name, .. } => {
-            let Content::Phase(phase) = &change.content else {
+            let Content::Phase(read) = &change.content else {
                 unreachable!("read before");
             };
             for member in &mut Arc::make_mut(&mut next.experiment).patterns {
@@ -1817,11 +1828,20 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
                         "there is a phase named {name}"
                     )));
                 }
-                phases.push((**phase).clone());
+                phases.push(read.phase.clone());
             }
             for (name, param) in hrpd_engine::initial_parameters(&*next.experiment)? {
                 next.params.entry(name).or_insert(param);
             }
+            for (name, formula) in &read.ties {
+                parameter(&mut next, name)?.state = State::Tied(formula.clone());
+            }
+            hrpd_engine::check_ties(&next.params)?;
+            if !read.restraints.is_empty() {
+                let experiment = Arc::make_mut(&mut next.experiment);
+                experiment.restraints.extend_from_slice(&read.restraints);
+            }
+            next.notes = read.notes.clone().into();
         }
         Command::AddCell(add) => add.apply(&mut next, current)?,
         Command::SetSymmetry { phase, operations } => {

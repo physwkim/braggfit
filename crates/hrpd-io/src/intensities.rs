@@ -446,11 +446,12 @@ pub(crate) fn numbers(line: &str) -> Vec<f64> {
     words.map_while(|word| word.parse().ok()).collect()
 }
 
-/// From Cthm and Rpolarz, by which FullProf has 1 - K + K·Cthm·cos² 2θ (manual, eq. 3.26), on a scale
-/// of its own.
+/// From Cthm and Rpolarz: of 1 - K + K·Cthm·cos² 2θ, on a scale of its own, what does not depend on
+/// 2θ. K is the part in the plane of diffraction before the monochromator; 0 is a tube, with half.
 fn monochromatic(values: &[f64]) -> Option<f64> {
     let [cthm, k] = *values else { return None };
     let is_part = |v: f64| (0.0..=1.0).contains(&v);
+    let k = if k == 0.0 { 0.5 } else { k };
     let polarization = (1.0 - k) / (1.0 - k + k * cthm);
     (is_part(cthm) && is_part(k) && is_part(polarization)).then_some(polarization)
 }
@@ -848,7 +849,7 @@ mod tests {
         assert_eq!(of("1.5 0 2 0.0"), (None, None));
         assert_eq!(of("1.5 0 0 0.7"), (None, None));
         assert_eq!(of("1.5 0 2\n 1.0 0.5"), (None, Some(0.5)));
-        assert_eq!(of("1.5 0 2\n 0.8 0.0"), (None, Some(1.0)));
+        assert_eq!(of("1.5 0 2\n 0.6 0.0"), (None, Some(0.625)));
         // 0.5 and 0.4 cos² are 5/9 and 4/9 cos² but for the scale.
         let (_, own) = of("1.5 0 2\n 0.8 0.5");
         assert!((own.unwrap() - 5.0 / 9.0).abs() < 1.0e-12);
