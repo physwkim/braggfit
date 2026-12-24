@@ -216,7 +216,7 @@ pub fn anonymous(path: &Path) -> Value {
 }
 
 pub fn session(name: &str) -> Session {
-    Session::start(folder(name), Arc::new(hrpd_cli::read), || {}).unwrap()
+    Session::start(folder(name), Arc::new(hrpd_cli::read), None, || {}).unwrap()
 }
 
 /// An AI client.
@@ -272,6 +272,13 @@ impl Client {
 
     /// The structured answer, or the words of the refusal.
     pub fn call(&self, tool: &str, arguments: Value) -> Result<Value, String> {
+        let content = self.content(tool, arguments)?;
+        let text = content[0]["text"].as_str().unwrap_or_default();
+        Ok(serde_json::from_str(text).unwrap_or_else(|_| json!(text)))
+    }
+
+    /// All parts of the answer.
+    pub fn content(&self, tool: &str, arguments: Value) -> Result<Value, String> {
         let (_, body) = self.post(&json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": { "name": tool, "arguments": arguments },
@@ -283,10 +290,12 @@ impl Client {
             message.get("id").is_some().then_some(message)
         });
         let result = &message.unwrap_or_else(|| panic!("{body}"))["result"];
-        let text = result["content"][0]["text"].as_str().unwrap_or_default();
         match result["isError"] == true {
-            true => Err(text.to_owned()),
-            false => Ok(serde_json::from_str(text).unwrap_or_else(|_| json!(text))),
+            true => Err(result["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .into()),
+            false => Ok(result["content"].clone()),
         }
     }
 }

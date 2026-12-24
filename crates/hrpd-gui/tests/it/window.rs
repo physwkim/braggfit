@@ -45,7 +45,7 @@ fn steps(screen: &mut Screen) {
 
 fn by_client(input: &Path, saved: &str) {
     let folder = input.parent().unwrap().to_owned();
-    let session = Session::start(folder, Arc::new(hrpd_cli::read), || {}).unwrap();
+    let session = Session::start(folder, Arc::new(hrpd_cli::read), None, || {}).unwrap();
     session.send(Action::Serve(0), 0, Subject::Window);
     let serving = until("server", || session.place().server.clone());
     let client = Client::new(&serving);
@@ -1196,7 +1196,7 @@ fn a_pcr_file_with_moments_takes_the_table_of_form_factors() {
     assert!(moments.contains("\"Fe3+\""), "{moments}");
 
     let place = folder.clone();
-    let session = Session::start(folder, Arc::new(hrpd_cli::read), || {}).unwrap();
+    let session = Session::start(folder, Arc::new(hrpd_cli::read), None, || {}).unwrap();
     session.send(Action::Serve(0), 0, Subject::Window);
     let serving = until("server", || session.place().server.clone());
     let client = Client::new(&serving);
@@ -1261,7 +1261,7 @@ fn a_pcr_file_that_leaves_something_open_is_asked_about() {
     screen.picture("import-asked-notes");
     let window = format!("{:?}", screen.session().view().snapshot.experiment);
 
-    let session = Session::start(folder, Arc::new(hrpd_cli::read), || {}).unwrap();
+    let session = Session::start(folder, Arc::new(hrpd_cli::read), None, || {}).unwrap();
     session.send(Action::Serve(0), 0, Subject::Window);
     let serving = until("server", || session.place().server.clone());
     let client = Client::new(&serving);
