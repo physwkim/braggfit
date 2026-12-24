@@ -610,7 +610,8 @@ the shortest distance between equivalents), `matter` (density, F(000), absorptio
 of a formula), `symmetry` (below) and `factors` (F of a CIF). `hrpd calculator matter CeO2 --units 4 --cell "5.411 5.411 5.411 90 90 90"
 --wavelength 1.5406` is an example. The X-ray absorption is the photoelectric part, from f″: scattering, which adds more the
 lighter the element and the shorter the wavelength, is not in it. The built-in tables have no neutron absorption;
-`--neutron-absorption` takes it. An AI client has `calculator`, and the window has Tools > Calculator; both also take the
+`--neutron-absorption` takes it. An atom without a displacement in the CIF gets U = 0.005 Å² in `factors`, as in a phase, and a
+warning names it. An AI client has `calculator`, and the window has Tools > Calculator; both also take the
 phases of the project for `factors`.
 
 `hrpd calculator symmetry "P n m a"` prints the operations of a space group with their elements, and its Wyckoff positions. The
