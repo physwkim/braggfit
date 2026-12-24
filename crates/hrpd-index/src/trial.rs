@@ -111,7 +111,8 @@ impl Trial<'_> {
         if !(volume >= task.volume[0] && volume <= task.volume[1]) || !self.hopeful(own, windows) {
             return;
         }
-        if let Some(cell) = polish(task.system, own, zero, task.lines, &task.rules, WIDE) {
+        let wide = (WIDE, None);
+        if let Some(cell) = polish(task.system, own, zero, task.lines, &task.rules, wide) {
             if task.system.size() > 2 && cell.rank >= task.enough {
                 self.sure.store(true, Ordering::Relaxed);
             }

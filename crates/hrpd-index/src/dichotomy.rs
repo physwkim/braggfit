@@ -44,6 +44,7 @@ struct Walk<'a> {
     /// How much Q changes with each side of a box: the row of a reflection, and nothing with the
     /// zero shift.
     rows: Vec<[f64; DIMENSIONS]>,
+    hkls: Vec<Hkl>,
     /// Halving ends when the box is this small in Q at the last line.
     leaf: f64,
     found: Mutex<Vec<Cell>>,
@@ -284,7 +285,10 @@ impl Walk<'_> {
         let end = list.len();
         let (side, effect) = self.widest(region, &list[start..end]);
         if effect <= self.leaf {
-            self.leaf(region);
+            let near: Vec<Hkl> = (list[start..end].iter())
+                .map(|reach| self.hkls[reach.row as usize])
+                .collect();
+            self.leaf(region, &near);
             return;
         }
         for (half, cut) in Self::halves(region, side) {
@@ -300,7 +304,7 @@ impl Walk<'_> {
         }
     }
 
-    fn leaf(&self, region: &Region) {
+    fn leaf(&self, region: &Region, near: &[Hkl]) {
         let task = self.task;
         let mut own = [0.0; 6];
         for (i, own) in own.iter_mut().enumerate().take(self.size) {
@@ -317,7 +321,8 @@ impl Walk<'_> {
         if self.found.lock().unwrap().iter().any(known) {
             return;
         }
-        if let Some(cell) = polish(task.system, &own, zero, task.lines, &task.rules, 2.0) {
+        let near = (2.0, Some(near));
+        if let Some(cell) = polish(task.system, &own, zero, task.lines, &task.rules, near) {
             if self.size > 2 && cell.rank >= task.enough {
                 self.done.store(true, Ordering::Relaxed);
             }
@@ -335,6 +340,7 @@ pub fn search(task: &Task<'_>) -> Vec<Cell> {
         size,
         dimensions: size + usize::from(task.rules.zero > 0.0),
         rows: Vec::new(),
+        hkls: Vec::new(),
         leaf: (last.slope * last.tolerance).abs(),
         found: Mutex::new(Vec::new()),
         done: AtomicBool::new(false),
@@ -351,10 +357,11 @@ pub fn search(task: &Task<'_>) -> Vec<Cell> {
     } else {
         Lattice::P
     };
-    walk.rows = (task.system.reflections(up).into_iter())
-        .filter(|hkl| lattice.allows(*hkl))
+    walk.hkls = task.system.reflections(up);
+    walk.hkls.retain(|hkl| lattice.allows(*hkl));
+    walk.rows = (walk.hkls.iter())
         .map(|hkl| {
-            let row = task.system.row(hkl);
+            let row = task.system.row(*hkl);
             std::array::from_fn(|i| if i < size { row[i] } else { 0.0 })
         })
         .collect();
