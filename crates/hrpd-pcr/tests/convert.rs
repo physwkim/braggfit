@@ -1886,8 +1886,12 @@ fn one_pattern_of_several() {
 
 #[test]
 fn profile_matching_of_several_patterns() {
-    let reason = refusal(MULTI);
-    assert!(reason.contains("not all of the patterns"), "{reason}");
+    let p = project(MULTI);
+    let phases = p.toml["phase"].as_array().unwrap();
+    assert!(phases[0].get("patterns").is_none());
+    assert_eq!(phases[1]["lebail"].as_bool(), Some(true));
+    assert_eq!(phases[1]["patterns"].to_string(), r#"["p2"]"#);
+    assert!(!p.has("p1/Cubic_in_the_second/scale"));
     // The second phase with its control lines and values once more, for the first pattern.
     let (before, second) = MULTI.split_once("\n 0 1\n").unwrap();
     let (control, values) = second.split_once("P m -3 m\n").unwrap();
@@ -1898,6 +1902,7 @@ fn profile_matching_of_several_patterns() {
     let phases = p.toml["phase"].as_array().unwrap();
     assert!(phases[0].get("lebail").is_none());
     assert_eq!(phases[1]["lebail"].as_bool(), Some(true));
+    assert!(phases[1].get("patterns").is_none());
 }
 
 /// The made-up patterns with a structure in place of the profile matching.
@@ -1926,8 +1931,7 @@ fn several_patterns_share_the_structure() {
     assert_eq!(p.toml["phase"].as_array().unwrap().len(), 2);
 
     near(p.value("p2/Cubic_in_both/scale"), 0.02 * 0.5 * 2.0);
-    near(p.value("p1/Cubic_in_the_second/scale"), 0.0);
-    assert!(!p.is_free("p1/Cubic_in_the_second/scale"));
+    assert!(!p.has("p1/Cubic_in_the_second/scale"));
     assert!(p.is_free("p1/Cubic_in_both/scale") && p.is_free("p2/Cubic_in_both/scale"));
     near(p.value("p2/zero"), 0.001);
     // One codeword for the cell of both.

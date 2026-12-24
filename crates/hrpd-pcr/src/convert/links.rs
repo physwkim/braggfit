@@ -225,7 +225,7 @@ impl Links {
     }
 
     /// Give the terms that one pattern has for a phase the value without effect in the others.
-    pub fn neutral(&mut self, scopes: &[String], phases: &[String]) {
+    pub fn neutral(&mut self, scopes: &[String], phase: &str) {
         let is_term = |label: &str| {
             let coefficient = |rest: &str| rest.starts_with(|c: char| c.is_ascii_digit());
             ["march", "strain_mixing", "extinction", "b_overall"].contains(&label)
@@ -245,29 +245,23 @@ impl Links {
                     .iter()
                     .any(|p| label.strip_prefix(p).is_some_and(coefficient))
         };
-        for phase in phases {
-            let owned = scopes.iter().map(|scope| format!("{scope}/{phase}/"));
-            let labels: BTreeSet<String> = (owned.clone())
-                .flat_map(|owner| {
-                    let names = self.values.keys();
-                    names.filter_map(move |name| name.strip_prefix(&owner))
-                })
-                .filter(|label| is_term(label))
-                .map(str::to_owned)
-                .collect();
-            for owner in owned {
-                for label in &labels {
-                    let is_flat_at_one = label == "march"
-                        || label.starts_with("pole") && !label.starts_with("pole_share");
-                    let value = if is_flat_at_one { 1.0 } else { 0.0 };
-                    self.values
-                        .entry(format!("{owner}{label}"))
-                        .or_insert(value);
-                }
-            }
-            for scope in scopes {
-                let scale = format!("{scope}/{phase}/scale");
-                self.values.entry(scale).or_insert(0.0);
+        let owned = scopes.iter().map(|scope| format!("{scope}/{phase}/"));
+        let labels: BTreeSet<String> = (owned.clone())
+            .flat_map(|owner| {
+                let names = self.values.keys();
+                names.filter_map(move |name| name.strip_prefix(&owner))
+            })
+            .filter(|label| is_term(label))
+            .map(str::to_owned)
+            .collect();
+        for owner in owned {
+            for label in &labels {
+                let is_flat_at_one = label == "march"
+                    || label.starts_with("pole") && !label.starts_with("pole_share");
+                let value = if is_flat_at_one { 1.0 } else { 0.0 };
+                self.values
+                    .entry(format!("{owner}{label}"))
+                    .or_insert(value);
             }
         }
     }

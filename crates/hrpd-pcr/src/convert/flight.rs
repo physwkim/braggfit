@@ -46,10 +46,6 @@ impl Term {
         for member in &setting.phases {
             self.give(&member.name, member.contribution, links, log);
         }
-        // The rates of the pulse must be above zero for a phase without peaks too.
-        for phase in &setting.absent {
-            links.set(format!("{phase}/{name}"), self.value(first));
-        }
         0.0
     }
 

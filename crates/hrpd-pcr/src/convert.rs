@@ -232,8 +232,6 @@ struct Setting<'a> {
     input: &'a Input,
     /// The phases in the pattern.
     phases: Vec<Member<'a>>,
-    /// The names of the others in the project.
-    absent: Vec<String>,
     /// Name of the pattern in the project, when it has several.
     scope: Option<String>,
     /// Whether the program moves the peaks with cos 2θ for `SyCos`, as beside an axis, and not with
@@ -456,24 +454,11 @@ fn files(
             })
         });
         let phases: Vec<Member> = phases.collect();
-        let is_there = |name: &&String| phases.iter().any(|member| member.name == **name);
-        let absent = names.iter().flatten().filter(|name| !is_there(name));
-        let with_names = pcr.phases.iter().zip(&names);
-        for (phase, _) in
-            with_names.filter(|(_, name)| name.as_ref().is_some_and(|n| !is_there(&n)))
-        {
-            if is_extracted(phase) && !scopes.is_empty() {
-                let reason = "profile matching of a phase that not all of the patterns have: a \
-                              scale of zero does not take it out of a pattern; choose one";
-                log.fatal(phase.control.line, "Jbt", reason);
-            }
-        }
         let setting = Setting {
             pcr,
             pattern: &pcr.patterns[index],
             number: index + 1,
             input: inputs.get(place).unwrap_or(&none),
-            absent: absent.cloned().collect(),
             phases,
             scope: scopes.get(place).cloned(),
             shifts_about_an_axis: is_about_an_axis(&as_given.patterns[index]),
@@ -514,12 +499,16 @@ fn files(
             (settings.iter()).partition(|setting| setting.pattern.list.is_some());
         for alike in [lists, others] {
             let scopes: Vec<String> = alike.iter().filter_map(|s| s.scope.clone()).collect();
-            links.neutral(&scopes, taken.get(settings.len()..)?);
+            for entry in &entries {
+                let own = scopes.iter().filter(|scope| entry.patterns.contains(scope));
+                links.neutral(&own.cloned().collect::<Vec<_>>(), &entry.name);
+            }
         }
     }
     let mut tables = String::new();
     for Entry {
         name,
+        patterns,
         keys,
         magnetic,
         tables: own,
@@ -532,6 +521,9 @@ fn files(
             "\n[[phase]]\nname = \"{name}\"\ncif = \"{name}.cif\"\n"
         )
         .ok()?;
+        if patterns.len() < scopes.len() {
+            writeln!(toml, "patterns = {patterns:?}").ok()?;
+        }
         for key in keys {
             writeln!(toml, "{key}").ok()?;
         }
@@ -555,6 +547,8 @@ fn files(
 /// `[[phase]]` of a project, which all patterns share.
 struct Entry {
     name: String,
+    /// Those that have it, by name; none for a single pattern.
+    patterns: Vec<String>,
     /// Lines `key = value`.
     keys: Vec<String>,
     /// `[phase.magnetic]`, or empty.
@@ -746,12 +740,16 @@ fn pattern_tables(
             None => {}
         }
         match place {
-            Some(place) => entries[place].join(keys, setting.is_neutron(), line, log),
+            Some(place) => {
+                entries[place].patterns.extend(setting.scope.clone());
+                entries[place].join(keys, setting.is_neutron(), line, log);
+            }
             None => {
                 let mut scattering = [None, None];
                 scattering[usize::from(setting.is_neutron())] = Some(own_scattering(&keys));
                 entries.push(Entry {
                     name: name.clone(),
+                    patterns: setting.scope.iter().cloned().collect(),
                     magnetic: converted.magnetic,
                     tables: converted.tables,
                     scattering,
