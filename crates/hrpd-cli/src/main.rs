@@ -3,6 +3,7 @@ mod crystal;
 mod index;
 mod peaks;
 mod search;
+mod waves;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -424,6 +425,9 @@ enum Action {
     Peaks(peaks::Args),
     /// Look for the cell of an unknown phase from the peaks of a pattern, in all crystal systems.
     Index(index::Args),
+    /// Look for the propagation vector of the peaks that no phase explains: magnetic or other
+    /// satellites.
+    Propagation(waves::Args),
     /// Merge the measured intensities of a single crystal, and tell its Laue class and the space
     /// groups that its absences allow.
     Reduce(crystal::Reduction),
@@ -684,8 +688,25 @@ fn structures(outcome: &Outcome) {
     }
 }
 
+/// What was read of a CIF otherwise than it is written, with the name of its phase.
+fn of_cifs(experiment: &Experiment) -> Vec<String> {
+    let mut found = Vec::new();
+    for phase in (experiment.patterns.iter()).flat_map(|pattern| &pattern.setup.phases) {
+        for note in phase.cif_notes() {
+            let note = format!("{}: {note}", phase.name);
+            if !found.contains(&note) {
+                found.push(note);
+            }
+        }
+    }
+    found
+}
+
+/// Those of the CIFs come from [`note_files`].
 fn of_engine(warnings: &[String], experiment: &Experiment) {
+    let told = of_cifs(experiment);
     let (warnings, notes) = sorted(warnings, experiment);
+    let warnings = warnings.iter().filter(|own| !told.contains(own));
     for note in notes {
         println!("note: {note}");
     }
@@ -818,8 +839,15 @@ fn fractions(fractions: &[Fraction]) {
 }
 
 fn note_files(input: Option<&Input>, path: &Path, project: &Project) {
-    for note in (input.iter()).flat_map(|input| input.notes(folder(path), project)) {
+    let experiment = &project.snapshot().experiment;
+    let phases = (experiment.patterns.iter()).flat_map(|pattern| &pattern.setup.phases);
+    let told: Vec<&String> = phases.flat_map(|phase| phase.cif_notes()).collect();
+    let notes = (input.iter()).flat_map(|input| input.notes(folder(path), project));
+    for note in notes.filter(|note| !told.contains(&note)) {
         println!("note: {note}");
+    }
+    for note in of_cifs(experiment) {
+        println!("warning: {note}");
     }
 }
 
@@ -1040,7 +1068,11 @@ fn serve(args: &Serve) -> Result<ExitCode, Error> {
 
 fn run(action: &Action) -> Result<ExitCode, Error> {
     match action {
-        Action::Params { input } => parameters(&open(input)?.1),
+        Action::Params { input } => {
+            let (read, project) = open(input)?;
+            note_files(read.as_ref(), input, &project);
+            parameters(&project);
+        }
         Action::Calc { input, out, data } => {
             let (read, project) = open(input)?;
             note_files(read.as_ref(), input, &project);
@@ -1387,6 +1419,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Search(args) => return search::run(args),
         Action::Peaks(args) => peaks::run(args)?,
         Action::Index(args) => return index::run(args),
+        Action::Propagation(args) => return waves::run(args),
         Action::Reduce(args) => crystal::reduction(args)?,
         Action::Twins(args) => crystal::twins(args)?,
         Action::Calculator(asked) => calculate::calculator(asked)?,

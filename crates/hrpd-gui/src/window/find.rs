@@ -119,6 +119,13 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
                 "space group",
                 "absences",
             ],
+            Side::Waves => &[
+                "k search",
+                "magnetic peaks",
+                "satellites",
+                "wave vector",
+                "brillouin zone",
+            ],
             Side::Crystal => &[
                 "merge",
                 "equivalents",

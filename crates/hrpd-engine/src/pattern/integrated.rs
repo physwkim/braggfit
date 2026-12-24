@@ -1126,7 +1126,7 @@ pub(super) mod tests {
             let model = Model::new(&pattern).unwrap();
             let model = model.with_reflections(&params).unwrap();
             let d = spacings(&model, &params);
-            let structures = model.structures(0, &d, &params).unwrap();
+            let structures = model.structures(0, &d, &params, &[]).unwrap();
             let phase = &model.phases[0];
             let is_modulated = matches!(phase.waves, Some(Waves::Modulated(_)));
             let nuclear = phase.hkl.len();

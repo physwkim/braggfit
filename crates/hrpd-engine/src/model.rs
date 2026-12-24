@@ -12,7 +12,7 @@ use phasesmith_workflows::CancellationToken;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::cif::{read_cif, without_lost};
+use crate::cif::{read_filled, without_lost};
 use crate::displacement;
 use crate::extraction::Extraction;
 use crate::form_factors::FormFactor;
@@ -21,6 +21,7 @@ use crate::modulated::Modulated;
 use crate::neutron::ScatteringLength;
 use crate::restraints::{Covariance, Restrained};
 use crate::shell::Cloud;
+use crate::stacked::Stacked;
 use crate::{
     Anomalous, Background, Distribution, EngineError, Formula, Listing, PeakShape, RFactors, Term,
 };
@@ -64,6 +65,8 @@ pub struct Phase {
     pub magnetic: Option<Magnetic>,
     /// Waves along the structure, in place of `magnetic`. The atoms of the phase are the average.
     pub modulated: Option<Modulated>,
+    /// The order of the layers, in place of the perfect repetition along c.
+    pub faults: Option<Stacked>,
 }
 
 impl Phase {
@@ -89,6 +92,7 @@ impl Phase {
             extraction,
             magnetic,
             modulated,
+            faults,
         } = self;
         macro_rules! named {
             ($($field:ident),*) => { vec![$((stringify!($field), json!($field))),*] };
@@ -111,7 +115,8 @@ impl Phase {
             lebail,
             extraction,
             magnetic,
-            modulated
+            modulated,
+            faults
         )
     }
 
@@ -133,7 +138,7 @@ impl Phase {
                 "invalid phase name {name:?}"
             )));
         }
-        let mut read = read_cif(&cif)?;
+        let mut read = read_filled(&cif, DEFAULT_U_ISO)?;
         let cell = read.structure.cell;
         for site in &mut read.structure.sites {
             if let (None, Some(tensor)) = (site.u_iso_angstrom2, &site.anisotropic_displacement) {
@@ -159,6 +164,7 @@ impl Phase {
             extraction: Extraction::default(),
             magnetic: None,
             modulated: None,
+            faults: None,
         })
     }
 }
@@ -183,6 +189,7 @@ impl Phase {
         let magnetic = (&self.magnetic, &other.magnetic);
         let modulated = (&self.modulated, &other.modulated);
         let (own_shells, other_shells) = (&self.shells, &other.shells);
+        let other_faults = &other.faults;
         let (own, other) = (&self.structure, &other.structure);
         let mut pairs = own.sites.iter().zip(&other.sites);
         own.space_group == other.space_group
@@ -198,6 +205,11 @@ impl Phase {
             }
             && match modulated {
                 (Some(own), Some(other)) => own.same_structure(other),
+                (None, None) => true,
+                _ => false,
+            }
+            && match (&self.faults, other_faults) {
+                (Some(own), Some(other)) => own.same_kind(other),
                 (None, None) => true,
                 _ => false,
             }

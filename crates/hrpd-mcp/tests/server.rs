@@ -338,6 +338,7 @@ fn the_tools_are_those_of_the_design() {
             "plot",
             "point_at",
             "polyhedra",
+            "propagation_vector",
             "redo",
             "reduce_crystal_data",
             "refine",
@@ -2742,6 +2743,7 @@ fn a_phase_restraints_and_bodies_are_those_of_the_project() {
         (json!({ "form_factors": { "O9": curve_of_one() } }), "O9"),
         (json!({ "shells": { "O1": { "size": 1.0 } } }), "O1"),
         (json!({ "shells": { "O9": { "radius": 1.0 } } }), "O9"),
+        (json!({ "faults": { "layers": [] } }), "faults"),
         (
             json!({ "bodies": [{ "name": "b", "along": "O1", "atoms": [], "centre": "Q" }] }),
             "body b",
@@ -5136,6 +5138,26 @@ fn every_command_has_a_tool() {
         json!({
             "pattern": "second",
             "shells": {},
+            "symmetry": ["x,y,z"],
+            "faults": {
+                "layers": [{ "name": "A", "atoms": ["Pb1", "S1", "O1"] }],
+                "transitions": [
+                    { "from": "A", "to": "A", "shift": [0.0, 0.0, 1.0] },
+                    { "from": "A", "to": "A", "probability": 0.1, "shift": [0.0, 0.5, 1.0] },
+                ],
+            },
+        }),
+    );
+    let shown = client.call("list_models", json!({})).unwrap();
+    let faults = &shown["in_use"][1]["phases"][0]["faults"];
+    assert_eq!(faults["transitions"][1]["probability"], 0.1);
+    assert_eq!(faults["count"], "infinite");
+    based(
+        "set_model",
+        json!({
+            "pattern": "second",
+            "faults": "none",
+            "symmetry": [],
             "magnetic": structure_of_one(),
             "corrections": [{ "magnetic_lines": { "phase": 0 } }],
         }),
@@ -5264,6 +5286,9 @@ fn every_command_has_a_tool() {
         "base_revision": base, "pattern": "first", "systems": ["cubic"], "methods": ["trial"],
     });
     asked("index", "index", index);
+    let _ = shared.job().unwrap().wait();
+    let vector = json!({ "base_revision": base, "pattern": "first", "all_peaks": true });
+    asked("waves", "propagation_vector", vector);
     let _ = shared.job().unwrap().wait();
     let given = json!([{ "constants": [5.0, 5.0, 5.0, 90.0, 90.0, 90.0], "system": "cubic", "lattice": "P" }]);
     let compare = json!({ "base_revision": base, "pattern": "first", "cells": given.clone() });
@@ -5485,6 +5510,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         ),
         ("find_peaks", json!({})),
         ("index", json!({})),
+        ("propagation_vector", json!({})),
         ("compare_cells", json!({})),
         ("add_cell", json!({ "name": "added" })),
         (

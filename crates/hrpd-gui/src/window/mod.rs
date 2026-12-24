@@ -24,6 +24,7 @@ pub mod server;
 mod simulate;
 pub mod steps;
 pub mod structure;
+mod waves;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -153,6 +154,7 @@ pub enum Side {
     Search,
     Peaks,
     Index,
+    Waves,
     Simulate,
     /// The intensities of a single crystal.
     Crystal,
@@ -184,6 +186,11 @@ fn tools() -> impl Iterator<Item = (Side, &'static str, &'static str)> {
     let first = [
         (Side::Peaks, "Peaks of the pattern", "Peaks"),
         (Side::Index, "Cell from the peaks", "Cell from the peaks"),
+        (
+            Side::Waves,
+            "Propagation vector",
+            "Propagation vector from the extra peaks",
+        ),
         (Side::Search, "Search for a structure", "Search"),
         (Side::Simulate, "Simulated data", "Simulated data"),
         (Side::Crystal, "Single-crystal data", "Single-crystal data"),
@@ -353,6 +360,7 @@ pub struct App {
     search: search::Search,
     peaks: peaks::Peaks,
     index: index::Cells,
+    waves: waves::Vectors,
     simulate: simulate::Simulate,
     reduction: crystal::Reduction,
     twins: crystal::Twins,
@@ -450,6 +458,7 @@ impl App {
             search: search::Search::default(),
             peaks: peaks::Peaks::default(),
             index: index::Cells::default(),
+            waves: waves::Vectors::default(),
             simulate: simulate::Simulate::default(),
             reduction: crystal::Reduction::default(),
             twins: crystal::Twins::default(),
@@ -1636,6 +1645,7 @@ impl App {
         self.plot.peaks = match self.side {
             Side::Peaks if marked => self.peaks.marks(pattern, peaks),
             Side::Index if marked => self.index.marks(view.indexed(), pattern, peaks),
+            Side::Waves if marked => self.waves.marks(view.vectors(), pattern, peaks),
             _ => Vec::new(),
         };
         self.plot.show(ui, shown);
@@ -1696,6 +1706,7 @@ impl App {
             Side::Search
             | Side::Peaks
             | Side::Index
+            | Side::Waves
             | Side::Simulate
             | Side::Crystal
             | Side::Twins
@@ -1742,6 +1753,14 @@ impl App {
                     self.side = Side::Peaks;
                 }
             }
+            Side::Waves => match self.waves.show(ui, &mut desk, self.plot.pattern) {
+                None => {}
+                Some(waves::Next::Peaks) => self.side = Side::Peaks,
+                Some(waves::Next::Moments(phase, k)) => {
+                    self.model.magnetic.offer(&phase, k);
+                    self.side = Side::Part(Part::Magnetic);
+                }
+            },
             Side::Simulate => {
                 let pattern = self.plot.pattern;
                 self.simulate.show(ui, &desk, pattern, &mut requests);
@@ -1980,7 +1999,7 @@ impl App {
             if let Some(job) = self.session.view().running() {
                 let what = match job.kind {
                     Kind::Refinement | Kind::Sequence => "refinement",
-                    Kind::Search | Kind::Index => "search",
+                    Kind::Search | Kind::Index | Kind::Waves => "search",
                     Kind::Compare => "comparison",
                 };
                 ui.label(format!(

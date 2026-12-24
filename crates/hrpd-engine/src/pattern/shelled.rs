@@ -245,6 +245,7 @@ impl Model<'_> {
             by_tensor: taken(tensors..if anisotropic { own } else { tensors }),
             by_own: Vec::new(),
             by_shell: taken(own..columns),
+            by_fault: Vec::new(),
         })
     }
 }
@@ -303,7 +304,7 @@ mod tests {
                 let values = model.lattice_values(0, &params).unwrap();
                 let indices = model.indices(0, &params).unwrap();
                 let (d, _) = spacing(&model.phases[0], &values, &indices).unwrap();
-                model.structures(0, &d, &params).unwrap()
+                model.structures(0, &d, &params, &[]).unwrap()
             };
             let atoms = structure(&setup);
             let shells = structure(&with(setup, &[("O1", 0.0, 0)]));
@@ -337,7 +338,7 @@ mod tests {
         let values = model.lattice_values(0, &params).unwrap();
         let indices = model.indices(0, &params).unwrap();
         let (d, _) = spacing(&model.phases[0], &values, &indices).unwrap();
-        let made = model.structures(0, &d, &params).unwrap();
+        let made = model.structures(0, &d, &params, &[]).unwrap();
         (indices, made)
     }
 

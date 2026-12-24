@@ -39,6 +39,7 @@ pub mod steps;
 mod summary;
 mod tally;
 pub mod units;
+pub mod waves;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -51,8 +52,8 @@ use hrpd_engine::{
     Extracted, Extraction, FormFactor, Found, Fraction, IntensityList, Landscape, Line, ListFile,
     Listing, Magnetic, Measured, Member, Modulated, Outcome, Param, Params, PeakShape, Phase,
     Polyhedra, Probe, RFactors, Radiation, Restrained, Restraint, Sampling, ScatteringLength,
-    Setup, Soft, State, Status, Synthesis, TermSpec, Texture, TimeOfFlight, Valences, Value,
-    Weighting,
+    Setup, Soft, Stacked, State, Status, Synthesis, TermSpec, Texture, TimeOfFlight, Valences,
+    Value, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern, PatternError};
 use serde::{Deserialize, Serialize};
@@ -79,6 +80,7 @@ pub use sequence::{
 pub use simulate::{Simulation, Steps};
 pub use summary::{Extreme, NUMBER, RWP, Summary, Summed, Trend};
 pub use tally::Tally;
+pub use waves::Waves;
 
 /// A converged fit that leaves more than this share of the peaks unexplained is a false minimum
 /// or a wrong structure.
@@ -517,6 +519,12 @@ pub enum Command {
         phase: String,
         shells: BTreeMap<String, Cloud>,
     },
+    /// The layers of a phase and how they follow each other with faults, in every pattern that has
+    /// the phase, or none: a perfect crystal. Its parameters start with the numbers given.
+    SetFaults {
+        phase: String,
+        faults: Option<Stacked>,
+    },
     /// The magnetic structure of a phase in every neutron pattern that has the phase, or none. The
     /// moments and k of one that is not as it was start with its own numbers.
     SetMagnetic {
@@ -684,6 +692,9 @@ pub enum Command {
     /// Starts a job that leaves the project as it is: it looks for the cell that explains the
     /// peaks of a pattern.
     Index(Box<Index>),
+    /// Starts a job that leaves the project as it is: it looks for the propagation vector of the
+    /// peaks that the phases leave over.
+    Waves(Box<Waves>),
     /// Starts a job that leaves the project as it is: it compares cells and the space groups that
     /// each may have by the whole pattern.
     Compare(Box<Compare>),
@@ -1200,6 +1211,7 @@ impl Project {
             | Command::SetFormFactors { .. }
             | Command::SetScatteringLengths { .. }
             | Command::SetShells { .. }
+            | Command::SetFaults { .. }
             | Command::SetMagnetic { .. }
             | Command::SetModulated { .. }
             | Command::SetAnomalous { .. }
@@ -1344,6 +1356,7 @@ impl Project {
             Command::Sequence(sequence) => self.start(caller, job::Task::sequence(sequence)),
             Command::Search(search) => self.start(caller, job::Task::Search(search)),
             Command::Index(index) => self.start(caller, job::Task::Index(index)),
+            Command::Waves(waves) => self.start(caller, job::Task::Waves(waves)),
             Command::Compare(compare) => self.start(caller, job::Task::Compare(compare)),
             Command::Job { id } => Ok(Reply::Job(self.owned().job(id)?.status())),
             Command::Cancel { id } => {
@@ -1464,6 +1477,7 @@ impl Project {
             }
             job::Task::Search(search) => search.check(owned.current())?,
             job::Task::Index(index) => index.check(owned.current())?,
+            job::Task::Waves(waves) => waves.check(owned.current())?,
             job::Task::Compare(compare) => compare.check(owned.current())?,
         }
         if let Some(job) = owned.jobs.last().filter(|job| job.running()) {
@@ -1924,6 +1938,9 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
                 .clone_from(form_factors);
             let common = Arc::clone(&next.experiment);
             renew(&mut next, current, &common)?;
+        }
+        Command::SetFaults { phase, faults } => {
+            set_faults(&mut next, current, phase, faults.as_ref())?;
         }
         Command::SetShells { phase, shells } => set_shells(&mut next, current, phase, shells)?,
         Command::SetScatteringLengths {
@@ -2424,6 +2441,34 @@ fn set_modulated(
     if modulated.is_some() {
         keep_states(next, current);
     }
+    Ok(())
+}
+
+fn set_faults(
+    next: &mut Snapshot,
+    current: &Snapshot,
+    name: &str,
+    faults: Option<&Stacked>,
+) -> Result<(), EngineError> {
+    let mut known = false;
+    for member in &mut Arc::make_mut(&mut next.experiment).patterns {
+        if let Ok(phase) = phase_mut(&mut member.setup, name) {
+            known = true;
+            phase.faults = None;
+        }
+    }
+    if !known {
+        let reason = format!("no phase is named {name}");
+        return Err(EngineError::Unsupported(reason));
+    }
+    let common = Arc::clone(&next.experiment);
+    for member in &mut Arc::make_mut(&mut next.experiment).patterns {
+        if let Ok(phase) = phase_mut(&mut member.setup, name) {
+            phase.faults = faults.cloned();
+        }
+    }
+    renew(next, current, &common)?;
+    keep_states(next, current);
     Ok(())
 }
 

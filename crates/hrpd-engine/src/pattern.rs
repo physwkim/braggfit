@@ -3,6 +3,7 @@
 mod contrast;
 mod density;
 mod extracted;
+mod faulted;
 mod generated;
 mod integrated;
 mod listed;
@@ -15,6 +16,7 @@ pub use density::{
 };
 pub use extracted::{Amplitudes, Extracted, amplitudes, esd_of_sum};
 pub(crate) use extracted::{Areas, Pair};
+use faulted::StackedModel;
 pub use generated::{Generated, Generation, Spot, generate};
 
 use std::borrow::Cow;
@@ -47,6 +49,7 @@ use crate::reflections::{reflections, smallest_spacing};
 use crate::sampling::{self, Bins, Nodes};
 use crate::shapes::{Analytic, LOCAL, PeakShape, Symmetric, takes_axial};
 use crate::shell::ShellModel;
+use crate::stacked::Stacked;
 use crate::terms::{
     Broadening, Condition, Effect, FixedAngle, Parameter, Peaks as ShapePeaks, Profile,
     PseudoVoigt, Ray, RayKind, Shape, SmallestMagneticSpacing, SmallestSpacing, Tails, Term,
@@ -131,6 +134,8 @@ enum Slot {
     /// Phase and index in [`PhaseModel::shell_parameters`]: a radius, a coefficient.
     Radius(usize, usize),
     Shell(usize, usize),
+    /// Phase and index in [`crate::Stacked::parameters`].
+    Fault(usize, usize),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -219,6 +224,8 @@ struct PhaseModel {
     waves: Option<Waves>,
     /// Never beside `waves` where the intensities are those of the atoms.
     shells: Vec<ShellModel>,
+    /// Its `hkl` are then the points of a grid of 1/d.
+    stack: Option<StackedModel>,
     /// How far [`Model::apart`] moves each of [`Waves::own`]: not at all what the refinement
     /// keeps, and tied ones as their ties say. Empty where nothing is refined.
     steps: Vec<f64>,
@@ -448,6 +455,11 @@ fn spacing(
     values: &[f64],
     indices: &[[f64; 3]],
 ) -> Result<(Vec<f64>, Vec<f64>), EngineError> {
+    if let Some(stack) = &phase.stack {
+        let d = phase.hkl.iter();
+        let d = d.map(|[_, _, k]| (f64::from(*k) * stack.step).recip());
+        return Ok((d.collect(), vec![0.0; phase.hkl.len() * values.len()]));
+    }
     let cell = phase.lattice.to_cell(values)?;
     let jacobian = phase.lattice.cell_jacobian(values)?;
     let geometry = cell.geometry().map_err(upstream)?;
@@ -667,6 +679,8 @@ struct Structure {
     by_own: Vec<f64>,
     /// By [`PhaseModel::shell_parameters`], parameter-major.
     by_shell: Vec<f64>,
+    /// By [`crate::Stacked::parameters`], parameter-major.
+    by_fault: Vec<f64>,
 }
 
 /// The first of `reflections`, for a message.
@@ -807,6 +821,7 @@ impl PhaseModel {
         };
         warnings.extend(adapted(phase)?);
         let waves = waves(phase, setup)?;
+        let stack = StackedModel::new(phase, &lattice, setup)?;
         let shells = ShellModel::all(phase, |xyz| Self::site_rotations(&lattice, xyz))?;
         let carrier = (phase.magnetic.iter())
             .flat_map(|own| own.carriers())
@@ -888,6 +903,7 @@ impl PhaseModel {
             warnings,
             waves,
             shells,
+            stack,
             hkl: Vec::new(),
             partial: Vec::new(),
             satellites: Vec::new(),
@@ -1287,6 +1303,10 @@ impl<'a> Model<'a> {
                 };
                 add(format!("{}/{name}", phase.name), slot, default);
             }
+            let faults = phase.faults.iter().flat_map(Stacked::parameters);
+            for (i, (name, default, _)) in faults.enumerate() {
+                add(format!("{}/{name}", phase.name), Slot::Fault(p, i), default);
+            }
             phases.push(model);
         }
         if let Some(name) = twice {
@@ -1325,6 +1345,7 @@ impl<'a> Model<'a> {
             | Slot::Moment(p, ..)
             | Slot::Radius(p, ..)
             | Slot::Shell(p, ..)
+            | Slot::Fault(p, ..)
                 if self.phases[p].extracted =>
             {
                 Some(format!("{name} is not a Le Bail parameter"))
@@ -1362,6 +1383,7 @@ impl<'a> Model<'a> {
                     | Slot::UAniso(..)
                     | Slot::Radius(..)
                     | Slot::Shell(..)
+                    | Slot::Fault(..)
             );
             of_intensities && params[*name].state != State::Fixed
         });
@@ -1403,6 +1425,7 @@ impl<'a> Model<'a> {
                     | Slot::Moment(..)
                     | Slot::Radius(..)
                     | Slot::Shell(..)
+                    | Slot::Fault(..)
             )
         )
     }
@@ -1494,6 +1517,12 @@ impl<'a> Model<'a> {
             Some(Slot::Wave(p, i)) => self.wave_bounds(p, i, params)?,
             Some(Slot::Moment(p, i)) => self.own_parameter(p, i).limits,
             Some(Slot::Term(i)) => self.terms.parameters[i].limits,
+            Some(Slot::Fault(p, i)) => {
+                let own = self.setup.phases[p].faults.as_ref();
+                own.map_or([f64::NEG_INFINITY, f64::INFINITY], |own| {
+                    own.parameters()[i].2
+                })
+            }
             Some(Slot::Shape(k, i)) => self.shapes[k].parameters()[i].limits,
             Some(Slot::BackgroundPart(k, i)) => {
                 self.setup.background_parts[k].parameters()[i].limits
@@ -1757,6 +1786,18 @@ impl<'a> Model<'a> {
         let [least, _] = self.wavelength_reach(params)?;
         let shortest = shortest * least;
         for p in 0..self.phases.len() {
+            if self.phases[p].stack.is_some() {
+                let (step, points) = self.grid(params, p, (lines, high, shortest))?;
+                let slow = self.slow_layers(params, p, (high, shortest))?;
+                let model = &mut self.phases[p];
+                model.multiplicity = vec![1; points.len()];
+                model.hkl = points;
+                if let Some(stack) = &mut model.stack {
+                    stack.step = step;
+                    stack.slow = slow;
+                }
+                continue;
+            }
             let bounds = self.lattice_bounds(p, params)?;
             let values = self.lattice_values(p, params)?;
             let model = &self.phases[p];
@@ -2031,7 +2072,13 @@ impl<'a> Model<'a> {
 
     /// The same with every phase extracted.
     pub fn with_observed_reflections(mut self, params: &Params) -> Result<Self, EngineError> {
-        for phase in &mut self.phases {
+        for (phase, own) in self.phases.iter_mut().zip(&self.setup.phases) {
+            if phase.stack.is_some() {
+                return Err(unsupported(format!(
+                    "{}: a phase with stacking faults has no reflections to extract",
+                    own.name
+                )));
+            }
             phase.extracted = true;
         }
         self.with_reflections(params)
@@ -2206,7 +2253,7 @@ impl<'a> Model<'a> {
             let cell = self.cell(p, params)?;
             let indices = self.indices(p, params)?;
             let (d, _) = spacing(&self.phases[p], &self.lattice_values(p, params)?, &indices)?;
-            let structures = self.structures(p, &d, params)?;
+            let structures = self.structures(p, &d, params, &[])?;
             let strength = |l: usize| &structures[self.phases[p].set[l]].intensity;
             let areas = self.phases[p].has_areas();
             let mut far = vec![f64::INFINITY; d.len()];
@@ -2238,7 +2285,7 @@ impl<'a> Model<'a> {
                             (self.extinguish(factor, &ray, (r, arms), strength(l), &at)).factor
                         }
                     };
-                    let area = scale * strength(l)[r] * self.faded(factor, &ray).value;
+                    let area = scale * strength(l)[r].abs() * self.faded(factor, &ray).value;
                     let Some(placed) = self.place(ray.clone(), &at) else {
                         continue;
                     };
@@ -2283,7 +2330,8 @@ impl<'a> Model<'a> {
         let mut pairs = self.phases.iter().zip(&other.phases);
         pairs.all(|(own, other)| {
             let grows_alike = (own.growth - other.growth).abs() <= 0.01 * own.growth;
-            grows_alike && own.labels().eq(other.labels())
+            let step = |phase: &PhaseModel| phase.stack.as_ref().map(|stack| stack.step);
+            grows_alike && step(own) == step(other) && own.labels().eq(other.labels())
         })
     }
 
@@ -2658,6 +2706,19 @@ impl<'a> Model<'a> {
                     Some(seen) => seen.into_iter().map(|(filling, _)| filling).collect(),
                     None => self.site_values(p, params, "occ")?,
                 };
+                let own = self.stacked(p, params)?;
+                if let (Some(own), Some(stack)) = (own, &self.phases[p].stack) {
+                    let layer = stack.model.atoms(&own, atoms.len());
+                    for (count, images) in atoms.iter_mut().zip(layer) {
+                        *count *= images;
+                    }
+                    let geometry = self.unit_cell(p, params)?.geometry().map_err(upstream)?;
+                    return Ok(Contents {
+                        scale: value(params, &format!("{}/scale", phase.name))?,
+                        volume: geometry.volume_angstrom3,
+                        atoms,
+                    });
+                }
                 for (count, xyz) in atoms.iter_mut().zip(self.coordinates(p, params)?) {
                     let images = group.expand_sites(&[xyz], COORDINATE_TOLERANCE);
                     *count *= images.map_err(upstream)?.fractional_xyz.len() as f64;
@@ -2765,6 +2826,7 @@ impl<'a> Model<'a> {
                     }
                 }
             }
+            phase.faults = self.stacked(p, params)?;
             let shells = self.phases[p].shells.iter();
             for (shell, values) in shells.zip(self.shell_values(p, params)?) {
                 let label = &phase.structure.sites[shell.site].site_id;
@@ -2797,6 +2859,7 @@ impl<'a> Model<'a> {
         p: usize,
         d: &[f64],
         params: &Params,
+        asked: &[Slot],
     ) -> Result<Vec<Structure>, EngineError> {
         if self.phases[p].fixed.is_some() {
             let listed = self.phases[p].listed.iter();
@@ -2806,6 +2869,7 @@ impl<'a> Model<'a> {
                 by_tensor: Vec::new(),
                 by_own: Vec::new(),
                 by_shell: Vec::new(),
+                by_fault: Vec::new(),
             }]);
         }
         if self.phases[p].sites.is_empty() {
@@ -2813,6 +2877,12 @@ impl<'a> Model<'a> {
                 "{} has no atoms to calculate intensities from; it serves a Le Bail fit alone",
                 self.setup.phases[p].name
             )));
+        }
+        if let (Some(own), Some(stack)) = (self.stacked(p, params)?, &self.phases[p].stack) {
+            let sets = self.phases[p].anomalous.iter();
+            return sets
+                .map(|set| self.faulted(p, (&own, stack), params, asked, set))
+                .collect();
         }
         if let Some(flipping) = self.terms.list().and_then(|list| list.flipping)
             && self.phases[p].waves.is_some()
@@ -3059,6 +3129,7 @@ impl<'a> Model<'a> {
             by_tensor,
             by_own: Vec::new(),
             by_shell: Vec::new(),
+            by_fault: Vec::new(),
         })
     }
 
@@ -3331,7 +3402,12 @@ impl<'a> Model<'a> {
     pub fn conditions(&self, params: &Params) -> Result<Vec<Condition>, EngineError> {
         let by_term = self.conditions_by_term(params)?.into_iter();
         let binding = by_term.filter(|(is_binding, _)| *is_binding);
-        Ok(binding.flat_map(|(_, conditions)| conditions).collect())
+        let mut all: Vec<Condition> = binding.flat_map(|(_, conditions)| conditions).collect();
+        for phase in &self.setup.phases {
+            let faults = phase.faults.iter();
+            all.extend(faults.flat_map(|faults| faults.conditions(&phase.name)));
+        }
+        Ok(all)
     }
 
     /// See [`Shape::shares`].
@@ -3476,6 +3552,7 @@ impl<'a> Model<'a> {
         for (phase, model) in self.setup.phases.iter().zip(&self.phases) {
             let read = phase.read.iter();
             warnings.extend(read.map(|note| format!("{}: {note}", phase.name)));
+            warnings.extend(model.stack.iter().filter_map(|stack| stack.slow.clone()));
             if !model.lacking.is_empty() {
                 let lacking = model.lacking.iter().map(|hkl| hkl.map(f64::from));
                 warnings.push(format!(
@@ -3507,7 +3584,8 @@ impl<'a> Model<'a> {
         let x = &self.setup.data.two_theta;
         let inside = x[0]..=x[x.len() - 1];
         let mut found = Vec::new();
-        for (p, phase) in self.phases.iter().enumerate() {
+        let phases = self.phases.iter().enumerate();
+        for (p, phase) in phases.filter(|(_, phase)| phase.stack.is_none()) {
             let cell = self.cell(p, params)?;
             let indices = self.indices(p, params)?;
             let (d, _) = spacing(phase, &self.lattice_values(p, params)?, &indices)?;
@@ -3743,18 +3821,6 @@ impl<'a> Model<'a> {
         let mut spacings = Vec::new();
         let mut d_spacings = Vec::new();
         let mut structures = Vec::new();
-        let given = self.given(intensities);
-        for (p, phase) in self.phases.iter().enumerate() {
-            let lattice = self.lattice_values(p, params)?;
-            let (d, derivatives) = spacing(phase, &lattice, &self.indices(p, params)?)?;
-            structures.push(match given[p] {
-                None => self.structures(p, &d, params)?,
-                Some(_) => Vec::new(),
-            });
-            spacings.push(d);
-            d_spacings.push(derivatives);
-        }
-        let peaks = self.peaks(params, &spacings, &structures, &given)?;
         let entries = wanted
             .iter()
             .map(|name| {
@@ -3764,6 +3830,18 @@ impl<'a> Model<'a> {
                     .ok_or_else(|| EngineError::UnknownParameter(name.clone()))
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let given = self.given(intensities);
+        for (p, phase) in self.phases.iter().enumerate() {
+            let lattice = self.lattice_values(p, params)?;
+            let (d, derivatives) = spacing(phase, &lattice, &self.indices(p, params)?)?;
+            structures.push(match given[p] {
+                None => self.structures(p, &d, params, &entries)?,
+                Some(_) => Vec::new(),
+            });
+            spacings.push(d);
+            d_spacings.push(derivatives);
+        }
+        let peaks = self.peaks(params, &spacings, &structures, &given)?;
         let lattice_jacobians = self
             .phases
             .iter()
@@ -3946,6 +4024,7 @@ impl<'a> Model<'a> {
                 Slot::Radius(_, i) | Slot::Shell(_, i) => {
                     own.map_or(0.0, |own| own.by_shell[i * count + r])
                 }
+                Slot::Fault(_, i) => own.map_or(0.0, |own| own.by_fault[i * count + r]),
                 _ => 0.0,
             }
         };
@@ -4099,7 +4178,8 @@ impl<'a> Model<'a> {
                 | Slot::UIso(p, _)
                 | Slot::UAniso(p, ..)
                 | Slot::Radius(p, _)
-                | Slot::Shell(p, _) => accumulate(p, &|peak, p, r| {
+                | Slot::Shell(p, _)
+                | Slot::Fault(p, _) => accumulate(p, &|peak, p, r| {
                     let factor = peaks.scale[p] * peaks.factor[peak].value;
                     let structure = |r: usize| structural(peak, p, r, slot);
                     [factor * answer(peak, r, &structure), 0.0, 0.0]
@@ -4612,7 +4692,7 @@ mod tests {
         let phase = &model.phases[0];
         let lattice = model.lattice_values(0, &params).unwrap();
         let (d, _) = spacing(phase, &lattice, &phase.indices(&[])).unwrap();
-        let strengths = &model.structures(0, &d, &params).unwrap()[0].intensity;
+        let strengths = &model.structures(0, &d, &params, &[]).unwrap()[0].intensity;
         let ln = f64::ln;
         // A straight line of ln μ by ln E, and the natural cubic spline through three points.
         let mu = |e: f64| {
@@ -5072,7 +5152,7 @@ mod tests {
             let lattice = model.lattice_values(0, &params).unwrap();
             let indices = model.phases[0].indices(&[]);
             let (d, _) = spacing(&model.phases[0], &lattice, &indices).unwrap();
-            let made = model.structures(0, &d, &params).unwrap();
+            let made = model.structures(0, &d, &params, &[]).unwrap();
             (d, made[0].intensity.clone())
         };
         // The same for every atom, it is a factor of the whole |F|².
@@ -5123,7 +5203,7 @@ mod tests {
             let (d, _) =
                 spacing(&model.phases[0], &lattice, &model.phases[0].indices(&[])).unwrap();
             // The curvature by u grows as 1/d^4.
-            let structures = model.structures(0, &d, &params).unwrap();
+            let structures = model.structures(0, &d, &params, &[]).unwrap();
             let pairs = structures[0].intensity.iter().zip(&d);
             pairs
                 .map(|(&i, &d)| if d > 1.0 { i } else { 0.0 })
@@ -5860,7 +5940,7 @@ mod tests {
         )
         .unwrap();
         let strengths = model
-            .structures(0, &d, &params)
+            .structures(0, &d, &params, &[])
             .unwrap()
             .remove(0)
             .intensity;
@@ -6253,11 +6333,15 @@ mod tests {
             let lattice = model.lattice_values(0, params).unwrap();
             let indices = model.indices(0, params).unwrap();
             let (d, _) = spacing(phase, &lattice, &indices).unwrap();
-            let strength = model.structures(0, &d, params).unwrap().remove(0).intensity;
+            let strength = model
+                .structures(0, &d, params, &[])
+                .unwrap()
+                .remove(0)
+                .intensity;
             (strength, d)
         };
         let (_, d) = values(&params);
-        let own = model.structures(0, &d, &params).unwrap().remove(0);
+        let own = model.structures(0, &d, &params, &[]).unwrap().remove(0);
         let jacobian = {
             let values = model.lattice_values(0, &params).unwrap();
             phase.lattice.cell_jacobian(&values).unwrap()
@@ -6404,7 +6488,7 @@ mod tests {
             &phase.indices(&[]),
         )
         .unwrap();
-        let structures = model.structures(0, &d, &params).unwrap();
+        let structures = model.structures(0, &d, &params, &[]).unwrap();
         assert_eq!(phase.set, sets);
         let sites = setup.phases[0].sites();
         // P 2₁2₁2₁: x,y,z; ½−x,−y,½+z; −x,½+y,½−z; ½+x,½−y,−z.

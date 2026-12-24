@@ -16,6 +16,7 @@ $hrpd rietveld examples/lab6.toml --save lab6.h5   # a saved project is an input
 $hrpd sequence lab6.h5 run/*.xye --table run.csv   # one model against file after file
 $hrpd peaks    data.toml --table peaks.txt   # places, widths and heights of the peaks, no structure needed
 $hrpd index    data.toml   # the cells that explain those places
+$hrpd propagation cold.toml   # the propagation vector of the peaks that no phase explains
 $hrpd search   examples/search.toml --save solved.h5   # positions of the atoms from the intensities
 $hrpd rietveld solved.h5 --stages examples/search-stages.toml   # and their refinement
 scripts/validate-nist-660c.sh   # certified lattice parameter on all 20 specimens
@@ -644,6 +645,22 @@ moments and waves too; an atom with a moment of its own cannot be one. `C1 = { b
 semi-axes and `z` and `x` the lattice vectors along its last axis and towards its first. A body of lower symmetry than its
 site lies in every way the site allows, in equal parts.
 
+`faults` calculates a phase as layers that follow each other with given probabilities and shifts (stacking faults):
+
+```toml
+symmetry = ["x,y,z"]                    # that of a single layer
+faults = { layers = [{ name = "A", atoms = ["C1"] }], transitions = [
+  { from = "A", to = "A", shift = [0.333, 0.667, 1] },
+  { from = "A", to = "A", shift = [0.667, 0.333, 1], probability = 0.1 },
+], count = { mean = 40 } }
+```
+
+The layers lie in the plane of a and b, the cell is that of one layer spacing, and the transition without a `probability`
+takes the rest. `count` is `{ mean = n }`, `"infinite"` or `{ exactly = n }`; an exact number of more than about a hundred
+layers is slow, and one that would take minutes is refused. `<phase>/stacking_2_probability`, `…_x`, `…_y`, `…_z`,
+`…_spread`, `…_spread_normal` and `<phase>/layers`, the mean, can be refined. Such a phase has a curve and no
+reflections, so what acts by reflection (texture, extinction, size or strain by direction, extraction) is refused beside it.
+
 What is known beforehand goes in as further observations, each with its own uncertainty:
 
 A rigid body takes atoms of a phase and gives their coordinates; they stay fixed and are reported with the errors the body
@@ -964,6 +981,17 @@ choose others than the best for the first phase, `--name` names the phase.
 Over MCP these are `index`, `compare_cells` and `add_cell`, followed by `le_bail`; `job_status` with `cell` gives the indices of
 another cell. In the window: Tools, Cell from the peaks.
 
+`hrpd propagation` looks for the propagation vector k of the first 24 peaks (`--lines`) that no phase of the pattern explains; with
+`--all-peaks` also of those at a reflection, for the difference of a cold and a warm pattern. It needs the cell and the group of the phase.
+The special points of the Brillouin zone come first, then its lines, planes and any other vector (`--up-to`), and what is free in k
+is refined on the places, with its esd. `--commensurate` keeps to fractions up to eighths, `--orders 2` counts satellites at 2k too,
+and a fifth of the peaks may belong to something else (`--impurities`). Where one vector leaves peaks over, two are tried.
+The rank is the ln of one over the number of vectors that would do as well by chance, so a special vector needs fewer peaks than a
+general one: with six peaks a vector without a special place cannot be told from chance, and a `NOTE` says so below a rank of 3.
+Special places are given as expressions such as (0, 0, u), without the letters of the published tables.
+Over MCP this is `propagation_vector`, followed by `set_magnetic`. In the window: Tools, Propagation vector; from there the vector goes to
+the phase, as satellites of a Le Bail fit or on to the moments of its atoms.
+
 `hrpd search` looks for the positions of the atoms of one phase by simulated annealing. It knows the cell, the space
 group and what the CIF says about element, occupancy and displacement of every site; coordinates in the CIF do not
 count, except that an atom on a special position stays on it. The stages of the input come first, as Le Bail fits, and
@@ -1057,7 +1085,7 @@ Known limits:
   allowed. Another published sample has the refined `a` within 0.03 %. The size ratio of the CeO2 round robin is
   0.774, where 0.84 ± 0.05 was allowed.
 - Bins wider than three times the narrowest FWHM are refused.
-- Lists of intensities know no white beam. Flipping ratios
+- The wavelengths of a list in a white beam are not refined. Flipping ratios
   are of a crystal without twins, with one magnetic phase of k = 0; powder patterns know no polarized beam. Of the
   extinction models they have that of SHELXL and its anisotropic form, not those of Becker and Coppens.
 - Le Bail intensities cannot be negative. Many reflections near zero bias the cell and the widths by up

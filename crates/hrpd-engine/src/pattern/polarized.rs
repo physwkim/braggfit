@@ -125,6 +125,7 @@ impl Model<'_> {
                 by_tensor: taken(tensors..if anisotropic { shells } else { tensors }),
                 by_own: taken(first..columns),
                 by_shell: taken(shells..first),
+                by_fault: Vec::new(),
             }
         };
         Ok((0..CHANNELS).map(channel).collect())

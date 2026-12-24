@@ -21,6 +21,8 @@ const DISPLACEMENTS: [(&str, f64); 2] = [
     ("_atom_site_b_iso_or_equiv", 1.0 / (8.0 * PI * PI)),
 ];
 
+const OCCUPANCY: &str = "_atom_site_occupancy";
+
 /// Starts the line of a CIF that names an atom which [`without_lost`] took out.
 const LOST: &str = "# hrpd left out an atom: ";
 
@@ -66,6 +68,15 @@ fn below<'a>(tables: &[Table<'_, 'a>]) -> Vec<Below<'a>> {
 
 /// Refused if an atom of it cannot be read. A displacement below zero is kept as it stands.
 pub fn read_cif(text: &str) -> Result<CifRead, EngineError> {
+    read(text, None)
+}
+
+/// [`read_cif`] with a U (Å²) for the atoms that the CIF gives none for.
+pub(crate) fn read_filled(text: &str, u: f64) -> Result<CifRead, EngineError> {
+    read(text, Some(u))
+}
+
+fn read(text: &str, u: Option<f64>) -> Result<CifRead, EngineError> {
     let words = words(text);
     let tables = tables(&words);
     let mut below = below(&tables);
@@ -120,7 +131,53 @@ pub fn read_cif(text: &str) -> Result<CifRead, EngineError> {
             value * own.unit
         ));
     }
+    notes.extend(filled_in(&mut structure, table, u));
     Ok(CifRead { structure, notes })
+}
+
+/// Puts a value where the CIF has none for an atom, and says so; without a `u` only says so of a
+/// displacement.
+fn filled_in(structure: &mut CifStructure, atoms: Option<&Table>, u: Option<f64>) -> Vec<String> {
+    let given = |row: usize| {
+        let table = atoms?;
+        let column = table.names.iter().position(|name| name == OCCUPANCY)?;
+        with_esd(table.body.chunks_exact(table.names.len()).nth(row)?[column].1)
+    };
+    let count = structure.sites.len();
+    let [mut unplaced, mut still] = [Vec::new(), Vec::new()];
+    for (row, site) in structure.sites.iter_mut().enumerate() {
+        if given(row).is_none() {
+            unplaced.push(site.site_id.clone());
+        }
+        if site.u_iso_angstrom2.is_none() && site.anisotropic_displacement.is_none() {
+            site.u_iso_angstrom2 = u;
+            still.push(site.site_id.clone());
+        }
+    }
+    let note = |what: String, labels: Vec<String>| {
+        let of = match labels.len() {
+            0 => return None,
+            all if all == count => " (all atoms)".to_owned(),
+            _ => places(labels),
+        };
+        Some(format!("the CIF gives no {what}{of}"))
+    };
+    let occupancy = note("occupancy: 1 is put in its place".to_owned(), unplaced);
+    let value = u.map(|u| format!(": U = {u} Å² is put in its place"));
+    let displacement = note(format!("displacement{}", value.unwrap_or_default()), still);
+    occupancy.into_iter().chain(displacement).collect()
+}
+
+/// The first few of them, in brackets.
+fn places(mut all: Vec<String>) -> String {
+    const SHOWN: usize = 5;
+    let more = all.len().saturating_sub(SHOWN);
+    all.truncate(SHOWN);
+    match (all.is_empty(), more) {
+        (true, _) => String::new(),
+        (false, 0) => format!(" ({})", all.join(", ")),
+        (false, more) => format!(" ({} and {more} more)", all.join(", ")),
+    }
 }
 
 /// The CIF as versions up to 47 of the project file took it, which lost atoms without a word: their
@@ -154,7 +211,6 @@ pub fn without_lost(text: &str) -> Option<String> {
 
 /// Each message once, with the atoms it is of.
 fn told(diagnostics: &[CifDiagnostic], atoms: Option<&Table>) -> Vec<String> {
-    const SHOWN: usize = 5;
     let label = |own: &CifDiagnostic| {
         let tag = own.tag.as_deref()?.to_ascii_lowercase().replace('.', "_");
         let table = atoms.filter(|table| table.names.contains(&tag))?;
@@ -162,8 +218,15 @@ fn told(diagnostics: &[CifDiagnostic], atoms: Option<&Table>) -> Vec<String> {
         let row = table.body.chunks_exact(table.names.len()).nth(own.row?)?;
         Some(row[column].1.to_owned())
     };
+    // What stands in place of these is told by `filled_in`.
+    let is_filled_in = |own: &CifDiagnostic| {
+        let tag = own.tag.as_deref().unwrap_or("").to_ascii_lowercase();
+        let tag = tag.replace('.', "_");
+        own.code.ends_with("_cif_value")
+            && (tag == OCCUPANCY || DISPLACEMENTS.iter().any(|(name, _)| *name == tag))
+    };
     let mut found: Vec<(&str, Vec<String>)> = Vec::new();
-    for own in diagnostics {
+    for own in diagnostics.iter().filter(|own| !is_filled_in(own)) {
         let place = label(own).or_else(|| Some(format!("row {}", own.row? + 1)));
         match found
             .iter_mut()
@@ -173,16 +236,7 @@ fn told(diagnostics: &[CifDiagnostic], atoms: Option<&Table>) -> Vec<String> {
             None => found.push((&own.message, place.into_iter().collect())),
         }
     }
-    let line = |(message, mut places): (&str, Vec<String>)| {
-        let more = places.len().saturating_sub(SHOWN);
-        places.truncate(SHOWN);
-        let end = match (places.is_empty(), more) {
-            (true, _) => String::new(),
-            (false, 0) => format!(" ({})", places.join(", ")),
-            (false, more) => format!(" ({} and {more} more)", places.join(", ")),
-        };
-        format!("the CIF: {message}{end}")
-    };
+    let line = |(message, of): (&str, _)| format!("the CIF: {message}{}", places(of));
     found.into_iter().map(line).collect()
 }
 
@@ -197,7 +251,8 @@ mod tests {
 
     /// The first block has no cell, so that the reader takes the second.
     fn read(rest: &str) -> Result<CifRead, EngineError> {
-        read_cif(&format!("{}{rest}", &HEAD[HEAD.find("data_a").unwrap()..]))
+        let text = format!("{}{rest}", &HEAD[HEAD.find("data_a").unwrap()..]);
+        read_filled(&text, 0.005)
     }
 
     fn displacements(read: &CifRead) -> Vec<(&str, Option<f64>)> {
@@ -266,6 +321,35 @@ mod tests {
         let told: Vec<_> = told.collect();
         assert_eq!(told.len(), 1, "{:?}", found.notes);
         assert!(told[0].ends_with("(O1, O2)"), "{}", told[0]);
+    }
+
+    #[test]
+    fn what_is_put_in_place_of_a_value_that_is_not_given_is_told() {
+        let occupancy = "the CIF gives no occupancy: 1 is put in its place";
+        let displacement = "the CIF gives no displacement: U = 0.005 Å² is put in its place";
+        let found = read(
+            "_atom_site_occupancy\n_atom_site_U_iso_or_equiv\nO1 0 0 0 ? 0.01\nO2 0 0 0.5 0.5 ?\n",
+        )
+        .unwrap();
+        let own = [format!("{occupancy} (O1)"), format!("{displacement} (O2)")];
+        assert_eq!(found.notes, own);
+        assert_eq!(
+            displacements(&found),
+            [("O1", Some(0.01)), ("O2", Some(0.005))]
+        );
+        let none = read("O1 0 0 0\nO2 0 0 0.5\n").unwrap();
+        let own = [occupancy, displacement].map(|own| format!("{own} (all atoms)"));
+        assert_eq!(none.notes, own);
+        let bare = format!("{}O1 0 0 0\n", &HEAD[HEAD.find("data_a").unwrap()..]);
+        let bare = read_cif(&bare).unwrap();
+        assert_eq!(bare.notes[1], "the CIF gives no displacement (all atoms)");
+        assert_eq!(displacements(&bare), [("O1", None)]);
+        // A value of the other kind is one that is given.
+        let other = "_atom_site_occupancy\n_atom_site_U_iso_or_equiv\n_atom_site_B_iso_or_equiv\n";
+        let other = read(&format!("{other}O1 0 0 0 1 ? 0.8\n")).unwrap();
+        assert_eq!(other.notes, [""; 0]);
+        let u = displacements(&other)[0].1.unwrap();
+        assert!((u - 0.8 / (8.0 * PI * PI)).abs() < 1.0e-12, "{u}");
     }
 
     #[test]

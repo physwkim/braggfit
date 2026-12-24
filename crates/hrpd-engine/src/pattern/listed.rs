@@ -83,7 +83,7 @@ impl Model<'_> {
         let (mut spacings, mut structures) = (Vec::new(), Vec::new());
         for p in 0..self.phases.len() {
             let d = self.spacings(p, params)?;
-            structures.push(self.structures(p, &d, params)?);
+            structures.push(self.structures(p, &d, params, &[])?);
             spacings.push(d);
         }
         let peaks = self.contributions(params, &spacings, &structures)?;
@@ -165,7 +165,7 @@ impl Model<'_> {
         let (mut spacings, mut structures) = (Vec::new(), Vec::new());
         for other in 0..self.phases.len() {
             let d = self.spacings(other, params)?;
-            structures.push(self.structures(other, &d, params)?);
+            structures.push(self.structures(other, &d, params, &[])?);
             spacings.push(d);
         }
         let now = self.waves(p, params)?;

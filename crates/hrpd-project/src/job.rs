@@ -13,6 +13,7 @@ use crate::guard::guarded;
 use crate::index::{self, Index, Stage};
 use crate::search::{Found, Search};
 use crate::sequence::{FileResult, Opened, Sequence};
+use crate::waves::{self, Waves};
 use crate::{Author, Method, Project, ProjectError, Reply, Snapshot, Tally, refined};
 
 #[derive(Clone, Debug)]
@@ -21,6 +22,7 @@ pub(crate) enum Task {
     Sequence(Box<Sequence>, Vec<Item>),
     Search(Box<Search>),
     Index(Box<Index>),
+    Waves(Box<Waves>),
     Compare(Box<Compare>),
 }
 
@@ -38,6 +40,7 @@ pub enum Kind {
     Sequence,
     Search,
     Index,
+    Waves,
     Compare,
 }
 
@@ -92,6 +95,7 @@ struct Done {
     runs: Vec<Run>,
     stages: Vec<Stage>,
     compared: usize,
+    tried: u64,
     end: Option<End>,
 }
 
@@ -121,6 +125,12 @@ pub enum End {
         /// Then `found` has only the cells that were found by then.
         cancelled: bool,
         found: Arc<index::Found>,
+    },
+    /// Of a search for the propagation vector.
+    Waves {
+        /// Then `found` has only the vectors that were found by then.
+        cancelled: bool,
+        found: Arc<waves::Found>,
     },
     /// Of a comparison of cells and their space groups.
     Compare {
@@ -154,6 +164,8 @@ pub struct JobStatus {
     pub stages: Vec<Stage>,
     /// Of a comparison, how many cells are done.
     pub compared: usize,
+    /// Of a search for the propagation vector, how many vectors were tried.
+    pub tried: u64,
     /// How many cells the comparison has; 0 for any other job.
     pub cell_count: usize,
     /// `None` while it runs.
@@ -276,6 +288,19 @@ impl Job {
                     Err(reason) => End::Failed(reason),
                 }
             }
+            Task::Waves(waves) => {
+                let told = |count| {
+                    let mut done = self.done();
+                    done.tried = done.tried.max(count);
+                    drop(done);
+                    self.changed.notify_all();
+                    project.owned().tell();
+                };
+                match waves.run(&self.snapshot, &self.control, &told) {
+                    Ok((cancelled, found)) => End::Waves { cancelled, found },
+                    Err(reason) => End::Failed(reason),
+                }
+            }
             Task::Compare(compare) => {
                 let mut told = |count| {
                     self.done().compared = count;
@@ -323,6 +348,7 @@ impl Job {
             Task::Sequence(..) => Kind::Sequence,
             Task::Search(_) => Kind::Search,
             Task::Index(_) => Kind::Index,
+            Task::Waves(_) => Kind::Waves,
             Task::Compare(_) => Kind::Compare,
         }
     }
@@ -386,7 +412,7 @@ impl Job {
         match &self.task {
             Task::Refine(method) => *method,
             Task::Sequence(sequence, _) => sequence.method,
-            Task::Search(_) | Task::Index(_) | Task::Compare(_) => Method::LeBail,
+            Task::Search(_) | Task::Index(_) | Task::Waves(_) | Task::Compare(_) => Method::LeBail,
         }
     }
 
@@ -397,9 +423,11 @@ impl Job {
                 let done = self.done().files.clone();
                 sequence.open(number, &done, &self.snapshot)
             }
-            Task::Refine(_) | Task::Search(_) | Task::Index(_) | Task::Compare(_) => {
-                Err("it is not a sequence".into())
-            }
+            Task::Refine(_)
+            | Task::Search(_)
+            | Task::Index(_)
+            | Task::Waves(_)
+            | Task::Compare(_) => Err("it is not a sequence".into()),
         };
         opened.map_err(|reason| ProjectError::Refused(format!("job {}: {reason}", self.id)))
     }
@@ -453,15 +481,24 @@ impl Job {
             files: done.files.clone(),
             file_count: match &self.task {
                 Task::Sequence(_, items) => items.len(),
-                Task::Refine(_) | Task::Search(_) | Task::Index(_) | Task::Compare(_) => 0,
+                Task::Refine(_)
+                | Task::Search(_)
+                | Task::Index(_)
+                | Task::Waves(_)
+                | Task::Compare(_) => 0,
             },
             runs: done.runs.clone(),
             run_count: match &self.task {
                 Task::Search(search) => search.options.runs,
-                Task::Refine(_) | Task::Sequence(..) | Task::Index(_) | Task::Compare(_) => 0,
+                Task::Refine(_)
+                | Task::Sequence(..)
+                | Task::Index(_)
+                | Task::Waves(_)
+                | Task::Compare(_) => 0,
             },
             stages: done.stages.clone(),
             compared: done.compared,
+            tried: done.tried,
             cell_count: match &self.task {
                 Task::Compare(compare) => compare.cells.len(),
                 _ => 0,

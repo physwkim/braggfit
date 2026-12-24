@@ -1,0 +1,192 @@
+//! The search for a propagation vector in the window.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use hrpd_engine::Radiation;
+use hrpd_gui::session::{Action, Session, Subject};
+use hrpd_io::Pattern;
+use hrpd_project::compare::Trial;
+use hrpd_project::index::{Lattice, System};
+use hrpd_project::peaks::Search;
+use hrpd_project::{AddCell, Command, Project};
+use serde_json::{Value, json};
+
+use crate::cell::counts;
+use crate::common::{Client, folder, save, setup, until};
+use crate::screen::{SIZES, Screen};
+
+const CELL: [f64; 6] = [5.6, 5.6, 7.4, 90.0, 90.0, 90.0];
+const K: f64 = 0.2873;
+const FOREIGN: f64 = 16.6;
+
+/// A phase whose magnetic peaks nothing explains, and one peak of something else.
+fn measured(phase: Command) -> Project {
+    let mut setup = setup(6000, 1.0);
+    setup.phases.clear();
+    setup.radiation = Radiation::Neutron;
+    let two_theta = setup.data.two_theta.clone();
+    let mut extra = vec![FOREIGN];
+    for n in 0..3 * 3 * 5 {
+        let [h, k, l] = [n / 15, n / 5 % 3, n % 5 - 2].map(f64::from);
+        let q = (h / CELL[0]).powi(2) + (k / CELL[1]).powi(2) + ((l + K) / CELL[2]).powi(2);
+        let place = 2.0 * (0.5 * q.sqrt()).asin().to_degrees();
+        if (5.0..24.0).contains(&place) {
+            extra.push(place);
+        }
+    }
+    extra.sort_by(f64::total_cmp);
+    extra.dedup_by(|b, a| *b - *a < 1.0e-6);
+    setup.data = Arc::new(Pattern {
+        intensity: counts(&two_theta, CELL, |_| true, 0.0, &extra),
+        two_theta,
+        sigma: None,
+    });
+    let project = Project::new(setup).unwrap();
+    let find = Command::FindPeaks {
+        pattern: "pattern".into(),
+        search: Search::default(),
+    };
+    project.execute(find).unwrap();
+    project.execute(phase).unwrap();
+    project
+}
+
+fn bare() -> Command {
+    Command::AddCell(Box::new(AddCell {
+        name: "magnet".into(),
+        cell: Trial {
+            system: System::Tetragonal,
+            lattice: Lattice::P,
+            cell: CELL,
+            zero: 0.0,
+        },
+        group: None,
+        pattern: None,
+    }))
+}
+
+fn by_client(input: &Path) -> Value {
+    let folder = input.parent().unwrap().to_owned();
+    let session = Session::start(folder, Arc::new(hrpd_cli::read), None, || {}).unwrap();
+    session.send(Action::Serve(0), 0, Subject::Window);
+    let client = Client::new(&until("server", || session.place().server.clone()));
+    let opened = client.call("open_project", json!({ "path": input, "base_revision": 0 }));
+    let base = opened.unwrap()["revision"].clone();
+    let asked = json!({ "base_revision": base, "up_to": "plane" });
+    let started = client.call("propagation_vector", asked).unwrap();
+    until("vectors", || {
+        let job = json!({ "job": started["job"] });
+        let status = client.call("job_status", job).unwrap();
+        assert_ne!(status["state"], "failed", "{status}");
+        (!status["solutions"].is_null()).then_some(status)
+    })
+}
+
+#[test]
+fn a_vector_is_found_and_given_to_the_phase() {
+    let path = folder("waves").join("p.json");
+    save(&measured(bare()), &path);
+    let mut screen = Screen::opened("waves", &path, SIZES[0]);
+    let before = screen.session().view().snapshot.revision;
+    screen.picture("k-before");
+    screen.tool("Propagation vector");
+    screen.settle();
+    screen.typed("vector extra peaks", "many");
+    screen.click("Look for the vector");
+    screen.settle();
+    assert!(screen.sees("⚠ “many” is not a whole number"));
+    screen.typed("vector extra peaks", "24");
+    screen.click("kinds of vectors");
+    screen.settle();
+    screen.click("points, lines and planes");
+    screen.settle();
+    screen.click("Look for the vector");
+    screen.until("vectors", |s| s.session().view().vectors().is_some());
+    screen.settle();
+    screen.picture("k-found");
+
+    let view = screen.session().view().clone();
+    assert_eq!(view.snapshot.revision, before);
+    let found = view.vectors().unwrap();
+    let own = found.solutions[0].waves[0].k;
+    assert!(own[0] == 0.0 && (own[2] - K).abs() < 0.002, "{own:?}");
+    let theirs = by_client(&path);
+    assert_eq!(theirs["solutions"][0]["waves"][0]["k"], json!(own));
+    assert_eq!(theirs["solutions"][0]["rank"], found.solutions[0].rank);
+    assert_eq!(
+        theirs["solutions"].as_array().unwrap().len(),
+        found.solutions.len()
+    );
+    assert_eq!(theirs["extra_peaks"], json!(found.extra));
+    let marks = &screen.harness.state().plot.peaks;
+    let left: Vec<f64> = marks.iter().filter(|m| !m.used).map(|m| m.at).collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!((left[0] - FOREIGN).abs() < 0.01, "{left:?}");
+
+    assert!(screen.sees("magnet needs its atoms, or a Le Bail fit"));
+    let lebail = Command::SetLeBail {
+        pattern: "pattern".into(),
+        phase: "magnet".into(),
+        lebail: true,
+    };
+    screen
+        .session()
+        .send(Action::Change(vec![lebail]), before, Subject::Window);
+    screen.until("the fit without atoms", |s| {
+        s.session().view().snapshot.revision > before
+    });
+    screen.settle();
+    screen.take("Give it to the phase");
+    screen.until("the vector in the phase", |s| {
+        let view = s.session().view();
+        let phase = &view.snapshot.experiment.patterns[0].setup.phases[0];
+        phase.magnetic.as_ref().is_some_and(|m| m.waves == [own])
+    });
+    screen.settle();
+    assert!(screen.sees("magnet already has wave vectors"));
+    screen.picture("k-given");
+}
+
+const CIF: &str = "data_a
+_cell_length_a 5.6
+_cell_length_b 5.6
+_cell_length_c 7.4
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 90
+_space_group_name_H-M_alt 'P 4/m m m'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+_atom_site_U_iso_or_equiv
+Mn1 Mn 0 0 0 0.005
+";
+
+#[test]
+fn a_phase_with_atoms_goes_on_to_its_moments() {
+    let folder = folder("waves-atoms");
+    std::fs::write(folder.join("a.cif"), CIF).unwrap();
+    let atoms = Command::AddPhase {
+        name: "magnet".into(),
+        path: folder.join("a.cif"),
+    };
+    let path = folder.join("p.json");
+    save(&measured(atoms), &path);
+    let mut screen = Screen::opened("waves-atoms", &path, SIZES[0]);
+    screen.tool("Propagation vector");
+    screen.click("Look for the vector");
+    screen.until("vectors", |s| s.session().view().vectors().is_some());
+    screen.settle();
+    screen.take("Moments with this vector");
+    screen.settle();
+    let found = screen.session().view().vectors().unwrap().solutions[0].clone();
+    let typed = found.waves[0].k.map(hrpd_gui::cells::number).join(" ");
+    let field = screen.node("wave vector k magnet").value();
+    assert_eq!(field.as_deref(), Some(typed.as_str()));
+    assert!(screen.sees("Moments by atom"));
+    screen.picture("k-moments");
+}

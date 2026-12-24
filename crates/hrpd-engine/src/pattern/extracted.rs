@@ -285,10 +285,22 @@ impl Model<'_> {
             }
             let name = &self.setup.phases[p].name;
             let scale = value(params, &format!("{name}/scale"))?;
+            if phase.stack.is_some() {
+                let total = self.on_grid(p, params, |r| on_points(&shapes[r]))?;
+                everything += total;
+                found.phases.push(PhaseFit {
+                    phase: name.clone(),
+                    bragg: None,
+                    structure_factor: None,
+                    magnetic: None,
+                    share: (total > 0.0).then_some(total),
+                });
+                continue;
+            }
             let cell = self.cell(p, params)?;
             let indices = self.indices(p, params)?;
             let (d, _) = spacing(phase, &self.lattice_values(p, params)?, &indices)?;
-            let structures = self.structures(p, &d, params)?;
+            let structures = self.structures(p, &d, params, &[])?;
             let strengths = &structures[phase.set[0]].intensity;
             let factors = self.factors(p, &d, params)?;
             let [mut bragg, mut amplitudes, mut magnetic] = [Misfit::default(); 3];

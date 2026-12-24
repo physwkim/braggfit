@@ -175,6 +175,10 @@ fn what_needs_a_phase_is_refused_in_words() {
             phase: phase(),
             shells: BTreeMap::new(),
         },
+        Command::SetFaults {
+            phase: phase(),
+            faults: None,
+        },
         Command::SetExtraction {
             pattern: pattern(),
             phase: phase(),

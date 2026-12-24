@@ -4,8 +4,8 @@ use std::sync::mpsc::{Receiver, channel};
 use egui::{CollapsingHeader, Ui};
 use hrpd_engine::{
     Amount, EnergyDispersive, Experiment, Extraction, Flipping, IntensityFormat, Line, ListFile,
-    ListKind, Member, Overlap, Phase, PulseShape, Radiation, Restraint, Sampling, Tie,
-    TimeOfFlight, Weighting,
+    ListKind, Member, Overlap, Phase, PulseShape, Radiation, Restraint, Sampling, StackCount,
+    StackLayer, StackTransition, Stacked, Tie, TimeOfFlight, Weighting,
 };
 use hrpd_mcp::view::{self, Axis};
 use hrpd_project::groups::Group;
@@ -1160,6 +1160,7 @@ impl Model {
                 }
             }
             self.intensities(ui, desk, member, index, requests);
+            faults(ui, desk, phase);
         }
         let phases = &member.setup.phases;
         let x_rays = member.setup.radiation.is_x_ray();
@@ -1500,6 +1501,65 @@ fn add(
                 }
             });
     });
+}
+
+/// The order of the layers of a phase.
+fn faults(ui: &mut Ui, desk: &mut Desk<'_>, phase: &Phase) {
+    let set = |faults| {
+        vec![Command::SetFaults {
+            phase: phase.name.clone(),
+            faults,
+        }]
+    };
+    let Some(now) = &phase.faults else {
+        let button = ui.button("Layers with faults…");
+        name(
+            ui.ctx(),
+            button.id,
+            &format!("Layers with faults of {}", phase.name),
+        );
+        if button.clicked() {
+            desk.change(set(Some(perfect(phase))));
+        }
+        return;
+    };
+    let now = now.with_values(&phase.name, &desk.view.snapshot.params);
+    let all = [json!({ "stack_of_layers": now })];
+    let key = format!("{}: faults", phase.name);
+    list(ui, desk, &key, [&all, &[]], &[], |mut specs| {
+        let own = specs.pop().map(|mut spec| spec["stack_of_layers"].take());
+        let own = own.map(serde_json::from_value).transpose();
+        Ok(set(own.map_err(|error| error.to_string())?))
+    });
+    let words = format!(
+        "More layers and transitions go in under “as text”. A transition without a probability \
+         takes what the others from the same layer leave. Number 0 has the parameters {}/stacking_1_…",
+        phase.name
+    );
+    ui.label(colored(words, desk.colors.muted));
+}
+
+/// One layer of all atoms that repeats along c, and a fault that never happens yet.
+fn perfect(phase: &Phase) -> Stacked {
+    let sites = phase.sites().into_iter();
+    let follows = |probability, shift| StackTransition {
+        from: "A".into(),
+        to: "A".into(),
+        probability,
+        shift,
+        spread: [0.0; 2],
+    };
+    Stacked {
+        layers: vec![StackLayer {
+            name: "A".into(),
+            atoms: sites.map(|site| site.label).collect(),
+        }],
+        transitions: vec![
+            follows(None, [0.0, 0.0, 1.0]),
+            follows(Some(0.0), [1.0 / 3.0, 2.0 / 3.0, 1.0]),
+        ],
+        count: StackCount::Infinite,
+    }
 }
 
 /// What an extraction leaves as it is, and how it divides overlaps.

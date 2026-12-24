@@ -13,6 +13,7 @@ mod experiment;
 mod extinction;
 mod extraction;
 mod factors;
+pub mod faults;
 mod fit;
 mod fixed;
 mod form_factors;
@@ -47,6 +48,7 @@ mod single;
 mod size;
 mod solid;
 mod squares;
+mod stacked;
 mod stats;
 mod strain;
 mod symmetry;
@@ -135,6 +137,7 @@ pub use single::{MagneticLines, Single};
 pub use size::{ExtraSize, HklRule, HklShift, HklShifts, SatelliteSize, Size, SizeShape};
 pub use solid::Solid;
 pub use squares::{AreaSquares, area_squares};
+pub use stacked::{StackCount, StackLayer, StackTransition, Stacked};
 pub use stats::{ProfileR, RFactors, SerialCorrelation, Statistics};
 pub use strain::{
     CorrelatedStrain, DirectedPart, DirectedStrain, Strain, StrainComponent, StrainLaw,
