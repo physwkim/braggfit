@@ -504,7 +504,8 @@ struct SetModel {
     /// keeps the illuminated length, `overflow` says below which 2θ the plate is shorter than the
     /// beam, `lorentz` is `corrected` for data without Lorentz and polarization factors or `in_plane`
     /// for 1/sin 2θ, and `intensity_curve` a factor over 2θ. `phase_shift` moves the lines of one
-    /// phase by `<phase>/zero` + `shift_cos_theta` cos θ + `shift_sin_2theta` sin 2θ, in degrees.
+    /// phase by `<phase>/zero` + `shift_cos_theta` cos θ + `shift_sin_2theta` sin 2θ, in degrees,
+    /// and with `cos_2theta` true also `shift_cos_2theta` cos 2θ.
     /// `texture_mixture` has several directions of preferred orientation side by side, with a
     /// `density` that is `march` (`coefficient` r) or `exponential` (exp(G α²), G < 0 for platelets
     /// on a plate): `<phase>/pole1`, …, and the shares `<phase>/pole_share1`, …; what the shares leave

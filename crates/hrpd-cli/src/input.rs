@@ -781,13 +781,21 @@ enum Specimen {
         roughness: Option<RoughnessEntry>,
     },
     /// An opaque plate under a beam that is fixed at `incidence` (degrees) to its surface.
-    FixedIncidence { incidence: f64 },
+    FixedIncidence {
+        incidence: f64,
+        /// As of a capillary.
+        #[serde(default)]
+        offset: bool,
+    },
     /// A plate that the beam passes; adds `pattern/mu_t`.
     Transmission {
         mu_t: f64,
         /// Degrees to the surface, for a fixed beam. Without it the scattering vector stays in
         /// the plate.
         incidence: Option<f64>,
+        /// As of a capillary.
+        #[serde(default)]
+        offset: bool,
     },
     /// Layers of single phases from the surface down, in symmetric reflection; adds
     /// `<phase>/mu_t`.
@@ -832,11 +840,21 @@ impl Specimen {
 
     fn terms(&self, radius_mm: Option<f64>, phases: &[Phase]) -> Result<Vec<Arc<dyn Term>>, Error> {
         let mut terms: Vec<Arc<dyn Term>> = Vec::new();
+        if let Self::Capillary { offset: true, .. }
+        | Self::FixedIncidence { offset: true, .. }
+        | Self::Transmission { offset: true, .. } = self
+        {
+            let radius =
+                radius_mm.ok_or("the offset of the specimen needs radius_mm of the instrument")?;
+            terms.push(Arc::new(Offset::new(radius)?));
+        }
         match *self {
-            Self::FixedIncidence { incidence } => {
+            Self::FixedIncidence { incidence, .. } => {
                 terms.push(Arc::new(FixedIncidence::new(incidence)?));
             }
-            Self::Transmission { mu_t, incidence } => {
+            Self::Transmission {
+                mu_t, incidence, ..
+            } => {
                 terms.push(Arc::new(Transmission::new(mu_t, incidence)?));
             }
             Self::Film { ref layers } => {
@@ -851,14 +869,9 @@ impl Specimen {
                 let layers = layers.iter().map(read).collect::<Result<Vec<_>, Error>>()?;
                 terms.push(Arc::new(Film::new(&layers, phases)?));
             }
-            Self::Capillary { mu_r, offset } => {
+            Self::Capillary { mu_r, .. } => {
                 if let Some(mu_r) = mu_r {
                     terms.push(Arc::new(Capillary::new(mu_r)));
-                }
-                if offset {
-                    let radius = radius_mm
-                        .ok_or("the offset of the capillary needs radius_mm of the instrument")?;
-                    terms.push(Arc::new(Offset::new(radius)?));
                 }
             }
             Self::Plate {
@@ -1072,6 +1085,9 @@ struct PhaseFile {
     /// `<phase>/shift_sin_2theta`.
     #[serde(default)]
     own_shifts: bool,
+    /// The same with `<phase>/shift_cos_2theta` besides.
+    #[serde(default)]
+    own_shift_cos_2theta: bool,
     /// Parameters U, V, W, X, Y of this phase besides those of the pattern.
     #[serde(default)]
     own_widths: bool,
@@ -1801,7 +1817,9 @@ impl Input {
                     terms.push(Arc::new(single));
                 }
             }
-            if has_lines && entry.own_shifts {
+            if has_lines && entry.own_shift_cos_2theta {
+                terms.push(Arc::new(PhaseShift::new(index, phase).with_cos_2theta()));
+            } else if has_lines && entry.own_shifts {
                 terms.push(Arc::new(PhaseShift::new(index, phase)));
             }
             if let Some(b) = entry.b_overall {
@@ -3009,8 +3027,6 @@ mod tests {
         let given = value("[specimen.capillary]\nmu_r = 0.7");
         assert_eq!(given, Some((0.7, State::Fixed)));
         assert!(project("[specimen.capillary]\nmuR = 0.7").is_err());
-        let error = project("[specimen.capillary]\noffset = true").unwrap_err();
-        assert!(error.to_string().contains("needs radius_mm"), "{error}");
     }
 
     #[test]
@@ -3085,6 +3101,27 @@ mod tests {
             assert!(value(&format!("{march}\n{fixed}"), "g/march").is_err());
         }
         assert_eq!(value("own_shifts = true", "g/zero").unwrap(), 0.0);
+        let across = "g/shift_cos_2theta";
+        assert!(value("own_shifts = true", across).unwrap().is_nan());
+        assert_eq!(value("own_shift_cos_2theta = true", across).unwrap(), 0.0);
+    }
+
+    #[test]
+    fn every_specimen_beside_the_axis_has_an_offset() {
+        let with_radius =
+            |text: String| text.replace("[instrument]", "[instrument]\nradius_mm = 200");
+        for specimen in [
+            "capillary]",
+            "transmission]\nmu_t = 0.3",
+            "fixed_incidence]\nincidence = 5",
+        ] {
+            let offset = format!("[specimen.{specimen}\noffset = true");
+            let error = project(&offset).unwrap_err().to_string();
+            assert!(error.contains("needs radius_mm"), "{error}");
+            let project = project_with(&offset, with_radius).unwrap();
+            let params = &project.snapshot().params;
+            assert_eq!(params["pattern/offset_across"].value, 0.0, "{specimen}");
+        }
     }
 
     #[test]

@@ -177,7 +177,7 @@ fn of_phase(name: &str, axis: Axis) -> Option<&'static str> {
             "b_overall" => ANGSTROM2,
             _ if name.starts_with("extinction") => "",
             "magnetic_shift" | "shift_cos" | "shift_sin" | "zero" | "shift_cos_theta"
-            | "shift_sin_2theta"
+            | "shift_sin_2theta" | "shift_cos_2theta"
                 if axis == Axis::Angle =>
             {
                 DEGREE

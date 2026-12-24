@@ -81,7 +81,10 @@ fn everything() -> Project {
         TermSpec::IntensityCurve {
             curve: AngleCurve::Points(vec![[1.0, 1.1], [20.0, 0.9]]),
         },
-        TermSpec::PhaseShift { phase: 0 },
+        TermSpec::PhaseShift {
+            phase: 0,
+            cos_2theta: true,
+        },
         TermSpec::Pitschke {
             c: 0.1 + 0.2,
             tau: 0.02,

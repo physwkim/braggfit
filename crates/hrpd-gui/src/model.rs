@@ -305,6 +305,9 @@ pub fn fillable(spec: &Value) -> Value {
     if let Some(layers) = shown.get_mut("turbostratic").and_then(Value::as_object_mut) {
         layers.entry("broadening").or_insert(json!(0.0));
     }
+    if let Some(shift) = shown.get_mut("phase_shift").and_then(Value::as_object_mut) {
+        shift.entry("cos_2theta").or_insert(json!(false));
+    }
     shown
 }
 

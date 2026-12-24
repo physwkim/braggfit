@@ -698,7 +698,14 @@ const THROUGH: Case = Case {
             mu_t: 0.5,
             incidence: Some(80.0),
         };
-        let specs = [slit, plate, TermSpec::PhaseShift { phase: 0 }];
+        let specs = [
+            slit,
+            plate,
+            TermSpec::PhaseShift {
+                phase: 0,
+                cos_2theta: false,
+            },
+        ];
         setup.terms = specs.map(|spec| spec.build(&setup.phases).unwrap()).into();
     },
     truth: &[
@@ -708,6 +715,26 @@ const THROUGH: Case = Case {
         ("g/shift_cos_theta", -0.03),
         ("g/shift_sin_2theta", 0.01),
         ("pattern/mu_t", 0.5),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+const PHASE_OFF_THE_AXIS: Case = Case {
+    prepare: |setup| {
+        let shift = TermSpec::PhaseShift {
+            phase: 0,
+            cos_2theta: true,
+        };
+        setup.terms = vec![shift.build(&setup.phases).unwrap()];
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/Pb1/x", 0.15),
+        ("g/shift_sin_2theta", 0.01),
+        ("g/shift_cos_2theta", 0.015),
         ("pattern/W", 0.003),
         ("pattern/background/0", 80.0),
         ("pattern/background/1", -15.0),
@@ -1726,6 +1753,11 @@ fn two_textures_about_the_beam_recover_the_truth() {
 #[test]
 fn a_plate_in_transmission_recovers_the_truth() {
     recovers_the_truth(&THROUGH);
+}
+
+#[test]
+fn a_phase_off_the_axis_recovers_the_truth() {
+    recovers_the_truth(&PHASE_OFF_THE_AXIS);
 }
 
 #[test]

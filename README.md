@@ -155,6 +155,7 @@ corrects the absorption in a capillary; every emission line gets the same value.
 fixed: over a limited range of angles the scale and the displacement parameters imitate it. `offset = true` adds
 `pattern/offset_across` and `pattern/offset_along`, how far (mm) the capillary is off the axis at right angles to the beam,
 towards the side where 2θ is counted, and along the beam. They move a line by (across cos 2θ − along sin 2θ) / `radius_mm`.
+`[specimen.transmission]` and `[specimen.fixed_incidence]` take `offset = true` too.
 
 `refine_wavelength = true` in `[instrument]` adds `pattern/wavelength`, that of the first line; the others and all widths
 change in proportion, f′ and f″ stay. The lines give only the ratio of cell to wavelength, so a refinement that frees
@@ -270,6 +271,7 @@ texture_order = 6                            # spherical harmonics, PbSO4/textur
 extinction = { model = "empirical", start = 0.01 }   # PbSO4/extinction
 b_overall = 0.0                              # Å², exp(−2B sin²θ/λ²): PbSO4/b_overall
 own_shifts = true                            # PbSO4/zero + shift_cos_theta cos θ + shift_sin_2theta sin 2θ, degrees
+own_shift_cos_2theta = true                  # the same + shift_cos_2theta cos 2θ
 ```
 
 `b_overall` comes on top of the displacements of the atoms, is one parameter for each pattern (`<pattern>/PbSO4/b_overall`

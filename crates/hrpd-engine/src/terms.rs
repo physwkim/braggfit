@@ -213,6 +213,9 @@ pub enum TermSpec {
     /// [`PhaseShift::new`]
     PhaseShift {
         phase: usize,
+        /// [`PhaseShift::with_cos_2theta`]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cos_2theta: bool,
     },
     Roughness {
         p: f64,
@@ -392,7 +395,16 @@ impl TermSpec {
             Self::Overflow { two_theta } => Arc::new(Overflow::new(two_theta)?),
             Self::Lorentz { factor } => Arc::new(Lorentz { factor }),
             Self::IntensityCurve { ref curve } => Arc::new(IntensityCurve::new(curve.clone())?),
-            Self::PhaseShift { phase: index } => Arc::new(PhaseShift::new(index, phase(index)?)),
+            Self::PhaseShift {
+                phase: index,
+                cos_2theta,
+            } => {
+                let shift = PhaseShift::new(index, phase(index)?);
+                Arc::new(match cos_2theta {
+                    true => shift.with_cos_2theta(),
+                    false => shift,
+                })
+            }
             Self::Plate {
                 mu_per_cm,
                 thickness_mm,

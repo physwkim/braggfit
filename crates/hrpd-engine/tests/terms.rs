@@ -135,7 +135,14 @@ fn a_term_gives_back_what_it_was_made_from() {
         TermSpec::IntensityCurve {
             curve: AngleCurve::Maxwellian(vec![1.0, 1.0, 9.0]),
         },
-        TermSpec::PhaseShift { phase: 0 },
+        TermSpec::PhaseShift {
+            phase: 0,
+            cos_2theta: false,
+        },
+        TermSpec::PhaseShift {
+            phase: 0,
+            cos_2theta: true,
+        },
         TermSpec::Roughness { p: 0.1, q: 0.2 },
         TermSpec::Pitschke { c: 0.8, tau: 0.02 },
         TermSpec::Wavelength,

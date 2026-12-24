@@ -516,11 +516,13 @@ impl Term for IntensityCurve {
 
 /// Shifts of the lines of one phase alone, as when it lies elsewhere in the instrument:
 /// `<phase>/zero` + `<phase>/shift_cos_theta` cos θ + `<phase>/shift_sin_2theta` sin 2θ, in degrees
-/// 2θ: FullProf's log of changes, 7 April 2004, and manual (2001), eqs. (3.37) to (3.43).
+/// 2θ, and with [`PhaseShift::with_cos_2theta`] + `<phase>/shift_cos_2theta` cos 2θ: FullProf's log
+/// of changes, 7 April 2004, and manual (2001), eqs. (3.37) to (3.43).
 #[derive(Debug)]
 pub struct PhaseShift {
     phase: usize,
     name: String,
+    cos_2theta: bool,
 }
 
 impl PhaseShift {
@@ -530,19 +532,34 @@ impl PhaseShift {
         Self {
             phase: index,
             name: phase.name.clone(),
+            cos_2theta: false,
+        }
+    }
+
+    /// For a phase off the axis at right angles to the beam, as [`crate::Offset`] has it.
+    #[must_use]
+    pub fn with_cos_2theta(self) -> Self {
+        Self {
+            cos_2theta: true,
+            ..self
         }
     }
 }
 
 impl Term for PhaseShift {
     fn spec(&self) -> Option<TermSpec> {
-        Some(TermSpec::PhaseShift { phase: self.phase })
+        Some(TermSpec::PhaseShift {
+            phase: self.phase,
+            cos_2theta: self.cos_2theta,
+        })
     }
 
     fn parameters(&self) -> Vec<Parameter> {
         ["zero", "shift_cos_theta", "shift_sin_2theta"]
+            .into_iter()
+            .chain(self.cos_2theta.then_some("shift_cos_2theta"))
             .map(|own| Parameter::new(&format!("{}/{own}", self.name), 0.0))
-            .into()
+            .collect()
     }
 
     fn shift(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
@@ -551,11 +568,14 @@ impl Term for PhaseShift {
         }
         let (sin, cos) = (0.5 * ray.two_theta).to_radians().sin_cos();
         let (sin_2, cos_2) = ray.two_theta.to_radians().sin_cos();
+        let across = values.get(3).copied().unwrap_or(0.0);
+        let mut by_parameters = vec![1.0, cos, sin_2];
+        by_parameters.extend(self.cos_2theta.then_some(cos_2));
         Some(Effect {
-            by_parameters: vec![1.0, cos, sin_2],
+            by_parameters,
             ..of_angle(
-                values[0] + values[1] * cos + values[2] * sin_2,
-                (2.0 * values[2] * cos_2 - values[1] * sin) * PER_DEGREE,
+                values[0] + values[1] * cos + values[2] * sin_2 + across * cos_2,
+                (2.0 * (values[2] * cos_2 - across * sin_2) - values[1] * sin) * PER_DEGREE,
             )
         })
     }
@@ -638,13 +658,17 @@ mod tests {
                 effect.unwrap_or_else(|| Effect::constant(1.0, values.len()))
             });
         }
-        let shift = PhaseShift {
-            phase: RAY.phase,
-            name: "a".into(),
-        };
-        check("shift", &[0.02, -0.03, 0.01], &|two_theta, values| {
-            shift.shift(&Ray { two_theta, ..RAY }, values).unwrap()
-        });
+        let values = [0.02, -0.03, 0.01, 0.04];
+        for (cos_2theta, values) in [(false, &values[..3]), (true, &values)] {
+            let shift = PhaseShift {
+                phase: RAY.phase,
+                name: "a".into(),
+                cos_2theta,
+            };
+            check("shift", values, &|two_theta, values| {
+                shift.shift(&Ray { two_theta, ..RAY }, values).unwrap()
+            });
+        }
     }
 
     /// The paths in and out added up over the depth.
