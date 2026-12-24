@@ -17,7 +17,7 @@ const STRUCTURE: [&str; 6] = ["CELL", "SPGR", "SPACEG", "HALL", "ATOM", "XYZ_FRA
 const LOOSE: f64 = 0.05;
 const APART: f64 = 0.1;
 /// Å, where the file has no wavelength.
-const WAVELENGTH: [(&str, f64); 2] = [("neutron", 1.0), ("xray", 1.5406)];
+const WAVELENGTH: [(&str, f64); 3] = [("neutron", 1.0), ("xray", 1.5406), ("electron", 0.0251)];
 
 /// What a parameter of the file does here.
 #[derive(Clone, Copy)]
@@ -591,9 +591,7 @@ impl<'a> Search<'a> {
             Some(line) => match line.word(0, "the radiation")?.to_uppercase() {
                 word if word.starts_with('N') => "neutron",
                 word if word.starts_with('X') => "xray",
-                word if word.starts_with('E') => {
-                    return Err(line.refuse("electrons are not known here"));
-                }
+                word if word.starts_with('E') => "electron",
                 word => return Err(line.refuse(format!("{word} is not known"))),
             },
         };

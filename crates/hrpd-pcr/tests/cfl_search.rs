@@ -195,12 +195,19 @@ fn refusals_say_what_is_missing() {
              Vary xyz 0 1\n",
             "count them by their place",
         ),
-        (
-            "HKL-OBS a.hkl\nRADIATION Electrons\nOPTIMIZE Fobs-Fcal 1\nVary xyz 0 1\n",
-            "electrons",
-        ),
     ] {
         let said = made(rest).unwrap_err();
         assert!(said.contains(words), "{said}");
     }
+}
+
+#[test]
+fn a_search_by_electrons_has_their_amplitudes() {
+    let made = made(
+        "HKL-OBS a.hkl\nRADIATION Electrons\nWAVE 0.0197\nOPTIMIZE Fobs-Fcal 1\nVary xyz 0 1\n",
+    );
+    let project = project(&made.unwrap());
+    let instrument = &project["instrument"];
+    assert_eq!(instrument["radiation"].as_str(), Some("electron"));
+    assert_eq!(instrument["wavelength"].as_float(), Some(0.0197));
 }
