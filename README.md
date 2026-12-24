@@ -1131,13 +1131,16 @@ torsion = { atoms = ["C1", "C2", "C3", "C4"], torsion = 180, sigma = 10 }
 coordination = { atom = "Pb", to = ["O1", "O2"], number = 8, sigma = 0.5 }
 [[search.contacts]]
 valences = { charges = { Pb = 2, S = 6, O = -2 }, table = "bvparm.cif", sigma = 1 }   # or pairs = ["Pb2+ O2- 2.112 0.37"]
+[[search.contacts]]
+repulsion = { charges = { Pb = 2, S = 6, O = -2 }, reach = 3.2, sigma = 1 }
 ```
 
 What counts is the mean of (deviation/σ)². `weights = { valences = 0.5 }` in the options sets the kinds of contacts against
 one another, `contact_weight` all of them against the data. Angles and torsions go by the nearest images; a torsion is positive
 when the last bond is turned clockwise from the first, seen along the middle one. The coordination number is the effective one,
 in which a farther neighbour counts for less (Hoppe, 1979). Leave valence sums a `sigma` of about 1: a tight one keeps most runs
-from finding the structure.
+from finding the structure. `repulsion` keeps ions of like charge apart: for each atom the sum of
+q₁q₂·(1/d − 1/reach) over its neighbours within `reach` (up to 4.5 Å) is held to 0, `sigma` in e²/Å.
 
 With `profile = true` a structure is compared with every point of the pattern in place of the intensities, while the
 background, the peak shapes and the other phases stay as the Le Bail fit left them. That is slower, but nothing is grouped or

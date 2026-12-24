@@ -100,6 +100,9 @@ impl Near {
             Contact::Valences { sigma, .. } => {
                 format!("Bond valence sums are the charges ± {sigma}")
             }
+            Contact::Repulsion { reach, sigma, .. } => {
+                format!("Ions of like charge push each other within {reach} Å, ± {sigma} e²/Å")
+            }
             Contact::Nearest { atom, .. } => format!("Neighbours of {atom}"),
             Contact::Apart { atoms, .. } => format!("Least distance {}", atoms.join("–")),
         }
