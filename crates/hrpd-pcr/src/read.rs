@@ -893,6 +893,10 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
 
     let is_group = control.isy == 2 && matches!(control.jbt, 10 | -10 | -6);
     let in_superspace = control.jbt.abs() == 7 || control.jbt == 2 && control.isy == 2;
+    let mut kinds = first.at("D".to_owned());
+    if in_superspace {
+        nuclear_waves(lines, &mut kinds)?;
+    }
     let space_group = if in_superspace {
         let (line, words) = lines.mixed("superspace group", 1)?;
         line.at(words[0].to_owned())
@@ -914,7 +918,7 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
         Some(symmetry(lines, &control)?)
     };
     let mut superspace = if in_superspace {
-        Some(superspace(lines)?)
+        Some(superspace(lines, kinds)?)
     } else {
         None
     };
@@ -937,7 +941,8 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
         };
         repeat(nat, || moment_atom(lines, control.jbt < 0, functions))?
     } else if control.jbt.abs() == 7 {
-        repeat(nat, || superspace_atom(lines, control.jbt < 0))?
+        let kinds = superspace.as_ref().map_or("", |s| s.kinds.item.as_str());
+        repeat(nat, || superspace_atom(lines, kinds, control.jbt < 0))?
     } else if control.jbt == 4 {
         let mut bodies = Vec::new();
         repeat(nat, || rigid_atom(lines, &mut bodies))?
@@ -1354,14 +1359,16 @@ fn moment_atom(lines: &mut Lines, spherical: bool, functions: Option<usize>) -> 
             values: moment,
             spherical,
         }),
+        modulation: None,
     })
 }
 
 /// The operators, on lines `Genr …` after some about settings or all on one after `generators`,
-/// and `N_qc` with the harmonics.
-fn superspace(lines: &mut Lines) -> Result<Superspace> {
+/// and `N_qc` with the harmonics; `NUC_MOD` can stand before, among or after them.
+fn superspace(lines: &mut Lines, mut kinds: At<String>) -> Result<Superspace> {
     let mut generators = Vec::new();
     loop {
+        nuclear_waves(lines, &mut kinds)?;
         let line = lines.line("generators of the superspace group")?;
         let text = line.text.trim();
         let rest = text.split_once(char::is_whitespace).map_or("", |(_, r)| r);
@@ -1392,8 +1399,10 @@ fn superspace(lines: &mut Lines) -> Result<Superspace> {
                         item: read.item[0],
                     })
                 })?;
+                nuclear_waves(lines, &mut kinds)?;
                 return Ok(Superspace {
                     generators,
+                    kinds,
                     harmonics,
                     orders: line.at(0),
                     limit: line.at(Number::default()),
@@ -1406,6 +1415,25 @@ fn superspace(lines: &mut Lines) -> Result<Superspace> {
             }
         }
     }
+}
+
+/// `NUC_MOD` with the letters of the waves that atoms have, if the line is there.
+fn nuclear_waves(lines: &mut Lines, kinds: &mut At<String>) -> Result<()> {
+    if lines.peek().is_none_or(|l| l.first_word() != "NUC_MOD") {
+        return Ok(());
+    }
+    let line = lines.line("NUC_MOD")?;
+    let given: Vec<String> = (line.words()[1..].iter())
+        .map(|word| word.to_uppercase())
+        .collect();
+    let is_known = |word: &&String| ["D", "O", "B", "U", "C"].contains(&word.as_str());
+    if let Some(wrong) = given.iter().find(|word| !is_known(word)) {
+        let reason = format!("{wrong:?}: not one of D, O, B, U and C");
+        return Err(Issue::new(line.number, "NUC_MOD", reason));
+    }
+    let has = |letter: &char| given.iter().any(|word| word.contains(*letter));
+    *kinds = line.at("DOBUC".chars().filter(has).collect());
+    Ok(())
 }
 
 /// `kx ky kz nharm sintl_lim`, and with size model 8 the widths of the harmonics after the first.
@@ -1459,7 +1487,46 @@ fn after_word(lines: &mut Lines, word: &str, names: &[&str]) -> Result<Vec<Param
     Ok(join(values, codes(lines, line.number, word, names)?, lines))
 }
 
-fn superspace_atom(lines: &mut Lines, spherical: bool) -> Result<Atom> {
+/// The lines of the waves of an atom, those of one kind for all harmonics before the next kind.
+fn modulation(lines: &mut Lines, kinds: &str, harmonics: usize) -> Result<Modulation> {
+    let mut waves = Modulation::default();
+    for (letter, word, count, own) in [
+        ('D', "Dcos-Dsin", 6, &mut waves.positions),
+        ('O', "Ocos-Osin", 2, &mut waves.occupancies),
+        ('B', "Bcos-Bsin", 2, &mut waves.displacements),
+        ('U', "Ucos-Usin", 12, &mut waves.tensors),
+    ] {
+        for _ in 0..if kinds.contains(letter) { harmonics } else { 0 } {
+            own.extend(after_word(lines, word, &vec![word; count])?);
+        }
+    }
+    if kinds.contains('C') {
+        let names = ["x40", "delta", "n_Leg", "n_LegU"];
+        let first = after_word(lines, "Crenel", &names)?;
+        let order = |i: usize| {
+            let Param { line, item } = first[i];
+            let count = whole(line, names[i], item.value)?;
+            let order = usize::try_from(count).ok().filter(|n| *n <= 6);
+            order.ok_or_else(|| {
+                let reason = format!("{count}: not a number of orders up to 6");
+                Issue::new(line, names[i], reason)
+            })
+        };
+        let [positions, tensors] = [(2, "Leg", 3), (3, "LegU", 6)].map(|(i, word, count)| {
+            let own = repeat(order(i)?, || after_word(lines, word, &vec![word; count]))?;
+            Ok(own.concat())
+        });
+        waves.crenel = Some(Crenel {
+            centre: first[0],
+            width: first[1],
+            positions: positions?,
+            tensors: tensors?,
+        });
+    }
+    Ok(waves)
+}
+
+fn superspace_atom(lines: &mut Lines, kinds: &str, spherical: bool) -> Result<Atom> {
     const NAMES: [&str; 7] = ["Max_Qcoeff", "X", "Y", "Z", "Biso", "Occ", "N_type"];
     let (line, words) = lines.mixed("atom", 2 + NAMES.len())?;
     let item = format!("atom {}", words[0]);
@@ -1469,8 +1536,8 @@ fn superspace_atom(lines: &mut Lines, spherical: bool) -> Result<Atom> {
     let values: Vec<Number> = values.collect::<Result<_>>()?;
     let count = whole(line.number, NAMES[0], values[0])?;
     let kind = whole(line.number, NAMES[6], values[6])?;
-    let harmonics = usize::try_from(count).ok().filter(|n| *n <= 12);
-    let Some(harmonics) = harmonics.filter(|n| matches!(kind, 1 | 3) || *n == 0) else {
+    let harmonics = Some(count.unsigned_abs() as usize).filter(|n| *n <= 12);
+    let Some(harmonics) = harmonics.filter(|_| matches!(kind, 1 | 3) || count <= 0) else {
         let reason = format!("{count}: not the harmonics of an atom of N_type {kind}");
         return Err(Issue::new(line.number, item, reason));
     };
@@ -1497,6 +1564,11 @@ fn superspace_atom(lines: &mut Lines, spherical: bool) -> Result<Atom> {
             moment.extend(after_word(lines, "Mcos-Msin", &wave)?);
         }
     }
+    let modulation = if count < 0 {
+        Some(modulation(lines, kinds, harmonics)?)
+    } else {
+        None
+    };
     let beta = match kind {
         2 | 3 => {
             // Without a word in front the program loses the first value.
@@ -1519,6 +1591,7 @@ fn superspace_atom(lines: &mut Lines, spherical: bool) -> Result<Atom> {
             values: moment,
             spherical,
         }),
+        modulation,
     })
 }
 
@@ -1618,6 +1691,7 @@ fn atom(lines: &mut Lines, magnetic: bool, spherical: bool) -> Result<Atom> {
         density,
         rigid: None,
         moment,
+        modulation: None,
     })
 }
 
@@ -1791,6 +1865,7 @@ fn rigid_atom(lines: &mut Lines, bodies: &mut Vec<String>) -> Result<Atom> {
         density: None,
         rigid: None,
         moment: None,
+        modulation: None,
     };
     let Some(body) = body else {
         return Ok(atom);

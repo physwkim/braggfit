@@ -445,6 +445,14 @@ fn phase_lines(f: &mut Formatter, layout: Layout, phase: &Phase) -> fmt::Result 
         for harmonic in &superspace.harmonics {
             writeln!(f, " {}", harmonic.item)?;
         }
+        if superspace.kinds.item != "D" {
+            let kinds: String = (superspace.kinds.item.chars())
+                .flat_map(|c| [' ', c])
+                .collect();
+            writeln!(f, "NUC_MOD{kinds}")?;
+        }
+        // The program passes over all lines up to this one.
+        writeln!(f, "!Atom  Typ  Max_Qcoeff X Y Z Biso Occ N_type Spc")?;
     }
     if let Some(signs) = &phase.time_reversal {
         writeln!(f, "{}", signs.item)?;
@@ -550,6 +558,32 @@ fn moment_atom(f: &mut Formatter, atom: &Atom, moment: &Moment) -> fmt::Result {
     coded(f, &[rest, beta, phase].concat())
 }
 
+/// Lines of `count` values, each after `word` and its number.
+fn numbered(f: &mut Formatter, word: &str, values: &[Param], count: usize) -> fmt::Result {
+    for (index, own) in values.chunks(count).enumerate() {
+        write!(f, "{word}-{}:", index + 1)?;
+        coded(f, own)?;
+    }
+    Ok(())
+}
+
+fn modulation(f: &mut Formatter, waves: &Modulation) -> fmt::Result {
+    numbered(f, "Dcos-Dsin", &waves.positions, 6)?;
+    numbered(f, "Ocos-Osin", &waves.occupancies, 2)?;
+    numbered(f, "Bcos-Bsin", &waves.displacements, 2)?;
+    numbered(f, "Ucos-Usin", &waves.tensors, 12)?;
+    let Some(crenel) = &waves.crenel else {
+        return Ok(());
+    };
+    let Crenel { centre, width, .. } = crenel;
+    let [positions, tensors] = [crenel.positions.len() / 3, crenel.tensors.len() / 6];
+    let [x40, delta] = [centre, width].map(|p| p.item.value);
+    writeln!(f, "Crenel: {x40} {delta} {positions} {tensors}")?;
+    writeln!(f, " {} {} 0 0", centre.item.code, width.item.code)?;
+    numbered(f, "Leg", &crenel.positions, 3)?;
+    numbered(f, "LegU", &crenel.tensors, 6)
+}
+
 /// What follows label and kind of an atom in superspace.
 fn superspace_atom(f: &mut Formatter, atom: &Atom, moment: &Moment) -> fmt::Result {
     write!(f, " {}", moment.numbers.item[0])?;
@@ -568,6 +602,9 @@ fn superspace_atom(f: &mut Formatter, atom: &Atom, moment: &Moment) -> fmt::Resu
             write!(f, "Mcos-Msin-{}:", index + 1)?;
             coded(f, wave)?;
         }
+    }
+    if let Some(waves) = &atom.modulation {
+        modulation(f, waves)?;
     }
     if beta.is_empty() {
         return Ok(());

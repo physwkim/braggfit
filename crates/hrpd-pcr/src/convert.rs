@@ -41,8 +41,8 @@ use phasesmith_workflows::SiteCoordinateModel;
 
 use crate::data::Data;
 use crate::model::{
-    Atom, Background, Beta, Coded, Contribution, Form, Microabsorption, Param, Pattern, Pcr, Phase,
-    Point, Symmetry,
+    Atom, Background, Beta, Coded, Contribution, Crenel, Form, Microabsorption, Param, Pattern,
+    Pcr, Phase, Point, Symmetry,
 };
 use crate::text::{At, Issue, Number};
 use anisotropy::{Axis, Crystal, anisotropy};
@@ -57,7 +57,7 @@ pub(crate) use rigid::{
 };
 use specimen::Specimen;
 use spline::{Corners, Spline};
-use superspace::superspace;
+use superspace::{Site, superspace};
 pub(crate) use symmetry::written;
 use symmetry::{centred_triclinic, closure, own_group};
 
@@ -2768,16 +2768,18 @@ fn atoms(
             orbit,
         });
     }
-    let moments = if is_magnetic(phase) {
+    let mut modulated = None;
+    let mut moments = None;
+    if is_magnetic(phase) {
         let positions: Vec<[f64; 3]> = placed.iter().map(|p| p.xyz).collect();
-        let made = match &phase.superspace {
-            Some(wave) => superspace(setting, member, wave, &labels, &positions, links, log),
-            None => magnetic(setting, member, group, &labels, &positions, links, log),
-        };
-        Some(made?)
-    } else {
-        None
-    };
+        if let Some(wave) = &phase.superspace {
+            let made = superspace(setting, member, wave, &labels, &positions, links, log);
+            modulated = Some(made?);
+        } else {
+            let made = magnetic(setting, member, group, &labels, &positions, links, log);
+            moments = Some(made?);
+        }
+    }
     // The program sums over half of the operators where nuclei and moments share a phase.
     let has_centre = |s: &Symmetry| s.header.item[1] == 2;
     let is_half =
@@ -2838,14 +2840,17 @@ fn atoms(
     let mut shells = Vec::new();
     let mut other_curves: Vec<String> = Vec::new();
     let mut tensor_loop = Vec::new();
-    for Placed {
-        atom,
-        label,
-        xyz,
-        place,
-        per_occ,
-        ..
-    } in &placed
+    for (
+        index,
+        Placed {
+            atom,
+            label,
+            xyz,
+            place,
+            per_occ,
+            ..
+        },
+    ) in placed.iter().enumerate()
     {
         let line = atom.numbers.line;
         let shell = match &atom.object {
@@ -2919,6 +2924,8 @@ fn atoms(
             }
             tensor_loop.push((label.clone(), tensor));
         }
+        let edges: [f64; 3] = std::array::from_fn(|i| reciprocal[i][i].sqrt());
+        let sphere = INDICES.map(|(i, j)| reciprocal[i][j] / (edges[i] * edges[j]));
         let mut b = site.biso.item.value.get();
         let is_given =
             |beta: &Beta| is_nuclear(phase) || beta.values().iter().any(|&p| is_active(p));
@@ -2945,6 +2952,38 @@ fn atoms(
             refine_site(names, params, units, &tensors(group, *xyz), links, log);
         }
         let b_unit = Unit::scale(DISPLACEMENT);
+        let has_tensor_waves = modulated.is_some()
+            && (atom.modulation.as_ref()).is_some_and(|waves| {
+                let of_crenel = |c: &Crenel| !c.tensors.is_empty();
+                !waves.tensors.is_empty() || waves.crenel.as_ref().is_some_and(of_crenel)
+            });
+        let is_round = beta.is_none() && has_tensor_waves;
+        let tensor = if is_round {
+            let u = b_unit.of(b);
+            tensor_loop.push((label.clone(), sphere.map(|part| u * part)));
+            let free = tensors(group, *xyz).into_iter().map(|(pivot, _)| pivot);
+            let free = free.filter(|pivot| sphere[*pivot].abs() > 1.0e-9);
+            let names = free.map(|pivot| {
+                let unit = Unit::scale(DISPLACEMENT * sphere[pivot]);
+                (format!("{prefix}/{}", COMPONENTS[pivot]), unit)
+            });
+            links.refine_together(names.collect(), site.biso, log);
+            Some(sphere.map(|part| u * part))
+        } else {
+            tensor
+        };
+        if let Some(modulated) = &mut modulated {
+            let own = Site {
+                index,
+                label,
+                prefix: &prefix,
+                position: *xyz,
+                occupancy: occ,
+                sphere: (beta.is_some() || is_round).then_some(sphere),
+                edges,
+            };
+            modulated.add(atom, &own, links, log);
+        }
         let u = match tensor {
             Some(u) => (u[0] + u[1] + u[2]) / 3.0,
             None => b_unit.of(b),
@@ -3068,7 +3107,10 @@ fn atoms(
     }
     // On rhombohedral axes the program's |F|² is that of the hexagonal cell.
     let points = if rhombohedral { 3.0 } else { 1.0 };
-    let (magnetic, sizes) = moments.map_or_else(Default::default, |m| (m.toml, m.sizes));
+    let (mut magnetic, sizes) = moments.map_or_else(Default::default, |m| (m.toml, m.sizes));
+    if let Some(modulated) = modulated {
+        magnetic = modulated.toml();
+    }
     Some(Sites {
         intensity: (unit * points * centre).powi(2),
         labels,
