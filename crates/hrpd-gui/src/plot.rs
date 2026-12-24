@@ -447,7 +447,7 @@ impl PatternPlot {
         };
         let laid = self.other.as_ref().map(|(revision, _)| *revision);
         let laid = laid.is_some() && laid != before_it;
-        let params = &shown.snapshot.params;
+        let params = &shown.values.params;
         self.places = Places::of(&member.setup, params, &member.name).ok();
         let against = self.data.is_against();
         self.lower.set_graph_x_label(match (against, self.scale) {
@@ -629,7 +629,10 @@ impl PatternPlot {
             self.lower.show(ui)
         });
         self.join();
-        self.watch(ui);
+        // The curve of a step is on its way.
+        if shown.wanted.step.is_none() {
+            self.watch(ui);
+        }
 
         let area = main.transform.area;
         self.areas = [area, below.transform.area];

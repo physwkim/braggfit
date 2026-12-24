@@ -1538,6 +1538,13 @@ impl App {
                     self.session.show(Source::Current);
                 }
                 self.overlay(ui, shown);
+            } else if let Some((_, iteration)) = shown.wanted.step {
+                let text = match shown.waits {
+                    false => format!("Step {iteration} of the running fit"),
+                    true => format!("Marks at step {iteration}; the curve follows at the end"),
+                };
+                ui.label(colored(text, colors.muted));
+                self.overlay(ui, shown);
             } else if self.overlay(ui, shown) {
             } else if view.refinement.as_ref().is_some_and(rejected) {
                 let text = "Show the refinement that was not kept";
@@ -1572,7 +1579,7 @@ impl App {
             if shown.lacks_length && refused && ui.button("Give the scattering length").clicked() {
                 self.look_into(Side::Part(Part::Scattering));
             }
-            if wanted != shown.wanted {
+            if wanted.at_rest() != shown.wanted.at_rest() {
                 ui.spinner();
                 ui.label("calculating");
             }

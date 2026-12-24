@@ -52,7 +52,8 @@ use crate::view::{
     Entry, REACH, Together, background_parts, bodies, compare, corrections, curves_text, data_text,
     example_bodies, example_form_factors, example_restraints, example_scattering_lengths,
     example_shells, found, geometry, history, job_status, makes_parameters_anew, matches, model,
-    one, parts, pattern_name, progress, report_text, shapes, shown, structure, terms, words,
+    one, parts, pattern_name, progress, reached, report_text, shapes, shown, structure, terms,
+    words,
 };
 use crate::{Created, Opened, Server, Source, create, read_pcr};
 
@@ -829,6 +830,9 @@ struct AskedStructure {
     /// The structure of the best run that the last search has done so far, not that of a snapshot.
     #[serde(default)]
     best_run: bool,
+    /// The structure at the latest step of the refinement that is running.
+    #[serde(default)]
+    running: bool,
     /// The axis that points at the eye; a little beside a if no view is given.
     along: Option<Along>,
     /// [u, v, w] of the direction that points at the eye.
@@ -1740,9 +1744,16 @@ impl Server {
     ) -> Result<(u64, structure::Structure, structure::Choice), String> {
         let (project, phase) = (self.project()?, asked.phase.as_deref());
         let choice = asked.choice()?;
-        let (revision, phase) = match (asked.best_run, asked.revision) {
-            (true, Some(_)) => return Err("give revision or best_run, not both".into()),
-            (true, None) => {
+        let (revision, phase) = match (asked.best_run, asked.running, asked.revision) {
+            (true, true, _) | (true, _, Some(_)) | (_, true, Some(_)) => {
+                return Err("give one of revision, best_run and running".into());
+            }
+            (false, true, None) => {
+                let reached = reached(&project)?;
+                let values = &reached.values;
+                (values.revision, magnetic::phase(values, phase)?)
+            }
+            (true, false, None) => {
                 if asked.surface.is_some() {
                     return Err("a map is of a snapshot, not of a run of a search".into());
                 }
@@ -1754,7 +1765,7 @@ impl Server {
                 let phase = structure::placed(&search.snapshot, &best.values, phase)?;
                 (search.snapshot.revision, phase)
             }
-            (false, revision) => {
+            (false, false, revision) => {
                 let snapshot = shown(&project, revision)?;
                 (snapshot.revision, magnetic::phase(&snapshot, phase)?)
             }

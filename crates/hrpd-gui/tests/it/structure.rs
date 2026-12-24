@@ -655,3 +655,93 @@ fn what_an_ion_meets_has_its_surface_where_it_can_go_on() {
     );
     assert_eq!(own.levels().collect::<Vec<_>>(), [own.level]);
 }
+
+/// A fit that takes seconds and does not start at its end.
+fn slow(name: &str) -> Screen {
+    let mut setup = setup(4_000, 1.0);
+    let phase = |i| Phase::from_cif_text(&format!("p{i}"), Arc::from(PEROVSKITE)).unwrap();
+    setup.phases = (0..2).map(phase).collect();
+    setup.background_terms = 1000;
+    setup.max_iterations = 200;
+    let mut truth = hrpd_engine::initial_parameters(&setup).unwrap();
+    truth.get_mut("pattern/background/0").unwrap().value = 50.0;
+    for i in 0..2 {
+        truth.get_mut(&format!("p{i}/scale")).unwrap().value = 2.0;
+        truth.get_mut(&format!("p{i}/a")).unwrap().value = 4.001 + 0.004 * f64::from(i);
+    }
+    Arc::make_mut(&mut setup.data).intensity =
+        hrpd_engine::calculate(&setup, &truth).unwrap().calculated;
+    let project = Project::new(setup).unwrap();
+    let names = project
+        .snapshot()
+        .params
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    for name in names {
+        if name.ends_with("/a") || name.ends_with("/u_iso") || name.contains("/background/") {
+            let state = State::Free {
+                min: None,
+                max: None,
+            };
+            project.execute(Command::SetState { name, state }).unwrap();
+        }
+    }
+    let path = folder(name).join("p.json");
+    save(&project, &path);
+    Screen::opened(name, &path, SIZES[0])
+}
+
+#[test]
+fn a_running_fit_is_followed_and_a_stopped_one_goes_back_to_the_model() {
+    let mut screen = slow("solid-live");
+    turn(&mut screen);
+    let model = solid(&screen).structure().unwrap().clone();
+    let start = screen.session().view().snapshot.clone();
+    screen.tool("AI client");
+    screen.click("Let an AI client in");
+    screen.until("server", |s| s.session().place().server.is_some());
+    let client = Client::new(screen.session().place().server.as_ref().unwrap());
+    screen.click("Refine");
+    screen.until("a step beyond the start", |s| {
+        let shown = s.session().shown().unwrap();
+        shown.wanted.step.is_some() && shown.values.params["p0/a"].value != model.cell[0]
+    });
+    let shown = screen.session().shown().unwrap();
+    let values = &shown.values;
+    assert_eq!(
+        (shown.snapshot.revision, values.revision),
+        (start.revision, start.revision)
+    );
+    let there = hrpd_engine::calculate(&values.experiment.patterns[0].setup, &values.params);
+    let drawn = &shown.curves.as_ref().unwrap()[0].calculated;
+    assert_eq!(*drawn, there.unwrap().calculated);
+    screen.until("the cell of a step", |s| length(s) != Some(model.cell[0]));
+    assert!(screen.sees("of the running fit"));
+    let (id, _) = shown.wanted.step.unwrap();
+    let told = client
+        .call("structure", json!({ "phase": "p0", "running": true }))
+        .unwrap();
+    assert_ne!(told["cell"][0], model.cell[0], "{told}");
+    let write = json!({ "kind": "plot", "path": "live.svg", "plot": { "job": id } });
+    let written = client.call("export", write).unwrap();
+    let svg = std::fs::read_to_string(written["path"].as_str().unwrap()).unwrap();
+    assert!(svg.contains(&format!("job {id}, RUNNING, step ")));
+    screen.harness.hover_at(egui::Pos2::ZERO);
+    screen.picture("solid-live");
+    screen.click("Pattern");
+    assert!(screen.sees("of the running fit"));
+    screen.picture("pattern-live");
+    screen.click("Structure");
+
+    screen.click("Cancel");
+    screen.settle();
+    let shown = screen.session().shown().unwrap();
+    assert_eq!(shown.wanted.step, None);
+    assert_eq!(shown.values.params, start.params);
+    screen.until("model", |s| solid(s).structure() == Some(&model));
+    assert!(!screen.sees("of the running fit"));
+    assert_eq!(screen.session().view().snapshot.revision, start.revision);
+    let refused = client.call("structure", json!({ "phase": "p0", "running": true }));
+    assert_eq!(refused.unwrap_err(), "no refinement is running");
+}
