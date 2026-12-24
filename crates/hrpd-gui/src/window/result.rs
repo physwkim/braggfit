@@ -5,7 +5,7 @@ use hrpd_project::axis::Axis;
 use hrpd_project::beside::Target;
 
 use super::density::Maps;
-use super::desk::{Desk, caption, colored, fact, heading, parameter_text};
+use super::desk::{Desk, caption, colored, fact, fold, heading, parameter_text};
 use crate::cells;
 use crate::notation::Notation;
 use crate::session::{Shown, View};
@@ -140,7 +140,7 @@ type Column = fn(&BraggR) -> Option<f64>;
 fn statistics(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged) {
     let several = judged.patterns.len() > 1;
     let closed = CollapsingHeader::new("More statistics").id_salt("statistics");
-    closed.show(ui, |ui| {
+    fold(ui, closed, |ui| {
         ui.label(judged.counts());
         for pattern in &judged.patterns {
             if several && pattern.statistics.is_some() {
@@ -273,7 +273,7 @@ fn correlations(ui: &mut Ui, desk: &Desk<'_>, shown: Option<&Shown>) {
         return;
     }
     let closed = CollapsingHeader::new("Correlations").id_salt("correlations");
-    closed.show(ui, |ui| {
+    fold(ui, closed, |ui| {
         let side = (240.0 / size as f32).clamp(3.0, 18.0);
         let (response, painter) =
             ui.allocate_painter(Vec2::splat(side * size as f32), Sense::hover());

@@ -7,7 +7,7 @@ use hrpd_mcp::density::{AskedSection, Cut, Drawn};
 use hrpd_mcp::plot::{number, ticks};
 use hrpd_mcp::view::parse_list;
 
-use super::desk::{Desk, colored, name};
+use super::desk::{Desk, colored, fold, name};
 use crate::cells;
 use crate::session::{Action, Subject};
 
@@ -56,7 +56,7 @@ impl Default for Maps {
 
 impl Maps {
     pub fn show(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
-        CollapsingHeader::new("Density").show(ui, |ui| {
+        fold(ui, CollapsingHeader::new("Density"), |ui| {
             self.choice(ui, desk);
             let place = desk.session.place();
             let Some(drawn) = &place.density else {
