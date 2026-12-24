@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use crate::azint::Frames;
 use crate::stack::{Errors, Layer, Stack};
 
+mod nxazint;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum How {
@@ -42,6 +44,8 @@ pub struct Combined {
     /// What was put together.
     pub title: String,
     pub notes: Vec<String>,
+    /// What the NXazint1d files among them say besides the points.
+    kept: Option<nxazint::Kept>,
 }
 
 impl Combination {
@@ -98,9 +102,11 @@ impl Combination {
             intensity: kept(intensity),
             sigma,
         };
+        let mut notes = notes(&stack, left_out);
         Ok(Combined {
             title: self.title(&stack.layers),
-            notes: notes(&stack, left_out),
+            kept: nxazint::Kept::of(&stack, self.how, &mut notes),
+            notes,
             pattern,
         })
     }

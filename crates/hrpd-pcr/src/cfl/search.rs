@@ -16,6 +16,24 @@ const STRUCTURE: [&str; 6] = ["CELL", "SPGR", "SPACEG", "HALL", "ATOM", "XYZ_FRA
 /// Å: how far a distance or a least distance may be off during the search.
 const LOOSE: f64 = 0.05;
 const APART: f64 = 0.1;
+/// The same in degrees and neighbours.
+const LOOSE_ANGLE: f64 = 2.0;
+const FEW_NEIGHBOURS: f64 = 0.5;
+/// Valence units. The sums grow steeply as atoms come close: held tighter, they keep most runs
+/// from ever getting to the structure.
+const VALENCE: f64 = 1.0;
+/// Where a table of bond valence parameters is looked for.
+const TABLE: &str = "bvparm.cif";
+/// The costs that are contacts here.
+const KINDS: [(&str, &str); 7] = [
+    ("DIS-", "nearest"),
+    ("ANG-", "angle"),
+    ("TOR-", "torsion"),
+    ("ANTI_BUMP", "apart"),
+    ("COORDINATION", "coordination"),
+    ("BOND-VALENCE", "valences"),
+    ("BVS_COULOMB", "valences"),
+];
 /// Å, where the file has no wavelength.
 const WAVELENGTH: [(&str, f64); 3] = [("neutron", 1.0), ("xray", 1.5406), ("electron", 0.0251)];
 
@@ -518,6 +536,149 @@ impl<'a> Search<'a> {
         Ok(())
     }
 
+    /// `AFIX` and `TFIX`, among the nearest images as the distances are.
+    fn angles(&mut self, lines: &[Statement], keyword: &str) -> Result<(), Issue> {
+        let count = if keyword == "AFIX" { 3 } else { 4 };
+        let (mut first, mut turned) = (None, Vec::new());
+        for line in lines.iter().filter(|line| line.keyword == keyword) {
+            let target = line.number(0, "the target")?;
+            let sigma = line.number(1, "sigma")?.max(LOOSE_ANGLE);
+            let mut atoms = Vec::new();
+            for place in 0..count {
+                let word = line.word(2 + place, "an atom")?;
+                atoms.push(&self.crystal.atoms[self.crystal.end(line, word)?.atom].label);
+            }
+            if keyword == "TFIX" && target.rem_euclid(180.0) != 0.0 {
+                turned.push(line.line);
+                continue;
+            }
+            first.get_or_insert(line.line);
+            let kind = if keyword == "AFIX" {
+                "angle"
+            } else {
+                "torsion"
+            };
+            self.contacts.push(format!(
+                "{kind} = {{ atoms = {atoms:?}, {kind} = {target:?}, sigma = {sigma:?} }}"
+            ));
+        }
+        if let Some(first) = first {
+            let reason = format!(
+                "each holds the nearest images of its atoms, whatever symmetry codes stand there, \
+                 and none is held closer than {LOOSE_ANGLE}° while the search runs"
+            );
+            self.notes.push(Issue::new(first, keyword, reason));
+        }
+        if let Some(first) = turned.first() {
+            let reason = "not taken over: the guide does not say which way round is positive. A \
+                          contact `torsion` holds it, positive for a last bond turned clockwise";
+            let item = super::at_lines("TFIX", &turned);
+            self.notes.push(Issue::new(*first, item, reason));
+        }
+        Ok(())
+    }
+
+    /// By label, of the atoms and of `CHARGES`.
+    fn charges(&self, line: Option<&Statement>) -> Result<BTreeMap<String, f64>, Issue> {
+        let mut of_kinds = BTreeMap::new();
+        if let Some(line) = line {
+            for (place, pair) in line.words.chunks(2).enumerate() {
+                let kind = super::species(pair[0]);
+                let kind = kind.ok_or_else(|| line.refuse(format!("{} is no element", pair[0])))?;
+                of_kinds.insert(kind, line.number(2 * place + 1, "a charge")?);
+            }
+        }
+        let own = self.crystal.atoms.iter().filter_map(|atom| {
+            let charge = atom.charge.or_else(|| of_kinds.get(&atom.kind).copied());
+            Some((atom.label.clone(), charge?))
+        });
+        Ok(own.collect())
+    }
+
+    fn coordination(
+        &mut self,
+        line: &Statement,
+        charges: &BTreeMap<String, f64>,
+    ) -> Result<(), Issue> {
+        if line.words.len() > self.crystal.atoms.len() {
+            return Err(line.refuse("more numbers than atoms"));
+        }
+        let mut lacking = Vec::new();
+        for (place, atom) in self.crystal.atoms.iter().enumerate().take(line.words.len()) {
+            let number = line.number(place, "a number")?;
+            if number == 0.0 {
+                continue;
+            }
+            let own = charges.get(&atom.label).copied().unwrap_or(0.0);
+            let is_opposite = |other: &&super::Atom| {
+                let charge = charges.get(&other.label).copied().unwrap_or(0.0);
+                own * charge < 0.0
+            };
+            let to = self.crystal.atoms.iter().filter(is_opposite);
+            let to: Vec<&str> = to.map(|other| other.label.as_str()).collect();
+            if to.is_empty() {
+                lacking.push(atom.label.clone());
+                continue;
+            }
+            self.contacts.push(format!(
+                "coordination = {{ atom = {:?}, to = {to:?}, number = {number:?}, sigma = \
+                 {FEW_NEIGHBOURS} }}",
+                atom.label
+            ));
+        }
+        let reason = format!(
+            "each is held to its effective coordination number by the atoms of opposite charge, \
+             within {FEW_NEIGHBOURS}"
+        );
+        self.notes.push(line.refuse(reason));
+        if !lacking.is_empty() {
+            let reason = "left out: without charges it is open which atoms are to be counted";
+            self.notes
+                .push(Issue::new(line.line, lacking.join(", "), reason));
+        }
+        Ok(())
+    }
+
+    /// The table that the valences come from, if there is one to take them from.
+    fn valences(
+        &mut self,
+        costs: &Statement,
+        charges: &BTreeMap<String, f64>,
+    ) -> Option<(String, String)> {
+        let mut leave = |reason: &str| {
+            let reason = format!("left out of the search: {reason}");
+            self.notes
+                .push(Issue::new(costs.line, "bond valences", reason));
+        };
+        if charges.len() < self.crystal.atoms.len() {
+            leave("not every atom has a charge");
+            return None;
+        }
+        if charges.values().any(|charge| charge.fract() != 0.0) {
+            leave("they need whole charges");
+            return None;
+        }
+        let Some(table) = (self.beside)(TABLE) else {
+            leave(&format!(
+                "no parameters come with this program; with the table of the IUCr as {TABLE} beside \
+                 this file they are taken over"
+            ));
+            return None;
+        };
+        let own = charges
+            .iter()
+            .map(|(label, charge)| format!("{label:?} = {charge:.0}"));
+        let own: Vec<String> = own.collect();
+        self.contacts.push(format!(
+            "valences = {{ charges = {{ {} }}, table = {TABLE:?}, sigma = {VALENCE} }}",
+            own.join(", ")
+        ));
+        let reason = format!("every sum is held to its charge within {VALENCE} valence units");
+        self.notes
+            .push(Issue::new(costs.line, "bond valences", reason));
+        Some((TABLE.to_owned(), table))
+    }
+
     fn bumps(&mut self, lines: &[&Statement]) -> Result<(), Issue> {
         let mut first = None;
         for line in lines.iter().filter(|line| line.keyword == "DAMIN") {
@@ -631,9 +792,6 @@ impl<'a> Search<'a> {
         let (list_text, wavelength) =
             listed.written(nominal.map_or(1.0, |own| own.1), &mut self.notes)?;
 
-        if let Some(costs) = costs {
-            self.weights(costs);
-        }
         let named = line("RESTR_FILE");
         let more = named.map(|line| self.file(line)).transpose()?;
         let mut fixed_distances: Vec<Statement> = lines.iter().map(|&line| line.clone()).collect();
@@ -645,20 +803,43 @@ impl<'a> Search<'a> {
             self.bumps(lines)?;
         }
 
+        if has(&["ANG-"]) {
+            self.angles(&fixed_distances, "AFIX")?;
+        }
+        if has(&["TOR-"]) {
+            self.angles(&fixed_distances, "TFIX")?;
+        }
+        let charges = self.charges(line("CHARGES"))?;
+        match line("COORDINATION") {
+            Some(line) if has(&["COORDINATION"]) => self.coordination(line, &charges)?,
+            _ => {}
+        }
+        let mut files = Vec::new();
+        if let Some(costs) = costs.filter(|_| has(&["BOND-VALENCE", "BVS_COULOMB"])) {
+            files.extend(self.valences(costs, &charges));
+        }
+
         let mut options = Vec::new();
+        options.extend(costs.and_then(|costs| self.weights(costs)));
         if let Some(line) = line("ALGOR_T") {
             let runs = line.number(1, "Nconf")?.max(1.0);
             let cycles = line.number(2, "nm_cycl")?.max(1.0);
             options.push(format!("runs = {runs:.0}, cycles = {cycles:.0}"));
+            if line.words.len() > 4 && line.number(4, "accept%")? > 0.0 {
+                let reason = "the last number is not taken over: the steps shrink until about half \
+                              of them are accepted, and the search ends when nothing moves any more";
+                self.notes.push(line.refuse(reason));
+            }
         }
         if let Some(line) = line("TEMPARM") {
             let cooling = line.number(1, "anneal")?;
             if cooling > 0.0 && cooling < 1.0 {
                 options.push(format!("cooling = {cooling:?}"));
             }
-            let reason = "the search finds its first temperature by itself and cools down until \
-                          nothing moves; the first temperature and the number of them are not taken \
-                          over";
+            let reason = "the first temperature and the number of them are not taken over, as they \
+                          go by the size of the costs there: the search finds the first by trial \
+                          and cools down until nothing moves, unless `first_temperature` and \
+                          `temperatures` say otherwise";
             self.notes.push(line.refuse(reason));
         }
         if let Some(line) = line("SEEDVAL") {
@@ -669,7 +850,6 @@ impl<'a> Search<'a> {
         }
 
         let stem = self.phase.clone();
-        let mut files = Vec::new();
         let mut toml = format!(
             "[instrument]\nradiation = \"{radiation}\"\nwavelength = {wavelength:?}\n\n[[phase]]\n\
              name = \"{stem}\"\ncif = \"{stem}.cfl\"\n"
@@ -744,14 +924,27 @@ impl<'a> Search<'a> {
         (self.beside)(name).ok_or_else(|| line.refuse(format!("{name} is not beside this file")))
     }
 
-    /// What is said of the costs that count differently here.
-    fn weights(&mut self, costs: &Statement) {
-        let known = ["FOBS-", "F2OBS-", "FOFC-", "POWDER_", "DIS-", "ANTI_BUMP"];
-        let words = costs.words.iter().filter(|word| value(word).is_none());
-        let (mut taken, mut lost) = (0, Vec::new());
-        for word in words {
+    /// The option for the kinds of contacts that are there, and what is said of the costs that count
+    /// differently here.
+    fn weights(&mut self, costs: &Statement) -> Option<String> {
+        let known = ["FOBS-", "F2OBS-", "FOFC-", "POWDER_"];
+        let (mut taken, mut lost, mut kinds) = (0, Vec::new(), Vec::new());
+        for (place, word) in costs.words.iter().enumerate() {
+            if value(word).is_some() {
+                continue;
+            }
             let upper = word.to_uppercase();
-            if known.iter().any(|own| upper.starts_with(own)) {
+            if let Some((_, kind)) = KINDS.iter().find(|own| upper.starts_with(own.0)) {
+                taken += 1;
+                let weight = costs.words.get(place + 1).and_then(|word| value(word));
+                let is_there = |own: &String| own.starts_with(&format!("{kind} "));
+                if self.contacts.iter().any(is_there) {
+                    kinds.push((*kind, weight.unwrap_or(1.0)));
+                }
+                if upper == "BVS_COULOMB" {
+                    lost.push("the Coulomb part of bvs_coulomb");
+                }
+            } else if known.iter().any(|own| upper.starts_with(own)) {
                 taken += 1;
             } else {
                 lost.push(*word);
@@ -765,10 +958,22 @@ impl<'a> Search<'a> {
         let reason = "the data count by their σ, as a sum of squares";
         self.notes.push(costs.refuse(reason));
         if taken > 1 {
-            let reason = "their weights against one another are not taken over; `contact_weight` \
-                          sets that of the distances here";
+            let reason = "the weights hold among the contacts, the largest as 1; against the data \
+                          they are not taken over: `contact_weight` sets that";
             self.notes.push(costs.refuse(reason));
         }
+        let most = kinds.iter().fold(0.0_f64, |most, own| most.max(own.1));
+        if most <= 0.0 || kinds.iter().all(|own| own.1 == most) {
+            return None;
+        }
+        let own = kinds.iter().map(|(kind, weight)| {
+            let weight = (weight.max(0.0) / most * 1.0e4).round() / 1.0e4;
+            format!("{kind} = {weight:?}")
+        });
+        Some(format!(
+            "weights = {{ {} }}",
+            own.collect::<Vec<_>>().join(", ")
+        ))
     }
 
     fn unused(
@@ -795,11 +1000,15 @@ impl<'a> Search<'a> {
         if !has(&["ANTI_BUMP"]) {
             say(&["DAMIN"], "no cost asks for it: not taken over");
         }
-        say(
-            &["AFIX", "TFIX"],
-            "angles cannot be held in a search; an angle can be restrained once the structure is \
-             found",
-        );
+        if !has(&["ANG-"]) {
+            say(&["AFIX"], "no cost asks for it: not taken over");
+        }
+        if !has(&["TOR-"]) {
+            say(&["TFIX"], "no cost asks for it: not taken over");
+        }
+        if !has(&["COORDINATION"]) {
+            say(&["COORDINATION"], "no cost asks for it: not taken over");
+        }
         say(
             &["INITCON", "LOCAL_OPTIMIZATION", "THRESHOLD", "LOCAL_REF"],
             "every run starts at random and ends with a fit of its best place",
@@ -807,7 +1016,9 @@ impl<'a> Search<'a> {
         let mut taken = vec![
             "AFIX",
             "ALGOR_T",
+            "CHARGES",
             "COMMANDS",
+            "COORDINATION",
             "DAMIN",
             "DFIX",
             "EQUAL",

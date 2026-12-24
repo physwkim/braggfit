@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use hrpd_engine::Radiation;
+use hrpd_engine::{Moments, Radiation};
 use hrpd_gui::session::{Action, Session, Subject};
 use hrpd_io::Pattern;
 use hrpd_project::compare::Trial;
@@ -22,14 +22,22 @@ const FOREIGN: f64 = 16.6;
 
 /// A phase whose magnetic peaks nothing explains, and one peak of something else.
 pub fn measured(phase: Command) -> Project {
+    with_satellites(phase, &[[0.0, 0.0, K]])
+}
+
+fn with_satellites(phase: Command, waves: &[[f64; 3]]) -> Project {
     let mut setup = setup(6000, 1.0);
     setup.phases.clear();
     setup.radiation = Radiation::Neutron;
     let two_theta = setup.data.two_theta.clone();
     let mut extra = vec![FOREIGN];
-    for n in 0..3 * 3 * 5 {
-        let [h, k, l] = [n / 15, n / 5 % 3, n % 5 - 2].map(f64::from);
-        let q = (h / CELL[0]).powi(2) + (k / CELL[1]).powi(2) + ((l + K) / CELL[2]).powi(2);
+    for n in 0..waves.len() * 3 * 3 * 5 {
+        let wave = waves[n / 45];
+        let hkl = [n / 15 % 3, n / 5 % 3, n % 5].map(|n| n as f64);
+        let whole = [hkl[0], hkl[1], hkl[2] - 2.0];
+        let q: f64 = (0..3)
+            .map(|i| ((whole[i] + wave[i]) / CELL[i]).powi(2))
+            .sum();
         let place = 2.0 * (0.5 * q.sqrt()).asin().to_degrees();
         if (5.0..24.0).contains(&place) {
             extra.push(place);
@@ -166,14 +174,18 @@ _atom_site_U_iso_or_equiv
 Mn1 Mn 0 0 0 0.005
 ";
 
+fn atoms(folder: &Path) -> Command {
+    std::fs::write(folder.join("a.cif"), CIF).unwrap();
+    Command::AddPhase {
+        name: "magnet".into(),
+        path: folder.join("a.cif"),
+    }
+}
+
 #[test]
 fn a_phase_with_atoms_goes_on_to_its_moments() {
     let folder = folder("waves-atoms");
-    std::fs::write(folder.join("a.cif"), CIF).unwrap();
-    let atoms = Command::AddPhase {
-        name: "magnet".into(),
-        path: folder.join("a.cif"),
-    };
+    let atoms = atoms(&folder);
     let path = folder.join("p.json");
     save(&measured(atoms), &path);
     let mut screen = Screen::opened("waves-atoms", &path, SIZES[0]);
@@ -189,4 +201,48 @@ fn a_phase_with_atoms_goes_on_to_its_moments() {
     assert_eq!(field.as_deref(), Some(typed.as_str()));
     assert!(screen.sees("Moments by atom"));
     screen.picture("k-moments");
+}
+
+#[test]
+fn two_vectors_go_on_to_the_moments_together() {
+    let folder = folder("waves-two");
+    let path = folder.join("p.json");
+    let project = with_satellites(atoms(&folder), &[[0.0, 0.0, K], [0.5, 0.0, 0.0]]);
+    save(&project, &path);
+    let mut screen = Screen::opened("waves-two", &path, SIZES[0]);
+    screen.tool("Propagation vector");
+    screen.click("Look for the vector");
+    screen.until("vectors", |s| s.session().view().vectors().is_some());
+    screen.settle();
+    let found = screen.session().view().vectors().unwrap().solutions[0].clone();
+    let waves: Vec<[f64; 3]> = found.waves.iter().map(|own| own.k).collect();
+    assert_eq!(waves.len(), 2, "{waves:?}");
+    screen.take("Moments with these vectors");
+    screen.settle();
+    screen.picture("k-two-moments");
+    let before = screen.session().view().snapshot.revision;
+    screen.take("Use this representation magnet");
+    screen.until("the first moment", |s| {
+        s.session().view().snapshot.revision > before
+    });
+    screen.settle();
+    let view = screen.session().view().clone();
+    let phase = &view.snapshot.experiment.patterns[0].setup.phases[0];
+    let magnetic = phase.magnetic.as_ref().unwrap();
+    let shown = |k: [f64; 3]| k.map(hrpd_gui::cells::number);
+    let given: Vec<_> = magnetic.waves.iter().copied().map(shown).collect();
+    assert_eq!(given, waves.into_iter().map(shown).collect::<Vec<_>>());
+    screen.picture("k-two-used");
+    let before = view.snapshot.revision;
+    screen.take("Use this representation magnet");
+    screen.until("the second moment", |s| {
+        s.session().view().snapshot.revision > before
+    });
+    let view = screen.session().view().clone();
+    let phase = &view.snapshot.experiment.patterns[0].setup.phases[0];
+    let Moments::Modes(sites) = &phase.magnetic.as_ref().unwrap().moments else {
+        panic!("moments by atom");
+    };
+    let used: Vec<usize> = sites[0].modes.iter().map(|mode| mode.wave).collect();
+    assert!(used.contains(&0) && used.contains(&1), "{used:?}");
 }

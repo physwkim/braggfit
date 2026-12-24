@@ -5,9 +5,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Crenel, DisplacementWave, FourierMoment, Harmonic, Line, Magnetic, MagneticAtom,
+    Control, Crenel, DisplacementWave, FourierMoment, Harmonic, Line, Magnetic, MagneticAtom,
     MagneticFormFactor, Modulated, ModulatedAtom, ModulatedMoment, Moments, Period, Phase,
-    RadialTerm, Radiation, Sampling, Setup, Weighting, calculate, initial_parameters,
+    RadialTerm, Radiation, Sampling, Setup, State, Weighting, calculate, initial_parameters,
+    lebail, observed_intensities,
 };
 use hrpd_io::Pattern;
 
@@ -298,6 +299,71 @@ fn waves_of_no_size_leave_the_average_structure() {
             );
         }
     }
+}
+
+/// The screw axis with half a period leaves (0 0 l m) with l + m even alone.
+#[test]
+fn a_phase_without_atoms_gives_the_intensities_of_its_satellites() {
+    let mut phase = zincite();
+    let wave = harmonic([0.0, 0.0, 0.05], [0.0, 0.0, 0.03]);
+    phase.modulated = Some(along_c(
+        &HEXAGONAL,
+        vec![ModulatedAtom {
+            position: vec![wave],
+            ..atom("Zn1")
+        }],
+    ));
+    let mut setup = setup(phase, &Radiation::Neutron);
+    let mut params = initial_parameters(&setup).unwrap();
+    for (name, value) in [("W", 0.02), ("X", 0.0), ("Y", 0.0)] {
+        params.get_mut(&format!("pattern/{name}")).unwrap().value = value;
+    }
+    let mut data = Pattern::clone(&setup.data);
+    data.intensity = calculate(&setup, &params).unwrap().calculated;
+    data.sigma = Some(vec![1.0e-3; data.two_theta.len()]);
+    setup.data = Arc::new(data);
+    setup.weighting = None;
+    let known = observed_intensities(&setup, &params, &[])
+        .unwrap()
+        .remove(0);
+
+    let phase = &mut setup.phases[0];
+    phase.lebail = true;
+    phase.modulated = Some(
+        serde_json::from_str(
+            r#"{"operations": ["-y,x-y,z,x4", "-x,-y,z+1/2,x4+1/2", "-y,-x,z,x4"],
+                "wave": [0, 0, 0.29], "period": {"incommensurate": {"order": 2}}}"#,
+        )
+        .unwrap(),
+    );
+    let names = initial_parameters(&setup).unwrap();
+    params.retain(|name, _| names.contains_key(name));
+    params.get_mut("pattern/W").unwrap().state = State::Free {
+        min: None,
+        max: None,
+    };
+    let outcome = lebail(&setup, &params, &Control::default()).unwrap();
+    let found = &outcome.patterns[0].extracted;
+
+    let on_axis = found.iter().filter(|r| r.hkl[0] == 0.0 && r.hkl[1] == 0.0);
+    let mut on_axis: Vec<_> = on_axis.map(|r| (100.0 * r.hkl[2].abs()).round()).collect();
+    on_axis.sort_by(f64::total_cmp);
+    // 2k, 1 ± k, 2, 2 ± 2k and 3 − k, as far as the data go.
+    assert_eq!(on_axis, [58.0, 71.0, 129.0, 142.0, 200.0, 258.0, 271.0]);
+
+    let mut second = 0;
+    for r in found {
+        let alone = |other: &&hrpd_engine::Extracted| (other.position - r.position).abs() < 0.8;
+        if found.iter().filter(alone).count() > 1 {
+            continue;
+        }
+        let same = |other: &&hrpd_engine::Reflection| (other.position - r.position).abs() < 1.0e-6;
+        let truth = known.reflections.iter().find(same).unwrap().calculated;
+        assert!((r.area - truth).abs() < 1.0e-5 * truth, "{r:?} {truth}");
+        let turns = (r.hkl[2].abs() * 100.0).round() as i32 % 100;
+        second += usize::from([58, 42].contains(&turns));
+    }
+    assert!(second > 5, "{second}");
 }
 
 /// `real` + i `imaginary` = (`cosine` + i `sine`)·exp(−2πi k·x).

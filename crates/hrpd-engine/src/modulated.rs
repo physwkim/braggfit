@@ -37,6 +37,7 @@ pub struct Modulated {
     /// In reciprocal lattice units.
     pub wave: [f64; 3],
     pub period: Period,
+    #[serde(default)]
     pub atoms: Vec<ModulatedAtom>,
 }
 

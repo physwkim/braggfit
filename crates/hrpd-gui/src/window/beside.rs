@@ -151,7 +151,7 @@ impl App {
             self.look_into(Side::All);
         } else {
             self.drawer = Drawer::History;
-            self.drawer_open = true;
+            self.set_drawer(true);
         }
     }
 

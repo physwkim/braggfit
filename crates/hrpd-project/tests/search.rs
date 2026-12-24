@@ -640,6 +640,22 @@ fn a_list_of_a_powder_is_refused_with_what_to_do() {
 }
 
 #[test]
+fn a_refinement_of_nothing_but_zeros_is_refused() {
+    let mut experiment = (*project(1).snapshot().experiment).clone();
+    let blank = &mut experiment.patterns[0];
+    std::sync::Arc::make_mut(&mut blank.setup.data)
+        .intensity
+        .fill(0.0);
+    let project = Project::new(experiment).unwrap();
+    let method = Method::Rietveld;
+    let error = project.execute(Command::Refine { method }).unwrap_err();
+    assert!(error.to_string().contains("load its data file first"));
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("zeros.json");
+    project.execute(Command::Save { path }).unwrap();
+    (project.execute(Command::Calculate { revision: None })).unwrap();
+}
+
+#[test]
 fn without_data_a_list_is_searched_and_the_rest_is_refused() {
     let bare = Project::without_data((*project(1).snapshot().experiment).clone()).unwrap();
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("search-bare.hkl");

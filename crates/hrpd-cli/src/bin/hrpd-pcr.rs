@@ -24,13 +24,18 @@ enum Command {
     },
     /// Write a project of hrpd: project.toml, data.xye and a CIF per phase. The files a control
     /// file needs (.irf, .bac, .shp, .hkl) are looked for beside it. A crystal file (.cfl) that
-    /// asks GLOpSAnn for a search becomes a project for `hrpd search`.
+    /// asks GLOpSAnn for a search becomes a project for `hrpd search`, one with the patterns of a
+    /// Pawley refinement a project for `hrpd lebail`.
     Convert {
         pcr: PathBuf,
-        /// The data file, in the format the control file names; without it the observed
-        /// intensities are zero. Of several patterns, one for each in their order.
+        /// The data file, in the format the control file names; without it, the one beside the
+        /// control file with the name that is given there, or with the name of the control file.
+        /// Of several patterns, one for each in their order.
         #[arg(long)]
         data: Vec<PathBuf>,
+        /// Look for no data: without a file the observed intensities are zero.
+        #[arg(long)]
+        no_data: bool,
         /// Directory for the project, made if it is not there.
         #[arg(long)]
         out: PathBuf,
@@ -69,6 +74,7 @@ fn main() -> ExitCode {
         Command::Convert {
             pcr,
             data,
+            no_data,
             out,
             pattern,
             radius,
@@ -84,6 +90,7 @@ fn main() -> ExitCode {
             };
             let beside = Beside {
                 data: &data,
+                seek: !no_data,
                 magnetic_form_factors: magnetic_form_factors.as_deref(),
                 table_with: "--magnetic-form-factors",
                 place: Place::Before,

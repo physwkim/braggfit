@@ -64,7 +64,8 @@ mod valence;
 pub use absorption::{Capillary, LineAbsorption};
 pub use anomalous::{Anomalous, anomalous_factors, atomic_mass};
 pub use background::{
-    Background, BackgroundSpec, Curve, Debye, Interpolation, Measured, Points, fourier_filter,
+    Background, BackgroundSpec, Curve, Debye, Hump, Humps, Interpolation, Measured, Points, Sides,
+    fourier_filter,
 };
 pub use bragg::{
     Observed, PhaseFit, Reflection, density, effective_reflections, observed_intensities,
@@ -109,7 +110,7 @@ pub use magnetic::{
 };
 pub use model::{
     Control, DEFAULT_U_ISO, Fitted, Fraction, Line, Outcome, Param, Params, Phase, Radiation,
-    Sampling, Setup, Site, State, Status, Step, Texture, Value, Weighting,
+    Sampling, Setup, Site, State, Status, Step, Texture, Value, Watched, Weighting,
 };
 pub use modulated::{
     Crenel, DisplacementWave, Harmonic, Modulated, ModulatedAtom, ModulatedMoment, Period,
@@ -134,7 +135,9 @@ pub use restraints::polyhedra::{
 };
 pub use restraints::{Covariance, Estimate, Image, Quantity, Restrained, Restraint, Soft};
 pub use rigid::{Body, Internal, Link, Placed, Tls};
-pub use shapes::{Asymmetry, Numerical, PeakShape, Split, Symmetric, Triple};
+pub use shapes::{
+    Asymmetry, Folded, HalfWidths, Numerical, PeakShape, Split, Symmetric, Triple, VoigtWidths,
+};
 pub use shell::{Cloud, Shell};
 pub use single::{MagneticLines, Single};
 pub use size::{ExtraSize, HklRule, HklShift, HklShifts, SatelliteSize, Size, SizeShape};

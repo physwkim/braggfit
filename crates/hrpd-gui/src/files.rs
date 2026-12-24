@@ -60,6 +60,8 @@ pub fn project_file(opened: Option<&Path>) -> Option<PathBuf> {
 
 /// The names of project files, the usual one first.
 pub const PROJECT: &[&str] = &["h5", "json"];
+/// What “Open…” takes.
+pub const OPENED: &[&str] = &["h5", "json", "toml", "pcr", "cfl"];
 
 fn extension(path: &Path) -> String {
     let own = path.extension().unwrap_or_default();

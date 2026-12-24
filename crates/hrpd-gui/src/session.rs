@@ -152,6 +152,7 @@ pub enum Action {
         pattern: String,
     },
     Export(Export, PathBuf),
+    Combine(Combination, PathBuf),
     /// Writes that of a sequence that has ended.
     Table {
         job: u64,
@@ -164,6 +165,8 @@ pub enum Action {
 pub struct Pcr {
     pub path: PathBuf,
     pub data: Option<PathBuf>,
+    /// Without `data`, whether they are looked for beside the file.
+    pub seek: bool,
     pub magnetic_form_factors: Option<PathBuf>,
     pub geometry: Option<control::Geometry>,
     pub temperature: Option<f64>,
@@ -222,8 +225,6 @@ pub enum Export {
     CrystalList(String),
     /// Widths of an instrument, .irf or .json by the name of the file.
     Resolution(Arc<Resolution>),
-    /// New data of others, which are not of the project.
-    Combined(Combination),
     /// The structure in 3D as the window showed it, a PNG.
     Picture(Vec<u8>),
     /// For a program that draws structures, by the name of the file.
@@ -342,6 +343,33 @@ pub enum Source {
     },
 }
 
+/// How far the running fit of the present model is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct At {
+    pub job: u64,
+    /// The one of a sequence, from 1.
+    pub file: Option<usize>,
+    pub iteration: usize,
+}
+
+impl At {
+    fn new(job: u64, reached: &Reached) -> Self {
+        Self {
+            job,
+            file: reached.file,
+            iteration: reached.step.iteration,
+        }
+    }
+
+    pub fn text(&self) -> String {
+        let iteration = self.iteration;
+        match self.file {
+            Some(file) => format!("File {file} of the series, step {iteration} of the running fit"),
+            None => format!("Step {iteration} of the running fit"),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Wanted {
     pub source: Source,
@@ -350,8 +378,7 @@ pub struct Wanted {
     pub revision: u64,
     /// The last refinement, once it ended.
     pub ended: Option<u64>,
-    /// The running refinement of the present model and its iteration.
-    pub step: Option<(u64, usize)>,
+    pub step: Option<At>,
 }
 
 impl Wanted {
@@ -381,8 +408,6 @@ pub struct Shown {
     pub marks: Vec<(String, Result<Rows, String>)>,
     /// The last refinement; `None` before the first.
     pub judged: Option<Result<Arc<Judged>, String>>,
-    /// The running fit takes intensities from the data, so that its curves are not known.
-    pub waits: bool,
     /// Nothing can be calculated from the structure before the length of an atom is given.
     pub lacks_length: bool,
 }
@@ -431,7 +456,7 @@ struct Shared {
     answers: Mutex<Vec<Answer>>,
     wanted: Mutex<Option<Wanted>>,
     /// Where the refinement of `Wanted::step` is.
-    reached: Mutex<Option<Reached>>,
+    reached: Mutex<Option<(At, Reached)>>,
     /// `wanted` changed, or there is nothing more to calculate (`None`).
     asked: Condvar,
     /// What still waits for the worker is dropped.
@@ -473,18 +498,23 @@ impl Shared {
     }
 
     /// The one place where the values of a running fit come in.
-    fn reach(&self, view: &View) -> Option<(u64, usize)> {
+    fn reach(&self, view: &View) -> Option<At> {
+        let mut last = locked(&self.reached);
         let job = view.handle.as_ref().filter(|job| job.running());
         let reached = job.and_then(|job| {
             job.watch();
             // Before the first step it is the model itself.
-            let reached = job.reached().filter(|own| own.step.iteration > 0)?;
+            let reached = job.reached().filter(|own| own.step.iteration > 0);
+            let reached = match reached {
+                Some(reached) => (At::new(job.id(), &reached), reached),
+                // A sequence that goes on to the next file.
+                None => last.take().filter(|(at, _)| at.job == job.id())?,
+            };
             // A change meanwhile has made another model of it.
-            (reached.values.revision == view.snapshot.revision).then_some((job.id(), reached))
+            (reached.1.values.revision == view.snapshot.revision).then_some(reached)
         });
-        let step = (reached.as_ref()).map(|(job, reached)| (*job, reached.step.iteration));
-        *locked(&self.reached) = reached.map(|(_, reached)| reached);
-        step
+        *last = reached;
+        last.as_ref().map(|(at, _)| *at)
     }
 
     fn answer(&self, answer: Answer) {
@@ -854,7 +884,7 @@ fn calculate(project: &Project, shared: &Shared) {
                     return;
                 };
                 let early = match wanted.step {
-                    Some((job, _)) if done.map(Wanted::at_rest) == Some(wanted.at_rest()) => {
+                    Some(At { job, .. }) if done.map(Wanted::at_rest) == Some(wanted.at_rest()) => {
                         pace.early(job)
                     }
                     _ => Duration::ZERO,
@@ -882,7 +912,6 @@ fn calculate(project: &Project, shared: &Shared) {
                     marks: Vec::new(),
                     judged: None,
                     lacks_length: false,
-                    waits: false,
                     snapshot: project.snapshot(),
                     values: project.snapshot(),
                 }))
@@ -890,8 +919,8 @@ fn calculate(project: &Project, shared: &Shared) {
         };
         let reached = locked(&shared.reached).clone();
         let shown = match reached.filter(|_| wanted.step.is_some()) {
-            Some(reached) => {
-                let drawn = guarded(|| Ok(at_step(&base, wanted, &reached)));
+            Some((at, reached)) => {
+                let drawn = guarded(|| Ok(at_step(&base, wanted, at, &reached)));
                 // A step that cannot be drawn leaves what was there.
                 drawn.map_or_else(|_: String| Arc::clone(&base), Arc::new)
             }
@@ -906,17 +935,19 @@ fn calculate(project: &Project, shared: &Shared) {
 }
 
 /// `base` with the values that a running fit has reached.
-fn at_step(base: &Shown, wanted: Wanted, reached: &Reached) -> Shown {
-    let (curves, waits) = match view::curves_at(reached) {
-        Ok(Some(curves)) => (Ok(curves), false),
-        Ok(None) => (base.curves.clone(), true),
-        Err(reason) => (Err(reason), false),
+fn at_step(base: &Shown, wanted: Wanted, at: At, reached: &Reached) -> Shown {
+    // A file of a sequence has data of its own.
+    let snapshot = match reached.file {
+        Some(_) => &reached.values,
+        None => &base.snapshot,
     };
-    let step = wanted.step.map(|(job, _)| (job, reached.step.iteration));
     Shown {
-        wanted: Wanted { step, ..wanted },
-        curves,
-        waits,
+        wanted: Wanted {
+            step: Some(at),
+            ..wanted
+        },
+        snapshot: Arc::clone(snapshot),
+        curves: view::curves_at(reached),
         marks: marks(&reached.values, &reached.values.params),
         values: Arc::clone(&reached.values),
         ..base.clone()
@@ -946,7 +977,6 @@ fn draw(project: &Project, wanted: Wanted) -> Shown {
         overlay,
         judged: Some(Ok(Arc::new(found.judged))),
         lacks_length: false,
-        waits: false,
     };
     if wanted.source == Source::Fit
         && let Some(Ok(found)) = found
@@ -963,7 +993,6 @@ fn draw(project: &Project, wanted: Wanted) -> Shown {
                 marks: Vec::new(),
                 judged: None,
                 lacks_length: false,
-                waits: false,
                 snapshot: project.snapshot(),
                 values: project.snapshot(),
             },
@@ -979,7 +1008,6 @@ fn draw(project: &Project, wanted: Wanted) -> Shown {
         curves: view::curves(project, &snapshot),
         overlay,
         lacks_length: lacks_length(&snapshot.experiment),
-        waits: false,
         marks: marks(&snapshot, &snapshot.params),
         judged: found.map(|found| found.map(|found| Arc::new(found.judged))),
         values: Arc::clone(&snapshot),
@@ -1266,6 +1294,15 @@ impl Worker {
                 std::fs::write(&path, file).map_err(|e| format!("{}: {e}", path.display()))?;
                 return Ok(said(words));
             }
+            Action::Combine(asked, path) => {
+                let made = asked.run()?;
+                made.write(&path)?;
+                let mut words = format!("wrote {}: {}", path.display(), made.title);
+                for note in &made.notes {
+                    words += &format!("; {note}");
+                }
+                return Ok(said(words));
+            }
             Action::Serve(port) => {
                 self.serve(port, hrpd_mcp::new_token().map_err(|e| e.to_string())?)?
             }
@@ -1367,6 +1404,7 @@ impl Worker {
             &asked.path,
             Beside {
                 data: asked.data.as_slice(),
+                seek: asked.seek,
                 magnetic_form_factors: asked.magnetic_form_factors.as_deref(),
                 table_with: "“Choose table…”",
                 place: control::Place::Behind,
@@ -1409,14 +1447,6 @@ impl Worker {
             Export::CrystalList(text) => return Ok(text.clone().into_bytes()),
             Export::Picture(file) => return Ok(file.clone()),
             Export::Resolution(found) => return Ok(found.file(path)?.into_bytes()),
-            Export::Combined(asked) => {
-                let made = asked.run()?;
-                *words = format!("{words}: {}", made.title);
-                for note in &made.notes {
-                    *words += &format!("; {note}");
-                }
-                return Ok(made.text().into_bytes());
-            }
             Export::Density => {
                 let drawn = locked(&self.shared.place).density.clone();
                 return drawn.ok_or(NO_MAP)?.file(path);

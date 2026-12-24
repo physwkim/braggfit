@@ -9,12 +9,15 @@ use crate::EngineError;
 use crate::model::{Params, State};
 
 /// A formula of other parameters with + - * / and parentheses, their names in braces:
-/// `1 - {A/Fe/occ}`. Text without braces is the name of one parameter.
+/// `1 - {A/Fe/occ}`. Text without braces is the name of one parameter. After braces can follow
+/// limits that a refinement keeps the tied parameter within: `from 0 to 1`, `from 0` or `to 1`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(into = "String", try_from = "String")]
 pub struct Formula {
+    /// Without the limits.
     text: String,
     root: Node,
+    limits: [Option<f64>; 2],
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -27,13 +30,19 @@ enum Node {
 
 impl fmt::Display for Formula {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str(&self.text)
+        f.write_str(&self.text)?;
+        for (word, limit) in ["from", "to"].iter().zip(self.limits) {
+            if let Some(limit) = limit {
+                write!(f, " {word} {limit}")?;
+            }
+        }
+        Ok(())
     }
 }
 
 impl From<Formula> for String {
     fn from(formula: Formula) -> Self {
-        formula.text
+        formula.to_string()
     }
 }
 
@@ -47,28 +56,67 @@ impl TryFrom<String> for Formula {
 
 impl Formula {
     pub fn parse(text: &str) -> Result<Self, EngineError> {
-        let root = if text.contains(['{', '}']) {
-            let mut parser = Parser { text, rest: text };
-            let root = parser.sum()?;
-            if !parser.rest.trim_start().is_empty() {
-                return Err(parser.error());
+        if !text.contains(['{', '}']) {
+            return Ok(Self {
+                text: text.trim().to_owned(),
+                root: Node::Name(text.trim().to_owned()),
+                limits: [None; 2],
+            });
+        }
+        let mut parser = Parser { text, rest: text };
+        let root = parser.sum()?;
+        let own = &text[..text.len() - parser.rest.len()];
+        let mut limits = [None; 2];
+        for (word, limit) in ["from ", "to "].into_iter().zip(&mut limits) {
+            if let Some(rest) = parser.rest.trim_start().strip_prefix(word) {
+                let rest = rest.trim_start();
+                let (number, after) = rest.split_at(rest.find(' ').unwrap_or(rest.len()));
+                *limit = Some(number.parse().map_err(|_| parser.error())?);
+                parser.rest = after;
             }
-            root
-        } else {
-            Node::Name(text.trim().to_owned())
-        };
-        Ok(Self {
-            text: text.trim().to_owned(),
+        }
+        if !parser.rest.trim_start().is_empty() {
+            return Err(parser.error());
+        }
+        Self {
+            text: own.trim().to_owned(),
             root,
-        })
+            limits: [None; 2],
+        }
+        .within(limits)
     }
 
-    /// `factor × self + offset`
-    pub fn linear(self, factor: f64, offset: f64) -> Result<Self, EngineError> {
-        let mut text = self.text;
-        if factor == 1.0 && offset == 0.0 {
-            return Self::parse(&text);
+    /// The same between other limits.
+    pub fn within(mut self, limits: [Option<f64>; 2]) -> Result<Self, EngineError> {
+        let [low, high] = [
+            limits[0].unwrap_or(f64::NEG_INFINITY),
+            limits[1].unwrap_or(f64::INFINITY),
+        ];
+        if !(low < high && limits.iter().flatten().all(|limit| limit.is_finite())) {
+            return Err(EngineError::Unsupported(format!(
+                "{}: the lower limit has to be below the upper one",
+                self.text
+            )));
         }
+        // A name alone could go on with the words of the limits.
+        if let (Node::Name(name), [_, Some(_)] | [Some(_), _]) = (&self.root, limits) {
+            self.text = format!("{{{name}}}");
+        }
+        self.limits = limits;
+        Ok(self)
+    }
+
+    #[must_use]
+    pub fn limits(&self) -> [Option<f64>; 2] {
+        self.limits
+    }
+
+    /// `factor × self + offset`, between the same limits.
+    pub fn linear(self, factor: f64, offset: f64) -> Result<Self, EngineError> {
+        if factor == 1.0 && offset == 0.0 {
+            return Ok(self);
+        }
+        let mut text = self.text;
         if let Node::Name(name) = self.root {
             text = format!("{{{name}}}");
         }
@@ -78,7 +126,7 @@ impl Formula {
         if offset != 0.0 {
             text = format!("{text} + {offset}");
         }
-        Self::parse(&text)
+        Self::parse(&text)?.within(self.limits)
     }
 
     pub(crate) fn names(&self) -> Vec<&str> {
@@ -108,7 +156,8 @@ impl Parser<'_> {
     fn error(&self) -> EngineError {
         let at = self.text.len() - self.rest.trim_start().len();
         EngineError::Unsupported(format!(
-            "cannot read {:?} from {:?} on: use numbers, {{names}}, + - * / and parentheses",
+            "cannot read {:?} from {:?} on: use numbers, {{names}}, + - * / and parentheses, then \
+             limits as in from 0 to 1",
             self.text,
             &self.text[at..]
         ))
@@ -369,11 +418,30 @@ mod tests {
             "2 * ({p/b}",
             "{p/b} +",
             "x*{p/b}",
+            "{p/b} from",
+            "{p/b} from 1 to 0",
+            "{p/b} to 1 from 0",
+            "{p/b} from inf",
+            "{p/b} from 0 to 1 2",
         ] {
             assert!(Formula::parse(text).is_err(), "{text}");
         }
         let linear = Formula::parse("p/b").unwrap().linear(2.0, -1.0).unwrap();
         assert_eq!(linear.to_string(), "2 * ({p/b}) + -1");
+        for (text, limits) in [
+            ("1 - {p/b} from -0.5 to 1", [Some(-0.5), Some(1.0)]),
+            ("{p/b} from 0", [Some(0.0), None]),
+            ("{p/b} to 1", [None, Some(1.0)]),
+            ("p/b from 0 to 1", [None; 2]),
+        ] {
+            let formula = Formula::parse(text).unwrap();
+            assert_eq!(
+                (formula.to_string(), formula.limits()),
+                (text.into(), limits)
+            );
+        }
+        let limited = Formula::parse("p/b").unwrap().within([Some(0.0), None]);
+        assert_eq!(limited.unwrap().to_string(), "{p/b} from 0");
         assert!(
             Formula::parse("p/b")
                 .unwrap()

@@ -25,6 +25,30 @@ const SPLIT: Split = Split {
     wider: [0.002, -0.001, 0.003],
 };
 
+const VOIGT: VoigtWidths = VoigtWidths {
+    u: 0.002,
+    v: -0.001,
+    w: 0.001,
+    x: 0.01,
+    y: 0.02,
+};
+const HALVES: [HalfWidths; 2] = [
+    HalfWidths {
+        u: 0.002,
+        v: -0.001,
+        w: 0.001,
+        eta: 0.2,
+        eta_slope: 0.003,
+    },
+    HalfWidths {
+        u: 0.001,
+        v: 0.0,
+        w: 0.003,
+        eta: 0.7,
+        eta_slope: -0.002,
+    },
+];
+
 const TRIPLE: Triple = Triple {
     eta: [0.3, 0.004],
     satellites: [0.2, 0.35],
@@ -59,6 +83,11 @@ fn every() -> Vec<Analytic> {
     symmetric
         .chain([
             PeakShape::Split(SPLIT),
+            PeakShape::Folded(Folded::Split(SPLIT, VOIGT)),
+            PeakShape::Folded(Folded::ThompsonCoxHastings {
+                left: HALVES[0],
+                right: HALVES[1],
+            }),
             PeakShape::Triple(TRIPLE),
             numerical(),
         ])
@@ -178,6 +207,20 @@ fn every_area_is_one() {
     }
 }
 
+/// Where a rising function between 0 and 1 is `wanted`.
+fn root(wanted: f64, f: impl Fn(f64) -> f64) -> f64 {
+    let (mut low, mut high) = (0.0, 1.0);
+    for _ in 0..100 {
+        let middle = 0.5 * (low + high);
+        if f(middle) < wanted {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    low
+}
+
 /// The definitions without their constants, which are measured: the half width by bisection and
 /// the area by quadrature.
 fn by_definition(shape: &Analytic, position: f64, x: f64) -> f64 {
@@ -206,7 +249,67 @@ fn by_definition(shape: &Analytic, position: f64, x: f64) -> f64 {
         eta * scaled(&power(1.0), lorentzian_bell, h, x)
             + (1.0 - eta) * scaled(&gaussian, gaussian_bell, h, x)
     };
+    let voigt = |g: f64, l: f64| {
+        let terms = [1.0, 2.69269, 2.42843, 4.47163, 0.07842, 1.0];
+        let sum: f64 = (0..6)
+            .zip(terms)
+            .map(|(i, c)| c * g.powi(5 - i) * l.powi(i))
+            .sum();
+        sum.powf(0.2)
+    };
+    let share = |r: f64| 1.36603 * r - 0.47719 * r * r + 0.11116 * r.powi(3);
+    // Of the FWHM and the share of the height on the two sides.
+    let split = |sides: [(f64, f64); 2]| {
+        let side = |x: f64| {
+            let (h, eta) = sides[usize::from(x >= 0.0)];
+            eta * power(1.0)(x * lorentzian_bell.0 / h)
+                + (1.0 - eta) * gaussian(x * gaussian_bell.0 / h)
+        };
+        side(x) / integral(sides[0].0, side)
+    };
+    // The areas under a height and a FWHM of 1.
+    let [area_g, area_l] = [gaussian_bell, lorentzian_bell].map(|(width, area)| area / width);
+    let apart = |(h, eta): (f64, f64)| {
+        let area = eta * area_l / (eta * area_l + (1.0 - eta) * area_g);
+        let l = h * root(area, share);
+        (h * root(h, |g| voigt(h * g, l)), l)
+    };
+    let together = |(g, l): (f64, f64)| {
+        let h = voigt(g, l);
+        let area = share(l / h);
+        let parts = [area / area_l, (1.0 - area) / area_g];
+        (h, parts[0] / (parts[0] + parts[1]))
+    };
+    let caglioti = |[u, v, w]: [f64; 3]| {
+        let t = (0.5 * position).to_radians().tan();
+        u * t * t + v * t + w
+    };
     match &shape.shape {
+        PeakShape::Folded(Folded::Split(s, i)) => {
+            let own = |(h, eta)| {
+                let (g, l) = apart((h, eta));
+                let more = EIGHT_LN_2 * caglioti([i.u, i.v, i.w]);
+                let theta = (0.5 * position).to_radians();
+                together((
+                    (g * g + more).sqrt(),
+                    l + i.x / theta.cos() + i.y * theta.tan(),
+                ))
+            };
+            split([
+                own((single(v), s.eta[0] + s.eta[1] * position)),
+                own((
+                    single(v + caglioti(s.wider)),
+                    s.eta_right[0] + s.eta_right[1] * position,
+                )),
+            ])
+        }
+        PeakShape::Folded(Folded::ThompsonCoxHastings { left, right }) => {
+            split([left, right].map(|i| {
+                let h = (EIGHT_LN_2 * caglioti([i.u, i.v, i.w])).sqrt();
+                let (g, more) = apart((h, i.eta + i.eta_slope * position));
+                together(((g * g + EIGHT_LN_2 * v).sqrt(), l + more))
+            }))
+        }
         PeakShape::Numerical(_) => {
             let share = ((position - ANGLES[0]) / (ANGLES[1] - ANGLES[0])).clamp(0.0, 1.0);
             let [first, second] = [0, 1].map(|i| {
@@ -216,18 +319,11 @@ fn by_definition(shape: &Analytic, position: f64, x: f64) -> f64 {
             (1.0 - share) * first + share * second
         }
         PeakShape::Split(s) => {
-            let t = (0.5 * position).to_radians().tan();
-            let more = s.wider[0] * t * t + s.wider[1] * t + s.wider[2];
-            let side = |right: bool, x: f64| {
-                let (h, eta) = if right {
-                    (single(v + more), s.eta_right[0] + s.eta_right[1] * position)
-                } else {
-                    (single(v), s.eta[0] + s.eta[1] * position)
-                };
-                eta * power(1.0)(x * lorentzian_bell.0 / h)
-                    + (1.0 - eta) * gaussian(x * gaussian_bell.0 / h)
-            };
-            side(x >= 0.0, x) / integral(single(v), |x| side(x >= 0.0, x))
+            let right = s.eta_right[0] + s.eta_right[1] * position;
+            split([
+                (single(v), s.eta[0] + s.eta[1] * position),
+                (single(v + caglioti(s.wider)), right),
+            ])
         }
         PeakShape::Triple(t) => {
             // S/(d cos θ) with S = λ Δλ/λ, in radians.
@@ -262,15 +358,8 @@ fn by_definition(shape: &Analytic, position: f64, x: f64) -> f64 {
                 }
                 Symmetric::ThompsonCoxHastings => {
                     let g = (EIGHT_LN_2 * v).sqrt();
-                    let terms = [1.0, 2.69269, 2.42843, 4.47163, 0.07842, 1.0];
-                    let sum: f64 = (0..6)
-                        .zip(terms)
-                        .map(|(i, c)| c * g.powi(5 - i) * l.powi(i))
-                        .sum();
-                    let h = sum.powf(0.2);
-                    let r = l / h;
-                    let eta = 1.36603 * r - 0.47719 * r * r + 0.11116 * r.powi(3);
-                    (h, mixed(h, eta, x))
+                    let h = voigt(g, l);
+                    (h, mixed(h, share(l / h), x))
                 }
             };
             let factor = asymmetry.filter(|a| position < a.below).map_or(1.0, |a| {
@@ -282,6 +371,70 @@ fn by_definition(shape: &Analytic, position: f64, x: f64) -> f64 {
             });
             value * factor
         }
+    }
+}
+
+/// A pseudo-Voigt function taken apart and folded is that of the sums, down to pure ones.
+#[test]
+fn a_side_comes_apart_into_what_it_was_made_of() {
+    for parts in [[0.002, 0.0], [0.002, 0.03], [0.002, 0.3], [1.0e-6, 0.3]] {
+        let ([h, eta], _) = put_together(parts).unwrap();
+        let (found, _) = taken_apart(h, eta);
+        let near = |i: usize| (found[i] - parts[i]).abs() < 1.0e-5 * h * [h, 1.0][i];
+        assert!(near(0) && near(1), "{found:?} is not {parts:?}");
+    }
+    let (pure, _) = taken_apart(0.2, 1.0);
+    assert!(
+        pure[0] < 1.0e-12 && (pure[1] - 0.2).abs() < 1.0e-5,
+        "{pure:?}"
+    );
+}
+
+/// The rule against the convolution itself, by quadrature, of a sample and an instrument alike on
+/// both sides.
+#[test]
+fn a_folded_shape_is_near_the_convolution() {
+    let (h, eta) = (0.12, 0.6);
+    let instrument = [0.0015, 0.05];
+    let sample = |x: f64| {
+        eta / (1.0 + 4.0 * (x / h).powi(2)) + (1.0 - eta) * (-4.0 * LN_2 * (x / h).powi(2)).exp()
+    };
+    // A Voigt function is a Gaussian folded with a Lorentzian; a Lorentzian of a sum of widths is
+    // that of one folded with that of the other.
+    let step = 0.002;
+    let nodes = || (-3000..=3000).map(|i| step * f64::from(i));
+    let lorentzian = |x: f64| {
+        let half = 0.5 * instrument[1];
+        half / (PI * (half * half + x * x))
+    };
+    let gaussian =
+        |x: f64| (-0.5 * x * x / instrument[0]).exp() / (2.0 * PI * instrument[0]).sqrt();
+    let voigt: Vec<f64> = nodes()
+        .map(|x| {
+            let near = (-150..=150).map(|j| step * f64::from(j));
+            near.map(|t| gaussian(t) * lorentzian(x - t)).sum::<f64>() * step
+        })
+        .collect();
+    let area = integral(h, sample);
+    let convolution = |x: f64| -> f64 {
+        nodes()
+            .zip(&voigt)
+            .map(|(t, v)| sample(x - t) * v)
+            .sum::<f64>()
+            * step
+            / area
+    };
+    let (parts, _) = taken_apart(h, eta);
+    let ([h, eta], _) = put_together([parts[0] + instrument[0], parts[1] + instrument[1]]).unwrap();
+    let q = [h, eta, h, eta, 0.0];
+    let top = convolution(0.0);
+    for i in 0..60 {
+        let x = 0.01 * f64::from(i);
+        let [found, expected] = [split(x, &q).value, convolution(x)];
+        assert!(
+            (found - expected).abs() < 0.01 * top,
+            "{x}: {found} is not {expected} of {top}"
+        );
     }
 }
 
@@ -709,6 +862,9 @@ fn slopes_are_finite_without_a_lorentzian_part() {
                 .chain(&q.by_lorentzian)
                 .all(|d| d.is_finite())
         );
-        assert!((q.value[0] - (EIGHT_LN_2 * (0.002 + FLOOR)).sqrt()).abs() < 1.0e-12);
+        // The width of an instrument comes on top.
+        if !matches!(shape.shape, PeakShape::Folded(_)) {
+            assert!((q.value[0] - (EIGHT_LN_2 * (0.002 + FLOOR)).sqrt()).abs() < 1.0e-12);
+        }
     }
 }

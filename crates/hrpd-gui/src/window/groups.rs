@@ -4,8 +4,9 @@ use egui::{Button, Checkbox, ComboBox, Sense, Ui};
 use egui_extras::{Column, TableBuilder};
 use hrpd_crystal::input::numbers;
 use hrpd_crystal::{AskSymmetry, Calculate, Calculated, calculate};
-use hrpd_engine::Moments;
+use hrpd_engine::{Moments, Phase};
 
+use hrpd_mcp::groups::placed::{Places, places};
 use hrpd_mcp::groups::{
     AskMagneticGroup, FindGroups, Groups, KINDS, MagneticGroup, MagneticGroupOf, SpaceGroupOf,
     System, find_groups, magnetic_group, standard,
@@ -37,6 +38,8 @@ pub struct Browser {
     point: String,
     space: Answer<Calculated>,
     magnetic: Answer<MagneticGroup>,
+    /// Of the snapshot with this number.
+    places: Option<(u64, Answer<Places>)>,
 }
 
 fn choose<T: Copy + PartialEq>(
@@ -109,6 +112,7 @@ impl Browser {
             }),
             Chosen::Magnetic(own) => {
                 self.magnetic = Answer::default();
+                self.places = None;
                 if let Ok(asked) = self.of(own) {
                     self.magnetic.ask(ctx, move || magnetic_group(&asked));
                 }
@@ -222,7 +226,21 @@ impl Browser {
         };
         let member = desk.view.snapshot.experiment.patterns.get(pattern);
         let phases = member.map_or(&[][..], |member| &member.setup.phases);
+        let snapshot = &desk.view.snapshot;
         for phase in phases {
+            let about = "Where the group can lie in the axes of the phase with its wave vector, \
+                         the operations there and the moments that the atoms may have.";
+            let button = ui.button(format!("Places in {}", phase.name));
+            if button.on_hover_text(about).clicked() {
+                let (snapshot, name) = (snapshot.clone(), phase.name.clone());
+                let mut answer = Answer::default();
+                let revision = snapshot.revision;
+                answer.ask(ui.ctx(), move || {
+                    let phase = hrpd_mcp::magnetic::phase(&snapshot, Some(&name))?;
+                    places(own.bns, &phase, None)
+                });
+                self.places = Some((revision, answer));
+            }
             let Some(before) = &phase.magnetic else {
                 continue;
             };
@@ -238,7 +256,47 @@ impl Browser {
                 desk.change(vec![set(&phase.name, Some(made))]);
             }
         }
+        if self
+            .places
+            .as_ref()
+            .is_some_and(|own| own.0 != snapshot.revision)
+        {
+            self.places = None;
+        }
+        if let Some((_, answer)) = &mut self.places
+            && let Some(found) = answer.ready(ui, desk.colors)
+        {
+            offer(ui, desk, phases, found);
+        }
         (self.magnetic).show(ui, desk.colors, "magnetic group", MagneticGroup::text);
+    }
+}
+
+fn offer(ui: &mut Ui, desk: &Desk<'_>, phases: &[Phase], found: &Places) {
+    let phase = phases.iter().find(|own| own.name == found.phase);
+    let magnetic = phase.and_then(|own| own.magnetic.as_ref());
+    ui.strong(match &found.places[..] {
+        [_] => format!("1 place in {}", found.phase),
+        all => format!("{} places in {}", all.len(), found.phase),
+    });
+    let by_atoms = magnetic.is_some_and(|own| matches!(own.moments, Moments::Atoms(_)));
+    if !by_atoms {
+        let why = "The phase takes a group once it has moments given by atom: add them in \
+                   Structure, Moments.";
+        ui.label(colored(why, desk.colors.muted));
+    }
+    for (index, own) in found.places.iter().enumerate() {
+        ui.label(format!("{}: axes and origin {}", index + 1, own.setting()));
+        for line in own.moments() {
+            ui.label(line);
+        }
+        let Some(made) = &own.structure else { continue };
+        let button = ui.button(format!("Use place {}", index + 1));
+        let about = "Gives the phase these operations and turns its moments, with their sizes, to \
+                     where the group lets them be.";
+        if button.on_hover_text(about).clicked() {
+            desk.change(vec![set(&found.phase, Some(made.clone()))]);
+        }
     }
 }
 

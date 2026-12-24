@@ -307,6 +307,12 @@ fn a_background_gives_back_what_it_was_made_from() {
             two_theta: vec![10.0, 20.0],
             intensity: vec![1.0, 2.0],
         },
+        BackgroundSpec::Peaks(vec![Hump {
+            position: 20.0,
+            area: 50.0,
+            fwhm: Sides::Each([4.0, 6.0]),
+            eta: Sides::Both(0.5),
+        }]),
     ] {
         assert_eq!(spec.build().unwrap().spec(), Some(spec));
     }

@@ -5,16 +5,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use hrpd_engine::{
     Amount, Anomalous, Asymmetry, BasisVector, Body, Capillary, Control, CorrelatedStrain, Crenel,
     DirectedPart, DirectedStrain, DisplacementWave, EnergyAbsorption, EnergyDispersive,
-    EngineError, Experiment, Extinction, ExtinctionModel, FormFactor, Formula, FourierMoment,
-    Harmonic, Image, Internal, Line, LineAbsorption, LineRatio, LineThickness, LineWavelength,
-    LineWidths, Link, Listed, Listing, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor,
-    MagneticLines, MagneticSite, March, Modulated, ModulatedAtom, ModulatedMoment, Moments,
-    Multipole, Numerical, Offset, OrbitalCoefficient, OrbitalRadial, Orbitals, Outcome, Params,
-    PeakShape, Period, Phase, PhaseLineWidths, Pitschke, Plate, PoleDensity, PoleShare, Poles,
-    PulseShape, Quantity, RadialTerm, Radiation, Restraint, Roughness, Sampling, SatelliteSize,
-    Setup, Single, SpecimenShape, SpectrumCurve, Split, State, Status, StrainComponent, StrainLaw,
-    Symmetric, Term, TermSpec, TextureAxis, TimeOfFlight, Tls, Transmission, Triple, Wavelength,
-    Weighting, initial_parameters, lebail, rietveld,
+    EngineError, Experiment, Extinction, ExtinctionModel, Folded, FormFactor, Formula,
+    FourierMoment, HalfWidths, Harmonic, Image, Internal, Line, LineAbsorption, LineRatio,
+    LineThickness, LineWavelength, LineWidths, Link, Listed, Listing, Magnetic, MagneticAtom,
+    MagneticCurve, MagneticFormFactor, MagneticLines, MagneticSite, March, Modulated,
+    ModulatedAtom, ModulatedMoment, Moments, Multipole, Numerical, Offset, OrbitalCoefficient,
+    OrbitalRadial, Orbitals, Outcome, Params, PeakShape, Period, Phase, PhaseLineWidths, Pitschke,
+    Plate, PoleDensity, PoleShare, Poles, PulseShape, Quantity, RadialTerm, Radiation, Restraint,
+    Roughness, Sampling, SatelliteSize, Setup, Single, SpecimenShape, SpectrumCurve, Split, State,
+    Status, StrainComponent, StrainLaw, Symmetric, Term, TermSpec, TextureAxis, TimeOfFlight, Tls,
+    Transmission, Triple, VoigtWidths, Wavelength, Weighting, initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -1208,6 +1208,55 @@ const SHAPES: Case = Case {
     ..RIETVELD
 };
 
+/// The instrument is split under g and a Voigt function under h.
+const FOLDED: Case = Case {
+    prepare: |setup| {
+        let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/LaB6.cif");
+        let mut second = Phase::from_cif("h", &cif).unwrap();
+        let split = Split {
+            eta: [0.5, 0.0],
+            eta_right: [0.5, 0.0],
+            wider: [0.0; 3],
+        };
+        let voigt = VoigtWidths {
+            u: 1.0e-3,
+            v: -1.0e-3,
+            w: 1.0e-3,
+            x: 0.01,
+            y: 0.0,
+        };
+        second.shape = Some(PeakShape::Folded(Folded::Split(split, voigt)));
+        setup.phases.push(second);
+        let half = |w, eta| HalfWidths {
+            u: 1.0e-3,
+            v: -1.0e-3,
+            w,
+            eta,
+            eta_slope: 1.0e-3,
+        };
+        setup.shape = Some(PeakShape::Folded(Folded::ThompsonCoxHastings {
+            left: half(2.0e-3, 0.6),
+            right: half(1.0e-3, 0.2),
+        }));
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("h/scale", 1.0e-3),
+        ("h/a", 4.1569),
+        ("pattern/W", 0.003),
+        ("pattern/Y", 0.03),
+        ("h/eta", 0.2),
+        ("h/eta_right", 0.7),
+        ("h/wider_W", 0.002),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
 /// The tails fall as 1/x^2.6 at low and as 1/x^3.2 at high angles.
 const PEARSON: Case = Case {
     prepare: |setup| {
@@ -2119,6 +2168,7 @@ fn own_widths_pulls_are_standard_normal() {
 #[test]
 fn shapes_recover_the_truth() {
     recovers_the_truth(&SHAPES);
+    recovers_the_truth(&FOLDED);
     recovers_the_truth(&PEARSON);
     recovers_the_truth(&AXIAL_SKEWED);
 }
@@ -3192,6 +3242,64 @@ fn mixed(share: [f64; 2], start: [f64; 2], refined: bool) -> Outcome {
         }
     }
     rietveld(&experiment, &params, &Control::default()).unwrap()
+}
+
+/// Folded with an instrument, a share outside a mixture means nothing: the fit ends at its limit.
+#[test]
+fn a_share_folded_with_an_instrument_stays_within_a_mixture() {
+    let case = Case {
+        cif: "../../examples/LaB6.cif",
+        prepare: |setup| {
+            let split = Split {
+                eta: [0.5, 0.0],
+                eta_right: [0.5, 0.0],
+                wider: [0.0; 3],
+            };
+            setup.shape = Some(PeakShape::Split(split));
+        },
+        truth: &[
+            ("g/scale", 1.0e-3),
+            ("g/a", 4.1569),
+            ("pattern/W", 0.003),
+            ("pattern/eta", 1.0),
+            ("pattern/eta_right", 0.5),
+            ("pattern/background/0", 80.0),
+        ],
+        ..RIETVELD
+    };
+    let (mut experiment, params) = at_the_truth(&case);
+    let data = (case.pattern)(&experiment, &params);
+    let (from, mut start) = with_start(&case, &data, Some(7));
+    experiment = from;
+    start.get_mut("pattern/eta").unwrap().value = 0.7;
+    let setup = &mut experiment.patterns[0].setup;
+    let Some(PeakShape::Split(split)) = setup.shape else {
+        unreachable!()
+    };
+    // The data have none of this Gaussian width, so the share would rise past 1.
+    let voigt = VoigtWidths {
+        u: 0.0,
+        v: 0.0,
+        w: 1.0e-3,
+        x: 0.0,
+        y: 0.0,
+    };
+    setup.shape = Some(PeakShape::Folded(Folded::Split(split, voigt)));
+    let outcome = rietveld(&experiment, &start, &Control::default()).unwrap();
+    let eta = fitted(&outcome, "pattern/eta");
+    assert!(
+        (0.999..=1.0 + 1.0e-9).contains(&eta),
+        "{eta} {:?}",
+        outcome.warnings
+    );
+
+    let mut beyond = start;
+    beyond.get_mut("pattern/eta").unwrap().value = 1.2;
+    let refused = rietveld(&experiment, &beyond, &Control::default()).unwrap_err();
+    assert!(
+        refused.to_string().contains("pattern/eta is above 1"),
+        "{refused}"
+    );
 }
 
 /// Peaks with a tail that the shape does not have: with a share far from 0 to 1, χ² has minima

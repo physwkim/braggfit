@@ -606,23 +606,36 @@ impl Model<'_> {
         Ok(absent)
     }
 
+    /// Those of the extracted reflections that have a place, by their numbers and without esds.
+    pub(crate) fn placed(
+        &self,
+        params: &Params,
+        areas: &[f64],
+        held: impl Fn(usize) -> bool,
+    ) -> Result<Vec<(usize, Extracted)>, EngineError> {
+        let outlines = self.outlines(params)?.into_iter();
+        let whole = outlines.map(|([number, ..], one)| {
+            let whole = Extracted {
+                area: areas[number],
+                held: held(number),
+                ..one
+            };
+            (number, whole)
+        });
+        Ok(whole.collect())
+    }
+
     pub(crate) fn extracted(
         &self,
         params: &Params,
         areas: &Areas,
     ) -> Result<Vec<Extracted>, EngineError> {
-        let outlines = self.outlines(params)?.into_iter();
-        let (numbers, mut found): (Vec<usize>, Vec<Extracted>) = outlines
-            .map(|([number, ..], one)| {
-                let whole = Extracted {
-                    area: areas.values[number],
-                    esd: areas.covariance(number, number).map(f64::sqrt),
-                    held: areas.unknowns[number].is_none(),
-                    ..one
-                };
-                (number, whole)
-            })
-            .unzip();
+        let held = |number: usize| areas.unknowns[number].is_none();
+        let (numbers, mut found): (Vec<usize>, Vec<Extracted>) =
+            (self.placed(params, areas.values, held)?.into_iter()).unzip();
+        for (&number, one) in numbers.iter().zip(&mut found) {
+            one.esd = areas.covariance(number, number).map(f64::sqrt);
+        }
         for i in 0..found.len() {
             let Some(esd) = found[i].esd else { continue };
             let others = (found.iter().enumerate()).filter(|(j, _)| *j != i);

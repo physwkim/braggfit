@@ -2,8 +2,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Background, Control, Debye, Interpolation, Line, Measured, Params, Phase, Points, Radiation,
-    Sampling, Setup, State, Status, calculate, initial_parameters, rietveld,
+    Background, Control, Debye, Hump, Humps, Interpolation, Line, Measured, Params, Phase, Points,
+    Radiation, Sampling, Setup, Sides, State, Status, calculate, initial_parameters, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -101,6 +101,40 @@ fn every_part_of_a_background_is_found_again() {
         let near = 1.0e-4 * param.value.abs().max(1.0e-9);
         println!("{name}: {found} for {}", param.value);
         assert!((found - param.value).abs() <= near);
+    }
+}
+
+#[test]
+fn broad_peaks_are_found_again() {
+    let whole = Hump {
+        position: 14.0,
+        area: 1500.0,
+        fwhm: Sides::Both(5.0),
+        eta: Sides::Both(0.4),
+    };
+    let uneven = Hump {
+        position: 31.0,
+        area: 2500.0,
+        fwhm: Sides::Each([4.0, 8.0]),
+        eta: Sides::Each([0.3, 0.7]),
+    };
+    let mut setup = setup(vec![Arc::new(Humps::new(&[whole, uneven]).unwrap())], None);
+    let mut truth = initial_parameters(&setup).unwrap();
+    truth.get_mut("g/scale").unwrap().value = SCALE;
+    truth.get_mut("pattern/background/0").unwrap().value = 100.0;
+    measure(&mut setup, &truth);
+    let mut start = truth.clone();
+    let own = |name: &str| name.starts_with("pattern/background/") || name == "g/scale";
+    for (name, param) in start.iter_mut().filter(|(name, _)| own(name)) {
+        param.value *= if name.contains("position") { 1.03 } else { 1.2 };
+        param.state = FREE;
+    }
+    let outcome = rietveld(&setup, &start, &Control::default()).unwrap();
+    assert_eq!(outcome.status, Status::Converged);
+    for (name, param) in truth.iter().filter(|(name, _)| own(name)) {
+        let found = outcome.params[name].value;
+        println!("{name}: {found} for {}", param.value);
+        assert!((found / param.value - 1.0).abs() < 1.0e-4);
     }
 }
 

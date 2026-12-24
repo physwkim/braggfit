@@ -316,6 +316,7 @@ fn the_tools_are_those_of_the_design() {
             "bond_valences",
             "calculator",
             "cancel",
+            "change_axes",
             "combine_patterns",
             "compare",
             "compare_cells",
@@ -341,6 +342,7 @@ fn the_tools_are_those_of_the_design() {
             "new_project",
             "open_project",
             "other_lines",
+            "place_magnetic_group",
             "plot",
             "plot_series",
             "point_at",
@@ -2456,6 +2458,7 @@ fn every_tool_answers_for_a_pattern_without_a_phase() {
     for (tool, arguments) in [
         ("export", json!({ "kind": "cif", "path": "bare.cif" })),
         ("representations", json!({ "k": [0, 0, 0], "atom": "A" })),
+        ("place_magnetic_group", json!({ "group": "Pn'ma'" })),
         ("search", json!({ "base_revision": base })),
         (
             "set_model",
@@ -4542,6 +4545,12 @@ fn frames_of_an_area_detector_are_loaded_started_and_refined_in_turn() {
     let written = hrpd_io::Pattern::read(Path::new(mean["path"].as_str().unwrap())).unwrap();
     assert_eq!(mean["points"], written.two_theta.len());
     assert_eq!(mean["has_uncertainties"], written.sigma.is_some());
+    let asked = json!({ "files": ["frames.h5"], "how": "mean", "path": "mean.h5" });
+    let kept = client.call("combine_patterns", asked).unwrap();
+    let kept = Path::new(kept["path"].as_str().unwrap());
+    let kept = hrpd_io::Loaded::read(kept, None).unwrap().azint.unwrap();
+    assert!(kept.wavelength.is_some());
+    assert_eq!(kept.values[0].0.name, "sample/temperature");
     let told = combine("difference", json!([])).unwrap_err();
     assert!(told.contains("of two patterns, not of 3"), "{told}");
     let told = combine("sum", json!([1, 2])).unwrap_err();
@@ -5411,6 +5420,10 @@ fn every_command_has_a_tool() {
     });
     asked("add_cell", "add_cell", add);
     shared.execute(Command::Undo).unwrap();
+    let base = shared.snapshot().revision;
+    let turn = json!({ "base_revision": base, "phase": "g", "axes": "0 1 0; 0 0 1; 1 0 0" });
+    asked("change_axes", "change_axes", turn);
+    shared.execute(Command::Undo).unwrap();
     let saved = json!({ "kind": "project", "path": "saved.json" });
     for (command, tool, arguments) in [
         ("show", "list_parameters", json!({ "revision": 0 })),
@@ -5635,6 +5648,10 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         ("compare_cells", json!({})),
         ("add_cell", json!({ "name": "added" })),
         (
+            "change_axes",
+            json!({ "phase": "g", "axes": "0 1 0; 0 0 1; 1 0 0" }),
+        ),
+        (
             "edit_peaks",
             json!({ "change": { "add": { "places": [20.0] } } }),
         ),
@@ -5679,6 +5696,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         "list_snapshots",
         "magnetic_group",
         "other_lines",
+        "place_magnetic_group",
         "plot",
         "point_at",
         "polyhedra",
@@ -5785,7 +5803,7 @@ fn parameters_are_listed_and_freed_by_the_steps_of_a_refinement() {
     let base = client
         .set(
             base,
-            json!([{ "group": "cell", "refine": false }, { "name": "g/b", "tie": "g/a" }]),
+            json!([{ "group": "cell", "refine": false }, { "name": "g/b", "tie": "g/a", "max": 9.5 }]),
         )
         .unwrap();
     let free = json!([
@@ -5805,7 +5823,7 @@ fn parameters_are_listed_and_freed_by_the_steps_of_a_refinement() {
     let tied = client
         .call("list_parameters", json!({ "name": "g/b" }))
         .unwrap();
-    assert_eq!(tied["parameters"][0]["tie"], "g/a");
+    assert_eq!(tied["parameters"][0]["tie"], "{g/a} to 9.5");
 }
 
 #[test]
@@ -6304,6 +6322,37 @@ fn the_conventional_cell_is_of_a_cell_or_of_the_present_phase() {
 }
 
 #[test]
+fn a_phase_goes_to_the_axes_that_conventional_cell_gives() {
+    let shared = project(500, 20);
+    let place = Place::new("change-axes", Some(shared.clone()));
+    let client = place.client();
+    let value = |name: &str| shared.snapshot().params[name].value;
+    let was = ["g/a", "g/b", "g/c", "g/S1/x", "g/S1/z"].map(value);
+    let change = |axes: &str| {
+        let base = shared.snapshot().revision;
+        client.call(
+            "change_axes",
+            json!({ "base_revision": base, "phase": "g", "axes": axes }),
+        )
+    };
+    change("1 0 0; 0 1 0; 1 0 1").unwrap();
+    assert!((value("g/c") - was[0].hypot(was[2])).abs() < 1.0e-9);
+    assert!((value("g/S1/x") - (was[3] - was[4])).rem_euclid(1.0) < 1.0e-9);
+    let found = client.call("conventional_cell", json!({})).unwrap();
+    assert_eq!(found["cells"][0]["system"], "orthorhombic");
+    change(found["cells"][0]["axes"].as_str().unwrap()).unwrap();
+    let mut edges = ["g/a", "g/b", "g/c"].map(value);
+    edges.sort_by(f64::total_cmp);
+    let mut before = [was[0], was[1], was[2]];
+    before.sort_by(f64::total_cmp);
+    for (now, before) in edges.iter().zip(before) {
+        assert!((now - before).abs() < 1.0e-8, "{now} {before}");
+    }
+    let refused = change("1 0 0; 0 1 0; 0 0 0.5").unwrap_err();
+    assert!(refused.contains("lattice"), "{refused}");
+}
+
+#[test]
 fn a_cell_is_tried_without_a_change_to_the_project() {
     let shared = project(3_000, 20);
     let start = shared.snapshot();
@@ -6353,6 +6402,7 @@ fn the_tables_of_groups_need_no_project() {
     let asked = json!({ "group": "62.448", "point": [0.5, 0, 0] });
     let found = client.call("magnetic_group", asked).unwrap();
     assert_eq!(found["symbol"], "Pn'ma'");
+    assert_eq!(found["og_symbol"], "Pn'ma'");
     assert_eq!(found["net_moment"], "0, my, 0");
     assert_eq!(found["site"]["moment"], "mx, my, mz");
     let refused = client.call("magnetic_group", json!({ "group": "Pnmb'" }));

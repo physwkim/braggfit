@@ -323,6 +323,48 @@ fn a_limit_of_a_tied_parameter_holds_its_source() {
     }
 }
 
+/// The data ask for occupancies of 0.9 and 0.6, the second made of the first.
+#[test]
+fn a_tie_with_limits_keeps_what_comes_out_within_them() {
+    let (mut setup, mut truth) = exact();
+    truth.get_mut("g/Pb1/occ").unwrap().value = 0.9;
+    truth.get_mut("g/S1/occ").unwrap().value = 0.6;
+    Arc::make_mut(&mut setup.data).intensity = calculate(&setup, &truth).unwrap().calculated;
+    let changes = |limits: &str| {
+        [
+            ("g/scale", 0.0101, FREE),
+            ("g/Pb1/occ", 0.95, FREE),
+            (
+                "g/S1/occ",
+                0.0,
+                tied(&format!("1.5 - {{g/Pb1/occ}}{limits}")),
+            ),
+        ]
+    };
+    let outcome = fit(&setup, &start(&truth, &changes(" from 0 to 1")));
+    let inside = result(&outcome, "g/S1/occ");
+    assert!((inside.value - 0.6).abs() < 1e-6 && !inside.at_bound);
+
+    let outcome = fit(&setup, &start(&truth, &changes(" to 0.57")));
+    let [source, target] = ["g/Pb1/occ", "g/S1/occ"].map(|name| result(&outcome, name));
+    assert!((source.value - 0.93).abs() < 1e-7, "{}", source.value);
+    assert!(target.at_bound && target.value <= 0.57 && target.esd.is_none());
+    let told = "the condition on g/Pb1/occ: a step further, g/S1/occ is above 0.57";
+    assert_eq!(target.held_by, [told]);
+
+    let error = rietveld(
+        &setup,
+        &start(&truth, &changes(" from 0.6")),
+        &Control::default(),
+    );
+    let error = error.unwrap_err().to_string();
+    assert!(error.contains("g/S1/occ starts at 0.55"), "{error}");
+    assert!(
+        error.contains("below the lower limit 0.6 of its tie"),
+        "{error}"
+    );
+}
+
 /// Data that ask for a Uiso below zero get one only where the user has let it go there.
 #[test]
 fn a_displacement_goes_below_zero_where_the_user_allows_it() {
@@ -547,7 +589,7 @@ fn a_refined_tensor_is_written_back_and_reported_if_not_positive_definite() {
 }
 
 #[test]
-fn a_watched_fit_shows_the_parameters_of_every_step_it_accepts() {
+fn a_watched_fit_shows_the_model_of_every_step_it_accepts() {
     let (setup, truth) = exact();
     let mut params = start(
         &truth,
@@ -563,14 +605,16 @@ fn a_watched_fit_shows_the_parameters_of_every_step_it_accepts() {
         let mut setup = setup.clone();
         setup.max_iterations = steps;
         let outcome = rietveld(&setup, &params, &control).unwrap();
-        let (step, there) = control.watched().unwrap();
+        let (step, model) = control.watched().unwrap();
         assert_eq!(Some(step), control.step());
         assert_eq!(step.iteration, outcome.iterations);
+        assert_eq!(model.extracted, [Vec::new()]);
+        let there = &model.params;
         assert_eq!(there.len(), params.len());
         for value in &outcome.values {
             assert_eq!(there[&value.name].value, value.value, "{}", value.name);
         }
-        let factors = calculate(&setup, &there).unwrap().calculated;
+        let factors = calculate(&setup, there).unwrap().calculated;
         let y = &setup.data.intensity;
         let misfit = y.iter().zip(&factors);
         let chi2: f64 = misfit.map(|(y, c)| (y - c).powi(2) / y.max(1.0)).sum();
@@ -587,4 +631,36 @@ fn a_watched_fit_shows_the_parameters_of_every_step_it_accepts() {
     params.get_mut("pattern/background/0").unwrap().value = 35.0;
     rietveld(&setup, &params, &unwatched).unwrap();
     assert!(unwatched.step().is_some() && unwatched.watched().is_none());
+}
+
+#[test]
+fn a_watched_extraction_shows_the_intensities_of_every_step() {
+    let (mut setup, truth) = exact();
+    setup.phases[0].lebail = true;
+    let names = initial_parameters(&setup).unwrap();
+    let mut params = start(&truth, &[("pattern/W", 0.02, FREE)]);
+    params.retain(|name, _| names.contains_key(name));
+    let control = Control::default();
+    control.watch();
+    for steps in 1..5 {
+        setup.max_iterations = steps;
+        let outcome = lebail(&setup, &params, &control).unwrap();
+        let (_, model) = control.watched().unwrap();
+        let fitted = &outcome.patterns[0];
+        assert!(!fitted.extracted.is_empty());
+        for (own, known) in model.extracted[0].iter().zip(&fitted.extracted) {
+            let known = Extracted {
+                esd: None,
+                covariances: Vec::new(),
+                ..known.clone()
+            };
+            assert_eq!(*own, known);
+        }
+        assert_eq!(model.extracted[0].len(), fitted.extracted.len());
+        let there = calculate_extracted(&setup, &model.params, &model.extracted).unwrap();
+        let largest = fitted.calculated.iter().copied().fold(0.0, f64::max);
+        for (own, known) in there[0].calculated.iter().zip(&fitted.calculated) {
+            assert!((own - known).abs() < 1.0e-9 * largest, "{own} {known}");
+        }
+    }
 }

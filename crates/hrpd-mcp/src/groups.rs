@@ -6,6 +6,8 @@
 //! BNS number names: primes on the elements that go with time reversal, 1' at the end, or a
 //! subscript on the lattice for the translation that goes with it.
 
+pub mod placed;
+
 use std::sync::LazyLock;
 
 use hrpd_crystal::input::{fraction, matrix, numbers};
@@ -334,6 +336,15 @@ impl Groups {
                 [head].into_iter().chain(rows).collect()
             }
         }
+    }
+}
+
+impl MagneticGroupOf {
+    /// Only the groups that reverse the moments over a translation have another one than the BNS
+    /// symbol, and no table of those comes with this program.
+    #[must_use]
+    pub fn og_symbol(&self) -> Option<&str> {
+        (self.kind != 4).then_some(self.symbol.as_str())
     }
 }
 
@@ -1020,6 +1031,7 @@ impl MagneticGroup {
             "bns": self.group.bns,
             "symbol": self.group.symbol,
             "og": self.group.og,
+            "og_symbol": self.group.og_symbol(),
             "kind": self.group.kind,
             "about": self.about(),
             "system": System::of(self.group.number).word(),
@@ -1051,7 +1063,11 @@ impl MagneticGroup {
     pub fn text(&self) -> String {
         let own = self.group;
         let system = System::of(own.number).word();
-        let mut text = format!("{}  (BNS {}, OG {})\n", own.symbol, own.bns, own.og);
+        let mut text = format!("{}  (BNS {}, OG {}", own.symbol, own.bns, own.og);
+        text += match own.og_symbol() {
+            Some(_) => " with the same symbol)\n",
+            None => ")\n",
+        };
         text += &format!("{system}, {}\n", self.about());
         text += &format!("without regard to time reversal: {}\n", self.space);
         if let Some(unprimed) = &self.unprimed {

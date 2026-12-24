@@ -33,7 +33,7 @@ use crate::{
 
 /// Largest axial span, in FWHM, that [`Axial`] integrates to 0.1 % of the height.
 const AXIAL_SPAN: f64 = 24.0;
-const UNLIMITED: [f64; 2] = [f64::NEG_INFINITY, f64::INFINITY];
+pub(crate) const UNLIMITED: [f64; 2] = [f64::NEG_INFINITY, f64::INFINITY];
 
 #[derive(Clone, Debug)]
 pub struct Parameter {
@@ -2010,6 +2010,11 @@ pub(crate) trait Shape: Send + Sync {
     /// What keeps the shares of a mixture between 0 and 1 inside the data. A fit can end beyond, so
     /// these do not bind it, but far beyond χ² has minima of its own.
     fn shares(&self) -> Vec<Condition> {
+        Vec::new()
+    }
+
+    /// What the shape is not defined beyond.
+    fn conditions(&self) -> Vec<Condition> {
         Vec::new()
     }
 

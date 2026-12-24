@@ -135,6 +135,55 @@ fn group(generators: &[Operation]) -> Option<Vec<Operation>> {
     Some(members)
 }
 
+fn texts(superspace: &Superspace) -> Vec<String> {
+    (superspace.generators.iter())
+        .map(|g| written(&g.item))
+        .collect()
+}
+
+/// All operations of the group.
+pub fn members(superspace: &Superspace) -> Result<Vec<Operation>, Issue> {
+    let line = superspace.generators[0].line;
+    let mut generators = Vec::new();
+    for (text, given) in texts(superspace).iter().zip(&superspace.generators) {
+        let refuse = |reason: String| Issue::new(given.line, "generators", reason);
+        let operation = Operation::parse(text).map_err(|error| refuse(error.to_string()))?;
+        if operation.extra.len() != 1 {
+            return Err(refuse("an operator without t".to_owned()));
+        }
+        generators.push(operation);
+    }
+    group(&generators)
+        .ok_or_else(|| Issue::new(line, "generators", "their products come to no end"))
+}
+
+/// The node of the cell's reciprocal lattice to add to the wave vector so that satellites stand
+/// around the nodes that the centring leaves: with a centring (v, δ), h·v + mδ is whole.
+pub fn node(superspace: &Superspace) -> Result<[i32; 3], Issue> {
+    const UNIT: [[i32; 3]; 3] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    let line = superspace.generators[0].line;
+    let refuse = |reason: &str| Err(Issue::new(line, "generators", reason));
+    let members = members(superspace)?;
+    let centring: Vec<&Operation> = (members.iter())
+        .filter(|o| o.rotation == UNIT && !o.translation.iter().all(|v| is_whole(*v)))
+        .collect();
+    if centring.iter().any(|o| o.reverses_time) {
+        return refuse("a centring that reverses time, where the intensities are extracted");
+    }
+    let mut nodes: Vec<[i32; 3]> = (0..125)
+        .map(|n| [n / 25 - 2, n / 5 % 5 - 2, n % 5 - 2])
+        .collect();
+    nodes.sort_by_key(|n| (n.iter().map(|v| v * v).sum::<i32>(), n.map(|v| -v)));
+    let holds = |n: &[i32; 3]| {
+        let mut all = centring.iter();
+        all.all(|o| is_whole(along(*n, o.translation) + o.extra[0].translation))
+    };
+    match nodes.into_iter().find(holds) {
+        Some(node) => Ok(node),
+        None => refuse("a centring that leaves no satellites"),
+    }
+}
+
 /// The operations that keep one site.
 struct Keepers<'a> {
     members: Vec<&'a Operation>,
@@ -350,24 +399,13 @@ pub fn superspace(
     log: &mut Log,
 ) -> Option<Modulated> {
     let Member { phase, name, .. } = member;
-    let texts: Vec<String> = (superspace.generators.iter())
-        .map(|g| written(&g.item))
-        .collect();
-    let mut generators = Vec::new();
-    for (text, given) in texts.iter().zip(&superspace.generators) {
-        match Operation::parse(text) {
-            Ok(operation) if operation.extra.len() == 1 => generators.push(operation),
-            Ok(_) => log.fatal(given.line, "generators", "an operator without t"),
-            Err(error) => log.fatal(given.line, "generators", error.to_string()),
+    let texts = texts(superspace);
+    let members = match members(superspace) {
+        Ok(members) => members,
+        Err(issue) => {
+            log.fatal(issue.line, &issue.item, issue.reason);
+            return None;
         }
-    }
-    if generators.len() < texts.len() {
-        return None;
-    }
-    let line = superspace.generators[0].line;
-    let Some(members) = group(&generators) else {
-        log.fatal(line, "generators", "their products come to no end");
-        return None;
     };
     if let Some(wrong) = (superspace.harmonics.iter()).find(|n| !(1..=12).contains(&n.item)) {
         let reason = format!("{}: not a harmonic from 1 to 12", wrong.item);

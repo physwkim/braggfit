@@ -1,5 +1,6 @@
 //! The calculated pattern and its derivatives, shared by Rietveld and Le Bail refinement.
 
+mod columns;
 mod contrast;
 mod density;
 mod extracted;
@@ -84,6 +85,8 @@ const TAIL: f64 = 1.0e-7;
 const UNSEEN: f64 = 0.01;
 /// Groups of points in which the tails are summed.
 const GROUPS: usize = 256;
+/// Reflections that one thread takes at a time.
+const RUN: usize = 64;
 /// d (Å) from which a satellite counts as the origin.
 const LONGEST: f64 = 1.0e4;
 
@@ -642,6 +645,28 @@ struct Peaks {
     d_wave_d_spacing: Vec<f64>,
     /// The point that has the whole of it, for integrated intensities.
     point: Vec<usize>,
+}
+
+impl Peaks {
+    /// All but `ends` and `scale`, which are not by line.
+    fn append(&mut self, mut other: Self) {
+        self.position.append(&mut other.position);
+        self.intensity.append(&mut other.intensity);
+        self.widths.append(&mut other.widths);
+        self.tails.append(&mut other.tails);
+        self.shift.append(&mut other.shift);
+        self.set.append(&mut other.set);
+        self.owner.append(&mut other.owner);
+        self.ray.append(&mut other.ray);
+        self.factor.append(&mut other.factor);
+        self.by_first.append(&mut other.by_first);
+        self.strength.append(&mut other.strength);
+        self.gain.append(&mut other.gain);
+        self.others.append(&mut other.others);
+        self.d_bragg_d_spacing.append(&mut other.d_bragg_d_spacing);
+        self.d_wave_d_spacing.append(&mut other.d_wave_d_spacing);
+        self.point.append(&mut other.point);
+    }
 }
 
 /// Derivatives by a component of a propagation vector. All but that of the d-spacing are at
@@ -1569,7 +1594,8 @@ impl<'a> Model<'a> {
             Some(Slot::UIso(..) | Slot::Occupancy(..)) => {
                 let asked = match params[name].state {
                     State::Free { min, .. } => min.unwrap_or(0.0),
-                    _ => 0.0,
+                    State::Tied(ref formula) => formula.limits()[0].unwrap_or(0.0),
+                    State::Fixed => 0.0,
                 };
                 [asked.min(0.0), f64::INFINITY]
             }
@@ -1972,9 +1998,14 @@ impl<'a> Model<'a> {
             only(&mut phase.multiplicity, keep);
             if !phase.arms.is_empty() {
                 only(&mut phase.arms, keep);
-                let place = |r: usize| keep[..r].iter().filter(|kept| **kept).count();
+                let places = keep.iter().scan(0, |next, &kept| {
+                    let place = *next;
+                    *next += usize::from(kept);
+                    Some(kept.then_some(place))
+                });
+                let places: Vec<_> = places.collect();
                 for arm in phase.arms.iter_mut().flatten() {
-                    arm.other = arm.other.filter(|&r| keep[r]).map(place);
+                    arm.other = arm.other.and_then(|r| places[r]);
                 }
             }
             if phase.fixed.is_some() {
@@ -2300,8 +2331,10 @@ impl<'a> Model<'a> {
             let structures = self.structures(p, &d, params, &[])?;
             let strength = |l: usize| &structures[self.phases[p].set[l]].intensity;
             let areas = self.phases[p].has_areas();
-            let mut far = vec![f64::INFINITY; d.len()];
-            for (r, [short, long]) in self.spacing_ranges(p, params)?.into_iter().enumerate() {
+            let ranges = self.spacing_ranges(p, params)?;
+            let one = |r: usize| -> Result<_, EngineError> {
+                let [short, long] = ranges[r];
+                let (mut far, mut top) = (f64::INFINITY, 0.0f64);
                 let mut beside = Vec::new();
                 for (l, &line) in lines.iter().enumerate() {
                     let ray_at = |d| self.ray(p, (indices[r], self.kind(p, r)), cell, (l, line), d);
@@ -2315,7 +2348,7 @@ impl<'a> Model<'a> {
                         continue;
                     };
                     if lowest <= last && place(second).is_none_or(|top| top >= start) {
-                        far[r] = 0.0;
+                        far = 0.0;
                     }
                     let Some(ray) = ray_at(d[r]) else {
                         continue;
@@ -2340,10 +2373,10 @@ impl<'a> Model<'a> {
                         // No mixture of a Gaussian and a Lorentzian is lower.
                         let width = arc.mean() + arc.lowered;
                         let height = 2.0 * area / (std::f64::consts::PI * width);
-                        found.top = found.top.max(height * self.excess(&ray, 0.0, &at)?);
+                        top = top.max(height * self.excess(&ray, 0.0, &at)?);
                     }
                     let distance = (arc.low() - last).max(start - arc.high()).max(0.0);
-                    far[r] = far[r].min(distance);
+                    far = far.min(distance);
                     if distance > 0.0 {
                         // A Lorentzian this far from its centre.
                         let square = area * arc.mean() / (2.0 * std::f64::consts::PI)
@@ -2351,8 +2384,15 @@ impl<'a> Model<'a> {
                         beside.push((square, [arc.low(), arc.high()]));
                     }
                 }
-                if far[r] > 0.0 && far[r].is_finite() {
-                    let step = step(far[r]);
+                Ok((far, top, beside))
+            };
+            let mut far = Vec::with_capacity(d.len());
+            for one in execution().map_ordered(d.len(), 2 * RUN, one) {
+                let (distance, top, beside) = one?;
+                found.top = found.top.max(top);
+                far.push(distance);
+                if distance > 0.0 && distance.is_finite() {
+                    let step = step(distance);
                     if found.tails.len() <= step {
                         found.tails.resize(step + 1, vec![0.0; groups.ends.len()]);
                         found.counts.resize(step + 1, 0);
@@ -3308,97 +3348,110 @@ impl<'a> Model<'a> {
             let areas = given.is_some() || self.phases[p].has_areas();
             for (l, &line) in lines.iter().enumerate() {
                 let weight = line.weight / reference.weight;
-                for (r, &d) in spacings.iter().enumerate() {
-                    let Some(ray) = self.ray(p, (indices[r], self.kind(p, r)), cell, (l, line), d)
-                    else {
-                        continue;
-                    };
-                    self.check_rates(&ray, &at)?;
-                    let Some(placed) = self.place(ray, &at) else {
-                        continue;
-                    };
-                    let Placed { ray, shift, .. } = placed;
-                    let Some(widths) = self.widths(&ray, &at)? else {
-                        continue;
-                    };
-                    let tan = |two_theta: f64| (0.5 * two_theta).to_radians().tan();
-                    let mut by_first = 0.0;
-                    let factor = match areas {
-                        false => self.held(self.terms.intensity(&ray, &at.terms), &ray),
-                        // What is given is the reference line's own area, whatever the terms are.
-                        true if l == 0 => self.terms.unit(),
-                        true => {
-                            let Some(own) =
-                                self.ray(p, (indices[r], self.kind(p, r)), cell, (0, reference), d)
-                            else {
-                                continue;
-                            };
-                            let slope = tan(own.two_theta) / tan(ray.two_theta);
-                            let first = self.terms.intensity(&own, &at.terms);
-                            let d_bragg = (2.0 * tan(own.two_theta)).to_degrees();
-                            by_first =
-                                -(first.by_wavelength + first.by_two_theta * d_bragg) / first.value;
-                            self.terms
-                                .intensity(&ray, &at.terms)
-                                .relative_to(first, slope)
-                        }
-                    }
-                    .scaled(weight);
-                    let factor = self.faded(factor, &ray);
-                    let strength = match given {
-                        None => structures[p][self.phases[p].set[l]].intensity[r],
-                        Some(values) => values[r],
-                    };
-                    let Weakened {
-                        factor,
-                        gain,
-                        others,
-                    } = match areas {
-                        false => {
-                            let phase = &self.phases[p];
-                            let arms = phase.arms.get(r).map_or(&[][..], Vec::as_slice);
-                            let strengths = &structures[p][phase.set[l]].intensity;
-                            self.extinguish(factor, &ray, (r, arms), strengths, &at)
-                        }
-                        true => Weakened {
-                            factor,
-                            gain: 1.0,
-                            others: Vec::new(),
-                        },
-                    };
-                    let layers = match self.terms.depth(&ray, &at.terms) {
-                        None => vec![(factor, shift)],
-                        Some((depth, own)) => (self.layers.iter())
-                            .map(|&(x, w)| {
-                                Terms::in_layer(&factor, &shift, &depth.layer(x, w), &own)
-                            })
-                            .collect(),
-                    };
-                    for (factor, shift) in layers {
-                        let position = self.base(&ray) + shift.value;
-                        if self.span(&ray, position, &at).is_none() {
+                let some = |run: usize| -> Result<Peaks, EngineError> {
+                    let mut peaks = Peaks::default();
+                    let run = spacings.iter().enumerate().skip(run * RUN).take(RUN);
+                    for (r, &d) in run {
+                        let Some(ray) =
+                            self.ray(p, (indices[r], self.kind(p, r)), cell, (l, line), d)
+                        else {
                             continue;
-                        }
-                        let (d_bragg, d_wave) = match self.terms.bank() {
-                            None => ((-2.0 * tan(ray.two_theta) / d).to_degrees(), 0.0),
-                            Some(_) => (0.0, 1.0 / d),
                         };
-                        peaks.d_bragg_d_spacing.push(d_bragg);
-                        peaks.d_wave_d_spacing.push(d_wave);
-                        peaks.widths.push(widths.clone());
-                        peaks.tails.extend(self.terms.tails(&ray, &at.terms));
-                        peaks.position.push(position);
-                        peaks.shift.push(shift);
-                        peaks.intensity.push(scale * factor.value * strength);
-                        peaks.strength.push(strength);
-                        peaks.gain.push(gain);
-                        peaks.others.push(others.clone());
-                        peaks.set.push(self.phases[p].set[l]);
-                        peaks.owner.push((p, r));
-                        peaks.ray.push(ray.clone());
-                        peaks.factor.push(factor);
-                        peaks.by_first.push(by_first);
+                        self.check_rates(&ray, &at)?;
+                        let Some(placed) = self.place(ray, &at) else {
+                            continue;
+                        };
+                        let Placed { ray, shift, .. } = placed;
+                        let Some(widths) = self.widths(&ray, &at)? else {
+                            continue;
+                        };
+                        let tan = |two_theta: f64| (0.5 * two_theta).to_radians().tan();
+                        let mut by_first = 0.0;
+                        let factor = match areas {
+                            false => self.held(self.terms.intensity(&ray, &at.terms), &ray),
+                            // What is given is the reference line's own area, whatever the terms are.
+                            true if l == 0 => self.terms.unit(),
+                            true => {
+                                let Some(own) = self.ray(
+                                    p,
+                                    (indices[r], self.kind(p, r)),
+                                    cell,
+                                    (0, reference),
+                                    d,
+                                ) else {
+                                    continue;
+                                };
+                                let slope = tan(own.two_theta) / tan(ray.two_theta);
+                                let first = self.terms.intensity(&own, &at.terms);
+                                let d_bragg = (2.0 * tan(own.two_theta)).to_degrees();
+                                by_first = -(first.by_wavelength + first.by_two_theta * d_bragg)
+                                    / first.value;
+                                self.terms
+                                    .intensity(&ray, &at.terms)
+                                    .relative_to(first, slope)
+                            }
+                        }
+                        .scaled(weight);
+                        let factor = self.faded(factor, &ray);
+                        let strength = match given {
+                            None => structures[p][self.phases[p].set[l]].intensity[r],
+                            Some(values) => values[r],
+                        };
+                        let Weakened {
+                            factor,
+                            gain,
+                            others,
+                        } = match areas {
+                            false => {
+                                let phase = &self.phases[p];
+                                let arms = phase.arms.get(r).map_or(&[][..], Vec::as_slice);
+                                let strengths = &structures[p][phase.set[l]].intensity;
+                                self.extinguish(factor, &ray, (r, arms), strengths, &at)
+                            }
+                            true => Weakened {
+                                factor,
+                                gain: 1.0,
+                                others: Vec::new(),
+                            },
+                        };
+                        let layers = match self.terms.depth(&ray, &at.terms) {
+                            None => vec![(factor, shift)],
+                            Some((depth, own)) => (self.layers.iter())
+                                .map(|&(x, w)| {
+                                    Terms::in_layer(&factor, &shift, &depth.layer(x, w), &own)
+                                })
+                                .collect(),
+                        };
+                        for (factor, shift) in layers {
+                            let position = self.base(&ray) + shift.value;
+                            if self.span(&ray, position, &at).is_none() {
+                                continue;
+                            }
+                            let (d_bragg, d_wave) = match self.terms.bank() {
+                                None => ((-2.0 * tan(ray.two_theta) / d).to_degrees(), 0.0),
+                                Some(_) => (0.0, 1.0 / d),
+                            };
+                            peaks.d_bragg_d_spacing.push(d_bragg);
+                            peaks.d_wave_d_spacing.push(d_wave);
+                            peaks.widths.push(widths.clone());
+                            peaks.tails.extend(self.terms.tails(&ray, &at.terms));
+                            peaks.position.push(position);
+                            peaks.shift.push(shift);
+                            peaks.intensity.push(scale * factor.value * strength);
+                            peaks.strength.push(strength);
+                            peaks.gain.push(gain);
+                            peaks.others.push(others.clone());
+                            peaks.set.push(self.phases[p].set[l]);
+                            peaks.owner.push((p, r));
+                            peaks.ray.push(ray.clone());
+                            peaks.factor.push(factor);
+                            peaks.by_first.push(by_first);
+                        }
                     }
+                    Ok(peaks)
+                };
+                for run in execution().map_ordered(spacings.len().div_ceil(RUN), 2, some) {
+                    peaks.append(run?);
                 }
             }
             peaks.ends[self.shape_of[p]] = peaks.position.len();
@@ -3497,6 +3550,7 @@ impl<'a> Model<'a> {
             let faults = phase.faults.iter();
             all.extend(faults.flat_map(|faults| faults.conditions(&phase.name)));
         }
+        all.extend(self.shapes.iter().flat_map(|shape| shape.conditions()));
         all.extend(self.conditions_in_total(params)?);
         Ok(all)
     }
@@ -3741,13 +3795,13 @@ impl<'a> Model<'a> {
             let (d, _) = spacing(phase, &self.lattice_values(p, params)?, &indices)?;
             let cell = self.cell(p, params)?;
             for (l, &line) in lines.iter().enumerate() {
-                for (r, (&d, &hkl)) in d.iter().zip(&indices).enumerate() {
-                    let placed = self
-                        .ray(p, (hkl, self.kind(p, r)), cell, (l, line), d)
-                        .and_then(|ray| self.place(ray, &values));
-                    if let Some(placed) = placed {
-                        arcs.extend(self.arc(placed, &values)?);
-                    }
+                let one = |r: usize| {
+                    let ray = self.ray(p, (indices[r], self.kind(p, r)), cell, (l, line), d[r]);
+                    let placed = ray.and_then(|ray| self.place(ray, &values));
+                    placed.map_or(Ok(None), |placed| self.arc(placed, &values))
+                };
+                for arc in execution().map_ordered(d.len(), 2 * RUN, one) {
+                    arcs.extend(arc?);
                 }
             }
         }
@@ -4095,48 +4149,54 @@ impl<'a> Model<'a> {
             _ => Ok(Vec::new()),
         });
         let turning = turning.collect::<Result<Vec<_>, _>>()?;
-        let mut broadening = Vec::new();
-        let rows: Vec<Option<usize>> = entries
-            .iter()
-            .zip(&turning)
-            .map(|(&slot, turning)| {
-                let slope = |effect: &Effect, peak: usize| match slot {
-                    Slot::Term(i) => effect.by_parameters[i],
-                    Slot::Lattice(p, j) if p == peaks.owner[peak].0 => {
-                        let independent = self.phases[p].lattice_names.len();
-                        let d_spacing = d_spacings[p][peaks.owner[peak].1 * independent + j];
-                        by_lattice(&effect.by_cell, p, j)
-                            + effect.by_wavelength * peaks.d_wave_d_spacing[peak] * d_spacing
+        let broadened = execution().map_ordered(entries.len(), 2, |w| {
+            let (slot, turning) = (entries[w], &turning[w]);
+            let widens = matches!(
+                slot,
+                Slot::Term(_) | Slot::Lattice(..) | Slot::Wavelength(_) | Slot::Wave(..)
+            );
+            if !widens {
+                return None;
+            }
+            let slope = |effect: &Effect, peak: usize| match slot {
+                Slot::Term(i) => effect.by_parameters[i],
+                Slot::Lattice(p, j) if p == peaks.owner[peak].0 => {
+                    let independent = self.phases[p].lattice_names.len();
+                    let d_spacing = d_spacings[p][peaks.owner[peak].1 * independent + j];
+                    by_lattice(&effect.by_cell, p, j)
+                        + effect.by_wavelength * peaks.d_wave_d_spacing[peak] * d_spacing
+                }
+                Slot::Wavelength(line) => effect.by_wavelength * by_line(line, peak),
+                Slot::Wave(..) => {
+                    effect.by_wavelength * peaks.d_wave_d_spacing[peak] * turning[peak].d_spacing
+                }
+                _ => 0.0,
+            };
+            let slopes: Vec<Broadening> = (0..peaks.owner.len())
+                .map(|peak| {
+                    let widths = &peaks.widths[peak];
+                    let [variance, lorentzian] =
+                        [&widths.variance, &widths.lorentzian].map(|part| slope(part, peak));
+                    let [rise, fall, share] = peaks.tails.get(peak).map_or([0.0; 3], |tails| {
+                        [&tails.rise, &tails.fall, &tails.share].map(|part| slope(part, peak))
+                    });
+                    let mut all = [variance, lorentzian, rise, fall, share];
+                    if let Some(turn) = turning.get(peak) {
+                        all.iter_mut()
+                            .zip(turn.broadening)
+                            .for_each(|(a, b)| *a += b);
                     }
-                    Slot::Wavelength(line) => effect.by_wavelength * by_line(line, peak),
-                    Slot::Wave(..) => {
-                        effect.by_wavelength
-                            * peaks.d_wave_d_spacing[peak]
-                            * turning[peak].d_spacing
-                    }
-                    _ => 0.0,
-                };
-                let slopes: Vec<Broadening> = (0..peaks.owner.len())
-                    .map(|peak| {
-                        let widths = &peaks.widths[peak];
-                        let [variance, lorentzian] =
-                            [&widths.variance, &widths.lorentzian].map(|part| slope(part, peak));
-                        let [rise, fall, share] = peaks.tails.get(peak).map_or([0.0; 3], |tails| {
-                            [&tails.rise, &tails.fall, &tails.share].map(|part| slope(part, peak))
-                        });
-                        let mut all = [variance, lorentzian, rise, fall, share];
-                        if let Some(turn) = turning.get(peak) {
-                            all.iter_mut()
-                                .zip(turn.broadening)
-                                .for_each(|(a, b)| *a += b);
-                        }
-                        all
-                    })
-                    .collect();
-                slopes.iter().any(|s| *s != Broadening::default()).then(|| {
-                    broadening.push(slopes);
-                    broadening.len() - 1
+                    all
                 })
+                .collect();
+            let any = slopes.iter().any(|s| *s != Broadening::default());
+            any.then_some(slopes)
+        });
+        let mut broadening = Vec::new();
+        let rows: Vec<Option<usize>> = (broadened.into_iter())
+            .map(|slopes| {
+                broadening.push(slopes?);
+                Some(broadening.len() - 1)
             })
             .collect();
         let values = self.values(params)?;
@@ -4257,30 +4317,17 @@ impl<'a> Model<'a> {
                 sum + slope * by(other)
             })
         };
-        let accumulate = |of: usize, chain: &dyn Fn(usize, usize, usize) -> [f64; LOCAL]| {
-            let mut values = vec![0.0; points];
-            for (peak, &(p, r)) in peaks.owner.iter().enumerate() {
-                if of != usize::MAX && of != p {
-                    continue;
-                }
-                let by @ [d_intensity, d_position, d_angle] = chain(peak, p, r);
-                if by == [0.0; LOCAL] {
-                    continue;
-                }
-                let (start, [heights, by_position, by_angle]) = samples(peak);
-                let values = &mut values[start..start + heights.len()];
-                if [d_position, d_angle] == [0.0; 2] {
-                    for (v, height) in values.iter_mut().zip(heights) {
-                        *v += d_intensity * height;
-                    }
-                    continue;
-                }
-                let slopes = heights.iter().zip(by_position).zip(by_angle);
-                for (v, ((height, by_position), by_angle)) in values.iter_mut().zip(slopes) {
-                    *v += d_intensity * height + d_position * by_position + d_angle * by_angle;
-                }
-            }
-            values
+        let by_structure = |peak: usize, (p, r): (usize, usize), slot: Slot| -> f64 {
+            let structure = |r: usize| structural(peak, p, r, slot);
+            peaks.scale[p] * peaks.factor[peak].value * answer(peak, r, &structure)
+        };
+        let gather = |of: usize, chain: &dyn Fn(usize, usize, usize) -> [f64; LOCAL]| {
+            let owners = peaks.owner.iter().enumerate();
+            let owners = owners.filter(|(_, (p, _))| of == usize::MAX || of == *p);
+            let slopes = owners.map(|(peak, &(p, r))| (peak, chain(peak, p, r)));
+            slopes
+                .filter(|(_, by)| *by != [0.0; LOCAL])
+                .collect::<Vec<_>>()
         };
         let widen = |values: &mut [f64], w: usize| {
             let Some(row) = rows[w] else { return };
@@ -4290,62 +4337,42 @@ impl<'a> Model<'a> {
                 }
             }
         };
-        let columns = execution().map_ordered(entries.len(), 2, |w| {
+        let by_lines = execution().map_ordered(entries.len(), 2, |w| {
             let slot = entries[w];
-            let values = match slot {
-                Slot::Term(i) => {
-                    let mut values = accumulate(usize::MAX, &|peak, p, _| {
-                        let factor = peaks.factor[peak].by_parameters[i];
-                        [
-                            peaks.scale[p] * peaks.strength[peak] * factor,
-                            peaks.shift[peak].by_parameters[i],
-                            0.0,
-                        ]
-                    });
-                    widen(&mut values, w);
-                    values
-                }
+            match slot {
+                Slot::Term(i) => gather(usize::MAX, &|peak, p, _| {
+                    let factor = peaks.factor[peak].by_parameters[i];
+                    [
+                        peaks.scale[p] * peaks.strength[peak] * factor,
+                        peaks.shift[peak].by_parameters[i],
+                        0.0,
+                    ]
+                }),
                 // |F|² stays: it belongs to the reflection.
-                Slot::Wavelength(line) => {
-                    let mut values = accumulate(usize::MAX, &|peak, p, r| {
-                        let own = by_line(line, peak);
-                        let (factor, shift) = (&peaks.factor[peak], &peaks.shift[peak]);
-                        let d_bragg = -peaks.d_bragg_d_spacing[peak] * spacings[p][r];
-                        let by_first = factor.value * peaks.by_first[peak];
-                        let d_factor =
-                            factor.by_wavelength + factor.by_two_theta * d_bragg - by_first;
-                        let through_first = match line {
-                            0 => by_first / wavelengths[0],
-                            _ => 0.0,
-                        };
-                        [
-                            peaks.scale[p]
-                                * peaks.strength[peak]
-                                * (d_factor * own + through_first),
-                            (d_bragg * (1.0 + shift.by_two_theta) + shift.by_wavelength) * own,
-                            d_bragg * own,
-                        ]
-                    });
-                    widen(&mut values, w);
-                    values
-                }
-                Slot::Shape(n) => {
-                    let mut sum = vec![0.0; points];
-                    for &(k, i) in &self.of_shapes[n] {
-                        let row = global(k, profiles[k].2 + i);
-                        sum.iter_mut().zip(row).for_each(|(sum, own)| *sum += own);
-                    }
-                    sum
-                }
-                Slot::Background(i) => self.chebyshev(i),
-                Slot::BackgroundPart(k, i) => parts[k].by_parameters[i].clone(),
-                Slot::Scale(p) => accumulate(p, &|peak, _, _| {
+                Slot::Wavelength(line) => gather(usize::MAX, &|peak, p, r| {
+                    let own = by_line(line, peak);
+                    let (factor, shift) = (&peaks.factor[peak], &peaks.shift[peak]);
+                    let d_bragg = -peaks.d_bragg_d_spacing[peak] * spacings[p][r];
+                    let by_first = factor.value * peaks.by_first[peak];
+                    let d_factor = factor.by_wavelength + factor.by_two_theta * d_bragg - by_first;
+                    let through_first = match line {
+                        0 => by_first / wavelengths[0],
+                        _ => 0.0,
+                    };
+                    [
+                        peaks.scale[p] * peaks.strength[peak] * (d_factor * own + through_first),
+                        (d_bragg * (1.0 + shift.by_two_theta) + shift.by_wavelength) * own,
+                        d_bragg * own,
+                    ]
+                }),
+                Slot::Shape(_) | Slot::Background(_) | Slot::BackgroundPart(..) => Vec::new(),
+                Slot::Scale(p) => gather(p, &|peak, _, _| {
                     [peaks.factor[peak].value * peaks.strength[peak], 0.0, 0.0]
                 }),
                 Slot::Lattice(p, j) => {
                     let independent = self.phases[p].lattice_names.len();
                     let count = self.phases[p].count();
-                    let mut values = accumulate(p, &|peak, p, r| {
+                    gather(p, &|peak, p, r| {
                         let d_spacing = d_spacings[p][r * independent + j];
                         // The cell enters |F|² only through sin θ/λ = 1/(2d), via f and the
                         // displacement factor.
@@ -4374,70 +4401,81 @@ impl<'a> Model<'a> {
                                 + by_lattice(&shift.by_cell, p, j),
                             d_bragg,
                         ]
-                    });
-                    widen(&mut values, w);
-                    values
+                    })
                 }
-                Slot::Wave(p, _) => {
-                    let mut values = accumulate(p, &|peak, p, r| {
-                        let turn = &turning[w][peak];
-                        let (factor, shift) = (&peaks.factor[peak], &peaks.shift[peak]);
-                        let d_bragg = peaks.d_bragg_d_spacing[peak] * turn.d_spacing;
-                        let d_wave = peaks.d_wave_d_spacing[peak] * turn.d_spacing;
-                        let d_factor = factor.value * turn.factor
-                            + factor.by_two_theta * d_bragg
-                            + factor.by_wavelength * d_wave;
-                        let structure = |r: usize| structural(peak, p, r, slot);
-                        [
-                            peaks.scale[p]
-                                * (d_factor * peaks.strength[peak]
-                                    + factor.value * answer(peak, r, &structure)),
-                            d_bragg * (1.0 + shift.by_two_theta)
-                                + shift.by_wavelength * d_wave
-                                + turn.shift,
-                            d_bragg,
-                        ]
-                    });
-                    widen(&mut values, w);
-                    values
-                }
+                Slot::Wave(p, _) => gather(p, &|peak, p, r| {
+                    let turn = &turning[w][peak];
+                    let (factor, shift) = (&peaks.factor[peak], &peaks.shift[peak]);
+                    let d_bragg = peaks.d_bragg_d_spacing[peak] * turn.d_spacing;
+                    let d_wave = peaks.d_wave_d_spacing[peak] * turn.d_spacing;
+                    let d_factor = factor.value * turn.factor
+                        + factor.by_two_theta * d_bragg
+                        + factor.by_wavelength * d_wave;
+                    let structure = |r: usize| structural(peak, p, r, slot);
+                    [
+                        peaks.scale[p]
+                            * (d_factor * peaks.strength[peak]
+                                + factor.value * answer(peak, r, &structure)),
+                        d_bragg * (1.0 + shift.by_two_theta)
+                            + shift.by_wavelength * d_wave
+                            + turn.shift,
+                        d_bragg,
+                    ]
+                }),
                 Slot::Coordinate(p, ..)
                 | Slot::Occupancy(p, _)
                 | Slot::UIso(p, _)
                 | Slot::UAniso(p, ..)
                 | Slot::Radius(p, _)
                 | Slot::Shell(p, _)
-                | Slot::Fault(p, _) => accumulate(p, &|peak, p, r| {
-                    let factor = peaks.scale[p] * peaks.factor[peak].value;
-                    let structure = |r: usize| structural(peak, p, r, slot);
-                    [factor * answer(peak, r, &structure), 0.0, 0.0]
+                | Slot::Fault(p, _)
+                | Slot::Moment(p, _) => gather(p, &|peak, p, r| {
+                    [by_structure(peak, (p, r), slot), 0.0, 0.0]
                 }),
-                Slot::Moment(p, _) => {
-                    let slope = |peak: usize, p: usize, r: usize| {
-                        let structure = |r: usize| structural(peak, p, r, slot);
-                        peaks.scale[p] * peaks.factor[peak].value * answer(peak, r, &structure)
-                    };
-                    let values = accumulate(p, &|peak, p, r| [slope(peak, p, r), 0.0, 0.0]);
-                    // An angle that a powder does not tell leaves the rounding of what cancels,
-                    // and the refinement would follow it.
-                    let parts = accumulate(p, &|peak, p, r| {
-                        let whole = peaks.scale[p] * peaks.factor[peak].value;
-                        [
-                            slope(peak, p, r).abs() + (whole * peaks.strength[peak]).abs(),
-                            0.0,
-                            0.0,
-                        ]
-                    });
-                    let largest =
-                        |values: &[f64]| values.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
-                    match largest(&values) > ROUNDED * largest(&parts) {
-                        true => values,
-                        false => vec![0.0; points],
+            }
+        });
+        let moments = (0..entries.len()).filter_map(|w| match entries[w] {
+            Slot::Moment(p, _) => Some((w, p)),
+            _ => None,
+        });
+        let moments: Vec<_> = moments.collect();
+        let sizes = execution().map_ordered(moments.len(), 2, |m| {
+            let (w, p) = moments[m];
+            gather(p, &|peak, p, r| {
+                let whole = peaks.scale[p] * peaks.factor[peak].value * peaks.strength[peak];
+                let own = by_structure(peak, (p, r), entries[w]);
+                [own.abs() + whole.abs(), 0.0, 0.0]
+            })
+        });
+        let mut sums = columns::sums(points, &by_lines, samples);
+        // An angle that a powder does not tell leaves the rounding of what cancels, and the
+        // refinement would follow it.
+        let largest = |values: &[f64]| values.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+        let sizes = columns::sums(points, &sizes, samples);
+        for ((w, _), size) in moments.iter().zip(&sizes) {
+            if largest(&sums[*w]) <= ROUNDED * largest(size) {
+                sums[*w].fill(0.0);
+            }
+        }
+        let columns = entries.iter().zip(sums).enumerate();
+        let columns = columns.map(|(w, (&slot, mut values))| {
+            match slot {
+                Slot::Shape(n) => {
+                    for &(k, i) in &self.of_shapes[n] {
+                        let row = global(k, profiles[k].2 + i);
+                        values
+                            .iter_mut()
+                            .zip(row)
+                            .for_each(|(sum, own)| *sum += own);
                     }
                 }
-            };
+                Slot::Background(i) => values = self.chebyshev(i),
+                Slot::BackgroundPart(k, i) => values.clone_from(&parts[k].by_parameters[i]),
+                _ => widen(&mut values, w),
+            }
             Column { start: 0, values }
         });
+        let columns = columns.collect();
 
         let mut reflections = Vec::new();
         if !matches!(intensities, Intensities::Structure) {

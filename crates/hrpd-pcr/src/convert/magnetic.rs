@@ -14,7 +14,7 @@ use super::density;
 use super::links::{Links, Unit};
 use super::order::{numbered, numbered_about_a_centre_elsewhere, product};
 use super::symmetry::shub;
-use super::{Log, Member, Setting, species, table};
+use super::{Log, Member, Setting, species, superspace, table};
 use crate::model::{Atom, Form, Moment, MomentSymmetry, Param, Phase};
 use crate::text::{At, Issue, IssueKind, Number};
 
@@ -37,6 +37,14 @@ pub struct Wave {
     pub k: [Param; 3],
     /// Whether the program has −k beside it.
     pub is_pair: bool,
+    /// What the project's vector has more, a node of the cell's reciprocal lattice.
+    pub node: [i32; 3],
+}
+
+impl Wave {
+    fn start(&self) -> [f64; 3] {
+        std::array::from_fn(|i| self.k[i].item.value.get() + f64::from(self.node[i]))
+    }
 }
 
 /// The vector a record belongs to: its place in the project, and whether it is the −k there.
@@ -455,6 +463,7 @@ pub fn waves(phase: &Phase, lattice: &[[f64; 3]]) -> (Vec<Wave>, Vec<Belongs>) {
         own.push(Wave {
             k: *k,
             is_pair: phase.control.item.nvk < 0,
+            node: [0; 3],
         });
     }
     (own, belongs)
@@ -1109,8 +1118,8 @@ pub fn refine_wave(
     links: &mut Links,
     log: &mut Log,
 ) {
-    let start = wave.k.map(|v| v.item.value.get());
-    for (axis, param) in ["kx", "ky", "kz"].into_iter().zip(wave.k) {
+    let start = wave.start();
+    for (axis, (param, value)) in ["kx", "ky", "kz"].iter().zip(wave.k.into_iter().zip(start)) {
         let parameter = match i {
             0 => format!("{name}/{axis}"),
             _ => format!("{name}/{axis}_{}", i + 1),
@@ -1129,8 +1138,9 @@ pub fn refine_wave(
                           phases of the starting value, so convert again after a large shift";
             log.note(param.line, axis, reason);
         }
-        links.set(&parameter, param.item.value.get());
-        links.refine(parameter, param, Unit::scale(1.0), log);
+        links.set(&parameter, value);
+        let unit = Unit::meeting(1.0, param.item.value.get(), value);
+        links.refine(parameter, param, unit, log);
     }
 }
 
@@ -1146,6 +1156,7 @@ pub fn satellites(
     if phase.waves.is_empty() {
         return Some(String::new());
     }
+    let mut node = [0; 3];
     if let Some(superspace) = &phase.superspace {
         if let Some(other) = superspace.harmonics.iter().find(|n| n.item.abs() != 1) {
             let reason = "harmonics of a phase whose intensities are extracted";
@@ -1154,6 +1165,13 @@ pub fn satellites(
         }
         let reason = "satellites that the superspace group leaves out are extracted too";
         log.note(phase.space_group.line, "superspace group", reason);
+        node = match superspace::node(superspace) {
+            Ok(node) => node,
+            Err(issue) => {
+                log.fatal(issue.line, &issue.item, issue.reason);
+                return None;
+            }
+        };
     }
     let control = &member.contribution.control;
     let has_main = match control.item.irf {
@@ -1175,13 +1193,12 @@ pub fn satellites(
     };
     let mut lattice = vec![[0.0; 3]];
     lattice.extend(centring_vectors(group));
-    let (own, _) = waves(phase, &lattice);
-    for (i, wave) in own.iter().enumerate() {
+    let (mut own, _) = waves(phase, &lattice);
+    for (i, wave) in own.iter_mut().enumerate() {
+        wave.node = node;
         refine_wave(name, i, wave, false, links, log);
     }
-    let vectors: Vec<[f64; 3]> = (own.iter())
-        .map(|w| w.k.map(|v| v.item.value.get()))
-        .collect();
+    let vectors: Vec<[f64; 3]> = own.iter().map(Wave::start).collect();
     Some(format!(
         "\n[phase.magnetic]\nnuclear = {has_main}\nwaves = {vectors:?}\nmoments = {{ atoms = [] }}\n"
     ))

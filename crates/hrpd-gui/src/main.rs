@@ -10,7 +10,7 @@ use hrpd_gui::{files, settings};
 #[derive(Parser)]
 #[command(name = "hrpd-gui", version)]
 struct Cli {
-    /// Project or input file to open.
+    /// Project, input file or control file of FullProf (.pcr) to open.
     input: Option<PathBuf>,
     /// Folder where files are looked for until a project is opened.
     #[arg(long, default_value = ".")]

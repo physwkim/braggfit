@@ -10,14 +10,14 @@ use std::time::Duration;
 use hrpd_engine::{
     Amount, AngleCurve, Anomalous, BackgroundSpec, BeamAbsorption, Body, CellAxis, Cloud, Crenel,
     DirectedPart, DisplacementWave, EnergyAbsorption, EnergyDispersive, ExtinctionModel, ExtraSize,
-    Flipping, Formula, FourierMoment, Harmonic, HklFactor, HklRule, HklShift, Image,
+    Flipping, Formula, FourierMoment, Harmonic, HklFactor, HklRule, HklShift, Hump, Image,
     IncidentSpectrum, IntensityFormat, IntensityList, Internal, Interpolation, Line, Link,
     ListFile, Listed, Listing, LorentzLaw, Magnetic, MagneticAtom, MagneticCurve,
     MagneticFormFactor, Member, Modulated, ModulatedAtom, ModulatedMoment, Moments, Multipole,
     OrbitalCoefficient, OrbitalRadial, Orbitals, Period, Phase, PoleDensity, PoleShare, Poles,
-    PulseShape, Quantity, RadialTerm, Radiation, Restraint, SOrbital, Sampling, Shell, SizeShape,
-    SlaterDensity, SlaterMultipole, Solid, SpecimenShape, SpectrumCurve, StackCount, StackLayer,
-    StackTransition, Stacked, State, StrainComponent, StrainLaw, TermSpec, TextureAxis,
+    PulseShape, Quantity, RadialTerm, Radiation, Restraint, SOrbital, Sampling, Shell, Sides,
+    SizeShape, SlaterDensity, SlaterMultipole, Solid, SpecimenShape, SpectrumCurve, StackCount,
+    StackLayer, StackTransition, Stacked, State, StrainComponent, StrainLaw, TermSpec, TextureAxis,
     TimeOfFlight, Tls, Weighting,
 };
 use hrpd_project::{
@@ -193,6 +193,12 @@ fn everything() -> Project {
             two_theta: vec![10.0, 60.0],
             intensity: vec![3.0, 4.0],
         },
+        BackgroundSpec::Peaks(vec![Hump {
+            position: 30.0,
+            area: 50.0,
+            fwhm: Sides::Each([4.0, 6.0]),
+            eta: Sides::Both(0.5),
+        }]),
     ];
     first.background_parts = parts.iter().map(|spec| spec.build().unwrap()).collect();
     first.background_filter = Some(400);
@@ -1159,6 +1165,8 @@ versions! {
     version_50 50
     version_51 51
     version_52 52
+    version_53 53
+    version_54 54
 }
 
 #[test]

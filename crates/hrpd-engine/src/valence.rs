@@ -278,6 +278,16 @@ pub struct BondValences {
     pub instability: f64,
 }
 
+/// The charge of an atom, and the numbers of its partners with their pairs.
+pub type Partners<'a> = (i32, Vec<(usize, &'a Pair)>);
+
+fn no_parameters(lacking: &[String]) -> EngineError {
+    unsupported(format!(
+        "no bond valence parameters are given for {}",
+        lacking.join(", ")
+    ))
+}
+
 impl Valences {
     fn charge(&self, label: &str, element: &str, of_cif: Option<i32>) -> Option<i32> {
         let given = self
@@ -328,6 +338,40 @@ impl Valences {
             )));
         }
         Ok(species)
+    }
+
+    /// Of each atom, in the order of [`Phase::sites`]: its charge, and the atoms of the opposite
+    /// charge by number, with what a bond to them is worth.
+    pub fn partners(&self, phase: &Phase) -> Result<Vec<Partners<'_>>, EngineError> {
+        let species = self.species(phase)?;
+        let mut lacking: Vec<String> = Vec::new();
+        let mut found = Vec::new();
+        for own in &species {
+            let mut partners = Vec::new();
+            for (at, other) in species.iter().enumerate() {
+                if own.charge.signum() * other.charge.signum() != -1 {
+                    continue;
+                }
+                let [cation, anion] = match own.charge > 0 {
+                    true => [own, other],
+                    false => [other, own],
+                };
+                match self.pair(cation, anion) {
+                    Some(pair) => partners.push((at, pair)),
+                    None => {
+                        let name = format!("{cation} {anion}");
+                        if !lacking.contains(&name) {
+                            lacking.push(name);
+                        }
+                    }
+                }
+            }
+            found.push((own.charge, partners));
+        }
+        match lacking.is_empty() {
+            true => Ok(found),
+            false => Err(no_parameters(&lacking)),
+        }
     }
 
     /// The sums with their derivatives. `params` with the tied ones calculated.
@@ -413,10 +457,7 @@ impl Valences {
             slopes.push(sum);
         }
         if !lacking.is_empty() {
-            return Err(unsupported(format!(
-                "no bond valence parameters are given for {}",
-                lacking.join(", ")
-            )));
+            return Err(no_parameters(&lacking));
         }
         if atoms.is_empty() {
             return Err(unsupported(format!(

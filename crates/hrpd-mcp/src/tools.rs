@@ -33,11 +33,12 @@ use serde_json::{Value, json};
 
 use crate::cells::{self, AddCell, CompareCells, Index};
 use crate::contrast::contrast;
-use crate::conventional::{ConventionalCell, conventional_cell};
+use crate::conventional::{ChangeAxes, ConventionalCell, conventional_cell};
 use crate::correlation::{self, Correlations};
 use crate::crystal;
 use crate::density::{self, AskedSection};
 use crate::drawing::{self, Arrows, Look};
+use crate::groups::placed::places;
 use crate::groups::{AskMagneticGroup, FindGroups, find_groups, magnetic_group};
 use crate::landscape;
 use crate::magnetic;
@@ -339,8 +340,8 @@ enum KindName {
 struct ImportModel {
     /// A CIF, a structure file of SHELX (.ins, .res) or a crystal file of the programs around
     /// FullProf (.cfl), whose structure is added as a phase; a control file of FullProf (.pcr) or a
-    /// crystal file that says how to search for its structure (GLOpSAnn), which replace the whole
-    /// model and the data; or instrument parameters of GSAS-II (.instprm) or a
+    /// crystal file that says how to search for its structure (GLOpSAnn) or holds the patterns of a
+    /// Pawley refinement, which replace the whole model and the data; or instrument parameters of GSAS-II (.instprm) or a
     /// resolution file of FullProf (.irf), whose wavelength, polarization, zero, widths and axial
     /// divergence take the place of those of a pattern.
     path: PathBuf,
@@ -348,9 +349,12 @@ struct ImportModel {
     base_revision: Option<u64>,
     /// CIF: the name of the new phase; without it the name of the file.
     name: Option<String>,
-    /// PCR: the data file, in the format the control file names. Without it the observed
-    /// intensities are zero; a control file of integrated intensities needs its list here.
+    /// PCR: the data file, in the format the control file names. Without it, the one beside the
+    /// control file with the name that is given there, or with the name of the control file.
     data: Option<PathBuf>,
+    /// PCR: look for no data; without a file the observed intensities are zero.
+    #[serde(default)]
+    without_data: bool,
     /// PCR with moments: the table that scripts/fetch-magnetic-form-factors.sh makes.
     magnetic_form_factors: Option<PathBuf>,
     /// PCR: which of its patterns, from 1.
@@ -458,7 +462,8 @@ struct Change {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     max: Option<f64>,
     /// Ties the parameter to others by a formula, such as "pattern/S_L" or
-    /// "1 - {LaB6/B/occ}": a name that is not a plain word goes in braces.
+    /// "1 - {LaB6/B/occ}": a name that is not a plain word goes in braces. `min` and `max`, or
+    /// words at the end as in "1 - {LaB6/B/occ} from 0 to 1", keep what comes out within limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tie: Option<String>,
     /// Returns a pattern from its own copy to the shared parameter; goes with nothing else.
@@ -480,7 +485,8 @@ struct SetModel {
     /// pattern, that of the pattern for a phase. `asymmetry` and `asymmetry_below` (degrees 2θ)
     /// go with every shape but the split, the triple and the numerical one. `axial` true lays the
     /// axial divergence of the pattern over a pseudo_voigt or thompson_cox_hastings of a phase,
-    /// which has none otherwise.
+    /// which has none otherwise. `instrument` folds the sample with fixed widths: U, V, W, X and Y
+    /// for a split_pseudo_voigt, left and right for thompson_cox_hastings.
     shape: Option<Value>,
     /// Axial divergence of a pattern: "none", or {"start": [S/L, H/L]}, half the height of the
     /// sample and of the receiving slit over the radius, from which pattern/S_L and pattern/H_L
@@ -860,7 +866,8 @@ struct AskedStructure {
     /// The structure of the best run that the last search has done so far, not that of a snapshot.
     #[serde(default)]
     best_run: bool,
-    /// The structure at the latest step of the refinement that is running.
+    /// The structure at the latest step of the refinement that is running, or of the file that a
+    /// running sequence is at.
     #[serde(default)]
     running: bool,
     /// The axis that points at the eye; a little beside a if no view is given.
@@ -992,6 +999,17 @@ struct AskedValences {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct PlaceMagneticGroup {
+    /// BNS number, OG number or BNS symbol, as in magnetic_group.
+    group: String,
+    /// Not needed when there is only one.
+    phase: Option<String>,
+    /// Propagation vector in reciprocal lattice units; that of the phase, or 0 0 0, if left out.
+    k: Option<[f64; 3]>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Representations {
     /// Not needed when there is only one.
     phase: Option<String>,
@@ -1025,7 +1043,8 @@ struct ResolutionName {
 struct BackgroundName {
     /// Terms of the polynomial, at most 100.
     terms: usize,
-    /// Parts on top of it, as list_models shows them.
+    /// Parts on top of it, as list_models shows them. The fwhm and eta of a broad peak are one
+    /// number, or two, of the side of low x and of the other.
     #[serde(default)]
     parts: Vec<Value>,
     /// Shortest wave, in points, that a Fourier filter takes from what the fit leaves; it has to
@@ -1617,11 +1636,17 @@ impl Change {
                 min: self.min,
                 max: self.max,
             })),
-            _ if bounds => Err(format!("{name}: `min` and `max` need `refine`: true")),
-            (Some(false), None) => Ok(Some(State::Fixed)),
             (None, Some(formula)) => Formula::parse(formula)
+                .and_then(|formula| match bounds {
+                    true => formula.within([self.min, self.max]),
+                    false => Ok(formula),
+                })
                 .map(|formula| Some(State::Tied(formula)))
                 .map_err(|error| format!("{name}: {error}")),
+            _ if bounds => Err(format!(
+                "{name}: `min` and `max` need `refine`: true or `tie`"
+            )),
+            (Some(false), None) => Ok(Some(State::Fixed)),
             (None, None) => Ok(None),
         }
     }
@@ -1906,6 +1931,7 @@ impl Server {
             .map(|path| path.as_deref().map(|path| self.folders.input(path)));
         let beside = Beside {
             data: data.as_slice(),
+            seek: !asked.without_data,
             magnetic_form_factors: table.as_deref(),
             table_with: "magnetic_form_factors",
             place: Place::Before,
@@ -2361,7 +2387,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Add the structure of a CIF or of a SHELX file (.ins, .res) or a crystal file (.cfl) as a phase, bring in the model of a FullProf control file (PCR) or the search that a crystal file of GLOpSAnn (.cfl) asks for, or the values of an instrument from GSAS-II (.instprm) or FullProf (.irf). Read the notes: they name what was changed or left out."
+        description = "Add the structure of a CIF or of a SHELX file (.ins, .res) or a crystal file (.cfl) as a phase, bring in the model of a FullProf control file (PCR) or the search or Pawley refinement that a crystal file (.cfl) asks for, or the values of an instrument from GSAS-II (.instprm) or FullProf (.irf). Read the notes: they name what was changed or left out."
     )]
     async fn import_model(
         &self,
@@ -3047,7 +3073,7 @@ impl Server {
     }
 
     #[tool(
-        description = "The sum, the mean or the difference (the first less the second) of the patterns of data files or of the frames of an NXazint1d file, written to a new data file (xye) in the project folder or the export folder, for new_project or load_data. Uncertainties are carried along; a file without them is taken as counts, and one that was normalised leaves the result without. Patterns with other points are brought to those of the first. The files themselves are not changed, and the project is not needed.",
+        description = "The sum, the mean or the difference (the first less the second) of the patterns of data files or of the frames of an NXazint1d file, written to a new data file in the project folder or the export folder, for new_project or load_data. Uncertainties are carried along; a file without them is taken as counts, and one that was normalised leaves the result without. A name that ends in .h5 gives an NXazint1d file, which keeps the wavelength, the corrections and values such as the temperature (the mean of those of the patterns; of a difference those of the first) of NXazint1d files; any other name gives text (xye), which does not. Patterns with other points are brought to those of the first. The files themselves are not changed, and the project is not needed.",
         annotations(destructive_hint = false)
     )]
     async fn combine_patterns(
@@ -3057,7 +3083,8 @@ impl Server {
         self.run(move |server| {
             let files = asked.files.iter().map(|file| server.folders.input(file));
             let made = asked.combination(files.collect())?.run()?;
-            let path = server.folders.write_text(&asked.path, &made.text())?;
+            let write = |path: &Path| made.write(path);
+            let (path, ()) = server.folders.write(&asked.path, write)?;
             let places = &made.pattern.two_theta;
             answer(&json!({
                 "path": path,
@@ -3610,7 +3637,21 @@ impl Server {
     }
 
     #[tool(
-        description = "The conventional cells of a lattice that is given by any of its cells, or by a phase of the project as it is now. First Niggli's reduced cell, then in `cells` one for each symmetry that the lattice has within the tolerance, the highest first, and in `monoclinic` one for each two-fold axis. `off` is the largest angle in degrees by which an axis misses its direction: 0 is exact, a larger one may be chance or a small distortion, which the splitting of peaks decides and not this. `measured` has the edges and angles as they come out, `constants` with those that the system asks for. `axes` are the new axes in the old ones by rows, as `transform` of calculator takes them; `coordinates` turns old x y z into new ones, by rows. The lattice may have more symmetry than the crystal. system, lattice and constants of a cell can go to add_cell as `given`.",
+        description = "Put a phase, in every pattern, on other axes of the same lattice: a conventional, primitive, larger or otherwise turned cell with, if wanted, another origin. Atoms, displacements, moments, waves, symmetry, special positions, restraints, preferred orientation, ties, limits and what is free go along, and the calculated pattern has to stay as it was, or nothing changes. No symmetry is added: set_model does that. The notes tell what could not be kept, such as limits of a value that now belongs to several. A phase that holds something with no form on the new axes is refused by name. One step of the history."
+    )]
+    async fn change_axes(
+        &self,
+        Parameters(asked): Parameters<ChangeAxes>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let base = asked.base_revision;
+            server.change(base, Command::ChangeAxes(Box::new(asked.read()?)))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The conventional cells of a lattice that is given by any of its cells, or by a phase of the project as it is now. First Niggli's reduced cell, then in `cells` one for each symmetry that the lattice has within the tolerance, the highest first, and in `monoclinic` one for each two-fold axis. `off` is the largest angle in degrees by which an axis misses its direction: 0 is exact, a larger one may be chance or a small distortion, which the splitting of peaks decides and not this. `measured` has the edges and angles as they come out, `constants` with those that the system asks for. `axes` are the new axes in the old ones by rows, as `transform` of calculator takes them; `coordinates` turns old x y z into new ones, by rows. The lattice may have more symmetry than the crystal. system, lattice and constants of a cell can go to add_cell as `given`. `axes` can go to change_axes, which takes a phase of the project there with its atoms.",
         annotations(read_only_hint = true)
     )]
     async fn conventional_cell(
@@ -3678,7 +3719,7 @@ impl Server {
     }
 
     #[tool(
-        description = "One magnetic space group by its BNS number, OG number or BNS symbol: its operations with their elements, as x,-y+1/2,z,-1 with -1 for time reversal, the translations to be added, the space group without regard to time reversal, that of the operations without it, and the net moment that it allows. Of a `point` the site, the moment allowed there by its components along a, b, c, and the moments of the other atoms of the orbit. The setting is that of the BNS tables unless `axes` or `origin` say otherwise, and has to be brought to that of the phase before use. `generators` can go to set_magnetic as the operations of moments that are given by atom, if each is an operation of the space group of the phase: a translation with time reversal that the nuclear cell does not have is given by a wave vector instead.",
+        description = "One magnetic space group by its BNS number, OG number or BNS symbol: its operations with their elements, as x,-y+1/2,z,-1 with -1 for time reversal, the translations to be added, the space group without regard to time reversal, that of the operations without it, and the net moment that it allows. Of a `point` the site, the moment allowed there by its components along a, b, c, and the moments of the other atoms of the orbit. The setting is that of the BNS tables unless `axes` or `origin` say otherwise, and place_magnetic_group brings it to that of a phase. `generators` can go to set_magnetic as the operations of moments that are given by atom, if each is an operation of the space group of the phase: a translation with time reversal that the nuclear cell does not have is given by a wave vector instead.",
         annotations(read_only_hint = true)
     )]
     async fn magnetic_group(
@@ -3687,6 +3728,22 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |_| answer(&magnetic_group(&asked)?.shown()))
             .await
+    }
+
+    #[tool(
+        description = "Where a magnetic space group can lie in the axes of a phase of the project with its wave vector: each place that is not a domain of another one, with the `axes` and the `origin` of the tables in those of the phase, the `operations` that set_magnetic takes as they are together with the wave vector, and the moment that each site may have. A site that the group takes apart has one entry for each part, whose `image` is the operation of an atom of its own in set_magnetic. If the moments of the phase are given by atom, `magnetic` is what set_magnetic takes for the whole structure: one atom for each part that may have a moment, of its size before and turned to where the group lets it be, as a start for the refinement. The wave vector has to be 0 or half a vector of the reciprocal lattice.",
+        annotations(read_only_hint = true)
+    )]
+    async fn place_magnetic_group(
+        &self,
+        Parameters(asked): Parameters<PlaceMagneticGroup>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let snapshot = server.project()?.snapshot();
+            let phase = magnetic::phase(&snapshot, asked.phase.as_deref())?;
+            answer(&places(&asked.group, &phase, asked.k)?.shown())
+        })
+        .await
     }
 
     #[tool(

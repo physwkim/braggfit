@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    BackgroundSpec, BeamAbsorption, Body, Experiment, ExtinctionModel, Internal, Line, Link,
-    PeakShape, Phase, SizeShape, SpecimenShape, State, Symmetric, TermSpec,
+    BackgroundSpec, BeamAbsorption, Body, Experiment, ExtinctionModel, Folded, Internal, Line,
+    Link, PeakShape, Phase, SizeShape, SpecimenShape, State, Symmetric, TermSpec,
 };
 
 use crate::Snapshot;
@@ -69,7 +69,7 @@ fn of_shape<'a>(owner: &str, shape: &'a mut PeakShape) -> Vec<Slot<'a>> {
             }
             all
         }
-        PeakShape::Split(split) => {
+        PeakShape::Split(split) | PeakShape::Folded(Folded::Split(split, _)) => {
             let names = [
                 "eta",
                 "eta_slope",
@@ -96,7 +96,7 @@ fn of_shape<'a>(owner: &str, shape: &'a mut PeakShape) -> Vec<Slot<'a>> {
                 names.into_iter().zip(numbers.chain([&mut triple.offset])),
             )
         }
-        PeakShape::Numerical(_) => Vec::new(),
+        PeakShape::Folded(_) | PeakShape::Numerical(_) => Vec::new(),
     }
 }
 
@@ -117,6 +117,22 @@ fn of_background(part: &mut BackgroundSpec) -> Vec<Slot<'_>> {
             .map(|(index, distance)| numbered("distance", index, distance))
             .collect(),
         BackgroundSpec::Measured { .. } => Vec::new(),
+        BackgroundSpec::Peaks(peaks) => {
+            let mut all = Vec::new();
+            for (index, own) in peaks.iter_mut().enumerate() {
+                all.push(numbered("position", index, &mut own.position));
+                all.push(numbered("area", index, &mut own.area));
+                for (what, sides) in [("fwhm", &mut own.fwhm), ("eta", &mut own.eta)] {
+                    let names = sides.names().iter();
+                    all.extend(
+                        names.zip(sides.numbers_mut()).map(|(side, number)| {
+                            numbered(&format!("{what}{side}"), index, number)
+                        }),
+                    );
+                }
+            }
+            all
+        }
     }
 }
 

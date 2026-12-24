@@ -21,7 +21,7 @@ use hrpd_project::Snapshot;
 use super::desk::{colored, name};
 use crate::plot::Colors;
 use crate::scene::{IN_WINDOW, Scene, Shell, arrow_color, shell_color, shells};
-use crate::session::{Action, Pace, Session, Shown, Subject, View};
+use crate::session::{Action, At, Pace, Session, Shown, Subject, View};
 
 /// Å
 const LONGEST: f64 = 2.5;
@@ -88,7 +88,7 @@ struct Wanted {
     /// With the level that was chosen.
     map: Option<(Map, Option<f64>)>,
     /// Of a running fit, the job and the step the values are from.
-    step: Option<(u64, usize)>,
+    step: Option<At>,
 }
 
 impl PartialEq for Wanted {
@@ -619,7 +619,7 @@ impl Solid {
             return;
         }
         let only_step = (self.made.as_ref()).is_some_and(|(of, _)| of.asks_as(&wanted));
-        if let Some((job, _)) = wanted.step.filter(|_| only_step) {
+        if let Some(At { job, .. }) = wanted.step.filter(|_| only_step) {
             let early = self.pace.early(job);
             if !early.is_zero() {
                 ctx.request_repaint_after(early);
@@ -748,9 +748,8 @@ impl Solid {
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
                 .show(ui, |ui| {
-                    if let Some((_, iteration)) = step {
-                        let text = format!("Step {iteration} of the running fit");
-                        ui.label(colored(text, colors.muted));
+                    if let Some(at) = step {
+                        ui.label(colored(at.text(), colors.muted));
                     }
                     look = views(ui, &mut self.direction);
                     ui.separator();

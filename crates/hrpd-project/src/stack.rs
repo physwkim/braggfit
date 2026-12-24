@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use hrpd_io::{Loaded, Quantity};
+use hrpd_io::{Azint, Loaded, Quantity};
 
 use crate::azint::{Frames, Item, items};
 use crate::sequence::XAxis;
@@ -22,6 +22,8 @@ pub struct Layer {
     /// Only if asked for.
     pub sigma: Option<Vec<f64>>,
     pub errors: Errors,
+    /// What its NXazint1d file says besides; `values` were taken out of it.
+    pub(crate) azint: Option<Azint>,
 }
 
 /// Where the uncertainties of a pattern are from.
@@ -95,7 +97,7 @@ impl Stack {
         }
         let mut moved = 0;
         let layers = items.into_iter().zip(all).enumerate();
-        let layers = layers.map(|(index, (item, loaded))| {
+        let layers = layers.map(|(index, (item, mut loaded))| {
             let (x, y) = (&loaded.pattern.two_theta, &loaded.pattern.intensity);
             let places = Places::new(x, &two_theta);
             moved += usize::from(!places.same);
@@ -111,7 +113,10 @@ impl Stack {
                 _ => with_errors
                     .then(|| places.errors(&loaded.pattern.sigma.clone().unwrap_or_else(counted))),
             };
-            let mut values = loaded.azint.map_or_else(Vec::new, |azint| azint.values);
+            let mut values = match &mut loaded.azint {
+                Some(azint) => std::mem::take(&mut azint.values),
+                None => Vec::new(),
+            };
             values.extend(x_axis.map(|own| (own.quantity(), own.values[index])));
             Layer {
                 item,
@@ -119,6 +124,7 @@ impl Stack {
                 intensity: places.values(y),
                 sigma,
                 errors,
+                azint: loaded.azint,
             }
         });
         let layers = layers.collect();

@@ -143,6 +143,10 @@ fn of_pattern(name: &str, axis: Axis) -> Option<&'static str> {
     if name.starts_with("background/") && name.contains("distance") {
         return Some("angstrom");
     }
+    let on_axis = ["background/position", "background/fwhm"];
+    if on_axis.iter().any(|start| name.starts_with(start)) {
+        return of_pattern("zero", axis);
+    }
     Some(match (axis, name) {
         (Axis::Angle, "zero") => DEGREE,
         (Axis::Angle, "displacement" | "offset_across" | "offset_along" | "radius") => "mm",
