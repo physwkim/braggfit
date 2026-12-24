@@ -31,7 +31,14 @@ fn every_part_is_drawn_without_a_phase() {
     let mut screen = Screen::opened("phaseless", &path, SIZES[0]);
     let sides = (NUMBERED.map(Side::Step).into_iter())
         .chain(Part::TOOLS.map(Side::Part))
-        .chain([Side::All, Side::Search, Side::Peaks, Side::Index, Side::Ai]);
+        .chain([
+            Side::All,
+            Side::Search,
+            Side::Peaks,
+            Side::Index,
+            Side::Waves,
+            Side::Ai,
+        ]);
     for side in sides {
         screen.harness.state_mut().side = side;
         screen.settle();

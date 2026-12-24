@@ -55,6 +55,7 @@ use crate::view::{
     makes_parameters_anew, matches, model, one, parts, pattern_name, progress, reached,
     report_text, shapes, shown, structure, terms, words,
 };
+use crate::waves::{self, PropagationVector};
 use crate::{Created, Opened, Server, Source, create, read_pcr};
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1134,7 +1135,7 @@ struct Progress {
     /// Number of the first file of a sequence to show, from 1.
     first_file: Option<usize>,
     /// Number of a cell that index found, from 1: then the peaks come with the indices that this
-    /// one gives them, instead of those of the best.
+    /// one gives them, instead of those of the best. Of propagation_vector, number of a solution.
     cell: Option<usize>,
     /// Of a sequence, what the slopes in `summary` are by: "file number", or a name in `x_axis` or
     /// `from_file`, such as "temperature (K)"; what is in `x_axis` if left out.
@@ -2923,7 +2924,10 @@ impl Server {
                 value["summary"] = json!(summary);
             }
             if let Some(number) = asked.cell {
-                value["indexed"] = cells::assigned(&status, number)?;
+                value["indexed"] = match &status.end {
+                    Some(hrpd_project::End::Waves { found, .. }) => waves::assigned(found, number)?,
+                    _ => cells::assigned(&status, number)?,
+                };
             }
             answer(&value)
         })
@@ -3382,6 +3386,20 @@ impl Server {
         self.run(move |server| {
             let base = asked.base_revision;
             answer(&server.start(base, Command::Index(Box::new(asked.into())))?)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Look for the propagation vector k of a magnetic structure or a modulation from the peaks of a pattern that no reflection of its phases explains, and return the job number at once. Refine the cell and the shift of the pattern first, then find_peaks. The special points, lines and planes of the Brillouin zone of the phase are tried before a general vector, which is refined with its esd. The project stays as it is: job_status has the solutions, the best first by rank, the ln of one over the number of vectors that would do as well by chance, and the satellite of each peak. Below a rank of 3 a vector may be one of chance: a general one has three components to fit, so it needs a dozen peaks or more. A powder gives only one of the vectors that symmetry makes equal. To go on, give the k to set_model as the waves of `magnetic`."
+    )]
+    async fn propagation_vector(
+        &self,
+        Parameters(asked): Parameters<PropagationVector>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let base = asked.base_revision;
+            answer(&server.start(base, Command::Waves(Box::new(asked.into())))?)
         })
         .await
     }

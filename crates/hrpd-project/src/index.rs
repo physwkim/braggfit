@@ -141,7 +141,7 @@ pub(crate) fn explained(
     })
 }
 
-fn all_lines(snapshot: &Snapshot, pattern: &str) -> Vec<Result<Line, String>> {
+pub(crate) fn all_lines(snapshot: &Snapshot, pattern: &str) -> Vec<Result<Line, String>> {
     let mut patterns = snapshot.experiment.patterns.iter();
     let member = patterns.find(|own| own.name == pattern);
     let angles = member.is_some_and(|own| Axis::of(&own.setup) == Axis::Angle);

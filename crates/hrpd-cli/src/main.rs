@@ -3,6 +3,7 @@ mod crystal;
 mod index;
 mod peaks;
 mod search;
+mod waves;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -424,6 +425,9 @@ enum Action {
     Peaks(peaks::Args),
     /// Look for the cell of an unknown phase from the peaks of a pattern, in all crystal systems.
     Index(index::Args),
+    /// Look for the propagation vector of the peaks that no phase explains: magnetic or other
+    /// satellites.
+    Propagation(waves::Args),
     /// Merge the measured intensities of a single crystal, and tell its Laue class and the space
     /// groups that its absences allow.
     Reduce(crystal::Reduction),
@@ -1415,6 +1419,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Search(args) => return search::run(args),
         Action::Peaks(args) => peaks::run(args)?,
         Action::Index(args) => return index::run(args),
+        Action::Propagation(args) => return waves::run(args),
         Action::Reduce(args) => crystal::reduction(args)?,
         Action::Twins(args) => crystal::twins(args)?,
         Action::Calculator(asked) => calculate::calculator(asked)?,
