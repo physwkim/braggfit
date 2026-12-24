@@ -441,7 +441,7 @@ struct Crystal {
 
 impl Crystal {
     fn cif(&self) -> String {
-        cif_text(&self.edges, &self.group, &self.atoms)
+        cif_text(self)
     }
 
     fn product(&self, one: [f64; 3], other: [f64; 3]) -> f64 {
@@ -1851,8 +1851,8 @@ pub(crate) fn cif_head(edges: &[f64; 6], group: &SpaceGroup) -> String {
     text
 }
 
-fn cif_text(edges: &[f64; 6], group: &SpaceGroup, atoms: &[Atom]) -> String {
-    let mut text = cif_head(edges, group);
+fn cif_text(crystal: &Crystal) -> String {
+    let mut text = cif_head(&crystal.edges, &crystal.group);
     text += "loop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n\
              _atom_site_fract_y\n_atom_site_fract_z\n_atom_site_occupancy\n\
              _atom_site_U_iso_or_equiv\n_atom_site_adp_type\n";
@@ -1864,7 +1864,7 @@ fn cif_text(edges: &[f64; 6], group: &SpaceGroup, atoms: &[Atom]) -> String {
         occupancy,
         u,
         ..
-    } in atoms
+    } in &crystal.atoms
     {
         let occupancy = occupancy.unwrap_or(1.0);
         let _ = write!(text, "{label} {kind} {x:.9} {y:.9} {z:.9} {occupancy} ");
@@ -1873,7 +1873,7 @@ fn cif_text(edges: &[f64; 6], group: &SpaceGroup, atoms: &[Atom]) -> String {
                 let _ = writeln!(text, "{u} Uiso");
             }
             Displacement::Tensor(tensor) => {
-                text += ". Uani\n";
+                let _ = writeln!(text, "{} Uani", u.equivalent(&crystal.cell));
                 tensors += label;
                 for u in tensor {
                     let _ = write!(tensors, " {u}");
@@ -2198,6 +2198,15 @@ mod tests {
         );
         let short = made(&format!("{PLAIN}{first}SAME C1A > C3A\nC9 1 0.1 0.6 0.3\n"));
         assert!(short.restraints.is_empty() && told(&short, "as many atoms"));
+    }
+
+    #[test]
+    fn what_the_file_gives_is_not_called_missing() {
+        let made = made(&format!(
+            "{PLAIN}C1 1 0.1 0.2 0.3 11 0.01 0.02 0.03 0 0 0\n"
+        ));
+        assert!(!told(&made, "missing"), "{:?}", made.notes);
+        near(made.phase.sites()[0].u_iso.unwrap(), 0.02);
     }
 
     #[test]
