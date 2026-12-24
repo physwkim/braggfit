@@ -38,7 +38,7 @@ fn listed(screen: &Screen) -> Vec<Listed> {
 
 fn by_client(input: &Path) -> Vec<Listed> {
     let folder = input.parent().unwrap().to_owned();
-    let session = Session::start(folder, Arc::new(hrpd_cli::read), || {}).unwrap();
+    let session = Session::start(folder, Arc::new(hrpd_cli::read), None, || {}).unwrap();
     session.send(Action::Serve(0), 0, Subject::Window);
     let client = Client::new(&until("server", || session.place().server.clone()));
     let opened = client.call("open_project", json!({ "path": input, "base_revision": 0 }));

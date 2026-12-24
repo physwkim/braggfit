@@ -10,6 +10,7 @@ pub mod notation;
 pub mod picture;
 pub mod plot;
 pub mod runs;
+pub mod scene;
 pub mod search;
 pub mod session;
 pub mod settings;

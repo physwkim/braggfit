@@ -22,6 +22,7 @@ pub mod sequence;
 pub mod server;
 mod simulate;
 pub mod steps;
+pub mod structure;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -48,6 +49,7 @@ use crate::files::{self, Chooser, Question};
 use crate::notation::Notation;
 use crate::picture::Scale;
 use crate::plot::{Colors, Drag, PatternPlot, colors};
+use crate::scene::painter;
 use crate::session::{Action, Export, Pcr, Place, Session, Shown, Source, Subject, View};
 use crate::settings::{self, Settings};
 use crate::words::{self, Language};
@@ -155,6 +157,21 @@ pub enum Side {
     Ai,
     /// What a step does not show until it is used.
     Part(Part),
+}
+
+/// What is in the middle of the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Middle {
+    Pattern,
+    Structure,
+}
+
+impl Middle {
+    fn choose(&mut self, ui: &mut Ui) {
+        ui.selectable_value(self, Self::Pattern, "Pattern");
+        ui.selectable_value(self, Self::Structure, "Structure");
+        ui.separator();
+    }
 }
 
 /// What not every refinement needs: the word in the menu, and the one above the panel.
@@ -315,6 +332,8 @@ pub struct App {
     picked: Receiver<Picked>,
     picks: Sender<Picked>,
     pub plot: PatternPlot,
+    middle: Middle,
+    pub solid: structure::Solid,
     pub side: Side,
     /// The right side is closed.
     folded: bool,
@@ -392,7 +411,9 @@ impl App {
             window.push("Hack".to_owned());
         }
         ctx.set_fonts(fonts);
-        let session = Session::start(folder, reader, move || ctx.request_repaint())?;
+        let session = Session::start(folder, reader, Some(painter(render)), move || {
+            ctx.request_repaint()
+        })?;
         if let Some(input) = input {
             session.send(Action::Open(input), 0, Subject::Window);
         }
@@ -408,6 +429,8 @@ impl App {
             picked,
             picks,
             plot: PatternPlot::new(render),
+            middle: Middle::Pattern,
+            solid: structure::Solid::new(render),
             side: Side::Step(Group::Data),
             folded: false,
             drawer: Drawer::Result,
@@ -805,6 +828,7 @@ impl App {
             Go::Redo => self.send(Action::Redo),
             Go::Whole => self.plot.whole(),
             Go::Side(side) => self.look_into(side),
+            Go::Structure => self.middle = Middle::Structure,
             Go::Drawer(drawer) => {
                 self.drawer = drawer;
                 self.drawer_open = true;
@@ -1103,6 +1127,9 @@ impl App {
             }
             self.notation(ui);
             ui.menu_button("Tools", |ui| {
+                if ui.button("Structure in 3D").clicked() {
+                    self.middle = Middle::Structure;
+                }
                 for (tool, text, _) in tools() {
                     if ui.button(text).clicked() {
                         self.look_into(tool);
@@ -1345,13 +1372,23 @@ impl App {
         };
         let patterns = &shown.snapshot.experiment.patterns;
         if patterns.is_empty() {
+            self.middle = Middle::Pattern;
             ui.centered_and_justified(|ui| {
                 ui.label("Start a new refinement, open an input file or a project, or import a FullProf PCR file.");
             });
             return;
         }
         self.plot.pattern = self.plot.pattern.min(patterns.len() - 1);
+        if self.middle == Middle::Structure {
+            ui.horizontal_wrapped(|ui| {
+                self.middle.choose(ui);
+                self.solid.bar(ui, view, shown);
+            });
+            self.solid.show(ui, colors);
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
+            self.middle.choose(ui);
             if patterns.len() > 1 {
                 let combo = egui::ComboBox::from_id_salt("pattern").width(60.0);
                 let combo = combo.selected_text(&patterns[self.plot.pattern].name);

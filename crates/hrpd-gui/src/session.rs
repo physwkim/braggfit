@@ -19,6 +19,7 @@ use hrpd_mcp::drawing::{Look, drawing};
 use hrpd_mcp::plot::{Format, Plot, picture};
 use hrpd_mcp::reflections::{file_text, reflections};
 use hrpd_mcp::simulate::simulated;
+use hrpd_mcp::structure::Painter;
 use hrpd_mcp::view::{self, Judged};
 use hrpd_mcp::{Created, Folders, Http, Opened, Reader, Server, Source as From};
 use hrpd_mcp::{landscape, polyhedra, restraints, valence};
@@ -294,6 +295,8 @@ pub struct Overlay {
 pub struct Shown {
     pub wanted: Wanted,
     pub snapshot: Arc<Snapshot>,
+    /// The snapshot with the values that the curves are calculated from.
+    pub values: Arc<Snapshot>,
     pub curves: Result<Vec<view::Curves>, String>,
     /// Of `wanted.against`.
     pub overlay: Option<Result<Overlay, String>>,
@@ -430,6 +433,7 @@ impl Session {
     pub fn start(
         folder: PathBuf,
         reader: Reader,
+        painter: Option<Painter>,
         repaint: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, String> {
         let project = empty().map_err(|error| error.to_string())?;
@@ -486,6 +490,7 @@ impl Session {
                 project: project.clone(),
                 shared: Arc::clone(&shared),
                 reader,
+                painter,
                 own: BTreeSet::new(),
                 http: None,
             };
@@ -763,6 +768,7 @@ fn calculate(project: &Project, shared: &Shared) {
             judged: None,
             lacks_length: false,
             snapshot: project.snapshot(),
+            values: project.snapshot(),
         });
         *locked(&shared.shown) = Some(Arc::new(shown));
         done = Some(wanted);
@@ -783,6 +789,11 @@ fn draw(project: &Project, wanted: Wanted) -> Shown {
     let fitted = |found: view::Found, overlay| Shown {
         wanted,
         marks: marks(&found.snapshot, &found.params),
+        values: {
+            let mut values = Snapshot::clone(&found.snapshot);
+            values.params = found.params;
+            Arc::new(values)
+        },
         snapshot: found.snapshot,
         curves: Ok(found.curves),
         overlay,
@@ -805,6 +816,7 @@ fn draw(project: &Project, wanted: Wanted) -> Shown {
                 judged: None,
                 lacks_length: false,
                 snapshot: project.snapshot(),
+                values: project.snapshot(),
             },
         };
     }
@@ -820,6 +832,7 @@ fn draw(project: &Project, wanted: Wanted) -> Shown {
         lacks_length: lacks_length(&snapshot.experiment),
         marks: marks(&snapshot, &snapshot.params),
         judged: found.map(|found| found.map(|found| found.judged)),
+        values: Arc::clone(&snapshot),
         snapshot,
     }
 }
@@ -850,6 +863,8 @@ struct Worker {
     project: Project,
     shared: Arc<Shared>,
     reader: Reader,
+    /// Draws structures for a client.
+    painter: Option<Painter>,
     /// The snapshots that this window made.
     own: BTreeSet<u64>,
     http: Option<Http>,
@@ -1296,7 +1311,10 @@ impl Worker {
         self.http = None;
         let folders = Folders::new(&self.folder(), None)?;
         let project = Some(self.project.clone());
-        let server = Server::new(project, folders, Arc::clone(&self.reader));
+        let mut server = Server::new(project, folders, Arc::clone(&self.reader));
+        if let Some(painter) = &self.painter {
+            server = server.with_painter(Arc::clone(painter));
+        }
         let http = Http::start(server, port, token, &[]).map_err(|error| error.to_string())?;
         let serving = Serving {
             port: http.port(),

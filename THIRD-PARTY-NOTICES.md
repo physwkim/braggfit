@@ -42,6 +42,12 @@ periodictable by P. Kienzle, <https://github.com/python-periodictable/periodicta
 and the file itself "This program is public domain". The file names as its source the tables of the
 Atomic Institute of the Austrian Universities, with later measurements.
 
+## Covalent radii: periodictable
+
+The covalent radii that say what is drawn as a bond, and how large an atom is drawn, are those of B. Cordero et al., *Dalton Trans.*
+(2008) 2832–2838, <https://doi.org/10.1039/b801115j>, taken from `periodictable/covalent_radius.py` of periodictable at the commit
+above, whose file states "This program is in the public domain". The colours of the elements are our own.
+
 ## Fonts: epaint_default_fonts
 
 The package is `(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0`; the licence texts are in its folder `fonts`. The

@@ -35,6 +35,7 @@ pub mod restraints;
 mod result;
 pub mod search;
 pub mod simulate;
+pub mod structure;
 mod tools;
 pub mod valence;
 pub mod view;
@@ -73,6 +74,7 @@ pub struct Server {
     project: Arc<Mutex<Option<Project>>>,
     folders: Arc<Folders>,
     reader: Reader,
+    painter: Option<structure::Painter>,
 }
 
 impl std::fmt::Debug for Server {
@@ -93,6 +95,16 @@ impl Server {
             project: Arc::new(Mutex::new(project)),
             folders: Arc::new(folders),
             reader,
+            painter: None,
+        }
+    }
+
+    /// With who draws structures; without, a client gets them as numbers only.
+    #[must_use]
+    pub fn with_painter(self, painter: structure::Painter) -> Self {
+        Self {
+            painter: Some(painter),
+            ..self
         }
     }
 

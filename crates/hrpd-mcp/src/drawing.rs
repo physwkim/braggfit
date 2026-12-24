@@ -98,11 +98,11 @@ struct Map {
 }
 
 /// An atom of the first cell.
-struct Atom {
-    label: String,
-    element: String,
-    position: [f64; 3],
-    occupancy: f64,
+pub(crate) struct Atom {
+    pub(crate) label: String,
+    pub(crate) element: String,
+    pub(crate) position: [f64; 3],
+    pub(crate) occupancy: f64,
     u_iso: f64,
     /// 11, 22, 33, 23, 13, 12
     u_aniso: Option<[f64; 6]>,
@@ -152,7 +152,7 @@ fn reciprocal(cell: [f64; 6]) -> [f64; 3] {
     [0, 1, 2].map(|i| cell[i + 3].to_radians().sin() / cell[i])
 }
 
-fn atoms(phase: &Phase, moments: &[Arrow], shifts: &[Arrow]) -> Vec<Atom> {
+pub(crate) fn atoms(phase: &Phase, moments: &[Arrow], shifts: &[Arrow]) -> Vec<Atom> {
     let reciprocal = reciprocal(phase.cell());
     let group = phase.space_group();
     let mut all: Vec<Atom> = Vec::new();

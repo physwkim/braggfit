@@ -45,6 +45,7 @@ use crate::reflections;
 use crate::restraints;
 use crate::search::{self, Search};
 use crate::simulate::simulated;
+use crate::structure::{self, Along, Sight};
 use crate::valence;
 use crate::view::{
     Entry, REACH, Together, background_parts, bodies, compare, corrections, curves_text, data_text,
@@ -779,6 +780,28 @@ struct Geometry {
     sigma_distances: Option<f64>,
     /// Degrees, the same for the angles.
     sigma_angles: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedStructure {
+    /// The current snapshot if left out.
+    revision: Option<u64>,
+    /// Not needed when there is only one.
+    phase: Option<String>,
+    /// The structure of the best run that the last search has done so far, not that of a snapshot.
+    #[serde(default)]
+    best_run: bool,
+    /// The axis that points at the eye; a little beside a if left out.
+    along: Option<Along>,
+    /// The longest bond in Å, at most 10, 0 for none; the covalent radii decide if left out.
+    longest_bond: Option<f64>,
+    /// Label of an atom whose neighbours are listed.
+    around: Option<String>,
+    /// Pixels, 200 to 2000; 900 if left out.
+    width: Option<u32>,
+    /// Pixels, 200 to 2000; 700 if left out.
+    height: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2837,6 +2860,53 @@ impl Server {
         self.run(move |server| {
             let asked = server.with_table(asked);
             answer(&landscape::landscape(&server.project()?, &asked)?.shown())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The structure of a phase in 3D: the atoms of a cell, the bonds, the neighbours of an atom within 3.5 Å, and a picture. Atoms on a face of the cell are drawn on each. The colours are listed by element. The picture is drawn by the window; without one the answer has only the numbers.",
+        annotations(read_only_hint = true)
+    )]
+    async fn structure(
+        &self,
+        Parameters(asked): Parameters<AskedStructure>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let size = [asked.width.unwrap_or(900), asked.height.unwrap_or(700)];
+            if size.iter().any(|side| !(200..=2000).contains(side)) {
+                return Err("a picture has 200 to 2000 pixels a side".into());
+            }
+            let (project, phase) = (server.project()?, asked.phase.as_deref());
+            let phase = match (asked.best_run, asked.revision) {
+                (true, Some(_)) => return Err("give revision or best_run, not both".into()),
+                (true, None) => {
+                    let search = project
+                        .last(hrpd_project::Kind::Search)
+                        .map(|job| job.status());
+                    let search = search.ok_or("there was no search")?;
+                    let best = structure::best(&search).ok_or("no run is done yet")?;
+                    structure::placed(&search.snapshot, &best.values, phase)?
+                }
+                (false, revision) => {
+                    let snapshot = shown(&project, revision)?;
+                    magnetic::phase(&snapshot, phase)?
+                }
+            };
+            let found = structure::structure(&phase, asked.longest_bond)?;
+            let mut told = answer(&found.told(asked.around.as_deref())?)?;
+            match &server.painter {
+                Some(paint) => {
+                    let along = asked.along;
+                    told.content
+                        .push(image(&paint(&found, Sight { along, size })?));
+                }
+                None => {
+                    let text = "There is no picture: this server runs without the window.";
+                    told.content.push(ContentBlock::text(text));
+                }
+            }
+            Ok(told)
         })
         .await
     }
