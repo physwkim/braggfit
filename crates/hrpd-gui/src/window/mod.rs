@@ -734,10 +734,10 @@ impl App {
                         self.search.form = *form;
                         self.edits.clear();
                         self.notes = self.unread.take().into_iter().collect();
+                        self.notes.extend(done.notes);
                         self.history = history::History::default();
                         self.session.show(Source::Current);
-                    }
-                    if !done.notes.is_empty() {
+                    } else if !done.notes.is_empty() {
                         self.notes = done.notes;
                     }
                     self.pcr = self.pcr.take().filter(|form| !form.sent);
