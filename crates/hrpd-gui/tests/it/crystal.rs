@@ -45,7 +45,7 @@ fn small_calculations_are_made_beside_the_pattern() {
     screen.typed("group of the calculation", "F m -3 m");
     screen.settle();
     screen.click("Calculate");
-    screen.until("what is needed", |s| s.sees("type h k l, or the d"));
+    screen.until("what is needed", |s| s.sees("no reflections: give h k l"));
     screen.typed("h k l of the calculation", "1 1 1");
     screen.settle();
     screen.click("Calculate");

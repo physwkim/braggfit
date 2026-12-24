@@ -6543,6 +6543,18 @@ fn structure_factors_are_those_of_the_list_of_reflections() {
     let asked = json!({ "what": "factors", "cif": "none.cif", "radiation": "xray", "d_min": 1 });
     let refused = factors(asked).unwrap_err();
     assert!(refused.contains("project/none.cif"), "{refused}");
+    std::fs::write(place.root.join("project/wrong.cif"), "10 1 1\n").unwrap();
+    let asked = json!({ "what": "factors", "cif": "wrong.cif", "radiation": "xray", "d_min": 1 });
+    let refused = factors(asked).unwrap_err();
+    assert!(refused.contains("project/wrong.cif: "), "{refused}");
+    let cell = [5.0, 5.0, 5.0, 90.0, 90.0, 90.0];
+    for asked in [
+        json!({ "what": "factors", "radiation": "xray" }),
+        json!({ "what": "planes", "cell": cell }),
+    ] {
+        let refused = factors(asked).unwrap_err();
+        assert!(refused.contains("no reflections: give"), "{refused}");
+    }
 }
 
 #[test]

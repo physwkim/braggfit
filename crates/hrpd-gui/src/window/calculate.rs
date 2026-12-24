@@ -171,31 +171,18 @@ impl Calculator {
         each(self.text(field), read)
     }
 
-    /// Those that are listed, or how far down in d all of them are wanted.
-    fn reflections(&self) -> Result<(Vec<hrpd_crystal::Vector>, Option<f64>), String> {
-        let (hkl, d_min) = (self.list(HKL, input::vector)?, self.number(D_MIN)?);
-        match hkl.is_empty() && d_min.is_none() {
-            true => Err("type h k l, or the d down to which all reflections are wanted".into()),
-            false => Ok((hkl, d_min)),
-        }
-    }
-
     fn read(&self) -> Result<Calculate, String> {
         let cell = || input::cell(self.text(CELL));
         let group = given(self.text(GROUP)).map(str::to_owned);
         let wavelength = self.number(WAVELENGTH);
         Ok(match self.kind {
-            Kind::Planes => {
-                let cell = cell()?;
-                let (hkl, d_min) = self.reflections()?;
-                Calculate::Planes {
-                    cell,
-                    group,
-                    wavelength: wavelength?,
-                    hkl,
-                    d_min,
-                }
-            }
+            Kind::Planes => Calculate::Planes {
+                cell: cell()?,
+                group,
+                wavelength: wavelength?,
+                hkl: self.list(HKL, input::vector)?,
+                d_min: self.number(D_MIN)?,
+            },
             Kind::Convert => Calculate::Convert {
                 value: parse_value(self.text(VALUE))?,
                 unit: self.unit,
@@ -241,17 +228,14 @@ impl Calculator {
                 subgroups: self.count(INDEX)?,
                 subgroup: self.count(SUBGROUP)?,
             }),
-            Kind::Factors => {
-                let (hkl, d_min) = self.reflections()?;
-                Calculate::Factors {
-                    cif: self.cif.clone(),
-                    phase: self.phase.as_ref().map(|[_, phase]| phase.clone()),
-                    radiation: self.radiation,
-                    wavelength: wavelength?,
-                    hkl,
-                    d_min,
-                }
-            }
+            Kind::Factors => Calculate::Factors {
+                cif: self.cif.clone(),
+                phase: self.phase.as_ref().map(|[_, phase]| phase.clone()),
+                radiation: self.radiation,
+                wavelength: wavelength?,
+                hkl: self.list(HKL, input::vector)?,
+                d_min: self.number(D_MIN)?,
+            },
         })
     }
 
@@ -343,17 +327,7 @@ impl Calculator {
                         let cif = |phase: Option<&str>| {
                             view::structure(&snapshot, pattern.as_deref(), phase)
                         };
-                        calculate(&asked, cif).map_err(|error| {
-                            let reason = error.to_string();
-                            match &asked {
-                                Calculate::Factors { cif: Some(own), .. } => {
-                                    let place = format!("{}: ", own.display());
-                                    let reason = reason.strip_prefix(&place).unwrap_or(&reason);
-                                    format!("{place}{reason}")
-                                }
-                                _ => reason,
-                            }
-                        })
+                        calculate(&asked, cif).map_err(|error| error.to_string())
                     });
                 }
                 Err(reason) => requests.push(Request::Refuse(reason)),
