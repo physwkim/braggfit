@@ -670,6 +670,8 @@ pub struct Contribution {
     pub right: Vec<Param>,
     pub cell: Cell,
     pub shape: Shape,
+    /// There with `Nor` 2 and 3, whose directions take the place of Pref1 and Pref2.
+    pub poles: Option<Poles>,
     /// There with time of flight; `widths` are then zero, and `shape` but for the orientation.
     pub flight: Option<FlightProfile>,
     /// Whether the file has `S_L D_L`, which are zero otherwise.
@@ -726,8 +728,26 @@ pub enum Block {
     Texture(At<i32>, Vec<HarmonicTerm>),
 }
 
+/// `Nor` with several directions of preferred orientation about the scattering vector.
+pub const SEVERAL: i32 = 2;
+/// The same about the beam.
+pub const BEAM: i32 = 3;
 /// `Nor` with preferred orientation in harmonics.
 pub const SERIES: i32 = 4;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Poles {
+    /// Of the integration about the beam.
+    pub steps: Option<i32>,
+    pub parts: Vec<At<Pole>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pole {
+    pub direction: [Number; 3],
+    pub coefficient: Param,
+    pub fraction: Param,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HarmonicTerm {

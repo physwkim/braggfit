@@ -17,6 +17,7 @@ mod modes;
 mod objects;
 mod order;
 mod peaks;
+mod poles;
 mod resolution;
 mod restraints;
 mod rigid;
@@ -39,7 +40,7 @@ use phasesmith_workflows::{LatticeError, LatticeParameterization, SiteCoordinate
 use crate::data::Data;
 use crate::model::{
     Atom, Background, Beta, Coded, Contribution, Form, Microabsorption, Param, Pattern, Pcr, Phase,
-    Point, SERIES, Symmetry,
+    Point, Symmetry,
 };
 use crate::text::{At, Issue, Number};
 use anisotropy::{Axis, Crystal, anisotropy};
@@ -546,10 +547,17 @@ impl Entry {
             let reason = "of an atom differs between the patterns, and a project has one for all";
             log.fatal(line, "scattering length or form factor", reason);
         }
-        // The start of March's coefficient stands also in `[parameters]`, for each pattern.
-        let meaning = |key: &str| match key.starts_with("march") {
-            true => key.split(", r =").next().map(str::to_owned),
-            false => Some(key.to_owned()),
+        // The start of a texture stands also in `[parameters]`, for each pattern.
+        let meaning = |key: &str| {
+            let is_texture = ["march = ", "texture = "]
+                .iter()
+                .any(|k| key.starts_with(k));
+            let is_start = |part: &&str| {
+                let starts = ["r = ", "coefficient = ", "share = "];
+                is_texture && starts.iter().any(|start| part.starts_with(start))
+            };
+            let parts: Vec<&str> = key.split(", ").filter(|part| !is_start(part)).collect();
+            parts.join(", ")
         };
         for key in keys {
             let label = key.split(" = ").next().unwrap_or(&key).to_owned();
@@ -652,7 +660,7 @@ fn pattern_tables(
         };
         if list.is_none() && !lebail {
             let scale = contribution.sample.scale;
-            let unit = Unit::scale(intensity * converted.intensity);
+            let unit = Unit::scale(intensity * converted.intensity * converted.textured);
             let name = format!("{name}/scale");
             links.set(&name, unit.of(scale.item.value.get()));
             links.refine(&name, scale, unit, log);
@@ -1813,19 +1821,6 @@ fn listed(phase: &Phase) -> Option<&'static str> {
     }
 }
 
-/// Direction, G₁ and its line when the phase has a texture.
-fn march(contribution: &Contribution, nor: i32) -> Option<([Number; 3], Param)> {
-    if contribution.list.is_some() {
-        return None;
-    }
-    let first = contribution.shape.pref1;
-    let axis = contribution.orientation.item;
-    let own = first.item.value.get();
-    // The program takes 0 for 1 in the March function.
-    let is_none = own == 0.0 || nor != 0 && own == 1.0;
-    (!is_none || first.item.is_refined()).then_some(([axis.pr1, axis.pr2, axis.pr3], first))
-}
-
 /// `param` for a quantity that the engine refuses below zero: held there, without its codeword.
 fn nonnegative(param: Param, item: &str, links: &Links, log: &mut Log) -> Param {
     let given = param.item.value.get();
@@ -2002,6 +1997,8 @@ struct Structure {
     cif: String,
     /// By how much the program's intensities exceed ours at the same scale.
     intensity: f64,
+    /// The mean of the program's preferred orientation, which is one here.
+    textured: f64,
     /// Of the atoms, in their order.
     labels: Vec<String>,
     /// Of bodies and restraints.
@@ -2155,47 +2152,11 @@ fn structure(
     if lebail {
         toml.push_str("lebail = true\n");
     }
-    let nor = setting.pattern.control.item.nor;
-    if let Some((axis, first)) = march(contribution, nor).filter(|_| !lebail && nor != SERIES) {
-        let direction = axis.map(Number::get);
-        let whole = direction
-            .iter()
-            .all(|v| v.fract() == 0.0 && v.abs() < 1000.0);
-        let line = contribution.orientation.line;
-        if nor != 1 {
-            log.drop(
-                first.line,
-                "Pref1",
-                "the exponential function of preferred orientation",
-            );
-        } else if !whole || direction == [0.0; 3] {
-            log.drop(
-                line,
-                "Pr1 Pr2 Pr3",
-                "a direction of preferred orientation not of whole numbers",
-            );
-        } else if value(first) != 0.0 && !(0.1..=10.0).contains(&value(first)) {
-            log.drop(first.line, "Pref1", "a coefficient outside 0.1 to 10");
-        } else {
-            let [h, k, l] = direction;
-            let r = if value(first) == 0.0 {
-                1.0
-            } else {
-                value(first)
-            };
-            writeln!(
-                toml,
-                "march = {{ direction = [{h}, {k}, {l}], axis = \"scattering_vector\", r = {r:?} }}"
-            )
-            .ok()?;
-            let name = format!("{name}/march");
-            links.set(&name, r);
-            links.refine(&name, first, Unit::scale(1.0), log);
-            let second = contribution.shape.pref2;
-            if is_active(second) {
-                log.drop(second.line, "Pref2", "an untextured part of the phase");
-            }
-        }
+    let mut textured = 1.0;
+    if !lebail {
+        let (key, factor) = poles::texture(setting, contribution, name, links, log);
+        toml.push_str(&key);
+        textured = factor;
     }
 
     if let Some(own) = &own {
@@ -2313,6 +2274,7 @@ fn structure(
         toml,
         cif,
         intensity,
+        textured,
         labels,
         tables,
         magnetic,

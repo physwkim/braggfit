@@ -1894,7 +1894,8 @@ fn contribution(
             let reason = format!("{npr}: another function than that of the pattern");
             return Err(Issue::new(control.line, "Npr", reason));
         }
-        return flight_contribution(lines, control, orientation, phase, (npr, sol));
+        let nor = pattern.control.item.nor;
+        return flight_contribution(lines, control, orientation, phase, (npr, sol, nor));
     }
     let (sample, strain_model) = coded_with(lines, "scale", Sample::LABELS, "Strain-Model")?;
     let (widths, size_model) = coded_with(lines, "widths", Widths::LABELS, "Size-Model")?;
@@ -1919,6 +1920,7 @@ fn contribution(
     )?;
     let shape = join(values, codes, lines);
     let axial = count == 8;
+    let poles = poles(lines, pattern.control.item.nor)?;
     let second = if pattern.optics.item.ratio.get() < 0.0 {
         coded(lines, "second widths", &["U2", "V2", "W2"])?
     } else {
@@ -1951,6 +1953,7 @@ fn contribution(
         right,
         cell: Cell::find(lookup(Cell::LABELS, cell)),
         shape: Shape::find(lookup(Shape::LABELS, shape)),
+        poles,
         flight: None,
         axial,
         thermal: false,
@@ -1989,6 +1992,7 @@ fn list_contribution(
         right: Vec::new(),
         cell: Cell::find(lookup(Cell::LABELS, cell)),
         shape: Shape::default(),
+        poles: None,
         flight: None,
         axial: false,
         thermal: false,
@@ -2002,6 +2006,48 @@ fn list_contribution(
             half_wavelength: join(values, codes, lines),
         }),
     })
+}
+
+fn poles(lines: &mut Lines, nor: i32) -> Result<Option<Poles>> {
+    if nor != SEVERAL && nor != BEAM {
+        return Ok(None);
+    }
+    let names = ["naxes", "N_Int_steps"];
+    let optional = usize::from(nor == BEAM);
+    let head = lines.numbers("number of directions", &names[..=optional], optional)?;
+    let count = whole(head.line, "naxes", head.item[0])?;
+    if !(1..=5).contains(&count) {
+        return Err(Issue::new(
+            head.line,
+            "naxes",
+            format!("{count}: 1 to 5 are possible"),
+        ));
+    }
+    let steps = head.item.get(1);
+    let steps = steps.map(|&n| whole(head.line, "N_Int_steps", n));
+    let mut parts = Vec::new();
+    for _ in 0..count {
+        let names = ["h", "k", "l", "MD-r", "code", "Fraction", "code"];
+        let read = lines.numbers("direction of preferred orientation", &names, 0)?;
+        let mut coded = |i: usize| {
+            let own = Coded {
+                value: read.item[i],
+                code: read.item[i + 1],
+            };
+            lines.coded(read.at(own))
+        };
+        let (coefficient, fraction) = (coded(3), coded(5));
+        let direction = [read.item[0], read.item[1], read.item[2]];
+        parts.push(read.at(Pole {
+            direction,
+            coefficient,
+            fraction,
+        }));
+    }
+    Ok(Some(Poles {
+        steps: steps.transpose()?,
+        parts,
+    }))
 }
 
 fn texture(lines: &mut Lines) -> Result<Block> {
@@ -2044,7 +2090,7 @@ fn flight_contribution(
     control: At<ContributionControl>,
     orientation: At<Orientation>,
     phase: &PhaseControl,
-    (npr, sol): (i32, i32),
+    (npr, sol, nor): (i32, i32, i32),
 ) -> Result<Contribution> {
     let (sample, strain_model) = coded_with(lines, "scale", FLIGHT_SAMPLE, "Strain-Model")?;
     let own = FlightProfile::LABELS;
@@ -2083,6 +2129,7 @@ fn flight_contribution(
     } else {
         Vec::new()
     };
+    let poles = poles(lines, nor)?;
     let absorption = pairs(lines, "absorption", &own[19..21])?;
     let profile = [
         vec![sample[1]],
@@ -2104,6 +2151,7 @@ fn flight_contribution(
         right: Vec::new(),
         cell: Cell::find(lookup(Cell::LABELS, cell)),
         shape,
+        poles,
         flight: Some(FlightProfile::find(lookup(own, profile))),
         axial: false,
         thermal,

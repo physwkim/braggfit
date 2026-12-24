@@ -205,6 +205,7 @@ impl Links {
                 || [
                     "size_",
                     "texture_",
+                    "pole",
                     "shift_",
                     "variance_",
                     "lorentzian_",
@@ -229,7 +230,9 @@ impl Links {
                 .collect();
             for owner in owned {
                 for label in &labels {
-                    let value = if label == "march" { 1.0 } else { 0.0 };
+                    let is_flat_at_one = label == "march"
+                        || label.starts_with("pole") && !label.starts_with("pole_share");
+                    let value = if is_flat_at_one { 1.0 } else { 0.0 };
                     self.values
                         .entry(format!("{owner}{label}"))
                         .or_insert(value);
