@@ -213,12 +213,6 @@ record! {
     }
 }
 record! {
-    /// The scales of the domains of integrated intensities.
-    DomainScales: Param {
-        sc1 "Sc1", sc2 "Sc2", sc3 "Sc3", sc4 "Sc4", sc5 "Sc5", sc6 "Sc6",
-    }
-}
-record! {
     /// The extinction of integrated intensities.
     ListExtinction: Param {
         ext1 "Ext1", ext2 "Ext2", ext3 "Ext3", ext4 "Ext4", ext5 "Ext5", ext6 "Ext6", ext7 "Ext7",
@@ -732,6 +726,24 @@ impl Contribution {
             Block::Texture(highest, terms) => Some((highest.line, &terms[..])),
             _ => None,
         })
+    }
+}
+
+/// The scales of the domains of integrated intensities.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DomainScales {
+    /// One of each domain, six or more.
+    Each(Vec<Param>),
+    /// One of the crystal, and the shares of all domains but the last, which is the rest.
+    Shares(Param, Vec<Param>),
+}
+
+impl DomainScales {
+    pub fn first(&self) -> Param {
+        match self {
+            Self::Each(scales) => scales[0],
+            Self::Shares(scale, _) => *scale,
+        }
     }
 }
 

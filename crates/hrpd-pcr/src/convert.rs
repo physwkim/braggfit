@@ -1966,7 +1966,8 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
     if let Some(extra) = phase.extra {
         let item = extra.item;
         let labels = ["Hel", "Ter", "N_Domains"];
-        for text in set(&labels, &[item.hel, item.ter, item.domains]) {
+        let domains = if is_list { 0 } else { item.domains };
+        for text in set(&labels, &[item.hel, item.ter, domains]) {
             log.drop(extra.line, "Hel Ter N_Domains", text);
         }
     }

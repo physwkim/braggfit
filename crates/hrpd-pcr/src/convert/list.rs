@@ -7,7 +7,7 @@ use hrpd_io::{Indexed, Intensities, IntensityFormat};
 use super::flipping::Flipping;
 use super::links::{Links, Unit};
 use super::{Input, Log, Member, Setting, is_active};
-use crate::model::{List, ListScale, Param};
+use crate::model::{DomainScales, List, ListScale, Param};
 use crate::text::At;
 
 const FILE: &str = "list.int";
@@ -700,7 +700,7 @@ pub fn scale(
         let first = first.contribution.list.as_ref()?.half_wavelength.first();
         if half.map(|p| p.item) != first.map(|p| p.item) {
             let reason = "another value or codeword than that of the first phase";
-            log.drop(own.domains.values()[0].line, "x-Lambda/2", reason);
+            log.drop(own.domains.first().line, "x-Lambda/2", reason);
         }
     } else if let Some(half) = half.filter(|p| is_active(*p)) {
         if setting.is_white() {
@@ -766,10 +766,40 @@ fn domains(
 ) {
     let place = (setting.phases.iter()).position(|other| other.number == member.number);
     let count = place.map_or(1, |place| given.domains[place]);
-    let all = own.domains.values();
+    let name = |label: String| format!("{}/{label}", member.name);
+    let all = match &own.domains {
+        DomainScales::Each(scales) => scales,
+        DomainScales::Shares(scale, shares) => {
+            let last = shares.len() + 1;
+            if count != last {
+                let reason = format!("{last}, but the list has {count}");
+                log.fatal(scale.line, "N_Domains", reason);
+                return;
+            }
+            let unit = Unit::scale(intensity);
+            links.set(name("scale".into()), unit.of(value(*scale)));
+            links.refine(name("scale".into()), *scale, unit, log);
+            let rest = 1.0 - shares.iter().map(|p| value(*p)).sum::<f64>();
+            if rest < 0.0 || shares.iter().any(|p| value(*p) < 0.0) {
+                log.fatal(scale.line, "Dom1", "domains need shares above zero");
+                return;
+            }
+            links.set(name(format!("twin{last}")), rest);
+            for (i, share) in shares.iter().enumerate() {
+                if i > 0 {
+                    let own = name(format!("twin{}", i + 1));
+                    links.set(&own, value(*share));
+                    links.refine(own, *share, Unit::scale(1.0), log);
+                }
+                let unit = Unit::meeting(-1.0, value(*share), rest);
+                links.refine(name(format!("twin{last}")), *share, unit, log);
+            }
+            return;
+        }
+    };
     let (used, unused) = all.split_at(count.min(all.len()));
     if count > all.len() {
-        let reason = format!("the list has {count} domains");
+        let reason = format!("{} scales, but the list has {count} domains", all.len());
         log.fatal(all[0].line, "Sc1", reason);
         return;
     }
@@ -777,7 +807,6 @@ fn domains(
         let reason = "scales of domains that no reflection of the list belongs to are not used";
         log.note(other.line, "Sc2", reason);
     }
-    let name = |label: String| format!("{}/{label}", member.name);
     let first = used[0];
     let total: f64 = used.iter().map(|p| value(*p)).sum();
     let unit = Unit::scale(intensity);

@@ -108,7 +108,7 @@ pub fn entry(
     };
     let name = format!("{prefix}/c1");
     // In flipping ratios the program's scale is of the magnetic part alone.
-    let scale = member.contribution.list.as_ref()?.domains.values()[0];
+    let scale = member.contribution.list.as_ref()?.domains.first();
     let unit = Unit::scale(value(scale));
     let moment_here = unit.of(value(moment));
     links.set(&name, moment_here);
