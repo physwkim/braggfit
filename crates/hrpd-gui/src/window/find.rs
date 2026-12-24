@@ -143,6 +143,15 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
                 "lattice symmetry",
                 "get_conv_cell",
             ],
+            Side::Groups => &[
+                "magnetic space group",
+                "shubnikov",
+                "bns",
+                "symmetry operations",
+                "wyckoff",
+                "subgroups",
+                "time reversal",
+            ],
             Side::Twins => &["twinning", "merohedry", "coincidence lattice", "obliquity"],
             Side::Calculator => &[
                 "d spacing",

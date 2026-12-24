@@ -1,5 +1,6 @@
 mod calculate;
 mod crystal;
+mod groups;
 mod index;
 mod lattice;
 mod peaks;
@@ -432,6 +433,10 @@ enum Action {
     /// List the reduced cell and the conventional cells of a lattice that is given by any of its
     /// cells.
     Cell(lattice::Args),
+    /// List space groups or magnetic space groups by a part of the symbol, number, system or type.
+    Groups(groups::Find),
+    /// Print the operations of a magnetic space group, and the moment that it allows at a point.
+    MagneticGroup(groups::Magnetic),
     /// Merge the measured intensities of a single crystal, and tell its Laue class and the space
     /// groups that its absences allow.
     Reduce(crystal::Reduction),
@@ -1425,6 +1430,8 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Index(args) => return index::run(args),
         Action::Propagation(args) => return waves::run(args),
         Action::Cell(args) => lattice::run(args)?,
+        Action::Groups(args) => groups::find(args)?,
+        Action::MagneticGroup(args) => groups::magnetic(args)?,
         Action::Reduce(args) => crystal::reduction(args)?,
         Action::Twins(args) => crystal::twins(args)?,
         Action::Calculator(asked) => calculate::calculator(asked)?,

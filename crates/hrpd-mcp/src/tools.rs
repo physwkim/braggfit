@@ -37,6 +37,7 @@ use crate::correlation::{self, Correlations};
 use crate::crystal;
 use crate::density::{self, AskedSection};
 use crate::drawing::{self, Arrows, Look};
+use crate::groups::{AskMagneticGroup, FindGroups, find_groups, magnetic_group};
 use crate::landscape;
 use crate::magnetic;
 use crate::modulated;
@@ -3506,6 +3507,30 @@ impl Server {
             answer(&found.shown())
         })
         .await
+    }
+
+    #[tool(
+        description = "The space groups, or with `magnetic` the 1651 magnetic space groups, that fit a part of a symbol, a number, a crystal system, a lattice letter or a type; `found` counts all, `groups` lists the first of them. calculator with `symmetry` has the operations, positions and subgroups of a space group, magnetic_group those of a magnetic one.",
+        annotations(read_only_hint = true)
+    )]
+    async fn find_groups(
+        &self,
+        Parameters(asked): Parameters<FindGroups>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |_| answer(&find_groups(&asked).shown(asked.most)))
+            .await
+    }
+
+    #[tool(
+        description = "One magnetic space group by its BNS number, OG number or BNS symbol: its operations with their elements, as x,-y+1/2,z,-1 with -1 for time reversal, the translations to be added, the space group without regard to time reversal, that of the operations without it, and the net moment that it allows. Of a `point` the site, the moment allowed there by its components along a, b, c, and the moments of the other atoms of the orbit. The setting is that of the BNS tables unless `axes` or `origin` say otherwise, and has to be brought to that of the phase before use. `generators` can go to set_magnetic as the operations of moments that are given by atom, if each is an operation of the space group of the phase: a translation with time reversal that the nuclear cell does not have is given by a wave vector instead.",
+        annotations(read_only_hint = true)
+    )]
+    async fn magnetic_group(
+        &self,
+        Parameters(asked): Parameters<AskMagneticGroup>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |_| answer(&magnetic_group(&asked)?.shown()))
+            .await
     }
 
     #[tool(

@@ -323,6 +323,7 @@ fn the_tools_are_those_of_the_design() {
             "density",
             "edit_peaks",
             "export",
+            "find_groups",
             "find_peaks",
             "geometry",
             "get_result",
@@ -334,6 +335,7 @@ fn the_tools_are_those_of_the_design() {
             "list_peaks",
             "list_snapshots",
             "load_data",
+            "magnetic_group",
             "new_project",
             "open_project",
             "plot",
@@ -5541,6 +5543,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         "conventional_cell",
         "correlations",
         "density",
+        "find_groups",
         "geometry",
         "get_result",
         "job_status",
@@ -5548,6 +5551,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         "list_parameters",
         "list_peaks",
         "list_snapshots",
+        "magnetic_group",
         "plot",
         "point_at",
         "polyhedra",
@@ -6078,6 +6082,26 @@ fn the_conventional_cell_is_of_a_cell_or_of_the_present_phase() {
         let refused = ask(asked).unwrap_err();
         assert!(refused.contains(why), "{refused}");
     }
+}
+
+#[test]
+fn the_tables_of_groups_need_no_project() {
+    let place = Place::new("groups", None);
+    let client = place.client();
+    let asked = json!({ "magnetic": true, "text": "62", "kind": 3, "most": 2 });
+    let found = client.call("find_groups", asked).unwrap();
+    assert_eq!(found["found"], 7);
+    assert_eq!(found["groups"].as_array().unwrap().len(), 2);
+    let found = client.call("find_groups", json!({ "text": "P21/c" }));
+    assert_eq!(found.unwrap()["groups"][0]["number"], 14);
+
+    let asked = json!({ "group": "62.448", "point": [0.5, 0, 0] });
+    let found = client.call("magnetic_group", asked).unwrap();
+    assert_eq!(found["symbol"], "Pn'ma'");
+    assert_eq!(found["net_moment"], "0, my, 0");
+    assert_eq!(found["site"]["moment"], "mx, my, mz");
+    let refused = client.call("magnetic_group", json!({ "group": "Pnmb'" }));
+    assert!(refused.unwrap_err().contains("find_groups"));
 }
 
 #[test]

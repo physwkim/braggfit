@@ -22,6 +22,7 @@ mod curves;
 pub mod density;
 pub mod drawing;
 mod folders;
+pub mod groups;
 mod http;
 pub mod landscape;
 pub mod magnetic;

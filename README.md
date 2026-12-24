@@ -1001,6 +1001,13 @@ in the old ones by rows. The lattice may have more symmetry than the crystal. An
 project as well, and so has the window: Tools, Conventional cell. From there a Le Bail fit adds a phase in the new cell, without
 atoms; a phase with atoms stays as it is, and the Calculator turns its coordinates.
 
+`hrpd groups` lists the space groups, or with `--magnetic` the 1651 magnetic ones, by a part of the symbol (`"n'ma'"`), a number,
+the crystal system, the lattice or the type. `hrpd magnetic-group "Pn'ma'" --point "0.5 0 0"` prints the operations of one, the net
+moment that it allows, and the site and moment at a point; `--axes` and `--origin` bring it from the setting of the BNS tables to
+that of a phase. P21' may be P2 with 1' or P2_1', and is refused for the number instead. An AI client has `find_groups` and
+`magnetic_group`, and the window Tools, Space groups. There the operations of a magnetic group go to a phase whose moments are given
+by atom; a translation with time reversal that the nuclear cell does not have is given by a wave vector instead.
+
 `hrpd search` looks for the positions of the atoms of one phase by simulated annealing. It knows the cell, the space
 group and what the CIF says about element, occupancy and displacement of every site; coordinates in the CIF do not
 count, except that an atom on a special position stays on it. The stages of the input come first, as Le Bail fits, and
