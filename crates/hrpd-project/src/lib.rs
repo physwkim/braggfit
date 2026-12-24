@@ -888,8 +888,7 @@ enum Content {
     None,
     Data {
         data: Arc<Pattern>,
-        /// The file is of angles, whatever they are.
-        angles: bool,
+        holds: Holds,
     },
     List(Box<Intensities>),
     /// Of a resolution file that can be read.
@@ -897,6 +896,37 @@ enum Content {
     Listed(Vec<hrpd_engine::Listed>),
     Phase(Box<hrpd_pcr::Structure>),
 }
+
+/// What the points of a file are over, as far as the file tells.
+#[derive(Clone, Copy)]
+enum Holds {
+    Points,
+    Angles,
+    Distances,
+}
+
+impl Holds {
+    fn of(read: &Loaded) -> Self {
+        match (&read.azint, &read.distances) {
+            (Some(_), _) => Self::Angles,
+            (None, Some(_)) => Self::Distances,
+            (None, None) => Self::Points,
+        }
+    }
+
+    /// Why the file cannot be the data of the pattern as it is.
+    fn misplaced(self, setup: &Setup) -> Option<&'static str> {
+        match self {
+            Self::Angles if is_of_bank(setup) => {
+                Some("the file is of angles, and this pattern is not")
+            }
+            Self::Distances if Axis::of(setup) != Axis::Distance => Some(IS_PAIRS),
+            _ => None,
+        }
+    }
+}
+
+const IS_PAIRS: &str = "the file is a G(r): load it as one, with its Qmax";
 
 impl Change {
     fn read(command: Command) -> Result<Self, ProjectError> {
@@ -917,17 +947,27 @@ impl Change {
             Command::LoadData { path, min, max, .. }
             | Command::LoadEnergies { path, min, max, .. }
             | Command::LoadPairs { path, min, max, .. } => {
-                let (data, angles) = match &command {
+                let frame = match &command {
                     Command::LoadData {
                         frame,
                         time_of_flight: None,
                         ..
-                    } => {
-                        let loaded = Loaded::read(path, *frame).map_err(|e| failed(path, e))?;
-                        (loaded.pattern, loaded.azint.is_some())
-                    }
-                    _ => (pattern(path)?, false),
+                    } => Some(*frame),
+                    _ => None,
                 };
+                let loaded = match frame {
+                    Some(frame) => Loaded::read(path, frame).map_err(|e| failed(path, e))?,
+                    None => Loaded::of_text(path).map_err(|e| failed(path, e))?,
+                };
+                let holds = Holds::of(&loaded);
+                let is_pairs = matches!(command, Command::LoadPairs { .. });
+                if frame.is_none() && !is_pairs && matches!(holds, Holds::Distances) {
+                    return Err(ProjectError::File {
+                        path: path.display().to_string(),
+                        reason: IS_PAIRS.into(),
+                    });
+                }
+                let data = loaded.pattern;
                 let (min, max) = (min.unwrap_or(f64::MIN), max.unwrap_or(f64::MAX));
                 let data = data.window(min, max);
                 if data.two_theta.len() < 2 {
@@ -938,7 +978,7 @@ impl Change {
                 }
                 Content::Data {
                     data: Arc::new(data),
-                    angles,
+                    holds,
                 }
             }
             Command::LoadIntensityList { path, list, .. } => {
@@ -947,7 +987,7 @@ impl Change {
             }
             Command::LoadBackground { path, .. } => Content::Data {
                 data: Arc::new(pattern(path)?),
-                angles: false,
+                holds: Holds::Points,
             },
             Command::LoadResolution {
                 path,
@@ -1882,7 +1922,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             hrpd_engine::initial_parameters(&*next.experiment)?;
         }
         Command::LoadData { pattern, .. } => {
-            let Content::Data { data, angles } = &change.content else {
+            let Content::Data { data, holds } = &change.content else {
                 unreachable!("read before");
             };
             let setup = &member(&mut next, pattern)?.setup;
@@ -1893,10 +1933,8 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
                         .into(),
                 ));
             }
-            if *angles && is_of_bank(setup) {
-                return Err(EngineError::Unsupported(
-                    "the file is of angles, and this pattern is not".into(),
-                ));
+            if let Some(reason) = holds.misplaced(setup) {
+                return Err(EngineError::Unsupported(reason.into()));
             }
             let no_angles = data.two_theta.last().is_some_and(|last| *last > 180.0);
             if no_angles && !is_of_bank(setup) {

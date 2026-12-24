@@ -22,8 +22,7 @@ use crate::nexus::{self, Data, Group};
 use crate::notes::sorted;
 use crate::summary::{self, Summary};
 use crate::{
-    Method, ProjectError, Report, Snapshot, Tally, UNEXPLAINED, container, is_of_bank, refined,
-    results,
+    Holds, Method, ProjectError, Report, Snapshot, Tally, UNEXPLAINED, container, refined, results,
 };
 
 /// What [`Sequence::rwp_factor`] is unless someone chooses another.
@@ -532,8 +531,8 @@ fn with_data(
     read: Loaded,
 ) -> Result<(Snapshot, Vec<String>), String> {
     let setup = &from.experiment.patterns[member].setup;
-    if read.azint.is_some() && is_of_bank(setup) {
-        return Err("the file is of angles, and the pattern is not".into());
+    if let Some(reason) = Holds::of(&read).misplaced(setup) {
+        return Err(reason.into());
     }
     let mut next = from.clone();
     let pattern = &from.experiment.patterns[member].name;

@@ -117,10 +117,13 @@ fn frames_are_a_sequence() {
         ..frames(&project, 5)
     }
     .write(&path);
+    let pairs = place("many.gr");
+    let points = (0..500).map(|i| format!("{} 1\n", 0.2 * f64::from(i)));
+    std::fs::write(&pairs, points.collect::<String>()).unwrap();
     let sequence = |frames: Option<&str>| Sequence {
         method: Method::Rietveld,
         pattern: None,
-        files: vec![path.clone(), place("missing.h5")],
+        files: vec![path.clone(), place("missing.h5"), pairs.clone()],
         frames: frames.map(|text| text.parse().unwrap()),
         start: Start::Last,
         rwp_factor: RWP_FACTOR,
@@ -133,8 +136,10 @@ fn frames_are_a_sequence() {
     };
     let status = run(sequence(Some("1 to 9 by 2")));
     let frames: Vec<_> = status.files.iter().map(|own| own.item.frame).collect();
-    assert_eq!(frames, [Some(1), Some(3), Some(5), None]);
-    assert_eq!(status.file_count, 4);
+    assert_eq!(frames, [Some(1), Some(3), Some(5), None, None]);
+    assert_eq!(status.file_count, 5);
+    let last = &status.files[4].end;
+    assert!(matches!(last, FileEnd::Failed(why) if why.contains("the file is a G(r)")));
     let scales: Vec<f64> = (status.files.iter())
         .filter_map(|own| match &own.end {
             FileEnd::Accepted(fit) => Some(fit.params().get("g/scale").unwrap().value),
@@ -156,11 +161,11 @@ fn frames_are_a_sequence() {
     let cells: Vec<_> = (text.lines().skip(1))
         .map(|line| line.split(',').nth(column).unwrap())
         .collect();
-    assert_eq!(cells, ["300", "280.5", "260", ""]);
+    assert_eq!(cells, ["300", "280.5", "260", "", ""]);
     let given: Vec<_> = (status.files.iter())
         .map(|own| own.values.first().map(|(_, value)| *value))
         .collect();
-    assert_eq!(given, [Some(300.0), Some(280.5), Some(260.0), None]);
+    assert_eq!(given, [Some(300.0), Some(280.5), Some(260.0), None, None]);
     let made = rust_hdf5::H5File::open(Sequence::beside(&table)).unwrap();
     let field = made.dataset("sequence/data/sample_temperature").unwrap();
     let unit = field.attr("units").unwrap().read_string().unwrap();

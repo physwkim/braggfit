@@ -242,8 +242,7 @@ pub struct Data {
 /// The first frame of `path`.
 pub fn look(path: &Path) -> Result<Data, String> {
     let read = Loaded::read(path, Some(1)).map_err(|error| error.to_string())?;
-    let (data, azint) = (read.pattern, read.azint);
-    let distances = Distances::of(path);
+    let (data, azint, distances) = (read.pattern, read.azint, read.distances);
     let end = |angle: Option<&f64>| *angle.expect("a pattern has points");
     Ok(Data {
         points: data.two_theta.len(),

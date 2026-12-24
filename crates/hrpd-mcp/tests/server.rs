@@ -3837,6 +3837,13 @@ fn a_pattern_becomes_g_of_r() {
         });
         client.call("load_data", asked)
     };
+    let plain = || {
+        let revision = shared.snapshot().revision;
+        let asked = json!({ "base_revision": revision, "path": "made.gr", "max": 9 });
+        client.call("load_data", asked)
+    };
+    let refused = plain().unwrap_err();
+    assert!(refused.contains("the file is a G(r)"), "{refused}");
     let refused = load(json!({ "qmax": "far" })).unwrap_err();
     assert!(
         refused.contains("qmax") || refused.contains("far"),
@@ -3845,6 +3852,7 @@ fn a_pattern_becomes_g_of_r() {
     load(json!({ "qmax": 20.0, "spheres": [{ "phase": 0, "diameter": 40.0 }] })).unwrap();
     let now = client.call("list_models", json!({})).unwrap()["in_use"][0].clone();
     assert_eq!(now["r_angstrom"], json!([1.0, 9.0]));
+    plain().unwrap();
     for name in ["two_theta", "lines", "shape", "axial", "polarization"] {
         assert_eq!(now.get(name), None, "{name}");
     }

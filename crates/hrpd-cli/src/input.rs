@@ -508,6 +508,7 @@ impl Data {
                     sigma: None,
                 },
                 azint: None,
+                distances: None,
                 remark: None,
             });
         }
