@@ -595,46 +595,53 @@ pub fn widths(
     links.refine_together(parts, size, log);
 }
 
-/// The widths of the second wavelength, as what they are wider by than those of the first in every
-/// phase.
+fn pairs(contribution: &Contribution) -> impl Iterator<Item = [Param; 2]> {
+    let widths = contribution.widths;
+    let first = [widths.u, widths.v, widths.w];
+    (first.into_iter().zip(contribution.second.iter().copied())).map(<[_; 2]>::from)
+}
+
+fn wider([first, second]: [Param; 2]) -> f64 {
+    VARIANCE * (value(second) - value(first))
+}
+
+/// Whether the second wavelength is wider than the first by another amount in each phase, or is
+/// refined so.
+pub fn own_line_widths(setting: &Setting) -> bool {
+    if setting.pattern.list.is_some() || !setting.has_two_lines() || !setting.has_second_widths() {
+        return false;
+    }
+    let codes = |pair: [Param; 2]| pair.map(|p| p.item.code.get());
+    let is_even = |pair| codes(pair)[0] == codes(pair)[1];
+    let mut of_phases = setting.phases.iter().map(|m| pairs(m.contribution));
+    let Some(first) = of_phases.next() else {
+        return false;
+    };
+    let first: Vec<_> = first.collect();
+    of_phases.any(|own| {
+        own.zip(&first).any(|(own, &first)| {
+            let is_alike = codes(own) == codes(first) || is_even(own) && is_even(first);
+            (wider(own) - wider(first)).abs() > 1.0e-12 || !is_alike
+        })
+    })
+}
+
+/// The widths of the second wavelength, as what they are wider by than those of the first.
 pub fn second_widths(setting: &Setting, links: &mut Links, log: &mut Log) {
     if !setting.has_two_lines() || !setting.has_second_widths() {
         return;
     }
-    let pairs = |c: &Contribution| -> Vec<[Param; 2]> {
-        let first = [c.widths.u, c.widths.v, c.widths.w];
-        first
-            .into_iter()
-            .zip(c.second.iter().copied())
-            .map(<[_; 2]>::from)
-            .collect()
-    };
-    let wider = |[first, second]: [Param; 2]| VARIANCE * (value(second) - value(first));
-    let codes = |pair: [Param; 2]| pair.map(|p| p.item.code.get());
-    let of_phases: Vec<_> = setting
-        .phases
-        .iter()
-        .map(|m| pairs(m.contribution))
-        .collect();
-    for (i, label) in ["U2", "V2", "W2"].into_iter().enumerate() {
-        let all = || of_phases.iter().filter_map(|pairs| pairs.get(i).copied());
-        let Some(first) = all().next() else { return };
-        let line = first[1].line;
-        if all().any(|pair| (wider(pair) - wider(first)).abs() > 1.0e-12) {
-            let reason = "is wider than that of the first wavelength by an amount that differs \
-                          between phases";
-            log.fatal(line, label, reason);
-            return;
-        }
-        let name = format!("pattern/{label}");
-        links.set(&name, wider(first));
-        let follows = |pair| !is_apart(pair, links);
-        if all().all(|pair| codes(pair) == codes(first)) {
-            difference(name, first, links, log);
-        } else if !all().all(follows) {
-            let reason = "is refined apart from that of the first wavelength in a way that \
-                          differs between phases; what it is wider by stays";
-            log.drop(line, label, reason);
+    let is_own = own_line_widths(setting);
+    let members = setting.phases.iter().take(match is_own {
+        true => usize::MAX,
+        false => 1,
+    });
+    for member in members {
+        let owner = if is_own { &member.name } else { "pattern" };
+        for (label, pair) in ["U2", "V2", "W2"].iter().zip(pairs(member.contribution)) {
+            let name = format!("{owner}/{label}");
+            links.set(&name, wider(pair));
+            difference(name, pair, links, log);
         }
     }
 }
@@ -653,7 +660,7 @@ fn difference(name: String, pair: [Param; 2], links: &mut Links, log: &mut Log) 
         return;
     }
     let [first, second] = pair;
-    let wider = VARIANCE * (value(second) - value(first));
+    let wider = wider(pair);
     let of = |param: Param, gain: f64| Unit {
         gain,
         shift: wider - gain * value(param),

@@ -1133,7 +1133,22 @@ fn a_second_wavelength_with_widths_of_its_own() {
     let place = text.rfind("  0.014 -0.011").unwrap();
     let mut other = text.clone();
     other.replace_range(place..place + 7, "  0.015");
-    assert!(refusal(&other).contains("U2: is wider"));
+    let own = project(&other);
+    let lines = own.toml["instrument"]["line"].as_array().unwrap();
+    assert!(lines[1].get("own_widths").is_none() && !own.has("pattern/U2"));
+    for phase in own.toml["phase"].as_array().unwrap() {
+        assert_eq!(phase["own_line_widths"][0].as_integer(), Some(2));
+    }
+    near(own.value("Cubic/U2"), 0.002 * VARIANCE);
+    near(own.value("Hexagonal/U2"), 0.003 * VARIANCE);
+    near(own.value("Hexagonal/V2"), -0.001 * VARIANCE);
+
+    let place = text.rfind("  71.0 0.0 61.0").unwrap();
+    let mut apart = text.clone();
+    apart.replace_range(place..place + 6, "  0.0 ");
+    let apart = project(&apart);
+    assert!(!apart.is_free("Cubic/U2"));
+    assert_eq!(apart.tie("Hexagonal/U2").0, "pattern/U");
 }
 
 #[test]

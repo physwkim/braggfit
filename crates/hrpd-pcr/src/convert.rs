@@ -689,6 +689,9 @@ fn pattern_tables(
             peaks::widths(setting, name, contribution, links, log);
         }
         let mut keys: Vec<String> = converted.toml.lines().map(str::to_owned).collect();
+        if peaks::own_line_widths(setting) {
+            keys.push("own_line_widths = [2]".into());
+        }
         let bov = contribution.sample.bov;
         if !lebail && (bov.item.value.get() != 0.0 || links.is_coded(bov)) {
             keys.push("b_overall = 0.0".into());
@@ -1299,7 +1302,7 @@ fn optics(
             let unit = Unit::scale(ratio.signum());
             links.refine("pattern/ratio2", pattern.ratio, unit, log);
         }
-        if setting.has_second_widths() {
+        if setting.has_second_widths() && !peaks::own_line_widths(setting) {
             toml.push_str("own_widths = true\n");
         }
     }
