@@ -228,7 +228,6 @@ parameters `pattern/m`, or `<phase>/m` for a shape of the phase:
 | `pseudo_voigt` | `eta = [0.5, 0]` | `eta`, `eta_slope` (per degree 2θ) |
 | `pearson_vii` | `m = [2, 0, 0]` | `m`, `m_1`, `m_2`: m + m_1/2θ + m_2/(2θ)², 0.5 to 100 |
 | `split_pseudo_voigt` | `eta`, `eta_right = [0.5, 0]`, `wider = [0, 0, 0]` | also `eta_right`, `eta_right_slope`, `wider_U`, `wider_V`, `wider_W` |
-
 | `triple_pseudo_voigt` | `eta`; `satellites` and `offset` have to be given | also `satellite_above`, `satellite_below`, `satellite_offset`: shares of the area at Δλ/λ = ± the offset |
 | `numerical` | `angles` (2θ) and `table` have to be given | |
 
