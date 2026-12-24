@@ -698,7 +698,7 @@ fn map(folder: &Path, name: &str, cell: [f64; 6], atoms: &[Atom]) -> Result<Map,
     }
     let path = folder.join(name);
     let told = |error: String| format!("{}: {error}", path.display());
-    let text = std::fs::read_to_string(&path).map_err(|error| told(error.to_string()))?;
+    let text = hrpd_io::text(&path).map_err(|error| told(error.to_string()))?;
     let grid = hrpd_io::Grid::parse(&text).map_err(told)?;
     if (grid.cell.iter().zip(cell)).any(|(one, other)| (one - other).abs() > SAME_CELL) {
         return Err(told("the map is of another cell than the phase".into()));

@@ -448,8 +448,7 @@ impl Search {
         let mut lines = BTreeMap::new();
         let observed: Vec<Observed> = if let Some(path) = &self.intensities {
             let text = |path: &Path| {
-                std::fs::read_to_string(path)
-                    .map_err(|error| format!("{}: {error}", path.display()))
+                hrpd_io::text(path).map_err(|error| format!("{}: {error}", path.display()))
             };
             let list = read_intensities(&text(path)?, self.phase(&setup)?)
                 .map_err(|error| format!("{}: {error}", path.display()))?;

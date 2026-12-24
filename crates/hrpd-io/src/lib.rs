@@ -180,6 +180,12 @@ impl Pattern {
     }
 }
 
+/// The text of a file that a program or a person wrote: a header or a comment in another code than
+/// UTF-8 is no reason to refuse the numbers.
+pub fn text(path: &Path) -> std::io::Result<String> {
+    Ok(String::from_utf8_lossy(&std::fs::read(path)?).into_owned())
+}
+
 /// Text table with one `#` header line; values round-trip exactly.
 #[must_use]
 pub fn table(header: &[&str], columns: &[&[f64]]) -> String {
@@ -198,6 +204,16 @@ pub fn table(header: &[&str], columns: &[&[f64]]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_in_another_code_keeps_its_numbers() {
+        let path = std::env::temp_dir().join(format!("hrpd-io-text-{}", std::process::id()));
+        std::fs::write(&path, b"# in \xc5\n1 2\n").unwrap();
+        let read = text(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert!(read.unwrap().ends_with("\n1 2\n"));
+        assert!(text(&path).is_err());
+    }
 
     #[test]
     fn parses_two_and_three_columns() {

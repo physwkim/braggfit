@@ -377,10 +377,7 @@ fn rewritten(
 }
 
 fn read(path: &Path) -> Result<String, String> {
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
-        Err(error) => Err(format!("{}: {error}", path.display())),
-    }
+    hrpd_io::text(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// The data of each pattern that is converted, in their order, as far as a file of the name that

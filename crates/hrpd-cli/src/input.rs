@@ -777,7 +777,7 @@ impl ResolutionEntry {
     fn read(&self, directory: &Path) -> Result<ResolutionFile, Error> {
         let path = directory.join(&self.file);
         let named = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
-        let text = std::fs::read_to_string(&path).map_err(|error| named(&error))?;
+        let text = hrpd_io::text(&path).map_err(|error| named(&error))?;
         let file = ResolutionFile::new(&text, self.res, self.bank, self.wavelengths);
         file.map_err(|error| named(&error).into())
     }
@@ -1253,7 +1253,7 @@ fn lines_of<T>(
     read: impl Fn(&str) -> Result<T, EngineError>,
 ) -> Result<T, EngineError> {
     let explain = |error: String| EngineError::Unsupported(format!("{}: {error}", path.display()));
-    let text = std::fs::read_to_string(path).map_err(|error| explain(error.to_string()))?;
+    let text = hrpd_io::text(path).map_err(|error| explain(error.to_string()))?;
     read(&text).map_err(|error| explain(error.to_string()))
 }
 
@@ -1286,7 +1286,7 @@ impl IntensitiesEntry {
         let named = |error: &dyn std::fmt::Display| {
             EngineError::Unsupported(format!("{}: {error}", path.display()))
         };
-        let text = std::fs::read_to_string(&path).map_err(|error| named(&error))?;
+        let text = hrpd_io::text(&path).map_err(|error| named(&error))?;
         let listed = hrpd_engine::read_intensities(&text);
         Ok(Listing {
             amount: self.amount,

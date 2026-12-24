@@ -938,7 +938,7 @@ impl Change {
             },
         };
         let pattern = |path: &Path| Pattern::read(path).map_err(|error| failed(path, error));
-        let text = |path: &Path| std::fs::read_to_string(path).map_err(ProjectError::io(path));
+        let text = |path: &Path| hrpd_io::text(path).map_err(ProjectError::io(path));
         let not_that = |path: &Path, error: EngineError| ProjectError::File {
             path: path.display().to_string(),
             reason: error.to_string(),

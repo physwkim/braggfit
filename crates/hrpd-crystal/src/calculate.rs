@@ -251,7 +251,7 @@ pub fn calculate(
                 })
             };
             let text = match cif {
-                Some(path) => std::fs::read_to_string(path).map_err(|error| error.to_string()),
+                Some(path) => hrpd_io::text(path).map_err(|error| error.to_string()),
                 None => phase_cif(phase.as_deref()),
             };
             let text = text.map_err(named)?;
