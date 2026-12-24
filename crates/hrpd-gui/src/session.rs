@@ -24,6 +24,7 @@ use hrpd_mcp::view::{self, Judged};
 use hrpd_mcp::{Created, Folders, Http, Opened, Reader, Server, Source as From};
 use hrpd_mcp::{landscape, polyhedra, restraints, valence};
 use hrpd_project::beside::{self, Seen};
+use hrpd_project::combine::Combination;
 use hrpd_project::control::{self, Beside, Options};
 use hrpd_project::create::New;
 use hrpd_project::instrument::Given;
@@ -218,6 +219,8 @@ pub enum Export {
     },
     /// Merged intensities, which are not of the project.
     CrystalList(String),
+    /// New data of others, which are not of the project.
+    Combined(Combination),
     /// The structure in 3D as the window showed it, a PNG.
     Picture(Vec<u8>),
     /// For a program that draws structures, by the name of the file.
@@ -1402,6 +1405,14 @@ impl Worker {
             }
             Export::CrystalList(text) => return Ok(text.clone().into_bytes()),
             Export::Picture(file) => return Ok(file.clone()),
+            Export::Combined(asked) => {
+                let made = asked.run()?;
+                *words = format!("{words}: {}", made.title);
+                for note in &made.notes {
+                    *words += &format!("; {note}");
+                }
+                return Ok(made.text().into_bytes());
+            }
             Export::Density => {
                 let drawn = locked(&self.shared.place).density.clone();
                 return drawn.ok_or(NO_MAP)?.file(path);

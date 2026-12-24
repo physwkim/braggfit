@@ -1431,6 +1431,9 @@ impl App {
                 self.middle.choose(ui);
                 self.series.bar(ui, self.sequence.patterns(), &mut requests);
             });
+            ui.horizontal_wrapped(|ui| {
+                self.series.combine(ui, &mut requests);
+            });
             let axis = Axis::of(&patterns[self.plot.pattern].setup);
             self.series.show(ui, colors, self.sequence.asked(), axis);
             self.requests(ui.ctx(), requests);
@@ -2266,6 +2269,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             kinds: vec![("PNG picture", &["png"])],
             ..ask("Save the picture", new("-structure.png"))
         },
+        Purpose::Export(Export::Combined(_)) => ask("Write the new data", new("-combined.xye")),
         Purpose::Export(Export::CrystalList(_)) => ask("Write the merged list", new("-merged.txt")),
         Purpose::Intensities { .. } | Purpose::SearchList | Purpose::CrystalData => {
             ask("Choose the list of intensities", None)

@@ -1,4 +1,5 @@
 mod calculate;
+mod combine;
 mod crystal;
 mod groups;
 mod index;
@@ -430,6 +431,8 @@ enum Action {
     /// Look for the propagation vector of the peaks that no phase explains: magnetic or other
     /// satellites.
     Propagation(waves::Args),
+    /// Write the sum, the mean or the difference of patterns as new data.
+    Combine(combine::Args),
     /// List the reduced cell and the conventional cells of a lattice that is given by any of its
     /// cells.
     Cell(lattice::Args),
@@ -1429,6 +1432,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Peaks(args) => peaks::run(args)?,
         Action::Index(args) => return index::run(args),
         Action::Propagation(args) => return waves::run(args),
+        Action::Combine(args) => combine::run(args)?,
         Action::Cell(args) => lattice::run(args)?,
         Action::Groups(args) => groups::find(args)?,
         Action::MagneticGroup(args) => groups::magnetic(args)?,

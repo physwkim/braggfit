@@ -7,7 +7,9 @@ use egui::epaint::{Mesh, PathStroke, Vertex, WHITE_UV};
 use egui::{Align2, Color32, ComboBox, FontId, Pos2, Rect, Sense, Ui, pos2, vec2};
 use hrpd_mcp::plot::Shape;
 use hrpd_mcp::stack::{Form, Look, Paper, ends, plane, shapes, under, words};
+use hrpd_mcp::view::parse_list;
 use hrpd_project::axis::Axis;
+use hrpd_project::combine::{Combination, How};
 use hrpd_project::stack::Stack;
 use hrpd_project::{Frames, XAxis};
 
@@ -16,6 +18,7 @@ use super::desk::{colored, name};
 use super::{Purpose, Request};
 use crate::cells;
 use crate::plot::Colors;
+use crate::session::Export;
 
 /// What is read for the picture.
 pub(super) type Asked = (Vec<PathBuf>, Option<Frames>, Option<XAxis>);
@@ -36,6 +39,8 @@ pub struct Series {
     asked: Option<Asked>,
     stack: Answer<Arc<Stack>>,
     drawn: Option<(Key, Result<Vec<Shape>, String>)>,
+    how: How,
+    factors: String,
     /// Where a range that is being dragged began.
     from: Option<f64>,
 }
@@ -81,6 +86,50 @@ impl Series {
                 }
             });
             name(ui.ctx(), response.response.id, "order of the patterns");
+        }
+    }
+
+    /// New data of the patterns that are shown.
+    pub(super) fn combine(&mut self, ui: &mut Ui, requests: &mut Vec<Request>) {
+        let (Some((files, frames, _)), Some(stack)) = (&self.asked, self.stack.get()) else {
+            return;
+        };
+        ui.label("Combine");
+        let two = stack.layers.len() == 2;
+        if !two && self.how == How::Difference {
+            self.how = How::Sum;
+        }
+        for (how, word) in How::ALL {
+            let choice = egui::Button::selectable(self.how == how, word);
+            let response = ui.add_enabled(two || how != How::Difference, choice);
+            if response
+                .on_hover_text(match how {
+                    How::Difference => "The first pattern less the second",
+                    _ => "Of all patterns, whatever range is shown",
+                })
+                .on_disabled_hover_text("Of two patterns: the first less the second")
+                .clicked()
+            {
+                self.how = how;
+            }
+        }
+        ui.label("times");
+        let edit = egui::TextEdit::singleline(&mut self.factors).hint_text("1");
+        let response = ui.add(edit.desired_width(120.0)).on_hover_text(
+            "What each pattern is multiplied by first, in their order: \"1 0.5\", such as the \
+             ratio of the counting times",
+        );
+        name(ui.ctx(), response.id, "factors of the patterns");
+        if ui.button("Write data…").clicked() {
+            requests.push(match parse_list(&self.factors) {
+                Ok(factors) => Request::Files(Purpose::Export(Export::Combined(Combination {
+                    files: files.clone(),
+                    frames: *frames,
+                    how: self.how,
+                    factors,
+                }))),
+                Err(reason) => Request::Refuse(format!("Factors of the patterns: {reason}")),
+            });
         }
     }
 

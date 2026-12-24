@@ -1,0 +1,27 @@
+use std::path::Path;
+use std::process::Command;
+
+#[test]
+fn a_difference_of_two_files_is_written_as_data() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("combine-cli");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("sample.xye"), "10 100 3\n11 200 6\n").unwrap();
+    std::fs::write(folder.join("empty.xye"), "10 40 8\n11 50 16\n").unwrap();
+    let hrpd = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hrpd"));
+        command.args(args).current_dir(&folder).output().unwrap()
+    };
+    let files = ["combine", "difference", "sample.xye", "empty.xye"];
+    let options = ["--factors", "1,0.5", "--out", "less.xye"];
+    let done = hrpd(&[&files[..], &options].concat());
+    assert!(done.status.success(), "{done:?}");
+    let said = String::from_utf8(done.stdout).unwrap();
+    assert_eq!(said, "wrote less.xye: sample.xye less empty.xye × 0.5\n");
+    let text = std::fs::read_to_string(folder.join("less.xye")).unwrap();
+    assert_eq!(
+        text,
+        "# sample.xye less empty.xye × 0.5\n# x observed sigma\n10 80 5\n11 175 10\n"
+    );
+    let refused = hrpd(&["combine", "difference", "less.xye", "--out", "a.xye"]);
+    assert!(!refused.status.success());
+}

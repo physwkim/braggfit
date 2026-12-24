@@ -316,6 +316,7 @@ fn the_tools_are_those_of_the_design() {
             "bond_valences",
             "calculator",
             "cancel",
+            "combine_patterns",
             "compare",
             "compare_cells",
             "conventional_cell",
@@ -4471,6 +4472,28 @@ fn frames_of_an_area_detector_are_loaded_started_and_refined_in_turn() {
         let told = seen(frames, look).unwrap_err();
         assert!(told.contains(reason), "{told}");
     }
+
+    let combine = |how: &str, factors: Value| {
+        let asked = json!({
+            "files": ["frames.h5"], "how": how, "factors": factors, "path": "mean.xye",
+        });
+        client.call("combine_patterns", asked)
+    };
+    let mean = combine("mean", json!([])).unwrap();
+    assert!(
+        mean["made_of"]
+            .as_str()
+            .unwrap()
+            .starts_with("mean of frames.h5"),
+        "{mean}"
+    );
+    let written = hrpd_io::Pattern::read(Path::new(mean["path"].as_str().unwrap())).unwrap();
+    assert_eq!(mean["points"], written.two_theta.len());
+    assert_eq!(mean["has_uncertainties"], written.sigma.is_some());
+    let told = combine("difference", json!([])).unwrap_err();
+    assert!(told.contains("of two patterns, not of 3"), "{told}");
+    let told = combine("sum", json!([1, 2])).unwrap_err();
+    assert!(told.contains("2 factors for 3"), "{told}");
 
     let sequence = |frames: &str| {
         let asked = json!({

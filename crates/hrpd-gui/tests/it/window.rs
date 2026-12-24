@@ -11,6 +11,7 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use hrpd_gui::session::{Action, Session, Subject};
 use hrpd_mcp::stack::Look;
 use hrpd_project::background;
+use hrpd_project::combine::{Combination, How};
 use hrpd_project::stack::Stack;
 use hrpd_project::{Author, Command, End, Origin, Project};
 use serde_json::json;
@@ -2239,4 +2240,33 @@ fn the_files_of_a_series_are_seen_side_by_side() {
     );
     screen.typed("end of range", "x");
     assert!(!screen.sees("t00.xye: 2θ (°)"));
+}
+
+#[test]
+fn two_files_are_put_together_as_new_data() {
+    let folder = folder("combined");
+    let mut screen = open(&input(&folder));
+    steps(&mut screen);
+    let files = moving(&folder, 2);
+    screen.click("Side by side");
+    assert!(!screen.sees("Combine"));
+    screen.picks.lock().unwrap().push(files.clone());
+    screen.click("Choose files…");
+    screen.until("patterns", |s| s.sees("Combine"));
+    screen.settle();
+    screen.click("Difference");
+    screen.typed("factors of the patterns", "1 0.5");
+    screen.picture("series-combine");
+    let new = folder.join("less.xye");
+    screen.picks.lock().unwrap().push(vec![new.clone()]);
+    screen.click("Write data…");
+    screen.until("the file", |s| s.sees("t00.xye less t01.xye × 0.5"));
+    let asked = Combination {
+        files,
+        frames: None,
+        how: How::Difference,
+        factors: vec![1.0, 0.5],
+    };
+    let made = asked.run().unwrap();
+    assert_eq!(std::fs::read_to_string(&new).unwrap(), made.text());
 }

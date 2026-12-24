@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use hrpd_project::XAxis;
+use hrpd_project::combine::{Combination, How};
 use hrpd_project::stack::{Layer, Stack};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
@@ -46,6 +47,46 @@ pub struct PlotSeries {
     pub height: Option<u32>,
     /// A file to write it to, .png or .svg, instead of seeing it.
     pub path: Option<PathBuf>,
+}
+
+/// What is put together.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CombinePatterns {
+    /// Two or more, or one NXazint1d file with several frames. A difference is of two patterns.
+    pub files: Vec<PathBuf>,
+    /// Of files with more than one frame: all (if left out), 3, 2 to 9 or 1 to 500 by 10.
+    pub frames: Option<String>,
+    pub how: HowToCombine,
+    /// What each pattern is multiplied by first, in their order, such as the ratio of the counting
+    /// times; 1 if left out.
+    #[serde(default)]
+    pub factors: Vec<f64>,
+    /// The new data file, such as sum.xye.
+    pub path: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HowToCombine {
+    Sum,
+    Mean,
+    Difference,
+}
+
+impl CombinePatterns {
+    pub fn combination(&self, files: Vec<PathBuf>) -> Result<Combination, String> {
+        Ok(Combination {
+            files,
+            frames: self.frames.as_deref().map(str::parse).transpose()?,
+            how: match self.how {
+                HowToCombine::Sum => How::Sum,
+                HowToCombine::Mean => How::Mean,
+                HowToCombine::Difference => How::Difference,
+            },
+            factors: self.factors.clone(),
+        })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]

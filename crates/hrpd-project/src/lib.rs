@@ -9,6 +9,7 @@ pub mod background;
 pub mod beside;
 pub mod bragg;
 mod cell;
+pub mod combine;
 pub mod compare;
 mod container;
 pub mod control;

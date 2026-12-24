@@ -49,7 +49,7 @@ use crate::reflections;
 use crate::restraints;
 use crate::search::{self, Search};
 use crate::simulate::{simulated, simulated_crystal};
-use crate::stack::{self, PlotSeries, ValuesOfFiles};
+use crate::stack::{self, CombinePatterns, PlotSeries, ValuesOfFiles};
 use crate::structure::{self, Along, Eye, Part, Sight, Volume};
 use crate::valence;
 use crate::view::{
@@ -2999,6 +2999,31 @@ impl Server {
                 std::fs::write(path, &file).map_err(|e| format!("{}: {e}", path.display()))
             })?;
             answer(&json!({ "path": path, "shows": words }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The sum, the mean or the difference (the first less the second) of the patterns of data files or of the frames of an NXazint1d file, written to a new data file (xye) in the project folder or the export folder, for new_project or load_data. Uncertainties are carried along; a file without them is taken as counts, and one that was normalised leaves the result without. Patterns with other points are brought to those of the first. The files themselves are not changed, and the project is not needed.",
+        annotations(destructive_hint = false)
+    )]
+    async fn combine_patterns(
+        &self,
+        Parameters(asked): Parameters<CombinePatterns>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let files = asked.files.iter().map(|file| server.folders.input(file));
+            let made = asked.combination(files.collect())?.run()?;
+            let path = server.folders.write_text(&asked.path, &made.text())?;
+            let places = &made.pattern.two_theta;
+            answer(&json!({
+                "path": path,
+                "made_of": made.title,
+                "points": places.len(),
+                "range": [places[0], places[places.len() - 1]],
+                "has_uncertainties": made.pattern.sigma.is_some(),
+                "notes": made.notes,
+            }))
         })
         .await
     }

@@ -938,6 +938,11 @@ pointer is named below, a dragged range is enlarged, and a double click shows al
 by a value they have, such as the temperature. Those with other points are brought to the points of the first one for the
 picture alone. An AI client has `plot_series`, which also writes PNG and SVG.
 
+"Combine" below it writes the sum, the mean or the difference (the first less the second) of these patterns as a new data file,
+each multiplied by a factor first if you give them. `hrpd combine difference sample.xye can.xye --factors 1,0.8 --out less.xye`
+and the tool `combine_patterns` do the same. Uncertainties are carried along; a file without them is taken as counts. Combine only
+what was measured alike: a measured background is better refined with a factor of its own than taken off.
+
 Accepted does not mean that the model still fits: a refinement also converges on a phase that has changed. An accepted file
 gets a warning if its Rwp is more than 1.5 times (`--rwp-factor`) the lowest one so far in the series, and if a parameter is at its bound.
 The table has both, `starts here` marks where the Rwp begins to be too high, and the last line of the output counts the

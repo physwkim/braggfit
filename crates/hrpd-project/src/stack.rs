@@ -19,6 +19,19 @@ pub struct Layer {
     pub values: Vec<(Quantity, f64)>,
     /// At the points of the stack. Not a number where the pattern has no points.
     pub intensity: Vec<f64>,
+    /// Only if asked for.
+    pub sigma: Option<Vec<f64>>,
+    pub errors: Errors,
+}
+
+/// Where the uncertainties of a pattern are from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Errors {
+    Given,
+    /// The roots of its counts.
+    OfCounts,
+    /// It has none, and is no counts.
+    None,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -36,6 +49,19 @@ impl Stack {
         files: &[PathBuf],
         frames: Option<Frames>,
         x_axis: Option<&XAxis>,
+    ) -> Result<Self, String> {
+        Self::made(files, frames, x_axis, false)
+    }
+
+    pub(crate) fn with_errors(files: &[PathBuf], frames: Option<Frames>) -> Result<Self, String> {
+        Self::made(files, frames, None, true)
+    }
+
+    fn made(
+        files: &[PathBuf],
+        frames: Option<Frames>,
+        x_axis: Option<&XAxis>,
+        with_errors: bool,
     ) -> Result<Self, String> {
         let items = items(files, frames);
         if items.len() < 2 {
@@ -73,12 +99,26 @@ impl Stack {
             let (x, y) = (&loaded.pattern.two_theta, &loaded.pattern.intensity);
             let places = Places::new(x, &two_theta);
             moved += usize::from(!places.same);
+            let normalized = loaded.azint.as_ref().is_some_and(|own| own.normalized);
+            let errors = match loaded.pattern.sigma {
+                Some(_) => Errors::Given,
+                None if normalized => Errors::None,
+                None => Errors::OfCounts,
+            };
+            let counted = || y.iter().map(|own| own.max(1.0).sqrt()).collect();
+            let sigma = match errors {
+                Errors::None => None,
+                _ => with_errors
+                    .then(|| places.errors(&loaded.pattern.sigma.clone().unwrap_or_else(counted))),
+            };
             let mut values = loaded.azint.map_or_else(Vec::new, |azint| azint.values);
             values.extend(x_axis.map(|own| (own.quantity(), own.values[index])));
             Layer {
                 item,
                 values,
                 intensity: places.values(y),
+                sigma,
+                errors,
             }
         });
         let layers = layers.collect();
@@ -146,6 +186,15 @@ impl Places {
             None => f64::NAN,
             Some((at, 0.0)) => own[*at],
             Some((at, share)) => own[*at] * (1.0 - share) + own[at + 1] * share,
+        };
+        self.at.iter().map(value).collect()
+    }
+
+    fn errors(&self, own: &[f64]) -> Vec<f64> {
+        let value = |place: &Option<(usize, f64)>| match place {
+            None => f64::NAN,
+            Some((at, 0.0)) => own[*at],
+            Some((at, share)) => (own[*at] * (1.0 - share)).hypot(own[at + 1] * share),
         };
         self.at.iter().map(value).collect()
     }
