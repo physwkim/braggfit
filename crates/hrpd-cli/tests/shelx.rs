@@ -37,7 +37,7 @@ fn an_input_keeps_the_ties_and_restraints_of_its_shelx_file() {
     std::fs::write(folder.join("data.xy"), points.collect::<String>()).unwrap();
     std::fs::write(
         folder.join("a.res"),
-        "TITL made up\nCELL 0.71 4 5 6 90 90 90\nLATT -1\nSFAC O H\nISOR O1 H1\nDFIX 0.9 O1 H1\n\
+        "TITL made up\nCELL 0.71 4 5 6 90 90 90\nLATT -1\nSFAC O H\nFLAT O1 O2 H1\nDFIX 0.9 O1 H1\n\
          EADP O1 O2\nO1 1 0.1 0.2 0.3 11 0.01\nO2 1 0.6 0.2 0.3 11 0.01\nAFIX 3\n\
          H1 2 0.3 0.2 0.3 11 -1.2\nEND\n",
     )
@@ -63,7 +63,7 @@ fn an_input_keeps_the_ties_and_restraints_of_its_shelx_file() {
     assert_eq!(tie(&plain, "g/H1/uiso"), "1.2 * {g/O2/uiso}");
     assert_eq!(tie(&plain, "g/H1/x"), "-0.3 + {g/O2/x}");
     assert_eq!(plain.experiment.restraints.len(), 1);
-    let left = "a.res: not taken over, restraints without a counterpart here: ISOR (line 5)";
+    let left = "a.res: not taken over, restraints without a counterpart here: FLAT (line 5)";
     assert!(notes.iter().any(|note| note == left), "{notes:?}");
 
     let (own, _) = input(
