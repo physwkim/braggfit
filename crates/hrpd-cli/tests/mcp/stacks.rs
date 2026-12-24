@@ -12,6 +12,9 @@ impl Random {
         self.0 ^= self.0 >> 27;
         (self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64
     }
+    pub fn normal(&mut self) -> f64 {
+        (-2.0 * (1.0 - self.next()).ln()).sqrt() * (TAU * self.next()).cos()
+    }
 }
 /// Scattering length (fm), place and U (Å²).
 type Atom = (f64, [f64; 3], f64);

@@ -206,6 +206,31 @@ fn pairs_give_what_the_reflections_give() {
 }
 
 /// ∫ r (G + 4π r ρ) dr over a peak.
+#[test]
+fn a_reflection_near_a_sharp_cut_off_is_in_or_out() {
+    // The reflections of nickel next to 22 Å⁻¹, from either side.
+    let a = nickel(0.005).cell[0];
+    let lines = [148.0_f64, 152.0].map(|square| 2.0 * PI * square.sqrt() / a);
+    let r = distances(1.2, 0.037, 500);
+    for qdamp in [0.008, 0.02] {
+        for (line, by) in lines
+            .into_iter()
+            .flat_map(|q| [(q, -0.04), (q, 0.04), (q, 0.3)])
+        {
+            let qmax = line + by;
+            let terms = Terms {
+                qmax: Some(qmax),
+                qdamp,
+                ..Terms::default()
+            };
+            let own = calculate(&nickel(0.005), &terms, &r, &[]).unwrap().value;
+            let off = apart(&from_reflections(&nickel(0.005), qmax, qdamp, &r), &own);
+            println!("{qdamp} {qmax:.3} {off:.1e}");
+            assert!(off < 5.0e-4, "{qdamp} {qmax}: {off}");
+        }
+    }
+}
+
 fn neighbours(crystal: &Crystal, terms: &Terms, from: f64, to: f64) -> [f64; 3] {
     let step = 1.0e-3;
     let r = distances(from, step, ((to - from) / step) as usize);
@@ -445,16 +470,21 @@ fn slopes_are_those_of_differences() {
         Which::Diameter,
     ]);
     let r = distances(1.1, 0.05, 300);
-    for qmax in [None, Some(18.0)] {
+    let cases = [
+        (None, 0.04, 40.0),
+        (Some(18.0), 0.04, 40.0),
+        (Some(18.0), 0.01, 300.0),
+    ];
+    for (qmax, qdamp, diameter) in cases {
         let terms = Terms {
             delta1: 0.2,
             delta2: 0.6,
             ratio: 0.9,
             within: 3.0,
             qbroad: 0.03,
-            qdamp: 0.04,
+            qdamp,
             qmax,
-            diameter: Some(40.0),
+            diameter: Some(diameter),
         };
         let own = calculate(&crystal, &terms, &r, &wanted).unwrap();
         for (which, slope) in wanted.iter().zip(&own.slopes) {
@@ -467,7 +497,9 @@ fn slopes_are_those_of_differences() {
                 .map(|(a, b)| (a - b) / (2.0 * step))
                 .collect();
             let off = apart(&differences, slope);
-            assert!(off < 1.0e-4, "{qmax:?} {which:?}: {off}");
+            // The slopes leave out that of the mean U in the far pairs.
+            let limit = if qdamp < 0.02 { 2.0e-4 } else { 1.0e-4 };
+            assert!(off < limit, "{qmax:?} {qdamp} {which:?}: {off}");
         }
     }
 }
