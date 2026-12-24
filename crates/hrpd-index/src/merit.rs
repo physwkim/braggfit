@@ -131,6 +131,11 @@ const FLOOR: f64 = 0.01;
 /// Smallest difference counted in the rank: a chance agreement much better than the places are
 /// known says nothing for a cell.
 const KNOWN: f64 = 0.1;
+/// A centring is taken from here on: −ln of the chance that all lines seen fall on its places,
+/// times the share of its places that are seen. Heavy atoms near the points of a smaller lattice
+/// make its lines the strongest: where most of the other places are not seen either, those that a
+/// centring forbids say nothing.
+const CENTRED: f64 = 3.0;
 /// No crystal has a shorter edge, in Å.
 pub(crate) const SHORTEST: f64 = 2.0;
 
@@ -496,12 +501,22 @@ fn judge(
     if explained < need {
         return None;
     }
-    // The centring with the fewest places that explains as many lines.
+    // The centring whose absences chance explains least.
     let mut chosen = (first, all);
+    let (places, mut most) = (chosen.1.len() as f64, CENTRED);
     for &lattice in system.lattices() {
         let (all, found) = assign(lattice, &own, zero, 1.0)?;
-        if count(&found) >= explained && all.len() < chosen.1.len() {
+        let kept = count(&found);
+        let lost: f64 = (lines.iter().zip(hkls.iter().zip(&found)))
+            .filter(|(_, (hkl, found))| hkl.is_some() && found.is_none())
+            .map(|(line, _)| line.weight)
+            .sum();
+        let absent = kept as f64 * (places / all.len() as f64).ln();
+        let absent = absent - lost * (lines.len() as f64).ln();
+        let absent = absent * (kept as f64 / all.len() as f64).min(1.0);
+        if kept >= need && absent > most {
             (chosen, hkls) = ((lattice, all), found);
+            most = absent;
         }
     }
     let (lattice, _) = chosen;

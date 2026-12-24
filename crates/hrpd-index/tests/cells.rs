@@ -354,3 +354,40 @@ fn more_lines_may_be_left_over_than_a_word_has_bits() {
         best.cell
     );
 }
+
+/// Reflections of a cell that its strong atoms make all but alone.
+fn strong(share: f64) -> Vec<Line> {
+    let cell = cells(System::Orthorhombic)[0].0;
+    let mut scatter = Scatter(11);
+    let mut all = Vec::new();
+    for h in 0..=6 {
+        for k in 0..=6 {
+            for l in 0..=6 {
+                if [h, k, l] != [0, 0, 0] && (k + l) % 2 == 0 {
+                    all.push(q(cell, [h, k, l]));
+                }
+            }
+        }
+    }
+    all.sort_by(f64::total_cmp);
+    let seen = all.into_iter().filter(|_| scatter.next() < share);
+    let place = |q: f64| 2.0 * (0.5 * WAVELENGTH * q.sqrt()).asin().to_degrees();
+    seen.take(12).map(|q| line(place(q), TOLERANCE)).collect()
+}
+
+#[test]
+fn few_lines_make_no_centring() {
+    let options = Options {
+        systems: vec![System::Orthorhombic],
+        methods: vec![Method::Trial],
+        impurities: 0,
+        zero: Some(0.0),
+        ..Options::default()
+    };
+    for (share, primitive) in [(1.0, false), (0.3, true)] {
+        let found = index(&strong(share), &options, 2, &mut |_| {}, &|| false).unwrap();
+        let best = &found[0];
+        let said = (best.cell, best.lattice, best.rank);
+        assert_eq!(best.lattice == Lattice::P, primitive, "{share}: {said:?}");
+    }
+}
