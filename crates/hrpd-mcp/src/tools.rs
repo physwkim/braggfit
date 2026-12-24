@@ -860,7 +860,8 @@ struct AskedStructure {
     /// The structure of the best run that the last search has done so far, not that of a snapshot.
     #[serde(default)]
     best_run: bool,
-    /// The structure at the latest step of the refinement that is running.
+    /// The structure at the latest step of the refinement that is running, or of the file that a
+    /// running sequence is at.
     #[serde(default)]
     running: bool,
     /// The axis that points at the eye; a little beside a if no view is given.

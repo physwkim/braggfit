@@ -575,7 +575,9 @@ pub fn picture(project: &Project, asked: &Plot, format: Format) -> Result<Pictur
             let curves = curves_at(&reached)?.ok_or(
                 "a running fit that takes intensities from the data shows its curves when it ends",
             )?;
-            let title = format!("job {id}, RUNNING, step {}", reached.step.iteration);
+            let file = reached.file.map(|file| format!("file {file}, "));
+            let (file, step) = (file.unwrap_or_default(), reached.step.iteration);
+            let title = format!("job {id}, RUNNING, {file}step {step}");
             let params = reached.values.params.clone();
             (reached.values, params, curves, title)
         }

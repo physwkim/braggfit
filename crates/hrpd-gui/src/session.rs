@@ -340,6 +340,33 @@ pub enum Source {
         job: u64,
         file: usize,
     },
+
+}
+/// How far the running fit of the present model is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct At {
+    pub job: u64,
+    /// The one of a sequence, from 1.
+    pub file: Option<usize>,
+    pub iteration: usize,
+}
+
+impl At {
+    fn new(job: u64, reached: &Reached) -> Self {
+        Self {
+            job,
+            file: reached.file,
+            iteration: reached.step.iteration,
+        }
+    }
+
+    pub fn text(&self) -> String {
+        let iteration = self.iteration;
+        match self.file {
+            Some(file) => format!("File {file} of the series, step {iteration} of the running fit"),
+            None => format!("Step {iteration} of the running fit"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -350,8 +377,7 @@ pub struct Wanted {
     pub revision: u64,
     /// The last refinement, once it ended.
     pub ended: Option<u64>,
-    /// The running refinement of the present model and its iteration.
-    pub step: Option<(u64, usize)>,
+    pub step: Option<At>,
 }
 
 impl Wanted {
@@ -431,7 +457,7 @@ struct Shared {
     answers: Mutex<Vec<Answer>>,
     wanted: Mutex<Option<Wanted>>,
     /// Where the refinement of `Wanted::step` is.
-    reached: Mutex<Option<Reached>>,
+    reached: Mutex<Option<(At, Reached)>>,
     /// `wanted` changed, or there is nothing more to calculate (`None`).
     asked: Condvar,
     /// What still waits for the worker is dropped.
@@ -473,18 +499,23 @@ impl Shared {
     }
 
     /// The one place where the values of a running fit come in.
-    fn reach(&self, view: &View) -> Option<(u64, usize)> {
+    fn reach(&self, view: &View) -> Option<At> {
+        let mut last = locked(&self.reached);
         let job = view.handle.as_ref().filter(|job| job.running());
         let reached = job.and_then(|job| {
             job.watch();
             // Before the first step it is the model itself.
-            let reached = job.reached().filter(|own| own.step.iteration > 0)?;
+            let reached = job.reached().filter(|own| own.step.iteration > 0);
+            let reached = match reached {
+                Some(reached) => (At::new(job.id(), &reached), reached),
+                // A sequence that goes on to the next file.
+                None => last.take().filter(|(at, _)| at.job == job.id())?,
+            };
             // A change meanwhile has made another model of it.
-            (reached.values.revision == view.snapshot.revision).then_some((job.id(), reached))
+            (reached.1.values.revision == view.snapshot.revision).then_some(reached)
         });
-        let step = (reached.as_ref()).map(|(job, reached)| (*job, reached.step.iteration));
-        *locked(&self.reached) = reached.map(|(_, reached)| reached);
-        step
+        *last = reached;
+        last.as_ref().map(|(at, _)| *at)
     }
 
     fn answer(&self, answer: Answer) {
@@ -854,7 +885,7 @@ fn calculate(project: &Project, shared: &Shared) {
                     return;
                 };
                 let early = match wanted.step {
-                    Some((job, _)) if done.map(Wanted::at_rest) == Some(wanted.at_rest()) => {
+                    Some(At { job, .. }) if done.map(Wanted::at_rest) == Some(wanted.at_rest()) => {
                         pace.early(job)
                     }
                     _ => Duration::ZERO,
@@ -890,8 +921,8 @@ fn calculate(project: &Project, shared: &Shared) {
         };
         let reached = locked(&shared.reached).clone();
         let shown = match reached.filter(|_| wanted.step.is_some()) {
-            Some(reached) => {
-                let drawn = guarded(|| Ok(at_step(&base, wanted, &reached)));
+            Some((at, reached)) => {
+                let drawn = guarded(|| Ok(at_step(&base, wanted, at, &reached)));
                 // A step that cannot be drawn leaves what was there.
                 drawn.map_or_else(|_: String| Arc::clone(&base), Arc::new)
             }
@@ -906,15 +937,23 @@ fn calculate(project: &Project, shared: &Shared) {
 }
 
 /// `base` with the values that a running fit has reached.
-fn at_step(base: &Shown, wanted: Wanted, reached: &Reached) -> Shown {
+fn at_step(base: &Shown, wanted: Wanted, at: At, reached: &Reached) -> Shown {
     let (curves, waits) = match view::curves_at(reached) {
         Ok(Some(curves)) => (Ok(curves), false),
         Ok(None) => (base.curves.clone(), true),
         Err(reason) => (Err(reason), false),
     };
-    let step = wanted.step.map(|(job, _)| (job, reached.step.iteration));
+    // A file of a sequence has data of its own.
+    let snapshot = match reached.file {
+        Some(_) => &reached.values,
+        None => &base.snapshot,
+    };
     Shown {
-        wanted: Wanted { step, ..wanted },
+        wanted: Wanted {
+            step: Some(at),
+            ..wanted
+        },
+        snapshot: Arc::clone(snapshot),
         curves,
         waits,
         marks: marks(&reached.values, &reached.values.params),

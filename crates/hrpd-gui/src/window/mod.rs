@@ -1626,10 +1626,10 @@ impl App {
                     self.session.show(Source::Current);
                 }
                 self.overlay(ui, shown);
-            } else if let Some((_, iteration)) = shown.wanted.step {
+            } else if let Some(at) = shown.wanted.step {
                 let text = match shown.waits {
-                    false => format!("Step {iteration} of the running fit"),
-                    true => format!("Marks at step {iteration}; the curve follows at the end"),
+                    false => at.text(),
+                    true => format!("{}: marks only, the curve follows at the end", at.text()),
                 };
                 ui.label(colored(text, colors.muted));
                 self.overlay(ui, shown);

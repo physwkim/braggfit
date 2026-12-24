@@ -744,7 +744,7 @@ the same numbers back; how long it draws the arrows and at what height the surfa
 In the window "Structure" beside "Pattern" shows the phase in 3D: atoms as balls by element, bonds, the cell with its axes. It follows
 every change and undo, and shows the best run of a search on request. While a refinement of the project runs, the pattern and the structure
 show its latest step, and go back to the model if it is stopped or fails; drawing gets at most a twentieth of the time, so a short fit shows
-only its end. Of a fit that takes intensities from the data the marks and the structure follow, and the curve comes at the end. Over MCP
+only its end. While a series runs they go from file to file, each with its own data. Of a fit that takes intensities from the data the marks and the structure follow, and the curve comes at the end. Over MCP
 `plot` with the running `job` and `structure` with `running` show the same. A click on an atom gives its place and the distances around it. A bond is
 drawn up to 1.15 times the sum of the covalent radii, between two metals only where the phase has no non-metal; "Longest bond" sets a
 length instead, and each pair of elements in the list beside the view can be switched off. The list also has several cells, polyhedra
