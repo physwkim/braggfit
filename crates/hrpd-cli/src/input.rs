@@ -1282,11 +1282,14 @@ struct IntensitiesEntry {
 impl IntensitiesEntry {
     fn read(&self, directory: &Path) -> Result<Listing, EngineError> {
         let path = directory.join(&self.path);
-        let text = std::fs::read_to_string(&path)
-            .map_err(|error| EngineError::Unsupported(format!("{}: {error}", path.display())))?;
+        let named = |error: &dyn std::fmt::Display| {
+            EngineError::Unsupported(format!("{}: {error}", path.display()))
+        };
+        let text = std::fs::read_to_string(&path).map_err(|error| named(&error))?;
+        let listed = hrpd_engine::read_intensities(&text);
         Ok(Listing {
             amount: self.amount,
-            reflections: hrpd_engine::read_intensities(&text)?,
+            reflections: listed.map_err(|error| named(&error))?,
         })
     }
 }

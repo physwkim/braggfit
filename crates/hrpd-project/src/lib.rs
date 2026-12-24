@@ -892,7 +892,9 @@ enum Content {
         angles: bool,
     },
     List(Box<Intensities>),
-    Text(String),
+    /// Of a resolution file that can be read.
+    Resolution(String),
+    Listed(Vec<hrpd_engine::Listed>),
     Phase(Box<hrpd_pcr::Structure>),
 }
 
@@ -906,6 +908,11 @@ impl Change {
             },
         };
         let pattern = |path: &Path| Pattern::read(path).map_err(|error| failed(path, error));
+        let text = |path: &Path| std::fs::read_to_string(path).map_err(ProjectError::io(path));
+        let not_that = |path: &Path, error: EngineError| ProjectError::File {
+            path: path.display().to_string(),
+            reason: error.to_string(),
+        };
         let content = match &command {
             Command::LoadData { path, min, max, .. }
             | Command::LoadEnergies { path, min, max, .. }
@@ -942,11 +949,21 @@ impl Change {
                 data: Arc::new(pattern(path)?),
                 angles: false,
             },
-            Command::LoadResolution { path, .. } => {
-                Content::Text(std::fs::read_to_string(path).map_err(ProjectError::io(path))?)
+            Command::LoadResolution {
+                path,
+                res,
+                bank,
+                wavelengths,
+                ..
+            } => {
+                let text = text(path)?;
+                hrpd_engine::ResolutionFile::new(&text, *res, *bank, *wavelengths)
+                    .map_err(|error| not_that(path, error))?;
+                Content::Resolution(text)
             }
             Command::LoadIntensities { path, .. } => {
-                Content::Text(std::fs::read_to_string(path).map_err(ProjectError::io(path))?)
+                let listed = hrpd_engine::read_intensities(&text(path)?);
+                Content::Listed(listed.map_err(|error| not_that(path, error))?)
             }
             Command::AddPhase { name, path } => {
                 Content::Phase(Box::new(create::read_structure(name, path)?))
@@ -1769,7 +1786,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             wavelengths,
             ..
         } => {
-            let Content::Text(text) = &change.content else {
+            let Content::Resolution(text) = &change.content else {
                 unreachable!("read before");
             };
             let mut terms = specs(&member(&mut next, pattern)?.setup)?;
@@ -1967,12 +1984,12 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             amount,
             ..
         } => {
-            let Content::Text(text) = &change.content else {
+            let Content::Listed(reflections) = &change.content else {
                 unreachable!("read before");
             };
             let listing = Listing {
                 amount: *amount,
-                reflections: hrpd_engine::read_intensities(text)?,
+                reflections: reflections.clone(),
             };
             set_intensities(&mut next, current, pattern, phase, Some(listing))?;
         }
