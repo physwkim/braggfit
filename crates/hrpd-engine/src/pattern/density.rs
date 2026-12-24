@@ -571,12 +571,9 @@ impl Model<'_> {
             false => r.factor,
         };
         let own: Vec<_> = own.filter_map(|r| Some((r, factor(r)?))).collect();
+        let extracted = of_nuclei(extracted, name);
         let taken: HashMap<[i32; 3], (f64, Option<f64>)> = (extracted.iter())
-            .filter(|r| r.phase == name && r.factor > 0.0)
-            .map(|r| {
-                let esd = r.esd.map(|esd| esd / r.factor);
-                (rounded(r.hkl), (r.area / r.factor, esd))
-            })
+            .map(|(hkl, r)| (*hkl, (r.area / r.factor, r.esd.map(|esd| esd / r.factor))))
             .collect();
         let sums = own.iter().fold([0.0; 2], |[model, data], (r, _)| {
             let known = taken.get(&rounded(r.hkl)).zip(r.squared);
@@ -617,14 +614,13 @@ impl Model<'_> {
         }
         let x = &self.setup.data.two_theta;
         let seen = x.first().zip(x.last());
-        let alone = extracted.iter().filter(|_| phase.extracted);
-        for r in alone.filter(|r| r.phase == name && r.factor > 0.0) {
+        for (hkl, r) in extracted.iter().filter(|_| phase.extracted) {
             let within = seen.is_some_and(|(a, b)| (*a..=*b).contains(&r.position));
             let d = metric.spacing(r.hkl);
             if within && d >= d_min {
                 let squared = r.area.max(0.0) / r.factor;
                 let esd = r.esd.map(|esd| esd_of_root(squared, esd / r.factor));
-                terms.push((rounded(r.hkl), squared.into(), esd));
+                terms.push((*hkl, squared.into(), esd));
                 range = [range[0].min(d), range[1].max(d)];
             }
         }
@@ -735,6 +731,22 @@ fn is_one_place(a: [f64; 3], b: [f64; 3]) -> bool {
         let way = a[i] - b[i];
         (way - way.round()).abs() < super::COORDINATE_TOLERANCE
     })
+}
+
+/// Without the satellites of a magnetic structure, and of two at one place the first: the nuclear
+/// reflections stand before the magnetic ones.
+fn of_nuclei<'a>(extracted: &'a [Extracted], name: &str) -> BTreeMap<[i32; 3], &'a Extracted> {
+    let mut found = BTreeMap::new();
+    for own in extracted
+        .iter()
+        .filter(|r| r.phase == name && r.factor > 0.0)
+    {
+        let hkl = rounded(own.hkl);
+        if (0..3).all(|i| (own.hkl[i] - f64::from(hkl[i])).abs() < 1.0e-6) {
+            found.entry(hkl).or_insert(own);
+        }
+    }
+    found
 }
 
 fn rounded(hkl: [f64; 3]) -> [i32; 3] {
