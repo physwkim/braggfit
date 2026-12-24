@@ -185,6 +185,7 @@ impl Stacked {
             (terms.len() > 1).then(|| Condition {
                 offset: 1.0,
                 terms,
+                beside: Vec::new(),
                 slack: 1.0e-12,
                 broken: format!(
                     "{phase}: the probabilities of what follows the layer {} add up to more than 1",

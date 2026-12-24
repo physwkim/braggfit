@@ -63,6 +63,9 @@ impl Parameter {
 pub struct Condition {
     pub offset: f64,
     pub terms: Vec<(String, f64)>,
+    /// Those of `terms` that only move what the condition is about, as the cell does the place of a
+    /// line whose width it keeps: a fit that ends here does not hold them.
+    pub beside: Vec<String>,
     /// How far below 0 rounding may take it.
     pub slack: f64,
     /// What is wrong when it does not hold.
@@ -641,6 +644,12 @@ pub trait Term: Debug + Send + Sync {
     /// Added to the widths of the other terms.
     fn widths(&self, _ray: &Ray, _values: &[f64]) -> Option<Widths> {
         None
+    }
+
+    /// Whether what [`Self::widths`] and [`Self::tails`] add to a line may be below 0, as no limit
+    /// keeps it. The refinement then keeps the widths and rates of this line in total.
+    fn may_narrow(&self, _ray: &Ray) -> bool {
+        false
     }
 
     /// What of [`Self::widths`] the crystallites make. `is_resolved` says that the pattern has the
@@ -1261,6 +1270,32 @@ impl Terms {
         }
     }
 
+    /// See [`Term::may_narrow`].
+    pub fn may_narrow(&self, ray: &Ray) -> bool {
+        self.terms.iter().any(|(term, _)| term.may_narrow(ray))
+    }
+
+    /// What such terms add to the variance, the Lorentzian width and the rates of rise and fall.
+    pub fn narrowing(&self, ray: &Ray, values: &[f64]) -> [Effect; 4] {
+        let mut total = [(); 4].map(|()| self.none());
+        for (place, (term, own)) in self.terms.iter().enumerate() {
+            if !term.may_narrow(ray) {
+                continue;
+            }
+            let [variance, lorentzian, rise, fall] = &mut total;
+            if let Some(widths) = term.widths(ray, &values[own.clone()]) {
+                let at = (ray, values);
+                self.gather(variance, widths.variance, place, 2, at);
+                self.gather(lorentzian, widths.lorentzian, place, 1, at);
+            }
+            if let Some(tails) = term.tails(ray, &values[own.clone()]) {
+                rise.add(&tails.rise, own);
+                fall.add(&tails.fall, own);
+            }
+        }
+        total
+    }
+
     pub fn sample(&self, ray: &Ray, values: &[f64]) -> Sample {
         let specs = self.terms.iter().filter_map(|(term, _)| term.spec());
         let is_file = |spec| matches!(spec, TermSpec::ResolutionFile { .. });
@@ -1846,6 +1881,7 @@ impl Term for Resolution {
                     .flat_map(|set| set.names.iter().zip(coefficients));
                 Condition {
                     offset,
+                    beside: Vec::new(),
                     slack: self.floor,
                     terms: terms.map(|(name, c)| (name.clone(), c)).collect(),
                     broken: format!(

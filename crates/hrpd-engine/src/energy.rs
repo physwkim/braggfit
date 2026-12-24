@@ -407,6 +407,7 @@ impl Term for EnergyDetector {
                 all.push(Condition {
                     offset: 0.0,
                     terms: named.map(|(p, c)| (p.name.clone(), *c)).collect(),
+                    beside: Vec::new(),
                     slack: 1.0e-9,
                     broken: format!("the {what} is not positive at {energy:.3} keV"),
                 });

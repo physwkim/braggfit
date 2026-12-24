@@ -440,6 +440,7 @@ impl Term for Integrated {
                 Condition {
                     offset: 1.0,
                     terms: names.iter().map(|name| (name.clone(), -1.0)).collect(),
+                    beside: Vec::new(),
                     slack: 1.0e-9,
                     broken: format!("{} add up to more than 1", names.join(", ")),
                 }

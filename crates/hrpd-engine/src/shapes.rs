@@ -984,6 +984,7 @@ impl Shape for Analytic {
                             (constant.clone(), sign),
                             (format!("{constant}_slope"), sign * angle),
                         ],
+                        beside: Vec::new(),
                         slack: 0.0,
                         broken: format!(
                             "the Lorentzian share {constant} is {side} at 2θ = {angle:.2}°"

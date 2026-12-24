@@ -144,6 +144,10 @@ impl Term for Single {
         })
     }
 
+    fn may_narrow(&self, ray: &Ray) -> bool {
+        self.place(ray).is_some()
+    }
+
     fn tails(&self, ray: &Ray, values: &[f64]) -> Option<Tails> {
         let first = self.names.len() + 2 * self.place(ray)?;
         (!self.pulse.is_empty()).then(|| Tails {

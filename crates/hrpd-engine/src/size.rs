@@ -325,6 +325,7 @@ impl Term for Size {
         let condition = |(hkl, values): &([i32; 3], Vec<f64>)| Condition {
             offset: 0.0,
             terms: names().zip(values.iter().copied()).collect(),
+            beside: Vec::new(),
             slack: 1.0e-9,
             broken: format!("{}: the size is negative along {hkl:?}", self.name),
         };

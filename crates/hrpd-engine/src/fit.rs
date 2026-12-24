@@ -55,6 +55,8 @@ pub(crate) struct Unknown {
 pub(crate) struct Constraint {
     pub offset: f64,
     pub terms: Vec<(usize, f64)>,
+    /// Those it holds when a fit ends here; the others only move it.
+    pub held: Vec<usize>,
     /// What is wrong below 0.
     pub broken: String,
 }
@@ -595,8 +597,8 @@ impl Problem<'_> {
                         }
                         match row.source {
                             Source::Constraint(k) => {
-                                let terms = constraints[k].terms.iter();
-                                held.extend(terms.map(|t| (t.0, Hold::Constraint(k))));
+                                let own = constraints[k].held.iter();
+                                held.extend(own.map(|&i| (i, Hold::Constraint(k))));
                             }
                             Source::Low(a) => held.push((order[a], Hold::Low)),
                             Source::High(a) => held.push((order[a], Hold::High)),
@@ -1454,6 +1456,7 @@ mod tests {
                     let total: f64 = terms.iter().map(|&(i, c)| c * start[i]).sum();
                     Constraint {
                         offset: 0.1 * (1.0 + around(1.0)) - total,
+                        held: terms.iter().map(|t| t.0).collect(),
                         terms,
                         broken: String::new(),
                     }
@@ -1657,6 +1660,7 @@ mod tests {
         let row = Constraint {
             offset: 1.0,
             terms: vec![(0, 0.1), (1, -1.0)],
+            held: vec![0, 1],
             broken: String::new(),
         };
         let at_limit = overshooting(Some([0.1, 1.0]), 1.0, &[]);
@@ -1681,6 +1685,7 @@ mod tests {
         let row = Constraint {
             offset: 1.0,
             terms: vec![(0, 0.1), (1, -1.0)],
+            held: vec![0, 1],
             broken: String::new(),
         };
         let free = f64::INFINITY;

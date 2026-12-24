@@ -562,6 +562,7 @@ fn within_shares(
                     .map(|(offset, sign)| Constraint {
                         offset,
                         terms: vec![(i, sign)],
+                        held: vec![i],
                         broken: String::new(),
                     }),
             );
@@ -593,10 +594,13 @@ fn within_shares(
 fn linear(condition: &Condition, now: &Resolved, free: &[String]) -> Option<Constraint> {
     let mut offset = condition.offset;
     let mut coefficients = vec![0.0; free.len()];
+    let mut held = vec![false; free.len()];
     for (name, c) in &condition.terms {
         offset += c * now.params[name].value;
-        for (total, slope) in coefficients.iter_mut().zip(now.slopes(name)) {
-            *total += c * slope;
+        let slopes = now.slopes(name).into_iter().enumerate();
+        for (i, slope) in slopes.filter(|(_, slope)| *slope != 0.0) {
+            coefficients[i] += c * slope;
+            held[i] |= !condition.beside.contains(name);
         }
     }
     let terms: Vec<(usize, f64)> = (coefficients.into_iter().enumerate())
@@ -607,6 +611,7 @@ fn linear(condition: &Condition, now: &Resolved, free: &[String]) -> Option<Cons
     }
     (!terms.is_empty()).then(|| Constraint {
         offset,
+        held: (terms.iter().map(|t| t.0)).filter(|&i| held[i]).collect(),
         terms,
         broken: condition.broken.clone(),
     })
@@ -818,6 +823,7 @@ fn refine_with(
         ends.map(|(offset, sign, broken)| Condition {
             offset,
             terms: vec![((*name).clone(), sign)],
+            beside: Vec::new(),
             slack: 0.0,
             broken,
         })
@@ -963,8 +969,8 @@ fn refine_with(
             Hold::Low => format!("the lower limit {low} of {name}"),
             Hold::High => format!("the upper limit {high} of {name}"),
             Hold::Constraint(k) => {
-                let Constraint { terms, broken, .. } = &fit.point.constraints[k];
-                let names: Vec<&str> = terms.iter().map(|(i, _)| free[*i].as_str()).collect();
+                let Constraint { held, broken, .. } = &fit.point.constraints[k];
+                let names: Vec<&str> = held.iter().map(|&i| free[i].as_str()).collect();
                 format!(
                     "the condition on {}: a step further, {broken}",
                     names.join(" and ")

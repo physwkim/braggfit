@@ -367,6 +367,77 @@ fn a_step_to_a_width_that_is_not_positive_is_rejected() {
     }
 }
 
+/// The Lorentzian width of this reflection is held too large, so its variance ends at 0 in total,
+/// where the other widths and the cell have to go on.
+#[test]
+fn a_width_that_would_be_negative_in_total_is_held_there() {
+    for is_flight in [false, true] {
+        let mut setup = setup(Vec::new());
+        let mut widths = [("pattern/W", 0.001), ("pattern/X", 0.08)];
+        let mut own = ("g/lorentzian_1_1_1", -0.07);
+        if is_flight {
+            let time: Vec<f64> = (0..2000).map(|i| 6000.0 * 1.0006f64.powi(i)).collect();
+            setup.data = Arc::new(Pattern {
+                intensity: vec![1.0; time.len()],
+                two_theta: time,
+                sigma: None,
+            });
+            setup.radiation = Radiation::Neutron;
+            let bank = TimeOfFlight::new(90.0, 5000.0, PulseShape::BackToBack);
+            setup.terms = vec![TermSpec::TimeOfFlight(bank).build(&setup.phases).unwrap()];
+            widths = [("pattern/sigma1", 10.0), ("pattern/gamma1", 8.0)];
+            own.1 = -25.0;
+        }
+        let single = Single::new(0, &setup.phases[0], &[[1, 1, 1]]).unwrap();
+        setup.terms.push(Arc::new(match is_flight {
+            true => single.of_axis(),
+            false => single,
+        }));
+        let mut truth = initial_parameters(&setup).unwrap();
+        for name in ["U", "V", "X", "Y"].map(|name| format!("pattern/{name}")) {
+            if let Some(param) = truth.get_mut(&name) {
+                param.value = 0.0;
+            }
+        }
+        let scale = if is_flight { 0.1 } else { 1.0e-3 };
+        for (name, value) in widths.into_iter().chain([own, ("g/scale", scale)]) {
+            truth.get_mut(name).unwrap().value = value;
+        }
+        Arc::make_mut(&mut setup.data).intensity = calculate(&setup, &truth).unwrap().calculated;
+
+        let mut start = truth.clone();
+        start.get_mut(own.0).unwrap().value = 0.0;
+        let free = [
+            ("g/variance_1_1_1", 0.0),
+            (widths[0].0, 1.5 * widths[0].1),
+            ("g/scale", 0.7 * scale),
+            ("g/a", 1.0002 * truth["g/a"].value),
+            ("pattern/background/0", 20.0),
+        ];
+        for (name, value) in free {
+            let param = start.get_mut(name).unwrap();
+            param.value = value;
+            param.state = State::Free {
+                min: None,
+                max: None,
+            };
+        }
+        let outcome = rietveld(&setup, &start, &Control::default()).unwrap();
+        assert_eq!(outcome.status, Status::Converged);
+        assert!(outcome.iterations <= 20, "{}", outcome.iterations);
+        let mut values = outcome.values.iter();
+        let own = values.find(|value| value.name == "g/variance_1_1_1");
+        let own = own.unwrap();
+        assert!(own.value < 0.0 && own.at_bound, "{own:?}");
+        let cell = outcome.values.iter().find(|value| value.name == "g/a");
+        assert!(!cell.unwrap().at_bound);
+        assert!(
+            own.held_by[0].contains("Gaussian variance of 1 -1 -1"),
+            "{own:?}"
+        );
+    }
+}
+
 const PB: &str = "g/b_overall";
 
 fn overall(others: Vec<TermSpec>) -> Setup {
