@@ -16,7 +16,7 @@ use crate::quantity::Quantities;
 use crate::restraints::Covariance;
 use crate::terms::{Condition, beyond};
 use crate::tie::Resolved;
-use crate::{EngineError, RFactors, Weighting};
+use crate::{EngineError, Phase, RFactors, Weighting};
 
 /// A share of a mixture this near to 0 or 1 is held there.
 const AT_THE_EDGE: f64 = 1.0e-5;
@@ -39,6 +39,22 @@ pub fn parameters<'a>(patterns: impl Into<Patterns<'a>>) -> Result<Params, Engin
 
 fn unscaled(stack: &Stack) -> Result<Params, EngineError> {
     Ok(stack.known.resolve(&stack.defaults())?.params)
+}
+
+/// The phases of every pattern with the values of `params`, and with all that symmetry ties to them,
+/// as [`Outcome`] has them; no pattern is calculated.
+pub fn phases_at<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+) -> Result<Vec<Vec<Phase>>, EngineError> {
+    let stack = Stack::new(&patterns.into(), &Reflections::None)?;
+    let params = stack.known.resolve(params)?.params;
+    (stack.parts.iter())
+        .map(|part| {
+            let phases = part.model.phases(&part.local(&params)?);
+            phases.map_err(|error| part.explain(error))
+        })
+        .collect()
 }
 
 /// [`parameters`] with scales and a background estimated from the data.

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use hrpd_engine::{
     Amount, Control, EngineError, Experiment, Formula, Line, Listed, Listing, Member, Outcome,
     Param, Params, Phase, Radiation, Sampling, Setup, State, Status, Wavelength, Weighting,
-    calculate_all, initial_parameters, lebail, rietveld,
+    calculate_all, initial_parameters, lebail, phases_at, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -386,6 +386,21 @@ fn an_experiment_that_makes_no_sense_is_refused() {
     params.insert("two/g/b".into(), params["g/a"].clone());
     let error = rietveld(&both, &params, &Control::default()).unwrap_err();
     assert!(matches!(error, EngineError::Symmetry(_)), "{error}");
+}
+
+#[test]
+fn phases_at_the_values_of_a_fit_are_its_own() {
+    let (both, truth) = exact(XRAY);
+    let mut params = start(&truth);
+    let outcome = rietveld(&both, &params, &Control::default()).unwrap();
+    for value in &outcome.values {
+        params.get_mut(&value.name).unwrap().value = value.value;
+    }
+    let phases = phases_at(&both, &params).unwrap();
+    assert_eq!(phases.len(), 2);
+    for (own, fitted) in phases.iter().zip(&outcome.patterns) {
+        assert_eq!(format!("{own:?}"), format!("{:?}", fitted.phases));
+    }
 }
 
 /// Whichever step meets the width first, the placing of the peaks or the look at its sum.
