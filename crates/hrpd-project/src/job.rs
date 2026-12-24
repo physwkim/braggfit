@@ -3,10 +3,11 @@
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
-use hrpd_engine::{Control, EngineError, Outcome, Params, Status, Step};
+use hrpd_engine::{Calculation, Control, EngineError, Outcome, Params, Status, Step};
 use hrpd_search::Run;
 
 use crate::azint::{self, Item};
+use crate::bragg::as_fitted;
 use crate::compare::{Compare, Compared, Trial};
 use crate::guard::guarded;
 use crate::index::{self, Index, Stage};
@@ -157,6 +158,27 @@ pub struct JobStatus {
     pub cell_count: usize,
     /// `None` while it runs.
     pub end: Option<End>,
+}
+
+/// Where a running refinement is.
+#[derive(Clone, Debug)]
+pub struct Reached {
+    pub step: Step,
+    method: Method,
+    /// The snapshot it started from, with the values of this step.
+    pub values: Arc<Snapshot>,
+}
+
+impl Reached {
+    /// The patterns there. `None` if intensities are taken from the data: only the fit has them.
+    pub fn calculated(&self) -> Result<Option<Vec<Calculation>>, EngineError> {
+        let experiment = as_fitted(&self.values.experiment, self.method);
+        let mut phases = (experiment.patterns.iter()).flat_map(|own| &own.setup.phases);
+        if phases.any(|phase| phase.lebail) {
+            return Ok(None);
+        }
+        hrpd_engine::calculate_all(&*experiment, &self.values.params).map(Some)
+    }
 }
 
 impl Job {
@@ -339,6 +361,25 @@ impl Job {
     #[must_use]
     pub fn watched(&self) -> Option<(Step, Arc<Params>)> {
         self.control.watched()
+    }
+
+    /// The latest step of a running refinement of the project; of other jobs `None`, as their fits
+    /// are not of its data. Needs [`Self::watch`].
+    #[must_use]
+    pub fn reached(&self) -> Option<Reached> {
+        let Task::Refine(method) = self.task else {
+            return None;
+        };
+        let (step, params) = self.watched().filter(|_| self.running())?;
+        let mut values = Snapshot::clone(&self.snapshot);
+        values.params = Params::clone(&params);
+        // Those of the fit before.
+        (values.fit, values.report) = (None, None);
+        Some(Reached {
+            step,
+            method,
+            values: Arc::new(values),
+        })
     }
 
     pub(crate) fn method(&self) -> Method {

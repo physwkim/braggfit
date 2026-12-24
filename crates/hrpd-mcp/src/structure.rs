@@ -132,6 +132,12 @@ const SHARED: f64 = 0.05;
 const BALL: f64 = 0.45;
 /// Factors on the radii of the balls.
 pub const SIZES: std::ops::RangeInclusive<f64> = 0.1..=2.0;
+
+/// The factor on the radii of the balls: what was chosen, or else 1, and beside a surface so
+/// little that they do not hide it.
+pub fn ball_size(chosen: Option<f64>, surface: bool) -> f64 {
+    chosen.unwrap_or(if surface { 0.35 } else { 1.0 })
+}
 /// Å of an atom that has no ellipsoid.
 const POINT: f64 = 0.05;
 const NEAR: f64 = 1.0e-4;
@@ -220,7 +226,7 @@ impl Default for Choice {
             longest: None,
             without: Vec::new(),
             part: None,
-            size: 1.0,
+            size: ball_size(None, false),
             ellipsoids: false,
             moments: true,
             moment_length: None,

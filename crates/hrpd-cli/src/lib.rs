@@ -121,6 +121,17 @@ pub fn read(source: Source<'_>) -> Result<Opened, String> {
                 );
             }
             search = input.search.map(|search| search_of(path, search));
+        } else {
+            let snapshot = project.snapshot();
+            let members = snapshot.experiment.patterns.iter();
+            for phase in members.flat_map(|member| &member.setup.phases) {
+                for note in phase.cif_notes() {
+                    let note = format!("{}: {note}", phase.name);
+                    if !notes.contains(&note) {
+                        notes.push(note);
+                    }
+                }
+            }
         }
         Ok(Opened {
             project,
