@@ -12,7 +12,7 @@ use phasesmith_workflows::CancellationToken;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::cif::{read_cif, without_lost};
+use crate::cif::{read_filled, without_lost};
 use crate::displacement;
 use crate::extraction::Extraction;
 use crate::form_factors::FormFactor;
@@ -133,7 +133,7 @@ impl Phase {
                 "invalid phase name {name:?}"
             )));
         }
-        let mut read = read_cif(&cif)?;
+        let mut read = read_filled(&cif, DEFAULT_U_ISO)?;
         let cell = read.structure.cell;
         for site in &mut read.structure.sites {
             if let (None, Some(tensor)) = (site.u_iso_angstrom2, &site.anisotropic_displacement) {

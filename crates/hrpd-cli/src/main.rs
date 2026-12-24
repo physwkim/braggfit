@@ -842,6 +842,23 @@ fn note_missing_anomalous(project: &Project) {
     }
 }
 
+/// What was read of a CIF otherwise than it is written.
+fn note_structures(project: &Project) {
+    let snapshot = project.snapshot();
+    let mut noted = Vec::new();
+    for pattern in &snapshot.experiment.patterns {
+        for phase in &pattern.setup.phases {
+            for note in phase.cif_notes() {
+                let note = format!("{}: {note}", phase.name);
+                if !noted.contains(&note) {
+                    noted.push(note);
+                }
+            }
+        }
+    }
+    of_engine(&noted, &snapshot.experiment);
+}
+
 fn note_no_phase(project: &Project, consequence: &str) {
     let snapshot = project.snapshot();
     let mut setups = snapshot.experiment.patterns.iter().map(|m| &m.setup);
@@ -1040,7 +1057,11 @@ fn serve(args: &Serve) -> Result<ExitCode, Error> {
 
 fn run(action: &Action) -> Result<ExitCode, Error> {
     match action {
-        Action::Params { input } => parameters(&open(input)?.1),
+        Action::Params { input } => {
+            let (_, project) = open(input)?;
+            note_structures(&project);
+            parameters(&project);
+        }
         Action::Calc { input, out, data } => {
             let (read, project) = open(input)?;
             note_files(read.as_ref(), input, &project);
