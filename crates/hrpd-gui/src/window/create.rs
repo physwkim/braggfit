@@ -6,13 +6,13 @@ use egui::{Button, ComboBox, Grid, ScrollArea, Ui};
 use hrpd_engine::Weighting;
 use hrpd_project::create::{
     Beam, Data, Geometry, Instrument, New, Polarization, Resolution, Sampling, Structure, Told,
-    Widths, look,
+    Widths, look, read_structure,
 };
 use hrpd_project::instrument::{Given, Second};
 
 use super::Purpose;
 use super::desk::{colored, name};
-use super::instrument::Source;
+use super::instrument::{Source, briefly, without};
 use crate::cells::{number, parse_optional};
 use crate::files;
 use crate::plot::Colors;
@@ -166,7 +166,7 @@ pub struct Form {
     frame: String,
     /// What the files say of the experiment, which fills only what is empty.
     told: Told,
-    structures: Vec<PathBuf>,
+    structures: Vec<(PathBuf, Result<(), String>)>,
     /// The files of instruments that were kept.
     kept: Vec<PathBuf>,
     fields: Fields,
@@ -248,8 +248,10 @@ impl Form {
 
     pub fn add_structures(&mut self, paths: Vec<PathBuf>) {
         for path in paths {
-            if !self.structures.contains(&path) {
-                self.structures.push(path);
+            if self.structures.iter().all(|(own, _)| *own != path) {
+                let read = read_structure("phase", &path).map(drop);
+                self.structures
+                    .push((path, read.map_err(|error| error.to_string())));
             }
         }
     }
@@ -266,7 +268,7 @@ impl Form {
                 instrument,
                 ..Given::default()
             }),
-            Err(reason) => self.reason = Some(reason),
+            Err(reason) => self.reason = Some(briefly(path, &reason)),
         }
     }
 
@@ -315,7 +317,7 @@ impl Form {
         let number = |label: &str, text: &str| {
             parse_optional(text).map_err(|reason| format!("{label}: {reason}"))
         };
-        let structures = self.structures.iter().map(|path| Structure {
+        let structures = self.structures.iter().map(|(path, _)| Structure {
             path: path.clone(),
             name: None,
         });
@@ -468,9 +470,7 @@ impl Form {
                     }
                 });
                 if let Err(reason) = data {
-                    let place = format!("{}: ", path.display());
-                    let reason = reason.strip_prefix(&place).unwrap_or(reason);
-                    refusal(ui, reason, colors);
+                    refusal(ui, without(path, reason), colors);
                 }
             }
             if let Some(index) = gone {
@@ -534,19 +534,25 @@ impl Form {
         ui.label("Structures");
         ui.vertical(|ui| {
             let mut gone = None;
-            for (index, path) in self.structures.iter().enumerate() {
+            for (index, (path, read)) in self.structures.iter().enumerate() {
                 ui.horizontal(|ui| {
                     ui.label(short(path))
                         .on_hover_text(path.display().to_string());
+                    if read.is_err() {
+                        ui.label(colored("⚠ not read", colors.critical));
+                    }
                     let button = ui.small_button("Remove");
                     name(ui.ctx(), button.id, &format!("Remove {}", short(path)));
                     if button.clicked() {
                         gone = Some(index);
                     }
                 });
+                if let Err(reason) = read {
+                    refusal(ui, without(path, reason), colors);
+                }
             }
             if let Some(index) = gone {
-                self.structures.remove(index);
+                drop(self.structures.remove(index));
             }
             ui.horizontal(|ui| {
                 if ui.button("Choose CIF files…").clicked() {

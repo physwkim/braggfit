@@ -949,7 +949,7 @@ impl Change {
                 Content::Text(std::fs::read_to_string(path).map_err(ProjectError::io(path))?)
             }
             Command::AddPhase { name, path } => {
-                Content::Phase(Box::new(hrpd_pcr::structure(name, path)?))
+                Content::Phase(Box::new(create::read_structure(name, path)?))
             }
             _ => Content::None,
         };

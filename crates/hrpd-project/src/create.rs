@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use hrpd_engine::Weighting;
+use hrpd_engine::{EngineError, Weighting};
 use hrpd_io::{Azint, Loaded};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -288,6 +288,19 @@ impl Told {
         };
         files.into_iter().reduce(both).unwrap_or_default()
     }
+}
+
+/// From a CIF, a structure file of SHELXL or a crystal file (.cfl). A refusal names the file.
+pub fn read_structure(name: &str, path: &Path) -> Result<hrpd_pcr::Structure, EngineError> {
+    hrpd_pcr::structure(name, path).map_err(|error| {
+        let reason = match error {
+            EngineError::PhaseSmith(reason) => reason,
+            other => other.to_string(),
+        };
+        let place = format!("{}: ", path.display());
+        let reason = reason.strip_prefix(&place).unwrap_or(&reason);
+        EngineError::Unsupported(format!("{place}{reason}"))
+    })
 }
 
 impl New {

@@ -23,6 +23,7 @@ use hrpd_engine::{
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_pcr::Structure;
+use hrpd_project::create::read_structure;
 use hrpd_project::magnetic::{form_factor, multipoles};
 use hrpd_project::{Caller, Command, Project, Reply, Search};
 use serde::de::value::MapAccessDeserializer;
@@ -1425,7 +1426,7 @@ enum Pairs {
 
 impl PhaseFile {
     fn read(&self, directory: &Path) -> Result<Structure, EngineError> {
-        let mut structure = hrpd_pcr::structure(&self.name, &directory.join(&self.cif))?;
+        let mut structure = read_structure(&self.name, &directory.join(&self.cif))?;
         let phase = &mut structure.phase;
         phase.own_widths = self.own_widths;
         phase.lebail = self.lebail;

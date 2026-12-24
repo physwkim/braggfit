@@ -374,6 +374,30 @@ fn an_instrument_goes_onto_the_pattern_that_is_shown() {
 }
 
 #[test]
+fn a_file_in_the_wrong_place_is_named_where_it_was_chosen() {
+    let there = folder("misplaced");
+    input(&there);
+    let mut screen = Screen::new("misplaced-window", None);
+    by_key(&mut screen);
+    screen.pick(&there.join("data.xye"));
+    screen.click("Choose CIF files…");
+    screen.until("reason", |s| s.sees("expected a data_ block"));
+    assert!(screen.sees("Remove data.xye"));
+    screen.pick(&there.join("g.cif"));
+    screen.click("Choose data files…");
+    screen.until("reason", |s| s.sees("this is a CIF"));
+    let old = there.join("11bm.prm");
+    std::fs::write(&old, "INS   BANK      1\n").unwrap();
+    screen.pick(&old);
+    screen.click("From file…");
+    let words = "11bm.prm: the instrument files of the first GSAS are not read";
+    screen.until("reason", |s| s.sees(words));
+    assert!(!screen.sees("PhaseSmith") && !screen.sees(&there.display().to_string()));
+    screen.settle();
+    screen.picture("misplaced");
+}
+
+#[test]
 fn what_a_cif_has_wrong_is_said_when_it_is_added_and_when_a_project_is_opened() {
     let there = folder("cif");
     let path = there.join("p.json");
