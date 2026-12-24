@@ -1,12 +1,16 @@
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use hrpd_engine::{Phase, identity_first};
-use phasesmith_crystallography::{Rational, SymmetryOperation};
+use hrpd_engine::{IntensityList, Phase, Radiation, identity_first};
+use phasesmith_crystallography::{Rational, SymmetryOperation, UnitCell};
+use phasesmith_io::space_group_settings_for_cell;
 
-use hrpd_project::numbers::rounded;
+use hrpd_project::axis::Axis;
+use hrpd_project::bragg::partition;
 pub use hrpd_project::numbers::with_esd;
-use hrpd_project::read_cif;
+use hrpd_project::numbers::{number, rounded};
+use hrpd_project::{Method, Snapshot, mirror, read_cif};
 
 const CELL: [(&str, &str); 6] = [
     ("length_a", "a"),
@@ -67,16 +71,191 @@ pub(crate) fn quoted(text: &str) -> String {
     }
 }
 
-fn block(
-    phase: &Phase,
-    symbol: Option<&str>,
-    esd: &impl Fn(&str) -> Option<f64>,
-    least: i32,
-) -> String {
-    let block: String = (phase.name.chars())
+pub(crate) fn data_name(name: &str) -> String {
+    (name.chars())
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect();
-    let mut text = format!("data_{block}\n");
+        .collect()
+}
+
+/// `Mn` of `mn3+`.
+fn element(text: &str) -> String {
+    let letters = text.chars().take_while(char::is_ascii_alphabetic);
+    let mut own = letters.collect::<String>().to_ascii_lowercase();
+    if let Some(first) = own.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    own
+}
+
+/// By Hill, J. Am. Chem. Soc. 22 (1900) 478: carbon and hydrogen first, else by the alphabet.
+fn formula(phase: &Phase, units: f64) -> Result<Option<String>, String> {
+    let mut all: BTreeMap<String, f64> = BTreeMap::new();
+    for (site, made) in phase.sites().iter().zip(orbits(phase)?) {
+        *all.entry(element(&site.element)).or_default() += site.occupancy * made as f64 / units;
+    }
+    let carbon = all.contains_key("C");
+    let mut all: Vec<_> = all.into_iter().filter(|(_, count)| *count > 0.0).collect();
+    all.sort_by_key(|(name, _)| match name.as_str() {
+        "C" => 0,
+        "H" if carbon => 1,
+        _ => 2,
+    });
+    let texts = all.iter().map(|(name, count)| {
+        let count = (count * 1.0e4).round() / 1.0e4;
+        match count == 1.0 {
+            true => name.clone(),
+            false => format!("{name}{}", number(count)),
+        }
+    });
+    let text = texts.collect::<Vec<_>>().join(" ");
+    Ok(Some(text).filter(|text| !text.is_empty()))
+}
+
+/// What the CIF says of the crystal beside the cell and the atoms.
+fn crystal(phase: &Phase, volume_esd: Option<f64>) -> Result<String, String> {
+    let mut read = read_cif(phase)?;
+    let mut given = |name: &str| read.metadata.remove(name);
+    let [a, b, c, alpha, beta, gamma] = phase.cell();
+    let cell = UnitCell {
+        a_angstrom: a,
+        b_angstrom: b,
+        c_angstrom: c,
+        alpha_deg: alpha,
+        beta_deg: beta,
+        gamma_deg: gamma,
+    };
+    let geometry = cell.geometry().map_err(|error| error.to_string())?;
+    let mut text = format!(
+        "_cell_volume {}\n",
+        rounded(geometry.volume_angstrom3, volume_esd, 0)
+    );
+    let units = given("formula_units_per_cell").and_then(|own| own.trim().parse::<u32>().ok());
+    if let Some(units) = units.filter(|own| *own > 0)
+        && let Some(formula) = formula(phase, f64::from(units))?
+    {
+        let _ = writeln!(text, "_cell_formula_units_Z {units}");
+        let _ = writeln!(text, "_chemical_formula_sum '{formula}'");
+    }
+    let own_symmetry = phase.symmetry().is_empty();
+    let settings = space_group_settings_for_cell(cell).map_err(|error| error.to_string())?;
+    let operations = phase.space_group().operations();
+    let same = |other: &[SymmetryOperation]| {
+        other.len() == operations.len() && other.iter().all(|own| operations.contains(own))
+    };
+    let found = (settings.iter()).find(|own| same(own.space_group.operations()));
+    let number = match found {
+        Some(found) => Some(found.number),
+        None => given("space_group_number")
+            .filter(|_| own_symmetry)
+            .and_then(|own| own.trim().parse().ok()),
+    };
+    if let Some(number) = number {
+        let _ = writeln!(text, "_space_group_IT_number {number}");
+    }
+    if let Some(symbol) = given("space_group_hm").filter(|_| own_symmetry) {
+        let _ = writeln!(text, "_space_group_name_H-M_alt {}", quoted(&symbol));
+    }
+    Ok(text)
+}
+
+/// The radiation of `pattern` and how the model agrees with it, `phase` with its share. By the
+/// core dictionary of the IUCr and, for the profile, the powder dictionary.
+pub(crate) fn measurement(
+    snapshot: &Snapshot,
+    pattern: &str,
+    phase: Option<&str>,
+) -> Result<String, String> {
+    let members = &snapshot.experiment.patterns;
+    let index = (members.iter().position(|member| member.name == pattern))
+        .ok_or_else(|| format!("there is no pattern {pattern}"))?;
+    let setup = &members[index].setup;
+    let axis = Axis::of(setup);
+    let probe = match setup.radiation {
+        Radiation::XRay { .. } => "x-ray",
+        Radiation::Neutron => "neutron",
+    };
+    let mut text = format!("_diffrn_radiation_probe {probe}\n");
+    let lines = match axis {
+        Axis::Angle | Axis::Number => mirror::lines(snapshot, pattern),
+        Axis::Time | Axis::Energy => Vec::new(),
+    };
+    let esd = |line: usize| {
+        let of = if members.len() == 1 {
+            "pattern"
+        } else {
+            pattern
+        };
+        let name = match line {
+            0 => format!("{of}/wavelength"),
+            _ => format!("{of}/wavelength{}", line + 1),
+        };
+        let (_, report) = snapshot.refined()?;
+        report.values.iter().find(|own| own.name == name)?.esd
+    };
+    match &lines[..] {
+        [] => {}
+        [line] => {
+            let value = rounded(line.wavelength, esd(0), 0);
+            let _ = writeln!(text, "_diffrn_radiation_wavelength {value}");
+        }
+        [first, ..] => {
+            text += "loop_\n_diffrn_radiation_wavelength_id\n_diffrn_radiation_wavelength\n\
+                     _diffrn_radiation_wavelength_wt\n";
+            for (i, line) in lines.iter().enumerate() {
+                let value = rounded(line.wavelength, esd(i), 0);
+                let _ = writeln!(
+                    text,
+                    "{} {value} {}",
+                    i + 1,
+                    number(line.weight / first.weight)
+                );
+            }
+        }
+    }
+    let Some((method, report)) = snapshot.refined() else {
+        return Ok(text);
+    };
+    let mut item = |name: &str, value: f64| {
+        if value.is_finite() {
+            let _ = writeln!(text, "{name} {value:.4}");
+        }
+    };
+    if let Some(own) = report.patterns.iter().find(|own| own.name == pattern) {
+        let factors = own.factors;
+        match IntensityList::of(setup) {
+            None => {
+                item("_pd_proc_ls_prof_R_factor", factors.rp);
+                item("_pd_proc_ls_prof_wR_factor", factors.rwp);
+                item("_pd_proc_ls_prof_wR_expected", factors.rexp);
+            }
+            Some(list) if list.flipping.is_none() => item("_refine_ls_R_I_factor", factors.rp),
+            Some(_) => {}
+        }
+        item("_refine_ls_goodness_of_fit_all", factors.chi2.sqrt());
+    }
+    let found = match method {
+        Method::Rietveld => partition(
+            &snapshot.experiment,
+            &snapshot.params,
+            method,
+            snapshot.extracted(),
+        )?,
+        Method::LeBail => Vec::new(),
+    };
+    let fits = found.get(index).map_or(&[][..], |own| &own.phases);
+    if let Some(fit) = fits.iter().find(|fit| Some(&*fit.phase) == phase) {
+        if let Some(value) = fit.bragg {
+            item("_refine_ls_R_I_factor", value);
+        }
+        if let Some(value) = fit.structure_factor {
+            item("_refine_ls_R_factor_all", value);
+        }
+    }
+    Ok(text)
+}
+
+fn block(phase: &Phase, crystal: &str, esd: &impl Fn(&str) -> Option<f64>, least: i32) -> String {
+    let mut text = format!("data_{}\n", data_name(&phase.name));
     let cell = phase.cell();
     for part in [0..3, 3..6] {
         let named: Vec<_> = part.clone().map(|i| (CELL[i].1, cell[i])).collect();
@@ -84,9 +263,7 @@ fn block(
             let _ = writeln!(text, "_cell_{} {value}", CELL[i].0);
         }
     }
-    if let Some(symbol) = symbol {
-        let _ = writeln!(text, "_space_group_name_H-M_alt {}", quoted(symbol));
-    }
+    text += crystal;
     text += "loop_\n_space_group_symop_operation_xyz\n";
     for operation in identity_first(phase.space_group()) {
         let _ = writeln!(text, "'{}'", operation_text(operation));
@@ -166,13 +343,18 @@ pub fn space_group(phase: &Phase) -> String {
     }
 }
 
-/// `esd` takes the name of a parameter within the phase, such as `a` or `La/uiso`. Rounding may
+/// `esd` takes the name of a parameter within the phase, such as `a` or `La/uiso`, `volume_esd`
+/// is that of the volume of the cell. Rounding may
 /// move an atom at x, 2x off its special position; all digits are written then.
-pub fn write(phase: &Phase, esd: impl Fn(&str) -> Option<f64>) -> Result<String, String> {
-    let (symbol, before) = (symbol(phase)?, orbits(phase)?);
+pub fn write(
+    phase: &Phase,
+    volume_esd: Option<f64>,
+    esd: impl Fn(&str) -> Option<f64>,
+) -> Result<String, String> {
+    let (crystal, before) = (crystal(phase, volume_esd)?, orbits(phase)?);
     let mut problem = "atoms leave their special positions".to_owned();
     for least in [0, 12] {
-        let text = block(phase, symbol.as_deref(), &esd, least);
+        let text = block(phase, &crystal, &esd, least);
         match Phase::from_cif_text(&phase.name, Arc::from(text.as_str())) {
             Ok(written) if orbits(&written)? == before => return Ok(text),
             Ok(_) => {}
@@ -199,7 +381,7 @@ mod tests {
             "B/x" => Some(4e-4),
             _ => None,
         };
-        write(&phase, esd).unwrap()
+        write(&phase, None, esd).unwrap()
     }
 
     #[test]
@@ -215,6 +397,32 @@ mod tests {
             assert!(list.starts_with("'x,y,z'\n"), "{group}: {text}");
             assert_eq!(list.matches("'x,y,z'\n").count(), 1, "{group}");
         }
+    }
+
+    #[test]
+    fn the_crystal_has_its_volume_formula_and_the_number_of_its_group() {
+        let given = include_str!("../../hrpd-engine/tests/data/corundum.cif");
+        let items = |text: &str, operations: Vec<String>| {
+            let mut phase = Phase::from_cif_text("t", Arc::from(text)).unwrap();
+            phase.set_symmetry(&operations).unwrap();
+            write(&phase, Some(0.03), |_| None).unwrap()
+        };
+        let known = format!("_cell_formula_units_Z 6\n{given}").replacen("data_corundum\n", "", 1);
+        let text = items(&format!("data_corundum\n{known}"), Vec::new());
+        // 4.7592² · 12.992 · sin 120°
+        for item in [
+            "_cell_volume 254.84(3)\n",
+            "_cell_formula_units_Z 6\n_chemical_formula_sum 'Al2 O3'\n",
+            "_space_group_IT_number 167\n_space_group_name_H-M_alt 'R -3 c'\n",
+        ] {
+            assert!(text.contains(item), "{item}: {text}");
+        }
+        assert!(!items(given, Vec::new()).contains("_formula_"));
+
+        let given = include_str!("../../hrpd-engine/tests/data/general.cif");
+        let text = items(given, vec!["-x,-y,z+1/2".into()]);
+        assert!(text.contains("_space_group_IT_number 4\n"), "{text}");
+        assert!(!text.contains("H-M_alt"), "{text}");
     }
 
     #[test]

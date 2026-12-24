@@ -910,6 +910,23 @@ fn a_result_has_the_bragg_r_and_leads_to_what_a_problem_names() {
         "{result}"
     );
     assert_eq!(more["durbin_watson"]["serial_correlation"], "positive");
+    let factors = &result["patterns"][0]["factors"];
+    let of = |name: &str| factors[name].as_f64().unwrap();
+    let agreement = format!(
+        "_diffrn_radiation_probe x-ray\n_diffrn_radiation_wavelength 1\n\
+         _pd_proc_ls_prof_R_factor {:.4}\n_pd_proc_ls_prof_wR_factor {:.4}\n\
+         _pd_proc_ls_prof_wR_expected {:.4}\n_refine_ls_goodness_of_fit_all {:.4}\n\
+         _refine_ls_R_I_factor 0.2000\n_refine_ls_R_factor_all 0.1056\n",
+        of("rp_percent") / 100.0,
+        of("rwp_percent") / 100.0,
+        of("rexp_percent") / 100.0,
+        of("chi2").sqrt(),
+    );
+    for (kind, path) in [("cif", "bragg.cif"), ("reflections", "list.cif")] {
+        let told = client.call("export", json!({ "kind": kind, "path": path }));
+        let text = std::fs::read_to_string(told.unwrap()["path"].as_str().unwrap()).unwrap();
+        assert!(text.contains(&agreement), "{agreement}{text}");
+    }
     // The one parameter ended at its bound, where it is no longer free.
     assert_eq!(more["akaike"], more["deviance"]);
     let effective = more["effective_reflections"].as_array().unwrap();
@@ -934,6 +951,86 @@ fn a_result_has_the_bragg_r_and_leads_to_what_a_problem_names() {
     let _ = shared.job().unwrap().wait();
     let result = client.call("get_result", json!({})).unwrap();
     assert!(result["patterns"][0].get("bragg_r").is_none(), "{result}");
+}
+
+#[test]
+fn the_cif_of_a_joint_fit_has_a_block_for_each_pattern() {
+    let mut experiment = Experiment::clone(&project(900, 20).snapshot().experiment);
+    let mut second = Member {
+        name: "neutrons".into(),
+        ..experiment.patterns[0].clone()
+    };
+    second.setup.radiation = Radiation::Neutron;
+    second.setup.lines = vec![
+        Line::sharp(1.2),
+        Line {
+            weight: 0.5,
+            ..Line::sharp(1.3)
+        },
+    ];
+    experiment.patterns[0].name = "x-rays".into();
+    experiment.patterns.push(second);
+    let mut truth = hrpd_engine::initial_parameters(&experiment).unwrap();
+    truth.get_mut("g/a").unwrap().value = 6.002;
+    for name in ["x-rays", "neutrons"] {
+        truth
+            .get_mut(&format!("{name}/background/0"))
+            .unwrap()
+            .value = 50.0;
+    }
+    for member in &mut experiment.patterns {
+        let mut own = truth.clone();
+        own.retain(|name, _| name.starts_with("g/") || name.starts_with(&member.name));
+        let own = (own.into_iter())
+            .map(|(name, param)| {
+                let name = match name.strip_prefix(&format!("{}/", member.name)) {
+                    Some(rest) if rest.starts_with("g/") => rest.to_owned(),
+                    Some(rest) => format!("pattern/{rest}"),
+                    None => name,
+                };
+                (name, param)
+            })
+            .collect();
+        let made = hrpd_engine::calculate(&member.setup, &own).unwrap();
+        let counts = made.calculated.iter().zip([3.0, -3.0].into_iter().cycle());
+        Arc::make_mut(&mut member.setup.data).intensity = counts.map(|(y, off)| y + off).collect();
+    }
+    let shared = Project::new(experiment).unwrap();
+    let place = Place::new("blocks", Some(shared.clone()));
+    let client = place.client();
+    let settings = json!([
+        { "name": "g/a", "value": 6.0021, "refine": true },
+        { "name": "x-rays/background/0", "value": 50.0 },
+        { "name": "neutrons/background/0", "value": 50.0 },
+    ]);
+    let base = client.set(shared.snapshot().revision, settings).unwrap();
+    client.refine(base);
+    let snapshot = shared.snapshot();
+    let (_, report) = snapshot.refined().unwrap();
+    let a = report.values.iter().find(|own| own.name == "g/a").unwrap();
+    let told = client.call("export", json!({ "kind": "cif", "path": "g.cif" }));
+    let text = std::fs::read_to_string(told.unwrap()["path"].as_str().unwrap()).unwrap();
+    // b · c = 56 Å²
+    let volume = hrpd_mcp::view::with_esd(56.0 * a.value, a.esd.map(|esd| 56.0 * esd));
+    assert!(
+        text.contains(&format!("_cell_volume {volume}\n")),
+        "{volume}: {text}"
+    );
+    let blocks: Vec<&str> = text.split("data_").skip(1).collect();
+    assert_eq!(blocks.len(), 3, "{text}");
+    assert!(!blocks[0].contains("_diffrn_"), "{text}");
+    let of_x_rays = "g_x_rays\n_pd_block_id x-rays\n_diffrn_radiation_probe x-ray\n\
+                     _diffrn_radiation_wavelength 1\n_pd_proc_ls_prof_R_factor ";
+    assert!(blocks[1].starts_with(of_x_rays), "{text}");
+    let of_neutrons = "g_neutrons\n_pd_block_id neutrons\n_diffrn_radiation_probe neutron\n\
+                       loop_\n_diffrn_radiation_wavelength_id\n_diffrn_radiation_wavelength\n\
+                       _diffrn_radiation_wavelength_wt\n1 1.2 1\n2 1.3 0.5\n_pd_proc_ls_prof_";
+    assert!(blocks[2].starts_with(of_neutrons), "{text}");
+    let one = json!({ "kind": "cif", "path": "one.cif", "pattern": "neutrons" });
+    let told = client.call("export", one).unwrap();
+    let text = std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap();
+    assert_eq!(text.matches("data_").count(), 1, "{text}");
+    assert!(text.contains("_diffrn_radiation_probe neutron\n"), "{text}");
 }
 
 /// Of `general.cif`, in Å.

@@ -1687,7 +1687,7 @@ impl Server {
             Kind::Reflections => {
                 let phase = asked.phase.as_deref();
                 let found = reflections::reflections(&project, asked.revision, pattern, phase)?;
-                reflections::file_text(&found, &asked.path)
+                reflections::file_text(&project, asked.revision, &found, &asked.path)?
             }
         };
         let path = self.folders.write_text(&asked.path, &text)?;

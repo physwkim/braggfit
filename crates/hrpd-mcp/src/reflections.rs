@@ -6,11 +6,11 @@ use std::path::Path;
 use hrpd_project::axis::Axis;
 use hrpd_project::numbers::number;
 use hrpd_project::reflections::{Listed, Reflections};
-use hrpd_project::{Command, Project, Reply};
+use hrpd_project::{Command, Project, Reply, Snapshot};
 use serde_json::{Map, Value, json};
 
-use crate::cif::quoted;
-use crate::view::{one, words};
+use crate::cif::{measurement, quoted};
+use crate::view::{self, one, words};
 
 /// Those of `pattern`, or of the only one, and of one phase if it is given.
 pub fn reflections(
@@ -43,10 +43,17 @@ pub fn reflections(
 }
 
 /// A CIF if the name of the file ends so, else a table.
-pub fn file_text(found: &Reflections, path: &Path) -> String {
+pub fn file_text(
+    project: &Project,
+    revision: Option<u64>,
+    found: &Reflections,
+    path: &Path,
+) -> Result<String, String> {
     match path.extension() {
-        Some(end) if end.eq_ignore_ascii_case("cif") => cif(found),
-        _ => text(found),
+        Some(end) if end.eq_ignore_ascii_case("cif") => {
+            cif(&*view::shown(project, revision)?, found)
+        }
+        _ => Ok(text(found)),
     }
 }
 
@@ -106,9 +113,13 @@ pub fn text(found: &Reflections) -> String {
 
 /// By the names of the core and the powder dictionary of the IUCr, which have none for a size and a
 /// strain and take no broken indices.
-pub fn cif(found: &Reflections) -> String {
+pub fn cif(snapshot: &Snapshot, found: &Reflections) -> Result<String, String> {
     let mut text = String::from("data_reflections\n");
     let _ = writeln!(text, "_pd_block_id {}", quoted(&found.pattern));
+    let mut phases = found.list.iter().map(|own| own.phase.as_str());
+    let first = phases.next();
+    let only = first.filter(|first| phases.all(|own| own == *first));
+    text += &measurement(snapshot, &found.pattern, only)?;
     let whole = |own: &&Listed| own.hkl.iter().all(|h| h.fract() == 0.0);
     let list: Vec<&Listed> = found.list.iter().filter(whole).collect();
     if list.len() < found.list.len() {
@@ -163,7 +174,7 @@ pub fn cif(found: &Reflections) -> String {
             let _ = writeln!(text, "{id} {position} {width} {}", number(own.d));
         }
     }
-    text
+    Ok(text)
 }
 
 /// One reflection of an answer, without what it does not have.

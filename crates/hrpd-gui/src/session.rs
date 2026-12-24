@@ -1234,7 +1234,7 @@ impl Worker {
             Export::Correlations => Correlations::of(&snapshot).map(|found| found.text()),
             Export::Reflections { pattern } => {
                 reflections(&self.project, None, Some(pattern), None)
-                    .map(|found| file_text(&found, path))
+                    .and_then(|found| file_text(&self.project, None, &found, path))
             }
             Export::Curves { pattern } => {
                 view::curves_text(&self.project, &snapshot, Some(pattern))

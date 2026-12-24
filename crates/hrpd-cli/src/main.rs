@@ -987,7 +987,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             let project = open(input)?.1;
             let found = reflections(&project, None, pattern.as_deref(), phase.as_deref())?;
             match out {
-                Some(path) => std::fs::write(path, file_text(&found, path))?,
+                Some(path) => std::fs::write(path, file_text(&project, None, &found, path)?)?,
                 None => print!("{}", text(&found)),
             }
         }
