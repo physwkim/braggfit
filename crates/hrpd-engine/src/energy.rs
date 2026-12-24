@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::anomalous::HC;
 use crate::axial::Axial;
-use crate::model::{Radiation, Setup};
+use crate::model::Setup;
 use crate::shapes::{Drawn, accumulate, thompson_cox_hastings};
 use crate::terms::{
     Condition, Effect, FixedAngle, Parameter, Peaks, Profile, PseudoVoigt, Ray, Shape, Term,
@@ -91,11 +91,11 @@ impl EnergyDispersive {
     }
 
     pub(crate) fn check(setup: &Setup) -> Result<(), EngineError> {
-        let neutrons = setup.radiation == Radiation::Neutron;
+        let other = !setup.radiation.is_x_ray();
         let widths = setup.phases.iter().any(|phase| phase.own_widths);
         let sized = setup.phases.iter().any(|phase| phase.particle_um.is_some());
         let refused = [
-            (neutrons, "neutrons"),
+            (other, "neutrons or electrons"),
             (widths, "own widths of a phase"),
             (sized, "a correction for microabsorption"),
         ];

@@ -1,5 +1,5 @@
 use crate::support::{C2C, CUBIC, FD3M, HEXAGONAL, ORTHORHOMBIC, P3M1, PNMA, cases, group};
-use hrpd_magnetic::{Amplitudes, Complex64, Operation, Orbit, Star};
+use hrpd_magnetic::{Amplitudes, Complex64, Operation, Orbit, Quantity, Representation, Star};
 use std::f64::consts::TAU;
 
 const EXACT: f64 = 1.0e-9;
@@ -53,9 +53,10 @@ fn places(orbit: &Orbit, k: [f64; 3], operation: &Operation) -> Vec<(usize, Comp
     positions.map(|x| place(orbit, k, moved(x))).collect()
 }
 
-/// The amplitudes after the operation, from its meaning: the moment turns as an axial vector and
-/// moves with its atom.
+/// The amplitudes after the operation, from its meaning: the moment turns as an axial vector, a
+/// displacement as a polar one, and moves with its atom.
 fn apply(
+    quantity: Quantity,
     cell: [f64; 6],
     operation: &Operation,
     places: &[(usize, Complex64)],
@@ -66,7 +67,10 @@ fn apply(
         let at = |a: usize, b: usize| r[(i + a) % 3][(j + b) % 3];
         at(1, 1) * at(2, 2) - at(1, 2) * at(2, 1)
     };
-    let sign = f64::from((0..3).map(|j| r[0][j] * minor(0, j)).sum::<i32>());
+    let sign = match quantity {
+        Quantity::Moment => f64::from((0..3).map(|j| r[0][j] * minor(0, j)).sum::<i32>()),
+        Quantity::Displacement => 1.0,
+    };
     let mut after = given.clone();
     for (&(atom, phase), moment) in places.iter().zip(given) {
         after[atom] = std::array::from_fn(|a| {
@@ -79,6 +83,16 @@ fn apply(
     after
 }
 
+fn both(star: &Star) -> impl Iterator<Item = (Representation, Quantity)> {
+    let all = star.representations().into_iter();
+    all.flat_map(|own| {
+        [
+            (own.clone(), Quantity::Moment),
+            (own, Quantity::Displacement),
+        ]
+    })
+}
+
 #[test]
 fn vectors_transform_by_their_representation() {
     for (cell, generators, k) in cases() {
@@ -87,12 +101,12 @@ fn vectors_transform_by_their_representation() {
             let orbit = &star.orbits(position)[0];
             let places = star.little_group.iter().map(|o| places(orbit, k, o));
             let places: Vec<_> = places.collect();
-            for representation in star.representations() {
-                for vectors in star.basis(orbit, &representation) {
+            for (representation, quantity) in both(&star) {
+                for vectors in star.basis_of(quantity, orbit, &representation) {
                     assert_eq!(vectors.len(), representation.dimension);
                     for (o, operation) in star.little_group.iter().enumerate() {
                         for (q, vector) in vectors.iter().enumerate() {
-                            let found = apply(cell, operation, &places[o], vector);
+                            let found = apply(quantity, cell, operation, &places[o], vector);
                             let matrix = &representation.matrices[o];
                             assert_sum(&found, &vectors, &matrix[q..]);
                         }
@@ -124,11 +138,14 @@ fn vectors_are_orthogonal_and_complete() {
             _ => 1,
         };
         for position in [[0.0; 3], [0.12, 0.12, 0.31], [0.11, 0.23, 0.37]] {
-            for orbit in star.orbits(position).iter().take(2) {
+            let orbits = star.orbits(position);
+            let quantities = [Quantity::Moment, Quantity::Displacement];
+            let cases = orbits.iter().take(2);
+            for (orbit, quantity) in cases.flat_map(|o| quantities.map(|q| (o, q))) {
                 let all: Vec<Amplitudes> = star
                     .representations()
                     .iter()
-                    .flat_map(|r| star.basis(orbit, r))
+                    .flat_map(|r| star.basis_of(quantity, orbit, r))
                     .flatten()
                     .collect();
                 assert_eq!(all.len() * centring, 3 * orbit.positions.len(), "{k:?}");
@@ -139,6 +156,39 @@ fn vectors_are_orthogonal_and_complete() {
                 }
             }
         }
+    }
+}
+
+/// At k = 0 a shift of the whole crystal is one of the displacements, and on a centre of symmetry
+/// what turns a shift over leaves a moment as it is.
+#[test]
+fn a_displacement_is_odd_where_a_moment_is_even() {
+    let star = group(ORTHORHOMBIC, PNMA).star([0.0; 3]);
+    let inversion = [[-1, 0, 0], [0, -1, 0], [0, 0, -1]];
+    let inverse = star.little_group.iter();
+    let inverse = inverse
+        .clone()
+        .position(|o| o.rotation == inversion)
+        .unwrap();
+    let orbits = star.orbits([0.0; 3]);
+    let mut shifts = Vec::new();
+    for (representation, quantity) in both(&star) {
+        let found = star.basis_of(quantity, &orbits[0], &representation);
+        let parity = representation.characters()[inverse].re;
+        let odd = quantity == Quantity::Displacement;
+        assert_eq!(found.is_empty(), (parity < 0.0) != odd);
+        if odd {
+            shifts.extend(found.into_iter().flatten());
+        }
+    }
+    for axis in 0..3 {
+        let mut whole = vec![[Complex64::ZERO; 3]; orbits[0].positions.len()];
+        whole.iter_mut().for_each(|own| own[axis] = Complex64::ONE);
+        let along = shifts.iter().map(|own| {
+            product(ORTHORHOMBIC, own, &whole).norm_sqr() / product(ORTHORHOMBIC, own, own).re
+        });
+        let length = product(ORTHORHOMBIC, &whole, &whole).re;
+        assert!((along.sum::<f64>() / length - 1.0).abs() < EXACT);
     }
 }
 
@@ -316,12 +366,12 @@ fn a_published_result_where_the_representations_are_projective() {
         assert_eq!(copies.len(), 3);
         // The screw axis is a number ±1 times a phase, so it ties the atoms of a pair.
         let vectors: Vec<Amplitudes> = copies.into_iter().flatten().collect();
-        let of_screw = apply(ORTHORHOMBIC, screw, &places, &vectors[0]);
+        let of_screw = apply(Quantity::Moment, ORTHORHOMBIC, screw, &places, &vectors[0]);
         let ratio = product(ORTHORHOMBIC, &vectors[0], &of_screw)
             / product(ORTHORHOMBIC, &vectors[0], &vectors[0]);
         assert!((ratio.norm() - 1.0).abs() < EXACT);
         for vector in &vectors {
-            let turned = apply(ORTHORHOMBIC, screw, &places, vector);
+            let turned = apply(Quantity::Moment, ORTHORHOMBIC, screw, &places, vector);
             for (turned, given) in turned.iter().flatten().zip(vector.iter().flatten()) {
                 assert!((turned - ratio * given).norm() < EXACT);
             }

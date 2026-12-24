@@ -4,6 +4,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::experiment::{Patterns, Reflections, Stack, add};
+use crate::extraction::Tie;
 use crate::fit::{Constraint, End, Hold, Point, Problem, Unknown, nearest};
 use crate::known::resolve;
 use crate::likelihood::{Counts, following};
@@ -618,24 +619,39 @@ struct Alike {
 }
 
 impl Alike {
-    /// `start` are areas with their derivatives, the first of them number `first` of all.
-    fn new(pair: &Pair, start: &(Vec<f64>, Vec<Column>), sigma: &[f64], first: usize) -> Self {
-        let mean = pair.members.map(|(i, factor)| 0.5 * start.0[i] / factor);
-        // What the data say of the two together, for a pair that starts without intensity.
-        let esd = pair.members.map(|(i, factor)| {
+    /// `start` are areas with their derivatives, the first of them number `first` of all; χ² has
+    /// the pattern `share` times.
+    fn new(
+        pair: &Pair,
+        start: &(Vec<f64>, Vec<Column>),
+        (sigma, share): (&[f64], f64),
+        first: usize,
+    ) -> Self {
+        // Of χ² by the area of each.
+        let curvature = pair.members.map(|(i, _)| {
             let column = &start.1[i];
             let slopes = column.values.iter().zip(&sigma[column.start..]);
-            let weight: f64 = slopes.map(|(slope, sigma)| (slope / sigma).powi(2)).sum();
-            1.0 / (weight.sqrt() * factor)
+            slopes.map(|(slope, sigma)| (slope / sigma).powi(2)).sum()
         });
-        let least = esd.into_iter().fold(f64::INFINITY, f64::min);
-        let typical = mean.iter().sum::<f64>().max(least);
         let [(i, a), (j, b)] = pair.members;
         // In units of the first area, so that numbers of any scale serve.
+        let sigma = match pair.tie {
+            Tie::Spread(spread) => {
+                let mean = 0.5 * (start.0[i] / a + start.0[j] / b);
+                // What the data say of the two together, for a pair that starts without intensity.
+                let [c, d]: [f64; 2] = curvature;
+                let least = (1.0 / (c.sqrt() * a)).min(1.0 / (d.sqrt() * b));
+                spread * mean.max(least) * a
+            }
+            Tie::Weight(weight) => {
+                let [c, d] = curvature;
+                (share * weight * (c * d).sqrt() * b / a).sqrt().recip()
+            }
+        };
         Self {
             terms: [(first + i, 1.0), (first + j, -a / b)],
-            sigma: match typical.is_finite() {
-                true => pair.spread * typical * a,
+            sigma: match sigma.is_finite() {
+                true => sigma,
                 false => f64::MAX.sqrt(),
             },
         }
@@ -667,7 +683,8 @@ fn refine_with(
         let start = partition((part.setup, &part.model), &local, &division.held)?;
         let own = part.setup.sigma().ok_or(EngineError::NoWeighting)?;
         alike.extend(
-            (division.pairs.iter()).map(|pair| Alike::new(pair, &start, &own, areas.len())),
+            (division.pairs.iter())
+                .map(|pair| Alike::new(pair, &start, (&own, part.weight), areas.len())),
         );
         said.extend(division.warnings.into_iter().map(|text| part.say(text)));
         areas.extend(start.0);
@@ -888,6 +905,7 @@ fn refine_with(
         relative,
         max_iterations: setups.map(|s| s.max_iterations).max().unwrap_or(0),
         control,
+        params: &|values| Some(at(values).ok()?.params),
     };
     let mut fit = problem.minimize(&unknowns, evaluate)?;
     if stack.parts.iter().any(|part| part.weight != 1.0) && !fit.covariance.is_empty() {

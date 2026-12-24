@@ -173,6 +173,7 @@ pub(crate) fn measurement(
     let probe = match setup.radiation {
         Radiation::XRay { .. } => "x-ray",
         Radiation::Neutron => "neutron",
+        Radiation::Electron => "electron",
     };
     let mut text = format!("_diffrn_radiation_probe {probe}\n");
     let lines = match axis {
@@ -192,8 +193,12 @@ pub(crate) fn measurement(
         let (_, report) = snapshot.refined()?;
         report.values.iter().find(|own| own.name == name)?.esd
     };
+    let list = IntensityList::of(setup);
+    let is_white =
+        list.is_some_and(|list| (list.observations.iter().flatten()).any(|own| own.beam.is_some()));
     match &lines[..] {
         [] => {}
+        _ if is_white => text += "_diffrn_radiation_wavelength .\n",
         [line] => {
             let value = rounded(line.wavelength, esd(0), 0);
             let _ = writeln!(text, "_diffrn_radiation_wavelength {value}");

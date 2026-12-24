@@ -16,6 +16,7 @@ mod cif;
 pub mod contrast;
 pub mod correlation;
 mod create;
+pub mod crystal;
 mod curves;
 pub mod density;
 pub mod drawing;

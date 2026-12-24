@@ -1,12 +1,17 @@
-//! Which X-ray form factor an atom takes.
+//! Which form factor for X-rays or electrons an atom takes.
 
-use phasesmith_crystallography::{PreparedXrayScattering, ScatteringBatch, xray_species_metadata};
+use phasesmith_crystallography::{
+    BOHR_RADIUS_ANGSTROM, ElectronBeam, PreparedElectronScattering, PreparedXrayScattering,
+    ScatteringBatch, electron_species_metadata, xray_species_metadata,
+};
 use serde::{Deserialize, Serialize};
+use std::f64::consts::PI;
 
 use crate::background::{curvature, increasing, spline};
 use crate::{EngineError, Phase, upstream};
 
-/// f₀ (electrons) of an atom by s = sin θ/λ (Å⁻¹), in place of the built-in table.
+/// f₀ (electrons) of an atom by s = sin θ/λ (Å⁻¹), in place of the built-in table. A beam of
+/// electrons is scattered by the charge this leaves of the nucleus.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum FormFactor {
@@ -102,6 +107,83 @@ impl FormFactors {
     }
 }
 
+/// The amplitudes (Å) with which the atoms of a phase scatter electrons: Lobato & Van Dyck, Acta
+/// Cryst. A70 (2014) 636, for neutral atoms. What the X-ray form factor of an ion differs by from
+/// that of the atom, or Z - f₀ of a form factor given by hand, comes in by the formula of Mott and
+/// Bethe, International Tables C, eq. 4.3.1.13: f_e = (Z - f₀) / (8π² a₀ s²).
+pub(crate) struct ElectronFactors {
+    neutral: PreparedElectronScattering,
+    /// By position of the atom.
+    changed: Vec<Change>,
+    clouds: FormFactors,
+    atoms: PreparedXrayScattering,
+    /// Relativistic mass over rest mass.
+    mass: f64,
+}
+
+struct Change {
+    site: usize,
+    /// Z where the form factor is given by hand.
+    nucleus: Option<f64>,
+}
+
+impl ElectronFactors {
+    /// `species` are the entries of the table for X-rays.
+    pub fn new(phase: &Phase, species: Vec<String>, wavelength: f64) -> Result<Self, EngineError> {
+        let sites = &phase.structure.sites;
+        let elements: Vec<&str> = (sites.iter())
+            .map(|site| site.element_symbol.as_str())
+            .collect();
+        let mut changed = Vec::new();
+        for (i, (site, key)) in sites.iter().zip(&species).enumerate() {
+            let given = phase.form_factors.contains_key(&site.site_id);
+            let nucleus = electron_species_metadata(elements[i])
+                .filter(|_| given)
+                .map(|element| f64::from(element.atomic_number));
+            if given || *key != site.element_symbol {
+                changed.push(Change { site: i, nucleus });
+            }
+        }
+        let beam = ElectronBeam::from_wavelength_angstrom(wavelength).map_err(upstream)?;
+        Ok(Self {
+            neutral: PreparedElectronScattering::new(&elements).map_err(upstream)?,
+            changed,
+            clouds: FormFactors::new(phase, species)?,
+            atoms: PreparedXrayScattering::new(&elements).map_err(upstream)?,
+            mass: beam.relativistic_gamma(),
+        })
+    }
+
+    pub fn evaluate(&self, s: &[f64]) -> Result<ScatteringBatch, EngineError> {
+        let mut batch = self.neutral.evaluate(s).map_err(upstream)?;
+        if !self.changed.is_empty() {
+            let clouds = self.clouds.evaluate(s)?;
+            let atoms = self.atoms.evaluate(s).map_err(upstream)?;
+            for (row, &s) in s.iter().enumerate() {
+                let scale = 1.0 / (8.0 * PI * PI * BOHR_RADIUS_ANGSTROM * s * s);
+                for Change { site, nucleus } in &self.changed {
+                    let at = row * batch.site_count + site;
+                    let [charge, slope] = match nucleus {
+                        Some(z) => {
+                            (batch.real[at], batch.d_real_d_s[at]) = (0.0, 0.0);
+                            [z - clouds.real[at], -clouds.d_real_d_s[at]]
+                        }
+                        None => [
+                            atoms.real[at] - clouds.real[at],
+                            atoms.d_real_d_s[at] - clouds.d_real_d_s[at],
+                        ],
+                    };
+                    batch.real[at] += scale * charge;
+                    batch.d_real_d_s[at] += scale * (slope - 2.0 * charge / s);
+                }
+            }
+        }
+        let values = batch.real.iter_mut().chain(&mut batch.d_real_d_s);
+        values.for_each(|value| *value *= self.mass);
+        Ok(batch)
+    }
+}
+
 /// The entry for an atom of this charge in the built-in table of Waasmaier & Kirfel, Acta Cryst.
 /// A51 (1995) 416: `Ti4+` for `Ti` and 4. `None` where the table does not have that state.
 #[must_use]
@@ -150,6 +232,71 @@ mod tests {
                 (forward - electrons).abs() < 1.0e-3 * electrons,
                 "{element}: {forward}"
             );
+        }
+    }
+
+    fn oxide(ions: bool) -> Phase {
+        let [ti, o] = if ions { ["Ti4+", "O2-"] } else { ["Ti", "O"] };
+        let cif = include_str!("../tests/data/oxide.cif")
+            .replace("TI", ti)
+            .replace("OXYGEN", o);
+        Phase::from_cif_text("p", cif.into()).unwrap()
+    }
+
+    fn electrons(phase: &Phase, wavelength: f64) -> ElectronFactors {
+        let sites = phase.structure.sites.iter();
+        let species = sites.map(|site| form_factor(&site.element_symbol, site.charge).unwrap());
+        ElectronFactors::new(phase, species.collect(), wavelength).unwrap()
+    }
+
+    /// The formula of Mott and Bethe ties two tables of different authors together, that for
+    /// electrons and that for X-rays: 0.0239337 (Z - f₀) / s² at rest.
+    #[test]
+    fn electrons_are_scattered_by_the_charge_within_the_atom() {
+        // 200 kV: 1 + 200 / 510.99895.
+        let mass = 1.391_390_4;
+        let s = [0.25, 0.4, 0.6, 1.0];
+        for ions in [false, true] {
+            let phase = oxide(ions);
+            let found = electrons(&phase, 0.025_079_34).evaluate(&s).unwrap();
+            let keys = if ions { ["Ti4+", "O2-"] } else { ["Ti", "O"] };
+            let clouds = PreparedXrayScattering::new(keys).unwrap();
+            let clouds = clouds.evaluate(&s).unwrap();
+            for (at, f0) in clouds.real.iter().enumerate() {
+                let z = [22.0, 8.0][at % 2];
+                let expected = mass * 0.023_933_7 * (z - f0) / s[at / 2].powi(2);
+                assert!(
+                    (found.real[at] / expected - 1.0).abs() < 0.02,
+                    "{ions} {at}: {} for {expected}",
+                    found.real[at]
+                );
+            }
+        }
+    }
+
+    /// 100 kV: 1 + 100 / 510.99895.
+    #[test]
+    fn a_form_factor_given_by_hand_leaves_the_rest_of_the_nucleus_to_electrons() {
+        let mut phase = oxide(true);
+        let given = FormFactor::Gaussians {
+            terms: vec![[9.0, 12.0], [9.0, 0.6]],
+            constant: 0.0,
+        };
+        phase.form_factors.insert("Ti1".into(), given);
+        let s: f64 = 0.35;
+        let found = electrons(&phase, 0.037_014_36).evaluate(&[s]).unwrap();
+        let f0 = 9.0 * ((-12.0 * s * s).exp() + (-0.6 * s * s).exp());
+        let expected = 1.195_695_1 * 0.023_933_66 * (22.0 - f0) / (s * s);
+        assert!(
+            (found.real[0] / expected - 1.0).abs() < 1.0e-6,
+            "{} for {expected}",
+            found.real[0]
+        );
+        let near = electrons(&phase, 0.037_014_36);
+        let near = near.evaluate(&[s - 1.0e-5, s + 1.0e-5]).unwrap();
+        for i in 0..2 {
+            let slope = (near.real[2 + i] - near.real[i]) / 2.0e-5;
+            assert!((found.d_real_d_s[i] / slope - 1.0).abs() < 1.0e-6);
         }
     }
 }

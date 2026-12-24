@@ -1,3 +1,5 @@
+mod calculate;
+mod crystal;
 mod index;
 mod peaks;
 mod search;
@@ -9,23 +11,25 @@ use std::sync::Arc;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use hrpd_engine::{
     Anomalous, Coordination, EnergyDispersive, Experiment, Found, Fraction, IntensityList, MapKind,
-    Outcome, Pair, Phase, RFactors, Radiation, Setup, Soft, State, Status, Synthesis, Texture,
-    TimeOfFlight, Valences,
+    Outcome, Pair, Phase, RFactors, Setup, Soft, State, Status, Synthesis, Texture, TimeOfFlight,
+    Valences,
 };
 use hrpd_mcp::contrast::contrast;
 use hrpd_mcp::correlation::{self, Correlations};
 use hrpd_mcp::density::{AskedSection, density, map_of};
 use hrpd_mcp::drawing::{Arrows, Look, drawing};
+use hrpd_mcp::magnetic::{self, Quantity};
 use hrpd_mcp::reflections::{file_text, reflections, text};
-use hrpd_mcp::simulate::simulated;
+use hrpd_mcp::simulate::{simulated, simulated_crystal};
 use hrpd_mcp::view::{REACH, carriers, of_fit, parse_list};
 use hrpd_mcp::{Folders, Http, Server};
 use hrpd_mcp::{landscape, polyhedra, restraints, valence};
 use hrpd_project::moments::problems_of;
 use hrpd_project::notes::sorted;
 use hrpd_project::{
-    Command as Request, End, FileEnd, Frames, JobStatus, Method, Project, RWP_FACTOR, Reply,
-    Sequence, Simulation, Start, Steps, UNEXPLAINED, XAxis, is_project,
+    Command as Request, CrystalSimulation, End, FieldAt, FileEnd, Frames, JobStatus, Method,
+    Polarized, Project, RWP_FACTOR, Reply, Sequence, Simulation, Start, Steps, UNEXPLAINED, XAxis,
+    is_project,
 };
 
 use hrpd_cli::input::{self, Error, Input};
@@ -69,6 +73,19 @@ fn indices(text: &str) -> Result<[i32; 3], String> {
     read.ok_or_else(|| "a plane is three whole numbers such as 1,-1,0".into())
 }
 
+/// By rows.
+#[derive(Clone, Copy, Debug)]
+struct Matrix([[f64; 3]; 3]);
+
+fn matrix(text: &str) -> Result<Matrix, String> {
+    let read = text.split(',').map(|part| part.trim().parse());
+    let read = read.collect::<Result<Vec<f64>, _>>().ok();
+    match read.as_deref() {
+        Some(&[a, b, c, d, e, f, g, h, i]) => Ok(Matrix([[a, b, c], [d, e, f], [g, h, i]])),
+        _ => Err("a matrix is nine numbers with commas between them".into()),
+    }
+}
+
 #[derive(Subcommand)]
 enum Action {
     /// List parameter names, values and states.
@@ -102,6 +119,65 @@ enum Action {
         to: Option<f64>,
         #[arg(long, requires = "from")]
         step: Option<f64>,
+    },
+    /// List the irreducible representations of a propagation vector with the basis vectors on an
+    /// atom and its equivalents
+    Representations {
+        /// Its [data] may be left out
+        input: PathBuf,
+        /// Label in the CIF
+        #[arg(long)]
+        atom: String,
+        /// In reciprocal lattice units, such as 0,0,0.5
+        #[arg(long = "wave", value_parser = direction, allow_hyphen_values = true)]
+        wave: [f64; 3],
+        /// Not needed when there is only one
+        #[arg(long)]
+        phase: Option<String>,
+        /// Of shifts of the atoms, polar vectors, in place of moments
+        #[arg(long)]
+        displacements: bool,
+    },
+    /// Write every reflection that a single crystal of a phase has between two angles, satellites
+    /// included, as a list that [data.intensities] reads: h, k, l, F² and σ, or flipping ratios.
+    SimulateCrystal {
+        /// Its [data] may be left out
+        input: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        /// 2θ in degrees
+        #[arg(long, allow_negative_numbers = true)]
+        from: f64,
+        #[arg(long, allow_negative_numbers = true)]
+        to: f64,
+        /// Not needed when there is only one
+        #[arg(long)]
+        pattern: Option<String>,
+        /// Not needed when there is only one
+        #[arg(long)]
+        phase: Option<String>,
+        /// Å [default: that of the pattern]
+        #[arg(long)]
+        wavelength: Option<f64>,
+        /// Of the strongest reflection, for the noise of counting [default: no noise and no σ]
+        #[arg(long)]
+        counts: Option<f64>,
+        /// The same seed gives the same noise
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Flipping ratios of the main reflections in a field with these components along a, b, c, such as 0,0,1
+        #[arg(long, value_parser = direction, allow_hyphen_values = true)]
+        field: Option<[f64; 3]>,
+        /// Flipping ratios in a field along the vertical, the third axis of the diffractometer: the
+        /// nine numbers of UB by rows, which turns h, k, l into Å⁻¹ without 2π
+        #[arg(long, value_parser = matrix, allow_hyphen_values = true, conflicts_with = "field")]
+        orientation: Option<Matrix>,
+        /// Of the beam, for flipping ratios
+        #[arg(long, default_value_t = 1.0)]
+        polarization: f64,
+        /// Efficiency of the flipper, for flipping ratios
+        #[arg(long, default_value_t = 1.0)]
+        flipper: f64,
     },
     /// Write what resonant scattering changes in a pattern near an absorption edge, against another
     /// X-ray pattern of the same phases.
@@ -348,6 +424,14 @@ enum Action {
     Peaks(peaks::Args),
     /// Look for the cell of an unknown phase from the peaks of a pattern, in all crystal systems.
     Index(index::Args),
+    /// Merge the measured intensities of a single crystal, and tell its Laue class and the space
+    /// groups that its absences allow.
+    Reduce(crystal::Reduction),
+    /// Look for the laws by which a crystal may twin, from its cell and space group.
+    Twins(crystal::Twins),
+    /// Small calculations with a cell, a formula or a structure.
+    #[command(subcommand)]
+    Calculator(calculate::Calculator),
     /// Serve a project to an AI client by the Model Context Protocol, over stdio or HTTP.
     Mcp(Serve),
 }
@@ -743,7 +827,7 @@ fn note_missing_anomalous(project: &Project) {
     let snapshot = project.snapshot();
     let mut noted = Vec::new();
     for setup in snapshot.experiment.patterns.iter().map(|m| &m.setup) {
-        if setup.radiation == Radiation::Neutron {
+        if !setup.radiation.is_x_ray() {
             continue;
         }
         for phase in &setup.phases {
@@ -1010,6 +1094,67 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 std::fs::write(place(out, &experiment, &member.name), found.text())?;
             }
         }
+        Action::Representations {
+            input,
+            atom,
+            wave,
+            phase,
+            displacements,
+        } => {
+            let project = match is_project(input) {
+                true => open(input)?.1,
+                false => Input::read(input)?.without_data().project(folder(input))?,
+            };
+            let phase = magnetic::phase(&project.snapshot(), phase.as_deref())?;
+            let position = magnetic::site(&phase, atom)?.xyz;
+            let quantity = match displacements {
+                true => Quantity::Displacement,
+                false => Quantity::Moment,
+            };
+            let found = magnetic::choices(&phase, position, *wave, quantity)?;
+            print!("{}", magnetic::listed(&found));
+        }
+        Action::SimulateCrystal {
+            input,
+            out,
+            from,
+            to,
+            pattern,
+            phase,
+            wavelength,
+            counts,
+            seed,
+            field,
+            orientation,
+            polarization,
+            flipper,
+        } => {
+            let project = match is_project(input) {
+                true => open(input)?.1,
+                false => Input::read(input)?.without_data().project(folder(input))?,
+            };
+            note_missing_anomalous(&project);
+            let field = match orientation {
+                Some(Matrix(rows)) => Some(FieldAt::Orientation(*rows)),
+                None => field.map(FieldAt::Along),
+            };
+            let asked = CrystalSimulation {
+                phase: phase.clone(),
+                from: *from,
+                to: *to,
+                wavelength: *wavelength,
+                counts: *counts,
+                seed: *seed,
+                polarized: field.map(|field| Polarized {
+                    field,
+                    polarization: *polarization,
+                    flipper: *flipper,
+                }),
+            };
+            let found = simulated_crystal(&project, None, pattern.as_deref(), asked)?;
+            std::fs::write(out, found.text()?)?;
+            println!("{} reflections", found.list.observations.len());
+        }
         Action::AnomalousDifference {
             input,
             pattern,
@@ -1242,6 +1387,9 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Search(args) => return search::run(args),
         Action::Peaks(args) => peaks::run(args)?,
         Action::Index(args) => return index::run(args),
+        Action::Reduce(args) => crystal::reduction(args)?,
+        Action::Twins(args) => crystal::twins(args)?,
+        Action::Calculator(asked) => calculate::calculator(asked)?,
         Action::Mcp(args) => return serve(args),
     }
     Ok(ExitCode::SUCCESS)

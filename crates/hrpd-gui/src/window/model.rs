@@ -4,8 +4,8 @@ use std::sync::mpsc::{Receiver, channel};
 use egui::{CollapsingHeader, Ui};
 use hrpd_engine::{
     Amount, EnergyDispersive, Experiment, Extraction, Flipping, IntensityFormat, Line, ListFile,
-    ListKind, Member, Overlap, Phase, PulseShape, Radiation, Restraint, Sampling, TimeOfFlight,
-    Weighting,
+    ListKind, Member, Overlap, Phase, PulseShape, Radiation, Restraint, Sampling, Tie,
+    TimeOfFlight, Weighting,
 };
 use hrpd_mcp::view::{self, Axis};
 use hrpd_project::groups::Group;
@@ -197,11 +197,12 @@ fn energies(
     chosen
 }
 
-const FORMATS: [(IntensityFormat, &str); 5] = [
+const FORMATS: [(IntensityFormat, &str); 6] = [
     (IntensityFormat::Hklf4, "SHELX HKLF 4: F²"),
     (IntensityFormat::Hklf3, "SHELX HKLF 3: F"),
     (IntensityFormat::Hklf5, "SHELX HKLF 5: F², twins"),
     (IntensityFormat::Fullprof, "FullProf reflection file"),
+    (IntensityFormat::White, "FullProf, white beam: a λ for each"),
     (IntensityFormat::Columns, "columns h k l F² σ"),
 ];
 
@@ -225,6 +226,7 @@ struct ListForm {
     twins: String,
     flipping: String,
     half_wavelength: bool,
+    transmission: bool,
 }
 
 impl ListForm {
@@ -271,6 +273,7 @@ impl ListForm {
                 flipping,
                 min_over_sigma: number(&self.weakest, "weakest I/σ")?,
                 partial: number(&self.partial, "partial F")?,
+                transmission: self.transmission,
                 ..ListFile::new(FORMATS[self.format].0)
             }),
             wavelength: number(&self.wavelength, "wavelength")?,
@@ -346,6 +349,11 @@ impl ListForm {
         ui.horizontal(|ui| {
             super::desk::caption(ui, desk.colors, "");
             ui.checkbox(&mut self.half_wavelength, "λ/2 in the beam");
+        });
+        ui.horizontal(|ui| {
+            super::desk::caption(ui, desk.colors, "");
+            let words = "calculated × absorption column (white beam)";
+            ui.checkbox(&mut self.transmission, words);
         });
         ui.horizontal(|ui| {
             super::desk::caption(ui, desk.colors, "");
@@ -775,10 +783,11 @@ impl Model {
             Axis::Time | Axis::Energy => {}
         }
 
-        let kinds = ["X-rays".to_owned(), "neutrons".to_owned()];
+        let kinds = ["X-rays", "neutrons", "electrons"].map(str::to_owned);
         let (now, polarization) = match setup.radiation {
             Radiation::XRay { polarization } => (0, Some(polarization)),
             Radiation::Neutron => (1, None),
+            Radiation::Electron => (2, None),
         };
         let radiation = |radiation| {
             Ok(vec![Command::SetRadiation {
@@ -799,7 +808,8 @@ impl Model {
                         0 => Radiation::XRay {
                             polarization: polarization.unwrap_or(0.5),
                         },
-                        _ => Radiation::Neutron,
+                        1 => Radiation::Neutron,
+                        _ => Radiation::Electron,
                     })
                 },
             );
@@ -1152,7 +1162,7 @@ impl Model {
             self.intensities(ui, desk, member, index, requests);
         }
         let phases = &member.setup.phases;
-        let x_rays = member.setup.radiation != Radiation::Neutron;
+        let x_rays = member.setup.radiation.is_x_ray();
         // Sizes from before a change to neutrons stop a fit until they are removed.
         let sized = x_rays && Axis::of(&member.setup) == Axis::Angle;
         if sized && !phases.is_empty() || phases.iter().any(|phase| phase.particle_um.is_some()) {
@@ -1284,6 +1294,9 @@ fn scattering_of(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member) {
         return;
     }
     ui.label(colored(crate::curves::EXAMPLE, desk.colors.muted));
+    if !member.setup.radiation.is_x_ray() {
+        return;
+    }
     let anomalous = match Axis::of(&member.setup) {
         Axis::Energy => crate::curves::ANOMALOUS_OF_ENERGIES,
         _ => crate::curves::ANOMALOUS,
@@ -1541,20 +1554,21 @@ fn extraction(ui: &mut Ui, desk: &mut Desk<'_>, pattern: &str, phase: &Phase) {
             ..now.clone()
         })
     });
-    let alike = now
-        .overlap
-        .map(|own| format!("{} and {}", own.within, own.spread));
+    let alike = now.overlap.map(|Overlap { within, tie }| match tie {
+        Tie::Spread(spread) => format!("{within} and {spread}"),
+        Tie::Weight(weight) => format!("{within} weight {weight}"),
+    });
     let (own, alike) = (key("overlaps alike"), alike.unwrap_or_default());
     desk.line(ui, &own, "overlaps alike", &alike, |text| {
-        let overlap = model::pair_of(text, "0.3 and 1.4")?;
         set(Extraction {
-            overlap: overlap.map(|[within, spread]| Overlap { within, spread }),
+            overlap: model::overlap_of(text)?,
             ..now.clone()
         })
     });
     let words = "Only these, such as 1 0 0; 1 1 0, leaves the others out, and nothing takes all. \
                  Reflections that are not taken keep the area held for them, or none, such as 1 0 0: 25.5; 1 1 0: 3. Overlaps alike 0.3 and 1.4: neighbours within 0.3 \
-                 FWHM have |F|² that differ by about 1.4 times their mean";
+                 FWHM have |F|² that differ by about 1.4 times their mean. 0.3 weight 1: the \
+                 closer they are the more alike, against what the data say of each";
     ui.label(colored(words, desk.colors.muted));
 }
 

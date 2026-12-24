@@ -455,6 +455,8 @@ fn superspace() -> Case {
             site: "Mn1".into(),
             occupancy: Vec::new(),
             position: vec![harmonic(shift)],
+            displacement: Vec::new(),
+            crenel: None,
             moment: Some(ModulatedMoment {
                 form_factor: form_factor(),
                 mean: moment[0],

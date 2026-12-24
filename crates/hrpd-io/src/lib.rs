@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 mod azint;
+mod crystal;
 mod instprm;
 mod intensities;
 mod irf;
@@ -12,8 +13,9 @@ mod uxd;
 mod volume;
 
 pub use azint::{Azint, Loaded, Quantity, frames, is_hdf5, quantities};
+pub use crystal::{CrystalData, CrystalFile, Measured, Spot};
 pub use instprm::{InstprmBank, read_instprm};
-pub use intensities::{Indexed, Intensities, IntensityFormat, Observation};
+pub use intensities::{Beam, Indexed, Intensities, IntensityFormat, Observation};
 pub use irf::{Bank, Form, Irf, Law, Resolution, TimeOfFlight};
 pub use uxd::{Uxd, UxdError};
 pub use volume::{Grid, volume};

@@ -10,14 +10,15 @@ use hrpd_engine::{
     EngineError, Experiment, Extinction, ExtinctionModel, ExtraSize, Extraction, Film, FilmLayer,
     FixedIncidence, FormFactor, Formula, Harmonics, Held, HklFactor, HklFactors, HklShift,
     HklShifts, Image, IncidentSpectrum, IntensityCurve, IntensityList, Internal, Interpolation,
-    Line, LineAbsorption, LineRatio, LineWavelength, LineWidths, Link, ListFile, ListKind, Listing,
-    Lorentz, LorentzLaw, Magnetic, MagneticLines, March, Measured, Member, Modulated, Offset,
-    Oriented, OverallDisplacement, Overflow, Overlap, Part, PeakShape, Phase, PhaseShift, Pitschke,
-    Plate, Points, PoleDensity, PoleShare, Poles, PulseShape, Quantity, Radiation, ResolutionFile,
-    Restraint, Roughness, Sampling, SatelliteSize, ScatteringLength, Setup, Single, Size,
-    SizeShape, SmallestMagneticSpacing, SmallestSpacing, SpecimenShape, SpectrumCurve, Spherical,
-    SphericalAxes, State, Strain, StrainComponent, Term, TermSpec, TextureAxis, TextureMixture,
-    TimeOfFlight, Tls, Transmission, Turbostratic, VariableSlit, Wavelength, Weighting,
+    Line, LineAbsorption, LineRatio, LineThickness, LineWavelength, LineWidths, Link, ListFile,
+    ListKind, Listing, Lorentz, LorentzLaw, Magnetic, MagneticLines, March, Measured, Member,
+    Modulated, Offset, Oriented, OverallDisplacement, Overflow, Overlap, Part, PeakShape, Phase,
+    PhaseLineWidths, PhaseShift, Pitschke, Plate, Points, PoleDensity, PoleShare, Poles,
+    PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize,
+    ScatteringLength, Setup, Single, Size, SizeShape, SmallestMagneticSpacing, SmallestSpacing,
+    SpecimenShape, SpectrumCurve, Spherical, SphericalAxes, State, Strain, StrainComponent, Term,
+    TermSpec, TextureAxis, TextureMixture, TimeOfFlight, Tls, Transmission, Turbostratic,
+    VariableSlit, Wavelength, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_pcr::Structure;
@@ -781,13 +782,21 @@ enum Specimen {
         roughness: Option<RoughnessEntry>,
     },
     /// An opaque plate under a beam that is fixed at `incidence` (degrees) to its surface.
-    FixedIncidence { incidence: f64 },
+    FixedIncidence {
+        incidence: f64,
+        /// As of a capillary.
+        #[serde(default)]
+        offset: bool,
+    },
     /// A plate that the beam passes; adds `pattern/mu_t`.
     Transmission {
         mu_t: f64,
         /// Degrees to the surface, for a fixed beam. Without it the scattering vector stays in
         /// the plate.
         incidence: Option<f64>,
+        /// As of a capillary.
+        #[serde(default)]
+        offset: bool,
     },
     /// Layers of single phases from the surface down, in symmetric reflection; adds
     /// `<phase>/mu_t`.
@@ -832,11 +841,21 @@ impl Specimen {
 
     fn terms(&self, radius_mm: Option<f64>, phases: &[Phase]) -> Result<Vec<Arc<dyn Term>>, Error> {
         let mut terms: Vec<Arc<dyn Term>> = Vec::new();
+        if let Self::Capillary { offset: true, .. }
+        | Self::FixedIncidence { offset: true, .. }
+        | Self::Transmission { offset: true, .. } = self
+        {
+            let radius =
+                radius_mm.ok_or("the offset of the specimen needs radius_mm of the instrument")?;
+            terms.push(Arc::new(Offset::new(radius)?));
+        }
         match *self {
-            Self::FixedIncidence { incidence } => {
+            Self::FixedIncidence { incidence, .. } => {
                 terms.push(Arc::new(FixedIncidence::new(incidence)?));
             }
-            Self::Transmission { mu_t, incidence } => {
+            Self::Transmission {
+                mu_t, incidence, ..
+            } => {
                 terms.push(Arc::new(Transmission::new(mu_t, incidence)?));
             }
             Self::Film { ref layers } => {
@@ -851,14 +870,9 @@ impl Specimen {
                 let layers = layers.iter().map(read).collect::<Result<Vec<_>, Error>>()?;
                 terms.push(Arc::new(Film::new(&layers, phases)?));
             }
-            Self::Capillary { mu_r, offset } => {
+            Self::Capillary { mu_r, .. } => {
                 if let Some(mu_r) = mu_r {
                     terms.push(Arc::new(Capillary::new(mu_r)));
-                }
-                if offset {
-                    let radius = radius_mm
-                        .ok_or("the offset of the capillary needs radius_mm of the instrument")?;
-                    terms.push(Arc::new(Offset::new(radius)?));
                 }
             }
             Self::Plate {
@@ -896,6 +910,7 @@ enum RadiationEntry {
     #[default]
     Xray,
     Neutron,
+    Electron,
 }
 
 /// Either the fraction p of the factor p + (1 − p)cos²2θ, or `"corrected"` for data
@@ -933,6 +948,8 @@ struct LineEntry {
     own_ratio: bool,
     /// That of the capillary for this line, as `pattern/muR2` for the second, and so on.
     mu_r: Option<f64>,
+    /// That of the plate in transmission for this line, as `pattern/mu_t2` for the second, and so on.
+    mu_t: Option<f64>,
 }
 
 impl Instrument {
@@ -940,7 +957,9 @@ impl Instrument {
         if self.energy_dispersive.is_some() {
             return match (self.radiation, &self.polarization) {
                 (RadiationEntry::Xray, None) => Ok(Radiation::XRay { polarization: 1.0 }),
-                (RadiationEntry::Neutron, _) => Err("energy_dispersive is for X-rays".into()),
+                (RadiationEntry::Neutron | RadiationEntry::Electron, _) => {
+                    Err("energy_dispersive is for X-rays".into())
+                }
                 _ => Err(
                     "energy_dispersive takes no polarization: at one angle it is part of \
                           the scale"
@@ -958,8 +977,9 @@ impl Instrument {
             }),
             (RadiationEntry::Xray, None) => Err("an X-ray instrument needs a polarization".into()),
             (RadiationEntry::Neutron, None) => Ok(Radiation::Neutron),
-            (RadiationEntry::Neutron, Some(_)) => {
-                Err("polarization is for X-rays, not for neutrons".into())
+            (RadiationEntry::Electron, None) => Ok(Radiation::Electron),
+            (RadiationEntry::Neutron | RadiationEntry::Electron, Some(_)) => {
+                Err("polarization is for X-rays alone".into())
             }
         }
     }
@@ -1068,9 +1088,15 @@ struct PhaseFile {
     /// `<phase>/shift_sin_2theta`.
     #[serde(default)]
     own_shifts: bool,
+    /// The same with `<phase>/shift_cos_2theta` besides.
+    #[serde(default)]
+    own_shift_cos_2theta: bool,
     /// Parameters U, V, W, X, Y of this phase besides those of the pattern.
     #[serde(default)]
     own_widths: bool,
+    /// Adds `<phase>/U2`, `<phase>/V2` and `<phase>/W2` for the second line, 2, and so on.
+    #[serde(default)]
+    own_line_widths: Vec<usize>,
     /// A fit takes the intensities of this phase from the data and those of the others from their
     /// structure.
     #[serde(default)]
@@ -1238,6 +1264,9 @@ struct LayersEntry {
     stacking: CellAxis,
     /// How many layer spacings the cell is long.
     layers: u32,
+    /// FWHM of its reflections in steps of the rods.
+    #[serde(default)]
+    broadening: f64,
 }
 
 #[derive(Deserialize)]
@@ -1679,6 +1708,9 @@ impl Input {
             if let Some(mu_r) = entry.mu_r {
                 terms.push(Arc::new(LineAbsorption::new(line, mu_r)));
             }
+            if let Some(mu_t) = entry.mu_t {
+                terms.push(Arc::new(LineThickness::new(line, mu_t)));
+            }
         }
         if let Some(resolution) = &instrument.resolution {
             terms.push(Arc::new(resolution.read(directory)?));
@@ -1694,7 +1726,7 @@ impl Input {
             let detector = detector.read(directory)?;
             terms.push(TermSpec::EnergyDispersive(detector).build(phases)?);
         }
-        let xray = instrument.radiation == RadiationEntry::Xray;
+        let xray = instrument.radiation != RadiationEntry::Neutron;
         let listed = own.data.intensities.as_ref();
         let listed = listed.and_then(|list| list.phase.as_ref());
         let seen = |phase: &Phase| {
@@ -1794,7 +1826,15 @@ impl Input {
                     terms.push(Arc::new(single));
                 }
             }
-            if has_lines && entry.own_shifts {
+            for &line in entry.own_line_widths.iter().filter(|_| has_lines) {
+                if (2..=instrument.lines.len()).contains(&line) {
+                    let line = line - 1;
+                    terms.push(Arc::new(PhaseLineWidths { phase: index, line }));
+                }
+            }
+            if has_lines && entry.own_shift_cos_2theta {
+                terms.push(Arc::new(PhaseShift::new(index, phase).with_cos_2theta()));
+            } else if has_lines && entry.own_shifts {
                 terms.push(Arc::new(PhaseShift::new(index, phase)));
             }
             if let Some(b) = entry.b_overall {
@@ -1840,18 +1880,25 @@ impl Input {
                 });
             }
             if let Some(given) = entry.turbostratic.as_ref().filter(|_| has_texture) {
-                let &LayersEntry { stacking, layers } = given;
-                terms.push(Arc::new(Turbostratic::new(index, phase, stacking, layers)?));
+                let &LayersEntry {
+                    stacking,
+                    layers,
+                    broadening,
+                } = given;
+                let term = Turbostratic::new(index, phase, stacking, layers)?;
+                terms.push(Arc::new(term.with_broadening(broadening)?));
             }
             let shape = own.shapes.and_then(|given| given.get(&entry.name));
             if let Some(shape) = shape {
                 phase.shape = Some(shape.clone());
             }
             match instrument.radiation {
-                RadiationEntry::Xray => {
-                    let given = own.anomalous.and_then(|given| given.get(&entry.name));
-                    let given = given.or(entry.anomalous.as_ref());
-                    phase.anomalous = given.map(AnomalousEntry::read).unwrap_or_default();
+                RadiationEntry::Xray | RadiationEntry::Electron => {
+                    if instrument.radiation == RadiationEntry::Xray {
+                        let given = own.anomalous.and_then(|given| given.get(&entry.name));
+                        let given = given.or(entry.anomalous.as_ref());
+                        phase.anomalous = given.map(AnomalousEntry::read).unwrap_or_default();
+                    }
                     phase.form_factors = entry.form_factors.clone().unwrap_or_default();
                     if !self.has_waves_alone(phase) {
                         phase.magnetic = None;
@@ -1896,7 +1943,7 @@ impl Input {
             }
         }
         for name in own.anomalous.into_iter().flat_map(BTreeMap::keys) {
-            if instrument.radiation == RadiationEntry::Neutron {
+            if instrument.radiation != RadiationEntry::Xray {
                 return Err(format!("{name}: anomalous is for X-rays").into());
             }
             if !phases.iter().any(|phase| phase.name == *name) {
@@ -2061,7 +2108,7 @@ impl Input {
         let mut all = own.chain(self.patterns.iter().map(|p| &p.instrument));
         phase.lebail
             && (phase.magnetic.as_ref()).is_some_and(|magnetic| !magnetic.has_moments())
-            && all.all(|instrument| instrument.radiation == RadiationEntry::Xray)
+            && all.all(|instrument| instrument.radiation != RadiationEntry::Neutron)
     }
 
     /// Refuses values of a phase for a radiation that no pattern has.
@@ -2081,12 +2128,30 @@ impl Input {
                 ("magnetic_widths", "neutrons")
             } else if phase.anomalous.is_some() && !has(RadiationEntry::Xray) {
                 ("anomalous", "X-rays")
-            } else if phase.form_factors.is_some() && !has(RadiationEntry::Xray) {
-                ("form_factors", "X-rays")
+            } else if phase.form_factors.is_some()
+                && !has(RadiationEntry::Xray)
+                && !has(RadiationEntry::Electron)
+            {
+                ("form_factors", "X-rays and electrons")
             } else {
                 continue;
             };
             return Err(format!("{}: {field} is for {meant}", phase.name).into());
+        }
+        for phase in &self.phases {
+            let is_one = |line| {
+                instruments
+                    .iter()
+                    .any(|i| (2..=i.lines.len()).contains(line))
+            };
+            if let Some(line) = phase.own_line_widths.iter().find(|line| !is_one(line)) {
+                return Err(format!(
+                    "{}: own_line_widths is for the second [[instrument.line]] and the following, \
+                     there is no such line {line}",
+                    phase.name
+                )
+                .into());
+            }
         }
         Ok(())
     }
@@ -2622,7 +2687,12 @@ mod tests {
         let own = &given.snapshot().experiment.patterns[0].setup.phases[0].form_factors;
         assert_eq!(own["S1"], FormFactor::Table(vec![[0.0, 16.0], [2.0, 1.0]]));
         assert_eq!(own.len(), 2);
-        for instrument in [neutron, polarization] {
+        let electron = "radiation = \"electron\"";
+        let given = project(electron, factors).unwrap().snapshot();
+        let setup = &given.experiment.patterns[0].setup;
+        assert_eq!(setup.radiation, Radiation::Electron);
+        assert_eq!(setup.phases[0].form_factors.len(), 2);
+        for instrument in [neutron, polarization, electron] {
             let given = project(instrument, "shells = { O1 = { radius = 0.4, order = 1 } }");
             let snapshot = given.unwrap().snapshot();
             assert_eq!(snapshot.params["g/O1/radius"].value, 0.4);
@@ -2644,6 +2714,21 @@ mod tests {
                 "g: anomalous is for X-rays",
             ),
             (neutron, factors, "g: form_factors is for X-rays"),
+            (
+                electron,
+                "anomalous = \"table\"",
+                "g: anomalous is for X-rays",
+            ),
+            (
+                electron,
+                "lengths = { Pb1 = 9.5 }",
+                "g: lengths is for neutrons",
+            ),
+            (
+                &format!("{electron}\n{polarization}"),
+                "",
+                "polarization is for X-rays",
+            ),
             (
                 &format!("{neutron}\n{polarization}"),
                 "",
@@ -2999,8 +3084,6 @@ mod tests {
         let given = value("[specimen.capillary]\nmu_r = 0.7");
         assert_eq!(given, Some((0.7, State::Fixed)));
         assert!(project("[specimen.capillary]\nmuR = 0.7").is_err());
-        let error = project("[specimen.capillary]\noffset = true").unwrap_err();
-        assert!(error.to_string().contains("needs radius_mm"), "{error}");
     }
 
     #[test]
@@ -3040,6 +3123,31 @@ mod tests {
         let widths = ["pattern/U2", "pattern/V2", "pattern/W2"];
         assert_eq!(own("", widths), [None; 3]);
         assert_eq!(own("own_widths = true", widths), [Some(0.0); 3]);
+        let of_phase = |lines: &str| {
+            let put = |text: String| {
+                let line = |wavelength| {
+                    format!("[[instrument.line]]\nwavelength = {wavelength}\nweight = 1\n")
+                };
+                let text = text.replace("wavelength = 1.2\n", "");
+                let lines = format!("{}{}[[phase]]", line("1.2"), line("1.5"));
+                text.replace("[[phase]]", &lines)
+            };
+            let project = project_with(&format!("own_line_widths = {lines}"), put)?;
+            let params = &project.snapshot().params;
+            let names = ["g/U2", "g/V2", "g/W2"];
+            Ok::<_, Error>(names.map(|name| params.get(name).map(|p| p.value)))
+        };
+        assert_eq!(of_phase("[]").unwrap(), [None; 3]);
+        assert_eq!(of_phase("[2]").unwrap(), [Some(0.0); 3]);
+        let thick = own(
+            "mu_t = 0.4\n[specimen.transmission]\nmu_t = 0.2",
+            ["pattern/mu_t", "pattern/mu_t2", "pattern/mu_t3"],
+        );
+        assert_eq!(thick, [Some(0.2), Some(0.4), None]);
+        for none in ["[1]", "[3]"] {
+            let error = of_phase(none).unwrap_err().to_string();
+            assert!(error.contains("no such line"), "{error}");
+        }
         let lengths = ["", "2", "3"].map(|line| format!("pattern/wavelength{line}"));
         let lengths = lengths.each_ref().map(String::as_str);
         assert_eq!(own("", lengths), [None; 3]);
@@ -3075,6 +3183,27 @@ mod tests {
             assert!(value(&format!("{march}\n{fixed}"), "g/march").is_err());
         }
         assert_eq!(value("own_shifts = true", "g/zero").unwrap(), 0.0);
+        let across = "g/shift_cos_2theta";
+        assert!(value("own_shifts = true", across).unwrap().is_nan());
+        assert_eq!(value("own_shift_cos_2theta = true", across).unwrap(), 0.0);
+    }
+
+    #[test]
+    fn every_specimen_beside_the_axis_has_an_offset() {
+        let with_radius =
+            |text: String| text.replace("[instrument]", "[instrument]\nradius_mm = 200");
+        for specimen in [
+            "capillary]",
+            "transmission]\nmu_t = 0.3",
+            "fixed_incidence]\nincidence = 5",
+        ] {
+            let offset = format!("[specimen.{specimen}\noffset = true");
+            let error = project(&offset).unwrap_err().to_string();
+            assert!(error.contains("needs radius_mm"), "{error}");
+            let project = project_with(&offset, with_radius).unwrap();
+            let params = &project.snapshot().params;
+            assert_eq!(params["pattern/offset_across"].value, 0.0, "{specimen}");
+        }
     }
 
     #[test]
@@ -3220,7 +3349,7 @@ mod tests {
         let found = of(
             "texture = { density = \"exponential\", axis = \"beam\", parts = \
              [{ direction = [0, 0, 1], coefficient = -2, share = 0.6 }] }\noriented = [0, 0, 1]\n\
-             turbostratic = { stacking = \"c\", layers = 15 }",
+             turbostratic = { stacking = \"c\", layers = 15, broadening = 2 }",
         );
         let direction = [0, 0, 1];
         let expected = [
@@ -3245,6 +3374,7 @@ mod tests {
                 phase: 0,
                 stacking: CellAxis::C,
                 layers: 15,
+                broadening: 2.0,
             },
         ];
         assert_eq!(found.unwrap(), expected);
@@ -3624,6 +3754,8 @@ mod tests {
             site = "Pb1"
             occupancy = [[0.1, 0]]
             position = [{ cosine = [0.01, 0, 0], sine = [0, 0.02, 0] }]
+            displacement = [{ cosine = [0.002] }]
+            crenel = { centre = 0.3, width = 0.7, position = [[0, 0.01, 0]] }
             "#;
         let moment = r#"
             [phase.modulated.atoms.moment]
@@ -3643,6 +3775,9 @@ mod tests {
         let value = |name: &str| snapshot.params[name].value;
         let names = ["g/kz", "g/Pb1/occ_c1", "g/Pb1/y_s1", "g/Pb1/mx_c1"];
         assert_eq!(names.map(value), [0.31, 0.1, 0.02, 3.0]);
+        let names = ["uiso_c1", "crenel_centre", "crenel_width", "y_l1"];
+        let names = names.map(|name| format!("g/Pb1/{name}"));
+        assert_eq!(names.each_ref().map(|n| value(n)), [0.002, 0.3, 0.7, 0.01]);
 
         let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
         let text = std::fs::read_to_string(directory.join("tiny.toml")).unwrap();

@@ -7,5 +7,6 @@ license.workspace = true
 
 [dependencies]
 rust-hdf5.workspace = true
+schemars.workspace = true
 serde.workspace = true
 thiserror.workspace = true

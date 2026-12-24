@@ -1,17 +1,20 @@
 //! A structure as it is drawn: atoms as balls, bonds, the edges of the cell, and what is around an
 //! atom. The window and the tool draw from this.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use hrpd_engine::Phase;
 use hrpd_pcr::{atomic_number, covalent_radius};
+use hrpd_project::arrows::{self, Arrow};
 use hrpd_project::{JobStatus, Snapshot};
 use hrpd_search::Run;
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
-use crate::drawing;
+use crate::drawing::{self, Arrows, LONGEST, arrow_at, repeat};
 use crate::magnetic;
+
+mod shapes;
 
 /// Of an element that the table does not have.
 const RADIUS: f64 = 1.6;
@@ -25,6 +28,10 @@ pub const AROUND: f64 = 3.5;
 const SHARED: f64 = 0.05;
 /// Of a ball, by the covalent radius.
 const BALL: f64 = 0.45;
+/// Factors on the radii of the balls.
+pub const SIZES: std::ops::RangeInclusive<f64> = 0.1..=2.0;
+/// Å of an atom that has no ellipsoid.
+const POINT: f64 = 0.05;
 const NEAR: f64 = 1.0e-4;
 /// Finding the bonds takes the square of it.
 const MOST_ATOMS: usize = 10_000;
@@ -57,6 +64,84 @@ impl Along {
     ];
 }
 
+/// What is drawn of a phase.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice {
+    /// Å, in the place of what the radii say; 0 for no bonds.
+    pub longest: Option<f64>,
+    /// Pairs of elements whose bonds are left out, in either order.
+    pub without: Vec<[String; 2]>,
+    /// Along a, b and c; if left out those after which the waves repeat, if that many atoms can
+    /// be drawn.
+    pub cells: Option<[usize; 3]>,
+    /// Factor on the radii of the balls.
+    pub size: f64,
+    /// In the place of the balls, what holds an atom half of the time.
+    pub ellipsoids: bool,
+    pub moments: bool,
+    /// Å for 1 μB; the longest arrow has 2 Å if left out.
+    pub moment_length: Option<f64>,
+    /// What turning moments go along from cell to cell.
+    pub envelopes: bool,
+    /// Arrows from the average places to where the waves put the atoms, which are drawn at the
+    /// average places then.
+    pub displacements: bool,
+    /// Å for 1 Å; the longest arrow has 2 Å if left out.
+    pub displacement_length: Option<f64>,
+    /// Labels or elements of the atoms in the middle of polyhedra.
+    pub polyhedra: Vec<String>,
+}
+
+impl Default for Choice {
+    fn default() -> Self {
+        Self {
+            longest: None,
+            without: Vec::new(),
+            cells: None,
+            size: 1.0,
+            ellipsoids: false,
+            moments: true,
+            moment_length: None,
+            envelopes: false,
+            displacements: false,
+            displacement_length: None,
+            polyhedra: Vec::new(),
+        }
+    }
+}
+
+impl Choice {
+    fn check(&self) -> Result<(), String> {
+        if let Some(longest) = self.longest
+            && !(0.0..=10.0).contains(&longest)
+        {
+            return Err(format!(
+                "a longest bond of {longest} Å is not between 0 and 10"
+            ));
+        }
+        if self.cells.is_some_and(|cells| cells.contains(&0)) {
+            return Err("at least one cell along each axis".into());
+        }
+        if !SIZES.contains(&self.size) {
+            let (least, most) = (SIZES.start(), SIZES.end());
+            return Err(format!(
+                "a size of the balls of {} is not between {least} and {most}",
+                self.size
+            ));
+        }
+        let lengths = [self.moment_length, self.displacement_length];
+        if (lengths.into_iter().flatten()).any(|own| !(own.is_finite() && own > 0.0)) {
+            return Err("the length of the arrows must be above 0".into());
+        }
+        Ok(())
+    }
+
+    fn leaves_out(&self, one: &str, two: &str) -> bool {
+        let same = |[a, b]: &[String; 2]| a == one && b == two || a == two && b == one;
+        self.without.iter().any(same)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ball {
     pub label: String,
@@ -68,6 +153,69 @@ pub struct Ball {
     pub occupancy: f64,
     /// Another atom of the same place has more of it, or as much and comes first.
     pub covered: bool,
+    /// Half axes in Å, at right angles to each other.
+    pub half: [[f64; 3]; 3],
+    /// Elements with their occupancies, of all atoms that share the place, its own first.
+    pub shares: Vec<(String, f64)>,
+    /// μB along unit vectors parallel to a, b and c.
+    pub moment: Option<[f64; 3]>,
+    /// Å along unit vectors parallel to a, b and c, from the average place.
+    pub displacement: Option<[f64; 3]>,
+    /// Its U is not positive in each direction, so that it has no ellipsoid.
+    pub flat: bool,
+    /// Its atom in one cell, and which cell it is in.
+    of: (usize, [i32; 3]),
+}
+
+impl Ball {
+    /// Å from the middle to the surface in the direction of `along`.
+    #[must_use]
+    pub fn toward(&self, along: [f64; 3]) -> f64 {
+        let each = self.half.map(|own| dot(along, own) / dot(own, own));
+        (dot(along, along) / dot(each, each)).sqrt()
+    }
+
+    /// Å from the middle to the farthest point of the surface.
+    #[must_use]
+    pub fn reach(&self) -> f64 {
+        let lengths = self.half.map(|own| dot(own, own).sqrt());
+        lengths.into_iter().fold(0.0, f64::max)
+    }
+}
+
+/// Two elements that have bonds.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Pair {
+    pub between: [String; 2],
+    /// Å
+    pub shortest: f64,
+    /// Å
+    pub longest: f64,
+    pub drawn: bool,
+}
+
+/// Places in Å.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pointer {
+    pub shows: Arrows,
+    pub from: [f64; 3],
+    pub to: [f64; 3],
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Envelope {
+    pub middle: [f64; 3],
+    /// Places in Å that the point of the arrow goes through.
+    pub points: Vec<[f64; 3]>,
+}
+
+/// Numbers in [`Structure::balls`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Polyhedron {
+    pub centre: usize,
+    pub corners: Vec<usize>,
+    /// The balls around each face; none when there are more corners than can be drawn.
+    pub faces: Vec<Vec<usize>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -101,12 +249,33 @@ pub struct Structure {
     pub cell: [f64; 6],
     /// a, b and c in Å.
     pub axes: [[f64; 3]; 3],
-    /// Those on a face of the cell are there on each face.
+    /// Along a, b and c.
+    pub cells: [usize; 3],
+    /// Those on a face of the cells are there on each face; behind them come those outside that
+    /// are corners of polyhedra.
     pub balls: Vec<Ball>,
     pub bonds: Vec<Bond>,
+    pub pairs: Vec<Pair>,
     pub elements: Vec<Element>,
-    /// The atoms of one cell, for what is around one: number in `balls`.
-    once: Vec<usize>,
+    pub pointers: Vec<Pointer>,
+    pub envelopes: Vec<Envelope>,
+    pub polyhedra: Vec<Polyhedron>,
+    /// Å for 1 μB; `None` without moments, drawn or not.
+    pub moment_length: Option<f64>,
+    /// Å for 1 Å; `None` when no waves move the atoms.
+    pub displacement_length: Option<f64>,
+    /// Whether moments go round, so that there are envelopes to draw.
+    pub turns: bool,
+    /// The atoms of one cell.
+    once: Vec<drawing::Atom>,
+    /// Whether the atoms are where their waves put them.
+    moved: bool,
+}
+
+/// Of a vector in Å along x, y and z.
+#[must_use]
+pub fn length(own: [f64; 3]) -> f64 {
+    dot(own, own).sqrt()
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -230,89 +399,383 @@ pub fn best(search: &JobStatus) -> Option<&Run> {
     runs.min_by(|a, b| a.cost.total_cmp(&b.cost))
 }
 
-/// `longest` in Å takes the place of what the radii say; 0 for no bonds.
-pub fn structure(phase: &Phase, longest: Option<f64>) -> Result<Structure, String> {
-    if let Some(longest) = longest
-        && !(0.0..=10.0).contains(&longest)
-    {
-        return Err(format!(
-            "a longest bond of {longest} Å is not between 0 and 10"
-        ));
+/// An atom of the cell `r`, in fractions of one cell.
+fn position(atom: &drawing::Atom, cell: [f64; 6], r: [i32; 3], moved: bool) -> [f64; 3] {
+    let r = r.map(f64::from);
+    let shift = atom.shift.as_ref().filter(|_| moved);
+    let shift = shift.map_or([0.0; 3], |own| arrow_at(own, atom.position, r));
+    [0, 1, 2].map(|i| atom.position[i] + r[i] + shift[i] / cell[i])
+}
+
+/// What decides whether two atoms are bound.
+struct Rule {
+    longest: Option<f64>,
+    /// Radius of each atom of the cell, and whether it is a metal.
+    atoms: Vec<(f64, bool)>,
+    metals_alone: bool,
+}
+
+impl Rule {
+    fn bound(&self, one: usize, two: usize, length: f64) -> bool {
+        let ((one, metal), (two, other)) = (self.atoms[one], self.atoms[two]);
+        length > SPLIT * (one + two)
+            && length <= self.longest.unwrap_or(LOOSE * (one + two))
+            && (self.metals_alone || !(metal && other))
     }
-    let atoms = drawing::atoms(phase, &[], &[]);
-    if atoms.is_empty() {
+
+    /// Å
+    fn reach(&self) -> f64 {
+        let most = self.atoms.iter().map(|own| own.0).fold(0.0, f64::max);
+        self.longest.unwrap_or(LOOSE * 2.0 * most)
+    }
+}
+
+pub fn structure(phase: &Phase, choice: &Choice) -> Result<Structure, String> {
+    choice.check()?;
+    let moments = arrows::moments(phase)?;
+    let shifts = arrows::displacements(phase)?;
+    let once = drawing::atoms(phase, &moments, &shifts);
+    if once.is_empty() {
         return Err(format!("phase {} has no atoms", phase.name));
     }
-    let axes = axes(phase.cell());
-    let mut balls: Vec<Ball> = Vec::new();
-    let mut once = Vec::new();
-    for atom in &atoms {
-        once.push(balls.len());
-        let ends = atom.position.map(|x| match x < NEAR {
-            true => vec![0.0, 1.0],
-            false => vec![0.0],
+    let count = |cells: [usize; 3]| {
+        let mut cells = cells.iter();
+        cells.try_fold(once.len(), |all, own| all.checked_mul(*own))
+    };
+    let few = |cells: &[usize; 3]| count(*cells).is_some_and(|count| count <= MOST_ATOMS);
+    let cells = choice.cells.unwrap_or_else(|| {
+        let waves: Vec<&Arrow> = moments.iter().chain(&shifts).collect();
+        let whole = [0, 1, 2].map(|axis| repeat(&waves, axis));
+        Some(whole).filter(few).unwrap_or([1; 3])
+    });
+    if !few(&cells) {
+        let [a, b, c] = cells;
+        return Err(format!(
+            "{a} × {b} × {c} cells have more atoms than can be drawn, {MOST_ATOMS}"
+        ));
+    }
+    let mut made = Structure {
+        phase: phase.name.clone(),
+        cell: phase.cell(),
+        axes: axes(phase.cell()),
+        cells,
+        balls: Vec::new(),
+        bonds: Vec::new(),
+        pairs: Vec::new(),
+        elements: Vec::new(),
+        pointers: Vec::new(),
+        envelopes: Vec::new(),
+        polyhedra: Vec::new(),
+        moment_length: None,
+        displacement_length: None,
+        turns: false,
+        moved: !choice.displacements,
+        once,
+    };
+    let once = made.once.clone();
+    for (number, atom) in once.iter().enumerate() {
+        let ends: [i32; 3] = std::array::from_fn(|i| {
+            let again = atom.position[i] < NEAR;
+            i32::try_from(cells[i]).expect("few cells") + i32::from(again)
         });
-        for x in &ends[0] {
-            for y in &ends[1] {
-                for z in &ends[2] {
-                    let [u, v, w] = atom.position;
-                    let position = [u + x, v + y, w + z];
-                    balls.push(Ball {
-                        label: atom.label.clone(),
-                        element: atom.element.clone(),
-                        position,
-                        place: place(&axes, position),
-                        occupancy: atom.occupancy,
-                        covered: false,
-                    });
+        for x in 0..ends[0] {
+            for y in 0..ends[1] {
+                for z in 0..ends[2] {
+                    made.add(number, [x, y, z], choice);
                 }
             }
         }
-    }
-    if balls.len() > MOST_ATOMS {
-        let text = "are more than can be drawn";
-        return Err(format!("{} atoms {text}, {MOST_ATOMS}", balls.len()));
-    }
-    let any = balls.iter().any(|ball| !is_metal(&ball.element));
-    let mut bonds = Vec::new();
-    for i in 0..balls.len() {
-        for j in i + 1..balls.len() {
-            let (one, two) = (&balls[i], &balls[j]);
-            let length = distance(one.place, two.place);
-            if length < SHARED {
-                let covered = if two.occupancy > one.occupancy { i } else { j };
-                balls[covered].covered = true;
-                continue;
-            }
-            let sum = covalent(&one.element) + covalent(&two.element);
-            let metals = is_metal(&one.element) && is_metal(&two.element);
-            if length > SPLIT * sum && length <= longest.unwrap_or(LOOSE * sum) && !(any && metals)
-            {
-                let ends = [i, j];
-                bonds.push(Bond { ends, length });
-            }
-        }
-    }
-    bonds.retain(|bond| bond.ends.iter().all(|end| !balls[*end].covered));
-    let mut elements: Vec<Element> = Vec::new();
-    for ball in &balls {
-        if elements.iter().all(|known| known.name != ball.element) {
-            elements.push(Element {
-                name: ball.element.clone(),
-                radius: BALL * covalent(&ball.element),
-                color: color(&ball.element),
+        if made.elements.iter().all(|known| known.name != atom.element) {
+            made.elements.push(Element {
+                name: atom.element.clone(),
+                radius: BALL * choice.size * covalent(&atom.element),
+                color: color(&atom.element),
             });
         }
     }
-    Ok(Structure {
-        phase: phase.name.clone(),
-        cell: phase.cell(),
-        axes,
-        balls,
-        bonds,
-        elements,
-        once,
-    })
+    if made.balls.len() > MOST_ATOMS {
+        let text = "are more than can be drawn";
+        return Err(format!("{} atoms {text}, {MOST_ATOMS}", made.balls.len()));
+    }
+    let rule = Rule {
+        longest: choice.longest,
+        atoms: (once.iter())
+            .map(|atom| (covalent(&atom.element), is_metal(&atom.element)))
+            .collect(),
+        metals_alone: once.iter().all(|atom| is_metal(&atom.element)),
+    };
+    made.surround(&rule, choice);
+    made.bind(&rule, choice);
+    made.point(choice);
+    Ok(made)
+}
+
+impl Structure {
+    fn add(&mut self, number: usize, r: [i32; 3], choice: &Choice) {
+        let atom = &self.once[number];
+        let position = position(atom, self.cell, r, self.moved);
+        let round = |radius: f64| {
+            let own = |i: usize| [0, 1, 2].map(|x| if x == i { radius } else { 0.0 });
+            [own(0), own(1), own(2)]
+        };
+        let own = choice.ellipsoids.then(|| match atom.u_aniso {
+            Some(u) => shapes::ellipsoid(&self.axes, u),
+            None => (atom.u_iso > 0.0).then(|| round(shapes::HALF * atom.u_iso.sqrt())),
+        });
+        let half = match own {
+            None => round(BALL * choice.size * covalent(&atom.element)),
+            Some(own) => own.unwrap_or_else(|| round(POINT)),
+        };
+        let at = |arrow: &Option<Arrow>| {
+            let arrow = arrow.as_ref()?;
+            Some(arrow_at(arrow, atom.position, r.map(f64::from)))
+        };
+        self.balls.push(Ball {
+            label: atom.label.clone(),
+            element: atom.element.clone(),
+            position,
+            place: place(&self.axes, position),
+            occupancy: atom.occupancy,
+            covered: false,
+            half,
+            shares: vec![(atom.element.clone(), atom.occupancy)],
+            moment: at(&atom.arrow),
+            displacement: at(&atom.shift),
+            flat: matches!(own, Some(None)),
+            of: (number, r),
+        });
+    }
+
+    /// Finds the polyhedra and adds the corners that are outside of the cells.
+    fn surround(&mut self, rule: &Rule, choice: &Choice) {
+        if choice.polyhedra.is_empty() {
+            return;
+        }
+        let known = self.balls.iter().enumerate();
+        let mut known: HashMap<_, _> = known.map(|(number, ball)| (ball.of, number)).collect();
+        for centre in 0..self.balls.len() {
+            let ball = &self.balls[centre];
+            let asked = |name: &String| *name == ball.label || *name == ball.element;
+            if !choice.polyhedra.iter().any(asked) {
+                continue;
+            }
+            let of = ball.of.0;
+            if (self.polyhedra.iter())
+                .any(|own| distance(self.balls[own.centre].place, ball.place) < SHARED)
+            {
+                continue;
+            }
+            let near = self.near(centre, rule.reach());
+            let bound = |&&(own, _, _, length): &&(usize, [i32; 3], [f64; 3], f64)| {
+                self.once[own].element != self.once[of].element && rule.bound(of, own, length)
+            };
+            let places: Vec<[f64; 3]> = near.iter().filter(bound).map(|own| own.2).collect();
+            let mut corners: Vec<usize> = Vec::new();
+            for (own, r, position, _) in near {
+                // With an atom come those that share its place, all as one corner.
+                let at = self.place(position);
+                if (places.iter()).all(|one| distance(self.place(*one), at) >= SHARED) {
+                    continue;
+                }
+                let number = *known.entry((own, r)).or_insert_with(|| {
+                    self.add(own, r, choice);
+                    self.balls.len() - 1
+                });
+                if (corners.iter()).all(|one| distance(self.balls[*one].place, at) >= SHARED) {
+                    corners.push(number);
+                }
+            }
+            let places: Vec<[f64; 3]> = corners.iter().map(|own| self.balls[*own].place).collect();
+            let faces = shapes::faces(&places).unwrap_or_default();
+            let faces = faces
+                .into_iter()
+                .map(|face| face.into_iter().map(|own| corners[own]).collect());
+            let faces = faces.collect();
+            self.polyhedra.push(Polyhedron {
+                centre,
+                corners,
+                faces,
+            });
+        }
+    }
+
+    fn bind(&mut self, rule: &Rule, choice: &Choice) {
+        for i in 0..self.balls.len() {
+            for j in i + 1..self.balls.len() {
+                let (one, two) = (&self.balls[i], &self.balls[j]);
+                let length = distance(one.place, two.place);
+                if length < SHARED {
+                    let least = if two.occupancy > one.occupancy { i } else { j };
+                    self.balls[least].covered = true;
+                } else if rule.bound(one.of.0, two.of.0, length) {
+                    let ends = [i, j];
+                    self.bonds.push(Bond { ends, length });
+                }
+            }
+        }
+        for own in 0..self.balls.len() {
+            if self.balls[own].covered {
+                let place = self.balls[own].place;
+                let (element, part) = (self.balls[own].element.clone(), self.balls[own].occupancy);
+                let on_top =
+                    |ball: &&mut Ball| !ball.covered && distance(ball.place, place) < SHARED;
+                if let Some(ball) = self.balls.iter_mut().find(on_top) {
+                    match ball.shares.iter_mut().find(|(known, _)| *known == element) {
+                        Some((_, known)) => *known += part,
+                        None => ball.shares.push((element, part)),
+                    }
+                }
+            }
+        }
+        let place = |name: &str| self.elements.iter().position(|own| own.name == name);
+        let mut pairs: Vec<Pair> = Vec::new();
+        self.bonds.retain(|bond| {
+            let ends = bond.ends.map(|end| &self.balls[end]);
+            if ends.iter().any(|ball| ball.covered) {
+                return false;
+            }
+            let mut between = ends.map(|ball| ball.element.clone());
+            between.sort_by_key(|name| place(name));
+            let drawn = !choice.leaves_out(&between[0], &between[1]);
+            match pairs.iter_mut().find(|own| own.between == between) {
+                Some(own) => {
+                    own.shortest = own.shortest.min(bond.length);
+                    own.longest = own.longest.max(bond.length);
+                }
+                None => pairs.push(Pair {
+                    between,
+                    shortest: bond.length,
+                    longest: bond.length,
+                    drawn,
+                }),
+            }
+            drawn
+        });
+        pairs.sort_by_key(|own| own.between.each_ref().map(|name| place(name)));
+        self.pairs = pairs;
+    }
+
+    /// Of components along unit vectors parallel to a, b and c.
+    fn along(&self, own: [f64; 3]) -> [f64; 3] {
+        place(&self.axes, [0, 1, 2].map(|i| own[i] / self.cell[i]))
+    }
+
+    /// Of a moment, or of anything else that is given along a, b and c.
+    #[must_use]
+    pub fn length(&self, own: [f64; 3]) -> f64 {
+        let own = self.along(own);
+        dot(own, own).sqrt()
+    }
+
+    fn point(&mut self, choice: &Choice) {
+        type Given = fn(&Ball) -> Option<[f64; 3]>;
+        let kinds: [(Arrows, Given, bool, Option<f64>); 2] = [
+            (
+                Arrows::Moments,
+                |ball| ball.moment,
+                choice.moments,
+                choice.moment_length,
+            ),
+            (
+                Arrows::Displacements,
+                |ball| ball.displacement,
+                choice.displacements,
+                choice.displacement_length,
+            ),
+        ];
+        for (shows, given, drawn, asked) in kinds {
+            let all = self.balls.iter().filter_map(given);
+            let longest = all.map(|own| self.length(own)).reduce(f64::max);
+            let length = longest.map(|longest| {
+                asked.unwrap_or(if longest > 1.0e-9 {
+                    LONGEST / longest
+                } else {
+                    1.0
+                })
+            });
+            match shows {
+                Arrows::Moments => self.moment_length = length,
+                Arrows::Displacements => self.displacement_length = length,
+            }
+            let (Some(length), true) = (length, drawn) else {
+                continue;
+            };
+            // A moment is of the whole atom, so its arrow goes through the middle.
+            let before = if shows == Arrows::Moments { 0.5 } else { 0.0 };
+            for ball in &self.balls {
+                let Some(own) = given(ball).filter(|own| self.length(*own) > 1.0e-9) else {
+                    continue;
+                };
+                let whole = self.along(own).map(|x| x * length);
+                let end = |part: f64| [0, 1, 2].map(|i| ball.place[i] + part * whole[i]);
+                let (from, to) = (end(-before), end(1.0 - before));
+                self.pointers.push(Pointer { shows, from, to });
+            }
+        }
+        let half = 0.5 * self.moment_length.unwrap_or(1.0);
+        let rings: Vec<_> = (self.once.iter())
+            .map(|atom| {
+                let ring = shapes::turning(atom.arrow.as_ref()?, |own| self.along(own))?;
+                Some(ring.into_iter().map(|own| own.map(|x| x * half)))
+            })
+            .map(|ring| ring.map(Iterator::collect::<Vec<_>>))
+            .collect();
+        self.turns = rings.iter().any(Option::is_some);
+        if choice.envelopes && choice.moments {
+            let own = self.balls.iter().filter_map(|ball| {
+                let ring = rings[ball.of.0].as_ref()?;
+                let at = |own: &[f64; 3]| [0, 1, 2].map(|i| own[i] + ball.place[i]);
+                Some(Envelope {
+                    middle: ball.place,
+                    points: ring.iter().map(at).collect(),
+                })
+            });
+            self.envelopes = own.collect();
+        }
+    }
+
+    /// The atoms within `most` Å of a ball but itself, with the cell they are in, their position
+    /// and distance.
+    fn near(&self, ball: usize, most: f64) -> Vec<(usize, [i32; 3], [f64; 3], f64)> {
+        let centre = &self.balls[ball];
+        let volume = dot(self.axes[0], cross(self.axes[1], self.axes[2]));
+        // Between two faces of the cell. Waves put an atom less than a cell from its average.
+        let reach: [i32; 3] = std::array::from_fn(|i| {
+            let face = cross(self.axes[(i + 1) % 3], self.axes[(i + 2) % 3]);
+            (most * dot(face, face).sqrt() / volume).ceil() as i32 + 1
+        });
+        let mut found = Vec::new();
+        for (number, atom) in self.once.iter().enumerate() {
+            for x in -reach[0]..=reach[0] {
+                for y in -reach[1]..=reach[1] {
+                    for z in -reach[2]..=reach[2] {
+                        let (of, [u, v, w]) = centre.of;
+                        let r = [u + x, v + y, w + z];
+                        let position = position(atom, self.cell, r, self.moved);
+                        let own = distance(centre.place, self.place(position));
+                        if own <= most && (number, r) != (of, centre.of.1) {
+                            found.push((number, r, position, own));
+                        }
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// An error if a name of the choice is none of this structure.
+    pub fn knows(&self, choice: &Choice) -> Result<(), String> {
+        let element = |name: &String| self.elements.iter().any(|own| own.name == *name);
+        let label = |name: &String| self.once.iter().any(|own| own.label == *name);
+        if let Some(name) = choice.without.iter().flatten().find(|name| !element(name)) {
+            return Err(format!("no element {name} in phase {}", self.phase));
+        }
+        let mut centres = choice.polyhedra.iter();
+        match centres.find(|name| !element(name) && !label(name)) {
+            Some(name) => Err(format!("no atom or element {name} in phase {}", self.phase)),
+            None => Ok(()),
+        }
+    }
 }
 
 impl Structure {
@@ -337,34 +800,14 @@ impl Structure {
     /// The atoms within [`AROUND`] of a ball, also those of the cells beside, the nearest first.
     #[must_use]
     pub fn around(&self, ball: usize) -> Vec<Neighbour> {
-        let centre = &self.balls[ball];
-        let volume = dot(self.axes[0], cross(self.axes[1], self.axes[2]));
-        // Between two faces of the cell.
-        let reach: [i32; 3] = std::array::from_fn(|i| {
-            let face = cross(self.axes[(i + 1) % 3], self.axes[(i + 2) % 3]);
-            (AROUND * dot(face, face).sqrt() / volume).ceil() as i32 + 1
-        });
-        let mut found = Vec::new();
-        for &number in &self.once {
-            let atom = &self.balls[number];
-            for x in -reach[0]..=reach[0] {
-                for y in -reach[1]..=reach[1] {
-                    for z in -reach[2]..=reach[2] {
-                        let [u, v, w] = atom.position;
-                        let position = [u + f64::from(x), v + f64::from(y), w + f64::from(z)];
-                        let own = distance(centre.place, self.place(position));
-                        if own > AROUND || own < SHARED && atom.label == centre.label {
-                            continue;
-                        }
-                        found.push(Neighbour {
-                            label: atom.label.clone(),
-                            position,
-                            distance: if own < SHARED { 0.0 } else { own },
-                        });
-                    }
-                }
-            }
-        }
+        let near = self.near(ball, AROUND).into_iter();
+        let mut found: Vec<Neighbour> = near
+            .map(|(number, _, position, own)| Neighbour {
+                label: self.once[number].label.clone(),
+                position,
+                distance: if own < SHARED { 0.0 } else { own },
+            })
+            .collect();
         // Equal distances differ in their last digits.
         let step = |one: &Neighbour| (one.distance * 1.0e6).round();
         found.sort_by(|a, b| (step(a).total_cmp(&step(b))).then(a.label.cmp(&b.label)));
@@ -406,6 +849,29 @@ struct Atom<'a> {
     element: &'a str,
     position: [f64; 3],
     occupancy: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    moment: Option<Vector>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    displacement: Option<Vector>,
+    /// Å, half axes of the ellipsoid, the shortest first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ellipsoid: Option<[f64; 3]>,
+}
+
+#[derive(Debug, Serialize)]
+struct Vector {
+    /// Along unit vectors parallel to a, b and c.
+    along: [f64; 3],
+    length: f64,
+}
+
+/// The polyhedra of one site.
+#[derive(Debug, Serialize)]
+struct Around<'a> {
+    centre: &'a str,
+    corners: Vec<&'a str>,
+    faces: usize,
+    drawn: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -431,15 +897,28 @@ pub struct Told<'a> {
     /// Of one cell.
     atoms: Vec<Atom<'a>>,
     elements: Vec<Painted<'a>>,
+    cells: [usize; 3],
     /// With those that a face repeats.
     drawn: usize,
     bonds: Vec<Bonds<'a>>,
+    pairs: &'a [Pair],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    polyhedra: Vec<Around<'a>>,
+    /// Å for 1 μB
+    #[serde(skip_serializing_if = "Option::is_none")]
+    moment_length: Option<f64>,
+    /// Å for 1 Å
+    #[serde(skip_serializing_if = "Option::is_none")]
+    displacement_length: Option<f64>,
+    /// Labels of the atoms whose moments go round from cell to cell.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    envelopes: Vec<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     around: Option<Vec<Neighbour>>,
 }
 
 impl Structure {
-    pub fn told(&self, around: Option<&str>) -> Result<Told<'_>, String> {
+    pub fn told(&self, choice: &Choice, around: Option<&str>) -> Result<Told<'_>, String> {
         let around = around.map(|label| {
             let ball = self.labelled(label);
             let ball = ball.ok_or_else(|| format!("no atom {label} in phase {}", self.phase))?;
@@ -462,15 +941,51 @@ impl Structure {
             }
         }
         bonds.sort_by(|a, b| (a.between.cmp(&b.between)).then(a.length.total_cmp(&b.length)));
-        let atoms = self.once.iter().map(|&number| {
-            let ball = &self.balls[number];
+        let first = self.balls.iter().filter(|ball| ball.of.1 == [0; 3]);
+        let atoms = first.map(|ball| {
+            let vector = |own: Option<[f64; 3]>| {
+                own.map(|along| Vector {
+                    along,
+                    length: self.length(along),
+                })
+            };
+            let mut half = ball.half.map(|own| dot(own, own).sqrt());
+            half.sort_by(f64::total_cmp);
             Atom {
                 label: &ball.label,
                 element: &ball.element,
                 position: ball.position,
                 occupancy: ball.occupancy,
+                moment: vector(ball.moment),
+                displacement: vector(ball.displacement),
+                ellipsoid: (choice.ellipsoids && !ball.flat).then_some(half),
             }
         });
+        let mut polyhedra: Vec<Around<'_>> = Vec::new();
+        for own in &self.polyhedra {
+            let label = |ball: usize| self.balls[ball].label.as_str();
+            let mut corners: Vec<&str> = own.corners.iter().map(|ball| label(*ball)).collect();
+            corners.sort_unstable();
+            let (centre, faces) = (label(own.centre), own.faces.len());
+            let same = |known: &&mut Around<'_>| {
+                known.centre == centre && known.corners == corners && known.faces == faces
+            };
+            match polyhedra.iter_mut().find(same) {
+                Some(known) => known.drawn += 1,
+                None => polyhedra.push(Around {
+                    centre,
+                    corners,
+                    faces,
+                    drawn: 1,
+                }),
+            }
+        }
+        let mut envelopes = Vec::new();
+        for own in &self.envelopes {
+            let ball = self.balls.iter().find(|ball| ball.place == own.middle);
+            let label = ball.map(|ball| ball.label.as_str());
+            envelopes.extend(label.filter(|label| !envelopes.contains(label)));
+        }
         let elements = self.elements.iter().map(|element| Painted {
             element: &element.name,
             color: element.color,
@@ -480,8 +995,14 @@ impl Structure {
             cell: self.cell,
             atoms: atoms.collect(),
             elements: elements.collect(),
+            cells: self.cells,
             drawn: self.balls.len(),
             bonds,
+            pairs: &self.pairs,
+            polyhedra,
+            moment_length: self.moment_length,
+            displacement_length: self.displacement_length,
+            envelopes,
             around: around.transpose()?,
         })
     }

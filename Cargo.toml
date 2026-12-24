@@ -14,6 +14,7 @@ hrpd-engine = { path = "crates/hrpd-engine" }
 hrpd-magnetic = { path = "crates/hrpd-magnetic" }
 hrpd-search = { path = "crates/hrpd-search" }
 hrpd-index = { path = "crates/hrpd-index" }
+hrpd-crystal = { path = "crates/hrpd-crystal" }
 hrpd-project = { path = "crates/hrpd-project" }
 phasesmith-workflows = { git = "https://github.com/CPrescher/PhaseSmith", rev = "9cb95c2140b9f3b80ec638218982ae1afdda1b10" }
 phasesmith-model = { git = "https://github.com/CPrescher/PhaseSmith", rev = "9cb95c2140b9f3b80ec638218982ae1afdda1b10" }
@@ -24,9 +25,12 @@ phasesmith-io = { git = "https://github.com/CPrescher/PhaseSmith", rev = "9cb95c
 phasesmith-crystallography = { git = "https://github.com/CPrescher/PhaseSmith", rev = "9cb95c2140b9f3b80ec638218982ae1afdda1b10" }
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
+schemars = "1"
 serde_json = { version = "1", features = ["float_roundtrip"] }
 toml = "0.9"
 fearless_simd = "1.4"
+moyo = "0.15"
+nalgebra = "0.35"
 rust-hdf5 = "0.8.7"
 clap = { version = "4", features = ["derive"] }
 
@@ -43,4 +47,7 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.hrpd-index]
+opt-level = 3
+
+[profile.dev.package.hrpd-crystal]
 opt-level = 3

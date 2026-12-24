@@ -174,6 +174,7 @@ fn instrument(snapshot: &Snapshot, member: &Member) -> Group {
     let probe = match setup.radiation {
         Radiation::XRay { .. } => "x-ray",
         Radiation::Neutron => "neutron",
+        Radiation::Electron => "electron",
     };
     source.field("probe", Data::Text(probe.into()));
     instrument.add(source);

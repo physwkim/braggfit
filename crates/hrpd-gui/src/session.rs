@@ -18,7 +18,7 @@ use hrpd_mcp::density::{AskedSection, Cut, Drawn, density};
 use hrpd_mcp::drawing::{Look, drawing};
 use hrpd_mcp::plot::{Format, Plot, picture};
 use hrpd_mcp::reflections::{file_text, reflections};
-use hrpd_mcp::simulate::simulated;
+use hrpd_mcp::simulate::{simulated, simulated_crystal};
 use hrpd_mcp::structure::Painter;
 use hrpd_mcp::view::{self, Judged};
 use hrpd_mcp::{Created, Folders, Http, Opened, Reader, Server, Source as From};
@@ -30,8 +30,8 @@ use hrpd_project::instrument::Given;
 use hrpd_project::notes::lacks_length;
 use hrpd_project::steps::{Steps, steps};
 use hrpd_project::{
-    Author, Caller, Command, Compare, End, Index, Job, JobStatus, Kind, Method, Project,
-    ProjectError, Reply, Search, Sequence, Simulation, Snapshot, azint, guarded, index,
+    Author, Caller, Command, Compare, CrystalSimulation, End, Index, Job, JobStatus, Kind, Method,
+    Project, ProjectError, Reply, Search, Sequence, Simulation, Snapshot, azint, guarded, index,
 };
 use serde_json::Value;
 
@@ -155,6 +155,11 @@ pub enum Export {
         pattern: String,
         simulation: Simulation,
     },
+    /// The reflections of a crystal, as a list to load.
+    SimulatedCrystal {
+        pattern: String,
+        simulation: CrystalSimulation,
+    },
     /// What resonant scattering changes against the pattern `reference`.
     AnomalousDifference {
         pattern: String,
@@ -168,6 +173,8 @@ pub enum Export {
         pattern: String,
         phase: String,
     },
+    /// Merged intensities, which are not of the project.
+    CrystalList(String),
     /// For a program that draws structures, by the name of the file.
     Drawing {
         phase: Option<String>,
@@ -1108,9 +1115,10 @@ impl Worker {
                 return written.map(|_| said(text)).map_err(words);
             }
             Action::Export(export, path) => {
-                let file = self.exported(&export, &path)?;
+                let mut words = format!("wrote {}", path.display());
+                let file = self.exported(&export, &path, &mut words)?;
                 std::fs::write(&path, file).map_err(|e| format!("{}: {e}", path.display()))?;
-                return Ok(said(format!("wrote {}", path.display())));
+                return Ok(said(words));
             }
             Action::Serve(port) => {
                 self.serve(port, hrpd_mcp::new_token().map_err(|e| e.to_string())?)?
@@ -1239,13 +1247,20 @@ impl Worker {
         })
     }
 
-    fn exported(&self, export: &Export, path: &Path) -> Result<Vec<u8>, String> {
+    /// With what there is to say of the file put after `words`.
+    fn exported(
+        &self,
+        export: &Export,
+        path: &Path,
+        words: &mut String,
+    ) -> Result<Vec<u8>, String> {
         let snapshot = self.project.snapshot();
         let text = match export {
             Export::Plot(plot) => {
                 let picture = picture(&self.project, plot, Format::of(path)?)?;
                 return Ok(picture.file);
             }
+            Export::CrystalList(text) => return Ok(text.clone().into_bytes()),
             Export::Density => {
                 let drawn = locked(&self.shared.place).density.clone();
                 return drawn.ok_or(NO_MAP)?.file(path);
@@ -1281,12 +1296,20 @@ impl Worker {
             } => {
                 simulated(&self.project, None, Some(pattern), *simulation).map(|found| found.text())
             }
+            Export::SimulatedCrystal {
+                pattern,
+                simulation,
+            } => simulated_crystal(&self.project, None, Some(pattern), simulation.clone())
+                .and_then(|found| found.text()),
             Export::AnomalousDifference { pattern, reference } => {
                 contrast(&self.project, None, pattern, reference).map(|found| found.text())
             }
             Export::Peaks { pattern } => hrpd_mcp::peaks::text(&snapshot, Some(pattern)),
             Export::Drawing { phase, look } => {
-                drawing(&self.project, None, phase.as_deref(), look, path).map(|made| made.text)
+                drawing(&self.project, None, phase.as_deref(), look, path).map(|made| {
+                    *words = format!("{words}: {}", made.about);
+                    made.text
+                })
             }
             Export::Structure { pattern, phase } => {
                 view::structure(&snapshot, Some(pattern), Some(phase))

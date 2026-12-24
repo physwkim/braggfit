@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Radiation, Site};
+use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Site};
 use hrpd_project::bragg::{extracted, partition};
 use hrpd_project::net::net_moments;
 use hrpd_project::{
@@ -236,7 +236,7 @@ pub fn model(snapshot: &Snapshot) -> Value {
             if !phase.shells.is_empty() {
                 shown["shells"] = json!(phase.shells);
             }
-            if setup.radiation != Radiation::Neutron {
+            if setup.radiation.is_x_ray() {
                 shown["anomalous"] = json!(phase.anomalous);
             }
             if phase.own_widths {

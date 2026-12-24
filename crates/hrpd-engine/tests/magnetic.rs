@@ -527,7 +527,7 @@ fn a_magnetic_structure_is_for_neutrons() {
         match initial_parameters(&setup) {
             Ok(_) => assert!(!refused),
             Err(error) => assert!(
-                refused && error.to_string().contains("not for X-rays"),
+                refused && error.to_string().contains("for neutrons alone"),
                 "{error}"
             ),
         }

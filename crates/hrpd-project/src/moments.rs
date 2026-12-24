@@ -274,15 +274,23 @@ fn largest_of_waves(phase: &Phase, modulated: &Modulated) -> Result<Vec<f64>, St
     /// Of a period; at the fifth harmonic the largest is missed by a part in 10⁴ at most.
     const STEPS: u32 = 1440;
     let all = with_moments(modulated).map(|(label, moment)| {
+        let own = modulated.atoms.iter().find(|atom| atom.site == label);
+        let crenel = own.and_then(|atom| atom.crenel.as_ref());
+        let (centre, width) = crenel.map_or((0.5, 1.0), |own| (own.centre, own.width));
         let places: Vec<f64> = match modulated.period {
-            Period::Incommensurate { .. } => (0..STEPS)
-                .map(|step| f64::from(step) / f64::from(STEPS))
+            Period::Incommensurate { .. } => (0..=STEPS)
+                .map(|step| centre + width * (f64::from(step) / f64::from(STEPS) - 0.5))
                 .collect(),
             Period::Commensurate { phase: start } => {
                 let at = site(phase, label)?.xyz;
                 let from: f64 = (0..3).map(|i| modulated.wave[i] * at[i]).sum();
                 let starts = sections(modulated, start)?;
-                starts.iter().map(|start| from + start).collect()
+                let places = starts.iter().map(|start| from + start);
+                let inside = |x4: &f64| {
+                    let off = x4 - centre;
+                    (off - off.round()).abs() <= 0.5 * width + 1.0e-6
+                };
+                places.filter(inside).collect()
             }
         };
         let there = |x4: f64| {
@@ -729,6 +737,8 @@ mod tests {
                 site: "Mn1".into(),
                 occupancy: Vec::new(),
                 position: Vec::new(),
+                displacement: Vec::new(),
+                crenel: None,
                 moment: Some(ModulatedMoment {
                     form_factor: given(),
                     mean: [mean, 0.0, 0.0],
@@ -758,6 +768,31 @@ mod tests {
             (halves(-0.155), 0.5, 2.0, vec![sine], 5.0),
         ] {
             let phase = waving(period, k, &[], mean, &waves);
+            let found = largest(&phase).unwrap()[0];
+            assert!((found - size).abs() < 1.0e-4, "{found} {size}");
+        }
+    }
+
+    #[test]
+    fn a_moment_counts_only_inside_the_crenel_of_its_atom() {
+        let sine = harmonic([3.0, 0.0, 0.0], [0.0; 3]);
+        let endless = Period::Incommensurate { order: 1 };
+        // At 0.31 · 0.5 = 0.155 and 0.655 of the period.
+        let halves = Period::Commensurate { phase: 0.0 };
+        let at = |x4: f64| 3.0 * (TAU * x4).cos().abs();
+        for (period, k, centre, width, size) in [
+            (endless, 0.31, 0.25, 0.2, at(0.15)),
+            (endless, 0.31, 0.0, 0.2, 3.0),
+            (halves, 0.5, 0.155, 0.2, at(0.155)),
+            (halves, 0.5, 0.4, 0.2, 0.0),
+        ] {
+            let mut phase = waving(period, k, &[], 0.0, &[sine]);
+            phase.modulated.as_mut().unwrap().atoms[0].crenel = Some(hrpd_engine::Crenel {
+                centre,
+                width,
+                position: Vec::new(),
+                displacement: Vec::new(),
+            });
             let found = largest(&phase).unwrap()[0];
             assert!((found - size).abs() < 1.0e-4, "{found} {size}");
         }

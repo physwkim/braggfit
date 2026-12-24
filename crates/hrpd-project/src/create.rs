@@ -22,6 +22,7 @@ pub enum Geometry {
 pub enum Beam {
     Xray,
     Neutron,
+    Electron,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,7 +142,8 @@ impl Instrument {
 
     #[must_use]
     pub fn missing(&self) -> Vec<Missing> {
-        let polarized = self.radiation != Some(Beam::Neutron) && self.polarization.is_none();
+        let xray = matches!(self.radiation, None | Some(Beam::Xray));
+        let polarized = xray && self.polarization.is_none();
         let capillary = self.geometry == Some(Geometry::Capillary);
         [
             (self.radiation.is_none(), "radiation", None),
@@ -258,13 +260,14 @@ impl Told {
         let radiation = azint.probe.as_deref().and_then(|probe| match probe {
             "x-ray" => Some(Beam::Xray),
             "neutron" => Some(Beam::Neutron),
+            "electron" => Some(Beam::Electron),
             _ => None,
         });
         let corrected = azint.polarization_applied == Some(true);
         Self {
             wavelength: azint.wavelength,
             radiation,
-            polarization: (corrected && radiation != Some(Beam::Neutron))
+            polarization: (corrected && matches!(radiation, None | Some(Beam::Xray)))
                 .then_some(Polarization::CORRECTED),
             sampling: azint
                 .bin_width
@@ -304,6 +307,7 @@ impl New {
             let word = match value {
                 Beam::Xray => "X-rays",
                 Beam::Neutron => "neutrons",
+                Beam::Electron => "electrons",
             };
             taken.push(format!("the radiation, {word}, is from the data file"));
         }

@@ -1,6 +1,8 @@
 //! Changes of the waves of a modulated phase, as they are typed.
 
-use hrpd_engine::{Harmonic, Modulated, ModulatedAtom, ModulatedMoment, Period, Phase};
+use hrpd_engine::{
+    Crenel, DisplacementWave, Harmonic, Modulated, ModulatedAtom, ModulatedMoment, Period, Phase,
+};
 use hrpd_mcp::view::operation_text;
 use hrpd_project::Command;
 
@@ -16,16 +18,32 @@ pub fn set(phase: &str, modulated: Option<Modulated>) -> Command {
 pub enum Of {
     Occupancy,
     Position,
+    Displacement,
+    Crenel,
+    PositionInCrenel,
+    DisplacementInCrenel,
     Moment,
 }
 
 impl Of {
-    pub const ALL: [Self; 3] = [Self::Occupancy, Self::Position, Self::Moment];
+    pub const ALL: [Self; 7] = [
+        Self::Occupancy,
+        Self::Position,
+        Self::Displacement,
+        Self::Crenel,
+        Self::PositionInCrenel,
+        Self::DisplacementInCrenel,
+        Self::Moment,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Occupancy => "occupancy",
             Self::Position => "position",
+            Self::Displacement => "displacement parameter",
+            Self::Crenel => "crenel",
+            Self::PositionInCrenel => "position in the crenel",
+            Self::DisplacementInCrenel => "displacement parameter in the crenel",
             Self::Moment => "moment",
         }
     }
@@ -44,8 +62,30 @@ pub fn started(k: [f64; 3], operations: Vec<String>, commensurate: bool) -> Modu
     }
 }
 
-/// With one more harmonic, still zero, for an atom that may have none yet.
-pub fn with_wave(mut modulated: Modulated, site: &str, of: Of) -> Modulated {
+/// With one more harmonic or polynomial, still zero, for an atom that may have none yet, or with a
+/// crenel of half the wave.
+pub fn with_wave(
+    mut modulated: Modulated,
+    phase: &Phase,
+    site: &str,
+    of: Of,
+) -> Result<Modulated, String> {
+    let sites = phase.sites();
+    let own = sites.iter().find(|own| own.label == site);
+    let own = own.ok_or_else(|| format!("{site}: no such atom"))?;
+    let components = own.u_aniso.map_or(1, |six| six.len());
+    let centres = match of {
+        Of::Crenel | Of::PositionInCrenel | Of::DisplacementInCrenel => modulated
+            .crenel_centres(phase, site)
+            .map_err(|error| error.to_string())?,
+        _ => None,
+    };
+    let start = || Crenel {
+        centre: centres.map_or(0.5, |all| all.first().copied().unwrap_or(0.5)),
+        width: 0.5,
+        position: Vec::new(),
+        displacement: Vec::new(),
+    };
     let atoms = &mut modulated.atoms;
     let index = atoms.iter().position(|own| own.site == site);
     let index = index.unwrap_or_else(|| {
@@ -53,6 +93,8 @@ pub fn with_wave(mut modulated: Modulated, site: &str, of: Of) -> Modulated {
             site: site.to_owned(),
             occupancy: Vec::new(),
             position: Vec::new(),
+            displacement: Vec::new(),
+            crenel: None,
             moment: None,
         });
         atoms.len() - 1
@@ -61,6 +103,20 @@ pub fn with_wave(mut modulated: Modulated, site: &str, of: Of) -> Modulated {
     match of {
         Of::Occupancy => atom.occupancy.push([0.0; 2]),
         Of::Position => atom.position.push(Harmonic::default()),
+        Of::Displacement => atom.displacement.push(DisplacementWave {
+            cosine: vec![0.0; components],
+            sine: vec![0.0; components],
+        }),
+        Of::Crenel if atom.crenel.is_some() => return Err(format!("{site} has a crenel")),
+        Of::Crenel => atom.crenel = Some(start()),
+        Of::PositionInCrenel => {
+            let crenel = atom.crenel.get_or_insert_with(start);
+            crenel.position.push([0.0; 3]);
+        }
+        Of::DisplacementInCrenel => {
+            let crenel = atom.crenel.get_or_insert_with(start);
+            crenel.displacement.push(vec![0.0; components]);
+        }
         Of::Moment => {
             let start = || ModulatedMoment {
                 form_factor: hrpd_mcp::magnetic::constant(),
@@ -71,7 +127,7 @@ pub fn with_wave(mut modulated: Modulated, site: &str, of: Of) -> Modulated {
             moment.waves.push(Harmonic::default());
         }
     }
-    modulated
+    Ok(modulated)
 }
 
 /// Without the last harmonic of an atom, or without its mean moment if that is all that is left of
@@ -81,6 +137,18 @@ pub fn without_last(mut modulated: Modulated, index: usize, of: Of) -> Option<Mo
     match of {
         Of::Occupancy => drop(atom.occupancy.pop()),
         Of::Position => drop(atom.position.pop()),
+        Of::Displacement => drop(atom.displacement.pop()),
+        Of::Crenel => atom.crenel = None,
+        Of::PositionInCrenel => {
+            if let Some(own) = &mut atom.crenel {
+                own.position.pop();
+            }
+        }
+        Of::DisplacementInCrenel => {
+            if let Some(own) = &mut atom.crenel {
+                own.displacement.pop();
+            }
+        }
         Of::Moment => {
             let popped = atom.moment.as_mut().and_then(|own| own.waves.pop());
             if popped.is_none() {
@@ -88,7 +156,11 @@ pub fn without_last(mut modulated: Modulated, index: usize, of: Of) -> Option<Mo
             }
         }
     }
-    let empty = atom.occupancy.is_empty() && atom.position.is_empty() && atom.moment.is_none();
+    let empty = atom.occupancy.is_empty()
+        && atom.position.is_empty()
+        && atom.displacement.is_empty()
+        && atom.crenel.is_none()
+        && atom.moment.is_none();
     match empty {
         true => without_atom(modulated, index),
         false => Some(modulated),
@@ -100,13 +172,20 @@ pub fn without_atom(mut modulated: Modulated, index: usize) -> Option<Modulated>
     (!modulated.atoms.is_empty()).then_some(modulated)
 }
 
-/// Whether every wave is zero. Intensities of satellites go with the square of their sizes, so
+/// Whether every wave is zero and no atom is missing from a part of it. Intensities of satellites go with the square of their sizes, so
 /// that a refinement has nothing to follow from there.
 pub fn flat(modulated: &Modulated) -> bool {
     let zero = |waves: &[Harmonic]| waves.iter().all(|wave| *wave == Harmonic::default());
+    let none = |list: &[f64]| list.iter().all(|value| *value == 0.0);
     modulated.atoms.iter().all(|atom| {
-        atom.occupancy.iter().all(|pair| *pair == [0.0; 2])
+        atom.occupancy.iter().all(|pair| none(pair))
             && zero(&atom.position)
+            && (atom.displacement.iter()).all(|wave| none(&wave.cosine) && none(&wave.sine))
+            && atom.crenel.as_ref().is_none_or(|own| {
+                own.width == 1.0
+                    && own.position.iter().all(|vector| none(vector))
+                    && own.displacement.iter().all(|list| none(list))
+            })
             && atom.moment.as_ref().is_none_or(|own| zero(&own.waves))
     })
 }
@@ -177,12 +256,10 @@ mod tests {
     #[test]
     fn waves_come_and_go_from_the_last() {
         let none = started([0.0, 0.0, 0.31], Vec::new(), false);
-        let one = with_wave(none, "Pb1", Of::Position);
-        let two = with_wave(
-            with_wave(one.clone(), "Pb1", Of::Moment),
-            "O1",
-            Of::Occupancy,
-        );
+        let phase = phase("x,y,z");
+        let with = |before, site, of| with_wave(before, &phase, site, of).unwrap();
+        let one = with(none, "Pb1", Of::Position);
+        let two = with(with(one.clone(), "Pb1", Of::Moment), "O1", Of::Occupancy);
         assert_eq!(two.atoms.len(), 2);
         assert!(flat(&two));
         let one_atom = without_last(two, 1, Of::Occupancy).unwrap();
@@ -191,5 +268,32 @@ mod tests {
         let left = without_last(mean, 0, Of::Moment).unwrap();
         assert_eq!(left, one);
         assert_eq!(without_last(left, 0, Of::Position), None);
+    }
+
+    #[test]
+    fn a_crenel_starts_where_symmetry_lets_it() {
+        let general = phase("x,y,z");
+        let started = || started([0.0, 0.0, 0.31], Vec::new(), false);
+        let made = with_wave(started(), &general, "Pb1", Of::PositionInCrenel).unwrap();
+        assert!(!flat(&made));
+        let crenel = made.atoms[0].crenel.as_ref().unwrap();
+        assert_eq!((crenel.centre, crenel.width), (0.5, 0.5));
+        assert_eq!(crenel.position, [[0.0; 3]]);
+        let again = with_wave(made.clone(), &general, "Pb1", Of::Crenel);
+        assert_eq!(again.unwrap_err(), "Pb1 has a crenel");
+        let bare = without_last(made, 0, Of::PositionInCrenel).unwrap();
+        assert_eq!(without_last(bare, 0, Of::Crenel), None);
+
+        // An inversion at the atom turns x4 into 0.3 − x4.
+        let cif = general.cif().replace("0.150 0.220 0.310", "0 0 0.5");
+        let mut held = Phase::from_cif_text("g", cif.into()).unwrap();
+        held.set_symmetry(&operations("x,y,z; -x,-y,-z")).unwrap();
+        let reversed = Modulated {
+            operations: vec!["-x1,-x2,-x3,-x4+0.3,1".into()],
+            ..started()
+        };
+        let made = with_wave(reversed, &held, "Pb1", Of::Crenel).unwrap();
+        let centre = made.atoms[0].crenel.as_ref().unwrap().centre;
+        assert!((centre - 0.15).abs() < 1.0e-9, "{centre}");
     }
 }

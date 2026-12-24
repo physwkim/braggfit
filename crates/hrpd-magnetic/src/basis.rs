@@ -10,21 +10,50 @@ use std::f64::consts::TAU;
 /// is `real + i·imaginary` of a [`crate::Moment`].
 pub type Amplitudes = Vec<[Complex64; 3]>;
 
+/// What the atoms of an orbit have in a wave.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Quantity {
+    /// An axial vector.
+    #[default]
+    Moment,
+    /// A polar vector: a shift of the atom, as in a phonon or a frozen one.
+    Displacement,
+}
+
+impl Quantity {
+    fn sign(self, member: &Member) -> f64 {
+        match self {
+            Self::Moment => member.moment_sign(),
+            Self::Displacement => 1.0,
+        }
+    }
+}
+
 /// What is left of a projection may not be less than this, or it is taken as rounding.
 const SMALLEST: f64 = 1.0e-3;
 
 impl Star {
+    /// Those of the moments, as [`Self::basis_of`] gives them.
+    pub fn basis(&self, orbit: &Orbit, representation: &Representation) -> Vec<Vec<Amplitudes>> {
+        self.basis_of(Quantity::Moment, orbit, representation)
+    }
+
     /// The basis vectors of a representation on the atoms of an orbit. Each entry is one time
     /// that the representation occurs, with as many vectors as it has dimensions, and an
     /// operation g takes vector q to the sum over p of `D(g)[p][q]` times vector p.
     ///
-    /// All are orthogonal. The largest moment in an entry is 1. Vectors from another source span
+    /// All are orthogonal. The largest vector in an entry is 1. Vectors from another source span
     /// the same space but need not be equal.
-    pub fn basis(&self, orbit: &Orbit, representation: &Representation) -> Vec<Vec<Amplitudes>> {
+    pub fn basis_of(
+        &self,
+        quantity: Quantity,
+        orbit: &Orbit,
+        representation: &Representation,
+    ) -> Vec<Vec<Amplitudes>> {
         let size = representation.dimension;
-        let images = self.images(orbit, representation);
+        let images = self.images(quantity, orbit, representation);
         let mut found: Vec<Vec<Amplitudes>> = Vec::new();
-        // The operations take the first atom to every other, so what they make of its moment is
+        // The operations take the first atom to every other, so what they make of its vector is
         // in the span of its projections from every partner.
         for start in 0..3 * size {
             let mut unit = [Complex64::ZERO; 3];
@@ -53,7 +82,12 @@ impl Star {
             .collect()
     }
 
-    fn images<'a>(&'a self, orbit: &Orbit, representation: &'a Representation) -> Vec<Image<'a>> {
+    fn images<'a>(
+        &'a self,
+        quantity: Quantity,
+        orbit: &Orbit,
+        representation: &'a Representation,
+    ) -> Vec<Image<'a>> {
         let k = exact(self.arms[0].k);
         let size = representation.dimension as f64;
         self.little
@@ -71,7 +105,7 @@ impl Star {
                 let shift: [f64; 3] = std::array::from_fn(|a| {
                     cells[a] - member.translation[a] + first.translation[a]
                 });
-                let weight = member.moment_sign() * size / self.little.len() as f64;
+                let weight = quantity.sign(member) * size / self.little.len() as f64;
                 Image {
                     member,
                     matrix,
@@ -145,7 +179,7 @@ struct Image<'a> {
     matrix: &'a [Complex64],
     atom: usize,
     /// Of the lattice translations in the orbit and, conjugate, in the representation; with the
-    /// sign of an axial vector and the factor of a projection.
+    /// sign that the quantity takes and the factor of a projection.
     weight: Complex64,
 }
 

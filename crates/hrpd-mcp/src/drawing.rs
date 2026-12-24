@@ -20,10 +20,12 @@ use crate::{magnetic, polyhedra};
 const REPEAT: usize = 12;
 const MOST_ATOMS: usize = 100_000;
 /// Å of the longest arrow when no length is asked for.
-const LONGEST: f64 = 2.0;
+pub(crate) const LONGEST: f64 = 2.0;
 const SAME: f64 = 1.0e-4;
 /// Å or degrees.
 const SAME_CELL: f64 = 1.0e-3;
+/// Å from an atom to the maximum of a map that is its peak.
+const NEAR: f64 = 0.5;
 /// Told apart by people who do not see all colours: Okabe & Ito (2008).
 const COLORS: [[u8; 3]; 7] = [
     [0, 114, 178],
@@ -91,19 +93,22 @@ struct Map {
     name: String,
     /// Of the surface that is drawn.
     level: f64,
+    /// What it encloses and what it does not.
+    about: String,
 }
 
 /// An atom of the first cell.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Atom {
     pub(crate) label: String,
     pub(crate) element: String,
     pub(crate) position: [f64; 3],
     pub(crate) occupancy: f64,
-    u_iso: f64,
+    pub(crate) u_iso: f64,
     /// 11, 22, 33, 23, 13, 12
-    u_aniso: Option<[f64; 6]>,
-    arrow: Option<Arrow>,
-    shift: Option<Arrow>,
+    pub(crate) u_aniso: Option<[f64; 6]>,
+    pub(crate) arrow: Option<Arrow>,
+    pub(crate) shift: Option<Arrow>,
 }
 
 /// A label with spaces would count as two entries of a line.
@@ -191,7 +196,7 @@ pub(crate) fn atoms(phase: &Phase, moments: &[Arrow], shifts: &[Arrow]) -> Vec<A
 }
 
 /// Of the atom at `position`, which may be a cell beside that of its arrow, in the cell `r`.
-fn arrow_at(arrow: &Arrow, position: [f64; 3], r: [f64; 3]) -> [f64; 3] {
+pub(crate) fn arrow_at(arrow: &Arrow, position: [f64; 3], r: [f64; 3]) -> [f64; 3] {
     arrow.at([0, 1, 2].map(|i| r[i] + (position[i] - arrow.position[i]).round()))
 }
 
@@ -200,7 +205,7 @@ fn seen(moment: &FourierMoment) -> bool {
 }
 
 /// The fewest cells after which every wave is nearest to where it began.
-fn repeat(arrows: &[&Arrow], axis: usize) -> usize {
+pub(crate) fn repeat(arrows: &[&Arrow], axis: usize) -> usize {
     let waves = arrows.iter().flat_map(|arrow| &arrow.waves);
     let numbers: Vec<f64> = (waves.filter(|(_, own)| seen(own)))
         .map(|(k, _)| k[axis])
@@ -579,8 +584,88 @@ fn size(cell: [f64; 6], [x, y, z]: [f64; 3]) -> f64 {
     (x * x + y * y + z * z + 2.0 * mixed).max(0.0).sqrt()
 }
 
-/// The surface that VESTA shows of a map by itself is at ⟨|ρ|⟩ + 2σ(|ρ|), so this is too.
-fn map(folder: &Path, name: &str, cell: [f64; 6]) -> Result<Map, String> {
+/// Places and heights of what is above 0 and above all points around it.
+fn maxima(grid: &hrpd_io::Grid) -> Vec<([f64; 3], f64)> {
+    let [nx, ny, nz] = grid.size;
+    let at = |x: usize, y: usize, z: usize| grid.values[(x * ny + y) * nz + z];
+    let around = |i: usize, n: usize| [(i + n - 1) % n, i, (i + 1) % n];
+    let mut found = Vec::new();
+    for x in 0..nx {
+        for y in 0..ny {
+            for z in 0..nz {
+                let own = at(x, y, z);
+                let highest = || {
+                    around(x, nx).iter().all(|x| {
+                        let mut ys = around(y, ny).into_iter();
+                        ys.all(|y| around(z, nz).iter().all(|z| at(*x, y, *z) <= own))
+                    })
+                };
+                if own > 0.0 && highest() {
+                    let place = [(x, nx), (y, ny), (z, nz)].map(|(i, n)| i as f64 / n as f64);
+                    found.push((place, f64::from(own)));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Halfway from the highest maximum at no atom to the lowest atom above it. A map without peaks at
+/// atoms has the level that VESTA gives it by itself, ⟨|ρ|⟩ + 2σ(|ρ|).
+fn surface(grid: &hrpd_io::Grid, atoms: &[Atom]) -> (f64, String) {
+    let mut peaks = vec![0.0_f64; atoms.len()];
+    let mut elsewhere = 0.0_f64;
+    for (place, height) in maxima(grid) {
+        let mut free = true;
+        for (atom, peak) in atoms.iter().zip(&mut peaks) {
+            let between: [f64; 3] = std::array::from_fn(|i| {
+                let own = place[i] - atom.position[i];
+                (own - own.round()) * grid.cell[i]
+            });
+            if size(grid.cell, between) < NEAR {
+                *peak = peak.max(height);
+                free = false;
+            }
+        }
+        if free {
+            elsewhere = elsewhere.max(height);
+        }
+    }
+    let lowest = (peaks.iter().copied()).filter(|peak| *peak > elsewhere);
+    let lowest = lowest.fold(f64::INFINITY, f64::min);
+    if lowest.is_infinite() {
+        let count = grid.values.len() as f64;
+        let sizes = || grid.values.iter().map(|own| f64::from(own.abs()));
+        let mean = sizes().sum::<f64>() / count;
+        let spread = sizes().map(|own| (own - mean).powi(2)).sum::<f64>() / count;
+        let level = mean + 2.0 * spread.sqrt();
+        return (level, "no atom stands out of the map".into());
+    }
+    let level = f64::midpoint(elsewhere, lowest);
+    let mut outside: Vec<String> = Vec::new();
+    for (atom, peak) in atoms.iter().zip(&peaks) {
+        let own = match *peak {
+            peak if peak > level => continue,
+            0.0 => format!("{} without a peak", atom.label),
+            peak => format!("{} with a peak of {}", atom.label, number(peak)),
+        };
+        if !outside.contains(&own) {
+            outside.push(own);
+        }
+    }
+    let left = if outside.is_empty() {
+        "it encloses every atom".to_owned()
+    } else {
+        format!("it leaves out {}", outside.join(", "))
+    };
+    let other = number(elsewhere);
+    (
+        level,
+        format!("{left}; the highest maximum at no atom is {other}"),
+    )
+}
+
+fn map(folder: &Path, name: &str, cell: [f64; 6], atoms: &[Atom]) -> Result<Map, String> {
     let own = Path::new(name);
     let grid = own
         .extension()
@@ -598,13 +683,11 @@ fn map(folder: &Path, name: &str, cell: [f64; 6]) -> Result<Map, String> {
     if (grid.cell.iter().zip(cell)).any(|(one, other)| (one - other).abs() > SAME_CELL) {
         return Err(told("the map is of another cell than the phase".into()));
     }
-    let count = grid.values.len() as f64;
-    let sizes = || grid.values.iter().map(|own| f64::from(own.abs()));
-    let mean = sizes().sum::<f64>() / count;
-    let spread = sizes().map(|own| (own - mean).powi(2)).sum::<f64>() / count;
+    let (level, about) = surface(&grid, atoms);
     Ok(Map {
         name: name.to_owned(),
-        level: mean + 2.0 * spread.sqrt(),
+        level,
+        about,
     })
 }
 
@@ -677,7 +760,7 @@ pub fn drawing(
             return Err("a map is of one cell: ask for 1 cell along each axis".into());
         }
         let folder = path.parent().unwrap_or(Path::new(""));
-        scene.map = Some(map(folder, name, phase.cell())?);
+        scene.map = Some(map(folder, name, phase.cell(), &scene.atoms)?);
     }
     let longest = scene.drawn().into_iter().filter_map(|own| own.arrow);
     let longest = longest.fold(0.0, |most, arrow| size(phase.cell(), arrow).max(most));
@@ -709,10 +792,15 @@ pub fn drawing(
         };
         let _ = write!(about, ", {what} up to {longest:.3} {unit}");
     }
-    if let Some(Map { name, level }) = &scene.map {
+    if let Some(map) = &scene.map {
+        let Map {
+            name,
+            level,
+            about: told,
+        } = map;
         let _ = write!(
             about,
-            ", with the map {name}, its surface at {}",
+            ", with the map {name}, its surface at {}: {told}",
             number(*level)
         );
     }

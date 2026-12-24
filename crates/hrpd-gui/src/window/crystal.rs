@@ -1,0 +1,315 @@
+//! What needs a crystal and no project.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
+use egui::{ComboBox, RichText, ScrollArea, TextEdit, Ui};
+use hrpd_crystal::{FindTwins, Reduce, Reduced, TwinLaws, find_twins, input};
+use hrpd_io::CrystalFile;
+use hrpd_mcp::crystal;
+
+use super::desk::{Desk, caption, colored, name};
+use super::{Purpose, Request};
+use crate::cells::{parse_optional, parse_value, parse_whole};
+use crate::plot::Colors;
+use crate::session::Export;
+
+/// An answer that is worked out beside the window.
+pub(super) struct Answer<T> {
+    asking: Option<Receiver<Result<T, String>>>,
+    found: Option<Result<T, String>>,
+}
+
+impl<T> Default for Answer<T> {
+    fn default() -> Self {
+        Self {
+            asking: None,
+            found: None,
+        }
+    }
+}
+
+impl<T: Send + 'static> Answer<T> {
+    pub(super) fn ask(
+        &mut self,
+        ctx: &egui::Context,
+        work: impl FnOnce() -> Result<T, String> + Send + 'static,
+    ) {
+        let (sender, receiver) = channel();
+        self.asking = Some(receiver);
+        self.found = None;
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(work());
+            ctx.request_repaint();
+        });
+    }
+
+    fn take(&mut self) {
+        let Some(asking) = &self.asking else { return };
+        self.found = match asking.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Ok(found) => Some(found),
+            Err(TryRecvError::Disconnected) => Some(Err("the calculation broke off".into())),
+        };
+        self.asking = None;
+    }
+
+    /// The text of the answer, or why there is none.
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        colors: &Colors,
+        id: &str,
+        text: impl Fn(&T) -> String,
+    ) {
+        self.take();
+        if self.asking.is_some() {
+            ui.spinner();
+        }
+        match &self.found {
+            Some(Ok(found)) => {
+                let scroll = ScrollArea::both().id_salt(id).auto_shrink(false);
+                scroll.show(ui, |ui| {
+                    let text = RichText::new(text(found)).monospace();
+                    ui.add(egui::Label::new(text).selectable(true).extend());
+                });
+            }
+            Some(Err(reason)) => {
+                ui.label(colored(reason, colors.critical));
+            }
+            None => {}
+        }
+    }
+}
+
+pub(super) fn field(
+    ui: &mut Ui,
+    desk: &Desk<'_>,
+    (label, hint, of): (&str, &str, &str),
+    text: &mut String,
+) {
+    ui.horizontal(|ui| {
+        caption(ui, desk.colors, label);
+        let field = TextEdit::singleline(text).hint_text(hint);
+        let response = ui.add(field.desired_width(210.0));
+        name(ui.ctx(), response.id, &format!("{label} of {of}"));
+    });
+}
+
+const FORMATS: [&str; 7] = [
+    "columns", "fullprof", "hklf3", "hklf4", "hklf5", "sxd", "cif",
+];
+
+pub struct Reduction {
+    pub file: Option<PathBuf>,
+    /// One of [`FORMATS`]; none for `layout`.
+    format: Option<&'static str>,
+    layout: String,
+    lines: String,
+    skip: String,
+    amplitudes: bool,
+    cell: String,
+    group: String,
+    transform: String,
+    waves: String,
+    twins: String,
+    reject: String,
+    friedel_apart: bool,
+    average_arms: bool,
+    answer: Answer<Reduced>,
+}
+
+impl Default for Reduction {
+    fn default() -> Self {
+        Self {
+            file: None,
+            format: Some("hklf4"),
+            layout: "(3i4,2f8.2)".into(),
+            lines: "1".into(),
+            skip: "0".into(),
+            amplitudes: false,
+            cell: String::new(),
+            group: String::new(),
+            transform: String::new(),
+            waves: String::new(),
+            twins: String::new(),
+            reject: String::new(),
+            friedel_apart: false,
+            average_arms: false,
+            answer: Answer::default(),
+        }
+    }
+}
+
+pub(super) fn given(text: &str) -> Option<&str> {
+    let text = text.trim();
+    (!text.is_empty()).then_some(text)
+}
+
+/// One in each line.
+pub(super) fn each<T>(
+    text: &str,
+    read: impl Fn(&str) -> Result<T, String>,
+) -> Result<Vec<T>, String> {
+    text.lines().filter_map(given).map(read).collect()
+}
+
+impl Reduction {
+    fn read(&self) -> Result<(PathBuf, CrystalFile, Reduce), String> {
+        let path = (self.file.clone()).ok_or("Single-crystal data: choose the file first")?;
+        let mut file = CrystalFile::new(self.format.unwrap_or(self.layout.trim()));
+        if self.format.is_none() {
+            file.lines = parse_whole(&self.lines)?;
+            file.skip = parse_whole(&self.skip)?;
+        }
+        file.amplitudes = self.amplitudes;
+        let group = given(&self.group).map(str::to_owned);
+        let how = Reduce {
+            cell: given(&self.cell).map(input::cell).transpose()?,
+            friedel_apart: self.friedel_apart && group.is_some(),
+            average_arms: self.average_arms && group.is_some(),
+            group,
+            transform: given(&self.transform).map(input::matrix).transpose()?,
+            waves: each(&self.waves, input::vector)?,
+            twins: each(&self.twins, input::matrix)?,
+            reject: parse_optional(&self.reject)?,
+            ..Reduce::default()
+        };
+        Ok((path, file, how))
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
+        let about = "Merges equivalent reflections of a single crystal and tells the Laue class \
+                     and the space groups that the absences allow.";
+        ui.label(colored(about, desk.colors.muted));
+        ui.horizontal(|ui| {
+            if ui.button("Choose the intensities…").clicked() {
+                requests.push(Request::Files(Purpose::CrystalData));
+            }
+            let file = self.file.as_deref().and_then(Path::file_name);
+            ui.label(file.map_or("none yet".into(), |own| own.to_string_lossy()));
+        });
+        ui.horizontal(|ui| {
+            caption(ui, desk.colors, "format");
+            let combo = ComboBox::from_id_salt("format of the crystal data").width(90.0);
+            let combo = combo.selected_text(self.format.unwrap_or("Fortran"));
+            let combo = combo.show_ui(ui, |ui| {
+                for own in FORMATS {
+                    ui.selectable_value(&mut self.format, Some(own), own);
+                }
+                ui.selectable_value(&mut self.format, None, "Fortran");
+            });
+            name(ui.ctx(), combo.response.id, "format of the crystal data");
+            ui.checkbox(&mut self.amplitudes, "F, not F²");
+        });
+        let of = "the crystal data";
+        if self.format.is_none() {
+            for (label, hint, text) in [
+                ("layout", "(6x,3f7.3,2f10.2)", &mut self.layout),
+                ("lines of each", "1", &mut self.lines),
+                ("lines before", "0", &mut self.skip),
+            ] {
+                field(ui, desk, (label, hint, of), text);
+            }
+        }
+        for (label, hint, text) in [
+            ("cell", "a b c α β γ", &mut self.cell),
+            ("group", "found if left out", &mut self.group),
+            ("new axes", "0 1 0; 1 0 0; 0 0 -1", &mut self.transform),
+            ("leave out beyond", "σ from the mean", &mut self.reject),
+        ] {
+            field(ui, desk, (label, hint, of), text);
+        }
+        for (label, hint, text) in [
+            ("waves", "0 0 0.31, one in a line", &mut self.waves),
+            ("twins", "h k l to those of domain 2, 3, …", &mut self.twins),
+        ] {
+            ui.horizontal(|ui| {
+                caption(ui, desk.colors, label);
+                let field = TextEdit::multiline(text).hint_text(hint).desired_rows(1);
+                let response = ui.add(field.desired_width(210.0));
+                name(ui.ctx(), response.id, &format!("{label} of {of}"));
+            });
+        }
+        ui.add_enabled_ui(given(&self.group).is_some(), |ui| {
+            ui.checkbox(&mut self.friedel_apart, "keep Friedel mates apart")
+                .on_disabled_hover_text("Name the group first");
+            ui.checkbox(&mut self.average_arms, "merge equivalent arms of a wave")
+                .on_disabled_hover_text("Name the group first");
+        });
+        ui.horizontal(|ui| {
+            if ui.button("Merge").clicked() {
+                match self.read() {
+                    Ok((path, file, how)) => {
+                        (self.answer).ask(ui.ctx(), move || crystal::reduction(&path, &file, &how))
+                    }
+                    Err(reason) => requests.push(Request::Refuse(reason)),
+                }
+            }
+            if let Some(Ok(found)) = &self.answer.found
+                && ui.button("Write the merged list…").clicked()
+            {
+                requests.push(match found.list_text() {
+                    Ok(text) => Request::Files(Purpose::Export(Export::CrystalList(text))),
+                    Err(reason) => Request::Refuse(reason.to_string()),
+                });
+            }
+        });
+        (self.answer).show(ui, desk.colors, "merged crystal data", Reduced::text);
+    }
+}
+
+pub struct Twins {
+    cell: String,
+    group: String,
+    tolerance: String,
+    index: String,
+    answer: Answer<TwinLaws>,
+}
+
+impl Default for Twins {
+    fn default() -> Self {
+        Self {
+            cell: String::new(),
+            group: String::new(),
+            tolerance: "0.03".into(),
+            index: "5".into(),
+            answer: Answer::default(),
+        }
+    }
+}
+
+impl Twins {
+    fn read(&self) -> Result<FindTwins, String> {
+        Ok(FindTwins {
+            cell: input::cell(&self.cell)?,
+            group: self.group.trim().to_owned(),
+            tolerance: parse_value(&self.tolerance)?,
+            largest_index: (parse_whole(&self.index)?.try_into()).unwrap_or(u32::MAX),
+        })
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
+        let about = "Rotations that bring the lattice of a crystal, or a part of it, nearly onto \
+                     itself. The matrix goes to the twins of a list of intensities.";
+        ui.label(colored(about, desk.colors.muted));
+        for (label, hint, text) in [
+            ("cell", "a b c α β γ", &mut self.cell),
+            ("group", "P 21/c", &mut self.group),
+            ("largest misfit", "0.03", &mut self.tolerance),
+            ("largest index", "5", &mut self.index),
+        ] {
+            field(ui, desk, (label, hint, "the twin"), text);
+        }
+        if ui.button("Look for laws").clicked() {
+            match self.read() {
+                Ok(asked) => (self.answer).ask(ui.ctx(), move || {
+                    find_twins(&asked).map_err(|error| error.to_string())
+                }),
+                Err(reason) => requests.push(Request::Refuse(reason)),
+            }
+        }
+        (self.answer).show(ui, desk.colors, "twin laws", TwinLaws::text);
+    }
+}

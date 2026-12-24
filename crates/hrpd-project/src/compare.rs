@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use hrpd_engine::Control;
+pub(crate) use hrpd_engine::setting_symbol as symbol;
 use hrpd_index::whole::{Decomposed, REACH, Reflection, Whole, reach};
 use hrpd_index::{Data, Lattice, Line, Peak, System, same_lattice};
 use phasesmith_crystallography::{CrystalSystem, UnitCell};
@@ -181,21 +182,6 @@ type Hkl = [i32; 3];
 
 fn words(error: impl std::fmt::Display) -> String {
     error.to_string()
-}
-
-/// The Hermann-Mauguin symbol of a setting. For a monoclinic group the tables that we have give
-/// the one of the first cell choice, such as P 21/c where this one is P 21/n.
-pub(crate) fn symbol(own: &SpaceGroupInfo) -> String {
-    let glide = match own.setting.as_str() {
-        "b1" | "-b3" => 'c',
-        "b2" | "-b2" => 'n',
-        "b3" | "-b1" => 'a',
-        _ => return own.hm_symbol.clone(),
-    };
-    let lattice = own.hall_symbol.trim_start_matches('-').chars().next();
-    let rest = own.hm_symbol.chars().skip(1);
-    let rest = rest.map(|c| if c == 'c' { glide } else { c });
-    lattice.into_iter().chain(rest).collect()
 }
 
 /// Every setting that has the system and the lattice of a cell.

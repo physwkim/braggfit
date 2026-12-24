@@ -1,0 +1,69 @@
+use crate::common::folder;
+use crate::screen::{SIZES, Screen};
+
+#[test]
+fn intensities_of_a_crystal_are_merged() {
+    let folder = folder("crystal-files");
+    let list = folder.join("a.txt");
+    std::fs::write(&list, "1 2 3 100 1\n-1 -2 3 110 2\n1 0 0 50 5\n").unwrap();
+    let mut screen = Screen::sized("crystal", None, SIZES[0]);
+    screen.tool("Single-crystal data");
+    screen.pick(&list);
+    screen.click("Choose the intensities…");
+    screen.until("the file", |s| s.sees("a.txt"));
+    screen.click("format of the crystal data");
+    screen.take("columns");
+    screen.typed("group of the crystal data", "mmm");
+    screen.typed("cell of the crystal data", "5 6 7 90 90 90");
+    screen.settle();
+    screen.click("Merge");
+    screen.until("the answer", |s| s.sees("Write the merged list…"));
+    screen.picture("crystal");
+    let merged = folder.join("merged.txt");
+    screen.pick(&merged);
+    screen.click("Write the merged list…");
+    screen.until("the list", |_| merged.exists());
+}
+
+#[test]
+fn twin_laws_are_found_from_the_cell() {
+    let mut screen = Screen::sized("twin-laws", None, SIZES[0]);
+    screen.tool("Twin laws");
+    screen.typed("cell of the twin", "3.84 3.89 11.7 90 90 90");
+    screen.typed("group of the twin", "P m m m");
+    screen.settle();
+    screen.click("Look for laws");
+    screen.until("the answer", |s| s.sees("pseudo-merohedral"));
+    screen.picture("twin-laws");
+}
+
+#[test]
+fn small_calculations_are_made_beside_the_pattern() {
+    let mut screen = Screen::sized("calculator", None, SIZES[0]);
+    screen.tool("Calculator");
+    screen.typed("cell of the calculation", "5 5 5 90 90 90");
+    screen.typed("group of the calculation", "F m -3 m");
+    screen.typed("h k l of the calculation", "1 1 1");
+    screen.settle();
+    screen.click("Calculate");
+    screen.until("d of 1 1 1", |s| s.sees("2.88675"));
+    screen.click("kind of calculation");
+    screen.take("density and absorption");
+    // The cell stays from one calculation to the next.
+    screen.typed("formula of the calculation", "NaCl");
+    screen.typed("units in the cell of the calculation", "4");
+    screen.settle();
+    screen.click("Calculate");
+    // 4 × 58.44 u in 125 Å³
+    screen.until("the density", |s| s.sees("3.10"));
+    screen.picture("calculator");
+    screen.click("kind of calculation");
+    screen.take("symmetry of a group");
+    screen.typed("group of the calculation", "P n m a");
+    screen.typed("point of the calculation", "0.02 1/4 0.99");
+    screen.typed("subgroups to index of the calculation", "2");
+    screen.settle();
+    screen.click("Calculate");
+    screen.until("the group", |s| s.sees("No. 62") && s.sees("4c"));
+    screen.picture("symmetry");
+}

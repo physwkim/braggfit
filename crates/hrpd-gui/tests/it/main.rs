@@ -3,6 +3,7 @@ mod azint;
 mod cell;
 mod common;
 mod create;
+mod crystal;
 mod energies;
 mod index;
 #[path = "../../../hrpd-mcp/tests/list/mod.rs"]

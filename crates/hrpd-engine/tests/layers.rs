@@ -29,8 +29,13 @@ fn phase(name: &str, layers: u32) -> Phase {
 }
 
 fn setup(phases: Vec<Phase>, layers: u32) -> Setup {
+    broadened(phases, layers, 0.0)
+}
+
+fn broadened(phases: Vec<Phase>, layers: u32, broadening: f64) -> Setup {
     let two_theta: Vec<f64> = (0..1100).map(|i| 5.0 + 0.05 * f64::from(i)).collect();
     let term = Turbostratic::new(0, &phases[0], CellAxis::C, layers).unwrap();
+    let term = term.with_broadening(broadening).unwrap();
     Setup {
         data: Arc::new(Pattern {
             intensity: vec![100.0; two_theta.len()],
@@ -98,6 +103,19 @@ fn the_length_of_the_cell_does_not_matter() {
     let off = [apart(&longest, &of(15)), apart(&longest, &of(30))];
     assert!(off[1] < 1.0e-3 && off[1] < off[0], "{off:?}");
     assert!(apart(&longest, &of(1)) > 0.1);
+}
+
+/// Twice their distance hides the points of a rod in any cell, while the rest stays sharp.
+#[test]
+fn a_broadening_by_the_steps_hides_them() {
+    let of = |layers, broadening| {
+        let setup = broadened(vec![phase("g", layers)], layers, broadening);
+        let params = params(&setup, layers, 0.1);
+        calculate(&setup, &params).unwrap().calculated
+    };
+    let off = |broadening| apart(&of(20, broadening), &of(40, broadening));
+    let (sharp, broad) = (off(0.0), off(2.0));
+    assert!(broad < 0.02 && sharp > 5.0 * broad, "{sharp} {broad}");
 }
 
 /// The matter is as dense as in the ordered crystal.

@@ -330,6 +330,17 @@ impl Job {
         self.report(&self.done())
     }
 
+    /// From the next step of its fit on, keeps the parameters for [`Self::watched`].
+    pub fn watch(&self) {
+        self.control.watch();
+    }
+
+    /// The latest step of its fit and the parameters there, see [`Control::watched`].
+    #[must_use]
+    pub fn watched(&self) -> Option<(Step, Arc<Params>)> {
+        self.control.watched()
+    }
+
     pub(crate) fn method(&self) -> Method {
         match &self.task {
             Task::Refine(method) => *method,

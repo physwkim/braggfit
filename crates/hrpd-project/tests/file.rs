@@ -8,16 +8,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hrpd_engine::{
-    Amount, AngleCurve, Anomalous, BackgroundSpec, BeamAbsorption, Body, CellAxis, Cloud,
-    DirectedPart, EnergyAbsorption, EnergyDispersive, ExtinctionModel, ExtraSize, Flipping,
-    Formula, FourierMoment, Harmonic, HklFactor, HklRule, HklShift, Image, IncidentSpectrum,
-    IntensityFormat, IntensityList, Internal, Interpolation, Line, Link, ListFile, Listed, Listing,
-    LorentzLaw, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor, Member, Modulated,
-    ModulatedAtom, ModulatedMoment, Moments, Multipole, OrbitalCoefficient, OrbitalRadial,
-    Orbitals, Period, Phase, PoleDensity, PoleShare, Poles, PulseShape, Quantity, RadialTerm,
-    Radiation, Restraint, SOrbital, Sampling, Shell, SizeShape, SlaterDensity, SlaterMultipole,
-    Solid, SpecimenShape, SpectrumCurve, State, StrainComponent, StrainLaw, TermSpec, TextureAxis,
-    TimeOfFlight, Tls, Weighting,
+    Amount, AngleCurve, Anomalous, BackgroundSpec, BeamAbsorption, Body, CellAxis, Cloud, Crenel,
+    DirectedPart, DisplacementWave, EnergyAbsorption, EnergyDispersive, ExtinctionModel, ExtraSize,
+    Flipping, Formula, FourierMoment, Harmonic, HklFactor, HklRule, HklShift, Image,
+    IncidentSpectrum, IntensityFormat, IntensityList, Internal, Interpolation, Line, Link,
+    ListFile, Listed, Listing, LorentzLaw, Magnetic, MagneticAtom, MagneticCurve,
+    MagneticFormFactor, Member, Modulated, ModulatedAtom, ModulatedMoment, Moments, Multipole,
+    OrbitalCoefficient, OrbitalRadial, Orbitals, Period, Phase, PoleDensity, PoleShare, Poles,
+    PulseShape, Quantity, RadialTerm, Radiation, Restraint, SOrbital, Sampling, Shell, SizeShape,
+    SlaterDensity, SlaterMultipole, Solid, SpecimenShape, SpectrumCurve, State, StrainComponent,
+    StrainLaw, TermSpec, TextureAxis, TimeOfFlight, Tls, Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -81,7 +81,10 @@ fn everything() -> Project {
         TermSpec::IntensityCurve {
             curve: AngleCurve::Points(vec![[1.0, 1.1], [20.0, 0.9]]),
         },
-        TermSpec::PhaseShift { phase: 0 },
+        TermSpec::PhaseShift {
+            phase: 0,
+            cos_2theta: true,
+        },
         TermSpec::Pitschke {
             c: 0.1 + 0.2,
             tau: 0.02,
@@ -90,6 +93,7 @@ fn everything() -> Project {
         TermSpec::LineWavelength { line: 1 },
         TermSpec::SmallestSpacing { phase: 0, d: 0.9 },
         TermSpec::LineWidths { line: 1 },
+        TermSpec::PhaseLineWidths { phase: 0, line: 1 },
         TermSpec::LineRatio { line: 1 },
         TermSpec::Offset { radius_mm: 500.0 },
         TermSpec::March {
@@ -130,6 +134,7 @@ fn everything() -> Project {
             phase: 0,
             stacking: CellAxis::C,
             layers: 15,
+            broadening: 2.0,
         },
         TermSpec::Harmonics {
             phase: 0,
@@ -194,6 +199,7 @@ fn everything() -> Project {
     let mut second = setup(40);
     second.phases[0].own_widths = true;
     second.weighting = Some(Weighting::Likelihood);
+    second.radiation = Radiation::Electron;
     let slit = TermSpec::VariableSlit.build(&second.phases).unwrap();
     second.terms.push(slit);
     second.phases[0].lengths = [
@@ -395,7 +401,7 @@ fn everything() -> Project {
                 }],
                 overlap: Some(hrpd_engine::Overlap {
                     within: 0.3,
-                    spread: 1.4,
+                    tie: hrpd_engine::Tie::Weight(1.4),
                 }),
             },
         },
@@ -509,6 +515,16 @@ fn everything() -> Project {
         },
         Command::LoadIntensityList {
             pattern: "two".into(),
+            path: "tests/data/white.int".into(),
+            list: ListFile {
+                phase: Some("g".into()),
+                transmission: true,
+                ..ListFile::new(IntensityFormat::White)
+            },
+            wavelength: None,
+        },
+        Command::LoadIntensityList {
+            pattern: "two".into(),
             path: "tests/data/ratios.txt".into(),
             list: ListFile {
                 phase: Some("g".into()),
@@ -548,6 +564,7 @@ fn everything() -> Project {
                 flipping: None,
                 min_over_sigma: Some(-1.0e3),
                 partial: None,
+                transmission: false,
             },
             wavelength: Some(0.71),
         },
@@ -590,6 +607,16 @@ fn modulated() -> Modulated {
             site: "O1".into(),
             occupancy: vec![[0.1 + 0.2, 0.0]],
             position: vec![harmonic([0.01, 0.0, 0.0], [0.02, 0.0, 0.01 / 3.0])],
+            displacement: vec![DisplacementWave {
+                cosine: vec![0.001 / 3.0],
+                sine: vec![0.002],
+            }],
+            crenel: Some(Crenel {
+                centre: 0.1 + 0.2,
+                width: 0.7,
+                position: vec![[0.0, 0.01 / 3.0, 0.0]],
+                displacement: vec![vec![0.001]],
+            }),
             moment: Some(ModulatedMoment {
                 form_factor: MagneticFormFactor {
                     ion: Some("Mn3+".into()),
@@ -1086,6 +1113,11 @@ versions! {
     version_40 40
     version_41 41
     version_42 42
+    version_43 43
+    version_44 44
+    version_45 45
+    version_46 46
+    version_47 47
 }
 
 #[test]

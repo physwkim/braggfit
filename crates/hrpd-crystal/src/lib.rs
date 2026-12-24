@@ -1,0 +1,55 @@
+//! Work on a single crystal's data and symmetry that needs no project: a request in, an answer out,
+//! the same from the command line, an AI client and the window.
+
+use hrpd_io::PatternError;
+
+mod affine;
+mod calculate;
+mod factors;
+mod geometry;
+pub mod input;
+mod lattice;
+mod matter;
+mod reduce;
+mod settings;
+mod subgroups;
+mod symmetry;
+mod twins;
+
+pub use calculate::{Calculate, Calculated, Named, Radiation, Unit, calculate};
+pub use factors::{Factor, Factors};
+pub use geometry::{Angle, Angles, Nearest, Plane, Planes, Points, Position, Transformed};
+pub use lattice::{Hkl, Matrix, Rotation, Vector};
+pub use matter::{Absorption, Matter, Properties};
+pub use reduce::{
+    Absent, Class, Condition, Disagreeing, Forbidding, Friedel, MeanIntensity, Place, Reduce,
+    Reduced, Shell, reduce,
+};
+pub use symmetry::{
+    AskSymmetry, Cosets, Domain, DomainKind, Keeps, Operator, Site, Split, Subgroup, SymmetryOf,
+    Wyckoff,
+};
+pub use twins::{FindTwins, Kind, TwinLaw, TwinLaws, find_twins};
+
+#[derive(Debug, thiserror::Error)]
+pub enum CrystalError {
+    #[error(transparent)]
+    File(#[from] PatternError),
+    #[error("{0}")]
+    Refused(String),
+}
+
+fn refuse<T>(reason: impl Into<String>) -> Result<T, CrystalError> {
+    Err(CrystalError::Refused(reason.into()))
+}
+
+/// Leaves the first `most` of the list there and says how many follow.
+fn shorten(shown: &mut serde_json::Value, path: &str, most: usize) {
+    if let Some(serde_json::Value::Array(own)) = shown.pointer_mut(path)
+        && own.len() > most
+    {
+        let left = own.len() - most;
+        own.truncate(most);
+        own.push(format!("and {left} more").into());
+    }
+}

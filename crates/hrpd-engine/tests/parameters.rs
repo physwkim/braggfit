@@ -509,3 +509,46 @@ fn a_refined_tensor_is_written_back_and_reported_if_not_positive_definite() {
         "{warned}"
     );
 }
+
+#[test]
+fn a_watched_fit_shows_the_parameters_of_every_step_it_accepts() {
+    let (setup, truth) = exact();
+    let mut params = start(
+        &truth,
+        &[
+            ("g/scale", 0.02, FREE),
+            ("g/Pb1/uiso", 0.04, FREE),
+            ("pattern/background/0", 60.0, tied("5000 * {g/scale} - 40")),
+        ],
+    );
+    let control = Control::default();
+    control.watch();
+    for steps in 0..5 {
+        let mut setup = setup.clone();
+        setup.max_iterations = steps;
+        let outcome = rietveld(&setup, &params, &control).unwrap();
+        let (step, there) = control.watched().unwrap();
+        assert_eq!(Some(step), control.step());
+        assert_eq!(step.iteration, outcome.iterations);
+        assert_eq!(there.len(), params.len());
+        for value in &outcome.values {
+            assert_eq!(there[&value.name].value, value.value, "{}", value.name);
+        }
+        let factors = calculate(&setup, &there).unwrap().calculated;
+        let y = &setup.data.intensity;
+        let misfit = y.iter().zip(&factors);
+        let chi2: f64 = misfit.map(|(y, c)| (y - c).powi(2) / y.max(1.0)).sum();
+        let chi2 = chi2 / (y.len() - 2) as f64;
+        assert!(
+            (step.chi2 - chi2).abs() < 1e-9 * chi2,
+            "{} {chi2}",
+            step.chi2
+        );
+    }
+
+    let unwatched = Control::default();
+    params.get_mut("g/scale").unwrap().value = 0.015;
+    params.get_mut("pattern/background/0").unwrap().value = 35.0;
+    rietveld(&setup, &params, &unwatched).unwrap();
+    assert!(unwatched.step().is_some() && unwatched.watched().is_none());
+}

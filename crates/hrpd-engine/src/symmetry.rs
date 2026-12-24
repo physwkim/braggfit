@@ -1,6 +1,7 @@
 //! Space groups given as a list of operations instead of a symbol.
 
 use phasesmith_crystallography::{CrystalSystem, Rational, SpaceGroup, SymmetryOperation};
+use phasesmith_io::SpaceGroupInfo;
 
 use crate::{EngineError, Lattice, Phase, displacement, unsupported, upstream};
 
@@ -144,6 +145,22 @@ pub fn identity_first(group: &SpaceGroup) -> Vec<SymmetryOperation> {
     operations
 }
 
+/// The Hermann-Mauguin symbol of a setting. For a monoclinic group the tables that we have give
+/// the one of the first cell choice, such as P 21/c where this one is P 21/n.
+#[must_use]
+pub fn setting_symbol(own: &SpaceGroupInfo) -> String {
+    let glide = match own.setting.as_str() {
+        "b1" | "-b3" => 'c',
+        "b2" | "-b2" => 'n',
+        "b3" | "-b1" => 'a',
+        _ => return own.hm_symbol.clone(),
+    };
+    let lattice = own.hall_symbol.trim_start_matches('-').chars().next();
+    let rest = own.hm_symbol.chars().skip(1);
+    let rest = rest.map(|c| if c == 'c' { glide } else { c });
+    lattice.into_iter().chain(rest).collect()
+}
+
 /// The translations of the lattice other than those by whole cells.
 #[must_use]
 pub fn centring_vectors(group: &SpaceGroup) -> Vec<[f64; 3]> {
@@ -270,7 +287,7 @@ impl Phase {
 pub(crate) mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use phasesmith_io::{SpaceGroupInfo, space_group_settings_for_cell};
+    use phasesmith_io::space_group_settings_for_cell;
     use phasesmith_workflows::SiteCoordinateModel;
 
     use super::*;

@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 hrpd-io.workspace = true
+hrpd-crystal.workspace = true
 hrpd-engine.workspace = true
 hrpd-mcp = { path = "../hrpd-mcp" }
 hrpd-pcr = { path = "../hrpd-pcr" }

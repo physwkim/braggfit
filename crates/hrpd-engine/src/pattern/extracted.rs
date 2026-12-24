@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::shelled::Sums;
 use super::{Atoms, Column, Intensities, Model, PhaseModel, listed, spacing, value};
 use crate::bragg::{Misfit, Observed, PhaseFit, Reflection};
-use crate::extraction::{Held, Overlap, Part, equivalents, is_same};
+use crate::extraction::{Held, Overlap, Part, Tie, equivalents, is_same};
 use crate::fit::Fit;
 use crate::model::{Params, Setup};
 use crate::{EngineError, unsupported};
@@ -136,7 +136,8 @@ pub(crate) struct Division {
 pub(crate) struct Pair {
     /// With [`Extracted::factor`].
     pub members: [(usize, f64); 2],
-    pub spread: f64,
+    /// [`Tie::Weight`] times the square of how near they are.
+    pub tie: Tie,
 }
 
 /// The intensities of one pattern among the unknowns of a fit.
@@ -538,7 +539,7 @@ impl Model<'_> {
                     phase.name
                 ));
             }
-            let Some(Overlap { within, spread }) = asked.overlap else {
+            let Some(Overlap { within, tie }) = asked.overlap else {
                 continue;
             };
             let mut open: Vec<_> = (placed.iter())
@@ -547,10 +548,14 @@ impl Model<'_> {
             open.sort_by(|a, b| a.2.position.total_cmp(&b.2.position));
             for two in open.windows(2) {
                 let [(i, _, a), (j, _, b)] = [two[0], two[1]];
-                if b.position - a.position < within * 0.5 * (a.width + b.width) {
+                let apart = (b.position - a.position) / (within * 0.5 * (a.width + b.width));
+                if apart < 1.0 {
                     division.pairs.push(Pair {
                         members: [(*i, a.factor), (*j, b.factor)],
-                        spread,
+                        tie: match tie {
+                            Tie::Spread(_) => tie,
+                            Tie::Weight(weight) => Tie::Weight(weight * (1.0 - apart).powi(2)),
+                        },
                     });
                 }
             }

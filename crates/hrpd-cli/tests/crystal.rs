@@ -1,0 +1,132 @@
+//! What the command line does with a crystal and no project.
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn hrpd(folder: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_hrpd"))
+        .args(args)
+        .current_dir(folder)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn intensities_of_a_crystal_are_merged() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("crystal-cli");
+    std::fs::create_dir_all(&folder).unwrap();
+    // By hand: weights 1 and 1/4 give 102 with an esd of 4.
+    let list = "x 0.001 0.002 0.003 100.0 1.0\ny-0.001-0.002 0.003 110.0 2.0\n\
+                z 0.001 0.000 0.000  50.0 5.0\n";
+    std::fs::write(folder.join("a.dat"), list).unwrap();
+    let args = [
+        "reduce",
+        "a.dat",
+        "--format",
+        "(1x,3f6.3,2f6.1)",
+        "--group",
+        "mmm",
+        "--cell",
+        "5 6 7 90 90 90",
+        "--transform",
+        "1000 0 0; 0 1000 0; 0 0 1000",
+        "--out",
+        "merged.txt",
+    ];
+    let done = hrpd(&folder, &args);
+    let said = String::from_utf8(done.stdout).unwrap();
+    let error = String::from_utf8(done.stderr).unwrap();
+    assert!(done.status.success(), "{error}");
+    assert!(said.contains("merged by P m m m\n"), "{said}");
+    assert!(said.contains("3 observations, 3 used, 2 unique"), "{said}");
+    let merged = std::fs::read_to_string(folder.join("merged.txt")).unwrap();
+    let line = (merged.lines())
+        .find(|line| line.split_whitespace().next() == Some("1") && line.contains(" 3 "));
+    let last: Vec<f64> = (line.unwrap().split_whitespace())
+        .map(|word| word.parse().unwrap())
+        .collect();
+    assert_eq!(last[..3], [1.0, 2.0, 3.0], "{merged}");
+    assert!((last[3] - 102.0).abs() < 1.0e-3 && (last[4] - 4.0).abs() < 1.0e-3);
+
+    let alone = hrpd(&folder, &["reduce", "merged.txt", "--format", "columns"]);
+    assert!(!alone.status.success());
+    let error = String::from_utf8(alone.stderr).unwrap();
+    assert!(error.contains("cell") && error.contains("group"), "{error}");
+}
+
+#[test]
+fn a_twin_law_is_printed_as_reduce_takes_it() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let cell = ["--cell", "5 5 5 90 90 90", "--group"];
+    let run = |more: &[&str]| hrpd(folder, &[&["twins"][..], &cell, more].concat());
+    let done = run(&["F m -3 m", "--index", "3"]);
+    let said = String::from_utf8(done.stdout).unwrap();
+    assert!(said.contains("180.00° about [1 1 1], reticular"), "{said}");
+    let line = said
+        .lines()
+        .find_map(|line| line.split_once("to the twin: "));
+    let law = hrpd_crystal::input::matrix(line.unwrap().1).unwrap();
+    assert!((law[0][0] + 1.0 / 3.0).abs() < 1.0e-12);
+
+    let refused = run(&["P 21/x"]);
+    assert!(!refused.status.success());
+}
+
+#[test]
+fn small_calculations_are_printed() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let cubic = ["--cell", "5 5 5 90 90 90"];
+    let run = |asked: &[&str], cell: &[&str], more: &[&str]| {
+        let done = hrpd(folder, &[&["calculator"], asked, cell, more].concat());
+        let words = String::from_utf8_lossy(&done.stderr).into_owned();
+        assert!(done.status.success(), "{words}");
+        String::from_utf8(done.stdout).unwrap()
+    };
+    let group = ["--group", "F m -3 m", "-1 1 1", "1 0 0"];
+    let said = run(&["planes"], &cubic, &group);
+    assert!(
+        said.contains("2.88675") && said.contains("absent"),
+        "{said}"
+    );
+    let said = run(&["convert", "60"], &[], &["--wavelength", "1.5"]);
+    assert!(said.contains("d       1.500000 Å"), "{said}");
+    let said = run(&["angles"], &cubic, &["(1 1 1)", "[0 0 1]"]);
+    assert!(said.contains("54.7356°"), "{said}");
+    let axes = ["--axes", "-1 0 0; 0 2 0; 0 0 1", "--hkl", "1 1 1"];
+    let said = run(&["transform"], &cubic, &axes);
+    assert!(said.contains("1 1 1  →  -1 2 1") && said.contains("left-handed"));
+    let said = run(&["points"], &cubic, &["0 0 0", "-1/2 0 0"]);
+    assert!(said.contains("2.50000 Å"), "{said}");
+    let more = ["--units", "4", "--wavelength", "1.5406"];
+    let said = run(
+        &["matter", "CeO2"],
+        &["--cell", "5.4113 5.4113 5.4113 90 90 90"],
+        &more,
+    );
+    assert!(said.contains("density  7.21"), "{said}");
+
+    let cif = "data_a\n_cell_length_a 5\n_cell_length_b 5\n_cell_length_c 5\n_cell_angle_alpha 90\n\
+               _cell_angle_beta 90\n_cell_angle_gamma 90\n_space_group_name_Hall 'P 1'\nloop_\n\
+               _atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n\
+               _atom_site_fract_z\nSi Si 0 0 0\n";
+    std::fs::write(folder.join("calc.cif"), cif).unwrap();
+    let said = run(
+        &["factors", "calc.cif"],
+        &["--radiation", "neutron"],
+        &["-1 0 0"],
+    );
+    assert!(said.contains("4.1507") && said.contains("in fm"), "{said}");
+    let refused = hrpd(folder, &["calculator", "factors", "calc.cif"]);
+    assert!(!refused.status.success());
+
+    let more = ["--point", "0.02 1/4 0.99", "--subgroups", "2"];
+    let said = run(&["symmetry", "62"], &[], &more);
+    for wanted in ["P n m a  (No. 62", "4c", "x,1/4,z", "P 21 21 21"] {
+        assert!(said.contains(wanted), "{wanted} in {said}");
+    }
+    let chosen = ["--subgroups", "2", "--subgroup", "1"];
+    let said = run(&["symmetry", "P 1 21/m 1"], &[], &chosen);
+    assert!(said.contains("Left cosets"), "{said}");
+    let refused = hrpd(folder, &["calculator", "symmetry", "62", "--subgroup", "1"]);
+    assert!(!refused.status.success());
+}
