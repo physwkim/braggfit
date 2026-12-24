@@ -6,7 +6,7 @@ mod integrated;
 mod polarized;
 mod shelled;
 
-pub use density::{Density, MapKind, Peak, Synthesis};
+pub use density::{Density, MapKind, Mark, Peak, Plane, Section, Synthesis};
 pub use extracted::{Amplitudes, Extracted, amplitudes, esd_of_sum};
 pub(crate) use extracted::{Areas, Pair};
 

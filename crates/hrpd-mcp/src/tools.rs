@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use hrpd_engine::{
-    Amount, Anomalous, FormFactor, Formula, Line, Listed, Listing, MapKind, Params, PeakShape,
-    Radiation, Sampling, ScatteringLength, Soft, State, Synthesis, TermSpec, Valences, Weighting,
+    Amount, Anomalous, Coordination, FormFactor, Formula, Line, Listed, Listing, MapKind, Params,
+    PeakShape, Radiation, Sampling, ScatteringLength, Soft, State, Synthesis, TermSpec, Valences,
+    Weighting,
 };
 use hrpd_project::beside::Target;
 use hrpd_project::control::{self, Beside, Options, Place};
@@ -30,11 +31,13 @@ use serde_json::{Value, json};
 
 use crate::cells::{self, AddCell, CompareCells, Index};
 use crate::correlation::{self, Correlations};
-use crate::density;
+use crate::density::{self, AskedSection};
+use crate::landscape;
 use crate::magnetic;
 use crate::modulated;
 use crate::peaks::{self, EditPeaks, FindPeaks};
-use crate::plot::{Format, Plot, picture};
+use crate::plot::{Format, Plot, contours, picture};
+use crate::polyhedra;
 use crate::reflections;
 use crate::restraints;
 use crate::search::{self, Search};
@@ -53,7 +56,9 @@ use crate::{Created, Opened, Server, Source, create, read_pcr};
 struct NewProject {
     /// Files of 2theta, intensity and optional sigma, or of an area detector (NXazint1d, HDF5).
     /// Several are refined together; a series of measurements that are fitted one by one is for
-    /// run_sequence.
+    /// run_sequence. Without any there is only the model: export of `simulated` with steps writes
+    /// data of it, and nothing can be refined or saved as a project.
+    #[serde(default)]
     patterns: Vec<PathBuf>,
     /// The frame of the NXazint1d files with more than one, from 1; run_sequence does the others.
     frame: Option<usize>,
@@ -681,6 +686,10 @@ enum MapName {
     Calculated,
     /// 2Fo − Fc
     Double,
+    /// Fo²: the vectors between the atoms, also from the intensities of a Le Bail fit
+    Patterson,
+    /// Fc²
+    PattersonCalculated,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
@@ -706,6 +715,8 @@ impl AskedMap {
                 Some(MapName::Observed) => MapKind::Observed,
                 Some(MapName::Calculated) => MapKind::Calculated,
                 Some(MapName::Double) => MapKind::Double,
+                Some(MapName::Patterson) => MapKind::Patterson,
+                Some(MapName::PattersonCalculated) => MapKind::PattersonCalculated,
             },
             d_min: self.d_min,
             step: self.step,
@@ -724,6 +735,8 @@ struct AskedDensity {
     /// Not needed when there is only one.
     phase: Option<String>,
     map: Option<AskedMap>,
+    /// A plane through the map, whose contour lines are added to the answer as a picture.
+    section: Option<AskedSection>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -755,6 +768,22 @@ struct Geometry {
     sigma_distances: Option<f64>,
     /// Degrees, the same for the angles.
     sigma_angles: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedPolyhedra {
+    /// The current snapshot if left out.
+    revision: Option<u64>,
+    /// Not needed when there is only one.
+    phase: Option<String>,
+    /// Label or element of the atoms in the middle; every atom if left out.
+    centre: Option<String>,
+    /// Labels or elements of the corners; every neighbour if left out.
+    #[serde(default)]
+    corners: Vec<String>,
+    /// The longest distance to a corner in Å, at most 5; 2.5 if left out.
+    reach: Option<f64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1064,8 +1093,12 @@ struct Export {
     plot: Option<Plot>,
     /// For density; a difference map if left out.
     map: Option<AskedMap>,
+    /// For density: a plane through the map in place of the whole.
+    section: Option<AskedSection>,
     /// For series: the number of the job that run_sequence gave.
     job: Option<u64>,
+    /// For valence_map, which needs it: as for the tool of that name.
+    valence_map: Option<landscape::Asked>,
     /// For simulated; with the seed 1 and the points of the data if left out.
     simulation: Option<AskedSimulation>,
 }
@@ -1132,8 +1165,12 @@ enum Kind {
     /// strain; the path ends in .cif for a CIF, else it is a table.
     Reflections,
     /// The Fourier map that `map` describes, over one cell; the path ends in .ccp4, .map or .mrc,
-    /// or in .txt for its peaks.
+    /// or in .txt for its peaks. With `section` it is a plane of the map: .png or .svg for its
+    /// contour lines, .txt for its values.
     Density,
+    /// The map that `valence_map` describes, over one cell; the path ends in .ccp4, .map or .mrc, or
+    /// in .txt for its minima and ways.
+    ValenceMap,
     /// The results of a sequence that has ended, in a table (CSV) with a line for each file, and
     /// with the summary in NAME-sequence.h5 beside it.
     Series,
@@ -1157,6 +1194,11 @@ type Answer = Result<CallToolResult, String>;
 fn answer(value: &impl Serialize) -> Answer {
     let text = serde_json::to_string(value).map_err(|error| error.to_string())?;
     Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+}
+
+fn image(png: &[u8]) -> ContentBlock {
+    let text = base64::engine::general_purpose::STANDARD.encode(png);
+    ContentBlock::image(text, "image/png")
 }
 
 /// With what the names and values of its parameters are.
@@ -1406,6 +1448,13 @@ impl Server {
         Ok(done.unwrap_or_else(|reason| CallToolResult::error(vec![ContentBlock::text(reason)])))
     }
 
+    fn with_table(&self, asked: landscape::Asked) -> landscape::Asked {
+        landscape::Asked {
+            table: asked.table.map(|table| self.folders.input(&table)),
+            ..asked
+        }
+    }
+
     fn change(&self, base: u64, command: Command) -> Answer {
         let project = self.project()?;
         let snapshot = project.change(caller(base), vec![command]).map_err(words)?;
@@ -1514,10 +1563,9 @@ impl Server {
 
     fn picture(&self, asked: &Plot) -> Answer {
         let picture = picture(&self.project()?, asked, Format::Png)?;
-        let png = base64::engine::general_purpose::STANDARD.encode(picture.file);
         Ok(CallToolResult::success(vec![
             ContentBlock::text(picture.words),
-            ContentBlock::image(png, "image/png"),
+            image(&picture.file),
         ]))
     }
 
@@ -1545,6 +1593,14 @@ impl Server {
         if asked.map.is_some() && asked.kind != Kind::Density {
             return Err("`map` is for the kind density".into());
         }
+        if asked.section.is_some() && asked.kind != Kind::Density {
+            return Err("`section` is for the kind density".into());
+        }
+        if asked.valence_map.is_some() != (asked.kind == Kind::ValenceMap) {
+            return Err(
+                "the kind valence_map needs `valence_map`, and no other kind takes it".into(),
+            );
+        }
         if asked.simulation.is_some() && asked.kind != Kind::Simulated {
             return Err("`simulation` is for the kind simulated".into());
         }
@@ -1567,11 +1623,33 @@ impl Server {
             let map = asked.map.unwrap_or_default().synthesis();
             let (pattern, phase) = (asked.pattern.as_deref(), asked.phase.as_deref());
             let found = density::density(&project, asked.revision, pattern, phase, map)?;
+            let cut = asked
+                .section
+                .map(|asked| found.section(asked))
+                .transpose()?;
+            let (file, about) = match cut {
+                None => (found.file(&asked.path)?, found.summary()),
+                Some(cut) => {
+                    let about = [cut.plane(), cut.summary()].join("; ");
+                    (cut.file(&asked.path)?, about)
+                }
+            };
+            let (path, ()) = self.folders.write(&asked.path, |path| {
+                std::fs::write(path, &file).map_err(|e| format!("{}: {e}", path.display()))
+            })?;
+            let about = [found.title(), about].join("; ");
+            return answer(&json!({ "path": path, "shows": about, "revision": found.revision }));
+        }
+        if let Some(own) = &asked.valence_map {
+            if asked.pattern.is_some() || asked.phase.is_some() || asked.revision.is_some() {
+                return Err("say of what the map is in `valence_map`".into());
+            }
+            let found = landscape::landscape(&project, &self.with_table(own.clone()))?;
             let file = found.file(&asked.path)?;
             let (path, ()) = self.folders.write(&asked.path, |path| {
                 std::fs::write(path, &file).map_err(|e| format!("{}: {e}", path.display()))
             })?;
-            let about = [found.title(), found.summary()].join("; ");
+            let about = [vec![found.title()], found.summary()].concat().join("; ");
             return answer(&json!({ "path": path, "shows": about, "revision": found.revision }));
         }
         if asked.kind == Kind::Plot {
@@ -1590,7 +1668,7 @@ impl Server {
         let snapshot = shown(&project, asked.revision)?;
         let pattern = asked.pattern.as_deref();
         let text = match asked.kind {
-            Kind::Plot | Kind::Project | Kind::Density | Kind::Series => {
+            Kind::Plot | Kind::Project | Kind::Density | Kind::ValenceMap | Kind::Series => {
                 unreachable!("handled above")
             }
             Kind::Cif => structure(&snapshot, pattern, asked.phase.as_deref())?,
@@ -1622,7 +1700,7 @@ impl Server {
 #[tool_router]
 impl Server {
     #[tool(
-        description = "Open a saved project (.h5 or .json) or an input file of hrpd (.toml), in the place of what is open; refused while that has unsaved changes. The stages it returns are the changes for set_parameters before each refinement of a staged fit; the `search` it returns are the arguments of the tool search that the input gives, base_revision aside."
+        description = "Open a saved project (.h5 or .json) or an input file of hrpd (.toml), in the place of what is open; refused while that has unsaved changes. An input without [data] gives a model to simulate data of or to search with a list of intensities. The stages it returns are the changes for set_parameters before each refinement of a staged fit; the `search` it returns are the arguments of the tool search that the input gives, base_revision aside."
     )]
     async fn open_project(
         &self,
@@ -2529,7 +2607,7 @@ impl Server {
     }
 
     #[tool(
-        description = "The peaks and holes of a Fourier map of a phase, with the phases of its model: a difference map shows what the model lacks, by a peak away from every atom, or has too much of. The amplitudes come from Rietveld's partition of the data, which leans on the model where reflections overlap, so that a peak is a hint to test by a refinement. Magnetic scattering has no map. export writes the map itself.",
+        description = "The peaks and holes of a Fourier map of a phase, with the phases of its model: a difference map shows what the model lacks, by a peak away from every atom, or has too much of. The amplitudes come from Rietveld's partition of the data, which leans on the model where reflections overlap, so that a peak is a hint to test by a refinement. A patterson map needs no phases: its peaks are vectors between atoms, with their length and the pair of atoms whose vector is nearest. Magnetic scattering has no map. `section` adds a picture of a plane through the map. export writes the map itself.",
         annotations(read_only_hint = true)
     )]
     async fn density(
@@ -2541,7 +2619,14 @@ impl Server {
             let map = asked.map.unwrap_or_default().synthesis();
             let (pattern, phase) = (asked.pattern.as_deref(), asked.phase.as_deref());
             let found = density::density(&project, asked.revision, pattern, phase, map)?;
-            answer(&found.shown())
+            let mut told = answer(&found.shown())?;
+            if let Some(asked) = asked.section {
+                let cut = found.section(asked)?;
+                let words = [cut.plane(), cut.summary()].join("; ");
+                told.content.push(ContentBlock::text(words));
+                told.content.push(image(&contours(&cut, Format::Png)?));
+            }
+            Ok(told)
         })
         .await
     }
@@ -2624,6 +2709,41 @@ impl Server {
                 "restraints": made.iter().map(restraints::text).collect::<Vec<_>>(),
                 "average_positions_of": modulated::phases(&snapshot),
             }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "What an ion meets at every place of the cell of a phase, by bond valences: |sum − charge| in valence units, or with `wells` its energy in eV (bonds as Morse potentials and a screened repulsion of like charges). Gives the minima with the nearest atom, the values at the ion's own atoms, the share of the cell near the minimum, and how far above the minimum the ion can first go without end along a, b and c and in one, two and three directions. These heights are for a rigid crystal: compare them between structures, they are not measured activation energies. Never take r0, distances of lowest energy or radii from memory: ask the person for them and where they are from. export writes the map.",
+        annotations(read_only_hint = true)
+    )]
+    async fn valence_map(
+        &self,
+        Parameters(asked): Parameters<landscape::Asked>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let asked = server.with_table(asked);
+            answer(&landscape::landscape(&server.project()?, &asked)?.shown())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Coordination polyhedra of the atoms of a phase: corners, mean distance, distortion as the mean of ((d − mean)/mean)², distance of the atom from the middle of its corners, and volume of the convex hull; for a tetrahedron or an octahedron also the quadratic elongation, 1 when regular, and the variance of the angles in degrees². `contacts` has the spread of the distances between each pair of elements. Look at the distances first and choose `reach` in the gap after the first shell.",
+        annotations(read_only_hint = true)
+    )]
+    async fn polyhedra(
+        &self,
+        Parameters(asked): Parameters<AskedPolyhedra>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let wanted = Coordination {
+                centre: asked.centre,
+                corners: asked.corners,
+                reach: asked.reach.unwrap_or(REACH),
+            };
+            let (project, phase) = (server.project()?, asked.phase.as_deref());
+            answer(&polyhedra::polyhedra(&project, asked.revision, phase, wanted)?.shown())
         })
         .await
     }

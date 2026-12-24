@@ -290,10 +290,12 @@ AI가 정련을 직접 진행하거나 사람의 정련을 돕게 한다. `rmcp`
 | `refine`, `job_status`, `cancel` | 정련 시작(작업 번호를 바로 돌려줌), 진행 확인, 중단 |
 | `get_result` | R 값, 변수와 오차, 큰 상관, 수렴 여부, 잔차가 큰 구간 |
 | `correlations` | 정련 변수 사이의 상관: 큰 쌍, 원하면 행렬 전체 |
-| `density` | Fourier·차이 지도의 봉우리 목록; 지도 파일은 `export` |
+| `density` | Fourier·차이·Patterson 지도의 봉우리 목록과 h k l 단면의 등고선 그림; 지도와 단면 파일은 `export` |
 | `reflections` | 반사 목록: 위치, 폭, 관측·계산 F², 겉보기 크기와 변형 |
 | `geometry` | 거리와 각도, 오차. 그대로 구속 조건으로 쓸 수 있음 |
+| `polyhedra` | 배위 다면체의 부피, 평균 거리, 왜곡, 원소 쌍별 거리 분포 |
 | `bond_valences` | 원자별 결합 원자가 합과 전체 불안정 지수. 매개변수 표는 사용자가 줌 |
+| `valence_map` | 이온 하나의 결합 원자가 불일치 또는 에너지 지도, 극소점, 축·차원별 투과 높이. 매개변수는 사용자가 줌 |
 | `plot` | 지정한 각도 범위의 그림(PNG) |
 | `list_snapshots`, `compare`, `revert` | 기록 조회, 비교, 고른 상태로 되돌리기 |
 | `undo`, `redo` | 한 번의 호출이 한 변경 전체를 되돌리기와 다시 하기 |

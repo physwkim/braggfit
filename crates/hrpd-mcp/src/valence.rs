@@ -3,13 +3,14 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
+use std::str::FromStr;
 
 pub use hrpd_engine::Bond;
-use hrpd_engine::{BondValences, Pair, Phase, Species, Valences, read_pairs};
+use hrpd_engine::{BondValences, Pair, Species, Valences, read_pairs};
 use hrpd_project::{Command, Project, Reply};
 use serde_json::{Value, json};
 
-use crate::view::{one, words};
+use crate::view::{phase_of, words};
 
 /// A bond of a smaller valence is counted and not listed.
 pub const LISTED: f64 = 0.02;
@@ -19,11 +20,15 @@ pub const PAIRS: &str = "La3+ O2- 2.172 0.37; Al3+ O2- 1.651";
 
 /// Reads `La=3, B1=-1`: an element or the label of an atom, and its charge.
 pub fn charges(text: &str) -> Result<BTreeMap<String, i32>, String> {
+    named(text, "La=3")
+}
+
+pub(crate) fn named<T: FromStr>(text: &str, example: &str) -> Result<BTreeMap<String, T>, String> {
     let one = |part: &str| {
-        let form = || format!("“{part}” is not of the form La=3");
-        let (name, charge) = part.split_once('=').ok_or_else(form)?;
-        let charge = charge.trim().parse().map_err(|_| form())?;
-        Ok((name.trim().to_owned(), charge))
+        let form = || format!("“{part}” is not of the form {example}");
+        let (name, value) = part.split_once('=').ok_or_else(form)?;
+        let value = value.trim().parse().map_err(|_| form())?;
+        Ok((name.trim().to_owned(), value))
     };
     let parts = text.split([',', ';']).map(str::trim);
     parts.filter(|part| !part.is_empty()).map(one).collect()
@@ -59,16 +64,9 @@ pub fn valences(
     asked: Valences,
 ) -> Result<Summed, String> {
     let snapshot = crate::view::shown(project, revision)?;
-    let mut phases: Vec<Phase> = Vec::new();
-    for own in (snapshot.experiment.patterns.iter()).flat_map(|member| &member.setup.phases) {
-        if !phases.iter().any(|known| known.name == own.name) {
-            phases.push(own.clone());
-        }
-    }
-    let phase = one(phases, phase, "phase", |own: &Phase| &own.name)?;
     let request = Command::Valences {
         revision: Some(snapshot.revision),
-        phase: phase.name,
+        phase: phase_of(&snapshot, phase)?.name,
         asked: Box::new(asked),
     };
     let Reply::Valences { snapshot, found } = project.execute(request).map_err(words)? else {

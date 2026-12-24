@@ -396,6 +396,17 @@ pub fn example_restraints() -> Vec<&'static str> {
     ]
 }
 
+/// The phase of that name in any of the patterns; without a name the only one.
+pub fn phase_of(snapshot: &Snapshot, name: Option<&str>) -> Result<Phase, String> {
+    let mut phases: Vec<Phase> = Vec::new();
+    for own in (snapshot.experiment.patterns.iter()).flat_map(|member| &member.setup.phases) {
+        if !phases.iter().any(|known| known.name == own.name) {
+            phases.push(own.clone());
+        }
+    }
+    one(phases, name, "phase", |own: &Phase| &own.name)
+}
+
 /// The reach (Å) of [`geometry`] when nobody says another.
 pub const REACH: f64 = 2.5;
 

@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Density, EngineError, Line, MapKind, Params, Peak, Phase, Radiation, Sampling, Setup,
-    Synthesis, calculate, density, initial_parameters,
+    Amount, Density, EngineError, Extracted, Line, Listed, Listing, MapKind, Params, Peak, Phase,
+    Plane, Radiation, Sampling, Setup, Synthesis, calculate, density, initial_parameters,
+    observed_intensities,
 };
 use hrpd_io::Pattern;
 
@@ -32,6 +33,9 @@ fn phase(cell: [f64; 6], operations: &[&str], atoms: &[Atom], u: f64) -> Phase {
     text += "loop_\n_symmetry_equiv_pos_as_xyz\n";
     for operation in operations {
         text += &format!("'{operation}'\n");
+    }
+    if atoms.is_empty() {
+        return Phase::from_cif_text("g", text.into()).unwrap();
     }
     text += "loop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n\
              _atom_site_fract_y\n_atom_site_fract_z\n_atom_site_occupancy\n\
@@ -111,6 +115,20 @@ fn near(peak: &Peak, xyz: [f64; 3], within: f64) {
     assert!((0..3).all(|i| way(i).abs() < within), "{peak:?} {xyz:?}");
 }
 
+/// The density of [`ATOMS`] with the mean square displacement `u`, at a point of the first cell.
+fn normal(m: [[f64; 3]; 3], u: f64, at: [f64; 3]) -> f64 {
+    let mut sum = 0.0;
+    for (_, xyz, b) in ATOMS {
+        for cells in 0..125 {
+            let step = [cells % 5, cells / 5 % 5, cells / 25].map(|s| f64::from(s) - 2.0);
+            let r = length(m, std::array::from_fn(|i| at[i] - xyz[i] + step[i]));
+            let width = std::f64::consts::TAU * u;
+            sum += b * width.powf(-1.5) * (-r * r / (2.0 * u)).exp();
+        }
+    }
+    sum
+}
+
 /// Nuclei that move by a normal distribution are normal distributions in the map, wherever the
 /// series is carried so far that nothing is left of the amplitudes.
 #[test]
@@ -127,27 +145,14 @@ fn the_calculated_density_is_that_of_the_atoms() {
     for n in (0..found.values.len()).step_by(97) {
         let at = [n % nx, n / nx % ny, n / nx / ny];
         let at: [f64; 3] = std::array::from_fn(|i| at[i] as f64 / found.size[i] as f64);
-        let mut expected = 0.0;
-        for (_, xyz, b) in ATOMS {
-            for cells in 0..125 {
-                let step = [cells % 5, cells / 5 % 5, cells / 25].map(|s| f64::from(s) - 2.0);
-                let r = length(m, std::array::from_fn(|i| at[i] - xyz[i] + step[i]));
-                let width = std::f64::consts::TAU * u;
-                expected += b * width.powf(-1.5) * (-r * r / (2.0 * u)).exp();
-            }
-        }
+        let expected = normal(m, u, at);
         let value = f64::from(found.values[n]);
         assert!(
             (value - expected).abs() < 1.0e-3 * highest,
             "{at:?} {value} {expected}"
         );
     }
-    let volume = {
-        let [a, b, c] = m;
-        let minor = |i: usize, j: usize| b[i] * c[j] - b[j] * c[i];
-        (a[0] * minor(1, 2) - a[1] * minor(0, 2) + a[2] * minor(0, 1)).sqrt()
-    };
-    assert!((found.mean - 20.0 / volume).abs() < 1.0e-9);
+    assert!((found.mean - 20.0 / volume(m)).abs() < 1.0e-9);
     let count = found.values.len() as f64;
     let squares = found
         .values
@@ -159,6 +164,267 @@ fn the_calculated_density_is_that_of_the_atoms() {
         "{} {rms}",
         found.rms
     );
+}
+
+#[test]
+fn a_section_is_the_density_in_its_plane() {
+    let cell = [4.0, 5.0, 6.0, 80.0, 95.0, 105.0];
+    let u = 0.2;
+    let (setup, params) = made(phase(cell, ONE, &ATOMS, u), 1.0);
+    let found = map(&setup, &params, of(MapKind::Calculated)).unwrap();
+    let m = metric(cell);
+    let highest = 9.0 / (std::f64::consts::TAU * u).powf(1.5);
+    let inside = |xyz: [f64; 3]| xyz.map(|x| x.rem_euclid(1.0));
+    let mut seen = 0;
+    for hkl in [
+        [1, 0, 0],
+        [0, 0, -2],
+        [1, 1, 0],
+        [1, -2, 3],
+        [2, 4, 0],
+        [0, 3, 2],
+    ] {
+        // Through the first atom.
+        let height: f64 = (0..3).map(|i| f64::from(hkl[i]) * ATOMS[0].1[i]).sum();
+        let own = found.section(Plane { hkl, height }, 0.3).unwrap();
+        let [wide, high] = own.size;
+        assert_eq!(own.values.len(), wide * high);
+        for n in (0..own.values.len()).step_by(83) {
+            let at = [n % wide, n / wide];
+            let at: [f64; 2] = std::array::from_fn(|i| own.corner[i] + at[i] as f64 * own.step[i]);
+            assert_eq!(own.near(at), own.values[n]);
+            let xyz = own.fractional(at);
+            let on: f64 = (0..3).map(|i| f64::from(hkl[i]) * xyz[i]).sum();
+            assert!((on - height).abs() < 1.0e-9, "{hkl:?} {on} {height}");
+            let (value, expected) = (f64::from(own.values[n]), normal(m, u, inside(xyz)));
+            assert!(
+                (value - expected).abs() < 1.0e-3 * highest,
+                "{hkl:?} {xyz:?} {value} {expected}"
+            );
+        }
+        // The picture is to scale and seen against hkl.
+        let [a, b] = own.drawn;
+        let axes = own.axes.map(|v| v.map(f64::from));
+        assert!((length(m, axes[0]) - a[0]).abs() < 1.0e-9 && a[1] == 0.0);
+        assert!((length(m, axes[1]) - b[0].hypot(b[1])).abs() < 1.0e-9);
+        let [u1, v1] = own.axes;
+        let normal_of =
+            |i: usize| u1[(i + 1) % 3] * v1[(i + 2) % 3] - u1[(i + 2) % 3] * v1[(i + 1) % 3];
+        let turned: i32 = (0..3).map(|i| normal_of(i) * hkl[i]).sum();
+        assert!(turned > 0, "{hkl:?} {:?}", own.axes);
+        // A cell of the plane holds one lattice point.
+        let common = [2, 3, 4, 5].into_iter().rev();
+        let common = { common }.find(|n| hkl.iter().all(|h| h % n == 0));
+        let whole = std::array::from_fn(|i| normal_of(i) * common.unwrap_or(1));
+        assert_eq!(whole, hkl);
+
+        let marks: Vec<_> = own.atoms.iter().filter(|a| a.label == "Mn1").collect();
+        assert!(!marks.is_empty(), "{hkl:?}");
+        for mark in marks.iter().filter(|mark| mark.above.abs() < 1.0e-9) {
+            let xyz = own.fractional(mark.at);
+            let way = (0..3).map(|i| xyz[i] - ATOMS[0].1[i]);
+            assert!({ way }.all(|way| (way - way.round()).abs() < 1.0e-9));
+            seen += 1;
+        }
+        for mark in &own.atoms {
+            assert!(mark.above.abs() <= 0.3);
+        }
+
+        let level = 0.5 * highest;
+        let lines = own.contours(level);
+        assert!(!lines.is_empty());
+        for at in lines.iter().flatten() {
+            let value = normal(m, u, inside(own.fractional(*at)));
+            assert!(
+                (value / level - 1.0).abs() < 0.02,
+                "{hkl:?} {at:?} {value} {level}"
+            );
+        }
+    }
+    assert!(seen >= 6);
+    let refused = found.section(
+        Plane {
+            hkl: [0; 3],
+            height: 0.5,
+        },
+        0.3,
+    );
+    assert!(refused.unwrap_err().to_string().contains("not all 0"));
+}
+
+fn volume([a, b, c]: [[f64; 3]; 3]) -> f64 {
+    let minor = |i: usize, j: usize| b[i] * c[j] - b[j] * c[i];
+    (a[0] * minor(1, 2) - a[1] * minor(0, 2) + a[2] * minor(0, 1)).sqrt()
+}
+
+/// ∫ρ(x) ρ(x + u) dx of the same atoms: for each pair a normal distribution of twice the variance
+/// about its vector, of which F(000)² / V is left out.
+#[test]
+fn a_patterson_map_is_the_density_with_itself() {
+    let cell = [4.0, 5.0, 6.0, 80.0, 95.0, 105.0];
+    let u = 0.1;
+    let (setup, params) = made(phase(cell, ONE, &ATOMS, u), 1.0);
+    let m = metric(cell);
+    let width = 2.0 * std::f64::consts::TAU * u;
+    let highest = (81.0 + 36.0 + 25.0) / width.powf(1.5);
+    for kind in [MapKind::PattersonCalculated, MapKind::Patterson] {
+        let found = map(&setup, &params, of(kind)).unwrap();
+        assert_eq!((found.unit, found.mean), ("fm²", 0.0));
+        let [nx, ny, _] = found.size;
+        for n in (0..found.values.len()).step_by(997) {
+            let at = [n % nx, n / nx % ny, n / nx / ny];
+            let at: [f64; 3] = std::array::from_fn(|i| at[i] as f64 / found.size[i] as f64);
+            let mut expected = -400.0 / volume(m);
+            for pair in 0..9 {
+                let [(_, from, a), (_, to, b)] = [ATOMS[pair / 3], ATOMS[pair % 3]];
+                for cells in 0..343 {
+                    let step = [cells % 7, cells / 7 % 7, cells / 49].map(|s| f64::from(s) - 3.0);
+                    let way = std::array::from_fn(|i| at[i] - to[i] + from[i] + step[i]);
+                    let r = length(m, way);
+                    expected += a * b * width.powf(-1.5) * (-r * r / (4.0 * u)).exp();
+                }
+            }
+            let value = f64::from(found.values[n]);
+            assert!(
+                (value - expected).abs() < 1.0e-3 * highest,
+                "{at:?} {value} {expected}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_peak_of_a_patterson_map_is_a_vector_between_atoms() {
+    let cell = [6.1, 7.3, 8.9, 90.0, 90.0, 90.0];
+    let (setup, params) = made(phase(cell, SCREWS, &ATOMS, 0.01), 1.0);
+    let wanted = Synthesis {
+        peaks: 8,
+        ..of(MapKind::Patterson)
+    };
+    let found = map(&setup, &params, wanted).unwrap();
+    let origin = &found.peaks[0];
+    assert_eq!(origin.nearest.as_ref().unwrap().0, "origin");
+    assert!(origin.length.unwrap() < 1.0e-6);
+    let Some(harker) = (found.peaks.iter()).find(|peak| {
+        let (pair, distance) = peak.nearest.as_ref().unwrap();
+        pair == "Mn1–Mn1" && *distance < 0.05
+    }) else {
+        panic!("{:?}", found.peaks);
+    };
+    let [x, y, z] = ATOMS[0].1;
+    let lengths = [
+        [0.5 - 2.0 * x, -2.0 * y, 0.5],
+        [-2.0 * x, 0.5, 0.5 - 2.0 * z],
+        [0.5, 0.5 - 2.0 * y, -2.0 * z],
+    ];
+    let lengths = lengths.map(|way| length(metric(cell), way.map(|x| x - x.round())));
+    let own = harker.length.unwrap();
+    assert!(
+        lengths.iter().any(|each| (each - own).abs() < 0.05),
+        "{harker:?} {lengths:?}"
+    );
+}
+
+/// They are F² up to the scale of the phase, which a Patterson map does without and which the atoms
+/// give to the others.
+#[test]
+fn intensities_of_a_le_bail_fit_give_maps() {
+    let cell = [6.1, 7.3, 8.9, 90.0, 90.0, 90.0];
+    let (mut setup, params) = made(phase(cell, SCREWS, &ATOMS, 0.01), 1.54);
+    let list = observed_intensities(&setup, &params, &[]).unwrap();
+    let extracted = list[0].reflections.iter().map(|r| {
+        let factor = 0.5 * r.multiplicity as f64;
+        Extracted {
+            phase: r.phase.clone(),
+            hkl: r.hkl,
+            multiplicity: r.multiplicity,
+            position: r.position,
+            width: 0.1,
+            area: 3.0 * factor * r.squared.unwrap(),
+            esd: None,
+            held: false,
+            factor,
+            covariances: Vec::new(),
+        }
+    });
+    let extracted = [extracted.collect::<Vec<_>>()];
+    let modelled = map(&setup, &params, of(MapKind::PattersonCalculated)).unwrap();
+    let (fitted, fitted_params) = (setup.clone(), params);
+    setup.phases[0].lebail = true;
+    let params = initial_parameters(&setup).unwrap();
+    let ask = |kind| density(&setup, &params, &extracted, ["pattern", "g"], &of(kind));
+    let found = ask(MapKind::Patterson).unwrap();
+    assert_eq!(found.unit, "arb.");
+    assert_eq!((found.size, found.d), (modelled.size, modelled.d));
+    for (a, b) in found.values.iter().zip(&modelled.values) {
+        assert!((a - 3.0 * b).abs() < 1.0e-5 * modelled.values[0], "{a} {b}");
+    }
+    for kind in [MapKind::Observed, MapKind::Calculated] {
+        let found = ask(kind).unwrap();
+        assert_eq!(found.unit, "fm");
+        let modelled = map(&fitted, &fitted_params, of(kind)).unwrap();
+        for (a, b) in found.values.iter().zip(&modelled.values) {
+            assert!(
+                (a - b).abs() < 1.0e-5 * modelled.peaks[0].height as f32,
+                "{a} {b}"
+            );
+        }
+    }
+    // An atom that the structure lacks is where the data have it.
+    let mut ask = |atoms: &[Atom]| {
+        setup.phases = vec![phase(cell, SCREWS, atoms, 0.01)];
+        setup.phases[0].lebail = true;
+        let params = initial_parameters(&setup).unwrap();
+        let wanted = of(MapKind::Difference);
+        density(&setup, &params, &extracted, ["pattern", "g"], &wanted)
+    };
+    let found = ask(&ATOMS[..2]).unwrap();
+    let highest = found.peaks.iter().find(|peak| peak.sigmas > 0.0).unwrap();
+    let [x, y, z] = ATOMS[2].1;
+    let images = [
+        [x, y, z],
+        [0.5 - x, -y, z + 0.5],
+        [-x, y + 0.5, 0.5 - z],
+        [x + 0.5, 0.5 - y, -z],
+    ];
+    let ways = images.map(|image| {
+        let way: [f64; 3] = std::array::from_fn(|i| highest.xyz[i] - image[i]);
+        length(metric(cell), way.map(|x| x - x.round()))
+    });
+    assert!(ways.iter().any(|way| *way < 0.1), "{:?}", found.peaks);
+    let refused = ask(&[]);
+    let refused = refused.unwrap_err().to_string();
+    assert!(refused.contains("only a Patterson map"), "{refused}");
+}
+
+#[test]
+fn a_list_of_strengths_in_the_place_of_the_atoms_gives_a_patterson_map() {
+    let cell = [6.1, 7.3, 8.9, 90.0, 90.0, 90.0];
+    let (mut setup, params) = made(phase(cell, SCREWS, &ATOMS, 0.01), 1.54);
+    let list = observed_intensities(&setup, &params, &[]).unwrap();
+    let modelled = map(&setup, &params, of(MapKind::PattersonCalculated)).unwrap();
+    let reflections = list[0].reflections.iter().map(|r| Listed {
+        hkl: r.hkl.map(|h| h as i32),
+        multiplicity: r.multiplicity as u32,
+        value: r.multiplicity as f64 * r.squared.unwrap(),
+    });
+    setup.phases[0].intensities = Some(Listing {
+        amount: Amount::Strength,
+        reflections: reflections.collect(),
+    });
+    let mut own = initial_parameters(&setup).unwrap();
+    for (name, param) in &mut own {
+        param.value = params[name].value;
+    }
+    for kind in [MapKind::Patterson, MapKind::PattersonCalculated] {
+        let found = map(&setup, &own, of(kind)).unwrap();
+        assert_eq!((found.unit, found.size), ("arb.", modelled.size));
+        for (a, b) in found.values.iter().zip(&modelled.values) {
+            assert!((a - b).abs() < 1.0e-4 * modelled.values[0], "{a} {b}");
+        }
+    }
+    let refused = map(&setup, &own, of(MapKind::Observed)).unwrap_err();
+    assert!(refused.to_string().contains("ask for a Patterson map"));
 }
 
 #[test]

@@ -42,7 +42,7 @@ fn a_new_refinement_one_frame_after_another_and_a_series_of_all() {
     no_clash(&screen);
     screen.click("Remove frames.h5");
     screen.until("nothing from the file", |s| {
-        s.sees("Missing: data, wavelength, radiation, polarization, sampling")
+        s.sees("Missing: data or a structure, wavelength, radiation, polarization, sampling")
     });
 
     screen.pick(&path);

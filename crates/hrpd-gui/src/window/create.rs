@@ -494,6 +494,10 @@ impl Form {
                     let text = "Refined together. For one by one, open one and use Series.";
                     ui.label(colored(text, colors.muted));
                 }
+                if self.patterns.is_empty() {
+                    let text = "without any only to simulate data";
+                    ui.label(colored(text, colors.muted));
+                }
             });
         });
         ui.end_row();
@@ -784,10 +788,10 @@ impl Form {
                     let own = Fields::width_of(&told);
                     from_file(ui, own.is_some_and(|own| own == fields.bin_width));
                 }
-                Points::Point => {}
-                Points::Unknown => {
+                Points::Unknown if !self.patterns.is_empty() => {
                     ui.label(colored(UNKNOWN, colors.critical));
                 }
+                Points::Point | Points::Unknown => {}
             }
         });
         ui.end_row();

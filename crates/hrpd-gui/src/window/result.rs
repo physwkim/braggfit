@@ -1,20 +1,23 @@
-use egui::{
-    CollapsingHeader, Color32, ComboBox, Grid, Label, Rect, RichText, ScrollArea, Sense, Ui, Vec2,
-};
-use hrpd_engine::MapKind;
+use egui::{CollapsingHeader, Color32, Grid, Label, Rect, RichText, ScrollArea, Sense, Ui, Vec2};
 use hrpd_mcp::correlation::{Correlations, STRONG};
 use hrpd_mcp::view::{BraggR, Judged, PatternResult, Problem};
 use hrpd_project::axis::Axis;
 use hrpd_project::beside::Target;
 
-use super::desk::{Desk, colored, fact, heading, name, parameter_text};
+use super::density::Maps;
+use super::desk::{Desk, colored, fact, heading, parameter_text};
 use crate::cells;
 use crate::notation::Notation;
-use crate::session::{Action, Shown, Subject, View};
+use crate::session::{Shown, View};
 use crate::{summary, table, words};
 
 /// What speaks against the last refinement, then what it gave. Returns what is to be shown of it.
-pub fn show(ui: &mut Ui, desk: &Desk<'_>, shown: Option<&Shown>) -> Option<Target> {
+pub fn show(
+    ui: &mut Ui,
+    desk: &Desk<'_>,
+    shown: Option<&Shown>,
+    maps: &mut Maps,
+) -> Option<Target> {
     let judged = match shown.and_then(|shown| shown.judged.as_ref()) {
         None => {
             ui.label("Nothing was refined yet.");
@@ -39,7 +42,7 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, shown: Option<&Shown>) -> Option<Targe
                     phases(ui, desk, pattern, judged.patterns.len() > 1);
                 }
                 misfit(ui, shown, judged, &mut region);
-                density(ui, desk);
+                maps.show(ui, desk);
             },
         ];
         for (index, (ui, part)) in columns.iter_mut().zip(parts).enumerate() {
@@ -297,93 +300,6 @@ fn correlations(ui: &mut Ui, desk: &Desk<'_>, shown: Option<&Shown>) {
             );
             ui.label(colored(text, desk.colors.muted));
         }
-    });
-}
-
-fn density(ui: &mut Ui, desk: &Desk<'_>) {
-    CollapsingHeader::new("Density").show(ui, |ui| {
-        let snapshot = &desk.view.snapshot;
-        let members = snapshot.experiment.patterns.iter();
-        let all: Vec<[&str; 2]> = members
-            .flat_map(|member| {
-                let phases = member.setup.phases.iter();
-                phases.map(|phase| [&*member.name, &*phase.name])
-            })
-            .collect();
-        let id = ui.scope_id().with("density of");
-        let kept = ui.data(|data| data.get_temp::<(MapKind, usize)>(id));
-        let (mut kind, mut of) = kept.unwrap_or_default();
-        of = of.min(all.len().saturating_sub(1));
-        let Some(&[pattern, phase]) = all.get(of) else {
-            return;
-        };
-        let text = |kind: MapKind| match kind {
-            MapKind::Difference => "Fo − Fc",
-            MapKind::Observed => "Fo",
-            MapKind::Calculated => "Fc",
-            MapKind::Double => "2Fo − Fc",
-        };
-        ui.horizontal_wrapped(|ui| {
-            let combo = ComboBox::from_id_salt("map").selected_text(text(kind));
-            let response = combo.show_ui(ui, |ui| {
-                for each in MapKind::ALL {
-                    ui.selectable_value(&mut kind, each, text(each));
-                }
-            });
-            name(ui.ctx(), response.response.id, "kind of map");
-            if all.len() > 1 {
-                let words = |[pattern, phase]: [&str; 2]| format!("{phase} in {pattern}");
-                let chosen = words([pattern, phase]);
-                let combo = ComboBox::from_id_salt("map of").selected_text(chosen);
-                let response = combo.show_ui(ui, |ui| {
-                    for (i, each) in all.iter().enumerate() {
-                        ui.selectable_value(&mut of, i, words(*each));
-                    }
-                });
-                name(ui.ctx(), response.response.id, "phase of the map");
-            }
-            if ui.button("Calculate map").clicked() {
-                let action = Action::Density {
-                    pattern: pattern.to_owned(),
-                    phase: phase.to_owned(),
-                    kind,
-                };
-                desk.session
-                    .send(action, snapshot.revision, Subject::Window);
-            }
-        });
-        ui.data_mut(|data| data.insert_temp(id, (kind, of)));
-        let place = desk.session.place();
-        let Some(drawn) = &place.density else {
-            return;
-        };
-        let text = format!("{}, snapshot {}", drawn.title(), drawn.revision);
-        ui.label(colored(text, desk.colors.muted));
-        if drawn.revision != snapshot.revision {
-            let now = snapshot.revision;
-            let text = format!("⚠ the project has changed since: it is at {now}");
-            ui.label(colored(text, desk.colors.warning));
-        }
-        ui.label(colored(drawn.summary(), desk.colors.muted));
-        let grid = Grid::new("peaks").striped(true).spacing([14.0, 4.0]);
-        grid.show(ui, |ui| {
-            for title in ["x", "y", "z", "height", "/ rms", "atom", "Å"] {
-                ui.label(colored(title, desk.colors.muted));
-            }
-            ui.end_row();
-            for peak in &drawn.density.peaks {
-                for x in peak.xyz {
-                    ui.label(format!("{x:.4}"));
-                }
-                ui.label(format!("{:.3}", peak.height));
-                ui.label(format!("{:+.1}", peak.sigmas));
-                if let Some((label, distance)) = &peak.nearest {
-                    ui.label(label);
-                    ui.label(format!("{distance:.2}"));
-                }
-                ui.end_row();
-            }
-        });
     });
 }
 

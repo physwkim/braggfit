@@ -245,7 +245,7 @@ Converged · Rwp 8.4% · Chi2 2.1 · Bragg R 4.0% · ⚠ 2 problems ▸
 | `.instprm` 가져오기 | — | **없음** (창에도 없음): 공용 읽기 → `new_project`, `import_model` |
 | 파장, 방사선, 축 발산, 반지름, sampling, 제외 구간, 가중, 해상도 | `set_model` | 있음 |
 | 배경 항, 점 배경, 측정 배경 | `set_model` | 있음 (창의 점 찍기만 새로) |
-| 대칭, 산란 인자, 자기·변조 구조, 구속, 강체 | `set_model`, `representations`, `geometry`, `bond_valences` | 있음 |
+| 대칭, 산란 인자, 자기·변조 구조, 구속, 강체 | `set_model`, `representations`, `geometry`, `polyhedra`, `bond_valences`, `valence_map` | 있음 |
 | 변수 값, 고정, 정련, 식 | `list_parameters`, `set_parameters` | 있음 |
 | 단계별 보기·켜기·끄기 | — | **없음**: 두 도구에 `group` 인자 |
 | 정련, 진행, 취소 | `refine`, `job_status`, `cancel` | 있음. 사람이 시작한 작업의 번호를 AI가 알 길은 **없음** → `view_state` |
@@ -314,8 +314,8 @@ F = FullProf 사용자, G = GSAS-II 사용자. "걸림"은 제안대로 만들�
 | 비교 | History → 둘 고르기 → Overlay | 같음 | 없음 |
 | 불순물 상 | + Phase → CIF → Result의 wt % | 같음 | 없음 |
 | 연속 | 첫 파일 맞춤 → Series → 파일 고르기 → Refine all | 같음 | G: 파일마다 다른 변수를 켜는 표는 없다 |
-| 전자·핵 밀도 | Result의 Density → 지도 종류 → Calculate map → 봉우리 목록 | 같음 | 단면 그림은 없다. 지도 파일(Export ▸ Density)을 다른 프로그램에서 연다 |
-| 모의 데이터 | Tools ▸ Simulated data → 시드, 최대 계수, 간격 → Write data | 같음 | 없음 |
+| 전자·핵 밀도 | Result의 Density → 지도 종류(관측·계산·차이·Patterson) → Calculate map → 봉우리 목록; Plane에 h k l과 높이 → Draw plane → 등고선 단면 | 같음 | 3차원 등치면은 없다. 지도 파일(Export ▸ Density)을 다른 프로그램에서 연다 |
+| 모의 데이터 | Tools ▸ Simulated data → 시드, 최대 계수, 간격 → Write data (데이터 없는 모델이면 간격이 필요) | 같음 | 없음 |
 | 내보내기 | Export ▸ CIF/Curves/Reflections/Density/Report/Plot image | 같음 | F: `.prf` 형식은 없다 |
 
 ## 7. 순서

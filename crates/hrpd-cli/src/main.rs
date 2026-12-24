@@ -8,17 +8,17 @@ use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use hrpd_engine::{
-    Anomalous, EnergyDispersive, Experiment, Found, Fraction, IntensityList, MapKind, Outcome,
-    Pair, Phase, RFactors, Radiation, Setup, Soft, State, Status, Synthesis, Texture, TimeOfFlight,
-    Valences,
+    Anomalous, Coordination, EnergyDispersive, Experiment, Found, Fraction, IntensityList, MapKind,
+    Outcome, Pair, Phase, RFactors, Radiation, Setup, Soft, State, Status, Synthesis, Texture,
+    TimeOfFlight, Valences,
 };
 use hrpd_mcp::correlation::{self, Correlations};
-use hrpd_mcp::density::density;
+use hrpd_mcp::density::{AskedSection, density};
 use hrpd_mcp::reflections::{file_text, reflections, text};
 use hrpd_mcp::simulate::simulated;
 use hrpd_mcp::view::{REACH, carriers, of_fit, parse_list};
 use hrpd_mcp::{Folders, Http, Server};
-use hrpd_mcp::{restraints, valence};
+use hrpd_mcp::{landscape, polyhedra, restraints, valence};
 use hrpd_project::moments::problems_of;
 use hrpd_project::notes::sorted;
 use hrpd_project::{
@@ -43,6 +43,13 @@ struct Cli {
 fn map_kind(text: &str) -> Result<MapKind, String> {
     let found = MapKind::ALL.into_iter().find(|kind| kind.name() == text);
     found.ok_or_else(|| MapKind::ALL.map(MapKind::name).join(", ") + " are the maps there are")
+}
+
+fn indices(text: &str) -> Result<[i32; 3], String> {
+    let read = text.split(',').map(|part| part.trim().parse());
+    let read = read.collect::<Result<Vec<i32>, _>>().ok();
+    let read = read.and_then(|read| read.try_into().ok());
+    read.ok_or_else(|| "a plane is three whole numbers such as 1,-1,0".into())
 }
 
 #[derive(Subcommand)]
@@ -79,6 +86,19 @@ enum Action {
         #[arg(long, requires = "from")]
         step: Option<f64>,
     },
+    /// Write the structure of a phase as CIF, with esds when a saved project ends in a fit.
+    Cif {
+        input: PathBuf,
+        /// Needed only when the phase is not the same in every pattern
+        #[arg(long)]
+        pattern: Option<String>,
+        /// Not needed when there is only one
+        #[arg(long)]
+        phase: Option<String>,
+        /// Write a file instead
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// List distances and angles, with esds when a saved project ends in a fit.
     Geometry {
         input: PathBuf,
@@ -98,6 +118,23 @@ enum Action {
         /// σ of the angles (degrees), 0 for none of them
         #[arg(long, default_value_t = restraints::ANGLES)]
         angles: f64,
+    },
+    /// List coordination polyhedra with volume and distortion, with esds when a saved project ends
+    /// in a fit.
+    Polyhedra {
+        input: PathBuf,
+        /// Not needed when there is only one
+        #[arg(long)]
+        phase: Option<String>,
+        /// Label or element of the atoms in the middle; every atom if left out
+        #[arg(long)]
+        centre: Option<String>,
+        /// Labels or elements of the corners, with commas; every neighbour if left out
+        #[arg(long, default_value = "", hide_default_value = true)]
+        corners: String,
+        /// Longest distance to a corner (Å), up to 5
+        #[arg(long, default_value_t = REACH)]
+        reach: f64,
     },
     /// List bond valence sums, with esds when a saved project ends in a fit.
     Valences {
@@ -125,6 +162,52 @@ enum Action {
         #[arg(long, default_value_t = Valences::default().reach)]
         reach: f64,
     },
+    /// Map what an ion meets in the crystal by bond valences, and how far it has to rise to go through.
+    ValenceMap {
+        input: PathBuf,
+        /// The ion, such as Li+; atoms of its element and sign are left out
+        #[arg(long)]
+        ion: String,
+        /// Not needed when there is only one
+        #[arg(long)]
+        phase: Option<String>,
+        /// As for valences
+        #[arg(
+            long,
+            default_value = "",
+            hide_default_value = true,
+            allow_hyphen_values = true
+        )]
+        charges: String,
+        /// As for valences
+        #[arg(long)]
+        pair: Vec<String>,
+        /// As for valences
+        #[arg(long)]
+        table: Option<PathBuf>,
+        /// For energies: "O2- 2.07 0.5", counterion, distance of the lowest energy (Å) and its depth
+        /// (eV), calculated from the valences if left out; may be given again
+        #[arg(long)]
+        well: Vec<String>,
+        /// For energies: radii (Å) of the ion and of those with a charge of its sign, "Li=0.76, La=1.03"
+        #[arg(long, default_value = "", hide_default_value = true)]
+        radii: String,
+        /// For energies: like charges repel over this times the sum of their radii
+        #[arg(long)]
+        screening: Option<f64>,
+        /// Longest distance that counts (Å), up to 12 [default: 4.5, for energies 10]
+        #[arg(long)]
+        reach: Option<f64>,
+        /// Largest distance of grid points (Å)
+        #[arg(long, default_value_t = landscape::STEP)]
+        step: f64,
+        /// Count the share of the cell up to here above the minimum [default: 0.2, for energies 0.5]
+        #[arg(long)]
+        above: Option<f64>,
+        /// Write a file instead: the map as .ccp4, .map or .mrc, the minima as .txt
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// List the strong correlations of the fit that a saved project ends in.
     Correlations {
         input: PathBuf,
@@ -143,7 +226,8 @@ enum Action {
         /// Not needed when there is only one
         #[arg(long)]
         phase: Option<String>,
-        /// difference (Fo − Fc), observed (Fo), calculated (Fc) or double (2Fo − Fc)
+        /// difference (Fo − Fc), observed (Fo), calculated (Fc), double (2Fo − Fc), patterson (Fo²) or
+        /// patterson_calculated (Fc²)
         #[arg(long, default_value = "difference", value_parser = map_kind)]
         map: MapKind,
         /// Leave out reflections of a smaller d (Å)
@@ -154,7 +238,17 @@ enum Action {
         step: Option<f64>,
         #[arg(long, default_value_t = Synthesis::default().peaks)]
         peaks: usize,
-        /// Write a file instead: the map as .ccp4, .map or .mrc, the peaks as .txt
+        /// The plane h,k,l of the map, seen against hkl, in place of the peaks
+        #[arg(long, value_parser = indices, allow_hyphen_values = true)]
+        plane: Option<[i32; 3]>,
+        /// hx + ky + lz of the points of the plane: 1 is one d(hkl) from the origin [default: 0]
+        #[arg(long, requires = "plane", allow_hyphen_values = true)]
+        height: Option<f64>,
+        /// Between contour lines, in rms of the map [default: chosen for the map]
+        #[arg(long, requires = "plane")]
+        contour: Option<f64>,
+        /// Write a file instead: the map as .ccp4, .map or .mrc, the peaks as .txt; a plane as .png
+        /// or .svg with contour lines, its values as .txt
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -856,6 +950,9 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             d_min,
             step,
             peaks,
+            plane,
+            height,
+            contour,
             out,
         } => {
             let synthesis = Synthesis {
@@ -867,9 +964,18 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             let project = open(input)?.1;
             let (pattern, phase) = (pattern.as_deref(), phase.as_deref());
             let found = density(&project, None, pattern, phase, synthesis)?;
-            match out {
-                Some(path) => std::fs::write(path, found.file(path)?)?,
-                None => print!("{}", found.text()),
+            let cut = plane.map(|hkl| {
+                found.section(AskedSection {
+                    hkl,
+                    height: height.unwrap_or_default(),
+                    contour: *contour,
+                })
+            });
+            match (cut.transpose()?, out) {
+                (Some(cut), Some(path)) => std::fs::write(path, cut.file(path)?)?,
+                (Some(cut), None) => print!("{}", cut.text()),
+                (None, Some(path)) => std::fs::write(path, found.file(path)?)?,
+                (None, None) => print!("{}", found.text()),
             }
         }
         Action::Reflections {
@@ -883,6 +989,19 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             match out {
                 Some(path) => std::fs::write(path, file_text(&found, path))?,
                 None => print!("{}", text(&found)),
+            }
+        }
+        Action::Cif {
+            input,
+            pattern,
+            phase,
+            out,
+        } => {
+            let snapshot = open(input)?.1.snapshot();
+            let text = hrpd_mcp::view::structure(&snapshot, pattern.as_deref(), phase.as_deref())?;
+            match out {
+                Some(path) => std::fs::write(path, text)?,
+                None => print!("{text}"),
             }
         }
         Action::Geometry { input, reach } => {
@@ -920,6 +1039,24 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 print!("{}", input::restraint(&restraint));
             }
         }
+        Action::Polyhedra {
+            input,
+            phase,
+            centre,
+            corners,
+            reach,
+        } => {
+            let asked = Coordination {
+                centre: centre.clone(),
+                corners: polyhedra::names(corners),
+                reach: *reach,
+            };
+            let project = open(input)?.1;
+            print!(
+                "{}",
+                polyhedra::polyhedra(&project, None, phase.as_deref(), asked)?.text()
+            );
+        }
         Action::Valences {
             input,
             phase,
@@ -940,6 +1077,41 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             let project = open(input)?.1;
             let found = valence::valences(&project, None, phase.as_deref(), asked)?;
             print!("{}", found.text());
+        }
+        Action::ValenceMap {
+            input,
+            ion,
+            phase,
+            charges,
+            pair,
+            table,
+            well,
+            radii,
+            screening,
+            reach,
+            step,
+            above,
+            out,
+        } => {
+            let asked = landscape::Asked {
+                revision: None,
+                phase: phase.clone(),
+                ion: ion.clone(),
+                charges: valence::charges(charges)?,
+                pairs: pair.clone(),
+                table: table.clone(),
+                wells: well.clone(),
+                radii: landscape::radii(radii)?,
+                screening: *screening,
+                reach: *reach,
+                step: Some(*step),
+                above: *above,
+            };
+            let found = landscape::landscape(&open(input)?.1, &asked)?;
+            match out {
+                Some(path) => std::fs::write(path, found.file(path)?)?,
+                None => print!("{}", found.text()),
+            }
         }
         Action::Rietveld(args) => return refine(Method::Rietveld, args),
         Action::Lebail(args) => return refine(Method::LeBail, args),

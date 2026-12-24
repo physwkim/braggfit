@@ -87,7 +87,8 @@ pub use hrpd_io::IntensityFormat;
 pub use hrpd_magnetic::{Spherical, SphericalAxes};
 pub use instrument::ResolutionFile;
 pub use known::{
-    Found, Volume, geometry, placed, resolve, restrained, restraints, valences, volumes,
+    Found, Volume, geometry, landscape, placed, polyhedra, resolve, restrained, restraints,
+    valences, volumes,
 };
 pub use lattice::Lattice;
 pub use layers::{CellAxis, Turbostratic};
@@ -106,11 +107,14 @@ pub use neutron::ScatteringLength;
 pub use nuclides::{TabulatedLength, tabulated_length};
 pub use offset::Offset;
 pub use pattern::{Amplitudes, Extracted, amplitudes, esd_of_sum};
-pub use pattern::{Density, MapKind, Peak, Synthesis};
+pub use pattern::{Density, MapKind, Mark, Peak, Plane, Section, Synthesis};
 pub use plate::{Pitschke, Plate, Roughness};
 pub use refine::{
     Calculation, calculate, calculate_all, calculate_extracted, explain, initial_parameters,
     lebail, parameters, rietveld, shared, sigma_of,
+};
+pub use restraints::polyhedra::{
+    Contacts, Coordination, Corner, Hull, Polyhedra, Polyhedron, Regularity,
 };
 pub use restraints::{Covariance, Estimate, Image, Quantity, Restrained, Restraint, Soft};
 pub use rigid::{Body, Internal, Link, Placed, Tls};
@@ -135,6 +139,7 @@ pub use terms::{
 pub use texture::{March, Oriented, PoleDensity, PoleShare, Poles, TextureAxis, TextureMixture};
 pub use tie::{Formula, check_ties};
 pub use tof::{Bank, BeamAbsorption, IncidentSpectrum, PulseShape, TimeOfFlight};
+pub use valence::landscape::{Basin, Energies, Landscape, Probe, Well};
 pub use valence::{Bond, BondValences, Pair, Species, ValenceSum, Valences, read_pairs};
 
 #[derive(Debug, thiserror::Error)]
