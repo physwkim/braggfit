@@ -32,6 +32,8 @@ const LEAST_NEW: f64 = 0.01;
 /// Relative error of a calculated intensity: a position near 100° is rounded by 10⁻¹⁴°, which is
 /// 10⁻¹² of a peak's width. Twice Σ (r/σ)(δy/σ) is then at most twice this times √(χ² Σ (y/σ)²).
 const ROUNDING: f64 = 1.0e-12;
+/// Slope at a limit, in normalized unknowns, that still counts as none.
+const SLACK: f64 = 1.0e-9;
 /// Share of χ² below which the decrease that a step promises is slow.
 const SLOW: f64 = 0.01;
 /// Of an unknown, or of 1 if that is more: how far beside a point without slope the slope is read.
@@ -185,10 +187,10 @@ pub(crate) struct Problem<'a> {
     pub relative: bool,
     pub max_iterations: usize,
     pub control: &'a Control,
-}
-
     /// What the unknowns stand for, for who watches.
     pub params: &'a dyn Fn(&[f64]) -> Option<Params>,
+}
+
 /// A step taken and how much more the slope of ½χ² changed along it than JᵀJ says:
 /// Σ (y - observed) ∇²y / σ² times `step`.
 #[derive(Clone)]
@@ -782,99 +784,196 @@ impl Quadratic {
     }
 
     /// Block principal pivoting: Portugal, Júdice & Vicente, Math. Comput. 63 (1994) 625. Every
-    /// unknown on the wrong side changes place at once; when that stops helping, only the last
-    /// one does, which cannot cycle. The error is the unknown whose pivot vanishes.
+    /// unknown on the wrong side changes place at once; when that stops helping, `descend` ends it.
     /// Fails with the unknowns that A cannot tell apart, the one with the largest share first.
     fn minimum(&self, damping: f64, mut places: Vec<Place>) -> Result<Minimum, Vec<usize>> {
-        const PATIENCE: usize = 3;
-        const SLACK: f64 = 1.0e-9;
-        let n = places.len();
-        let mut fewest = usize::MAX;
-        let mut patience = PATIENCE;
-        let mut rounds = 0;
+        let mut fewest = usize::MAX / 2;
+        let mut first = None;
         loop {
-            let free: Vec<usize> = (0..n).filter(|&i| places[i] == Place::Free).collect();
-            let m = free.len();
-            let mut step: Vec<f64> = (places.iter().zip(&self.room))
-                .map(|(place, [low, high])| match place {
-                    Place::Free => 0.0,
-                    Place::Low => *low,
-                    Place::High => *high,
-                })
-                .collect();
-            let mut matrix = vec![0.0; m * m];
-            for (a, &i) in free.iter().enumerate() {
-                for (b, &j) in free.iter().enumerate() {
-                    matrix[a * m + b] = self.matrix[i * n + j];
-                }
-                matrix[a * m + a] += self.ridge[i] + damping;
+            let minimum = self.on_face(damping, places)?;
+            let moves = self.misplaced(damping, &minimum);
+            if moves.is_empty() {
+                return Ok(minimum);
             }
-            let factor = cholesky(matrix, m).map_err(|together| {
-                let together = together.into_iter().map(|row| free[row]);
-                together.collect::<Vec<_>>()
-            })?;
-            let right: Vec<f64> = free
-                .iter()
-                .map(|&i| self.gradient[i] - dot(&self.matrix[i * n..(i + 1) * n], &step))
-                .collect();
-            let rows: Vec<(Vec<f64>, f64)> = (self.rows.iter())
-                .map(|row| {
-                    (
-                        free.iter().map(|&i| row.coefficients[i]).collect(),
-                        row.slack,
-                    )
-                })
-                .collect();
-            let (solved, binding) = constrained(&factor, &right, &rows);
-            for (&i, value) in free.iter().zip(solved) {
-                step[i] = value;
+            let first = first.get_or_insert_with(|| minimum.step.clone());
+            if 2 * moves.len() > fewest {
+                return self.descend(damping, [first, &minimum.step]);
             }
-            let moves: Vec<(usize, Place)> = (0..n)
-                .filter_map(|i| {
-                    let [low, high] = self.room[i];
-                    let place = match places[i] {
-                        Place::Free if step[i] < low => Place::Low,
-                        Place::Free if step[i] > high => Place::High,
-                        Place::Free => return None,
-                        bound => {
-                            let pull = self.gradient[i]
-                                - dot(&self.matrix[i * n..(i + 1) * n], &step)
-                                - (self.ridge[i] + damping) * step[i];
-                            let inward = if bound == Place::Low { pull } else { -pull };
-                            if inward <= SLACK {
-                                return None;
-                            }
-                            Place::Free
-                        }
-                    };
-                    Some((i, place))
-                })
-                .collect();
-            rounds += 1;
-            let settled = moves.is_empty();
-            if settled || rounds > 10 * n {
-                return Ok(Minimum {
-                    step,
-                    places,
-                    free,
-                    factor,
-                    binding,
-                    settled,
-                });
-            }
-            let all = if moves.len() < fewest {
-                fewest = moves.len();
-                patience = PATIENCE;
-                true
-            } else {
-                patience = patience.saturating_sub(1);
-                patience > 0
-            };
-            let from = if all { 0 } else { moves.len() - 1 };
-            for &(i, place) in &moves[from..] {
+            fewest = moves.len();
+            places = minimum.places;
+            for (i, place) in moves {
                 places[i] = place;
             }
         }
+    }
+
+    /// The primal active set method (Nocedal & Wright, Numerical Optimization, 2nd ed., algorithm
+    /// 16.3), which never raises the form and so ends. Exchanging places does not end for
+    /// reflections that almost coincide: half of them come out negative whichever are free.
+    fn descend(&self, damping: f64, starts: [&[f64]; 2]) -> Result<Minimum, Vec<usize>> {
+        /// Overlap below which two unknowns may be let go at once.
+        const APART: f64 = 0.1;
+        let n = self.gradient.len();
+        let mut step = self.inside(&vec![0.0; n]);
+        for other in starts.map(|start| self.inside(start)) {
+            if self.value(damping, &other) < self.value(damping, &step) {
+                step = other;
+            }
+        }
+        let mut places: Vec<Place> = (step.iter().zip(&self.room))
+            .map(|(step, [low, high])| match step {
+                step if step <= low => Place::Low,
+                step if step >= high => Place::High,
+                _ => Place::Free,
+            })
+            .collect();
+        let mut face = Face::default();
+        for i in (0..n).filter(|&i| places[i] == Place::Free) {
+            face.add(self, damping, i)?;
+        }
+        for _ in 0..20 * n {
+            let pulls: Vec<f64> = (face.free.iter())
+                .map(|&i| self.pull(damping, &step, i))
+                .collect();
+            let rows: Vec<(Vec<f64>, f64)> = (self.rows.iter())
+                .map(|row| {
+                    let own = face.free.iter().map(|&i| row.coefficients[i]);
+                    (own.collect(), row.slack + dot(&row.coefficients, &step))
+                })
+                .collect();
+            let by = face.minimum(&pulls, &rows);
+            let reach = |(&i, by): (&usize, &f64)| match (self.room[i], *by) {
+                ([low, _], by) if by < 0.0 => (low - step[i]) / by,
+                ([_, high], by) if by > 0.0 => (high - step[i]) / by,
+                _ => f64::INFINITY,
+            };
+            let reaches: Vec<f64> = face.free.iter().zip(&by).map(reach).collect();
+            let far = reaches.iter().copied().fold(1.0, f64::min);
+            for (&i, by) in face.free.iter().zip(&by) {
+                step[i] += far * by;
+            }
+            if far < 1.0 {
+                for a in (0..reaches.len()).rev().filter(|&a| reaches[a] <= far) {
+                    let i = face.free[a];
+                    let end = usize::from(by[a] > 0.0);
+                    step[i] = self.room[i][end];
+                    places[i] = [Place::Low, Place::High][end];
+                    face.remove(a);
+                }
+                continue;
+            }
+            let mut wrong: Vec<(f64, usize)> = (0..n)
+                .filter_map(|i| {
+                    let pull = self.pull(damping, &step, i);
+                    let inward = match places[i] {
+                        Place::Free => return None,
+                        Place::Low => pull,
+                        Place::High => -pull,
+                    };
+                    (inward > SLACK).then_some((inward, i))
+                })
+                .collect();
+            if wrong.is_empty() {
+                break;
+            }
+            wrong.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let mut released: Vec<usize> = Vec::new();
+            for (_, i) in wrong {
+                if released
+                    .iter()
+                    .all(|&j| self.matrix[i * n + j].abs() < APART)
+                {
+                    released.push(i);
+                    places[i] = Place::Free;
+                    face.add(self, damping, i)?;
+                }
+            }
+        }
+        let mut last = self.on_face(damping, places)?;
+        last.settled = self.misplaced(damping, &last).is_empty();
+        Ok(last)
+    }
+
+    /// With every unknown but the free ones at its limit, and the free ones wherever A puts them.
+    fn on_face(&self, damping: f64, places: Vec<Place>) -> Result<Minimum, Vec<usize>> {
+        let n = places.len();
+        let free: Vec<usize> = (0..n).filter(|&i| places[i] == Place::Free).collect();
+        let m = free.len();
+        let mut step: Vec<f64> = (places.iter().zip(&self.room))
+            .map(|(place, [low, high])| match place {
+                Place::Free => 0.0,
+                Place::Low => *low,
+                Place::High => *high,
+            })
+            .collect();
+        let mut matrix = vec![0.0; m * m];
+        for (a, &i) in free.iter().enumerate() {
+            for (b, &j) in free.iter().enumerate() {
+                matrix[a * m + b] = self.matrix[i * n + j];
+            }
+            matrix[a * m + a] += self.ridge[i] + damping;
+        }
+        let factor = cholesky(matrix, m).map_err(|together| {
+            let together = together.into_iter().map(|row| free[row]);
+            together.collect::<Vec<_>>()
+        })?;
+        let right: Vec<f64> = free
+            .iter()
+            .map(|&i| self.gradient[i] - dot(&self.matrix[i * n..(i + 1) * n], &step))
+            .collect();
+        let rows: Vec<(Vec<f64>, f64)> = (self.rows.iter())
+            .map(|row| {
+                (
+                    free.iter().map(|&i| row.coefficients[i]).collect(),
+                    row.slack,
+                )
+            })
+            .collect();
+        let (solved, binding) = constrained(&factor, &right, &rows);
+        for (&i, value) in free.iter().zip(solved) {
+            step[i] = value;
+        }
+        Ok(Minimum {
+            step,
+            places,
+            free,
+            factor,
+            binding,
+            settled: true,
+        })
+    }
+
+    /// The unknowns on the wrong side of a limit, and where they should go.
+    fn misplaced(&self, damping: f64, minimum: &Minimum) -> Vec<(usize, Place)> {
+        let step = &minimum.step;
+        let moved = |(i, place): (usize, &Place)| {
+            let [low, high] = self.room[i];
+            let to = match place {
+                Place::Free if step[i] < low => Place::Low,
+                Place::Free if step[i] > high => Place::High,
+                Place::Low if self.pull(damping, step, i) > SLACK => Place::Free,
+                Place::High if self.pull(damping, step, i) < -SLACK => Place::Free,
+                _ => return None,
+            };
+            Some((i, to))
+        };
+        minimum
+            .places
+            .iter()
+            .enumerate()
+            .filter_map(moved)
+            .collect()
+    }
+
+    /// Minus the slope of the damped form along unknown `i`.
+    fn pull(&self, damping: f64, step: &[f64], i: usize) -> f64 {
+        let n = step.len();
+        let curved = dot(&self.matrix[i * n..(i + 1) * n], step);
+        self.gradient[i] - curved - (self.ridge[i] + damping) * step[i]
+    }
+
+    fn value(&self, damping: f64, step: &[f64]) -> f64 {
+        0.5 * (damping * dot(step, step) - self.gain(step))
     }
 
     fn times(&self, step: &[f64]) -> Vec<f64> {
@@ -980,6 +1079,65 @@ impl Quadratic {
             .flat_map(|&a| active.iter().map(move |&b| (a, b)))
             .map(|(a, b)| inverse[a * m + b] / (scale[free[a]] * scale[free[b]]))
             .collect()
+    }
+}
+
+/// The factor of A over unknowns that come and go one by one.
+#[derive(Default)]
+struct Face {
+    free: Vec<usize>,
+    /// Row `a` has `a + 1` numbers.
+    factor: Vec<Vec<f64>>,
+}
+
+impl Face {
+    fn add(&mut self, of: &Quadratic, damping: f64, i: usize) -> Result<(), Vec<usize>> {
+        let own = &of.matrix[i * of.gradient.len()..];
+        let mut row: Vec<f64> = Vec::with_capacity(self.free.len() + 1);
+        for (&j, other) in self.free.iter().zip(&self.factor) {
+            let a = row.len();
+            row.push((own[j] - dot(&row, &other[..a])) / other[a]);
+        }
+        let left = own[i] + of.ridge[i] + damping - dot(&row, &row);
+        if left <= PIVOT {
+            let mut together: Vec<(f64, usize)> = (row.iter().zip(&self.free))
+                .map(|(share, &j)| (share.abs(), j))
+                .collect();
+            together.sort_by(|a, b| b.0.total_cmp(&a.0));
+            return Err(std::iter::once(i)
+                .chain(together.first().map(|t| t.1))
+                .collect());
+        }
+        row.push(left.sqrt());
+        self.free.push(i);
+        self.factor.push(row);
+        Ok(())
+    }
+
+    /// Golub & Van Loan, Matrix Computations, 4th ed., section 6.5.
+    fn remove(&mut self, a: usize) {
+        self.free.remove(a);
+        self.factor.remove(a);
+        for k in a..self.factor.len() {
+            let [x, y] = [self.factor[k][k], self.factor[k][k + 1]];
+            let length = x.hypot(y);
+            let (cos, sin) = (x / length, y / length);
+            for row in &mut self.factor[k..] {
+                let [x, y] = [row[k], row[k + 1]];
+                row[k] = cos * x + sin * y;
+                row[k + 1] = cos * y - sin * x;
+            }
+            self.factor[k].truncate(k + 1);
+        }
+    }
+
+    fn minimum(&self, right: &[f64], rows: &[(Vec<f64>, f64)]) -> Vec<f64> {
+        let n = right.len();
+        let mut factor = vec![0.0; n * n];
+        for (to, row) in factor.chunks_mut(n.max(1)).zip(&self.factor) {
+            to[..row.len()].copy_from_slice(row);
+        }
+        constrained(&factor, right, rows).0
     }
 }
 
@@ -1222,6 +1380,7 @@ mod tests {
                 relative: false,
                 max_iterations: 100,
                 control: &Control::default(),
+                params: &|_| None,
             };
             let fit = problem
                 .minimize(&unknowns, |x| {
@@ -1288,6 +1447,7 @@ mod tests {
             relative: false,
             max_iterations: 100,
             control: &Control::default(),
+            params: &|_| None,
         };
         let unknown = |value, high| Unknown {
             value,
@@ -1317,6 +1477,46 @@ mod tests {
                 })
             })
             .unwrap()
+    }
+
+    /// Peaks that almost coincide: exchanging places alone does not end.
+    #[test]
+    fn a_minimum_is_found_where_many_unknowns_almost_coincide() {
+        const N: usize = 400;
+        const POINTS: usize = 360;
+        let mut uniform = uniforms(5);
+        let design: Vec<Vec<f64>> = (0..N)
+            .map(|_| {
+                let centre = POINTS as f64 * uniform();
+                let peak = |i: usize| (-0.5 * ((i as f64 - centre) / 6.0).powi(2)).exp();
+                (0..POINTS).map(peak).collect()
+            })
+            .collect();
+        let observed: Vec<f64> = (0..POINTS)
+            .map(|i| design.iter().map(|peak| peak[i]).sum::<f64>() + 4.0 * uniform())
+            .collect();
+        let length = |peak: &[f64]| dot(peak, peak).sqrt();
+        let entry = |i: usize, j: usize| {
+            let [a, b] = [&design[i], &design[j]];
+            dot(a, b) / (length(a) * length(b))
+        };
+        let gradient: Vec<f64> = (design.iter())
+            .map(|peak| dot(peak, &observed) / length(peak))
+            .collect();
+        let quadratic = Quadratic {
+            matrix: (0..N * N).map(|k| entry(k / N, k % N)).collect(),
+            ridge: vec![RIDGE; N],
+            room: vec![[0.0, f64::INFINITY]; N],
+            rows: Vec::new(),
+            gradient,
+        };
+        let minimum = quadratic.minimum(0.0, vec![Place::Free; N]).unwrap();
+        assert!(minimum.settled);
+        for (i, step) in minimum.step.iter().enumerate() {
+            let pull = quadratic.pull(0.0, &minimum.step, i);
+            assert!(*step >= 0.0 && pull <= 1e-6, "{i}: {step}, {pull}");
+            assert!(*step == 0.0 || pull.abs() <= 1e-6, "{i}: {step}, {pull}");
+        }
     }
 
     #[test]
@@ -1380,7 +1580,6 @@ mod tests {
                     [0.1, 0.2],
                 ),
                 (
-                params: &|_| None,
                     "restraint",
                     bent(m, start, Some([0.1, 0.0]), free, &[]),
                     [0.1, 1.2],
@@ -1447,7 +1646,6 @@ mod tests {
         }
         let own = dot(&s, &quadratic.times(&s));
         let bent = quadratic.bent(&[beyond(-100.0, &s), beyond(-100.0, &t)]);
-            params: &|_| None,
         assert!((dot(&s, &bent.times(&s)) - LEAST_CURVATURE * own).abs() < 1.0e-12);
         let slope = quadratic.times(&s);
         let along = dot(&slope, &t) / own;
@@ -1496,6 +1694,7 @@ mod tests {
                 relative: false,
                 max_iterations: 1,
                 control: &Control::default(),
+                params: &|_| None,
             };
             let start = Unknown {
                 value: 1.0,
@@ -1551,4 +1750,3 @@ mod tests {
         }
     }
 }
-                params: &|_| None,
