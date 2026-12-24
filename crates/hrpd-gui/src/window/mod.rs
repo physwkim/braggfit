@@ -2060,7 +2060,9 @@ impl App {
         let modal = egui::Modal::new(egui::Id::unique("pcr")).show(ctx, |ui| {
             ui.set_width(520.0);
             ui.heading("Import a FullProf PCR file");
-            ui.label(form.path.display().to_string());
+            let file = form.path.file_name().unwrap_or_default();
+            ui.add(egui::Label::new(file.to_string_lossy()).truncate())
+                .on_hover_text(form.path.display().to_string());
             egui::Grid::new("pcr form")
                 .num_columns(2)
                 .spacing([10.0, 8.0])

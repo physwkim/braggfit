@@ -1120,6 +1120,8 @@ fn a_pcr_file_is_imported_with_its_notes() {
     screen.click("Import");
     screen.click("FullProf PCR…");
     screen.until("form", |s| s.sees("Import a FullProf PCR file"));
+    let place = folder.display().to_string();
+    assert!(screen.sees("model.pcr") && !screen.sees(&place));
     screen.pick(&folder.join("some.dat"));
     screen.click("Choose data…");
     screen.until("data", |s| s.sees("some.dat"));
