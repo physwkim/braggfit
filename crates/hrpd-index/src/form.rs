@@ -174,6 +174,16 @@ pub enum Lattice {
 }
 
 impl Lattice {
+    pub const ALL: [Self; 7] = [
+        Self::P,
+        Self::A,
+        Self::B,
+        Self::C,
+        Self::I,
+        Self::F,
+        Self::R,
+    ];
+
     pub fn letter(self) -> char {
         match self {
             Self::P => 'P',

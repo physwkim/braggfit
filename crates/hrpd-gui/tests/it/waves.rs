@@ -21,7 +21,7 @@ const K: f64 = 0.2873;
 const FOREIGN: f64 = 16.6;
 
 /// A phase whose magnetic peaks nothing explains, and one peak of something else.
-fn measured(phase: Command) -> Project {
+pub fn measured(phase: Command) -> Project {
     let mut setup = setup(6000, 1.0);
     setup.phases.clear();
     setup.radiation = Radiation::Neutron;

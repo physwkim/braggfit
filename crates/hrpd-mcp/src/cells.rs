@@ -112,6 +112,18 @@ pub enum LatticeName {
     R,
 }
 
+impl LatticeName {
+    pub const ALL: [Self; 7] = [
+        Self::P,
+        Self::A,
+        Self::B,
+        Self::C,
+        Self::I,
+        Self::F,
+        Self::R,
+    ];
+}
+
 impl From<LatticeName> for Lattice {
     fn from(name: LatticeName) -> Self {
         match name {

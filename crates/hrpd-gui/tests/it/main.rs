@@ -6,6 +6,7 @@ mod create;
 mod crystal;
 mod energies;
 mod index;
+mod lattice;
 #[path = "../../../hrpd-mcp/tests/list/mod.rs"]
 mod list;
 mod lists;

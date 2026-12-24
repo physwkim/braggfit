@@ -5,7 +5,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use hrpd_engine::Control;
-pub use hrpd_index::{Assigned, Cell, Lattice, Method, Options, Stage, System};
+pub use hrpd_index::{
+    Assigned, Cell, Conventional, Conventionals, Lattice, Method, Options, Stage, System,
+    conventional,
+};
 use hrpd_index::{IndexError, Line, Peak, merged};
 use serde::{Deserialize, Serialize};
 
