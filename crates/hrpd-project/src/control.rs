@@ -346,6 +346,7 @@ fn rewritten(
             .map(|((phase, _), share)| (*phase, *share))
             .collect(),
         background_peaks: made.background_peaks[index].clone(),
+        folded: made.folded[index],
         ..Input::default()
     })
 }

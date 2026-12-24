@@ -11,7 +11,7 @@ use phasesmith_io::{space_group_by_hall_symbol, space_group_by_number};
 
 use super::{Block, Item, Statement, parse, statements, symmetry, value};
 use crate::convert::{
-    BackgroundPeak, asked_for, average, constants, listed_image, members, quartic_terms,
+    BackgroundPeak, Folded, asked_for, average, constants, listed_image, members, quartic_terms,
     space_group, standard,
 };
 use crate::model::{Coded, Param, Superspace};
@@ -38,6 +38,8 @@ pub struct Rewritten {
     pub sizes: BTreeMap<(usize, usize), f64>,
     /// Broad peaks of the background of each pattern.
     pub background_peaks: Vec<Vec<BackgroundPeak>>,
+    /// Shape that the instrument alone gives the peaks of each pattern.
+    pub folded: Vec<Option<Folded>>,
     pub notes: Vec<Issue>,
     /// What has no counterpart.
     pub unsupported: Vec<Issue>,
@@ -195,6 +197,7 @@ struct Pattern<'a> {
     data: Option<String>,
     /// Peaks of the background: the line, and whether the sides differ.
     peaks: Vec<(usize, bool)>,
+    folded: Option<Folded>,
 }
 
 #[derive(Clone, Copy)]
@@ -461,8 +464,11 @@ impl<'a> Maker<'a> {
                 }
                 "IRF_UVW" | "IRF_XY" | "IRF_SIGMA" | "IRF_GAMMA" | "IRF_SPV_LEFT"
                 | "IRF_SPV_RIGHT" => {
-                    let reason = "a profile folded with that of the instrument has no counterpart";
-                    self.unsupported(line, reason);
+                    if is_timed {
+                        let reason = "over times of flight a profile folded with that of the \
+                                      instrument has no counterpart";
+                        self.unsupported(line, reason);
+                    }
                     continue;
                 }
                 "PATT_TYPE" | "PROFILE_FUNCTION" | "FORMAT_FILE" | "GEN_PATT" | "TOF_RANGE"
@@ -489,6 +495,11 @@ impl<'a> Maker<'a> {
             ));
         }
         let peaks = self.background_peaks(place, block)?;
+        let folded = if is_timed {
+            None
+        } else {
+            self.folded(block, profile)?
+        };
         for inner in block.items.iter() {
             if let Item::Block(inner) = inner
                 && !matches!(inner.kind.as_str(), "BACKGD" | "EXCLUDED_REGIONS")
@@ -504,8 +515,47 @@ impl<'a> Maker<'a> {
             wavelength,
             data,
             peaks,
+            folded,
         });
         Ok(())
+    }
+
+    /// The program takes the side that is not written, or the kind of width, as nothing.
+    fn folded(&mut self, block: &Block, profile: Profile) -> Result<Option<Folded>, Issue> {
+        let mut found = None;
+        for line in block.lines() {
+            let (of_split, at, count) = match line.keyword.as_str() {
+                "IRF_UVW" => (false, 0, 3),
+                "IRF_XY" => (false, 3, 2),
+                "IRF_SPV_LEFT" => (true, 0, 5),
+                "IRF_SPV_RIGHT" => (true, 5, 5),
+                "IRF_SIGMA" | "IRF_GAMMA" => return Err(line.refuse("is for times of flight")),
+                _ => continue,
+            };
+            let does_go = match profile {
+                Profile::Split => !of_split,
+                Profile::Thompson { axial } => of_split && !axial,
+                _ => false,
+            };
+            if !does_go {
+                return Err(line.refuse("does not go with this profile"));
+            }
+            let values = every(line, 0)?;
+            if values.len() < count {
+                return Err(line.refuse(format!("fewer than {count} values")));
+            }
+            if found.is_none() && !of_split {
+                let reason = "the program and a project take the two shapes apart a little \
+                              differently, so a refined Lorentzian share is not the same number";
+                self.note(line, reason);
+            }
+            let own = found.get_or_insert([0.0; 10]);
+            own[at..at + count].copy_from_slice(&values[..count]);
+        }
+        Ok(found.map(|[a, b, c, d, e, right @ ..]| match profile {
+            Profile::Split => Folded::Split([a, b, c, d, e]),
+            _ => Folded::ThompsonCoxHastings([[a, b, c, d, e], right]),
+        }))
     }
 
     fn background_peaks(
@@ -1821,6 +1871,7 @@ impl Maker<'_> {
         self.made.background_peaks = (self.patterns.iter().enumerate())
             .map(|(p, pattern)| self.broad(Place::Pattern(p), &pattern.peaks))
             .collect();
+        self.made.folded = self.patterns.iter().map(|p| p.folded).collect();
         let limits = self.limits();
         let count = self.patterns.len();
         self.push(1, format!("NPATT {count}{}", " 1".repeat(count)));

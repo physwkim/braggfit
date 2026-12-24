@@ -118,6 +118,18 @@ pub struct Input {
     pub size_shares: BTreeMap<usize, f64>,
     /// Added to the background, for a program that has them.
     pub background_peaks: Vec<BackgroundPeak>,
+    /// Folded with the peaks of all phases, for a program that has it.
+    pub folded: Option<Folded>,
+}
+
+/// What the instrument alone gives a peak, by the shape of the sample with which it is folded, as
+/// the control file writes such numbers for a phase.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Folded {
+    /// `U V W X Y`.
+    Split([f64; 5]),
+    /// `U V W Shape1 X` of the split function, on the left and on the right.
+    ThompsonCoxHastings([[f64; 5]; 2]),
 }
 
 /// A broad peak of the background, a pseudo-Voigt.

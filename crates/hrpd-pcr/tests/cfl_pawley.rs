@@ -64,6 +64,7 @@ fn converted(made: &Rewritten) -> Conversion {
             .map(|((phase, _), share)| (*phase, *share))
             .collect(),
         background_peaks: made.background_peaks[0].clone(),
+        folded: made.folded[0],
         ..Input::default()
     };
     convert_with(&pcr.pcr, &[input], &Options::default())
@@ -485,4 +486,42 @@ fn a_polynomial_background_becomes_terms_of_the_same_degree_when_refined() {
     assert!(project.is_free("pattern/background/2"));
     let fixed = with(&file, "Ncycles 12", "Ncycles 12\n  Bck_Fixed T");
     assert!(rewritten(&fixed).unwrap_err().contains("fixed"));
+}
+
+#[test]
+fn a_shape_of_the_instrument_is_folded_with_that_of_the_sample() {
+    let variance = 1.0 / (8.0 * 2.0_f64.ln());
+    let of = |own: &toml::Value, key: &str| own[key].as_float().unwrap();
+    let shape = |file: &str| {
+        let project = Project::of(file);
+        let own = project.phase().get("shape").cloned();
+        own.unwrap_or_else(|| project.0["instrument"]["shape"].clone())
+    };
+    let folded = |more: &str| with(FILE, "  ZERO 0.02", &format!("  ZERO 0.02\n{more}"));
+
+    let left = "  IRF_SPV_Left 0.1 -0.1 0.2 0.3 0.001";
+    let own = shape(&folded(left));
+    assert_eq!(own["name"].as_str(), Some("thompson_cox_hastings"));
+    let sides = &own["instrument"];
+    assert!((of(&sides["left"], "V") + 0.1 * variance).abs() < 1e-12);
+    assert_eq!(of(&sides["left"], "eta_slope"), 0.001);
+    assert!((0.0..1e-9).contains(&of(&sides["right"], "W")));
+
+    let split = "Split_pVoigt\n  SPV_Left 0.1 -0.1 0.12 0.2 0\n  SPV_Right 0.1 -0.1 0.09 0.4 0";
+    let widths = "  IRF_UVW 0.1 -0.05 0.08\n  IRF_XY 0.05 0.07";
+    let file = with(&folded(widths), "TCH_pVoigt", split);
+    let file = file
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("UVWXY"));
+    let own = shape(&file.collect::<Vec<_>>().join("\n"));
+    assert_eq!(own["name"].as_str(), Some("split_pseudo_voigt"));
+    assert!((of(&own["instrument"], "W") - 0.08 * variance).abs() < 1e-12);
+    // X goes with tan θ in the file, and with 1/cos θ in a project.
+    assert_eq!(of(&own["instrument"], "X"), 0.07);
+
+    let foreign = rewritten(&folded(widths)).unwrap_err();
+    assert!(
+        foreign.contains("does not go with this profile"),
+        "{foreign}"
+    );
 }
