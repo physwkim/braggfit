@@ -16,10 +16,12 @@ const STRUCTURE: [&str; 6] = ["CELL", "SPGR", "SPACEG", "HALL", "ATOM", "XYZ_FRA
 /// Å: how far a distance or a least distance may be off during the search.
 const LOOSE: f64 = 0.05;
 const APART: f64 = 0.1;
-/// The same in degrees, neighbours and valence units.
+/// The same in degrees and neighbours.
 const LOOSE_ANGLE: f64 = 2.0;
 const FEW_NEIGHBOURS: f64 = 0.5;
-const VALENCE: f64 = 0.2;
+/// Valence units. The sums grow steeply as atoms come close: held tighter, they keep most runs
+/// from ever getting to the structure.
+const VALENCE: f64 = 1.0;
 /// Where a table of bond valence parameters is looked for.
 const TABLE: &str = "bvparm.cif";
 /// The costs that are contacts here.
@@ -834,13 +836,10 @@ impl<'a> Search<'a> {
             if cooling > 0.0 && cooling < 1.0 {
                 options.push(format!("cooling = {cooling:?}"));
             }
-            let most = line.number(2, "num_temps")?;
-            if most >= 1.0 {
-                options.push(format!("temperatures = {most:.0}"));
-            }
-            let reason = "the first temperature is not taken over, as it goes by the size of the \
-                          costs there: the search finds one by trial unless `first_temperature` is \
-                          given";
+            let reason = "the first temperature and the number of them are not taken over, as they \
+                          go by the size of the costs there: the search finds the first by trial \
+                          and cools down until nothing moves, unless `first_temperature` and \
+                          `temperatures` say otherwise";
             self.notes.push(line.refuse(reason));
         }
         if let Some(line) = line("SEEDVAL") {

@@ -218,7 +218,7 @@ fn settings_of_the_annealing() {
     assert_eq!(options["runs"].as_integer(), Some(6));
     assert_eq!(options["cycles"].as_integer(), Some(120));
     assert_eq!(options["cooling"].as_float(), Some(0.9));
-    assert_eq!(options["temperatures"].as_integer(), Some(80));
+    assert!(options.get("temperatures").is_none());
     assert_eq!(options["seed"].as_integer(), Some(7));
     assert!(told(&made, "not known and passed over") && told(&made, "every run starts at random"));
 }

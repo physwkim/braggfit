@@ -169,7 +169,7 @@ that ask for the same.
 One that also says how `GLOpSAnn` is to look for its structure (`HKL-OBS`, `OPTIMIZE`, `VARY`, ...) becomes a project for
 `hrpd search` by `hrpd-pcr convert one.cfl --out FOLDER`, by the import of a PCR file in the window or by `import_model`: list,
 points of a profile (`PROFILE-OBS`), what moves within which limits, ties, `DFIX`, `AFIX`, `Damin`, `Coordination` and bond
-valences as contacts with the weights of `OPTIMIZE` among them, the number of runs, cycles and temperatures. Bond valences
+valences as contacts with the weights of `OPTIMIZE` among them, the number of runs and cycles. Bond valences
 need your own table as `bvparm.cif` beside the file. A torsion is taken over at 0° and 180° only, as the sign of others is
 not settled. There is no Coulomb cost; notes name what was left out.
 
@@ -1074,13 +1074,14 @@ torsion = { atoms = ["C1", "C2", "C3", "C4"], torsion = 180, sigma = 10 }
 [[search.contacts]]
 coordination = { atom = "Pb", to = ["O1", "O2"], number = 8, sigma = 0.5 }
 [[search.contacts]]
-valences = { charges = { Pb = 2, S = 6, O = -2 }, table = "bvparm.cif", sigma = 0.2 }   # or pairs = ["Pb2+ O2- 2.112 0.37"]
+valences = { charges = { Pb = 2, S = 6, O = -2 }, table = "bvparm.cif", sigma = 1 }   # or pairs = ["Pb2+ O2- 2.112 0.37"]
 ```
 
 What counts is the mean of (deviation/σ)². `weights = { valences = 0.5 }` in the options sets the kinds of contacts against
 one another, `contact_weight` all of them against the data. Angles and torsions go by the nearest images; a torsion is positive
 when the last bond is turned clockwise from the first, seen along the middle one. The coordination number is the effective one,
-in which a farther neighbour counts for less (Hoppe, 1979).
+in which a farther neighbour counts for less (Hoppe, 1979). Leave valence sums a `sigma` of about 1: a tight one keeps most runs
+from finding the structure.
 
 With `profile = true` a structure is compared with every point of the pattern in place of the intensities, while the
 background, the peak shapes and the other phases stay as the Le Bail fit left them. That is slower, but nothing is grouped or
