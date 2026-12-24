@@ -179,6 +179,12 @@ enum Middle {
     Series,
 }
 
+/// Of a tool without a part that scrolls by itself: its end is reached in a low window too.
+fn whole(ui: &mut Ui, show: impl FnOnce(&mut Ui)) {
+    let scroll = egui::ScrollArea::vertical().auto_shrink(false);
+    scroll.show(ui, show);
+}
+
 impl Middle {
     fn choose(&mut self, ui: &mut Ui) {
         ui.selectable_value(self, Self::Pattern, "Pattern");
@@ -1814,12 +1820,16 @@ impl App {
             },
             Side::Simulate => {
                 let pattern = self.plot.pattern;
-                self.simulate.show(ui, &desk, pattern, &mut requests);
+                whole(ui, |ui| {
+                    self.simulate.show(ui, &desk, pattern, &mut requests)
+                });
             }
             Side::Crystal => self.reduction.show(ui, &desk, &mut requests),
             Side::Lattice => {
                 let pattern = self.plot.pattern;
-                self.lattice.show(ui, &desk, pattern, &mut requests);
+                whole(ui, |ui| {
+                    self.lattice.show(ui, &desk, pattern, &mut requests)
+                });
             }
             Side::Groups => {
                 let pattern = self.plot.pattern;
