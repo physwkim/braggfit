@@ -9,7 +9,6 @@ mod density;
 mod energy;
 mod flight;
 mod flipping;
-mod images;
 mod links;
 mod list;
 mod magnetic;
@@ -416,8 +415,6 @@ fn files(
     let pcr = without_modes.as_ref().unwrap_or(pcr);
     let listed = shubnikov::listed(pcr, log);
     let pcr = listed.as_ref().unwrap_or(pcr);
-    let apart = images::apart(pcr, log);
-    let pcr = apart.as_ref().unwrap_or(pcr);
     let scopes: Vec<String> = match chosen.len() {
         1 => Vec::new(),
         count => (1..=count).map(|i| format!("p{i}")).collect(),

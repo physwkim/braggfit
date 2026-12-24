@@ -771,7 +771,7 @@ fn angles_refined_with_the_phase_of_the_ion_become_components() {
 
 /// The group of these has its axis along a + c, for which the engine has no cell.
 #[test]
-fn images_under_an_operator_that_swaps_axes_are_atoms_of_their_own() {
+fn moments_under_an_operator_that_swaps_axes() {
     let r = [3.0, 40.0, 70.0];
     let of = |codes: [f64; 3]| {
         let ion = coded("Fe", r, [0.0; 3], 0.0, [codes, [0.0; 3]]);
@@ -801,11 +801,7 @@ fn images_under_an_operator_that_swaps_axes_are_atoms_of_their_own() {
         }
     };
     let fixed = of([0.0; 3]);
-    assert_eq!(fixed.sites().len(), 2);
-    for site in fixed.sites() {
-        assert_eq!(site["images"], vec!["x,y,z".to_owned()].into());
-    }
-    assert_eq!(fixed.tie("Moments/Fe_2/z"), ("{Moments/Fe/x}", 1.0, 0.0));
+    assert_eq!(fixed.sites().len(), 1);
     check(&|q| fixed.sum(0, q));
 
     let turned = of([41.0, 21.0, 31.0]);
