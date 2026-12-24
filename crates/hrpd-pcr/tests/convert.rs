@@ -2425,6 +2425,56 @@ fn intensities_of_a_list_in_place_of_the_atoms() {
     assert!(refusal(&with(SINGLE, header, &single)).contains("Irf"));
 }
 
+/// The second phase of `SINGLE` beside this file of its reflections.
+fn beside_reflections(control: &str, list: &str) -> Result<Project, String> {
+    let header = "2   0   0 0.0 0.0 1.0   0   0   0   0   0        0.000   0   7   0\nP 63 m c";
+    let changed = header.replacen("1.0   0   0", &format!("1.0   {control}"), 1);
+    let input = Input {
+        intensities: [(2, list.to_owned())].into(),
+        ..Input::default()
+    };
+    let text = with(SINGLE, header, &changed);
+    supplied(&text, &input, &Options::default())
+}
+
+#[test]
+fn reflections_from_a_file_have_factors() {
+    let path = |p: &Project| {
+        let own = &p.toml["data"]["reflection_factors"]["Hexagonal"];
+        assert_eq!(own["only_listed"].as_bool(), Some(true));
+        own["list"].as_str().unwrap().to_owned()
+    };
+    // Half of the reflection, then a line of an equivalent and one of its opposite.
+    let list =
+        "Made up\nh k l m factor\n 1 0 0 3 0.5\n 0 0 2 1 0.5\n 0 0 -2 1 1.5\nend\n 1 1 0 6 1\n";
+    let p = beside_reflections("0   2", list).unwrap();
+    assert_eq!(p.file(&path(&p)), "1 0 0 0.25\n0 0 2 1\n");
+
+    let p = beside_reflections("0   1", list).unwrap();
+    assert_eq!(p.file(&path(&p)), "1 0 0 0.5\n0 0 2 1\n");
+
+    let list = "Made up\n! h k l m factor\n 1 0 0 6 0.5\n 0 0 2 2 0.5\n";
+    let p = beside_reflections("0   2", list).unwrap();
+    assert_eq!(p.file(&path(&p)), "1 0 0 0.5\n0 0 2 0.5\n");
+    assert!(p.notes().contains("line 3 of the file"), "{}", p.notes());
+
+    let below = beside_reflections("0   2", "a\nb\n 1 0 0 6 -0.5\n")
+        .err()
+        .unwrap();
+    assert!(below.contains("is negative"), "{below}");
+    let empty = beside_reflections("0   2", "a\nb\n").err().unwrap();
+    assert!(empty.contains("no reflections"), "{empty}");
+}
+
+#[test]
+fn an_extraction_takes_the_reflections_of_the_file() {
+    let list = "Made up\nh k l m start\n 1 0 0 6 20.0\n 0 0 2 2 0.0\n";
+    let p = beside_reflections("2   2", list).unwrap();
+    let phase = &p.toml["phase"][1];
+    let path = phase["extraction"]["listed"].as_str().unwrap();
+    assert_eq!(p.file(path), "1 0 0\n0 0 2\n");
+}
+
 const HEXAGONAL: &str = "0.000   0   7   0\nP 63 m c";
 const HEXAGONAL_END: &str =
     "   161.00     0.00     0.00     0.00     0.00     0.00     0.00     0.00\n";

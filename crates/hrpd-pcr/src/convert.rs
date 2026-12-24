@@ -18,6 +18,7 @@ mod objects;
 mod order;
 mod peaks;
 mod poles;
+mod reflections;
 mod resolution;
 mod restraints;
 mod rigid;
@@ -48,6 +49,7 @@ use anisotropy::{Axis, Crystal, anisotropy};
 use links::{Links, Move, Unit};
 use magnetic::{element, is_magnetic, is_nuclear, magnetic, satellites};
 use objects::Shell;
+use reflections::Known;
 use restraints::{restraints, restraints_of_moments};
 use rigid::{Bodies, Place, bodies};
 use specimen::Specimen;
@@ -86,8 +88,9 @@ pub struct Input {
     /// The measured background, which has the name of the control file or the data, with `.bac`.
     pub background: Option<Data>,
     /// Text of the intensities of a phase, by its number from 1: the file has the name of the
-    /// control file with this number, or `hkl` with it, and the extension `.hkl`. For a list of
-    /// several phases that is not one file, the list of each, with the extension `.int`.
+    /// control file with this number, or `hkl` with it, and the extension `.hkl`; behind the number
+    /// may stand `_` and that of the pattern. For a list of several phases that is not one file, the
+    /// list of each, with the extension `.int`.
     pub intensities: BTreeMap<usize, String>,
     /// Text of the table of magnetic form factors that `scripts/fetch-magnetic-form-factors.sh`
     /// makes, for phases with moments.
@@ -636,7 +639,7 @@ fn pattern_tables(
             log.note(line, "Jbt", reason);
         }
     }
-    let (tables, list, intensity, terms) = match &setting.pattern.list {
+    let (mut tables, list, intensity, terms) = match &setting.pattern.list {
         Some(own) => {
             let (tables, list, intensity) = list::tables(setting, own, files, log)?;
             (tables, Some(list), intensity, None)
@@ -648,6 +651,7 @@ fn pattern_tables(
         }
     };
     let mut of_phases = String::new();
+    let mut factors = String::new();
     for member in &setting.phases {
         let Member {
             contribution, name, ..
@@ -709,6 +713,22 @@ fn pattern_tables(
         } else if let Some(shape) = shape {
             keys.push(format!("shape = {shape}"));
         }
+        match &converted.known {
+            Some(known @ Known::Extracted(_)) => {
+                let file = format!("{name}.hkl");
+                keys.push(format!("extraction = {{ listed = \"{file}\" }}"));
+                if place.is_none() {
+                    files.push((file, known.text()));
+                }
+            }
+            Some(known @ Known::Factors(_)) => {
+                let file = setting.file(&format!("{name}.hkl"));
+                let own = format!("{name} = {{ list = \"{file}\", only_listed = true }}\n");
+                factors.push_str(&own);
+                files.push((file, known.text()));
+            }
+            None => {}
+        }
         match place {
             Some(place) => entries[place].join(keys, setting.is_neutron(), line, log),
             None => {
@@ -738,6 +758,10 @@ fn pattern_tables(
     }
     if list.is_none() {
         peaks::second_widths(setting, links, log);
+    }
+    if !factors.is_empty() {
+        let table = setting.table("data");
+        write!(tables, "\n[{table}.reflection_factors]\n{factors}").ok()?;
     }
     let Some(scope) = &setting.scope else {
         return Some(tables);
@@ -1824,19 +1848,21 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
     }
     if is_list {
         // See `list::tables`.
-    } else if control.irf != 0 && is_extracted(phase) {
-        let of = match phase.waves.is_empty() {
-            true if control.irf > 0 => {
-                "for all reflections of the group, with those its file leaves out"
-            }
-            true => "for all reflections of the group",
-            false => "for all satellites, and for all main reflections if there are any",
-        };
-        let reason = format!("extraction starts from equal intensities, {of}");
-        log.note(line, "Irf", reason);
+    } else if is_extracted(phase) {
+        if !matches!(control.irf, 0..=2) {
+            let of = match phase.waves.is_empty() {
+                true if control.irf > 0 => {
+                    "for all reflections of the group, with those its file leaves out"
+                }
+                true => "for all reflections of the group",
+                false => "for all satellites, and for all main reflections if there are any",
+            };
+            let reason = format!("extraction starts from equal intensities, {of}");
+            log.note(line, "Irf", reason);
+        }
     } else if control.irf == -1 && is_magnetic(phase) {
         // Its reflections come from the symbol all the same.
-    } else if control.irf != 0 && listed(phase).is_none() {
+    } else if !matches!(control.irf, 0..=2) && listed(phase).is_none() {
         log.drop(
             line,
             "Irf",
@@ -2093,6 +2119,7 @@ struct Structure {
     labels: Vec<String>,
     /// Of bodies and restraints.
     tables: Vec<String>,
+    known: Option<Known>,
     /// `[phase.magnetic]`, or empty.
     magnetic: String,
     sizes: Vec<Option<magnetic::Length>>,
@@ -2370,6 +2397,7 @@ fn structure(
         labels,
         tables,
         magnetic,
+        known: reflections::known(setting.input, member, group, log),
         sizes,
     };
     let first = phase.restraints.first().or(phase.sizes.first());

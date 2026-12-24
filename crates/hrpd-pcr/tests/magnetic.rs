@@ -328,6 +328,10 @@ fn beside_a_list(irf: i32, list: Option<&str>) -> Result<toml::Table, String> {
 }
 
 fn converted(text: &str, list: Option<&str>) -> Result<toml::Table, String> {
+    converted_with_files(text, list).map(|files| files[0].1.parse().unwrap())
+}
+
+fn converted_with_files(text: &str, list: Option<&str>) -> Result<Vec<(String, String)>, String> {
     let pcr = Pcr::parse(text).unwrap().pcr;
     let intensities = list.map(|text| (2, text.to_owned()));
     let input = Input {
@@ -335,7 +339,7 @@ fn converted(text: &str, list: Option<&str>) -> Result<toml::Table, String> {
         ..Input::default()
     };
     convert_with(&pcr, &[input], &Options::default())
-        .map(|made| made.files[0].1.parse().unwrap())
+        .map(|made| made.files)
         .map_err(|issues| issues.iter().map(|i| format!("{i}\n")).collect())
 }
 
@@ -375,6 +379,9 @@ fn satellites_are_extracted_beside_a_structure() {
     assert_eq!(has_main(&of(0, None)), Some(true));
     assert_eq!(has_main(&of(2, Some(&satellites))), Some(false));
     assert_eq!(has_main(&of(2, Some(&mixed))), Some(true));
+    let listed = converted_with_files(&extracted(2), Some(&mixed)).unwrap();
+    let list = listed.iter().find(|(name, _)| name == "Moments.hkl");
+    assert_eq!(list.unwrap().1, "0 1.31 0\n0 1 1\n");
     let refused = beside_a_list(2, None).unwrap_err();
     assert!(
         refused.contains("Irf") && refused.contains("missing"),
