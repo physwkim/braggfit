@@ -4806,6 +4806,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn epithermal_neutrons_without_a_share_may_have_a_negative_time() {
+        let (setup, mut params) = two_in_a_bank(PulseShape::Crossover);
+        let bank = |params: &mut Params, constants: [f64; 4]| {
+            let names = ["alpha0_e", "alpha1_e", "alpha0_t", "alpha1_t"];
+            for (name, value) in names.iter().zip(constants) {
+                params.get_mut(&format!("pattern/{name}")).unwrap().value = value;
+                params.get_mut(&format!("h/{name}")).unwrap().value = 0.0;
+            }
+            params.get_mut("pattern/crossover_width").unwrap().value = 4.0;
+        };
+        // All thermal, then all epithermal.
+        for (place, constants) in [
+            (9.0, [-60.0, 1.0, 5.0, 0.1]),
+            (-9.0, [5.0, 0.1, -60.0, 1.0]),
+        ] {
+            bank(&mut params, constants);
+            params.get_mut("pattern/crossover").unwrap().value = place;
+            calculate(&setup, &params).unwrap();
+            params.get_mut("pattern/crossover").unwrap().value = -place;
+            let error = calculate(&setup, &params).err().unwrap().to_string();
+            assert!(error.contains("time of rise"), "{error}");
+        }
+    }
+
     /// Values of a single reflection do what those of the whole axis do to a pattern that has no
     /// other line, but for the `tails` of the lines beside it, which broaden with the axis only.
     fn check_single(

@@ -351,6 +351,11 @@ pub struct Bank {
 const SIGMA: usize = 4;
 const GAMMA: usize = 9;
 const PULSE: usize = 12;
+/// Of the crossover pulse: where and how sharply the epithermal neutrons end, and the constants of
+/// the times of rise and fall.
+const PLACE: usize = PULSE + 2;
+const RISE_TIME: usize = PULSE + 4;
+const FALL_TIME: usize = PULSE + 8;
 /// Of beta0 and kappa in the pulse of Ikeda and Carpenter.
 const LEAST: f64 = 1.0e-3;
 
@@ -656,28 +661,64 @@ impl Bank {
                 }
             }
             PulseShape::Crossover => {
-                let [n, by_d, by_place, by_width] = epithermal(d, own);
-                let mut mix = none.clone();
-                mix.value = n;
-                mix.by_wavelength = by_d;
-                mix.by_parameters[PULSE + 2] = by_place;
-                mix.by_parameters[PULSE + 3] = by_width;
-                let mut rest = mix.clone().scaled(-1.0);
-                rest.value += 1.0;
-                let all = 0..values.len();
-                let mean = |first: usize| {
-                    let cold = linear(first + 2, &[1.0, -1.0 / d], &[0.0, -1.0]);
-                    let mut time = linear(first, &[1.0, d], &[0.0, 1.0]).times(&mix, &all);
-                    time.add(&cold.times(&rest, &all), &all);
-                    time.inverse()
-                };
+                let [rise, fall] =
+                    [RISE_TIME, FALL_TIME].map(|first| mixed_time(d, values, first).inverse());
                 Tails {
-                    rise: mean(4),
-                    fall: mean(8),
+                    rise,
+                    fall,
                     share: none,
                 }
             }
         }
+    }
+
+    /// The mixed times of rise and fall of the crossover pulse, not those of its two kinds of
+    /// neutrons, of which one may have no share where its own is negative. Not linear in where and
+    /// how sharply the epithermal ones end, so linear about `values`.
+    fn positive_times(
+        &self,
+        [low, high]: [f64; 2],
+        values: &[f64],
+        names: &[Parameter],
+    ) -> Vec<Condition> {
+        const INTERVALS: i32 = 32;
+        let shared = self.shared();
+        let own = self.phases.iter().map(|(_, phase, start)| {
+            let who = format!(" of the pattern and {phase} together");
+            (Some(*start), who)
+        });
+        let pattern = self.alone.then(|| (None, String::new()));
+        let mut all = Vec::new();
+        for (own, who) in pattern.into_iter().chain(own) {
+            let place = |at: usize| Some(own? + shared.iter().position(|i| *i == at)?);
+            let mut sums = values.to_vec();
+            for (at, sum) in sums.iter_mut().enumerate() {
+                *sum += place(at).map_or(0.0, |own| values[own]);
+            }
+            for i in 0..=INTERVALS {
+                let d = low * (high / low).powf(f64::from(i) / f64::from(INTERVALS));
+                for (first, what) in [(RISE_TIME, "rise"), (FALL_TIME, "fall")] {
+                    let time = mixed_time(d, &sums, first);
+                    let slopes = [PLACE, PLACE + 1].into_iter().chain(first..first + 4);
+                    let mut offset = time.value;
+                    let mut terms = Vec::new();
+                    for at in slopes {
+                        let slope = time.by_parameters[at];
+                        offset -= slope * sums[at];
+                        for at in std::iter::once(at).chain(place(at)) {
+                            terms.push((names[at].name.clone(), slope));
+                        }
+                    }
+                    all.push(Condition {
+                        offset,
+                        terms,
+                        slack: 0.0,
+                        broken: format!("the time of {what}{who} is not positive at d = {d:.3} Å"),
+                    });
+                }
+            }
+        }
+        all
     }
 
     fn first_of_absorption(&self) -> usize {
@@ -731,6 +772,26 @@ impl Bank {
             }
         }
     }
+}
+
+/// Mean time of rise or fall, whose four constants are from `first` on, over the epithermal and the
+/// thermal neutrons.
+fn mixed_time(d: f64, values: &[f64], first: usize) -> Effect {
+    let [n, by_d, by_place, by_width] = epithermal(d, &values[PULSE..]);
+    let factors = [n, n * d, 1.0 - n, (n - 1.0) / d];
+    let powers = [0.0, 1.0, 0.0, -1.0];
+    let constants = &values[first..first + 4];
+    let step = constants[0] + constants[1] * d - constants[2] + constants[3] / d;
+    let mut time = Effect::constant(0.0, values.len());
+    time.by_wavelength = by_d * step;
+    for (i, constant) in constants.iter().enumerate() {
+        time.value += constant * factors[i];
+        time.by_wavelength += powers[i] * constant * factors[i];
+        time.by_parameters[first + i] = factors[i];
+    }
+    time.by_parameters[PLACE] = by_place * step;
+    time.by_parameters[PLACE + 1] = by_width * step;
+    time
 }
 
 /// Share of the epithermal neutrons, and its slopes by ln d and by where and how sharply it ends.
@@ -806,7 +867,7 @@ impl Term for Bank {
     /// Positive widths and rates over the data, each sum once, for the refinement needs independent
     /// conditions. Limits keep the constants of the pattern, but not their sums with those of a
     /// phase.
-    fn conditions(&self, _values: &[f64]) -> Vec<Condition> {
+    fn conditions(&self, values: &[f64]) -> Vec<Condition> {
         const INTERVALS: i32 = 8;
         let Some([low, high]) = self.range else {
             return Vec::new();
@@ -901,13 +962,11 @@ impl Term for Bank {
                     let rate = "rate of rise (alpha0, alpha1)";
                     add(rate, d, 0.0, PULSE, &[1.0, self.wavelength(d)]);
                 }
-                PulseShape::Crossover => {
-                    for (first, what) in [(4, "rise"), (8, "fall")] {
-                        let what = format!("epithermal time of {what}");
-                        add(&what, d, 0.0, PULSE + first, &[1.0, d]);
-                    }
-                }
+                PulseShape::Crossover => {}
             }
+        }
+        if self.spec.pulse == PulseShape::Crossover {
+            all.extend(self.positive_times([low, high], values, &names));
         }
         all
     }
