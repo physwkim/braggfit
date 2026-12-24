@@ -17,6 +17,12 @@ use crate::{EngineError, unsupported};
 /// Correlations below this are left out of [`Extracted::covariances`].
 const CORRELATION: f64 = 1.0e-3;
 
+/// What tells the reflections of a list from each other: a propagation vector has moved since by
+/// rounding alone.
+pub(super) fn key(hkl: [f64; 3]) -> [i64; 3] {
+    hkl.map(|v| (v * 1.0e6).round() as i64)
+}
+
 /// A reflection of a Le Bail fit, as its reference line shows it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Extracted {
@@ -410,8 +416,6 @@ impl Model<'_> {
         for p in (0..self.phases.len()).filter(|&p| self.phases[p].extracted) {
             let name = &self.setup.phases[p].name;
             let own = found.iter().filter(|own| own.phase == *name);
-            // A propagation vector has moved since by rounding alone.
-            let key = |hkl: [f64; 3]| hkl.map(|v| (v * 1.0e6).round() as i64);
             let own: HashMap<_, _> = own.map(|own| (key(own.hkl), own.area)).collect();
             let indices = self.indices(p, params)?;
             let known = indices.into_iter().map(|hkl| own.get(&key(hkl)));

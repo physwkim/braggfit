@@ -389,9 +389,9 @@ pub(crate) struct Model<'a> {
     observed: Vec<Vec<integrated::Part>>,
     /// (sin θ/λ)² (Å⁻²) at the end of the data of a bank.
     farthest: f64,
-    /// The intensities of extracted phases are known, so that every reflection near the data takes
-    /// part, whichever of them the fit had.
-    known: bool,
+    /// By phase the reflections whose intensities were extracted before. They take part and no
+    /// others, so that the sum has the same terms as that of the fit, to the last digit.
+    known: HashMap<String, HashSet<[i64; 3]>>,
     /// First and last Bragg angle of the data, where the reflections were chosen.
     ends: [f64; 2],
 }
@@ -1390,7 +1390,7 @@ impl<'a> Model<'a> {
             layers: Vec::new(),
             observed: Vec::new(),
             farthest: 0.0,
-            known: false,
+            known: HashMap::new(),
             ends: data_ends(setup),
         })
     }
@@ -2047,8 +2047,15 @@ impl<'a> Model<'a> {
     }
 
     /// The same to calculate with intensities that were extracted before.
-    pub fn with_known_reflections(mut self, params: &Params) -> Result<Self, EngineError> {
-        self.known = true;
+    pub fn with_known_reflections(
+        mut self,
+        params: &Params,
+        extracted: &[Extracted],
+    ) -> Result<Self, EngineError> {
+        for one in extracted {
+            let own = self.known.entry(one.phase.clone()).or_default();
+            own.insert(extracted::key(one.hkl));
+        }
         self.with_reflections(params)
     }
 
@@ -2128,13 +2135,19 @@ impl<'a> Model<'a> {
                 // Of a Gaussian this far outside the data has 1 % of its area.
                 let determined = distances.iter().map(|[reference, _]| *reference <= 1.0);
                 let determined: Vec<bool> = determined.collect();
-                let indices = self.indices(p, params)?.into_iter();
-                let beside = indices.zip(distances).zip(&determined);
+                let indices = self.indices(p, params)?;
+                let taken = match self.known.get(&self.setup.phases[p].name) {
+                    Some(known) => {
+                        let known = |hkl: &[f64; 3]| known.contains(&extracted::key(*hkl));
+                        indices.iter().map(known).collect()
+                    }
+                    None => determined.clone(),
+                };
+                let beside = indices.into_iter().zip(distances).zip(&determined);
                 let beside = beside.filter(|((_, [_, any]), kept)| *any <= 2.0 && !**kept);
                 let beside = beside.map(|((hkl, _), _)| hkl).collect();
                 let apart = self.apart(p, params)?;
-                let taken = determined.into_iter().map(|own| own || self.known);
-                *keep = taken.zip(apart).map(|(a, b)| a && b).collect();
+                *keep = taken.into_iter().zip(apart).map(|(a, b)| a && b).collect();
                 self.phases[p].beside = beside;
                 continue;
             }
