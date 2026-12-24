@@ -2067,6 +2067,23 @@ fn a_long_name_in_the_table_keeps_its_end() {
 }
 
 #[test]
+fn the_difference_fills_its_height_after_a_refinement() {
+    let folder = folder("difference");
+    let mut screen = open(&input(&folder));
+    screen.settle();
+    let heights = |screen: &Screen| {
+        let plot = &screen.harness.state().plot;
+        (plot.heights().unwrap(), plot.difference_heights().unwrap())
+    };
+    let before = heights(&screen);
+    steps(&mut screen);
+    screen.settle();
+    let after = heights(&screen);
+    assert!(after.1.1 < 0.5 * before.1.1, "{before:?} {after:?}");
+    assert_eq!(after.0, before.0);
+}
+
+#[test]
 fn a_curve_that_leaves_the_view_is_told() {
     let path = folder("left-view").join("p.json");
     save(&project(2000), &path);

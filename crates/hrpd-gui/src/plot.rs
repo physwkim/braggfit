@@ -216,6 +216,8 @@ pub struct PatternPlot {
     pub pattern: usize,
     /// Name and length of the pattern whose ranges are kept.
     framed: Option<(String, Axis, usize)>,
+    /// The range and the heights of the difference as the program last made them fit.
+    fitted: Option<((f64, f64), Option<(f64, f64)>)>,
     x: (f64, f64),
     /// The ranges of both axes, and the most that was in view since they were chosen.
     best: Option<([(f64, f64); 2], InView)>,
@@ -273,6 +275,7 @@ impl PatternPlot {
             trial: None,
             pattern: 0,
             framed: None,
+            fitted: None,
             x: (0.0, 1.0),
             best: None,
             left_view: false,
@@ -374,22 +377,31 @@ impl PatternPlot {
             values.extend(&curves.calculated[window.clone()]);
             values.extend(&curves.background[window.clone()]);
         }
-        let mut differences = self.data.differences(self.scale)[window].to_vec();
-        if let Some((_, other)) = &self.other {
+        if let Some((_, other)) = &self.other
+            && let Some(curves) = &other.calculated
+        {
             let window = picture::window(&other.two_theta, self.x.0, self.x.1);
-            differences.extend(&other.differences(self.scale)[window.clone()]);
-            if let Some(curves) = &other.calculated {
-                values.extend(&curves.calculated[window]);
-            }
+            values.extend(&curves.calculated[window]);
         }
         let scaled: Vec<f64> = values.iter().map(|v| self.scale.apply(*v)).collect();
         if let Some((low, high)) = picture::span(&scaled) {
             self.main.set_graph_y_limits(low, high, YAxis::Left);
         }
+        self.fit_difference();
+    }
+
+    fn fit_difference(&mut self) {
+        let window = picture::window(&self.data.two_theta, self.x.0, self.x.1);
+        let mut differences = self.data.differences(self.scale)[window].to_vec();
+        if let Some((_, other)) = &self.other {
+            let window = picture::window(&other.two_theta, self.x.0, self.x.1);
+            differences.extend(&other.differences(self.scale)[window]);
+        }
         if let Some((low, high)) = picture::span(&differences) {
             let far = round_end(high.abs().max(low.abs()));
             self.lower.set_graph_y_limits(-far, far, YAxis::Left);
         }
+        self.fitted = Some((self.x, self.difference_heights()));
     }
 
     fn in_view(&self, (low, high): (f64, f64)) -> Option<InView> {
@@ -593,6 +605,11 @@ impl PatternPlot {
             self.whole();
         } else if rescaled || laid || bare && self.data.calculated.is_some() {
             self.fit_height();
+        } else if shown.wanted.step.is_none()
+            && self.fitted == Some((self.x, self.difference_heights()))
+        {
+            // After a refinement it is much smaller, and would be a flat line.
+            self.fit_difference();
         }
     }
 
