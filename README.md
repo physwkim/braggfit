@@ -173,7 +173,8 @@ One that also says how `GLOpSAnn` is to look for its structure (`HKL-OBS`, `OPTI
 points of a profile (`PROFILE-OBS`), what moves within which limits, ties, `DFIX`, `AFIX`, `Damin`, `Coordination` and bond
 valences as contacts with the weights of `OPTIMIZE` among them, the number of runs and cycles. Bond valences
 need your own table as `bvparm.cif` beside the file. A torsion is taken over at 0° and 180° only, as the sign of others is
-not settled. There is no Coulomb cost; notes name what was left out.
+not settled. The Coulomb part of `bvs_coulomb` becomes the contact `repulsion` between ions of like charge. Notes name
+what was left out.
 
 One with the patterns and phases of a Pawley refinement (`PATTERN_`, `PHASE_`, `PAWLEY`, `COMMANDS`) becomes a project for
 `hrpd lebail` in the same ways, with the data file that it names beside it: angles and times of flight, several patterns
