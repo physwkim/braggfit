@@ -159,6 +159,17 @@ fn limits_hold_the_start_and_free_nothing() {
 }
 
 #[test]
+fn limits_of_one_number_hold_for_those_that_follow_it() {
+    let tied = "VARY X\nCONSTRAIN Y = -2 * X + 0.2\nLIMITS Y 0.0 0.18\nLIMITS X 0.02 1.0";
+    let project = Project::of(&ordered(FILE, tied, ""));
+    let entry = |name: &str| project.entry(name).clone();
+    let ends = |own: toml::Value| ["min", "max"].map(|end| own[end].as_float().unwrap());
+    let [low, high] = ends(entry("pattern/Y"));
+    assert!((low - 0.02).abs() < 1.0e-9 && (high - 0.1).abs() < 1.0e-9);
+    assert!(entry("pattern/X").get("tie").is_some());
+}
+
+#[test]
 fn a_region_and_known_intensities_are_kept() {
     let text = with(
         FILE,
@@ -367,9 +378,6 @@ fn what_has_no_counterpart_is_listed() {
         let told: Vec<String> = told.collect();
         assert!(told.len() == 1 && told[0].contains(word), "{told:?}");
     }
-    let tied = "CONSTRAIN Y = 2 * X\nLIMITS Y 0.0 0.5";
-    let made = rewritten(&ordered(FILE, tied, "")).unwrap();
-    assert_eq!(made.unsupported.len(), 1);
 }
 
 /// `FILE` in an orthorhombic cell with satellites along c.

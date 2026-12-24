@@ -1769,18 +1769,22 @@ impl Maker<'_> {
             let Some((number, factor)) = self.model.code(place, &name) else {
                 continue;
             };
-            let is_same = found.get(&number).is_none_or(|own| own.1 == ends);
-            let alone = self.users(place, &name) == 1;
-            let of_all: Vec<f64> = (self.model.codes.iter())
-                .filter(|(_, code)| code.0 == number)
+            // The control file limits those that move one to one with the variable.
+            let starts: Vec<f64> = (self.model.codes.iter())
+                .filter(|(_, code)| **code == (number, 1.0))
                 .map(|(key, _)| self.model.values[key])
                 .collect();
-            let are_equal = of_all.windows(2).all(|pair| pair[0] == pair[1]);
-            if factor != 1.0 || !is_same || !(alone || are_equal) {
-                let reason = "limits of numbers that move together and differ have no counterpart";
+            if starts.is_empty() || starts.iter().any(|start| *start != starts[0]) {
+                let reason = "limits of numbers that move together from different starts have no \
+                              counterpart";
                 self.made.unsupported.push(Issue::new(line, name, reason));
                 continue;
             }
+            let own = self.model.value(place, &name);
+            let [one, other] = ends.map(|end| starts[0] + (end - own) / factor);
+            let (_, before) =
+                (found.get(&number).copied()).unwrap_or((line, [f64::NEG_INFINITY, f64::INFINITY]));
+            let ends = [before[0].max(one.min(other)), before[1].min(one.max(other))];
             found.insert(number, (line, ends));
         }
         let text = |(parameter, (line, [low, high])): (usize, (usize, [f64; 2]))| {
