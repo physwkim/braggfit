@@ -232,6 +232,13 @@ fn of_term<'a>(term: &'a mut TermSpec, phases: &[String]) -> Vec<Slot<'a>> {
             let own = std::iter::once(("difC", &mut bank.dif_c));
             slots(pattern, own.chain(absorption))
         }
+        TermSpec::PairDistribution(own) => {
+            let diameters = own.spheres.iter_mut();
+            let named = diameters.flat_map(|sphere| {
+                slots(owner(sphere.phase), [("diameter", &mut sphere.diameter)])
+            });
+            named.collect()
+        }
         TermSpec::EnergyDispersive(detector) => {
             let size = detector.absorption.as_mut().map(|absorption| {
                 let name = match absorption.shape {

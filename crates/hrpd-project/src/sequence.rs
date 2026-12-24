@@ -532,7 +532,7 @@ fn with_data(
 ) -> Result<(Snapshot, Vec<String>), String> {
     let setup = &from.experiment.patterns[member].setup;
     if read.azint.is_some() && is_of_bank(setup) {
-        return Err("the file is of angles, and the pattern is that of a detector bank".into());
+        return Err("the file is of angles, and the pattern is not".into());
     }
     let mut next = from.clone();
     let pattern = &from.experiment.patterns[member].name;

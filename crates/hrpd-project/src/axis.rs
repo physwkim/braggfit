@@ -3,7 +3,7 @@
 
 use hrpd_engine::{
     Bank, EnergyDetector, EnergyDispersive, ExtinctionModel, HklShift, IntensityList, Line,
-    ListKind, Params, Ray, RayKind, Setup, Term, TermSpec, TimeOfFlight,
+    ListKind, PairDistribution, Params, Ray, RayKind, Setup, Term, TermSpec, TimeOfFlight,
 };
 use serde::Serialize;
 
@@ -19,6 +19,9 @@ pub enum Axis {
     Energy,
     #[serde(rename = "number")]
     Number,
+    /// Between two atoms, of G(r).
+    #[serde(rename = "r_angstrom")]
+    Distance,
 }
 
 impl Axis {
@@ -28,9 +31,16 @@ impl Axis {
             TermSpec::TimeOfFlight(_) => Some(Self::Time),
             TermSpec::EnergyDispersive(_) => Some(Self::Energy),
             TermSpec::Intensities(_) => Some(Self::Number),
+            TermSpec::PairDistribution(_) => Some(Self::Distance),
             _ => None,
         });
         of_term.unwrap_or_default()
+    }
+
+    /// Whether reflections have places on it.
+    #[must_use]
+    pub fn has_places(self) -> bool {
+        !matches!(self, Self::Number | Self::Distance)
     }
 
     /// Whether a correction goes with such a pattern. What says the kind of its data comes with
@@ -42,6 +52,8 @@ impl Axis {
             TermSpec::TimeOfFlight(_) => axis == Self::Time,
             TermSpec::EnergyDispersive(_) => axis == Self::Energy,
             TermSpec::Intensities(_) => axis == Self::Number,
+            TermSpec::PairDistribution(_) => axis == Self::Distance,
+            _ if axis == Self::Distance => false,
             TermSpec::Extinction {
                 model: ExtinctionModel::Anisotropic,
                 ..
@@ -98,6 +110,7 @@ impl Axis {
             Self::Time => "time of flight (µs)",
             Self::Energy => "energy (keV)",
             Self::Number => "reflection number",
+            Self::Distance => "r (Å)",
         }
     }
 
@@ -107,6 +120,7 @@ impl Axis {
             Self::Time => "µs",
             Self::Energy => "keV",
             Self::Number => "",
+            Self::Distance => "Å",
         }
     }
 
@@ -117,6 +131,7 @@ impl Axis {
             Self::Time => "time_us",
             Self::Energy => "energy_kev",
             Self::Number => "number",
+            Self::Distance => "r_angstrom",
         }
     }
 
@@ -126,6 +141,7 @@ impl Axis {
             Self::Time => "time",
             Self::Energy => "energy",
             Self::Number => "reflection",
+            Self::Distance => "r",
         }
     }
 
@@ -135,6 +151,7 @@ impl Axis {
             Self::Time => " µs",
             Self::Energy => " keV",
             Self::Number => "",
+            Self::Distance => " Å",
         }
     }
 
@@ -145,6 +162,7 @@ impl Axis {
             Self::Time => format!("{at:.2} µs"),
             Self::Energy => format!("{at:.4} keV"),
             Self::Number => format!("{at:.0}"),
+            Self::Distance => format!("{at:.4} Å"),
         }
     }
 
@@ -173,7 +191,7 @@ impl Axis {
     /// `at` in steps finer than those of any data.
     pub fn round(self, at: f64) -> f64 {
         let steps = match self {
-            Self::Angle | Self::Energy => 1.0e4,
+            Self::Angle | Self::Energy | Self::Distance => 1.0e4,
             Self::Time => 1.0e2,
             Self::Number => 1.0,
         };
@@ -236,6 +254,9 @@ impl Places {
         }
         if IntensityList::of(setup).is_some() {
             return Err("the reflections of a list have numbers, not places".into());
+        }
+        if PairDistribution::of(setup).is_some() {
+            return Err("G(r) has no reflections".into());
         }
         Ok(Self::Angle {
             wavelength: setup.lines.first().ok_or("no wavelength")?.wavelength,

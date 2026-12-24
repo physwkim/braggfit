@@ -663,6 +663,9 @@ impl Model<'_> {
         let no_phases = |why: &str| Err(unsupported(format!("no density of {name}: {why}")));
         let patterson = wanted.kind.is_patterson();
         let has_atoms = !self.setup.phases[p].sites().is_empty();
+        if self.terms.paired().is_some() {
+            return no_phases("G(r) has no reflections");
+        }
         if phase.has_areas() {
             return no_phases("it is a list of areas, not of structure factors");
         }

@@ -93,6 +93,13 @@ fn load_energies(screen: &mut Screen, file: &Path) {
     loads(screen, "Choose the energies…", file);
 }
 
+fn load_pairs(screen: &mut Screen, file: &Path) {
+    screen.reach("Load G(r)…");
+    screen.click("Load G(r)…");
+    screen.settle();
+    loads(screen, "Choose the G(r)…", file);
+}
+
 pub fn load_list(screen: &mut Screen, format: &str, phase: Option<&str>, file: &Path) {
     let button = "Load a list of intensities…";
     screen.reach(button);
@@ -617,6 +624,14 @@ fn every_command_has_a_widget() {
         }
     }
 
+    // G(r) takes no magnetic structure, which the project has by now.
+    let lines = (0..600).map(|i| format!("{:.2} 0.1\n", 1.0 + 0.02 * f64::from(i)));
+    let distances = write("distances.xy", &lines.collect::<String>());
+    let mut other = Screen::opened("every", &saved(&folder), SIZES[1]);
+    other.click("1 Data");
+    load_pairs(&mut other, &distances);
+    reached.insert("load_pairs".into());
+
     let copy = folder.join("copy.h5");
     screen.pick(&copy);
     screen.click("Save as…");
@@ -679,7 +694,11 @@ fn every_correction_shape_and_background_has_a_widget() {
             let kind = kind(&example);
             // These come with their data, and an anisotropic extinction needs a crystal.
             let of_crystal = example["extinction"]["model"] == "anisotropic";
-            if matches!(kind, "time_of_flight" | "energy_dispersive") || of_crystal {
+            if matches!(
+                kind,
+                "time_of_flight" | "energy_dispersive" | "pair_distribution"
+            ) || of_crystal
+            {
                 continue;
             }
             let needed = match kind {
@@ -746,6 +765,13 @@ fn every_correction_shape_and_background_has_a_widget() {
     let file = folder.join("energies.xy");
     std::fs::write(&file, lines.collect::<String>()).unwrap();
     load_energies(&mut screen, &file);
+    note(&screen);
+    let mut screen = Screen::opened("kinds", &path, SIZES[0]);
+    screen.click("1 Data");
+    let lines = (0..600).map(|i| format!("{:.2} 0.1\n", 1.0 + 0.02 * f64::from(i)));
+    let file = folder.join("distances.xy");
+    std::fs::write(&file, lines.collect::<String>()).unwrap();
+    load_pairs(&mut screen, &file);
     note(&screen);
     let file = folder.join("list.txt");
     std::fs::write(&file, "1 0 0 25 1\n0 1 0 36 2\n").unwrap();

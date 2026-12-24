@@ -86,7 +86,8 @@ fn by_reflection(term: &TermSpec) -> Option<(usize, &'static str)> {
         | TermSpec::ResolutionFile { .. }
         | TermSpec::TimeOfFlight(_)
         | TermSpec::EnergyDispersive(_)
-        | TermSpec::Intensities(_) => None,
+        | TermSpec::Intensities(_)
+        | TermSpec::PairDistribution(_) => None,
     }
 }
 

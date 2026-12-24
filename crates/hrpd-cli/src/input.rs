@@ -12,13 +12,13 @@ use hrpd_engine::{
     HklShifts, Image, IncidentSpectrum, IntensityCurve, IntensityList, Internal, Interpolation,
     Line, LineAbsorption, LineRatio, LineThickness, LineWavelength, LineWidths, Link, ListFile,
     ListKind, Listing, Lorentz, LorentzLaw, Magnetic, MagneticLines, March, Measured, Member,
-    Modulated, Offset, Oriented, OverallDisplacement, Overflow, Overlap, Part, PeakShape, Phase,
-    PhaseLineWidths, PhaseShift, Pitschke, Plate, Points, PoleDensity, PoleShare, Poles,
-    PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize,
-    ScatteringLength, Setup, Single, Size, SizeShape, SmallestMagneticSpacing, SmallestSpacing,
-    SpecimenShape, SpectrumCurve, Spherical, SphericalAxes, Stacked, State, Strain,
-    StrainComponent, Term, TermSpec, TextureAxis, TextureMixture, TimeOfFlight, Tls, Transmission,
-    Turbostratic, VariableSlit, Wavelength, Weighting,
+    Modulated, Offset, Oriented, OverallDisplacement, Overflow, Overlap, PairDistribution, Part,
+    PeakShape, Phase, PhaseLineWidths, PhaseShift, Pitschke, Plate, Points, PoleDensity, PoleShare,
+    Poles, PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling,
+    SatelliteSize, ScatteringLength, Setup, Single, Size, SizeShape, SmallestMagneticSpacing,
+    SmallestSpacing, SpecimenShape, SpectrumCurve, Sphere, Spherical, SphericalAxes, Stacked,
+    State, Strain, StrainComponent, Term, TermSpec, TextureAxis, TextureMixture, TimeOfFlight, Tls,
+    Transmission, Turbostratic, VariableSlit, Wavelength, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_pcr::Structure;
@@ -439,6 +439,8 @@ struct Data {
     /// Makes the file a list of integrated intensities; `min`, `max` and `excluded` are then
     /// numbers of the list, from 1.
     intensities: Option<ListFile>,
+    /// Makes the points G(r) (Å⁻²) at distances r (Å).
+    pair_distribution: Option<PairsEntry>,
     min: Option<f64>,
     max: Option<f64>,
     /// 2θ regions left out of the fit, `low <= 2θ <= high`.
@@ -456,6 +458,37 @@ struct Data {
     /// See [`Input::without_data`].
     #[serde(skip)]
     absent: bool,
+}
+
+/// A [`PairDistribution`], see there.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PairsEntry {
+    qmax: Option<f64>,
+    #[serde(default)]
+    within: f64,
+    /// Of spherical particles (Å), by phase.
+    #[serde(default)]
+    diameters: BTreeMap<String, f64>,
+}
+
+impl PairsEntry {
+    fn read(&self, phases: &[Phase]) -> Result<PairDistribution, Error> {
+        let sphere = |(name, &diameter): (&String, &f64)| {
+            let phase = phases.iter().position(|phase| phase.name == *name);
+            let phase = phase.ok_or_else(|| format!("diameters: no phase is named {name}"))?;
+            Ok::<_, Error>(Sphere { phase, diameter })
+        };
+        Ok(PairDistribution {
+            qmax: self.qmax,
+            within: self.within,
+            spheres: self
+                .diameters
+                .iter()
+                .map(sphere)
+                .collect::<Result<_, _>>()?,
+        })
+    }
 }
 
 impl Data {
@@ -1692,6 +1725,7 @@ impl Input {
             frame: None,
             sampling: Some(SamplingEntry::Point),
             intensities: None,
+            pair_distribution: None,
             min: None,
             max: None,
             excluded: Vec::new(),
@@ -1778,13 +1812,18 @@ impl Input {
             Ok::<_, Error>((list, own.data.cut(data), file))
         });
         let list = list.transpose()?;
+        let pairs = own.data.pair_distribution.as_ref();
+        if list.is_some() && pairs.is_some() {
+            return Err("the data are a list of intensities or G(r), not both".into());
+        }
         // Beside patterns a phase can have what is only for them, and what is only for a crystal.
-        let is_beside = list.is_some() && !self.patterns.is_empty();
+        let has_peaks = list.is_none() && pairs.is_none();
+        let is_beside = !has_peaks && !self.patterns.is_empty();
         let of_crystal = |own: &IntensityList| own.kind == ListKind::Crystal;
         let has_lines = !is_beside;
-        let has_texture = !(is_beside && list.as_ref().is_some_and(|(own, ..)| of_crystal(own)));
-        let has_extinction =
-            list.is_some() || (self.patterns.iter()).all(|own| own.data.intensities.is_none());
+        let has_texture = !(is_beside && list.as_ref().is_none_or(|(own, ..)| of_crystal(own)));
+        let has_extinction = list.is_some()
+            || !is_beside && (self.patterns.iter()).all(|own| own.data.intensities.is_none());
         for (index, (entry, phase)) in entries.into_iter().zip(&mut phases).enumerate() {
             let axis = |field: &str| {
                 let bank = instrument.time_of_flight.as_ref();
@@ -2019,6 +2058,21 @@ impl Input {
             }
             terms.push(TermSpec::Intensities(list).build(&phases)?);
             (data, lines, radiation)
+        } else if let Some(pairs) = pairs {
+            let Loaded { pattern, azint, .. } = own.data.read(directory)?;
+            if azint.is_some() {
+                return Err("the file has a pattern over angles, not G(r)".into());
+            }
+            if instrument.has_wavelength() || instrument.polarization.is_some() {
+                return Err("G(r) takes neither a wavelength nor a polarization".into());
+            }
+            terms.push(TermSpec::PairDistribution(pairs.read(&phases)?).build(&phases)?);
+            let radiation = match instrument.radiation {
+                RadiationEntry::Xray => Radiation::XRay { polarization: 1.0 },
+                RadiationEntry::Neutron => Radiation::Neutron,
+                RadiationEntry::Electron => Radiation::Electron,
+            };
+            (pattern, vec![Line::sharp(1.0)], radiation)
         } else {
             let Loaded { pattern, azint, .. } = own.data.read(directory)?;
             if azint.is_some() && instrument.is_bank() {
@@ -2048,9 +2102,9 @@ impl Input {
             radius_mm: instrument.radius_mm,
             shape: instrument.shape.clone(),
             phases,
-            background_terms: match own.data.intensities {
-                Some(_) => 0,
-                None => own.background_terms,
+            background_terms: match has_peaks {
+                true => own.background_terms,
+                false => 0,
             },
             background_parts: parts.transpose()?.unwrap_or_default(),
             background_filter: own.background.and_then(|b| b.filter),
@@ -2907,6 +2961,37 @@ mod tests {
             let error = project(sampling, &instrument).unwrap_err().to_string();
             assert!(error.starts_with(message), "{error}");
         }
+    }
+
+    #[test]
+    fn reads_g_of_r() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let text = std::fs::read_to_string(directory.join("tiny.toml")).unwrap();
+        let project = |instrument: &str, pairs: &str| -> Result<Project, Error> {
+            let own = format!("[data.pair_distribution]\n{pairs}\n{instrument}[instrument]");
+            let text = text.replacen("[instrument]", &own, 1);
+            let text = text.replace("wavelength = 1.2\npolarization = 0.5", "");
+            toml::from_str::<Input>(&text)?.project(&directory)
+        };
+        let phase = |line: &&str| line.starts_with("name = ");
+        let name = text.lines().find(phase).unwrap()[7..].trim_matches('"');
+        let made = "qmax = 25\nwithin = 3\ndiameters = { NAME = 50 }".replace("NAME", name);
+        let made = project("", &made).unwrap();
+        let setup = &made.snapshot().experiment.patterns[0].setup;
+        assert_eq!(
+            PairDistribution::of(setup),
+            Some(PairDistribution {
+                qmax: Some(25.0),
+                within: 3.0,
+                spheres: vec![Sphere {
+                    phase: 0,
+                    diameter: 50.0,
+                }],
+            })
+        );
+        assert_eq!(setup.background_terms, 0);
+        let error = project("", "diameters = { other = 50 }").unwrap_err();
+        assert!(error.to_string().contains("other"), "{error}");
     }
 
     #[test]

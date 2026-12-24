@@ -14,6 +14,7 @@ mod lists;
 mod names;
 mod neutrons;
 mod overlay;
+mod pairs;
 mod peaks;
 mod phaseless;
 mod pictures;

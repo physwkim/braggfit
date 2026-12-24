@@ -256,6 +256,13 @@ struct LoadData {
     /// the pattern becomes one of energies as with `time_of_flight`, with X-rays. Without it a
     /// pattern of energies keeps its detector.
     energy_dispersive: Option<Value>,
+    /// The file has G(r) in Å⁻² over r in Å: as in `pair_distribution` of the corrections that
+    /// list_models offers, all of it optional ({} will do): `qmax` (Å⁻¹) where the measurement in Q
+    /// ended, `within` (Å) below which the peaks of pairs have a width of their own, and `spheres`.
+    /// In this one step the pattern becomes one of G(r) with the same radiation: no wavelength,
+    /// background, peak shape or corrections, and its scales start anew. Without it a G(r)
+    /// keeps its own.
+    pair_distribution: Option<Value>,
     /// The file is a list of integrated intensities with their σ, of a crystal or a powder, and
     /// not a pattern: how to read it. In this one step the pattern becomes such a list: no peak
     /// shape, background, radius or excluded regions, and corrections that a list cannot have go.
@@ -500,7 +507,8 @@ struct SetModel {
     excluded: Option<Vec<[f64; 2]>>,
     /// Replaces all corrections of the pattern (absorption, texture, strain, size, shifts, a
     /// refinable wavelength, wavelength, widths and intensity ratio of a further emission line, widths and shift of
-    /// the magnetic lines of a phase, single reflections), `time_of_flight`, `energy_dispersive` and `intensities`;
+    /// the magnetic lines of a phase, single reflections), `time_of_flight`, `energy_dispersive`,
+    /// `pair_distribution` and `intensities`;
     /// write out those that stay, as list_models shows them. `phase` in one is the position in the phases of
     /// the pattern, `line` that in its emission lines, both from 0. `overall_displacement` gives a
     /// phase `b_overall`, B in Å² on top of what its atoms have: every |F|² times
@@ -548,7 +556,7 @@ struct SetModel {
     /// excluded regions, bins, background points and plots are then times in µs. A pattern of
     /// angles gets one with its data, by load_data. `energy_dispersive` is the X-ray detector at the
     /// angle `two_theta` of a pattern of energies, whose places are all in keV; it comes and goes
-    /// with its data, by load_data, and here only its angle, `spectrum` ([keV, photons per keV]), `curve` and
+    /// with its data, by load_data, as `pair_distribution` does for a G(r), and here only its angle, `spectrum` ([keV, photons per keV]), `curve` and
     /// `absorption` change. `curve` is a factor of the spectrum with `terms` parameters
     /// `pattern/spectrum/i` over `range` (keV), to refine. The `coefficients` of that are [keV, 1/mm], an edge the same energy
     /// twice, and `size_mm` is the radius of a cylinder or the thickness of a plate. A spectrum and
@@ -2246,7 +2254,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Put the merged data of a file (2theta, time of flight or energy, intensity, optional sigma) in the place of those of a pattern. With `time_of_flight` it becomes the pattern of a neutron detector bank, with `energy_dispersive` that of an energy-dispersive X-ray detector, and with `intensity_list` the file is a list of integrated intensities."
+        description = "Put the merged data of a file (2theta, time of flight, energy or, for G(r), distance; intensity; optional sigma) in the place of those of a pattern. With `time_of_flight` it becomes the pattern of a neutron detector bank, with `energy_dispersive` that of an energy-dispersive X-ray detector, with `pair_distribution` G(r) that is fitted with the same structure, and with `intensity_list` the file is a list of integrated intensities."
     )]
     async fn load_data(
         &self,
@@ -2257,6 +2265,9 @@ impl Server {
             if let Some(list) = asked.intensity_list {
                 if asked.time_of_flight.is_some() || asked.energy_dispersive.is_some() {
                     return Err("a list of intensities has no detector".into());
+                }
+                if asked.pair_distribution.is_some() {
+                    return Err("the file is a list of intensities or G(r), not both".into());
                 }
                 if asked.frame.is_some() {
                     return Err("a list of intensities has no frames".into());
@@ -2277,14 +2288,17 @@ impl Server {
                 };
                 return server.change(asked.base_revision, command);
             }
-            let detector = match (asked.time_of_flight, asked.energy_dispersive) {
-                (Some(_), Some(_)) => {
-                    return Err("data have times of flight or energies, not both".into());
-                }
-                (Some(bank), None) => Some(json!({ "time_of_flight": bank })),
-                (None, Some(detector)) => Some(json!({ "energy_dispersive": detector })),
-                (None, None) => None,
-            };
+            let mut kinds = [
+                ("time_of_flight", asked.time_of_flight),
+                ("energy_dispersive", asked.energy_dispersive),
+                ("pair_distribution", asked.pair_distribution),
+            ]
+            .into_iter()
+            .filter_map(|(kind, own)| Some(json!({ kind: own? })));
+            let detector = kinds.next();
+            if kinds.next().is_some() {
+                return Err("data are times of flight, energies or G(r), only one of them".into());
+            }
             let detector = detector.map(|detector| terms(vec![detector], Vec::new()));
             let detector = detector
                 .transpose()?
@@ -2294,7 +2308,9 @@ impl Server {
             let (at, read) = (pattern.clone(), path.clone());
             let (min, max) = (asked.min, asked.max);
             let command = match detector {
-                Some(TermSpec::EnergyDispersive(_)) if asked.frame.is_some() => {
+                Some(TermSpec::EnergyDispersive(_) | TermSpec::PairDistribution(_))
+                    if asked.frame.is_some() =>
+                {
                     return Err("`frame` is for an NXazint1d file, which has angles".into());
                 }
                 Some(TermSpec::EnergyDispersive(detector)) => Command::LoadEnergies {
@@ -2303,6 +2319,13 @@ impl Server {
                     min,
                     max,
                     detector,
+                },
+                Some(TermSpec::PairDistribution(pairs)) => Command::LoadPairs {
+                    pattern,
+                    path,
+                    min,
+                    max,
+                    pairs,
                 },
                 detector => Command::LoadData {
                     pattern,

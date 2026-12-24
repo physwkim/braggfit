@@ -39,6 +39,10 @@ impl Model<'_> {
         self.terms.list().is_some()
     }
 
+    pub(crate) fn has_peaks(&self) -> bool {
+        self.terms.has_peaks()
+    }
+
     /// Of the cells, by phase.
     pub(crate) fn lattice_names(&self) -> impl Iterator<Item = &str> {
         let names = self.phases.iter().flat_map(|phase| &phase.lattice_names);

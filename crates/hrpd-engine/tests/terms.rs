@@ -145,6 +145,14 @@ fn a_term_gives_back_what_it_was_made_from() {
             cos_2theta: true,
         },
         TermSpec::Roughness { p: 0.1, q: 0.2 },
+        TermSpec::PairDistribution(PairDistribution {
+            qmax: Some(25.0),
+            within: 3.0,
+            spheres: vec![Sphere {
+                phase: 0,
+                diameter: 50.0,
+            }],
+        }),
         TermSpec::Pitschke { c: 0.8, tau: 0.02 },
         TermSpec::Wavelength,
         TermSpec::LineWavelength { line: 1 },

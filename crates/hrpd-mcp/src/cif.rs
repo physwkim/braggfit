@@ -178,7 +178,7 @@ pub(crate) fn measurement(
     let mut text = format!("_diffrn_radiation_probe {probe}\n");
     let lines = match axis {
         Axis::Angle | Axis::Number => mirror::lines(snapshot, pattern),
-        Axis::Time | Axis::Energy => Vec::new(),
+        Axis::Time | Axis::Energy | Axis::Distance => Vec::new(),
     };
     let esd = |line: usize| {
         let of = if members.len() == 1 {

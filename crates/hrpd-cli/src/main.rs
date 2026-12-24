@@ -15,8 +15,8 @@ use std::sync::Arc;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use hrpd_engine::{
     Anomalous, Coordination, EnergyDispersive, Experiment, Found, Fraction, IntensityList, MapKind,
-    Outcome, Pair, Phase, RFactors, Setup, Soft, State, Status, Synthesis, Texture, TimeOfFlight,
-    Valences,
+    Outcome, Pair, PairDistribution, Phase, RFactors, Setup, Soft, State, Status, Synthesis,
+    Texture, TimeOfFlight, Valences,
 };
 use hrpd_mcp::contrast::contrast;
 use hrpd_mcp::correlation::{self, Correlations};
@@ -587,6 +587,8 @@ fn axis(setup: &Setup) -> &'static str {
         "energy_kev"
     } else if IntensityList::of(setup).is_some() {
         "number"
+    } else if PairDistribution::of(setup).is_some() {
+        "r_angstrom"
     } else {
         "two_theta"
     }

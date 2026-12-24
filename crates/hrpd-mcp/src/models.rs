@@ -123,6 +123,9 @@ pub fn corrections() -> Vec<Value> {
             "spectrum": null,
             "absorption": { "annulus": { "mu_r": 0.1, "per_angstrom": 0.1, "inner": 0.8 } },
         } }),
+        json!({ "pair_distribution": {
+            "qmax": 25.0, "within": 3.0, "spheres": [{ "phase": 0, "diameter": 50.0 }],
+        } }),
         json!({ "energy_dispersive": {
             "two_theta": 14.0,
             "spectrum": [[20.0, 100.0], [40.0, 1000.0], [80.0, 200.0]],

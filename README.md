@@ -104,7 +104,8 @@ with `energy_dispersive`, which needs only the angle of the detector. The spectr
 specimen are then set in the correction `energy_dispersive`.
 
 A list of integrated intensities is loaded with "Load a list of intensities…", or `load_data` with `intensity_list`. Its axis
-is the place in the list, from 1. A list, times or energies give way to angles with "Load data…" or `load_data`.
+is the place in the list, from 1. A G(r) is loaded with "Load G(r)…", or `load_data` with
+`pair_distribution`. A list, times, energies or a G(r) give way to angles with "Load data…" or `load_data`.
 
 A PCR file with moments needs the table of magnetic form factors (see below): "Choose table…" in the window's form for a PCR file,
 `magnetic_form_factors` in `import_model`. The form also asks how the sample was held and for its temperature where the file leaves
@@ -912,6 +913,27 @@ reflection has the f′ and f″ of its own energy; within 0.2 % of an edge they
 `pattern/spectrum/1` and so on. A smooth spectrum and the displacement parameters look alike, exactly so from two terms
 on, and it can take up the intensities that a wrong position leaves. So refine it on a phase of known structure with the
 positions and displacements fixed, then fix it; refined with those of the only phase, it gives a warning.
+
+A pair distribution function G(r) in 1/Å² over r in Å, reduced from a total-scattering measurement elsewhere, is a kind of
+data too (`load_pairs` in a project). It is fitted by itself or beside patterns that share its phases:
+
+```toml
+[data]
+file = "nacl.gr"                   # r, G and, if known, its esd
+min = 1.5
+max = 20.0
+[data.pair_distribution]
+qmax = 25.0                        # 1/Å: G(r) is cut off as the measurement was
+within = 3.0                       # Å: nearer pairs have widths of their own, `<phase>/ratio`
+diameters = { NaCl = 50 }          # Å: phases that are spheres, `<phase>/diameter`
+```
+
+The radiation gives the weights of the pairs; there is neither a wavelength, a polarization nor a background. The peaks are
+as wide as the displacement parameters of the two atoms, narrowed by `<phase>/delta1` and `/delta2` for near pairs that move
+together; `pattern/qdamp` and `pattern/qbroad` are the resolution of the instrument. The points of a G(r) are not
+independent, so its esds are too small when it is finer than π/Qmax. Neutron weights are the scattering lengths and X-ray
+weights the form factors at Q = 0 without f′. Refused with it are corrections, magnetic and modulated structures, spread
+atoms, faults, electrons, bins, Le Bail and density maps; its scales give no weight fractions.
 
 `hrpd sequence` refines the stages of the input first, then each file from the last accepted result, or from the
 input with `--start initial`. A file is accepted if its fit converged on a solution; one that is not, or cannot be

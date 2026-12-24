@@ -143,7 +143,7 @@ fn moved(phase: &Phase, other: &Phase, lines: &[Line]) -> Result<Phase, EngineEr
 fn check(name: &str, part: &Part) -> Result<(), EngineError> {
     let is_xray = matches!(part.setup.radiation, Radiation::XRay { .. });
     let terms = &part.model.terms;
-    if !is_xray || terms.bank().is_some() || terms.list().is_some() {
+    if !is_xray || terms.bank().is_some() || !terms.has_peaks() {
         return Err(unsupported(format!(
             "{name} is no X-ray pattern by angle: f′ and f″ have no other"
         )));
