@@ -339,6 +339,7 @@ fn the_tools_are_those_of_the_design() {
             "new_project",
             "open_project",
             "plot",
+            "plot_series",
             "point_at",
             "polyhedra",
             "propagation_vector",
@@ -4442,6 +4443,34 @@ fn frames_of_an_area_detector_are_loaded_started_and_refined_in_turn() {
         loaded["notes"].to_string().contains("normalised"),
         "{loaded}"
     );
+
+    let seen = |frames: &str, look: Value| {
+        let asked = json!({
+            "files": ["frames.h5"], "frames": frames, "look": look, "path": "series.svg",
+        });
+        client.call("plot_series", asked)
+    };
+    let shows = seen("1 to 3 by 2", json!({ "against": "sample/temperature" })).unwrap();
+    let words = shows["shows"].as_str().unwrap();
+    assert!(
+        words.starts_with("2 patterns against sample/temperature; the highest intensity is"),
+        "{words}"
+    );
+    let drawn = std::fs::read_to_string(shows["path"].as_str().unwrap()).unwrap();
+    assert!(drawn.contains("sample/temperature"), "{drawn}");
+    for (frames, look, reason) in [
+        ("1", json!({}), "two patterns or more"),
+        (
+            "all",
+            json!({ "against": "colour" }),
+            "sample/temperature (K)",
+        ),
+        ("all", json!({ "min": 500 }), "fewer than two points"),
+        ("all", json!({ "intensities": [5, 5] }), "no range"),
+    ] {
+        let told = seen(frames, look).unwrap_err();
+        assert!(told.contains(reason), "{told}");
+    }
 
     let sequence = |frames: &str| {
         let asked = json!({

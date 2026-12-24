@@ -75,6 +75,19 @@ impl Sequence {
         }
     }
 
+    /// What is to be read of the files.
+    pub(super) fn asked(&self) -> Result<super::series::Asked, String> {
+        Ok((
+            self.files.clone(),
+            self.chosen_frames()?,
+            self.typed_axis()?.filter(|_| !self.files.is_empty()),
+        ))
+    }
+
+    pub(super) fn patterns(&self) -> usize {
+        self.patterns
+    }
+
     fn typed_axis(&self) -> Result<Option<XAxis>, String> {
         let [name, unit, values] = self.x_axis.each_ref().map(|text| text.trim());
         if [name, unit, values].iter().all(|text| text.is_empty()) {

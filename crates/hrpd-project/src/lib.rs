@@ -36,6 +36,7 @@ mod results;
 pub mod search;
 mod sequence;
 mod simulate;
+pub mod stack;
 pub mod steps;
 mod summary;
 mod tally;

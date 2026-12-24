@@ -22,6 +22,7 @@ pub mod peaks;
 pub mod result;
 pub mod search;
 pub mod sequence;
+mod series;
 pub mod server;
 mod simulate;
 pub mod steps;
@@ -174,12 +175,14 @@ pub enum Side {
 enum Middle {
     Pattern,
     Structure,
+    Series,
 }
 
 impl Middle {
     fn choose(&mut self, ui: &mut Ui) {
         ui.selectable_value(self, Self::Pattern, "Pattern");
         ui.selectable_value(self, Self::Structure, "Structure");
+        ui.selectable_value(self, Self::Series, "Side by side");
         ui.separator();
     }
 }
@@ -351,6 +354,7 @@ pub struct App {
     picks: Sender<Picked>,
     pub plot: PatternPlot,
     middle: Middle,
+    series: series::Series,
     pub solid: structure::Solid,
     pub side: Side,
     /// The right side is closed.
@@ -452,6 +456,7 @@ impl App {
             picks,
             plot: PatternPlot::new(render),
             middle: Middle::Pattern,
+            series: series::Series::default(),
             solid: structure::Solid::new(render),
             side: Side::Step(Group::Data),
             folded: false,
@@ -1420,6 +1425,17 @@ impl App {
             return;
         }
         self.plot.pattern = self.plot.pattern.min(patterns.len() - 1);
+        if self.middle == Middle::Series {
+            let mut requests = Vec::new();
+            ui.horizontal_wrapped(|ui| {
+                self.middle.choose(ui);
+                self.series.bar(ui, self.sequence.patterns(), &mut requests);
+            });
+            let axis = Axis::of(&patterns[self.plot.pattern].setup);
+            self.series.show(ui, colors, self.sequence.asked(), axis);
+            self.requests(ui.ctx(), requests);
+            return;
+        }
         if self.middle == Middle::Structure {
             ui.horizontal_wrapped(|ui| {
                 self.middle.choose(ui);

@@ -1,6 +1,6 @@
 //! Work done through the widgets.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -9,7 +9,9 @@ use eframe::App as _;
 use egui::pos2;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use hrpd_gui::session::{Action, Session, Subject};
+use hrpd_mcp::stack::Look;
 use hrpd_project::background;
+use hrpd_project::stack::Stack;
 use hrpd_project::{Author, Command, End, Origin, Project};
 use serde_json::json;
 
@@ -2166,4 +2168,75 @@ fn a_panic_of_a_frame_loses_no_work() {
     assert!(screen.closes());
     drop(screen);
     assert_eq!(count(), 0, "it was given up");
+}
+
+/// Patterns with a peak that moves and one that goes.
+fn moving(folder: &Path, count: usize) -> Vec<PathBuf> {
+    let one = |index: usize| {
+        let along = index as f64 / (count - 1) as f64;
+        let line = |i: usize| {
+            let x = 10.0 + 0.02 * i as f64;
+            let peak = |at: f64, height: f64| height * (-((x - at) / 0.12).powi(2)).exp();
+            let y = 100.0
+                + peak(14.0 - 0.6 * along, 4000.0)
+                + peak(18.5, 2500.0 * (1.0 - along))
+                + peak(23.0 - 0.9 * along, 1500.0);
+            format!("{x:.4} {y:.3} {:.3}\n", y.sqrt())
+        };
+        let path = folder.join(format!("t{index:02}.xye"));
+        std::fs::write(&path, (0..900).map(line).collect::<String>()).unwrap();
+        path
+    };
+    (0..count).map(one).collect()
+}
+
+#[test]
+fn the_files_of_a_series_are_seen_side_by_side() {
+    let folder = folder("side-by-side");
+    let mut screen = open(&input(&folder));
+    steps(&mut screen);
+    let files = moving(&folder, 24);
+    screen.click("Side by side");
+    assert!(screen.sees("Choose the files of a series"));
+    let stack = Stack::read(&files, None, None).unwrap();
+    let words = hrpd_mcp::stack::words(&stack, &Look::default());
+    screen.picks.lock().unwrap().push(files);
+    screen.click("Choose files…");
+    screen.until("patterns", |s| s.sees(&words));
+    screen.settle();
+    screen.picture("series-stacked");
+    screen.click("Surface");
+    screen.settle();
+    screen.picture("series-surface");
+    screen.click("Contour");
+    screen.typed("start of range", "12");
+    screen.typed("end of range", "20");
+    screen.settle();
+    screen.picture("series-contour");
+    let area = screen.node("picture of the series").rect();
+    screen
+        .harness
+        .hover_at(egui::pos2(area.center().x, area.bottom() - 70.0));
+    screen.harness.run_steps(3);
+    assert!(screen.sees("t00.xye: 2θ (°)"), "{}", screen.names());
+    let [from, to] = [0.4, 0.6].map(|share| {
+        let x = area.left() + share * area.width();
+        egui::pos2(x, area.center().y)
+    });
+    screen.harness.drag_at(from);
+    screen.harness.run_steps(2);
+    screen.harness.hover_at(to);
+    screen.harness.run_steps(2);
+    screen.harness.drop_at(to);
+    screen.harness.run_steps(3);
+    let ends = ["start of range", "end of range"].map(|field| {
+        let value = screen.node(field).value().unwrap();
+        value.parse::<f64>().unwrap()
+    });
+    assert!(
+        12.0 < ends[0] && ends[0] < ends[1] && ends[1] < 20.0,
+        "{ends:?}"
+    );
+    screen.typed("end of range", "x");
+    assert!(!screen.sees("t00.xye: 2θ (°)"));
 }

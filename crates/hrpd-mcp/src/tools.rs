@@ -8,6 +8,7 @@ use hrpd_engine::{
     PeakShape, Radiation, Sampling, ScatteringLength, Soft, State, Synthesis, TermSpec, Valences,
     Weighting,
 };
+use hrpd_project::axis::Axis;
 use hrpd_project::beside::Target;
 use hrpd_project::control::{self, Beside, Options, Place};
 use hrpd_project::create::{New, Structure};
@@ -48,6 +49,7 @@ use crate::reflections;
 use crate::restraints;
 use crate::search::{self, Search};
 use crate::simulate::{simulated, simulated_crystal};
+use crate::stack::{self, PlotSeries, ValuesOfFiles};
 use crate::structure::{self, Along, Eye, Part, Sight, Volume};
 use crate::valence;
 use crate::view::{
@@ -1219,17 +1221,6 @@ struct RunSequence {
     /// Also write a CSV file with a line for each file. At the end the same values go into an
     /// HDF5 (NeXus) file beside it, whose name is in the answer.
     table: Option<PathBuf>,
-}
-
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct ValuesOfFiles {
-    /// Such as "temperature".
-    name: String,
-    /// Such as "K".
-    unit: Option<String>,
-    /// One for each file, or for each chosen frame, in their order.
-    values: Vec<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
@@ -2974,6 +2965,45 @@ impl Server {
     }
 
     #[tool(
+        description = "A picture of many patterns at once, from data files or from the frames of an NXazint1d file, to see what changes in a series before it is refined: lines one behind the other (stacked), a surface in 3D, or from above with the intensity as colour (contour). The data are not changed and the project is not needed. With `path` it goes to a PNG or SVG file in the project folder or the export folder.",
+        annotations(destructive_hint = false)
+    )]
+    async fn plot_series(
+        &self,
+        Parameters(asked): Parameters<PlotSeries>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let mut asked = asked;
+            for file in &mut asked.files {
+                *file = server.folders.input(file);
+            }
+            let axis = match server.project() {
+                Err(_) => Axis::default(),
+                Ok(project) => {
+                    let snapshot = shown(&project, None)?;
+                    let patterns = &snapshot.experiment.patterns;
+                    patterns
+                        .first()
+                        .map_or_else(Axis::default, |own| Axis::of(&own.setup))
+                }
+            };
+            let format = asked.path.as_deref().map_or(Ok(Format::Png), Format::of)?;
+            let (file, words) = stack::picture(&asked, axis.title(), format)?;
+            let Some(path) = &asked.path else {
+                return Ok(CallToolResult::success(vec![
+                    ContentBlock::text(words),
+                    image(&file),
+                ]));
+            };
+            let (path, ()) = server.folders.write(path, |path| {
+                std::fs::write(path, &file).map_err(|e| format!("{}: {e}", path.display()))
+            })?;
+            answer(&json!({ "path": path, "shows": words }))
+        })
+        .await
+    }
+
+    #[tool(
         description = "The history: every snapshot with who made it (human or ai) and by which command. Those marked same_step were made by the same call as the one before.",
         annotations(read_only_hint = true)
     )]
@@ -3342,11 +3372,7 @@ impl Server {
                         StartName::Initial => Start::Initial,
                     },
                     rwp_factor: asked.rwp_factor.unwrap_or(RWP_FACTOR),
-                    x_axis: asked.x_axis.as_ref().map(|given| XAxis {
-                        name: given.name.clone(),
-                        unit: given.unit.clone(),
-                        values: given.values.clone(),
-                    }),
+                    x_axis: asked.x_axis.clone().map(XAxis::from),
                     table,
                 })
             };

@@ -932,6 +932,12 @@ What the files do not say, such as the temperature of a `.xye` file, is pasted u
 for each file in their order (`x_axis` in `run_sequence`). It is a column of the table, and the parameters can be plotted
 against it. The command line takes it as `--x-name temperature --x-unit K --x-values "300 290 280"`.
 
+"Side by side" above the plot shows the files of a series together, before or after they are refined: as lines one behind the
+other, as a surface, or from above with the intensity as colour. A drag turns the first two; in the third the pattern under the
+pointer is named below, a dragged range is enlarged, and a double click shows all again. The patterns stand in their order or
+by a value they have, such as the temperature. Those with other points are brought to the points of the first one for the
+picture alone. An AI client has `plot_series`, which also writes PNG and SVG.
+
 Accepted does not mean that the model still fits: a refinement also converges on a phase that has changed. An accepted file
 gets a warning if its Rwp is more than 1.5 times (`--rwp-factor`) the lowest one so far in the series, and if a parameter is at its bound.
 The table has both, `starts here` marks where the Rwp begins to be too high, and the last line of the output counts the

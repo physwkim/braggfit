@@ -33,7 +33,7 @@ const MAGNETIC: [u8; 3] = [0x6a, 0x4c, 0xe2];
 /// Far from the other lines for every kind of colour vision; near the blue, which is dots.
 const OTHER: [u8; 3] = MAGNETIC;
 
-const TEXT: f32 = 15.0;
+pub const TEXT: f32 = 15.0;
 const LEFT: f32 = 110.0;
 const RIGHT: f32 = 24.0;
 const TOP: f32 = 72.0;
@@ -77,7 +77,8 @@ struct Other<'a> {
 }
 
 /// What is drawn, in the order of drawing. A PNG and an SVG are made of the same shapes.
-enum Shape {
+#[derive(Clone, Debug)]
+pub enum Shape {
     Line {
         points: Vec<(f32, f32)>,
         color: [u8; 3],
@@ -92,6 +93,8 @@ enum Shape {
         bars: Vec<Rect>,
         color: [u8; 3],
     },
+    /// Faces side by side, without a seam between them.
+    Faces(Vec<Face>),
     /// From its left end on the baseline.
     Text {
         text: String,
@@ -102,14 +105,20 @@ enum Shape {
     Clip(Option<Rect>),
 }
 
-struct Canvas<'a> {
+#[derive(Clone, Copy, Debug)]
+pub struct Face {
+    pub corners: [(f32, f32); 4],
+    pub color: [u8; 3],
+}
+
+pub(crate) struct Canvas<'a> {
     size: (u32, u32),
     font: FontRef<'a>,
-    shapes: Vec<Shape>,
+    pub(crate) shapes: Vec<Shape>,
 }
 
 impl Canvas<'_> {
-    fn new(size: (u32, u32)) -> Result<Self, String> {
+    pub(crate) fn new(size: (u32, u32)) -> Result<Self, String> {
         let font = FontRef::try_from_slice(epaint_default_fonts::HACK_REGULAR);
         Ok(Self {
             size,
@@ -118,14 +127,19 @@ impl Canvas<'_> {
         })
     }
 
-    fn file(&self, format: Format) -> Result<Vec<u8>, String> {
+    pub(crate) fn file(&self, format: Format) -> Result<Vec<u8>, String> {
         match format {
             Format::Png => self.png(),
             Format::Svg => Ok(self.svg().into_bytes()),
         }
     }
 
-    fn line(&mut self, points: impl IntoIterator<Item = (f32, f32)>, color: [u8; 3], width: f32) {
+    pub(crate) fn line(
+        &mut self,
+        points: impl IntoIterator<Item = (f32, f32)>,
+        color: [u8; 3],
+        width: f32,
+    ) {
         let points = points.into_iter().collect();
         self.shapes.push(Shape::Line {
             points,
@@ -152,13 +166,13 @@ impl Canvas<'_> {
         });
     }
 
-    fn width(&self, text: &str) -> f32 {
+    pub(crate) fn width(&self, text: &str) -> f32 {
         let font = self.font.as_scaled(PxScale::from(TEXT));
         text.chars().map(|c| font.h_advance(font.glyph_id(c))).sum()
     }
 
     /// `text` from `x`, on the baseline `y`.
-    fn text(&mut self, text: &str, x: f32, y: f32, color: [u8; 3]) {
+    pub(crate) fn text(&mut self, text: &str, x: f32, y: f32, color: [u8; 3]) {
         self.shapes.push(Shape::Text {
             text: text.to_owned(),
             at: (x, y),
@@ -166,7 +180,11 @@ impl Canvas<'_> {
         });
     }
 
-    fn text_right(&mut self, text: &str, x: f32, y: f32, color: [u8; 3]) {
+    pub(crate) fn text_middle(&mut self, text: &str, x: f32, y: f32, color: [u8; 3]) {
+        self.text(text, x - 0.5 * self.width(text), y, color);
+    }
+
+    pub(crate) fn text_right(&mut self, text: &str, x: f32, y: f32, color: [u8; 3]) {
         self.text(text, x - self.width(text), y, color);
     }
 
@@ -217,6 +235,17 @@ impl Canvas<'_> {
                     }
                 }
                 Shape::Bars { bars, .. } => bars.iter().for_each(|bar| path.push_rect(*bar)),
+                Shape::Faces(faces) => {
+                    for face in faces {
+                        let mut paint = paint(face.color);
+                        paint.anti_alias = false;
+                        if let Some(path) = quad(face.corners) {
+                            let rule = FillRule::Winding;
+                            pixels.fill_path(&path, &paint, rule, at, mask.as_ref());
+                        }
+                    }
+                    continue;
+                }
                 Shape::Text {
                     text,
                     at: (x, y),
@@ -331,6 +360,21 @@ impl Canvas<'_> {
                     }
                     writeln!(out, "\"/>")
                 }
+                Shape::Faces(faces) => {
+                    // The lines of a face cover the seam to the next.
+                    let _ = writeln!(out, "<g stroke-width=\"0.5\" stroke-linejoin=\"round\">");
+                    for face in faces {
+                        let [a, b, c, d] = face.corners;
+                        let color = hex(face.color);
+                        let _ = writeln!(
+                            out,
+                            "<path fill=\"{color}\" stroke=\"{color}\" d=\"M{:.1} {:.1}L{:.1} \
+                             {:.1}L{:.1} {:.1}L{:.1} {:.1}z\"/>",
+                            a.0, a.1, b.0, b.1, c.0, c.1, d.0, d.1
+                        );
+                    }
+                    writeln!(out, "</g>")
+                }
                 Shape::Text {
                     text,
                     at: (x, y),
@@ -382,6 +426,16 @@ impl Canvas<'_> {
     }
 }
 
+fn quad([first, rest @ ..]: [(f32, f32); 4]) -> Option<tiny_skia::Path> {
+    let mut path = PathBuilder::new();
+    path.move_to(first.0, first.1);
+    for (x, y) in rest {
+        path.line_to(x, y);
+    }
+    path.close();
+    path.finish()
+}
+
 fn paint(color: [u8; 3]) -> Paint<'static> {
     let mut paint = Paint::default();
     paint.set_color_rgba8(color[0], color[1], color[2], 255);
@@ -431,13 +485,13 @@ pub fn number(value: f64, decimals: usize) -> String {
 }
 
 #[derive(Clone, Copy)]
-struct Scale {
-    values: [f64; 2],
-    pixels: [f32; 2],
+pub(crate) struct Scale {
+    pub(crate) values: [f64; 2],
+    pub(crate) pixels: [f32; 2],
 }
 
 impl Scale {
-    fn at(&self, value: f64) -> f32 {
+    pub(crate) fn at(&self, value: f64) -> f32 {
         let [low, high] = self.values;
         let share = ((value - low) / (high - low)) as f32;
         self.pixels[0] + share * (self.pixels[1] - self.pixels[0])

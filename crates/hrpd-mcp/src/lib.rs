@@ -37,6 +37,7 @@ pub mod restraints;
 mod result;
 pub mod search;
 pub mod simulate;
+pub mod stack;
 pub mod structure;
 mod tools;
 pub mod valence;
