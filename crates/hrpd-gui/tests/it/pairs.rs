@@ -1,0 +1,91 @@
+//! G(r) in place of a pattern.
+
+use std::sync::Arc;
+
+use hrpd_engine::{PairDistribution, Sphere};
+
+use crate::common::{folder, project, save};
+use crate::screen::{SIZES, Screen};
+
+/// Nothing on the screen speaks of what only reflections have.
+#[track_caller]
+fn of_distances(screen: &Screen) {
+    for text in ["°", "2θ", "µs", "keV"] {
+        assert!(!screen.sees(text), "{text}");
+    }
+}
+
+#[test]
+fn g_of_r_is_loaded_and_refined() {
+    let folder = folder("pairs");
+    let path = folder.join("angles.json");
+    save(&project(1500), &path);
+    // A curve below zero in part, as G(r) is.
+    let points = (0..500).map(|i| {
+        let r = 1.5 + 0.02 * f64::from(i);
+        format!("{r:.2} {:.5}\n", (3.0 * r).sin() * (-0.1 * r).exp())
+    });
+    std::fs::write(folder.join("made.gr"), points.collect::<String>()).unwrap();
+    for size in SIZES {
+        let mut screen = Screen::opened("pairs", &path, size);
+        screen.click("1 Data");
+        screen.reach("Load G(r)…");
+        screen.click("Load G(r)…");
+        screen.settle();
+        screen.enter("Qmax of G(r)", "25");
+        screen.enter("diameters of G(r)", "other: 40");
+        screen.reach("Choose the G(r)…");
+        screen.click("Choose the G(r)…");
+        screen.until("refusal", |s| s.sees("diameters: no phase is named other"));
+        screen.enter("diameters of G(r)", "g: 40");
+        screen.enter("range of new data", "2 to 10");
+        screen.reach("Choose the G(r)…");
+        screen.settle();
+        screen.picture("pairs-load");
+        screen.pick(&folder.join("made.gr"));
+        screen.click("Choose the G(r)…");
+        let pairs = |s: &Screen| {
+            let snapshot = &s.session().view().snapshot;
+            PairDistribution::of(&snapshot.experiment.patterns[0].setup)
+        };
+        screen.until("G(r)", |s| pairs(s).is_some());
+        screen.settle();
+        let wanted = PairDistribution {
+            qmax: Some(25.0),
+            within: 0.0,
+            spheres: vec![Sphere {
+                phase: 0,
+                diameter: 40.0,
+            }],
+        };
+        assert_eq!(pairs(&screen), Some(wanted));
+        let snapshot = Arc::clone(&screen.session().view().snapshot);
+        let data = &snapshot.experiment.patterns[0].setup.data.two_theta;
+        assert_eq!([data[0], data[data.len() - 1]], [2.0, 10.0]);
+        of_distances(&screen);
+        for gone in ["wavelengths", "polarization", "bin width", "Load G(r)…"] {
+            assert!(!screen.sees(gone), "{gone}");
+        }
+        screen.picture("pairs-data");
+        screen
+            .harness
+            .hover_at(egui::pos2(size[0] * 0.3, size[1] * 0.4));
+        screen.harness.run_steps(4);
+        let readout = screen.harness.state().plot.readout.clone();
+        assert!(
+            readout.starts_with("r ") && !readout.contains(" d "),
+            "{readout}"
+        );
+
+        screen.click("All parameters");
+        screen.reach("refine g/scale");
+        screen.click("refine g/scale");
+        screen.click("Refine");
+        screen.settle();
+        screen.drawer("Result");
+        screen.until("result", |s| s.sees("Worst regions"));
+        screen.settle();
+        of_distances(&screen);
+        screen.picture("pairs-result");
+    }
+}

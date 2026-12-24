@@ -183,7 +183,8 @@ pub fn makes_parameters_anew(command: &Command) -> bool {
 pub fn model(snapshot: &Snapshot) -> Value {
     /// What a pattern of times of flight or energies does not have or use.
     const OF_ANGLES: [&str; 4] = ["lines", "shape", "axial", "radius_mm"];
-    const OF_PEAKS: [&str; 7] = [
+    const OF_PEAKS: [&str; 8] = [
+        "lines",
         "shape",
         "axial",
         "radius_mm",
@@ -304,7 +305,8 @@ pub fn model(snapshot: &Snapshot) -> Value {
         let idle: &[&str] = match axis {
             Axis::Angle => &[],
             Axis::Time | Axis::Energy => &OF_ANGLES,
-            Axis::Number => &OF_PEAKS,
+            Axis::Number => &OF_PEAKS[1..],
+            Axis::Distance => &OF_PEAKS,
         };
         if let Some(shown) = shown.as_object_mut() {
             shown.retain(|name, _| !idle.contains(&name.as_str()));
@@ -1017,7 +1019,7 @@ pub fn mark_rows(
     let mut rows = Vec::new();
     let mut members = snapshot.experiment.patterns.iter();
     let member = members.find(|member| member.name == pattern);
-    if member.is_some_and(|member| Axis::of(&member.setup) == Axis::Number) {
+    if member.is_some_and(|member| !Axis::of(&member.setup).has_places()) {
         return Ok(rows);
     }
     for (name, phases) in structures(&at)? {

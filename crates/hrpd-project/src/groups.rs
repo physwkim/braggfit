@@ -117,6 +117,7 @@ fn of_pattern(name: &str) -> Group {
         | "displacement" | "offset_across" | "offset_along" | "crossover" | "crossover_width" => {
             Group::Zero
         }
+        "qdamp" | "qbroad" => Group::Widths,
         _ if is_width(name) => Group::Widths,
         _ => Group::More,
     }
@@ -128,6 +129,7 @@ fn of_phase(name: &str) -> Group {
         "a" | "b" | "c" | "alpha" | "beta" | "gamma" => Group::Cell,
         "b_overall" => Group::Atoms,
         "magnetic_shift" => Group::Zero,
+        "delta1" | "delta2" | "ratio" | "diameter" => Group::Widths,
         _ if name.starts_with("shift_") => Group::Zero,
         _ if name == "layers" || name.starts_with("stacking_") => Group::Atoms,
         _ if is_width(name) || numbered(name, "s") => Group::Widths,
@@ -203,6 +205,7 @@ pub fn is_usual(experiment: &Experiment, name: &str) -> bool {
             Axis::Time => rest == "sigma1",
             Axis::Energy => rest == "sigma0",
             Axis::Angle | Axis::Number => rest == "W",
+            Axis::Distance => false,
         },
         (Group::Atoms, _) => {
             !matches!(last, "occ" | "b_overall")

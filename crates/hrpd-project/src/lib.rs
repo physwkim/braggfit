@@ -56,14 +56,15 @@ use hrpd_engine::{
     Amount, Anomalous, Background, BackgroundSpec, Body, BondValences, Calculation, Cloud,
     Contrast, Coordination, Covariance, Debye, Density, EnergyDispersive, EngineError, Experiment,
     Extracted, Extraction, FormFactor, Found, Fraction, IntensityList, Landscape, Line, ListFile,
-    Listing, Magnetic, Measured, Member, Modulated, Outcome, Param, Params, PeakShape, Phase,
-    Polyhedra, Probe, RFactors, Radiation, Restrained, Restraint, Sampling, ScatteringLength,
-    Setup, Soft, Stacked, State, Status, Synthesis, TermSpec, Texture, TimeOfFlight, Valences,
-    Value, Weighting,
+    Listing, Magnetic, Measured, Member, Modulated, Outcome, PairDistribution, Param, Params,
+    PeakShape, Phase, Polyhedra, Probe, RFactors, Radiation, Restrained, Restraint, Sampling,
+    ScatteringLength, Setup, Soft, Stacked, State, Status, Synthesis, TermSpec, Texture,
+    TimeOfFlight, Valences, Value, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern, PatternError};
 use serde::{Deserialize, Serialize};
 
+use axis::Axis;
 use beside::{Beside, Seen, Target};
 use cut::Cuts;
 use mirror::Form;
@@ -458,6 +459,17 @@ pub enum Command {
         min: Option<f64>,
         max: Option<f64>,
         detector: EnergyDispersive,
+    },
+    /// Puts G(r) of a file, r in Å and cut to a range of it, in the place of the data of a pattern,
+    /// whose radiation tells how the atoms are weighted. Of what the pattern had, only the phases
+    /// and its weight stay; its scales start anew and it loses its background, instrument and
+    /// excluded regions. [`Self::LoadData`] then loads another G(r).
+    LoadPairs {
+        pattern: String,
+        path: PathBuf,
+        min: Option<f64>,
+        max: Option<f64>,
+        pairs: PairDistribution,
     },
     /// Puts a list of integrated intensities, of a crystal or of groups of powder lines, in the
     /// place of the data of a pattern. Of what the pattern had, only the phases, the radiation, its
@@ -874,7 +886,8 @@ impl Change {
         let pattern = |path: &Path| Pattern::read(path).map_err(|error| failed(path, error));
         let content = match &command {
             Command::LoadData { path, min, max, .. }
-            | Command::LoadEnergies { path, min, max, .. } => {
+            | Command::LoadEnergies { path, min, max, .. }
+            | Command::LoadPairs { path, min, max, .. } => {
                 let (data, angles) = match &command {
                     Command::LoadData {
                         frame,
@@ -1208,6 +1221,7 @@ impl Project {
             | Command::LoadBackground { .. }
             | Command::LoadData { .. }
             | Command::LoadEnergies { .. }
+            | Command::LoadPairs { .. }
             | Command::LoadIntensityList { .. }
             | Command::SetExcluded { .. }
             | Command::AddPhase { .. }
@@ -1602,6 +1616,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
                 ));
             }
             setup.weighting = Some(*weighting);
+            hrpd_engine::parameters(&*next.experiment)?;
         }
         Command::SetWeight { pattern, weight } => {
             member(&mut next, pattern)?.weight = *weight;
@@ -1788,6 +1803,13 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             let detector = TermSpec::EnergyDispersive(detector.clone());
             set_bank(&mut next, pattern, Arc::clone(data), &detector)?;
         }
+        Command::LoadPairs { pattern, pairs, .. } => {
+            let Content::Data { data, .. } = &change.content else {
+                unreachable!("read before");
+            };
+            let pairs = TermSpec::PairDistribution(pairs.clone());
+            set_bank(&mut next, pattern, Arc::clone(data), &pairs)?;
+        }
         Command::LoadIntensityList {
             pattern,
             list,
@@ -1833,7 +1855,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             }
             if *angles && is_of_bank(setup) {
                 return Err(EngineError::Unsupported(
-                    "the file is of angles, and this pattern is that of a detector bank".into(),
+                    "the file is of angles, and this pattern is not".into(),
                 ));
             }
             let no_angles = data.two_theta.last().is_some_and(|last| *last > 180.0);
@@ -2258,16 +2280,17 @@ fn kind_of_data(term: &TermSpec) -> Option<&'static str> {
         TermSpec::TimeOfFlight(_) => Some(TIMES),
         TermSpec::EnergyDispersive(_) => Some("a detector of energies"),
         TermSpec::Intensities(_) => Some("a list of intensities"),
+        TermSpec::PairDistribution(_) => Some("G(r)"),
         _ => None,
     }
 }
 
-/// Whether the lines of the pattern stand for d alone, not for a wavelength.
+/// Whether the lines of the pattern are no wavelengths.
 fn is_of_bank(setup: &Setup) -> bool {
-    TimeOfFlight::of(setup).is_some() || EnergyDispersive::of(setup).is_some()
+    matches!(Axis::of(setup), Axis::Time | Axis::Energy | Axis::Distance)
 }
 
-/// `bank` says what the data are: that of a time of flight, of energies or of a list.
+/// `bank` says what the data are: that of a time of flight, of energies, of a list or of G(r).
 fn set_bank(
     next: &mut Snapshot,
     pattern: &str,
@@ -2279,7 +2302,7 @@ fn set_bank(
         TimeOfFlight::of(setup).is_some() && matches!(bank, TermSpec::TimeOfFlight(_));
     let before = std::mem::take(&mut setup.terms);
     setup.radiation = match (bank, setup.radiation) {
-        (TermSpec::Intensities(_), own) => own,
+        (TermSpec::Intensities(_) | TermSpec::PairDistribution(_), own) => own,
         (TermSpec::TimeOfFlight(_), _) => Radiation::Neutron,
         (_, own) if own.is_x_ray() => own,
         _ => Radiation::XRay { polarization: 1.0 },
@@ -2290,21 +2313,27 @@ fn set_bank(
     setup.background_parts.clear();
     setup.background_filter = None;
     let is_list = matches!(bank, TermSpec::Intensities(_));
-    if is_list {
+    let has_peaks = !is_list && !matches!(bank, TermSpec::PairDistribution(_));
+    if !has_peaks {
         setup.background_terms = 0;
     }
     // What is only for a list, or for anything but a list.
     let goes = |own: &Weighting| own.is_of_list() != is_list;
     setup.weighting = setup.weighting.filter(|own| !goes(own));
+    if matches!(bank, TermSpec::PairDistribution(_)) {
+        // The weights of counts mean nothing here, which leaves one choice without esds.
+        let own = data.sigma.is_none().then_some(Weighting::Unit);
+        setup.weighting = own.or(setup.weighting.filter(|own| *own != Weighting::Likelihood));
+    }
     for phase in &mut setup.phases {
         phase.shape = None;
         phase.own_widths &= stays_in_times;
-        phase.lebail = phase.lebail && !is_list;
+        phase.lebail = phase.lebail && has_peaks;
         phase.extraction.region = phase.extraction.region.filter(|_| stays_in_times);
-        if is_list {
+        if !has_peaks {
             phase.extraction = Extraction::default();
         }
-        phase.particle_um = phase.particle_um.filter(|_| !is_list);
+        phase.particle_um = phase.particle_um.filter(|_| has_peaks);
     }
     setup.terms.push(bank.build(&setup.phases)?);
     next.observe(pattern, data, Vec::new())?;
@@ -2317,6 +2346,7 @@ fn set_bank(
                 TermSpec::TimeOfFlight(_)
                     | TermSpec::EnergyDispersive(_)
                     | TermSpec::Intensities(_)
+                    | TermSpec::PairDistribution(_)
             )
         ) {
             continue;

@@ -186,6 +186,9 @@ fn instrument(snapshot: &Snapshot, member: &Member) -> Group {
         instrument.add(detector);
         return instrument;
     }
+    if Axis::of(setup) == Axis::Distance {
+        return instrument;
+    }
     let present = mirror::lines(snapshot, &member.name);
     let lines = |of: fn(&hrpd_engine::Line) -> f64| match &present[..] {
         [line] => Data::Number(of(line)),
@@ -214,6 +217,7 @@ fn position(axis: Axis) -> (&'static str, &'static str, &'static str) {
         Axis::Time => ("time_of_flight", "us", "time of flight"),
         Axis::Energy => ("energy", "keV", "energy"),
         Axis::Number => ("number", "", "reflection number"),
+        Axis::Distance => ("distance", "angstrom", "r"),
     }
 }
 

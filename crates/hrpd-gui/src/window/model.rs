@@ -4,8 +4,8 @@ use std::sync::mpsc::{Receiver, channel};
 use egui::{CollapsingHeader, Ui};
 use hrpd_engine::{
     Amount, EnergyDispersive, Experiment, Extraction, Flipping, IntensityFormat, Line, ListFile,
-    ListKind, Member, Overlap, Phase, PulseShape, Radiation, Restraint, Sampling, StackCount,
-    StackLayer, StackTransition, Stacked, Tie, TimeOfFlight, Weighting,
+    ListKind, Member, Overlap, PairDistribution, Phase, PulseShape, Radiation, Restraint, Sampling,
+    Sphere, StackCount, StackLayer, StackTransition, Stacked, Tie, TimeOfFlight, Weighting,
 };
 use hrpd_mcp::view::{self, Axis};
 use hrpd_project::groups::Group;
@@ -29,6 +29,7 @@ pub struct Model {
     bank: BankForm,
     /// The scattering angle of the detector of the energies to load.
     energies: String,
+    pairs: PairsForm,
     list: ListForm,
     pub phase_name: String,
     pub resolution: Resolution,
@@ -96,6 +97,7 @@ pub struct Resolution {
 enum Loads {
     Times,
     Energies,
+    Pairs,
     List,
 }
 
@@ -195,6 +197,79 @@ fn energies(
         }
     });
     chosen
+}
+
+/// What G(r) in a file needs beside its points, once that is to be chosen.
+#[derive(Default)]
+struct PairsForm {
+    qmax: String,
+    within: String,
+    diameters: String,
+}
+
+impl PairsForm {
+    fn read(&self, phases: &[String]) -> Result<PairDistribution, String> {
+        let number = |text: &str, what: &str| {
+            cells::parse_optional(text).map_err(|error| format!("{what}: {error}"))
+        };
+        let sphere = |own: &str| {
+            let (name, diameter) = own
+                .rsplit_once(':')
+                .ok_or_else(|| format!("diameters: “{own}” is not as NaCl: 50"))?;
+            let phase = (phases.iter().position(|phase| phase == name.trim()))
+                .ok_or_else(|| format!("diameters: no phase is named {}", name.trim()))?;
+            let diameter = cells::parse_value(diameter.trim())
+                .map_err(|error| format!("diameters: {error}"))?;
+            Ok::<_, String>(Sphere { phase, diameter })
+        };
+        let spheres = self.diameters.split(',').map(str::trim);
+        let spheres = spheres.filter(|own| !own.is_empty()).map(sphere);
+        Ok(PairDistribution {
+            qmax: number(&self.qmax, "Qmax")?,
+            within: number(&self.within, "near pairs")?.unwrap_or(0.0),
+            spheres: spheres.collect::<Result<_, _>>()?,
+        })
+    }
+
+    fn show(
+        &mut self,
+        ui: &mut Ui,
+        desk: &Desk<'_>,
+        phases: &[String],
+    ) -> Option<Result<PairDistribution, String>> {
+        let fields = [
+            ("Qmax", &mut self.qmax, "1/Å, the end of the data"),
+            (
+                "near pairs",
+                &mut self.within,
+                "Å, with widths of their own",
+            ),
+            (
+                "diameters",
+                &mut self.diameters,
+                "Å, of spheres, as NaCl: 50",
+            ),
+        ];
+        for (caption, text, hint) in fields {
+            ui.horizontal(|ui| {
+                super::desk::caption(ui, desk.colors, caption);
+                let edit = egui::TextEdit::singleline(text).hint_text(hint);
+                let response = ui.add(edit.desired_width(200.0));
+                name(ui.ctx(), response.id, &format!("{caption} of G(r)"));
+            });
+        }
+        let words = "G(r) in 1/Å² over r in Å, with the radiation of the pattern; what is empty \
+                     is left out";
+        ui.label(colored(words, desk.colors.muted));
+        let mut chosen = None;
+        ui.horizontal(|ui| {
+            super::desk::caption(ui, desk.colors, "");
+            if ui.button("Choose the G(r)…").clicked() {
+                chosen = Some(self.read(phases));
+            }
+        });
+        chosen
+    }
 }
 
 const FORMATS: [(IntensityFormat, &str); 6] = [
@@ -431,7 +506,8 @@ impl Part {
             Self::Data | Self::Phases | Self::Background | Self::Shape => true,
             Self::OtherData => axis == Axis::Number,
             Self::Corrections => {
-                matches!(axis, Axis::Time | Axis::Energy) || !model::corrections(member).is_empty()
+                matches!(axis, Axis::Time | Axis::Energy | Axis::Distance)
+                    || !model::corrections(member).is_empty()
             }
             Self::Own => any(|phase| {
                 phase.shape.is_some()
@@ -484,6 +560,7 @@ impl Default for Model {
             frame: String::new(),
             loads: None,
             energies: String::new(),
+            pairs: PairsForm::default(),
             list: ListForm::default(),
             bank: BankForm {
                 two_theta: String::new(),
@@ -543,7 +620,9 @@ impl Model {
             (Part::Shape, Axis::Number) => {
                 "none: the reflections of a list have an intensity and no width"
             }
-            (Part::Background, Axis::Number) => "none",
+            (Part::Shape, Axis::Distance) => "that of the pairs: qdamp to delta2 above",
+            (Part::Background, Axis::Number | Axis::Distance) => "none",
+            (Part::OtherData, Axis::Distance) => "the G(r) in use is replaced in the step Data",
             (Part::OtherData, Axis::Time) => "the times in use are replaced in the step Data",
             (Part::OtherData, Axis::Energy) => "the energies in use are replaced in the step Data",
             (Part::Magnetic, _) if member.setup.radiation != Radiation::Neutron => {
@@ -611,6 +690,7 @@ impl Model {
             Axis::Angle => Some("all, or 10 to 120"),
             Axis::Time => Some("all, or 5000 to 20000"),
             Axis::Energy => Some("all, or 20 to 80"),
+            Axis::Distance => Some("all, or 1.5 to 20"),
             Axis::Number => None,
         };
         hint.map(|hint| {
@@ -653,7 +733,10 @@ impl Model {
                 (Loads::Times, "Load times of flight…"),
                 (Loads::Energies, "Load energies…"),
             ][..],
-            &[(Loads::List, "Load a list of intensities…")],
+            &[
+                (Loads::List, "Load a list of intensities…"),
+                (Loads::Pairs, "Load G(r)…"),
+            ],
         ] {
             ui.horizontal(|ui| {
                 super::desk::caption(ui, desk.colors, "");
@@ -668,6 +751,7 @@ impl Model {
         let hint = match self.loads {
             Some(Loads::Times) => Some("all, or 5000 to 20000"),
             Some(Loads::Energies) => Some("all, or 20 to 80"),
+            Some(Loads::Pairs) => Some("all, or 1.5 to 20"),
             Some(Loads::List) | None => None,
         };
         if let Some(hint) = hint {
@@ -676,6 +760,7 @@ impl Model {
                 self.range(ui, hint);
             });
         }
+        let phases: Vec<_> = setup.phases.iter().map(|p| p.name.clone()).collect();
         let chosen = match self.loads {
             Some(Loads::Times) => {
                 let bank = self.bank.show(ui, desk);
@@ -685,10 +770,11 @@ impl Model {
                 let detector = energies(ui, desk, &mut self.energies);
                 detector.map(|detector| detector.map(Other::Energies))
             }
-            Some(Loads::List) => {
-                let phases: Vec<_> = setup.phases.iter().map(|p| p.name.clone()).collect();
-                self.list.show(ui, desk, &phases)
+            Some(Loads::Pairs) => {
+                let pairs = self.pairs.show(ui, desk, &phases);
+                pairs.map(|pairs| pairs.map(Other::Pairs))
             }
+            Some(Loads::List) => self.list.show(ui, desk, &phases),
             None => None,
         };
         if let Some(other) = chosen {
@@ -780,7 +866,7 @@ impl Model {
                     }])
                 });
             }
-            Axis::Time | Axis::Energy => {}
+            Axis::Time | Axis::Energy | Axis::Distance => {}
         }
 
         let kinds = ["X-rays", "neutrons", "electrons"].map(str::to_owned);
@@ -816,7 +902,9 @@ impl Model {
         } else {
             fact(ui, desk.colors, "radiation", &kinds[now]);
         }
-        if let Some(polarization) = polarization.filter(|_| !at_one_angle) {
+        if let Some(polarization) =
+            polarization.filter(|_| matches!(axis, Axis::Angle | Axis::Number))
+        {
             let shown = cells::number(polarization);
             desk.line(ui, &key("polarization"), "polarization", &shown, |text| {
                 radiation(Radiation::XRay {
@@ -838,7 +926,7 @@ impl Model {
         if !has_data {
             return;
         }
-        if axis != Axis::Number {
+        if axis.has_places() {
             let shown = match setup.sampling {
                 Sampling::Point => String::new(),
                 Sampling::Bins { width } => cells::number(width),
@@ -865,6 +953,7 @@ impl Model {
         let choices: &[Weighting] = match (axis, setup.data.sigma.is_some()) {
             (Axis::Number, true) => &[Weighting::Common, shelx],
             (Axis::Number, false) => &[Weighting::Sqrt, Weighting::Unit],
+            (Axis::Distance, _) => &[Weighting::Unit],
             _ => &[Weighting::Sqrt, Weighting::Unit, Weighting::Likelihood],
         };
         let words: Vec<String> = (choices.iter())
@@ -1144,7 +1233,7 @@ impl Model {
                     }])
                 });
             }
-            if axis != Axis::Number {
+            if axis.has_places() {
                 let words = ["its structure", "the data, by Le Bail"].map(str::to_owned);
                 let key = format!("{}/{}: intensities from", member.name, phase.name);
                 let now = &words[usize::from(phase.lebail)];
@@ -1159,8 +1248,10 @@ impl Model {
                     extraction(ui, desk, &member.name, phase);
                 }
             }
-            self.intensities(ui, desk, member, index, requests);
-            faults(ui, desk, phase);
+            if axis != Axis::Distance {
+                self.intensities(ui, desk, member, index, requests);
+                faults(ui, desk, phase);
+            }
         }
         let phases = &member.setup.phases;
         let x_rays = member.setup.radiation.is_x_ray();
@@ -1379,6 +1470,7 @@ fn excluded(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member) {
                 Axis::Angle => "20 to 21.5",
                 Axis::Time => "8000 to 8200",
                 Axis::Energy => "40 to 41.5",
+                Axis::Distance => "1 to 1.5",
                 Axis::Number => {
                     return drop(ui.label(colored(
                         "numbers of reflections, as 12 to 15",
