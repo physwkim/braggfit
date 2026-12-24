@@ -118,16 +118,24 @@ const PULSES: [(PulseShape, &str); 3] = [
 const MOMENTS: &str = "A phase with waves has its moments among them, under Modulated structures; for a magnetic structure \
                        remove the modulation first";
 
+/// A field that the file cannot be read without, and what is typed in it.
+const ANGLE: (&str, &str) = ("angle", "2θ in degrees");
+const DIF_C: (&str, &str) = ("difC", "µs/Å");
+
+fn needed(text: &str, (label, what): (&str, &str)) -> Result<f64, String> {
+    match text.trim() {
+        "" => Err(format!("type the {label} first: {what}")),
+        own => cells::parse_value(own).map_err(|_| format!("{label}: “{own}” is not a number")),
+    }
+}
+
 impl BankForm {
     fn read(&self) -> Result<TimeOfFlight, String> {
-        let number = |text: &str, what: &str| {
-            cells::parse_value(text.trim()).map_err(|_| format!("{what}: “{text}” is not a number"))
-        };
-        let angle = number(&self.two_theta, "angle")?;
-        let dif_c = number(&self.dif_c, "difC")?;
+        let angle = needed(&self.two_theta, ANGLE)?;
+        let dif_c = needed(&self.dif_c, DIF_C)?;
         let bins = match self.bins.trim() {
             "" => None,
-            text => Some(number(text, "bin width Δt/t")?),
+            text => Some(needed(text, ("bin width Δt/t", ""))?),
         };
         Ok(TimeOfFlight {
             relative_bins: bins,
@@ -137,10 +145,10 @@ impl BankForm {
 
     /// The bank once its file is to be chosen.
     fn show(&mut self, ui: &mut Ui, desk: &Desk<'_>) -> Option<Result<TimeOfFlight, String>> {
-        for (label, text, hint) in [
-            ("angle", &mut self.two_theta, "2θ in degrees"),
-            ("difC", &mut self.dif_c, "µs/Å"),
-            ("bin width Δt/t", &mut self.bins, "none: single points"),
+        for ((label, hint), text) in [
+            (ANGLE, &mut self.two_theta),
+            (DIF_C, &mut self.dif_c),
+            (("bin width Δt/t", "none: single points"), &mut self.bins),
         ] {
             ui.horizontal(|ui| {
                 super::desk::caption(ui, desk.colors, label);
@@ -179,8 +187,9 @@ fn energies(
     angle: &mut String,
 ) -> Option<Result<EnergyDispersive, String>> {
     ui.horizontal(|ui| {
-        super::desk::caption(ui, desk.colors, "angle");
-        let edit = egui::TextEdit::singleline(angle).hint_text("2θ in degrees");
+        let (label, hint) = ANGLE;
+        super::desk::caption(ui, desk.colors, label);
+        let edit = egui::TextEdit::singleline(angle).hint_text(hint);
         let response = ui.add(edit.desired_width(150.0));
         name(ui.ctx(), response.id, "angle of the detector");
     });
@@ -191,9 +200,7 @@ fn energies(
     ui.horizontal(|ui| {
         super::desk::caption(ui, desk.colors, "");
         if ui.button("Choose the energies…").clicked() {
-            let angle = cells::parse_value(angle.trim())
-                .map_err(|_| format!("angle: “{angle}” is not a number"));
-            chosen = Some(angle.map(EnergyDispersive::new));
+            chosen = Some(needed(angle, ANGLE).map(EnergyDispersive::new));
         }
     });
     chosen
