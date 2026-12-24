@@ -1,0 +1,562 @@
+//! A phase on other axes is the same crystal.
+
+use std::sync::Arc;
+
+use hrpd_engine::{
+    Experiment, FourierMoment, Line, Magnetic, MagneticAtom, MagneticFormFactor, Member, Moments,
+    Phase, RadialTerm, Radiation, Sampling, Setup, State,
+};
+use hrpd_io::Pattern;
+use hrpd_project::{ChangeAxes, Command, Project, Reply, Snapshot};
+
+const FREE: State = State::Free {
+    min: None,
+    max: None,
+};
+
+const MONOCLINIC: &str = "data_m
+_cell_length_a 7.1
+_cell_length_b 8.3
+_cell_length_c 9.7
+_cell_angle_alpha 90
+_cell_angle_beta 101.3
+_cell_angle_gamma 90
+_space_group_name_H-M_alt 'P 1 21/n 1'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+_atom_site_occupancy
+_atom_site_U_iso_or_equiv
+Fe1 Fe3+ 0.1234 0.2345 0.3456 0.9 0.01
+O1 O2- 0.62 0.13 0.81 1 0.015
+O2 O2- 0 0 0.5 1 0.02
+loop_
+_atom_site_aniso_label
+_atom_site_aniso_U_11
+_atom_site_aniso_U_22
+_atom_site_aniso_U_33
+_atom_site_aniso_U_23
+_atom_site_aniso_U_13
+_atom_site_aniso_U_12
+Fe1 0.011 0.014 0.009 0.001 0.003 -0.002
+";
+
+const RHOMBOHEDRAL: &str = "data_r
+_cell_length_a 5.4
+_cell_length_b 5.4
+_cell_length_c 13.2
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 120
+_space_group_name_H-M_alt 'R -3 c :H'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+_atom_site_occupancy
+_atom_site_U_iso_or_equiv
+La La3+ 0 0 0.25 1 0.008
+Mn Mn3+ 0 0 0 1 0.004
+O O2- 0.45 0 0.25 1 0.012
+";
+
+const CENTRED: &str = "data_c
+_cell_length_a 9.1
+_cell_length_b 5.7
+_cell_length_c 6.6
+_cell_angle_alpha 90
+_cell_angle_beta 107
+_cell_angle_gamma 90
+_space_group_name_H-M_alt 'C 1 2/m 1'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+_atom_site_occupancy
+_atom_site_U_iso_or_equiv
+Mn Mn2+ 0.21 0 0.34 1 0.007
+O O2- 0.1 0.23 0.71 1 0.01
+";
+
+fn setup(phase: Phase, radiation: Radiation, points: u32) -> Setup {
+    let two_theta: Vec<f64> = (0..points).map(|i| 15.0 + 0.02 * f64::from(i)).collect();
+    Setup {
+        data: Arc::new(Pattern {
+            intensity: vec![1.0; two_theta.len()],
+            two_theta,
+            sigma: None,
+        }),
+        sampling: Sampling::Point,
+        weighting: None,
+        lines: vec![Line::sharp(1.0)],
+        radiation,
+        axial: None,
+        radius_mm: None,
+        shape: None,
+        phases: vec![phase],
+        background_terms: 2,
+        background_parts: Vec::new(),
+        background_filter: None,
+        max_iterations: 20,
+        terms: Vec::new(),
+    }
+}
+
+fn project(cif: &str, radiation: Radiation, magnetic: Option<Magnetic>) -> Project {
+    let mut phase = Phase::from_cif_text("g", Arc::from(cif)).unwrap();
+    phase.magnetic = magnetic;
+    let setup = setup(phase, radiation, 800);
+    let project = Project::new(setup).unwrap();
+    set(&project, "g/scale", 3.0);
+    project
+}
+
+fn xray(cif: &str) -> Project {
+    project(cif, Radiation::XRay { polarization: 0.5 }, None)
+}
+
+fn set(project: &Project, name: &str, value: f64) {
+    let name = name.to_owned();
+    project.execute(Command::Set { name, value }).unwrap();
+}
+
+fn state(project: &Project, name: &str, state: State) {
+    let name = name.to_owned();
+    project.execute(Command::SetState { name, state }).unwrap();
+}
+
+fn tied(text: &str) -> State {
+    State::Tied(hrpd_engine::Formula::parse(text).unwrap())
+}
+
+fn now(project: &Project) -> Arc<Snapshot> {
+    project.snapshot()
+}
+
+fn patterns(project: &Project) -> Vec<Vec<f64>> {
+    let Reply::Calculated { patterns: all, .. } = project
+        .execute(Command::Calculate { revision: None })
+        .unwrap()
+    else {
+        panic!("the reply to this request");
+    };
+    all.into_iter().map(|own| own.calculated).collect()
+}
+
+fn asked(axes: [[f64; 3]; 3], origin: [f64; 3]) -> Command {
+    Command::ChangeAxes(Box::new(ChangeAxes {
+        phase: "g".into(),
+        axes,
+        origin,
+    }))
+}
+
+/// The largest difference over the highest point.
+fn off(before: &[Vec<f64>], after: &[Vec<f64>]) -> f64 {
+    let one = |(a, b): (&Vec<f64>, &Vec<f64>)| {
+        let highest = a.iter().copied().fold(0.0, f64::max);
+        let pairs = a.iter().zip(b).map(|(a, b)| (a - b).abs());
+        pairs.fold(0.0, f64::max) / highest
+    };
+    before.iter().zip(after).map(one).fold(0.0, f64::max)
+}
+
+#[track_caller]
+fn change(project: &Project, axes: [[f64; 3]; 3], origin: [f64; 3]) {
+    let before = patterns(project);
+    project.execute(asked(axes, origin)).unwrap();
+    let off = off(&before, &patterns(project));
+    assert!(off < 1.0e-9, "{off:e}");
+}
+
+#[track_caller]
+fn refused(project: &Project, axes: [[f64; 3]; 3], reason: &str) {
+    let before = now(project).revision;
+    let error = project.execute(asked(axes, [0.0; 3])).err().unwrap();
+    assert!(error.to_string().contains(reason), "{error}");
+    assert_eq!(now(project).revision, before);
+}
+
+fn value(project: &Project, name: &str) -> f64 {
+    now(project).params[name].value
+}
+
+const TO_C: [[f64; 3]; 3] = [[-1.0, 0.0, -1.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]];
+
+fn back(axes: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    let minor = |i: usize, j: usize| {
+        let [a, b] = [(j + 1) % 3, (j + 2) % 3];
+        let [c, d] = [(i + 1) % 3, (i + 2) % 3];
+        axes[a][c] * axes[b][d] - axes[a][d] * axes[b][c]
+    };
+    let det: f64 = (0..3).map(|j| axes[0][j] * minor(j, 0)).sum();
+    std::array::from_fn(|i| std::array::from_fn(|j| minor(i, j) / det))
+}
+
+#[test]
+fn a_glide_on_other_axes_keeps_anisotropic_atoms() {
+    let project = xray(MONOCLINIC);
+    let before = now(&project);
+    change(&project, TO_C, [0.0; 3]);
+    let cell = now(&project).experiment.patterns[0].setup.phases[0].cell();
+    assert!((cell[0] - 10.84).abs() < 0.2, "{cell:?}");
+    change(&project, back(TO_C), [0.0; 3]);
+    for (name, own) in &before.params {
+        let again = value(&project, name);
+        assert!((again - own.value).abs() < 1.0e-9, "{name}: {again}");
+    }
+}
+
+#[test]
+fn an_origin_goes_along() {
+    let project = xray(MONOCLINIC);
+    change(&project, TO_C, [0.25, 0.0, 0.5]);
+    let error = project.execute(asked(TO_C, [0.0, 0.07, 0.0])).err();
+    let error = error.unwrap().to_string();
+    assert!(error.contains("with this origin"), "{error}");
+}
+
+#[test]
+fn a_rhombohedral_lattice_has_two_cells() {
+    let project = xray(RHOMBOHEDRAL);
+    let third = 1.0 / 3.0;
+    let axes = [
+        [2.0 * third, third, third],
+        [-third, third, third],
+        [-third, -2.0 * third, third],
+    ];
+    change(&project, axes, [0.0; 3]);
+    let cell = now(&project).experiment.patterns[0].setup.phases[0].cell();
+    assert!((cell[0] - cell[1]).abs() < 1.0e-9 && (cell[3] - cell[5]).abs() < 1.0e-9);
+    // Three times the volume in the hexagonal cell.
+    assert!((value(&project, "g/scale") - 27.0).abs() < 1.0e-9);
+    change(&project, back(axes), [0.0; 3]);
+    assert!((value(&project, "g/scale") - 3.0).abs() < 1.0e-9);
+}
+
+#[test]
+fn a_centred_cell_has_a_primitive_one() {
+    let project = xray(CENTRED);
+    let axes = [[0.5, 0.5, 0.0], [-0.5, 0.5, 0.0], [0.0, 0.0, 1.0]];
+    change(&project, axes, [0.0; 3]);
+    change(&project, back(axes), [0.0; 3]);
+    // One of the two places that the centring makes the same.
+    let x = 2.0 * (value(&project, "g/Mn/x") - 0.21);
+    assert!((x - x.round()).abs() < 1.0e-9, "{x}");
+}
+
+#[test]
+fn a_larger_cell_keeps_the_old_lattice() {
+    let project = xray(CENTRED);
+    change(
+        &project,
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 2.0]],
+        [0.0; 3],
+    );
+}
+
+fn moments(wave: [f64; 3], imaginary: [f64; 3]) -> Magnetic {
+    Magnetic {
+        nuclear: true,
+        waves: vec![wave],
+        operations: Vec::new(),
+        moments: Moments::Atoms(vec![MagneticAtom {
+            name: "Fe".into(),
+            site: "Fe1".into(),
+            image: "x,y,z".into(),
+            multipoles: Vec::new(),
+            form_factor: MagneticFormFactor::from(vec![RadialTerm {
+                weight: 1.0,
+                order: 0,
+                gaussians: [[1.0, 8.0], [0.0; 2], [0.0; 2]],
+                constant: 0.0,
+            }]),
+            moments: vec![FourierMoment {
+                real: [3.0, 1.0, -2.0],
+                imaginary,
+            }],
+            spherical: false,
+        }]),
+    }
+}
+
+#[track_caller]
+fn there_and_back(wave: [f64; 3], imaginary: [f64; 3]) {
+    let bare = project(MONOCLINIC, Radiation::Neutron, None);
+    for axes in [TO_C, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 2.0]]] {
+        let magnetic = Some(moments(wave, imaginary));
+        let own = project(MONOCLINIC, Radiation::Neutron, magnetic);
+        assert!(off(&patterns(&bare), &patterns(&own)) > 1.0e-3);
+        change(&own, axes, [0.0; 3]);
+        change(&own, back(axes), [0.0; 3]);
+        assert!((value(&own, "g/Fe/mx") - 3.0).abs() < 1.0e-9);
+    }
+}
+
+#[test]
+fn moments_of_the_cell_go_along() {
+    there_and_back([0.0; 3], [0.0; 3]);
+}
+
+#[test]
+fn moments_with_a_wave_of_halves_go_along() {
+    there_and_back([0.5, 0.0, 0.5], [0.0; 3]);
+}
+
+#[test]
+fn moments_with_any_wave_go_along() {
+    there_and_back([0.13, 0.0, 0.27], [0.5, 2.0, 1.0]);
+}
+
+#[test]
+fn magnetic_operations_go_along() {
+    let mut magnetic = moments([0.0; 3], [0.0; 3]);
+    magnetic.operations = vec!["-x+1/2,y+1/2,-z+1/2,-1".into(), "-x,-y,-z,1".into()];
+    let own = project(MONOCLINIC, Radiation::Neutron, Some(magnetic));
+    change(&own, TO_C, [0.0, 0.0, 0.5]);
+    let double = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 2.0]];
+    change(&own, double, [0.0; 3]);
+}
+
+#[test]
+fn patterns_share_the_atoms_after_it() {
+    let mut patterns = Vec::new();
+    for (name, radiation) in [
+        ("x", Radiation::XRay { polarization: 0.5 }),
+        ("n", Radiation::Neutron),
+    ] {
+        let mut phase = Phase::from_cif_text("g", Arc::from(MONOCLINIC)).unwrap();
+        if name == "n" {
+            phase.magnetic = Some(moments([0.0; 3], [0.0; 3]));
+        }
+        let setup = setup(phase, radiation, 2000);
+        patterns.push(Member {
+            name: name.into(),
+            weight: 1.0,
+            setup,
+        });
+    }
+    let own = Project::new(Experiment {
+        patterns,
+        restraints: Vec::new(),
+        bodies: Vec::new(),
+    })
+    .unwrap();
+    set(&own, "x/g/scale", 2.0);
+    set(&own, "n/g/scale", 5.0);
+    let names = now(&own).params.len();
+    change(&own, TO_C, [0.0; 3]);
+    assert_eq!(now(&own).params.len(), names);
+
+    // Coordinates that one pattern has for itself.
+    set(&own, "n/g/O1/x", 0.4);
+    refused(&own, back(TO_C), "share all or none");
+    for (name, at) in [("n/g/O1/y", 0.85), ("n/g/O1/z", 0.2)] {
+        set(&own, name, at);
+    }
+    change(&own, back(TO_C), [0.0; 3]);
+    let [x, y] = ["g/O1/y", "n/g/O1/y"].map(|name| value(&own, name));
+    assert!((x - y).abs() > 1.0e-3, "{x} {y}");
+}
+
+#[test]
+fn states_go_to_the_numbers_that_follow() {
+    let project = xray(MONOCLINIC);
+    let third = State::Free {
+        min: Some(0.1),
+        max: Some(0.3),
+    };
+    state(&project, "g/Fe1/y", third);
+    state(&project, "g/Fe1/x", FREE);
+    state(&project, "g/O1/x", FREE);
+    state(&project, "g/O1/z", FREE);
+    state(&project, "g/O1/y", tied("0.5 * {g/O1/x} + {g/Fe1/x}"));
+    let count = |project: &Project| {
+        let params = now(project).params.clone();
+        let free = |own: &&hrpd_engine::Param| matches!(own.state, State::Free { .. });
+        params.values().filter(free).count()
+    };
+    let free = count(&project);
+    change(&project, TO_C, [0.0; 3]);
+    let after = now(&project);
+    assert_eq!(count(&project), free);
+    // y turned over, and by a whole cell.
+    let State::Free {
+        min: Some(min),
+        max: Some(max),
+    } = after.params["g/Fe1/y"].state
+    else {
+        panic!("{:?}", after.params["g/Fe1/y"]);
+    };
+    assert!((min - 0.7).abs() < 1.0e-9 && (max - 0.9).abs() < 1.0e-9);
+
+    // The tie holds wherever the free ones go: O1 y (old) = O1 x (old) / 2 + Fe1 x (old).
+    for (name, by) in [("g/O1/x", 0.03), ("g/Fe1/x", -0.02)] {
+        let at = value(&project, name);
+        set(&project, name, at + by);
+    }
+    change(&project, back(TO_C), [0.0; 3]);
+    let snapshot = now(&project);
+    let all = hrpd_engine::resolve(&*snapshot.experiment, &snapshot.params).unwrap();
+    let at = |name: &str| all[name].value;
+    let rest = 2.0 * (at("g/O1/y") - 0.5 * at("g/O1/x") - at("g/Fe1/x"));
+    // Whole cells were taken off the coordinates.
+    assert!((rest - rest.round()).abs() < 1.0e-9, "{rest}");
+}
+
+fn distance(snapshot: &Snapshot, own: &hrpd_engine::Quantity) -> f64 {
+    let hrpd_engine::Quantity::Distance { atoms, .. } = own else {
+        panic!("{own:?}");
+    };
+    let phase = &hrpd_project::structures(snapshot).unwrap()[0].1[0];
+    let [a, b, c, alpha, beta, gamma] = phase.cell();
+    let sites = phase.sites();
+    let place = |image: &hrpd_engine::Image| -> [f64; 3] {
+        let site = sites.iter().find(|own| own.label == image.label).unwrap();
+        std::array::from_fn(|i| {
+            let turned: f64 = (0..3)
+                .map(|j| f64::from(image.rotation[i][j]) * site.xyz[j])
+                .sum();
+            turned + image.translation[i]
+        })
+    };
+    let [from, to] = [place(&atoms[0]), place(&atoms[1])];
+    let [x, y, z] = [(0, a), (1, b), (2, c)].map(|(i, edge)| (to[i] - from[i]) * edge);
+    let cos = |angle: f64| angle.to_radians().cos();
+    let mixed = y * z * cos(alpha) + x * z * cos(beta) + x * y * cos(gamma);
+    (x * x + y * y + z * z + 2.0 * mixed).sqrt()
+}
+
+#[test]
+fn restraints_and_a_texture_go_along() {
+    let project = xray(MONOCLINIC);
+    let march = hrpd_engine::TermSpec::March {
+        phase: 0,
+        direction: [1, 0, 2],
+        axis: hrpd_engine::TextureAxis::Beam,
+        r: 0.7,
+    };
+    project
+        .execute(Command::SetTerms {
+            pattern: "pattern".into(),
+            terms: vec![march],
+        })
+        .unwrap();
+    let image = |label: &str, rotation, translation| hrpd_engine::Image {
+        label: label.into(),
+        rotation,
+        translation,
+    };
+    let one = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    let screw = [[-1, 0, 0], [0, 1, 0], [0, 0, -1]];
+    let restraint = |quantity, target| hrpd_engine::Restraint {
+        quantity,
+        target,
+        sigma: 0.01,
+    };
+    let distance_of = |atoms| hrpd_engine::Quantity::Distance {
+        phase: "g".into(),
+        atoms,
+    };
+    let sum = vec![(1.0, "g/O1/z".to_owned()), (2.0, "g/Fe1/x".to_owned())];
+    let total = |snapshot: &Snapshot| -> f64 {
+        let own = &snapshot.experiment.restraints[2];
+        let hrpd_engine::Quantity::Sum(terms) = &own.quantity else {
+            panic!("{own:?}");
+        };
+        let terms = terms
+            .iter()
+            .map(|(f, name)| f * snapshot.params[name].value);
+        terms.sum::<f64>() - own.target
+    };
+    let all = vec![
+        restraint(
+            distance_of([
+                image("Fe1", one, [0.0; 3]),
+                image("O1", screw, [0.5, 0.5, 1.5]),
+            ]),
+            2.0,
+        ),
+        restraint(
+            distance_of([
+                image("O2", one, [0.0, 0.0, 1.0]),
+                image("Fe1", one, [0.0; 3]),
+            ]),
+            3.0,
+        ),
+        restraint(hrpd_engine::Quantity::Sum(sum), 0.4),
+    ];
+    project.execute(Command::SetRestraints(all)).unwrap();
+    let before = now(&project);
+    change(&project, TO_C, [0.0, 0.0, 0.5]);
+    let after = now(&project);
+    for i in 0..2 {
+        let [a, b] =
+            [&before, &after].map(|own| distance(own, &own.experiment.restraints[i].quantity));
+        assert!((a - b).abs() < 1.0e-9, "{a} {b}");
+    }
+    assert!((total(&before) - total(&after)).abs() < 1.0e-9);
+}
+
+#[test]
+fn a_file_brings_the_new_axes_back() {
+    let project = xray(MONOCLINIC);
+    state(&project, "g/O1/x", FREE);
+    change(&project, TO_C, [0.0; 3]);
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("axes.hrpd");
+    project
+        .execute(Command::Save { path: path.clone() })
+        .unwrap();
+    let again = Project::open(&path).unwrap();
+    assert_eq!(now(&again).params, now(&project).params);
+    assert!(off(&patterns(&project), &patterns(&again)) < 1.0e-12);
+}
+
+#[test]
+fn a_fixed_number_among_free_ones_becomes_a_tie() {
+    let project = xray(MONOCLINIC);
+    state(&project, "g/O1/z", FREE);
+    change(&project, TO_C, [0.0; 3]);
+    let after = now(&project);
+    // z' = z - x; x' = -x stays where it is.
+    assert_eq!(after.params["g/O1/x"].state, State::Fixed);
+    assert!(matches!(after.params["g/O1/z"].state, State::Free { .. }));
+
+    let project = xray(MONOCLINIC);
+    state(&project, "g/O1/x", FREE);
+    change(&project, TO_C, [0.0; 3]);
+    let after = now(&project);
+    let states = ["g/O1/x", "g/O1/z"].map(|name| after.params[name].state.clone());
+    let free = states
+        .iter()
+        .filter(|own| matches!(own, State::Free { .. }));
+    assert_eq!(free.count(), 1, "{states:?}");
+    assert!(states.iter().any(|own| matches!(own, State::Tied(_))));
+}
+
+#[test]
+fn what_cannot_go_along_is_refused() {
+    let own = xray(MONOCLINIC);
+    let one = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let with = |i: usize, row: [f64; 3]| {
+        let mut axes = one;
+        axes[i] = row;
+        axes
+    };
+    refused(&own, with(0, [0.5, 0.0, 0.0]), "no vector of the lattice");
+    refused(&own, with(0, [-1.0, 0.0, 0.0]), "left-handed");
+    refused(&own, with(0, [0.0, 1.0, 0.0]), "in one plane");
+    state(&own, "g/a", FREE);
+    refused(&own, TO_C, "fix them all or free them all");
+    for name in ["g/b", "g/c", "g/beta"] {
+        state(&own, name, FREE);
+    }
+    change(&own, TO_C, [0.0; 3]);
+}

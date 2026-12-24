@@ -1,0 +1,1387 @@
+//! A phase on other axes: the same crystal, with its atoms, moments and constraints, in a new cell.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::sync::Arc;
+
+use hrpd_engine::{
+    EngineError, Experiment, ExtraSize, Formula, HklShift, Image, IntensityList, Magnetic, Moments,
+    Param, Params, Phase, Quantity, SizeShape, State, TermSpec, identity_first, parse_operation,
+    read_filled, space_group,
+};
+use hrpd_magnetic::{Fourth, Operation};
+use serde::{Deserialize, Serialize};
+
+use crate::{Snapshot, renew, specs, structures};
+
+mod matrix;
+
+use matrix::{
+    Matrix, Vector, cell, determinant, inverse, metric, product, real, times, transposed,
+};
+
+/// What [`crate::Command::ChangeAxes`] does.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeAxes {
+    pub phase: String,
+    /// The new axes in the old ones, by rows: vectors of the lattice, right-handed.
+    pub axes: Matrix,
+    /// The new origin in the old axes.
+    #[serde(default)]
+    pub origin: Vector,
+}
+
+const CELL: [&str; 6] = ["a", "b", "c", "alpha", "beta", "gamma"];
+const PLACE: [&str; 3] = ["x", "y", "z"];
+/// In the order of a tensor in a CIF.
+const TENSOR: [&str; 6] = ["u11", "u22", "u33", "u23", "u13", "u12"];
+const PAIRS: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)];
+const MOMENT: [&str; 6] = ["mx", "my", "mz", "ix", "iy", "iz"];
+const SPHERICAL: [&str; 6] = ["size", "theta", "phi", "isize", "itheta", "iphi"];
+const WAVE: [&str; 3] = ["kx", "ky", "kz"];
+
+/// Of lattice vectors and of coefficients that are zero.
+const WHOLE: f64 = 1.0e-5;
+const TINY: f64 = 1.0e-9;
+/// Of the highest point of the pattern, by which it may differ on the new axes.
+const SAME: f64 = 1.0e-6;
+
+fn refuse<T>(reason: impl Into<String>) -> Result<T, EngineError> {
+    Err(EngineError::Unsupported(reason.into()))
+}
+
+fn whole(v: f64) -> bool {
+    (v - v.round()).abs() < WHOLE
+}
+
+fn is_lattice(v: Vector) -> bool {
+    v.into_iter().all(whole)
+}
+
+fn dot(a: Vector, b: Vector) -> f64 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+fn suffix(wave: usize) -> String {
+    match wave {
+        0 => String::new(),
+        _ => format!("_{}", wave + 1),
+    }
+}
+
+/// From the old axes to the new ones.
+struct Turn {
+    axes: Matrix,
+    /// Of coordinates.
+    direct: Matrix,
+    origin: Vector,
+    old: [f64; 6],
+    new: [f64; 6],
+}
+
+fn reciprocal(cell: [f64; 6]) -> Vector {
+    let back = inverse(&metric(cell));
+    [0, 1, 2].map(|i| back[i][i].sqrt())
+}
+
+impl Turn {
+    fn new(change: &ChangeAxes, old: [f64; 6]) -> Self {
+        let axes = change.axes;
+        let own = product(&axes, &product(&metric(old), &transposed(&axes)));
+        Self {
+            axes,
+            direct: transposed(&inverse(&axes)),
+            origin: change.origin,
+            old,
+            new: cell(&own),
+        }
+    }
+
+    fn point(&self, x: Vector) -> Vector {
+        times(&self.direct, [0, 1, 2].map(|i| x[i] - self.origin[i]))
+    }
+
+    fn vector(&self, v: Vector) -> Vector {
+        times(&self.direct, v)
+    }
+
+    fn hkl(&self, hkl: Vector) -> Vector {
+        times(&self.axes, hkl)
+    }
+
+    fn whole_hkl(&self, hkl: [i32; 3]) -> Result<[i32; 3], EngineError> {
+        let new = self.hkl(hkl.map(f64::from));
+        match is_lattice(new) {
+            true => Ok(new.map(|v| v.round() as i32)),
+            false => refuse(format!(
+                "the reflection {hkl:?} of a list has no whole indices on the new axes"
+            )),
+        }
+    }
+
+    /// A direction of the lattice, as short as it goes.
+    fn direction(&self, v: [i32; 3], turned: Vector) -> Result<[i32; 3], EngineError> {
+        for factor in 1..=24 {
+            let own = turned.map(|v| v * f64::from(factor));
+            if is_lattice(own) {
+                return Ok(own.map(|v| v.round() as i32));
+            }
+        }
+        refuse(format!(
+            "the direction {v:?} has no whole numbers on the new axes"
+        ))
+    }
+
+    fn rotation(&self, rotation: &[[i32; 3]; 3]) -> Result<[[i32; 3]; 3], EngineError> {
+        let own = product(
+            &self.direct,
+            &product(&real(rotation), &transposed(&self.axes)),
+        );
+        match own.into_iter().all(is_lattice) {
+            true => Ok(own.map(|row| row.map(|v| v.round() as i32))),
+            false => refuse(format!(
+                "the symmetry does not keep the lattice of the new axes: the rotation {rotation:?}"
+            )),
+        }
+    }
+
+    fn translation(&self, rotation: &[[i32; 3]; 3], translation: Vector) -> Vector {
+        let moved = times(&real(rotation), self.origin);
+        self.vector([0, 1, 2].map(|i| translation[i] + moved[i] - self.origin[i]))
+    }
+
+    fn tensor(&self, u: [f64; 6]) -> [f64; 6] {
+        let (old, new) = (reciprocal(self.old), reciprocal(self.new));
+        let mut full = [[0.0; 3]; 3];
+        for (value, (i, j)) in u.into_iter().zip(PAIRS) {
+            full[i][j] = value * old[i] * old[j];
+            full[j][i] = full[i][j];
+        }
+        let turned = product(&self.direct, &product(&full, &transposed(&self.direct)));
+        PAIRS.map(|(i, j)| turned[i][j] / (new[i] * new[j]))
+    }
+
+    /// Components along unit vectors parallel to the axes.
+    fn moment(&self, m: Vector) -> Vector {
+        let own = self.vector([0, 1, 2].map(|i| m[i] / self.old[i]));
+        [0, 1, 2].map(|i| own[i] * self.new[i])
+    }
+
+    /// The old lattice in the new cell, where the new one is coarser.
+    fn centrings(&self) -> Vec<Vector> {
+        let columns = transposed(&self.direct).into_iter();
+        columns.filter(|column| !is_lattice(*column)).collect()
+    }
+}
+
+/// What the readers of the engine take: no factors before a letter.
+fn operation_text(rotation: &[[i32; 3]; 3], translation: Vector, letters: [&str; 3]) -> String {
+    [0, 1, 2]
+        .map(|i| row_text(rotation[i], None, translation[i], letters))
+        .join(",")
+}
+
+fn row_text(row: [i32; 3], wave: Option<(i32, String)>, shift: f64, letters: [&str; 3]) -> String {
+    let mut text = String::new();
+    let own = row.into_iter().zip(letters.map(str::to_owned));
+    for (factor, letter) in own.chain(wave) {
+        for _ in 0..factor.abs() {
+            text.push_str(match factor < 0 {
+                true => "-",
+                false if text.is_empty() => "",
+                false => "+",
+            });
+            text.push_str(&letter);
+        }
+    }
+    let below = [1, 2, 3, 4, 6, 8, 12, 24].into_iter().find_map(|below| {
+        let above = (shift * f64::from(below)).round();
+        ((shift - above / f64::from(below)).abs() < WHOLE).then_some((above, below))
+    });
+    let _ = match below {
+        Some((0.0, _)) => Ok(()),
+        Some((above, 1)) => write!(text, "{above:+}"),
+        Some((above, below)) => write!(text, "{above:+}/{below}"),
+        None => write!(text, "{shift:+}"),
+    };
+    text
+}
+
+fn magnetic_text(own: &Operation) -> String {
+    let time = if own.reverses_time { "-1" } else { "1" };
+    if own.extra.is_empty() {
+        let space = operation_text(&own.rotation, own.translation, ["x", "y", "z"]);
+        return format!("{space},{time}");
+    }
+    let letters = ["x1", "x2", "x3"];
+    let mut text = operation_text(&own.rotation, own.translation, letters);
+    for (i, fourth) in own.extra.iter().enumerate() {
+        let wave = Some((fourth.sign, format!("x{}", i + 4)));
+        let row = row_text(fourth.index, wave, fourth.translation, letters);
+        let _ = write!(text, ",{row}");
+    }
+    format!("{text},{time}")
+}
+
+fn magnetic_operation(turn: &Turn, text: &str, waves: &[Vector]) -> Result<String, EngineError> {
+    let own = Operation::parse(text).or_else(|error| refuse(error.to_string()))?;
+    let mut extra = Vec::new();
+    for (fourth, wave) in own.extra.iter().zip(waves) {
+        let index = fourth.index.map(f64::from);
+        let sign = f64::from(fourth.sign) - 1.0;
+        extra.push(Fourth {
+            index: turn.whole_hkl(fourth.index)?,
+            sign: fourth.sign,
+            translation: fourth.translation
+                + sign * dot(*wave, turn.origin)
+                + dot(index, turn.origin),
+        });
+    }
+    Ok(magnetic_text(&Operation {
+        rotation: turn.rotation(&own.rotation)?,
+        translation: turn.translation(&own.rotation, own.translation),
+        reverses_time: own.reverses_time,
+        extra,
+    }))
+}
+
+fn magnetic(turn: &Turn, own: &Magnetic) -> Result<Magnetic, EngineError> {
+    let mut new = own.clone();
+    new.waves = own.waves.iter().map(|k| turn.hkl(*k)).collect();
+    let turned = |text: &String| magnetic_operation(turn, text, &own.waves);
+    new.operations = own
+        .operations
+        .iter()
+        .map(turned)
+        .collect::<Result<_, _>>()?;
+    if own.has_moments() {
+        // A translation of the old lattice takes the wave along.
+        let extra = Fourth {
+            index: [0; 3],
+            sign: 1,
+            translation: 0.0,
+        };
+        new.operations
+            .extend(turn.centrings().into_iter().map(|own_shift| {
+                magnetic_text(&Operation {
+                    rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                    translation: own_shift,
+                    reverses_time: false,
+                    extra: vec![extra; own.waves.len()],
+                })
+            }));
+    }
+    let image = |text: &str| -> Result<String, EngineError> {
+        let own = Operation::parse(text).or_else(|error| refuse(error.to_string()))?;
+        let shift = turn.translation(&own.rotation, own.translation);
+        let rotation = turn.rotation(&own.rotation)?;
+        Ok(operation_text(&rotation, shift, ["x", "y", "z"]))
+    };
+    match &mut new.moments {
+        Moments::Atoms(atoms) => {
+            for atom in atoms {
+                atom.image = image(&atom.image)?;
+                for moment in &mut atom.moments {
+                    moment.real = turn.moment(moment.real);
+                    moment.imaginary = turn.moment(moment.imaginary);
+                }
+            }
+        }
+        Moments::Modes(sites) => {
+            for site in sites {
+                for own in &mut site.images {
+                    *own = image(own)?;
+                }
+                for amplitude in site.modes.iter_mut().flat_map(|mode| &mut mode.amplitudes) {
+                    let part = |i: usize| turn.moment(amplitude.map(|c| c[i]));
+                    let (real, imaginary) = (part(0), part(1));
+                    *amplitude = [0, 1, 2].map(|i| [real[i], imaginary[i]]);
+                }
+            }
+        }
+    }
+    Ok(new)
+}
+
+/// The operations of the phase on the new axes, those of the finer old lattice among them.
+fn operations(turn: &Turn, phase: &Phase) -> Result<Vec<String>, EngineError> {
+    let text = |rotation: &[[i32; 3]; 3], shift: Vector| {
+        let shift = shift.map(|v| if whole(v) { 0.0 } else { v.rem_euclid(1.0) });
+        operation_text(rotation, shift, ["x", "y", "z"])
+    };
+    let mut some = Vec::new();
+    for own in phase.space_group().operations() {
+        let translation = own.translation().map(|t| t.as_f64());
+        let shift = turn.translation(&own.rotation(), translation);
+        some.push(text(&turn.rotation(&own.rotation())?, shift));
+    }
+    let one = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    some.extend(turn.centrings().into_iter().map(|shift| text(&one, shift)));
+    let some = some.iter().map(|text| parse_operation(text));
+    let some = some.collect::<Result<Vec<_>, _>>();
+    let group = some.and_then(|some| space_group(&some)).or_else(|error| {
+        refuse(format!(
+            "the symmetry cannot be written on the new axes with this origin: {error}"
+        ))
+    })?;
+    let all = identity_first(&group).into_iter();
+    Ok(all
+        .map(|own| text(&own.rotation(), own.translation().map(|t| t.as_f64())))
+        .collect())
+}
+
+/// The phase on the new axes, and by atom the whole cells that its coordinates were moved by.
+fn turned(
+    turn: &Turn,
+    own: &Phase,
+    keep: bool,
+) -> Result<(Phase, BTreeMap<String, Vector>), EngineError> {
+    let mut sites = own.sites();
+    let mut cells = BTreeMap::new();
+    for site in &mut sites {
+        let at = turn.point(site.xyz);
+        let cell = match keep {
+            true => [0.0; 3],
+            false => at.map(|v| if whole(v) { -v.round() } else { -v.floor() }),
+        };
+        site.xyz = [0, 1, 2].map(|i| at[i] + cell[i]);
+        site.u_aniso = site.u_aniso.map(|u| turn.tensor(u));
+        cells.insert(site.label.clone(), cell);
+    }
+    let types: BTreeMap<String, String> = (read_filled(own.cif())?.structure.sites.into_iter())
+        .map(|site| (site.site_id, site.type_symbol))
+        .collect();
+    let mut text = format!("data_{}\n", own.name.replace(char::is_whitespace, "_"));
+    let names = [
+        "length_a",
+        "length_b",
+        "length_c",
+        "angle_alpha",
+        "angle_beta",
+        "angle_gamma",
+    ];
+    for (name, value) in names.iter().zip(turn.new) {
+        let _ = writeln!(text, "_cell_{name} {value}");
+    }
+    let operations = operations(turn, own)?;
+    text.push_str("loop_\n_space_group_symop_operation_xyz\n");
+    for operation in &operations {
+        let _ = writeln!(text, "'{operation}'");
+    }
+    let quoted = |text: &str| match text.contains('\'') {
+        true => format!("\"{text}\""),
+        false => format!("'{text}'"),
+    };
+    if !sites.is_empty() {
+        text.push_str("loop_\n");
+        for name in [
+            "label",
+            "type_symbol",
+            "fract_x",
+            "fract_y",
+            "fract_z",
+            "occupancy",
+            "U_iso_or_equiv",
+        ] {
+            let _ = writeln!(text, "_atom_site_{name}");
+        }
+    }
+    for site in &sites {
+        let [x, y, z] = site.xyz;
+        let kind = types.get(&site.label).unwrap_or(&site.element);
+        let u = site.u_iso.map_or("?".into(), |u| u.to_string());
+        let (label, kind) = (quoted(&site.label), quoted(kind));
+        let _ = writeln!(text, "{label} {kind} {x} {y} {z} {} {u}", site.occupancy);
+    }
+    if sites.iter().any(|site| site.u_aniso.is_some()) {
+        text.push_str("loop_\n_atom_site_aniso_label\n");
+        for name in ["11", "22", "33", "23", "13", "12"] {
+            let _ = writeln!(text, "_atom_site_aniso_U_{name}");
+        }
+    }
+    for site in &sites {
+        if let Some(u) = site.u_aniso {
+            let u = u.map(|v| v.to_string()).join(" ");
+            let _ = writeln!(text, "{} {u}", quoted(&site.label));
+        }
+    }
+    let mut new = Phase::from_cif_text(&own.name, Arc::from(text))?;
+    new.restore(turn.new, &sites)?;
+    new.anomalous = own.anomalous.clone();
+    new.form_factors = own.form_factors.clone();
+    new.lengths = own.lengths.clone();
+    new.shells = own.shells.clone();
+    new.own_widths = own.own_widths;
+    new.particle_um = own.particle_um;
+    new.shape = own.shape.clone();
+    new.lebail = own.lebail;
+    new.intensities = own.intensities.clone();
+    if let Some(listing) = &mut new.intensities {
+        for own in &mut listing.reflections {
+            own.hkl = turn.whole_hkl(own.hkl)?;
+        }
+    }
+    new.extraction = own.extraction.clone();
+    for hkl in &mut new.extraction.listed {
+        *hkl = turn.hkl(*hkl);
+    }
+    for held in &mut new.extraction.held {
+        held.hkl = turn.hkl(held.hkl);
+    }
+    new.magnetic = (own.magnetic.as_ref())
+        .map(|own| magnetic(turn, own))
+        .transpose()?;
+    Ok((new, cells))
+}
+
+fn term(turn: &Turn, spec: TermSpec, index: usize) -> Result<TermSpec, EngineError> {
+    let plane = |hkl: [i32; 3]| turn.direction(hkl, turn.hkl(hkl.map(f64::from)));
+    let along = |v: [i32; 3]| turn.direction(v, turn.vector(v.map(f64::from)));
+    let mut spec = spec;
+    match &mut spec {
+        TermSpec::March {
+            phase, direction, ..
+        }
+        | TermSpec::Oriented { phase, direction }
+            if *phase == index =>
+        {
+            *direction = plane(*direction)?;
+        }
+        TermSpec::TextureMixture {
+            phase, parts, rest, ..
+        } if *phase == index => {
+            for own in parts.iter_mut().map(|part| &mut part.poles).chain(rest) {
+                own.direction = plane(own.direction)?;
+            }
+        }
+        TermSpec::HklFactors { phase, factors, .. } if *phase == index => {
+            for own in factors {
+                own.hkl = turn.hkl(own.hkl);
+            }
+        }
+        TermSpec::Single {
+            phase, reflections, ..
+        } if *phase == index => {
+            for hkl in reflections {
+                *hkl = turn.whole_hkl(*hkl)?;
+            }
+        }
+        TermSpec::HklShifts { phase, shifts } if *phase == index => {
+            for own in shifts {
+                match own {
+                    HklShift::Cosine(v) | HklShift::Sine(v) => *v = along(*v)?,
+                    HklShift::Rule(_) | HklShift::Form(_) => {
+                        return refuse("shifts by a rule or a form of h, k, l cannot be turned");
+                    }
+                }
+            }
+        }
+        TermSpec::Size {
+            phase,
+            shape,
+            extra,
+            ..
+        } if *phase == index => {
+            if *shape != SizeShape::Harmonics(0) {
+                return refuse("a size that depends on the direction cannot be turned");
+            }
+            for own in extra {
+                match own {
+                    ExtraSize::Platelet(v) | ExtraSize::Needle(v) => *v = along(*v)?,
+                    ExtraSize::Rule(_) => return refuse("a size by a rule cannot be turned"),
+                }
+            }
+        }
+        TermSpec::Intensities(IntensityList {
+            observations,
+            flipping,
+            ..
+        }) => {
+            let mut all = Vec::clone(observations);
+            for own in all.iter_mut().flatten().filter(|own| own.phase == index) {
+                own.hkl = turn.whole_hkl(own.hkl)?;
+            }
+            *observations = Arc::new(all);
+            if let Some(flipping) = flipping {
+                flipping.field = turn.vector(flipping.field);
+            }
+        }
+        TermSpec::Turbostratic { phase, .. } if *phase == index => {
+            return refuse("layers without order cannot be turned: take the term away first");
+        }
+        TermSpec::Harmonics { phase, .. } if *phase == index => {
+            return refuse("a texture of harmonics cannot be turned: take the term away first");
+        }
+        TermSpec::Strain { phase, .. }
+        | TermSpec::CorrelatedStrain { phase, .. }
+        | TermSpec::DirectedStrain { phase, .. }
+            if *phase == index =>
+        {
+            return refuse("strain by direction cannot be turned: take the term away first");
+        }
+        _ => {}
+    }
+    Ok(spec)
+}
+
+/// Numbers of the structure that turn together.
+#[derive(Clone, Debug, PartialEq)]
+enum Part {
+    Cell,
+    Place(String),
+    Tensor(String),
+    /// By the names of the atom and the number of the wave.
+    Moment(String, usize),
+    Spherical(String, usize),
+    Wave(usize),
+    Scale,
+}
+
+impl Part {
+    fn names(&self) -> &'static [&'static str] {
+        match self {
+            Self::Cell => &CELL,
+            Self::Place(_) => &PLACE,
+            Self::Tensor(_) => &TENSOR,
+            Self::Moment(..) => &MOMENT,
+            Self::Spherical(..) => &SPHERICAL,
+            Self::Wave(_) => &WAVE,
+            Self::Scale => &["scale"],
+        }
+    }
+
+    /// As in the parameters of one pattern alone.
+    fn name(&self, phase: &str, last: &str) -> String {
+        match self {
+            Self::Cell | Self::Scale => format!("{phase}/{last}"),
+            Self::Place(atom) | Self::Tensor(atom) => {
+                format!("{phase}/{}/{last}", atom.replace('/', "_"))
+            }
+            Self::Moment(atom, wave) | Self::Spherical(atom, wave) => {
+                format!("{phase}/{atom}/{last}{}", suffix(*wave))
+            }
+            Self::Wave(wave) => format!("{phase}/{last}{}", suffix(*wave)),
+        }
+    }
+
+    fn all(phase: &Phase) -> Vec<Self> {
+        let mut all = vec![Self::Cell, Self::Scale];
+        for site in phase.sites() {
+            all.push(Self::Place(site.label.clone()));
+            all.push(Self::Tensor(site.label));
+        }
+        let Some(magnetic) = &phase.magnetic else {
+            return all;
+        };
+        all.extend((0..magnetic.waves.len()).map(Self::Wave));
+        if let Moments::Atoms(atoms) = &magnetic.moments {
+            for atom in atoms {
+                let waves = 0..atom.moments.len();
+                all.extend(waves.map(|wave| match atom.spherical {
+                    true => Self::Spherical(atom.name.clone(), wave),
+                    false => Self::Moment(atom.name.clone(), wave),
+                }));
+            }
+        }
+        all
+    }
+
+    /// All numbers, in the order of the names, those that are no parameters among them.
+    fn numbers(&self, phase: &Phase) -> Option<Vec<f64>> {
+        let site = |label: &String| phase.sites().into_iter().find(|own| own.label == *label);
+        match self {
+            Self::Cell => Some(phase.cell().to_vec()),
+            Self::Place(label) => Some(site(label)?.xyz.to_vec()),
+            Self::Tensor(label) => Some(site(label)?.u_aniso?.to_vec()),
+            Self::Moment(name, wave) => {
+                let Moments::Atoms(atoms) = &phase.magnetic.as_ref()?.moments else {
+                    return None;
+                };
+                let own = atoms.iter().find(|own| own.name == *name)?;
+                let own = own.moments.get(*wave)?;
+                Some([own.real, own.imaginary].concat())
+            }
+            Self::Wave(wave) => Some(phase.magnetic.as_ref()?.waves.get(*wave)?.to_vec()),
+            Self::Spherical(..) | Self::Scale => None,
+        }
+    }
+
+    /// A small change of a parameter.
+    fn step(&self, component: usize) -> f64 {
+        match self {
+            Self::Cell if component >= 3 => 1.0 / 64.0,
+            Self::Tensor(_) => 1.0 / 4096.0,
+            Self::Moment(..) => 1.0 / 16.0,
+            _ => 1.0 / 1024.0,
+        }
+    }
+
+    /// What a change of the numbers is on the new axes, or nothing where that is not linear.
+    fn turned(&self, turn: &Turn, change: &[f64]) -> Option<Vec<f64>> {
+        let three = |at: usize| [change[at], change[at + 1], change[at + 2]];
+        match self {
+            Self::Place(_) => Some(turn.vector(three(0)).to_vec()),
+            Self::Wave(_) => Some(turn.hkl(three(0)).to_vec()),
+            Self::Tensor(_) => {
+                let own: [f64; 6] = std::array::from_fn(|i| change[i]);
+                Some(turn.tensor(own).to_vec())
+            }
+            Self::Moment(..) => Some([turn.moment(three(0)), turn.moment(three(3))].concat()),
+            Self::Cell => turn.along().map(|own| {
+                let length = |i: usize| own[i].1.abs() * change[own[i].0];
+                let angle = |i: usize| {
+                    let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+                    own[j].1.signum() * own[k].1.signum() * change[3 + own[i].0]
+                };
+                vec![
+                    length(0),
+                    length(1),
+                    length(2),
+                    angle(0),
+                    angle(1),
+                    angle(2),
+                ]
+            }),
+            Self::Spherical(..) | Self::Scale => None,
+        }
+    }
+}
+
+impl Turn {
+    /// Where each new axis lies along an old one: which, and how often it holds it.
+    fn along(&self) -> Option<[(usize, f64); 3]> {
+        let one = |row: Vector| {
+            let mut own = (0..3).filter(|&j| row[j].abs() > TINY);
+            let first = own.next()?;
+            own.next().is_none().then_some((first, row[first]))
+        };
+        let [a, b, c] = self.axes.map(one);
+        Some([a?, b?, c?])
+    }
+
+    /// Of the volume, new over old.
+    fn volume(&self) -> f64 {
+        determinant(&self.axes)
+    }
+}
+
+/// The parameters of a part, in one pattern or shared, with what they become:
+/// new = `forward` · old + `shift`.
+struct Block {
+    part: Part,
+    old: Vec<String>,
+    new: Vec<String>,
+    /// Of the new ones.
+    values: Vec<f64>,
+    linear: Option<Linear>,
+}
+
+struct Linear {
+    forward: Vec<Vec<f64>>,
+    back: Vec<Vec<f64>>,
+}
+
+/// Coefficients are small fractions, but for those of a ratio of axes.
+fn tidy(v: f64) -> f64 {
+    let near = (v * 24.0).round() / 24.0;
+    if (v - near).abs() < 1.0e-8 { near } else { v }
+}
+
+fn inverted(matrix: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
+    let n = matrix.len();
+    let unit = |i: usize| (0..n).map(move |j| f64::from(u8::from(i == j)));
+    let mut rows: Vec<Vec<f64>> = (matrix.iter().enumerate())
+        .map(|(i, row)| row.iter().copied().chain(unit(i)).collect())
+        .collect();
+    for column in 0..n {
+        let size = |i: &usize| rows[*i][column].abs();
+        let best = (column..n).max_by(|a, b| size(a).total_cmp(&size(b)))?;
+        if rows[best][column].abs() < TINY {
+            return None;
+        }
+        rows.swap(column, best);
+        eliminate(&mut rows, column, column);
+    }
+    Some(
+        rows.into_iter()
+            .map(|row| row[n..].iter().map(|v| tidy(*v)).collect())
+            .collect(),
+    )
+}
+
+/// Leaves 1 at `row`, `column` and 0 in the other rows.
+fn eliminate(rows: &mut [Vec<f64>], row: usize, column: usize) {
+    let factor = rows[row][column];
+    for v in &mut rows[row] {
+        *v /= factor;
+    }
+    let pivot = rows[row].clone();
+    for (i, other) in rows.iter_mut().enumerate() {
+        let factor = other[column];
+        if i != row && factor != 0.0 {
+            for (v, p) in other.iter_mut().zip(&pivot) {
+                *v -= factor * p;
+            }
+        }
+    }
+}
+
+/// `2 * {x} - {y} + 0.5`
+fn sum_text(terms: &[(f64, String)], rest: f64) -> String {
+    let mut text = String::new();
+    for (factor, own) in terms {
+        let sign = match (text.is_empty(), *factor < 0.0) {
+            (true, false) => "",
+            (true, true) => "-",
+            (false, false) => " + ",
+            (false, true) => " - ",
+        };
+        text.push_str(sign);
+        if factor.abs() != 1.0 {
+            let _ = write!(text, "{} * ", factor.abs());
+        }
+        text.push_str(own);
+    }
+    match (text.is_empty(), rest < 0.0) {
+        (true, _) => text = format!("{rest}"),
+        _ if rest == 0.0 => {}
+        (_, true) => text.push_str(&format!(" - {}", -rest)),
+        (_, false) => text.push_str(&format!(" + {rest}")),
+    }
+    text
+}
+
+fn clean(v: f64) -> f64 {
+    let v = (v * 1.0e12).round() / 1.0e12;
+    if v == 0.0 { 0.0 } else { v }
+}
+
+/// The names a formula has in it, with braces or alone.
+fn mentioned(formula: &Formula) -> Vec<String> {
+    let text = formula.to_string();
+    if !text.contains('{') {
+        return match text.trim().parse::<f64>() {
+            Ok(_) => Vec::new(),
+            Err(_) => vec![text.trim().to_owned()],
+        };
+    }
+    let parts = text.split('{').skip(1);
+    parts
+        .filter_map(|part| Some(part.split_once('}')?.0.trim().to_owned()))
+        .collect()
+}
+
+/// The formula with other text in place of names.
+fn replaced(formula: &Formula, with: &dyn Fn(&str) -> Option<String>) -> String {
+    let text = formula.to_string();
+    if !text.contains('{') {
+        return with(text.trim()).unwrap_or(text);
+    }
+    let mut parts = text.split('{');
+    let mut made = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let (name, rest) = part.split_once('}').unwrap_or((part, ""));
+        made.push_str(&with(name.trim()).unwrap_or_else(|| format!("{{{name}}}")));
+        made.push_str(rest);
+    }
+    made
+}
+
+/// What the old parameters are in the new ones.
+struct Expressions {
+    linear: BTreeMap<String, (Vec<(f64, String)>, f64)>,
+    /// Those that are no sum of new ones.
+    bent: Vec<String>,
+}
+
+impl Expressions {
+    fn of(blocks: &[Block], params: &Params) -> Self {
+        let mut own = Self {
+            linear: BTreeMap::new(),
+            bent: Vec::new(),
+        };
+        for block in blocks {
+            let Some(Linear { back, .. }) = &block.linear else {
+                own.bent.extend(block.old.iter().cloned());
+                continue;
+            };
+            for (name, row) in block.old.iter().zip(back) {
+                let present: f64 = row.iter().zip(&block.values).map(|(a, q)| a * q).sum();
+                let terms = row.iter().zip(&block.new);
+                let terms = terms.filter(|(factor, _)| factor.abs() > TINY);
+                let terms = terms.map(|(factor, name)| (*factor, name.clone()));
+                let rest = clean(params[name].value - present);
+                own.linear.insert(name.clone(), (terms.collect(), rest));
+            }
+        }
+        own
+    }
+
+    fn formula(&self, name: &str, own: &Formula) -> Result<Formula, EngineError> {
+        if let Some(bent) = mentioned(own).iter().find(|own| self.bent.contains(own)) {
+            return refuse(format!(
+                "{name} follows {bent}, which is no sum of parameters on the new axes: untie it first"
+            ));
+        }
+        let text = replaced(own, &|name| {
+            let (terms, rest) = self.linear.get(name)?;
+            let braced = |(factor, name): &(f64, String)| (*factor, format!("{{{name}}}"));
+            let terms: Vec<_> = terms.iter().map(braced).collect();
+            let text = sum_text(&terms, *rest);
+            Some(
+                match terms.len() == 1 && *rest == 0.0 && terms[0].0 == 1.0 {
+                    true => text,
+                    false => format!("({text})"),
+                },
+            )
+        });
+        Formula::parse(&text)
+    }
+}
+
+/// A tie of one parameter of a block to others of it: the derivatives by them, and the formula
+/// without them if more than a number is left.
+fn inner(
+    block: &Block,
+    i: usize,
+    formula: &Formula,
+    current: &Snapshot,
+) -> Result<(Vec<f64>, Option<Formula>), EngineError> {
+    let names = mentioned(formula);
+    let mut slopes = vec![0.0; block.old.len()];
+    if !block.old.iter().any(|name| names.contains(name)) {
+        return Ok((slopes, Some(formula.clone())));
+    }
+    let mut fixed = current.params.clone();
+    for param in fixed.values_mut() {
+        param.state = State::Fixed;
+    }
+    fixed.get_mut(&block.old[i]).expect("of the block").state = State::Tied(formula.clone());
+    let at = |moves: &[(&String, f64)]| -> Result<f64, EngineError> {
+        let mut moved = fixed.clone();
+        for (name, by) in moves {
+            moved.get_mut(*name).expect("resolved before").value += by;
+        }
+        Ok(hrpd_engine::resolve(&*current.experiment, &moved)?[&block.old[i]].value)
+    };
+    let step = 0.125;
+    let start = at(&[])?;
+    for (slope, name) in slopes.iter_mut().zip(&block.old) {
+        if names.contains(name) {
+            *slope = tidy((at(&[(name, step)])? - start) / step);
+        }
+    }
+    // Products and quotients of parameters give themselves away once all have moved.
+    let others: Vec<&String> = (names.iter())
+        .filter(|name| fixed.contains_key(*name))
+        .collect();
+    let outer: Vec<_> = (others.iter())
+        .filter(|name| !block.old.contains(name))
+        .map(|name| (*name, 0.25))
+        .collect();
+    let mut both = outer.clone();
+    let mut expected = at(&outer)?;
+    for (name, slope) in block.old.iter().zip(&slopes) {
+        if names.contains(name) {
+            both.push((name, 0.375));
+            expected += 0.375 * slope;
+        }
+    }
+    if (at(&both)? - expected).abs() > 1.0e-9 {
+        return refuse(format!(
+            "the tie of {} is no sum of its parameters: untie it first",
+            block.old[i]
+        ));
+    }
+    if names.iter().all(|name| block.old.contains(name)) {
+        return Ok((slopes, None));
+    }
+    let rest = replaced(formula, &|name| {
+        block.old.iter().any(|own| own == name).then(|| "0".into())
+    });
+    Ok((slopes, Some(Formula::parse(&rest)?)))
+}
+
+/// The states of the new parameters of a block.
+fn states(
+    block: &Block,
+    expressions: &Expressions,
+    current: &Snapshot,
+    notes: &mut Vec<String>,
+) -> Result<Vec<State>, EngineError> {
+    let free = State::Free {
+        min: None,
+        max: None,
+    };
+    let old: Vec<&State> = (block.old.iter())
+        .map(|name| &current.params[name].state)
+        .collect();
+    let is_free = |own: &State| matches!(own, State::Free { .. });
+    let limited =
+        |own: &State| matches!(own, State::Free { min, max } if min.is_some() || max.is_some());
+    let count = block.new.len();
+    let Some(Linear { forward, back }) = &block.linear else {
+        if old.iter().all(|own| **own == State::Fixed) {
+            return Ok(vec![State::Fixed; count]);
+        }
+        if !old.iter().all(|own| is_free(own)) {
+            return refuse(format!(
+                "{} turn into each other on the new axes: fix them all or free them all first",
+                block.old.join(", ")
+            ));
+        }
+        let lost = block.old.iter().zip(&old).filter(|(_, own)| limited(own));
+        notes.extend(lost.map(|(name, _)| format!("the limits of {name} do not go over")));
+        return Ok(vec![free; count]);
+    };
+    // Each parameter that is not free is one equation of the new ones: coefficients, a number,
+    // then those of the formulas.
+    let ties = old
+        .iter()
+        .filter(|own| matches!(own, State::Tied(_)))
+        .count();
+    let mut rows = Vec::new();
+    let mut texts = Vec::new();
+    let sum = |row: &[f64]| -> f64 { row.iter().zip(&block.values).map(|(a, q)| a * q).sum() };
+    let value = |i: usize| current.params[&block.old[i]].value;
+    for (i, state) in old.iter().enumerate() {
+        let (slopes, rest) = match state {
+            State::Free { .. } => continue,
+            State::Fixed => (vec![0.0; count], None),
+            State::Tied(formula) => inner(block, i, formula, current)?,
+        };
+        let mut row = back[i].clone();
+        for (slope, other) in slopes.iter().zip(back) {
+            for (v, w) in row.iter_mut().zip(other) {
+                *v -= slope * w;
+            }
+        }
+        let mut tail = vec![0.0; 1 + ties];
+        tail[0] = sum(&row);
+        if let Some(rest) = rest {
+            // The formula gives this part of the present sum.
+            let inside: f64 = slopes.iter().enumerate().map(|(k, s)| s * value(k)).sum();
+            tail[0] -= value(i) - inside;
+            tail[1 + texts.len()] = 1.0;
+            texts.push(expressions.formula(&block.old[i], &rest)?.to_string());
+        }
+        row.extend(tail);
+        rows.push(row);
+    }
+    let mut made: Vec<Option<State>> = vec![None; count];
+    let mut pivots = Vec::new();
+    for r in 0..rows.len() {
+        let mut best = None;
+        for column in 0..count {
+            let size = rows[r][column].abs();
+            if size > TINY && best.is_none_or(|b: usize| size >= rows[r][b].abs() - TINY) {
+                best = Some(column);
+            }
+        }
+        if let Some(column) = best {
+            eliminate(&mut rows, r, column);
+            pivots.push((r, column));
+        }
+    }
+    for (r, column) in pivots {
+        let row = &rows[r];
+        let mut terms = Vec::new();
+        for (j, name) in block.new.iter().enumerate() {
+            if j != column && row[j].abs() > TINY {
+                terms.push((tidy(-row[j]), format!("{{{name}}}")));
+            }
+        }
+        for (factor, text) in row[count + 1..].iter().zip(&texts) {
+            if factor.abs() > TINY {
+                let bare = text.starts_with('{') && text.find('}') == Some(text.len() - 1);
+                let own = match (bare, text.contains('{') || text.parse::<f64>().is_ok()) {
+                    (true, _) => text.clone(),
+                    (_, true) => format!("({text})"),
+                    (_, false) => format!("{{{text}}}"),
+                };
+                terms.push((tidy(*factor), own));
+            }
+        }
+        made[column] = Some(match terms.is_empty() {
+            true => State::Fixed,
+            false => State::Tied(Formula::parse(&sum_text(&terms, clean(row[count])))?),
+        });
+    }
+    let mut carried = vec![false; old.len()];
+    let made = made.into_iter().enumerate().map(|(j, own)| {
+        own.unwrap_or_else(|| {
+            let mut sources = (0..old.len()).filter(|&k| forward[j][k].abs() > TINY);
+            let (Some(k), None) = (sources.next(), sources.next()) else {
+                return free.clone();
+            };
+            let State::Free { min, max } = old[k] else {
+                return free.clone();
+            };
+            carried[k] = true;
+            let factor = forward[j][k];
+            let shift = clean(block.values[j] - factor * value(k));
+            let moved = |limit: &Option<f64>| limit.map(|v| clean(v * factor + shift));
+            let (min, max) = match factor < 0.0 {
+                true => (moved(max), moved(min)),
+                false => (moved(min), moved(max)),
+            };
+            State::Free { min, max }
+        })
+    });
+    let made = made.collect();
+    let lost = (0..old.len()).filter(|&k| limited(old[k]) && !carried[k]);
+    notes.extend(lost.map(|k| format!("the limits of {} do not go over", block.old[k])));
+    Ok(made)
+}
+
+/// The parameters of one pattern by itself, under the names that they have when shared.
+fn alone(experiment: &Experiment, at: usize) -> Result<Params, EngineError> {
+    let own = Experiment {
+        patterns: vec![experiment.patterns[at].clone()],
+        restraints: Vec::new(),
+        bodies: Vec::new(),
+    };
+    hrpd_engine::parameters(&own)
+}
+
+fn blocks(
+    phase: &str,
+    turns: &BTreeMap<usize, Turn>,
+    next: &Snapshot,
+    current: &Snapshot,
+) -> Result<Vec<Block>, EngineError> {
+    let mut all: Vec<(usize, Vec<usize>, Block)> = Vec::new();
+    for &at in turns.keys() {
+        let member = &current.experiment.patterns[at];
+        let own = member.setup.phases.iter().find(|own| own.name == phase);
+        let own = own.expect("it has a turn");
+        let before = alone(&current.experiment, at)?;
+        let after = alone(&next.experiment, at)?;
+        for part in Part::all(own) {
+            let local = |params: &Params| -> Vec<usize> {
+                let names = part.names().iter().enumerate();
+                let has = |last: &str| params.contains_key(&part.name(phase, last));
+                names
+                    .filter(|(_, last)| has(last))
+                    .map(|(i, _)| i)
+                    .collect()
+            };
+            let (from, to) = (local(&before), local(&after));
+            let name = |i: usize| part.name(phase, part.names()[i]);
+            let own_name = |i: usize| format!("{}/{}", member.name, name(i));
+            let own: Vec<bool> = (from.iter())
+                .map(|&i| current.params.contains_key(&own_name(i)))
+                .collect();
+            if from.is_empty() && to.is_empty() {
+                continue;
+            }
+            if from.len() != to.len() {
+                return refuse(format!(
+                    "{} has {} free numbers on the old axes and {} on the new ones",
+                    part.name(phase, part.names()[0]),
+                    from.len(),
+                    to.len()
+                ));
+            }
+            if own.contains(&true) && own.contains(&false) {
+                return refuse(format!(
+                    "{} has some of {} for itself and shares the others: share all or none first",
+                    member.name,
+                    from.iter().map(|&i| name(i)).collect::<Vec<_>>().join(", ")
+                ));
+            }
+            let global = |i: &usize| match own.contains(&true) {
+                true => own_name(*i),
+                false => name(*i),
+            };
+            let block = Block {
+                old: from.iter().map(global).collect(),
+                new: to.iter().map(global).collect(),
+                values: to.iter().map(|&i| after[&name(i)].value).collect(),
+                part,
+                linear: None,
+            };
+            if all.iter().any(|(_, _, other)| other.old == block.old) {
+                continue;
+            }
+            if let Some(lost) = block
+                .old
+                .iter()
+                .find(|own| !current.params.contains_key(*own))
+            {
+                return refuse(format!("there is no parameter {lost}"));
+            }
+            let places = [from, to].concat();
+            all.push((at, places, block));
+        }
+    }
+    measure(phase, turns, current, &mut all)?;
+    Ok(all.into_iter().map(|(_, _, block)| block).collect())
+}
+
+/// Moves the parameters to see which numbers follow them, one of every block at a time.
+fn measure(
+    phase: &str,
+    turns: &BTreeMap<usize, Turn>,
+    current: &Snapshot,
+    all: &mut [(usize, Vec<usize>, Block)],
+) -> Result<(), EngineError> {
+    let mut start = current.clone();
+    for param in start.params.values_mut() {
+        param.state = State::Fixed;
+    }
+    let phases = |snapshot: &Snapshot| -> Result<Vec<Option<Phase>>, EngineError> {
+        let own = structures(snapshot).or_else(refuse)?.into_iter();
+        Ok(own
+            .map(|(_, phases)| phases.into_iter().find(|own| own.name == phase))
+            .collect())
+    };
+    let still = phases(&start)?;
+    let most = all.iter().map(|(_, _, block)| block.old.len()).max();
+    let mut columns: Vec<Vec<Vec<f64>>> = vec![Vec::new(); all.len()];
+    for k in 0..most.unwrap_or(0) {
+        let mut moved = start.clone();
+        for (_, places, block) in all.iter() {
+            if let Some(name) = block.old.get(k)
+                && block.part != Part::Scale
+            {
+                let param = moved.params.get_mut(name).expect("a parameter");
+                param.value += block.part.step(places[k]);
+            }
+        }
+        let moved = phases(&moved)?;
+        for ((at, places, block), columns) in all.iter().zip(&mut columns) {
+            if k >= block.old.len() {
+                continue;
+            }
+            let numbers = |of: &[Option<Phase>]| block.part.numbers(of[*at].as_ref()?);
+            let (Some(from), Some(to)) = (numbers(&still), numbers(&moved)) else {
+                continue;
+            };
+            let step = block.part.step(places[k]);
+            let change: Vec<f64> = (from.iter().zip(&to))
+                .map(|(from, to)| (to - from) / step)
+                .collect();
+            if let Some(turned) = block.part.turned(&turns[at], &change) {
+                let wanted = &places[block.old.len()..];
+                columns.push(wanted.iter().map(|&i| tidy(turned[i])).collect());
+            }
+        }
+    }
+    for ((at, _, block), columns) in all.iter_mut().zip(columns) {
+        let count = block.old.len();
+        let columns = match block.part {
+            Part::Scale => {
+                let factor = turns[at].volume().powi(-2);
+                block.values = vec![start.params[&block.old[0]].value * factor];
+                vec![vec![factor]]
+            }
+            _ => columns,
+        };
+        if columns.len() == count {
+            let forward: Vec<Vec<f64>> = (0..count)
+                .map(|j| columns.iter().map(|column| column[j]).collect())
+                .collect();
+            let back = inverted(&forward);
+            block.linear = back.map(|back| Linear { forward, back });
+        }
+    }
+    Ok(())
+}
+
+impl ChangeAxes {
+    fn check(&self, own: &Phase) -> Result<(), EngineError> {
+        let all = self.axes.as_flattened().iter().chain(&self.origin);
+        if !all.into_iter().all(|v| v.is_finite()) {
+            return refuse("the axes and the origin have to be numbers");
+        }
+        let volume = determinant(&self.axes);
+        if volume.abs() < TINY {
+            return refuse("the new axes lie in one plane");
+        }
+        if volume < 0.0 {
+            return refuse("the new axes are left-handed: turn one of them round");
+        }
+        let centrings = hrpd_engine::centring_vectors(own.space_group());
+        for (axis, name) in self.axes.iter().zip(["a", "b", "c"]) {
+            let at = |by: Vector| [0, 1, 2].map(|i| axis[i] - by[i]);
+            if !is_lattice(*axis) && !centrings.iter().any(|by| is_lattice(at(*by))) {
+                return refuse(format!(
+                    "the new {name}, {axis:?}, is no vector of the lattice of {}",
+                    self.phase
+                ));
+            }
+        }
+        if own.modulated.is_some() {
+            return refuse(format!(
+                "{} is modulated: that is not turned yet",
+                self.phase
+            ));
+        }
+        if own.faults.is_some() {
+            return refuse(format!(
+                "{} has layers with faults, which are along its c axis",
+                self.phase
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn apply(&self, next: &mut Snapshot, current: &Snapshot) -> Result<(), EngineError> {
+        // Of a tied parameter the value is what its formula gives.
+        let mut now = current.clone();
+        now.params = hrpd_engine::resolve(&*current.experiment, &current.params)?;
+        let bodies = &current.experiment.bodies;
+        if let Some(body) = bodies.iter().find(|body| body.phase == self.phase) {
+            return refuse(format!(
+                "the rigid body {} is not turned yet: take it away first",
+                body.name
+            ));
+        }
+        let present = structures(&now).or_else(refuse)?;
+        // Moments are those of the atom in one cell, and patterns without them share the atoms.
+        let magnetic = (present.iter().flat_map(|(_, phases)| phases))
+            .any(|own| own.name == self.phase && own.magnetic.is_some());
+        let mut turns = BTreeMap::new();
+        let mut cells = BTreeMap::new();
+        let members = &mut Arc::make_mut(&mut next.experiment).patterns;
+        for (at, (member, (_, phases))) in members.iter_mut().zip(present).enumerate() {
+            let setup = &mut member.setup;
+            let place = setup.phases.iter().position(|own| own.name == self.phase);
+            let own = phases.into_iter().find(|own| own.name == self.phase);
+            let (Some(place), Some(own)) = (place, own) else {
+                continue;
+            };
+            self.check(&own)?;
+            let turn = Turn::new(self, own.cell());
+            let (new, moved) = turned(&turn, &own, magnetic)?;
+            setup.phases[place] = new;
+            let terms = specs(setup)?.into_iter();
+            let terms = terms.map(|spec| term(&turn, spec, place)?.build(&setup.phases));
+            setup.terms = terms.collect::<Result<_, _>>()?;
+            if cells.is_empty() {
+                cells = moved;
+            }
+            turns.insert(at, turn);
+        }
+        let Some(turn) = turns.values().next() else {
+            return refuse(format!("no phase is named {}", self.phase));
+        };
+        let blocks = blocks(&self.phase, &turns, next, &now)?;
+        let expressions = Expressions::of(&blocks, &now.params);
+        self.restraints(turn, &cells, &expressions, next)?;
+        let mut notes = Vec::new();
+        let mut made = Vec::new();
+        for block in &blocks {
+            let states = states(block, &expressions, &now, &mut notes)?;
+            made.extend((block.new.iter().zip(&block.values)).zip(states));
+        }
+        for name in blocks.iter().flat_map(|block| &block.old) {
+            next.params.remove(name);
+        }
+        for (name, param) in &mut next.params {
+            if let State::Tied(formula) = &param.state {
+                param.state = State::Tied(expressions.formula(name, formula)?);
+            }
+        }
+        for ((name, value), state) in made {
+            let value = *value;
+            next.params.insert(name.clone(), Param { value, state });
+        }
+        let common = Arc::clone(&next.experiment);
+        renew(next, current, &common)?;
+        compare(next, current)?;
+        next.notes = notes.into();
+        Ok(())
+    }
+
+    fn restraints(
+        &self,
+        turn: &Turn,
+        cells: &BTreeMap<String, Vector>,
+        expressions: &Expressions,
+        next: &mut Snapshot,
+    ) -> Result<(), EngineError> {
+        let image = |own: &mut Image| -> Result<(), EngineError> {
+            let shift = turn.translation(&own.rotation, own.translation);
+            own.rotation = turn.rotation(&own.rotation)?;
+            let cell = cells.get(&own.label).copied().unwrap_or_default();
+            let back = times(&real(&own.rotation), cell);
+            own.translation = [0, 1, 2].map(|i| clean(shift[i] - back[i]));
+            Ok(())
+        };
+        for own in &mut Arc::make_mut(&mut next.experiment).restraints {
+            match &mut own.quantity {
+                Quantity::Distance { phase, atoms } if *phase == self.phase => {
+                    atoms.iter_mut().try_for_each(image)?;
+                }
+                Quantity::Angle { phase, atoms } if *phase == self.phase => {
+                    atoms.iter_mut().try_for_each(image)?;
+                }
+                Quantity::Difference { phase, atoms } if *phase == self.phase => {
+                    atoms.iter_mut().flatten().try_for_each(image)?;
+                }
+                Quantity::Sum(terms) => {
+                    let mut made: Vec<(f64, String)> = Vec::new();
+                    for (factor, name) in terms.iter() {
+                        if expressions.bent.contains(name) {
+                            return refuse(format!(
+                                "a restraint has {name}, which is no sum of parameters on the new \
+                                 axes: take it away first"
+                            ));
+                        }
+                        let itself = (vec![(1.0, name.clone())], 0.0);
+                        let (parts, rest) = expressions.linear.get(name).unwrap_or(&itself);
+                        own.target -= factor * rest;
+                        for (own, name) in parts {
+                            match made.iter_mut().find(|(_, other)| other == name) {
+                                Some((sum, _)) => *sum += factor * own,
+                                None => made.push((factor * own, name.clone())),
+                            }
+                        }
+                    }
+                    made.retain(|(factor, _)| factor.abs() > TINY);
+                    *terms = made;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Refuses axes on which the pattern is another one. Without a pattern before there is nothing to
+/// compare, as for a phase whose intensities a fit has yet to find.
+fn compare(next: &Snapshot, current: &Snapshot) -> Result<(), EngineError> {
+    let all = |snapshot: &Snapshot| {
+        hrpd_engine::calculate_extracted(&*snapshot.experiment, &snapshot.params, &[])
+    };
+    let phases = (current.experiment.patterns.iter()).flat_map(|member| &member.setup.phases);
+    if phases
+        .into_iter()
+        .any(|own| own.lebail || own.sites().is_empty())
+    {
+        return Ok(());
+    }
+    let Ok(before) = all(current) else {
+        return Ok(());
+    };
+    for ((old, new), member) in before.iter().zip(all(next)?).zip(&next.experiment.patterns) {
+        let highest = old
+            .calculated
+            .iter()
+            .fold(0.0, |high: f64, v| high.max(v.abs()));
+        let off = old.calculated.iter().zip(&new.calculated);
+        let off = off.map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+        if off > SAME * highest {
+            return refuse(format!(
+                "on the new axes the calculated pattern of {} would change by up to {:.3} % of its \
+                 highest point: nothing was changed",
+                member.name,
+                100.0 * off / highest
+            ));
+        }
+    }
+    Ok(())
+}

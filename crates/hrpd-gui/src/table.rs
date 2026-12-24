@@ -338,6 +338,7 @@ fn describe(snapshot: &Snapshot, notation: Notation) -> String {
             format!("resolution of {pattern} from {}", path.display())
         }
         Command::AddPhase { name, path } => format!("phase {name} from {}", path.display()),
+        Command::ChangeAxes(change) => format!("{} on other axes", change.phase),
         Command::AddCell(add) => format!("phase {} from its cell", add.name),
         Command::SetRestraints(restraints) => match restraints.len() {
             0 => "no restraints".into(),

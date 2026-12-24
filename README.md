@@ -18,6 +18,7 @@ $hrpd peaks    data.toml --table peaks.txt   # places, widths and heights of the
 $hrpd index    data.toml   # the cells that explain those places
 $hrpd propagation cold.toml   # the propagation vector of the peaks that no phase explains
 $hrpd cell     "3.988 3.988 3.988 60 60 60"   # the usual cells of a lattice, from any of its cells
+$hrpd axes     solved.h5 phase "1 0 1; 0 1 0; -1 0 0" --save turned.h5   # a phase on other axes of its lattice
 $hrpd search   examples/search.toml --save solved.h5   # positions of the atoms from the intensities
 $hrpd rietveld solved.h5 --stages examples/search-stages.toml   # and their refinement
 scripts/validate-nist-660c.sh   # certified lattice parameter on all 20 specimens
@@ -1065,7 +1066,14 @@ hexagonal axes and monoclinic ones are P or C. `off` is the largest angle by whi
 how much is let pass: 0 is exact, more may be chance or a small distortion, which the splitting of peaks decides. The new axes stand
 in the old ones by rows. The lattice may have more symmetry than the crystal. An AI client has `conventional_cell`, for a phase of the
 project as well, and so has the window: Tools, Conventional cell. From there a Le Bail fit adds a phase in the new cell, without
-atoms; a phase with atoms stays as it is, and the Calculator turns its coordinates.
+atoms, and Move the phase takes one of the project to the new axes as it is.
+
+`hrpd axes project.json phase "1 0 1; 0 1 0; -1 0 0" --save new.json` is that move: new axes in the old ones by rows, any vectors of the
+lattice that are right-handed, and `--origin "0 0 0.25"` in the old axes. Atoms, displacements, moments with their waves, symmetry,
+special positions, ties, limits, restraints and texture go along in every pattern, and the calculated pattern is compared: if it
+moves by more than a millionth of its highest point, nothing is changed. A phase by Le Bail has no such check. No symmetry is added.
+Limits that have no meaning on the new axes are dropped with a note. Modulated phases, faults, rigid bodies, spherical harmonics and
+strain or size by direction are refused by name. Over MCP this is `change_axes`.
 
 In the window, Tools, Trial cell moves a cell by hand: a phase's own or one with a space group that you type. There is a slider for each
 constant that the space group leaves free, and the last row under the curves shows where the reflections go. With a list of peaks it

@@ -33,7 +33,7 @@ use serde_json::{Value, json};
 
 use crate::cells::{self, AddCell, CompareCells, Index};
 use crate::contrast::contrast;
-use crate::conventional::{ConventionalCell, conventional_cell};
+use crate::conventional::{ChangeAxes, ConventionalCell, conventional_cell};
 use crate::correlation::{self, Correlations};
 use crate::crystal;
 use crate::density::{self, AskedSection};
@@ -3610,7 +3610,21 @@ impl Server {
     }
 
     #[tool(
-        description = "The conventional cells of a lattice that is given by any of its cells, or by a phase of the project as it is now. First Niggli's reduced cell, then in `cells` one for each symmetry that the lattice has within the tolerance, the highest first, and in `monoclinic` one for each two-fold axis. `off` is the largest angle in degrees by which an axis misses its direction: 0 is exact, a larger one may be chance or a small distortion, which the splitting of peaks decides and not this. `measured` has the edges and angles as they come out, `constants` with those that the system asks for. `axes` are the new axes in the old ones by rows, as `transform` of calculator takes them; `coordinates` turns old x y z into new ones, by rows. The lattice may have more symmetry than the crystal. system, lattice and constants of a cell can go to add_cell as `given`.",
+        description = "Put a phase, in every pattern, on other axes of the same lattice: a conventional, primitive, larger or otherwise turned cell with, if wanted, another origin. Atoms, displacements, moments, waves, symmetry, special positions, restraints, preferred orientation, ties, limits and what is free go along, and the calculated pattern has to stay as it was, or nothing changes. No symmetry is added: set_model does that. The notes tell what could not be kept, such as limits of a value that now belongs to several. A phase that holds something with no form on the new axes is refused by name. One step of the history."
+    )]
+    async fn change_axes(
+        &self,
+        Parameters(asked): Parameters<ChangeAxes>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let base = asked.base_revision;
+            server.change(base, Command::ChangeAxes(Box::new(asked.read()?)))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The conventional cells of a lattice that is given by any of its cells, or by a phase of the project as it is now. First Niggli's reduced cell, then in `cells` one for each symmetry that the lattice has within the tolerance, the highest first, and in `monoclinic` one for each two-fold axis. `off` is the largest angle in degrees by which an axis misses its direction: 0 is exact, a larger one may be chance or a small distortion, which the splitting of peaks decides and not this. `measured` has the edges and angles as they come out, `constants` with those that the system asks for. `axes` are the new axes in the old ones by rows, as `transform` of calculator takes them; `coordinates` turns old x y z into new ones, by rows. The lattice may have more symmetry than the crystal. system, lattice and constants of a cell can go to add_cell as `given`. `axes` can go to change_axes, which takes a phase of the project there with its atoms.",
         annotations(read_only_hint = true)
     )]
     async fn conventional_cell(

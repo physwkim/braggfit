@@ -81,6 +81,45 @@ fn the_usual_cell_of_a_primitive_one_is_printed() {
 }
 
 #[test]
+fn a_phase_is_saved_on_other_axes() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("axes");
+    std::fs::create_dir_all(&folder).unwrap();
+    let kept = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../hrpd-project/tests/data/version-51.json")
+        .canonicalize()
+        .unwrap();
+    let turn = |from: &Path, axes: &str, to: &str| {
+        let from = from.to_str().unwrap();
+        let done = hrpd(&folder, &["axes", from, "g", axes, "--save", to]);
+        (
+            done.status.success(),
+            String::from_utf8(done.stdout).unwrap() + &String::from_utf8(done.stderr).unwrap(),
+        )
+    };
+    let (done, first) = turn(&kept, "0 1 0; 0 0 1; 1 0 0", "turned.json");
+    assert!(done && first.contains("pattern: a "), "{first}");
+    let (done, last) = turn(
+        &folder.join("turned.json"),
+        "0 0 1; 1 0 0; 0 1 0",
+        "back.json",
+    );
+    assert!(done, "{last}");
+    let edges = |said: &str| -> Vec<String> {
+        let words = said.lines().find(|line| line.contains(": a ")).unwrap();
+        let words: Vec<&str> = words.split_whitespace().collect();
+        [2, 4, 6].map(|i| words[i].to_owned()).to_vec()
+    };
+    let [first, last] = [edges(&first), edges(&last)];
+    assert_eq!(
+        [&first[2], &first[0], &first[1]],
+        [&last[0], &last[1], &last[2]]
+    );
+    let (done, refused) = turn(&kept, "1 0 0; 0 1 0; 0 0 0.5", "none.json");
+    assert!(!done && refused.contains("lattice"), "{refused}");
+    assert!(!folder.join("none.json").exists());
+}
+
+#[test]
 fn groups_are_listed_and_one_is_printed() {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
     let said = |args: &[&str]| {

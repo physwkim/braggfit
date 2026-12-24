@@ -8,8 +8,9 @@ use hrpd_engine::{BackgroundSpec, PeakShape, Sampling, TermSpec};
 use hrpd_gui::forms::kind;
 use hrpd_gui::model::{example_name, shape_name};
 use hrpd_gui::session::Session;
+use hrpd_mcp::conventional::{ConventionalCell, constants, conventional_cell};
 use hrpd_mcp::view;
-use hrpd_project::index::System;
+use hrpd_project::index::{Conventional, System};
 use hrpd_project::{Command, End, Origin};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -407,6 +408,29 @@ fn every_command_has_a_widget() {
         s.reach("Use the atoms");
         s.click("Use the atoms");
     });
+    screen.tool("Conventional cell");
+    screen.settle();
+    screen.click("source of the lattice");
+    screen.settle();
+    screen.take("g of first");
+    screen.settle();
+    screen.click("Find the cells");
+    screen.until("cells", |s| s.sees("Reduced cell of Niggli"));
+    screen.settle();
+    let asked = ConventionalCell {
+        pattern: Some("first".into()),
+        ..ConventionalCell::default()
+    };
+    let snapshot = screen.session().view().snapshot.clone();
+    let found = conventional_cell(&asked, || Ok(snapshot)).unwrap().found;
+    let other = |own: &&Conventional| own.axes[0][0].abs() < 0.5;
+    let other = found.monoclinic.iter().find(other).unwrap();
+    screen.click(&constants(&other.cell).join(" "));
+    screen.settle();
+    changes(&mut screen, "axes", |s| s.click("Move the phase"));
+    changes(&mut screen, "undo", |s| s.click("Undo"));
+    reached.insert("change_axes".into());
+    screen.click("1 Data");
     let symmetry = "symmetry instead g: symmetry";
     enters(&mut screen, symmetry, "x,y,z; -x,y+1/2,-z");
     let curve = "scattering curve first/g: scattering";
