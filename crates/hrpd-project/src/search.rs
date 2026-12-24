@@ -14,6 +14,7 @@ use hrpd_search::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::axis::Axis;
 use crate::{Change, Command, Content, Origin, ProjectError, Snapshot, UNEXPLAINED, changed};
 
 /// What a Le Bail fit refines to put the lines where they are, next to the cell.
@@ -330,6 +331,17 @@ impl Search {
                  with that as the pattern, or name a file in `intensities`",
                 other.name
             )),
+            (None, None)
+                if patterns
+                    .iter()
+                    .any(|own| Axis::of(&own.setup) == Axis::Distance) =>
+            {
+                refuse(
+                    "a Le Bail fit cannot have G(r) beside it: search without it, or name a file \
+                     in `intensities`"
+                        .into(),
+                )
+            }
             _ => Ok(list),
         }
     }

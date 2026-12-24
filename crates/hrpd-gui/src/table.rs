@@ -303,6 +303,9 @@ fn describe(snapshot: &Snapshot, notation: Notation) -> String {
         Command::LoadEnergies { pattern, path, .. } => {
             format!("energies of {pattern} from {}", path.display())
         }
+        Command::LoadPairs { pattern, path, .. } => {
+            format!("G(r) of {pattern} from {}", path.display())
+        }
         Command::SetLines { pattern, lines } => {
             let lines = lines.iter().map(crate::model::line_text);
             let lines = lines.collect::<Vec<_>>().join("; ");

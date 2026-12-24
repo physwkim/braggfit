@@ -239,7 +239,7 @@ impl Model<'_> {
 
     /// `areas` are those of the extracted phases, which are not in the answer.
     pub(crate) fn observed(&self, params: &Params, areas: &[f64]) -> Result<Observed, EngineError> {
-        if self.terms.list().is_some() {
+        if !self.terms.has_peaks() {
             return Ok(Observed {
                 reflections: Vec::new(),
                 phases: Vec::new(),

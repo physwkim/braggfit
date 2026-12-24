@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use hrpd_engine::IntensityList;
+use hrpd_engine::{IntensityList, PairDistribution};
 use hrpd_io::Pattern;
 use hrpd_search::Random;
 use serde::{Deserialize, Serialize};
@@ -72,6 +72,9 @@ pub(crate) fn simulated(
         return refused(format!(
             "{pattern} is a list of intensities, which nothing counts"
         ));
+    }
+    if PairDistribution::of(setup).is_some() {
+        return refused(format!("{pattern} is G(r), which nothing counts"));
     }
     match &asked.steps {
         None => snapshot.need_data("a simulated pattern without steps")?,

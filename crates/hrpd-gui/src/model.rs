@@ -324,10 +324,10 @@ pub fn offered(example: &Value, member: &Member) -> bool {
     let axis = Axis::of(&member.setup);
     match crate::forms::kind(example) {
         // What the data are is said when they are loaded.
-        "time_of_flight" | "energy_dispersive" | "intensities" => false,
+        "time_of_flight" | "energy_dispersive" | "intensities" | "pair_distribution" => false,
         "debye" => axis == Axis::Angle,
         // Of which only some have none.
-        "hkl_shifts" => axis != Axis::Number,
+        "hkl_shifts" => axis.has_places(),
         // It needs single reflections.
         "extinction" if example["extinction"]["model"] == "anisotropic" => {
             let mut specs = member.setup.terms.iter().filter_map(|term| term.spec());

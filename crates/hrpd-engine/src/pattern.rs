@@ -7,6 +7,7 @@ mod faulted;
 mod generated;
 mod integrated;
 mod listed;
+mod paired;
 mod polarized;
 mod shelled;
 
@@ -1200,9 +1201,9 @@ impl<'a> Model<'a> {
         }
         let floor = variance_floor(setup);
         let terms = Terms::new(setup, floor)?;
-        let (shapes, shape_of) = match terms.list() {
-            None => shapes(setup, floor)?,
-            Some(_) => (Vec::new(), vec![0; setup.phases.len()]),
+        let (shapes, shape_of) = match terms.has_peaks() {
+            true => shapes(setup, floor)?,
+            false => (Vec::new(), vec![0; setup.phases.len()]),
         };
         let mut entries = BTreeMap::new();
         let mut twice = None;
@@ -1984,6 +1985,12 @@ impl<'a> Model<'a> {
                 ));
             }
             return self.with_observations(params);
+        }
+        if self.terms.paired().is_some() {
+            return match self.phases.iter().any(|phase| phase.extracted) {
+                true => Err(unsupported("G(r) has no intensities to extract".into())),
+                false => Ok(self),
+            };
         }
         let x = &self.setup.data.two_theta;
         // The first margin, which the shift between a line's Bragg angle and its place stays below,
@@ -3426,7 +3433,7 @@ impl<'a> Model<'a> {
     /// reflection only the narrowest has some, for the refinement needs independent conditions.
     fn conditions_in_total(&self, params: &Params) -> Result<Vec<Condition>, EngineError> {
         let mut all = Vec::new();
-        if self.terms.list().is_some() {
+        if !self.terms.has_peaks() {
             return Ok(all);
         }
         let values = self.values(params)?;
@@ -3642,7 +3649,7 @@ impl<'a> Model<'a> {
 
     /// Whether the nodes chosen for earlier parameters still serve at these.
     pub fn nodes_serve(&self, params: &Params) -> Result<bool, EngineError> {
-        if self.terms.list().is_some() {
+        if !self.terms.has_peaks() {
             return Ok(true);
         }
         let needed = self.dense(params, 0.0)?;
@@ -3706,6 +3713,9 @@ impl<'a> Model<'a> {
     /// The reflections that the calculated pattern is without, though they have a Bragg angle, and
     /// those without a factor that others have.
     pub fn left_out(&self, params: &Params) -> Result<Vec<String>, EngineError> {
+        if self.terms.paired().is_some() {
+            return Ok(Vec::new());
+        }
         if self.terms.list().is_some() {
             let mut found = Vec::new();
             for p in 0..self.phases.len() {
@@ -3799,7 +3809,7 @@ impl<'a> Model<'a> {
 
     /// What the shapes have to say about the line in the data that they spread the most.
     pub fn shape_warning(&self, params: &Params) -> Result<Option<String>, EngineError> {
-        if self.terms.list().is_some() {
+        if !self.terms.has_peaks() {
             return Ok(None);
         }
         let x = &self.setup.data.two_theta;
@@ -3966,6 +3976,9 @@ impl<'a> Model<'a> {
                     .ok_or_else(|| EngineError::UnknownParameter(name.clone()))
             })
             .collect::<Result<Vec<_>, _>>()?;
+        if self.terms.paired().is_some() {
+            return self.paired(params, &entries);
+        }
         let given = self.given(intensities);
         for (p, phase) in self.phases.iter().enumerate() {
             let lattice = self.lattice_values(p, params)?;

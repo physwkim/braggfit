@@ -4,7 +4,8 @@ use std::f64::consts::{PI, TAU};
 use std::fmt::{Result as Written, Write};
 
 use hrpd_engine::{
-    TabulatedLength, anomalous_factors, form_factor, read_cif, setting_symbol, tabulated_length,
+    DEFAULT_U_ISO, TabulatedLength, anomalous_factors, form_factor, read_filled, setting_symbol,
+    tabulated_length,
 };
 use phasesmith_crystallography::PreparedXrayScattering;
 use phasesmith_io::CifAtomSite;
@@ -126,7 +127,7 @@ pub fn factors(
 ) -> Result<Factors, CrystalError> {
     /// Fraction of an edge within which images are one atom, as elsewhere.
     const SAME: f64 = 1.0e-4;
-    let read = read_cif(cif).map_err(refused)?;
+    let read = read_filled(cif).map_err(refused)?;
     let structure = read.structure;
     let (sites, group) = (&structure.sites, &structure.space_group);
     if sites.is_empty() {
@@ -156,7 +157,7 @@ pub fn factors(
     // exp(−2π² Σ hᵢhⱼ a*ᵢa*ⱼ Uᵢⱼ), with the indices turned instead of the tensor.
     let damping = |site: &CifAtomSite, rotation: [[i32; 3]; 3], hkl: Hkl, s: f64| {
         let Some(own) = &site.anisotropic_displacement else {
-            return (-8.0 * PI * PI * site.u_iso_angstrom2.unwrap_or(0.0) * s * s).exp();
+            return (-8.0 * PI * PI * site.u_iso_angstrom2.unwrap_or(DEFAULT_U_ISO) * s * s).exp();
         };
         let turned: [f64; 3] = std::array::from_fn(|j| {
             let own: i32 = (0..3).map(|i| hkl[i] * rotation[i][j]).sum();
@@ -300,6 +301,20 @@ mod tests {
         assert_eq!(all, [[1, 1, 1], [2, 0, 0]]);
     }
 
+    #[test]
+    fn an_atom_without_a_displacement_has_that_of_a_phase() {
+        let sites = |u: &str| format!("{SITES}Na Na 0 0 0 1 {u}\nCl Cl 0.5 0.5 0.5 1 0.02\n");
+        let of = |u| {
+            let text = cif(SALT, "-F 4 2 3", &sites(u));
+            factors(&text, Radiation::Xray, None, &[[4, 4, 2]], None).unwrap()
+        };
+        let (bare, given) = (of("?"), of(&hrpd_engine::DEFAULT_U_ISO.to_string()));
+        close(bare.reflections[0].real, given.reflections[0].real);
+        assert!(given.warnings.is_empty(), "{:?}", given.warnings);
+        let told = "the CIF gives no displacement: U = 0.005 Å² is put in its place (Na)";
+        assert_eq!(bare.warnings, [told]);
+    }
+
     /// F(111) = 4 (f(Zn) − i f(S)), so that the squares of the mates differ by 64 (f f″ − f″ f).
     #[test]
     fn friedel_mates_of_zinc_blende() {
@@ -334,7 +349,7 @@ mod tests {
         let hkl = [[1, 0, 1], [0, 1, 1], [2, -1, 3], [1, 2, -4], [3, 1, 2]];
         let own = factors(&text, Radiation::Neutron, None, &hkl, None).unwrap();
 
-        let read = read_cif(&text).unwrap();
+        let read = read_filled(&text).unwrap();
         let structure = read.structure;
         assert_eq!(structure.sites[1].fractional_xyz, [0.41, 0.27, 0.78]);
         let xyz: Vec<_> = structure

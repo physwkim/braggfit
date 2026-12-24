@@ -156,6 +156,7 @@ fn of_pattern(name: &str, axis: Axis) -> Option<&'static str> {
         (Axis::Energy, "zero") => "keV",
         (Axis::Energy, "gain2") => "1/keV",
         (Axis::Energy, "gain") => "",
+        (Axis::Distance, "qdamp" | "qbroad") => "1/angstrom",
         (_, "muR" | "mu_t" | "m" | "S_L" | "H_L" | "half_wavelength") => "",
         _ if name == "wavelength" || numbered(name, "wavelength") => "angstrom",
         _ if numbered(name, "ratio") || numbered(name, "muR") => "",
@@ -173,6 +174,9 @@ fn of_phase(name: &str, axis: Axis) -> Option<&'static str> {
         return Some(match name {
             "scale" | "mu_t" | "kx" | "ky" | "kz" => "",
             "a" | "b" | "c" => "angstrom",
+            "delta1" | "diameter" if axis == Axis::Distance => "angstrom",
+            "delta2" if axis == Axis::Distance => ANGSTROM2,
+            "ratio" if axis == Axis::Distance => "",
             "alpha" | "beta" | "gamma" => DEGREE,
             "b_overall" => ANGSTROM2,
             _ if name.starts_with("extinction") || name == "layers" => "",

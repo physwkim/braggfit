@@ -41,7 +41,8 @@ use egui::{
     ViewportCommand,
 };
 use hrpd_engine::{
-    Amount, EnergyDispersive, IntensityList, ListFile, Member, Radiation, State, TimeOfFlight,
+    Amount, EnergyDispersive, IntensityList, ListFile, Member, PairDistribution, Radiation, State,
+    TimeOfFlight,
 };
 use hrpd_mcp::Reader;
 use hrpd_mcp::view::{Axis, Grade, counted};
@@ -70,6 +71,7 @@ pub use model::Part;
 pub enum Other {
     Times(Box<TimeOfFlight>),
     Energies(EnergyDispersive),
+    Pairs(PairDistribution),
     List {
         list: Box<ListFile>,
         wavelength: Option<f64>,
@@ -698,6 +700,13 @@ impl App {
                     min,
                     max,
                     detector,
+                },
+                Some(Other::Pairs(pairs)) => Command::LoadPairs {
+                    pattern,
+                    path,
+                    min,
+                    max,
+                    pairs,
                 },
                 Some(Other::Times(bank)) => Command::LoadData {
                     pattern,

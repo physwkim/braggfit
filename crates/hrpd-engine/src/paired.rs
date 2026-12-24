@@ -1,0 +1,238 @@
+//! What a pattern needs whose points are G(r).
+
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::model::is_zero;
+use crate::{
+    EngineError, Parameter, Phase, Radiation, Sampling, Setup, Term, TermSpec, Weighting,
+    unsupported,
+};
+
+const QDAMP: &str = "pattern/qdamp";
+const QBROAD: &str = "pattern/qbroad";
+
+/// Spherical particles of one phase.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sphere {
+    pub phase: usize,
+    /// Å, where a refinement starts.
+    pub diameter: f64,
+}
+
+/// The points are G(r) (Å⁻²) at distances r (Å) in place of an angle, and the calculated curve is
+/// the sum over the phases of `<phase>/scale` times the G(r) of [`crate::pairs`]. The only one of
+/// [`Setup::lines`] is not used.
+///
+/// Its parameters are `pattern/qdamp` and `pattern/qbroad` (Å⁻¹), and by phase `delta1` (Å),
+/// `delta2` (Å²), `ratio` and, for `spheres`, `diameter` (Å).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PairDistribution {
+    /// Where the data in Q ended (Å⁻¹); `None` is no cut-off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qmax: Option<f64>,
+    /// The peaks of pairs nearer than this (Å) have `<phase>/ratio` times the width.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub within: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spheres: Vec<Sphere>,
+}
+
+impl PairDistribution {
+    #[must_use]
+    pub fn of(setup: &Setup) -> Option<Self> {
+        setup.terms.iter().find_map(|term| match term.spec() {
+            Some(TermSpec::PairDistribution(own)) => Some(own),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn check(&self, setup: &Setup) -> Result<(), EngineError> {
+        let phases = &setup.phases;
+        let any = |of: fn(&Phase) -> bool| phases.iter().any(of);
+        let is_own =
+            |term: &Arc<dyn Term>| matches!(term.spec(), Some(TermSpec::PairDistribution(_)));
+        let refused = [
+            (
+                setup.terms.len() != 1 || !setup.terms.iter().all(is_own),
+                "corrections",
+            ),
+            (setup.radiation == Radiation::Electron, "electrons"),
+            (setup.lines.len() != 1, "several emission lines"),
+            (
+                setup.background_terms > 0
+                    || !setup.background_parts.is_empty()
+                    || setup.background_filter.is_some(),
+                "a background",
+            ),
+            (setup.sampling != Sampling::Point, "bins"),
+            (setup.axial.is_some(), "axial divergence"),
+            (
+                setup.shape.is_some() || any(|phase| phase.shape.is_some()),
+                "a peak shape",
+            ),
+            (setup.radius_mm.is_some(), "a specimen displacement"),
+            (any(|phase| phase.own_widths), "widths of a phase"),
+            (
+                any(|phase| phase.particle_um.is_some()),
+                "a correction for microabsorption",
+            ),
+            (
+                any(|phase| phase.lebail || phase.intensities.is_some()),
+                "a phase without a structure",
+            ),
+            (
+                any(|phase| phase.magnetic.is_some()),
+                "a magnetic structure",
+            ),
+            (
+                any(|phase| phase.modulated.is_some()),
+                "a modulated structure",
+            ),
+            (
+                any(|phase| !phase.shells.is_empty()),
+                "atoms spread over a shell",
+            ),
+            (any(|phase| phase.faults.is_some()), "stacking faults"),
+            (
+                setup.weighting == Some(Weighting::Likelihood)
+                    || (setup.weighting == Some(Weighting::Sqrt) && setup.data.sigma.is_none()),
+                "the weights of counts",
+            ),
+        ];
+        if let Some((_, what)) = refused.iter().find(|(is, _)| *is) {
+            return Err(unsupported(format!("G(r) cannot have {what}")));
+        }
+        let r = &setup.data.two_theta;
+        if r[0].is_nan() || r[0] <= 0.0 || r.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Err(unsupported(
+                "the distances of G(r) must rise from above 0".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// [`PairDistribution`] with the names of the phases.
+#[derive(Debug)]
+pub(crate) struct Paired {
+    own: PairDistribution,
+    names: Vec<String>,
+}
+
+/// Those of one phase.
+pub(crate) struct Correlation {
+    pub delta1: f64,
+    pub delta2: f64,
+    pub ratio: f64,
+    pub diameter: Option<f64>,
+}
+
+/// What a parameter of [`Paired`] is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Part {
+    Qdamp,
+    Qbroad,
+    Delta1(usize),
+    Delta2(usize),
+    Ratio(usize),
+    Diameter(usize),
+}
+
+impl Paired {
+    pub fn new(own: &PairDistribution, phases: &[Phase]) -> Result<Self, EngineError> {
+        let above = |value: f64| value.is_finite() && value > 0.0;
+        if own.qmax.is_some_and(|qmax| !above(qmax)) {
+            return Err(unsupported("Qmax must be above 0".into()));
+        }
+        if !own.within.is_finite() || own.within < 0.0 {
+            return Err(unsupported(
+                "the distance within which pairs move together must be 0 or more".into(),
+            ));
+        }
+        for (i, sphere) in own.spheres.iter().enumerate() {
+            let Some(phase) = phases.get(sphere.phase) else {
+                return Err(unsupported(format!(
+                    "a diameter is for phase {}, which is missing",
+                    sphere.phase
+                )));
+            };
+            if !above(sphere.diameter) {
+                return Err(unsupported(format!(
+                    "{}: the diameter must be above 0",
+                    phase.name
+                )));
+            }
+            if own.spheres[..i]
+                .iter()
+                .any(|other| other.phase == sphere.phase)
+            {
+                return Err(unsupported(format!("{}: two diameters", phase.name)));
+            }
+        }
+        Ok(Self {
+            own: own.clone(),
+            names: phases.iter().map(|phase| phase.name.clone()).collect(),
+        })
+    }
+
+    pub fn spec(&self) -> &PairDistribution {
+        &self.own
+    }
+
+    /// In the order of the parameters.
+    pub fn parts(&self) -> Vec<Part> {
+        let mut parts = vec![Part::Qdamp, Part::Qbroad];
+        for p in 0..self.names.len() {
+            parts.extend([Part::Delta1(p), Part::Delta2(p)]);
+            if self.own.within > 0.0 {
+                parts.push(Part::Ratio(p));
+            }
+            if self.own.spheres.iter().any(|sphere| sphere.phase == p) {
+                parts.push(Part::Diameter(p));
+            }
+        }
+        parts
+    }
+
+    pub fn correlation(&self, phase: usize, values: &[f64]) -> Correlation {
+        let parts = self.parts();
+        let of = |part: Part| parts.iter().position(|own| *own == part).map(|i| values[i]);
+        Correlation {
+            delta1: of(Part::Delta1(phase)).unwrap_or(0.0),
+            delta2: of(Part::Delta2(phase)).unwrap_or(0.0),
+            ratio: of(Part::Ratio(phase)).unwrap_or(1.0),
+            diameter: of(Part::Diameter(phase)),
+        }
+    }
+}
+
+impl Term for Paired {
+    fn parameters(&self) -> Vec<Parameter> {
+        let parts = self.parts().into_iter().map(|part| {
+            let of = |p: usize, what: &str| format!("{}/{what}", self.names[p]);
+            let (name, default) = match part {
+                Part::Qdamp => (QDAMP.to_owned(), 0.0),
+                Part::Qbroad => (QBROAD.to_owned(), 0.0),
+                Part::Delta1(p) => (of(p, "delta1"), 0.0),
+                Part::Delta2(p) => (of(p, "delta2"), 0.0),
+                Part::Ratio(p) => (of(p, "ratio"), 1.0),
+                Part::Diameter(p) => {
+                    let mut spheres = self.own.spheres.iter();
+                    let own = spheres.find(|sphere| sphere.phase == p);
+                    (of(p, "diameter"), own.expect("has one").diameter)
+                }
+            };
+            Parameter {
+                limits: [0.0, f64::INFINITY],
+                ..Parameter::new(&name, default)
+            }
+        });
+        parts.collect()
+    }
+
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::PairDistribution(self.own.clone()))
+    }
+}

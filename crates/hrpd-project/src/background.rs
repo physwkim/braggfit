@@ -98,6 +98,9 @@ impl<'a> Points<'a> {
         if Axis::of(setup) == Axis::Number {
             return Err("a list of intensities has no background".into());
         }
+        if Axis::of(setup) == Axis::Distance {
+            return Err("G(r) has no background".into());
+        }
         if setup.background_filter.is_some() {
             return Err(
                 "the Fourier filter follows the data and not the points: take it out of the \

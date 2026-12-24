@@ -1054,9 +1054,9 @@ fn refine_with(
             found.extend(model.displacement_warnings(&local)?);
             textures = model.textures(&local)?;
             found.extend(texture_warnings(&textures));
-            let quantities = match model.is_list() {
-                true => None,
-                false => Quantities::new(part.setup)?,
+            let quantities = match model.has_peaks() {
+                true => Quantities::new(part.setup)?,
+                false => None,
             };
             if let Some(quantities) = quantities {
                 let at = |params: &Params| {

@@ -7,6 +7,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+#[path = "mcp/stacks.rs"]
+mod stacks;
+
 const HRPD: &str = env!("CARGO_BIN_EXE_hrpd");
 
 struct Client {
@@ -316,4 +319,90 @@ fn a_control_file_of_a_list_is_imported_with_it() {
         .collect();
     assert!(names.contains(&"Oxide/twin2"), "{names:?}");
     client.close();
+}
+
+const LAYERS: &str = "data_layers\n_cell_length_a 3.2\n_cell_length_b 3.2\n_cell_length_c 6.3\n\
+    _cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 120\n\
+    _symmetry_space_group_name_H-M 'P 1'\nloop_\n_atom_site_label\n_atom_site_type_symbol\n\
+    _atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n_atom_site_U_iso_or_equiv\n\
+    M1 Mo 0 0 0 0.006\nS1 S 0.333333 0.666667 0.25 0.009\nS2 S 0.333333 0.666667 -0.25 0.009\n\
+    N1 Nb 0.333333 0.666667 0 0.007\nX1 Se 0 0 0.27 0.01\nX2 Se 0.666667 0.333333 -0.27 0.01\n";
+
+/// Two kinds of layers with counting noise on the sum over random stacks, fitted from a wrong
+/// start by the command line and by MCP.
+#[test]
+fn faults_of_random_stacks_are_found_from_a_wrong_start() {
+    let folder = place("faults");
+    let mut random = stacks::Random(11);
+    let data: String = (stacks::made(8000, &mut random).into_iter())
+        .map(|[x, y]| {
+            let mean = 5.0 * y + 30.0;
+            let normal = (-2.0 * (1.0 - random.next()).ln()).sqrt()
+                * (std::f64::consts::TAU * random.next()).cos();
+            let count = (mean + mean.sqrt() * normal).round().max(1.0);
+            format!("{x:.2} {count} {}\n", count.sqrt())
+        })
+        .collect();
+    std::fs::write(folder.join("data.xye"), data).unwrap();
+    std::fs::write(folder.join("layers.cif"), LAYERS).unwrap();
+    let head = "[data]\nfile = \"data.xye\"\nsampling = \"point\"\n\
+                [instrument]\nwavelength = 1.8\nradiation = \"neutron\"\n\
+                [model]\nbackground_terms = 1\n\
+                [[phase]]\nname = \"s\"\ncif = \"layers.cif\"\nsymmetry = [\"x,y,z\"]\n";
+    let faults = "faults = { layers = [{ name = \"A\", atoms = [\"M1\", \"S1\", \"S2\"] }, \
+                  { name = \"B\", atoms = [\"N1\", \"X1\", \"X2\"] }], transitions = [\
+                  { from = \"A\", to = \"A\", shift = [0, 0, 1] }, \
+                  { from = \"A\", to = \"B\", probability = 0.4, shift = [0.27, 0.14, 1] }, \
+                  { from = \"B\", to = \"A\", shift = [0.02, 0.33, 1] }, \
+                  { from = \"B\", to = \"B\", probability = 0.15, shift = [0, 0, 1.06] }], \
+                  count = { mean = 8 } }\n";
+    let rest = "[parameters]\n\"pattern/U\" = 0.0\n\"pattern/V\" = 0.0\n\"pattern/W\" = 0.02\n\
+                \"pattern/X\" = 0.0\n\"pattern/background/0\" = 20.0\n\"s/scale\" = 2.0\n";
+    // The counts are 5 times a sum that takes h k l without its opposite.
+    let truth = [
+        ("s/stacking_2_probability", 0.22, 0.007),
+        ("s/stacking_4_probability", 0.35, 0.013),
+        ("s/stacking_2_x", 0.31, 0.005),
+        ("s/stacking_2_z", 1.03, 0.0025),
+        ("s/layers", 18.0, 1.0),
+        ("s/scale", 2.5, 0.02),
+        ("pattern/background/0", 30.0, 3.0),
+    ];
+    let names = truth.map(|(name, ..)| name);
+    let stage = format!("[[stage]]\nfree = {names:?}\n");
+    std::fs::write(
+        folder.join("cli.toml"),
+        format!("{head}{faults}{stage}{rest}"),
+    )
+    .unwrap();
+    std::fs::write(folder.join("mcp.toml"), format!("{head}{rest}")).unwrap();
+    run(&["rietveld", "cli.toml", "--save", "cli.json"], &folder);
+    let fitted = |client: &mut Client| {
+        names.map(|name| {
+            let listed = client.call("list_parameters", json!({ "name": name }));
+            listed["parameters"][0]["value"].as_f64().unwrap()
+        })
+    };
+    let mut client = Client::new(&folder, &["cli.json"]);
+    let by_cli = fitted(&mut client);
+    client.close();
+
+    let mut client = Client::new(&folder, &["mcp.toml"]);
+    let given: toml::Value = toml::from_str(faults).unwrap();
+    let base = client.call("list_snapshots", json!({}))["current"].clone();
+    let set = json!({ "base_revision": base, "faults": given["faults"] });
+    let base = client.call("set_model", set)["revision"].clone();
+    let free = names.map(|name| json!({ "name": name, "refine": true }));
+    let set = json!({ "base_revision": base, "changes": free });
+    let base = client.call("set_parameters", set)["revision"].clone();
+    let started = client.call("refine", json!({ "base_revision": base }));
+    let status = client.end(&started["job"]);
+    assert_eq!(status["state"], "converged", "{status}");
+    let by_mcp = fitted(&mut client);
+    client.close();
+
+    assert_eq!(by_cli, by_mcp);
+    for ((name, true_value, within), found) in truth.into_iter().zip(by_cli) {
+        assert!((found - true_value).abs() < within, "{name}: {found}");
+    }
 }

@@ -76,6 +76,12 @@ pub(crate) fn data<'a>(
     if axis == Axis::Number {
         return refuse(pattern, "a list of intensities has no peaks to find");
     }
+    if axis == Axis::Distance {
+        return refuse(
+            pattern,
+            "the peaks of G(r) are those of pairs, not of reflections",
+        );
+    }
     let mut wavelengths = Wavelengths::default();
     if axis == Axis::Angle {
         let lines = mirror::lines(snapshot, pattern);

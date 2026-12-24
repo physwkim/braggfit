@@ -34,6 +34,8 @@ mod modulated;
 mod neutron;
 mod nuclides;
 mod offset;
+mod paired;
+pub mod pairs;
 mod pattern;
 mod plate;
 mod quantity;
@@ -67,7 +69,7 @@ pub use background::{
 pub use bragg::{
     Observed, PhaseFit, Reflection, density, effective_reflections, observed_intensities,
 };
-pub use cif::{CifRead, read_cif};
+pub use cif::{CifRead, read_cif, read_filled};
 pub use density::{
     Multipole, OrbitalCoefficient, OrbitalRadial, Orbitals, SOrbital, SlaterDensity,
     SlaterMultipole,
@@ -115,6 +117,7 @@ pub use modulated::{
 pub use neutron::ScatteringLength;
 pub use nuclides::{TabulatedLength, tabulated_length};
 pub use offset::Offset;
+pub use paired::{PairDistribution, Sphere};
 pub use pattern::{
     Amplitude, Density, MapKind, MapOf, Mark, Neighbour, Peak, Plane, Section, Synthesis,
 };

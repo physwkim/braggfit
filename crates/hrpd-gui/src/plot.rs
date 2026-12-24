@@ -575,6 +575,7 @@ impl PatternPlot {
             self.main.add_curve_spec(spec);
         }
         let label = match self.scale {
+            Scale::Linear if self.data.axis == Axis::Distance => "G (1/Å²)",
             Scale::Linear => "intensity",
             Scale::SquareRoot => "√ intensity",
         };
