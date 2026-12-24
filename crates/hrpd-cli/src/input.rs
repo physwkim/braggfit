@@ -24,7 +24,7 @@ use hrpd_engine::{
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_pcr::Structure;
 use hrpd_project::create::read_structure;
-use hrpd_project::magnetic::{form_factor, multipoles};
+use hrpd_project::magnetic::{form_factor, ion_table, multipoles};
 use hrpd_project::{Caller, Command, Project, Reply, Search};
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{MapAccess, Visitor};
@@ -1516,10 +1516,7 @@ fn kept(
 }
 
 fn read_table(directory: &Path) -> impl Fn(&str) -> Result<String, String> {
-    move |path| {
-        let path = directory.join(path);
-        std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))
-    }
+    move |path| ion_table(&directory.join(path))
 }
 
 fn read_form_factor(own: &mut toml::Value, directory: &Path) -> Result<(), Error> {

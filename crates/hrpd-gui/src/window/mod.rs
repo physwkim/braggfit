@@ -843,11 +843,12 @@ impl App {
             }),
             Purpose::Ions => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
-                match std::fs::read_to_string(&path) {
-                    Ok(text) => self.model.magnetic.table = Some((name.into_owned(), text)),
-                    Err(error) => {
-                        self.notice = Some((true, format!("{}: {error}", path.display())));
+                match hrpd_project::magnetic::ion_table(&path) {
+                    Ok(text) => {
+                        self.model.magnetic.table = Some((name.into_owned(), text));
+                        self.notice = None;
                     }
+                    Err(error) => self.notice = Some((true, error)),
                 }
                 return;
             }

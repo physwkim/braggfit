@@ -1550,9 +1550,7 @@ fn with_units<T: Serialize>(value: &T) -> Answer {
 
 /// A table of magnetic form factors.
 fn table(server: &Server, path: &str) -> Result<String, String> {
-    let path = server.folders.input(Path::new(path));
-    let text = std::fs::read_to_string(&path);
-    text.map_err(|error| format!("{}: {error}", path.display()))
+    hrpd_project::magnetic::ion_table(&server.folders.input(Path::new(path)))
 }
 
 fn caller(base: u64) -> Caller {
