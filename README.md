@@ -568,6 +568,9 @@ and `<phase>/<atom>/occ_c1`, `occ_s1`, `x_c1`, `x_s1` and so on, `mx` to `mz` fo
 its waves; only those that the operations leave free exist. Without an operation that turns x₄ round, the data do not
 determine where an incommensurate wave starts: fix one of its parts.
 
+Without `atoms`, for a phase with `lebail = true` or in the file of `hrpd lebail`, it gives the places of the satellites up
+to `order` alone, less those that the `operations` forbid, and their intensities come from the data.
+
 The waves of displacement parameters are `<phase>/<atom>/uiso_c1` or `u11_c1` and so on. An atom with a `crenel` is there
 only for x₄ from `centre` − `width`/2 to `centre` + `width`/2, in periods, and its occupancy is that inside. Entry n of the
 crenel's `position` and `displacement` is multiplied by the Legendre polynomial P_n(t), where t goes from −1 to 1 across the
