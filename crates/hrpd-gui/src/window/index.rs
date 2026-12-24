@@ -5,7 +5,7 @@ use egui_extras::{Column, TableBuilder};
 use hrpd_mcp::cells::{FIRST, constants, method, stage, system};
 use hrpd_project::compare::{Candidate, Compared, Trial};
 use hrpd_project::index::{Cell, Found, Index, Method, Options, System};
-use hrpd_project::peaks::Listed;
+use hrpd_project::peaks::{Listed, PeakEdit};
 use hrpd_project::{AddCell, Command, Compare, End, JobStatus, Method as Fit};
 
 use super::desk::{Desk, caption, colored, name};
@@ -85,10 +85,16 @@ impl Cells {
         Some((found, found.cells.get(self.chosen)?))
     }
 
-    /// The peaks as marks in the curves: hollow where the chosen cell does not explain one.
+    /// The peaks as marks in the curves: hollow where the chosen cell does not explain one,
+    /// or where one is not in use once the list is another than the search had.
     pub fn marks(&self, found: Option<&Found>, pattern: &str, peaks: &[Listed]) -> Vec<PeakMark> {
         let found = found.filter(|found| found.pattern == pattern);
         let cell = found.and_then(|found| found.cells.get(self.chosen));
+        let dropped = |own: &Listed| {
+            let mut lines = cell.into_iter().flat_map(|cell| &cell.lines);
+            !own.used && lines.any(|line| line.place == own.peak.at)
+        };
+        let cell = cell.filter(|_| !peaks.iter().any(dropped));
         let explained = |own: &Listed| {
             let mut lines = cell.into_iter().flat_map(|cell| &cell.lines);
             let line = lines.find(|line| line.place == own.peak.at);
@@ -151,7 +157,7 @@ impl Cells {
             ),
             (
                 "left over",
-                "2",
+                "5",
                 "How many of them may belong to something else",
                 &mut self.impurities,
             ),
@@ -195,9 +201,10 @@ impl Cells {
                     Err(reason) => self.refused = Some(reason),
                 }
             }
-            let text = match used < Options::LEAST_LINES {
-                true => "Find the peaks first.",
-                false => "The model stays as it is.",
+            let text = match (peaks.is_empty(), used < Options::LEAST_LINES) {
+                (true, _) => "Find the peaks first.",
+                (_, true) => "Five peaks at least have to be in use.",
+                _ => "The model stays as it is.",
             };
             ui.label(colored(text, colors.muted));
         });
@@ -259,6 +266,11 @@ impl Cells {
         let heads = [
             ("cell", "The best first"),
             (
+                "rank",
+                "ln of the odds against so good an agreement by chance, for as many cells as were \
+                 possible: below 10 the cell is not sure",
+            ),
+            (
                 "M",
                 "de Wolff's figure of merit: above 10 with at most two lines left over a cell is \
                  mostly right",
@@ -275,7 +287,7 @@ impl Cells {
             .max_scroll_height(170.0)
             .auto_shrink([false, true])
             .column(Column::exact(34.0))
-            .columns(Column::exact(46.0), 2)
+            .columns(Column::exact(46.0), 3)
             .column(Column::exact(48.0))
             .column(Column::exact(70.0))
             .column(Column::remainder())
@@ -303,6 +315,7 @@ impl Cells {
                         }
                     });
                     for text in [
+                        format!("{:.1}", cell.rank),
                         format!("{:.1}", cell.m),
                         format!("{:.1}", cell.f),
                         format!("{}/{}", cell.explained, found.lines),
@@ -331,6 +344,7 @@ impl Cells {
             };
             self.fit(ui, desk, self.chosen, add);
         }
+        self.rest(ui, desk);
         if let Some((_, cell)) = self.cell(desk) {
             ui.separator();
             details(ui, desk, self.chosen, cell);
@@ -339,6 +353,33 @@ impl Cells {
 }
 
 impl Cells {
+    /// Offers to go on with the peaks that the chosen cell leaves.
+    fn rest(&self, ui: &mut Ui, desk: &Desk<'_>) {
+        let Some((found, cell)) = self.cell(desk) else {
+            return;
+        };
+        ui.horizontal(|ui| {
+            let ready = desk.view.running().is_none();
+            let button = ui.add_enabled(ready, Button::new("Go on with the rest"));
+            let button = button.on_hover_text(
+                "For a mixture: takes the peaks that this cell explains out of use, so that the \
+                 cell of the next phase can be looked for in the others",
+            );
+            if button.clicked() {
+                let command = Command::EditPeaks {
+                    pattern: found.pattern.clone(),
+                    edit: PeakEdit::Rest { cell: cell.into() },
+                };
+                let base = desk.view.snapshot.revision;
+                let action = Action::Change(vec![command]);
+                desk.session.send(action, base, Subject::Window);
+            }
+            let left = found.lines - cell.explained;
+            let text = format!("cell {} leaves {left} of the lines", self.chosen + 1);
+            ui.label(colored(text, desk.colors.muted));
+        });
+    }
+
     fn compare(&mut self, ui: &mut Ui, desk: &Desk<'_>, found: &Found) {
         ui.horizontal(|ui| {
             let ready = desk.view.running().is_none();

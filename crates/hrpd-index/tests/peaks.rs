@@ -1,4 +1,4 @@
-use hrpd_index::{Data, Peak, Search, Wavelengths, find, fit, profile};
+use hrpd_index::{Data, Peak, Search, Wavelengths, find, fit, merged, profile};
 
 /// A generator of the same numbers every time (splitmix64).
 struct Draw(u64);
@@ -155,4 +155,94 @@ fn a_pattern_of_nothing_has_no_peaks() {
     assert!(refused(&y).contains("no peak"), "{}", refused(&y));
     assert!(refused(&vec![0.0; x.len()]).contains("nothing above zero"));
     assert!(refused(&y[1..]).contains("not as many"));
+}
+
+/// Weak lines that overlap, where the strongest tops are blends and wider than one line.
+#[test]
+fn a_weak_pair_that_shows_one_broad_top_is_found_as_two() {
+    let (x, waves) = (places(), Wavelengths::default());
+    let alone = [(22.0, 260.0), (26.0, 420.0), (47.0, 330.0), (58.0, 280.0)];
+    let blends = [
+        (33.0, 2500.0),
+        (39.0, 1800.0),
+        (52.0, 1500.0),
+        (66.0, 1300.0),
+    ];
+    let mut made = vec![peak(14.0, 160.0, 0.4), peak(14.56, 110.0, 0.4)];
+    made.extend(alone.map(|(at, height)| peak(at, height, 0.4)));
+    let blends = blends.iter();
+    made.extend(blends.flat_map(|(at, h)| [peak(*at, *h, 0.4), peak(at + 0.45, 0.8 * h, 0.4)]));
+    made.sort_by(|a, b| a.at.total_cmp(&b.at));
+    for seed in 0..10 {
+        let y = counts(&made, &waves, seed);
+        // The background falls steeply towards the pair.
+        let y: Vec<f64> = (x.iter().zip(&y))
+            .map(|(x, y)| y + 300.0 * (-(x - 10.0) / 3.0).exp())
+            .collect();
+        let data = Data {
+            places: &x,
+            counts: &y,
+            errors: None,
+        };
+        let found = find(&data, &waves, &Search::default()).unwrap();
+        let at: Vec<f64> = found.iter().map(|p| p.at).collect();
+        assert_eq!(found.len(), made.len(), "{seed}: {at:.2?}");
+        for (found, made) in found.iter().zip(&made) {
+            let place = (found.at - made.at).abs();
+            assert!(place < 0.4 * made.fwhm, "{seed}: {found:?} of {made:?}");
+        }
+    }
+}
+
+#[test]
+fn a_line_broader_than_the_others_stays_one() {
+    let (x, waves) = (places(), Wavelengths::default());
+    let mut made = made();
+    made[4] = peak(44.1, 700.0, 0.28);
+    for seed in 0..10 {
+        let y = counts(&made, &waves, seed);
+        let data = Data {
+            places: &x,
+            counts: &y,
+            errors: None,
+        };
+        agree(&find(&data, &waves, &Search::default()).unwrap(), &made);
+    }
+}
+
+#[test]
+fn the_lines_of_a_merged_peak_are_as_far_from_its_top_as_its_width_says() {
+    let (x, waves) = (places(), Wavelengths::default());
+    let mut made = made();
+    let width = made[4].fwhm;
+    let pair = [made[4].at, made[4].at + 0.8 * width];
+    made.insert(5, peak(pair[1], made[4].height, width));
+    made.extend([80.0, 84.0, 88.0].map(|at| peak(at, 900.0, 0.11 + 0.001 * (at - 15.0))));
+    for seed in 0..10 {
+        let y = counts(&made, &waves, seed);
+        let data = Data {
+            places: &x,
+            counts: &y,
+            errors: None,
+        };
+        // As one peak, as a list has it that is made by hand.
+        let at: Vec<f64> = (made.iter().enumerate())
+            .filter(|(i, _)| *i != 5)
+            .map(|(_, p)| p.at)
+            .collect();
+        let found = fit(&data, &waves, &at, &Search::default()).unwrap();
+        let apart = merged(&found);
+        for (i, (found, apart)) in found.iter().zip(&apart).enumerate() {
+            let lines: &[f64] = if i == 4 { &pair } else { &[at[i]] };
+            for line in lines {
+                let off = (line - found.at).abs();
+                assert!(
+                    off < found.tolerance(true).hypot(*apart),
+                    "{found:?} {apart}"
+                );
+            }
+            assert_eq!(i == 4, *apart > 0.25 * found.fwhm, "{found:?} {apart}");
+        }
+        assert!((found[4].at - pair[0]).abs() > found[4].tolerance(true));
+    }
 }
