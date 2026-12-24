@@ -4395,6 +4395,59 @@ fn a_new_project_is_what_an_input_of_the_same_content_is() {
 }
 
 #[test]
+fn a_new_project_takes_g_of_r_alone_or_beside_angles() {
+    let place = example("new-pairs");
+    let folder = place.root.join("project");
+    let settings = "[DEFAULT]\nmode = xray\nqmax = 21.5\n#### start data\n";
+    std::fs::write(folder.join("made.gr"), settings.to_owned() + &distances()).unwrap();
+    let client = place.client();
+    let refused = client.raw("new_project", json!({ "patterns": ["made.gr"] }));
+    let refused = refused.unwrap_err();
+    assert!(refused.contains("missing: a structure"), "{refused}");
+
+    let mut asked = json!({
+        "patterns": ["made.gr"],
+        "structures": [{ "path": "search.cif", "name": "sulfate" }],
+    });
+    let made = client.call("new_project", asked.clone()).unwrap();
+    let notes = made["notes"].to_string();
+    assert!(
+        notes.contains("Qmax, 21.5") && notes.contains("X-rays"),
+        "{notes}"
+    );
+    let models = client.call("list_models", json!({})).unwrap();
+    let pairs = &models["in_use"][0]["corrections"][0];
+    assert_eq!(pairs["pair_distribution"]["qmax"], json!(21.5), "{models}");
+    let job = client
+        .call("refine", json!({ "base_revision": made["revision"] }))
+        .unwrap()["job"]
+        .clone();
+    client.until(job.as_u64().unwrap(), |status| status["state"] != "running");
+    let result = client.call("get_result", json!({})).unwrap();
+    assert!(
+        result["patterns"][0]["factors"]["rwp_percent"].is_number(),
+        "{result}"
+    );
+
+    asked["patterns"] = json!(["made.gr", "search.xy"]);
+    asked["weighting"] = json!("sqrt");
+    asked["wavelength"] = json!(1.5);
+    asked["qmax"] = json!(20.0);
+    asked["distances"] = json!([2.0, 9.0]);
+    asked["instrument"] = json!({ "radiation": "xray", "polarization": 0.9, "sampling": "point" });
+    asked["base_revision"] = client.call("list_snapshots", json!({})).unwrap()["current"].clone();
+    asked["discard_unsaved"] = json!(true);
+    client.call("new_project", asked).unwrap();
+    let models = client.call("list_models", json!({})).unwrap();
+    let axes = [0, 1].map(|index| {
+        let own = &models["in_use"][index];
+        [!own["two_theta"].is_null(), !own["r_angstrom"].is_null()]
+    });
+    assert_eq!(axes, [[true, false], [false, true]], "{models}");
+    assert_eq!(models["in_use"][1]["r_angstrom"], json!([2.0, 9.0]));
+}
+
+#[test]
 fn a_model_without_data_is_simulated_as_the_command_does() {
     let place = example("simulate-bare");
     let folder = place.root.join("project");

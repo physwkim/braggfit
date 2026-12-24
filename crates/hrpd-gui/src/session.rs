@@ -1371,6 +1371,7 @@ impl Worker {
         let mut files = new
             .patterns
             .iter()
+            .chain(&new.pairs)
             .chain(new.structures.iter().map(|one| &one.path));
         let beside = files
             .next()

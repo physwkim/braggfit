@@ -68,7 +68,8 @@ use crate::{Created, Opened, Server, Source, create, read_pcr};
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NewProject {
-    /// Files of 2theta, intensity and optional sigma, or of an area detector (NXazint1d, HDF5).
+    /// Files of 2theta, intensity and optional sigma, or of an area detector (NXazint1d, HDF5), or
+    /// G(r) (.gr), which needs a structure and of the instrument only its radiation.
     /// Several are refined together; a series of measurements that are fitted one by one is for
     /// run_sequence. Without any there is only the model: export of `simulated` with steps writes
     /// data of it, and nothing can be refined or saved as a project.
@@ -102,6 +103,11 @@ struct NewProject {
     weighting: Option<NewWeighting>,
     /// Absorption coefficient (1/cm) of the packed powder; without it absorption is not corrected.
     mu_per_cm: Option<f64>,
+    /// 1/Angstrom, where the measurement of a G(r) was cut off, unless its file says it.
+    qmax: Option<f64>,
+    /// The first and the last distance (Angstrom) that is taken of a G(r). The time that it takes
+    /// grows with the cube of the last: beyond some 50 it is long.
+    distances: Option<[f64; 2]>,
     /// The current revision; needed when a project is open, which this replaces.
     base_revision: Option<u64>,
     /// Gives up the changes of the open project that are not saved. Never without being asked to.
@@ -2239,6 +2245,7 @@ impl Server {
             });
             let mut new = New {
                 patterns: asked.patterns.iter().map(|p| folders.input(p)).collect(),
+                pairs: Vec::new(),
                 frame: asked.frame,
                 structures: structures.collect(),
                 instrument: given.instrument.clone(),
@@ -2246,6 +2253,8 @@ impl Server {
                 second: (asked.second_line).map(|[wavelength, ratio]| Second { wavelength, ratio }),
                 weighting: asked.weighting.map(Weighting::from),
                 mu_per_cm: asked.mu_per_cm,
+                qmax: asked.qmax,
+                distances: asked.distances.map_or([None; 2], |own| own.map(Some)),
             };
             let mut notes = new.fill();
             notes.extend(new.propose(&given));
