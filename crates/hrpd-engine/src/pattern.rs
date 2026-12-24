@@ -1,5 +1,6 @@
 //! The calculated pattern and its derivatives, shared by Rietveld and Le Bail refinement.
 
+mod columns;
 mod contrast;
 mod density;
 mod extracted;
@@ -4316,30 +4317,17 @@ impl<'a> Model<'a> {
                 sum + slope * by(other)
             })
         };
-        let accumulate = |of: usize, chain: &dyn Fn(usize, usize, usize) -> [f64; LOCAL]| {
-            let mut values = vec![0.0; points];
-            for (peak, &(p, r)) in peaks.owner.iter().enumerate() {
-                if of != usize::MAX && of != p {
-                    continue;
-                }
-                let by @ [d_intensity, d_position, d_angle] = chain(peak, p, r);
-                if by == [0.0; LOCAL] {
-                    continue;
-                }
-                let (start, [heights, by_position, by_angle]) = samples(peak);
-                let values = &mut values[start..start + heights.len()];
-                if [d_position, d_angle] == [0.0; 2] {
-                    for (v, height) in values.iter_mut().zip(heights) {
-                        *v += d_intensity * height;
-                    }
-                    continue;
-                }
-                let slopes = heights.iter().zip(by_position).zip(by_angle);
-                for (v, ((height, by_position), by_angle)) in values.iter_mut().zip(slopes) {
-                    *v += d_intensity * height + d_position * by_position + d_angle * by_angle;
-                }
-            }
-            values
+        let by_structure = |peak: usize, (p, r): (usize, usize), slot: Slot| -> f64 {
+            let structure = |r: usize| structural(peak, p, r, slot);
+            peaks.scale[p] * peaks.factor[peak].value * answer(peak, r, &structure)
+        };
+        let gather = |of: usize, chain: &dyn Fn(usize, usize, usize) -> [f64; LOCAL]| {
+            let owners = peaks.owner.iter().enumerate();
+            let owners = owners.filter(|(_, (p, _))| of == usize::MAX || of == *p);
+            let slopes = owners.map(|(peak, &(p, r))| (peak, chain(peak, p, r)));
+            slopes
+                .filter(|(_, by)| *by != [0.0; LOCAL])
+                .collect::<Vec<_>>()
         };
         let widen = |values: &mut [f64], w: usize| {
             let Some(row) = rows[w] else { return };
@@ -4349,62 +4337,42 @@ impl<'a> Model<'a> {
                 }
             }
         };
-        let columns = execution().map_ordered(entries.len(), 2, |w| {
+        let by_lines = execution().map_ordered(entries.len(), 2, |w| {
             let slot = entries[w];
-            let values = match slot {
-                Slot::Term(i) => {
-                    let mut values = accumulate(usize::MAX, &|peak, p, _| {
-                        let factor = peaks.factor[peak].by_parameters[i];
-                        [
-                            peaks.scale[p] * peaks.strength[peak] * factor,
-                            peaks.shift[peak].by_parameters[i],
-                            0.0,
-                        ]
-                    });
-                    widen(&mut values, w);
-                    values
-                }
+            match slot {
+                Slot::Term(i) => gather(usize::MAX, &|peak, p, _| {
+                    let factor = peaks.factor[peak].by_parameters[i];
+                    [
+                        peaks.scale[p] * peaks.strength[peak] * factor,
+                        peaks.shift[peak].by_parameters[i],
+                        0.0,
+                    ]
+                }),
                 // |F|² stays: it belongs to the reflection.
-                Slot::Wavelength(line) => {
-                    let mut values = accumulate(usize::MAX, &|peak, p, r| {
-                        let own = by_line(line, peak);
-                        let (factor, shift) = (&peaks.factor[peak], &peaks.shift[peak]);
-                        let d_bragg = -peaks.d_bragg_d_spacing[peak] * spacings[p][r];
-                        let by_first = factor.value * peaks.by_first[peak];
-                        let d_factor =
-                            factor.by_wavelength + factor.by_two_theta * d_bragg - by_first;
-                        let through_first = match line {
-                            0 => by_first / wavelengths[0],
-                            _ => 0.0,
-                        };
-                        [
-                            peaks.scale[p]
-                                * peaks.strength[peak]
-                                * (d_factor * own + through_first),
-                            (d_bragg * (1.0 + shift.by_two_theta) + shift.by_wavelength) * own,
-                            d_bragg * own,
-                        ]
-                    });
-                    widen(&mut values, w);
-                    values
-                }
-                Slot::Shape(n) => {
-                    let mut sum = vec![0.0; points];
-                    for &(k, i) in &self.of_shapes[n] {
-                        let row = global(k, profiles[k].2 + i);
-                        sum.iter_mut().zip(row).for_each(|(sum, own)| *sum += own);
-                    }
-                    sum
-                }
-                Slot::Background(i) => self.chebyshev(i),
-                Slot::BackgroundPart(k, i) => parts[k].by_parameters[i].clone(),
-                Slot::Scale(p) => accumulate(p, &|peak, _, _| {
+                Slot::Wavelength(line) => gather(usize::MAX, &|peak, p, r| {
+                    let own = by_line(line, peak);
+                    let (factor, shift) = (&peaks.factor[peak], &peaks.shift[peak]);
+                    let d_bragg = -peaks.d_bragg_d_spacing[peak] * spacings[p][r];
+                    let by_first = factor.value * peaks.by_first[peak];
+                    let d_factor = factor.by_wavelength + factor.by_two_theta * d_bragg - by_first;
+                    let through_first = match line {
+                        0 => by_first / wavelengths[0],
+                        _ => 0.0,
+                    };
+                    [
+                        peaks.scale[p] * peaks.strength[peak] * (d_factor * own + through_first),
+                        (d_bragg * (1.0 + shift.by_two_theta) + shift.by_wavelength) * own,
+                        d_bragg * own,
+                    ]
+                }),
+                Slot::Shape(_) | Slot::Background(_) | Slot::BackgroundPart(..) => Vec::new(),
+                Slot::Scale(p) => gather(p, &|peak, _, _| {
                     [peaks.factor[peak].value * peaks.strength[peak], 0.0, 0.0]
                 }),
                 Slot::Lattice(p, j) => {
                     let independent = self.phases[p].lattice_names.len();
                     let count = self.phases[p].count();
-                    let mut values = accumulate(p, &|peak, p, r| {
+                    gather(p, &|peak, p, r| {
                         let d_spacing = d_spacings[p][r * independent + j];
                         // The cell enters |F|² only through sin θ/λ = 1/(2d), via f and the
                         // displacement factor.
@@ -4433,70 +4401,81 @@ impl<'a> Model<'a> {
                                 + by_lattice(&shift.by_cell, p, j),
                             d_bragg,
                         ]
-                    });
-                    widen(&mut values, w);
-                    values
+                    })
                 }
-                Slot::Wave(p, _) => {
-                    let mut values = accumulate(p, &|peak, p, r| {
-                        let turn = &turning[w][peak];
-                        let (factor, shift) = (&peaks.factor[peak], &peaks.shift[peak]);
-                        let d_bragg = peaks.d_bragg_d_spacing[peak] * turn.d_spacing;
-                        let d_wave = peaks.d_wave_d_spacing[peak] * turn.d_spacing;
-                        let d_factor = factor.value * turn.factor
-                            + factor.by_two_theta * d_bragg
-                            + factor.by_wavelength * d_wave;
-                        let structure = |r: usize| structural(peak, p, r, slot);
-                        [
-                            peaks.scale[p]
-                                * (d_factor * peaks.strength[peak]
-                                    + factor.value * answer(peak, r, &structure)),
-                            d_bragg * (1.0 + shift.by_two_theta)
-                                + shift.by_wavelength * d_wave
-                                + turn.shift,
-                            d_bragg,
-                        ]
-                    });
-                    widen(&mut values, w);
-                    values
-                }
+                Slot::Wave(p, _) => gather(p, &|peak, p, r| {
+                    let turn = &turning[w][peak];
+                    let (factor, shift) = (&peaks.factor[peak], &peaks.shift[peak]);
+                    let d_bragg = peaks.d_bragg_d_spacing[peak] * turn.d_spacing;
+                    let d_wave = peaks.d_wave_d_spacing[peak] * turn.d_spacing;
+                    let d_factor = factor.value * turn.factor
+                        + factor.by_two_theta * d_bragg
+                        + factor.by_wavelength * d_wave;
+                    let structure = |r: usize| structural(peak, p, r, slot);
+                    [
+                        peaks.scale[p]
+                            * (d_factor * peaks.strength[peak]
+                                + factor.value * answer(peak, r, &structure)),
+                        d_bragg * (1.0 + shift.by_two_theta)
+                            + shift.by_wavelength * d_wave
+                            + turn.shift,
+                        d_bragg,
+                    ]
+                }),
                 Slot::Coordinate(p, ..)
                 | Slot::Occupancy(p, _)
                 | Slot::UIso(p, _)
                 | Slot::UAniso(p, ..)
                 | Slot::Radius(p, _)
                 | Slot::Shell(p, _)
-                | Slot::Fault(p, _) => accumulate(p, &|peak, p, r| {
-                    let factor = peaks.scale[p] * peaks.factor[peak].value;
-                    let structure = |r: usize| structural(peak, p, r, slot);
-                    [factor * answer(peak, r, &structure), 0.0, 0.0]
+                | Slot::Fault(p, _)
+                | Slot::Moment(p, _) => gather(p, &|peak, p, r| {
+                    [by_structure(peak, (p, r), slot), 0.0, 0.0]
                 }),
-                Slot::Moment(p, _) => {
-                    let slope = |peak: usize, p: usize, r: usize| {
-                        let structure = |r: usize| structural(peak, p, r, slot);
-                        peaks.scale[p] * peaks.factor[peak].value * answer(peak, r, &structure)
-                    };
-                    let values = accumulate(p, &|peak, p, r| [slope(peak, p, r), 0.0, 0.0]);
-                    // An angle that a powder does not tell leaves the rounding of what cancels,
-                    // and the refinement would follow it.
-                    let parts = accumulate(p, &|peak, p, r| {
-                        let whole = peaks.scale[p] * peaks.factor[peak].value;
-                        [
-                            slope(peak, p, r).abs() + (whole * peaks.strength[peak]).abs(),
-                            0.0,
-                            0.0,
-                        ]
-                    });
-                    let largest =
-                        |values: &[f64]| values.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
-                    match largest(&values) > ROUNDED * largest(&parts) {
-                        true => values,
-                        false => vec![0.0; points],
+            }
+        });
+        let moments = (0..entries.len()).filter_map(|w| match entries[w] {
+            Slot::Moment(p, _) => Some((w, p)),
+            _ => None,
+        });
+        let moments: Vec<_> = moments.collect();
+        let sizes = execution().map_ordered(moments.len(), 2, |m| {
+            let (w, p) = moments[m];
+            gather(p, &|peak, p, r| {
+                let whole = peaks.scale[p] * peaks.factor[peak].value * peaks.strength[peak];
+                let own = by_structure(peak, (p, r), entries[w]);
+                [own.abs() + whole.abs(), 0.0, 0.0]
+            })
+        });
+        let mut sums = columns::sums(points, &by_lines, samples);
+        // An angle that a powder does not tell leaves the rounding of what cancels, and the
+        // refinement would follow it.
+        let largest = |values: &[f64]| values.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+        let sizes = columns::sums(points, &sizes, samples);
+        for ((w, _), size) in moments.iter().zip(&sizes) {
+            if largest(&sums[*w]) <= ROUNDED * largest(size) {
+                sums[*w].fill(0.0);
+            }
+        }
+        let columns = entries.iter().zip(sums).enumerate();
+        let columns = columns.map(|(w, (&slot, mut values))| {
+            match slot {
+                Slot::Shape(n) => {
+                    for &(k, i) in &self.of_shapes[n] {
+                        let row = global(k, profiles[k].2 + i);
+                        values
+                            .iter_mut()
+                            .zip(row)
+                            .for_each(|(sum, own)| *sum += own);
                     }
                 }
-            };
+                Slot::Background(i) => values = self.chebyshev(i),
+                Slot::BackgroundPart(k, i) => values.clone_from(&parts[k].by_parameters[i]),
+                _ => widen(&mut values, w),
+            }
             Column { start: 0, values }
         });
+        let columns = columns.collect();
 
         let mut reflections = Vec::new();
         if !matches!(intensities, Intensities::Structure) {
