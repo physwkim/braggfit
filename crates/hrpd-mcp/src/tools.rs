@@ -699,6 +699,13 @@ enum MapName {
 struct AskedMap {
     /// difference if left out
     kind: Option<MapName>,
+    /// Of the magnetic moment (μB/Å³) in place of the electrons or nuclei; the phase needs a
+    /// magnetic structure. Moments that repeat after several cells have a map of all of them.
+    #[serde(default)]
+    moment: bool,
+    /// The direction [u, v, w] in the cell along which the moment is shown; that of the largest
+    /// moment if left out.
+    along: Option<[f64; 3]>,
     /// Leaves out reflections of a smaller d (Å).
     d_min: Option<f64>,
     /// The largest distance of grid points (Å); a quarter of the smallest d if left out.
@@ -708,9 +715,10 @@ struct AskedMap {
 }
 
 impl AskedMap {
-    fn synthesis(self) -> Synthesis {
+    fn synthesis(self) -> Result<Synthesis, String> {
         let usual = Synthesis::default();
-        Synthesis {
+        Ok(Synthesis {
+            of: density::map_of(self.moment, self.along)?,
             kind: match self.kind {
                 None => usual.kind,
                 Some(MapName::Difference) => MapKind::Difference,
@@ -723,7 +731,7 @@ impl AskedMap {
             d_min: self.d_min,
             step: self.step,
             peaks: self.peaks.unwrap_or(usual.peaks),
-        }
+        })
     }
 }
 
@@ -1693,7 +1701,7 @@ impl Server {
             return answer(&json!({ "path": paths[0], "hdf5": paths[1] }));
         }
         if asked.kind == Kind::Density {
-            let map = asked.map.unwrap_or_default().synthesis();
+            let map = asked.map.unwrap_or_default().synthesis()?;
             let (pattern, phase) = (asked.pattern.as_deref(), asked.phase.as_deref());
             let found = density::density(&project, asked.revision, pattern, phase, map)?;
             let cut = asked
@@ -2720,7 +2728,7 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let project = server.project()?;
-            let map = asked.map.unwrap_or_default().synthesis();
+            let map = asked.map.unwrap_or_default().synthesis()?;
             let (pattern, phase) = (asked.pattern.as_deref(), asked.phase.as_deref());
             let found = density::density(&project, asked.revision, pattern, phase, map)?;
             let mut told = answer(&found.shown())?;

@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use hrpd_engine::{
-    Coordination, Experiment, Found, MapKind, Member, Params, Soft, State, Synthesis, Valences,
+    Coordination, Experiment, Found, Member, Params, Soft, State, Synthesis, Valences,
 };
 use hrpd_mcp::contrast::contrast;
 use hrpd_mcp::correlation::Correlations;
@@ -78,7 +78,7 @@ pub enum Action {
     Density {
         pattern: String,
         phase: String,
-        kind: MapKind,
+        synthesis: Synthesis,
     },
     /// A plane through the map in [`Place::density`].
     Section(AskedSection),
@@ -1024,12 +1024,8 @@ impl Worker {
             Action::Density {
                 pattern,
                 phase,
-                kind,
+                synthesis,
             } => {
-                let synthesis = Synthesis {
-                    kind,
-                    ..Synthesis::default()
-                };
                 let (pattern, phase) = (Some(pattern.as_str()), Some(phase.as_str()));
                 let drawn = density(&self.project, None, pattern, phase, synthesis)?;
                 self.place(|place| {

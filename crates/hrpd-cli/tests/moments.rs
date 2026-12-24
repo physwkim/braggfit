@@ -195,3 +195,25 @@ fn a_ferromagnet_has_a_net_moment_and_a_wave_none() {
                 unit, 331.2 kA/m";
     assert!(text.contains(said), "{text}");
 }
+
+#[test]
+fn a_map_of_the_moments_is_as_long_as_they_repeat() {
+    let input = input("map.toml", "[{ real = [0, 0, 3] }]");
+    let run = |options: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hrpd"));
+        let done = command.arg("density").arg(&input).args(options);
+        let done = done.output().unwrap();
+        let said = String::from_utf8_lossy(&done.stderr).into_owned();
+        (String::from_utf8(done.stdout).unwrap(), said)
+    };
+    let (text, said) = run(&["--map", "calculated", "--moment", "--along", "0,0,-1"]);
+    let title = "# calculated map of the moment along [0 0 -1] of g in pattern, μB/Å³\n";
+    assert!(text.starts_with(title), "{text}{said}");
+    assert!(text.contains("the map holds 1 × 1 × 2 cells"), "{text}");
+    let (text, said) = run(&["--map", "calculated", "--moment"]);
+    assert!(text.contains(" along [0 0 1] of g "), "{text}{said}");
+    let (_, said) = run(&["--along", "0,0,1"]);
+    assert!(said.contains("--moment"), "{said}");
+    let (_, said) = run(&["--moment", "--map", "patterson"]);
+    assert!(said.contains("Patterson"), "{said}");
+}

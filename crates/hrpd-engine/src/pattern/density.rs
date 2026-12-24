@@ -2,6 +2,7 @@
 //! of its model: Giacovazzo (ed.), Fundamentals of Crystallography (2011), ch. 5. The amplitudes a
 //! powder pattern has are Rietveld's partition and lean on the model where reflections overlap.
 
+mod moment;
 mod section;
 
 use std::collections::{BTreeMap, HashMap};
@@ -17,6 +18,12 @@ use crate::model::{Params, Radiation};
 use crate::{EngineError, unsupported};
 use hrpd_magnetic::Complex64;
 pub use section::{Mark, Plane, Section};
+
+/// Å
+const NEIGHBOUR: f64 = 3.5;
+const NEIGHBOURS: usize = 6;
+/// The images of a peak on an element of symmetry are apart by the rounding of its place (Å).
+const SAME_PEAK: f64 = 0.01;
 
 /// Points of the largest grid.
 const LARGEST: usize = 1 << 25;
@@ -79,8 +86,21 @@ impl MapKind {
     }
 }
 
+/// What the map is of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MapOf {
+    /// The electrons for X-rays, the scattering lengths of the nuclei for neutrons.
+    #[default]
+    Scattering,
+    /// The magnetic moment along a direction of the cell, or if left out along that of the largest
+    /// moment.
+    Moment { along: Option<[f64; 3]> },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Synthesis {
+    pub of: MapOf,
     pub kind: MapKind,
     /// Reflections of a smaller d (Å) are left out.
     pub d_min: Option<f64>,
@@ -94,6 +114,7 @@ pub struct Synthesis {
 impl Default for Synthesis {
     fn default() -> Self {
         Self {
+            of: MapOf::default(),
             kind: MapKind::default(),
             d_min: None,
             step: None,
@@ -104,11 +125,16 @@ impl Default for Synthesis {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Density {
+    /// With the direction that a map of the moment has.
+    pub of: MapOf,
     pub kind: MapKind,
     /// Å and degrees.
     pub cell: [f64; 6],
-    /// "e" or "fm", in a Patterson map "e²" or "fm²", or "arb." from intensities without a scale;
-    /// per Å³.
+    /// How many cells of the phase it is along a, b and c: more than one where the moments repeat
+    /// after several.
+    pub cells: [usize; 3],
+    /// "e", "fm" or "μB", in a Patterson map "e²" or "fm²", or "arb." from intensities without a
+    /// scale; per Å³.
     pub unit: &'static str,
     /// Points along a, b and c; the first is at the origin and the one past the last is a whole
     /// axis away.
@@ -128,7 +154,8 @@ pub struct Density {
     /// One of each set of equivalent ones, the highest or deepest first.
     pub peaks: Vec<Peak>,
     /// The sums of the positive and of the negative scattering amplitudes of the cell without
-    /// absorption, atoms at the same place taken together; none in a Patterson map.
+    /// absorption, atoms at the same place taken together, or of the moments along the direction of
+    /// the map; none in a Patterson map.
     pub scattering: [f64; 2],
     terms: Terms,
     /// All of the cell; none in a Patterson map.
@@ -169,6 +196,17 @@ pub struct Peak {
     pub nearest: Option<(String, f64)>,
     /// How long the vector is (Å), in a Patterson map.
     pub length: Option<f64>,
+    /// The nearest of the other peaks of the list and of the images of this one; none in a
+    /// Patterson map.
+    pub others: Vec<Neighbour>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Neighbour {
+    /// In the list, from 0.
+    pub peak: usize,
+    /// Å
+    pub distance: f64,
 }
 
 /// x → Rx + t
@@ -275,6 +313,36 @@ impl Terms {
     fn rms(&self) -> f64 {
         let sum: f64 = self.list.iter().map(|(_, f)| f.norm_sqr()).sum::<f64>();
         f64::sqrt(2.0 * sum) / self.volume
+    }
+
+    /// On a grid of points at most `step` or a quarter of `smallest` apart (Å).
+    fn drawn(
+        &self,
+        metric: &Metric,
+        smallest: f64,
+        step: Option<f64>,
+    ) -> Result<([usize; 3], Vec<f32>), EngineError> {
+        let edges = [0, 1, 2].map(|i| metric.direct[i][i].sqrt());
+        let coarsest = 0.25 * smallest;
+        let step = step.unwrap_or(coarsest);
+        if !(step > 0.0 && step <= coarsest * (1.0 + 1.0e-9)) {
+            return Err(unsupported(format!(
+                "a grid of {step} Å: above 0 and up to a quarter of the smallest d, \
+                 {coarsest:.4} Å, is needed"
+            )));
+        }
+        let largest = self.largest();
+        let points = [0, 1, 2].map(|i| (edges[i] / step).ceil().max(4.0 * largest[i] as f64));
+        let points = points.map(|n| n.max(8.0));
+        if points.iter().product::<f64>() > LARGEST as f64 {
+            return Err(unsupported(format!(
+                "a grid of {} × {} × {} points: at most {LARGEST} in all, so ask for a larger \
+                 step or a larger smallest d",
+                points[0], points[1], points[2]
+            )));
+        }
+        let size = points.map(|n| n as usize);
+        Ok((size, self.grid(size)))
     }
 
     fn largest(&self) -> [usize; 3] {
@@ -514,10 +582,57 @@ impl Place {
                 sigmas: (height - terms.mean) / rms,
                 nearest: nearest.map(|(_, label, distance)| (label.clone(), distance)),
                 length: None,
+                others: Vec::new(),
             });
         }
         peaks.sort_by(|a: &Peak, b| b.sigmas.abs().total_cmp(&a.sigmas.abs()));
         peaks
+    }
+
+    fn neighbours(&self, peaks: &mut [Peak]) {
+        let places: Vec<[f64; 3]> = peaks.iter().map(|peak| peak.xyz).collect();
+        for own in peaks {
+            let mut found = Vec::new();
+            for (peak, &other) in places.iter().enumerate() {
+                let mut images: Vec<[f64; 3]> = Vec::new();
+                for image in self.images(other) {
+                    if images
+                        .iter()
+                        .all(|known| self.way(*known, image).1 > SAME_PEAK)
+                    {
+                        images.push(image);
+                    }
+                }
+                for image in images {
+                    let near = self.within(own.xyz, image, NEIGHBOUR);
+                    let near = near.filter(|distance| *distance > SAME_PEAK);
+                    found.extend(near.map(|distance| Neighbour { peak, distance }));
+                }
+            }
+            found.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+            found.truncate(NEIGHBOURS);
+            own.others = found;
+        }
+    }
+
+    /// The distances up to `reach` from `a` to the points that the lattice makes of `b`.
+    fn within(&self, a: [f64; 3], b: [f64; 3], reach: f64) -> impl Iterator<Item = f64> + '_ {
+        let way: [f64; 3] = std::array::from_fn(|i| b[i] - a[i]);
+        // A plane of lattice points is d(100) from the next.
+        let axis = |i: usize| std::array::from_fn(|j| f64::from(u8::from(i == j)));
+        let ranges = [0, 1, 2].map(|i| {
+            let steps = reach / self.metric.spacing(axis(i));
+            ((-way[i] - steps).ceil() as i32)..=((-way[i] + steps).floor() as i32)
+        });
+        let [x, y, z] = ranges;
+        let cells = x.flat_map(move |x| {
+            let z = z.clone();
+            y.clone()
+                .flat_map(move |y| z.clone().map(move |z| [x, y, z]))
+        });
+        let far = cells
+            .map(move |cell| self.length(std::array::from_fn(|i| way[i] + f64::from(cell[i]))));
+        far.filter(move |distance| *distance <= reach)
     }
 }
 
@@ -525,6 +640,11 @@ impl Place {
 type Target = (String, [f64; 3]);
 
 impl Model<'_> {
+    fn phase_named(&self, name: &str) -> Result<usize, EngineError> {
+        let found = self.setup.phases.iter().position(|own| own.name == name);
+        found.ok_or_else(|| unsupported(format!("no phase is named {name}")))
+    }
+
     /// Of the phase `name`, whose reflections are among `list`, or among `extracted` when a fit took
     /// their intensities from the data.
     pub(crate) fn density(
@@ -535,8 +655,10 @@ impl Model<'_> {
         params: &Params,
         wanted: &Synthesis,
     ) -> Result<Density, EngineError> {
-        let found = self.setup.phases.iter().position(|own| own.name == name);
-        let p = found.ok_or_else(|| unsupported(format!("no phase is named {name}")))?;
+        if let MapOf::Moment { along } = wanted.of {
+            return self.moment_density(name, list, extracted, params, wanted, along);
+        }
+        let p = self.phase_named(name)?;
         let phase = &self.phases[p];
         let no_phases = |why: &str| Err(unsupported(format!("no density of {name}: {why}")));
         let patterson = wanted.kind.is_patterson();
@@ -561,6 +683,16 @@ impl Model<'_> {
         }
         if !has_atoms && !phase.extracted && !listed {
             return no_phases("it has no atoms, and only they give the phases");
+        }
+        if self
+            .terms
+            .list()
+            .is_some_and(|list| list.flipping.is_some())
+        {
+            return no_phases(
+                "flipping ratios tell of the moments, not of the nuclei; ask for the map of the \
+                 moment",
+            );
         }
         let cell = self.cell(p, params)?;
         let metric = Metric::new(cell);
@@ -627,7 +759,6 @@ impl Model<'_> {
         if terms.is_empty() {
             return no_phases("no reflection in this range of d is on measured points");
         }
-        let edges = [0, 1, 2].map(|i| metric.direct[i][i].sqrt());
         let group = phase.lattice.space_group();
         let xyz = self.coordinates(p, params)?;
         let images = group
@@ -657,26 +788,7 @@ impl Model<'_> {
         let terms_count = terms.len();
         let terms = Terms::new(&terms, &motions, mean, volume);
 
-        let coarsest = 0.25 * range[0];
-        let step = wanted.step.unwrap_or(coarsest);
-        if !(step > 0.0 && step <= coarsest * (1.0 + 1.0e-9)) {
-            return Err(unsupported(format!(
-                "a grid of {step} Å: above 0 and up to a quarter of the smallest d, \
-                 {coarsest:.4} Å, is needed"
-            )));
-        }
-        let largest = terms.largest();
-        let points = [0, 1, 2].map(|i| (edges[i] / step).ceil().max(4.0 * largest[i] as f64));
-        let points = points.map(|n| n.max(8.0));
-        if points.iter().product::<f64>() > LARGEST as f64 {
-            return Err(unsupported(format!(
-                "a grid of {} × {} × {} points: at most {LARGEST} in all, so ask for a larger \
-                 step or a larger smallest d",
-                points[0], points[1], points[2]
-            )));
-        }
-        let size = points.map(|n| n as usize);
-        let values = terms.grid(size);
+        let (size, values) = terms.drawn(&metric, range[0], wanted.step)?;
         let sites = phase_labels(self, p)
             .into_iter()
             .zip(xyz)
@@ -695,10 +807,14 @@ impl Model<'_> {
             for peak in &mut peaks {
                 peak.length = Some(place.way([0.0; 3], peak.xyz).1);
             }
+        } else {
+            place.neighbours(&mut peaks);
         }
         Ok(Density {
+            of: MapOf::Scattering,
             kind: wanted.kind,
             cell,
+            cells: [1; 3],
             unit: match (&self.setup.radiation, patterson) {
                 _ if phase.extracted || listed => "arb.",
                 (Radiation::XRay { .. }, false) => "e",

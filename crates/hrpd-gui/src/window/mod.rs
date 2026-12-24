@@ -899,10 +899,7 @@ impl App {
                     }
                     let drawn = self.session.place().density.clone();
                     let text = match &drawn {
-                        Some(drawn) => {
-                            let kind = drawn.density.kind.name();
-                            format!("Density: {kind} map of {} in {}…", drawn.phase, drawn.pattern)
-                        }
+                        Some(drawn) => format!("Density: {}…", drawn.name()),
                         None => "Density map…".to_owned(),
                     };
                     let about = "The map calculated under Density of the Result, or its peaks as \

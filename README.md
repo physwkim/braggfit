@@ -670,7 +670,15 @@ writes one cell of the map as MRC2014, the format of CCP4, `--out map.grd` as te
 and `--out peaks.txt` the list. The phases and, where reflections
 overlap, the shares come from the model, so a peak is a hint to test by a refinement. The intensities of a Le Bail fit get
 the phases, and the scale, of the atoms that its phase has; without atoms there is only the Patterson map, in units of its
-own, as for a phase from a list of strengths or amplitudes. Magnetic moments have no map.
+own, as for a phase from a list of strengths or amplitudes. A list of single-crystal intensities gives maps too: an
+observation of several reflections is shared out among them as the model has it.
+The last column of the list has the other peaks within 3.5 Å, at most six, as their number in the list and the distance.
+`--moment` maps the magnetic moment in μB/Å³ in place of the nuclei, along `--along u,v,w` or the direction of the largest
+moment. Neutrons see only the part of the moment across the scattering vector; the part along it is taken from the model.
+Moments that repeat after several cells have a map of all of them, up to 12 along an axis, and x, y, z and the planes are
+then of that larger cell; a wave that does not repeat has none. Flipping ratios give this map and not that of the nuclei:
+each ratio is solved for the amplitude, and of its two solutions the one nearer to the model and to the equivalents is taken. Over MCP they are `moment` and `along` of the `map`, in the
+window "of the moment along" under Density.
 `--map observed --out lab6.mem` writes the observed structure factors, with their esds, for a density of maximum entropy
 by Dysnomia, and `--out lab6.prf` the settings for it; `--map difference` those of the difference. All of the cell is
 written, in P1. The data need σ. Both follow the manual of Dysnomia and are read back by it in the tests; neither was opened in it.
