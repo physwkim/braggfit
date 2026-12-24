@@ -420,6 +420,8 @@ fn blue([r, g, b]: [i32; 3]) -> bool {
 fn a_map_has_its_surface_in_the_picture_that_is_saved_and_a_client_gets() {
     let mut screen = opened("solid-map");
     turn(&mut screen);
+    let size = |own: &Structure| own.balls[0].reach();
+    let whole = size(solid(&screen).structure().unwrap());
     screen.click("surface of");
     screen.settle();
     screen.click("Fourier map");
@@ -446,8 +448,8 @@ fn a_map_has_its_surface_in_the_picture_that_is_saved_and_a_client_gets() {
         let now = now.surface.as_ref();
         now.is_some_and(|now| now.map.title != own.map.title)
     });
-    screen.typed("ball size", "0.35");
-    screen.settle();
+    let small = size(solid(&screen).structure().unwrap());
+    assert!((small / whole - 0.35).abs() < 1e-9);
     screen.reach("level of the surface");
     screen.picture("solid-observed");
     let usual = solid(&screen).structure().unwrap().surface.clone().unwrap();
@@ -487,7 +489,7 @@ fn a_map_has_its_surface_in_the_picture_that_is_saved_and_a_client_gets() {
     screen.until("server", |s| s.session().place().server.is_some());
     let client = Client::new(screen.session().place().server.as_ref().unwrap());
     let asked = json!({
-        "range": [[-0.5, 0.5], [0, 1], [0, 1]], "direction": [1, 1, 1], "ball_size": 0.35,
+        "range": [[-0.5, 0.5], [0, 1], [0, 1]], "direction": [1, 1, 1],
         "surface": { "density": { "kind": "observed" }, "level": level },
     });
     let content = client.content("structure", asked.clone()).unwrap();
@@ -641,10 +643,20 @@ fn what_an_ion_meets_has_its_surface_where_it_can_go_on() {
     screen.click("bond valence map");
     drawn(&mut screen, "surface", |own| own.surface.is_some());
     screen.reach("ball size");
-    screen.typed("ball size", "0.4");
     let size = |own: &Structure| own.balls[0].reach();
-    let before = size(solid(&screen).structure().unwrap());
-    drawn(&mut screen, "small", |own| size(own) < 0.6 * before);
+    let small = size(solid(&screen).structure().unwrap()) / 0.35;
+    let is = |own: &Structure, wanted: f64| (size(own) / small - wanted).abs() < 1e-9;
+    screen.click("surface of");
+    screen.settle();
+    screen.click("none");
+    drawn(&mut screen, "whole balls", |own| is(own, 1.0));
+    screen.typed("ball size", "0.5");
+    drawn(&mut screen, "chosen balls", |own| is(own, 0.5));
+    screen.click("surface of");
+    screen.settle();
+    screen.click("bond valence map");
+    drawn(&mut screen, "surface again", |own| own.surface.is_some());
+    assert!(is(solid(&screen).structure().unwrap(), 0.5));
     screen.picture("solid-ways");
     let place = screen.session().place();
     let found = &place.landscape.as_ref().unwrap().found;

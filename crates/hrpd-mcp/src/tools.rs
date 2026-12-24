@@ -849,9 +849,10 @@ struct AskedStructure {
     /// In the place of cells what is drawn along a, b and c, fractional, such as
     /// [[-0.5, 0.5], [0, 1], [0, 2]].
     range: Option<[[f64; 2]; 3]>,
-    /// The surface of a map in the picture; balls of a size of 0.3 leave more of it to see.
+    /// The surface of a map in the picture.
     surface: Option<AskedSurface>,
-    /// Factor on the radii of the balls, 0.1 to 2; 1 if left out.
+    /// Factor on the radii of the balls, 0.1 to 2; if left out 1, and 0.35 with a surface, which
+    /// they would hide.
     ball_size: Option<f64>,
     /// The ellipsoid that holds an atom half of the time, in the place of its ball.
     #[serde(default)]
@@ -892,7 +893,7 @@ impl AskedStructure {
                 (Some(cells), None) => Some(Part::Cells(cells)),
                 (None, range) => range.map(Part::Range),
             },
-            size: self.ball_size.unwrap_or(known.size),
+            size: structure::ball_size(self.ball_size, self.surface.is_some()),
             ellipsoids: self.ellipsoids,
             moments: self.moments.unwrap_or(known.moments),
             moment_length: self.moment_length,

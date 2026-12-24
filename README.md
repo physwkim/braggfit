@@ -698,7 +698,8 @@ around the atoms of an element, the size of the balls or ellipsoids that hold an
 moments with the envelopes of those that turn from cell to cell and the displacements of its waves. A place that atoms share is a ball
 in sectors by occupancy, white where it is empty. "From … to …" draws any part of the crystal instead of whole cells, and the view can be
 turned to a direction [uvw] or to the normal of the planes (hkl). "Surface of" draws the last Fourier or bond valence map as surfaces of
-one value: yellow at the level and blue at the same level below 0, green for a bond valence map. Small balls leave more of them to see.
+one value: yellow at the level and blue at the same level below 0, green for a bond valence map. The balls have 0.35 of their size beside it
+unless you chose one, so that they do not hide it.
 "Save PNG…" writes what is seen in twice the size on white. Over MCP it is `structure`, and `export` of `picture` writes the file; both
 give a picture only from a server that runs in the window.
 `hrpd geometry lab6.h5 --reach 2.5` lists distances and angles, with esds after a fit.

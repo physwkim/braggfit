@@ -139,6 +139,8 @@ pub struct Solid {
     scene: Scene,
     phase: String,
     choice: Choice,
+    /// Of the balls, if it was chosen.
+    size: Option<f64>,
     /// The best run of the last search instead of the model.
     searched: bool,
     /// Its number in the structure.
@@ -533,6 +535,7 @@ impl Solid {
             scene: Scene::new(render, IN_WINDOW),
             phase: String::new(),
             choice: Choice::default(),
+            size: None,
             searched: false,
             picked: None,
             around: Vec::new(),
@@ -706,6 +709,7 @@ impl Solid {
                 (model, self.map(session))
             }
         };
+        self.choice.size = model::ball_size(self.size, map.is_some());
         let wanted = Wanted {
             snapshot,
             values,
@@ -753,7 +757,11 @@ impl Solid {
                     for reason in [&self.refused, &built.refused].into_iter().flatten() {
                         ui.label(colored(format!("⚠ {reason}"), colors.warning));
                     }
+                    let size = self.choice.size;
                     contents(ui, structure, &mut self.choice);
+                    if self.choice.size != size {
+                        self.size = Some(self.choice.size);
+                    }
                     ui.separator();
                     let chosen = (&mut self.which, &mut self.level);
                     if surface(ui, structure, chosen, colors, revision) {
