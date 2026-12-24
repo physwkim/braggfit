@@ -89,6 +89,9 @@ fn it_refines_as_an_input_of_the_same_content_does() {
     screen.until("nothing needed", |s| !s.sees("Missing:"));
     assert!(screen.sees("the asymmetry of the peaks at low angles is not calculated"));
     screen.picture("new-filled");
+    // A click beside the form loses nothing of it.
+    screen.click("All parameters");
+    assert!(screen.sees("Do not create"));
     no_clash(&screen);
 
     let kept = there.join("made up");

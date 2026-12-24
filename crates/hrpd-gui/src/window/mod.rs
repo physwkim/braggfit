@@ -191,6 +191,12 @@ enum Middle {
     Series,
 }
 
+/// Whether a form is left by a key. A click beside it is not meant for that, and what is filled in
+/// would be lost.
+fn left<T>(form: &egui::ModalResponse<T>) -> bool {
+    !form.backdrop_response.clicked() && form.should_close()
+}
+
 /// Of a tool without a part that scrolls by itself: its end is reached in a low window too.
 fn whole(ui: &mut Ui, show: impl FnOnce(&mut Ui)) {
     let scroll = egui::ScrollArea::vertical().auto_shrink(false);
@@ -2188,7 +2194,7 @@ impl App {
                 }
             });
         });
-        if open && !modal.should_close() {
+        if open && !left(&modal) {
             self.pcr = Some(form);
         }
         if let Some(purpose) = wanted {

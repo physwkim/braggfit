@@ -206,7 +206,7 @@ impl Onto {
             });
         });
         match wanted {
-            None if modal.should_close() => Some(Wanted::Close),
+            None if super::left(&modal) => Some(Wanted::Close),
             wanted => wanted,
         }
     }
