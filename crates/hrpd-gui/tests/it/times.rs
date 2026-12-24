@@ -115,7 +115,7 @@ fn times_of_flight_are_loaded_with_their_bank_in_one_step() {
         screen.enter("angle of the bank", "90");
         screen.reach("Choose the times…");
         screen.click("Choose the times…");
-        screen.until("refusal", |s| s.sees("difC: “” is not a number"));
+        screen.until("refusal", |s| s.sees("type the difC first: µs/Å"));
         screen.enter("difC of the bank", "5000");
         screen.enter("range of new data", "11000 to 20000");
         screen.reach("pulse of the bank");

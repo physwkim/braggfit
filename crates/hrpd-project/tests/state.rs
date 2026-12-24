@@ -961,6 +961,18 @@ fn files_give_a_resolution_and_a_background() {
             .is_err()
     );
 
+    // A file of something else is named, where a list of intensities is asked for as well.
+    let intensities = Command::LoadIntensities {
+        pattern: pattern(),
+        phase: "g".into(),
+        path: empty.clone(),
+        amount: Amount::Area,
+    };
+    for command in [resolution(&empty), intensities] {
+        let told = project.execute(command).unwrap_err().to_string();
+        assert!(told.starts_with(&*empty.to_string_lossy()), "{told}");
+    }
+
     let load = || Command::LoadBackground {
         pattern: pattern(),
         path: empty.clone(),

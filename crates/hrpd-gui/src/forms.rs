@@ -72,6 +72,28 @@ pub fn show(value: &Value) -> String {
     }
 }
 
+/// The peak of the background that a field belongs to, from 1 as its parameters count, and what of
+/// the peak it is.
+pub fn of_peak(pointer: &str) -> Option<(usize, &str)> {
+    let (index, what) = pointer.strip_prefix("/peaks/")?.split_once('/')?;
+    Some((index.parse::<usize>().ok()? + 1, what))
+}
+
+/// [`read`] for the field at a place.
+pub fn read_at(pointer: &str, text: &str, now: &Value) -> Result<Value, String> {
+    if !matches!(of_peak(pointer), Some((_, "fwhm" | "eta"))) {
+        return read(text, now);
+    }
+    let Value::Array(mut sides) = read(text, &json!([0.0]))? else {
+        return Err("write one number, or two of the left and the right side".into());
+    };
+    match sides.len() {
+        1 => Ok(sides.remove(0)),
+        2 => Ok(Value::Array(sides)),
+        _ => Err("write one number, or two of the left and the right side".into()),
+    }
+}
+
 /// The value that `text` stands for in the place of `now`.
 pub fn read(text: &str, now: &Value) -> Result<Value, String> {
     let text = text.trim();
@@ -193,7 +215,7 @@ mod tests {
 
     fn round<T: DeserializeOwned>(example: &Value) {
         for leaf in leaves(example) {
-            let typed = read(&show(&leaf.value), &leaf.value).unwrap();
+            let typed = read_at(&leaf.pointer, &show(&leaf.value), &leaf.value).unwrap();
             let again = with(example, &leaf.pointer, typed);
             assert_eq!(&again, example, "{}", leaf.label);
         }
@@ -208,6 +230,15 @@ mod tests {
             .for_each(round::<BackgroundSpec>);
         view::shapes().iter().for_each(round::<PeakShape>);
         view::diverging_shapes().iter().for_each(round::<PeakShape>);
+    }
+
+    #[test]
+    fn a_broad_peak_takes_one_number_or_one_for_each_side() {
+        let read = |text| read_at("/peaks/0/fwhm", text, &json!(8.0));
+        assert_eq!(read("9"), Ok(json!(9.0)));
+        assert_eq!(read("8 12"), Ok(json!([8.0, 12.0])));
+        assert!(read("8 12 13").is_err() && read("").is_err());
+        assert!(read_at("/peaks/0/area", "8 12", &json!(8.0)).is_err());
     }
 
     #[test]

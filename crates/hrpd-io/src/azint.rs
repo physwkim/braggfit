@@ -9,7 +9,7 @@ use std::path::Path;
 
 use rust_hdf5::{H5Dataset, H5File, H5Group};
 
-use crate::{Pattern, PatternError};
+use crate::{Distances, Pattern, PatternError};
 
 const DEFINITION: &str = "NXazint1d";
 const SIGNATURE: [u8; 8] = *b"\x89HDF\r\n\x1a\n";
@@ -34,6 +34,8 @@ pub struct Loaded {
     pub pattern: Pattern,
     /// `None`: of a text file, which holds nothing but the points.
     pub azint: Option<Azint>,
+    /// Of a text file that is known to be of G(r).
+    pub distances: Option<Distances>,
     /// How the scans of a text file were put together, if they were.
     pub remark: Option<String>,
 }
@@ -116,10 +118,15 @@ impl Loaded {
             let reason = format!("there is no frame {frame}: a text file holds one pattern");
             return Err(PatternError::Content(reason));
         }
+        Self::of_text(path)
+    }
+
+    pub fn of_text(path: &Path) -> Result<Self, PatternError> {
         let (pattern, remark) = Pattern::read_with_remark(path)?;
         Ok(Self {
             pattern,
             azint: None,
+            distances: Distances::of(path),
             remark,
         })
     }
@@ -348,6 +355,7 @@ impl<'a> Source<'a> {
                 intensity: pick(&intensity),
                 sigma: sigma.as_deref().map(pick),
             },
+            distances: None,
             remark: None,
             azint: Some(Azint {
                 frame,

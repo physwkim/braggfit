@@ -1,6 +1,7 @@
 //! Points of the background as they are placed in a plot.
 
-use hrpd_engine::{BackgroundSpec, Interpolation, Member, State};
+use hrpd_engine::{BackgroundSpec, Hump, Interpolation, Member, Sides, State};
+use hrpd_io::Pattern;
 
 use crate::axis::Axis;
 use crate::{Command, Snapshot};
@@ -92,15 +93,18 @@ impl<'a> Points<'a> {
         Ok(sum)
     }
 
+    fn has_background(&self) -> Result<(), String> {
+        match Axis::of(&self.member.setup) {
+            Axis::Number => Err("a list of intensities has no background".into()),
+            Axis::Distance => Err("G(r) has no background".into()),
+            _ => Ok(()),
+        }
+    }
+
     /// Refuses where the curve would not pass through a placed point.
     fn check(&self, snapshot: &Snapshot) -> Result<(), String> {
+        self.has_background()?;
         let setup = &self.member.setup;
-        if Axis::of(setup) == Axis::Number {
-            return Err("a list of intensities has no background".into());
-        }
-        if Axis::of(setup) == Axis::Distance {
-            return Err("G(r) has no background".into());
-        }
         if setup.background_filter.is_some() {
             return Err(
                 "the Fourier filter follows the data and not the points: take it out of the \
@@ -216,4 +220,87 @@ pub fn pick(snapshot: &Snapshot, pattern: &str, pick: Pick) -> Result<Vec<Comman
         state: found.points[index].state.clone(),
     }));
     Ok(commands)
+}
+
+fn three_digits(value: f64) -> f64 {
+    format!("{value:.2e}").parse().unwrap_or(value)
+}
+
+/// A broad peak that reaches from one end of `range` to the other, as high as the lower data in its
+/// middle stand above the straight line between those at both ends. Bragg peaks do not count, for
+/// they stand above the lower data.
+fn broad_peak(axis: Axis, data: &Pattern, [first, last]: [f64; 2]) -> Option<Hump> {
+    let eighth = (last - first) / 8.0;
+    let low = |from: f64, to: f64| {
+        let start = data.two_theta.partition_point(|at| *at < from);
+        let end = data.two_theta.partition_point(|at| *at <= to);
+        let mut own = data.intensity.get(start..end)?.to_vec();
+        own.sort_by(f64::total_cmp);
+        own.get(own.len() / 4).copied()
+    };
+    let middle = 0.5 * (first + last);
+    let ends = 0.5 * (low(first, first + eighth)? + low(last - eighth, last)?);
+    let height = low(middle - eighth, middle + eighth)? - ends;
+    let fwhm = 0.5 * (last - first);
+    // The height of a pseudo-Voigt function of unit area and FWHM, half of it Lorentzian.
+    let top = 0.5
+        * (std::f64::consts::FRAC_2_PI
+            + 2.0 * (std::f64::consts::LN_2 / std::f64::consts::PI).sqrt());
+    Some(Hump {
+        position: axis.round(middle),
+        area: three_digits(height * fwhm / top),
+        fwhm: Sides::Both(axis.round(fwhm)),
+        eta: Sides::Both(0.5),
+    })
+}
+
+/// One in the middle of the data to begin with, low where they do not rise there.
+pub fn some_peak(member: &Member) -> Option<Hump> {
+    let setup = &member.setup;
+    let x = &setup.data.two_theta;
+    let (first, last) = (*x.first()?, *x.last()?);
+    let quarter = 0.25 * (last - first);
+    let range = [first + quarter, last - quarter];
+    let mut peak = broad_peak(Axis::of(setup), &setup.data, range)?;
+    let all: f64 = setup.data.intensity.iter().map(|y| y.abs()).sum();
+    let mean = all / x.len() as f64;
+    peak.area = peak.area.max(three_digits(0.05 * mean * quarter));
+    Some(peak)
+}
+
+/// The commands that add a broad peak to the background where it stands out in `range`.
+pub fn add_peak(
+    snapshot: &Snapshot,
+    pattern: &str,
+    range: [f64; 2],
+) -> Result<Vec<Command>, String> {
+    let found = Points::of(snapshot, pattern)?;
+    found.has_background()?;
+    let setup = &found.member.setup;
+    let peak = broad_peak(Axis::of(setup), &setup.data, range);
+    let peak = peak.ok_or("there are too few points in this range")?;
+    if peak.area <= 0.0 {
+        return Err(
+            "the data do not rise between the ends of this range: drag from one foot of the \
+             broad peak to the other"
+                .into(),
+        );
+    }
+    let specs = setup.background_parts.iter().map(|part| part.spec());
+    let specs = specs.collect::<Option<Vec<_>>>();
+    let mut parts = specs.ok_or("a part of the background cannot be written down")?;
+    let present = parts.iter_mut().find_map(|part| match part {
+        BackgroundSpec::Peaks(peaks) => Some(peaks),
+        _ => None,
+    });
+    match present {
+        Some(peaks) => peaks.push(peak),
+        None => parts.push(BackgroundSpec::Peaks(vec![peak])),
+    }
+    Ok(vec![Command::SetBackground {
+        pattern: pattern.to_owned(),
+        terms: setup.background_terms,
+        parts,
+        filter: setup.background_filter,
+    }])
 }

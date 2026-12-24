@@ -55,6 +55,8 @@ what it converted and what it left out; "Import" (`import_model`) puts such a fi
 "background points" above the curves places points of the background: a click makes one, dragging moves it, Shift+click removes
 it. The first two take the place of the polynomial. New points are fixed; their heights are the parameters
 `pattern/background/point1`, …, which step 3 refines, and a point placed later leaves the refined heights of the others alone.
+"broad peak" beside it adds one where glass or a sample holder scatters: drag from one foot of it to the other. Its position,
+area and widths are then parameters too, and the widths take two numbers, "8 12", where the sides differ.
 Over MCP they are the part `points` of the background in `set_model`.
 
 Export > "Plot image…" writes the pattern, range and scale on the screen as a PNG, or as an SVG made of lines and text if the
@@ -75,6 +77,7 @@ a Le Bail fit are saved with it, so that a reopened project shows its curves; a 
 `sampling` under `[data]` is required. `"point"` is a step scan. `{ bin_width = 0.010 }` is a histogram
 such as mythen-reduce writes, and the model is averaged over each bin.
 
+`file` may also be data of GSAS with constant steps of 2θ (`.fxye`, `.gsa`, `.raw`), whose angles are hundredths of a degree.
 `file` may be an HDF5 file with an NXazint1d entry, as MAX IV's azint writes it, on its own or beside the 2D data.
 `frame = 3` picks one of several. The axis may be 2θ or q. The wavelength is taken from the monochromator and can be left out
 under `[instrument]`; the rounded energy is not used. Bins without a value are left out. Without `I_errors` the
@@ -106,7 +109,8 @@ specimen are then set in the correction `energy_dispersive`.
 
 A list of integrated intensities is loaded with "Load a list of intensities…", or `load_data` with `intensity_list`. Its axis
 is the place in the list, from 1. A G(r) is loaded with "Load G(r)…", or `load_data` with
-`pair_distribution`. A list, times, energies or a G(r) give way to angles with "Load data…" or `load_data`.
+`pair_distribution`; a new refinement starts from one too, if its name ends in `.gr` or it has the settings of PDFgetX before
+its points, and takes Qmax and the radiation from these. A list, times, energies or a G(r) give way to angles with "Load data…" or `load_data`.
 
 A PCR file with moments needs the table of magnetic form factors (see below): "Choose table…" in the window's form for a PCR file,
 `magnetic_form_factors` in `import_model`. The form also asks how the sample was held and for its temperature where the file leaves
@@ -1099,12 +1103,13 @@ in the old ones by rows. The lattice may have more symmetry than the crystal. An
 project as well, and so has the window: Tools, Conventional cell. From there a Le Bail fit adds a phase in the new cell, without
 atoms, and Move the phase takes one of the project to the new axes as it is.
 
-`hrpd axes project.json phase "1 0 1; 0 1 0; -1 0 0" --save new.json` is that move: new axes in the old ones by rows, any vectors of the
-lattice that are right-handed, and `--origin "0 0 0.25"` in the old axes. Atoms, displacements, moments with their waves, symmetry,
-special positions, ties, limits, restraints and texture go along in every pattern, and the calculated pattern is compared: if it
-moves by more than a millionth of its highest point, nothing is changed. A phase by Le Bail has no such check. No symmetry is added.
-Limits that have no meaning on the new axes are dropped with a note. Modulated phases, faults, rigid bodies, spherical harmonics and
-strain or size by direction are refused by name. Over MCP this is `change_axes`.
+`hrpd axes project.json phase "1 0 1; 0 1 0; -1 0 0" --save new.json` is that move: new axes in the old ones by rows, any vectors of
+the lattice that are right-handed, and `--origin "0 0 0.25"` in the old axes. Atoms, displacements, moments with their waves, symmetry,
+special positions, ties, limits, restraints, texture, rigid bodies, and strain, size and shifts by direction go along in every pattern,
+and the calculated pattern is compared: if it moves by more than a millionth of its highest point, nothing is changed. A phase by Le
+Bail has no such check. No symmetry is added. Limits that have no meaning on the new axes are dropped with a note. Layers with faults
+and layers without order go along while the axis of their stacking stays. Modulated phases and a strain whose law of h, k, l is another
+one there are refused by name. Over MCP this is `change_axes`.
 
 In the window, Tools, Trial cell moves a cell by hand: a phase's own or one with a space group that you type. There is a slider for each
 constant that the space group leaves free, and the last row under the curves shows where the reflections go. With a list of peaks it
@@ -1198,7 +1203,8 @@ Undo and Redo (Ctrl+Z, Ctrl+Shift+Z; over MCP `undo` and `redo`) take back and b
 changed. They only add snapshots: nothing leaves the history, and it still works after saving and opening the project.
 
 The intensities of a Le Bail fit belong to the snapshot it made: they are saved, and undo comes back to them. A change of the
-model starts without them.
+model starts without them. Refined scales, atoms and whatever else only the intensities determine are held during the fit, which
+says so, and are refined again by the Rietveld fit after it.
 
 In the window "Search for a structure" in the menu Tools does the same: choose phase and pattern and start it. It draws each
 solution and warns when one run alone found the best. The solution is one step in History, and a button then frees its positions.

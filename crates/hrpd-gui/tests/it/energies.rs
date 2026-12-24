@@ -134,7 +134,7 @@ fn energies_are_loaded_with_their_detector_in_one_step() {
         screen.settle();
         screen.reach("Choose the energies…");
         screen.click("Choose the energies…");
-        screen.until("refusal", |s| s.sees("angle: “” is not a number"));
+        screen.until("refusal", |s| s.sees("type the angle first: 2θ in degrees"));
         screen.enter("angle of the detector", "14");
         screen.enter("range of new data", "25 to 69.98");
         screen.reach("Choose the energies…");

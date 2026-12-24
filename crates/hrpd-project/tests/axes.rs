@@ -3,8 +3,10 @@
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Experiment, FourierMoment, Line, Magnetic, MagneticAtom, MagneticFormFactor, Member, Moments,
-    Phase, RadialTerm, Radiation, Sampling, Setup, State,
+    Body, CellAxis, DirectedPart, Experiment, ExtraSize, FourierMoment, HklRule, HklShift,
+    Internal, Line, Link, Magnetic, MagneticAtom, MagneticFormFactor, Member, Moments, Phase,
+    RadialTerm, Radiation, Sampling, Setup, SizeShape, StackCount, StackLayer, StackTransition,
+    Stacked, State, StrainComponent, StrainLaw, TermSpec, TextureAxis, Tls,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{ChangeAxes, Command, Project, Reply, Snapshot};
@@ -559,4 +561,386 @@ fn what_cannot_go_along_is_refused() {
         state(&own, name, FREE);
     }
     change(&own, TO_C, [0.0; 3]);
+}
+
+fn with_terms(cif: &str, terms: Vec<TermSpec>) -> Project {
+    let project = xray(cif);
+    let pattern = now(&project).experiment.patterns[0].name.clone();
+    project
+        .execute(Command::SetTerms { pattern, terms })
+        .unwrap();
+    project
+}
+
+fn components(project: &Project, start: &str) -> Vec<String> {
+    let own = now(project);
+    let names = own.params.keys().filter(|name| name.starts_with(start));
+    names.cloned().collect()
+}
+
+/// There and back, by which every parameter has its value again.
+#[track_caller]
+fn returned(project: &Project, axes: [[f64; 3]; 3]) {
+    let before = now(project);
+    change(project, axes, [0.0; 3]);
+    change(project, back(axes), [0.0; 3]);
+    let after = now(project);
+    assert_eq!(before.params.len(), after.params.len());
+    for (name, own) in &before.params {
+        let again = after.params[name].value;
+        let near = 1.0e-8 * own.value.abs().max(1.0);
+        assert!((again - own.value).abs() < near, "{name}: {again}");
+    }
+}
+
+#[test]
+fn strain_by_direction_goes_along() {
+    let strain = TermSpec::Strain {
+        phase: 0,
+        strain: 0.002,
+        mixing: 0.3,
+    };
+    let project = with_terms(MONOCLINIC, vec![strain]);
+    for (name, by) in [("g/s400", 1.7), ("g/s301", 0.4), ("g/s022", 1.3)] {
+        let own = value(&project, name);
+        set(&project, name, own * by + 0.01);
+    }
+    let alike = patterns(&project);
+    for name in components(&project, "g/s4") {
+        state(&project, &name, FREE);
+    }
+    returned(&project, TO_C);
+    set(&project, "g/s400", 9.0 * value(&project, "g/s400"));
+    assert!(off(&alike, &patterns(&project)) > 1.0e-3);
+}
+
+#[test]
+fn a_tie_among_strains_goes_along() {
+    let strain = TermSpec::Strain {
+        phase: 0,
+        strain: 0.002,
+        mixing: 0.0,
+    };
+    let project = with_terms(MONOCLINIC, vec![strain]);
+    let all = components(&project, "g/s");
+    let quartic = |name: &&String| name[3..].bytes().all(|own| own.is_ascii_digit());
+    for name in all.iter().filter(quartic) {
+        state(&project, name, FREE);
+    }
+    state(&project, "g/s004", tied("2 * {g/s400}"));
+    set(&project, "g/s040", 3.0);
+    change(&project, TO_C, [0.0; 3]);
+    let count = |project: &Project| {
+        let own = now(project);
+        let ties = own.params.values();
+        ties.filter(|own| matches!(own.state, State::Tied(_)))
+            .count()
+    };
+    assert_eq!(count(&project), 1);
+    change(&project, back(TO_C), [0.0; 3]);
+    let [a, c] = ["g/s400", "g/s004"].map(|name| value(&project, name));
+    assert!((c - 2.0 * a).abs() < 1.0e-9, "{a} {c}");
+}
+
+#[test]
+fn a_size_and_a_texture_by_direction_go_along() {
+    let rule = |n| HklRule::new(n, 2, 1).unwrap();
+    for shape in [SizeShape::Quadratic, SizeShape::Harmonics(4)] {
+        let size = TermSpec::Size {
+            phase: 0,
+            diameter: 400.0,
+            mixing: 0.8,
+            shape,
+            extra: vec![
+                ExtraSize::Needle([1, 0, 1]),
+                ExtraSize::Rule(rule([1, 0, 1])),
+            ],
+        };
+        let texture = TermSpec::Harmonics {
+            phase: 0,
+            order: 4,
+            axis: TextureAxis::Spindle,
+        };
+        let shifts = TermSpec::HklShifts {
+            phase: 0,
+            shifts: vec![HklShift::Form(2), HklShift::Rule(rule([0, 1, 1]))],
+        };
+        let project = with_terms(MONOCLINIC, vec![size, texture, shifts]);
+        let sizes = match shape {
+            SizeShape::Quadratic => ["g/size_200", "g/size_101"],
+            SizeShape::Harmonics(_) => ["g/size_0_0", "g/size_2_2+"],
+        };
+        for (name, by) in sizes.into_iter().zip([1.3, 0.2]) {
+            set(&project, name, value(&project, name) + by);
+        }
+        for (name, own) in [
+            ("g/size_needle", 0.7),
+            ("g/size_rule1", 0.9),
+            ("g/texture_2_2-", 0.2),
+            ("g/texture_4_4+", -0.1),
+            ("g/shift_101", 0.03),
+            ("g/shift_rule1", 0.05),
+        ] {
+            set(&project, name, own);
+        }
+        returned(&project, TO_C);
+        change(&project, TO_C, [0.0; 3]);
+        assert_ne!(value(&project, "g/size_rule1"), 0.0);
+    }
+}
+
+#[test]
+fn a_strain_by_a_law_goes_where_the_law_is_the_same() {
+    let by = |law| TermSpec::DirectedStrain {
+        phase: 0,
+        parts: vec![DirectedPart { law, start: 0.004 }],
+        mixing: 0.5,
+    };
+    let component = StrainComponent {
+        form: [1.0, 0.0, 0.3, 0.0, 0.2, 0.0],
+        start: 0.002,
+    };
+    let correlated = TermSpec::CorrelatedStrain {
+        phase: 0,
+        components: vec![component],
+        mixing: 0.5,
+    };
+    for spec in [
+        by(StrainLaw::Uniform),
+        by(StrainLaw::Stretch([1, 0, 2])),
+        correlated,
+    ] {
+        change(&with_terms(MONOCLINIC, vec![spec]), TO_C, [0.0; 3]);
+    }
+    let turned = [[0.0, 0.0, 1.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]];
+    let opposite = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]];
+    let along_c = with_terms(MONOCLINIC, vec![by(StrainLaw::L4)]);
+    change(&along_c, opposite, [0.0; 3]);
+    refused(&along_c, turned, "a law of h, k, l");
+    let along_b = with_terms(MONOCLINIC, vec![by(StrainLaw::H2k2K2l2)]);
+    change(&along_b, turned, [0.0; 3]);
+}
+
+const LAYER: &str = "data_l
+_cell_length_a 3.1
+_cell_length_b 5.2
+_cell_length_c 6.4
+_cell_angle_alpha 90
+_cell_angle_beta 97
+_cell_angle_gamma 90
+_space_group_name_H-M_alt 'P 1 2/m 1'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+_atom_site_occupancy
+_atom_site_U_iso_or_equiv
+Fe1 Fe3+ 0 0 0 1 0.01
+O1 O2- 0.62 0.5 0.21 1 0.015
+";
+/// c stays, the layers have other axes.
+const IN_LAYER: [[f64; 3]; 3] = [[1.0, 1.0, 0.0], [-1.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+const LONG: [[f64; 3]; 3] = [[2.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+#[test]
+fn faults_go_along_while_the_stacking_axis_stays() {
+    let next = |probability, shift| StackTransition {
+        from: "L".into(),
+        to: "L".into(),
+        probability,
+        shift,
+        spread: [0.01, 0.002],
+    };
+    let faults = Stacked {
+        layers: vec![StackLayer {
+            name: "L".into(),
+            atoms: vec!["Fe1".into(), "O1".into()],
+        }],
+        transitions: vec![next(Some(0.8), [0.0; 3]), next(None, [0.31, 0.12, 0.02])],
+        count: StackCount::Infinite,
+    };
+    let project = xray(LAYER);
+    project
+        .execute(Command::SetFaults {
+            phase: "g".into(),
+            faults: Some(faults),
+        })
+        .unwrap();
+    state(&project, "g/stacking_2_x", FREE);
+    let sheared = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 1.0]];
+    refused(&project, sheared, "faults along its c axis");
+    refused(&project, back(TO_C), "faults along its c axis");
+    // The command compares the patterns itself, and these are slow to calculate.
+    let turn = |axes| project.execute(asked(axes, [0.0; 3])).unwrap();
+    let before = now(&project);
+    turn(IN_LAYER);
+    turn(back(IN_LAYER));
+    let probability = "g/stacking_1_probability";
+    assert_eq!(
+        before.params[probability],
+        now(&project).params[probability]
+    );
+    let moved = value(&project, "g/stacking_2_x");
+    assert!((moved - 0.31).abs() < 1.0e-12);
+    turn(LONG);
+    assert!((value(&project, "g/stacking_2_x") - 0.5 * moved).abs() < 1.0e-12);
+    assert_eq!(now(&project).params["g/stacking_2_x"].state, FREE);
+}
+
+#[test]
+fn layers_without_order_go_along_while_their_axis_stays() {
+    let long = LAYER
+        .replace("c 6.4", "c 64")
+        .replace("beta 97", "beta 90.7");
+    let layers = TermSpec::Turbostratic {
+        phase: 0,
+        stacking: CellAxis::C,
+        layers: 10,
+        broadening: 2.0,
+    };
+    let project = with_terms(&long, vec![layers]);
+    refused(&project, TO_C, "axis of their stacking");
+    change(&project, IN_LAYER, [0.0; 3]);
+    change(
+        &project,
+        [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        [0.0; 3],
+    );
+    let setup = &now(&project).experiment.patterns[0].setup;
+    let Some(TermSpec::Turbostratic { stacking, .. }) = setup.terms[0].spec() else {
+        panic!("the term is still there");
+    };
+    assert_eq!(stacking, CellAxis::A);
+}
+
+const TRIO: &str = "data_t
+_cell_length_a 7.3
+_cell_length_b 8.9
+_cell_length_c 6.1
+_cell_angle_alpha 90
+_cell_angle_beta 104
+_cell_angle_gamma 90
+_space_group_name_H-M_alt 'P 1 2/m 1'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+_atom_site_occupancy
+_atom_site_U_iso_or_equiv
+S1 S 0.2 0.2 0.3 1 0.01
+O1 O 0.4 0.3 0.3 1 0.01
+O2 O 0.2 0.3 0.5 1 0.01
+";
+/// c* goes to another line, so that the angles of a body turn into each other.
+const TILTED: [[f64; 3]; 3] = [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+/// c* goes to -c*.
+const OVER: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]];
+
+fn body(atoms: &[&str], centre: [f64; 3], angles: [f64; 3], tls: Option<Tls>) -> Body {
+    let third = Link::Third {
+        distance: 1.47,
+        to: 0,
+        angle: 116.0,
+    };
+    let links = [Link::First, Link::Second { distance: 1.44 }, third];
+    Body {
+        name: "m".into(),
+        phase: "g".into(),
+        atoms: atoms.iter().map(|own| Some((*own).to_owned())).collect(),
+        internal: Internal::ZMatrix(links[..atoms.len()].to_vec()),
+        centre,
+        angles,
+        tls,
+    }
+}
+
+fn with_body(cif: &str, body: Body) -> Project {
+    let project = xray(cif);
+    project.execute(Command::SetBodies(vec![body])).unwrap();
+    project
+}
+
+fn general() -> Body {
+    let tls = Tls {
+        t: [0.011, 0.014, 0.017, 0.002, -0.001, 0.003],
+        l: [9.0, 14.0, 5.0, 1.0, 2.0, -1.5],
+        s: [0.02, 0.01, -0.03, 0.04, 0.01, 0.02, -0.01, 0.03, -0.03],
+    };
+    body(
+        &["S1", "O1", "O2"],
+        [0.23, 0.21, 0.34],
+        [48.0, 24.0, 71.0],
+        Some(tls),
+    )
+}
+
+#[test]
+fn a_rigid_body_goes_along() {
+    let project = with_body(TRIO, general());
+    set(&project, "g/m/theta", 51.0);
+    set(&project, "g/m/O1/distance", 1.46);
+    state(&project, "g/m/x", FREE);
+    returned(&project, TILTED);
+    change(&project, TILTED, [0.0; 3]);
+    let after = now(&project);
+    // x, y and z are the old z, x and y.
+    assert_eq!(after.params["g/m/y"].state, FREE);
+    assert_eq!(after.params["g/m/x"].state, State::Fixed);
+    assert!((after.params["g/m/x"].value - 0.34).abs() < 1.0e-12);
+    assert!((after.params["g/m/theta"].value - 51.0).abs() > 1.0);
+    assert_eq!(after.params["g/m/O1/distance"].value, 1.46);
+    assert_eq!(
+        after.experiment.bodies[0].angles[0],
+        after.params["g/m/theta"].value
+    );
+    set(&project, "g/m/theta", after.params["g/m/theta"].value + 9.0);
+    assert!(off(&patterns(&project), &patterns(&with_body(TRIO, general()))) > 1.0e-3);
+}
+
+#[test]
+fn angles_that_go_by_themselves_keep_their_states() {
+    let project = with_body(TRIO, general());
+    state(&project, "g/m/phi", FREE);
+    state(&project, "g/m/chi", tied("2 * {g/m/phi} + 23"));
+    returned(&project, OVER);
+    change(&project, OVER, [0.0; 3]);
+    let after = now(&project);
+    assert!((after.params["g/m/theta"].value - 132.0).abs() < 1.0e-9);
+    assert_eq!(after.params["g/m/theta"].state, State::Fixed);
+    let free = |name: &str| !matches!(after.params[name].state, State::Fixed);
+    assert!(free("g/m/phi") && free("g/m/chi"));
+    refused(&project, TILTED, "fix them all or free them all");
+}
+
+#[test]
+fn a_body_on_a_mirror_and_one_in_a_line_go_along() {
+    let line = body(&["S1", "O1"], [0.2, 0.5, 0.3], [40.0, 0.0, 12.0], None);
+    let flat = TRIO
+        .replace("0.2 0.2 0.3", "0.2 0.5 0.3")
+        .replace("0.4 0.3 0.3", "0.4 0.5 0.5");
+    let project = with_body(&flat, line);
+    for name in ["g/m/x", "g/m/theta"] {
+        state(&project, name, FREE);
+    }
+    assert!(!now(&project).params.contains_key("g/m/y"));
+    change(&project, TILTED, [0.0; 3]);
+    let after = now(&project);
+    assert_eq!(after.params["g/m/chi"].state, State::Fixed);
+    // The mirror holds the angle from the axis at right angles to it.
+    assert_eq!(after.params["g/m/theta"].state, State::Fixed);
+    assert_eq!(after.params["g/m/phi"].state, FREE);
+    assert!(!after.params.contains_key("g/m/z"));
+    // Along c*, where phi turns nothing either.
+    let upright = body(&["S1", "O1"], [0.2, 0.2, 0.3], [90.0, 90.0, 0.0], None);
+    let project = with_body(TRIO, upright);
+    for name in ["g/m/theta", "g/m/phi", "g/m/chi"] {
+        state(&project, name, FREE);
+    }
+    change(&project, TILTED, [0.0; 3]);
+    let notes = now(&project).notes().join("\n");
+    assert!(notes.contains("same axis"), "{notes}");
 }

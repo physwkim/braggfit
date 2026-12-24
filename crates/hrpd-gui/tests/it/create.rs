@@ -89,6 +89,9 @@ fn it_refines_as_an_input_of_the_same_content_does() {
     screen.until("nothing needed", |s| !s.sees("Missing:"));
     assert!(screen.sees("the asymmetry of the peaks at low angles is not calculated"));
     screen.picture("new-filled");
+    // A click beside the form loses nothing of it.
+    screen.click("All parameters");
+    assert!(screen.sees("Do not create"));
     no_clash(&screen);
 
     let kept = there.join("made up");
@@ -371,6 +374,30 @@ fn an_instrument_goes_onto_the_pattern_that_is_shown() {
         format!("{:?}", experiment(s).patterns[0].setup).contains("ResolutionFile")
     });
     assert_eq!(value(&screen, "/U"), 0.0);
+}
+
+#[test]
+fn a_file_in_the_wrong_place_is_named_where_it_was_chosen() {
+    let there = folder("misplaced");
+    input(&there);
+    let mut screen = Screen::new("misplaced-window", None);
+    by_key(&mut screen);
+    screen.pick(&there.join("data.xye"));
+    screen.click("Choose CIF files…");
+    screen.until("reason", |s| s.sees("expected a data_ block"));
+    assert!(screen.sees("Remove data.xye"));
+    screen.pick(&there.join("g.cif"));
+    screen.click("Choose data files…");
+    screen.until("reason", |s| s.sees("this is a CIF"));
+    let old = there.join("11bm.prm");
+    std::fs::write(&old, "INS   BANK      1\n").unwrap();
+    screen.pick(&old);
+    screen.click("From file…");
+    let words = "11bm.prm: the instrument files of the first GSAS are not read";
+    screen.until("reason", |s| s.sees(words));
+    assert!(!screen.sees("PhaseSmith") && !screen.sees(&there.display().to_string()));
+    screen.settle();
+    screen.picture("misplaced");
 }
 
 #[test]

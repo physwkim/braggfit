@@ -6,9 +6,11 @@ use hrpd_engine::{
 };
 use hrpd_magnetic::{
     Complex64, Displacement, FormFactor, Mode, ModeModel, ModeStructure, Operation, RadialIntegral,
+    Table,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::path::Path;
 
 fn words(error: impl std::fmt::Display) -> String {
     error.to_string()
@@ -33,6 +35,22 @@ pub fn constant() -> MagneticFormFactor {
         gaussians: [[0.0; 2]; 3],
         constant: 1.0,
     }])
+}
+
+/// The text of a table of form factors, for [`form_factor`] and [`multipoles`].
+pub fn ion_table(path: &Path) -> Result<String, String> {
+    let refused = |error: String| format!("{}: {error}", path.display());
+    let bytes = std::fs::read(path).map_err(|error| refused(words(error)))?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let error = match Table::parse(&text) {
+        Ok(table) if table != Table::default() => return Ok(text),
+        Ok(_) => "it names no ion".into(),
+        Err(error) => words(error),
+    };
+    Err(refused(format!(
+        "this is no table of magnetic form factors: {error}. A line of one is \
+         `ion n A a B b C c D`; magnetic_form_factors.json of neutronpy is read as well"
+    )))
 }
 
 /// A form factor as a user gives it: as [`MagneticFormFactor`] is stored, or as an ion of a table.

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use hrpd_engine::{Experiment, Extracted, Observed, Outcome, Params};
+use hrpd_engine::{EngineError, Experiment, Extracted, Observed, Outcome, Params};
 
 use crate::{Method, Snapshot, guarded};
 
@@ -33,6 +33,18 @@ pub(crate) fn as_fitted(experiment: &Arc<Experiment>, method: Method) -> Arc<Exp
         phases.for_each(|phase| phase.lebail = true);
     }
     experiment
+}
+
+/// The names of the refined parameters that a fit by `method` holds, because the intensities that
+/// alone would determine them are taken from the data.
+pub(crate) fn held(snapshot: &Snapshot, method: Method) -> Result<Vec<String>, EngineError> {
+    let experiment = as_fitted(&snapshot.experiment, method);
+    let mut phases = (experiment.patterns.iter()).flat_map(|member| &member.setup.phases);
+    if method == Method::Rietveld && !phases.any(|phase| phase.lebail) {
+        return Ok(Vec::new());
+    }
+    let refused = hrpd_engine::not_in_lebail(&*experiment, &snapshot.params)?;
+    Ok(refused.into_keys().collect())
 }
 
 /// The intensities that a fit took from the data, by pattern. Empty when it took none. Without

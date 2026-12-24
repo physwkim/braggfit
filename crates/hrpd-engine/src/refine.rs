@@ -1,5 +1,6 @@
 //! Rietveld and Le Bail refinement: one least-squares problem over all patterns.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -488,6 +489,28 @@ fn lebail_once(
     )
 }
 
+/// The parameters in `params` not fixed that a fit refuses, with the reason: those that only the
+/// intensities would determine, of phases with [`crate::Phase::lebail`], which takes these from the
+/// data. [`lebail`] fits every phase so.
+pub fn not_in_lebail<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+) -> Result<BTreeMap<String, String>, EngineError> {
+    let now = Resolved::new(params)?.params;
+    let stack = Stack::new(&patterns.into(), &Reflections::Calculated(&now))?;
+    Ok(undetermined(&stack, &now)
+        .map(|(name, reason)| (name.clone(), reason))
+        .collect())
+}
+
+fn undetermined<'a>(
+    stack: &'a Stack,
+    params: &'a Params,
+) -> impl Iterator<Item = (&'a String, String)> {
+    let refined = params.iter().filter(|(_, own)| own.state != State::Fixed);
+    refined.filter_map(|(name, _)| Some((name, stack.no_lebail(name)?)))
+}
+
 /// I_k ← Σ_i (y_i - b_i) I_k φ_ki / (r_i + Σ_j I_j φ_ji), from equal intensities: exactly
 /// overlapped reflections stay equal. r is what the phases that are not extracted calculate. Those
 /// that are `held` stay so. With the derivatives by the intensities.
@@ -687,12 +710,8 @@ fn refine_with(
     control: &Control,
     shares: &[Condition],
 ) -> Result<Outcome, EngineError> {
-    for (name, param) in params {
-        if param.state != State::Fixed
-            && let Some(reason) = stack.no_lebail(name)
-        {
-            return Err(EngineError::Unsupported(reason));
-        }
+    if let Some((_, reason)) = undetermined(stack, params).next() {
+        return Err(EngineError::Unsupported(reason));
     }
     // Of every extracted reflection, whether it is an unknown or held.
     let mut areas = Vec::new();

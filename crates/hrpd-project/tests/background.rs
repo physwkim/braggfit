@@ -4,8 +4,10 @@ mod common;
 
 use std::sync::Arc;
 
-use hrpd_engine::{BackgroundSpec, Experiment, Formula, Member, State};
-use hrpd_project::background::{Pick, pick, points};
+use hrpd_engine::{
+    Background, BackgroundSpec, Experiment, Formula, Hump, Humps, Member, Sides, State,
+};
+use hrpd_project::background::{Pick, add_peak, pick, points};
 use hrpd_project::{Caller, Command, End, Method, Project, Snapshot};
 
 use common::{project, refine, setup, sqrt};
@@ -196,4 +198,55 @@ fn what_would_not_be_where_it_is_placed_is_refused() {
     refused(Pick::Add(vec![[30.0, 1.0]]), "polynomial of 2 terms");
     project.execute(set(0, Some(300))).unwrap();
     refused(Pick::Add(vec![[30.0, 1.0]]), "Fourier filter");
+}
+
+#[test]
+fn a_broad_peak_is_added_where_it_is_marked_and_refined_to_the_truth() {
+    let mut setup = setup(50);
+    let hump = Hump {
+        position: 34.0,
+        area: 1e8,
+        fwhm: Sides::Both(8.0),
+        eta: Sides::Both(0.5),
+    };
+    let broad = Humps::new(&[hump]).unwrap();
+    let values: Vec<f64> = broad.parameters().iter().map(|own| own.default).collect();
+    let data = Arc::make_mut(&mut setup.data);
+    let curve = broad.evaluate(&data.two_theta, &values).value;
+    for (y, more) in data.intensity.iter_mut().zip(curve) {
+        *y += more;
+    }
+    let project = Project::new(setup).unwrap();
+    let add = |range| {
+        let commands = add_peak(&project.snapshot(), PATTERN, range)?;
+        let made = project.change(Caller::default(), commands);
+        made.map(|_| ()).map_err(|error| error.to_string())
+    };
+    // From the top of the peak it only falls.
+    assert!(add([34.0, 54.0]).unwrap_err().contains("do not rise"));
+    assert!(add([90.0, 95.0]).unwrap_err().contains("too few points"));
+    add([20.0, 50.0]).unwrap();
+    let own = |name: &str| project.snapshot().params[&format!("pattern/background/{name}1")].value;
+    assert!((own("position") - 35.0).abs() < 1e-9 && own("area") > 3e7);
+    project.execute(sqrt()).unwrap();
+    for name in [
+        "g/scale",
+        "pattern/background/0",
+        "pattern/background/position1",
+        "pattern/background/area1",
+        "pattern/background/fwhm1",
+    ] {
+        let name = name.to_owned();
+        project
+            .execute(Command::SetState { name, state: FREE })
+            .unwrap();
+    }
+    refine(&project, Method::Rietveld);
+    for (name, truth, near) in [
+        ("position", 34.0, 0.05),
+        ("area", 1e8, 1e6),
+        ("fwhm", 8.0, 0.1),
+    ] {
+        assert!((own(name) - truth).abs() < near, "{name} {}", own(name));
+    }
 }

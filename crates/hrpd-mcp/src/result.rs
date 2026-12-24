@@ -495,8 +495,8 @@ pub fn problems(report: &Report, experiment: &Experiment) -> Vec<Problem> {
     }
     if report.factors.unexplained > UNEXPLAINED {
         let text = format!(
-            "{NO_SOLUTION}{:.0}% of the peak misfit is left; check the starting cell, the zero \
-             and the structure",
+            "{NO_SOLUTION}{:.0}% of the peak misfit is left; check the starting cell, the zero, \
+             the widths and the structure",
             100.0 * report.factors.unexplained
         );
         found.push(Problem::of(text, []));
