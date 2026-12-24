@@ -229,7 +229,6 @@ parameters `pattern/m`, or `<phase>/m` for a shape of the phase:
 | `pseudo_voigt` | `eta = [0.5, 0]` | `eta`, `eta_slope` (per degree 2θ) |
 | `pearson_vii` | `m = [2, 0, 0]` | `m`, `m_1`, `m_2`: m + m_1/2θ + m_2/(2θ)², 0.5 to 100 |
 | `split_pseudo_voigt` | `eta`, `eta_right = [0.5, 0]`, `wider = [0, 0, 0]` | also `eta_right`, `eta_right_slope`, `wider_U`, `wider_V`, `wider_W` |
-
 | `triple_pseudo_voigt` | `eta`; `satellites` and `offset` have to be given | also `satellite_above`, `satellite_below`, `satellite_offset`: shares of the area at Δλ/λ = ± the offset |
 | `numerical` | `angles` (2θ) and `table` have to be given | |
 
@@ -238,6 +237,24 @@ the same way the intensities grow with a displacement below zero up to the end o
 
 The Lorentzian share of the pseudo-Voigt shapes is refined between 0 and 1 first, and past that only from the minimum
 found there: far outside, the fit has false minima. A share that ends outside is named in a warning.
+
+`instrument` folds the shape of the sample with a fixed one of the instrument, and the widths in `pattern/U` to
+`pattern/Y` are then those of the sample. One of the two is split, the other the same on both sides:
+
+```toml
+shape = { name = "split_pseudo_voigt", instrument = { U = 1e-3, V = -1e-3, W = 1e-3, X = 0.01, Y = 0 } }
+# or
+[instrument.shape]
+name = "thompson_cox_hastings"
+[instrument.shape.instrument]
+left  = { U = 1e-3, V = -1e-3, W = 2e-3, eta = 0.6, eta_slope = 0 }
+right = { U = 1e-3, V = -1e-3, W = 1e-3, eta = 0.2, eta_slope = 0 }
+```
+
+The numbers have the units of `pattern/U` to `pattern/Y`: U, V and W give a variance (deg²), not the square of a FWHM.
+Every key but `W`, and `eta` of a side, may be left out. Each side is taken apart into its Gaussian and its Lorentzian width (Thompson, Cox
+and Hastings 1987), of which the squares and the widths themselves add up. That is within 1 % of the peak height of a
+true convolution for a peak alike on both sides, and less exact the more they differ. The shares of a split sample stay between 0 and 1.
 
 Each entry of the `table` of a numerical profile is a distance from the peak, in FWHM, and the height there at each of
 the `angles`: `angles = [30, 90], table = [[-3, 0, 0], …, [0, 1, 0.98], …, [3, 0, 0]]`. The heights are brought to unit

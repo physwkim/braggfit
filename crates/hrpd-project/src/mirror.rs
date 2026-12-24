@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    BackgroundSpec, BeamAbsorption, Body, Experiment, ExtinctionModel, Internal, Line, Link,
-    PeakShape, Phase, SizeShape, SpecimenShape, State, Symmetric, TermSpec,
+    BackgroundSpec, BeamAbsorption, Body, Experiment, ExtinctionModel, Folded, Internal, Line,
+    Link, PeakShape, Phase, SizeShape, SpecimenShape, State, Symmetric, TermSpec,
 };
 
 use crate::Snapshot;
@@ -69,7 +69,7 @@ fn of_shape<'a>(owner: &str, shape: &'a mut PeakShape) -> Vec<Slot<'a>> {
             }
             all
         }
-        PeakShape::Split(split) => {
+        PeakShape::Split(split) | PeakShape::Folded(Folded::Split(split, _)) => {
             let names = [
                 "eta",
                 "eta_slope",
@@ -96,7 +96,7 @@ fn of_shape<'a>(owner: &str, shape: &'a mut PeakShape) -> Vec<Slot<'a>> {
                 names.into_iter().zip(numbers.chain([&mut triple.offset])),
             )
         }
-        PeakShape::Numerical(_) => Vec::new(),
+        PeakShape::Folded(_) | PeakShape::Numerical(_) => Vec::new(),
     }
 }
 

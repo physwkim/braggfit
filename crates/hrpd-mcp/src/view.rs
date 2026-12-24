@@ -371,6 +371,17 @@ pub fn shapes() -> Vec<Value> {
             "wider": [0.0, 0.0, 0.0],
         }),
         json!({
+            "name": "split_pseudo_voigt",
+            "instrument": { "U": 1e-4, "V": -1e-4, "W": 1e-4, "X": 0.01, "Y": 0.0 },
+        }),
+        json!({
+            "name": "thompson_cox_hastings",
+            "instrument": {
+                "left": { "U": 1e-4, "V": -1e-4, "W": 1e-4, "eta": 0.5, "eta_slope": 0.0 },
+                "right": { "U": 1e-4, "V": -1e-4, "W": 1e-4, "eta": 0.5, "eta_slope": 0.0 },
+            },
+        }),
+        json!({
             "name": "triple_pseudo_voigt",
             "eta": [0.5, 0.0],
             "satellites": [0.01, 0.01],

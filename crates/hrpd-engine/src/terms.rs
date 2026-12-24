@@ -2013,6 +2013,11 @@ pub(crate) trait Shape: Send + Sync {
         Vec::new()
     }
 
+    /// What the shape is not defined beyond.
+    fn conditions(&self) -> Vec<Condition> {
+        Vec::new()
+    }
+
     /// How far (2θ, degrees) the shape spreads a peak that lies at its Bragg angle; `None` where it
     /// is not defined.
     fn end(&self, angle: f64, values: &[f64]) -> Option<f64>;

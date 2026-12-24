@@ -68,7 +68,12 @@ pub fn shape_name(shape: &Value) -> String {
     let name = shape["name"].as_str().unwrap_or_default().replace('_', " ");
     let asymmetric = shape.get("asymmetry").is_some_and(|own| !own.is_null());
     let axial = shape["axial"] == true;
-    let more = [(asymmetric, ", asymmetric"), (axial, ", axial")];
+    let folded = shape.get("instrument").is_some_and(|own| !own.is_null());
+    let more = [
+        (asymmetric, ", asymmetric"),
+        (axial, ", axial"),
+        (folded, ", with an instrument"),
+    ];
     let more = more
         .into_iter()
         .filter_map(|(has, word)| has.then_some(word));

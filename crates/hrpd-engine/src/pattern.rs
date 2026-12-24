@@ -3498,6 +3498,7 @@ impl<'a> Model<'a> {
             let faults = phase.faults.iter();
             all.extend(faults.flat_map(|faults| faults.conditions(&phase.name)));
         }
+        all.extend(self.shapes.iter().flat_map(|shape| shape.conditions()));
         all.extend(self.conditions_in_total(params)?);
         Ok(all)
     }

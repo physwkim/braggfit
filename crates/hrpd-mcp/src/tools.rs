@@ -481,7 +481,8 @@ struct SetModel {
     /// pattern, that of the pattern for a phase. `asymmetry` and `asymmetry_below` (degrees 2θ)
     /// go with every shape but the split, the triple and the numerical one. `axial` true lays the
     /// axial divergence of the pattern over a pseudo_voigt or thompson_cox_hastings of a phase,
-    /// which has none otherwise.
+    /// which has none otherwise. `instrument` folds the sample with fixed widths: U, V, W, X and Y
+    /// for a split_pseudo_voigt, left and right for thompson_cox_hastings.
     shape: Option<Value>,
     /// Axial divergence of a pattern: "none", or {"start": [S/L, H/L]}, half the height of the
     /// sample and of the receiving slit over the radius, from which pattern/S_L and pattern/H_L
