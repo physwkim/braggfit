@@ -200,7 +200,7 @@ impl Nodes {
         fine.global = rows.flat_map(|row| self.mean_from(0, row).1).collect();
         for local in &mut fine.local {
             let first = local.start;
-            for slopes in &mut local.slopes {
+            for slopes in local.slopes.iter_mut().filter(|slopes| !slopes.is_empty()) {
                 (local.start, *slopes) = self.mean_from(first, slopes);
             }
         }

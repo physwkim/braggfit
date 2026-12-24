@@ -1091,7 +1091,7 @@ impl Shape for Pulsed {
             PulseShape::IkedaCarpenter => Pulse::IkedaCarpenter,
         };
         let rows = peaks.broadening.len();
-        let accumulation = accumulate::<6>(x.len(), peaks.intensity, rows, |peak| {
+        let accumulation = accumulate::<6>(x.len(), peaks, rows, |peak, samples| {
             let (position, widths) = (peaks.position[peak], &peaks.widths[peak]);
             let tails = &peaks.tails[peak];
             let [fwhm, eta] =
@@ -1119,14 +1119,15 @@ impl Shape for Pulsed {
                     [fwhm, eta].map(|q| q[1] * by_variance + q[2] * by_lorentzian);
                 (row, [0.0, by_fwhm, by_eta, rise, fall, share])
             });
-            Ok(Drawn {
+            let drawn = Drawn {
                 start: support.start,
-                value: points.iter().map(|point| point[0]).collect(),
-                slopes: std::array::from_fn(|i| points.iter().map(|point| point[i + 1]).collect()),
                 by_position: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
                 by_angle: [0.0; 6],
                 chains: chains.collect(),
-            })
+            };
+            samples.begin(&drawn);
+            samples.extend(&points);
+            Ok(drawn)
         })?;
         Ok(Profile {
             accumulation,

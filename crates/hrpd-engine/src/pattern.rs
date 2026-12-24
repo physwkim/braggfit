@@ -4199,73 +4199,6 @@ impl<'a> Model<'a> {
                 Some(broadening.len() - 1)
             })
             .collect();
-        let values = self.values(params)?;
-        let angles: Vec<f64> = peaks.ray.iter().map(|ray| ray.two_theta).collect();
-        let mut profiles = Vec::new();
-        let mut start = 0;
-        for ((shape, values), &end) in self.shapes.iter().zip(&values.shapes).zip(&peaks.ends) {
-            let broadening: Vec<_> = (broadening.iter())
-                .map(|slopes| slopes[start..end].to_vec())
-                .collect();
-            let Profile {
-                accumulation,
-                broadening: first_broadening,
-                own,
-            } = shape.profile(
-                &self.nodes.x,
-                &ShapePeaks {
-                    position: &peaks.position[start..end],
-                    angle: &angles[start..end],
-                    intensity: &peaks.intensity[start..end],
-                    widths: &peaks.widths[start..end],
-                    tails: match peaks.tails.as_slice() {
-                        [] => &[],
-                        tails => &tails[start..end],
-                    },
-                    broadening: &broadening,
-                },
-                values,
-            )?;
-            let profile = self.nodes.mean_profile(accumulation);
-            profiles.push((profile, first_broadening, own, start..end));
-            start = end;
-        }
-        let global = |k: usize, row: usize| &profiles[k].0.global[row * points..(row + 1) * points];
-        let samples = |peak: usize| -> (usize, [&[f64]; LOCAL]) {
-            if let Some(&point) = peaks.point.get(peak) {
-                return (point, [&[1.0], &[0.0], &[0.0]]);
-            }
-            let mut profiles = profiles.iter();
-            let found = profiles.find(|(.., run)| run.contains(&peak));
-            let (profile, .., run) = found.expect("every peak has a shape");
-            let local = &profile.local[peak - run.start];
-            (local.start, local.slopes.each_ref().map(Vec::as_slice))
-        };
-
-        let mut background = vec![0.0; points];
-        for i in 0..self.setup.background_terms {
-            let coefficient = value(params, &format!("pattern/background/{i}"))?;
-            for (b, t) in background.iter_mut().zip(self.chebyshev(i)) {
-                *b += coefficient * t;
-            }
-        }
-        let parts = self.background_parts(params)?;
-        for part in &parts {
-            background
-                .iter_mut()
-                .zip(&part.value)
-                .for_each(|(b, v)| *b += v);
-        }
-        let mut y = background.clone();
-        for (profile, ..) in &profiles {
-            y.iter_mut()
-                .zip(&profile.y)
-                .for_each(|(y, other)| *y += other);
-        }
-        for (&point, intensity) in peaks.point.iter().zip(&peaks.intensity) {
-            y[point] += intensity;
-        }
-
         // Derivatives of |F|² (times multiplicity) by one structural parameter.
         let structural = |peak: usize, p: usize, r: usize, slot: Slot| -> f64 {
             let phase = &self.phases[p];
@@ -4328,14 +4261,6 @@ impl<'a> Model<'a> {
             slopes
                 .filter(|(_, by)| *by != [0.0; LOCAL])
                 .collect::<Vec<_>>()
-        };
-        let widen = |values: &mut [f64], w: usize| {
-            let Some(row) = rows[w] else { return };
-            for (k, (_, first, ..)) in profiles.iter().enumerate() {
-                for (v, width) in values.iter_mut().zip(global(k, first + row)) {
-                    *v += width;
-                }
-            }
         };
         let by_lines = execution().map_ordered(entries.len(), 2, |w| {
             let slot = entries[w];
@@ -4434,6 +4359,88 @@ impl<'a> Model<'a> {
                 }),
             }
         });
+        let any = |i: usize| by_lines.iter().flatten().any(|(_, by)| by[i] != 0.0);
+        let kept = [
+            by_lines.iter().any(|own| !own.is_empty()) || given.iter().any(Option::is_some),
+            any(1),
+            any(2),
+        ];
+        let values = self.values(params)?;
+        let angles: Vec<f64> = peaks.ray.iter().map(|ray| ray.two_theta).collect();
+        let mut profiles = Vec::new();
+        let mut start = 0;
+        for ((shape, values), &end) in self.shapes.iter().zip(&values.shapes).zip(&peaks.ends) {
+            let broadening: Vec<_> = (broadening.iter())
+                .map(|slopes| slopes[start..end].to_vec())
+                .collect();
+            let Profile {
+                accumulation,
+                broadening: first_broadening,
+                own,
+            } = shape.profile(
+                &self.nodes.x,
+                &ShapePeaks {
+                    position: &peaks.position[start..end],
+                    angle: &angles[start..end],
+                    intensity: &peaks.intensity[start..end],
+                    widths: &peaks.widths[start..end],
+                    tails: match peaks.tails.as_slice() {
+                        [] => &[],
+                        tails => &tails[start..end],
+                    },
+                    broadening: &broadening,
+                    kept,
+                },
+                values,
+            )?;
+            let profile = self.nodes.mean_profile(accumulation);
+            profiles.push((profile, first_broadening, own, start..end));
+            start = end;
+        }
+        let global = |k: usize, row: usize| &profiles[k].0.global[row * points..(row + 1) * points];
+        let samples = |peak: usize| -> (usize, [&[f64]; LOCAL]) {
+            if let Some(&point) = peaks.point.get(peak) {
+                return (point, [&[1.0], &[0.0], &[0.0]]);
+            }
+            let mut profiles = profiles.iter();
+            let found = profiles.find(|(.., run)| run.contains(&peak));
+            let (profile, .., run) = found.expect("every peak has a shape");
+            let local = &profile.local[peak - run.start];
+            (local.start, local.slopes.each_ref().map(Vec::as_slice))
+        };
+
+        let mut background = vec![0.0; points];
+        for i in 0..self.setup.background_terms {
+            let coefficient = value(params, &format!("pattern/background/{i}"))?;
+            for (b, t) in background.iter_mut().zip(self.chebyshev(i)) {
+                *b += coefficient * t;
+            }
+        }
+        let parts = self.background_parts(params)?;
+        for part in &parts {
+            background
+                .iter_mut()
+                .zip(&part.value)
+                .for_each(|(b, v)| *b += v);
+        }
+        let mut y = background.clone();
+        for (profile, ..) in &profiles {
+            y.iter_mut()
+                .zip(&profile.y)
+                .for_each(|(y, other)| *y += other);
+        }
+        for (&point, intensity) in peaks.point.iter().zip(&peaks.intensity) {
+            y[point] += intensity;
+        }
+
+        let widen = |values: &mut [f64], w: usize| {
+            let Some(row) = rows[w] else { return };
+            for (k, (_, first, ..)) in profiles.iter().enumerate() {
+                for (v, width) in values.iter_mut().zip(global(k, first + row)) {
+                    *v += width;
+                }
+            }
+        };
         let moments = (0..entries.len()).filter_map(|w| match entries[w] {
             Slot::Moment(p, _) => Some((w, p)),
             _ => None,

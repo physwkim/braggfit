@@ -494,7 +494,7 @@ impl Shape for Plain {
     fn profile(&self, x: &[f64], peaks: &Peaks, _: &[f64]) -> Result<Profile, EngineError> {
         GridView::new(x).map_err(upstream)?;
         let rows = peaks.broadening.len();
-        let accumulation = accumulate::<3>(x.len(), peaks.intensity, rows, |peak| {
+        let accumulation = accumulate::<3>(x.len(), peaks, rows, |peak, samples| {
             let (position, widths) = (peaks.position[peak], &peaks.widths[peak]);
             let [fwhm, eta] =
                 thompson_cox_hastings(widths.variance.value + self.floor, widths.lorentzian.value)?;
@@ -505,15 +505,16 @@ impl Shape for Plain {
                     [fwhm, eta].map(|q| q[1] * by_variance + q[2] * by_lorentzian);
                 (row, [0.0, by_fwhm, by_eta])
             });
-            let slope = |i: usize| points.iter().map(|point| point[i]).collect();
-            Ok(Drawn {
+            let points: Vec<_> = points.iter().map(|p| [p[0], p[1], p[5], p[6]]).collect();
+            let drawn = Drawn {
                 start: 0,
-                value: slope(0),
-                slopes: [slope(1), slope(5), slope(6)],
                 by_position: [1.0, 0.0, 0.0],
                 by_angle: [0.0; 3],
                 chains: chains.collect(),
-            })
+            };
+            samples.begin(&drawn);
+            samples.extend(&points);
+            Ok(drawn)
         })?;
         Ok(Profile {
             accumulation,

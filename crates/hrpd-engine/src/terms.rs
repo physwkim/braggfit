@@ -15,7 +15,7 @@ use crate::list::ListKind;
 use crate::model::{Line, Phase, Setup};
 use crate::paired::Paired;
 use crate::shapes::{
-    Accumulation, Analytic, Drawn, PeakShape, Symmetric, accumulate, asymmetry_factor,
+    Accumulation, Analytic, Drawn, LOCAL, PeakShape, Symmetric, accumulate, asymmetry_factor,
 };
 use crate::tails::scaled_erfc;
 use crate::tof::Bank;
@@ -1987,6 +1987,8 @@ pub(crate) struct Peaks<'a> {
     /// For each parameter that changes a width or a tail, the slopes of every peak's variance,
     /// Lorentzian width, rise, fall and share.
     pub broadening: &'a [Vec<Broadening>],
+    /// Which slopes of each peak will be read; the others may be left empty.
+    pub kept: [bool; LOCAL],
 }
 
 /// Points of a peak that are calculated at a time, so that they stay in the fastest cache.
@@ -2177,7 +2179,7 @@ impl PseudoVoigt {
         let arcs = 2 * usize::from(self.axial.is_some());
         let own = peaks.broadening.len();
         let rows = own + values.len();
-        let accumulation = accumulate::<N>(x.len(), peaks.intensity, rows, |peak| {
+        let accumulation = accumulate::<N>(x.len(), peaks, rows, |peak, samples| {
             let (position, angle) = (peaks.position[peak], peaks.angle[peak]);
             let widths = &peaks.widths[peak];
             let end = (self.end(angle, values))
@@ -2211,14 +2213,13 @@ impl PseudoVoigt {
             let heights_by = (0..arcs).map(|i| (own + i, unit(2 + i)));
             let form = q.by_own.iter().enumerate();
             let form = form.map(|(i, by)| (own + arcs + i, chain(*by)));
-            let mut drawn = Drawn {
+            let drawn = Drawn {
                 start: 0,
-                value: Vec::with_capacity(x.len()),
-                slopes: std::array::from_fn(|_| Vec::with_capacity(x.len())),
                 by_position: unit(0),
                 by_angle,
                 chains: broadening.chain(heights_by).chain(form).collect(),
             };
+            samples.begin(&drawn);
             let axial = Axial::new(position, [angle, end], heights, fwhm, eta);
             for x in x.chunks(BLOCK) {
                 let points = x.iter().zip(axial.at(x)).map(|(x, point)| {
@@ -2236,10 +2237,7 @@ impl PseudoVoigt {
                     all
                 });
                 let points: Vec<[f64; 9]> = points.collect();
-                drawn.value.extend(points.iter().map(|point| point[0]));
-                for (i, slopes) in drawn.slopes.iter_mut().enumerate() {
-                    slopes.extend(points.iter().map(|point| point[i + 1]));
-                }
+                samples.extend(&points);
             }
             Ok(drawn)
         })?;

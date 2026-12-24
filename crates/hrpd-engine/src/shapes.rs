@@ -15,6 +15,8 @@ use crate::{EngineError, upstream};
 const GAUSSIAN_SUPPORT: f64 = 6.0;
 /// Peaks summed by one task: fixed, so that the rounding does not depend on the threads.
 const CHUNK: usize = 16;
+/// Parts of the sum that are in memory together.
+const AT_ONCE: usize = 64;
 /// A Pearson VII function with a larger exponent is a Gaussian in all but name.
 const LARGEST_EXPONENT: f64 = 100.0;
 
@@ -1212,11 +1214,9 @@ pub(crate) struct Accumulation {
     pub local: Vec<Local>,
 }
 
-/// One peak of unit area at the points from `start` on, with its slopes by N numbers.
+/// One peak of unit area at the points from `start` on, whose [`Samples`] have slopes by N numbers.
 pub(crate) struct Drawn<const N: usize> {
     pub start: usize,
-    pub value: Vec<f64>,
-    pub slopes: [Vec<f64>; N],
     /// Slopes of the N numbers by the position, by the Bragg angle, and by the global parameters they
     /// depend on.
     pub by_position: [f64; N],
@@ -1224,61 +1224,128 @@ pub(crate) struct Drawn<const N: usize> {
     pub chains: Vec<(usize, [f64; N])>,
 }
 
+/// The values of a peak and its slopes by N numbers, those only that something depends on.
+pub(crate) struct Samples<const N: usize> {
+    kept: [bool; LOCAL],
+    used: [bool; N],
+    value: Vec<f64>,
+    slopes: [Vec<f64>; N],
+}
+
+impl<const N: usize> Samples<N> {
+    fn new(kept: [bool; LOCAL]) -> Self {
+        Self {
+            kept,
+            used: [false; N],
+            value: Vec::new(),
+            slopes: std::array::from_fn(|_| Vec::new()),
+        }
+    }
+
+    pub fn begin(&mut self, drawn: &Drawn<N>) {
+        let [_, position, angle] = self.kept;
+        self.used = std::array::from_fn(|i| {
+            position && drawn.by_position[i] != 0.0
+                || angle && drawn.by_angle[i] != 0.0
+                || drawn.chains.iter().any(|(_, chain)| chain[i] != 0.0)
+        });
+        self.value.clear();
+        self.slopes.iter_mut().for_each(Vec::clear);
+    }
+
+    /// The next points: the value, then the slopes.
+    pub fn extend<const M: usize>(&mut self, points: &[[f64; M]]) {
+        const { assert!(M > N) };
+        self.value.extend(points.iter().map(|point| point[0]));
+        let slopes = self.slopes.iter_mut().enumerate().zip(self.used);
+        for ((i, slopes), _) in slopes.filter(|(_, used)| *used) {
+            slopes.extend(points.iter().map(|point| point[i + 1]));
+        }
+    }
+
+    /// `intensity` times the slope by what moves the N numbers so, term after term.
+    fn add(&self, target: &mut [f64], intensity: f64, chain: &[f64; N]) {
+        let terms = chain.iter().zip(&self.slopes).filter(|(c, _)| **c != 0.0);
+        let mut terms = terms.map(|(c, slopes)| (intensity * c, slopes));
+        while let Some((a, first)) = terms.next() {
+            let Some((b, second)) = terms.next() else {
+                (target.iter_mut().zip(first)).for_each(|(t, slope)| *t += a * slope);
+                break;
+            };
+            for ((t, first), second) in target.iter_mut().zip(first).zip(second) {
+                *t = *t + a * first + b * second;
+            }
+        }
+    }
+}
+
 /// The sum of the peaks, with `rows` global derivatives.
 pub(crate) fn accumulate<const N: usize>(
     points: usize,
-    intensity: &[f64],
+    peaks: &Peaks,
     rows: usize,
-    draw: impl Fn(usize) -> Result<Drawn<N>, EngineError> + Sync,
+    draw: impl Fn(usize, &mut Samples<N>) -> Result<Drawn<N>, EngineError> + Sync,
 ) -> Result<Accumulation, EngineError> {
-    let count = intensity.len();
-    let parts = execution().map_ordered(count.div_ceil(CHUNK), 1, |chunk| {
+    let count = peaks.intensity.len();
+    let chunks = count.div_ceil(CHUNK);
+    let one = |chunk: usize| {
         let mut part = Accumulation {
             y: vec![0.0; points],
             global: vec![0.0; rows * points],
             local: Vec::new(),
         };
+        let mut samples = Samples::new(peaks.kept);
         for peak in chunk * CHUNK..((chunk + 1) * CHUNK).min(count) {
-            let intensity = intensity[peak];
-            let drawn = draw(peak)?;
-            let support = drawn.start..drawn.start + drawn.value.len();
-            let add = |target: &mut [f64], chain: &[f64; N]| {
-                for (c, slopes) in chain.iter().zip(&drawn.slopes).filter(|(c, _)| **c != 0.0) {
-                    let c = intensity * c;
-                    (target.iter_mut().zip(slopes)).for_each(|(t, slope)| *t += c * slope);
-                }
-            };
-            for (y, value) in part.y[support.clone()].iter_mut().zip(&drawn.value) {
+            let intensity = peaks.intensity[peak];
+            let drawn = draw(peak, &mut samples)?;
+            let support = drawn.start..drawn.start + samples.value.len();
+            for (y, value) in part.y[support.clone()].iter_mut().zip(&samples.value) {
                 *y += intensity * value;
             }
-            let [by_position, by_angle] = [drawn.by_position, drawn.by_angle].map(|chain| {
-                let mut slope = vec![0.0; support.len()];
-                add(&mut slope, &chain);
-                slope
-            });
             for (row, chain) in &drawn.chains {
-                add(&mut part.global[row * points..][support.clone()], chain);
+                let target = &mut part.global[row * points..][support.clone()];
+                samples.add(target, intensity, chain);
             }
+            let [value, position, angle] = peaks.kept;
+            let slope = |kept: bool, chain: &[f64; N]| {
+                let mut slope = vec![0.0; if kept { support.len() } else { 0 }];
+                samples.add(&mut slope, intensity, chain);
+                slope
+            };
             part.local.push(Local {
                 start: support.start,
-                slopes: [drawn.value, by_position, by_angle],
+                slopes: [
+                    if value {
+                        samples.value.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    slope(position, &drawn.by_position),
+                    slope(angle, &drawn.by_angle),
+                ],
             });
         }
         Ok(part)
-    });
+    };
     let mut sum = Accumulation {
         y: vec![0.0; points],
         global: vec![0.0; rows * points],
         local: Vec::with_capacity(count),
     };
-    for part in parts {
-        let part = part?;
-        let add = |sum: &mut [f64], part: Vec<f64>| {
+    for first in (0..chunks).step_by(AT_ONCE) {
+        let parts = AT_ONCE.min(chunks - first);
+        let parts = execution().map_ordered(parts, 1, |chunk| one(first + chunk));
+        let parts = parts.into_iter().collect::<Result<Vec<_>, EngineError>>()?;
+        let add = |sum: &mut [f64], part: &[f64]| {
             sum.iter_mut().zip(part).for_each(|(a, b)| *a += b);
         };
-        add(&mut sum.y, part.y);
-        add(&mut sum.global, part.global);
-        sum.local.extend(part.local);
+        parts.iter().for_each(|part| add(&mut sum.y, &part.y));
+        for (row, sum) in sum.global.chunks_exact_mut(points).enumerate() {
+            let parts = parts.iter();
+            parts.for_each(|part| add(sum, &part.global[row * points..][..points]));
+        }
+        sum.local
+            .extend(parts.into_iter().flat_map(|part| part.local));
     }
     Ok(sum)
 }
@@ -1383,7 +1450,7 @@ impl Shape for Analytic {
 
     fn profile(&self, x: &[f64], peaks: &Peaks, values: &[f64]) -> Result<Profile, EngineError> {
         let rows = peaks.broadening.len() + values.len();
-        let accumulation = accumulate::<6>(x.len(), peaks.intensity, rows, |peak| {
+        let accumulation = accumulate::<6>(x.len(), peaks, rows, |peak, samples| {
             let (position, angle) = (peaks.position[peak], peaks.angle[peak]);
             let widths = &peaks.widths[peak];
             let q = self.quantities(angle, widths, values)?;
@@ -1400,10 +1467,8 @@ impl Shape for Analytic {
             let with = |[a, b, c, d, e]: Five, by_x: f64| [a, b, c, d, e, by_x];
             let shape = self.at(&q.value);
             let support = self.support(x, position, q.value[0]);
-            let mut drawn = Drawn {
+            let drawn = Drawn {
                 start: support.start,
-                value: Vec::with_capacity(support.len()),
-                slopes: std::array::from_fn(|_| Vec::with_capacity(support.len())),
                 by_position: with([0.0; 5], -1.0),
                 by_angle: with(by_angle, 0.0),
                 chains: broadening
@@ -1412,16 +1477,13 @@ impl Shape for Analytic {
                     .enumerate()
                     .collect(),
             };
-            for x in &x[support] {
+            samples.begin(&drawn);
+            let points = x[support].iter().map(|x| {
                 let point = shape(x - position);
-                drawn.value.push(point.value);
-                let slopes = with(point.by, point.by_x);
-                drawn
-                    .slopes
-                    .iter_mut()
-                    .zip(slopes)
-                    .for_each(|(all, s)| all.push(s));
-            }
+                let [a, b, c, d, e] = point.by;
+                [point.value, a, b, c, d, e, point.by_x]
+            });
+            samples.extend(&points.collect::<Vec<_>>());
             Ok(drawn)
         })?;
         Ok(Profile {

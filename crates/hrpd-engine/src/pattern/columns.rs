@@ -12,7 +12,8 @@ const POINTS: usize = 256;
 const LINES: usize = 32;
 
 /// For each parameter the sum over its lines, given in rising order. `samples` are the first point
-/// of a line and its derivatives there by the [`LOCAL`] numbers. Lines are added in their order at
+/// of a line and its derivatives there by the [`LOCAL`] numbers; those by the position or the angle
+/// may be empty where no parameter moves it. Lines are added in their order at
 /// every point, so that a sum does not depend on how the work is shared out.
 pub(super) fn sums<'a>(
     points: usize,
@@ -32,7 +33,7 @@ pub(super) fn sums<'a>(
                 let (start, slopes) = samples(line);
                 let from = start.max(first);
                 let to = (start + slopes[0].len()).min(first + count).max(from);
-                let part = |all: &'a [f64]| match from < to {
+                let part = |all: &'a [f64]| match from < to && !all.is_empty() {
                     true => &all[from - start..to - start],
                     false => &[],
                 };
@@ -91,6 +92,16 @@ fn add(sum: &mut [f64], mut lines: &[Slopes], inside: &[(usize, [&[f64]; LOCAL])
             }
             continue;
         }
+        if by_position == 0.0 || by_angle == 0.0 {
+            let (by, slopes) = match by_angle == 0.0 {
+                true => (by_position, positions),
+                false => (by_angle, angles),
+            };
+            for (sum, (height, slope)) in sum.iter_mut().zip(heights.iter().zip(slopes)) {
+                *sum += by_intensity * height + by * slope;
+            }
+            continue;
+        }
         let slopes = heights.iter().zip(positions).zip(angles);
         for (sum, ((height, position), angle)) in sum.iter_mut().zip(slopes) {
             *sum += by_intensity * height + by_position * position + by_angle * angle;
@@ -123,8 +134,10 @@ mod tests {
             .map(|w| {
                 let own = (0..lines.len()).filter(|line| w != 0 && (line / w) % 4 != 3);
                 own.map(|line| {
-                    let moves = f64::from(u8::from(w % 2 == 1 && line % 5 == 0));
-                    let slopes = [number(line + w), moves * number(w), moves * number(line)];
+                    // By both, by the position alone (3, 5), by the angle alone (4), by neither.
+                    let [position, angle] =
+                        [w % 2 == 1, w % 3 == 1].map(|moves| f64::from(moves && line % 5 == 0));
+                    let slopes = [number(line + w), position * number(w), angle * number(line)];
                     (line, slopes)
                 })
                 .collect()
@@ -144,6 +157,15 @@ mod tests {
                 }
             }
             assert_eq!(found, wanted);
+        }
+        for (w, unread) in [(3, 2), (4, 1)] {
+            let without = |line: usize| {
+                let (start, mut slopes) = samples(line);
+                slopes[unread] = &[];
+                (start, slopes)
+            };
+            let own = &parameters[w..=w];
+            assert_eq!(sums(points, own, without), sums(points, own, samples));
         }
     }
 }

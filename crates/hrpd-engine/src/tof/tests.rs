@@ -220,6 +220,7 @@ fn a_line_ends_below_the_rounding_error() {
             widths: &widths,
             tails: &tails,
             broadening: &[],
+            kept: [true; 3],
         };
         let x: Vec<f64> = (0..10000).map(|i| 15000.0 + f64::from(i)).collect();
         let pulsed = Pulsed { floor: 0.0, shape };

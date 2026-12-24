@@ -164,6 +164,7 @@ fn moved(
         widths: &widths,
         tails: &[],
         broadening: &slopes,
+        kept: [true; LOCAL],
     };
     shape.profile(x, &peaks, values).unwrap()
 }
@@ -670,6 +671,7 @@ fn the_divergence_spreads_any_pseudo_voigt_function() {
             widths: &[broadening],
             tails: &[],
             broadening: &[],
+            kept: [true; LOCAL],
         };
         let values = [&heights[..], own].concat();
         shape.profile(&x, &peaks, &values).unwrap().accumulation.y
