@@ -1436,6 +1436,7 @@ fn the_result_names_a_moment_above_that_of_the_ion() {
     phase.magnetic = Some(made.unwrap());
     setup.phases = vec![phase];
     setup.radiation = hrpd_engine::Radiation::Neutron;
+    let setup = crate::common::filled(setup);
     for size in SIZES {
         let path = folder("moment-warning").join("p.json");
         save(&hrpd_project::Project::new(setup.clone()).unwrap(), &path);
