@@ -22,6 +22,17 @@ pub fn minus(a: Vector, b: Vector) -> Vector {
     std::array::from_fn(|i| a[i] - b[i])
 }
 
+pub fn dot(a: Vector, b: Vector) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+pub fn cross(a: Vector, b: Vector) -> Vector {
+    std::array::from_fn(|i| {
+        let [j, k] = [(i + 1) % 3, (i + 2) % 3];
+        a[j] * b[k] - a[k] * b[j]
+    })
+}
+
 pub fn length(v: Vector) -> f64 {
     (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
@@ -145,8 +156,8 @@ impl Cell {
         }
     }
 
-    pub fn image(&self, label: &str, way: &Way) -> Image {
-        Image::moved(label, &self.operations[way.operation].exact, way.cells)
+    pub fn image(&self, label: &str, operation: usize, cells: [i32; 3]) -> Image {
+        Image::moved(label, &self.operations[operation].exact, cells)
     }
 
     /// Calls `found` for the images of `to` by the `operations` that can be nearest to `from`.

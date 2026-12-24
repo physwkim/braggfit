@@ -7,7 +7,7 @@ use hrpd_engine::{Body, Experiment, IntensityList, Member, Params, Phase, State}
 use hrpd_mcp::search::{positions, positions_of};
 use hrpd_project::search::Candidate;
 use hrpd_project::{Command, Origin, Search, Snapshot, Solved};
-use hrpd_search::{Contact, Options, Overlap};
+use hrpd_search::{Contact, Options, Overlap, Weights};
 
 use crate::cells::{parse_value, parse_whole};
 use crate::model::region;
@@ -27,6 +27,8 @@ pub enum Near {
         least: String,
         sigma: String,
     },
+    /// Of an input file, as it stands there.
+    Given(Contact),
 }
 
 impl Near {
@@ -72,6 +74,34 @@ impl Near {
                 least: least.to_string(),
                 sigma: sigma.to_string(),
             },
+            given => Self::Given(given),
+        }
+    }
+
+    /// What a contact says that is not typed here.
+    pub fn words(contact: &Contact) -> String {
+        match contact {
+            Contact::Angle {
+                atoms,
+                angle,
+                sigma,
+            } => format!("Angle {} {angle} ± {sigma}°", atoms.join("–")),
+            Contact::Torsion {
+                atoms,
+                torsion,
+                sigma,
+            } => format!("Torsion {} {torsion} ± {sigma}°", atoms.join("–")),
+            Contact::Coordination {
+                atom,
+                to,
+                number,
+                sigma,
+            } => format!("{atom} has {number} ± {sigma} of {}", to.join(" ")),
+            Contact::Valences { sigma, .. } => {
+                format!("Bond valence sums are the charges ± {sigma}")
+            }
+            Contact::Nearest { atom, .. } => format!("Neighbours of {atom}"),
+            Contact::Apart { atoms, .. } => format!("Least distance {}", atoms.join("–")),
         }
     }
 
@@ -118,6 +148,7 @@ impl Near {
                 least: above(least, "the length")?,
                 sigma: above(sigma, "the tolerance")?,
             }),
+            Self::Given(contact) => Ok(contact.clone()),
         }
     }
 }
@@ -138,6 +169,9 @@ pub struct Form {
     pub cooling: String,
     pub temperatures: String,
     pub contact_weight: String,
+    /// Of an input file, as they stand there.
+    pub weights: Weights,
+    pub first_temperature: Option<f64>,
     pub same_within: String,
     pub overlap_within: String,
     pub overlap_error: String,
@@ -168,6 +202,8 @@ impl Default for Form {
             cooling: options.cooling.to_string(),
             temperatures: options.temperatures.to_string(),
             contact_weight: options.contact_weight.to_string(),
+            weights: options.weights,
+            first_temperature: options.first_temperature,
             same_within: options.same_within.to_string(),
             overlap_within: overlap.within.to_string(),
             overlap_error: overlap.error.to_string(),
@@ -205,6 +241,8 @@ impl Form {
             cooling: options.cooling.to_string(),
             temperatures: options.temperatures.to_string(),
             contact_weight: options.contact_weight.to_string(),
+            weights: options.weights,
+            first_temperature: options.first_temperature,
             same_within: options.same_within.to_string(),
             overlap_within: overlap.within.to_string(),
             overlap_error: overlap.error.to_string(),
@@ -357,6 +395,8 @@ impl Form {
                 cooling: number("cooling", &self.cooling)?,
                 temperatures: whole("temperatures", &self.temperatures, 1)?,
                 contact_weight: number("weight of distances", &self.contact_weight)?,
+                weights: self.weights,
+                first_temperature: self.first_temperature,
                 same_within: number("one structure within", &self.same_within)?,
             },
         })
@@ -676,6 +716,11 @@ mod tests {
                     least: 3.1,
                     sigma: 0.2,
                 },
+                Contact::Torsion {
+                    atoms: ["O1", "S", "O2", "Pb"].map(String::from),
+                    torsion: -60.0,
+                    sigma: 5.0,
+                },
             ],
             overlap: Overlap {
                 within: 0.6,
@@ -690,6 +735,11 @@ mod tests {
                 cooling: 0.9,
                 temperatures: 60,
                 contact_weight: 0.1,
+                weights: Weights {
+                    torsion: 2.0,
+                    ..Weights::default()
+                },
+                first_temperature: Some(0.3),
                 same_within: 0.4,
             },
         };

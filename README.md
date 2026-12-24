@@ -1018,7 +1018,7 @@ angle inside one is searched only if it has limits.
 [search]
 fixed = ["A/Pb/y"]                            # stay where they are
 limits = { "A/so4/theta" = [0, 90] }
-options = { runs = 10, seed = 1, cycles = 400 }   # also threads, cooling, temperatures, contact_weight, same_within
+options = { runs = 10, seed = 1, cycles = 400 }   # also threads, cooling, temperatures, first_temperature, contact_weight, weights, same_within
 overlap = { within = 0.7, error = 0.03 }      # widths below which reflections count as one; relative error added
 intensities = "list.int"                      # in place of those of the pattern
 # points = "list.spr"                         # the points of a profile as sums over the reflections of that list
@@ -1027,7 +1027,20 @@ intensities = "list.int"                      # in place of those of the pattern
 nearest = { atom = "S", to = ["O1", "O2"], number = 4, distance = 1.47, sigma = 0.05 }
 [[search.contacts]]
 apart = { atoms = ["Pb", "Pb"], least = 3.5, sigma = 0.1 }
+[[search.contacts]]
+angle = { atoms = ["O1", "S", "O2"], angle = 109.5, sigma = 3 }
+[[search.contacts]]
+torsion = { atoms = ["C1", "C2", "C3", "C4"], torsion = 180, sigma = 10 }
+[[search.contacts]]
+coordination = { atom = "Pb", to = ["O1", "O2"], number = 8, sigma = 0.5 }
+[[search.contacts]]
+valences = { charges = { Pb = 2, S = 6, O = -2 }, table = "bvparm.cif", sigma = 0.2 }   # or pairs = ["Pb2+ O2- 2.112 0.37"]
 ```
+
+What counts is the mean of (deviation/σ)². `weights = { valences = 0.5 }` in the options sets the kinds of contacts against
+one another, `contact_weight` all of them against the data. Angles and torsions go by the nearest images; a torsion is positive
+when the last bond is turned clockwise from the first, seen along the middle one. The coordination number is the effective one,
+in which a farther neighbour counts for less (Hoppe, 1979).
 
 With `profile = true` a structure is compared with every point of the pattern in place of the intensities, while the
 background, the peak shapes and the other phases stay as the Le Bail fit left them. That is slower, but nothing is grouped or
@@ -1046,7 +1059,7 @@ such a file needs no `[data]`, but then there is nothing to save, fit or plot. A
 
 Runs that end at the same structure, whatever its origin or hand, are one solution. A solution that several runs find is
 one to believe; if only one run found the best, the exit code is 2. `--save` takes the best over, or `--take N` the N-th,
-as one step of the history, and the phase gets the scale that fits. `nearest` contacts become restraints, in place of those
+as one step of the history, and the phase gets the scale that fits. `nearest` and `angle` contacts become restraints, in place of those
 of a solution taken before; your own stay, unless they are of the same distance. What the Le Bail stages refined of the
 cell, the zero and the displacement comes along. The positions stay fixed until a stage frees them:
 `hrpd rietveld solved.h5 --stages FILE` takes a TOML file with only `[[stage]]`.

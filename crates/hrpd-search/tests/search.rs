@@ -10,8 +10,8 @@ use hrpd_engine::{
 };
 use hrpd_io::Pattern;
 use hrpd_search::{
-    Contact, Observed, Options, Overlap, Problem, Reflection, Report, SearchError, Sum, group,
-    positions, read_intensities, read_points, search,
+    Contact, Observed, Options, Overlap, Problem, Reflection, Report, SearchError, Sum, Weights,
+    group, positions, read_intensities, read_points, search,
 };
 
 type Values = BTreeMap<String, f64>;
@@ -949,4 +949,217 @@ fn a_profile_is_compared_point_by_point() {
         "{} {direct}",
         ran.misfit
     );
+}
+
+/// Four atoms and their places in Å in a cube of 20 Å.
+fn cluster(places: [(&str, [f64; 3]); 4]) -> Phase {
+    let atoms = places.map(|(label, xyz)| (label, xyz.map(|v| 0.3 + v / 20.0), 1.0));
+    let cell = [20.0, 20.0, 20.0, 90.0, 90.0, 90.0];
+    with_lengths(phase(cell, "P 1", &atoms), &SALT_LENGTHS)
+}
+
+/// Of a run that hardly moves anything.
+fn at_rest(phase: &Phase, contacts: &[Contact], options: Options) -> (Problem, Report) {
+    let params = kept_near(positions(phase, &[]).unwrap(), 1.0e-10);
+    let observed = simulated(phase, &atoms(phase), 6.0);
+    let neutron = Radiation::Neutron;
+    let problem = problem_of(phase, &[], &params, neutron, &observed, contacts).unwrap();
+    let options = Options {
+        runs: 1,
+        cycles: 2,
+        temperatures: 2,
+        ..options
+    };
+    let report = run(&problem, &options);
+    (problem, report)
+}
+
+fn names<const N: usize>(labels: [&str; N]) -> [String; N] {
+    labels.map(String::from)
+}
+
+/// The last bond is turned by 60° clockwise, seen from the second atom to the third.
+fn turned() -> Phase {
+    let (sin, cos) = 60_f64.to_radians().sin_cos();
+    cluster([
+        ("Sr1", [1.5, 0.0, 0.0]),
+        ("P1", [0.0; 3]),
+        ("O1", [0.0, 0.0, 1.5]),
+        ("O2", [1.5 * cos, 1.5 * sin, 1.5]),
+    ])
+}
+
+#[test]
+fn angles_and_torsions_are_those_of_the_nearest_images() {
+    let torsion = |torsion| Contact::Torsion {
+        atoms: names(["Sr1", "P1", "O1", "O2"]),
+        torsion,
+        sigma: 10.0,
+    };
+    let angle = |angle| Contact::Angle {
+        atoms: names(["Sr1", "P1", "O1"]),
+        angle,
+        sigma: 5.0,
+    };
+    let cases = [
+        (torsion(60.0), 0.0),
+        (torsion(-60.0), 144.0),
+        (torsion(-290.0), 1.0),
+        (torsion(-130.0), 289.0),
+        (angle(90.0), 0.0),
+        (angle(110.0), 16.0),
+    ];
+    for (contact, expected) in cases {
+        let (_, report) = at_rest(
+            &turned(),
+            std::slice::from_ref(&contact),
+            Options::default(),
+        );
+        let found = report.runs[0].contacts;
+        assert!((found - expected).abs() < 1.0e-3, "{contact:?}: {found}");
+    }
+
+    let (problem, report) = at_rest(&turned(), &[angle(110.0), torsion(0.0)], Options::default());
+    let restraints = problem.restraints(&report.runs[0].values).unwrap();
+    assert_eq!(restraints.len(), 1);
+    assert_eq!((restraints[0].target, restraints[0].sigma), (110.0, 5.0));
+    assert!(restraints[0].quantity.to_string().contains("Sr1 – P1 – O1"));
+}
+
+#[test]
+fn an_angle_takes_two_different_images_of_one_atom() {
+    let atoms = [("P1", [0.5; 3], 1.0), ("O1", [0.5, 0.5, 0.1], 1.0)];
+    let cell = [4.0, 9.0, 3.0, 90.0, 90.0, 90.0];
+    let phase = with_lengths(phase(cell, "P m m m", &atoms), &SALT_LENGTHS);
+    let mut params = positions(&phase, &[]).unwrap();
+    params = kept_near(params, 1.0e-7);
+    let observed = simulated(&phase, &self::atoms(&phase), 1.3);
+    let contact = Contact::Angle {
+        atoms: names(["O1", "P1", "O1"]),
+        angle: 170.0,
+        sigma: 10.0,
+    };
+    let neutron = Radiation::Neutron;
+    let problem = problem_of(&phase, &[], &params, neutron, &observed, &[contact]).unwrap();
+    let options = Options {
+        runs: 1,
+        cycles: 2,
+        ..Options::default()
+    };
+    let found = run(&problem, &options).runs[0].contacts;
+    assert!((found - 1.0).abs() < 1.0e-3, "{found}");
+}
+
+#[test]
+fn a_farther_neighbour_counts_less_in_the_effective_coordination() {
+    let phase = cluster([
+        ("P1", [0.0; 3]),
+        ("O1", [2.0, 0.0, 0.0]),
+        ("O2", [0.0, 2.5, 0.0]),
+        ("Sr1", [0.0, 0.0, 1.0]),
+    ]);
+    let contact = Contact::Coordination {
+        atom: "P1".into(),
+        to: vec!["O1".into(), "O2".into()],
+        number: 1.0,
+        sigma: 0.1,
+    };
+    let (_, report) = at_rest(&phase, &[contact], Options::default());
+    let found = 1.0 + 0.1 * report.runs[0].contacts.sqrt();
+    assert!((found - 1.165_655_1).abs() < 1.0e-5, "{found}");
+}
+
+#[test]
+fn valences_are_the_sums_over_the_bonds_of_each_atom() {
+    let phase = salt();
+    let charges = BTreeMap::from([("Sr", 2), ("P", 5), ("O1", -2), ("O2", -2)]);
+    let charges: BTreeMap<String, i32> = (charges.into_iter())
+        .map(|(name, charge)| (name.into(), charge))
+        .collect();
+    let pairs = names(["Sr2+ O2- 2.1 0.37", "P5+ O2- 1.6 0.4"]);
+    let contact = |pairs: &[String]| Contact::Valences {
+        charges: charges.clone(),
+        pairs: pairs.to_vec(),
+        table: None,
+        sigma: 0.2,
+    };
+    let (_, report) = at_rest(&phase, &[contact(&pairs)], Options::default());
+
+    let places = atoms(&phase);
+    let bond = |cation: &str, anion: &str| -> f64 {
+        let (r0, b) = if cation == "P1" {
+            (1.6, 0.4)
+        } else {
+            (2.1, 0.37)
+        };
+        let near = distances(&phase, places[cation], places[anion]).into_iter();
+        near.filter(|d| *d <= 4.5)
+            .map(|d: f64| ((r0 - d) / b).exp())
+            .sum()
+    };
+    let off = [
+        bond("Sr1", "O1") + bond("Sr1", "O2") - 2.0,
+        bond("P1", "O1") + bond("P1", "O2") - 5.0,
+        bond("Sr1", "O1") + bond("P1", "O1") - 2.0,
+        bond("Sr1", "O2") + bond("P1", "O2") - 2.0,
+    ];
+    let expected = off.iter().map(|off| (off / 0.2).powi(2)).sum::<f64>() / 4.0;
+    let found = report.runs[0].contacts;
+    assert!(
+        (found - expected).abs() < 1.0e-3 * expected,
+        "{found} {expected}"
+    );
+
+    let params = positions(&phase, &[]).unwrap();
+    let observed = simulated(&phase, &atoms(&phase), 3.0);
+    let lacking = [contact(&pairs[..1])];
+    let neutron = Radiation::Neutron;
+    let error = problem_of(&phase, &[], &params, neutron, &observed, &lacking).err();
+    assert!(error.unwrap().to_string().contains("P5+ O2-"));
+}
+
+#[test]
+fn kinds_of_contacts_count_by_their_weights_from_a_given_temperature() {
+    let contacts = [
+        Contact::Torsion {
+            atoms: names(["Sr1", "P1", "O1", "O2"]),
+            torsion: 70.0,
+            sigma: 10.0,
+        },
+        Contact::Angle {
+            atoms: names(["Sr1", "P1", "O1"]),
+            angle: 100.0,
+            sigma: 5.0,
+        },
+    ];
+    let options = Options {
+        weights: Weights {
+            torsion: 3.0,
+            angle: 0.5,
+            ..Weights::default()
+        },
+        first_temperature: Some(0.2),
+        ..Options::default()
+    };
+    let (problem, report) = at_rest(&turned(), &contacts, options);
+    let own = &report.runs[0];
+    assert!((own.contacts - 2.5).abs() < 1.0e-3, "{}", own.contacts);
+    assert!((own.cost - own.misfit - 0.05 * 2.5).abs() < 1.0e-4);
+
+    let below = [
+        Options {
+            first_temperature: Some(0.0),
+            ..Options::default()
+        },
+        Options {
+            weights: Weights {
+                apart: -1.0,
+                ..Weights::default()
+            },
+            ..Options::default()
+        },
+    ];
+    for options in below {
+        assert!(search(&problem, &options, &Control::default(), &|_| {}).is_err());
+    }
 }
