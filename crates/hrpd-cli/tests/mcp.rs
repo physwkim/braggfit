@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+#[path = "mcp/distances.rs"]
+mod distances;
 #[path = "mcp/stacks.rs"]
 mod stacks;
 
@@ -337,9 +339,7 @@ fn faults_of_random_stacks_are_found_from_a_wrong_start() {
     let data: String = (stacks::made(8000, &mut random).into_iter())
         .map(|[x, y]| {
             let mean = 5.0 * y + 30.0;
-            let normal = (-2.0 * (1.0 - random.next()).ln()).sqrt()
-                * (std::f64::consts::TAU * random.next()).cos();
-            let count = (mean + mean.sqrt() * normal).round().max(1.0);
+            let count = (mean + mean.sqrt() * random.normal()).round().max(1.0);
             format!("{x:.2} {count} {}\n", count.sqrt())
         })
         .collect();
@@ -393,6 +393,100 @@ fn faults_of_random_stacks_are_found_from_a_wrong_start() {
     let set = json!({ "base_revision": base, "faults": given["faults"] });
     let base = client.call("set_model", set)["revision"].clone();
     let free = names.map(|name| json!({ "name": name, "refine": true }));
+    let set = json!({ "base_revision": base, "changes": free });
+    let base = client.call("set_parameters", set)["revision"].clone();
+    let started = client.call("refine", json!({ "base_revision": base }));
+    let status = client.end(&started["job"]);
+    assert_eq!(status["state"], "converged", "{status}");
+    let by_mcp = fitted(&mut client);
+    client.close();
+
+    assert_eq!(by_cli, by_mcp);
+    for ((name, true_value, within), found) in truth.into_iter().zip(by_cli) {
+        assert!((found - true_value).abs() < within, "{name}: {found}");
+    }
+}
+
+const RUTILE: &str = "data_rutile\n_cell_length_a 4.62\n_cell_length_b 4.62\n_cell_length_c 2.945\n\
+    _cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n\
+    _symmetry_space_group_name_H-M 'P 42/m n m'\nloop_\n_atom_site_label\n\
+    _atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n\
+    _atom_site_U_iso_or_equiv\nTi Ti 0 0 0 0.004\nO O 0.312 0.312 0 0.004\n";
+
+/// Rutile with noise on the G(r) that is counted pair by pair, fitted from a wrong start by the
+/// command line and by MCP.
+#[test]
+fn a_counted_g_of_r_gives_its_crystal_back_from_a_wrong_start() {
+    use distances::{CELL, DELTA2, O, QDAMP, QMAX, TI, X};
+    let folder = place("distances");
+    // Half a wave of Qmax apart, so that the noise of a point is its own.
+    let step = std::f64::consts::PI / QMAX;
+    let r: Vec<f64> = (11..=170).map(|n| step * f64::from(n)).collect();
+    let mut random = stacks::Random(5);
+    let sigma = 0.1;
+    let data: String = (r.iter().zip(distances::made(&r)))
+        .map(|(r, g)| format!("{r:.6} {:.5} {sigma}\n", g + sigma * random.normal()))
+        .collect();
+    std::fs::write(folder.join("rutile.gr"), data).unwrap();
+    std::fs::write(folder.join("rutile.cif"), RUTILE).unwrap();
+    let pairs = format!("[data.pair_distribution]\nqmax = {QMAX}\n");
+    let model = "[instrument]\nradiation = \"neutron\"\n\
+                 [[phase]]\nname = \"r\"\ncif = \"rutile.cif\"\nanisotropic = [\"*\"]\n";
+    let truth = [
+        ("r/scale", 1.0, 0.007),
+        ("r/a", CELL[0], 0.0002),
+        ("r/c", CELL[1], 0.0004),
+        ("r/O/x", X, 0.0002),
+        ("r/Ti/u11", TI[0], 0.0004),
+        ("r/Ti/u33", TI[1], 0.0005),
+        ("r/Ti/u12", TI[2], 0.0006),
+        ("r/O/u11", O[0], 0.00015),
+        ("r/O/u33", O[1], 0.00015),
+        ("r/O/u12", O[2], 0.0003),
+        ("r/delta2", DELTA2, 0.1),
+        ("pattern/qdamp", QDAMP, 0.0006),
+    ];
+    let names = truth.map(|(name, ..)| name);
+    let rest = "[parameters]\n\"r/scale\" = 0.7\n\"pattern/qdamp\" = 0.03\n";
+    std::fs::write(
+        folder.join("cli.toml"),
+        format!("[data]\nfile = \"rutile.gr\"\n{pairs}{model}[[stage]]\nfree = {names:?}\n{rest}"),
+    )
+    .unwrap();
+    run(&["rietveld", "cli.toml", "--save", "cli.json"], &folder);
+    let fitted = |client: &mut Client| {
+        names.map(|name| {
+            let listed = client.call("list_parameters", json!({ "name": name }));
+            listed["parameters"][0]["value"].as_f64().unwrap()
+        })
+    };
+    let mut client = Client::new(&folder, &["cli.json"]);
+    let by_cli = fitted(&mut client);
+    client.close();
+
+    // From a diffraction pattern, whose place G(r) takes.
+    let flat: String = (0..200).map(|i| format!("{} 1 1\n", 10 + i)).collect();
+    std::fs::write(folder.join("flat.xye"), flat).unwrap();
+    let neutrons = "[instrument]\nwavelength = 1.5\n";
+    std::fs::write(
+        folder.join("mcp.toml"),
+        format!(
+            "[data]\nfile = \"flat.xye\"\nsampling = \"point\"\n{}",
+            model.replace("[instrument]\n", neutrons)
+        ),
+    )
+    .unwrap();
+    let mut client = Client::new(&folder, &["mcp.toml"]);
+    let base = client.call("list_snapshots", json!({}))["current"].clone();
+    let load = json!({
+        "base_revision": base, "path": "rutile.gr", "pair_distribution": { "qmax": QMAX },
+    });
+    let base = client.call("load_data", load)["revision"].clone();
+    let free = names.map(|name| match name {
+        "r/scale" => json!({ "name": name, "value": 0.7, "refine": true }),
+        "pattern/qdamp" => json!({ "name": name, "value": 0.03, "refine": true }),
+        _ => json!({ "name": name, "refine": true }),
+    });
     let set = json!({ "base_revision": base, "changes": free });
     let base = client.call("set_parameters", set)["revision"].clone();
     let started = client.call("refine", json!({ "base_revision": base }));

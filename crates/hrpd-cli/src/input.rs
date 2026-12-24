@@ -530,6 +530,7 @@ impl Data {
     fn sampling(&self) -> Result<Sampling, Error> {
         match (&self.sampling, &self.intensities) {
             (None, Some(_)) => Ok(Sampling::Point),
+            (None, None) if self.pair_distribution.is_some() => Ok(Sampling::Point),
             (Some(_), Some(_)) => Err("a list of intensities has no sampling".into()),
             (None, None) => Err("data needs its sampling, \"point\" or { bin_width = … }".into()),
             // Bins that grow with the time belong to the bank.
@@ -3022,6 +3023,7 @@ mod tests {
         let project = |instrument: &str, pairs: &str| -> Result<Project, Error> {
             let own = format!("[data.pair_distribution]\n{pairs}\n{instrument}[instrument]");
             let text = text.replacen("[instrument]", &own, 1);
+            let text = text.replacen("sampling = \"point\"\n", "", 1);
             let text = text.replace("wavelength = 1.2\npolarization = 0.5", "");
             toml::from_str::<Input>(&text)?.project(&directory)
         };
