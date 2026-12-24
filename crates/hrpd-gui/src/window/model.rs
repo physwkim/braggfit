@@ -197,11 +197,12 @@ fn energies(
     chosen
 }
 
-const FORMATS: [(IntensityFormat, &str); 5] = [
+const FORMATS: [(IntensityFormat, &str); 6] = [
     (IntensityFormat::Hklf4, "SHELX HKLF 4: F²"),
     (IntensityFormat::Hklf3, "SHELX HKLF 3: F"),
     (IntensityFormat::Hklf5, "SHELX HKLF 5: F², twins"),
     (IntensityFormat::Fullprof, "FullProf reflection file"),
+    (IntensityFormat::White, "FullProf, white beam: a λ for each"),
     (IntensityFormat::Columns, "columns h k l F² σ"),
 ];
 
@@ -225,6 +226,7 @@ struct ListForm {
     twins: String,
     flipping: String,
     half_wavelength: bool,
+    transmission: bool,
 }
 
 impl ListForm {
@@ -271,6 +273,7 @@ impl ListForm {
                 flipping,
                 min_over_sigma: number(&self.weakest, "weakest I/σ")?,
                 partial: number(&self.partial, "partial F")?,
+                transmission: self.transmission,
                 ..ListFile::new(FORMATS[self.format].0)
             }),
             wavelength: number(&self.wavelength, "wavelength")?,
@@ -346,6 +349,11 @@ impl ListForm {
         ui.horizontal(|ui| {
             super::desk::caption(ui, desk.colors, "");
             ui.checkbox(&mut self.half_wavelength, "λ/2 in the beam");
+        });
+        ui.horizontal(|ui| {
+            super::desk::caption(ui, desk.colors, "");
+            let words = "calculated × absorption column (white beam)";
+            ui.checkbox(&mut self.transmission, words);
         });
         ui.horizontal(|ui| {
             super::desk::caption(ui, desk.colors, "");

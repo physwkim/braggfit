@@ -13,7 +13,7 @@ mod volume;
 
 pub use azint::{Azint, Loaded, Quantity, frames, is_hdf5, quantities};
 pub use instprm::{InstprmBank, read_instprm};
-pub use intensities::{Indexed, Intensities, IntensityFormat, Observation};
+pub use intensities::{Beam, Indexed, Intensities, IntensityFormat, Observation};
 pub use irf::{Bank, Form, Irf, Law, Resolution, TimeOfFlight};
 pub use uxd::{Uxd, UxdError};
 pub use volume::{Grid, volume};

@@ -256,3 +256,31 @@ fn a_list_stays_with_its_data() {
         columns().lines().count() - 3
     );
 }
+
+#[test]
+fn a_white_beam_is_saved_and_opened() {
+    let mut neutrons = own(&project(50));
+    neutrons.radiation = Radiation::Neutron;
+    let project = Project::new(neutrons).unwrap();
+    let list = ListFile {
+        transmission: true,
+        ..ListFile::new(IntensityFormat::White)
+    };
+    project
+        .execute(Command::LoadIntensityList {
+            pattern: "pattern".into(),
+            path: "tests/data/white.int".into(),
+            list,
+            wavelength: None,
+        })
+        .unwrap();
+    let given = IntensityList::of(&own(&project)).unwrap();
+    let beam = given.observations[1][0].beam.unwrap();
+    assert_eq!((beam.wavelength, beam.transmission), (0.9, 0.85));
+    let path = std::env::temp_dir().join(format!("hrpd-white-{}.json", std::process::id()));
+    let saved = Command::Save { path: path.clone() };
+    project.execute(saved).unwrap();
+    let opened = Project::open(&path);
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(IntensityList::of(&own(&opened.unwrap())), Some(given));
+}

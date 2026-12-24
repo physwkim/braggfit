@@ -522,7 +522,7 @@ file = "crystal.hkl"
 weighting = { shelx = { a = 0.05, b = 0.2 } }   # w = 1 / (σ² + (aP)² + bP), P = (max(I, 0) + 2 I_calc) / 3
 excluded = [[17, 17]]                # like min and max, places in the list, from 1
 [data.intensities]
-format = "hklf4"                     # "hklf3", "hklf5", "fullprof", or "columns": h k l I σ
+format = "hklf4"                     # "hklf3", "hklf5", "fullprof", "white", or "columns": h k l I σ
 twins = [[[0, 1, 0], [1, 0, 0], [0, 0, -1]]]    # turns h k l into those of domain 2, 3, …
 # kind = "powder"                    # with the multiplicity and Lorentz factor of a powder; "crystal" without it
 # phase = "PbSO4"                    # needed with several phases
@@ -530,6 +530,7 @@ twins = [[[0, 1, 0], [1, 0, 0], [0, 0, -1]]]    # turns h k l into those of doma
 # flipping = { field = [0, 0, 1], polarization = 0.95, flipper = 0.98 }   # the values are flipping ratios
 # min_over_sigma = 3                 # leaves out what is below 3 σ
 # partial = 1                        # adds the partial structure factors of a FullProf file, times this
+# transmission = true                # multiplies the calculated values by the absorption column of a "white" file
 ```
 
 The first fit has the σ of the data, and the weights follow the calculated intensities from then on, also when that first
@@ -544,6 +545,9 @@ R(F) of each list. The wavelength is that of the file unless `[instrument]` has 
 X-ray intensities of a crystal are taken as corrected for polarization. A twin adds `<phase>/twin2`, `…3`, the shares of
 the domains, the first being the rest; `hklf5` brings the domains itself, and FullProf's list of several phases
 (`dim 3` on its second line) with `format = "fullprof"` the phases, in the order of the project, and their domains.
+`white` is FullProf's file of a crystal in a white beam (Laue or time of flight): each reflection has its own wavelength,
+which its extinction follows, and the number of its scale becomes the domain. Its equivalents are not averaged, and it is
+refused for electrons and for X-rays with f′ and f″ from the table.
 Equivalent reflections stay apart in the refinement; `hrpd reflections` writes their means.
 `extinction` can then also be `model = "anisotropic"`, with `<phase>/extinction11` to `extinction23`. Beside patterns, a
 phase's extinction acts on the lists only, its widths, strain, size and line shifts on the patterns only, and its texture

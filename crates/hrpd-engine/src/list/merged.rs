@@ -120,6 +120,10 @@ impl IntensityList {
             (self.kind == ListKind::Powder, "sums of powder lines"),
             (self.flipping.is_some(), "flipping ratios"),
             (
+                (self.observations.iter().flatten()).any(|own| own.beam.is_some()),
+                "reflections with a wavelength each, whose extinction differs,",
+            ),
+            (
                 self.observations.iter().any(|own| own.len() != 1),
                 "sums of several reflections",
             ),

@@ -510,6 +510,16 @@ fn everything() -> Project {
         },
         Command::LoadIntensityList {
             pattern: "two".into(),
+            path: "tests/data/white.int".into(),
+            list: ListFile {
+                phase: Some("g".into()),
+                transmission: true,
+                ..ListFile::new(IntensityFormat::White)
+            },
+            wavelength: None,
+        },
+        Command::LoadIntensityList {
+            pattern: "two".into(),
             path: "tests/data/ratios.txt".into(),
             list: ListFile {
                 phase: Some("g".into()),
@@ -549,6 +559,7 @@ fn everything() -> Project {
                 flipping: None,
                 min_over_sigma: Some(-1.0e3),
                 partial: None,
+                transmission: false,
             },
             wavelength: Some(0.71),
         },
@@ -1099,6 +1110,7 @@ versions! {
     version_42 42
     version_43 43
     version_44 44
+    version_45 45
 }
 
 #[test]

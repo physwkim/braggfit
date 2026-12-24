@@ -14,8 +14,9 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use hrpd_engine::{
     Amount, BackgroundSpec, Body, Coordination, Experiment, FormFactor, IntensityFormat,
-    Interpolation, Line, ListFile, Listed, Listing, MapKind, Member, Parameter, PeakShape, Phase,
-    Quantity, Radiation, Restraint, Sampling, Setup, State, Synthesis, Term, TermSpec, Weighting,
+    IntensityList, Interpolation, Line, ListFile, Listed, Listing, MapKind, Member, Parameter,
+    PeakShape, Phase, Quantity, Radiation, Restraint, Sampling, Setup, State, Synthesis, Term,
+    TermSpec, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_mcp::drawing::{Look, drawing};
@@ -5686,6 +5687,40 @@ fn the_peaks_of_a_pattern_are_found_changed_and_written() {
         list.to_string()
             .contains(&format!("\"peaks\":{}", peaks.len()))
     );
+}
+
+#[test]
+fn a_crystal_in_a_white_beam_is_loaded() {
+    let shared = project(60, 20);
+    let place = Place::new("white", Some(shared.clone()));
+    let client = place.client();
+    let row = "   1   1   1    20.00     1.00  1   1.2000  40.0000   0.9000   0.1500";
+    let text = format!("t\n(3i4,2f9.2,i3,4f9.4)\n0\n{row}\n{row}\n");
+    std::fs::write(place.root.join("project/white.int"), text).unwrap();
+    let call = |tool: &str, change: Value| {
+        let mut asked = json!({ "base_revision": shared.snapshot().revision });
+        let fields = asked.as_object_mut().unwrap();
+        fields.extend(change.as_object().unwrap().clone());
+        client.call(tool, asked)
+    };
+    call("set_model", json!({ "radiation": "neutron" })).unwrap();
+    let list = json!({ "format": "white", "transmission": true });
+    call(
+        "load_data",
+        json!({ "path": "white.int", "intensity_list": list }),
+    )
+    .unwrap();
+    let setup = shared.snapshot().experiment.patterns[0].setup.clone();
+    let beam = IntensityList::of(&setup).unwrap().observations[0][0].beam;
+    let beam = beam.unwrap();
+    assert_eq!((beam.wavelength, beam.transmission), (1.2, 0.9));
+    let told = client.call("reflections", json!({})).unwrap_err();
+    assert!(told.contains("a wavelength each"), "{told}");
+    client
+        .call("export", json!({ "kind": "cif", "path": "g.cif" }))
+        .unwrap();
+    let cif = std::fs::read_to_string(place.root.join("project/g.cif")).unwrap();
+    assert!(cif.contains("\n_diffrn_radiation_wavelength .\n"), "{cif}");
 }
 
 #[test]

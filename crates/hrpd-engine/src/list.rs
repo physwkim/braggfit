@@ -51,6 +51,25 @@ pub struct Component {
     /// origin and the sign of the phase that F = Σ f exp(2πi h·x) has. Of a crystal only.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub partial: [f64; 2],
+    /// Of a crystal in a white beam, where every reflection has another wavelength. Without it the
+    /// reflection has that of [`Setup::lines`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beam: Option<OwnBeam>,
+}
+
+/// How one reflection was measured, for a list with many wavelengths.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnBeam {
+    /// Å
+    pub wavelength: f64,
+    /// Multiplies the calculated intensity: 1 where the measured one is corrected for absorption.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub transmission: f64,
+}
+
+fn is_one(value: &f64) -> bool {
+    *value == 1.0
 }
 
 fn is_zero<T: Default + PartialEq>(value: &T) -> bool {
@@ -195,7 +214,23 @@ impl IntensityList {
         let background = setup.background_terms > 0
             || !setup.background_parts.is_empty()
             || setup.background_filter.is_some();
+        let is_white = (self.observations.iter().flatten()).any(|own| own.beam.is_some());
         let refused = [
+            (
+                is_white && (powder || self.half_wavelength),
+                "a wavelength for each reflection when it is of a powder or has a share of λ/2",
+            ),
+            (
+                is_white && setup.radiation == Radiation::Electron,
+                "a wavelength for each reflection when it is of electrons, whose mass it changes",
+            ),
+            (
+                is_white
+                    && setup.radiation.is_x_ray()
+                    && phases.iter().any(|phase| phase.anomalous.table),
+                "a wavelength for each reflection of X-rays with f′ and f″ from the table, which \
+                 are those of one wavelength",
+            ),
             (lists.count() > 1, "a second list"),
             (setup.lines.len() != 1, "several emission lines"),
             (background, "a background"),
@@ -297,6 +332,14 @@ impl Integrated {
                 }
                 if component.multiplicity == Some(0) {
                     return Err(unsupported(format!("intensity {n} has multiplicity 0")));
+                }
+                if let Some(own) = component.beam {
+                    let positive = |value: f64| value > 0.0 && value.is_finite();
+                    if !(positive(own.wavelength) && positive(own.transmission)) {
+                        return Err(unsupported(format!(
+                            "intensity {n} needs a wavelength and a transmission above 0"
+                        )));
+                    }
                 }
                 if component.partial != [0.0; 2] {
                     let own = &phases[component.phase];

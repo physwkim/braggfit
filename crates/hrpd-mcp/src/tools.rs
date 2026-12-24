@@ -279,6 +279,10 @@ struct ListName {
     /// 10 for the 10⁻¹² cm of neutron lengths.
     #[serde(skip_serializing_if = "Option::is_none")]
     partial: Option<f64>,
+    /// Multiplies what is calculated by the absorption column of a `white` file, for values that
+    /// are not corrected by it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    transmission: bool,
     /// In Å. Without it that of the file, else of the pattern before.
     #[serde(skip_serializing)]
     wavelength: Option<f64>,
@@ -296,6 +300,9 @@ enum FormatName {
     Hklf4,
     /// The same with F² and the number of the twin domain.
     Hklf5,
+    /// FullProf's file of a crystal in a white beam (Laue or time of flight): h, k, l, F², σ, the
+    /// number of the scale, which becomes the domain, wavelength, 2θ, absorption and mean path.
+    White,
     /// h, k, l, F², σ and, if there are several, the domain from 1, or phase and domain,
     /// separated by blanks or commas.
     Columns,
