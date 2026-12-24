@@ -23,7 +23,8 @@ enum Command {
         paths: Vec<PathBuf>,
     },
     /// Write a project of hrpd: project.toml, data.xye and a CIF per phase. The files a control
-    /// file needs (.irf, .bac, .shp, .hkl) are looked for beside it.
+    /// file needs (.irf, .bac, .shp, .hkl) are looked for beside it. A crystal file (.cfl) that
+    /// asks GLOpSAnn for a search becomes a project for `hrpd search`.
     Convert {
         pcr: PathBuf,
         /// The data file, in the format the control file names; without it the observed

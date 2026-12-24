@@ -158,6 +158,11 @@ the occupancy there and are turned back. The images a restraint names by the num
 distance, as the order of the operations differs between versions of those programs; a note says when the coordinates of
 the file do not settle one.
 
+One that also says how `GLOpSAnn` is to look for its structure (`HKL-OBS`, `OPTIMIZE`, `VARY`, ...) becomes a project for
+`hrpd search` by `hrpd-pcr convert one.cfl --out FOLDER`, by the import of a PCR file in the window or by `import_model`: list,
+points of a profile (`PROFILE-OBS`), what moves within which limits, ties, `DFIX` and `Damin` as contacts, the number of
+runs and their cycles. Bond valences, coordination and torsions are no costs here; notes name what was left out.
+
 `[specimen.capillary]` with `mu_r = 0.7` (radius times the packed powder's absorption coefficient, 0 to 20)
 corrects the absorption in a capillary; every emission line gets the same value. It appears as `pattern/muR`,
 fixed: over a limited range of angles the scale and the displacement parameters imitate it. `offset = true` adds

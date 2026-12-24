@@ -1,0 +1,206 @@
+//! Searches that a crystal file asks for.
+
+use hrpd_pcr::{Conversion, asks_for_search, convert_search};
+
+const CRYSTAL: &str = "Title made up\nCell 6 7 8 90 90 90\nSpgr P n m a\n\
+                       Atom Ni Ni 0 0 0 0.4 0.5\nAtom P P 0.1 0.25 0.4 0.4 0.5\n\
+                       Atom O1 O 0.2 0.25 0.6 0.8 0.5\nAtom O2 O 0.3 0.05 0.3 0.8 1.0\n";
+const LIST: &str = "! h k l F s\n1 0 1 20.5 0.1\n0 2 0 -1 0\n2 0 0 31.25 0.2\n5 5 5 4.0 0.1\n";
+
+fn made(rest: &str) -> Result<Conversion, String> {
+    let text = format!("{CRYSTAL}{rest}");
+    assert!(asks_for_search(&text));
+    let beside = |name: &str| match name {
+        "a.hkl" => Some(LIST.to_owned()),
+        "c.hkl" => Some("5 5 5 4.0 0.1\n1 0 1 20.5 0.1\n".to_owned()),
+        "a.spr" => Some("points\n".to_owned()),
+        "more.txt" => Some("DFIX 1.52 0.02 P O2\n".to_owned()),
+        _ => None,
+    };
+    convert_search("one", &text, &beside).map_err(|issue| issue.to_string())
+}
+
+fn file<'a>(made: &'a Conversion, name: &str) -> &'a str {
+    let own = made.files.iter().find(|own| own.0 == name);
+    &own.unwrap_or_else(|| panic!("no {name}")).1
+}
+
+fn project(made: &Conversion) -> toml::Table {
+    file(made, "project.toml").parse().unwrap()
+}
+
+fn told(made: &Conversion, words: &str) -> bool {
+    made.notes
+        .iter()
+        .any(|note| note.to_string().contains(words))
+}
+
+const DATA: &str = "HKL-OBS a.hkl\nWAVE 1.5\nRADIATION Neutrons\nVary xyz 0 1 0 1\n";
+
+#[test]
+fn a_crystal_alone_asks_for_no_search() {
+    assert!(!asks_for_search(CRYSTAL));
+}
+
+#[test]
+fn the_cost_says_what_the_list_holds() {
+    for (cost, head) in [
+        ("Fobs-Fcal 1.0", "1.5 1 0"),
+        ("F2obs-F2cal 1.0", "1.5 0 0"),
+        ("FoFc-Powder 1.0", "1.5 0 1"),
+    ] {
+        let made = made(&format!("{DATA}OPTIMIZE {cost}\nMIN-DSPACING 1.5\n")).unwrap();
+        let list: Vec<&str> = file(&made, "one.int").lines().collect();
+        assert_eq!(list[2], head);
+        // The one below the least d is gone.
+        assert_eq!(list.len(), 6, "{list:?}");
+        assert!(list[4].contains("-1.0"), "{list:?}");
+        let text = file(&made, "one.cfl");
+        assert!(text.contains("Atom O2") && !text.contains("WAVE"), "{text}");
+    }
+}
+
+#[test]
+fn what_stays_and_what_is_tied() {
+    let rest = format!("{DATA}Optimize Fobs-Fcal 1\nFix y_O2 x_P\nEqual z_P z_O1 1.5\n");
+    let project = project(&made(&rest).unwrap());
+    let fixed = project["search"]["fixed"].as_array().unwrap();
+    let fixed: Vec<&str> = fixed.iter().map(|own| own.as_str().unwrap()).collect();
+    assert_eq!(fixed, ["one/O2/y", "one/P/x"]);
+    let tie = project["parameters"]["one/O1/z"]["tie"].as_str().unwrap();
+    assert_eq!(tie, "1.5 * {one/P/z}");
+}
+
+#[test]
+fn windows_and_limits_become_limits() {
+    let data = DATA.replace("Vary xyz 0 1 0 1", "Vary xyz P O2 0 1\nVary x_O1 0.1 0.3");
+    let rest = format!("{data}Optimize Fobs-Fcal 1\nRef_Within 0.6\n");
+    let project = project(&made(&rest).unwrap());
+    let limits = project["search"]["limits"].as_table().unwrap();
+    let of = |name: &str| {
+        let own = limits[name].as_array().unwrap();
+        [0, 1].map(|place| own[place].as_float().unwrap())
+    };
+    assert_eq!(of("one/P/x"), [0.0, 0.2]);
+    assert_eq!(of("one/O2/z"), [0.225, 0.375]);
+    assert_eq!(of("one/O1/x"), [0.1, 0.3]);
+    assert!(!limits.contains_key("one/P/y"));
+    let fixed = project["search"]["fixed"].as_array().unwrap();
+    assert_eq!(fixed.len(), 1);
+    assert_eq!(fixed[0].as_str(), Some("one/O1/z"));
+}
+
+#[test]
+fn distances_and_least_distances_become_contacts() {
+    let rest = format!(
+        "{DATA}Optimize Fobs-Fcal 1 dis-restr 1 Anti_Bump 1\nRestr_File more.txt\n\
+         DFIX 1.5 0 P O1\nDFIX 1.48 0.02 P O2\nDamin O O 2.4 6\n"
+    );
+    let made = made(&rest).unwrap();
+    let project = project(&made);
+    let contacts = project["search"]["contacts"].as_array().unwrap();
+    assert_eq!(contacts.len(), 5);
+    let near = contacts[1]["nearest"].as_table().unwrap();
+    assert_eq!(near["number"].as_integer(), Some(2));
+    assert_eq!(near["distance"].as_float(), Some(1.5));
+    assert_eq!(near["sigma"].as_float(), Some(0.05));
+    assert_eq!(contacts[4]["apart"]["least"].as_float(), Some(2.4));
+
+    let rest = rest.replace(" dis-restr 1 Anti_Bump 1", " bond-valence 1");
+    let made = self::made(&rest).unwrap();
+    assert!(!file(&made, "project.toml").contains("contacts"));
+    assert!(told(&made, "bond-valence: no such cost"));
+    assert!(told(&made, "DFIX: no cost asks") && told(&made, "Damin: no cost asks"));
+}
+
+#[test]
+fn settings_of_the_annealing() {
+    let rest = format!(
+        "{DATA}Optimize Fobs-Fcal 1\nAlgor_T 0 6 120 0 10\nTemParM 3 0.9 80\nSeedVAL 7\n\
+         InitCON RAN\nQuark 3\n"
+    );
+    let made = made(&rest).unwrap();
+    let options = project(&made)["search"]["options"].clone();
+    assert_eq!(options["runs"].as_integer(), Some(6));
+    assert_eq!(options["cycles"].as_integer(), Some(120));
+    assert_eq!(options["cooling"].as_float(), Some(0.9));
+    assert_eq!(options["seed"].as_integer(), Some(7));
+    assert!(told(&made, "not known and passed over") && told(&made, "every run starts at random"));
+}
+
+const MOLECULE: &str = "PHASE_ring 1\nCELL 9 10 11 90 90 90\nSPGR P 21 21 21\n\
+     Atom Ni Ni 0.1 0.2 0.3 0.5 1.0\nMOLEX_mol Z 1\n0.31 0.12 0.27 40 60 120 P ISO\n\
+     C1 C 0 0 0 0 0 0 0.5 1.0\nC2 C 1.4 0 0 1 0 0 0.5 1.0\nC3 C 1.5 110 0 2 1 0 0.5 1.0\n\
+     N4 N 1.2 100 -70 3 2 1 0.5 1.0\nEND_MOLEX_mol\nEND_PHASE_ring\n";
+
+fn molecule(commands: &str) -> Conversion {
+    let text = format!(
+        "{MOLECULE}COMMANDS\nPHASE_ring\n{commands}END_PHASE_ring\nEND_COMMANDS\nGLOPSANN\n\
+         HKL-OBS a.hkl\nRADIATION X-rays\nOPTIMIZE Fobs-Fcal 1\nEND_GLOPSANN\n"
+    );
+    convert_search("one", &text, &|_| Some(LIST.to_owned())).unwrap()
+}
+
+#[test]
+fn a_molecule_moves_as_a_body() {
+    let made = molecule(
+        "VARY CENTRE MOL1\nVARY THETA PHI CHI MOL1\nVARY TORSION_MOL1 N4\nVARY DIST_MOL1 C3\n\
+         LIMITS TORSION_N4_MOL1 -80 -50\nLIMITS THETA_MOL1 30 50\n",
+    );
+    let project = project(&made);
+    assert_eq!(project["instrument"]["wavelength"].as_float(), Some(1.5406));
+    let search = &project["search"];
+    let limits = search["limits"].as_table().unwrap();
+    let of = |end: &str| {
+        let own = limits.iter().find(|own| own.0.ends_with(end));
+        let own = own.unwrap_or_else(|| panic!("{limits:?}")).1;
+        [0, 1].map(|place| own[place].as_float().unwrap())
+    };
+    // Torsions count the other way round here; Theta there turns about z, which is phi here.
+    assert_eq!(of("/N4/torsion"), [50.0, 80.0]);
+    assert_eq!(of("/phi"), [30.0, 50.0]);
+    assert_eq!(limits.len(), 2);
+    assert!(told(&made, "searched only between limits"));
+    let fixed = search["fixed"].as_array().unwrap();
+    assert_eq!(fixed.len(), 3, "{fixed:?}");
+    let text = file(&made, "ring.cfl");
+    assert!(text.contains("END_MOLEX_mol\nEND_PHASE_ring"), "{text}");
+}
+
+#[test]
+fn refusals_say_what_is_missing() {
+    for (rest, words) in [
+        (
+            "OPTIMIZE dis-restr 1\nVary xyz 0 1\n",
+            "goes by intensities",
+        ),
+        (
+            "HKL-OBS b.hkl\nOPTIMIZE Fobs-Fcal 1\nVary xyz 0 1\n",
+            "b.hkl is not beside",
+        ),
+        (
+            "HKL-OBS a.hkl\nOPTIMIZE Fobs-Fcal 1\n",
+            "nothing would move",
+        ),
+        (
+            "HKL-OBS a.hkl\nOPTIMIZE Fobs-Fcal 1\nVary x_Zn 0 1\n",
+            "x_Zn",
+        ),
+        (
+            "HKL-OBS a.hkl\nOPTIMIZE Powder_Profile 1\nVary xyz 0 1\n",
+            "compared with",
+        ),
+        (
+            "HKL-OBS c.hkl\nPROFILE-OBS a.spr\nMIN-DSPACING 1.5\nOPTIMIZE Powder_Profile 1\n\
+             Vary xyz 0 1\n",
+            "count them by their place",
+        ),
+        (
+            "HKL-OBS a.hkl\nRADIATION Electrons\nOPTIMIZE Fobs-Fcal 1\nVary xyz 0 1\n",
+            "electrons",
+        ),
+    ] {
+        let said = made(rest).unwrap_err();
+        assert!(said.contains(words), "{said}");
+    }
+}

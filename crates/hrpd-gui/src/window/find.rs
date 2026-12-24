@@ -75,7 +75,13 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
     add(true, "Open", "Ctrl+O", Go::Open, &["load", "project"]);
     add(some, "Save", "Ctrl+S", Go::Save, &["project"]);
     add(some, "Save as", "", Go::SaveAs, &["project"]);
-    add(true, "Import FullProf PCR", "", Go::Pcr, &["pcr"]);
+    add(
+        true,
+        "Import FullProf PCR",
+        "",
+        Go::Pcr,
+        &["pcr", "glopsann"],
+    );
     let refine = ["fit", "run", "least squares"];
     add(some && idle, "Refine", "Ctrl+R", Go::Refine, &refine);
     add(!idle, "Cancel", "Esc", Go::Cancel, &["stop"]);

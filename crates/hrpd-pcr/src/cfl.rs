@@ -1,6 +1,8 @@
 //! Crystal files (.cfl) of the programs around FullProf, by the guides of `Bond_Str` and
 //! `GLOpSAnn`.
 
+mod search;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
@@ -16,6 +18,8 @@ use crate::convert::{
 };
 use crate::shelx::{Refusal, Structure, at_lines, cif_head};
 use crate::text::{Issue, Number};
+
+pub use search::{asks_for_search, convert_search};
 
 /// Instructions of the crystal that are known and not taken over, by what is said of them.
 const LEFT: [(&str, &[&str]); 5] = [
@@ -935,7 +939,11 @@ pub fn read(name: &str, text: &str) -> Result<Structure, Refusal> {
         notes.push(Issue::new(next.head.line, next.name, reason).to_string());
     }
     lines.retain(|line| !crystal.bare.contains(&line.line));
-    notes.extend(left(&file, own, &lines));
+    let others = left(&file, own, &lines, &["AFIX", "DFIX"]).into_iter();
+    notes.extend(others.map(|(_, named, reason)| match reason {
+        Some(reason) => format!("not taken over, {reason}: {named}"),
+        None => format!("not known and passed over: {named}"),
+    }));
     Ok(Structure {
         phase: Phase::from_cif_text(name, crystal.cif().into())?,
         ties: Vec::new(),
@@ -945,17 +953,22 @@ pub fn read(name: &str, text: &str) -> Result<Structure, Refusal> {
     })
 }
 
-fn left(file: &Block, own: &Block, lines: &[&Statement]) -> Vec<String> {
+/// What `taken` and the crystal leave over: the first line, the keywords and the reason, which is
+/// missing for those that nothing is known of.
+fn left(
+    file: &Block,
+    own: &Block,
+    lines: &[&Statement],
+    taken: &[&str],
+) -> Vec<(usize, String, Option<&'static str>)> {
     let blocks = [file, own].into_iter().flat_map(|block| &block.items);
     let blocks = blocks.filter_map(|item| match item {
         Item::Block(block) => Some((block.kind.clone(), block.head.line)),
         Item::Line(_) => None,
     });
-    let taken = [
-        "AFIX",
+    let crystal = [
         "ATOM",
         "CELL",
-        "DFIX",
         "HALL",
         "MOLEX",
         "PHASE",
@@ -967,31 +980,28 @@ fn left(file: &Block, own: &Block, lines: &[&Statement]) -> Vec<String> {
     let mut every: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     let written = lines.iter();
     for (keyword, line) in blocks.chain(written.map(|own| (own.keyword.clone(), own.line))) {
-        if !taken.contains(&&*keyword) {
+        if !crystal.contains(&&*keyword) && !taken.contains(&&*keyword) {
             let lines = every.entry(keyword).or_default();
             if !lines.contains(&line) {
                 lines.push(line);
             }
         }
     }
-    let mut notes = Vec::new();
-    for (reason, keywords) in LEFT {
-        let named: Vec<String> = keywords
-            .iter()
-            .filter_map(|keyword| Some(at_lines(keyword, &every.remove(*keyword)?)))
-            .collect();
-        if !named.is_empty() {
-            notes.push(format!("not taken over, {reason}: {}", named.join(", ")));
+    let mut found = Vec::new();
+    let mut say = |own: BTreeMap<String, Vec<usize>>, reason| {
+        if let Some(first) = own.values().flatten().min() {
+            let named = own.iter().map(|(keyword, lines)| at_lines(keyword, lines));
+            found.push((*first, named.collect::<Vec<_>>().join(", "), reason));
         }
+    };
+    for (reason, keywords) in LEFT {
+        let own = keywords
+            .iter()
+            .filter_map(|&keyword| every.remove_entry(keyword));
+        say(own.collect(), Some(reason));
     }
-    let unread = every
-        .iter()
-        .map(|(keyword, lines)| at_lines(keyword, lines));
-    let unread: Vec<String> = unread.collect();
-    if !unread.is_empty() {
-        notes.push(format!("not known and passed over: {}", unread.join(", ")));
-    }
-    notes
+    say(every, None);
+    found
 }
 
 #[cfg(test)]
