@@ -41,8 +41,8 @@ use phasesmith_workflows::SiteCoordinateModel;
 
 use crate::data::Data;
 use crate::model::{
-    Atom, Background, Beta, Coded, Contribution, Crenel, Form, Microabsorption, Param, Pattern,
-    Pcr, Phase, Point, Symmetry,
+    Atom, Background, Beta, Coded, Contribution, Crenel, ELECTRONS, Form, Microabsorption, Param,
+    Pattern, Pcr, Phase, Point, Symmetry, WHITE,
 };
 use crate::text::{At, Issue, Number};
 use anisotropy::{Axis, Crystal, anisotropy};
@@ -317,6 +317,7 @@ impl Setting<'_> {
 
     fn wavelength(&self) -> Option<f64> {
         match self.pattern.list {
+            Some(_) if self.is_white() => None,
             Some(_) => list::wavelength(self.input),
             None => Some(self.pattern.optics.item.lambda1.get()),
         }
@@ -324,6 +325,15 @@ impl Setting<'_> {
 
     fn is_neutron(&self) -> bool {
         is_of_neutrons(self.pattern)
+    }
+
+    fn is_electron(&self) -> bool {
+        self.pattern.control.item.job == ELECTRONS
+    }
+
+    /// Whether each reflection of the list has a wavelength of its own.
+    fn is_white(&self) -> bool {
+        self.pattern.list.is_some() && self.pattern.control.item.job == WHITE
     }
 }
 
@@ -904,7 +914,11 @@ fn check_pattern(setting: &Setting, links: &Links, log: &mut Log) {
         line,
         item: control,
     } = pattern.control;
-    if pattern.flight.is_none() && pattern.energy.is_none() && !(0..=3).contains(&control.job) {
+    if pattern.flight.is_none()
+        && pattern.energy.is_none()
+        && pattern.list.is_none()
+        && !(0..=3).contains(&control.job)
+    {
         let reason = format!("{}: only constant wavelengths, 0 to 3", control.job);
         log.fatal(line, "Job", reason);
     }
@@ -1870,6 +1884,10 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
     } = contribution.control;
     let own: &[i32] = if setting.pattern.flight.is_some() {
         &[0, -1, -3]
+    } else if setting.is_white() {
+        &[0, 1, 3, -1, -3]
+    } else if setting.is_electron() {
+        &[0, ELECTRONS]
     } else if setting.is_neutron() {
         &[0, 1, 3]
     } else {
@@ -1880,6 +1898,13 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
     if is_list && !own.contains(&control.jtyp) {
         let reason = format!("{}: not the radiation of the pattern", control.jtyp);
         log.fatal(line, "Jtyp", reason);
+    }
+    if setting.is_electron() && is_magnetic(phase) {
+        log.fatal(
+            phase.control.line,
+            "Jbt",
+            "moments, which electrons are not scattered by here",
+        );
     }
     if is_list {
         // See `list::tables`.
@@ -3045,6 +3070,8 @@ fn atoms(
                     }
                 }
             }
+        } else if setting.is_electron() {
+            forms.extend(form.map(|form| format!("{label} = {form}")));
         } else if let Some(given) = given {
             let [real, imaginary] = [given.item.dfp, given.item.dfpp].map(Number::get);
             anomalous.push(format!("{label} = [{real:?}, {imaginary:?}]"));
@@ -3101,7 +3128,7 @@ fn atoms(
         writeln!(toml, "form_factors = {{ {} }}", forms.join(", ")).ok()?;
     }
     match anomalous.is_empty() {
-        true if setting.is_neutron() => {}
+        true if setting.is_neutron() || setting.is_electron() => {}
         true => toml.push_str("anomalous = \"table\"\n"),
         false => writeln!(toml, "anomalous = {{ {} }}", anomalous.join(", ")).ok()?,
     }

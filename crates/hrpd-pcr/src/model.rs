@@ -760,6 +760,11 @@ pub enum Block {
     Texture(At<i32>, Vec<HarmonicTerm>),
 }
 
+/// `Job` of a list with a wavelength for each reflection.
+pub const WHITE: i32 = -1;
+/// `Job` and `Jtyp` of electrons.
+pub const ELECTRONS: i32 = 4;
+
 /// `Nor` with several directions of preferred orientation about the scattering vector.
 pub const SEVERAL: i32 = 2;
 /// The same about the beam.

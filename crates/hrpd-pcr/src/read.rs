@@ -241,7 +241,7 @@ struct Head {
 
 /// `alone` is whether a list is meant by `Cry` and not by `Int`.
 fn head(lines: &mut Lines, row: &Row, alone: bool) -> Result<Head> {
-    let control = PatternControl::find(|name| row.int(name));
+    let mut control = PatternControl::find(|name| row.int(name));
     let mut list = None;
     if alone || control.int != 0 {
         let lines_of = [("Nba", "background"), ("Nex", "excluded regions")];
@@ -249,6 +249,10 @@ fn head(lines: &mut Lines, row: &Row, alone: bool) -> Result<Head> {
             if row.int(name).unwrap_or(0) != 0 {
                 return Err(row.issue(name, format!("a list has no {what}")));
             }
+        }
+        // The program looks at no unit where each reflection has its wavelength.
+        if control.uni == 1 && control.job == WHITE {
+            control.uni = 0;
         }
         if control.uni != 0 {
             return Err(row.issue("Uni", "a list has one wavelength"));
@@ -285,7 +289,9 @@ fn head(lines: &mut Lines, row: &Row, alone: bool) -> Result<Head> {
     } else if control.uni != 0 {
         let reason = format!("{}: angles, times and energies are 0 to 2", control.uni);
         return Err(row.issue("Uni", reason));
-    } else if !(0..=3).contains(&control.job) {
+    } else if !(0..=3).contains(&control.job)
+        && !(list.is_some() && [WHITE, ELECTRONS].contains(&control.job))
+    {
         return Err(row.issue(
             "Job",
             format!("{} is not constant wavelength diffraction", control.job),
@@ -683,8 +689,13 @@ fn scattering(lines: &mut Lines, head: &Head) -> Result<At<Scattering>> {
     }
     let ity = parse_number(line, "ITY", numbers[2])?;
     let ity = whole(line.number, "ITY", ity)?;
-    let xray = matches!(head.control.item.job, 0 | 2);
-    let own = if xray { ity == 0 } else { ity == 1 };
+    let xray = matches!(head.control.item.job, 0 | 2 | ELECTRONS);
+    // With electrons the program reads the form factor whatever ITY is.
+    let own = match head.control.item.job {
+        ELECTRONS => true,
+        _ if xray => ity == 0,
+        _ => ity == 1,
+    };
     let form = if !own {
         Form::Tabulated
     } else if head.nsc > 0 {

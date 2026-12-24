@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use hrpd_io::{Intensities, IntensityFormat};
+use hrpd_io::{Indexed, Intensities, IntensityFormat};
 
 use super::flipping::Flipping;
 use super::links::{Links, Unit};
@@ -15,6 +15,8 @@ const FILE: &str = "list.int";
 const NEUTRON: f64 = 0.01;
 /// The Lorentz factor of the program is half of ours.
 const POWDER: f64 = 0.5;
+/// The Compton wavelength h/(mc) of the electron (Å), CODATA 2022.
+const COMPTON: f64 = 0.024_263_102_35;
 
 /// A list as the engine takes it.
 pub struct Given {
@@ -43,6 +45,11 @@ pub fn tables(
     }
     let kind = member.contribution.control;
     let read = match &setting.input.list {
+        Some(_) if setting.is_white() && setting.phases.len() > 1 => {
+            let reason = "a list with a wavelength for each reflection and several phases";
+            log.fatal(control.line, "data", reason);
+            return None;
+        }
         Some(text) if is_mixed(text) => mixed_read(setting, text, log)?,
         _ if setting.phases.len() > 1 => {
             let text = joined(setting, log)?;
@@ -57,6 +64,7 @@ pub fn tables(
             log.fatal(kind.line, "Irf", reason);
             return None;
         }
+        Some(text) if setting.is_white() => white_read(setting, member, text, log)?,
         Some(text) => match Flipping::read(text) {
             Some(ratios) => ratios_read(setting, member, &ratios, log)?,
             None => intensities_read(setting, member, text, log)?,
@@ -89,7 +97,7 @@ pub fn tables(
         .phases
         .iter()
         .filter_map(|m| m.contribution.list.as_ref());
-    if scales.any(|scale| has_half(scale, is_powder || is_flipping)) {
+    if scales.any(|scale| has_half(scale, is_powder || is_flipping || setting.is_white())) {
         toml.push_str("half_wavelength = true\n");
     }
     let least = member.contribution.orientation.item.rmu_b;
@@ -124,6 +132,14 @@ pub fn tables(
     let intensity = if setting.is_neutron() {
         toml.push_str("radiation = \"neutron\"\n");
         NEUTRON
+    } else if setting.is_electron() {
+        toml.push_str("radiation = \"electron\"\n");
+        let reason = "the amplitudes come from a newer table for electrons, and those of ions and \
+                      given form factors from the formula of Mott and Bethe, by which the program \
+                      calculates all; the scale and B may refine to other values";
+        log.note(setting.pattern.optics.line, "scattering factors", reason);
+        // The mass of the electrons at their speed is in our amplitudes alone.
+        1.0 / (1.0 + (COMPTON / setting.wavelength()?).powi(2))
     } else {
         1.0
     };
@@ -182,12 +198,7 @@ fn mixed_read(setting: &Setting, text: &str, log: &mut Log) -> Option<Read> {
         }
     }
     let text = kept;
-    let (text, unknown) = with_uncertainties(&text).unwrap_or((text, 0));
-    if unknown > 0 {
-        let reason =
-            format!("{unknown} with an uncertainty of zero, for which the program takes 2");
-        log.note(line, "data", reason);
-    }
+    let text = without_zeros(text, |_| Some([2, 4]), line, log);
     let read = match Intensities::parse(&text, IntensityFormat::Fullprof) {
         Ok(read) => read,
         Err(error) => {
@@ -241,7 +252,7 @@ fn joined(setting: &Setting, log: &mut Log) -> Option<String> {
                           the number of the phase, and .int";
             return fatal("data", reason.into());
         };
-        let text = match with_uncertainties(text) {
+        let text = match with_uncertainties(text, places) {
             Some((text, _)) => text,
             None => text.clone(),
         };
@@ -356,17 +367,8 @@ fn ratios_read(
 
 fn intensities_read(setting: &Setting, member: &Member, text: &str, log: &mut Log) -> Option<Read> {
     let control = &setting.pattern.control;
-    let wave = member.phase.superspace.as_ref().and_then(|_| {
-        let wave = member.phase.waves.first()?;
-        Some(wave.map(|v| v.item.value.get()))
-    });
-    let text = with_vectors(text, wave).unwrap_or_else(|| text.to_owned());
-    let (text, unknown) = with_uncertainties(&text).unwrap_or((text, 0));
-    if unknown > 0 {
-        let reason =
-            format!("{unknown} with an uncertainty of zero, for which the program takes 2");
-        log.note(control.line, "data", reason);
-    }
+    let text = with_vectors(text, wave(member), places).unwrap_or_else(|| text.to_owned());
+    let text = without_zeros(text, places, control.line, log);
     // By calculations the program takes 1 + Cthm·cos² 2θ without Rpolarz, and 1 - K + K·cos² 2θ
     // with it.
     let polarized = match optics(&text).filter(|_| !setting.is_neutron()) {
@@ -405,6 +407,55 @@ fn intensities_read(setting: &Setting, member: &Member, text: &str, log: &mut Lo
         format: "format = \"fullprof\"\n".into(),
         polarized,
     })
+}
+
+fn white_read(setting: &Setting, member: &Member, text: &str, log: &mut Log) -> Option<Read> {
+    let control = &setting.pattern.control;
+    if member.contribution.control.item.irf < 0 {
+        let reason = "-4: partial structure factors with a wavelength for each reflection";
+        log.fatal(member.contribution.control.line, "Irf", reason);
+        return None;
+    }
+    let places = white_places;
+    let text = with_vectors(text, wave(member), places).unwrap_or_else(|| text.to_owned());
+    let text = without_zeros(text, places, control.line, log);
+    let read = match Intensities::parse(&text, IntensityFormat::White) {
+        Ok(read) => read,
+        Err(error) => {
+            let reason = format!("the list of intensities: {error}");
+            log.fatal(control.line, "data", reason);
+            return None;
+        }
+    };
+    let all = || read.observations.iter().flat_map(|own| &own.reflections);
+    let domains = 1 + all().map(|own| own.domain).max().unwrap_or(0);
+    let has_absorption = |own: &Indexed| own.beam.is_some_and(|beam| beam.absorption.is_some());
+    let absorbed = all().filter(|own| has_absorption(own)).count();
+    if absorbed != 0 && absorbed != all().count() {
+        let reason = "an absorption for some of the reflections only";
+        log.fatal(control.line, "data", reason);
+        return None;
+    }
+    let transmission = if absorbed > 0 {
+        "transmission = true\n"
+    } else {
+        ""
+    };
+    Some(Read {
+        text,
+        is_powder: false,
+        is_flipping: false,
+        domains: vec![domains],
+        format: format!("format = \"white\"\n{transmission}"),
+        polarized: 1.0,
+    })
+}
+
+/// The propagation vector whose multiples a superspace list has.
+fn wave(member: &Member) -> Option<[f64; 3]> {
+    member.phase.superspace.as_ref()?;
+    let wave = member.phase.waves.first()?;
+    Some(wave.map(|v| v.item.value.get()))
 }
 
 /// The wavelength of a list.
@@ -449,12 +500,11 @@ fn weighting(iwg: At<i32>, list: &List, log: &mut Log) -> Option<String> {
 /// The text with a list of propagation vectors that has the place of every number in the fourth
 /// column. Superspace lists have the order of the satellite there, and lists with propagation
 /// vectors a zero for the reflections without one.
-fn with_vectors(text: &str, wave: Option<[f64; 3]>) -> Option<String> {
+fn with_vectors(text: &str, wave: Option<[f64; 3]>, places: Places) -> Option<String> {
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
-    let (from, width) = fourth(lines.get(1)?)?;
+    let [format, start] = places(&lines)?;
+    let (from, width) = fourth(&lines[format])?;
     let words = |line: &String| line.split_whitespace().count();
-    let is_powder = lines.get(2)?.split_whitespace().nth(2) == Some("2");
-    let start = 3 + usize::from(is_powder && words(lines.get(3)?) == 2);
     let listed = match lines.get(start) {
         Some(line) if words(line) == 1 => Some(line.trim().parse::<i32>().ok()?),
         _ => None,
@@ -503,12 +553,23 @@ fn optics(text: &str) -> Option<[f64; 2]> {
     is_powder.then_some([cthm.parse().ok()?, k.parse().ok()?])
 }
 
-/// The list with a σ of 2 in place of each zero, and how many these are.
-fn with_uncertainties(text: &str) -> Option<(String, usize)> {
+/// The list with a σ of 2 in place of each zero.
+fn without_zeros(text: String, places: Places, line: usize, log: &mut Log) -> String {
+    let Some((new, count)) = with_uncertainties(&text, places) else {
+        return text;
+    };
+    if count > 0 {
+        let reason = format!("{count} with an uncertainty of zero, for which the program takes 2");
+        log.note(line, "data", reason);
+    }
+    new
+}
+
+fn with_uncertainties(text: &str, places: Places) -> Option<(String, usize)> {
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
-    let format = 1 + usize::from(is_mixed(text));
+    let [format, start] = places(&lines)?;
     let [value, sigma] = reals(lines.get(format)?)?;
-    let body = if format == 2 { 4 } else { body(&lines)? };
+    let body = start + vectors(lines.get(start)?)?;
     let mut count = 0;
     for line in lines.get_mut(body..)? {
         let read = |(from, width): (usize, usize)| {
@@ -555,16 +616,29 @@ fn reals(format: &str) -> Option<[(usize, usize); 2]> {
     None
 }
 
-/// The first line of reflections.
-fn body(lines: &[String]) -> Option<usize> {
+/// The line of the format, and that after the head: the first of the propagation vectors or of the
+/// reflections.
+type Places = fn(&[String]) -> Option<[usize; 2]>;
+
+fn places(lines: &[String]) -> Option<[usize; 2]> {
     let words = |line: &String| line.split_whitespace().count();
     let is_powder = lines.get(2)?.split_whitespace().nth(2) == Some("2");
     let start = 3 + usize::from(is_powder && words(lines.get(3)?) == 2);
-    let listed = lines.get(start).filter(|line| words(line) == 1);
-    let listed = listed.map_or(Some(0), |line| {
-        line.trim().parse::<usize>().ok().map(|n| 1 + n)
-    });
-    Some(start + listed?)
+    Some([1, start])
+}
+
+fn white_places(lines: &[String]) -> Option<[usize; 2]> {
+    let is_format = |line: &String| line.trim_start().starts_with('(');
+    let format = 1 + lines.iter().skip(1).position(is_format)?;
+    Some([format, format + 1])
+}
+
+/// How many lines the propagation vectors take that start with this one.
+fn vectors(line: &str) -> Option<usize> {
+    if line.split_whitespace().count() != 1 {
+        return Some(0);
+    }
+    line.trim().parse::<usize>().ok().map(|n| 1 + n)
 }
 
 /// Where the fourth integer of a Fortran format is and how wide.
@@ -629,7 +703,10 @@ pub fn scale(
             log.drop(own.domains.values()[0].line, "x-Lambda/2", reason);
         }
     } else if let Some(half) = half.filter(|p| is_active(*p)) {
-        if given.is_powder || given.is_flipping {
+        if setting.is_white() {
+            let reason = "half the wavelength where each reflection has its own";
+            log.drop(half.line, "x-Lambda/2", reason);
+        } else if given.is_powder || given.is_flipping {
             let reason = "half the wavelength in a list of powder lines or flipping ratios";
             log.drop(half.line, "x-Lambda/2", reason);
         } else {
@@ -653,8 +730,8 @@ pub fn scale(
     }
     let (model, labels, unit): (_, &[&str], _) = match own.model.item {
         1 => ("empirical", &[""], intensity),
-        // The program's constant is 0.001 for neutrons and 0.000001 for X-rays.
-        4 if setting.is_neutron() => ("anisotropic", &TENSOR, intensity),
+        // The program's constant is 0.001 for neutrons and electrons, and 0.000001 for X-rays.
+        4 if setting.is_neutron() || setting.is_electron() => ("anisotropic", &TENSOR, intensity),
         4 => ("anisotropic", &TENSOR, 1.0e-3 * intensity),
         other => {
             let reason = format!("{other}: only 1 and 4 for integrated intensities");
