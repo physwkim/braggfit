@@ -42,7 +42,8 @@ pub struct Search {
     /// Names of position parameters that stay as they are.
     #[serde(default)]
     fixed: Vec<String>,
-    /// What is known of distances. Without any the intensities decide alone.
+    /// What is known of distances, angles, coordinations and valences. Without any the intensities
+    /// decide alone.
     #[serde(default)]
     contacts: Vec<Near>,
     /// Independent runs, 10 if left out. A structure that several of them end at is trustworthy.
@@ -60,6 +61,10 @@ pub struct Search {
     temperatures: Option<usize>,
     /// Of the contacts against the misfit of the data, 0.05 if left out.
     contact_weight: Option<f64>,
+    /// The kinds of contacts against one another.
+    weights: Option<Weights>,
+    /// The temperature to start at, in units of the cost; found by trial if left out.
+    first_temperature: Option<f64>,
     /// Two runs with no atom farther apart than this, 0.3 Å if left out, found one structure.
     same_within: Option<f64>,
     /// Reflections nearer to the next one than this times their mean width count as one, 0.7 if
@@ -92,6 +97,64 @@ enum Near {
         /// How far off it may be during the search, in Å.
         sigma: f64,
     },
+    /// The nearest images of the first and the last atom are seen at `angle` (degrees) from the
+    /// second. As a restraint it stays when the solution is taken.
+    Angle {
+        atoms: [String; 3],
+        angle: f64,
+        /// How far off it may be during the search, in degrees.
+        sigma: f64,
+    },
+    /// Along a chain of nearest images, in degrees: above 0 if the last bond is turned clockwise
+    /// from the first, seen along the middle one.
+    Torsion {
+        atoms: [String; 4],
+        torsion: f64,
+        /// How far off it may be during the search, in degrees.
+        sigma: f64,
+    },
+    /// The effective coordination number of `atom` by the atoms `to`.
+    Coordination {
+        atom: String,
+        to: Vec<String>,
+        number: f64,
+        /// How far off it may be during the search.
+        sigma: f64,
+    },
+    /// The bond valence sum of every atom is its charge.
+    Valences {
+        /// By label or by element; an atom with 0 takes no part. What is left out is as in the CIF.
+        #[serde(default)]
+        charges: BTreeMap<String, i32>,
+        /// Each as "La3+ O2- 2.172 0.37": cation, anion, r0 and b in Å.
+        #[serde(default)]
+        pairs: Vec<String>,
+        /// A CIF with parameters, for what `pairs` lacks. A relative path starts from the project
+        /// folder.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        table: Option<PathBuf>,
+        /// How far off a sum may be during the search, in valence units.
+        sigma: f64,
+    },
+}
+
+/// What a squared deviation of each kind of contact counts against one of another kind; 1 if left
+/// out.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Weights {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nearest: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    apart: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    angle: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    torsion: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    coordination: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    valences: Option<f64>,
 }
 
 impl From<Near> for Contact {
@@ -117,6 +180,46 @@ impl From<Near> for Contact {
             } => Self::Apart {
                 atoms,
                 least,
+                sigma,
+            },
+            Near::Angle {
+                atoms,
+                angle,
+                sigma,
+            } => Self::Angle {
+                atoms,
+                angle,
+                sigma,
+            },
+            Near::Torsion {
+                atoms,
+                torsion,
+                sigma,
+            } => Self::Torsion {
+                atoms,
+                torsion,
+                sigma,
+            },
+            Near::Coordination {
+                atom,
+                to,
+                number,
+                sigma,
+            } => Self::Coordination {
+                atom,
+                to,
+                number,
+                sigma,
+            },
+            Near::Valences {
+                charges,
+                pairs,
+                table,
+                sigma,
+            } => Self::Valences {
+                charges,
+                pairs,
+                table,
                 sigma,
             },
         }
@@ -148,6 +251,46 @@ impl From<Contact> for Near {
                 least,
                 sigma,
             },
+            Contact::Angle {
+                atoms,
+                angle,
+                sigma,
+            } => Self::Angle {
+                atoms,
+                angle,
+                sigma,
+            },
+            Contact::Torsion {
+                atoms,
+                torsion,
+                sigma,
+            } => Self::Torsion {
+                atoms,
+                torsion,
+                sigma,
+            },
+            Contact::Coordination {
+                atom,
+                to,
+                number,
+                sigma,
+            } => Self::Coordination {
+                atom,
+                to,
+                number,
+                sigma,
+            },
+            Contact::Valences {
+                charges,
+                pairs,
+                table,
+                sigma,
+            } => Self::Valences {
+                charges,
+                pairs,
+                table,
+                sigma,
+            },
         }
     }
 }
@@ -176,6 +319,18 @@ pub fn arguments(search: hrpd_project::Search) -> Value {
         cooling: unusual(options.cooling, usual.options.cooling),
         temperatures: unusual(options.temperatures, usual.options.temperatures),
         contact_weight: unusual(options.contact_weight, usual.options.contact_weight),
+        weights: (options.weights != usual.options.weights).then(|| Weights {
+            nearest: unusual(options.weights.nearest, usual.options.weights.nearest),
+            apart: unusual(options.weights.apart, usual.options.weights.apart),
+            angle: unusual(options.weights.angle, usual.options.weights.angle),
+            torsion: unusual(options.weights.torsion, usual.options.weights.torsion),
+            coordination: unusual(
+                options.weights.coordination,
+                usual.options.weights.coordination,
+            ),
+            valences: unusual(options.weights.valences, usual.options.weights.valences),
+        }),
+        first_temperature: options.first_temperature,
         same_within: unusual(options.same_within, usual.options.same_within),
         overlap_within: unusual(overlap.within, usual.overlap.within),
         overlap_error: unusual(overlap.error, usual.overlap.error),
@@ -209,7 +364,9 @@ impl Search {
             bodies: (self.bodies.map(|asked| bodies(snapshot, asked))).transpose()?,
             limits: self.limits,
             fixed: self.fixed,
-            contacts: self.contacts.into_iter().map(Contact::from).collect(),
+            contacts: (self.contacts.into_iter())
+                .map(|near| Contact::from(near).with_table(|path| folders.input(&path)))
+                .collect(),
             ..hrpd_project::Search::default()
         };
         let options = &mut search.options;
@@ -220,6 +377,14 @@ impl Search {
         put(&mut options.cooling, self.cooling);
         put(&mut options.temperatures, self.temperatures);
         put(&mut options.contact_weight, self.contact_weight);
+        let weights = self.weights.unwrap_or_default();
+        put(&mut options.weights.nearest, weights.nearest);
+        put(&mut options.weights.apart, weights.apart);
+        put(&mut options.weights.angle, weights.angle);
+        put(&mut options.weights.torsion, weights.torsion);
+        put(&mut options.weights.coordination, weights.coordination);
+        put(&mut options.weights.valences, weights.valences);
+        options.first_temperature = self.first_temperature;
         put(&mut options.same_within, self.same_within);
         put(&mut search.overlap.within, self.overlap_within);
         put(&mut search.overlap.error, self.overlap_error);

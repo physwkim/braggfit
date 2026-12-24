@@ -1196,6 +1196,21 @@ fn nuclei_and_moments_in_one_phase() {
     let ratio = halved.value("Nuclei/scale") / listed.value("Nuclei/scale");
     assert!((ratio - 0.25).abs() < 1.0e-12, "{ratio}");
     assert_eq!(listed.sites().len(), 1);
+
+    // A form factor of the moment does not take the place of the length of the nucleus.
+    let control = "   1   7   2   2   0   0   0 ";
+    let factor = "mfe3 0.5 0.0 1\n0.5 5.0 0.3 3.0 0.1 1.0 0.1\n       4    !Number";
+    let curve = with(
+        &own(1, inverted),
+        &[
+            (control, "   1   7   2   2   0   1   0 "),
+            ("       4    !Number", factor),
+        ],
+    );
+    let curve = project(&curve);
+    assert!(curve.toml["phase"][0].get("lengths").is_none());
+    let moment = &curve.sites()[0]["form_factor"];
+    assert_eq!(moment["ion"].as_str(), Some("MFE3"));
 }
 
 /// The signs go to the operators in the order in which the program lists those of the symbol, the

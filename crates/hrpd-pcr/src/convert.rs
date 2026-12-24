@@ -34,7 +34,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{LN_2, PI};
 use std::fmt::Write;
 
-use hrpd_engine::{Lattice, TabulatedLength, centring_vectors, tabulated_length};
+use hrpd_engine::{
+    Extraction, Held, Lattice, Overlap, TabulatedLength, Tie, centring_vectors, tabulated_length,
+};
 use phasesmith_crystallography::{SpaceGroup, UnitCell, xray_species_metadata};
 use phasesmith_io::{SpaceGroupInfo, space_group_by_symbol};
 use phasesmith_workflows::SiteCoordinateModel;
@@ -46,6 +48,7 @@ use crate::model::{
 };
 use crate::text::{At, Issue, Number};
 use anisotropy::{Axis, Crystal, anisotropy};
+pub(crate) use anisotropy::{listed_image, quartic_terms};
 use links::{Links, Move, Unit};
 use magnetic::{element, is_magnetic, is_nuclear, magnetic, satellites};
 use objects::Shell;
@@ -58,6 +61,7 @@ pub(crate) use rigid::{
 use specimen::Specimen;
 use spline::{Corners, Spline};
 use superspace::{Site, superspace};
+pub(crate) use superspace::{average, members, standard};
 pub(crate) use symmetry::written;
 use symmetry::{centred_triclinic, closure, own_group};
 
@@ -105,6 +109,13 @@ pub struct Input {
     pub geometry: Option<Geometry>,
     /// Of the sample, in K; without it, that of the data.
     pub temperature: Option<f64>,
+    /// More of the extraction of the intensities of a phase, by its number from 1.
+    pub extraction: BTreeMap<usize, Extraction>,
+    /// The peaks move with cos θ for `SyCos`, also where the program would take cos 2θ.
+    pub shifts_with_cos_theta: bool,
+    /// Gaussian share of the size that depends on the direction, by the number of the phase from 1,
+    /// for a program that has one. The size then acts beside a strain, too.
+    pub size_shares: BTreeMap<usize, f64>,
 }
 
 impl Options {
@@ -246,6 +257,8 @@ struct Member<'a> {
     number: usize,
     /// In the project.
     name: String,
+    /// Of [`Input::size_shares`].
+    size_share: Option<f64>,
 }
 
 impl Setting<'_> {
@@ -309,6 +322,11 @@ impl Setting<'_> {
         }
     }
 
+    /// Whether the specimen itself has a place for `SySin`, along the beam.
+    fn has_offset_along(&self) -> bool {
+        self.geometry() == Geometry::Capillary || self.specimen().is_through()
+    }
+
     fn line(&self) -> usize {
         self.pattern.control.line
     }
@@ -337,6 +355,35 @@ impl Setting<'_> {
 
 fn is_of_neutrons(pattern: &Pattern) -> bool {
     [1, 3].contains(&pattern.control.item.job.abs())
+}
+
+/// What `extraction` has of a phase beside its reflections, and the file of those that it holds.
+fn extraction(own: &Extraction, name: &str) -> (Vec<String>, Option<(String, String)>) {
+    let mut keys = Vec::new();
+    if let Some([low, high]) = own.region {
+        keys.push(format!("region = [{low:?}, {high:?}]"));
+    }
+    if let Some(Overlap { within, tie }) = own.overlap {
+        let tie = match tie {
+            Tie::Weight(weight) => format!("weight = {weight:?}"),
+            Tie::Spread(spread) => format!("spread = {spread:?}"),
+        };
+        keys.push(format!("overlap = {{ within = {within:?}, {tie} }}"));
+    }
+    if own.held.is_empty() {
+        return (keys, None);
+    }
+    let file = format!("{name}.held.hkl");
+    keys.push(format!("held = \"{file}\""));
+    let mut lines = String::new();
+    for Held {
+        hkl: [h, k, l],
+        area,
+    } in &own.held
+    {
+        writeln!(lines, "{h} {k} {l} {area}").expect("a string takes it");
+    }
+    (keys, Some((file, lines)))
 }
 
 /// `Ilo` 3 and −2 say so whatever the specimen is.
@@ -451,6 +498,12 @@ fn files(
                 number: i + 1,
                 contribution: phase.contributions.get(index)?.as_ref()?,
                 name: name.clone()?,
+                size_share: inputs
+                    .get(place)
+                    .unwrap_or(&none)
+                    .size_shares
+                    .get(&(i + 1))
+                    .copied(),
             })
         });
         let phases: Vec<Member> = phases.collect();
@@ -461,7 +514,8 @@ fn files(
             input: inputs.get(place).unwrap_or(&none),
             phases,
             scope: scopes.get(place).cloned(),
-            shifts_about_an_axis: is_about_an_axis(&as_given.patterns[index]),
+            shifts_about_an_axis: is_about_an_axis(&as_given.patterns[index])
+                && !inputs.get(place).unwrap_or(&none).shifts_with_cos_theta,
         };
         if setting.phases.is_empty() {
             log.fatal(setting.line(), "phases", "none contributes to this pattern");
@@ -723,10 +777,12 @@ fn pattern_tables(
         } else if let Some(shape) = shape {
             keys.push(format!("shape = {shape}"));
         }
+        let own = setting.input.extraction.get(&member.number);
+        let (mut own, held) = own.map_or_else(Default::default, |own| extraction(own, name));
         match &converted.known {
             Some(known @ Known::Extracted(_)) => {
                 let file = format!("{name}.hkl");
-                keys.push(format!("extraction = {{ listed = \"{file}\" }}"));
+                own.insert(0, format!("listed = \"{file}\""));
                 if place.is_none() {
                     files.push((file, known.text()));
                 }
@@ -738,6 +794,12 @@ fn pattern_tables(
                 files.push((file, known.text()));
             }
             None => {}
+        }
+        if !own.is_empty() {
+            keys.push(format!("extraction = {{ {} }}", own.join(", ")));
+            if place.is_none() {
+                files.extend(held);
+            }
         }
         match place {
             Some(place) => {
@@ -1261,24 +1323,16 @@ fn optics(
         log.drop(line, "2nd-muR", reason);
     }
     let is_shifted = is_active(shifts.sycos) || is_active(shifts.sysin);
-    let is_through = matches!(
-        specimen,
-        Specimen::Transmission(_) | Specimen::FixedIncidence(_)
-    );
+    let is_through = specimen.is_through();
     let is_across = round || is_through && setting.shifts_about_an_axis;
-    let is_along = round || is_through;
+    let is_along = setting.has_offset_along();
     let offset = is_active(shifts.sycos) && !is_across;
-    let mut depth = is_active(shifts.sysin) && !is_along;
-    if depth && !specimen.is_reflecting() {
-        let reason = "the transparency of a plate in symmetric reflection, with another specimen";
-        log.drop(shifts.sysin.line, "SySin", reason);
-        depth = false;
-    }
     let beside_axis = is_across && is_active(shifts.sycos) || is_along && is_active(shifts.sysin);
-    if is_shifted && !is_through && !(setting.is_neutron() && setting.shifts_about_an_axis) {
+    let is_as_usual = round && setting.is_neutron() && setting.shifts_about_an_axis;
+    if is_shifted && !is_through && !is_as_usual {
         shifted(setting, round, rough.is_some() || mu_r > 0.0, log);
     }
-    if options.radius_mm.is_some() || is_shifted {
+    if options.radius_mm.is_some() || offset || beside_axis {
         writeln!(toml, "radius_mm = {radius:?}").ok()?;
         let unit = Unit::scale(-radius * PI / 360.0);
         let name = "pattern/displacement";
@@ -1371,39 +1425,11 @@ fn optics(
                  cylinder here, a polynomial there"
             },
         );
-    } else if specimen.is_reflecting() && (depth || rough.is_some() || textured && !round) {
+    } else if specimen.is_reflecting() && (rough.is_some() || textured && !round) {
         writeln!(toml, "\n[{}]", setting.table("specimen.plate")).ok()?;
     }
     if let Some(rough) = rough {
         constant = roughness(rough, toml, links, log)?;
-    }
-    if depth {
-        let value = shifts.sysin.item.value.get();
-        if value < 0.0 {
-            let mu = 5.0f64.to_degrees() / (radius * -value);
-            writeln!(toml, "mu_per_cm = {mu:?}").ok()?;
-            links.set("pattern/mu", mu);
-            links.refine_alone("pattern/mu", shifts.sysin, mu, log);
-            assumed(log, shifts.sysin.line, "SySin");
-            let reason = "transparency also broadens the peaks here, not only shifts them";
-            log.note(shifts.sysin.line, "SySin", reason);
-            let number = i64::from(shifts.sysin.item.parameter());
-            if let Some(limit) = setting
-                .pcr
-                .limits
-                .iter()
-                .find(|l| i64::from(l.item.parameter) == number)
-            {
-                log.drop(
-                    limit.line,
-                    "limits",
-                    "limits of SySin, whose place an absorption takes",
-                );
-            }
-        } else {
-            let reason = "transparency shifts peaks to lower angles, which needs a negative value";
-            log.drop(shifts.sysin.line, "SySin", reason);
-        }
     }
     Some(intensity * constant)
 }
@@ -1439,7 +1465,8 @@ fn shifted(setting: &Setting, round: bool, is_seen: bool, log: &mut Log) {
     }
 }
 
-/// The shifts that a phase has besides those of its pattern.
+/// The shifts that a phase has besides those of its pattern, with `SySin` of the pattern where the
+/// specimen has none of that form.
 fn own_shifts(
     setting: &Setting,
     contribution: &Contribution,
@@ -1447,29 +1474,39 @@ fn own_shifts(
     links: &mut Links,
     log: &mut Log,
 ) -> &'static str {
-    let &[zero, cosine, sine] = &contribution.shifts[..] else {
-        return "";
-    };
+    let pattern = setting.pattern;
+    let is_by_angle =
+        pattern.flight.is_none() && pattern.energy.is_none() && pattern.list.is_none();
+    let of_all = Some(pattern.shifts.sysin)
+        .filter(|&param| is_by_angle && is_active(param) && !setting.has_offset_along());
     let about_axis = setting.shifts_about_an_axis;
-    let taken = [
-        (zero, "zero"),
-        (
-            cosine,
-            if about_axis {
-                "shift_cos_2theta"
-            } else {
-                "shift_cos_theta"
-            },
-        ),
-        (sine, "shift_sin_2theta"),
-    ];
-    if !taken.iter().any(|&(param, _)| is_active(param)) {
+    let across = if about_axis {
+        "shift_cos_2theta"
+    } else {
+        "shift_cos_theta"
+    };
+    let mut taken = vec![];
+    if let &[zero, cosine, sine] = &contribution.shifts[..]
+        && [zero, cosine, sine].into_iter().any(is_active)
+    {
+        taken.extend([(zero, "zero"), (cosine, across), (sine, "shift_sin_2theta")]);
+    }
+    taken.extend(of_all.map(|param| (param, "shift_sin_2theta")));
+    if taken.is_empty() {
         return "";
     }
-    for (param, own) in taken {
+    for own in ["zero", across, "shift_sin_2theta"] {
         let name = format!("{phase}/{own}");
-        links.set(&name, param.item.value.get());
-        links.refine(&name, param, Unit::scale(1.0), log);
+        let parts: Vec<Param> = (taken.iter())
+            .filter(|(_, other)| *other == own)
+            .map(|(param, _)| *param)
+            .collect();
+        let whole = parts.iter().map(|param| param.item.value.get()).sum();
+        links.set(&name, whole);
+        for param in parts {
+            let unit = Unit::meeting(1.0, param.item.value.get(), whole);
+            links.refine(&name, param, unit, log);
+        }
     }
     if about_axis {
         "own_shift_cos_2theta = true\n"
@@ -1930,7 +1967,8 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
     if let Some(extra) = phase.extra {
         let item = extra.item;
         let labels = ["Hel", "Ter", "N_Domains"];
-        for text in set(&labels, &[item.hel, item.ter, item.domains]) {
+        let domains = if is_list { 0 } else { item.domains };
+        for text in set(&labels, &[item.hel, item.ter, domains]) {
             log.drop(extra.line, "Hel Ter N_Domains", text);
         }
     }
@@ -2929,12 +2967,11 @@ fn atoms(
 
         let count = shell.as_ref().map_or(1.0, Shell::count);
         let occ = Unit::scale(per_occ / unit * count);
-        let given_occ = nonnegative(site.occ, &format!("Occ of {label}"), links, log);
-        let occupancy = occ.of(given_occ.item.value.get());
+        let occupancy = occ.of(site.occ.item.value.get());
         links.set(format!("{prefix}/occ"), occupancy);
-        links.refine(format!("{prefix}/occ"), given_occ, occ, log);
+        links.refine(format!("{prefix}/occ"), site.occ, occ, log);
         if let Some(shell) = &shell {
-            let each = per_occ / unit * given_occ.item.value.get();
+            let each = per_occ / unit * site.occ.item.value.get();
             shell.refine((atom, &prefix), each, links, log);
             shells.push(format!("{label} = {}", shell.toml()));
         }
@@ -3019,7 +3056,9 @@ fn atoms(
         let [x, y, z] = xyz;
         // PhaseSmith reads no atom whose Uiso is negative; the parameter holds the value.
         let u = u.max(0.0);
-        writeln!(cif, "{label} {kind} {x:?} {y:?} {z:?} {occupancy:?} {u:?}").ok()?;
+        // A CIF takes none below zero; the project gives the value.
+        let listed = occupancy.max(0.0);
+        writeln!(cif, "{label} {kind} {x:?} {y:?} {z:?} {listed:?} {u:?}").ok()?;
 
         if !setting.is_neutron()
             && form.is_none()
@@ -3038,7 +3077,8 @@ fn atoms(
                 anomalous.push(format!("{label} = [0.0, 0.0]"));
             }
         } else if setting.is_neutron() {
-            match given {
+            // Beside a magnetic form factor the program takes no notice of the length.
+            match given.filter(|given| given.item.ity != 1) {
                 Some(given) => {
                     let [real, imaginary] =
                         [given.item.dfp, given.item.dfpp].map(|part| 10.0 * part.get());

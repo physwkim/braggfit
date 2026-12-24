@@ -1,6 +1,7 @@
 //! A phase of an input that comes from a crystal file of the programs around `FullProf`.
 
 use std::path::Path;
+use std::process::Command;
 
 use hrpd_cli::input::Input;
 
@@ -34,4 +35,61 @@ fn an_input_takes_the_molecule_of_a_crystal_file() {
     let notes = input.notes(&folder, &project);
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(notes[0].contains("TITLE (line 1)"), "{notes:?}");
+}
+
+/// A cubic cell of 5.01 Å drawn with a width of its own; the file starts from 5.00 Å.
+#[test]
+fn a_pawley_refinement_becomes_a_le_bail_fit() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cfl_pawley");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut lines: Vec<(f64, f64)> = Vec::new();
+    for sum in 1..=14 {
+        let sine = 1.5 * f64::from(sum).sqrt() / (2.0 * 5.01);
+        if sum != 7 && sine < 1.0 {
+            lines.push((
+                2.0 * sine.asin().to_degrees(),
+                100.0 + 40.0 * f64::from(sum % 4),
+            ));
+        }
+    }
+    let mut data = "15 0.05 110\n".to_owned();
+    for step in 0..=1900 {
+        let angle = 15.0 + 0.05 * f64::from(step);
+        let peaks = lines.iter().map(|(at, area)| {
+            let turned = (angle - at) / 0.4;
+            area * (-4.0 * 2.0_f64.ln() * turned * turned).exp()
+        });
+        data += &format!("{:.3}\n", 50.0 + peaks.sum::<f64>());
+    }
+    std::fs::write(folder.join("made.dat"), data).unwrap();
+    let input = folder.join("one.cfl");
+    let text = "TITLE made up\nPATTERN_One 1\n Patt_Type Neutrons Powder CW\n Format_file FREE\n \
+                PATT_FILE made.dat\n Profile_function TCH_pVoigt\n LAMBDA 1.5 1.5 0.0\n \
+                UVWXY 0 0 0.2 0 0\n BACKGD\n  Chebychev 1\n  45 0\n END_BACKGD\n\
+                END_PATTERN_One\nPHASE_Cube\n Cell 5.0 5.0 5.0 90 90 90\n Spgr P m -3 m\n\
+                END_PHASE_Cube\nPAWLEY\n Ncycles 30\nEND_PAWLEY\nCOMMANDS\nPATTERN_One\n VARY W\n\
+                END_PATTERN_One\nPHASE_Cube\n VARY CELL\nEND_PHASE_Cube\nEND_COMMANDS\n";
+    std::fs::write(&input, text).unwrap();
+    let out = folder.join("out");
+    let done = Command::new(env!("CARGO_BIN_EXE_hrpd-pcr"))
+        .args(["convert".as_ref(), &*input, "--out".as_ref(), &*out])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&done.stderr);
+    assert!(done.status.success(), "{said}");
+    let done = Command::new(env!("CARGO_BIN_EXE_hrpd"))
+        .args(["lebail".as_ref(), &*out.join("project.toml")])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&done.stdout);
+    let value = |name: &str| -> f64 {
+        let line = said
+            .lines()
+            .find(|line| line.trim_start().starts_with(name));
+        let line = line.unwrap_or_else(|| panic!("no {name}: {said}"));
+        line.split_whitespace().nth(1).unwrap().parse().unwrap()
+    };
+    assert!((value("Cube/a") - 5.01).abs() < 1.0e-4, "{said}");
+    let width = (8.0 * 2.0_f64.ln() * value("pattern/W")).sqrt();
+    assert!((width - 0.4).abs() < 2.0e-3, "{width}: {said}");
 }

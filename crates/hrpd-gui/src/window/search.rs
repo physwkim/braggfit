@@ -299,8 +299,13 @@ impl Search {
                         ui.label("±");
                         text(ui, &own("tolerance"), sigma, 40.0);
                     }
+                    Near::Given(contact) => {
+                        ui.label(Near::words(contact));
+                    }
                 }
-                ui.label("Å");
+                if !matches!(near, Near::Given(_)) {
+                    ui.label("Å");
+                }
                 let remove = ui.button("×");
                 name(
                     ui.ctx(),

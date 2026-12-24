@@ -339,8 +339,8 @@ enum KindName {
 struct ImportModel {
     /// A CIF, a structure file of SHELX (.ins, .res) or a crystal file of the programs around
     /// FullProf (.cfl), whose structure is added as a phase; a control file of FullProf (.pcr) or a
-    /// crystal file that says how to search for its structure (GLOpSAnn), which replace the whole
-    /// model and the data; or instrument parameters of GSAS-II (.instprm) or a
+    /// crystal file that says how to search for its structure (GLOpSAnn) or holds the patterns of a
+    /// Pawley refinement, which replace the whole model and the data; or instrument parameters of GSAS-II (.instprm) or a
     /// resolution file of FullProf (.irf), whose wavelength, polarization, zero, widths and axial
     /// divergence take the place of those of a pattern.
     path: PathBuf,
@@ -2370,7 +2370,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Add the structure of a CIF or of a SHELX file (.ins, .res) or a crystal file (.cfl) as a phase, bring in the model of a FullProf control file (PCR) or the search that a crystal file of GLOpSAnn (.cfl) asks for, or the values of an instrument from GSAS-II (.instprm) or FullProf (.irf). Read the notes: they name what was changed or left out."
+        description = "Add the structure of a CIF or of a SHELX file (.ins, .res) or a crystal file (.cfl) as a phase, bring in the model of a FullProf control file (PCR) or the search or Pawley refinement that a crystal file (.cfl) asks for, or the values of an instrument from GSAS-II (.instprm) or FullProf (.irf). Read the notes: they name what was changed or left out."
     )]
     async fn import_model(
         &self,

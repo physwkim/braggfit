@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use hrpd_pcr::{
-    Background, Data, Input, Issue, IssueKind, Pcr, Reading, asks_for_search, convert_search,
-    convert_with,
+    Background, Data, Input, Issue, IssueKind, Pcr, Rewritten, asks_for_pawley, asks_for_search,
+    convert_search, convert_with, rewrite_pawley,
 };
 
 pub use hrpd_pcr::{Geometry, Options};
@@ -67,14 +67,18 @@ pub fn convert(
     }
     let source = Source { path, name, beside };
     if is_crystal(path) {
-        return source.search(options);
+        let text = read(path)?;
+        if asks_for_search(&text) || !asks_for_pawley(&text) {
+            return source.search(options);
+        }
     }
-    let (reading, inputs) = source.read(options)?;
-    let done = convert_with(&reading.pcr, &inputs, options)
-        .map_err(|issues| source.listed(&issues).join("\n"))?;
+    let given = source.read(options)?;
+    let done = convert_with(&given.pcr, &given.inputs, options)
+        .map_err(|issues| source.listed(&given.placed(issues)).join("\n"))?;
+    let notes = [given.remarks.clone(), given.placed(done.notes)].concat();
     Ok(Converted {
         files: done.files,
-        notes: source.listed(&[reading.remarks, done.notes].concat()),
+        notes: source.listed(&notes),
     })
 }
 
@@ -94,7 +98,7 @@ pub fn questions(path: &Path, beside: Beside<'_>, options: &Options) -> Result<Q
         name: &path.file_name().unwrap_or_default().to_string_lossy(),
         beside,
     };
-    let (reading, inputs) = source.read(options)?;
+    let Given { pcr, inputs, .. } = source.read(options)?;
     let converted = |drop_unsupported, geometry, temperature| {
         let options = Options {
             drop_unsupported,
@@ -105,7 +109,7 @@ pub fn questions(path: &Path, beside: Beside<'_>, options: &Options) -> Result<Q
             temperature,
             ..input.clone()
         });
-        convert_with(&reading.pcr, &inputs.collect::<Vec<_>>(), &options)
+        convert_with(&pcr, &inputs.collect::<Vec<_>>(), &options)
     };
     let notes = |geometry| converted(true, geometry, None).map_or_else(|_| Vec::new(), |d| d.notes);
     let refused = |temperature| {
@@ -143,12 +147,13 @@ fn is_crystal(path: &Path) -> bool {
 }
 
 /// Whether [`convert`] makes a project of the file at `path`: a control file, or a crystal file
-/// (.cfl) that says how to search for its structure.
+/// (.cfl) that says how to search for its structure or refine a pattern without one.
 pub fn converts(path: &Path) -> bool {
     let is_control = path
         .extension()
         .is_some_and(|end| end.eq_ignore_ascii_case("pcr"));
-    is_control || is_crystal(path) && read(path).is_ok_and(|text| asks_for_search(&text))
+    let asks = |text: String| asks_for_search(&text) || asks_for_pawley(&text);
+    is_control || is_crystal(path) && read(path).is_ok_and(asks)
 }
 
 fn sentence(text: &str) -> String {
@@ -230,7 +235,7 @@ impl Source<'_> {
         let text = read(self.path)?;
         if !asks_for_search(&text) {
             return Err(format!(
-                "{}: no search is asked for here; a crystal file alone starts a phase",
+                "{}: neither a search nor a pattern is here; a crystal file alone starts a phase",
                 self.name
             ));
         }
@@ -247,12 +252,28 @@ impl Source<'_> {
         })
     }
 
-    fn read(&self, options: &Options) -> Result<(Reading, Vec<Input>), String> {
+    fn read(&self, options: &Options) -> Result<Given, String> {
         let (path, name, beside) = (self.path, self.name, self.beside);
         let one = |issue| self.listed(&[issue]).join("\n");
-        let reading = Pcr::parse(&read(path)?).map_err(one)?;
-        let pcr = &reading.pcr;
-        let chosen = options.patterns(pcr).map_err(one)?;
+        let text = read(path)?;
+        let made = is_crystal(path).then(|| {
+            let named = |name: &str| read(&path.with_file_name(name)).ok();
+            rewrite_pawley(&text, &named)
+        });
+        let made = made.transpose().map_err(one)?;
+        let reading = match &made {
+            Some(made) => Pcr::parse(&made.text).map_err(|issue| one(made.placed(issue)))?,
+            None => Pcr::parse(&text).map_err(one)?,
+        };
+        let mut remarks = reading.remarks;
+        if let Some(made) = &made {
+            if !(options.drop_unsupported || made.unsupported.is_empty()) {
+                return Err(self.listed(&made.unsupported).join("\n"));
+            }
+            remarks = [&made.unsupported[..], &made.notes].concat();
+        }
+        let pcr = reading.pcr;
+        let chosen = options.patterns(&pcr).map_err(one)?;
         let (given, wanted) = (beside.data.len(), chosen.len());
         if given > wanted {
             return Err(format!("{name}: {given} data files for {wanted} patterns"));
@@ -260,16 +281,72 @@ impl Source<'_> {
         let table = beside.magnetic_form_factors.map(read).transpose()?;
         let inputs = chosen.iter().enumerate().map(|(place, &index)| {
             let data = beside.data.get(place).map(PathBuf::as_path);
+            let own = match &made {
+                Some(made) => rewritten(made, &pcr, index, path, data)?,
+                None => input(&pcr, index, path, data)?,
+            };
             Ok(Input {
                 magnetic_form_factors: table.clone(),
                 geometry: beside.geometry,
                 temperature: beside.temperature,
-                ..input(pcr, index, path, data)?
+                ..own
             })
         });
         let inputs = inputs.collect::<Result<Vec<_>, String>>()?;
-        Ok((reading, inputs))
+        Ok(Given {
+            pcr,
+            remarks,
+            inputs,
+            made,
+        })
     }
+}
+
+/// A control file with what is beside it.
+struct Given {
+    pcr: Pcr,
+    remarks: Vec<Issue>,
+    inputs: Vec<Input>,
+    /// Where it was made of a crystal file.
+    made: Option<Rewritten>,
+}
+
+impl Given {
+    /// With the lines of the file that the user has.
+    fn placed(&self, issues: Vec<Issue>) -> Vec<Issue> {
+        let Some(made) = &self.made else {
+            return issues;
+        };
+        issues.into_iter().map(|issue| made.placed(issue)).collect()
+    }
+}
+
+/// The data of a pattern of a crystal file, which names them itself.
+fn rewritten(
+    made: &Rewritten,
+    pcr: &Pcr,
+    index: usize,
+    crystal: &Path,
+    data: Option<&Path>,
+) -> Result<Input, String> {
+    let named = made.data[index]
+        .as_ref()
+        .map(|name| crystal.with_file_name(name));
+    let data = data.map(Path::to_path_buf).or(named);
+    let data = data.map(|path| {
+        let parsed = pcr.data(index, &read(&path)?);
+        parsed.map_err(|issue| format!("{}: {}: {}", path.display(), issue.item, issue.reason))
+    });
+    Ok(Input {
+        data: data.transpose()?,
+        extraction: made.extraction.clone(),
+        shifts_with_cos_theta: true,
+        size_shares: (made.sizes.iter())
+            .filter(|((_, pattern), _)| *pattern == index)
+            .map(|((phase, _), share)| (*phase, *share))
+            .collect(),
+        ..Input::default()
+    })
 }
 
 fn read(path: &Path) -> Result<String, String> {

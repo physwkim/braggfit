@@ -1,6 +1,7 @@
 //! Sizes, strains and peak shifts that depend on the direction in the crystal.
 
 use std::collections::BTreeMap;
+use std::f64::consts::{LN_2, PI};
 
 use phasesmith_crystallography::SpaceGroup;
 
@@ -341,6 +342,20 @@ fn is_listed(hkl: [i32; 3], rotations: &[Rotation]) -> Option<bool> {
         48 => h >= k && k >= l && l >= 0,
         _ => return None,
     })
+}
+
+/// The one of the equivalent reflections that the program lists, where that is known.
+pub fn listed_image(hkl: [i32; 3], group: &SpaceGroup, cell: [f64; 6]) -> [i32; 3] {
+    let crystal = Crystal::new(group, cell);
+    let rotations = crystal.rotations();
+    let mut images = rotations.iter().map(|rotation| image(hkl, rotation));
+    let own = images.find(|image| is_listed(*image, rotations) == Some(true));
+    own.unwrap_or(hkl)
+}
+
+/// How many coefficients the program's strain of fourth order has for a Laue class.
+pub fn quartic_terms(model: i32) -> Option<usize> {
+    quartic(model).map(<[_]>::len)
 }
 
 /// The program applies a rule to one of the equivalent reflections, the engine to all.
@@ -948,6 +963,15 @@ fn idle(params: &[Param], item: &'static str, log: &mut Log) {
 }
 
 /// The whole of a size is Lorentzian; the engine's value is the program's SZ then.
+/// What multiplies the sizes, and `size_mixing`. A Gaussian share x of a program is that of the full
+/// width at half maximum, the mixing of the engine that of the integral breadth.
+fn shapes(member: &Member) -> (f64, f64) {
+    let share = member.size_share.unwrap_or(0.0);
+    let gaussian = share / (PI * LN_2).sqrt();
+    let gain = 1.0 - share + gaussian;
+    (gain, (1.0 - share) / gain)
+}
+
 fn size(
     reader: &mut Reader,
     crystal: &Crystal,
@@ -962,10 +986,11 @@ fn size(
         log.drop(line, SIZE, reason);
         None
     };
+    let (gain, mixing) = shapes(member);
     let entry = |shape: &str, extra: &str, links: &mut Links| {
-        links.set(format!("{owner}/size_mixing"), 1.0);
+        links.set(format!("{owner}/size_mixing"), mixing);
         Some(format!(
-            "size = {{ diameter = 1000, mixing = 1{shape}{extra} }}"
+            "size = {{ diameter = 1000, mixing = {mixing}{shape}{extra} }}"
         ))
     };
     match model {
@@ -995,8 +1020,8 @@ fn size(
             };
             let name = format!("{owner}/size_{name}");
             links.set(format!("{owner}/size_0_0"), 0.0);
-            links.set(&name, value(general));
-            links.refine(&name, general, Unit::scale(1.0), log);
+            links.set(&name, gain * value(general));
+            links.refine(&name, general, Unit::scale(gain), log);
             entry("", &format!(", extra = [{{ {key} = {axis:?} }}]"), links)
         }
         -9..=-2 => {
@@ -1016,8 +1041,8 @@ fn size(
             links.set(format!("{owner}/size_0_0"), 0.0);
             for (i, rule) in rules.iter().enumerate() {
                 let name = format!("{owner}/size_rule{}", i + 1);
-                links.set(&name, value(rule.size));
-                links.refine(&name, rule.size, Unit::scale(1.0), log);
+                links.set(&name, gain * value(rule.size));
+                links.refine(&name, rule.size, Unit::scale(gain), log);
             }
             let rules: Vec<String> = rules
                 .iter()
@@ -1051,7 +1076,7 @@ fn size(
                     let reason = format!("harmonic {} of model {model}", i + 1);
                     return refuse(param.line, &reason, log);
                 };
-                parts.push((format!("{owner}/size_{label}"), factor, *param));
+                parts.push((format!("{owner}/size_{label}"), gain * factor, *param));
             }
             links.set(format!("{owner}/size_0_0"), 0.0);
             for (name, factor, param) in parts {
@@ -1082,7 +1107,7 @@ fn size(
     }
 }
 
-/// SZ(hkl) = d²·(a form of the second degree), wholly Lorentzian.
+/// SZ(hkl) = d²·(a form of the second degree).
 fn general_size(
     reader: &mut Reader,
     crystal: &Crystal,
@@ -1098,17 +1123,18 @@ fn general_size(
     let first = active(&params)?;
     let owner = &member.name;
     let model = member.contribution.size_model.item;
-    let reason = if kind == -1 {
+    let reason = if kind == -1 && member.size_share.is_none() {
         "the program makes no use of the generalised size beside a strain model"
     } else if model != 0 {
         "a generalised size beside a size model"
     } else {
-        match crystal.forms(&format!("{owner}/size_"), SIZES, &params, 1.0, links, log) {
+        let (gain, mixing) = shapes(member);
+        match crystal.forms(&format!("{owner}/size_"), SIZES, &params, gain, links, log) {
             Ok(()) => {
-                links.set(format!("{owner}/size_mixing"), 1.0);
-                return Some(
-                    "size = { diameter = 1000, mixing = 1, shape = \"quadratic\" }".into(),
-                );
+                links.set(format!("{owner}/size_mixing"), mixing);
+                return Some(format!(
+                    "size = {{ diameter = 1000, mixing = {mixing}, shape = \"quadratic\" }}"
+                ));
             }
             Err(reason) => reason,
         }

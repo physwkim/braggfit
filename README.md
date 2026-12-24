@@ -155,7 +155,7 @@ limit of its own. What else the reader takes otherwise than it is written is sai
 saved project is opened and with every result.
 
 Wherever a CIF starts a phase, a structure file of SHELX (`.ins`, `.res`) does too: cell, `LATT`/`SYMM`, elements and atoms
-are taken over, with `DFIX`, `DANG`, `SADI`, `SAME`, `SUMP`, `SIMU` and `DELU` as restraints, `EXYZ`, `EADP`, free variables, riding
+are taken over, with `DFIX`, `DANG`, `SADI`, `SAME`, `SUMP`, `SIMU`, `ISOR`, `DELU` and `RIGU` as restraints, `EXYZ`, `EADP`, free variables, riding
 hydrogen atoms and U as a multiple of another atom's as ties, and the groups of `AFIX` 6 and 9 as rigid bodies about their
 first atom (`phase/C1_group/x`, `theta`, ...); a `[[body]]` with one of the atoms takes the place of such a group. `DELU`
 keeps the directions of the bonds as they are in the file. A note names every other instruction. An entry for all of `phase/*/x` leaves
@@ -165,12 +165,24 @@ A crystal file (`.cfl`) of the programs around FullProf (`Bond_Str`, `GLOpSAnn`)
 `DFIX` and `AFIX` as restraints, a molecule (`MOLEX`) as a rigid body whose Z-matrix can be refined. Occupancies are m/M times
 the occupancy there and are turned back. The images a restraint names by the number of an operation are found by its
 distance, as the order of the operations differs between versions of those programs; a note says when the coordinates of
-the file do not settle one.
+the file do not settle one. `BVPARM` and `BVEL` come back as the options of `hrpd valences` and `hrpd valence-map`
+that ask for the same.
 
 One that also says how `GLOpSAnn` is to look for its structure (`HKL-OBS`, `OPTIMIZE`, `VARY`, ...) becomes a project for
 `hrpd search` by `hrpd-pcr convert one.cfl --out FOLDER`, by the import of a PCR file in the window or by `import_model`: list,
-points of a profile (`PROFILE-OBS`), what moves within which limits, ties, `DFIX` and `Damin` as contacts, the number of
-runs and their cycles. Bond valences, coordination and torsions are no costs here; notes name what was left out.
+points of a profile (`PROFILE-OBS`), what moves within which limits, ties, `DFIX`, `AFIX`, `Damin`, `Coordination` and bond
+valences as contacts with the weights of `OPTIMIZE` among them, the number of runs and cycles. Bond valences
+need your own table as `bvparm.cif` beside the file. A torsion is taken over at 0° and 180° only, as the sign of others is
+not settled. There is no Coulomb cost; notes name what was left out.
+
+One with the patterns and phases of a Pawley refinement (`PATTERN_`, `PHASE_`, `PAWLEY`, `COMMANDS`) becomes a project for
+`hrpd lebail` in the same ways, with the data file that it names beside it: angles and times of flight, several patterns
+and phases, profiles, backgrounds of Chebyshev terms or points, isotropic size and strain and the quartic one, sizes that
+depend on the direction (quadratic, platelet, needle, by rules, harmonics of a cubic crystal), first-order satellites of
+one wave with the operators of a superspace group, single reflections, `Pawley_Region`, `Fixed_Intensities`, the restraint
+of overlapping reflections, and `VARY`, `FIX`, `TIE`, `CONSTRAIN` and `LIMITS`. A polynomial background, other harmonics,
+resolution files (`IRF_`), peaks of the background and a least background have no counterpart; what is only left out needs
+`--drop-unsupported`.
 
 `[specimen.capillary]` with `mu_r = 0.7` (radius times the packed powder's absorption coefficient, 0 to 20)
 corrects the absorption in a capillary; every emission line gets the same value. It appears as `pattern/muR`,
@@ -1100,7 +1112,7 @@ angle inside one is searched only if it has limits.
 [search]
 fixed = ["A/Pb/y"]                            # stay where they are
 limits = { "A/so4/theta" = [0, 90] }
-options = { runs = 10, seed = 1, cycles = 400 }   # also threads, cooling, temperatures, contact_weight, same_within
+options = { runs = 10, seed = 1, cycles = 400 }   # also threads, cooling, temperatures, first_temperature, contact_weight, weights, same_within
 overlap = { within = 0.7, error = 0.03 }      # widths below which reflections count as one; relative error added
 intensities = "list.int"                      # in place of those of the pattern
 # points = "list.spr"                         # the points of a profile as sums over the reflections of that list
@@ -1109,7 +1121,21 @@ intensities = "list.int"                      # in place of those of the pattern
 nearest = { atom = "S", to = ["O1", "O2"], number = 4, distance = 1.47, sigma = 0.05 }
 [[search.contacts]]
 apart = { atoms = ["Pb", "Pb"], least = 3.5, sigma = 0.1 }
+[[search.contacts]]
+angle = { atoms = ["O1", "S", "O2"], angle = 109.5, sigma = 3 }
+[[search.contacts]]
+torsion = { atoms = ["C1", "C2", "C3", "C4"], torsion = 180, sigma = 10 }
+[[search.contacts]]
+coordination = { atom = "Pb", to = ["O1", "O2"], number = 8, sigma = 0.5 }
+[[search.contacts]]
+valences = { charges = { Pb = 2, S = 6, O = -2 }, table = "bvparm.cif", sigma = 1 }   # or pairs = ["Pb2+ O2- 2.112 0.37"]
 ```
+
+What counts is the mean of (deviation/σ)². `weights = { valences = 0.5 }` in the options sets the kinds of contacts against
+one another, `contact_weight` all of them against the data. Angles and torsions go by the nearest images; a torsion is positive
+when the last bond is turned clockwise from the first, seen along the middle one. The coordination number is the effective one,
+in which a farther neighbour counts for less (Hoppe, 1979). Leave valence sums a `sigma` of about 1: a tight one keeps most runs
+from finding the structure.
 
 With `profile = true` a structure is compared with every point of the pattern in place of the intensities, while the
 background, the peak shapes and the other phases stay as the Le Bail fit left them. That is slower, but nothing is grouped or
@@ -1128,7 +1154,7 @@ such a file needs no `[data]`, but then there is nothing to save, fit or plot. A
 
 Runs that end at the same structure, whatever its origin or hand, are one solution. A solution that several runs find is
 one to believe; if only one run found the best, the exit code is 2. `--save` takes the best over, or `--take N` the N-th,
-as one step of the history, and the phase gets the scale that fits. `nearest` contacts become restraints, in place of those
+as one step of the history, and the phase gets the scale that fits. `nearest` and `angle` contacts become restraints, in place of those
 of a solution taken before; your own stay, unless they are of the same distance. What the Le Bail stages refined of the
 cell, the zero and the displacement comes along. The positions stay fixed until a stage frees them:
 `hrpd rietveld solved.h5 --stages FILE` takes a TOML file with only `[[stage]]`.

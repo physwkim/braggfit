@@ -2316,7 +2316,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::Pcr => Question {
             kinds: vec![
                 ("FullProf PCR", &["pcr", "PCR"]),
-                ("search of GLOpSAnn", &["cfl", "CFL"]),
+                ("search or Pawley refinement", &["cfl", "CFL"]),
                 ("any file", &["*"]),
             ],
             ..ask("Import a FullProf PCR file", None)
