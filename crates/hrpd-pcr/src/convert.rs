@@ -34,7 +34,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{LN_2, PI};
 use std::fmt::Write;
 
-use hrpd_engine::{Lattice, TabulatedLength, centring_vectors, tabulated_length};
+use hrpd_engine::{
+    Extraction, Held, Lattice, Overlap, TabulatedLength, Tie, centring_vectors, tabulated_length,
+};
 use phasesmith_crystallography::{SpaceGroup, UnitCell, xray_species_metadata};
 use phasesmith_io::{SpaceGroupInfo, space_group_by_symbol};
 use phasesmith_workflows::SiteCoordinateModel;
@@ -46,6 +48,7 @@ use crate::model::{
 };
 use crate::text::{At, Issue, Number};
 use anisotropy::{Axis, Crystal, anisotropy};
+pub(crate) use anisotropy::{listed_image, quartic_terms};
 use links::{Links, Move, Unit};
 use magnetic::{element, is_magnetic, is_nuclear, magnetic, satellites};
 use objects::Shell;
@@ -105,6 +108,10 @@ pub struct Input {
     pub geometry: Option<Geometry>,
     /// Of the sample, in K; without it, that of the data.
     pub temperature: Option<f64>,
+    /// More of the extraction of the intensities of a phase, by its number from 1.
+    pub extraction: BTreeMap<usize, Extraction>,
+    /// The peaks move with cos θ for `SyCos`, also where the program would take cos 2θ.
+    pub shifts_with_cos_theta: bool,
 }
 
 impl Options {
@@ -339,6 +346,35 @@ fn is_of_neutrons(pattern: &Pattern) -> bool {
     [1, 3].contains(&pattern.control.item.job.abs())
 }
 
+/// What `extraction` has of a phase beside its reflections, and the file of those that it holds.
+fn extraction(own: &Extraction, name: &str) -> (Vec<String>, Option<(String, String)>) {
+    let mut keys = Vec::new();
+    if let Some([low, high]) = own.region {
+        keys.push(format!("region = [{low:?}, {high:?}]"));
+    }
+    if let Some(Overlap { within, tie }) = own.overlap {
+        let tie = match tie {
+            Tie::Weight(weight) => format!("weight = {weight:?}"),
+            Tie::Spread(spread) => format!("spread = {spread:?}"),
+        };
+        keys.push(format!("overlap = {{ within = {within:?}, {tie} }}"));
+    }
+    if own.held.is_empty() {
+        return (keys, None);
+    }
+    let file = format!("{name}.held.hkl");
+    keys.push(format!("held = \"{file}\""));
+    let mut lines = String::new();
+    for Held {
+        hkl: [h, k, l],
+        area,
+    } in &own.held
+    {
+        writeln!(lines, "{h} {k} {l} {area}").expect("a string takes it");
+    }
+    (keys, Some((file, lines)))
+}
+
 /// `Ilo` 3 and −2 say so whatever the specimen is.
 fn is_about_an_axis(pattern: &Pattern) -> bool {
     is_of_neutrons(pattern) || matches!(pattern.control.item.ilo, 3 | -2)
@@ -461,7 +497,8 @@ fn files(
             input: inputs.get(place).unwrap_or(&none),
             phases,
             scope: scopes.get(place).cloned(),
-            shifts_about_an_axis: is_about_an_axis(&as_given.patterns[index]),
+            shifts_about_an_axis: is_about_an_axis(&as_given.patterns[index])
+                && !inputs.get(place).unwrap_or(&none).shifts_with_cos_theta,
         };
         if setting.phases.is_empty() {
             log.fatal(setting.line(), "phases", "none contributes to this pattern");
@@ -723,10 +760,12 @@ fn pattern_tables(
         } else if let Some(shape) = shape {
             keys.push(format!("shape = {shape}"));
         }
+        let own = setting.input.extraction.get(&member.number);
+        let (mut own, held) = own.map_or_else(Default::default, |own| extraction(own, name));
         match &converted.known {
             Some(known @ Known::Extracted(_)) => {
                 let file = format!("{name}.hkl");
-                keys.push(format!("extraction = {{ listed = \"{file}\" }}"));
+                own.insert(0, format!("listed = \"{file}\""));
                 if place.is_none() {
                     files.push((file, known.text()));
                 }
@@ -738,6 +777,12 @@ fn pattern_tables(
                 files.push((file, known.text()));
             }
             None => {}
+        }
+        if !own.is_empty() {
+            keys.push(format!("extraction = {{ {} }}", own.join(", ")));
+            if place.is_none() {
+                files.extend(held);
+            }
         }
         match place {
             Some(place) => {

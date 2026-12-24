@@ -1,0 +1,1898 @@
+//! Refinements of a whole pattern as the guide of `pawley` describes them, written as the control
+//! file that asks for the same.
+
+use std::collections::BTreeMap;
+use std::fmt::Write;
+
+use hrpd_engine::{Extraction, Held, Overlap, Tie};
+use phasesmith_crystallography::{SpaceGroup, UnitCell};
+use phasesmith_io::{space_group_by_hall_symbol, space_group_by_number};
+
+use super::{Block, Item, Statement, parse, statements, symmetry, value};
+use crate::convert::{asked_for, constants, listed_image, quartic_terms, space_group};
+use crate::text::Issue;
+
+/// Whether a crystal file (.cfl) says how to refine a pattern without a structure.
+pub fn asks_for_pawley(text: &str) -> bool {
+    let of = |line: &Statement| line.keyword == "PAWLEY" || line.keyword.starts_with("PATTERN_");
+    statements(text).iter().any(of)
+}
+
+/// A control file made of a crystal file.
+#[derive(Clone, Debug, Default)]
+pub struct Rewritten {
+    pub text: String,
+    /// Of the crystal file, for each line of `text`.
+    pub lines: Vec<usize>,
+    /// Name of the data file of each pattern; one without data is simulated.
+    pub data: Vec<Option<String>>,
+    /// By the number of the phase, from 1.
+    pub extraction: BTreeMap<usize, Extraction>,
+    pub notes: Vec<Issue>,
+    /// What has no counterpart.
+    pub unsupported: Vec<Issue>,
+}
+
+impl Rewritten {
+    /// With the line of the crystal file for that of `text`.
+    pub fn placed(&self, issue: Issue) -> Issue {
+        let line = self.lines.get(issue.line.wrapping_sub(1)).copied();
+        Issue {
+            line: line.unwrap_or(1),
+            ..issue
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Profile {
+    PseudoVoigt,
+    Thompson { axial: bool },
+    Split,
+    Pulse { lorentzian: bool },
+}
+
+const WIDTHS: [&str; 6] = ["U", "V", "W", "X", "Y", "G"];
+const ASYMMETRY: [&str; 4] = ["ASYM1", "ASYM2", "ASYM3", "ASYM4"];
+const LEFT: [&str; 5] = ["SPVL_U", "SPVL_V", "SPVL_W", "SPVL_ETA0", "SPVL_ETAX"];
+const RIGHT: [&str; 5] = ["SPVR_U", "SPVR_V", "SPVR_W", "SPVR_ETA0", "SPVR_ETAX"];
+const SIGMAS: [&str; 4] = ["SIG2", "SIG1", "SIG0", "SIGQ"];
+const GAMMAS: [&str; 3] = ["GAM2", "GAM1", "GAM0"];
+const RISES: [&str; 3] = ["ALPHA0", "ALPHA1", "ALPHAQ"];
+const FALLS: [&str; 3] = ["BETA0", "BETA1", "BETAQ"];
+const SHIFTS: [&str; 3] = ["ZERO", "SYCOS", "SYSIN"];
+const TIMES: [&str; 4] = ["ZERO", "DTT1", "DTT2", "DTT_1OVERD"];
+const OWN_SHIFTS: [&str; 3] = ["PHZERO", "PHSYCOS", "PHSYSIN"];
+const EDGES: [&str; 6] = ["A", "B", "C", "ALPHA", "BETA", "GAMMA"];
+/// What stands for one number of the file with a unit of its own in the control file.
+const SIZE: &str = "ISO_SIZE";
+const STRAIN: &str = "ISO_STRAIN";
+const DEGREE: f64 = 180.0 / std::f64::consts::PI;
+/// FWHM of a Gaussian by its standard deviation.
+const FWHM: f64 = 2.354_820_045_030_949;
+
+impl Profile {
+    fn names(self) -> Vec<&'static str> {
+        let mut names = match self {
+            Self::PseudoVoigt => vec!["U", "V", "W", "ETA0", "ETAX"],
+            Self::Thompson { axial } => {
+                let ends: &[&str] = if axial { &["SL", "SD"] } else { &[] };
+                [&WIDTHS[..], ends].concat()
+            }
+            Self::Split => [LEFT, RIGHT].concat(),
+            Self::Pulse { lorentzian } => {
+                let tails: &[&str] = if lorentzian { &GAMMAS } else { &[] };
+                [&SIGMAS[..], tails, &RISES, &FALLS].concat()
+            }
+        };
+        if !matches!(self, Self::Pulse { .. }) {
+            names.extend(ASYMMETRY);
+        }
+        names
+    }
+
+    fn number(self) -> i32 {
+        match self {
+            Self::PseudoVoigt => 5,
+            Self::Thompson { .. } => 7,
+            Self::Split => 11,
+            Self::Pulse { .. } => 9,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Place {
+    Pattern(usize),
+    /// Of a phase in a pattern.
+    Both(usize, usize),
+    /// A free parameter of the cell of a phase.
+    Cell(usize),
+}
+
+type Key = (Place, String);
+
+/// The number of a variable, from 0, and what it is multiplied with.
+type Code = (usize, f64);
+
+#[derive(Default)]
+struct Model {
+    values: BTreeMap<Key, f64>,
+    codes: BTreeMap<Key, Code>,
+    variables: usize,
+    limits: Vec<(usize, Key, [f64; 2])>,
+}
+
+impl Model {
+    fn value(&self, place: Place, name: &str) -> f64 {
+        let own = self.values.get(&(place, name.to_owned()));
+        own.copied().unwrap_or(0.0)
+    }
+
+    fn code(&self, place: Place, name: &str) -> Option<Code> {
+        self.codes.get(&(place, name.to_owned())).copied()
+    }
+
+    fn variable(&mut self) -> usize {
+        self.variables += 1;
+        self.variables - 1
+    }
+
+    fn free(&mut self, keys: &[Key], together: bool) {
+        let fixed: Vec<&Key> = (keys.iter())
+            .filter(|key| !self.codes.contains_key(key))
+            .collect();
+        let mut own = None;
+        for key in fixed {
+            let number = match own {
+                Some(number) if together => number,
+                _ => self.variable(),
+            };
+            own = Some(number);
+            self.codes.insert(key.clone(), (number, 1.0));
+        }
+    }
+
+    fn tie(&mut self, keys: &[Key]) {
+        let Some(value) = keys.first().and_then(|key| self.values.get(key).copied()) else {
+            return;
+        };
+        let number = self.variable();
+        for key in keys {
+            self.values.insert(key.clone(), value);
+            self.codes.insert(key.clone(), (number, 1.0));
+        }
+    }
+}
+
+struct Pattern<'a> {
+    block: &'a Block<'a>,
+    /// As the file counts them.
+    number: usize,
+    profile: Profile,
+    is_neutron: bool,
+    wavelength: f64,
+    data: Option<String>,
+}
+
+struct Strain {
+    line: usize,
+    model: i32,
+    count: usize,
+    lorentzian: f64,
+}
+
+/// What a line of one phase in one pattern says of its crystallites.
+#[derive(Clone, Copy)]
+struct Isotropic {
+    line: usize,
+    value: f64,
+    /// Of the other kind than the usual one.
+    fraction: f64,
+}
+
+struct Special {
+    line: usize,
+    hkl: [i32; 3],
+}
+
+struct Phase<'a> {
+    block: &'a Block<'a>,
+    /// Places of its patterns.
+    patterns: Vec<usize>,
+    group: SpaceGroup,
+    symbol: String,
+    cell: [f64; 6],
+    /// By edge or angle and free parameter.
+    slopes: Vec<[f64; 6]>,
+    strains: BTreeMap<usize, Strain>,
+    size: BTreeMap<usize, Isotropic>,
+    strain: BTreeMap<usize, Isotropic>,
+    special: BTreeMap<usize, Vec<Special>>,
+}
+
+struct Maker<'a> {
+    patterns: Vec<Pattern<'a>>,
+    phases: Vec<Phase<'a>>,
+    model: Model,
+    is_background_fixed: bool,
+    /// Coefficients of the backgrounds that have a number so far.
+    grounds: usize,
+    made: Rewritten,
+}
+
+/// The control file for the crystal file (.cfl) `text`. `beside` has the texts of the files that it
+/// names, but for the data.
+pub fn rewrite_pawley(
+    text: &str,
+    beside: &dyn Fn(&str) -> Option<String>,
+) -> Result<Rewritten, Issue> {
+    let file = parse(text)?;
+    let mut maker = Maker {
+        patterns: Vec::new(),
+        phases: Vec::new(),
+        model: Model::default(),
+        is_background_fixed: false,
+        grounds: 0,
+        made: Rewritten::default(),
+    };
+    let missing = |what: &str| Issue::new(1, what, "missing: there is no pattern to refine");
+    for block in file.blocks("PATTERN") {
+        maker.pattern(block)?;
+    }
+    if maker.patterns.is_empty() {
+        return Err(missing("PATTERN_"));
+    }
+    for block in file.blocks("PHASE") {
+        maker.phase(block, beside)?;
+    }
+    if maker.phases.is_empty() {
+        return Err(missing("PHASE_"));
+    }
+    let cycles = maker.options(&file, beside)?;
+    for block in file.blocks("COMMANDS") {
+        maker.commands(block)?;
+    }
+    maker.title(&file);
+    maker.write(cycles)?;
+    Ok(maker.made)
+}
+
+fn is_true(word: &str) -> bool {
+    matches!(
+        word.to_uppercase().as_str(),
+        "T" | "TRUE" | ".TRUE." | "YES"
+    )
+}
+
+/// All numbers of a line.
+fn every(line: &Statement, from: usize) -> Result<Vec<f64>, Issue> {
+    (from..line.words.len())
+        .map(|i| line.number(i, "a value"))
+        .collect()
+}
+
+/// A line of the peak shape: the names of what it gives.
+fn shape(line: &Statement) -> Option<&'static [&'static str]> {
+    Some(match line.keyword.as_str() {
+        "UVW" => &WIDTHS[..3],
+        "UVWX" => &WIDTHS[..4],
+        "UVWXY" => &WIDTHS[..5],
+        "UVWXYG" => &WIDTHS,
+        "ETA0_X" | "ETAX" => &["ETA0", "ETAX"],
+        "SL_DL" | "ASYM" => &["SL", "SD"],
+        "B_ASYMM" => &ASYMMETRY,
+        "SPV_LEFT" => &LEFT,
+        "SPV_RIGHT" => &RIGHT,
+        "SIGMA" => &SIGMAS,
+        "GAMMA" => &GAMMAS,
+        "ALPHA" => &RISES,
+        "BETA" => &FALLS,
+        _ => return None,
+    })
+}
+
+/// For the split profile of times, the widths have other names than the guide's keywords do.
+fn profile(line: &Statement, is_neutron: bool, is_timed: bool) -> Result<Profile, Issue> {
+    let word = line.words.first().map(|word| word.to_uppercase());
+    let word = word.unwrap_or_default();
+    let known = match (word.as_str(), is_timed) {
+        ("PVOIGT", false) => Profile::PseudoVoigt,
+        ("TCH_PVOIGT", false) => Profile::Thompson { axial: false },
+        ("TCH_PVOIGT_AXIAL" | "TCH_FCJ", false) => Profile::Thompson { axial: true },
+        ("SPLIT_PVOIGT", false) => Profile::Split,
+        ("JORGENSEN", true) if is_neutron => Profile::Pulse { lorentzian: false },
+        ("JORGENSEN_VONDREELE", true) if is_neutron => Profile::Pulse { lorentzian: true },
+        ("SPLIT_PVOIGT", true) => {
+            return Err(line.refuse("a split pseudo-Voigt over times of flight has no counterpart"));
+        }
+        _ => return Err(line.refuse(format!("{word:?} is no profile of this kind of pattern"))),
+    };
+    Ok(known)
+}
+
+impl<'a> Maker<'a> {
+    fn unsupported(&mut self, line: &Statement, reason: &str) {
+        self.made.unsupported.push(line.refuse(reason));
+    }
+
+    fn note(&mut self, line: &Statement, reason: impl Into<String>) {
+        self.made.notes.push(line.refuse(reason));
+    }
+
+    fn pattern(&mut self, block: &'a Block<'a>) -> Result<(), Issue> {
+        let place = Place::Pattern(self.patterns.len());
+        let kind = block.line("PATT_TYPE").ok_or_else(|| {
+            let reason = "missing: neutrons or X-rays, at constant wavelength or over times";
+            Issue::new(block.head.line, "Patt_Type", reason)
+        })?;
+        let words: Vec<String> = kind.words.iter().map(|word| word.to_uppercase()).collect();
+        let is_neutron = words.iter().any(|word| word.starts_with("NEUTRON"));
+        let is_timed = words.iter().any(|word| word == "TOF");
+        if !is_neutron && !words.iter().any(|word| word.starts_with('X')) {
+            return Err(kind.refuse("neither neutrons nor X-rays"));
+        }
+        if is_timed && !is_neutron {
+            return Err(kind.refuse("X-rays over times of flight are not converted"));
+        }
+        let named = block
+            .line("PROFILE_FUNCTION")
+            .ok_or_else(|| Issue::new(block.head.line, "Profile_function", "missing"))?;
+        let profile = profile(named, is_neutron, is_timed)?;
+        let number = match block.head.words.first() {
+            Some(_) => block.head.number(0, "the number of the pattern")? as usize,
+            None => self.patterns.len() + 1,
+        };
+        for name in if is_timed { &TIMES[..] } else { &SHIFTS } {
+            self.model.values.insert((place, (*name).to_owned()), 0.0);
+        }
+        let mut wavelength = 0.0;
+        let mut data = None;
+        for line in block.lines() {
+            let names: &[&str] = match line.keyword.as_str() {
+                "ZERO" => &["ZERO"],
+                "SYCOS" => &["SYCOS"],
+                "SYSIN" => &["SYSIN"],
+                "DTT1" => &["DTT1"],
+                "DTT2" => &["DTT2"],
+                "DTT_1OVERD" => &["DTT_1OVERD"],
+                "ZERO_SY" => &SHIFTS,
+                "D2TOF" => &TIMES,
+                "LAMBDA" => {
+                    wavelength = line.number(0, "the wavelength")?;
+                    continue;
+                }
+                "PATT_FILE" => {
+                    data = Some(line.word(0, "the name of the data file")?.to_owned());
+                    continue;
+                }
+                "IRF_UVW" | "IRF_XY" | "IRF_SIGMA" | "IRF_GAMMA" | "IRF_SPV_LEFT"
+                | "IRF_SPV_RIGHT" => {
+                    let reason = "a profile folded with that of the instrument has no counterpart";
+                    self.unsupported(line, reason);
+                    continue;
+                }
+                "PATT_TYPE" | "PROFILE_FUNCTION" | "FORMAT_FILE" | "GEN_PATT" | "TOF_RANGE"
+                | "NAME_PATT" | "WDT" | "CTHM" | "ASYM_LIMIT" | "LP_GEOMETRY" | "BANK_ANGLE" => {
+                    continue;
+                }
+                _ if shape(line).is_some() => continue,
+                _ => {
+                    self.unsupported(line, "not known in a pattern");
+                    continue;
+                }
+            };
+            for (i, value) in every(line, 0)?.into_iter().enumerate() {
+                let key = names.get(i).map(|name| (place, (*name).to_owned()));
+                let own = key.and_then(|key| self.model.values.get_mut(&key));
+                *own.ok_or_else(|| line.refuse("does not go with this kind of pattern"))? = value;
+            }
+        }
+        if !is_timed && wavelength <= 0.0 {
+            return Err(Issue::new(
+                block.head.line,
+                "Lambda",
+                "missing or not above 0",
+            ));
+        }
+        for inner in block.items.iter() {
+            if let Item::Block(inner) = inner
+                && !matches!(inner.kind.as_str(), "BACKGD" | "EXCLUDED_REGIONS")
+            {
+                self.unsupported(&inner.head, "not known in a pattern");
+            }
+        }
+        self.patterns.push(Pattern {
+            block,
+            number,
+            profile,
+            is_neutron,
+            wavelength,
+            data,
+        });
+        Ok(())
+    }
+
+    fn phase(
+        &mut self,
+        block: &'a Block<'a>,
+        beside: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<(), Issue> {
+        let index = self.phases.len();
+        let line = block
+            .line("CELL")
+            .ok_or_else(|| Issue::new(block.head.line, "Cell", "missing"))?;
+        let [a, b, c, alpha, beta, gamma]: [f64; 6] = line.numbers(0, "a b c alpha beta gamma")?;
+        let (group, symbol) = named_group(block)?;
+        let given = UnitCell {
+            a_angstrom: a,
+            b_angstrom: b,
+            c_angstrom: c,
+            alpha_deg: alpha,
+            beta_deg: beta,
+            gamma_deg: gamma,
+        };
+        let odd = || line.refuse("no cell of the space group can be made of it");
+        let (lattice, own) = asked_for(&group, given).ok_or_else(odd)?;
+        let free = lattice.values_from_cell(own).map_err(|_| odd())?;
+        let table = lattice.cell_jacobian(&free).map_err(|_| odd())?;
+        let slopes = (0..free.len()).map(|i| std::array::from_fn(|e| table[e * free.len() + i]));
+
+        let mut patterns: Vec<usize> = (0..self.patterns.len()).collect();
+        if let Some(line) = block.line("CONTRIBUTES_TO_PATTERNS") {
+            let numbers = every(line, 0)?;
+            patterns.retain(|&p| numbers.contains(&(self.patterns[p].number as f64)));
+            if patterns.is_empty() {
+                return Err(line.refuse("none of these patterns is here"));
+            }
+        }
+        for (i, _) in free.iter().enumerate() {
+            let key = (Place::Cell(index), i.to_string());
+            self.model.values.insert(key, free[i]);
+        }
+        let mut phase = Phase {
+            block,
+            patterns,
+            group,
+            symbol,
+            cell: constants(own),
+            slopes: slopes.collect(),
+            strains: BTreeMap::new(),
+            size: BTreeMap::new(),
+            strain: BTreeMap::new(),
+            special: BTreeMap::new(),
+        };
+        for p in phase.patterns.clone() {
+            self.contribution(&mut phase, index, p, beside)?;
+        }
+        for line in block.lines() {
+            match line.keyword.as_str() {
+                "CELL"
+                | "SPGR"
+                | "SPACEG"
+                | "HALL"
+                | "CONTRIBUTES_TO_PATTERNS"
+                | "ISO_SIZE"
+                | "ISO_STRAIN"
+                | "ANISO_SIZE"
+                | "ANISO_STRAIN"
+                | "SPECIAL_REFLECTIONS"
+                | "PAWLEY_REGION"
+                | "PAWLEY_ONLY"
+                | "FIXED_INTENSITIES" => {}
+                "REFLECTIONS" => {
+                    let kind = line.word(0, "which reflections")?.to_uppercase();
+                    if kind == "MAGNETIC" {
+                        return Err(line.refuse("a space group has no magnetic reflections"));
+                    }
+                }
+                "NKVECT" | "KVECT" | "NHARM" | "Q_COEFF" | "SINTL" | "SATELLITES" | "MMAX" => {
+                    return Err(line.refuse("satellites are not converted"));
+                }
+                "GENR" | "SYMM" | "GENLIST" => {
+                    let reason = "only the symbol or number of a space group is read";
+                    return Err(line.refuse(reason));
+                }
+                _ => self.unsupported(line, "not known in a phase"),
+            }
+        }
+        for inner in &block.items {
+            if let Item::Block(inner) = inner
+                && !matches!(inner.kind.as_str(), "PH_PATTERN" | "SPECIAL_REFLECTIONS")
+            {
+                self.unsupported(&inner.head, "not known in a phase");
+            }
+        }
+        self.phases.push(phase);
+        Ok(())
+    }
+
+    /// The profile of phase `index` in pattern `p`: that of the pattern but for what the phase has.
+    fn contribution(
+        &mut self,
+        phase: &mut Phase<'a>,
+        index: usize,
+        p: usize,
+        beside: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<(), Issue> {
+        let place = Place::Both(index, p);
+        let (kind, whole) = (self.patterns[p].profile, self.patterns[p].block);
+        let is_timed = matches!(kind, Profile::Pulse { .. });
+        for name in kind.names() {
+            self.model.values.insert((place, name.to_owned()), 0.0);
+        }
+        if !is_timed {
+            for name in OWN_SHIFTS {
+                self.model.values.insert((place, name.to_owned()), 0.0);
+            }
+        }
+        let number = self.patterns[p].number as f64;
+        let own = phase.block.blocks("PH_PATTERN");
+        let own: Vec<&Block> = own
+            .filter(|own| own.head.words.first().and_then(|w| value(w)) == Some(number))
+            .collect();
+        let of_pattern: Vec<&Statement> = own.iter().flat_map(|own| own.lines()).collect();
+        for line in whole.lines().chain(of_pattern.iter().copied()) {
+            let alone = [match line.keyword.as_str() {
+                "PH_ZERO" | "PHZERO" => "PHZERO",
+                "PH_SYCOS" | "PHSYCOS" => "PHSYCOS",
+                "PH_SYSIN" | "PHSYSIN" => "PHSYSIN",
+                _ => "",
+            }];
+            let names: &[&str] = match shape(line) {
+                Some(names) => names,
+                None if !alone[0].is_empty() => &alone,
+                None => continue,
+            };
+            let values = every(line, 0)?;
+            for (i, value) in values.into_iter().enumerate() {
+                let key = names.get(i).map(|name| (place, (*name).to_owned()));
+                let own = key.and_then(|key| self.model.values.get_mut(&key));
+                *own.ok_or_else(|| line.refuse("does not go with the profile"))? = value;
+            }
+        }
+        for &line in &of_pattern {
+            let is_known = shape(line).is_some()
+                || matches!(
+                    line.keyword.as_str(),
+                    "PH_ZERO"
+                        | "PHZERO"
+                        | "PH_SYCOS"
+                        | "PHSYCOS"
+                        | "PH_SYSIN"
+                        | "PHSYSIN"
+                        | "ISO_SIZE"
+                        | "ISO_STRAIN"
+                        | "ANISO_SIZE"
+                        | "ANISO_STRAIN"
+                        | "SPECIAL_REFLECTIONS"
+                );
+            if !is_known {
+                self.unsupported(line, "not known for a phase in a pattern");
+            }
+        }
+
+        // The last one counts, and that of the pattern before that of the phase.
+        let of_sample = |keyword: &str| {
+            let own = of_pattern.iter().rev().find(|line| line.keyword == keyword);
+            own.copied().or_else(|| phase.block.line(keyword))
+        };
+        for (keyword, share) in [(SIZE, "GAUSS_FRACT"), (STRAIN, "LORENTZ_FRACT")] {
+            let Some(line) = of_sample(keyword) else {
+                continue;
+            };
+            if is_timed {
+                self.unsupported(line, "over times of flight it is not converted");
+                continue;
+            }
+            if !matches!(kind, Profile::Thompson { .. }) {
+                self.note(line, "without effect with this profile");
+                continue;
+            }
+            let own = line.number(0, "the value")?;
+            let mut fraction = 0.0;
+            if let Some(word) = line.words.get(1) {
+                if word.to_uppercase() != share {
+                    return Err(line.refuse(format!("{word}: not known here")));
+                }
+                fraction = line.number(2, share)?;
+            }
+            if own < 0.0 || !(0.0..=1.0).contains(&fraction) {
+                return Err(line.refuse("below 0, or its fraction not between 0 and 1"));
+            }
+            let own = Isotropic {
+                line: line.line,
+                value: own,
+                fraction,
+            };
+            let all = if keyword == SIZE {
+                &mut phase.size
+            } else {
+                &mut phase.strain
+            };
+            all.insert(p, own);
+            self.model
+                .values
+                .insert((place, keyword.to_owned()), own.value);
+        }
+        if let Some(line) = of_sample("ANISO_SIZE") {
+            self.unsupported(
+                line,
+                "a size that depends on the direction is not converted",
+            );
+        }
+        if let Some(line) = of_sample("ANISO_STRAIN") {
+            let is_quartic = line.words.first().map(|w| w.to_uppercase());
+            if is_quartic.as_deref() != Some("QUARTIC_FORM") {
+                self.unsupported(line, "of these models only Quartic_Form is converted");
+            } else if is_timed {
+                self.unsupported(line, "over times of flight it is not converted");
+            } else if !matches!(kind, Profile::Thompson { .. }) {
+                self.note(line, "without effect with this profile");
+            } else {
+                let (strain, values) = quartic(line, &phase.symbol)?;
+                for i in 0..strain.count {
+                    let key = (place, format!("STR{}", i + 1));
+                    let value = values.get(i).copied().unwrap_or(0.0);
+                    self.model.values.insert(key, value);
+                }
+                phase.strains.insert(p, strain);
+            }
+        }
+        let inner = own.iter().rev().chain(std::iter::once(&phase.block));
+        let mut inner = inner.flat_map(|block| {
+            block.items.iter().filter_map(|item| match item {
+                Item::Block(own) if own.kind == "SPECIAL_REFLECTIONS" => {
+                    Some((&own.head, Some(own)))
+                }
+                Item::Line(own) if own.keyword == "SPECIAL_REFLECTIONS" => Some((own, None)),
+                _ => None,
+            })
+        });
+        let Some((head, inside)) = inner.next() else {
+            return Ok(());
+        };
+        let text;
+        let read: Vec<Statement>;
+        let (all, from): (Vec<&Statement>, Option<usize>) = match inside {
+            Some(own) => (own.lines().collect(), None),
+            None => {
+                let name = head.word(1, "the name of the file")?;
+                text = beside(name)
+                    .ok_or_else(|| head.refuse(format!("the file {name} is missing")))?;
+                read = statements(&text);
+                (read.iter().collect(), Some(head.line))
+            }
+        };
+        let mut found = Vec::new();
+        for (i, line) in all.into_iter().enumerate() {
+            let hkl: [f64; 3] = line.numbers(0, "h k l")?;
+            if hkl.iter().any(|v| v.fract() != 0.0) {
+                return Err(line.refuse("indices that are not whole"));
+            }
+            let at = from.unwrap_or(line.line);
+            let own = every(line, 3)?;
+            let has_widths = matches!(kind, Profile::Thompson { .. });
+            if !has_widths && own.iter().skip(1).any(|v| *v != 0.0) {
+                let reason = "with this profile only the shift of a reflection is converted";
+                (self.made.unsupported).push(Issue::new(at, "Special_Reflections", reason));
+            }
+            let names = ["SPOS", "SGAU", "SLOR"];
+            let names = if has_widths { &names[..] } else { &names[..1] };
+            for (j, name) in names.iter().enumerate() {
+                let key = (place, format!("{name}_{}", i + 1));
+                self.model
+                    .values
+                    .insert(key, own.get(j).copied().unwrap_or(0.0));
+            }
+            found.push(Special {
+                line: at,
+                hkl: listed_image(hkl.map(|v| v as i32), &phase.group, phase.cell),
+            });
+        }
+        phase.special.insert(p, found);
+        Ok(())
+    }
+
+    /// What the extraction is told, and the number of cycles.
+    fn options(
+        &mut self,
+        file: &Block<'a>,
+        beside: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<usize, Issue> {
+        let (mut within, mut weight, mut cycles) = (0.1, 1.0, 30);
+        let blocks: Vec<&Block> = file.blocks("PAWLEY").collect();
+        for line in blocks.iter().flat_map(|block| block.lines()) {
+            match line.keyword.as_str() {
+                "OVERLAP_FRACTION" => within = line.number(0, "the fraction")?,
+                "RESTRAINT_WEIGHT" => weight = line.number(0, "the weight")?,
+                "NCYCLES" => cycles = line.number(0, "the number of cycles")?.max(0.0) as usize,
+                "BCK_FIXED" => {
+                    let word = line.word(0, "T, F or a number of cycles")?;
+                    self.is_background_fixed = is_true(word);
+                    if value(word).is_some_and(|cycles| cycles != 0.0) {
+                        self.note(line, "the background is free from the first cycle on");
+                    }
+                }
+                "BCK_MIN" => self.unsupported(line, "a least background has no counterpart"),
+                "BCK_POSITIVE" => {
+                    if line.words.first().is_none_or(|word| is_true(word)) {
+                        self.unsupported(line, "a least background has no counterpart");
+                    }
+                }
+                "GENERATE_IRF" => {
+                    if line.words.first().is_none_or(|word| is_true(word)) {
+                        self.note(line, "no resolution file is written");
+                    }
+                }
+                "COINC_TOL" | "LEBAIL_INIT" | "CONV_CHI2" | "CLUSTER_FRACTION" | "INT_OUTPUT" => {}
+                _ => self.unsupported(line, "not known in PAWLEY"),
+            }
+        }
+        for index in 0..self.phases.len() {
+            let mut own = Extraction::default();
+            if within > 0.0 && weight > 0.0 {
+                own.overlap = Some(Overlap {
+                    within,
+                    tie: Tie::Weight(weight),
+                });
+            }
+            let phase = &self.phases[index];
+            let of_times = |p: &usize| matches!(self.patterns[*p].profile, Profile::Pulse { .. });
+            let block = phase.block;
+            let is_mixed =
+                phase.patterns.iter().any(of_times) && !phase.patterns.iter().all(of_times);
+            for line in block.lines() {
+                match line.keyword.as_str() {
+                    "PAWLEY_REGION" if is_mixed => {
+                        let reason = "one region for angles and times is not converted";
+                        self.unsupported(line, reason);
+                    }
+                    "PAWLEY_REGION" => own.region = Some(line.numbers(0, "xmin xmax")?),
+                    "PAWLEY_ONLY" => {
+                        let kind = line.word(0, "which reflections")?.to_uppercase();
+                        if kind != "NUCLEAR" {
+                            return Err(line.refuse("this phase has none of them"));
+                        }
+                    }
+                    "FIXED_INTENSITIES" => {
+                        let name = line.word(0, "the name of the file")?;
+                        let text = beside(name)
+                            .ok_or_else(|| line.refuse(format!("the file {name} is missing")))?;
+                        own.held = held(line, name, &text)?;
+                    }
+                    _ => {}
+                }
+            }
+            self.made.extraction.insert(index + 1, own);
+        }
+        Ok(cycles)
+    }
+
+    fn title(&mut self, file: &Block) {
+        let title = file
+            .line("TITLE")
+            .map_or(String::new(), |line| line.words.join(" "));
+        let title = if title.is_empty() {
+            "Pawley refinement".to_owned()
+        } else {
+            title
+        };
+        self.push(file.line("TITLE").map_or(1, |line| line.line), title);
+        for line in file.lines() {
+            if line.keyword != "TITLE" {
+                self.unsupported(line, "not known outside the blocks");
+            }
+        }
+        for item in &file.items {
+            if let Item::Block(own) = item
+                && !matches!(
+                    own.kind.as_str(),
+                    "PATTERN" | "PHASE" | "PAWLEY" | "COMMANDS"
+                )
+            {
+                self.unsupported(&own.head, "not known here");
+            }
+        }
+    }
+}
+
+fn named_group(block: &Block) -> Result<(SpaceGroup, String), Issue> {
+    let group = symmetry(block)?.ok_or_else(|| {
+        Issue::new(
+            block.head.line,
+            "Spgr",
+            "missing: the space group makes the reflections",
+        )
+    })?;
+    let line = block
+        .lines()
+        .find(|line| matches!(line.keyword.as_str(), "SPGR" | "SPACEG" | "HALL"));
+    let line = line.expect("the group has been read from it");
+    let written = line.words.join(" ");
+    let other = match (line.keyword.as_str(), written.parse()) {
+        ("HALL", _) => space_group_by_hall_symbol(&written).ok(),
+        (_, Ok(number)) => space_group_by_number(number).ok(),
+        _ => return Ok((group, written)),
+    };
+    let other = other.expect("the group has been read from it");
+    // The control file has the symbol alone.
+    match space_group(&other.hm_symbol) {
+        Some(same) if same.hall_symbol == other.hall_symbol => Ok((group, other.hm_symbol)),
+        _ => Err(line.refuse("give the symbol of the space group")),
+    }
+}
+
+fn held(line: &Statement, name: &str, text: &str) -> Result<Vec<Held>, Issue> {
+    let mut all = Vec::new();
+    for own in statements(text) {
+        let odd =
+            |issue: Issue| line.refuse(format!("{name}, line {}: {}", own.line, issue.reason));
+        let [h, k, l, area]: [f64; 4] = own.numbers(0, "h k l I").map_err(odd)?;
+        all.push(Held {
+            hkl: [h, k, l],
+            area,
+        });
+    }
+    Ok(all)
+}
+
+const CLASSES: [(&str, i32); 14] = [
+    ("-1", 1),
+    ("2/M", 2),
+    ("MMM", 3),
+    ("4/M", 4),
+    ("4/MMM", 5),
+    ("-3 R", 6),
+    ("-3M R", 7),
+    ("-3", 8),
+    ("-3M1", 9),
+    ("-31M", 10),
+    ("6/M", 11),
+    ("6/MMM", 12),
+    ("M-3", 13),
+    ("M-3M", 14),
+];
+
+/// `Quartic_Form [Laue "class"] [Lorentz_Fract z] p1 p2 …`
+fn quartic(line: &Statement, symbol: &str) -> Result<(Strain, Vec<f64>), Issue> {
+    let mut model = None;
+    let mut lorentzian = 0.0;
+    let mut next = 1;
+    let mut values = Vec::new();
+    while let Some(word) = line.words.get(next) {
+        next += 1;
+        match word.to_uppercase().as_str() {
+            "LAUE" => {
+                let mut class = String::new();
+                while let Some(word) = line.words.get(next) {
+                    next += 1;
+                    write!(class, " {word}").expect("a string takes it");
+                    if class.matches('"').count() != 1 {
+                        break;
+                    }
+                }
+                let class = class.replace('"', "").trim().to_uppercase();
+                let own = CLASSES.iter().find(|(name, _)| *name == class);
+                let own = own.ok_or_else(|| line.refuse(format!("{class}: no Laue class")))?;
+                model = Some(own.1);
+            }
+            "LORENTZ_FRACT" => {
+                lorentzian = line.number(next, "the fraction")?;
+                next += 1;
+            }
+            "AXIS" => return Err(line.refuse("this model has no axis")),
+            _ => values.push(line.number(next - 1, "a coefficient")?),
+        }
+    }
+    let of_group = || {
+        let number = space_group(symbol)?.number;
+        Some(match number {
+            1..=2 => 1,
+            3..=15 => 2,
+            16..=74 => 3,
+            75..=88 => 4,
+            89..=142 => 5,
+            146 | 148 => 6,
+            143..=147 => 8,
+            168..=176 => 11,
+            177..=194 => 12,
+            195..=206 => 13,
+            207..=230 => 14,
+            _ => return None,
+        })
+    };
+    let model = model.or_else(of_group);
+    let model = model.ok_or_else(|| line.refuse("give the Laue class behind `Laue`"))?;
+    let count = quartic_terms(model).expect("a class of the table");
+    if values.len() > count {
+        return Err(line.refuse(format!(
+            "more than the {count} coefficients of its Laue class"
+        )));
+    }
+    let strain = Strain {
+        line: line.line,
+        model,
+        count,
+        lorentzian,
+    };
+    Ok((strain, values))
+}
+
+/// The single parameters behind a name of a command.
+fn single_names(name: &str, is_timed: bool) -> Vec<String> {
+    let list = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
+    match name {
+        "ZERO_SY" => list(&SHIFTS),
+        "D2TOF" => list(&TIMES),
+        "DTT" => list(&TIMES[1..]),
+        "UVW" => list(&WIDTHS[..3]),
+        "UVWX" => list(&WIDTHS[..4]),
+        "UVWXY" => list(&WIDTHS[..5]),
+        "UVWXYG" => list(&WIDTHS),
+        "ETA" => list(&["ETA0", "ETAX"]),
+        "SD_SL" | "SL_SD" | "SL_DL" => list(&["SL", "SD"]),
+        "ASYM" | "B_ASYMM" => list(&ASYMMETRY),
+        "SPVL" => list(&LEFT),
+        "SPVR" => list(&RIGHT),
+        "SIG" => list(&SIGMAS[..3]),
+        "GAM" => list(&GAMMAS),
+        "ALPHA" if is_timed => list(&RISES[..2]),
+        "BETA" if is_timed => list(&FALLS[..2]),
+        "PH_ZERO" => list(&["PHZERO"]),
+        "PH_SYCOS" => list(&["PHSYCOS"]),
+        "PH_SYSIN" => list(&["PHSYSIN"]),
+        "ANIS_STRAIN" => (1..=15).map(|i| format!("STR{i}")).collect(),
+        _ => vec![name.to_owned()],
+    }
+}
+
+/// `target = a * source + b`
+fn relation(line: &Statement) -> Option<(String, f64, String, f64)> {
+    let text = line.words.concat().to_uppercase();
+    let (target, right) = text.split_once('=')?;
+    let (factor, right) = match right.split_once('*') {
+        Some((factor, right)) => (value(factor)?, right),
+        None => (1.0, right),
+    };
+    let end = right.find(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+    let (source, rest) = right.split_at(end.unwrap_or(right.len()));
+    let added = match rest.strip_prefix('+').unwrap_or(rest) {
+        "" => 0.0,
+        rest => value(rest)?,
+    };
+    let is_whole = !target.is_empty() && !source.is_empty();
+    is_whole.then(|| (target.to_owned(), factor, source.to_owned(), added))
+}
+
+/// Where a command stands.
+#[derive(Clone, Copy)]
+enum Scope {
+    Pattern(usize),
+    Phase(usize),
+}
+
+impl<'a> Maker<'a> {
+    fn commands(&mut self, block: &Block<'a>) -> Result<(), Issue> {
+        for item in &block.items {
+            let own = match item {
+                Item::Line(line) => {
+                    return Err(line.refuse("not in the block of a pattern or phase"));
+                }
+                Item::Block(own) => own,
+            };
+            let is_same = |block: &Block| block.name.eq_ignore_ascii_case(own.name);
+            let scope = match own.kind.as_str() {
+                "PATTERN" => self
+                    .patterns
+                    .iter()
+                    .position(|p| is_same(p.block))
+                    .map(Scope::Pattern),
+                "PHASE" => self
+                    .phases
+                    .iter()
+                    .position(|p| is_same(p.block))
+                    .map(Scope::Phase),
+                _ => return Err(own.head.refuse("neither a pattern nor a phase")),
+            };
+            let scope = scope.ok_or_else(|| own.head.refuse("there is none of this name"))?;
+            for line in own.lines() {
+                self.command(line, scope)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What a name of one parameter stands for here.
+    fn keys(&self, name: &str, scope: Scope) -> Vec<Key> {
+        let places: Vec<Place> = match scope {
+            Scope::Pattern(p) => {
+                let phases = (0..self.phases.len()).map(|index| Place::Both(index, p));
+                std::iter::once(Place::Pattern(p)).chain(phases).collect()
+            }
+            Scope::Phase(index) => {
+                let patterns = self.phases[index].patterns.iter();
+                patterns.map(|&p| Place::Both(index, p)).collect()
+            }
+        };
+        let of = |stem: &str| -> Vec<String> {
+            let stem = format!("{stem}_");
+            let names = self.model.values.keys().map(|key| &key.1);
+            let own = names.filter(|name| name.starts_with(&stem)).cloned();
+            own.collect()
+        };
+        let names = match name {
+            "SPOS" | "SGAU" | "SLOR" => of(name),
+            _ => vec![name.to_owned()],
+        };
+        let keys = places
+            .iter()
+            .flat_map(|&place| names.iter().map(move |name| (place, name.clone())));
+        let mut keys: Vec<Key> = keys
+            .filter(|key| self.model.values.contains_key(key))
+            .collect();
+        keys.sort();
+        keys.dedup();
+        keys
+    }
+
+    fn named(&self, line: &Statement, name: &str, scope: Scope) -> Result<Vec<Vec<Key>>, Issue> {
+        let is_timed = match scope {
+            Scope::Pattern(p) => matches!(self.patterns[p].profile, Profile::Pulse { .. }),
+            Scope::Phase(_) => false,
+        };
+        let singles = single_names(name, is_timed);
+        let all = singles.iter().map(|name| self.keys(name, scope));
+        let all: Vec<Vec<Key>> = all.filter(|keys| !keys.is_empty()).collect();
+        let needed = if name == "ANIS_STRAIN" {
+            1
+        } else {
+            singles.len()
+        };
+        if all.len() < needed {
+            return Err(line.refuse(format!("{name}: no such parameter here")));
+        }
+        Ok(all)
+    }
+
+    fn command(&mut self, line: &Statement, scope: Scope) -> Result<(), Issue> {
+        let words: Vec<String> = line.words.iter().map(|word| word.to_uppercase()).collect();
+        let is_left = |name: &str| {
+            let foreign = [
+                "BCKPV",
+                "BCKSPV",
+                "SIZ",
+                "ANIS_SIZE",
+                "GAUSS_",
+                "LORENTZ_",
+                "SGAUR",
+                "SLORR",
+            ];
+            foreign.iter().any(|stem| name.starts_with(stem)) || name == "RATIO"
+        };
+        match line.keyword.as_str() {
+            "VARY" | "FIX" => {
+                for name in &words {
+                    if is_left(name) {
+                        self.unsupported(line, &format!("{name} has no counterpart"));
+                        continue;
+                    }
+                    if name.starts_with('K') {
+                        return Err(line.refuse("a space group has no propagation vector"));
+                    }
+                    if let Scope::Phase(index) = scope
+                        && let Some(entries) = edges(name)
+                    {
+                        self.cell(index, &entries, line.keyword == "VARY");
+                        continue;
+                    }
+                    for keys in self.named(line, name, scope)? {
+                        if line.keyword == "VARY" {
+                            self.model.free(&keys, matches!(scope, Scope::Pattern(_)));
+                        } else {
+                            for key in keys {
+                                self.model.codes.remove(&key);
+                            }
+                        }
+                    }
+                }
+            }
+            "TIE" | "EQUAL" => {
+                if words.iter().any(|name| is_left(name)) {
+                    self.unsupported(line, "a parameter without counterpart");
+                    return Ok(());
+                }
+                let mut all = Vec::new();
+                for name in &words {
+                    all.extend(self.named(line, name, scope)?);
+                }
+                if all.iter().all(|keys| keys.len() == 1) {
+                    self.model.tie(&all.concat());
+                } else {
+                    for keys in all {
+                        self.model.tie(&keys);
+                    }
+                }
+            }
+            "LIMITS" => {
+                let Some(count) = words.len().checked_sub(2).filter(|count| *count > 0) else {
+                    return Err(line.refuse("needs parameters, a lower and an upper limit"));
+                };
+                let ends = [line.number(count, "low")?, line.number(count + 1, "high")?];
+                if ends[0] >= ends[1] {
+                    return Err(line.refuse("the lower limit is not below the upper"));
+                }
+                for name in &words[..count] {
+                    if is_left(name) {
+                        self.unsupported(line, &format!("{name} has no counterpart"));
+                        continue;
+                    }
+                    for key in self.named(line, name, scope)?.concat() {
+                        let value = self.model.values.get_mut(&key).expect("a key of the model");
+                        *value = value.clamp(ends[0], ends[1]);
+                        self.model.limits.push((line.line, key, ends));
+                    }
+                }
+            }
+            "CONSTRAIN" => {
+                let odd = || line.refuse("is not `target = a * source + b`");
+                let (target, factor, source, added) = relation(line).ok_or_else(odd)?;
+                if is_left(&target) || is_left(&source) {
+                    self.unsupported(line, "a parameter without counterpart");
+                    return Ok(());
+                }
+                let targets = self.named(line, &target, scope)?.concat();
+                let sources = self.named(line, &source, scope)?.concat();
+                if targets.len() != sources.len() {
+                    return Err(line.refuse("the two do not stand for as many parameters"));
+                }
+                for (target, source) in targets.into_iter().zip(sources) {
+                    self.model.free(std::slice::from_ref(&source), false);
+                    let (number, own) = self.model.codes[&source];
+                    let value = factor * self.model.values[&source] + added;
+                    self.model.values.insert(target.clone(), value);
+                    self.model.codes.insert(target, (number, own * factor));
+                }
+            }
+            _ => return Err(line.refuse("not known in COMMANDS")),
+        }
+        Ok(())
+    }
+
+    fn cell(&mut self, index: usize, entries: &[usize], is_free: bool) {
+        let slopes = &self.phases[index].slopes;
+        let own = slopes
+            .iter()
+            .enumerate()
+            .filter(|(_, slope)| entries.iter().any(|&e| slope[e] != 0.0));
+        let keys: Vec<Key> = own
+            .map(|(i, _)| (Place::Cell(index), i.to_string()))
+            .collect();
+        if is_free {
+            self.model.free(&keys, false);
+        } else {
+            for key in keys {
+                self.model.codes.remove(&key);
+            }
+        }
+    }
+}
+
+fn edges(name: &str) -> Option<Vec<usize>> {
+    if name == "CELL" {
+        return Some((0..6).collect());
+    }
+    Some(vec![EDGES.iter().position(|edge| *edge == name)?])
+}
+
+fn number(value: f64) -> String {
+    if value == 0.0 || (1.0e-4..1.0e7).contains(&value.abs()) {
+        format!("{value}")
+    } else {
+        format!("{value:e}")
+    }
+}
+
+/// Values and codes of a line of the control file.
+#[derive(Default)]
+struct Row {
+    values: Vec<f64>,
+    codes: Vec<f64>,
+}
+
+impl Row {
+    fn add(&mut self, value: f64, code: f64) {
+        self.values.push(value);
+        self.codes.push(code);
+    }
+
+    fn fixed(&mut self, values: &[f64]) {
+        for value in values {
+            self.add(*value, 0.0);
+        }
+    }
+
+    fn joined(numbers: &[f64]) -> String {
+        numbers
+            .iter()
+            .map(|v| number(*v))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn pairs(&self) -> String {
+        let pairs = self.values.iter().zip(&self.codes);
+        let pairs = pairs.map(|(value, code)| format!("{} {}", number(*value), number(*code)));
+        pairs.collect::<Vec<_>>().join(" ")
+    }
+}
+
+impl Maker<'_> {
+    fn push(&mut self, line: usize, text: impl AsRef<str>) {
+        self.made.text.push_str(text.as_ref());
+        self.made.text.push('\n');
+        self.made.lines.push(line);
+    }
+
+    fn rows(&mut self, line: usize, row: &Row) {
+        self.push(line, Row::joined(&row.values));
+        self.push(line, Row::joined(&row.codes));
+    }
+
+    /// The number the file has for a variable; those that nothing refers to have none.
+    fn numbered(&mut self) {
+        let mut order = BTreeMap::new();
+        for (number, _) in self.model.codes.values_mut() {
+            let next = order.len() + 1;
+            *number = *order.entry(*number).or_insert(next);
+        }
+        self.model.variables = order.len();
+    }
+
+    fn code(&self, place: Place, name: &str) -> f64 {
+        let own = self.model.code(place, name);
+        own.map_or(0.0, |(number, factor)| {
+            (10.0 * number as f64 + factor.abs()).copysign(factor)
+        })
+    }
+
+    fn row(&self, place: Place, names: &[&str]) -> Row {
+        let mut row = Row::default();
+        for name in names {
+            row.add(self.model.value(place, name), self.code(place, name));
+        }
+        row
+    }
+
+    /// How many numbers of the file go with the same variable.
+    fn users(&self, place: Place, name: &str) -> usize {
+        let own = self.model.code(place, name).map(|code| code.0);
+        let all = self.model.codes.values();
+        all.filter(|code| Some(code.0) == own).count()
+    }
+
+    /// The program refines the size and the strain, the control file the width that they make.
+    fn isotropic(&mut self) {
+        for index in 0..self.phases.len() {
+            for p in self.phases[index].patterns.clone() {
+                let place = Place::Both(index, p);
+                let wavelength = self.patterns[p].wavelength;
+                let phase = &self.phases[index];
+                for (keyword, own) in [(SIZE, phase.size.get(&p)), (STRAIN, phase.strain.get(&p))] {
+                    let Some(&Isotropic { line, fraction, .. }) = own else {
+                        continue;
+                    };
+                    let value = self.model.value(place, keyword);
+                    let (width, linear, square) = if keyword == SIZE {
+                        let width = if value > 0.0 {
+                            DEGREE * wavelength / value
+                        } else {
+                            0.0
+                        };
+                        (width, "Y", "G")
+                    } else {
+                        (DEGREE * 1.0e-4 * FWHM * value, "X", "U")
+                    };
+                    let gaussian = if keyword == SIZE {
+                        fraction
+                    } else {
+                        1.0 - fraction
+                    };
+                    let factor = self.model.code(place, keyword).map(|code| code.1);
+                    let users = self.users(place, keyword);
+                    let add = |name: &str, more: f64, model: &mut Model| {
+                        *model.values.entry((place, name.to_owned())).or_default() += more;
+                    };
+                    add(linear, (1.0 - gaussian) * width, &mut self.model);
+                    add(square, (gaussian * width).powi(2), &mut self.model);
+                    let has_limit = self.model.limits.iter();
+                    let has_limit =
+                        has_limit.filter(|limit| limit.1 == (place, keyword.to_owned()));
+                    if has_limit.count() > 0 {
+                        let reason = "limits of a size or strain have no counterpart";
+                        self.made
+                            .unsupported
+                            .push(Issue::new(line, keyword, reason));
+                    }
+                    let Some(factor) = factor else {
+                        continue;
+                    };
+                    let code = self.model.codes.remove(&(place, keyword.to_owned()));
+                    let own = if gaussian == 0.0 { linear } else { square };
+                    let is_alone = users == 1 && factor == 1.0;
+                    let is_pure = gaussian == 0.0 || gaussian == 1.0;
+                    if is_alone && is_pure && self.model.code(place, own).is_none() {
+                        let key = (place, own.to_owned());
+                        self.model.codes.insert(key, code.expect("just seen"));
+                        let reason = format!("refined as {own}, the width that it makes");
+                        self.made.notes.push(Issue::new(line, keyword, reason));
+                    } else {
+                        let reason = "refined beside a width that does the same, tied or with a \
+                                      part of the other shape: it has no counterpart";
+                        self.made
+                            .unsupported
+                            .push(Issue::new(line, keyword, reason));
+                    }
+                }
+            }
+        }
+    }
+
+    fn write(&mut self, cycles: usize) -> Result<(), Issue> {
+        self.isotropic();
+        self.numbered();
+        let limits = self.limits();
+        let count = self.patterns.len();
+        self.push(1, format!("NPATT {count}{}", " 1".repeat(count)));
+        self.push(1, format!("W_PAT{}", " 1.0".repeat(count)));
+        self.push(
+            1,
+            format!("{} 0 0 {} 0 0 0", self.phases.len(), limits.len()),
+        );
+        let mut heads = Vec::new();
+        for p in 0..count {
+            heads.push(self.head(p)?);
+        }
+        for head in &heads {
+            self.push(head.line, &head.control);
+        }
+        for (p, head) in heads.iter().enumerate() {
+            let line = head.line;
+            let name = self.patterns[p].data.clone();
+            self.push(line, name.as_deref().unwrap_or("none"));
+            self.made.data.push(name);
+        }
+        self.push(1, "1 0 0 0 0 0");
+        for head in &heads {
+            self.push(head.line, format!("0 0 0 0 0 0 3 {} 0 0 0", head.format));
+        }
+        for head in &heads {
+            self.push(head.line, &head.optics);
+        }
+        self.push(1, format!("{cycles} 0.1 1 1 1 1"));
+        for head in &heads {
+            self.push(head.line, &head.range);
+        }
+        for head in &heads {
+            for (line, text) in head.points.iter().chain(&head.excluded) {
+                self.push(*line, text);
+            }
+        }
+        let refined = self.model.variables + heads.iter().map(|head| head.free).sum::<usize>();
+        self.push(1, format!("{refined}"));
+        for (p, head) in heads.iter().enumerate() {
+            let place = Place::Pattern(p);
+            let block = self.patterns[p].block;
+            let is_timed = matches!(self.patterns[p].profile, Profile::Pulse { .. });
+            let own = if is_timed {
+                let angle = block.line("BANK_ANGLE");
+                let angle = angle.map_or(Ok(90.0), |line| line.number(0, "the angle"))?;
+                format!("{} {}", self.row(place, &TIMES).pairs(), number(angle))
+            } else {
+                format!("{} 0.0 0.0 0", self.row(place, &SHIFTS).pairs())
+            };
+            self.push(head.line, own);
+            for (line, row) in &head.background {
+                self.rows(*line, row);
+            }
+        }
+        for index in 0..self.phases.len() {
+            self.write_phase(index)?;
+        }
+        for (line, text) in limits {
+            self.push(line, text);
+        }
+        for head in &heads {
+            self.push(head.line, "0.0 0.0 1");
+        }
+        Ok(())
+    }
+
+    fn limits(&mut self) -> Vec<(usize, String)> {
+        let mut found: BTreeMap<usize, (usize, [f64; 2])> = BTreeMap::new();
+        for (line, (place, name), ends) in std::mem::take(&mut self.model.limits) {
+            if [SIZE, STRAIN].contains(&name.as_str()) {
+                continue;
+            }
+            let Some((number, factor)) = self.model.code(place, &name) else {
+                continue;
+            };
+            let is_same = found.get(&number).is_none_or(|own| own.1 == ends);
+            let alone = self.users(place, &name) == 1;
+            let of_all: Vec<f64> = (self.model.codes.iter())
+                .filter(|(_, code)| code.0 == number)
+                .map(|(key, _)| self.model.values[key])
+                .collect();
+            let are_equal = of_all.windows(2).all(|pair| pair[0] == pair[1]);
+            if factor != 1.0 || !is_same || !(alone || are_equal) {
+                let reason = "limits of numbers that move together and differ have no counterpart";
+                self.made.unsupported.push(Issue::new(line, name, reason));
+                continue;
+            }
+            found.insert(number, (line, ends));
+        }
+        let text = |(parameter, (line, [low, high])): (usize, (usize, [f64; 2]))| {
+            let ends = Row::joined(&[low, high]);
+            (line, format!("{parameter} {ends} 0.0 0 limited"))
+        };
+        found.into_iter().map(text).collect()
+    }
+
+    fn write_phase(&mut self, index: usize) -> Result<(), Issue> {
+        let head = &self.phases[index].block.head;
+        let (line, name) = (head.line, self.phases[index].block.name.to_owned());
+        self.push(
+            line,
+            if name.is_empty() {
+                format!("Phase {}", index + 1)
+            } else {
+                name
+            },
+        );
+        let strain = i32::from(!self.phases[index].strains.is_empty());
+        self.push(line, format!("0 0 0 2 0 {strain} 0 0.0 0 0"));
+        let own = self.phases[index].patterns.clone();
+        let flags = (0..self.patterns.len()).map(|p| if own.contains(&p) { "1" } else { "0" });
+        let flags = flags.collect::<Vec<_>>().join(" ");
+        self.push(line, flags);
+        for &p in &own {
+            let pattern = &self.patterns[p];
+            let profile = pattern.profile.number();
+            let radiation = match pattern.profile {
+                Profile::Pulse { .. } => -1,
+                _ => i32::from(pattern.is_neutron),
+            };
+            let place = Place::Both(index, p);
+            let count = self.phases[index].special.get(&p).map_or(0, Vec::len);
+            let moves = OWN_SHIFTS
+                .iter()
+                .any(|name| self.model.value(place, name) != 0.0 || self.code(place, name) != 0.0);
+            let moves = i32::from(moves);
+            self.push(line, format!("0 {profile} {radiation} {count} {moves}"));
+            self.push(line, "0.0 0.0 1.0 1.0 0.0 0.0 0.0");
+        }
+        let symbol = self.phases[index].symbol.clone();
+        self.push(line, symbol);
+        for p in own {
+            self.write_contribution(index, p, line)?;
+        }
+        Ok(())
+    }
+
+    fn cell_row(&self, index: usize) -> Row {
+        let phase = &self.phases[index];
+        let mut row = Row::default();
+        for e in 0..6 {
+            let mut code = 0.0;
+            for (i, slope) in phase.slopes.iter().enumerate() {
+                let own = self.model.code(Place::Cell(index), &i.to_string());
+                if let Some((number, _)) = own.filter(|_| slope[e] != 0.0) {
+                    code = (10.0 * number as f64 + slope[e].abs()).copysign(slope[e]);
+                }
+            }
+            row.add(phase.cell[e], code);
+        }
+        row
+    }
+
+    fn write_contribution(&mut self, index: usize, p: usize, line: usize) -> Result<(), Issue> {
+        let place = Place::Both(index, p);
+        let profile = self.patterns[p].profile;
+        let cell = self.cell_row(index);
+        let special: Vec<(usize, [i32; 3])> = (self.phases[index].special.get(&p))
+            .map_or(Vec::new(), |all| {
+                all.iter().map(|own| (own.line, own.hkl)).collect()
+            });
+        if let Profile::Pulse { .. } = profile {
+            let mut scale = Row::default();
+            scale.fixed(&[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+            self.push(line, format!("{} 0", Row::joined(&scale.values)));
+            self.push(line, Row::joined(&scale.codes));
+            let mut widths = self.row(place, &SIGMAS);
+            widths.fixed(&[0.0; 3]);
+            self.push(line, format!("{} 0", Row::joined(&widths.values)));
+            self.push(line, Row::joined(&widths.codes));
+            let mut widths = self.row(place, &GAMMAS);
+            widths.fixed(&[0.0; 2]);
+            self.rows(line, &widths);
+            self.rows(line, &cell);
+            let mut tails = Row::default();
+            tails.fixed(&[1.0, 0.0]);
+            let own = self.row(
+                place,
+                &["ALPHA0", "BETA0", "ALPHA1", "BETA1", "ALPHAQ", "BETAQ"],
+            );
+            for (value, code) in own.values.iter().zip(&own.codes) {
+                tails.add(*value, *code);
+            }
+            self.rows(line, &tails);
+            self.push(line, "0.0 0.0 0.0 0.0");
+        } else {
+            let own_strain = self.phases[index].strains.get(&p);
+            let own_strain = own_strain.map(|own| (own.line, own.model, own.count, own.lorentzian));
+            let mut scale = Row::default();
+            let first = match profile {
+                Profile::PseudoVoigt => "ETA0",
+                Profile::Split => "SPVL_ETA0",
+                _ => "",
+            };
+            scale.fixed(&[1.0]);
+            scale.add(self.model.value(place, first), self.code(place, first));
+            scale.fixed(&[0.0; 4]);
+            let model = own_strain.map_or(0, |own| own.1);
+            self.push(line, format!("{} {model}", Row::joined(&scale.values)));
+            self.push(line, Row::joined(&scale.codes));
+            let names = match profile {
+                Profile::PseudoVoigt => ["U", "V", "W", "ETAX", "", "", ""],
+                Profile::Split => ["SPVL_U", "SPVL_V", "SPVL_W", "SPVL_ETAX", "", "", ""],
+                _ => ["U", "V", "W", "X", "Y", "G", ""],
+            };
+            let widths = self.row(place, &names);
+            self.push(line, format!("{} 0", Row::joined(&widths.values)));
+            self.push(line, Row::joined(&widths.codes));
+            if profile == Profile::Split {
+                self.rows(
+                    line,
+                    &self.row(
+                        place,
+                        &["SPVR_U", "SPVR_V", "SPVR_W", "SPVR_ETA0", "SPVR_ETAX"],
+                    ),
+                );
+            }
+            self.rows(line, &cell);
+            let mut tails = Row::default();
+            tails.fixed(&[1.0, 0.0]);
+            let mut names = ASYMMETRY.to_vec();
+            if matches!(profile, Profile::Thompson { .. }) {
+                names.extend(["SL", "SD"]);
+            }
+            let own = self.row(place, &names);
+            for (value, code) in own.values.iter().zip(&own.codes) {
+                tails.add(*value, *code);
+            }
+            self.rows(line, &tails);
+            let shifts = self.row(place, &OWN_SHIFTS);
+            if shifts.values.iter().chain(&shifts.codes).any(|v| *v != 0.0) {
+                self.rows(line, &shifts);
+            }
+            if profile == Profile::Split {
+                self.push(line, "0.0 0.0 0.0 0.0");
+            }
+            if let Some((line, _, count, lorentzian)) = own_strain {
+                let sizes: &[usize] = match count {
+                    15 => &[5, 5, 5],
+                    9 => &[5, 4],
+                    _ => &[count],
+                };
+                let mut next = 1;
+                for size in sizes {
+                    let names: Vec<String> =
+                        (next..next + size).map(|i| format!("STR{i}")).collect();
+                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                    self.rows(line, &self.row(place, &names));
+                    next += size;
+                }
+                self.push(line, format!("{} 0.0", number(lorentzian)));
+            }
+        }
+        for (i, (line, [h, k, l])) in special.into_iter().enumerate() {
+            let own = |name: &str| format!("{name}_{}", i + 1);
+            let shift = self.row(place, &[&own("SPOS")]);
+            let gaussian = self.model.value(place, &own("SGAU"));
+            let mut row = Row::default();
+            row.add(self.widened(index, p, [h, k, l], gaussian), 0.0);
+            if self.code(place, &own("SGAU")) != 0.0 {
+                let reason = "a refined Gaussian width added to that of a reflection has no \
+                              counterpart";
+                self.made
+                    .unsupported
+                    .push(Issue::new(line, "Special_Reflections", reason));
+            }
+            row.add(
+                self.model.value(place, &own("SLOR")),
+                self.code(place, &own("SLOR")),
+            );
+            self.push(
+                line,
+                format!("{h} {k} {l} 0 {} {}", row.pairs(), shift.pairs()),
+            );
+        }
+        Ok(())
+    }
+
+    /// What the square of the Gaussian width of a reflection gains by `more` degrees.
+    fn widened(&self, index: usize, p: usize, hkl: [i32; 3], more: f64) -> f64 {
+        let place = Place::Both(index, p);
+        let cell = &self.phases[index].cell;
+        let sine = self.patterns[p].wavelength * reciprocal(cell, hkl) / 2.0;
+        if more == 0.0 || sine >= 1.0 {
+            return 0.0;
+        }
+        let tangent = sine / (1.0 - sine * sine).sqrt();
+        let [u, v, w, g] = ["U", "V", "W", "G"].map(|name| self.model.value(place, name));
+        let square = (u * tangent + v) * tangent + w + g / (1.0 - sine * sine);
+        let width = (square.max(0.0).sqrt() + more).max(0.0);
+        width * width - square.max(0.0)
+    }
+
+    fn head(&mut self, p: usize) -> Result<Head, Issue> {
+        let block = self.patterns[p].block;
+        let line = block.head.line;
+        let (is_neutron, wavelength) = (self.patterns[p].is_neutron, self.patterns[p].wavelength);
+        let profile = self.patterns[p].profile;
+        let is_timed = matches!(profile, Profile::Pulse { .. });
+        let one = |keyword: &str, usual: f64| -> Result<f64, Issue> {
+            block
+                .line(keyword)
+                .map_or(Ok(usual), |line| line.number(0, "the value"))
+        };
+        let mut excluded = Vec::new();
+        for own in block.blocks("EXCLUDED_REGIONS") {
+            for line in own.lines() {
+                let mut ends = Vec::new();
+                for word in std::iter::once(line.keyword.as_str()).chain(line.words.iter().copied())
+                {
+                    if !word.is_empty() {
+                        ends.push(
+                            value(word)
+                                .ok_or_else(|| line.refuse(format!("{word} is no number")))?,
+                        );
+                    }
+                }
+                if ends.len() % 2 != 0 {
+                    return Err(line.refuse("a region needs both of its ends"));
+                }
+                excluded.extend(ends.chunks(2).map(|pair| (line.line, Row::joined(pair))));
+            }
+        }
+        let mut geometry = 0;
+        if let Some(line) = block.line("LP_GEOMETRY") {
+            let word = line.word(0, "the geometry")?.to_uppercase();
+            geometry = match word.as_str() {
+                "VARIABLE_SLIT" if !is_neutron => 7,
+                "BRAGG_BRENTANO" | "DEBYE_SCHERRER" | "VARIABLE_SLIT" => 0,
+                _ => return Err(line.refuse(format!("{word} is not known"))),
+            };
+        }
+        let format = match block.line("FORMAT_FILE") {
+            None if self.patterns[p].data.is_none() => 0,
+            None => return Err(Issue::new(line, "FORMAT_FILE", "missing")),
+            Some(line) => {
+                let word = line.word(0, "the format")?.to_uppercase();
+                match word.as_str() {
+                    "XYSIGMA" => 10,
+                    "NLS" => 4,
+                    "D1A" | "D2B" | "3T2" | "G42" => 6,
+                    "D1B" | "D20" => 3,
+                    "DMC" => 8,
+                    "GSAS" => 12,
+                    "SOCABIM" => 9,
+                    _ => 0,
+                }
+            }
+        };
+        let range = match (block.line("GEN_PATT"), block.line("TOF_RANGE")) {
+            (Some(line), _) => line.numbers::<3>(0, "xmin step xmax")?,
+            (None, Some(line)) => {
+                let [low, high, step] = line.numbers::<3>(0, "tof_min tof_max step")?;
+                [low, step, high]
+            }
+            (None, None) if is_timed => [0.0, 10.0, 20000.0],
+            (None, None) => [0.0, 0.01, 180.0],
+        };
+        let width = one("WDT", 20.0)?;
+        let optics = if is_timed {
+            format!(
+                "{} {} 1",
+                number((range[0] + range[2]) / 2.0),
+                number(width)
+            )
+        } else {
+            let own = block.line("LAMBDA").expect("read before");
+            let ratio = if own.words.len() > 2 {
+                own.number(2, "the ratio")?
+            } else {
+                0.0
+            };
+            let second = if ratio != 0.0 {
+                own.number(1, "the second")?
+            } else {
+                wavelength
+            };
+            let below = one("ASYM_LIMIT", 180.0)?;
+            let cosine = if is_neutron { 0.0 } else { one("CTHM", 0.0)? };
+            Row::joined(&[
+                wavelength, second, ratio, 40.0, width, cosine, 0.0, below, 0.0, 0.0,
+            ])
+        };
+        let mut head = Head {
+            line,
+            control: String::new(),
+            format,
+            optics,
+            range: Row::joined(&range),
+            points: Vec::new(),
+            excluded,
+            background: Vec::new(),
+            free: 0,
+        };
+        let kind = self.ground(p, &mut head)?;
+        let mut range = Row::joined(&range);
+        if !is_timed {
+            range.push_str(" 0.0 0.0");
+        }
+        head.range = range;
+        let job = match (is_timed, is_neutron) {
+            (true, _) => -1,
+            (false, own) => i32::from(own),
+        };
+        let job = if self.patterns[p].data.is_none() && !is_timed {
+            job + 2
+        } else {
+            job
+        };
+        let regions = head.excluded.len();
+        head.control = format!(
+            "{job} {} {kind} {regions} 0 0 0 {geometry} 0 0 {} 0 0 0",
+            profile.number(),
+            i32::from(is_timed),
+        );
+        Ok(head)
+    }
+
+    /// The background of pattern `p`; the number of its kind.
+    fn ground(&mut self, p: usize, head: &mut Head) -> Result<i32, Issue> {
+        let mut found = None;
+        for own in self.patterns[p].block.blocks("BACKGD") {
+            let mut lines = own.lines().peekable();
+            while let Some(line) = lines.next() {
+                let count = if line.words.is_empty() {
+                    0.0
+                } else {
+                    line.number(0, "how many").unwrap_or(0.0)
+                };
+                let mut more = |needed: usize| -> Result<Vec<(usize, f64)>, Issue> {
+                    let mut values = Vec::new();
+                    while values.len() < needed {
+                        let own = lines.next_if(|line| {
+                            line.keyword.is_empty() || value(&line.keyword).is_some()
+                        });
+                        let own = own.ok_or_else(|| {
+                            line.refuse(format!("{needed} numbers are to follow"))
+                        })?;
+                        for v in every(own, 0)? {
+                            values.push((own.line, v));
+                        }
+                    }
+                    values.truncate(needed);
+                    Ok(values)
+                };
+                let count = count as usize;
+                match line.keyword.as_str() {
+                    "CHEBYCHEV" | "CHEBYSHEV" => {
+                        if count + 1 > 24 {
+                            return Err(line.refuse("more than 24 coefficients are not converted"));
+                        }
+                        found = Some((line, true, more(count + 1)?));
+                    }
+                    "LINEAR_INTERPOLATION" => {
+                        if count < 2 {
+                            return Err(line.refuse("fewer than two points are not converted"));
+                        }
+                        found = Some((line, false, more(2 * count)?));
+                    }
+                    "POLYNOMIAL" => {
+                        let reason = "the program finds no pattern with it; take Chebychev";
+                        return Err(line.refuse(reason));
+                    }
+                    "PEAKS" => {
+                        let reason = "peaks of the background have no counterpart";
+                        self.unsupported(line, reason);
+                        while lines.next_if(|line| line.keyword.is_empty()).is_some() {}
+                    }
+                    _ => return Err(line.refuse("not known in BACKGD")),
+                }
+            }
+        }
+        let line = self.patterns[p].block.head.line;
+        let (line, is_series, values) = match found {
+            Some((line, is_series, values)) => (line.line, is_series, values),
+            None => (line, true, vec![(line, 0.0)]),
+        };
+        let first = self.model.variables;
+        let is_free = !self.is_background_fixed;
+        let before: usize = self.grounds;
+        let code = |i: usize| {
+            if is_free {
+                (10 * (first + before + i + 1) + 1) as f64
+            } else {
+                0.0
+            }
+        };
+        if is_series {
+            for block in 0..4 {
+                let mut row = Row::default();
+                for i in 6 * block..6 * (block + 1) {
+                    match values.get(i) {
+                        Some((_, value)) => row.add(*value, code(i)),
+                        None => row.add(0.0, 0.0),
+                    }
+                }
+                head.background.push((line, row));
+            }
+            head.free = if is_free { values.len() } else { 0 };
+            self.grounds += head.free;
+            return Ok(-5);
+        }
+        let points = values.chunks(2).enumerate();
+        head.points = points
+            .map(|(i, pair)| (pair[0].0, Row::joined(&[pair[0].1, pair[1].1, code(i)])))
+            .collect();
+        head.free = if is_free { head.points.len() } else { 0 };
+        self.grounds += head.free;
+        Ok(head.points.len() as i32)
+    }
+}
+
+/// What the control file says of a pattern.
+struct Head {
+    line: usize,
+    control: String,
+    format: i32,
+    optics: String,
+    range: String,
+    points: Vec<(usize, String)>,
+    excluded: Vec<(usize, String)>,
+    background: Vec<(usize, Row)>,
+    free: usize,
+}
+
+/// 1/d of a reflection.
+fn reciprocal(cell: &[f64; 6], hkl: [i32; 3]) -> f64 {
+    let [
+        a_angstrom,
+        b_angstrom,
+        c_angstrom,
+        alpha_deg,
+        beta_deg,
+        gamma_deg,
+    ] = *cell;
+    let cell = UnitCell {
+        a_angstrom,
+        b_angstrom,
+        c_angstrom,
+        alpha_deg,
+        beta_deg,
+        gamma_deg,
+    };
+    let metric = cell
+        .geometry()
+        .expect("a cell of the space group")
+        .reciprocal_metric;
+    let hkl = hkl.map(f64::from);
+    let sum: f64 = (0..3)
+        .flat_map(|i| (0..3).map(move |j| (i, j)))
+        .map(|(i, j)| hkl[i] * metric[i][j] * hkl[j])
+        .sum();
+    sum.sqrt()
+}

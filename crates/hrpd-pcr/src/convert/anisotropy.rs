@@ -343,6 +343,20 @@ fn is_listed(hkl: [i32; 3], rotations: &[Rotation]) -> Option<bool> {
     })
 }
 
+/// The one of the equivalent reflections that the program lists, where that is known.
+pub fn listed_image(hkl: [i32; 3], group: &SpaceGroup, cell: [f64; 6]) -> [i32; 3] {
+    let crystal = Crystal::new(group, cell);
+    let rotations = crystal.rotations();
+    let mut images = rotations.iter().map(|rotation| image(hkl, rotation));
+    let own = images.find(|image| is_listed(*image, rotations) == Some(true));
+    own.unwrap_or(hkl)
+}
+
+/// How many coefficients the program's strain of fourth order has for a Laue class.
+pub fn quartic_terms(model: i32) -> Option<usize> {
+    quartic(model).map(<[_]>::len)
+}
+
 /// The program applies a rule to one of the equivalent reflections, the engine to all.
 fn check_rules(rules: &[Rule], rotations: &[Rotation]) -> Result<(), &'static str> {
     for hkl in reflections() {

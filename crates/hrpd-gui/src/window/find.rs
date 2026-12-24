@@ -80,7 +80,7 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
         "Import FullProf PCR",
         "",
         Go::Pcr,
-        &["pcr", "glopsann"],
+        &["pcr", "glopsann", "pawley"],
     );
     let refine = ["fit", "run", "least squares"];
     add(some && idle, "Refine", "Ctrl+R", Go::Refine, &refine);

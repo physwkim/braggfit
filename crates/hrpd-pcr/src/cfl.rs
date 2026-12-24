@@ -1,6 +1,7 @@
 //! Crystal files (.cfl) of the programs around FullProf, by the guides of `Bond_Str` and
 //! `GLOpSAnn`.
 
+mod pawley;
 mod search;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,6 +20,7 @@ use crate::convert::{
 use crate::shelx::{Refusal, Structure, at_lines, cif_head};
 use crate::text::{Issue, Number};
 
+pub use pawley::{Rewritten, asks_for_pawley, rewrite_pawley};
 pub use search::{asks_for_search, convert_search};
 
 /// Instructions of the crystal that are known and not taken over, by what is said of them.
@@ -214,7 +216,12 @@ fn block<'a>(
             return Err(own.refuse("closes what is not open"));
         }
         let end = format!("END_{}", own.keyword);
-        let Some(length) = all[next..].iter().position(|line| line.keyword == end) else {
+        let is_end = |line: &Statement| {
+            let is_other =
+                own.keyword == "EXCLUDED_REGIONS" && line.keyword == "END_EXCLUDED_REGION";
+            line.keyword == end || is_other
+        };
+        let Some(length) = all[next..].iter().position(is_end) else {
             items.push(Item::Line(own.clone()));
             continue;
         };

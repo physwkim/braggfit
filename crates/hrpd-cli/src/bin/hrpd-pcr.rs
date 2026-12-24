@@ -24,7 +24,8 @@ enum Command {
     },
     /// Write a project of hrpd: project.toml, data.xye and a CIF per phase. The files a control
     /// file needs (.irf, .bac, .shp, .hkl) are looked for beside it. A crystal file (.cfl) that
-    /// asks GLOpSAnn for a search becomes a project for `hrpd search`.
+    /// asks GLOpSAnn for a search becomes a project for `hrpd search`, one with the patterns of a
+    /// Pawley refinement a project for `hrpd lebail`.
     Convert {
         pcr: PathBuf,
         /// The data file, in the format the control file names; without it the observed
