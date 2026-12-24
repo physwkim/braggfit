@@ -2,7 +2,7 @@ use egui::{
     Align2, Button, CollapsingHeader, ComboBox, FontId, Grid, Rect, Sense, Stroke, StrokeKind,
     TextEdit, Ui, vec2,
 };
-use hrpd_engine::MapKind;
+use hrpd_engine::{MapKind, MapOf, Synthesis};
 use hrpd_mcp::density::{AskedSection, Cut, Drawn};
 use hrpd_mcp::plot::{number, ticks};
 use hrpd_mcp::view::parse_list;
@@ -22,6 +22,9 @@ const BOTTOM: f32 = 38.0;
 /// The maps of the phases, and planes through them.
 pub struct Maps {
     kind: MapKind,
+    /// Of the magnetic moment, along the direction that is typed, if any.
+    moment: bool,
+    along: String,
     /// The number of the phase among those of all patterns.
     of: usize,
     /// Indices, height and distance of the contour lines, as they are typed.
@@ -43,6 +46,8 @@ impl Default for Maps {
     fn default() -> Self {
         Self {
             kind: MapKind::default(),
+            moment: false,
+            along: String::new(),
             of: 0,
             typed: ["0 0 1", "0", ""].map(String::from),
         }
@@ -76,14 +81,14 @@ impl Maps {
     fn choice(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
         let snapshot = &desk.view.snapshot;
         let members = snapshot.experiment.patterns.iter();
-        let all: Vec<[&str; 2]> = members
+        let all: Vec<([&str; 2], bool)> = members
             .flat_map(|member| {
                 let phases = member.setup.phases.iter();
-                phases.map(|phase| [&*member.name, &*phase.name])
+                phases.map(|phase| ([&*member.name, &*phase.name], phase.magnetic.is_some()))
             })
             .collect();
         self.of = self.of.min(all.len().saturating_sub(1));
-        let Some(&[pattern, phase]) = all.get(self.of) else {
+        let Some(&([pattern, phase], is_magnetic)) = all.get(self.of) else {
             return;
         };
         ui.horizontal_wrapped(|ui| {
@@ -100,21 +105,49 @@ impl Maps {
                 let combo = ComboBox::from_id_salt("map of").selected_text(chosen);
                 let response = combo.show_ui(ui, |ui| {
                     for (i, each) in all.iter().enumerate() {
-                        ui.selectable_value(&mut self.of, i, words(*each));
+                        ui.selectable_value(&mut self.of, i, words(each.0));
                     }
                 });
                 name(ui.ctx(), response.response.id, "phase of the map");
             }
-            if ui.button("Calculate map").clicked() {
+            if is_magnetic {
+                ui.checkbox(&mut self.moment, "of the moment along");
+                let edit = TextEdit::singleline(&mut self.along).hint_text("largest");
+                let response = ui.add_enabled(self.moment, edit.desired_width(64.0));
+                name(ui.ctx(), response.id, "direction of the moment");
+                response.on_hover_text("u v w in the cell; that of the largest moment if empty");
+            }
+            let of = match is_magnetic && self.moment {
+                true => self.direction().map(|along| MapOf::Moment { along }),
+                false => Ok(MapOf::Scattering),
+            };
+            let button = ui.add_enabled(of.is_ok(), Button::new("Calculate map"));
+            let reason = of.as_ref().err().cloned().unwrap_or_default();
+            if let (true, Ok(of)) = (button.on_disabled_hover_text(reason).clicked(), of) {
                 let action = Action::Density {
                     pattern: pattern.to_owned(),
                     phase: phase.to_owned(),
-                    kind: self.kind,
+                    synthesis: Synthesis {
+                        of,
+                        kind: self.kind,
+                        ..Synthesis::default()
+                    },
                 };
                 desk.session
                     .send(action, snapshot.revision, Subject::Window);
             }
         });
+    }
+
+    fn direction(&self) -> Result<Option<[f64; 3]>, String> {
+        if self.along.trim().is_empty() {
+            return Ok(None);
+        }
+        let found: Vec<_> = parse_list(&self.along)?;
+        let found = found.try_into().ok();
+        found
+            .map(Some)
+            .ok_or("a direction is three numbers such as 1 -1 0".into())
     }
 
     fn asked(&self) -> Result<AskedSection, String> {
@@ -269,31 +302,48 @@ impl Maps {
 }
 
 fn peaks(ui: &mut Ui, desk: &Desk<'_>, drawn: &Drawn) {
-    let grid = Grid::new("peaks").striped(true).spacing([14.0, 4.0]);
-    grid.show(ui, |ui| {
+    let grid = Grid::new("peaks").striped(true).spacing([10.0, 4.0]);
+    let scroll = egui::ScrollArea::horizontal().id_salt("peaks");
+    let table = |ui: &mut Ui| {
         let is_patterson = drawn.density.kind.is_patterson();
         let nearest = if is_patterson { "pair" } else { "atom" };
-        for title in ["x", "y", "z", "height", "/ rms", nearest, "Å"] {
+        for title in ["", "x", "y", "z", "height", "/ rms", nearest, "Å"] {
             ui.label(colored(title, desk.colors.muted));
         }
-        if is_patterson {
-            ui.label(colored("length", desk.colors.muted));
-        }
+        let last = if is_patterson {
+            "length"
+        } else {
+            "other peaks, Å"
+        };
+        ui.label(colored(last, desk.colors.muted));
         ui.end_row();
-        for peak in &drawn.density.peaks {
+        for (n, peak) in drawn.density.peaks.iter().enumerate() {
+            ui.label(colored((n + 1).to_string(), desk.colors.muted));
             for x in peak.xyz {
                 ui.label(format!("{x:.4}"));
             }
             ui.label(format!("{:.3}", peak.height));
             ui.label(format!("{:+.1}", peak.sigmas));
-            if let Some((label, distance)) = &peak.nearest {
-                ui.label(label);
-                ui.label(format!("{distance:.2}"));
-            }
+            let (label, distance) = match &peak.nearest {
+                Some((label, distance)) => (label.as_str(), format!("{distance:.2}")),
+                None => ("–", String::new()),
+            };
+            ui.label(label);
+            ui.label(distance);
             if let Some(length) = peak.length {
                 ui.label(format!("{length:.3}"));
             }
+            let others = |most: usize| {
+                let others = peak.others.iter().take(most);
+                let words = others.map(|own| format!("{}: {:.2}", own.peak + 1, own.distance));
+                words.collect::<Vec<_>>().join("   ")
+            };
+            if !peak.others.is_empty() {
+                let shown = ui.label(others(3));
+                shown.on_hover_text(format!("Peaks within 3.5 Å: {}", others(usize::MAX)));
+            }
             ui.end_row();
         }
-    });
+    };
+    scroll.show(ui, |ui| grid.show(ui, table));
 }

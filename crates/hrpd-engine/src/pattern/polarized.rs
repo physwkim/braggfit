@@ -5,7 +5,7 @@ use hrpd_magnetic::Polarized;
 use super::*;
 use crate::magnetic::By;
 
-const CHANNELS: usize = 4;
+pub(super) const CHANNELS: usize = 4;
 
 impl Model<'_> {
     /// At k = 0 the nuclear amplitude N and the magnetic one F⊥ of a crystal interfere:

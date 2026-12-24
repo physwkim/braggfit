@@ -10,8 +10,9 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use hrpd_engine::{
-    Coordination, Experiment, Found, MapKind, Member, Params, Soft, State, Synthesis, Valences,
+    Coordination, Experiment, Found, Member, Params, Soft, State, Synthesis, Valences,
 };
+use hrpd_mcp::contrast::contrast;
 use hrpd_mcp::correlation::Correlations;
 use hrpd_mcp::density::{AskedSection, Cut, Drawn, density};
 use hrpd_mcp::drawing::{Look, drawing};
@@ -77,7 +78,7 @@ pub enum Action {
     Density {
         pattern: String,
         phase: String,
-        kind: MapKind,
+        synthesis: Synthesis,
     },
     /// A plane through the map in [`Place::density`].
     Section(AskedSection),
@@ -152,6 +153,11 @@ pub enum Export {
     Simulated {
         pattern: String,
         simulation: Simulation,
+    },
+    /// What resonant scattering changes against the pattern `reference`.
+    AnomalousDifference {
+        pattern: String,
+        reference: String,
     },
     /// The list of its peaks.
     Peaks {
@@ -1019,12 +1025,8 @@ impl Worker {
             Action::Density {
                 pattern,
                 phase,
-                kind,
+                synthesis,
             } => {
-                let synthesis = Synthesis {
-                    kind,
-                    ..Synthesis::default()
-                };
                 let (pattern, phase) = (Some(pattern.as_str()), Some(phase.as_str()));
                 let drawn = density(&self.project, None, pattern, phase, synthesis)?;
                 self.place(|place| {
@@ -1263,6 +1265,9 @@ impl Worker {
                 simulation,
             } => {
                 simulated(&self.project, None, Some(pattern), *simulation).map(|found| found.text())
+            }
+            Export::AnomalousDifference { pattern, reference } => {
+                contrast(&self.project, None, pattern, reference).map(|found| found.text())
             }
             Export::Peaks { pattern } => hrpd_mcp::peaks::text(&snapshot, Some(pattern)),
             Export::Drawing { phase, look } => {

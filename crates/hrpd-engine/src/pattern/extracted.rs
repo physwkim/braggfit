@@ -11,7 +11,7 @@ use super::{Atoms, Column, Intensities, Model, PhaseModel, listed, spacing, valu
 use crate::bragg::{Misfit, Observed, PhaseFit, Reflection};
 use crate::extraction::{Held, Overlap, Part, equivalents, is_same};
 use crate::fit::Fit;
-use crate::model::{Params, Setup, Weighting};
+use crate::model::{Params, Setup};
 use crate::{EngineError, unsupported};
 
 /// Correlations below this are left out of [`Extracted::covariances`].
@@ -252,9 +252,7 @@ impl Model<'_> {
         };
         let data = &self.setup.data;
         let (net, calculated) = (above(&data.intensity), above(&whole.y));
-        // Equal weights are no uncertainties.
-        let known = data.sigma.is_some() || self.setup.weighting != Some(Weighting::Unit);
-        let sigma = self.setup.sigma().filter(|_| known);
+        let sigma = self.known_sigma();
         let unit = vec![1.0; self.reflection_count()];
         let shapes = self.evaluate(params, &Intensities::All(&unit), &[])?;
         let steps: Vec<f64> = steps(&data.two_theta).collect();
@@ -365,7 +363,12 @@ impl Model<'_> {
     }
 
     /// [`Reflection::factor`] of the reflections of a phase that are no satellites.
-    fn factors(&self, p: usize, d: &[f64], params: &Params) -> Result<Vec<[f64; 2]>, EngineError> {
+    pub(super) fn factors(
+        &self,
+        p: usize,
+        d: &[f64],
+        params: &Params,
+    ) -> Result<Vec<[f64; 2]>, EngineError> {
         let phase = &self.phases[p];
         if phase.fixed.is_some() || phase.hkl.is_empty() {
             return Ok(Vec::new());

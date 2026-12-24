@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use eframe::App as _;
 use egui::pos2;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use hrpd_gui::session::{Action, Session, Subject};
 use hrpd_project::background;
 use hrpd_project::{Author, Command, End, Origin, Project};
@@ -1468,6 +1468,57 @@ fn the_result_has_the_net_moment_of_a_ferromagnet() {
     screen.until("net moment", |s| s.sees("Net moment"));
     screen.settle();
     screen.picture("net-moment");
+}
+
+#[test]
+fn a_map_of_the_moments_is_that_of_the_tool() {
+    let mut setup = crate::common::setup(1500, 1.0);
+    let moment = [0.0, 0.0, 3.0];
+    let phase = &mut setup.phases[0];
+    let made = hrpd_mcp::magnetic::with_atom(phase, None, [0.0, 0.0, 0.5], "Pb1", moment, None);
+    phase.magnetic = Some(made.unwrap());
+    setup.radiation = hrpd_engine::Radiation::Neutron;
+    let path = folder("moment-map").join("p.json");
+    let project = hrpd_project::Project::new(setup).unwrap();
+    let (name, state) = (
+        "g/scale".into(),
+        hrpd_engine::State::Free {
+            min: None,
+            max: None,
+        },
+    );
+    (project.execute(hrpd_project::Command::SetState { name, state })).unwrap();
+    let method = hrpd_project::Method::Rietveld;
+    (project.execute(hrpd_project::Command::Refine { method })).unwrap();
+    let _ = project.job().unwrap().wait();
+    save(&project, &path);
+    let mut screen = Screen::opened("", &path, SIZES[0]);
+    screen.drawer("Result");
+    screen.settle();
+    screen.reach("Density");
+    screen.click("Density");
+    screen.settle();
+    screen.reach("of the moment along");
+    screen.click("of the moment along");
+    screen.settle();
+    screen.reach("direction of the moment");
+    screen.typed("direction of the moment", "0 1");
+    assert!(screen.node("Calculate map").accesskit_node().is_disabled());
+    screen.typed("direction of the moment", "0 1 1");
+    screen.click("Calculate map");
+    screen.until("map", |s| s.session().place().density.is_some());
+    screen.settle();
+    let drawn = screen.session().place().density.clone().unwrap();
+    let wanted = hrpd_engine::Synthesis {
+        of: hrpd_engine::MapOf::Moment {
+            along: Some([0.0, 1.0, 1.0]),
+        },
+        ..hrpd_engine::Synthesis::default()
+    };
+    let told = hrpd_mcp::density::density(&project, None, None, None, wanted).unwrap();
+    assert_eq!(drawn.density, told.density);
+    screen.reach(&told.summary());
+    screen.picture("moment-map");
 }
 
 #[test]

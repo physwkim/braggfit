@@ -46,11 +46,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{
     Amount, Anomalous, Background, BackgroundSpec, Body, BondValences, Calculation, Cloud,
-    Coordination, Covariance, Debye, Density, EnergyDispersive, EngineError, Experiment, Extracted,
-    Extraction, FormFactor, Found, Fraction, IntensityList, Landscape, Line, ListFile, Listing,
-    Magnetic, Measured, Member, Modulated, Outcome, Param, Params, PeakShape, Phase, Polyhedra,
-    Probe, RFactors, Radiation, Restrained, Restraint, Sampling, ScatteringLength, Setup, Soft,
-    State, Status, Synthesis, TermSpec, Texture, TimeOfFlight, Valences, Value, Weighting,
+    Contrast, Coordination, Covariance, Debye, Density, EnergyDispersive, EngineError, Experiment,
+    Extracted, Extraction, FormFactor, Found, Fraction, IntensityList, Landscape, Line, ListFile,
+    Listing, Magnetic, Measured, Member, Modulated, Outcome, Param, Params, PeakShape, Phase,
+    Polyhedra, Probe, RFactors, Radiation, Restrained, Restraint, Sampling, ScatteringLength,
+    Setup, Soft, State, Status, Synthesis, TermSpec, Texture, TimeOfFlight, Valences, Value,
+    Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern, PatternError};
 use serde::{Deserialize, Serialize};
@@ -616,6 +617,13 @@ pub enum Command {
         phase: String,
         synthesis: Synthesis,
     },
+    /// What resonant scattering changes in `pattern`, against `reference`: a pattern of the same
+    /// phases away from the absorption edge.
+    Contrast {
+        revision: Option<u64>,
+        pattern: String,
+        reference: String,
+    },
     /// The pattern `file`, from 1, of the sequence `id`, as if it had been refined alone. Reads its
     /// data again.
     OpenFile {
@@ -712,6 +720,10 @@ pub enum Reply {
         snapshot: Arc<Snapshot>,
         /// By pattern.
         patterns: Vec<Reflections>,
+    },
+    Contrast {
+        snapshot: Arc<Snapshot>,
+        contrast: Box<Contrast>,
     },
     Density {
         snapshot: Arc<Snapshot>,
@@ -1226,6 +1238,15 @@ impl Project {
                 let snapshot = self.owned().at(revision)?;
                 let density = reflections::density(&snapshot, [&pattern, &phase], &synthesis)?;
                 Ok(Reply::Density { snapshot, density })
+            }
+            Command::Contrast {
+                revision,
+                pattern,
+                reference,
+            } => {
+                let snapshot = self.owned().at(revision)?;
+                let contrast = reflections::contrast(&snapshot, [&pattern, &reference])?;
+                Ok(Reply::Contrast { snapshot, contrast })
             }
             Command::OpenFile { id, file } => {
                 let job = Arc::clone(self.owned().job(id)?);
