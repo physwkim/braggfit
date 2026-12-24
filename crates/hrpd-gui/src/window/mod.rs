@@ -465,6 +465,8 @@ pub struct App {
     /// What the last action came to: whether it failed, and the words.
     notice: Option<(bool, String)>,
     notes: Vec<String>,
+    /// Only their number is shown.
+    notes_folded: bool,
     /// Why the settings could not be read, for the notes of the project of the command line.
     unread: Option<String>,
     pcr: Option<PcrForm>,
@@ -571,6 +573,7 @@ impl App {
             method: Method::Rietveld,
             notice: None,
             notes: unread.iter().cloned().collect(),
+            notes_folded: false,
             unread,
             pcr: control.map(PcrForm::of),
             onto: None,
@@ -838,7 +841,7 @@ impl App {
                 (Subject::Field(edit), Ok(done)) => {
                     self.edits.accept(&edit.key);
                     if !done.notes.is_empty() {
-                        self.notes = done.notes;
+                        self.set_notes(done.notes);
                     }
                 }
                 (Subject::Field(edit), Err(reason)) => {
@@ -861,12 +864,12 @@ impl App {
                     if let Some(form) = done.opened {
                         self.search.form = *form;
                         self.edits.clear();
-                        self.notes = self.unread.take().into_iter().collect();
-                        self.notes.extend(done.notes);
+                        let unread = self.unread.take().into_iter();
+                        self.set_notes(unread.chain(done.notes).collect());
                         self.history = history::History::default();
                         self.session.show(Source::Current);
                     } else if !done.notes.is_empty() {
-                        self.notes = done.notes;
+                        self.set_notes(done.notes);
                     }
                     self.pcr = self.pcr.take().filter(|form| !form.sent);
                     self.onto = self.onto.take().filter(|form| !form.sent);
@@ -933,10 +936,21 @@ impl App {
         }
     }
 
+    /// The notes make room for what is opened.
+    fn set_drawer(&mut self, open: bool) {
+        self.notes_folded |= open && !self.drawer_open;
+        self.drawer_open = open;
+    }
+
+    fn set_notes(&mut self, notes: Vec<String>) {
+        self.notes = notes;
+        self.notes_folded = false;
+    }
+
     /// The view needs the height of the lower part.
     fn go_beside(&mut self) {
         self.middle = Middle::Series;
-        self.drawer_open = false;
+        self.set_drawer(false);
     }
 
     fn look_into(&mut self, side: Side) {
@@ -977,7 +991,7 @@ impl App {
             Go::SideBySide => self.go_beside(),
             Go::Drawer(drawer) => {
                 self.drawer = drawer;
-                self.drawer_open = true;
+                self.set_drawer(true);
             }
             Go::Notation(notation) => self.set(Settings {
                 notation,
@@ -1409,7 +1423,7 @@ impl App {
             }
         }
         if pressed(Modifiers::COMMAND, Key::J) {
-            self.drawer_open = !self.drawer_open;
+            self.set_drawer(!self.drawer_open);
         }
         // A text field has its own undo, Home and Escape.
         if !ctx.text_edit_focused() {
@@ -1477,11 +1491,21 @@ impl App {
         if !self.notes.is_empty() {
             ui.horizontal(|ui| {
                 ui.strong("Notes");
+                let words = match self.notes_folded {
+                    true => format!("Show {}", counted(self.notes.len(), "note")),
+                    false => "Fold".into(),
+                };
+                if ui.button(words).clicked() {
+                    self.notes_folded = !self.notes_folded;
+                }
                 if ui.button("Close the notes").clicked() {
                     self.notes.clear();
                     self.unread = None;
                 }
             });
+            if self.notes_folded {
+                return;
+            }
             let scroll = egui::ScrollArea::vertical().max_height(110.0);
             scroll.show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -1965,7 +1989,7 @@ impl App {
                 let word = ui.selectable_label(open, text);
                 if word.on_hover_text("Ctrl+J opens and closes it").clicked() {
                     self.drawer = drawer;
-                    self.drawer_open = !open;
+                    self.set_drawer(!open);
                 }
             }
         });

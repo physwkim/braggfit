@@ -1136,6 +1136,21 @@ fn a_pcr_file_is_imported_with_its_notes() {
     screen.settle();
     screen.picture("import-notes");
     assert!(!screen.session().view().rows.is_empty());
+
+    // They leave the height to what is opened, until they are asked for.
+    let height = |screen: &Screen| screen.harness.state().plot.areas[0].height();
+    screen.click("Result");
+    screen.settle();
+    let folded = height(&screen);
+    let show = screen.names();
+    let show = show
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Button Show "))
+        .unwrap();
+    assert!(show.contains("note"));
+    screen.click(&format!("Show {show}"));
+    screen.settle();
+    assert!(height(&screen) < folded);
 }
 
 #[test]
