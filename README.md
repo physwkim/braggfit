@@ -1061,7 +1061,7 @@ The rank is the ln of one over the number of vectors that would do as well by ch
 general one: with six peaks a vector without a special place cannot be told from chance, and a `NOTE` says so below a rank of 3.
 Special places are given as expressions such as (0, 0, u), without the letters of the published tables.
 Over MCP this is `propagation_vector`, followed by `set_magnetic`. In the window: Tools, Propagation vector; from there the vector goes to
-the phase, as satellites of a Le Bail fit or on to the moments of its atoms.
+the phase, as satellites of a Le Bail fit or on to the moments of its atoms; two vectors that belong together go on together.
 
 `hrpd cell "a b c α β γ"` takes any cell of a lattice, with its centring (`--lattice`), and lists the reduced cell of Niggli and the
 usual cell of each symmetry that the lattice has, the highest first, then one for each two-fold axis; rhombohedral cells are on

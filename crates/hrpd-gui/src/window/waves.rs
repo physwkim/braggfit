@@ -33,8 +33,8 @@ pub struct Vectors {
 /// What someone goes on to from here.
 pub enum Next {
     Peaks,
-    /// The magnetic structure of a phase, with this wave vector.
-    Moments(String, [f64; 3]),
+    /// The magnetic structure of a phase, with these wave vectors.
+    Moments(String, Vec<[f64; 3]>),
 }
 
 impl Default for Vectors {
@@ -395,9 +395,11 @@ fn take(ui: &mut Ui, desk: &mut Desk<'_>, found: &Found, own: &Solution) -> Opti
     ui.horizontal(|ui| {
         let (words, about) = match taker {
             Ok(Taker::Atoms) => (
-                "Moments with this vector",
-                "Goes to the magnetic structure of the phase, with this vector for its \
-                 representations; the first one if there are two",
+                match own.waves.len() {
+                    1 => "Moments with this vector",
+                    _ => "Moments with these vectors",
+                },
+                "Goes to the magnetic structure of the phase, for its representations",
             ),
             _ => (
                 "Give it to the phase",
@@ -408,14 +410,15 @@ fn take(ui: &mut Ui, desk: &mut Desk<'_>, found: &Found, own: &Solution) -> Opti
         let button = ui.add_enabled(ready, Button::new(words));
         let button = button.on_hover_text(about);
         if button.clicked() {
+            let waves = own.waves.iter().map(|own| own.k).collect();
             match taker {
                 Ok(Taker::Atoms) => {
-                    next = Some(Next::Moments(found.phase.clone(), own.waves[0].k));
+                    next = Some(Next::Moments(found.phase.clone(), waves));
                 }
                 _ => {
                     let magnetic = Magnetic {
                         nuclear: true,
-                        waves: own.waves.iter().map(|own| own.k).collect(),
+                        waves,
                         operations: Vec::new(),
                         moments: Moments::Atoms(Vec::new()),
                     };

@@ -1853,8 +1853,8 @@ impl App {
             Side::Waves => match self.waves.show(ui, &mut desk, self.plot.pattern) {
                 None => {}
                 Some(waves::Next::Peaks) => self.side = Side::Peaks,
-                Some(waves::Next::Moments(phase, k)) => {
-                    self.model.magnetic.offer(&phase, k);
+                Some(waves::Next::Moments(phase, waves)) => {
+                    self.model.magnetic.offer(&phase, &waves);
                     self.side = Side::Part(Part::Magnetic);
                 }
             },
