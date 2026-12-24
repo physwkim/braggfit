@@ -253,3 +253,189 @@ fn a_gaussian_strain_may_take_from_the_other_widths() {
     let error = refused(&|params| params.get_mut("pattern/W").unwrap().value = 1.0e-4);
     assert!(error.contains("Gaussian variance"), "{error}");
 }
+
+/// A powder of one heavy and one light atom, whose peaks are broad from its size alone.
+fn sized(group: &str, cell: [f64; 6], shape: SizeShape) -> Setup {
+    let [a, b, c, alpha, beta, gamma] = cell;
+    let cif = format!(
+        "data_s\n_cell_length_a {a}\n_cell_length_b {b}\n_cell_length_c {c}\n\
+         _cell_angle_alpha {alpha}\n_cell_angle_beta {beta}\n_cell_angle_gamma {gamma}\n\
+         _symmetry_space_group_name_H-M '{group}'\nloop_\n_atom_site_label\n\
+         _atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n\
+         _atom_site_occupancy\n_atom_site_U_iso_or_equiv\n\
+         Pb1 Pb 0 0 0 1.0 0.010\nO1 O 0.13 0.27 0.41 1.0 0.010\n"
+    );
+    let phase = Phase::from_cif_text("s", cif.into()).unwrap();
+    let size = Size::new(0, &phase, 300.0, 1.0, shape, &[]).unwrap();
+    let two_theta: Vec<f64> = (0..3500).map(|i| 10.0 + 0.02 * f64::from(i)).collect();
+    Setup {
+        data: Arc::new(Pattern {
+            intensity: vec![10.0; two_theta.len()],
+            two_theta,
+            sigma: None,
+        }),
+        sampling: Sampling::Point,
+        weighting: Some(Weighting::Sqrt),
+        lines: vec![Line::sharp(1.1)],
+        radiation: Radiation::XRay { polarization: 0.5 },
+        axial: None,
+        radius_mm: None,
+        shape: None,
+        phases: vec![phase],
+        background_terms: 1,
+        background_parts: Vec::new(),
+        background_filter: None,
+        max_iterations: 100,
+        terms: vec![Arc::new(size)],
+    }
+}
+
+/// Coefficients of the size.
+fn sizes(params: &Params) -> impl Iterator<Item = &str> {
+    let sizes = params
+        .keys()
+        .filter_map(|name| name.strip_prefix("s/size_"));
+    sizes.filter(|name| *name != "mixing")
+}
+
+const HEXAGONAL: [f64; 6] = [4.0, 4.0, 6.3, 90.0, 90.0, 120.0];
+const TETRAGONAL: [f64; 6] = [4.0, 4.0, 6.3, 90.0, 90.0, 90.0];
+
+/// Every Laue class, with the degrees that FullProf's size models 15 to 22 take in it (manual,
+/// line 36) and the harmonics there.
+#[test]
+fn a_size_by_harmonics_refines_in_every_laue_class() {
+    // The twofold axes along a or between a and b.
+    let (along, between) = (
+        "0_0 2_0 4_0 4_3- 6_0 6_3- 6_6+",
+        "0_0 2_0 4_0 4_3+ 6_0 6_3+ 6_6+",
+    );
+    for (group, cell, order, harmonics) in [
+        (
+            "P -1",
+            [4.0, 4.7, 5.9, 84.0, 98.0, 106.0],
+            2,
+            "0_0 2_0 2_1+ 2_1- 2_2+ 2_2-",
+        ),
+        (
+            "P 1 2/m 1",
+            [4.0, 4.7, 5.9, 90.0, 107.0, 90.0],
+            4,
+            "0_0 2_0 2_2+ 2_2- 4_0 4_2+ 4_2- 4_4+ 4_4-",
+        ),
+        (
+            "P 1 1 2/m",
+            [4.0, 4.7, 5.9, 90.0, 90.0, 107.0],
+            4,
+            "0_0 2_0 2_2+ 2_2- 4_0 4_2+ 4_2- 4_4+ 4_4-",
+        ),
+        (
+            "P m m m",
+            [4.0, 4.7, 5.9, 90.0, 90.0, 90.0],
+            4,
+            "0_0 2_0 2_2+ 4_0 4_2+ 4_4+",
+        ),
+        (
+            "P 4/m",
+            TETRAGONAL,
+            6,
+            "0_0 2_0 4_0 4_4+ 4_4- 6_0 6_4+ 6_4-",
+        ),
+        ("P 4/m m m", TETRAGONAL, 6, "0_0 2_0 4_0 4_4+ 6_0 6_4+"),
+        ("P -3", HEXAGONAL, 4, "0_0 2_0 4_0 4_3+ 4_3-"),
+        ("R -3 H", HEXAGONAL, 4, "0_0 2_0 4_0 4_3+ 4_3-"),
+        ("P -3 m 1", HEXAGONAL, 6, along),
+        ("P -3 1 m", HEXAGONAL, 6, between),
+        ("R -3 m H", HEXAGONAL, 6, along),
+        ("R -3 m R", [4.6, 4.6, 4.6, 68.0, 68.0, 68.0], 6, between),
+        ("P 6/m", HEXAGONAL, 6, "0_0 2_0 4_0 6_0 6_6+ 6_6-"),
+        ("P 6/m m m", HEXAGONAL, 6, "0_0 2_0 4_0 6_0 6_6+"),
+        (
+            "P m -3",
+            [4.6, 4.6, 4.6, 90.0, 90.0, 90.0],
+            8,
+            "0_0 4_0 6_0 6_2+ 8_0",
+        ),
+        (
+            "P m -3 m",
+            [4.6, 4.6, 4.6, 90.0, 90.0, 90.0],
+            8,
+            "0_0 4_0 6_0 8_0",
+        ),
+    ] {
+        let mut setup = sized(group, cell, SizeShape::Harmonics(order));
+        let isotropic = initial_parameters(&setup).unwrap();
+        let names: Vec<&str> = sizes(&isotropic).collect();
+        assert_eq!(names.join(" "), harmonics, "{group}");
+        let mean = isotropic["s/size_0_0"].value;
+        let (mut truth, mut start) = (isotropic.clone(), isotropic.clone());
+        for (i, name) in names.iter().enumerate() {
+            let name = format!("s/size_{name}");
+            let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
+            truth.get_mut(&name).unwrap().value += sign * mean * (0.04 + 0.01 * i as f64);
+            start.get_mut(&name).unwrap().state = State::Free {
+                min: None,
+                max: None,
+            };
+        }
+        Arc::make_mut(&mut setup.data).intensity = calculate(&setup, &truth).unwrap().calculated;
+        let outcome = rietveld(&setup, &start, &Control::default()).unwrap();
+        assert_eq!(
+            outcome.status,
+            Status::Converged,
+            "{group}: {:?}",
+            outcome.warnings
+        );
+        for name in names {
+            let name = format!("s/size_{name}");
+            let off = outcome.params[&name].value - truth[&name].value;
+            assert!(off.abs() < 1e-4 * mean, "{group} {name}: {off:e}");
+        }
+    }
+}
+
+/// The quadratic form of h, k and l is the harmonics of degree 0 and 2, calculated another way.
+#[test]
+fn a_quadratic_size_is_found_by_harmonics() {
+    for (group, cell, changes) in [
+        (
+            "P -1",
+            [4.0, 4.7, 5.9, 84.0, 98.0, 106.0],
+            &[("200", 1.3), ("020", 0.8), ("110", 1.5), ("011", 0.6)][..],
+        ),
+        (
+            "P 1 2/m 1",
+            [4.0, 4.7, 5.9, 90.0, 107.0, 90.0],
+            &[("200", 1.3), ("101", 0.7)],
+        ),
+        (
+            "P m m m",
+            [4.0, 4.7, 5.9, 90.0, 90.0, 90.0],
+            &[("200", 1.3), ("002", 0.8)],
+        ),
+        ("P -3", HEXAGONAL, &[("002", 1.4)]),
+        ("P 4/m m m", TETRAGONAL, &[("002", 1.4)]),
+    ] {
+        let form = sized(group, cell, SizeShape::Quadratic);
+        let mut truth = initial_parameters(&form).unwrap();
+        for (name, factor) in changes {
+            truth.get_mut(&format!("s/size_{name}")).unwrap().value *= factor;
+        }
+        let intensity = calculate(&form, &truth).unwrap().calculated;
+        let mut setup = sized(group, cell, SizeShape::Harmonics(2));
+        let mut start = initial_parameters(&setup).unwrap();
+        Arc::make_mut(&mut setup.data).intensity = intensity;
+        for (name, param) in &mut start {
+            if name.starts_with("s/size_") && name != "s/size_mixing" {
+                param.state = State::Free {
+                    min: None,
+                    max: None,
+                };
+            }
+        }
+        let outcome = rietveld(&setup, &start, &Control::default()).unwrap();
+        assert_eq!(outcome.status, Status::Converged, "{group}");
+        let rwp = outcome.factors.rwp;
+        assert!(rwp < 1e-5, "{group}: {rwp:e}");
+    }
+}
