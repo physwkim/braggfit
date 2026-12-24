@@ -670,8 +670,6 @@ layers is slow, and one that would take minutes is refused. `<phase>/stacking_2_
 `…_spread`, `…_spread_normal` and `<phase>/layers`, the mean, can be refined. Such a phase has a curve and no
 reflections, so what acts by reflection (texture, extinction, size or strain by direction, extraction) is refused beside it.
 
-What is known beforehand goes in as further observations, each with its own uncertainty:
-
 A rigid body takes atoms of a phase and gives their coordinates; they stay fixed and are reported with the errors the body
 gives them:
 
@@ -691,6 +689,8 @@ angle = 109, to = [0] }, { distance = 1.5, angle = 109, torsion = 120, to = [0, 
 atoms; an empty label is a point without one. The parameters are `<phase>/<body>/x|y|z|theta|phi|chi`,
 `<phase>/<body>/<atom>/distance|angle|torsion|theta|phi|x|y|z` and `<phase>/<body>/t11…s32`, as far as the symmetry of the
 centre leaves them free.
+
+What is known beforehand goes in as further observations, each with its own uncertainty:
 
 ```toml
 [[restraint]]
