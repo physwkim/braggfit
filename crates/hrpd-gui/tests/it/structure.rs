@@ -420,6 +420,8 @@ fn blue([r, g, b]: [i32; 3]) -> bool {
 fn a_map_has_its_surface_in_the_picture_that_is_saved_and_a_client_gets() {
     let mut screen = opened("solid-map");
     turn(&mut screen);
+    let size = |own: &Structure| own.balls[0].reach();
+    let whole = size(solid(&screen).structure().unwrap());
     screen.click("surface of");
     screen.settle();
     screen.click("Fourier map");
@@ -446,8 +448,8 @@ fn a_map_has_its_surface_in_the_picture_that_is_saved_and_a_client_gets() {
         let now = now.surface.as_ref();
         now.is_some_and(|now| now.map.title != own.map.title)
     });
-    screen.typed("ball size", "0.35");
-    screen.settle();
+    let small = size(solid(&screen).structure().unwrap());
+    assert!((small / whole - 0.35).abs() < 1e-9);
     screen.reach("level of the surface");
     screen.picture("solid-observed");
     let usual = solid(&screen).structure().unwrap().surface.clone().unwrap();
@@ -487,7 +489,7 @@ fn a_map_has_its_surface_in_the_picture_that_is_saved_and_a_client_gets() {
     screen.until("server", |s| s.session().place().server.is_some());
     let client = Client::new(screen.session().place().server.as_ref().unwrap());
     let asked = json!({
-        "range": [[-0.5, 0.5], [0, 1], [0, 1]], "direction": [1, 1, 1], "ball_size": 0.35,
+        "range": [[-0.5, 0.5], [0, 1], [0, 1]], "direction": [1, 1, 1],
         "surface": { "density": { "kind": "observed" }, "level": level },
     });
     let content = client.content("structure", asked.clone()).unwrap();
@@ -641,10 +643,20 @@ fn what_an_ion_meets_has_its_surface_where_it_can_go_on() {
     screen.click("bond valence map");
     drawn(&mut screen, "surface", |own| own.surface.is_some());
     screen.reach("ball size");
-    screen.typed("ball size", "0.4");
     let size = |own: &Structure| own.balls[0].reach();
-    let before = size(solid(&screen).structure().unwrap());
-    drawn(&mut screen, "small", |own| size(own) < 0.6 * before);
+    let small = size(solid(&screen).structure().unwrap()) / 0.35;
+    let is = |own: &Structure, wanted: f64| (size(own) / small - wanted).abs() < 1e-9;
+    screen.click("surface of");
+    screen.settle();
+    screen.click("none");
+    drawn(&mut screen, "whole balls", |own| is(own, 1.0));
+    screen.typed("ball size", "0.5");
+    drawn(&mut screen, "chosen balls", |own| is(own, 0.5));
+    screen.click("surface of");
+    screen.settle();
+    screen.click("bond valence map");
+    drawn(&mut screen, "surface again", |own| own.surface.is_some());
+    assert!(is(solid(&screen).structure().unwrap(), 0.5));
     screen.picture("solid-ways");
     let place = screen.session().place();
     let found = &place.landscape.as_ref().unwrap().found;
@@ -654,4 +666,94 @@ fn what_an_ion_meets_has_its_surface_where_it_can_go_on() {
         found.lowest + found.directions[0].max(found.above)
     );
     assert_eq!(own.levels().collect::<Vec<_>>(), [own.level]);
+}
+
+/// A fit that takes seconds and does not start at its end.
+fn slow(name: &str) -> Screen {
+    let mut setup = setup(4_000, 1.0);
+    let phase = |i| Phase::from_cif_text(&format!("p{i}"), Arc::from(PEROVSKITE)).unwrap();
+    setup.phases = (0..2).map(phase).collect();
+    setup.background_terms = 1000;
+    setup.max_iterations = 200;
+    let mut truth = hrpd_engine::initial_parameters(&setup).unwrap();
+    truth.get_mut("pattern/background/0").unwrap().value = 50.0;
+    for i in 0..2 {
+        truth.get_mut(&format!("p{i}/scale")).unwrap().value = 2.0;
+        truth.get_mut(&format!("p{i}/a")).unwrap().value = 4.001 + 0.004 * f64::from(i);
+    }
+    Arc::make_mut(&mut setup.data).intensity =
+        hrpd_engine::calculate(&setup, &truth).unwrap().calculated;
+    let project = Project::new(setup).unwrap();
+    let names = project
+        .snapshot()
+        .params
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    for name in names {
+        if name.ends_with("/a") || name.ends_with("/u_iso") || name.contains("/background/") {
+            let state = State::Free {
+                min: None,
+                max: None,
+            };
+            project.execute(Command::SetState { name, state }).unwrap();
+        }
+    }
+    let path = folder(name).join("p.json");
+    save(&project, &path);
+    Screen::opened(name, &path, SIZES[0])
+}
+
+#[test]
+fn a_running_fit_is_followed_and_a_stopped_one_goes_back_to_the_model() {
+    let mut screen = slow("solid-live");
+    turn(&mut screen);
+    let model = solid(&screen).structure().unwrap().clone();
+    let start = screen.session().view().snapshot.clone();
+    screen.tool("AI client");
+    screen.click("Let an AI client in");
+    screen.until("server", |s| s.session().place().server.is_some());
+    let client = Client::new(screen.session().place().server.as_ref().unwrap());
+    screen.click("Refine");
+    screen.until("a step beyond the start", |s| {
+        let shown = s.session().shown().unwrap();
+        shown.wanted.step.is_some() && shown.values.params["p0/a"].value != model.cell[0]
+    });
+    let shown = screen.session().shown().unwrap();
+    let values = &shown.values;
+    assert_eq!(
+        (shown.snapshot.revision, values.revision),
+        (start.revision, start.revision)
+    );
+    let there = hrpd_engine::calculate(&values.experiment.patterns[0].setup, &values.params);
+    let drawn = &shown.curves.as_ref().unwrap()[0].calculated;
+    assert_eq!(*drawn, there.unwrap().calculated);
+    screen.until("the cell of a step", |s| length(s) != Some(model.cell[0]));
+    assert!(screen.sees("of the running fit"));
+    let (id, _) = shown.wanted.step.unwrap();
+    let told = client
+        .call("structure", json!({ "phase": "p0", "running": true }))
+        .unwrap();
+    assert_ne!(told["cell"][0], model.cell[0], "{told}");
+    let write = json!({ "kind": "plot", "path": "live.svg", "plot": { "job": id } });
+    let written = client.call("export", write).unwrap();
+    let svg = std::fs::read_to_string(written["path"].as_str().unwrap()).unwrap();
+    assert!(svg.contains(&format!("job {id}, RUNNING, step ")));
+    screen.harness.hover_at(egui::Pos2::ZERO);
+    screen.picture("solid-live");
+    screen.click("Pattern");
+    assert!(screen.sees("of the running fit"));
+    screen.picture("pattern-live");
+    screen.click("Structure");
+
+    screen.click("Cancel");
+    screen.settle();
+    let shown = screen.session().shown().unwrap();
+    assert_eq!(shown.wanted.step, None);
+    assert_eq!(shown.values.params, start.params);
+    screen.until("model", |s| solid(s).structure() == Some(&model));
+    assert!(!screen.sees("of the running fit"));
+    assert_eq!(screen.session().view().snapshot.revision, start.revision);
+    let refused = client.call("structure", json!({ "phase": "p0", "running": true }));
+    assert_eq!(refused.unwrap_err(), "no refinement is running");
 }

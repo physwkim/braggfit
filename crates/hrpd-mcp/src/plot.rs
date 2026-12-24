@@ -16,8 +16,8 @@ use serde::Deserialize;
 use crate::curves::{MarkRow, Scattering};
 use crate::density::Cut;
 use crate::view::{
-    FILE_ALONE, ONE_OF, curves, excluded, job_status, mark_rows, of_file, of_job, one, overlay,
-    shown,
+    FILE_ALONE, ONE_OF, curves, curves_at, excluded, job_status, mark_rows, of_file, of_job, one,
+    overlay, reached, refines, shown,
 };
 
 const INK: [u8; 3] = [0x19, 0x19, 0x19];
@@ -460,7 +460,8 @@ pub struct Plot {
     /// The lowest and the highest intensity in the picture, themselves and not their square roots;
     /// chosen for the curves if left out.
     pub intensities: Option<[f64; 2]>,
-    /// The result of this refinement, also when it did not converge.
+    /// The result of this refinement, also when it did not converge; while it runs, its latest
+    /// step.
     pub job: Option<u64>,
     /// With `job`, that of a sequence: the number of one of its files, from 1, whose own data and
     /// refined values are drawn.
@@ -509,6 +510,15 @@ pub fn picture(project: &Project, asked: &Plot, format: Format) -> Result<Pictur
     let (snapshot, params, all, title) = match (asked.job, asked.file, asked.revision) {
         (Some(_), _, Some(_)) => return Err(ONE_OF.into()),
         (None, Some(_), _) => return Err(FILE_ALONE.into()),
+        (Some(id), None, None) if refines(project, id) => {
+            let reached = reached(project)?;
+            let curves = curves_at(&reached)?.ok_or(
+                "a running fit that takes intensities from the data shows its curves when it ends",
+            )?;
+            let title = format!("job {id}, RUNNING, step {}", reached.step.iteration);
+            let params = reached.values.params.clone();
+            (reached.values, params, curves, title)
+        }
         (Some(id), file, None) => {
             let (found, title) = match file {
                 None => (of_job(&job_status(project, id)?)?, format!("job {id}")),

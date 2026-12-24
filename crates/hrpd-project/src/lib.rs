@@ -69,7 +69,7 @@ pub use crystal::{CrystalSimulation, FieldAt, Polarized};
 pub use file::{VERSION, is_project};
 pub use guard::{Panicked, guarded};
 pub use index::Index;
-pub use job::{End, Job, JobStatus, Kind};
+pub use job::{End, Job, JobStatus, Kind, Reached};
 pub use moments::read_cif;
 use reflections::Reflections;
 pub use search::{Search, Solved};

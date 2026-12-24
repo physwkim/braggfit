@@ -411,6 +411,53 @@ fn a_watched_job_shows_the_parameters_beside_the_step() {
 }
 
 #[test]
+fn a_running_refinement_gives_the_model_and_the_pattern_of_its_step() {
+    let mut setup = common::setup(200);
+    setup.weighting = Some(Weighting::Sqrt);
+    setup.background_terms = 800;
+    for (method, drawn) in [(Method::Rietveld, true), (Method::LeBail, false)] {
+        let project = Project::new(setup.clone()).unwrap();
+        let start = project.snapshot();
+        for name in start.params.keys() {
+            if name.contains("/background/") {
+                let (name, state) = (
+                    name.clone(),
+                    State::Free {
+                        min: None,
+                        max: None,
+                    },
+                );
+                project.execute(Command::SetState { name, state }).unwrap();
+            }
+        }
+        let before = project.snapshot();
+        let started = project.execute(Command::Refine { method }).unwrap();
+        let job = started.job().unwrap();
+        job.watch();
+        let reached = loop {
+            match job.reached() {
+                Some(reached) if reached.step.iteration > 0 => break reached,
+                _ => assert!(job.running(), "ended before a step"),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!(reached.values.revision, before.revision);
+        assert_ne!(reached.values.params, before.params);
+        let there = reached.calculated().unwrap();
+        assert_eq!(there.is_some(), drawn);
+        if let Some(there) = there {
+            let setup = &before.experiment.patterns[0].setup;
+            let own = hrpd_engine::calculate(setup, &reached.values.params).unwrap();
+            assert_eq!(there[0].calculated, own.calculated);
+        }
+        job.cancel();
+        let _ = job.wait();
+        assert!(job.reached().is_none());
+        assert_eq!(project.snapshot().params, before.params);
+    }
+}
+
+#[test]
 fn a_sequence_continues_after_a_failure_and_agrees_with_single_fits() {
     let project = project(50);
     project.execute(sqrt()).unwrap();

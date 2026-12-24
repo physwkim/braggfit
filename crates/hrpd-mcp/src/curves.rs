@@ -17,7 +17,7 @@ use hrpd_project::numbers::{number, with_esd};
 const MAX_CANDIDATES: usize = 20_000_000;
 
 /// One pattern with what was calculated for it.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Curves {
     pub pattern: String,
     pub axis: Axis,
@@ -288,15 +288,27 @@ pub fn offenders(curves: &[Curves], observed: &[Observed]) -> Vec<Offender> {
 /// The phases of every pattern as the parameters of a snapshot place them. After a value was set
 /// its phases still hold the structure from before. Only the engine knows how a site or a lattice
 /// follows its parameters, and it says so at the end of a fit: this is one cancelled before its
-/// first step.
+/// first step, over few points, on which the phases do not depend.
 pub fn structures(snapshot: &Snapshot) -> Result<Vec<(String, Vec<Phase>)>, String> {
     let mut experiment = Experiment::clone(&snapshot.experiment);
     for member in &mut experiment.patterns {
         let data = &member.setup.data;
+        let count = data.two_theta.len();
+        // Every number of a list belongs to a line of it.
+        let kept = match Axis::of(&member.setup) {
+            Axis::Number => count,
+            _ => count.min(100),
+        };
+        let thinned = |values: &[f64]| -> Vec<f64> {
+            let at = |i| values[i * (count - 1) / (kept - 1).max(1)];
+            (0..kept).map(at).collect()
+        };
         member.setup.data = Arc::new(Pattern {
-            sigma: Some(vec![1.0; data.two_theta.len()]),
-            ..Pattern::clone(data)
+            two_theta: thinned(&data.two_theta),
+            intensity: thinned(&data.intensity),
+            sigma: Some(vec![1.0; kept]),
         });
+        member.setup.background_filter = None;
     }
     let mut params: Params = snapshot.params.clone();
     for param in params.values_mut() {
