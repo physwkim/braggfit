@@ -139,6 +139,10 @@ impl Sequence {
                     let list: Vec<_> = self.files.iter().map(|p| p.display().to_string()).collect();
                     ui.label(format!("{} chosen", list.len()))
                         .on_hover_text(list.join("\n"));
+                    let beside = ui.button("Side by side");
+                    if beside.on_hover_text("Draws the files together").clicked() {
+                        requests.push(Request::SideBySide);
+                    }
                 });
                 ui.end_row();
                 if self.patterns > self.files.len() {

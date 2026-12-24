@@ -28,6 +28,7 @@ pub enum Go {
     Side(Side),
     /// The structure in the middle of the window.
     Structure,
+    SideBySide,
     Drawer(Drawer),
     Notation(Notation),
     Language(Language),
@@ -211,6 +212,14 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
     }
     let others = ["atoms", "bonds", "cell", "crystal", "studio"];
     add(true, "Structure in 3D", "Tools", Go::Structure, &others);
+    let others = ["stack", "waterfall", "surface", "contour", "sequence"];
+    add(
+        true,
+        "Files of a series side by side",
+        "Series",
+        Go::SideBySide,
+        &others,
+    );
     let series = ["sequence", "temperature", "batch"];
     for (drawer, text) in super::DRAWERS {
         let others: &[&'static str] = match drawer {

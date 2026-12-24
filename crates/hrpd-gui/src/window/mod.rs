@@ -139,6 +139,7 @@ pub enum Request {
     Refuse(String),
     /// Shows the parameters that match.
     Parameters(String),
+    SideBySide,
 }
 
 struct Picked {
@@ -182,7 +183,10 @@ impl Middle {
     fn choose(&mut self, ui: &mut Ui) {
         ui.selectable_value(self, Self::Pattern, "Pattern");
         ui.selectable_value(self, Self::Structure, "Structure");
-        ui.selectable_value(self, Self::Series, "Side by side");
+        // The bar above the curves has no room for a third at 960 px; the lower part leads there.
+        if *self == Self::Series {
+            ui.selectable_value(self, Self::Series, "Side by side");
+        }
         ui.separator();
     }
 }
@@ -829,8 +833,15 @@ impl App {
                     self.parameters.only = table::Only::All;
                     self.look_into(Side::All);
                 }
+                Request::SideBySide => self.go_beside(),
             }
         }
+    }
+
+    /// The view needs the height of the lower part.
+    fn go_beside(&mut self) {
+        self.middle = Middle::Series;
+        self.drawer_open = false;
     }
 
     fn look_into(&mut self, side: Side) {
@@ -868,6 +879,7 @@ impl App {
             Go::Whole => self.plot.whole(),
             Go::Side(side) => self.look_into(side),
             Go::Structure => self.middle = Middle::Structure,
+            Go::SideBySide => self.go_beside(),
             Go::Drawer(drawer) => {
                 self.drawer = drawer;
                 self.drawer_open = true;

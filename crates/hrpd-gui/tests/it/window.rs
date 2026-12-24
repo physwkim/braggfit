@@ -2197,6 +2197,7 @@ fn the_files_of_a_series_are_seen_side_by_side() {
     let mut screen = open(&input(&folder));
     steps(&mut screen);
     let files = moving(&folder, 24);
+    screen.drawer("Series");
     screen.click("Side by side");
     assert!(screen.sees("Choose the files of a series"));
     let stack = Stack::read(&files, None, None).unwrap();
@@ -2248,6 +2249,7 @@ fn two_files_are_put_together_as_new_data() {
     let mut screen = open(&input(&folder));
     steps(&mut screen);
     let files = moving(&folder, 2);
+    screen.drawer("Series");
     screen.click("Side by side");
     assert!(!screen.sees("Combine"));
     screen.picks.lock().unwrap().push(files.clone());
