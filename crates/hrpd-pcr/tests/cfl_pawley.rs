@@ -63,6 +63,7 @@ fn converted(made: &Rewritten) -> Conversion {
         size_shares: (made.sizes.iter())
             .map(|((phase, _), share)| (*phase, *share))
             .collect(),
+        background_peaks: made.background_peaks[0].clone(),
         ..Input::default()
     };
     convert_with(&pcr.pcr, &[input], &Options::default())
@@ -441,4 +442,36 @@ fn a_wave_that_cannot_be_converted_is_refused() {
     assert!(told.contains("one wave"), "{told}");
     let told = rewritten(&ordered(FILE, "", "VARY KZ")).unwrap_err();
     assert!(told.contains("no such parameter"), "{told}");
+}
+
+#[test]
+fn peaks_of_the_background_come_over_with_their_commands() {
+    let round = "Peaks pvoigt 2\n    25 300 3 0.5\n    45 200 4 0.2\n  END_BACKGD";
+    let round = with(FILE, "END_BACKGD", round);
+    let project = Project::of(&ordered(
+        &round,
+        "VARY BCKPV_X_2 BCKPV_FWHM\nTIE BCKPV_FWHM\nLIMITS BCKPV_X_2 40 50",
+        "",
+    ));
+    let peaks = project.0["background"]["peaks"].as_array().unwrap();
+    assert_eq!(peaks[1]["position"].as_float(), Some(45.0));
+    assert_eq!(peaks[1]["fwhm"].as_float(), Some(3.0));
+    // Halves of the area: the heights are as 1/√π to √ln 2.
+    let half = 1.0 / (1.0 + (std::f64::consts::PI * 2.0_f64.ln()).sqrt());
+    project.is("pattern/background/eta1", half);
+    let name = |own: &str| format!("pattern/background/{own}");
+    assert!(project.is_free(&name("area1")) && project.is_free(&name("area2")));
+    assert!(!project.is_free(&name("position1")) && !project.is_free(&name("eta1")));
+    let place = project.entry(&name("position2"));
+    assert_eq!(place["min"].as_float(), Some(40.0));
+    let is_tied = |own: &str| project.entry(&name(own)).get("tie").is_some();
+    assert!(is_tied("fwhm1") != is_tied("fwhm2"));
+
+    let split = "Peaks split-pvoigt 1\n    25 300 3 6 0.5 0.1\n  END_BACKGD";
+    let split = with(FILE, "END_BACKGD", split);
+    let split = with(&split, "Ncycles 12", "Ncycles 12\n  Bck_Fixed T");
+    let project = Project::of(&ordered(&split, "VARY BCKSPV_ETA_R", ""));
+    project.is(&name("fwhm_right1"), 6.0);
+    project.is(&name("eta_left1"), 0.5);
+    assert!(project.is_free(&name("eta_right1")) && !project.is_free(&name("area1")));
 }

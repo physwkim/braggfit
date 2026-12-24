@@ -11,9 +11,10 @@ use phasesmith_io::{space_group_by_hall_symbol, space_group_by_number};
 
 use super::{Block, Item, Statement, parse, statements, symmetry, value};
 use crate::convert::{
-    asked_for, average, constants, listed_image, members, quartic_terms, space_group, standard,
+    BackgroundPeak, asked_for, average, constants, listed_image, members, quartic_terms,
+    space_group, standard,
 };
-use crate::model::Superspace;
+use crate::model::{Coded, Param, Superspace};
 use crate::text::{At, Issue, Number};
 
 /// Whether a crystal file (.cfl) says how to refine a pattern without a structure.
@@ -35,6 +36,8 @@ pub struct Rewritten {
     /// Gaussian share of the size that depends on the direction, by the number of the phase, from
     /// 1, and the place of the pattern.
     pub sizes: BTreeMap<(usize, usize), f64>,
+    /// Broad peaks of the background of each pattern.
+    pub background_peaks: Vec<Vec<BackgroundPeak>>,
     pub notes: Vec<Issue>,
     /// What has no counterpart.
     pub unsupported: Vec<Issue>,
@@ -70,6 +73,15 @@ const FALLS: [&str; 3] = ["BETA0", "BETA1", "BETAQ"];
 const SHIFTS: [&str; 3] = ["ZERO", "SYCOS", "SYSIN"];
 const TIMES: [&str; 4] = ["ZERO", "DTT1", "DTT2", "DTT_1OVERD"];
 const OWN_SHIFTS: [&str; 3] = ["PHZERO", "PHSYCOS", "PHSYSIN"];
+const PEAK: [&str; 3] = ["BCKPV_X", "BCKPV_FWHM", "BCKPV_ETA"];
+const SPLIT_PEAK: [&str; 5] = [
+    "BCKSPV_X",
+    "BCKSPV_FWHM_L",
+    "BCKSPV_FWHM_R",
+    "BCKSPV_ETA_L",
+    "BCKSPV_ETA_R",
+];
+const PEAK_AREA: &str = "BCK_AREA";
 const WAVE: [&str; 3] = ["KX", "KY", "KZ"];
 const EDGES: [&str; 6] = ["A", "B", "C", "ALPHA", "BETA", "GAMMA"];
 /// What stands for one number of the file with a unit of its own in the control file.
@@ -181,6 +193,8 @@ struct Pattern<'a> {
     is_neutron: bool,
     wavelength: f64,
     data: Option<String>,
+    /// Peaks of the background: the line, and whether the sides differ.
+    peaks: Vec<(usize, bool)>,
 }
 
 #[derive(Clone, Copy)]
@@ -474,6 +488,7 @@ impl<'a> Maker<'a> {
                 "missing or not above 0",
             ));
         }
+        let peaks = self.background_peaks(place, block)?;
         for inner in block.items.iter() {
             if let Item::Block(inner) = inner
                 && !matches!(inner.kind.as_str(), "BACKGD" | "EXCLUDED_REGIONS")
@@ -488,8 +503,50 @@ impl<'a> Maker<'a> {
             is_neutron,
             wavelength,
             data,
+            peaks,
         });
         Ok(())
+    }
+
+    fn background_peaks(
+        &mut self,
+        place: Place,
+        block: &Block,
+    ) -> Result<Vec<(usize, bool)>, Issue> {
+        let mut found = Vec::new();
+        for own in block.blocks("BACKGD") {
+            let mut lines = own.lines().skip_while(|line| line.keyword != "PEAKS");
+            let Some(head) = lines.next() else {
+                continue;
+            };
+            let kind = head.word(0, "the shape of the peaks")?.to_uppercase();
+            let is_split = match kind.as_str() {
+                "PVOIGT" => false,
+                "SPLIT-PVOIGT" | "SPLIT_PVOIGT" => true,
+                _ => return Err(head.refuse(format!("{kind}: no shape of a background peak"))),
+            };
+            let (stems, count): (&[&str], usize) = if is_split {
+                (&SPLIT_PEAK, 6)
+            } else {
+                (&PEAK, 4)
+            };
+            for _ in 0..head.number(1, "how many peaks")? as usize {
+                let line = lines.next().filter(|line| line.keyword.is_empty());
+                let line = line.ok_or_else(|| head.refuse("fewer peaks follow"))?;
+                let values = every(line, 0)?;
+                if values.len() != count {
+                    return Err(line.refuse(format!("a peak has {count} numbers")));
+                }
+                found.push((line.line, is_split));
+                let area = [PEAK_AREA].into_iter().zip([values[1]]);
+                let others = std::iter::once(values[0]).chain(values[2..].iter().copied());
+                for (stem, value) in area.chain(stems.iter().copied().zip(others)) {
+                    let key = (place, format!("{stem}_{}", found.len()));
+                    self.model.values.insert(key, value);
+                }
+            }
+        }
+        Ok(found)
     }
 
     fn phase(
@@ -1260,6 +1317,8 @@ fn single_names(name: &str, is_timed: bool) -> Vec<String> {
         "PH_ZERO" => list(&["PHZERO"]),
         "PH_SYCOS" => list(&["PHSYCOS"]),
         "PH_SYSIN" => list(&["PHSYSIN"]),
+        "BCKPV" => list(&PEAK),
+        "BCKSPV" => list(&SPLIT_PEAK),
         "ANIS_SIZE" => (1..=15).map(|i| format!("SIZ{i}")).collect(),
         "ANIS_STRAIN" => (1..=15).map(|i| format!("STR{i}")).collect(),
         _ => vec![name.to_owned()],
@@ -1342,6 +1401,7 @@ impl<'a> Maker<'a> {
         };
         let names = match name {
             "SPOS" | "SGAU" | "SLOR" => of(name),
+            _ if PEAK.contains(&name) || SPLIT_PEAK.contains(&name) => of(name),
             _ => vec![name.to_owned()],
         };
         let keys = places
@@ -1384,7 +1444,7 @@ impl<'a> Maker<'a> {
     fn command(&mut self, line: &Statement, scope: Scope) -> Result<(), Issue> {
         let words: Vec<String> = line.words.iter().map(|word| word.to_uppercase()).collect();
         let is_left = |name: &str| {
-            let foreign = ["BCKPV", "BCKSPV", "GAUSS_", "LORENTZ_", "SGAUR", "SLORR"];
+            let foreign = ["GAUSS_", "LORENTZ_", "SGAUR", "SLORR"];
             foreign.iter().any(|stem| name.starts_with(stem)) || name == "RATIO"
         };
         match line.keyword.as_str() {
@@ -1406,7 +1466,9 @@ impl<'a> Maker<'a> {
                     }
                     for keys in self.named(line, name, scope)? {
                         if line.keyword == "VARY" {
-                            self.model.free(&keys, matches!(scope, Scope::Pattern(_)));
+                            let is_of_phases =
+                                matches!(scope, Scope::Pattern(_)) && !name.starts_with("BCK");
+                            self.model.free(&keys, is_of_phases);
                         } else {
                             for key in keys {
                                 self.model.codes.remove(&key);
@@ -1616,6 +1678,63 @@ impl Maker<'_> {
         row
     }
 
+    /// The program shares the area of a background peak that is alike on both sides between its two
+    /// shapes, a project the height, as the program does with the others.
+    fn shares_of_height(&mut self) {
+        let of_height = |share: f64| {
+            let share = share.clamp(0.0, 1.0);
+            let lorentzian = share / std::f64::consts::PI.sqrt();
+            lorentzian / (lorentzian + (1.0 - share) * std::f64::consts::LN_2.sqrt())
+        };
+        let is_share = |key: &Key| key.1.starts_with(PEAK[2]);
+        let own: Vec<Key> = (self.model.values.keys())
+            .filter(|key| is_share(key))
+            .cloned()
+            .collect();
+        for key in own {
+            if let Some((number, factor)) = self.model.codes.get(&key).copied() {
+                let mut others = self.model.codes.iter().filter(|other| other.1.0 == number);
+                if factor != 1.0 || others.any(|(key, code)| !is_share(key) || code.1 != 1.0) {
+                    let reason = "a share that is tied to another by a factor or to something \
+                                  else has no counterpart";
+                    let issue = Issue::new(1, &key.1, reason);
+                    self.made.unsupported.push(issue);
+                }
+            }
+            if let Some(value) = self.model.values.get_mut(&key) {
+                *value = of_height(*value);
+            }
+            for (_, _, ends) in self.model.limits.iter_mut().filter(|limit| limit.1 == key) {
+                *ends = ends.map(of_height);
+            }
+        }
+    }
+
+    fn broad(&self, place: Place, peaks: &[(usize, bool)]) -> Vec<BackgroundPeak> {
+        let of = |(i, &(line, is_split)): (usize, &(usize, bool))| {
+            let own = |stem: &str| -> Param {
+                let name = format!("{stem}_{}", i + 1);
+                let item = Coded {
+                    value: Number::new(self.model.value(place, &name)).unwrap_or_default(),
+                    code: Number::new(self.code(place, &name)).unwrap_or_default(),
+                };
+                At { line, item }
+            };
+            let sides = match (is_split, PEAK, SPLIT_PEAK) {
+                (false, [_, fwhm, eta], _) => vec![[own(fwhm), own(eta)]],
+                (true, _, [_, fwhm, right, eta, eta_right]) => {
+                    vec![[own(fwhm), own(eta)], [own(right), own(eta_right)]]
+                }
+            };
+            BackgroundPeak {
+                position: own(if is_split { SPLIT_PEAK[0] } else { PEAK[0] }),
+                area: own(PEAK_AREA),
+                sides,
+            }
+        };
+        peaks.iter().enumerate().map(of).collect()
+    }
+
     /// How many numbers of the file go with the same variable.
     fn users(&self, place: Place, name: &str) -> usize {
         let own = self.model.code(place, name).map(|code| code.0);
@@ -1692,7 +1811,16 @@ impl Maker<'_> {
 
     fn write(&mut self, cycles: usize) -> Result<(), Issue> {
         self.isotropic();
+        self.shares_of_height();
+        if !self.is_background_fixed {
+            let all = self.model.values.keys();
+            let areas = all.filter(|key| key.1.starts_with(PEAK_AREA)).cloned();
+            self.model.free(&areas.collect::<Vec<_>>(), false);
+        }
         self.numbered();
+        self.made.background_peaks = (self.patterns.iter().enumerate())
+            .map(|(p, pattern)| self.broad(Place::Pattern(p), &pattern.peaks))
+            .collect();
         let limits = self.limits();
         let count = self.patterns.len();
         self.push(1, format!("NPATT {count}{}", " 1".repeat(count)));
@@ -2218,11 +2346,7 @@ impl Maker<'_> {
                         let reason = "the program finds no pattern with it; take Chebychev";
                         return Err(line.refuse(reason));
                     }
-                    "PEAKS" => {
-                        let reason = "peaks of the background have no counterpart";
-                        self.unsupported(line, reason);
-                        while lines.next_if(|line| line.keyword.is_empty()).is_some() {}
-                    }
+                    "PEAKS" => while lines.next_if(|line| line.keyword.is_empty()).is_some() {},
                     _ => return Err(line.refuse("not known in BACKGD")),
                 }
             }

@@ -116,6 +116,17 @@ pub struct Input {
     /// Gaussian share of the size that depends on the direction, by the number of the phase from 1,
     /// for a program that has one. The size then acts beside a strain, too.
     pub size_shares: BTreeMap<usize, f64>,
+    /// Added to the background, for a program that has them.
+    pub background_peaks: Vec<BackgroundPeak>,
+}
+
+/// A broad peak of the background, a pseudo-Voigt.
+#[derive(Clone, Debug)]
+pub struct BackgroundPeak {
+    pub position: Param,
+    pub area: Param,
+    /// FWHM and Lorentzian share of the height; two of them for a peak whose sides differ, the lower one first.
+    pub sides: Vec<[Param; 2]>,
 }
 
 impl Options {
@@ -930,7 +941,12 @@ fn curve(
         }
     };
     let mut terms = 1;
-    let parts = background(setting, &data, &mut terms, links, log);
+    let mut parts = background(setting, &data, &mut terms, links, log);
+    parts.push_str(&background_peaks(
+        &setting.input.background_peaks,
+        links,
+        log,
+    ));
     if setting.scope.is_none() {
         writeln!(tables, "\n[model]\nbackground_terms = {terms}").ok()?;
     }
@@ -1658,6 +1674,47 @@ fn background(
     let name = |i| format!("pattern/background/{i}");
     links.curve(series.coefficients, moves, name);
     keys
+}
+
+fn background_peaks(peaks: &[BackgroundPeak], links: &mut Links, log: &mut Log) -> String {
+    if peaks.is_empty() {
+        return String::new();
+    }
+    let value = |param: Param| param.item.value.get();
+    let mut texts = Vec::new();
+    for (i, peak) in peaks.iter().enumerate() {
+        let of = |j: usize| {
+            let own: Vec<f64> = peak.sides.iter().map(|side| value(side[j])).collect();
+            match own[..] {
+                [one] => format!("{one:?}"),
+                _ => format!("{own:?}"),
+            }
+        };
+        texts.push(format!(
+            "{{ position = {:?}, area = {:?}, fwhm = {}, eta = {} }}",
+            value(peak.position),
+            value(peak.area),
+            of(0),
+            of(1)
+        ));
+        let mut own = vec![("position", peak.position), ("area", peak.area)];
+        match peak.sides[..] {
+            [[fwhm, eta]] => own.extend([("fwhm", fwhm), ("eta", eta)]),
+            [left, right] => own.extend([
+                ("fwhm_left", left[0]),
+                ("fwhm_right", right[0]),
+                ("eta_left", left[1]),
+                ("eta_right", right[1]),
+            ]),
+            _ => {}
+        }
+        for (label, param) in own {
+            let name = format!("pattern/background/{label}{}", i + 1);
+            links.set(&name, value(param));
+            links.refine(name, param, Unit::scale(1.0), log);
+        }
+    }
+    format!("peaks = [{}]\n", texts.join(", "))
 }
 
 /// What a refinement can change: for each number the sum over its bearers of the multiplier times

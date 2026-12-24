@@ -345,6 +345,7 @@ fn rewritten(
             .filter(|((_, pattern), _)| *pattern == index)
             .map(|((phase, _), share)| (*phase, *share))
             .collect(),
+        background_peaks: made.background_peaks[index].clone(),
         ..Input::default()
     })
 }
