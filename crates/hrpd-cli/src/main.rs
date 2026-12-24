@@ -733,6 +733,12 @@ fn fractions(fractions: &[Fraction]) {
     }
 }
 
+fn note_files(input: Option<&Input>, path: &Path, project: &Project) {
+    for note in (input.iter()).flat_map(|input| input.notes(folder(path), project)) {
+        println!("note: {note}");
+    }
+}
+
 fn note_missing_anomalous(project: &Project) {
     let snapshot = project.snapshot();
     let mut noted = Vec::new();
@@ -806,11 +812,7 @@ fn refine(method: Method, args: &Refine) -> Result<ExitCode, Error> {
     if let Some(path) = &args.stages {
         input = Some(Input::staged(input, path)?);
     }
-    if let Some(input) = &input {
-        for note in input.notes(folder(&args.input), &project) {
-            println!("note: {note}");
-        }
-    }
+    note_files(input.as_ref(), &args.input, &project);
     note_no_phase(&project, "only the background is fitted");
     if method == Method::Rietveld {
         note_missing_anomalous(&project);
@@ -847,6 +849,7 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
         _ => None,
     };
     let (input, project) = open(&args.input)?;
+    note_files(input.as_ref(), &args.input, &project);
     note_no_phase(&project, "only the background is fitted");
     let method = if args.lebail {
         Method::LeBail
@@ -955,7 +958,8 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
     match action {
         Action::Params { input } => parameters(&open(input)?.1),
         Action::Calc { input, out, data } => {
-            let project = open(input)?.1;
+            let (read, project) = open(input)?;
+            note_files(read.as_ref(), input, &project);
             note_missing_anomalous(&project);
             let request = Request::Calculate { revision: None };
             let Reply::Calculated {

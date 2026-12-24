@@ -171,6 +171,31 @@ fn absorption_depends_on_the_wavelength() {
 }
 
 #[test]
+fn a_bank_has_the_absorption_of_its_kind() {
+    let of = |kind: &str| {
+        let text = with(BANKS, "40.00     1\n", &format!("40.00     {kind}\n"));
+        let p = project(&text);
+        let bank = &p.toml["pattern"].as_array().unwrap()[0];
+        (
+            bank["instrument"]["time_of_flight"]["absorption"].clone(),
+            p,
+        )
+    };
+    let (exponential, p) = of("3");
+    let coefficient = &exponential["exponential_linear"]["coefficient"];
+    assert_eq!(coefficient.as_float(), Some(0.05));
+    assert!(p.is_free("p1/absorption"));
+    let (cylinder, _) = of("4");
+    assert_eq!(cylinder["cylinder"]["per_angstrom"].as_float(), Some(0.05));
+    let (annulus, p) = of("5");
+    assert_eq!(annulus["annulus"]["inner"].as_float(), Some(0.02));
+    assert!(p.is_free("p1/muR_per_A"));
+    let text = with(BANKS, "40.00     1\n", "40.00     5\n");
+    let text = with(&text, "0.02000    0.00", "1.20000    0.00");
+    assert!(refusal(&text).contains("ratio of the radii"));
+}
+
+#[test]
 fn a_cosine_background_ends_at_half_a_turn() {
     let text = with(
         BANKS,
@@ -357,7 +382,7 @@ fn terms_without_a_counterpart_are_left_out_on_request() {
             "   50.000       -3.0000",
             "Extinc",
         ),
-        ("40.00     1\n", "40.00     3\n", "Iabscor"),
+        ("40.00     1\n", "40.00     6\n", "Iabscor"),
         (
             "0.250   0.00   150.000",
             "0.250   0.00    60.000",

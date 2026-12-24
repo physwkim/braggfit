@@ -1,0 +1,203 @@
+//! `Irf` 1 and 2: the file `CODFILn.hkl` with the reflections of a phase.
+
+use phasesmith_crystallography::SpaceGroup;
+
+use super::{Input, Log, Member, is_extracted, is_magnetic, listed};
+
+/// What the file says beside a structure or for an extraction.
+pub enum Known {
+    /// h, k, l of the reflections that are extracted.
+    Extracted(Vec<[f64; 3]>),
+    /// h, k, l and a factor of the only reflections that the phase has.
+    Factors(Vec<[f64; 4]>),
+}
+
+impl Known {
+    pub fn text(&self) -> String {
+        let line = |values: &[f64]| {
+            let words: Vec<String> = values.iter().map(f64::to_string).collect();
+            words.join(" ") + "\n"
+        };
+        match self {
+            Self::Extracted(list) => list.iter().map(|own| line(own)).collect(),
+            Self::Factors(list) => list.iter().map(|own| line(own)).collect(),
+        }
+    }
+}
+
+pub fn known(input: &Input, member: &Member, group: &SpaceGroup, log: &mut Log) -> Option<Known> {
+    let Member { phase, .. } = member;
+    let control = &member.contribution.control;
+    let (line, irf) = (control.line, control.item.irf);
+    if !matches!(irf, 1 | 2) || listed(phase).is_some() || member.contribution.list.is_some() {
+        return None;
+    }
+    let is_extracted = is_extracted(phase);
+    let waves = phase.waves.iter().map(|k| k.map(|v| v.item.value.get()));
+    let waves: Vec<[f64; 3]> = waves.collect();
+    if !is_extracted && (is_magnetic(phase) || !waves.is_empty()) {
+        let reason = format!("{irf}: reflections from a file for a phase with moments or waves");
+        log.drop(line, "Irf", reason);
+        return None;
+    }
+    let Some(text) = input.intensities.get(&member.number) else {
+        if is_extracted {
+            let reason = "without the file of its reflections all of the group are extracted";
+            log.note(line, "Irf", reason);
+        } else {
+            log.drop(line, "Irf", "the file of the reflections is missing");
+        }
+        return None;
+    };
+    let own = Lines::read(
+        text,
+        &waves,
+        phase.superspace.is_some(),
+        irf == 2 && !is_extracted,
+    );
+    if let Some(number) = own.swallowed {
+        let reason = format!(
+            "line {number} of the file of the reflections counts here; the program takes it for a \
+             title, since the second line starts with !"
+        );
+        log.note(line, "Irf", reason);
+    }
+    if own.nameless > 0 {
+        let reason = format!(
+            "{} lines of the file of the reflections name a propagation vector or a harmonic that the \
+             phase does not have and are left out",
+            own.nameless
+        );
+        log.note(line, "Irf", reason);
+    }
+    if own.lines.is_empty() {
+        log.fatal(line, "Irf", "no reflections in the file of them");
+        return None;
+    }
+    if is_extracted {
+        return Some(Known::Extracted(own.lines.iter().map(|l| l.hkl).collect()));
+    }
+    let mut families = Vec::new();
+    let mut factors: Vec<[f64; 4]> = Vec::new();
+    for own in &own.lines {
+        let [h, k, l] = own.hkl;
+        let family = group.reflection_family(own.hkl.map(|v| v as i32), true);
+        let family = family.ok()?;
+        let share = own.multiplicity * own.value / family.multiplicity as f64;
+        let place = families.iter().position(|hkl| *hkl == family.canonical_hkl);
+        if let Some(place) = place {
+            factors[place][3] += share;
+        } else {
+            families.push(family.canonical_hkl);
+            factors.push([h, k, l, share]);
+        }
+    }
+    if let Some([h, k, l, factor]) = factors.iter().find(|own| own[3] < 0.0) {
+        let reason = format!("the factor {factor} of {h} {k} {l} is negative");
+        log.fatal(line, "Irf", reason);
+        return None;
+    }
+    Some(Known::Factors(factors))
+}
+
+struct Line {
+    hkl: [f64; 3],
+    multiplicity: f64,
+    value: f64,
+}
+
+struct Lines {
+    lines: Vec<Line>,
+    /// Number of a line that is a title for the program and a reflection by its contents.
+    swallowed: Option<usize>,
+    /// How many have the number of a vector that is not there.
+    nameless: usize,
+}
+
+impl Lines {
+    /// Two titles, with `waves` their number and one line `n k1 k2 k3` for each, then
+    /// `h k l [n] m [value]`. There n is the number of a vector, in superspace the order of the
+    /// satellite.
+    fn read(text: &str, waves: &[[f64; 3]], in_superspace: bool, has_values: bool) -> Self {
+        let mut own = Self {
+            lines: Vec::new(),
+            swallowed: None,
+            nameless: 0,
+        };
+        let mut rest = text.lines().enumerate().skip(1).peekable();
+        let is_remark = rest.next().is_some_and(|(_, line)| line.starts_with('!'));
+        let mut vectors = Vec::new();
+        if !waves.is_empty() {
+            let count = rest.next().and_then(|(_, line)| {
+                let last = line.split_whitespace().next_back()?;
+                last.parse::<usize>().ok()
+            });
+            for (_, line) in rest.by_ref().take(count.unwrap_or(0)) {
+                vectors.extend(vector(line, waves));
+            }
+            if in_superspace {
+                vectors.truncate(1);
+                let opposite = vectors.first().map(|(n, k)| (-n, k.map(|v| -v)));
+                vectors.extend(opposite);
+            }
+        } else if is_remark && let Some((i, line)) = rest.next() {
+            let line = line_of(line, None, has_values);
+            own.swallowed = line.as_ref().map(|_| i + 1);
+            own.lines.extend(line.and_then(Result::ok));
+        }
+        let vectors = (!waves.is_empty()).then_some(vectors.as_slice());
+        for (_, line) in rest.filter(|(_, line)| !line.trim().is_empty()) {
+            match line_of(line, vectors, has_values) {
+                Some(Ok(line)) => own.lines.push(line),
+                Some(Err(Nameless)) => own.nameless += 1,
+                // The program reads no further either.
+                None => break,
+            }
+        }
+        own.lines.retain(|line| line.hkl != [0.0; 3]);
+        own
+    }
+}
+
+/// The number of a vector, and that of `waves` or its opposite which is nearest to the one that the
+/// file gives it: the program calculates with the vectors of the control file.
+fn vector(line: &str, waves: &[[f64; 3]]) -> Option<(i32, [f64; 3])> {
+    let mut words = line.split_whitespace();
+    let number = words.next()?.parse().ok()?;
+    let given: Vec<f64> = words.map_while(|word| word.parse().ok()).collect();
+    let far = |k: &[f64; 3]| -> f64 { k.iter().zip(&given).map(|(a, b)| (a - b).abs()).sum() };
+    let both = waves.iter().flat_map(|k| [*k, k.map(|v| -v)]);
+    let near = both.min_by(|a, b| far(a).total_cmp(&far(b)))?;
+    Some((number, near))
+}
+
+struct Nameless;
+
+fn line_of(
+    line: &str,
+    vectors: Option<&[(i32, [f64; 3])]>,
+    has_value: bool,
+) -> Option<Result<Line, Nameless>> {
+    let mut words = line.split_whitespace();
+    let mut whole = || words.next()?.parse::<i32>().ok();
+    let mut hkl = [whole()?, whole()?, whole()?].map(f64::from);
+    let number = match vectors {
+        Some(_) => whole()?,
+        None => 0,
+    };
+    let mut decimal = || words.next()?.parse::<f64>().ok();
+    let multiplicity = decimal()?;
+    let value = if has_value { decimal()? } else { 1.0 };
+    if number != 0 {
+        let known = vectors?.iter().find(|(n, _)| *n == number);
+        let Some((_, k)) = known else {
+            return Some(Err(Nameless));
+        };
+        hkl = std::array::from_fn(|i| hkl[i] + k[i]);
+    }
+    Some(Ok(Line {
+        hkl,
+        multiplicity,
+        value,
+    }))
+}

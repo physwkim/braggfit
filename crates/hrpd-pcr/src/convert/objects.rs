@@ -1,4 +1,4 @@
-//! Objects that stand for many atoms: of these the engine has spherical shells.
+//! Objects that stand for many atoms: spherical shells and solid balls.
 
 use phasesmith_crystallography::SpaceGroup;
 
@@ -7,13 +7,15 @@ use super::magnetic::{Rotation, determinant};
 use super::{Log, TOLERANCE};
 use crate::model::{Atom, Harmonics, Object};
 
-/// A site that is a shell.
+/// A site that is a shell or a ball.
 pub struct Shell<'a> {
     object: &'a Object,
     pub element: &'a str,
     /// Name of each coefficient, with the factor that makes it ours.
     coefficients: Vec<(String, f64)>,
     order: i32,
+    /// Its atoms are those of no element: each scatters as one electron, or with 10 fm.
+    pub is_ball: bool,
 }
 
 impl<'a> Shell<'a> {
@@ -26,26 +28,42 @@ impl<'a> Shell<'a> {
     ) -> Option<Self> {
         let line = atom.numbers.line;
         let kind = atom.kind.to_ascii_uppercase();
-        if !matches!(kind.as_str(), "SPHS" | "SASH") {
-            let reason = format!(
-                "{:?} with N_t 4: only spherical shells (SPHS, SASH) are supported",
-                atom.kind
-            );
+        let is_ball = kind == "SPHE";
+        if !is_ball && !matches!(kind.as_str(), "SPHS" | "SASH") {
+            let reason = match kind.as_str() {
+                "ELLI" => {
+                    "an ellipsoid (ELLI) scatters nothing in the program, whatever its f1 to f7"
+                }
+                "DISK" => "the program knows no scattering of a disk (DISK) and stops",
+                _ => "with N_t 4 only spherical shells (SPHS, SASH) and balls (SPHE) are supported",
+            };
             log.fatal(line, &atom.label, reason);
             return None;
         }
         // The program looks at two characters, and calculates with f = 1 where they are no element.
         let start = atom.label.get(..2).unwrap_or(&atom.label);
-        if super::species(start).is_none_or(|kind| !kind.eq_ignore_ascii_case(start)) {
+        let is_element = super::species(start).is_some_and(|kind| kind.eq_ignore_ascii_case(start));
+        if is_ball {
+            let form = object.values[2].item.value.get();
+            if form != 1.0 {
+                let reason = format!(
+                    "a ball (SPHE) with f3 = {form}: only that of even density, 1, is supported; 2 \
+                     is one that thins out towards its surface, and any other a point"
+                );
+                log.fatal(object.values[2].line, "f3", reason);
+                return None;
+            }
+        } else if !is_element {
             let reason = "the name of a shell has to start with the symbol of its element";
             log.fatal(line, &atom.label, reason);
             return None;
         }
         let mut shell = Self {
             object,
-            element: start,
+            element: if is_element { start } else { "C" },
             coefficients: Vec::new(),
             order: 0,
+            is_ball,
         };
         let Some(harmonics) = &object.harmonics else {
             return Some(shell);
@@ -198,6 +216,7 @@ impl<'a> Shell<'a> {
     pub fn toml(&self) -> String {
         let radius = self.object.values[0].item.value.get();
         match self.order {
+            _ if self.is_ball => format!("{{ ball = {{ radius = {radius:?} }} }}"),
             0 => format!("{{ radius = {radius:?} }}"),
             order => format!("{{ radius = {radius:?}, order = {order} }}"),
         }

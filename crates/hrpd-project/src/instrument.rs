@@ -227,6 +227,11 @@ fn fullprof(path: &Path, text: &str, choice: Choice) -> Result<Given, String> {
     let bank = &irf.banks[index];
     hrpd_engine::ResolutionFile::new(text, res, index, None).map_err(|error| error.to_string())?;
     let mut notes = Vec::new();
+    if !bank.passed_over.is_empty() {
+        let at = |(word, line): &(String, usize)| format!("{word} (line {line})");
+        let words: Vec<String> = bank.passed_over.iter().map(at).collect();
+        notes.push(format!("not taken over: {}", words.join(", ")));
+    }
     let radiation = bank.job.as_deref().and_then(|job| match job {
         "xr" | "xrc" => Some(Beam::Xray),
         "neut" | "neuc" => Some(Beam::Neutron),

@@ -63,6 +63,7 @@ fn atom(label: &str, vek: i32, r: [f64; 3], i: [f64; 3], phase: f64) -> String {
 struct Project {
     toml: toml::Table,
     files: Vec<(String, String)>,
+    notes: String,
 }
 
 fn convert(text: &str, table: Option<&str>) -> Result<Project, String> {
@@ -76,7 +77,18 @@ fn convert(text: &str, table: Option<&str>) -> Result<Project, String> {
     Ok(Project {
         toml: conversion.files[0].1.parse().unwrap(),
         files: conversion.files,
+        notes: conversion.notes.iter().map(|n| format!("{n}\n")).collect(),
     })
+}
+
+#[test]
+fn a_command_limits_the_spacing_of_what_the_moments_scatter() {
+    let block = "\nMoments\nCOMMANDS\nMDLIM 1 2.5\nEND COMMANDS\n";
+    let p = project(&with(MOMENTS, &[("\nMoments\n", block)]));
+    let least = &p.toml["data"]["smallest_magnetic_d"];
+    assert_eq!(least["Moments"].as_float(), Some(2.5));
+    assert!(p.toml["data"].get("smallest_d").is_none());
+    assert!(p.notes.contains("purely magnetic phases whole"));
 }
 
 fn project(text: &str) -> Project {
@@ -316,6 +328,10 @@ fn beside_a_list(irf: i32, list: Option<&str>) -> Result<toml::Table, String> {
 }
 
 fn converted(text: &str, list: Option<&str>) -> Result<toml::Table, String> {
+    converted_with_files(text, list).map(|files| files[0].1.parse().unwrap())
+}
+
+fn converted_with_files(text: &str, list: Option<&str>) -> Result<Vec<(String, String)>, String> {
     let pcr = Pcr::parse(text).unwrap().pcr;
     let intensities = list.map(|text| (2, text.to_owned()));
     let input = Input {
@@ -323,7 +339,7 @@ fn converted(text: &str, list: Option<&str>) -> Result<toml::Table, String> {
         ..Input::default()
     };
     convert_with(&pcr, &[input], &Options::default())
-        .map(|made| made.files[0].1.parse().unwrap())
+        .map(|made| made.files)
         .map_err(|issues| issues.iter().map(|i| format!("{i}\n")).collect())
 }
 
@@ -363,6 +379,9 @@ fn satellites_are_extracted_beside_a_structure() {
     assert_eq!(has_main(&of(0, None)), Some(true));
     assert_eq!(has_main(&of(2, Some(&satellites))), Some(false));
     assert_eq!(has_main(&of(2, Some(&mixed))), Some(true));
+    let listed = converted_with_files(&extracted(2), Some(&mixed)).unwrap();
+    let list = listed.iter().find(|(name, _)| name == "Moments.hkl");
+    assert_eq!(list.unwrap().1, "0 1.31 0\n0 1 1\n");
     let refused = beside_a_list(2, None).unwrap_err();
     assert!(
         refused.contains("Irf") && refused.contains("missing"),
@@ -467,6 +486,33 @@ fn matrices_in_numbers_with_a_phase() {
         let q = plus(h, k);
         same(project.sum(0, q), program(&operators, [r, i], 0.1, q));
     }
+}
+
+#[test]
+fn effective_moments_of_a_wave_and_its_opposite() {
+    let command = "\nMoments\nCOMMANDS\n eff_moment\nEND COMMANDS\n";
+    let k = [[0.31, 0.0, 0.1], [0.0, 0.0, 0.23]];
+    for count in [1, 2] {
+        let given = [
+            (HEADER, &*control(1, -1, -(count as i32), 1)),
+            (VECTOR, &*vectors(&k[..count])),
+        ];
+        let text = with(MOMENTS, &given);
+        let plain = project(&text);
+        let effective = project(&with(&text, &[("\nMoments\n", command)]));
+        for (wave, &own) in k[..count].iter().enumerate() {
+            let q = plus([1.0, 0.0, 2.0], own);
+            let size = (2.0 * count as f64).sqrt();
+            let expected = plain.sum(wave as i64, q).map(|v| v * size);
+            same(effective.sum(wave as i64, q), expected);
+        }
+    }
+    let alone = project(&with(MOMENTS, &[("\nMoments\n", command)]));
+    assert!(
+        alone.notes.contains("without a negative Nvk"),
+        "{}",
+        alone.notes
+    );
 }
 
 #[test]
@@ -752,7 +798,7 @@ fn angles_refined_with_the_phase_of_the_ion_become_components() {
 
 /// The group of these has its axis along a + c, for which the engine has no cell.
 #[test]
-fn images_under_an_operator_that_swaps_axes_are_atoms_of_their_own() {
+fn moments_under_an_operator_that_swaps_axes() {
     let r = [3.0, 40.0, 70.0];
     let of = |codes: [f64; 3]| {
         let ion = coded("Fe", r, [0.0; 3], 0.0, [codes, [0.0; 3]]);
@@ -782,11 +828,7 @@ fn images_under_an_operator_that_swaps_axes_are_atoms_of_their_own() {
         }
     };
     let fixed = of([0.0; 3]);
-    assert_eq!(fixed.sites().len(), 2);
-    for site in fixed.sites() {
-        assert_eq!(site["images"], vec!["x,y,z".to_owned()].into());
-    }
-    assert_eq!(fixed.tie("Moments/Fe_2/z"), ("{Moments/Fe/x}", 1.0, 0.0));
+    assert_eq!(fixed.sites().len(), 1);
     check(&|q| fixed.sum(0, q));
 
     let turned = of([41.0, 21.0, 31.0]);
@@ -1086,6 +1128,32 @@ fn centring_of_the_symbol_and_centring_among_the_operators() {
     }
 }
 
+#[test]
+fn a_propagation_vector_is_refined_with_a_centred_lattice_too() {
+    let at = |k: &str| {
+        with(
+            MOMENTS,
+            &[
+                ("0.000   1   7   0", "0.000  -1   7   0"),
+                ("P -1  ", "C -1  "),
+                (
+                    "   0.5000000   0.0000000   0.0000000\n    0.000000    0.000000    0.000000",
+                    &format!(" 0.0 {k} 0.0\n 0.0 41.0 0.0"),
+                ),
+            ],
+        )
+    };
+    let project = project(&at("0.2"));
+    assert_eq!(
+        project.parameters()["Moments/ky"]["refine"].as_bool(),
+        Some(true)
+    );
+    let notes = &project.notes;
+    assert!(notes.contains("keep the phases"), "{notes}");
+    let reason = refusal(&at("0.5"));
+    assert!(reason.contains("its own opposite"), "{reason}");
+}
+
 /// The first phase with moments, its operators from the symbol or from the file.
 fn mixed(signs: &str, operators: &str) -> String {
     let isy = if operators.is_empty() { 0 } else { -1 };
@@ -1215,6 +1283,23 @@ fn signs_of_time_reversal() {
                 "y,-x,z+3/4",
                 [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]],
             ),
+        ],
+    );
+    // With the inversion away from the origin every operator has a sign.
+    check(
+        "P n n n:1",
+        "1 1 -1 -1 -1 -1 1 1",
+        "7.400000",
+        square,
+        &[
+            same_moment(),
+            diagonal("-x,-y,z", [-1.0, -1.0, 1.0], 0.0),
+            diagonal("x,-y,-z", [-1.0, 1.0, 1.0], 0.0),
+            diagonal("-x,y,-z", [1.0, -1.0, 1.0], 0.0),
+            diagonal("-x+1/2,-y+1/2,-z+1/2", [-1.0; 3], 0.0),
+            diagonal("x+1/2,y+1/2,-z+1/2", [1.0, 1.0, -1.0], 0.0),
+            diagonal("-x+1/2,y+1/2,z+1/2", [1.0, -1.0, -1.0], 0.0),
+            diagonal("x+1/2,-y+1/2,z+1/2", [-1.0, 1.0, -1.0], 0.0),
         ],
     );
     // Without the inversion the turns come before the rest.

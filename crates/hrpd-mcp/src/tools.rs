@@ -1533,7 +1533,7 @@ impl Changed {
     fn of(snapshot: &Snapshot) -> Self {
         Self {
             revision: snapshot.revision,
-            notes: Vec::new(),
+            notes: snapshot.notes().to_vec(),
             model: model(snapshot),
             together: Together::of(snapshot),
             stages: Vec::new(),

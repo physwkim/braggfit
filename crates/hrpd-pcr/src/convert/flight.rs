@@ -293,8 +293,8 @@ fn absorption(
         return Some(());
     }
     match kind {
-        // The program's formula holds for weak absorption alone, and has no use for ABS2.
-        2 if is_used(&slopes) => {
+        // The program has no use for ABS2 with 2 to 4, and its formula of 2 is for weak absorption.
+        2 | 4 if is_used(&slopes) => {
             links.set("pattern/muR", 0.0);
             let start = term("muR_per_A", ABS1).place(setting, links, log);
             writeln!(
@@ -302,11 +302,41 @@ fn absorption(
                 "absorption = {{ cylinder = {{ per_angstrom = {start:?} }} }}"
             )
             .ok()?;
-            let reason = "where μR = ABS1·λ is above 1 the intensities differ from those of the \
-                          program: absorption is integrated over the cylinder here";
-            log.note(line, "ABS1", reason);
+            if kind == 2 {
+                let reason = "where μR = ABS1·λ is above 1 the intensities differ from those of the \
+                              program: absorption is integrated over the cylinder here";
+                log.note(line, "ABS1", reason);
+            }
         }
-        2 => {}
+        3 if is_used(&slopes) => {
+            let start = term("absorption", ABS1).place(setting, links, log);
+            writeln!(
+                toml,
+                "absorption = {{ exponential_linear = {{ coefficient = {start:?} }} }}"
+            )
+            .ok()?;
+        }
+        5 if is_used(&slopes) => {
+            let inner = value(constants[0]);
+            if !(0.0..1.0).contains(&inner) || constants.iter().any(|c| value(*c) != inner) {
+                let reason = "the ratio of the radii of an annulus has to be one number below 1";
+                log.drop(constants[0].line, "ABS2", reason);
+                return Some(());
+            }
+            if let Some(ratio) = constants.iter().find(|c| links.can_move(**c)) {
+                let reason = "the ratio of the radii of an annulus is held";
+                log.note(ratio.line, "ABS2", reason);
+            }
+            links.set("pattern/muR", 0.0);
+            let start = term("muR_per_A", ABS1).place(setting, links, log);
+            writeln!(
+                toml,
+                "absorption = {{ annulus = {{ mu_r = 0.0, per_angstrom = {start:?}, inner = \
+                 {inner:?} }} }}"
+            )
+            .ok()?;
+        }
+        2..=5 => {}
         1 => {
             // (1 − exp(−2x))/2x with x = ABS1·λ + ABS2 is the factor of a plate in back
             // scattering whose way in and out is 2x.
@@ -324,11 +354,6 @@ fn absorption(
                 "absorption = {{ plate = {{ mu_t = {constant:?}, per_angstrom = {slope:?} }} }}"
             )
             .ok()?;
-        }
-        3 => {
-            let reason = "3: an absorption exponential in the wavelength, where the engine has one \
-                          exponential in its square";
-            log.drop(flight.iabscor.line, IABSCOR, reason);
         }
         _ => log.drop(
             flight.iabscor.line,

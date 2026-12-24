@@ -34,6 +34,8 @@ pub struct Loaded {
     pub pattern: Pattern,
     /// `None`: of a text file, which holds nothing but the points.
     pub azint: Option<Azint>,
+    /// How the scans of a text file were put together, if they were.
+    pub remark: Option<String>,
 }
 
 /// What an NXazint1d file says besides the points.
@@ -110,9 +112,11 @@ impl Loaded {
             let reason = format!("there is no frame {frame}: a text file holds one pattern");
             return Err(PatternError::Content(reason));
         }
+        let (pattern, remark) = Pattern::read_with_remark(path)?;
         Ok(Self {
-            pattern: Pattern::read(path)?,
+            pattern,
             azint: None,
+            remark,
         })
     }
 }
@@ -340,6 +344,7 @@ impl<'a> Source<'a> {
                 intensity: pick(&intensity),
                 sigma: sigma.as_deref().map(pick),
             },
+            remark: None,
             azint: Some(Azint {
                 frame,
                 frames,

@@ -13,5 +13,5 @@ mod write;
 pub use convert::{Conversion, Geometry, Input, Options, convert, convert_with};
 pub use data::Data;
 pub use model::*;
-pub use shelx::phase;
+pub use shelx::{Structure, structure};
 pub use text::{At, Issue, IssueKind, Number};

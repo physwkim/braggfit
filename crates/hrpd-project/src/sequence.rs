@@ -536,8 +536,8 @@ fn with_data(
     next.observe(pattern, Arc::new(data), regions)
         .map_err(|error| error.to_string())?;
     let setup = &next.experiment.patterns[member].setup;
-    let notes = read.azint.map(|azint| azint::all(&azint, setup));
-    Ok((next, notes.unwrap_or_default()))
+    let notes = azint::told(read, setup);
+    Ok((next, notes))
 }
 
 /// Those of the CSV file that every table has before the quantities and the parameters.

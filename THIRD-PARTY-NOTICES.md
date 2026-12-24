@@ -92,6 +92,11 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
+## roxmltree
+
+hrpd-pcr reads XML with roxmltree by Yevhenii Reizner, <https://github.com/RazrFalcon/roxmltree>, under MIT
+or Apache-2.0.
+
 ## Other packages of hrpd-gui
 
 egui, eframe, wgpu, winit, rfd and rsplot are under MIT or Apache-2.0. Among the packages they need, foldhash, slotmap and

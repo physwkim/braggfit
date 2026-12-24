@@ -164,7 +164,7 @@ impl Background {
     /// a change of the coefficients of the control file.
     pub fn series(
         &self,
-        moves: Vec<Vec<f64>>,
+        moves: &[Vec<f64>],
         origin: f64,
         half: f64,
         scan: [f64; 2],
@@ -192,7 +192,7 @@ impl Background {
         };
         let largest = |y: &[f64]| y.iter().fold(0.0, |m: f64, y| m.max(y.abs()));
         let (whole, terms) = sampled(values(self.smooth()));
-        let moves: Vec<Vec<f64>> = moves.into_iter().map(|c| sampled(c).0).collect();
+        let moves: Vec<Vec<f64>> = moves.iter().map(|c| sampled(c.clone()).0).collect();
         let series = |terms: usize| -> Series {
             let coefficients: Vec<f64> = expand(&whole, terms);
             Series {

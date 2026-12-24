@@ -286,10 +286,10 @@ impl Uxd {
         })
     }
 
-    /// The pattern alone, for those who need its points in order.
-    pub(crate) fn pattern(text: &str) -> Result<Pattern, PatternError> {
+    /// For those who need the points in order.
+    pub(crate) fn in_order(text: &str) -> Result<Self, PatternError> {
         let read = Self::parse(text).map_err(|error| PatternError::Content(error.to_string()))?;
-        let pattern = read.pattern;
+        let pattern = &read.pattern;
         if pattern.two_theta.len() < 2 {
             return Err(PatternError::TooShort);
         }
@@ -297,7 +297,7 @@ impl Uxd {
             let reason = "the angles of the scan are not strictly increasing";
             return Err(PatternError::Content(reason.into()));
         }
-        Ok(pattern)
+        Ok(read)
     }
 }
 

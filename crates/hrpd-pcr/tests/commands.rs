@@ -141,15 +141,33 @@ fn the_name_of_a_phase_can_hold_commands() {
 }
 
 #[test]
-fn an_unknown_target_is_refused_by_name() {
-    let reasons = refusal(&hexagonal("VARY xyz z_Mn"));
-    assert!(reasons.contains("\"z_Mn\" is no known target"), "{reasons}");
-    let p = attempt(&hexagonal("VARY xyz z_Mn"), true).ok().unwrap();
+fn an_unknown_target_is_passed_over_and_named() {
+    let p = project(&hexagonal("VARY xyz z_Mn"));
     assert_eq!(p.free(""), ["Hexagonal/O/z", "Hexagonal/Zn/z"]);
-    let reasons = refusal(&hexagonal("VARY uu_2"));
-    assert!(reasons.contains("\"uu_2\""), "{reasons}");
-    let reasons = refusal(&global("VARY zero wobble"));
-    assert!(reasons.contains("\"wobble\""), "{reasons}");
+    assert!(p.notes().contains("\"z_Mn\" is no known target"));
+    let p = project(&hexagonal(
+        "MVARY Biso_Mn_ph2 1.0 Biso_O_ph7 1.0 Biso_O_ph2 1.0",
+    ));
+    assert_eq!(p.free(""), ["Hexagonal/O/uiso"]);
+    assert!(p.notes().contains("no such atom") && p.notes().contains("no such phase"));
+    let p = project(&global("VARY zero wobble"));
+    assert_eq!(p.free(""), ["pattern/zero"]);
+    assert!(p.notes().contains("\"wobble\""));
+}
+
+#[test]
+fn a_target_is_found_inside_a_longer_word() {
+    let free = |word: &str| {
+        let p = project(&hexagonal(&format!("VARY {word}")));
+        p.free("").join(" ")
+    };
+    for (long, short) in [("xyzw", "xyz"), ("biso", "b"), ("qscale", "scale")] {
+        assert_eq!(free(long), free(short), "{long}");
+        assert!(!free(long).is_empty());
+    }
+    for word in ["Biso", "xb", "b_Q", "xyz_Q", "scale_Q", "uu_2", "occ"] {
+        assert_eq!(free(word), "", "{word}");
+    }
 }
 
 #[test]
@@ -197,6 +215,31 @@ fn a_background_by_points() {
 }
 
 #[test]
+fn a_background_of_a_spline_is_free_at_all_its_points() {
+    let text = with(
+        &global("VARY backgd"),
+        "2   4   1   1   1",
+        "2   -6   1   1   1",
+    );
+    let from = text.find("       20.0000       100.0000").unwrap();
+    let to = text.find("! Excluded regions").unwrap();
+    let points: String = (0..6)
+        .map(|i| format!("  {}  80.0  0.0\n", 20 + 16 * i))
+        .collect();
+    let p = project(&[&text[..from], &points, &text[to..]].concat());
+    assert_eq!(p.free("pattern/background").len(), 6);
+    assert_eq!(p.free("").len(), 6);
+}
+
+#[test]
+fn the_first_wavelength_goes_by_two_names() {
+    for name in ["Lambda_pat1", "Lambda_rat_pat1"] {
+        let p = project(&hexagonal(&format!("MVARY {name} 1.0")));
+        assert_eq!(p.free(""), ["pattern/wavelength"], "{name}");
+    }
+}
+
+#[test]
 fn the_ratio_of_two_wavelengths() {
     let p = project(&global("VARY ratio"));
     assert_eq!(p.free(""), ["pattern/ratio2"]);
@@ -227,7 +270,21 @@ fn equal_needs_a_multiplier() {
     let p = project(&hexagonal("EQUAL Biso_O_ph1 Biso_O_ph2"));
     assert!(p.free("").is_empty());
     assert!(p.notes().contains("no value with a multiplier follows"));
-    let reasons = refusal(&hexagonal("EQUAL Biso_O_ph1 Biso_O_ph2 12.0"));
+}
+
+/// A codeword has no room for these.
+#[test]
+fn a_multiplier_from_ten_holds_as_written() {
+    let p = project(&hexagonal("EQUAL Biso_O_ph1 Biso_O_ph2 12.0"));
+    let (master, factor) = p.tie("Hexagonal/O/uiso");
+    assert_eq!(master, "Cubic/O/uiso");
+    assert!((factor - 12.0).abs() < 1.0e-9, "{factor}");
+    assert!(p.notes().contains("as written"));
+    let p = project(&hexagonal("MVARY Biso_O_ph1 25.0"));
+    assert_eq!(p.free(""), ["Cubic/O/uiso"]);
+    let reasons = refusal(&hexagonal(
+        "EQUAL Biso_O_ph1 Biso_O_ph2 1.0\nEQUAL Biso_O_ph1 Biso_Zn_ph2 12.0",
+    ));
     assert!(reasons.contains("is not below 10"), "{reasons}");
 }
 
@@ -282,7 +339,9 @@ fn times_of_flight() {
         .filter(|name| !before.free("").contains(name))
         .collect();
     assert_eq!(new.len(), 1, "{new:?}");
-    assert!(refusal(&block("VARY sigma0_3")).contains("\"sigma0_3\""));
+    let p = project(&block("VARY sigma0_3"));
+    assert_eq!(p.free(""), before.free(""));
+    assert!(p.notes().contains("\"sigma0_3\""));
 }
 
 #[test]
@@ -335,11 +394,9 @@ fn a_smallest_spacing_belongs_to_a_phase_in_a_pattern() {
     let p = project(&named("", "DLIM 1.2"));
     assert_eq!(least(&p), [None, None]);
     assert!(p.notes().contains("\"DLIM 1.2\" has no effect"));
-    let reasons = refusal(&named("", "MDLIM 1 1.2"));
-    assert!(
-        reasons.contains("for the magnetic reflections alone"),
-        "{reasons}"
-    );
+    let p = project(&named("", "MDLIM 1 1.2"));
+    assert_eq!(least(&p), [None, None]);
+    assert!(p.notes().contains("the phase has no moments"));
 }
 
 #[test]
@@ -417,6 +474,10 @@ fn an_element_is_fixed_or_given_one_displacement() {
     assert!((value(&fixed, &o2) - u(0.9)).abs() < 1.0e-9);
     assert_eq!(fixed.free("Hexagonal"), [""; 0]);
 
+    let no_number = project(&both("SAME_BISO O x"));
+    assert!((value(&no_number, &o) - u(0.7)).abs() < 1.0e-9);
+    assert_eq!(no_number.free(""), [&o]);
+
     let of_zn = project(&both("FIX_SPC O\nVARY xyz b"));
     assert_eq!(of_zn.free("Hexagonal"), [&zn, "Hexagonal/Zn/z"]);
     let again = project(&both("FIX_SPC O\nVARY b\nMVARY Biso_O_ph2 1.0"));
@@ -424,6 +485,18 @@ fn an_element_is_fixed_or_given_one_displacement() {
 
     let notes = project(&both("FIX_SPC Zn\nCONTENT Zn 2 O 2\nMULTCELL 2 2 2")).notes();
     assert!(notes.contains("no atom") && notes.contains("another program"));
+}
+
+#[test]
+fn one_displacement_leaves_a_tensor_alone() {
+    let text = with(
+        &hexagonal("SAME_BISO O 0.5 ZN 0.5"),
+        "0.38200  0.70000   0.16667   0   0   0    0\n                  0.00     0.00        0     0.00     0.00\n",
+        "0.38200  0.00000   0.16667   0   0   2    0\n 0 0 0 0 0\n 0.02 0.02 0.006 0.01 0 0\n 0 0 0 0 0 0\n",
+    );
+    let p = project(&text);
+    assert_eq!(p.free(""), ["Hexagonal/Zn/uiso"]);
+    assert!(p.notes().contains("O: its tensor stays as it is"));
 }
 
 /// The fixture with a third atom of the hexagonal phase, written after its oxygen.
@@ -502,4 +575,20 @@ fn a_tensor_with_one_free_component_is_free_in_all() {
         "{:?}",
         p.free("Hexagonal/O/")
     );
+}
+
+#[test]
+fn a_phase_with_rigid_bodies_keeps_its_atoms_as_coded() {
+    const BODIES: &str = include_str!("data/rigid-bodies.pcr");
+    let header = BODIES.lines().nth(3).unwrap();
+    let automatic = format!("{}1", header.strip_suffix('0').unwrap());
+    let text = with(BODIES, header, &automatic);
+    let block = |commands: &str| format!("\nMolecules\nCOMMANDS\n{commands}\nEND COMMANDS\n");
+    let commanded = |commands: &str| project(&with(&text, "\nMolecules\n", &block(commands)));
+    let plain = project(&text);
+    let p = commanded("VARY xyz b");
+    assert_eq!(p.free(""), plain.free(""));
+    assert!(p.notes().contains("rigid bodies"));
+    let p = commanded("MVARY X_S_ph1 1.0 X_Ma2_ph1 1.0");
+    assert_eq!(p.free("").len(), plain.free("").len() + 1);
 }

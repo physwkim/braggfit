@@ -12,7 +12,7 @@ use phasesmith_crystallography::{SpaceGroup, SymmetryOperation};
 use super::cone::cones;
 use super::density;
 use super::links::{Links, Unit};
-use super::order::{numbered, product};
+use super::order::{numbered, numbered_about_a_centre_elsewhere, product};
 use super::symmetry::shub;
 use super::{Log, Member, Setting, species, table};
 use crate::model::{Atom, Form, Moment, MomentSymmetry, Param, Phase};
@@ -370,18 +370,21 @@ fn of_group(phase: &Phase, group: &SpaceGroup) -> Result<Vec<Move>, Issue> {
         let is_at_origin = |o: &SymmetryOperation| {
             o.rotation() == TURN && translation(o).iter().all(|t| is_whole(*t, 1.0e-9))
         };
-        if is_centric && !group.operations().iter().any(is_at_origin) {
-            return Err(refuse("a centre of symmetry away from the origin".into()));
-        }
+        let is_elsewhere = is_centric && !group.operations().iter().any(is_at_origin);
         let rotations: Vec<Rotation> = own.iter().map(|(r, _)| *r).collect();
-        order = numbered(&phase.space_group.item, &rotations, is_centric).ok_or_else(|| {
+        let known = if is_elsewhere {
+            numbered_about_a_centre_elsewhere(&rotations)
+        } else {
+            numbered(&phase.space_group.item, &rotations, is_centric)
+        };
+        order = known.ok_or_else(|| {
             refuse(
                 "the order the program gives the operators of this symbol is not known; write \
                  the operators with SYMM and MSYM"
                     .into(),
             )
         })?;
-        let expected = order.len() + usize::from(is_centric);
+        let expected = order.len() + usize::from(is_centric && !is_elsewhere);
         if signs.len() < expected {
             return Err(refuse(format!("{} signs for {expected}", signs.len())));
         }
@@ -1115,15 +1118,16 @@ pub fn refine_wave(
         if !links.can_move(param) {
             continue;
         }
-        if is_centred {
-            let reason = "refined with a centred lattice, whose moments are written for its start";
-            log.drop(param.line, axis, reason);
-            continue;
-        }
         if is_self_opposite(start) {
             let reason = "refined away from a point where the wave is its own opposite";
             log.drop(param.line, axis, reason);
             continue;
+        }
+        if is_centred {
+            // The phases 2πk·t of the copies at t stay: a shift δk changes the intensity by (δk·t)².
+            let reason = "refined with a centred lattice: the moments of its copies keep the \
+                          phases of the starting value, so convert again after a large shift";
+            log.note(param.line, axis, reason);
         }
         links.set(&parameter, param.item.value.get());
         links.refine(parameter, param, Unit::scale(1.0), log);
@@ -1200,6 +1204,20 @@ fn lists_main_reflections(text: &str) -> Option<bool> {
     found
 }
 
+/// What `EFF_MOMENT` multiplies the moments with. By runs of the program the intensity grows by
+/// twice the number of vectors, whichever of them an atom has.
+pub fn effective(phase: &Phase) -> Option<f64> {
+    let control = phase.control.item;
+    let is_given = phase.commands.iter().any(|c| is_effective(&c.item));
+    let takes_it = [1, 10].contains(&control.jbt.abs()) && control.nvk < 0;
+    (is_given && takes_it).then(|| f64::from(-2 * control.nvk).sqrt())
+}
+
+pub fn is_effective(command: &str) -> bool {
+    let word = command.split_whitespace().next();
+    word.is_some_and(|word| word.eq_ignore_ascii_case("EFF_MOMENT"))
+}
+
 /// The moments of a phase, with the atoms at `positions`.
 pub fn magnetic(
     setting: &Setting,
@@ -1211,13 +1229,17 @@ pub fn magnetic(
     log: &mut Log,
 ) -> Option<Magnetic> {
     let Member { phase, name, .. } = member;
-    let moves = match moves(phase, group) {
+    let mut moves = match moves(phase, group) {
         Ok(moves) => moves,
         Err(issue) => {
             log.fatal(issue.line, &issue.item, issue.reason);
             return None;
         }
     };
+    if let Some(size) = effective(phase) {
+        let vectors = moves.iter_mut().flat_map(|m| &mut m.parts).flatten();
+        vectors.flatten().for_each(|v| *v *= size);
+    }
     let mut lattice = vec![[0.0; 3]];
     lattice.extend(centring_vectors(group));
     // Translations among the operators of the file are summed as operators.
@@ -1448,7 +1470,7 @@ pub fn magnetic(
             if !is_real {
                 let reason = format!(
                     "{label}: the Fourier components of k and −k are not conjugate, or −k is \
-                     missing; no real moment has them"
+                     missing, which Nvk -1 adds; no real moment has them"
                 );
                 log.fatal(line, "propagation vector", reason);
             }

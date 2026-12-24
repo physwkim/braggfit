@@ -95,6 +95,19 @@ fn a_frame_is_loaded_and_its_file_speaks() {
 }
 
 #[test]
+fn a_file_of_several_scans_says_how_they_were_put_together() {
+    let project = project(50);
+    let path = place("scans.uxd");
+    let text = "_FILEVERSION=2\n_STEPTIME=1.0\n_STEPSIZE=0.5\n_START=10.0\n_COUNTS\n100 200\n\
+                _STEPTIME=3.0\n_START=11.0\n_COUNTS\n900 1600\n";
+    std::fs::write(&path, text).unwrap();
+    project.execute(load(&path, None)).unwrap();
+    let setup = &project.snapshot().experiment.patterns[0].setup;
+    let notes = azint::notes(&path, None, setup).join("; ");
+    assert!(notes.contains("mean counting time"), "{notes}");
+}
+
+#[test]
 fn frames_are_a_sequence() {
     let project = project(50);
     project.execute(weights(Weighting::Unit)).unwrap();

@@ -99,6 +99,9 @@ pub struct Bank {
     /// S2E1, S2E2 and zero of an energy-dispersive bank.
     pub energy: Option<[f64; 3]>,
     pub scans_energy: bool,
+    /// Keywords without a say in the values above, with their lines: those of the program itself,
+    /// and in a file with a law all behind its constants.
+    pub passed_over: Vec<(String, usize)>,
 }
 
 impl Bank {
@@ -201,7 +204,7 @@ impl Irf {
             if content.eq_ignore_ascii_case("END") {
                 banks.push(std::mem::take(&mut open).close(form).map_err(fail)?);
             } else {
-                open.add(content, form).map_err(fail)?;
+                open.add(content, form, line).map_err(fail)?;
             }
         }
         if banks.is_empty() || open != Open::default() {
@@ -260,6 +263,7 @@ struct Open {
     two_theta: Option<f64>,
     energy: Option<[f64; 3]>,
     flight: TimeOfFlight,
+    passed_over: Vec<(String, usize)>,
 }
 
 const NOT_A_NUMBER: &str = "not a number";
@@ -325,7 +329,7 @@ const KEYWORDS: [&str; 26] = [
 ];
 
 impl Open {
-    fn add(&mut self, content: &str, form: Form) -> Result<(), &'static str> {
+    fn add(&mut self, content: &str, form: Form, line: usize) -> Result<(), &'static str> {
         let fields: Vec<&str> = content
             .split(|c: char| c.is_whitespace() || c == ',')
             .filter(|field| !field.is_empty())
@@ -338,6 +342,13 @@ impl Open {
         }
         if self.left.is_some_and(|left| left > 0) {
             return Err(TOO_FEW_ROWS);
+        }
+        let is_program = ["GEOM", "RKK"]
+            .iter()
+            .any(|own| own.eq_ignore_ascii_case(first));
+        if is_program || self.seen.contains(&"UVWXYZ") {
+            self.passed_over.push(((*first).to_owned(), line));
+            return Ok(());
         }
         let mut known = KEYWORDS.into_iter();
         let keyword = known
@@ -537,6 +548,7 @@ impl Open {
             two_theta: self.two_theta,
             energy: self.energy,
             scans_energy: energy.iter().any(|k| self.seen.contains(k)),
+            passed_over: self.passed_over,
         })
     }
 }
@@ -697,6 +709,22 @@ mod tests {
     }
 
     #[test]
+    fn passes_over_what_has_no_say() {
+        let text = "t\nGEOM DEBYE\nRKK 0.5\nUVWXYZ 1 2 3 4 5 6\nWAVE 2.0 2.0\nHISTORY none\n";
+        let bank = &parse(text, 1).unwrap().banks[0];
+        assert_eq!(bank.wavelengths, None);
+        assert!(matches!(
+            bank.resolution,
+            Resolution::Law(_, [[1.0, ..], _])
+        ));
+        let lines = [("GEOM", 2), ("RKK", 3), ("WAVE", 5), ("HISTORY", 6)];
+        assert_eq!(
+            bank.passed_over,
+            lines.map(|(word, line)| (word.to_owned(), line))
+        );
+    }
+
+    #[test]
     fn names_the_line_that_is_wrong() {
         for (text, res, line) in [
             ("", 1, 1),
@@ -707,7 +735,7 @@ mod tests {
             ("t\n1 2 3 4 5 6\n1 2 3 4 5 6\n1 2 3 4 5 6\n", 1, 4),
             ("t\nWAVE 1.5\n", 1, 2),
             ("t\nWAVE 0 1 1\n", 1, 2),
-            ("t\n! c\nGEOM 1\n", 1, 3),
+            ("t\n! c\nGEOMETRY 1\n", 1, 3),
             ("t\nSIGMA 1 2 3\n", 1, 2),
             ("t\nWAVE 1 1 1\nWAVE 1 1 1\n", 4, 3),
             ("t\nTHRG 1 1 9\nENRG 1 1 9\n", 1, 3),

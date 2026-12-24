@@ -133,16 +133,16 @@ fn powder_lines_have_half_the_factor_and_no_extinction() {
     let scale = |line: &str| {
         let list = with(POWDER, " 1.5000 0 2\n", &format!(" 1.5000 0 2\n {line}\n"));
         let conversion = convert(&tube, Some(&list), false).unwrap_or_else(|r| panic!("{r}"));
-        let list = conversion.files.iter().find(|file| file.0 == "list.int");
-        let polarization = list.unwrap().1.lines().nth(3).unwrap().to_owned();
         let project = conversion.files[0].1.parse().unwrap();
-        (value(&project, "Oxide/scale"), polarization)
+        let is_told = conversion.notes.iter().any(|n| n.reason.contains("Cthm"));
+        (value(&project, "Oxide/scale"), is_told)
     };
-    let (plain, unpolarized) = scale("0.6 0.0");
-    assert_eq!(unpolarized, "1.0 0.37499999999999994");
-    let (own, polarization) = scale("0.6 0.25");
-    assert_eq!(polarization, "1.0 0.25");
-    near(plain, 1.6 * own);
+    let (tube, is_told) = scale("0.6 0.0");
+    assert!(!is_told);
+    let (synchrotron, is_told) = scale("0.6 0.25");
+    assert!(is_told);
+    assert!(!scale("1.0 0.25").1);
+    near(tube, 1.6 * synchrotron);
 }
 
 #[test]
