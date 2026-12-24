@@ -353,7 +353,10 @@ impl ModulatedStructure {
             magnetic += member.moment_sign() * f64::from(trace - 1) * character;
             count += 1.0;
         }
-        let has_moments = self.model.atoms.iter().any(|atom| atom.magnetism.is_some());
+        let has_moments = match self.model.atoms.is_empty() {
+            true => self.members.iter().any(|member| member.reverses_time),
+            false => (self.model.atoms.iter()).any(|atom| atom.magnetism.is_some()),
+        };
         nuclear.norm() < 0.5 * count && !(has_moments && magnetic.norm() >= 0.5 * count)
     }
 }

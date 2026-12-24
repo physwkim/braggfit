@@ -1,4 +1,6 @@
-use hrpd_magnetic::{Error, Model, Operation, Reflection, Structure};
+use hrpd_magnetic::{
+    Error, Model, ModulatedModel, ModulatedStructure, Operation, Period, Reflection, Structure,
+};
 
 fn structure(cell: [f64; 6], operations: &[&str], k: [f64; 3]) -> Result<Structure, Error> {
     let operations: Result<_, _> = operations.iter().map(|o| Operation::parse(o)).collect();
@@ -46,6 +48,25 @@ fn an_antitranslation_keeps_the_odd_reflections() {
             .iter()
             .all(|r| r.hkl.iter().sum::<i32>().rem_euclid(2) == 1)
     );
+}
+
+#[test]
+fn without_atoms_time_reversal_alone_makes_room_for_moments() {
+    let odd = |centring: &str| {
+        let model = ModulatedModel {
+            cell: TETRAGONAL,
+            operations: vec![Operation::parse(centring).unwrap()],
+            wave: [0.0, 0.0, 0.21],
+            period: Period::Incommensurate { order: 2 },
+            atoms: Vec::new(),
+        };
+        let found = ModulatedStructure::new(model).unwrap().reflections(1.5);
+        let is_odd = |hkl: [i32; 3]| hkl.iter().sum::<i32>().rem_euclid(2) == 1;
+        let found = found.unwrap();
+        found.iter().filter(|r| is_odd(r.hkl)).count()
+    };
+    assert!(odd("x+1/2,y+1/2,z+1/2,x4,-1") > 0);
+    assert_eq!(odd("x+1/2,y+1/2,z+1/2,x4,1"), 0);
 }
 
 #[test]
