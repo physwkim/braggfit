@@ -3,6 +3,7 @@
 
 use std::f64::consts::{FRAC_1_PI, LN_2, PI};
 use std::ops::{Add, Mul, Sub};
+use std::sync::LazyLock;
 
 /// The most moments anything here asks for.
 const MOMENTS: usize = 14;
@@ -108,9 +109,9 @@ const FAR: f64 = 40.0;
 
 /// e^z E₁(z) for |z| < [`FAR`]: Abramowitz & Stegun, eqs. 5.1.11 and 5.1.22. The series loses
 /// e^(|z| + Re z) of its digits, and the fraction converges the slower the smaller that is.
-fn scaled_e1(z: Complex) -> Complex {
+fn summed_e1(z: Complex) -> Complex {
     let size = z.re.hypot(z.im);
-    if size + z.re < 8.0 {
+    if size + z.re < 4.0 {
         let mut power = Complex::new(-1.0, 0.0);
         let mut sum = Complex::new(-GAMMA, 0.0).plus(z.ln().scaled(-1.0));
         for n in 1..=200 {
@@ -133,6 +134,49 @@ fn scaled_e1(z: Complex) -> Complex {
             .plus(tail.inverse().scaled(-n * n));
     }
     tail.inverse()
+}
+
+/// Distance of the points of [`GRID`].
+const STEP: f64 = 0.5;
+/// Points along half an axis.
+const HALF: usize = (FAR / STEP) as usize;
+
+fn on_grid(row: usize, column: usize) -> Complex {
+    Complex::new(
+        (column as f64 + 0.5) * STEP - FAR,
+        (row as f64 + 0.5) * STEP,
+    )
+}
+
+/// e^z E₁(z) in the middles of squares over the half circle Im z > 0, |z| < [`FAR`].
+static GRID: LazyLock<Vec<Complex>> = LazyLock::new(|| {
+    let places = (0..HALF).flat_map(|row| (0..2 * HALF).map(move |column| on_grid(row, column)));
+    places.map(summed_e1).collect()
+});
+
+/// e^z E₁(z) for |z| < [`FAR`] and Im z >= 0. Of f' = f - 1/z follows its Taylor series, which
+/// converges as (distance / |z|)ⁿ.
+fn scaled_e1(z: Complex) -> Complex {
+    if z.square() < 4.0 {
+        return summed_e1(z);
+    }
+    let row = ((z.im / STEP) as usize).min(HALF - 1);
+    let column = (((z.re + FAR) / STEP) as usize).min(2 * HALF - 1);
+    let middle = on_grid(row, column);
+    let mut term = GRID[row * 2 * HALF + column];
+    let mut sum = term;
+    let away = z.plus(middle.scaled(-1.0));
+    let ratio = away.times(middle.inverse()).scaled(-1.0);
+    let mut power = Complex::new(1.0, 0.0);
+    for n in 1..40 {
+        power = power.times(ratio);
+        term = away.times(term).plus(power).scaled(1.0 / f64::from(n));
+        sum = sum.plus(term);
+        if term.square() < 1.0e-35 * sum.square() {
+            break;
+        }
+    }
+    sum
 }
 
 /// Under (h/π) / (x² + h²). With w = x - ih it is -Im N_n / π, where
@@ -220,34 +264,41 @@ fn gaussian<const COUNT: usize>(k: f64, x: f64, v: f64) -> [Moment<1>; COUNT] {
     let bell = (-0.5 * x * x / v).exp();
     let height = bell / (2.0 * PI * v).sqrt();
     let y = (k * v - x) / (2.0 * v).sqrt();
+    if y > 0.0 && bell == 0.0 {
+        return [Moment::NONE; COUNT];
+    }
     let drop = k * v - x;
     let mut t = [0.0; MOST];
-    t[0] = match y < 0.0 {
-        false => 0.5 * bell * scaled_erfc(y),
-        true => (0.5 * k * k * v - k * x).exp() - 0.5 * bell * scaled_erfc(-y),
-    };
     let (by_x, twice): ([f64; COUNT], [f64; COUNT]);
     if y > 1.4 {
         // Upwards the recurrence would cancel. Downwards the ratios T_n / T_(n-1) forget where
-        // they began as e^(-4y√(2n)) falls.
+        // they began as e^(-2y√(2n)) falls.
+        let needed = COUNT + 2;
+        let begin = ((needed as f64).sqrt() + 13.0 / y).powi(2).ceil() as usize;
         let mut ratio = 0.0;
         let mut ratios = [0.0; MOST];
-        for n in (1..MOST + (50.0 / (y * y)).ceil() as usize + 20).rev() {
+        for n in (1..=begin).rev() {
             ratio = n as f64 * v / (drop + ratio);
-            if n < MOST {
+            if n < needed {
                 ratios[n] = ratio;
             }
         }
-        for n in 1..MOST {
+        t[0] = v * height / (drop + ratio);
+        for n in 1..needed {
             t[n] = t[n - 1] * ratios[n];
         }
         let first: [f64; MOST] = std::array::from_fn(|n| match t.get(n + 1) {
-            Some(next) => (next - x * t[n]) / v,
-            None => 0.0,
+            Some(next) if n <= COUNT => (next - x * t[n]) / v,
+            _ => 0.0,
         });
         by_x = std::array::from_fn(|n| first[n]);
         twice = std::array::from_fn(|n| (first[n + 1] - t[n] - x * first[n]) / v);
     } else {
+        let outside = |y: f64| 0.5 * bell * if bell == 0.0 { 0.0 } else { scaled_erfc(y) };
+        t[0] = match y < 0.0 {
+            false => outside(y),
+            true => (0.5 * k * k * v - k * x).exp() - outside(-y),
+        };
         t[1] = v * height - drop * t[0];
         for n in 2..COUNT {
             t[n] = (n - 1) as f64 * v * t[n - 2] - drop * t[n - 1];

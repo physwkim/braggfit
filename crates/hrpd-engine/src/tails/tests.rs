@@ -113,7 +113,7 @@ fn a_pulse_is_its_numerical_convolution() {
             for (x, [own, other]) in places.iter().zip(pairs) {
                 let off = (own - other).abs() / height;
                 assert!(
-                    off < 1.0e-6,
+                    off < 1.0e-10,
                     "{kind:?} {widths:?} {rates:?} {x}: {own} {other}"
                 );
                 worst = worst.max(off);
@@ -191,6 +191,21 @@ fn back_to_back_exponentials_are_those_of_phasesmith() {
                     "{gauss} {lorentz} {alpha} {beta} {x}: {off:e}"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn the_exponential_integral_from_the_grid_is_the_summed_one() {
+    for row in 0..160 {
+        for column in -160..160 {
+            let z = Complex::new(0.249 * f64::from(column), 0.249 * f64::from(row) + 1.0e-3);
+            if z.square() >= FAR * FAR {
+                continue;
+            }
+            let summed = summed_e1(z);
+            let off = scaled_e1(z).plus(summed.scaled(-1.0));
+            assert!(off.square() < 1.0e-26 * summed.square(), "{z:?}");
         }
     }
 }
