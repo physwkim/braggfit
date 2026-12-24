@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use hrpd_engine::{
-    CellAxis, DirectedPart, Experiment, ExtraSize, FourierMoment, HklRule, HklShift, Line,
-    Magnetic, MagneticAtom, MagneticFormFactor, Member, Moments, Phase, RadialTerm, Radiation,
-    Sampling, Setup, SizeShape, StackCount, StackLayer, StackTransition, Stacked, State,
-    StrainComponent, StrainLaw, TermSpec, TextureAxis,
+    Body, CellAxis, DirectedPart, Experiment, ExtraSize, FourierMoment, HklRule, HklShift,
+    Internal, Line, Link, Magnetic, MagneticAtom, MagneticFormFactor, Member, Moments, Phase,
+    RadialTerm, Radiation, Sampling, Setup, SizeShape, StackCount, StackLayer, StackTransition,
+    Stacked, State, StrainComponent, StrainLaw, TermSpec, TextureAxis, Tls,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{ChangeAxes, Command, Project, Reply, Snapshot};
@@ -813,4 +813,134 @@ fn layers_without_order_go_along_while_their_axis_stays() {
         panic!("the term is still there");
     };
     assert_eq!(stacking, CellAxis::A);
+}
+
+const TRIO: &str = "data_t
+_cell_length_a 7.3
+_cell_length_b 8.9
+_cell_length_c 6.1
+_cell_angle_alpha 90
+_cell_angle_beta 104
+_cell_angle_gamma 90
+_space_group_name_H-M_alt 'P 1 2/m 1'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+_atom_site_occupancy
+_atom_site_U_iso_or_equiv
+S1 S 0.2 0.2 0.3 1 0.01
+O1 O 0.4 0.3 0.3 1 0.01
+O2 O 0.2 0.3 0.5 1 0.01
+";
+/// c* goes to another line, so that the angles of a body turn into each other.
+const TILTED: [[f64; 3]; 3] = [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+/// c* goes to -c*.
+const OVER: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]];
+
+fn body(atoms: &[&str], centre: [f64; 3], angles: [f64; 3], tls: Option<Tls>) -> Body {
+    let third = Link::Third {
+        distance: 1.47,
+        to: 0,
+        angle: 116.0,
+    };
+    let links = [Link::First, Link::Second { distance: 1.44 }, third];
+    Body {
+        name: "m".into(),
+        phase: "g".into(),
+        atoms: atoms.iter().map(|own| Some((*own).to_owned())).collect(),
+        internal: Internal::ZMatrix(links[..atoms.len()].to_vec()),
+        centre,
+        angles,
+        tls,
+    }
+}
+
+fn with_body(cif: &str, body: Body) -> Project {
+    let project = xray(cif);
+    project.execute(Command::SetBodies(vec![body])).unwrap();
+    project
+}
+
+fn general() -> Body {
+    let tls = Tls {
+        t: [0.011, 0.014, 0.017, 0.002, -0.001, 0.003],
+        l: [9.0, 14.0, 5.0, 1.0, 2.0, -1.5],
+        s: [0.02, 0.01, -0.03, 0.04, 0.01, 0.02, -0.01, 0.03, -0.03],
+    };
+    body(
+        &["S1", "O1", "O2"],
+        [0.23, 0.21, 0.34],
+        [48.0, 24.0, 71.0],
+        Some(tls),
+    )
+}
+
+#[test]
+fn a_rigid_body_goes_along() {
+    let project = with_body(TRIO, general());
+    set(&project, "g/m/theta", 51.0);
+    set(&project, "g/m/O1/distance", 1.46);
+    state(&project, "g/m/x", FREE);
+    returned(&project, TILTED);
+    change(&project, TILTED, [0.0; 3]);
+    let after = now(&project);
+    // x, y and z are the old z, x and y.
+    assert_eq!(after.params["g/m/y"].state, FREE);
+    assert_eq!(after.params["g/m/x"].state, State::Fixed);
+    assert!((after.params["g/m/x"].value - 0.34).abs() < 1.0e-12);
+    assert!((after.params["g/m/theta"].value - 51.0).abs() > 1.0);
+    assert_eq!(after.params["g/m/O1/distance"].value, 1.46);
+    assert_eq!(
+        after.experiment.bodies[0].angles[0],
+        after.params["g/m/theta"].value
+    );
+    set(&project, "g/m/theta", after.params["g/m/theta"].value + 9.0);
+    assert!(off(&patterns(&project), &patterns(&with_body(TRIO, general()))) > 1.0e-3);
+}
+
+#[test]
+fn angles_that_go_by_themselves_keep_their_states() {
+    let project = with_body(TRIO, general());
+    state(&project, "g/m/phi", FREE);
+    state(&project, "g/m/chi", tied("2 * {g/m/phi} + 23"));
+    returned(&project, OVER);
+    change(&project, OVER, [0.0; 3]);
+    let after = now(&project);
+    assert!((after.params["g/m/theta"].value - 132.0).abs() < 1.0e-9);
+    assert_eq!(after.params["g/m/theta"].state, State::Fixed);
+    let free = |name: &str| !matches!(after.params[name].state, State::Fixed);
+    assert!(free("g/m/phi") && free("g/m/chi"));
+    refused(&project, TILTED, "fix them all or free them all");
+}
+
+#[test]
+fn a_body_on_a_mirror_and_one_in_a_line_go_along() {
+    let line = body(&["S1", "O1"], [0.2, 0.5, 0.3], [40.0, 0.0, 12.0], None);
+    let flat = TRIO
+        .replace("0.2 0.2 0.3", "0.2 0.5 0.3")
+        .replace("0.4 0.3 0.3", "0.4 0.5 0.5");
+    let project = with_body(&flat, line);
+    for name in ["g/m/x", "g/m/theta"] {
+        state(&project, name, FREE);
+    }
+    assert!(!now(&project).params.contains_key("g/m/y"));
+    change(&project, TILTED, [0.0; 3]);
+    let after = now(&project);
+    assert_eq!(after.params["g/m/chi"].state, State::Fixed);
+    // The mirror holds the angle from the axis at right angles to it.
+    assert_eq!(after.params["g/m/theta"].state, State::Fixed);
+    assert_eq!(after.params["g/m/phi"].state, FREE);
+    assert!(!after.params.contains_key("g/m/z"));
+    // Along c*, where phi turns nothing either.
+    let upright = body(&["S1", "O1"], [0.2, 0.2, 0.3], [90.0, 90.0, 0.0], None);
+    let project = with_body(TRIO, upright);
+    for name in ["g/m/theta", "g/m/phi", "g/m/chi"] {
+        state(&project, name, FREE);
+    }
+    change(&project, TILTED, [0.0; 3]);
+    let notes = now(&project).notes().join("\n");
+    assert!(notes.contains("same axis"), "{notes}");
 }

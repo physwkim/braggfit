@@ -3637,7 +3637,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Put a phase, in every pattern, on other axes of the same lattice: a conventional, primitive, larger or otherwise turned cell with, if wanted, another origin. Atoms, displacements, moments, waves, symmetry, special positions, restraints, preferred orientation, ties, limits and what is free go along, and the calculated pattern has to stay as it was, or nothing changes. No symmetry is added: set_model does that. The notes tell what could not be kept, such as limits of a value that now belongs to several. A phase that holds something with no form on the new axes is refused by name. One step of the history."
+        description = "Put a phase, in every pattern, on other axes of the same lattice: a conventional, primitive, larger or otherwise turned cell with, if wanted, another origin. Atoms, displacements, moments, waves, rigid bodies, symmetry, special positions, restraints, preferred orientation, strain and size by direction, ties, limits and what is free go along, layer faults only while c stays the stacking axis, and the calculated pattern has to stay as it was, or nothing changes. No symmetry is added: set_model does that. The notes tell what could not be kept, such as limits of a value that now belongs to several. A phase that holds something with no form on the new axes is refused by name. One step of the history."
     )]
     async fn change_axes(
         &self,

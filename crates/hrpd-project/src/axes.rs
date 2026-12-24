@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    CellAxis, EngineError, Experiment, ExtraSize, Formula, HklShift, Image, IntensityList,
+    Body, CellAxis, EngineError, Experiment, ExtraSize, Formula, HklShift, Image, IntensityList,
     Magnetic, Moments, Param, Params, Phase, Quantity, Setup, State, StrainLaw, TermSpec,
     identity_first, parse_operation, read_filled, space_group,
 };
@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Snapshot, renew, specs, structures};
 
+mod bodies;
 mod direction;
 mod matrix;
 
@@ -723,12 +724,22 @@ impl Turn {
 /// The parameters of a part, in one pattern or shared, with what they become:
 /// new = `forward` · old + `shift`.
 struct Block {
-    part: Part,
     old: Vec<String>,
     new: Vec<String>,
     /// Of the new ones.
     values: Vec<f64>,
     linear: Option<Linear>,
+    /// Those old and those new that the symmetry keeps from being refined.
+    held: [Vec<String>; 2],
+}
+
+/// A block with the pattern it was found in and the places of its names, old and then new, in the
+/// part.
+struct Placed {
+    at: usize,
+    places: Vec<usize>,
+    part: Part,
+    block: Block,
 }
 
 impl Block {
@@ -1004,7 +1015,9 @@ fn states(
         if old.iter().all(|own| **own == State::Fixed) {
             return Ok(vec![State::Fixed; count]);
         }
-        if !old.iter().all(|own| is_free(own)) {
+        let own = block.old.iter().zip(&old);
+        let mut open = own.filter(|(name, _)| !block.held[0].contains(name));
+        if !open.all(|(_, own)| is_free(own)) {
             return refuse(format!(
                 "{} turn into each other on the new axes: fix them all or free them all first",
                 block.old.join(", ")
@@ -1012,7 +1025,19 @@ fn states(
         }
         let lost = block.old.iter().zip(&old).filter(|(_, own)| limited(own));
         notes.extend(lost.map(|(name, _)| format!("the limits of {name} do not go over")));
-        return Ok(vec![free; count]);
+        let made = |name: &String| match block.held[1].contains(name) {
+            true => State::Fixed,
+            false => free.clone(),
+        };
+        let made: Vec<State> = block.new.iter().map(made).collect();
+        let free_ones = |all: &[State]| all.iter().filter(|own| is_free(own)).count();
+        if free_ones(&made) < old.iter().filter(|own| is_free(own)).count() {
+            notes.push(format!(
+                "on the new axes the symmetry holds {}, which move only together: fewer are free",
+                block.held[1].join(", ")
+            ));
+        }
+        return Ok(made);
     };
     // Each parameter that is not free is one equation of the new ones: coefficients, a number,
     // then those of the formulas.
@@ -1130,7 +1155,7 @@ fn blocks(
     next: &Snapshot,
     current: &Snapshot,
 ) -> Result<Vec<Block>, EngineError> {
-    let mut all: Vec<(usize, Vec<usize>, Block)> = Vec::new();
+    let mut all: Vec<Placed> = Vec::new();
     for &at in turns.keys() {
         let member = &current.experiment.patterns[at];
         let own = member.setup.phases.iter().find(|own| own.name == phase);
@@ -1185,10 +1210,10 @@ fn blocks(
                 old: old.iter().map(global).collect(),
                 new: new.iter().map(global).collect(),
                 values: new.iter().map(|name| after[name].value).collect(),
-                part,
                 linear: None,
+                held: Default::default(),
             };
-            if all.iter().any(|(_, _, other)| other.old == block.old) {
+            if all.iter().any(|other| other.block.old == block.old) {
                 continue;
             }
             if let Some(lost) = block
@@ -1200,11 +1225,16 @@ fn blocks(
             }
             block.set(linear, &current.params);
             let places = [from, to].concat();
-            all.push((at, places, block));
+            all.push(Placed {
+                at,
+                places,
+                part,
+                block,
+            });
         }
     }
     measure(phase, turns, current, &mut all)?;
-    Ok(all.into_iter().map(|(_, _, block)| block).collect())
+    Ok(all.into_iter().map(|own| own.block).collect())
 }
 
 /// Moves the parameters to see which numbers follow them, one of every block at a time.
@@ -1212,9 +1242,14 @@ fn measure(
     phase: &str,
     turns: &BTreeMap<usize, Turn>,
     current: &Snapshot,
-    all: &mut [(usize, Vec<usize>, Block)],
+    all: &mut [Placed],
 ) -> Result<(), EngineError> {
     let mut start = current.clone();
+    // Bodies would hold their atoms where they are.
+    for body in std::mem::take(&mut Arc::make_mut(&mut start.experiment).bodies) {
+        let own = format!("{}/{}/", body.phase, body.name);
+        start.params.retain(|name, _| !name.starts_with(&own));
+    }
     for param in start.params.values_mut() {
         param.state = State::Fixed;
     }
@@ -1225,41 +1260,56 @@ fn measure(
             .collect())
     };
     let still = phases(&start)?;
-    let most = all.iter().map(|(_, _, block)| block.old.len()).max();
+    let most = all.iter().map(|own| own.block.old.len()).max();
     let mut columns: Vec<Vec<Vec<f64>>> = vec![Vec::new(); all.len()];
     for k in 0..most.unwrap_or(0) {
         let mut moved = start.clone();
-        for (_, places, block) in all.iter() {
+        for own in all.iter() {
+            let Placed {
+                places,
+                part,
+                block,
+                ..
+            } = own;
             if let Some(name) = block.old.get(k)
-                && !matches!(block.part, Part::Scale | Part::Term(_) | Part::Shift(_))
+                && !matches!(part, Part::Scale | Part::Term(_) | Part::Shift(_))
             {
                 let param = moved.params.get_mut(name).expect("a parameter");
-                param.value += block.part.step(places[k]);
+                param.value += part.step(places[k]);
             }
         }
         let moved = phases(&moved)?;
-        for ((at, places, block), columns) in all.iter().zip(&mut columns) {
+        for (own, columns) in all.iter().zip(&mut columns) {
+            let Placed {
+                at,
+                places,
+                part,
+                block,
+            } = own;
             if k >= block.old.len() {
                 continue;
             }
-            let numbers = |of: &[Option<Phase>]| block.part.numbers(of[*at].as_ref()?);
+            let numbers = |of: &[Option<Phase>]| part.numbers(of[*at].as_ref()?);
             let (Some(from), Some(to)) = (numbers(&still), numbers(&moved)) else {
                 continue;
             };
-            let step = block.part.step(places[k]);
+            let step = part.step(places[k]);
             let change: Vec<f64> = (from.iter().zip(&to))
                 .map(|(from, to)| (to - from) / step)
                 .collect();
-            if let Some(turned) = block.part.turned(&turns[at], &change) {
+            if let Some(turned) = part.turned(&turns[at], &change) {
                 let wanted = &places[block.old.len()..];
                 columns.push(wanted.iter().map(|&i| tidy(turned[i])).collect());
             }
         }
     }
     let measured = all.iter_mut().zip(columns);
-    for ((at, _, block), columns) in measured.filter(|((_, _, own), _)| own.linear.is_none()) {
+    for (own, columns) in measured.filter(|(own, _)| own.block.linear.is_none()) {
+        let Placed {
+            at, part, block, ..
+        } = own;
         let count = block.old.len();
-        let columns = match block.part {
+        let columns = match part {
             Part::Scale => {
                 let factor = turns[at].volume().powi(-2);
                 block.values = vec![start.params[&block.old[0]].value * factor];
@@ -1322,14 +1372,13 @@ impl ChangeAxes {
         // Of a tied parameter the value is what its formula gives.
         let mut now = current.clone();
         now.params = hrpd_engine::resolve(&*current.experiment, &current.params)?;
-        let bodies = &current.experiment.bodies;
-        if let Some(body) = bodies.iter().find(|body| body.phase == self.phase) {
-            return refuse(format!(
-                "the rigid body {} is not turned yet: take it away first",
-                body.name
-            ));
-        }
         let present = structures(&now).or_else(refuse)?;
+        let is_own = |own: &Body| own.phase == self.phase;
+        let has_bodies = current.experiment.bodies.iter().any(is_own);
+        let of_all = |members: &[(String, Vec<Phase>)]| -> Vec<Phase> {
+            members.iter().flat_map(|own| own.1.clone()).collect()
+        };
+        let before = of_all(&present);
         // Moments are those of the atom in one cell, and patterns without them share the atoms.
         let magnetic = (present.iter().flat_map(|(_, phases)| phases))
             .any(|own| own.name == self.phase && own.magnetic.is_some());
@@ -1345,7 +1394,8 @@ impl ChangeAxes {
             };
             self.check(&own)?;
             let turn = Turn::new(self, own.cell());
-            let keep = magnetic || own.faults.is_some();
+            // A body puts its atoms where they are, not into the cell.
+            let keep = magnetic || has_bodies || own.faults.is_some();
             let (new, moved) = turned(&turn, &own, keep)?;
             setup.phases[place] = new;
             let terms = specs(setup)?.into_iter();
@@ -1359,7 +1409,22 @@ impl ChangeAxes {
         let Some(turn) = turns.values().next() else {
             return refuse(format!("no phase is named {}", self.phase));
         };
-        let blocks = blocks(&self.phase, &turns, next, &now)?;
+        let mut blocks = blocks(&self.phase, &turns, next, &now)?;
+        let first = *turns.keys().next().expect("one has the phase");
+        let cells_of = [
+            alone(&current.experiment, first)?,
+            alone(&next.experiment, first)?,
+        ];
+        let experiment = Arc::make_mut(&mut next.experiment);
+        let after: Vec<Phase> = (experiment.patterns.iter())
+            .flat_map(|member| member.setup.phases.iter().cloned())
+            .collect();
+        for body in experiment.bodies.iter_mut().filter(|own| is_own(own)) {
+            let (made, own) =
+                bodies::turned(turn, body, [&before, &after], &now.params, &cells_of)?;
+            *body = made;
+            blocks.extend(own);
+        }
         let expressions = Expressions::of(&blocks, &now.params);
         self.restraints(turn, &cells, &expressions, next)?;
         let mut notes = Vec::new();
@@ -1382,6 +1447,14 @@ impl ChangeAxes {
         }
         let common = Arc::clone(&next.experiment);
         renew(next, current, &common)?;
+        let bodies = common.bodies.iter().filter(|own| is_own(own));
+        for body in bodies.filter(|own| bodies::is_at_pole(own, &next.params)) {
+            notes.push(format!(
+                "theta of the rigid body {} is {:.0}\u{b0} on the new axes, where phi and chi turn \
+                 it about the same axis: fix one of them before a fit",
+                body.name, body.angles[0]
+            ));
+        }
         compare(next, current)?;
         next.notes = notes.into();
         Ok(())
