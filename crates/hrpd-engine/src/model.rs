@@ -21,6 +21,7 @@ use crate::modulated::Modulated;
 use crate::neutron::ScatteringLength;
 use crate::restraints::{Covariance, Restrained};
 use crate::shell::Cloud;
+use crate::stacked::Stacked;
 use crate::{
     Anomalous, Background, Distribution, EngineError, Formula, Listing, PeakShape, RFactors, Term,
 };
@@ -64,6 +65,8 @@ pub struct Phase {
     pub magnetic: Option<Magnetic>,
     /// Waves along the structure, in place of `magnetic`. The atoms of the phase are the average.
     pub modulated: Option<Modulated>,
+    /// The order of the layers, in place of the perfect repetition along c.
+    pub faults: Option<Stacked>,
 }
 
 impl Phase {
@@ -89,6 +92,7 @@ impl Phase {
             extraction,
             magnetic,
             modulated,
+            faults,
         } = self;
         macro_rules! named {
             ($($field:ident),*) => { vec![$((stringify!($field), json!($field))),*] };
@@ -111,7 +115,8 @@ impl Phase {
             lebail,
             extraction,
             magnetic,
-            modulated
+            modulated,
+            faults
         )
     }
 
@@ -159,6 +164,7 @@ impl Phase {
             extraction: Extraction::default(),
             magnetic: None,
             modulated: None,
+            faults: None,
         })
     }
 }
@@ -183,6 +189,7 @@ impl Phase {
         let magnetic = (&self.magnetic, &other.magnetic);
         let modulated = (&self.modulated, &other.modulated);
         let (own_shells, other_shells) = (&self.shells, &other.shells);
+        let other_faults = &other.faults;
         let (own, other) = (&self.structure, &other.structure);
         let mut pairs = own.sites.iter().zip(&other.sites);
         own.space_group == other.space_group
@@ -198,6 +205,11 @@ impl Phase {
             }
             && match modulated {
                 (Some(own), Some(other)) => own.same_structure(other),
+                (None, None) => true,
+                _ => false,
+            }
+            && match (&self.faults, other_faults) {
+                (Some(own), Some(other)) => own.same_kind(other),
                 (None, None) => true,
                 _ => false,
             }

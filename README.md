@@ -630,6 +630,22 @@ moments and waves too; an atom with a moment of its own cannot be one. `C1 = { b
 semi-axes and `z` and `x` the lattice vectors along its last axis and towards its first. A body of lower symmetry than its
 site lies in every way the site allows, in equal parts.
 
+`faults` calculates a phase as layers that follow each other with given probabilities and shifts (stacking faults):
+
+```toml
+symmetry = ["x,y,z"]                    # that of a single layer
+faults = { layers = [{ name = "A", atoms = ["C1"] }], transitions = [
+  { from = "A", to = "A", shift = [0.333, 0.667, 1] },
+  { from = "A", to = "A", shift = [0.667, 0.333, 1], probability = 0.1 },
+], count = { mean = 40 } }
+```
+
+The layers lie in the plane of a and b, the cell is that of one layer spacing, and the transition without a `probability`
+takes the rest. `count` is `{ mean = n }`, `"infinite"` or `{ exactly = n }`; an exact number of more than about a hundred
+layers is slow, and one that would take minutes is refused. `<phase>/stacking_2_probability`, `…_x`, `…_y`, `…_z`,
+`…_spread`, `…_spread_normal` and `<phase>/layers`, the mean, can be refined. Such a phase has a curve and no
+reflections, so what acts by reflection (texture, extinction, size or strain by direction, extraction) is refused beside it.
+
 What is known beforehand goes in as further observations, each with its own uncertainty:
 
 A rigid body takes atoms of a phase and gives their coordinates; they stay fixed and are reported with the errors the body

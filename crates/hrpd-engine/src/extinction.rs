@@ -222,7 +222,7 @@ fn directions() -> impl Iterator<Item = [i32; 3]> {
 }
 
 /// Å³, and its derivatives by a, b, c, α, β, γ (degrees).
-fn volume([a, b, c, alpha, beta, gamma]: [f64; 6]) -> (f64, [f64; 6]) {
+pub(crate) fn volume([a, b, c, alpha, beta, gamma]: [f64; 6]) -> (f64, [f64; 6]) {
     let [(sa, ca), (sb, cb), (sg, cg)] =
         [alpha, beta, gamma].map(|angle| angle.to_radians().sin_cos());
     let square = 1.0 - ca * ca - cb * cb - cg * cg + 2.0 * ca * cb * cg;
