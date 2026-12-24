@@ -1286,6 +1286,14 @@ fn shifts_of_a_cylinder_are_offsets_from_the_axis() {
 }
 
 #[test]
+fn a_plate_in_a_neutron_beam_moves_the_peaks_by_another_rule_and_says_so() {
+    let notes = |geometry| held(&neutrons(), geometry).unwrap().notes();
+    let rule = "rule for a flat plate off the axis";
+    assert!(notes(Geometry::Plate).contains(rule));
+    assert!(!notes(Geometry::Capillary).contains("rule for"));
+}
+
+#[test]
 fn the_sign_of_mu_r_does_not_change_the_absorption() {
     let absorbing = |mu_r: &str| {
         let line = "0.8000  0.0000   60.00";

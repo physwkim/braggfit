@@ -1328,7 +1328,8 @@ fn optics(
     let is_along = setting.has_offset_along();
     let offset = is_active(shifts.sycos) && !is_across;
     let beside_axis = is_across && is_active(shifts.sycos) || is_along && is_active(shifts.sysin);
-    if is_shifted && !is_through && !(setting.is_neutron() && setting.shifts_about_an_axis) {
+    let is_as_usual = round && setting.is_neutron() && setting.shifts_about_an_axis;
+    if is_shifted && !is_through && !is_as_usual {
         shifted(setting, round, rough.is_some() || mu_r > 0.0, log);
     }
     if options.radius_mm.is_some() || offset || beside_axis {
