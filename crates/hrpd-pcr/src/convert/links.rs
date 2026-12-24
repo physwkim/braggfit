@@ -872,12 +872,20 @@ impl Links {
         for (owner, links) in std::mem::take(&mut self.owned) {
             let is_line = |l: &Link| l.power == Some(1) && l.gain != 0.0;
             let whole = |l: &Link| l.multiplier == 1.0;
-            let place = (links.iter().position(|l| is_line(l) && whole(l)))
+            let limit = (limits.iter())
+                .find(|l| owner == Owner::Number(u32::try_from(l.item.parameter).unwrap_or(0)));
+            // Limits are of the first value in the file with the number.
+            let first = match owner {
+                Owner::Number(number) if limit.is_some() => self.numbered.get(&number),
+                _ => None,
+            };
+            let is_first = |l: &Link| first.is_some_and(|p| p.item.value.get() == l.given);
+            let place = (links.iter())
+                .position(|l| is_line(l) && whole(l) && is_first(l))
+                .or_else(|| links.iter().position(|l| is_line(l) && whole(l)))
                 .or_else(|| links.iter().position(is_line))
                 .or_else(|| links.iter().position(whole))
                 .unwrap_or(0);
-            let limit = (limits.iter())
-                .find(|l| owner == Owner::Number(u32::try_from(l.item.parameter).unwrap_or(0)));
             let mut masters = vec![&links[place]];
             for (i, link) in links.iter().enumerate() {
                 if i != place

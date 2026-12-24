@@ -14,7 +14,7 @@ use crate::convert::{
     BackgroundPeak, Folded, asked_for, average, constants, listed_image, members, quartic_terms,
     space_group, standard,
 };
-use crate::model::{Coded, Param, Superspace};
+use crate::model::{Coded, Param, Pcr, Superspace};
 use crate::text::{At, Issue, Number};
 
 /// Whether a crystal file (.cfl) says how to refine a pattern without a structure.
@@ -1694,6 +1694,15 @@ impl Row {
     }
 }
 
+/// Limits of a variable, by how far it may move from its start.
+struct Limited {
+    line: usize,
+    number: usize,
+    /// None where values that move one to one with it start apart.
+    start: Option<f64>,
+    moves: [f64; 2],
+}
+
 impl Maker<'_> {
     fn push(&mut self, line: usize, text: impl AsRef<str>) {
         self.made.text.push_str(text.as_ref());
@@ -1875,7 +1884,7 @@ impl Maker<'_> {
             .map(|(p, pattern)| self.broad(Place::Pattern(p), &pattern.peaks))
             .collect();
         self.made.folded = self.patterns.iter().map(|p| p.folded).collect();
-        let limits = self.limits();
+        let mut limits = self.limits();
         let count = self.patterns.len();
         self.push(1, format!("NPATT {count}{}", " 1".repeat(count)));
         self.push(1, format!("W_PAT{}", " 1.0".repeat(count)));
@@ -1933,17 +1942,46 @@ impl Maker<'_> {
         for index in 0..self.phases.len() {
             self.write_phase(index)?;
         }
-        for (line, text) in limits {
-            self.push(line, text);
-        }
-        for head in &heads {
-            self.push(head.line, "0.0 0.0 1");
+        let unlimited = (self.made.text.len(), self.made.lines.len());
+        self.finish(&limits, &heads);
+        if limits.iter().any(|limit| limit.start.is_none()) {
+            // Limits are of the first value in the file with the number.
+            let first = Pcr::parse(&self.made.text).map(|reading| reading.pcr.numbered);
+            let first = first.unwrap_or_default();
+            for limit in limits.iter_mut().filter(|limit| limit.start.is_none()) {
+                let first =
+                    (u32::try_from(limit.number).ok()).and_then(|number| first.get(&number));
+                let whole = first.filter(|first| first.item.multiplier() == 1.0);
+                limit.start = whole.map(|first| first.item.value.get());
+                if limit.start.is_none() {
+                    let reason = "limits of numbers that move together from different starts, \
+                                  the first of them by a factor or outside of the profiles, \
+                                  have no counterpart";
+                    let own = Issue::new(limit.line, "LIMITS", reason);
+                    self.made.unsupported.push(own);
+                    (limit.start, limit.moves) = (Some(0.0), [-1.0e9, 1.0e9]);
+                }
+            }
+            self.made.text.truncate(unlimited.0);
+            self.made.lines.truncate(unlimited.1);
+            self.finish(&limits, &heads);
         }
         Ok(())
     }
 
-    fn limits(&mut self) -> Vec<(usize, String)> {
-        let mut found: BTreeMap<usize, (usize, [f64; 2])> = BTreeMap::new();
+    fn finish(&mut self, limits: &[Limited], heads: &[Head]) {
+        for limit in limits {
+            let start = limit.start.unwrap_or(0.0);
+            let ends = Row::joined(&limit.moves.map(|by| start + by));
+            self.push(limit.line, format!("{} {ends} 0.0 0 limited", limit.number));
+        }
+        for head in heads {
+            self.push(head.line, "0.0 0.0 1");
+        }
+    }
+
+    fn limits(&mut self) -> Vec<Limited> {
+        let mut found: BTreeMap<usize, Limited> = BTreeMap::new();
         for (line, (place, name), ends) in std::mem::take(&mut self.model.limits) {
             if [SIZE, STRAIN].contains(&name.as_str()) {
                 continue;
@@ -1952,28 +1990,25 @@ impl Maker<'_> {
                 continue;
             };
             // The control file limits those that move one to one with the variable.
-            let starts: Vec<f64> = (self.model.codes.iter())
+            let mut starts = (self.model.codes.iter())
                 .filter(|(_, code)| **code == (number, 1.0))
-                .map(|(key, _)| self.model.values[key])
-                .collect();
-            if starts.is_empty() || starts.iter().any(|start| *start != starts[0]) {
-                let reason = "limits of numbers that move together from different starts have no \
-                              counterpart";
-                self.made.unsupported.push(Issue::new(line, name, reason));
-                continue;
-            }
+                .map(|(key, _)| self.model.values[key]);
+            let start = starts
+                .next()
+                .filter(|first| starts.all(|start| start == *first));
             let own = self.model.value(place, &name);
-            let [one, other] = ends.map(|end| starts[0] + (end - own) / factor);
-            let (_, before) =
-                (found.get(&number).copied()).unwrap_or((line, [f64::NEG_INFINITY, f64::INFINITY]));
-            let ends = [before[0].max(one.min(other)), before[1].min(one.max(other))];
-            found.insert(number, (line, ends));
+            let [one, other] = ends.map(|end| (end - own) / factor);
+            let limit = found.entry(number).or_insert(Limited {
+                line,
+                number,
+                start,
+                moves: [f64::NEG_INFINITY, f64::INFINITY],
+            });
+            limit.line = line;
+            limit.moves[0] = limit.moves[0].max(one.min(other));
+            limit.moves[1] = limit.moves[1].min(one.max(other));
         }
-        let text = |(parameter, (line, [low, high])): (usize, (usize, [f64; 2]))| {
-            let ends = Row::joined(&[low, high]);
-            (line, format!("{parameter} {ends} 0.0 0 limited"))
-        };
-        found.into_iter().map(text).collect()
+        found.into_values().collect()
     }
 
     fn write_phase(&mut self, index: usize) -> Result<(), Issue> {

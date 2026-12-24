@@ -231,6 +231,18 @@ fn a_size_and_a_strain_become_widths() {
     assert_eq!(twice.unsupported.len(), 1);
 }
 
+#[test]
+fn limits_of_values_that_start_apart_are_of_the_one_that_was_named() {
+    for limits in ["LIMITS X 0.02 0.045", "LIMITS Y 0.04 0.065"] {
+        let tied = format!("VARY X\nCONSTRAIN Y = X + 0.02\n{limits}");
+        let project = Project::of(&ordered(FILE, &tied, ""));
+        let (y, x) = (project.entry("pattern/Y"), project.entry("pattern/X"));
+        assert!((y["min"].as_float().unwrap() - 0.02).abs() < 1.0e-9);
+        assert!((y["max"].as_float().unwrap() - 0.045).abs() < 1.0e-9);
+        assert!(x.get("tie").is_some());
+    }
+}
+
 /// `FILE` in a primitive orthorhombic cell with this line in the phase.
 fn sized(line: &str) -> String {
     let text = with(FILE, "5.6 5.6 5.6 90 90 90", "5.0 5.5 6.0 90 90 90");
