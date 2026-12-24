@@ -543,6 +543,75 @@ pub fn calculate(
     })
 }
 
+/// A given S(Q), at Q (Å⁻¹) that rise from above 0; the last of them is the cut-off.
+#[derive(Clone, Copy, Debug)]
+pub struct Structure<'a> {
+    pub q: &'a [f64],
+    pub value: &'a [f64],
+    pub sigma: Option<&'a [f64]>,
+}
+
+/// G(r) from S(Q), as 2/π ∫ Q (S - 1) sin(Q r) dQ, and its standard uncertainty.
+///
+/// Q (S - 1) goes straight from point to point, and from 0 at Q = 0 to the first of them. `lorch`
+/// multiplies it by sin(π Q/Qmax) / (π Q/Qmax): less ripple, for peaks that are broader than
+/// [`calculate`] makes them. Neighbouring points of G(r) do not err independently.
+pub fn transform(
+    structure: &Structure,
+    r: &[f64],
+    lorch: bool,
+) -> Result<(Vec<f64>, Option<Vec<f64>>), String> {
+    let Structure { q, value, sigma } = *structure;
+    let last = *q.last().ok_or("S(Q) has no points")?;
+    if q[0].is_nan() || q[0] <= 0.0 || !last.is_finite() || q.windows(2).any(|w| w[0] >= w[1]) {
+        return Err("Q must rise from above 0".into());
+    }
+    if value.len() != q.len() || sigma.is_some_and(|s| s.len() != q.len()) {
+        return Err("S(Q) and its uncertainties must have a value at every Q".into());
+    }
+    if value
+        .iter()
+        .chain(sigma.unwrap_or(&[]))
+        .any(|v| !v.is_finite())
+    {
+        return Err("S(Q) has a value that is no number".into());
+    }
+    if r.iter().any(|r| !r.is_finite() || *r <= 0.0) {
+        return Err("the distances must be above 0".into());
+    }
+    let factors: Vec<f64> = (q.iter())
+        .map(|q| {
+            let x = PI * q / last;
+            2.0 / PI * q * if lorch { x.sin() / x } else { 1.0 }
+        })
+        .collect();
+    let one = |r: &f64| {
+        let waves: Vec<[f64; 2]> = (q.iter().map(|q| (q * r).sin_cos()))
+            .map(|(sin, cos)| [sin, cos])
+            .collect();
+        let (mut sum, mut variance) = (0.0, 0.0);
+        for (i, [sin, cos]) in waves.iter().enumerate() {
+            // The integral of the triangle that is 1 at this point and 0 at its neighbours.
+            let (before, start) = if i == 0 {
+                (0.0, 0.0)
+            } else {
+                (q[i - 1], waves[i - 1][0])
+            };
+            let mut weight = (sin - start) / ((q[i] - before) * r * r);
+            weight += match waves.get(i + 1) {
+                Some([end, _]) => (sin - end) / ((q[i + 1] - q[i]) * r * r),
+                None => -cos / r,
+            };
+            weight *= factors[i];
+            sum += weight * (value[i] - 1.0);
+            variance += sigma.map_or(0.0, |s| (weight * s[i]).powi(2));
+        }
+        (sum, variance.sqrt())
+    };
+    let (own, errors): (Vec<f64>, Vec<f64>) = r.iter().map(one).unzip();
+    Ok((own, sigma.map(|_| errors)))
+}
+
 /// From 0 to 1 with all its slopes 0 at both ends.
 fn smooth(x: f64) -> f64 {
     let half = |x: f64| if x > 0.0 { (-1.0 / x).exp() } else { 0.0 };

@@ -5,7 +5,7 @@ use std::f64::consts::PI;
 
 #[path = "../src/pairs.rs"]
 mod pairs;
-use pairs::{Atom, Crystal, Curve, Shift, Terms, Thermal, Which, calculate};
+use pairs::{Atom, Crystal, Curve, Shift, Structure, Terms, Thermal, Which, calculate, transform};
 
 fn atom(xyz: [f64; 3], occupancy: f64, weight: f64, u: f64) -> Atom {
     Atom {
@@ -75,10 +75,9 @@ fn reciprocal(cell: [f64; 6]) -> (f64, [[f64; 3]; 3]) {
     (volume, axes)
 }
 
-/// G(r) of a crystal without end from its reflections up to Qmax and the diffuse scattering of
-/// atoms that vibrate each on its own, damped: in Q a Gaussian about each
-/// reflection of the width qdamp.
-fn from_reflections(crystal: &Crystal, qmax: f64, qdamp: f64, r: &[f64]) -> Vec<f64> {
+/// Q (S(Q) - 1) of a crystal from 0 to Qmax, from its reflections and the diffuse scattering of
+/// atoms that vibrate each on its own, every reflection a Gaussian of the width qdamp.
+fn waves(crystal: &Crystal, qmax: f64, qdamp: f64) -> (f64, Vec<f64>) {
     let (volume, own) = reciprocal(crystal.cell);
     let direct = axes(crystal.cell).map(|v| v.iter().map(|x| x * x).sum::<f64>().sqrt());
     let far = qmax + 8.0 * qdamp;
@@ -129,7 +128,6 @@ fn from_reflections(crystal: &Crystal, qmax: f64, qdamp: f64, r: &[f64]) -> Vec<
         all.map(|(_, own)| own.iter().map(wave).sum::<f64>().powi(2))
             .sum()
     };
-    // The function of Q on a grid, smeared, and brought to r with the trapezoidal rule.
     let nodes = 6000;
     let width = qmax / f64::from(nodes);
     let gauss = |x: f64| (-0.5 * (x / qdamp).powi(2)).exp() / (qdamp * (2.0 * PI).sqrt());
@@ -150,16 +148,23 @@ fn from_reflections(crystal: &Crystal, qmax: f64, qdamp: f64, r: &[f64]) -> Vec<
         let q = width * i as f64;
         add(q, -norm * own(q) * q * width * 2.0 / PI);
     }
+    smeared.iter_mut().for_each(|y| *y *= PI / 2.0);
+    (width, smeared)
+}
+
+/// G(r) from [`waves`] with the trapezoidal rule.
+fn from_reflections(crystal: &Crystal, qmax: f64, qdamp: f64, r: &[f64]) -> Vec<f64> {
+    let (width, smeared) = waves(crystal, qmax, qdamp);
     r.iter()
         .map(|r| {
             let each = smeared.iter().enumerate();
             let sum: f64 = each
                 .map(|(i, y)| {
-                    let end = if i == nodes as usize { 0.5 } else { 1.0 };
+                    let end = if i + 1 == smeared.len() { 0.5 } else { 1.0 };
                     end * y * (width * i as f64 * r).sin()
                 })
                 .sum();
-            sum * width
+            sum * width * 2.0 / PI
         })
         .collect()
 }
@@ -465,6 +470,108 @@ fn slopes_are_those_of_differences() {
             assert!(off < 1.0e-4, "{qmax:?} {which:?}: {off}");
         }
     }
+}
+
+#[test]
+fn a_structure_function_gives_the_curve_of_its_crystal() {
+    let terms = Terms {
+        qmax: Some(25.0),
+        qdamp: 0.08,
+        ..Terms::default()
+    };
+    let r = distances(1.0, 0.03, 600);
+    for crystal in [nickel(0.005), mixed()] {
+        let (width, smeared) = waves(&crystal, 25.0, 0.08);
+        // From 0.5 Å⁻¹ on, below the first reflection, and every third point beyond 5 Å⁻¹.
+        let points: Vec<usize> = (120..1200).chain((1200..=6000).step_by(3)).collect();
+        let q: Vec<f64> = points.iter().map(|i| width * *i as f64).collect();
+        let value: Vec<f64> = (points.iter().zip(&q))
+            .map(|(i, q)| 1.0 + smeared[*i] / q)
+            .collect();
+        let given = Structure {
+            q: &q,
+            value: &value,
+            sigma: None,
+        };
+        let (own, errors) = transform(&given, &r, false).unwrap();
+        assert!(errors.is_none());
+        let off = apart(&calculate(&crystal, &terms, &r, &[]).unwrap().value, &own);
+        println!("{off:.1e}");
+        assert!(off < 2.0e-3, "{off}");
+    }
+}
+
+/// Uneven points, with the window, against the trapezoidal rule on a fine grid.
+#[test]
+fn the_window_multiplies_the_waves() {
+    let wave = |q: f64| (2.5 * q).sin() * (-0.004 * q * q).exp();
+    let last = 20.0;
+    let q: Vec<f64> = (1..=4000)
+        .map(|i| last * (f64::from(i) / 4000.0).powf(1.2))
+        .collect();
+    let value: Vec<f64> = q.iter().map(|q| 1.0 + wave(*q) / q).collect();
+    let r = distances(0.05, 0.1, 100);
+    let given = Structure {
+        q: &q,
+        value: &value,
+        sigma: None,
+    };
+    let (own, _) = transform(&given, &r, true).unwrap();
+    let step = last / 20000.0;
+    let expected: Vec<f64> = (r.iter())
+        .map(|r| {
+            let each = (1..20000).map(|i| {
+                let q = step * f64::from(i);
+                let x = PI * q / last;
+                wave(q) * x.sin() / x * (q * r).sin()
+            });
+            2.0 / PI * step * each.sum::<f64>()
+        })
+        .collect();
+    let off = apart(&expected, &own);
+    assert!(off < 1.0e-4, "{off}");
+}
+
+#[test]
+fn uncertainties_are_the_scatter_of_noisy_curves() {
+    let q = distances(0.5, 0.05, 400);
+    let sigma: Vec<f64> = q.iter().map(|q| 0.01 + 0.002 * q).collect();
+    let r = [0.8, 2.0, 7.3, 20.0];
+    let runs = 2000;
+    let all = noise(runs * q.len());
+    let mut squares = [0.0; 4];
+    let mut errors = Vec::new();
+    for run in all.chunks(q.len()) {
+        let value: Vec<f64> = (run.iter().zip(&sigma)).map(|(e, s)| 1.0 + e * s).collect();
+        let given = Structure {
+            q: &q,
+            value: &value,
+            sigma: Some(&sigma),
+        };
+        let (own, own_errors) = transform(&given, &r, false).unwrap();
+        (squares.iter_mut().zip(own)).for_each(|(sum, y)| *sum += y * y);
+        errors = own_errors.unwrap();
+    }
+    for (square, error) in squares.iter().zip(&errors) {
+        let ratio = (square / runs as f64).sqrt() / error;
+        assert!((ratio - 1.0).abs() < 0.06, "{ratio}");
+    }
+}
+
+#[test]
+fn a_structure_function_that_is_none_is_refused() {
+    let of = |q: &[f64], value: &[f64], sigma: Option<&[f64]>, r: &[f64]| {
+        transform(&Structure { q, value, sigma }, r, false).is_err()
+    };
+    let (q, s, r) = ([1.0, 2.0], [1.0, 1.1], [1.0]);
+    assert!(!of(&q, &s, Some(&[0.1, 0.1]), &r));
+    assert!(of(&[], &[], None, &r));
+    assert!(of(&[0.0, 2.0], &s, None, &r));
+    assert!(of(&[2.0, 1.0], &s, None, &r));
+    assert!(of(&q, &s[..1], None, &r));
+    assert!(of(&q, &s, Some(&[0.1]), &r));
+    assert!(of(&q, &[1.0, f64::NAN], None, &r));
+    assert!(of(&q, &s, None, &[0.0]));
 }
 
 /// Solves a symmetric system, and gives the diagonal of its inverse.
