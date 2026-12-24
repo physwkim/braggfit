@@ -1,12 +1,13 @@
 //! The tools for the peaks of a pattern.
 
-use hrpd_project::Snapshot;
 use hrpd_project::axis::Axis;
 use hrpd_project::peaks::{self, PeakEdit};
+use hrpd_project::{Project, Snapshot};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::cells::Whose;
 use crate::view::pattern_name;
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -63,6 +64,9 @@ pub enum PeakChange {
         peaks: Vec<usize>,
         used: bool,
     },
+    /// Leaves only those in use that a cell does not explain, so that index can look for the cell
+    /// of another phase in the rest.
+    Rest(Whose),
     /// Puts a peak where it is said to be, without a fit.
     Place {
         peak: usize,
@@ -74,16 +78,19 @@ pub enum PeakChange {
     Clear,
 }
 
-impl From<PeakChange> for PeakEdit {
-    fn from(change: PeakChange) -> Self {
-        match change {
-            PeakChange::Add { places } => Self::Add { places },
-            PeakChange::Remove { peaks } => Self::Remove { peaks },
-            PeakChange::Use { peaks, used } => Self::Use { peaks, used },
-            PeakChange::Place { peak, at } => Self::Place { peak, at },
-            PeakChange::Fit => Self::Fit,
-            PeakChange::Clear => Self::Clear,
-        }
+impl PeakChange {
+    pub fn of(self, project: &Project) -> Result<PeakEdit, String> {
+        Ok(match self {
+            Self::Add { places } => PeakEdit::Add { places },
+            Self::Remove { peaks } => PeakEdit::Remove { peaks },
+            Self::Use { peaks, used } => PeakEdit::Use { peaks, used },
+            Self::Rest(whose) => PeakEdit::Rest {
+                cell: whose.cell(project)?,
+            },
+            Self::Place { peak, at } => PeakEdit::Place { peak, at },
+            Self::Fit => PeakEdit::Fit,
+            Self::Clear => PeakEdit::Clear,
+        })
     }
 }
 

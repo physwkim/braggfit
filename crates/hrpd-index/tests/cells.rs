@@ -35,12 +35,19 @@ fn line(place: f64, tolerance: f64) -> Line {
         q: (2.0 * sine / WAVELENGTH).powi(2),
         slope: 8.0 * sine * cosine / WAVELENGTH.powi(2) * 0.5_f64.to_radians(),
         tolerance,
+        weight: 1.0,
     }
 }
 
-/// Twenty lines with a scatter of 0.007°, one in ten of the reflections missing, and `foreign`
-/// lines of something else among them.
-fn lines((cell, lattice): Cell, zero: f64, foreign: usize, seed: u64) -> Vec<Line> {
+/// Twenty lines with a scatter of 0.007°, `foreign` lines of something else among them. `missing`
+/// is the share of the reflections that are not seen after so many lines.
+fn lines(
+    (cell, lattice): Cell,
+    zero: f64,
+    foreign: usize,
+    seed: u64,
+    missing: fn(usize) -> f64,
+) -> Vec<Line> {
     let mut scatter = Scatter(seed);
     let mut all = Vec::new();
     for h in -9..=9 {
@@ -56,7 +63,7 @@ fn lines((cell, lattice): Cell, zero: f64, foreign: usize, seed: u64) -> Vec<Lin
     all.dedup_by(|b, a| *b - *a < 1.0e-9);
     let mut found: Vec<[f64; 2]> = Vec::new();
     for q in all {
-        if scatter.next() < 0.1 {
+        if scatter.next() < missing(found.len()) {
             continue;
         }
         let place = 2.0 * (0.5 * WAVELENGTH * q.sqrt()).asin().to_degrees();
@@ -120,7 +127,7 @@ fn cells(system: System) -> [Cell; 2] {
 fn first(system: System, methods: &[Method], foreign: usize, zero: Option<f64>) {
     let shift = if zero == Some(0.0) { 0.0 } else { 0.05 };
     for (n, cell) in cells(system).into_iter().enumerate() {
-        let lines = lines(cell, shift, foreign, 20 + n as u64);
+        let lines = lines(cell, shift, foreign, 20 + n as u64, |_| 0.1);
         // Dichotomy alone takes minutes for all of the lower systems.
         let low = methods == [Method::Dichotomy] && system.size() > 2;
         let systems = if low {
@@ -213,9 +220,30 @@ fn dichotomy_alone_finds_a_triclinic_cell() {
 }
 
 #[test]
+fn the_largest_volume_holds_where_most_of_the_later_lines_are_missing() {
+    let few = |n| if n < 8 { 0.2 } else { 0.9 };
+    for (n, cell) in cells(System::Monoclinic).into_iter().enumerate() {
+        let lines = lines(cell, 0.0, 0, 40 + n as u64, few);
+        let options = Options {
+            systems: vec![System::Monoclinic],
+            ..Options::default()
+        };
+        let found = index(&lines, &options, 2, &mut |_| {}, &|| false).unwrap();
+        let best = found.first().expect("a cell is found");
+        // So few lines do not tell that a cell is centred.
+        let whole = 1.0 / q(cell.0, [1, 0, 0]).sqrt() * cell.0[1] * cell.0[2];
+        assert!(
+            (best.volume / whole - 1.0).abs() < 0.01,
+            "{:?} for {cell:?}",
+            best.cell
+        );
+    }
+}
+
+#[test]
 fn a_search_is_told_of_and_stops() {
     use std::sync::atomic::{AtomicBool, Ordering};
-    let lines = lines(cells(System::Triclinic)[1], 0.05, 2, 21);
+    let lines = lines(cells(System::Triclinic)[1], 0.05, 2, 21, |_| 0.1);
     let stop = AtomicBool::new(false);
     let mut stages = Vec::new();
     let begun = std::time::Instant::now();
@@ -236,7 +264,7 @@ fn a_search_is_told_of_and_stops() {
 
 #[test]
 fn what_makes_no_sense_is_refused_in_words() {
-    let lines = lines(cells(System::Cubic)[0], 0.0, 0, 1);
+    let lines = lines(cells(System::Cubic)[0], 0.0, 0, 1, |_| 0.1);
     let refused = |lines: &[Line], options: Options| {
         let answer = index(lines, &options, 1, &mut |_| {}, &|| false);
         let IndexError(text) = answer.unwrap_err();
@@ -258,7 +286,7 @@ fn what_makes_no_sense_is_refused_in_words() {
             ..usual()
         },
         Options {
-            impurities: 9,
+            impurities: 16,
             ..usual()
         },
         Options {
@@ -279,4 +307,87 @@ fn what_makes_no_sense_is_refused_in_words() {
     let mut wrong = lines.clone();
     wrong[3].tolerance = 0.0;
     assert!(refused(&wrong, usual()).contains("tolerance"));
+}
+
+#[test]
+fn the_rank_tells_cells_by_chance_with_many_lines_left_over() {
+    let mut scatter = Scatter(5);
+    let mut places: Vec<f64> = (0..20).map(|_| 15.0 + 45.0 * scatter.next()).collect();
+    places.sort_by(f64::total_cmp);
+    let random: Vec<Line> = places.iter().map(|at| line(*at, TOLERANCE)).collect();
+    let options = Options {
+        systems: System::ALL.into_iter().filter(|s| s.size() <= 2).collect(),
+        methods: vec![Method::Trial],
+        impurities: 10,
+        ..Options::default()
+    };
+    let by_chance = index(&random, &options, 2, &mut |_| {}, &|| false).unwrap();
+    assert!(by_chance.iter().any(|cell| cell.m > 20.0));
+    assert!(by_chance[0].rank < 1.0, "{}", by_chance[0].rank);
+
+    let cell = cells(System::Cubic)[0];
+    let half = lines(cell, 0.0, 10, 3, |_| 0.1);
+    let best = &index(&half, &options, 2, &mut |_| {}, &|| false).unwrap()[0];
+    assert!(same_lattice((best.cell, best.lattice), cell, 3.0e-3));
+    assert!(best.rank > 5.0, "{}", best.rank);
+}
+
+#[test]
+fn more_lines_may_be_left_over_than_a_word_has_bits() {
+    let cell = cells(System::Cubic)[0];
+    let mut all = lines(cell, 0.0, 6, 3, |_| 0.1);
+    let mut scatter = Scatter(9);
+    let end = all[all.len() - 1].place;
+    all.extend((0..20).map(|_| line(20.0 + (end - 20.0) * scatter.next(), TOLERANCE)));
+    all.sort_by(|a, b| a.q.total_cmp(&b.q));
+    let options = Options {
+        systems: vec![System::Cubic],
+        methods: vec![Method::Trial],
+        lines: 40,
+        impurities: 34,
+        ..Options::default()
+    };
+    let best = &index(&all, &options, 2, &mut |_| {}, &|| false).unwrap()[0];
+    assert!(
+        same_lattice((best.cell, best.lattice), cell, 3.0e-3),
+        "{:?}",
+        best.cell
+    );
+}
+
+/// Reflections of a cell that its strong atoms make all but alone.
+fn strong(share: f64) -> Vec<Line> {
+    let cell = cells(System::Orthorhombic)[0].0;
+    let mut scatter = Scatter(11);
+    let mut all = Vec::new();
+    for h in 0..=6 {
+        for k in 0..=6 {
+            for l in 0..=6 {
+                if [h, k, l] != [0, 0, 0] && (k + l) % 2 == 0 {
+                    all.push(q(cell, [h, k, l]));
+                }
+            }
+        }
+    }
+    all.sort_by(f64::total_cmp);
+    let seen = all.into_iter().filter(|_| scatter.next() < share);
+    let place = |q: f64| 2.0 * (0.5 * WAVELENGTH * q.sqrt()).asin().to_degrees();
+    seen.take(12).map(|q| line(place(q), TOLERANCE)).collect()
+}
+
+#[test]
+fn few_lines_make_no_centring() {
+    let options = Options {
+        systems: vec![System::Orthorhombic],
+        methods: vec![Method::Trial],
+        impurities: 0,
+        zero: Some(0.0),
+        ..Options::default()
+    };
+    for (share, primitive) in [(1.0, false), (0.3, true)] {
+        let found = index(&strong(share), &options, 2, &mut |_| {}, &|| false).unwrap();
+        let best = &found[0];
+        let said = (best.cell, best.lattice, best.rank);
+        assert_eq!(best.lattice == Lattice::P, primitive, "{share}: {said:?}");
+    }
 }

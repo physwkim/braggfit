@@ -35,12 +35,12 @@ fn the_cell_of_a_pattern_is_found() {
     let mut lines = said.lines();
     let best = lines.find(|line| line.starts_with("  1 ")).unwrap();
     let words: Vec<&str> = best.split_whitespace().collect();
-    assert_eq!(&words[5..7], ["hexagonal", "P"], "{said}");
-    for (word, edge) in words[7..10].iter().zip(cell) {
+    assert_eq!(&words[6..8], ["hexagonal", "P"], "{said}");
+    for (word, edge) in words[8..11].iter().zip(cell) {
         let value: f64 = word.split('(').next().unwrap().parse().unwrap();
         assert!((value - edge).abs() < 0.005, "{said}");
     }
-    assert_eq!(&words[10..13], ["90", "90", "120"], "{said}");
+    assert_eq!(&words[11..14], ["90", "90", "120"], "{said}");
     assert_eq!(said.matches("not explained").count(), 1, "{said}");
 
     let args = [
@@ -71,6 +71,10 @@ fn the_cell_of_a_pattern_is_found() {
     let kept = hrpd(&folder, &["peaks", "a.toml", "--save", "p.json"]);
     assert!(kept.status.success());
     let one = ["index", "p.json", "--threads", "2", "--systems", "cubic"];
+    let chance = hrpd(&folder, &one);
+    let said = String::from_utf8(chance.stdout).unwrap();
+    assert!(said.contains("it may agree by chance"), "{said}");
+    let one = [&one[..], &["--impurities", "1"]].concat();
     let none = hrpd(&folder, &one);
     let said = String::from_utf8(none.stdout).unwrap();
     assert_eq!(none.status.code(), Some(2), "{said}");
@@ -96,4 +100,49 @@ fn the_cell_of_a_pattern_is_found() {
     let refused = hrpd(&folder, &args);
     assert!(!refused.status.success());
     assert!(!folder.join("no.json").exists());
+}
+
+#[test]
+fn the_cells_of_a_mixture_are_found_one_after_another() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("index-mixture");
+    std::fs::create_dir_all(&folder).unwrap();
+    let two_theta: Vec<f64> = (0..10_000).map(|i| 5.0 + 0.005 * f64::from(i)).collect();
+    let other = |h, k, l| {
+        let q = pattern::q::q([4.76, 4.76, 6.12, 90.0, 90.0, 120.0], [h, k, l]);
+        2.0 * (0.5 * q.sqrt()).asin().to_degrees()
+    };
+    let second = [
+        other(1, 0, 0),
+        other(0, 0, 1),
+        other(1, 0, 1),
+        other(1, 1, 0),
+        other(0, 0, 2),
+        other(1, 1, 1),
+        other(2, 0, 0),
+        other(1, 0, 2),
+        other(2, 0, 1),
+        other(1, 1, 2),
+    ];
+    let body = |hkl: [i32; 3]| hkl.iter().sum::<i32>() % 2 == 0;
+    let cubic = [7.31, 7.31, 7.31, 90.0, 90.0, 90.0];
+    let counts = pattern::counts(&two_theta, cubic, body, 0.0, &second);
+    let points = two_theta.iter().zip(counts);
+    let points: String = points.map(|(at, y)| format!("{at:.3} {y}\n")).collect();
+    std::fs::write(folder.join("data.xy"), points).unwrap();
+    let text = "[data]\nfile = \"data.xy\"\nsampling = \"point\"\n\
+                weighting = \"sqrt\"\n[instrument]\nwavelength = 1.0\npolarization = 0.5\n";
+    std::fs::write(folder.join("a.toml"), text).unwrap();
+    let args = "index a.toml --threads 2 --methods trial --systems cubic,hexagonal --lines 25 \
+                --impurities 12 --compare 0 --phases 2 --lebail fit.json";
+    let done = hrpd(&folder, &args.split_whitespace().collect::<Vec<_>>());
+    let said = String::from_utf8(done.stdout).unwrap();
+    let firsts: Vec<&str> = said.lines().filter(|l| l.starts_with("  1 ")).collect();
+    assert!(firsts[0].contains("cubic        I 7.3"), "{said}");
+    assert!(firsts[1].contains("hexagonal    P 4.7"), "{said}");
+    assert!(folder.join("fit.json").exists(), "{said}");
+    let text = std::fs::read_to_string(folder.join("fit.json")).unwrap();
+    assert!(
+        text.contains("phase/a") && text.contains("phase2/a"),
+        "{said}"
+    );
 }

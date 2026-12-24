@@ -117,6 +117,59 @@ patterns! {
 const CUBIC: Cell = ([8.32, 8.32, 8.32, 90.0, 90.0, 90.0], Lattice::F);
 
 #[test]
+fn the_cell_of_a_second_phase_is_found_from_the_rest() {
+    let second = [4.76, 4.76, 6.12, 90.0, 90.0, 120.0];
+    let hkls = [
+        [1, 0, 0],
+        [0, 0, 1],
+        [1, 0, 1],
+        [1, 1, 0],
+        [0, 0, 2],
+        [1, 1, 1],
+        [2, 0, 0],
+        [1, 0, 2],
+        [2, 0, 1],
+        [1, 1, 2],
+        [2, 0, 2],
+        [2, 1, 0],
+        [2, 1, 1],
+    ];
+    let place = |hkl| {
+        2.0 * (0.5 * pattern::q::q(second, hkl).sqrt())
+            .asin()
+            .to_degrees()
+            + ZERO
+    };
+    let project = unknown(CUBIC, &hkls.map(place));
+    let asked = || {
+        let mut index = two_threads();
+        index.options.lines = 30;
+        index.options.impurities = 14;
+        index.options.methods = vec![Method::Trial];
+        index.options.systems = vec![System::Cubic, System::Hexagonal, System::Tetragonal];
+        index
+    };
+    let one = found(&project, asked());
+    let first = &one.cells[0];
+    assert!(same_lattice((first.cell, first.lattice), CUBIC, 2.0e-3));
+    let rest = |cell: Trial| Command::EditPeaks {
+        pattern: "pattern".into(),
+        edit: PeakEdit::Rest { cell },
+    };
+    project.execute(rest(first.into())).unwrap();
+    let two = found(&project, asked());
+    let best = &two.cells[0];
+    assert!(
+        same_lattice((best.cell, best.lattice), (second, Lattice::P), 2.0e-3),
+        "{:?} {:?}",
+        best.cell,
+        best.lattice
+    );
+    let again = project.execute(rest(first.into())).unwrap_err();
+    assert!(again.to_string().contains("explains no peak"), "{again}");
+}
+
+#[test]
 fn a_search_changes_nothing_and_tells_where_it_is() {
     let project = unknown(CUBIC, &[]);
     let before = project.snapshot();

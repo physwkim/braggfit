@@ -801,7 +801,8 @@ files with a warning. The exit code does not change.
 
 `hrpd peaks` lists the peaks of a pattern with their place, d, width, height and area, each with its uncertainty. A peak is
 listed if it stands out by `--significance` of its standard deviations, 5 unless told otherwise; data without uncertainties
-get them from their scatter. A peak
+get them from their scatter. A top
+broader than the others is listed as two lines where these fit it better than one. A peak
 only about one data point wide is not told from scatter. The list belongs to the project: `--save` keeps it, `--add`,
 `--remove` and `--unused` change it, and over MCP `find_peaks`, `edit_peaks` and `list_peaks` do the same as the window's
 Tools, Peaks of the pattern. A new search replaces the list, and none of this changes the model or its refinement.
@@ -820,19 +821,26 @@ polarization = 0.95      # 0.5 for an unpolarized tube without monochromator
 ```
 
 `hrpd index` looks for the cell from the first 20 of these peaks (`--lines`), in all crystal systems or in those of `--systems`.
-Up to two of them may belong to another phase (`--impurities`), and the places may have a zero shift. Two methods look for
+Up to five of them may belong to another phase (`--impurities`, up to all but five), and the places may have a zero shift. Two methods look for
 themselves, trial of small indices and dichotomy of the cell edges; the second then only confirms a good cell of the first.
-The cells are ranked by de Wolff's M(N), less for constants that were free and for lines left over, and told with M, F of Smith and Snyder
-and the indices of every line. M above 10 with 20 lines is mostly right; a `NOTE` says when it is not, or when the next
-cell is about as good. Each cell is tried against the smaller ones that explain the same lines. Without a clear answer in the
+The largest volume (`--volume`) comes from the stretch where the lines are densest, with at least 40 % of the places seen there in
+the triclinic and monoclinic systems, 33 % in the orthorhombic and 20 % in the others; give it where more are missing.
+A peak that is wider than its neighbours counts as several merged ones, and its place as less sure.
+The cells are ranked by the ln of the odds against so good an agreement by chance, for as many cells and choices of left-over lines
+as were possible, and told with de Wolff's M(N), F of Smith and Snyder and the indices of every line. With many lines left over cells of
+chance have an M of 50 as well, but a rank below 0 mostly; a `NOTE` says when the rank is below 10, or when the next
+cell is about as good. A cell is called centred only if enough of its lines are seen to tell. Each cell is tried against the smaller ones that explain the same lines. Without a clear answer in the
 high symmetries the low ones take long: the search ends after 5 minutes (`--minutes`) with what it has, and says so.
+
+For a mixture give more lines and leave more of them over, say `--lines 40 --impurities 30`, and the number of phases with `--phases`:
+the peaks that the first cell explains are taken out of use, and the next cell is looked for in the others.
 
 Then the first three cells (`--compare`, 0 for none) are fitted to the whole pattern without a structure, each with all space
 groups of its lattice. Groups that forbid the same reflections stand in one row, since only the structure tells them apart.
 `behind` is the ln of the odds of the best row against this one; below 5 the pattern does not decide, and a `NOTE` says so.
 A wrong cell falls behind because it leaves peaks unexplained or needs reflections where there is nothing.
 `--lebail fit.json` writes a project with a phase of that cell without atoms and its Le Bail fit; `--cell` and `--group`
-choose others than the best, `--name` names the phase.
+choose others than the best for the first phase, `--name` names the phase.
 Over MCP these are `index`, `compare_cells` and `add_cell`, followed by `le_bail`; `job_status` with `cell` gives the indices of
 another cell. In the window: Tools, Cell from the peaks.
 

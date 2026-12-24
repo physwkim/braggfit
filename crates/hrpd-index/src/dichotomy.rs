@@ -7,8 +7,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use crate::form::{Hkl, Lattice, System};
-use crate::index::Task;
-use crate::merit::{Cell, polish};
+use crate::index::{Task, hold};
+use crate::merit::{Cell, SHORTEST, polish};
 
 /// Six constants, then the zero shift.
 const DIMENSIONS: usize = 7;
@@ -131,15 +131,17 @@ impl Walk<'_> {
         // spacing.
         let (first, last) = (q(spare), q(task.lines.len() - 1));
         let floor = first / 64.0;
+        // Two edges of a reduced cell are at 120° at most.
+        let most = last.min(4.0 / 3.0 * SHORTEST.powi(-2));
         let mut low = [0.0; DIMENSIONS];
         let mut high = [0.0; DIMENSIONS];
         let sides: &[[f64; 2]] = match task.system {
             System::Cubic => &[[first / 40.0, first]],
             System::Hexagonal | System::Trigonal | System::Tetragonal => {
-                &[[floor, last], [floor, last]]
+                &[[floor, most], [floor, most]]
             }
-            System::Orthorhombic => &[[floor, first], [floor, last], [floor, last]],
-            System::Monoclinic => &[[floor, last], [floor, last], [floor, last], [-last, 0.0]],
+            System::Orthorhombic => &[[floor, first], [floor, most], [floor, most]],
+            System::Monoclinic => &[[floor, most], [floor, most], [floor, most], [-last, 0.0]],
             System::Triclinic => &[
                 [floor, first],
                 [floor, last],
@@ -280,10 +282,7 @@ impl Walk<'_> {
             if self.size > 2 && cell.rank >= task.enough {
                 self.done.store(true, Ordering::Relaxed);
             }
-            let mut found = self.found.lock().unwrap();
-            if !found.iter().any(|known| known.is_near(&cell)) {
-                found.push(cell);
-            }
+            hold(&mut self.found.lock().unwrap(), cell);
         }
     }
 }

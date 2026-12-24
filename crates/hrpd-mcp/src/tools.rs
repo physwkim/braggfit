@@ -2762,7 +2762,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Change the list of peaks of a pattern: add, remove, move or fit peaks, or say which of them the cell has to explain. The answer is the new list. Peaks of a region that is excluded, or of data that are replaced, leave the list by themselves."
+        description = "Change the list of peaks of a pattern: add, remove, move or fit peaks, or say which of them the cell has to explain; for a mixture, rest leaves those that the cell of one phase does not explain, for index to go on with. The answer is the new list. Peaks of a region that is excluded, or of data that are replaced, leave the list by themselves."
     )]
     async fn edit_peaks(
         &self,
@@ -2772,7 +2772,7 @@ impl Server {
             let pattern = pattern_name(&server.project()?.snapshot(), asked.pattern.as_deref())?;
             let command = Command::EditPeaks {
                 pattern: pattern.clone(),
-                edit: asked.change.into(),
+                edit: asked.change.of(&server.project()?)?,
             };
             server.change_peaks(asked.base_revision, &pattern, command)
         })
@@ -2992,7 +2992,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Look for the cell of an unknown phase from the list of peaks of a pattern, in all crystal systems by two independent methods, and return the job number at once. Find the peaks first with find_peaks, and look at them: the first 20 in use count most, a missing one does no harm, a false one may. A zero shift of the pattern is found with the cell. The project stays as it is: job_status has the cells, the best first by the figures of merit M(N) and F(N), with the indices of the peaks. Above M(20) = 10 with at most two peaks left over a cell is mostly right; compare_cells then tells the first few apart by the whole pattern."
+        description = "Look for the cell of an unknown phase from the list of peaks of a pattern, in all crystal systems by two independent methods, and return the job number at once. Find the peaks first with find_peaks, and look at them: the first 20 in use count most, a missing one does no harm, a false one may. A zero shift of the pattern is found with the cell. The project stays as it is: job_status has the cells, the best first by rank, the ln of the odds against so good an agreement by chance, with M(N), F(N) and the indices of the peaks. Below a rank of 10 a cell may be one of chance, whatever its M(N) if many peaks are left over; compare_cells tells the first few apart by the whole pattern. For a mixture allow more lines and more of them left over (lines 40, impurities 30), then edit_peaks with rest and index again for the next phase."
     )]
     async fn index(
         &self,

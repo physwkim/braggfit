@@ -53,6 +53,16 @@ impl System {
         }
     }
 
+    /// The least share of the places that is taken to be seen where the lines are densest. The
+    /// higher systems have more absences and more places that fall together.
+    pub(crate) fn seen(self) -> f64 {
+        match self {
+            Self::Triclinic | Self::Monoclinic => 0.4,
+            Self::Orthorhombic => 0.33,
+            _ => 0.2,
+        }
+    }
+
     /// By how much a lattice may be centred.
     pub(crate) fn centred(self) -> f64 {
         match self {

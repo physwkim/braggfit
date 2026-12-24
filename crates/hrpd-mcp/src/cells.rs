@@ -62,12 +62,12 @@ pub struct Index {
     pub methods: Option<Vec<MethodName>>,
     /// How many of the first peaks the cell has to explain, 20 if left out.
     pub lines: Option<usize>,
-    /// How many of them may belong to something else, 2 if left out and 5 at most.
+    /// How many of them may belong to something else, 5 if left out. All but five may.
     pub impurities: Option<usize>,
     /// The largest zero shift, in the unit of the axis; 0 for none, and found from the widths if
     /// left out.
     pub zero: Option<f64>,
-    /// The largest volume of a cell in Å³; found from the number of peaks if left out.
+    /// The largest volume of a cell in Å³; found from where the peaks are densest if left out.
     pub volume: Option<f64>,
     /// The least M(N) of a cell that is told, 5 if left out.
     pub merit: Option<f64>,
@@ -243,6 +243,44 @@ impl CompareCells {
     }
 }
 
+/// A cell of a job, or one that is given.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Whose {
+    /// Of index or compare_cells; the last such job if left out.
+    pub job: Option<u64>,
+    /// Number of a cell of that job, from 1. If left out, the best one of compare_cells or the
+    /// first of index.
+    pub cell: Option<usize>,
+    /// A cell in place of one of a job.
+    pub given: Option<Given>,
+}
+
+impl Whose {
+    pub fn cell(self, project: &Project) -> Result<Trial, String> {
+        match self.given {
+            Some(given) => Ok(given.into()),
+            None => Ok(chosen(&source(project, self.job)?, self.cell)?.0),
+        }
+    }
+}
+
+/// A cell of a job, with the group that it is best compared with.
+fn chosen(status: &JobStatus, number: Option<usize>) -> Result<(Trial, Option<String>), String> {
+    let best = match &status.end {
+        Some(End::Compare { compared, .. }) => compared.best().map_or(1, |own| own.cell + 1),
+        _ => 1,
+    };
+    let number = number.unwrap_or(best);
+    let cells = status.cells();
+    let cell = number.checked_sub(1).and_then(|index| cells.get(index));
+    let cell = cell.ok_or_else(|| {
+        let (id, count) = (status.id, cells.len());
+        format!("job {id} has no cell {number}: it has {count}")
+    })?;
+    (cell.clone()).ok_or_else(|| format!("job {} could not compare cell {number}", status.id))
+}
+
 impl AddCell {
     pub fn of(self, project: &Project) -> Result<Adding, String> {
         if let Some(given) = self.given {
@@ -254,19 +292,7 @@ impl AddCell {
             });
         }
         let status = source(project, self.job)?;
-        let best = match &status.end {
-            Some(End::Compare { compared, .. }) => compared.best().map_or(1, |own| own.cell + 1),
-            _ => 1,
-        };
-        let number = self.cell.unwrap_or(best);
-        let cells = status.cells();
-        let cell = number.checked_sub(1).and_then(|index| cells.get(index));
-        let cell = cell.ok_or_else(|| {
-            let (id, count) = (status.id, cells.len());
-            format!("job {id} has no cell {number}: it has {count}")
-        })?;
-        let (cell, group) = (cell.clone())
-            .ok_or_else(|| format!("job {} could not compare cell {number}", status.id))?;
+        let (cell, group) = chosen(&status, self.cell)?;
         Ok(Adding {
             name: self.name,
             cell,
@@ -338,6 +364,7 @@ fn of_cell((index, cell): (usize, &Cell)) -> Value {
         "volume": cell.volume,
         "zero_shift": cell.zero,
         "zero_shift_esd": known(cell.zero_esd),
+        "rank": cell.rank,
         "m": cell.m,
         "f": cell.f,
         "mean_difference": cell.mean_difference,

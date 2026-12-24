@@ -7,19 +7,21 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use crate::form::{Lattice, System, volume};
-use crate::index::Task;
+use crate::index::{Task, hold};
 use crate::merit::{Cell, polish};
 
 /// Windows are this many tolerances wide where the constants come from single lines.
 const WIDE: f64 = 3.0;
-/// Lines that a trial cell is tested with first.
+/// Lines that a trial cell is tested with first, at least so many and so many more than may be
+/// left over.
 const TESTED: usize = 14;
+const MORE: usize = 10;
 const BINS: usize = 4096;
 
 /// Which lines the windows around a value of Q belong to.
 struct Windows {
     end: f64,
-    bins: Vec<u32>,
+    bins: Vec<u64>,
     lines: usize,
 }
 
@@ -37,7 +39,8 @@ const FIRST: u32 = 6;
 
 impl Windows {
     fn new(task: &Task<'_>, zero: f64) -> Self {
-        let lines = &task.lines[..task.lines.len().min(TESTED)];
+        let tested = TESTED.max(task.rules.spare + MORE).min(task.lines.len());
+        let lines = &task.lines[..tested];
         let window = |i: usize| {
             let line = &lines[i];
             let wide = WIDE * (line.slope * line.tolerance).abs();
@@ -80,7 +83,7 @@ impl Trial<'_> {
         let scale = BINS as f64 / windows.end;
         let own: [f64; N] = std::array::from_fn(|i| own[i] * scale);
         let met = |rows: &[[f64; 6]]| {
-            let mut met = 0u32;
+            let mut met = 0u64;
             for row in rows {
                 let mut place = 0.0;
                 for i in 0..N {
@@ -112,10 +115,7 @@ impl Trial<'_> {
             if task.system.size() > 2 && cell.rank >= task.enough {
                 self.sure.store(true, Ordering::Relaxed);
             }
-            let mut found = self.found.lock().unwrap();
-            if !found.iter().any(|known| known.is_near(&cell)) {
-                found.push(cell);
-            }
+            hold(&mut self.found.lock().unwrap(), cell);
         }
     }
 }
@@ -151,10 +151,14 @@ fn inverse(rows: &[[f64; 6]], n: usize) -> Option<[[f64; 4]; 4]> {
 
 /// All choices of `n` of the first `of` lines, the lowest first.
 fn choices(n: usize, of: usize) -> Vec<Vec<usize>> {
-    let mut all: Vec<Vec<usize>> = (1u32..1 << of)
-        .filter(|mask| mask.count_ones() as usize == n)
-        .map(|mask| (0..of).filter(|i| mask & 1 << i != 0).collect())
-        .collect();
+    let mut all: Vec<Vec<usize>> = vec![Vec::new()];
+    for _ in 0..n {
+        let longer = |choice: Vec<usize>| {
+            let next = choice.last().map_or(0, |last| last + 1);
+            (next..of).map(move |i| [choice.as_slice(), &[i]].concat())
+        };
+        all = all.into_iter().flat_map(longer).collect();
+    }
     all.sort_by_key(|choice| choice.iter().sum::<usize>());
     all
 }
@@ -267,7 +271,10 @@ fn solved(
 ) -> u64 {
     let system = trial.task.system;
     let least = known[0] / 100.0;
-    for inverse in inverses {
+    for (i, inverse) in inverses.iter().enumerate() {
+        if i % 1024 == 0 && trial.stopped() {
+            return i as u64;
+        }
         let mut own = [0.0; 6];
         for i in 0..4 {
             for j in 0..4 {

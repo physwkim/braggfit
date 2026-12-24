@@ -8,9 +8,9 @@ use hrpd_cli::input::Error;
 use hrpd_cli::{open, println};
 use hrpd_engine::State;
 use hrpd_mcp::cells::{FIRST, constants, method, rows, stage, system};
-use hrpd_project::compare::{Compared, Tried};
+use hrpd_project::compare::{Compared, Trial, Tried};
 use hrpd_project::index::{Cell, Found, Index, Method, Options, System};
-use hrpd_project::peaks::Search;
+use hrpd_project::peaks::{PeakEdit, Search};
 use hrpd_project::{
     AddCell, Command as Request, Compare, End, JobStatus, Method as Fit, Project, Reply,
 };
@@ -39,7 +39,7 @@ pub struct Args {
     /// the widths.
     #[arg(long)]
     zero: Option<f64>,
-    /// The largest volume of a cell in Å³. Without it, it is found from the number of peaks.
+    /// The largest volume of a cell in Å³. Without it, it is found from where the peaks are densest.
     #[arg(long)]
     volume: Option<f64>,
     /// The least M(N) of a cell in the list.
@@ -59,7 +59,11 @@ pub struct Args {
     /// the comparison, or else the first.
     #[arg(long)]
     cell: Option<usize>,
-    /// Fit the pattern by Le Bail with this cell and write the project with it. Fails when the
+    /// How many phases the peaks are of: after the first cell, one after another is looked for in
+    /// the peaks that those before it do not explain.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=5))]
+    phases: u8,
+    /// Fit the pattern by Le Bail with this cell, or with those of all phases, and write the project with it. Fails when the
     /// file exists.
     #[arg(long, value_name = "PROJECT")]
     lebail: Option<PathBuf>,
@@ -67,7 +71,7 @@ pub struct Args {
     /// for this cell.
     #[arg(long, requires = "lebail")]
     group: Option<String>,
-    /// Name of the phase that --lebail adds.
+    /// Name of the phase that --lebail adds; that of the second one ends in 2.
     #[arg(long, default_value = "phase", requires = "lebail")]
     name: String,
 }
@@ -168,9 +172,11 @@ fn table_of(compared: &Compared) {
 }
 
 /// Whether the fit converged.
-fn fitted(project: &Project, add: AddCell) -> Result<bool, Error> {
-    let name = add.name.clone();
-    project.execute(Request::AddCell(Box::new(add)))?;
+fn fitted(project: &Project, cells: Vec<AddCell>) -> Result<bool, Error> {
+    let names: Vec<String> = cells.iter().map(|own| own.name.clone()).collect();
+    for add in cells {
+        project.execute(Request::AddCell(Box::new(add)))?;
+    }
     let refine = Request::Refine {
         method: Fit::LeBail,
     };
@@ -182,7 +188,7 @@ fn fitted(project: &Project, add: AddCell) -> Result<bool, Error> {
         Some(End::Failed(reason)) => return Err(reason.into()),
         _ => unreachable!("the end of a refinement"),
     };
-    println!("== Le Bail fit of {name}");
+    println!("== Le Bail fit of {}", names.join(" and "));
     println!("Rwp {:.2} %", 100.0 * outcome.factors.rwp);
     let snapshot = project.snapshot();
     let own = snapshot
@@ -214,17 +220,13 @@ fn lines_of(cell: &Cell) {
     }
 }
 
-pub fn run(args: &Args) -> Result<ExitCode, Error> {
-    let project = open(&args.input)?.1;
-    let pattern = hrpd_mcp::view::pattern_name(&project.snapshot(), args.pattern.as_deref())?;
-    if project.snapshot().peaks(&pattern).is_empty() {
-        project.execute(Request::FindPeaks {
-            pattern: pattern.clone(),
-            search: Search::default(),
-        })?;
-        let count = project.snapshot().peaks(&pattern).len();
-        println!("{pattern}: {count} peaks found");
-    }
+/// The cell to go on with and its group, if any cell was found.
+fn round(
+    project: &Project,
+    pattern: &str,
+    args: &Args,
+    wanted: Option<usize>,
+) -> Result<Option<(Trial, Option<String>)>, Error> {
     let all = Options::default();
     let options = Options {
         systems: match args.systems.is_empty() {
@@ -242,24 +244,25 @@ pub fn run(args: &Args) -> Result<ExitCode, Error> {
         merit: args.merit,
     };
     let index = Index {
-        pattern: Some(pattern.clone()),
+        pattern: Some(pattern.to_owned()),
         options,
         threads: args.threads,
         minutes: Some(args.minutes),
     };
-    let found = searched(&project, index)?;
+    let found = searched(project, index)?;
     println!(
         "{} cells for the first {} peaks",
         found.cells.len(),
         found.lines
     );
     if !found.cells.is_empty() {
-        println!("  n      M      F  lines  volume Å³  system        a, b, c Å, α, β, γ °");
+        println!("  n   rank      M      F  lines  volume Å³  system        a, b, c Å, α, β, γ °");
     }
     for (index, cell) in found.cells.iter().enumerate() {
         println!(
-            "{:>3} {:>6.1} {:>6.1}  {:>5} {:>10.2}  {:<12} {} {}  zero {:.4}  ({})",
+            "{:>3} {:>6.1} {:>6.1} {:>6.1}  {:>5} {:>10.2}  {:<12} {} {}  zero {:.4}  ({})",
             index + 1,
+            cell.rank,
             cell.m,
             cell.f,
             format!("{}/{}", cell.explained, found.lines),
@@ -279,18 +282,18 @@ pub fn run(args: &Args) -> Result<ExitCode, Error> {
         println!("NOTE: {doubt}");
     }
     if found.cells.is_empty() {
-        return Ok(ExitCode::from(2));
+        return Ok(None);
     }
     let comparison = match args.compare {
         0 => None,
         count => {
             let cells = found.cells.iter().take(count);
             let compare = Compare {
-                pattern: Some(pattern.clone()),
+                pattern: Some(pattern.to_owned()),
                 cells: cells.map(Into::into).collect(),
                 threads: args.threads,
             };
-            Some(compared(&project, compare)?)
+            Some(compared(project, compare)?)
         }
     };
     let mut best = 1;
@@ -300,25 +303,59 @@ pub fn run(args: &Args) -> Result<ExitCode, Error> {
         table_of(compared);
         best = compared.best().map_or(1, |own| own.cell + 1);
     }
-    let number = args.cell.unwrap_or(best);
+    let number = wanted.unwrap_or(best);
     let index = number.checked_sub(1).filter(|n| *n < found.cells.len());
     let index = index.ok_or_else(|| format!("there is no cell {number}"))?;
     println!("== lines of cell {number}");
     lines_of(&found.cells[index]);
+    let known = comparison.and_then(|own| own.cells().into_iter().nth(index).flatten());
+    Ok(Some(
+        known.unwrap_or_else(|| ((&found.cells[index]).into(), None)),
+    ))
+}
+
+pub fn run(args: &Args) -> Result<ExitCode, Error> {
+    let project = open(&args.input)?.1;
+    let pattern = hrpd_mcp::view::pattern_name(&project.snapshot(), args.pattern.as_deref())?;
+    if project.snapshot().peaks(&pattern).is_empty() {
+        project.execute(Request::FindPeaks {
+            pattern: pattern.clone(),
+            search: Search::default(),
+        })?;
+        let count = project.snapshot().peaks(&pattern).len();
+        println!("{pattern}: {count} peaks found");
+    }
+    let mut cells = Vec::new();
+    for phase in 1..=args.phases {
+        let first = phase == 1;
+        if !first {
+            println!("== phase {phase}, from the peaks that are left");
+        }
+        let wanted = args.cell.filter(|_| first);
+        let Some((cell, group)) = round(&project, &pattern, args, wanted)? else {
+            return Ok(ExitCode::from(2));
+        };
+        if phase < args.phases {
+            project.execute(Request::EditPeaks {
+                pattern: pattern.clone(),
+                edit: PeakEdit::Rest { cell },
+            })?;
+        }
+        let name = match first {
+            true => args.name.clone(),
+            false => format!("{}{phase}", args.name),
+        };
+        cells.push(AddCell {
+            name,
+            cell,
+            group: args.group.clone().filter(|_| first).or(group),
+            pattern: Some(pattern.clone()),
+        });
+    }
     let Some(path) = args.lebail.clone() else {
         return Ok(ExitCode::SUCCESS);
     };
-    let known = comparison.and_then(|own| own.cells().into_iter().nth(index).flatten());
-    let (cell, group) = known.unwrap_or_else(|| ((&found.cells[index]).into(), None));
-    let converged = fitted(
-        &project,
-        AddCell {
-            name: args.name.clone(),
-            cell,
-            group: args.group.clone().or(group),
-            pattern: Some(pattern),
-        },
-    )?;
+    let converged = fitted(&project, cells)?;
     project.execute(Request::Save { path })?;
     Ok(match converged {
         true => ExitCode::SUCCESS,

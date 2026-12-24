@@ -175,6 +175,8 @@ const KEYS: [Key; 7] = [
 ];
 
 /// The curves keep at least this much where the window allows it.
+/// The endings that `hrpd_pcr::phase` reads.
+const STRUCTURES: &[&str] = &["cif", "CIF", "ins", "INS", "res", "RES"];
 const PLOT_HEIGHT: f32 = 330.0;
 const DRAWER_HEIGHT: f32 = 130.0;
 /// What the lower part needs; below it, it scrolls.
@@ -2059,7 +2061,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ..ask("Choose the data", None)
         },
         Purpose::NewStructures => Question {
-            kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
+            kinds: vec![("structure", STRUCTURES), ("any file", &["*"])],
             many: true,
             ..ask("Choose the structures", None)
         },
@@ -2092,7 +2094,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ..ask("Import a FullProf PCR file", None)
         },
         Purpose::Phase { .. } => Question {
-            kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
+            kinds: vec![("structure", STRUCTURES), ("any file", &["*"])],
             ..ask("Add a phase", None)
         },
         Purpose::PcrData | Purpose::Data { .. } => ask("Choose the data", None),
