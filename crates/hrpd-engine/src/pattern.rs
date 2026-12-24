@@ -6169,7 +6169,9 @@ mod tests {
     fn strengths_and_spacings_of_satellites_have_their_derivatives() {
         // A wave on the zone boundary stays there.
         let magnetic = directional(&[[0.13, 0.21, 0.0], [0.0, 0.5, 0.0]], true);
-        let nuclear = 3 + 9 + 3 + 2 + 6 + 1 + 2 + 12 + 6;
+        let displacements = 12 + 2;
+        let crenel = 2 + 6 + 1;
+        let nuclear = 3 + 9 + 3 + 2 + 6 + 1 + 2 + 12 + 6 + displacements + crenel;
         let cases = [
             (magnetic, 3 + 9 + 3 + 2 + 6 + 3 + 18),
             (modulated(Radiation::Neutron), nuclear + 3 + 6),
