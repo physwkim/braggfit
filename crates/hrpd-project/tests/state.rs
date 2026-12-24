@@ -319,7 +319,7 @@ fn a_phase_takes_a_magnetic_structure_and_gives_it_up() {
     alone.nuclear = false;
     for (command, why) in [
         (set(None), "widths of magnetic lines"),
-        (set(Some(alone)), "x has X-rays"),
+        (set(Some(alone)), "for neutrons, and x has others"),
         (
             Command::SetMagnetic {
                 phase: "q".into(),
@@ -332,7 +332,7 @@ fn a_phase_takes_a_magnetic_structure_and_gives_it_up() {
                 pattern: "n".into(),
                 radiation: Radiation::XRay { polarization: 0.5 },
             },
-            "not for X-rays",
+            "for neutrons alone",
         ),
     ] {
         let refused = project.execute(command).unwrap_err().to_string();
@@ -363,14 +363,14 @@ fn x_rays_take_waves_without_moments_for_an_extracted_phase() {
         lebail,
     };
     let refused = project.execute(bare(true)).unwrap_err().to_string();
-    assert!(refused.contains("not for X-rays"), "{refused}");
+    assert!(refused.contains("for neutrons alone"), "{refused}");
     project.execute(lebail(true)).unwrap();
     project.execute(bare(false)).unwrap();
     let snapshot = project.snapshot();
     let phase = &snapshot.experiment.patterns[0].setup.phases[0];
     assert!(!phase.magnetic.as_ref().unwrap().nuclear);
     let refused = project.execute(lebail(false)).unwrap_err().to_string();
-    assert!(refused.contains("not for X-rays"), "{refused}");
+    assert!(refused.contains("for neutrons alone"), "{refused}");
     project
         .execute(Command::SetMagnetic {
             phase: "g".into(),
