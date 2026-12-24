@@ -133,6 +133,18 @@ pub fn multipoles(
     Ok(found)
 }
 
+/// The same everywhere in the atom, where only the moments count.
+pub(crate) fn constant_factor() -> FormFactor {
+    FormFactor::Integrals(vec![(
+        1.0,
+        RadialIntegral {
+            order: 0,
+            gaussians: [[0.0; 2]; 3],
+            constant: 1.0,
+        },
+    )])
+}
+
 pub fn applied(operation: &Operation, x: [f64; 3]) -> [f64; 3] {
     std::array::from_fn(|i| {
         let turned = (0..3).map(|j| f64::from(operation.rotation[i][j]) * x[j]);
@@ -237,14 +249,7 @@ pub fn mode_model(
             position: site(phase, &own.site)?.xyz,
             occupancy: 1.0,
             displacement: Displacement::Isotropic(0.0),
-            form_factor: FormFactor::Integrals(vec![(
-                1.0,
-                RadialIntegral {
-                    order: 0,
-                    gaussians: [[0.0; 2]; 3],
-                    constant: 1.0,
-                },
-            )]),
+            form_factor: constant_factor(),
             modes: modes.collect(),
             images: images.collect::<Result<_, _>>().map_err(words)?,
         })

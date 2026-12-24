@@ -271,7 +271,7 @@ fn determinant(m: &[[f64; 3]; 3]) -> f64 {
 
 /// Where the reflections of a phase are from a point of its reciprocal lattice, and the
 /// [`Component::satellite`] of each.
-fn places(phase: &Phase) -> Vec<(i32, [f64; 3])> {
+pub(super) fn places(phase: &Phase) -> Vec<(i32, [f64; 3])> {
     let times = |wave: [f64; 3], n: i32| wave.map(|c| c * f64::from(n));
     let mut places = vec![(0, [0.0; 3])];
     if let Some(own) = &phase.magnetic {

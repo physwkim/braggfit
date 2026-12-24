@@ -29,6 +29,7 @@
 mod basis;
 mod cell;
 mod factor;
+mod filled;
 mod form_factor;
 mod legendre;
 mod mode;
@@ -46,6 +47,7 @@ mod table;
 
 pub use basis::Amplitudes;
 pub use factor::{Aspherical, LENGTH_PER_MAGNETON, Polarized};
+pub use filled::{Filled, FilledWaves};
 pub use form_factor::{FormFactor, RadialIntegral};
 pub use mode::{Mode, ModeModel, ModeParameter, ModeStructure, Site, SitePart};
 pub use modulated::{

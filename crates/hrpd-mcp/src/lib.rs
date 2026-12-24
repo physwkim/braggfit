@@ -11,11 +11,13 @@ use serde_json::Value;
 
 mod bodies;
 pub mod cells;
+pub mod charge_flipping;
 mod cif;
 pub mod correlation;
 mod create;
 mod curves;
 pub mod density;
+pub mod drawing;
 mod folders;
 mod http;
 pub mod landscape;

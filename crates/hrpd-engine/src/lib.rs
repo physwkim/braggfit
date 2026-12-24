@@ -87,13 +87,13 @@ pub use hrpd_io::IntensityFormat;
 pub use hrpd_magnetic::{Spherical, SphericalAxes};
 pub use instrument::ResolutionFile;
 pub use known::{
-    Found, Volume, geometry, landscape, placed, polyhedra, resolve, restrained, restraints,
+    Found, Volume, esds, geometry, landscape, placed, polyhedra, resolve, restrained, restraints,
     valences, volumes,
 };
 pub use lattice::Lattice;
 pub use layers::{CellAxis, Turbostratic};
 pub use likelihood::{Counts, Maximum};
-pub use list::{Component, Flipping, Integrated, IntensityList, ListFile, ListKind};
+pub use list::{Component, Flipping, Integrated, IntensityList, ListFile, ListKind, Mean, Merged};
 pub use magnetic::{
     BasisVector, FourierMoment, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor,
     MagneticSite, Moments, RadialTerm,
@@ -108,8 +108,8 @@ pub use modulated::{
 pub use neutron::ScatteringLength;
 pub use nuclides::{TabulatedLength, tabulated_length};
 pub use offset::Offset;
+pub use pattern::{Amplitude, Density, MapKind, Mark, Peak, Plane, Section, Synthesis};
 pub use pattern::{Amplitudes, Extracted, amplitudes, esd_of_sum};
-pub use pattern::{Density, MapKind, Mark, Peak, Plane, Section, Synthesis};
 pub use plate::{Pitschke, Plate, Roughness};
 pub use refine::{
     Calculation, calculate, calculate_all, calculate_extracted, explain, initial_parameters,

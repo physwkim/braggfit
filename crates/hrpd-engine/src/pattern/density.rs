@@ -127,9 +127,33 @@ pub struct Density {
     pub d: [f64; 2],
     /// One of each set of equivalent ones, the highest or deepest first.
     pub peaks: Vec<Peak>,
+    /// The sums of the positive and of the negative scattering amplitudes of the cell without
+    /// absorption, atoms at the same place taken together; none in a Patterson map.
+    pub scattering: [f64; 2],
     terms: Terms,
     /// All of the cell; none in a Patterson map.
     atoms: Vec<Target>,
+}
+
+/// A term of the sum: F(hkl) for ρ(x) = Σ F exp(−2πi h·x) / V.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Amplitude {
+    pub hkl: [i32; 3],
+    pub factor: [f64; 2],
+    /// Of |F|, as that of F² gives it; `None` without σ of the data.
+    pub esd: Option<f64>,
+}
+
+impl Density {
+    /// Of the whole cell, whatever its symmetry, one of each h and −h and without F(000).
+    pub fn amplitudes(&self) -> impl Iterator<Item = Amplitude> + '_ {
+        let all = self.terms.list.iter().zip(&self.terms.esds);
+        all.map(|(&(hkl, factor), &esd)| Amplitude {
+            hkl,
+            factor: [factor.re, factor.im],
+            esd,
+        })
+    }
 }
 
 /// A maximum above the mean, or a minimum below it.
@@ -198,10 +222,14 @@ impl Motion {
     }
 }
 
+/// With the esd of |F|.
+type Term = ([i32; 3], Complex64, Option<f64>);
+
 /// F(hkl) of one of h and −h, for ρ(x) = Σ F exp(−2πi h·x) / V.
 #[derive(Clone, Debug, PartialEq)]
 struct Terms {
     list: Vec<([i32; 3], Complex64)>,
+    esds: Vec<Option<f64>>,
     mean: f64,
     volume: f64,
 }
@@ -209,9 +237,9 @@ struct Terms {
 impl Terms {
     /// By F(hR) = F(h) exp(−2πi h·t) of every operation x → Rx + t, and Friedel's law. Two
     /// reflections of the list that the group makes equal count by their mean.
-    fn new(list: &[([i32; 3], Complex64)], motions: &[Motion], mean: f64, volume: f64) -> Self {
-        let mut all: BTreeMap<[i32; 3], (Complex64, f64)> = BTreeMap::new();
-        for &(hkl, factor) in list {
+    fn new(list: &[Term], motions: &[Motion], mean: f64, volume: f64) -> Self {
+        let mut all: BTreeMap<[i32; 3], (Complex64, f64, Option<f64>)> = BTreeMap::new();
+        for &(hkl, factor, esd) in list {
             let mut own = BTreeMap::new();
             for Motion { rotation, shift } in motions {
                 let turned: [i32; 3] =
@@ -224,16 +252,20 @@ impl Terms {
                 };
             }
             for (hkl, value) in own {
-                let entry = all.entry(hkl).or_default();
+                let entry = all
+                    .entry(hkl)
+                    .or_insert((Complex64::default(), 0.0, Some(0.0)));
                 entry.0 += value;
                 entry.1 += 1.0;
+                entry.2 = entry.2.zip(esd).map(|(sum, esd)| sum + esd);
             }
         }
-        let list = all
-            .into_iter()
-            .map(|(hkl, (sum, count))| (hkl, sum / count));
+        let esds = (all.values()).map(|(_, count, esd)| esd.map(|sum| sum / count));
         Self {
-            list: list.collect(),
+            esds: esds.collect(),
+            list: (all.into_iter())
+                .map(|(hkl, (sum, count, _))| (hkl, sum / count))
+                .collect(),
             mean,
             volume,
         }
@@ -539,30 +571,34 @@ impl Model<'_> {
             false => r.factor,
         };
         let own: Vec<_> = own.filter_map(|r| Some((r, factor(r)?))).collect();
-        let taken: HashMap<[i32; 3], f64> = (extracted.iter())
+        let taken: HashMap<[i32; 3], (f64, Option<f64>)> = (extracted.iter())
             .filter(|r| r.phase == name && r.factor > 0.0)
-            .map(|r| (rounded(r.hkl), r.area / r.factor))
+            .map(|r| {
+                let esd = r.esd.map(|esd| esd / r.factor);
+                (rounded(r.hkl), (r.area / r.factor, esd))
+            })
             .collect();
         let sums = own.iter().fold([0.0; 2], |[model, data], (r, _)| {
             let known = taken.get(&rounded(r.hkl)).zip(r.squared);
             let known = known.filter(|_| r.measured >= 0.5);
             let m = r.multiplicity as f64;
-            known.map_or([model, data], |(own, squared)| {
+            known.map_or([model, data], |((own, _), squared)| {
                 [model + m * squared, data + m * own]
             })
         });
         let observed = |r: &Reflection| match taken.is_empty() {
-            true => r.squared_observed(),
-            false => taken
-                .get(&rounded(r.hkl))
-                .map(|own| own * sums[0] / sums[1]),
+            true => r.squared_observed().map(|own| (own, r.squared_esd())),
+            false => taken.get(&rounded(r.hkl)).map(|(own, esd)| {
+                let scale = sums[0] / sums[1];
+                (own * scale, esd.map(|esd| esd * scale))
+            }),
         };
         let [fo, fc] = wanted.kind.weights();
         let (mut terms, mut unmeasured) = (Vec::new(), Vec::new());
         let mut range = [f64::INFINITY, 0.0f64];
         for (r, [a, b]) in own {
             let observed = observed(r).filter(|_| r.measured >= 0.5);
-            let (Some(observed), Some(squared)) = (observed, r.squared) else {
+            let (Some((observed, esd)), Some(squared)) = (observed, r.squared) else {
                 if r.squared != Some(0.0) {
                     unmeasured.push(r.d);
                 }
@@ -575,6 +611,7 @@ impl Model<'_> {
                     true => ((a * a + b * b) * (fo * ratio + fc)).into(),
                     false => Complex64::new(a, b) * (fo * ratio.sqrt() + fc),
                 },
+                esd.map(|esd| esd_of_root(observed.max(0.0), esd)),
             ));
             range = [range[0].min(r.d), range[1].max(r.d)];
         }
@@ -585,7 +622,9 @@ impl Model<'_> {
             let within = seen.is_some_and(|(a, b)| (*a..=*b).contains(&r.position));
             let d = metric.spacing(r.hkl);
             if within && d >= d_min {
-                terms.push((rounded(r.hkl), (r.area.max(0.0) / r.factor).into()));
+                let squared = r.area.max(0.0) / r.factor;
+                let esd = r.esd.map(|esd| esd_of_root(squared, esd / r.factor));
+                terms.push((rounded(r.hkl), squared.into(), esd));
                 range = [range[0].min(d), range[1].max(d)];
             }
         }
@@ -599,16 +638,22 @@ impl Model<'_> {
             .expand_sites(&xyz, super::COORDINATE_TOLERANCE)
             .map_err(crate::upstream)?;
         let volume = determinant(&metric.direct).sqrt();
-        let mean = match patterson {
-            true => 0.0,
-            false => {
-                let occupancy = self.site_values(p, params, "occ")?;
-                let forward = phase.amplitudes(&[0.0], &phase.anomalous[phase.set[0]])?;
-                let whole = images.source_site.iter();
-                let whole: f64 = whole.map(|&i| occupancy[i] * forward.real[i]).sum();
-                (fo + fc) * whole / volume
+        let mut places: Vec<([f64; 3], f64)> = Vec::new();
+        if !patterson {
+            let occupancy = self.site_values(p, params, "occ")?;
+            let forward = phase.amplitudes(&[0.0], &phase.anomalous[phase.set[0]])?;
+            for (&i, xyz) in images.source_site.iter().zip(&images.fractional_xyz) {
+                let own = occupancy[i] * forward.real[i];
+                match places.iter_mut().find(|(at, _)| is_one_place(*at, *xyz)) {
+                    Some((_, sum)) => *sum += own,
+                    None => places.push((*xyz, own)),
+                }
             }
-        };
+        }
+        let scattering = places.iter().fold([0.0, 0.0], |[up, down], (_, own)| {
+            [up + own.max(0.0), down + own.min(0.0)]
+        });
+        let mean = (fo + fc) * (scattering[0] + scattering[1]) / volume;
         let motions = match patterson {
             true => Motion::of_vectors(group),
             false => Motion::of_group(group),
@@ -675,10 +720,23 @@ impl Model<'_> {
             d: range,
             peaks,
             values,
+            scattering,
             terms,
             atoms,
         })
     }
+}
+
+/// From |F|² = `squared` to one esd more, so that it stays finite where |F|² is 0.
+fn esd_of_root(squared: f64, esd: f64) -> f64 {
+    (squared + esd).sqrt() - squared.sqrt()
+}
+
+fn is_one_place(a: [f64; 3], b: [f64; 3]) -> bool {
+    (0..3).all(|i| {
+        let way = a[i] - b[i];
+        (way - way.round()).abs() < super::COORDINATE_TOLERANCE
+    })
 }
 
 fn rounded(hkl: [f64; 3]) -> [i32; 3] {

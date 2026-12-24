@@ -78,7 +78,7 @@ pub(crate) fn data_name(name: &str) -> String {
 }
 
 /// `Mn` of `mn3+`.
-fn element(text: &str) -> String {
+pub(crate) fn element(text: &str) -> String {
     let letters = text.chars().take_while(char::is_ascii_alphabetic);
     let mut own = letters.collect::<String>().to_ascii_lowercase();
     if let Some(first) = own.get_mut(..1) {
@@ -88,7 +88,7 @@ fn element(text: &str) -> String {
 }
 
 /// By Hill, J. Am. Chem. Soc. 22 (1900) 478: carbon and hydrogen first, else by the alphabet.
-fn formula(phase: &Phase, units: f64) -> Result<Option<String>, String> {
+pub(crate) fn formula(phase: &Phase, units: f64) -> Result<Option<String>, String> {
     let mut all: BTreeMap<String, f64> = BTreeMap::new();
     for (site, made) in phase.sites().iter().zip(orbits(phase)?) {
         *all.entry(element(&site.element)).or_default() += site.occupancy * made as f64 / units;

@@ -133,17 +133,17 @@ fn check(
 }
 
 /// One atom of the structure, or the orbit that basis vectors are for.
-struct Entry<'a> {
-    name: &'a str,
+pub(crate) struct Entry<'a> {
+    pub name: &'a str,
     site: &'a str,
     form_factor: &'a MagneticFormFactor,
     /// The last part of the names that its parameters have.
-    numbers: Vec<String>,
+    pub numbers: Vec<String>,
     /// Of every three of the numbers, one is a size and two are angles.
     spherical: bool,
 }
 
-fn entries(phase: &Phase) -> Vec<Entry<'_>> {
+pub(crate) fn entries(phase: &Phase) -> Vec<Entry<'_>> {
     let magnetic = match (&phase.magnetic, &phase.modulated) {
         (Some(magnetic), _) => magnetic,
         (None, Some(modulated)) => return with_moments(modulated).map(of_waves).collect(),
@@ -253,7 +253,7 @@ pub(crate) fn placed(
     phases.next().ok_or_else(|| "no phase".into())
 }
 
-fn moved(phase: &Phase, name: &str, by: f64) -> Result<Phase, String> {
+pub(crate) fn moved(phase: &Phase, name: &str, by: f64) -> Result<Phase, String> {
     placed(phase, |params| {
         let param = params.get_mut(name);
         param.ok_or_else(|| format!("no parameter {name}"))?.value += by;

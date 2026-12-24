@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use egui::{TextEdit, Ui};
 use hrpd_engine::{Anomalous, Body, Coordination, Member, Phase, Radiation, Soft};
+use hrpd_mcp::drawing::Look;
 use hrpd_mcp::view::{self, Form};
 use hrpd_mcp::{landscape, polyhedra, restraints, valence};
 use hrpd_project::Command;
@@ -29,6 +30,7 @@ pub struct Atoms {
     sigmas: [String; 2],
     centre: String,
     corners: String,
+    drawn_map: String,
     /// Bond valence parameters.
     pub table: Option<PathBuf>,
     phase: String,
@@ -48,6 +50,7 @@ impl Default for Atoms {
             sigmas: [restraints::DISTANCES, restraints::ANGLES].map(cells::number),
             centre: String::new(),
             corners: String::new(),
+            drawn_map: String::new(),
             table: None,
             phase: String::new(),
             charges: String::new(),
@@ -190,23 +193,53 @@ impl Atoms {
         }
         let words = "atoms by label or element, up to the distance above";
         ui.label(colored(words, desk.colors.muted));
-        if ui.button("Calculate polyhedra").clicked() {
-            match cells::parse_value(&self.reach) {
-                Ok(reach) => {
-                    let action = Action::Polyhedra {
-                        phase: filled(&self.phase),
-                        asked: Coordination {
-                            centre: filled(&self.centre),
-                            corners: polyhedra::names(&self.corners),
-                            reach,
-                        },
-                    };
-                    let now = desk.view.snapshot.revision;
-                    desk.session.send(action, now, Subject::Window);
+        let coordination = |own: &Self| {
+            cells::parse_value(&own.reach).map(|reach| Coordination {
+                centre: filled(&own.centre),
+                corners: polyhedra::names(&own.corners),
+                reach,
+            })
+        };
+        ui.horizontal(|ui| {
+            caption(ui, desk.colors, "map");
+            let field = TextEdit::singleline(&mut self.drawn_map).hint_text("none");
+            let response = ui.add(field.desired_width(120.0));
+            name(ui.ctx(), response.id, "map of the drawing");
+            response.on_hover_text(
+                "for VESTA: name of a .grd file, exported before into the folder of the drawing",
+            );
+        });
+        ui.horizontal(|ui| {
+            if ui.button("Calculate polyhedra").clicked() {
+                match coordination(self) {
+                    Ok(asked) => {
+                        let phase = filled(&self.phase);
+                        let action = Action::Polyhedra { phase, asked };
+                        let now = desk.view.snapshot.revision;
+                        desk.session.send(action, now, Subject::Window);
+                    }
+                    Err(reason) => requests.push(Request::Refuse(reason)),
                 }
-                Err(reason) => requests.push(Request::Refuse(reason)),
             }
-        }
+            let button = ui.button("Export a drawing…");
+            let about = "for VESTA, FullProf Studio or as magnetic CIF: atoms, moments, these bonds, \
+                         and polyhedra around the centre if it is named";
+            if button.on_hover_text(about).clicked() {
+                match coordination(self) {
+                    Ok(bonds) => {
+                        let look = Look {
+                            bonds: Some(bonds),
+                            map: filled(&self.drawn_map),
+                            ..Look::default()
+                        };
+                        let phase = filled(&self.phase);
+                        let export = Export::Drawing { phase, look };
+                        requests.push(Request::Files(Purpose::Export(export)));
+                    }
+                    Err(reason) => requests.push(Request::Refuse(reason)),
+                }
+            }
+        });
         if let Some(shown) = &desk.session.place().polyhedra {
             solids(ui, desk, shown);
         }

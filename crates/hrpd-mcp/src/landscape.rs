@@ -221,20 +221,21 @@ impl Mapped {
         text
     }
 
-    /// The minima if the name ends in .txt, the map if in .ccp4, .map or .mrc.
+    /// The minima if the name ends in .txt, the map if in .ccp4, .map, .mrc or .grd.
     pub fn file(&self, path: &Path) -> Result<Vec<u8>, String> {
         let end = path.extension().and_then(|end| end.to_str());
-        match end.unwrap_or("").to_ascii_lowercase().as_str() {
-            "txt" => Ok(self.text().into_bytes()),
-            "ccp4" | "map" | "mrc" => {
-                let own = &self.found;
-                Ok(hrpd_io::mrc(own.cell, own.size, &own.values, &self.title()))
-            }
-            _ => Err(format!(
-                "{}: a map is written as .ccp4, .map or .mrc, its minima as .txt",
-                path.display()
-            )),
+        let end = end.unwrap_or("").to_ascii_lowercase();
+        if end == "txt" {
+            return Ok(self.text().into_bytes());
         }
+        let own = &self.found;
+        hrpd_io::volume(&end, own.cell, own.size, &own.values, &self.title()).ok_or_else(|| {
+            format!(
+                "{}: a map is written as .ccp4, .map or .mrc, or as .grd for VESTA, its minima as \
+                 .txt",
+                path.display()
+            )
+        })
     }
 
     pub fn shown(&self) -> Value {

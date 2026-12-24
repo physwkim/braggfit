@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 use crate::cells::{self, AddCell, CompareCells, Index};
 use crate::correlation::{self, Correlations};
 use crate::density::{self, AskedSection};
+use crate::drawing::{self, Arrows, Look};
 use crate::landscape;
 use crate::magnetic;
 use crate::modulated;
@@ -1094,7 +1095,7 @@ struct Export {
     path: PathBuf,
     /// Of this snapshot instead of the current one; not for a project, which has its history.
     revision: Option<u64>,
-    /// For cif and density, not needed when there is only one, and for reflections, all if left out.
+    /// For cif, density and drawing, not needed when there is only one, and for reflections, all if left out.
     phase: Option<String>,
     /// For cif, xye, curves, simulated, peaks, reflections and density; not needed when there is only one.
     pattern: Option<String>,
@@ -1108,8 +1109,54 @@ struct Export {
     job: Option<u64>,
     /// For valence_map, which needs it: as for the tool of that name.
     valence_map: Option<landscape::Asked>,
+    /// For drawing: what is in it.
+    drawing: Option<AskedDrawing>,
     /// For simulated; with the seed 1 and the points of the data if left out.
     simulation: Option<AskedSimulation>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedDrawing {
+    /// Along a, b and c; those after which the waves repeat, at most 12, if left out.
+    cells: Option<[usize; 3]>,
+    /// The moments, if there are any, if left out.
+    arrows: Option<Arrows>,
+    /// Å for 1 μB, or for a displacement of 1 Å; the longest arrow is 2 Å if left out.
+    length: Option<f64>,
+    /// Bonds to draw; none if left out.
+    bonds: Option<AskedBonds>,
+    /// For .vesta: the name of a map in the folder of the drawing, which VESTA then opens with it.
+    /// Write it first as density or valence_map in .grd. The drawing is then of one cell.
+    map: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedBonds {
+    /// The longest in Å, at most 5.
+    reach: f64,
+    /// Label or element to draw polyhedra around; bonds only if left out.
+    centre: Option<String>,
+    /// Labels or elements that the bonds go to; every neighbour if left out.
+    #[serde(default)]
+    corners: Vec<String>,
+}
+
+impl AskedDrawing {
+    fn read(self) -> Look {
+        Look {
+            cells: self.cells,
+            arrows: self.arrows,
+            length: self.length,
+            bonds: self.bonds.map(|own| Coordination {
+                centre: own.centre,
+                corners: own.corners,
+                reach: own.reach,
+            }),
+            map: self.map,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
@@ -1171,15 +1218,23 @@ enum Kind {
     /// The whole correlation matrix of the refined parameters.
     Correlations,
     /// The reflections with d, position, F² observed and calculated, width, apparent size and
-    /// strain; the path ends in .cif for a CIF, else it is a table.
+    /// strain; the path ends in .cif for a CIF, in .inflip for an input of Superflip (charge
+    /// flipping, which needs no phases: right for a Le Bail fit), in .edma for one of EDMA, which
+    /// finds the atoms in the result of Superflip; else it is a table. Those of a list of
+    /// intensities are merged, as a table or, in .int, as a list to load again.
     Reflections,
     /// The Fourier map that `map` describes, over one cell; the path ends in .ccp4, .map or .mrc,
-    /// or in .txt for its peaks. With `section` it is a plane of the map: .png or .svg for its
+    /// in .grd for VESTA, or in .txt for its peaks. For a density of maximum entropy, .mem has the structure factors of
+    /// an observed or a difference map for Dysnomia, on a grid of `step` (0.1 Å if left out), and
+    /// .prf of the same name its settings. With `section` it is a plane of the map: .png or .svg for its
     /// contour lines, .txt for its values.
     Density,
-    /// The map that `valence_map` describes, over one cell; the path ends in .ccp4, .map or .mrc, or
-    /// in .txt for its minima and ways.
+    /// The map that `valence_map` describes, over one cell; the path ends in .ccp4, .map or .mrc, in
+    /// .grd for VESTA, or in .txt for its minima and ways.
     ValenceMap,
+    /// A phase with its moments for a program that draws it: the path ends in .vesta, in .fst for
+    /// FullProf Studio, or in .mcif for a magnetic CIF of the cells drawn. `drawing` says what is in it.
+    Drawing,
     /// The results of a sequence that has ended, in a table (CSV) with a line for each file, and
     /// with the summary in NAME-sequence.h5 beside it.
     Series,
@@ -1613,6 +1668,9 @@ impl Server {
         if asked.simulation.is_some() && asked.kind != Kind::Simulated {
             return Err("`simulation` is for the kind simulated".into());
         }
+        if asked.drawing.is_some() && asked.kind != Kind::Drawing {
+            return Err("`drawing` is for the kind drawing".into());
+        }
         if asked.job.is_some() != (asked.kind == Kind::Series) {
             return Err("the kind series needs `job`, and no other kind takes it".into());
         }
@@ -1661,6 +1719,19 @@ impl Server {
             let about = [vec![found.title()], found.summary()].concat().join("; ");
             return answer(&json!({ "path": path, "shows": about, "revision": found.revision }));
         }
+        if asked.kind == Kind::Drawing {
+            if asked.pattern.is_some() {
+                return Err("a drawing is of a phase, not of a pattern".into());
+            }
+            let look = asked.drawing.clone().unwrap_or_default().read();
+            let phase = asked.phase.as_deref();
+            let target = self.folders.output().join(&asked.path);
+            let made = drawing::drawing(&project, asked.revision, phase, &look, &target)?;
+            let path = self.folders.write_text(&asked.path, &made.text)?;
+            return answer(
+                &json!({ "path": path, "shows": made.about, "revision": made.revision }),
+            );
+        }
         if asked.kind == Kind::Plot {
             if asked.pattern.is_some() || asked.phase.is_some() || asked.revision.is_some() {
                 return Err("say what is in a picture in `plot`".into());
@@ -1677,9 +1748,12 @@ impl Server {
         let snapshot = shown(&project, asked.revision)?;
         let pattern = asked.pattern.as_deref();
         let text = match asked.kind {
-            Kind::Plot | Kind::Project | Kind::Density | Kind::ValenceMap | Kind::Series => {
-                unreachable!("handled above")
-            }
+            Kind::Plot
+            | Kind::Project
+            | Kind::Density
+            | Kind::ValenceMap
+            | Kind::Drawing
+            | Kind::Series => unreachable!("handled above"),
             Kind::Cif => structure(&snapshot, pattern, asked.phase.as_deref())?,
             Kind::Xye => data_text(&snapshot, pattern)?,
             Kind::Curves => curves_text(&project, &snapshot, pattern)?,
@@ -2585,7 +2659,7 @@ impl Server {
     }
 
     #[tool(
-        description = "The reflections of a snapshot in the order of their positions: indices, d, position, width, |F|² observed and calculated, and the size and strain that the refined widths stand for. For a reflection that overlaps with others the observed value leans on the model. `count` is how many there are in the range; export writes all to a file.",
+        description = "The reflections of a snapshot in the order of their positions: indices, d, position, width, |F|² observed and calculated, and the size and strain that the refined widths stand for. For a reflection that overlaps with others the observed value leans on the model. `count` is how many there are in the range; export writes all to a file. Of a list of integrated intensities it has the means over the equivalents by the magnetic or space group, with R_int.",
         annotations(read_only_hint = true)
     )]
     async fn reflections(
@@ -2596,6 +2670,16 @@ impl Server {
             let project = server.project()?;
             let (pattern, phase) = (asked.pattern.as_deref(), asked.phase.as_deref());
             let found = reflections::reflections(&project, asked.revision, pattern, phase)?;
+            if let Some(Ok(merged)) = &found.merged {
+                if asked.min.or(asked.max).is_some() {
+                    return Err("the reflections of a list have no position".into());
+                }
+                return answer(&json!({
+                    "pattern": found.pattern,
+                    "merged": reflections::shown_merged(merged, asked.most.unwrap_or(50)),
+                    "about": reflections::ABOUT_MERGED,
+                }));
+            }
             let (min, max) = (
                 asked.min.unwrap_or(f64::NEG_INFINITY),
                 asked.max.unwrap_or(f64::INFINITY),

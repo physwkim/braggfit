@@ -294,6 +294,27 @@ pub fn geometry<'a>(
     Ok(found)
 }
 
+/// The esds, after the fit that ended at `params`, of quantities with these derivatives by any
+/// parameters of the phases.
+pub fn esds<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+    covariance: &Covariance,
+    quantities: Vec<BTreeMap<String, f64>>,
+) -> Result<Vec<f64>, EngineError> {
+    let patterns = patterns.into();
+    let mut known = Known::new(&patterns)?;
+    let now = known.resolve(params)?;
+    known.include_phases(&patterns);
+    let shared = known.shared(&now.params);
+    (quantities.into_iter())
+        .map(|by| {
+            let slopes = now.gradient(&shared.original(by))?;
+            Ok(covariance.esd(&now.free, &slopes))
+        })
+        .collect()
+}
+
 /// The volume of the cell of a phase.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Volume {

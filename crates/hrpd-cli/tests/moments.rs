@@ -179,3 +179,19 @@ fn a_note_of_the_engine_is_no_warning() {
         assert!(lines[0].starts_with("note: g/Pb1: "), "{text}");
     }
 }
+
+#[test]
+fn a_ferromagnet_has_a_net_moment_and_a_wave_none() {
+    let wave = input("wave.toml", "[{ real = [0, 0, 3] }]");
+    assert!(!output("rietveld", &wave).contains("net moment"));
+    let text = std::fs::read_to_string(&wave).unwrap();
+    let ferro = wave.with_file_name("moments-ferro.toml");
+    let operations = "waves = [[0, 0, 0]]\n\
+                      operations = [\"-x+1/2,-y,z+1/2,1\", \"-x,y+1/2,-z+1/2,-1\"]";
+    std::fs::write(&ferro, text.replace("waves = [[0, 0, 0.5]]", operations)).unwrap();
+    let text = output("rietveld", &ferro);
+    // 12 μB in 336 Å³
+    let said = "net moment of g: 12 μB per cell (0, 0, 12 along a, b, c), 3 μB per asymmetric \
+                unit, 331.2 kA/m";
+    assert!(text.contains(said), "{text}");
+}
