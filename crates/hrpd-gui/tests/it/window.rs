@@ -2095,7 +2095,9 @@ fn the_difference_fills_its_height_after_a_refinement() {
     screen.settle();
     let after = heights(&screen);
     assert!(after.1.1 < 0.5 * before.1.1, "{before:?} {after:?}");
-    assert_eq!(after.0, before.0);
+    screen.click("Fit height");
+    screen.settle();
+    assert_eq!(heights(&screen), after);
 }
 
 #[test]
