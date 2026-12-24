@@ -132,6 +132,12 @@ impl Intensities {
         }
         let sigma = self.observations.iter().map(|own| own.sigma);
         let least = (sigma.filter(|own| *own > 0.0)).fold(f64::INFINITY, f64::min);
+        let values = self.observations.iter().map(|own| own.value.abs());
+        // Without any σ seven digits of the largest value.
+        let least = match least.is_finite() {
+            true => least,
+            false => 1.0e-4 * values.fold(0.0, f64::max),
+        };
         let digits = (2.0 - least.log10().floor()).clamp(0.0, 12.0) as usize;
         let has_domains = (self.observations.iter())
             .flat_map(|own| &own.reflections)
@@ -1104,6 +1110,20 @@ mod tests {
         assert!(written.starts_with("# a title\nwavelength 0.8\n"));
         let again = Intensities::parse(&written, IntensityFormat::Columns).unwrap();
         assert_eq!(again, list);
+        let bare = Intensities {
+            observations: vec![
+                Observation {
+                    sigma: 0.0,
+                    value: 0.012345678,
+                    ..list.observations[1].clone()
+                };
+                2
+            ],
+            ..list
+        };
+        let written = bare.to_columns("without σ").unwrap();
+        let again = Intensities::parse(&written, IntensityFormat::Columns).unwrap();
+        assert!((again.observations[0].value / 0.012345678 - 1.0).abs() < 1.0e-6);
         for (text, reason) in [
             ("1 0 0 5 1\nwave 0 0 0.5", "belongs before"),
             ("wave 0 0 0.5\n1 0 0 5 1", "number of a wave"),
