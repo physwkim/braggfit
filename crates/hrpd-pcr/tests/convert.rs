@@ -681,6 +681,31 @@ fn a_gaussian_size_is_refined_with_the_widths_it_adds_to() {
     near(tied(&p, w, &[(u, from_u), (v, from_v)]), p.value(w) + 0.1);
 }
 
+#[test]
+fn limits_hold_beside_a_sum_for_the_value_that_has_the_number_alone() {
+    let codes = "        71.00         0.00        61.00        81.00         0.00         0.00         0.00\n";
+    let limits = "  13    0.3000     0.4500     0.0000    0  Z_O";
+    let limited = |w: &str| {
+        let text = SINGLE.replace(codes, " 0.0 0.0 71.0 71.0 0.0 401.0 0.0\n");
+        let text = text.replace("0.009000     0.050000", &format!("{w}     0.050000"));
+        project(&with(
+            &text,
+            limits,
+            "   7    0.0400     0.2000     0.0000    0  X",
+        ))
+    };
+    let p = limited("0.050000");
+    let (linear, w) = (p.entry("pattern/Y"), p.entry("pattern/W"));
+    assert!(linear.get("tie").is_some() && w.get("max").is_none());
+    near(linear["min"].as_float().unwrap(), 0.04);
+    near(linear["max"].as_float().unwrap(), 0.2);
+
+    // The limits are of the first value with the number, which here is only a part of ours.
+    let p = limited("0.009000");
+    assert!(p.entry("pattern/Y").get("max").is_none());
+    assert!(p.notes().contains("those of one part are left out"));
+}
+
 fn background(kind: &str, rows: &str) -> Project {
     project(&with_background(kind, rows))
 }

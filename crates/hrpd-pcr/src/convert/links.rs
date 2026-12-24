@@ -546,14 +546,27 @@ impl Links {
             let moved: Vec<Vec<Link>> = (owners.iter())
                 .filter_map(|owner| self.owned.remove(owner))
                 .collect();
+            let mut limited: BTreeMap<String, String> = BTreeMap::new();
             for (owner, links) in owners.iter().zip(&moved) {
                 let is_own = |limit: &&At<Limit>| {
                     u32::try_from(limit.item.parameter).is_ok_and(|n| *owner == Owner::Number(n))
                 };
                 if let Some(limit) = limits.iter().find(is_own) {
-                    let reason =
-                        format!("{} is a sum; those of one part are left out", links[0].name);
-                    log.note(limit.line, "limits", reason);
+                    let whole = links.iter().filter(|link| link.multiplier == 1.0);
+                    let first = whole.clone().min_by_key(|link| link.line);
+                    let mut same = whole.filter(|link| {
+                        first.is_some_and(|first| link.given == first.given)
+                            && link.power == Some(1)
+                            && link.gain != 0.0
+                            && !shared.contains(&link.name)
+                    });
+                    if let Some(link) = same.next() {
+                        limited.insert(link.name.clone(), bounds(link, &limit.item));
+                    } else {
+                        let name = &links[0].name;
+                        let reason = format!("{name} is a sum; those of one part are left out");
+                        log.note(limit.line, "limits", reason);
+                    }
                 }
                 let alone = links.iter().find(|link| {
                     link.power == Some(1) && link.gain != 0.0 && !shared.contains(&link.name)
@@ -595,7 +608,8 @@ impl Links {
                     of.iter_mut().for_each(|v| *v = -*v);
                     of.push(1.0);
                     rows.push((column, row, of));
-                    states.insert(name.clone(), format!("refine = true{}", unlimited(link)));
+                    let ends = limited.remove(&name).unwrap_or_else(|| unlimited(link));
+                    states.insert(name.clone(), format!("refine = true{ends}"));
                     free.push((name, link.value));
                     continue;
                 }
@@ -603,7 +617,8 @@ impl Links {
                     .fold(link.value, |sum, (by, (_, start))| sum - by * start);
                 let terms = of.iter().zip(&free).filter(|(by, _)| by.abs() > 1.0e-9);
                 let terms = terms.map(|(by, (name, _))| (*by, name.clone()));
-                states.insert(name, formula(constant, terms));
+                let ends = limited.remove(&name).unwrap_or_default();
+                states.insert(name, formula(constant, terms) + &ends);
             }
         }
     }
