@@ -6,7 +6,7 @@ use std::f64::consts::PI;
 use hrpd_io::cif::{Table, tables, with_esd, words};
 use phasesmith_io::{CifDiagnostic, CifReadLimits, CifStructure, parse_cif_text};
 
-use crate::{EngineError, upstream};
+use crate::{DEFAULT_U_ISO, EngineError, upstream};
 
 pub struct CifRead {
     pub structure: CifStructure,
@@ -71,9 +71,9 @@ pub fn read_cif(text: &str) -> Result<CifRead, EngineError> {
     read(text, None)
 }
 
-/// [`read_cif`] with a U (Å²) for the atoms that the CIF gives none for.
-pub(crate) fn read_filled(text: &str, u: f64) -> Result<CifRead, EngineError> {
-    read(text, Some(u))
+/// [`read_cif`] with [`DEFAULT_U_ISO`] for the atoms that the CIF gives no displacement for.
+pub fn read_filled(text: &str) -> Result<CifRead, EngineError> {
+    read(text, Some(DEFAULT_U_ISO))
 }
 
 fn read(text: &str, u: Option<f64>) -> Result<CifRead, EngineError> {
@@ -252,7 +252,7 @@ mod tests {
     /// The first block has no cell, so that the reader takes the second.
     fn read(rest: &str) -> Result<CifRead, EngineError> {
         let text = format!("{}{rest}", &HEAD[HEAD.find("data_a").unwrap()..]);
-        read_filled(&text, 0.005)
+        read_filled(&text)
     }
 
     fn displacements(read: &CifRead) -> Vec<(&str, Option<f64>)> {

@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::form::{self, Hkl, Lattice, System, at, reach, volume};
+use crate::form::{self, Hkl, Lattice, System, at, volume};
 use crate::index::Method;
 use crate::solve::{invert, times};
 
@@ -146,18 +146,8 @@ pub(crate) fn kinds(
     full: &[f64; 6],
     most: f64,
 ) -> Option<Vec<(f64, Hkl)>> {
-    let reach = reach(*full, most)?;
-    let size = reach.iter().map(|h| *h as f64 + 1.0).product::<f64>();
-    if size > 60_000.0 {
-        return None;
-    }
-    let mut all: Vec<(f64, Hkl)> = system
-        .reflections(reach)
-        .into_iter()
-        .filter(|hkl| lattice.allows(*hkl))
-        .map(|hkl| (at(&System::Triclinic.row(hkl), full), hkl))
-        .filter(|(q, _)| *q <= most)
-        .collect();
+    let mut all = system.within(full, most)?;
+    all.retain(|(_, hkl)| lattice.allows(*hkl));
     all.sort_by(|a, b| a.0.total_cmp(&b.0));
     Some(all)
 }
@@ -193,6 +183,37 @@ fn nearest(all: &[(f64, Hkl)], q: f64) -> Option<(f64, Hkl)> {
     let near = all[after.saturating_sub(1)..(after + 1).min(all.len())].iter();
     near.min_by(|a, b| (a.0 - q).abs().total_cmp(&(b.0 - q).abs()))
         .copied()
+}
+
+/// The reflection nearest to every line, whose places come by rising Q, of those no further than
+/// `wide` tolerances.
+fn assigned(
+    all: impl Iterator<Item = (f64, Hkl)>,
+    lines: &[Line],
+    zero: f64,
+    wide: f64,
+) -> Vec<Option<Hkl>> {
+    let mut near: Vec<(f64, f64, Option<Hkl>)> = (lines.iter())
+        .map(|line| {
+            let wide = wide * (line.slope * line.tolerance).abs();
+            (line.q - line.slope * zero, wide, None)
+        })
+        .collect();
+    let widest = near.iter().map(|line| line.1).fold(0.0, f64::max);
+    for (q, hkl) in all {
+        let from = near.partition_point(|line| line.0 < q - widest);
+        for (place, left, own) in &mut near[from..] {
+            if *place > q + widest {
+                break;
+            }
+            let distance = (q - *place).abs();
+            // The first of those that fall together.
+            if distance < *left - 1.0e-9 * q || own.is_none() && distance <= *left {
+                (*left, *own) = (distance, Some(hkl));
+            }
+        }
+    }
+    near.into_iter().map(|(.., hkl)| hkl).collect()
 }
 
 fn refine(system: System, lines: &[Line], hkls: &[Option<Hkl>], with_zero: bool) -> Option<Fit> {
@@ -338,16 +359,17 @@ fn smaller(system: System) -> Vec<[[i32; 4]; 3]> {
 }
 
 /// Assigns, refines and judges the cell that `own` and `zero` are near to, or the better one of
-/// those that share its reflections and are smaller.
+/// those that share its reflections and are smaller. `near` are the reflections that may explain a
+/// line, if the search knows them: most cells of chance fail with these already.
 pub fn polish(
     system: System,
     own: &[f64; 6],
     zero: f64,
     lines: &[Line],
     rules: &Rules,
-    wide: f64,
+    (wide, near): (f64, Option<&[Hkl]>),
 ) -> Option<Cell> {
-    let mut best = judge(system, own, zero, lines, rules, wide)?;
+    let mut best = judge(system, own, zero, lines, rules, (wide, near))?;
     let need = (lines.len() - rules.spare).max(system.size() + 1);
     let changes = smaller(system);
     let change = |hkls: &[Option<Hkl>]| -> Vec<Vec<Option<Hkl>>> {
@@ -370,7 +392,7 @@ pub fn polish(
         let cells = all.iter().filter_map(|hkls| {
             let fit = refine(system, lines, hkls, rules.zero > 0.0)?;
             let zero = fit.zero.clamp(-rules.zero, rules.zero);
-            judge(system, &fit.own, zero, lines, rules, 1.0)
+            judge(system, &fit.own, zero, lines, rules, (1.0, None))
         });
         let next = cells.max_by(|a, b| a.rank.total_cmp(&b.rank));
         match next.filter(|cell| cell.rank > best.rank) {
@@ -435,7 +457,7 @@ fn judge(
     zero: f64,
     lines: &[Line],
     rules: &Rules,
-    wide: f64,
+    (wide, near): (f64, Option<&[Hkl]>),
 ) -> Option<Cell> {
     let last = lines.last()?;
     let first = if system == System::Trigonal {
@@ -445,21 +467,23 @@ fn judge(
     };
     let (mut own, mut zero) = (*own, zero);
     let most = |zero: f64| last.q - last.slope * zero + 3.0 * (last.slope * last.tolerance).abs();
-    let assign = |lattice: Lattice, own: &[f64; 6], zero: f64, wide: f64| {
-        let all = possible(system, lattice, &system.full(own), most(zero))?;
-        let hkls: Vec<Option<Hkl>> = lines
-            .iter()
-            .map(|line| {
-                let q = line.q - line.slope * zero;
-                let (found, hkl) = nearest(&all, q)?;
-                ((q - found).abs() <= wide * (line.slope * line.tolerance).abs()).then_some(hkl)
-            })
-            .collect();
-        Some((all, hkls))
+    let assign = |lattice: Lattice, own: &[f64; 6], zero: f64, wide: f64, near: Option<&[Hkl]>| {
+        let allowed = |hkl: &Hkl| lattice.allows(*hkl);
+        Some(match near {
+            Some(near) => {
+                let place = |hkl: &Hkl| (at(&system.row(*hkl), own), *hkl);
+                let near = near.iter().filter(|hkl| allowed(hkl)).map(place);
+                assigned(near, lines, zero, wide)
+            }
+            None => {
+                let all = system.within(&system.full(own), most(zero))?.into_iter();
+                assigned(all.filter(|(_, hkl)| allowed(hkl)), lines, zero, wide)
+            }
+        })
     };
     let count = |hkls: &[Option<Hkl>]| hkls.iter().flatten().count();
     let need = lines.len() - rules.spare;
-    let settle = |lattice: Lattice, own: &mut [f64; 6], zero: &mut f64| {
+    let settle = |lattice: Lattice, own: &mut [f64; 6], zero: &mut f64, near: Option<&[Hkl]>| {
         let mut before = Vec::new();
         let mut fit = None;
         for round in 0..8 {
@@ -467,7 +491,7 @@ fn judge(
                 .get(round)
                 .copied()
                 .unwrap_or(1.0);
-            let (_, hkls) = assign(lattice, own, *zero, wide.max(1.0))?;
+            let hkls = assign(lattice, own, *zero, wide.max(1.0), near)?;
             if count(&hkls) < need.max(system.size() + 1) {
                 return None;
             }
@@ -493,37 +517,46 @@ fn judge(
             fit = Some(new);
             before = hkls;
         }
-        fit
+        fit.map(|fit| (fit, before))
     };
-    let mut fit = settle(first, &mut own, &mut zero)?;
-    let (all, mut hkls) = assign(first, &own, zero, 1.0)?;
+    let (mut fit, before) = settle(first, &mut own, &mut zero, near)?;
+    let all = kinds(system, first, &system.full(&own), most(zero))?;
+    let places = |lattice: Lattice, zero: f64, mut all: Vec<(f64, Hkl)>| {
+        all.retain(|(_, hkl)| lattice.allows(*hkl));
+        all.dedup_by(|b, a| coincide(a.0, b.0));
+        let hkls = assigned(all.iter().copied(), lines, zero, 1.0);
+        (all, hkls)
+    };
+    let (own_places, mut hkls) = places(first, zero, all.clone());
     let explained = count(&hkls);
     if explained < need {
         return None;
     }
     // The centring whose absences chance explains least.
-    let mut chosen = (first, all);
-    let (places, mut most) = (chosen.1.len() as f64, CENTRED);
-    for &lattice in system.lattices() {
-        let (all, found) = assign(lattice, &own, zero, 1.0)?;
+    let mut chosen = (first, own_places);
+    let (total, mut least) = (chosen.1.len() as f64, CENTRED);
+    for &lattice in system.lattices().iter().filter(|other| **other != first) {
+        let (all, found) = places(lattice, zero, all.clone());
         let kept = count(&found);
         let lost: f64 = (lines.iter().zip(hkls.iter().zip(&found)))
             .filter(|(_, (hkl, found))| hkl.is_some() && found.is_none())
             .map(|(line, _)| line.weight)
             .sum();
-        let absent = kept as f64 * (places / all.len() as f64).ln();
+        let absent = kept as f64 * (total / all.len() as f64).ln();
         let absent = absent - lost * (lines.len() as f64).ln();
         let absent = absent * (kept as f64 / all.len() as f64).min(1.0);
-        if kept >= need && absent > most {
+        if kept >= need && absent > least {
             (chosen, hkls) = ((lattice, all), found);
-            most = absent;
+            least = absent;
         }
     }
     let (lattice, _) = chosen;
-    if let Some(new) = settle(lattice, &mut own, &mut zero) {
-        let found = assign(lattice, &own, zero, 1.0)?;
+    if hkls != before
+        && let Some((new, _)) = settle(lattice, &mut own, &mut zero, None)
+    {
         fit = new;
-        (chosen.1, hkls) = found;
+        let all = kinds(system, lattice, &system.full(&own), most(zero))?;
+        (chosen.1, hkls) = places(lattice, zero, all);
     }
     let explained = count(&hkls);
     let full = system.full(&own);

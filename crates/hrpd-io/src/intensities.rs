@@ -171,6 +171,8 @@ struct Sums {
     done: Vec<Observation>,
     open: Vec<Indexed>,
     last: usize,
+    /// The file has a σ for each, so that one of 0 is a small one, rounded.
+    all_have_sigma: bool,
 }
 
 impl Sums {
@@ -186,7 +188,7 @@ impl Sums {
         [value, sigma]: [f64; 2],
     ) -> Result<(), PatternError> {
         // Below 0 without a σ it is the sign of a sum, in a list that has none.
-        let has_sigma = sigma > 0.0 || sigma == 0.0 && value >= 0.0;
+        let has_sigma = sigma > 0.0 || sigma == 0.0 && (value >= 0.0 || self.all_have_sigma);
         if !(value.is_finite() && has_sigma && sigma.is_finite()) {
             let needs = "needs an intensity and a σ from zero on, above it for a negative one";
             return Err(fail(line, needs));
@@ -287,7 +289,10 @@ pub(crate) fn whole(value: f64) -> Option<i32> {
 
 fn shelx(text: &str, format: IntensityFormat) -> Result<Intensities, PatternError> {
     let own = fields("(3i4,2f8.2,i4)").expect("a format");
-    let mut sums = Sums::default();
+    let mut sums = Sums {
+        all_have_sigma: true,
+        ..Sums::default()
+    };
     for (line, raw) in (1..).zip(text.lines()) {
         if raw.trim().is_empty() {
             continue;
@@ -1066,6 +1071,10 @@ mod tests {
         assert_eq!(list.observations[1].value, -0.5);
         assert_eq!(list.observations[0].reflections, [single([1, 0, 0], 0)]);
         assert_eq!((list.wavelength, list.powder), (None, None));
+        let absent = text.replace("    0.80   1", "    0.00   1");
+        let list = Intensities::parse(&absent, IntensityFormat::Hklf4).unwrap();
+        let absent = &list.observations[1];
+        assert_eq!([absent.value, absent.sigma], [-0.5, 0.0]);
         let amplitudes = Intensities::parse(text, IntensityFormat::Hklf3).unwrap();
         assert_eq!(amplitudes.observations[0].value, 256.0);
         assert_eq!(amplitudes.observations[1].value, -0.25);

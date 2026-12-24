@@ -160,7 +160,8 @@ fn small_calculations_are_printed() {
         &["--radiation", "neutron"],
         &["-1 0 0"],
     );
-    assert!(said.contains("4.1507") && said.contains("in fm"), "{said}");
+    // 4.1507 exp(-8π² 0.005 / (2 · 5)²)
+    assert!(said.contains("4.1344") && said.contains("in fm"), "{said}");
     let refused = hrpd(folder, &["calculator", "factors", "calc.cif"]);
     assert!(!refused.status.success());
 
