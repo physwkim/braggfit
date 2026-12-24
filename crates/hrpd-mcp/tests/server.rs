@@ -1064,14 +1064,12 @@ fn the_anomalous_difference_goes_out_with_what_it_is_of() {
     let text = std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap();
     let title = "# what resonant scattering changes in edge, against far\n";
     assert!(text.starts_with(title), "{text}");
-    let mut lines = text.lines().filter(|line| !line.starts_with("# "));
-    let columns: Vec<&str> = lines.next().unwrap().split_whitespace().collect();
-    let column = |name: &str| {
-        columns
-            .iter()
-            .position(|own| own.trim_start_matches('#') == name)
-    };
-    let lines: Vec<Vec<f64>> = lines
+    let (head, lines): (Vec<&str>, Vec<&str>) =
+        text.lines().partition(|line| line.starts_with('#'));
+    let columns = head.last().unwrap().trim_start_matches('#');
+    let columns: Vec<&str> = columns.split_whitespace().collect();
+    let column = |name: &str| columns.iter().position(|own| *own == name);
+    let lines: Vec<Vec<f64>> = (lines.iter())
         .map(|line| {
             line.split_whitespace()
                 .map(|v| v.parse().unwrap())
