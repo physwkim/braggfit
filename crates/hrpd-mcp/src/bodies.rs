@@ -6,9 +6,9 @@ use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::curves::structures;
 use crate::models::unknown;
 use crate::view::one;
+use hrpd_project::structures;
 
 /// A body made from atoms of the present structure, with axes of its own.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]

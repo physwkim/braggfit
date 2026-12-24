@@ -6,7 +6,7 @@ use hrpd_search::Random;
 use serde::{Deserialize, Serialize};
 
 use crate::simulate::{MOST_COUNTS, poisson};
-use crate::{ProjectError, Snapshot};
+use crate::{ProjectError, Snapshot, structures};
 
 /// Share by which an orientation matrix and the cell of the phase may differ.
 const SAME_CELL: f64 = 0.02;
@@ -139,7 +139,13 @@ pub(crate) fn simulated(
     }
     let polarized = asked.polarized.as_ref();
     let flipping = polarized
-        .map(|own| own.flipping(phase.cell()))
+        .map(|own| {
+            let placed = structures(snapshot).map_err(ProjectError::Refused)?;
+            let mut placed = placed.iter().filter(|(name, _)| name == pattern);
+            let phases = placed.next().map_or(&[][..], |(_, phases)| phases);
+            let placed = phases.iter().find(|own| own.name == phase.name);
+            own.flipping(placed.unwrap_or(phase).cell())
+        })
         .transpose()?;
     let generation = Generation {
         phase: &phase.name,

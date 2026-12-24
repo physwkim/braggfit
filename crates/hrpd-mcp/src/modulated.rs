@@ -10,7 +10,7 @@ use hrpd_project::Snapshot;
 use hrpd_project::magnetic::form_factor;
 use serde_json::{Value, json};
 
-use crate::curves::structures;
+use hrpd_project::structures;
 
 /// The structure of a phase with the values of its parameters.
 pub fn current(snapshot: &Snapshot, phase: &str) -> Result<Option<Modulated>, String> {
