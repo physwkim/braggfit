@@ -481,8 +481,8 @@ moment is measured against it. No table of magnetic form factors is shipped, bec
 - **MCP:** `representations` with `{ "atom": "Mn1", "k": [0, 0, 0.5] }` lists them. `set_model` takes one as
   `"magnetic": { "waves": [[0, 0, 0.5]], "moments": { "representations": [{ "site": "Mn1", "number": 1,
   "form_factor": { "table": "magnetic_form_factors.json", "ion": "Mn3+" }, "start": 2.0 }] } }`, with the table in the
-  folder that the server was given. An atom takes `"spherical": true`, and a moment `{ "size": 3.8, "theta": 90,
-  "phi": 30 }`; adding or removing `spherical` in the structure that `list_models` shows keeps the moment and
+  folder that the server was given. An atom takes `"spherical": true`, and a moment
+  `{ "real": { "size": 3.8, "theta": 90, "phi": 30 } }`; adding or removing `spherical` in the structure that `list_models` shows keeps the moment and
   changes the atoms that are tied to it in the same way, with their ties. Then `set_parameters` with
   `"refine": true`, `refine` and `get_result`.
 
