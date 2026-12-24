@@ -13,7 +13,7 @@ mod target;
 
 pub use anneal::{Options, Report, Run, Solution, search};
 pub use contacts::Contact;
-pub use data::{Observed, Overlap, Reflection, group, read_intensities};
+pub use data::{Observed, Overlap, Reflection, Sum, group, read_intensities, read_points};
 pub use problem::{Problem, positions};
 pub use random::Random;
 

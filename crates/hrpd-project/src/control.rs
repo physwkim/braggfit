@@ -2,7 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use hrpd_pcr::{Background, Data, Input, Issue, IssueKind, Pcr, Reading, convert_with};
+use hrpd_pcr::{
+    Background, Data, Input, Issue, IssueKind, Pcr, Reading, asks_for_search, convert_search,
+    convert_with,
+};
 
 pub use hrpd_pcr::{Geometry, Options};
 
@@ -63,6 +66,9 @@ pub fn convert(
         return Err(format!("a temperature of {kelvin} K is not above 0"));
     }
     let source = Source { path, name, beside };
+    if is_crystal(path) {
+        return source.search(options);
+    }
     let (reading, inputs) = source.read(options)?;
     let done = convert_with(&reading.pcr, &inputs, options)
         .map_err(|issues| source.listed(&issues).join("\n"))?;
@@ -75,6 +81,9 @@ pub fn convert(
 /// What is to be asked before the control file at `path` is converted, whatever `beside` says of
 /// it. As long as the conversion fails for other reasons, some of it is not known.
 pub fn questions(path: &Path, beside: Beside<'_>, options: &Options) -> Result<Questions, String> {
+    if is_crystal(path) {
+        return Ok(Questions::default());
+    }
     let beside = Beside {
         geometry: None,
         temperature: None,
@@ -126,6 +135,20 @@ pub fn questions(path: &Path, beside: Beside<'_>, options: &Options) -> Result<Q
         geometry: geometry.collect(),
         temperature: temperature.collect(),
     })
+}
+
+fn is_crystal(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|end| end.eq_ignore_ascii_case("cfl"))
+}
+
+/// Whether [`convert`] makes a project of the file at `path`: a control file, or a crystal file
+/// (.cfl) that says how to search for its structure.
+pub fn converts(path: &Path) -> bool {
+    let is_control = path
+        .extension()
+        .is_some_and(|end| end.eq_ignore_ascii_case("pcr"));
+    is_control || is_crystal(path) && read(path).is_ok_and(|text| asks_for_search(&text))
 }
 
 fn sentence(text: &str) -> String {
@@ -186,6 +209,42 @@ impl Source<'_> {
             }
         });
         lines.collect()
+    }
+
+    fn search(&self, options: &Options) -> Result<Converted, String> {
+        let beside = &self.beside;
+        let given = [
+            !beside.data.is_empty(),
+            beside.magnetic_form_factors.is_some(),
+            beside.geometry.is_some(),
+            beside.temperature.is_some(),
+            options.pattern.is_some(),
+            options.radius_mm.is_some(),
+        ];
+        if given.contains(&true) {
+            return Err(format!(
+                "{}: a crystal file names its own data; the options are for a control file",
+                self.name
+            ));
+        }
+        let text = read(self.path)?;
+        if !asks_for_search(&text) {
+            return Err(format!(
+                "{}: no search is asked for here; a crystal file alone starts a phase",
+                self.name
+            ));
+        }
+        let stem = self.path.file_stem().unwrap_or_default().to_string_lossy();
+        let named = |name: &str| {
+            let name = Path::new(name).file_name()?;
+            read(&self.path.with_file_name(name)).ok()
+        };
+        let done = convert_search(&stem, &text, &named)
+            .map_err(|issue| self.listed(&[issue]).join("\n"))?;
+        Ok(Converted {
+            files: done.files,
+            notes: self.listed(&done.notes),
+        })
     }
 
     fn read(&self, options: &Options) -> Result<(Reading, Vec<Input>), String> {

@@ -1932,6 +1932,7 @@ dependencies = [
  "hrpd-engine",
  "hrpd-io",
  "hrpd-magnetic",
+ "hrpd-pcr",
  "hrpd-project",
  "hrpd-search",
  "http-body-util",

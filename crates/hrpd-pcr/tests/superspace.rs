@@ -510,3 +510,185 @@ fn a_list_gives_the_order_of_a_satellite() {
     let left_out = |note: &&hrpd_pcr::Issue| note.to_string().contains("1 lines of the file");
     assert_eq!(made.notes.iter().filter(left_out).count(), 1);
 }
+
+const CENTRED: &str = "generators -x,-y,-z,-t,1\n";
+
+/// An atom without moment, `count` harmonics and the lines of its waves.
+fn waving(x: [f64; 3], count: usize, lines: &str) -> String {
+    format!(
+        "Fe FE -{count} {} {} {} 0.3 0.5 0 0 # comment\n 0.0 0.0 0.0 0.0 0.0\n{lines}",
+        x[0], x[1], x[2]
+    )
+}
+
+fn waves(kinds: &str, x: [f64; 3], count: usize, lines: &str) -> Phase {
+    Phase {
+        symbol: "P-1(a,b,g)0",
+        generators: match kinds {
+            "D" => CENTRED,
+            "D O B" => "NUC_MOD D O B\ngenerators -x,-y,-z,-t,1\n",
+            "O C" => "generators -x,-y,-z,-t,1\nNUC_MOD C O\n",
+            "U" => "NUC_MOD U\ngenerators -x,-y,-z,-t,1\n",
+            "U B" => "NUC_MOD U B\ngenerators -x,-y,-z,-t,1\n",
+            _ => unreachable!(),
+        },
+        harmonics: if count > 1 { &[1, 2] } else { &[1] },
+        atoms: waving(x, count, lines),
+        ..Phase::default()
+    }
+}
+
+fn waving_atom(project: &toml::Table) -> toml::Value {
+    let atoms = modulated(project)["atoms"].as_array().unwrap();
+    assert_eq!(atoms.len(), 1);
+    atoms[0].clone()
+}
+
+const GENERAL: [f64; 3] = [0.12, 0.21, 0.33];
+
+#[test]
+fn waves_of_positions_occupancies_and_displacements() {
+    let lines = "Dcos-Dsin-1: 0.02 0.01 0.03 0.0 0.01 -0.02\n 41.0 0.0 0.0 0.0 0.0 0.0\n\
+                 Dcos-Dsin-2: 0.002 0.0 0.0 0.0 0.0 0.003\n 0.0 0.0 0.0 0.0 0.0 0.0\n\
+                 Ocos-Osin-1: 0.1 0.05\n 0.0 51.0\nOcos-Osin-2: 0.0 0.02\n 0.0 0.0\n\
+                 Bcos-Bsin-1: 0.2 0.1\n 0.0 0.0\nBcos-Bsin-2: 0.0 0.0\n 0.0 0.0\n";
+    let phase = waves("D O B", GENERAL, 2, lines);
+    let project = phase.project();
+    let atom = waving_atom(&project);
+    let position = atom["position"].as_array().unwrap();
+    near(&numbers(&position[0]["cosine"]), &[0.02, 0.01, 0.03]);
+    near(&numbers(&position[0]["sine"]), &[0.0, 0.01, -0.02]);
+    near(&numbers(&position[1]["sine"]), &[0.0, 0.0, 0.003]);
+    let occupancy = atom["occupancy"].as_array().unwrap();
+    let [first, second] = [0, 1].map(|n| numbers(&occupancy[n]));
+    assert!((first[0] - 2.0 * first[1]).abs() < 1.0e-9 && first[0] > 0.0);
+    assert!((second[1] - 0.2 * first[0]).abs() < 1.0e-9);
+    let displacement = atom["displacement"].as_array().unwrap();
+    near(
+        &numbers(&displacement[0]["cosine"]),
+        &[0.2 / (8.0 * PI * PI)],
+    );
+    assert!(atom.get("moment").is_none());
+    let free = free(&project);
+    assert!(
+        free.iter().any(|name| name == "Moments/Fe/x_c1"),
+        "{free:?}"
+    );
+    assert!(
+        free.iter().any(|name| name == "Moments/Fe/occ_s1"),
+        "{free:?}"
+    );
+}
+
+#[test]
+fn lines_of_waves_come_back_as_they_were() {
+    let lines = "Ocos-Osin-1: 0.1 0.05\n 0.0 0.0\nCrenel: 0.4 0.6 2 1\n 0.0 0.0 0 0\n\
+                 Leg-1: 0.01 0.02 0.03\n 0.0 0.0 0.0\nLeg-2: 0.001 0.002 0.003\n 0.0 0.0 0.0\n\
+                 LegU-1: 0.001 0.002 0.003 0.0001 0.0002 0.0003\n 0.0 0.0 0.0 0.0 0.0 0.0\n";
+    let phase = waves("O C", GENERAL, 1, lines);
+    let first = Pcr::parse(&phase.text()).unwrap().pcr;
+    let text = first.to_string();
+    assert!(
+        text.contains("\n!Atom") && text.contains("NUC_MOD O C"),
+        "{text}"
+    );
+    let again = Pcr::parse(&text).unwrap().pcr;
+    assert_eq!(first, again);
+
+    let crenel = waving_atom(&phase.project())["crenel"].clone();
+    assert_eq!(crenel["centre"].as_float(), Some(0.4));
+    assert_eq!(crenel["width"].as_float(), Some(0.6));
+    near(&numbers(&crenel["position"][1]), &[0.001, 0.002, 0.003]);
+    // u11, u22, u33, u23, u13, u12.
+    let tensor = [0.001, 0.002, 0.003, 0.0003, 0.0002, 0.0001];
+    near(&numbers(&crenel["displacement"][0]), &tensor);
+}
+
+#[test]
+fn a_wave_of_a_tensor_makes_the_atom_anisotropic() {
+    let tensor = "Ucos-Usin-1: 0.001 0.002 0.003 0.0001 0.0002 0.0003 0 0 0 0 0 0.004\n \
+                  0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0\n";
+    let made = waves("U", GENERAL, 1, tensor).conversion().unwrap();
+    let project: toml::Table = made.files[0].1.parse().unwrap();
+    let atom = waving_atom(&project);
+    let wave = &atom["displacement"][0];
+    let cosine = [0.001, 0.002, 0.003, 0.0003, 0.0002, 0.0001];
+    near(&numbers(&wave["cosine"]), &cosine);
+    near(&numbers(&wave["sine"]), &[0.0, 0.0, 0.0, 0.004, 0.0, 0.0]);
+    let is_tensor = |(_, text): &&(String, String)| text.contains("_atom_site_aniso_label");
+    assert!(made.files.iter().any(|file| is_tensor(&file)));
+
+    // On hexagonal axes a round tensor has U12 = U11 / 2.
+    let none = tensor.replace(
+        "0.001 0.002 0.003 0.0001 0.0002 0.0003 0 0 0 0 0 0.004",
+        "0 0 0 0 0 0 0 0 0 0 0 0",
+    );
+    let both = format!("Bcos-Bsin-1: 0.0 0.3\n 0.0 0.0\n{none}");
+    let project = waves("U B", GENERAL, 1, &both).project();
+    let u = 0.3 / (8.0 * PI * PI);
+    let sine = waving_atom(&project)["displacement"][0]["sine"].clone();
+    near(&numbers(&sine), &[u, u, u, 0.0, 0.0, 0.5 * u]);
+}
+
+#[test]
+fn a_centre_leaves_sines_of_positions_and_cosines_of_the_rest() {
+    let wrong = "Dcos-Dsin-1: 0.02 0.0 0.0 0.0 0.01 0.0\n 0.0 0.0 0.0 0.0 0.0 0.0\n";
+    let phase = waves("D", [0.0; 3], 1, wrong);
+    assert!(phase.refusal().contains("where the site leaves"));
+
+    let wrong = "Crenel: 0.4 0.6 0 0\n 0.0 0.0 0 0\n";
+    let lines = format!("Ocos-Osin-1: 0.1 0.0\n 0.0 0.0\n{wrong}");
+    let refusal = waves("O C", [0.0; 3], 1, &lines).refusal();
+    assert!(
+        refusal.contains("the symmetry of the site moves it"),
+        "{refusal}"
+    );
+
+    let more = "Dcos-Dsin-1: 0.0 0.0 0.0 0.0 0.01 0.0\n 0.0 0.0 0.0 0.0 0.0 0.0\n".repeat(2);
+    let phase = Phase {
+        harmonics: &[1],
+        ..waves("D", [0.0; 3], 2, &more)
+    };
+    assert!(phase.refusal().contains("more amplitudes than harmonics"));
+}
+
+/// The names free after `words` behind the name of the phase or in a block of commands.
+fn varied(words: &str, block: &str, x: [f64; 3]) -> Vec<String> {
+    let lines = "Dcos-Dsin-1: 0.02 0.0 0.0 0.0 0.01 0.0\n 0.0 0.0 0.0 0.0 0.0 0.0\n\
+                 Ocos-Osin-1: 0.1 0.0\n 0.0 0.0\nBcos-Bsin-1: 0.1 0.0\n 0.0 0.0\n";
+    let text = waves("D O B", x, 1, lines).text();
+    let name = format!("\nMoments {words}\n{block}");
+    let text = text.replacen("\nMoments\n", &name, 1);
+    let mut pcr = Pcr::parse(&text).unwrap().pcr;
+    pcr.control.item.aut = 1;
+    let input = Input {
+        magnetic_form_factors: Some(TABLE.to_owned()),
+        ..Input::default()
+    };
+    let made = convert_with(&pcr, &[input], &Options::default()).unwrap();
+    let project: toml::Table = made.files[0].1.parse().unwrap();
+    // The words stay a part of the name of the phase.
+    let is_free = |(_, entry): &(&String, &toml::Value)| {
+        entry.get("refine").and_then(toml::Value::as_bool) == Some(true)
+    };
+    let all = project["parameters"].as_table().unwrap().iter();
+    let own = all
+        .filter(is_free)
+        .filter_map(|(name, _)| Some(name.split_once("/Fe/")?.1.to_owned()));
+    own.filter(|name| name.contains('_')).collect()
+}
+
+#[test]
+fn words_that_free_waves() {
+    let sorted = |mut names: Vec<String>| {
+        names.sort();
+        names.join(" ")
+    };
+    let own = sorted(varied("VARY DcosDsin OcosOsin BcosBsin", "", [0.0; 3]));
+    assert_eq!(own, "occ_c1 uiso_c1 x_s1 y_s1 z_s1");
+    let own = sorted(varied("VARY OcosOsin BcosBsin FIX BcosBsin", "", GENERAL));
+    assert_eq!(own, "occ_c1 occ_s1");
+    let block = "COMMANDS\nVARY DcosDsin OcosOsin\nEND_COMMANDS\n";
+    let own = sorted(varied("", block, GENERAL));
+    assert_eq!(own, "x_c1 x_s1 y_c1 y_s1 z_c1 z_s1");
+}

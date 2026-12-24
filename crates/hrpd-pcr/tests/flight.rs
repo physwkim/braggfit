@@ -151,7 +151,16 @@ fn scales_are_a_hundredth() {
     let p = project(BANKS);
     p.is("p1/Nickel_in_both/scale", 0.5);
     p.is("p2/Nickel_in_both/scale", 0.2);
-    p.is("p1/Cubic_in_the_second/scale", 0.0);
+    let phases = p.toml["phase"].as_array().unwrap();
+    let of = |i: usize| phases[i].get("patterns").map(ToString::to_string);
+    assert_eq!([of(0), of(1)], [None, Some(r#"["p2"]"#.into())]);
+    assert!(
+        !p.toml["parameters"]
+            .as_table()
+            .unwrap()
+            .keys()
+            .any(|name| name.starts_with("p1/Cubic"))
+    );
 }
 
 #[test]
@@ -256,24 +265,6 @@ fn what_differs_between_the_phases_belongs_to_each() {
     p.is("p1/sigma1", 35.0);
     let parameters = p.toml["parameters"].as_table().unwrap();
     assert!(!parameters.contains_key("p2/Nickel_in_both/beta0"));
-}
-
-#[test]
-fn a_phase_outside_a_bank_has_a_pulse_there() {
-    let phase = BANKS.find("Cubic in the second").unwrap();
-    let (nickel, cubic) = BANKS.split_at(phase);
-    let third = cubic
-        .replace("Cubic", "Third")
-        .replace("0.250000", "0.350000");
-    let third = third.replace(" 0 1\n", " 1 0\n");
-    let text = format!("{nickel}{cubic}{third}").replace(
-        "   2   0   0   0   0   0   1\n!Job",
-        "   3   0   0   0   0   0   1\n!Job",
-    );
-    let p = project(&text);
-    p.is("p1/alpha1", 0.0);
-    p.is("p1/Third_in_the_second/alpha1", 0.35);
-    p.is("p1/Cubic_in_the_second/alpha1", 0.2);
 }
 
 #[test]

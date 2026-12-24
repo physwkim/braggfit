@@ -1,7 +1,7 @@
 //! The structure of a phase searched from its intensities, without a change of the project.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hrpd_engine::{
@@ -9,8 +9,8 @@ use hrpd_engine::{
     Quantity, RFactors, Restraint, Setup, State, Status, area_squares,
 };
 use hrpd_search::{
-    Contact, Observed, Options, Overlap, Problem, Reflection, Run, group, positions,
-    read_intensities,
+    Contact, Observed, Options, Overlap, Problem, Reflection, Run, Sum, group, positions,
+    read_intensities, read_points,
 };
 use serde::{Deserialize, Serialize};
 
@@ -45,6 +45,9 @@ pub struct Search {
     pub pattern: Option<String>,
     /// A list in place of those, see [`hrpd_search::read_intensities`].
     pub intensities: Option<PathBuf>,
+    /// The points of a profile as sums over the reflections of `intensities`, compared in place of
+    /// its values, see [`hrpd_search::read_points`].
+    pub points: Option<PathBuf>,
     /// In place of the rigid bodies of the project.
     pub bodies: Option<Vec<Body>>,
     /// By name of a position parameter, in place of those of the project. A distance or angle
@@ -262,6 +265,7 @@ fn listed(
         });
         observed.push(Observed {
             reflections: reflections.collect(),
+            sum: Sum::Intensities,
             value: *value,
             sigma: sigma.hypot(error * value),
         });
@@ -393,6 +397,11 @@ impl Search {
     pub(crate) fn check(&self, snapshot: &Snapshot) -> Result<(), ProjectError> {
         let check = || {
             self.own_list(snapshot)?;
+            if self.points.is_some() && self.intensities.is_none() {
+                return refuse(
+                    "`points` counts the reflections of `intensities`, which is missing".into(),
+                );
+            }
             if self.profile && (self.intensities.is_some() || self.own_list(snapshot)?.is_some()) {
                 return refuse("a list of intensities has no profile to search with".into());
             }
@@ -426,10 +435,17 @@ impl Search {
         let (mut factors, mut squares) = (None, None);
         let mut lines = BTreeMap::new();
         let observed: Vec<Observed> = if let Some(path) = &self.intensities {
-            let text = std::fs::read_to_string(path)
+            let text = |path: &Path| {
+                std::fs::read_to_string(path)
+                    .map_err(|error| format!("{}: {error}", path.display()))
+            };
+            let list = read_intensities(&text(path)?, self.phase(&setup)?)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
-            read_intensities(&text, self.phase(&setup)?)
-                .map_err(|error| format!("{}: {error}", path.display()))?
+            match &self.points {
+                Some(path) => read_points(&text(path)?, &list)
+                    .map_err(|error| format!("{}: {error}", path.display()))?,
+                None => list,
+            }
         } else if let Some(list) = self.own_list(&start)? {
             listed(&list, &start, member, &name, self.overlap.error)?
         } else {

@@ -1,10 +1,12 @@
+use std::collections::BTreeMap;
 use std::f64::consts::TAU;
+use std::ops::Range;
 
 use hrpd_engine::{DEFAULT_U_ISO, Phase, Setup};
 
 use crate::data::cell;
 use crate::geometry::{Cell, Vector, waves};
-use crate::{Observed, SearchError};
+use crate::{Observed, SearchError, Sum};
 
 pub type Complex = [f64; 2];
 
@@ -15,15 +17,19 @@ struct Term {
     sine: Complex,
 }
 
-struct Row {
+/// What the reflection of a row adds to an observation.
+struct Part {
     observation: usize,
+    row: usize,
+    sum: Sum,
     factor: f64,
-    terms: std::ops::Range<usize>,
 }
 
 /// Everything of the structure factors that does not change with the positions.
 pub struct Scattering {
-    rows: Vec<Row>,
+    /// By reflection, its part of `terms`.
+    rows: Vec<Range<usize>>,
+    parts: Vec<Part>,
     terms: Vec<Term>,
     /// By atom and row, with occupancy and displacement: f₀ + f′ or b′, and f″ or b″.
     amplitudes: Vec<Vec<Complex>>,
@@ -75,16 +81,22 @@ impl Scattering {
     ) -> Result<Self, SearchError> {
         let geometry = cell(phase)?;
         let (mut rows, mut list, mut s) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut parts, mut row_of) = (Vec::new(), BTreeMap::new());
         for (observation, own) in observed.iter().enumerate() {
             for reflection in &own.reflections {
-                let from = list.len();
-                list.extend(terms(reflection.hkl, symmetry));
-                rows.push(Row {
-                    observation,
-                    factor: reflection.factor,
-                    terms: from..list.len(),
+                let row = *row_of.entry(reflection.hkl).or_insert_with(|| {
+                    let from = list.len();
+                    list.extend(terms(reflection.hkl, symmetry));
+                    rows.push(from..list.len());
+                    s.push(0.5 * geometry.q_squared(reflection.hkl).sqrt());
+                    rows.len() - 1
                 });
-                s.push(0.5 * geometry.q_squared(reflection.hkl).sqrt());
+                parts.push(Part {
+                    observation,
+                    row,
+                    sum: own.sum,
+                    factor: reflection.factor,
+                });
             }
         }
         // The engine has nothing to say where nothing is asked.
@@ -113,6 +125,7 @@ impl Scattering {
         Ok(Self {
             reach: most.max().unwrap_or(0) as usize + 1,
             rows,
+            parts,
             terms: list,
             amplitudes,
             warnings,
@@ -139,7 +152,7 @@ impl Scattering {
         out.clear();
         out.extend(self.rows.iter().map(|row| {
             let mut sum = [0.0; 2];
-            for term in &self.terms[row.terms.clone()] {
+            for term in &self.terms[row.clone()] {
                 let [h, k, l] = term.index;
                 let [cosine, sine] = times(times(wave(x, h), wave(y, k)), wave(z, l));
                 sum[0] += term.cosine[0] * cosine + term.sine[0] * sine;
@@ -164,10 +177,15 @@ impl Scattering {
     /// terms of the real and imaginary amplitudes cancel in it.
     pub fn intensities(&self, total: &[[Complex; 2]], out: &mut [f64]) {
         out.fill(0.0);
-        for (row, [real, imaginary]) in self.rows.iter().zip(total) {
+        for part in &self.parts {
+            let [real, imaginary] = total[part.row];
             let square =
                 real[0].powi(2) + real[1].powi(2) + imaginary[0].powi(2) + imaginary[1].powi(2);
-            out[row.observation] += row.factor * square;
+            out[part.observation] += part.factor
+                * match part.sum {
+                    Sum::Intensities => square,
+                    Sum::Amplitudes => square.sqrt(),
+                };
         }
     }
 }

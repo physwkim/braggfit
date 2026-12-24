@@ -2,6 +2,7 @@
 
 use std::f64::consts::PI;
 
+use hrpd_io::{Intensities, IntensityFormat};
 use hrpd_pcr::{Conversion, Input, Options, Pcr, convert_with};
 
 const CRYSTAL: &str = include_str!("data/list.pcr");
@@ -358,4 +359,91 @@ fn the_lists_of_two_phases_become_one() {
     let other = with(single, "1.5000", "1.6000");
     let issues = attempt(&other).err().unwrap();
     assert!(issues.iter().any(|i| i.to_string().contains("wavelength")));
+}
+
+const SINGLE: &str = "Made up\n(3i4,2f8.1,i4)\n 0.0251 0 0\n   \
+                      1   0   0    90.0     3.0   1\n   \
+                      0   0   2   120.0     0.0   2\n";
+const WHITE: &str = "Made up\n! h k l F2 sigma scale lambda 2theta absorption path\n\
+                     (3i4,2f8.1,i4,4f8.4)\n   \
+                     1   0   0    90.0     3.0   1  1.5000 21.0600  0.9000  0.1000\n   \
+                     0   0   2   120.0     0.0   2  0.9000 19.9000  0.8000  0.1000\n";
+
+fn of_job(job: i32) -> String {
+    let text = with(
+        CRYSTAL,
+        "\n   1   0   1   0   0   0   0   0   3",
+        &format!("\n{job:4}   0   1   0   0   0   0   0   3"),
+    );
+    with(
+        &text,
+        "0.0000    1      0      0",
+        &format!("0.0000 {job:4}      0      0"),
+    )
+}
+
+#[test]
+fn a_list_of_electrons_has_their_mass_in_the_scale() {
+    let p = project(&of_job(4), SINGLE);
+    assert_eq!(p["instrument"]["radiation"].as_str(), Some("electron"));
+    assert!(p["instrument"].get("polarization").is_none());
+    let phase = p["phase"][0].as_table().unwrap();
+    assert!(!phase.contains_key("anomalous") && !phase.contains_key("form_factors"));
+    // γ from the energy of electrons of this wavelength, 200.7 keV: 1 + E/511 keV.
+    let energy: f64 = 511.0 * ((1.0 + (0.024_263_1_f64 / 0.0251).powi(2)).sqrt() - 1.0);
+    let mass = 1.0 + energy / 511.0;
+    let scale = value(&p, "Oxide/scale");
+    assert!(
+        (scale / (4.0 / mass.powi(2)) - 1.0).abs() < 1.0e-5,
+        "{scale}"
+    );
+}
+
+#[test]
+fn a_form_factor_given_for_electrons_is_kept_without_its_dispersion() {
+    let text = with(
+        &of_job(4),
+        "\n   4   0   1   0   0   0",
+        "\n   4   0   1   0   0   1",
+    );
+    let text = with(
+        &text,
+        "       6    !Number",
+        "NI  -3.0 0.5 0\n  12.0 4.0  8.0 1.0  5.0 0.3  2.0 20.0  1.0\n       6    !Number",
+    );
+    let p = project(&text, SINGLE);
+    let phase = &p["phase"][0];
+    assert!(phase["form_factors"].get("Ni").is_some());
+    assert!(phase.get("anomalous").is_none());
+}
+
+#[test]
+fn a_crystal_in_a_white_beam_has_a_wavelength_for_each_reflection() {
+    let text = with(&of_job(-1), "     0.00200", "     0.00000");
+    let text = with(&text, "61.00", " 0.00");
+    let text = with(&text, "       6    !Number", "       5    !Number");
+    let conversion = convert(&text, Some(WHITE), false).unwrap();
+    let p: toml::Table = conversion.files[0].1.parse().unwrap();
+    let given = &p["data"]["intensities"];
+    assert_eq!(given["format"].as_str(), Some("white"));
+    assert_eq!(given["transmission"].as_bool(), Some(true));
+    assert!(given.get("half_wavelength").is_none());
+    assert!(p["instrument"].get("wavelength").is_none());
+    near(value(&p, "Oxide/twin2"), 0.25);
+    let is_list = |file: &&(String, String)| p["data"]["file"].as_str() == Some(&file.0);
+    let list = &conversion.files.iter().find(is_list).unwrap().1;
+    let read = Intensities::parse(list, IntensityFormat::White).unwrap();
+    assert_eq!(read.observations[1].sigma, 2.0);
+
+    let bare = WHITE.replace("0.9000  0.1", "0.0000  0.1");
+    assert!(refusal(&text, &bare).contains("some of the reflections only"));
+    let bare = bare.replace("0.8000  0.1", "0.0000  0.1");
+    let p = project(&text, &bare);
+    assert!(p["data"]["intensities"].get("transmission").is_none());
+}
+
+#[test]
+fn half_a_wavelength_is_not_taken_beside_a_wavelength_for_each_reflection() {
+    let reasons = refusal(&of_job(-1), WHITE);
+    assert!(reasons.contains("x-Lambda/2"), "{reasons}");
 }

@@ -9,6 +9,7 @@ mod density;
 mod energy;
 mod flight;
 mod flipping;
+mod layers;
 mod links;
 mod list;
 mod magnetic;
@@ -40,8 +41,8 @@ use phasesmith_workflows::SiteCoordinateModel;
 
 use crate::data::Data;
 use crate::model::{
-    Atom, Background, Beta, Coded, Contribution, Form, Microabsorption, Param, Pattern, Pcr, Phase,
-    Point, Symmetry,
+    Atom, Background, Beta, Coded, Contribution, Crenel, ELECTRONS, Form, Microabsorption, Param,
+    Pattern, Pcr, Phase, Point, Symmetry, WHITE,
 };
 use crate::text::{At, Issue, Number};
 use anisotropy::{Axis, Crystal, anisotropy};
@@ -51,9 +52,12 @@ use objects::Shell;
 use reflections::Known;
 use restraints::{restraints, restraints_of_moments};
 use rigid::{Bodies, Place, bodies};
+pub(crate) use rigid::{
+    Matrix, Vector, apply, axes, between, cross, dot, sum, times, turn, z_place,
+};
 use specimen::Specimen;
 use spline::{Corners, Spline};
-use superspace::superspace;
+use superspace::{Site, superspace};
 pub(crate) use symmetry::written;
 use symmetry::{centred_triclinic, closure, own_group};
 
@@ -176,7 +180,7 @@ const DISPLACEMENT: f64 = 1.0 / (8.0 * PI * PI);
 const INDICES: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)];
 pub(crate) const COMPONENTS: [&str; 6] = ["u11", "u22", "u33", "u23", "u13", "u12"];
 /// The engine's, for site symmetry.
-const TOLERANCE: f64 = 1.0e-4;
+pub(crate) const TOLERANCE: f64 = 1.0e-4;
 /// Bound coherent scattering length of ²H in fm (Sears, Neutron News 3 (1992) 26).
 const DEUTERIUM: f64 = 6.671;
 /// Whose f₀ in the table of the engine is far from that of the program: International Tables C,
@@ -201,7 +205,7 @@ fn is_active(param: Param) -> bool {
 }
 
 /// Letters, digits, `_` and `-` alone, and different from the names in `taken`.
-fn plain_name(text: &str, fallback: &str, taken: &[String]) -> String {
+pub(crate) fn plain_name(text: &str, fallback: &str, taken: &[String]) -> String {
     let words = text.split(|c: char| !(c.is_ascii_alphanumeric() || "_-".contains(c)));
     let words: Vec<&str> = words.filter(|w| !w.is_empty()).collect();
     let stem = match words.join("_") {
@@ -228,8 +232,6 @@ struct Setting<'a> {
     input: &'a Input,
     /// The phases in the pattern.
     phases: Vec<Member<'a>>,
-    /// The names of the others in the project.
-    absent: Vec<String>,
     /// Name of the pattern in the project, when it has several.
     scope: Option<String>,
     /// Whether the program moves the peaks with cos 2θ for `SyCos`, as beside an axis, and not with
@@ -313,6 +315,7 @@ impl Setting<'_> {
 
     fn wavelength(&self) -> Option<f64> {
         match self.pattern.list {
+            Some(_) if self.is_white() => None,
             Some(_) => list::wavelength(self.input),
             None => Some(self.pattern.optics.item.lambda1.get()),
         }
@@ -320,6 +323,15 @@ impl Setting<'_> {
 
     fn is_neutron(&self) -> bool {
         is_of_neutrons(self.pattern)
+    }
+
+    fn is_electron(&self) -> bool {
+        self.pattern.control.item.job == ELECTRONS
+    }
+
+    /// Whether each reflection of the list has a wavelength of its own.
+    fn is_white(&self) -> bool {
+        self.pattern.list.is_some() && self.pattern.control.item.job == WHITE
     }
 }
 
@@ -442,24 +454,11 @@ fn files(
             })
         });
         let phases: Vec<Member> = phases.collect();
-        let is_there = |name: &&String| phases.iter().any(|member| member.name == **name);
-        let absent = names.iter().flatten().filter(|name| !is_there(name));
-        let with_names = pcr.phases.iter().zip(&names);
-        for (phase, _) in
-            with_names.filter(|(_, name)| name.as_ref().is_some_and(|n| !is_there(&n)))
-        {
-            if is_extracted(phase) && !scopes.is_empty() {
-                let reason = "profile matching of a phase that not all of the patterns have: a \
-                              scale of zero does not take it out of a pattern; choose one";
-                log.fatal(phase.control.line, "Jbt", reason);
-            }
-        }
         let setting = Setting {
             pcr,
             pattern: &pcr.patterns[index],
             number: index + 1,
             input: inputs.get(place).unwrap_or(&none),
-            absent: absent.cloned().collect(),
             phases,
             scope: scopes.get(place).cloned(),
             shifts_about_an_axis: is_about_an_axis(&as_given.patterns[index]),
@@ -500,12 +499,16 @@ fn files(
             (settings.iter()).partition(|setting| setting.pattern.list.is_some());
         for alike in [lists, others] {
             let scopes: Vec<String> = alike.iter().filter_map(|s| s.scope.clone()).collect();
-            links.neutral(&scopes, taken.get(settings.len()..)?);
+            for entry in &entries {
+                let own = scopes.iter().filter(|scope| entry.patterns.contains(scope));
+                links.neutral(&own.cloned().collect::<Vec<_>>(), &entry.name);
+            }
         }
     }
     let mut tables = String::new();
     for Entry {
         name,
+        patterns,
         keys,
         magnetic,
         tables: own,
@@ -518,6 +521,9 @@ fn files(
             "\n[[phase]]\nname = \"{name}\"\ncif = \"{name}.cif\"\n"
         )
         .ok()?;
+        if patterns.len() < scopes.len() {
+            writeln!(toml, "patterns = {patterns:?}").ok()?;
+        }
         for key in keys {
             writeln!(toml, "{key}").ok()?;
         }
@@ -541,6 +547,8 @@ fn files(
 /// `[[phase]]` of a project, which all patterns share.
 struct Entry {
     name: String,
+    /// Those that have it, by name; none for a single pattern.
+    patterns: Vec<String>,
     /// Lines `key = value`.
     keys: Vec<String>,
     /// `[phase.magnetic]`, or empty.
@@ -686,6 +694,9 @@ fn pattern_tables(
             peaks::widths(setting, name, contribution, links, log);
         }
         let mut keys: Vec<String> = converted.toml.lines().map(str::to_owned).collect();
+        if peaks::own_line_widths(setting) {
+            keys.push("own_line_widths = [2]".into());
+        }
         let bov = contribution.sample.bov;
         if !lebail && (bov.item.value.get() != 0.0 || links.is_coded(bov)) {
             keys.push("b_overall = 0.0".into());
@@ -729,12 +740,16 @@ fn pattern_tables(
             None => {}
         }
         match place {
-            Some(place) => entries[place].join(keys, setting.is_neutron(), line, log),
+            Some(place) => {
+                entries[place].patterns.extend(setting.scope.clone());
+                entries[place].join(keys, setting.is_neutron(), line, log);
+            }
             None => {
                 let mut scattering = [None, None];
                 scattering[usize::from(setting.is_neutron())] = Some(own_scattering(&keys));
                 entries.push(Entry {
                     name: name.clone(),
+                    patterns: setting.scope.iter().cloned().collect(),
                     magnetic: converted.magnetic,
                     tables: converted.tables,
                     scattering,
@@ -897,7 +912,11 @@ fn check_pattern(setting: &Setting, links: &Links, log: &mut Log) {
         line,
         item: control,
     } = pattern.control;
-    if pattern.flight.is_none() && pattern.energy.is_none() && !(0..=3).contains(&control.job) {
+    if pattern.flight.is_none()
+        && pattern.energy.is_none()
+        && pattern.list.is_none()
+        && !(0..=3).contains(&control.job)
+    {
         let reason = format!("{}: only constant wavelengths, 0 to 3", control.job);
         log.fatal(line, "Job", reason);
     }
@@ -1142,7 +1161,7 @@ fn optics(
         log.fatal(pattern.control.line, "Ilo", reason);
         return None;
     };
-    let mut intensity = specimen.factor(setting.is_neutron());
+    let mut intensity = specimen.factor(optics.mu_r.get(), setting.is_neutron());
     if setting.is_neutron() {
         toml.push_str("radiation = \"neutron\"\n");
         intensity *= NEUTRON;
@@ -1231,21 +1250,32 @@ fn optics(
         mu_r = 0.0;
     }
     // The program takes the first one for a second one that is not positive.
-    let other = Some(optics.second_mu_r.get()).filter(|&own| split && own > 0.0 && own != mu_r);
+    let is_crossed = matches!(specimen, Specimen::Transmission(_)) && optics.mu_r.get() > 0.0;
+    let of_first = if is_crossed { optics.mu_r.get() } else { mu_r };
+    let other = Some(optics.second_mu_r.get());
+    let other = other.filter(|&own| split && own > 0.0 && own != of_first);
+    let second_mu_t = other.filter(|_| is_crossed);
     let second_mu_r = other.filter(|_| round && specimen::has_mu_r(pattern));
-    if other.is_some() && second_mu_r.is_none() {
+    if other.is_some() && second_mu_r.is_none() && second_mu_t.is_none() {
         let reason = "an absorption of its own for the second wavelength in a plate";
         log.drop(line, "2nd-muR", reason);
     }
     let is_shifted = is_active(shifts.sycos) || is_active(shifts.sysin);
-    let [offset, mut depth] = [shifts.sycos, shifts.sysin].map(|p| is_active(p) && !round);
+    let is_through = matches!(
+        specimen,
+        Specimen::Transmission(_) | Specimen::FixedIncidence(_)
+    );
+    let is_across = round || is_through && setting.shifts_about_an_axis;
+    let is_along = round || is_through;
+    let offset = is_active(shifts.sycos) && !is_across;
+    let mut depth = is_active(shifts.sysin) && !is_along;
     if depth && !specimen.is_reflecting() {
         let reason = "the transparency of a plate in symmetric reflection, with another specimen";
         log.drop(shifts.sysin.line, "SySin", reason);
         depth = false;
     }
-    let beside_axis = round && is_shifted;
-    if is_shifted && !(setting.is_neutron() && setting.shifts_about_an_axis) {
+    let beside_axis = is_across && is_active(shifts.sycos) || is_along && is_active(shifts.sysin);
+    if is_shifted && !is_through && !(setting.is_neutron() && setting.shifts_about_an_axis) {
         shifted(setting, round, rough.is_some() || mu_r > 0.0, log);
     }
     if options.radius_mm.is_some() || is_shifted {
@@ -1265,6 +1295,10 @@ fn optics(
             (shifts.sycos, "SyCos", "pattern/offset_across", per_mm),
             (shifts.sysin, "SySin", "pattern/offset_along", -per_mm),
         ] {
+            if item == "SyCos" && !is_across {
+                links.set(name, 0.0);
+                continue;
+            }
             let unit = Unit::scale(unit);
             links.set(name, unit.of(param.item.value.get()));
             links.refine(name, param, unit, log);
@@ -1274,7 +1308,13 @@ fn optics(
         }
     }
     if split {
-        for (wavelength, weight) in [(first, 1.0), (second, ratio.abs())] {
+        // Of a plate at an angle the program's intensities go with the thickness.
+        let thicker = match (specimen, second_mu_t) {
+            (Specimen::Transmission(Some(_)), Some(own)) => own / of_first,
+            _ => 1.0,
+        };
+        let second_weight = ratio.abs() * thicker;
+        for (wavelength, weight) in [(first, 1.0), (second, second_weight)] {
             writeln!(
                 toml,
                 "\n[[{}]]\nwavelength = {wavelength:?}\nweight = {weight:?}",
@@ -1286,24 +1326,29 @@ fn optics(
             writeln!(toml, "mu_r = {own:?}").ok()?;
             links.set("pattern/muR2", own);
         }
+        if let Some(own) = second_mu_t {
+            writeln!(toml, "mu_t = {own:?}").ok()?;
+            links.set("pattern/mu_t2", own);
+        }
         if links.refines(lambda) {
             toml.push_str("own_wavelength = true\n");
             links.set("pattern/wavelength2", second);
         }
         if links.refines(pattern.ratio) {
             toml.push_str("own_ratio = true\n");
-            links.set("pattern/ratio2", ratio.abs());
-            let unit = Unit::scale(ratio.signum());
+            links.set("pattern/ratio2", second_weight);
+            let unit = Unit::scale(ratio.signum() * thicker);
             links.refine("pattern/ratio2", pattern.ratio, unit, log);
         }
-        if setting.has_second_widths() {
+        if setting.has_second_widths() && !peaks::own_line_widths(setting) {
             toml.push_str("own_widths = true\n");
         }
     }
 
     let textured = texture::is_there(setting);
-    if !specimen.is_reflecting() {
-        toml.push_str(&specimen.table(setting, log));
+    let table = specimen.table(setting, log);
+    if !table.is_empty() {
+        toml.push_str(&table);
     } else if mu_r > 0.0 || second_mu_r.is_some() || beside_axis || round && textured {
         let table = setting.table("specimen.capillary");
         writeln!(toml, "\n[{table}]").ok()?;
@@ -1406,28 +1451,31 @@ fn own_shifts(
         return "";
     };
     let about_axis = setting.shifts_about_an_axis;
-    if is_active(cosine) && about_axis {
-        let reason = "a shift by cos 2θ of the phase alone; the project has one by cos θ";
-        log.drop(cosine.line, "SyCos_ph", reason);
-    }
     let taken = [
         (zero, "zero"),
-        (cosine, "shift_cos_theta"),
+        (
+            cosine,
+            if about_axis {
+                "shift_cos_2theta"
+            } else {
+                "shift_cos_theta"
+            },
+        ),
         (sine, "shift_sin_2theta"),
     ];
-    let taken = taken.map(|(param, own)| (param, own, !(about_axis && own == "shift_cos_theta")));
-    if !taken
-        .iter()
-        .any(|&(param, _, is_taken)| is_taken && is_active(param))
-    {
+    if !taken.iter().any(|&(param, _)| is_active(param)) {
         return "";
     }
-    for (param, own, _) in taken.into_iter().filter(|own| own.2) {
+    for (param, own) in taken {
         let name = format!("{phase}/{own}");
         links.set(&name, param.item.value.get());
         links.refine(&name, param, Unit::scale(1.0), log);
     }
-    "own_shifts = true\n"
+    if about_axis {
+        "own_shift_cos_2theta = true\n"
+    } else {
+        "own_shifts = true\n"
+    }
 }
 
 /// The `roughness` of a plate. Returns the constant part of the factor, which a project has in the
@@ -1834,6 +1882,10 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
     } = contribution.control;
     let own: &[i32] = if setting.pattern.flight.is_some() {
         &[0, -1, -3]
+    } else if setting.is_white() {
+        &[0, 1, 3, -1, -3]
+    } else if setting.is_electron() {
+        &[0, ELECTRONS]
     } else if setting.is_neutron() {
         &[0, 1, 3]
     } else {
@@ -1844,6 +1896,13 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
     if is_list && !own.contains(&control.jtyp) {
         let reason = format!("{}: not the radiation of the pattern", control.jtyp);
         log.fatal(line, "Jtyp", reason);
+    }
+    if setting.is_electron() && is_magnetic(phase) {
+        log.fatal(
+            phase.control.line,
+            "Jbt",
+            "moments, which electrons are not scattered by here",
+        );
     }
     if is_list {
         // See `list::tables`.
@@ -1925,9 +1984,8 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
                 continue;
             }
         }
-        if ["LAYER_A", "LAYER_B", "LAYER_C"].contains(&keyword.as_str()) {
-            reason += ", the phase as a single layer; a pattern of the three-dimensional crystal \
-                       cannot be compared with FullProf's";
+        if layers::is_layer(&command.item) && !is_extracted(phase) {
+            continue;
         }
         log.drop(command.line, "command", reason);
     }
@@ -2006,7 +2064,7 @@ fn without_scattering(pcr: &Pcr, log: &mut Log) -> Option<Pcr> {
 }
 
 /// `TI+4` is Ti4+ in the tables.
-fn species(kind: &str) -> Option<String> {
+pub(crate) fn species(kind: &str) -> Option<String> {
     let letters: String = kind.chars().take_while(char::is_ascii_alphabetic).collect();
     let mut symbol = letters.to_ascii_lowercase();
     symbol.get_mut(..1)?.make_ascii_uppercase();
@@ -2052,7 +2110,7 @@ fn form_factor(form: &Form) -> Option<String> {
 }
 
 /// Where the program puts the origin: at a centre of symmetry, if it has a choice.
-fn space_group(symbol: &str) -> Option<SpaceGroupInfo> {
+pub(crate) fn space_group(symbol: &str) -> Option<SpaceGroupInfo> {
     let symbol = symbol.trim();
     let mut words: Vec<String> = symbol.split_whitespace().map(str::to_lowercase).collect();
     words.first_mut()?.make_ascii_uppercase();
@@ -2090,7 +2148,7 @@ fn without_rounding(cell: UnitCell) -> UnitCell {
     }
 }
 
-fn constants(cell: UnitCell) -> [f64; 6] {
+pub(crate) fn constants(cell: UnitCell) -> [f64; 6] {
     [
         cell.a_angstrom,
         cell.b_angstrom,
@@ -2103,7 +2161,7 @@ fn constants(cell: UnitCell) -> [f64; 6] {
 
 /// The cell that the group makes of one that does not go with it, from its first constants: that
 /// of the system with as many free constants as the group has.
-fn asked_for(group: &SpaceGroup, cell: UnitCell) -> Option<(Lattice, UnitCell)> {
+pub(crate) fn asked_for(group: &SpaceGroup, cell: UnitCell) -> Option<(Lattice, UnitCell)> {
     let [a, b, c, alpha, beta, gamma] = constants(cell);
     let of = |[a, b, c, alpha, beta, gamma]: [f64; 6]| UnitCell {
         a_angstrom: a,
@@ -2691,13 +2749,22 @@ fn atoms(
     } else {
         Bodies::default()
     };
+    let mut units = [Unit::scale(1.0); 3];
+    if let Some(layer) = layers::layer(setting, phase, group, log) {
+        toml.push_str(&layer.toml());
+        units = layer.units(&edges);
+        layer.check(&contribution.cell.values(), links, log);
+    }
     let order = group.operations().len() as f64;
     let mut placed: Vec<Placed> = Vec::new();
     for (i, atom) in phase.atoms.iter().enumerate() {
         let line = atom.numbers.line;
         let place = places.get(i).copied().flatten();
         let xyz = place.map_or_else(
-            || [atom.site.x, atom.site.y, atom.site.z].map(|p| exact(p.item.value.get())),
+            || {
+                let given = [atom.site.x, atom.site.y, atom.site.z];
+                std::array::from_fn(|i| exact(units[i].of(given[i].item.value.get())))
+            },
             |place| place.xyz,
         );
         let orbit = match group.expand_sites(&[xyz], TOLERANCE) {
@@ -2724,16 +2791,18 @@ fn atoms(
             orbit,
         });
     }
-    let moments = if is_magnetic(phase) {
+    let mut modulated = None;
+    let mut moments = None;
+    if is_magnetic(phase) {
         let positions: Vec<[f64; 3]> = placed.iter().map(|p| p.xyz).collect();
-        let made = match &phase.superspace {
-            Some(wave) => superspace(setting, member, wave, &labels, &positions, links, log),
-            None => magnetic(setting, member, group, &labels, &positions, links, log),
-        };
-        Some(made?)
-    } else {
-        None
-    };
+        if let Some(wave) = &phase.superspace {
+            let made = superspace(setting, member, wave, &labels, &positions, links, log);
+            modulated = Some(made?);
+        } else {
+            let made = magnetic(setting, member, group, &labels, &positions, links, log);
+            moments = Some(made?);
+        }
+    }
     // The program sums over half of the operators where nuclei and moments share a phase.
     let has_centre = |s: &Symmetry| s.header.item[1] == 2;
     let is_half =
@@ -2794,14 +2863,17 @@ fn atoms(
     let mut shells = Vec::new();
     let mut other_curves: Vec<String> = Vec::new();
     let mut tensor_loop = Vec::new();
-    for Placed {
-        atom,
-        label,
-        xyz,
-        place,
-        per_occ,
-        ..
-    } in &placed
+    for (
+        index,
+        Placed {
+            atom,
+            label,
+            xyz,
+            place,
+            per_occ,
+            ..
+        },
+    ) in placed.iter().enumerate()
     {
         let line = atom.numbers.line;
         let shell = match &atom.object {
@@ -2848,7 +2920,7 @@ fn atoms(
             refine_site(
                 ["x", "y", "z"].map(|axis| format!("{prefix}/{axis}")),
                 [site.x, site.y, site.z],
-                [Unit::scale(1.0); 3],
+                units,
                 &directions(model.basis()),
                 links,
                 log,
@@ -2875,6 +2947,8 @@ fn atoms(
             }
             tensor_loop.push((label.clone(), tensor));
         }
+        let edges: [f64; 3] = std::array::from_fn(|i| reciprocal[i][i].sqrt());
+        let sphere = INDICES.map(|(i, j)| reciprocal[i][j] / (edges[i] * edges[j]));
         let mut b = site.biso.item.value.get();
         let is_given =
             |beta: &Beta| is_nuclear(phase) || beta.values().iter().any(|&p| is_active(p));
@@ -2901,6 +2975,38 @@ fn atoms(
             refine_site(names, params, units, &tensors(group, *xyz), links, log);
         }
         let b_unit = Unit::scale(DISPLACEMENT);
+        let has_tensor_waves = modulated.is_some()
+            && (atom.modulation.as_ref()).is_some_and(|waves| {
+                let of_crenel = |c: &Crenel| !c.tensors.is_empty();
+                !waves.tensors.is_empty() || waves.crenel.as_ref().is_some_and(of_crenel)
+            });
+        let is_round = beta.is_none() && has_tensor_waves;
+        let tensor = if is_round {
+            let u = b_unit.of(b);
+            tensor_loop.push((label.clone(), sphere.map(|part| u * part)));
+            let free = tensors(group, *xyz).into_iter().map(|(pivot, _)| pivot);
+            let free = free.filter(|pivot| sphere[*pivot].abs() > 1.0e-9);
+            let names = free.map(|pivot| {
+                let unit = Unit::scale(DISPLACEMENT * sphere[pivot]);
+                (format!("{prefix}/{}", COMPONENTS[pivot]), unit)
+            });
+            links.refine_together(names.collect(), site.biso, log);
+            Some(sphere.map(|part| u * part))
+        } else {
+            tensor
+        };
+        if let Some(modulated) = &mut modulated {
+            let own = Site {
+                index,
+                label,
+                prefix: &prefix,
+                position: *xyz,
+                occupancy: occ,
+                sphere: (beta.is_some() || is_round).then_some(sphere),
+                edges,
+            };
+            modulated.add(atom, &own, links, log);
+        }
         let u = match tensor {
             Some(u) => (u[0] + u[1] + u[2]) / 3.0,
             None => b_unit.of(b),
@@ -2962,6 +3068,8 @@ fn atoms(
                     }
                 }
             }
+        } else if setting.is_electron() {
+            forms.extend(form.map(|form| format!("{label} = {form}")));
         } else if let Some(given) = given {
             let [real, imaginary] = [given.item.dfp, given.item.dfpp].map(Number::get);
             anomalous.push(format!("{label} = [{real:?}, {imaginary:?}]"));
@@ -3018,13 +3126,16 @@ fn atoms(
         writeln!(toml, "form_factors = {{ {} }}", forms.join(", ")).ok()?;
     }
     match anomalous.is_empty() {
-        true if setting.is_neutron() => {}
+        true if setting.is_neutron() || setting.is_electron() => {}
         true => toml.push_str("anomalous = \"table\"\n"),
         false => writeln!(toml, "anomalous = {{ {} }}", anomalous.join(", ")).ok()?,
     }
     // On rhombohedral axes the program's |F|² is that of the hexagonal cell.
     let points = if rhombohedral { 3.0 } else { 1.0 };
-    let (magnetic, sizes) = moments.map_or_else(Default::default, |m| (m.toml, m.sizes));
+    let (mut magnetic, sizes) = moments.map_or_else(Default::default, |m| (m.toml, m.sizes));
+    if let Some(modulated) = modulated {
+        magnetic = modulated.toml();
+    }
     Some(Sites {
         intensity: (unit * points * centre).powi(2),
         labels,

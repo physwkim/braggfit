@@ -257,7 +257,12 @@ struct Asked {
     cell: bool,
     moments: bool,
     waves: bool,
+    /// By [`NUCLEAR`].
+    nuclear: [bool; 5],
 }
+
+/// The words for the waves of positions, occupancies and displacements and for crenels.
+const NUCLEAR: [&str; 5] = ["DcosDsin", "OcosOsin", "BcosBsin", "UcosUsin", "CrenLeg"];
 
 struct NameLine {
     vary: Asked,
@@ -277,6 +282,7 @@ impl NameLine {
             cell: text.contains("cell"),
             moments: text.contains("mxmymz"),
             waves: text.contains("McosMsin"),
+            nuclear: NUCLEAR.map(|word| text.contains(word)),
         };
         let vary = vary.map_or("", |start| {
             let end = fix.filter(|end| *end > start).unwrap_or(name.len());
@@ -375,6 +381,8 @@ enum Target {
     Cell,
     Moments,
     Waves,
+    /// One of [`NUCLEAR`].
+    Nuclear(usize),
     Term(Field, Option<usize>),
 }
 
@@ -411,15 +419,15 @@ fn target(word: &str, phase: &Phase, patterns: usize) -> Word {
         let entry = (TERMS.iter()).find(|(key, _)| has(key) && !name.contains('_'));
         entry.map(|(_, field)| *field)
     });
-    let absent = ["DcosDsin", "OcosOsin", "BcosBsin", "UcosUsin", "CrenLeg"];
     Word::Target(match field {
         Some(_) if pattern.is_some_and(|n| n == 0 || n > patterns) => return Word::Unknown,
         Some(field) => Target::Term(field, pattern),
         None if has("mxmymz") => Target::Moments,
         None if has("McosMsin") => Target::Waves,
         None if has("cell") => Target::Cell,
-        None if absent.into_iter().any(has) => {
-            return Word::Nothing("a modulation that is not in the file");
+        None if has(NUCLEAR[0]) => Target::Nuclear(0),
+        None if NUCLEAR.into_iter().any(has) => {
+            return Word::Nothing("the program takes this word in the name of the phase alone");
         }
         None if word.contains('_') => return Word::Unknown,
         None if has("xyz") => Target::Coordinates,
@@ -719,6 +727,14 @@ impl Table<'_> {
                         asked.push((is_vary, name.line, target));
                     }
                 }
+                // By runs of the program a `FIX` of these takes back the `VARY`; codewords of the
+                // file it clears for the positions alone.
+                for (kind, is_there) in words.nuclear.into_iter().enumerate() {
+                    let is_taken_back = is_vary && own.fix.nuclear[kind];
+                    if is_there && !is_taken_back && (is_vary || kind == 0) {
+                        asked.push((is_vary, name.line, Target::Nuclear(kind)));
+                    }
+                }
             }
         }
         for (is_vary, command) in steps {
@@ -728,6 +744,10 @@ impl Table<'_> {
                     continue;
                 }
                 match target(word, &self.pcr.phases[index], count) {
+                    Word::Target(Target::Nuclear(_)) if !is_vary => {
+                        let why = "the program takes this in the name of the phase alone";
+                        self.nothing(command.line, word, why);
+                    }
                     Word::Target(target) => asked.push((*is_vary, command.line, target)),
                     Word::Nothing(why) => self.nothing(command.line, word, why),
                     Word::Unknown => self.unknown(command.line, word),
@@ -922,6 +942,29 @@ impl Table<'_> {
                     let (mean, waves) = moment.values.split_at_mut(count);
                     let own = if is_wave { waves } else { mean };
                     own.iter_mut().for_each(vary);
+                }
+            }
+            Target::Nuclear(kind) => {
+                let mut found = false;
+                for waves in phase.atoms.iter_mut().filter_map(|a| a.modulation.as_mut()) {
+                    let own: Vec<&mut Param> = match (kind, &mut waves.crenel) {
+                        (0, _) => waves.positions.iter_mut().collect(),
+                        (1, _) => waves.occupancies.iter_mut().collect(),
+                        (2, _) => waves.displacements.iter_mut().collect(),
+                        (3, _) => waves.tensors.iter_mut().collect(),
+                        (_, Some(crenel)) => [&mut crenel.centre, &mut crenel.width]
+                            .into_iter()
+                            .chain(&mut crenel.positions)
+                            .chain(&mut crenel.tensors)
+                            .collect(),
+                        (_, None) => Vec::new(),
+                    };
+                    found |= !own.is_empty();
+                    own.into_iter().for_each(|param| set(param, is_vary));
+                }
+                if !found {
+                    let why = "the phase has no such waves";
+                    self.nothing(line, NUCLEAR[*kind], why);
                 }
             }
             Target::Term(field, pattern) => {

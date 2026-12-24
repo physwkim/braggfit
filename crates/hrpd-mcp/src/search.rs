@@ -29,6 +29,9 @@ pub struct Search {
     /// value and σ, a line with the wavelength, 0 for F² or 1 for F, and 0 for a crystal or 2 for
     /// a powder, then one reflection on each line. A relative path starts from the project folder.
     intensities: Option<PathBuf>,
+    /// The points of a profile as sums over the reflections of `intensities`, compared in place of
+    /// its values: the .spr file that FullProf writes with that list.
+    points: Option<PathBuf>,
     /// All rigid bodies of the search, as `bodies` of set_model takes them; left out, those of the
     /// project. A group of known shape is worth making one: it is six unknowns.
     bodies: Option<Vec<Value>>,
@@ -161,6 +164,7 @@ pub fn arguments(search: hrpd_project::Search) -> Value {
         phase: search.phase,
         pattern: search.pattern,
         intensities: search.intensities,
+        points: search.points,
         bodies: (search.bodies).map(|bodies| bodies.iter().map(|body| json!(body)).collect()),
         limits: search.limits,
         fixed: search.fixed,
@@ -201,6 +205,7 @@ impl Search {
             phase: self.phase,
             pattern: self.pattern,
             intensities: self.intensities.map(|path| folders.input(&path)),
+            points: self.points.map(|path| folders.input(&path)),
             bodies: (self.bodies.map(|asked| bodies(snapshot, asked))).transpose()?,
             limits: self.limits,
             fixed: self.fixed,

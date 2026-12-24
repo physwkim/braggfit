@@ -1146,7 +1146,7 @@ fn a_phase_starts_from_a_shelx_file() {
 fn a_phase_brings_the_ties_and_restraints_of_its_shelx_file() {
     let project = project(50);
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("made-up-ties.res");
-    let text = "TITL made up\nCELL 0.71 4 5 6 90 90 90\nLATT -1\nSFAC O H\nSIMU O1 H1\nDFIX 0.9 O1 H1\n\
+    let text = "TITL made up\nCELL 0.71 4 5 6 90 90 90\nLATT -1\nSFAC O H\nISOR O1 H1\nDFIX 0.9 O1 H1\n\
                 O1 1 0.1 0.2 0.3 11 0.01\nAFIX 3\nH1 2 0.3 0.2 0.3 11 -1.2\nHKLF 4\n";
     std::fs::write(&path, text).unwrap();
     let name = "k".into();
@@ -1161,12 +1161,33 @@ fn a_phase_brings_the_ties_and_restraints_of_its_shelx_file() {
         added
             .notes()
             .iter()
-            .any(|note| note.contains("SIMU (line 5)"))
+            .any(|note| note.contains("ISOR (line 5)"))
     );
 
     let name = "k/O1/x".into();
     project.execute(Command::Set { name, value: 0.2 }).unwrap();
     assert!(project.snapshot().notes().is_empty());
+}
+
+#[test]
+fn a_phase_brings_the_rigid_groups_of_its_shelx_file() {
+    let project = project(50);
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("made-up-group.res");
+    let text = "TITL made up\nCELL 0.71 4 5 6 90 90 90\nLATT -1\nSFAC O H\nAFIX 9\n\
+                O1 1 0.1 0.2 0.3 11 0.01\nH1 2 0.3 0.25 0.3 11 0.01\n\
+                H2 2 0.1 0.3 0.42 11 0.01\nAFIX 0\nHKLF 4\n";
+    std::fs::write(&path, text).unwrap();
+    let name = "k".into();
+    project.execute(Command::AddPhase { name, path }).unwrap();
+    let added = project.snapshot();
+    assert_eq!(added.experiment.bodies.len(), 1);
+    let far = &added.params["k/O1_group/H2/distance"].state;
+    assert!(matches!(far, State::Tied(_)), "{far:?}");
+
+    let name = "k/O1_group/x".into();
+    project.execute(Command::Set { name, value: 0.2 }).unwrap();
+    let moved = project.snapshot();
+    assert!((moved.params["k/H1/x"].value - 0.4).abs() < 1.0e-6);
 }
 
 #[test]

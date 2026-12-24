@@ -12,8 +12,8 @@ use super::{COMPONENTS, INDICES, Log, TOLERANCE, directions, plain_name, refine_
 use crate::model::{BodyHead, Internal, Param, Phase};
 use crate::read::body_of;
 
-type Vector = [f64; 3];
-type Matrix = [Vector; 3];
+pub type Vector = [f64; 3];
+pub type Matrix = [Vector; 3];
 /// Free directions, each with the component that is its parameter.
 type Basis<const N: usize> = Vec<(usize, [f64; N])>;
 
@@ -174,11 +174,11 @@ impl Tls {
     }
 }
 
-fn dot(a: Vector, b: Vector) -> f64 {
+pub fn dot(a: Vector, b: Vector) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-fn cross(a: Vector, b: Vector) -> Vector {
+pub fn cross(a: Vector, b: Vector) -> Vector {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -186,19 +186,19 @@ fn cross(a: Vector, b: Vector) -> Vector {
     ]
 }
 
-fn sum(a: Vector, b: Vector) -> Vector {
+pub fn sum(a: Vector, b: Vector) -> Vector {
     std::array::from_fn(|i| a[i] + b[i])
 }
 
-fn times(a: Vector, f: f64) -> Vector {
+pub fn times(a: Vector, f: f64) -> Vector {
     a.map(|v| v * f)
 }
 
-fn between(a: Vector, b: Vector) -> Vector {
+pub fn between(a: Vector, b: Vector) -> Vector {
     sum(b, times(a, -1.0))
 }
 
-fn apply(m: &Matrix, v: Vector) -> Vector {
+pub fn apply(m: &Matrix, v: Vector) -> Vector {
     m.map(|row| dot(row, v))
 }
 
@@ -207,7 +207,7 @@ fn product(a: &Matrix, b: &Matrix) -> Matrix {
 }
 
 /// Rz(φ) Ry(θ) Rz(χ), in degrees.
-fn turn([theta, phi, chi]: Vector) -> Matrix {
+pub fn turn([theta, phi, chi]: Vector) -> Matrix {
     let about_z = |angle: f64| {
         let (s, c) = angle.to_radians().sin_cos();
         [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]]
@@ -685,7 +685,7 @@ impl Builder<'_, '_> {
 
 /// The place that a line of a Z-matrix gives. The second atom is on +x and the third in the plane
 /// xy at y > 0, which the manual does not say; its example of urea shows it.
-fn z_place(places: &[Vector], [r, angle, torsion]: Vector, to: &[usize]) -> Vector {
+pub fn z_place(places: &[Vector], [r, angle, torsion]: Vector, to: &[usize]) -> Vector {
     let (s, c) = angle.to_radians().sin_cos();
     match to {
         [] => [0.0; 3],

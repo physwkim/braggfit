@@ -153,9 +153,22 @@ limit of its own. What else the reader takes otherwise than it is written is sai
 saved project is opened and with every result.
 
 Wherever a CIF starts a phase, a structure file of SHELX (`.ins`, `.res`) does too: cell, `LATT`/`SYMM`, elements and atoms
-are taken over, with `DFIX`, `DANG` and `SUMP` as restraints and `EXYZ`, `EADP`, free variables, riding hydrogen atoms and
-U as a multiple of another atom's as ties. A note names every other instruction. An entry for all of `phase/*/x` leaves
+are taken over, with `DFIX`, `DANG`, `SADI`, `SAME`, `SUMP`, `SIMU` and `DELU` as restraints, `EXYZ`, `EADP`, free variables, riding
+hydrogen atoms and U as a multiple of another atom's as ties, and the groups of `AFIX` 6 and 9 as rigid bodies about their
+first atom (`phase/C1_group/x`, `theta`, ...); a `[[body]]` with one of the atoms takes the place of such a group. `DELU`
+keeps the directions of the bonds as they are in the file. A note names every other instruction. An entry for all of `phase/*/x` leaves
 the ties of the file as they are, one with the name of a parameter replaces its tie.
+
+A crystal file (`.cfl`) of the programs around FullProf (`Bond_Str`, `GLOpSAnn`) starts a phase too: cell, space group and atoms,
+`DFIX` and `AFIX` as restraints, a molecule (`MOLEX`) as a rigid body whose Z-matrix can be refined. Occupancies are m/M times
+the occupancy there and are turned back. The images a restraint names by the number of an operation are found by its
+distance, as the order of the operations differs between versions of those programs; a note says when the coordinates of
+the file do not settle one.
+
+One that also says how `GLOpSAnn` is to look for its structure (`HKL-OBS`, `OPTIMIZE`, `VARY`, ...) becomes a project for
+`hrpd search` by `hrpd-pcr convert one.cfl --out FOLDER`, by the import of a PCR file in the window or by `import_model`: list,
+points of a profile (`PROFILE-OBS`), what moves within which limits, ties, `DFIX` and `Damin` as contacts, the number of
+runs and their cycles. Bond valences, coordination and torsions are no costs here; notes name what was left out.
 
 `[specimen.capillary]` with `mu_r = 0.7` (radius times the packed powder's absorption coefficient, 0 to 20)
 corrects the absorption in a capillary; every emission line gets the same value. It appears as `pattern/muR`,
@@ -1001,6 +1014,7 @@ limits = { "A/so4/theta" = [0, 90] }
 options = { runs = 10, seed = 1, cycles = 400 }   # also threads, cooling, temperatures, contact_weight, same_within
 overlap = { within = 0.7, error = 0.03 }      # widths below which reflections count as one; relative error added
 intensities = "list.int"                      # in place of those of the pattern
+# points = "list.spr"                         # the points of a profile as sums over the reflections of that list
 # profile = true                              # compares every point of the pattern; without the two lines above
 [[search.contacts]]
 nearest = { atom = "S", to = ["O1", "O2"], number = 4, distance = 1.47, sigma = 0.05 }
@@ -1018,8 +1032,10 @@ but without extinction. One of a powder is not taken, and a pattern beside a lis
 
 With several phases or patterns, `phase` and `pattern` name the one meant. The file `intensities` has a title, the
 Fortran format of h, k, l, value and σ, and a line with the wavelength, 0 for |F|² or 1 for |F|, and 0 for a crystal or 2
-for a powder. An input with such a file needs no `[data]`, but then there is nothing to save, fit or plot. A saved project
-has no `[search]`; `--settings FILE` gives its fields.
+for a powder; 1 there means that the values of overlapping reflections are sums of |F|. `points` is the `.spr` file that
+FullProf writes with such a list: every point of the profile as a sum over the reflections of the list. An input with
+such a file needs no `[data]`, but then there is nothing to save, fit or plot. A saved project has no `[search]`;
+`--settings FILE` gives its fields.
 
 Runs that end at the same structure, whatever its origin or hand, are one solution. A solution that several runs find is
 one to believe; if only one run found the best, the exit code is 2. `--save` takes the best over, or `--take N` the N-th,

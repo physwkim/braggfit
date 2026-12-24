@@ -129,6 +129,8 @@ pub struct Form {
     pub pattern: String,
     /// In place of the intensities of the pattern.
     pub list: Option<PathBuf>,
+    /// The points of a profile over `list`.
+    pub points: Option<PathBuf>,
     pub runs: String,
     pub cycles: String,
     pub seed: String,
@@ -158,6 +160,7 @@ impl Default for Form {
             phase: String::new(),
             pattern: String::new(),
             list: None,
+            points: None,
             runs: options.runs.to_string(),
             cycles: options.cycles.to_string(),
             seed: options.seed.to_string(),
@@ -194,6 +197,7 @@ impl Form {
             phase: search.phase.clone().unwrap_or_default(),
             pattern: pattern.unwrap_or_default(),
             list: search.intensities,
+            points: search.points,
             runs: options.runs.to_string(),
             cycles: options.cycles.to_string(),
             seed: options.seed.to_string(),
@@ -330,6 +334,7 @@ impl Form {
             phase: Some(self.phase.clone()),
             pattern: Some(self.pattern.clone()),
             intensities: self.list.clone(),
+            points: self.points.clone(),
             bodies: (bodies != experiment.bodies).then_some(bodies),
             limits: limits.collect::<Result<_, String>>()?,
             fixed: self.fixed.iter().filter(|n| known(n)).cloned().collect(),
@@ -651,6 +656,7 @@ mod tests {
             phase: Some("sulfate".into()),
             pattern: Some("pattern".into()),
             intensities: Some("a list.int".into()),
+            points: Some("a list.spr".into()),
             bodies: Some(vec![Body {
                 centre: [0.25, 0.0, 0.0],
                 ..body

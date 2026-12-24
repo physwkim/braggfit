@@ -14,10 +14,22 @@ pub struct Reflection {
     pub factor: f64,
 }
 
+/// What of the reflections of an observation adds up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sum {
+    #[default]
+    Intensities,
+    /// |F|, as in the lists of some programs. The factors go with |F| too.
+    Amplitudes,
+}
+
 /// A measured sum over reflections that overlap, up to a common scale.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Observed {
     pub reflections: Vec<Reflection>,
+    #[serde(default)]
+    pub sum: Sum,
     pub value: f64,
     pub sigma: f64,
 }
@@ -64,6 +76,7 @@ const ONE: f64 = 0.1;
 pub(crate) fn of_areas(list: &[Extracted]) -> Result<(Vec<Observed>, Vec<Observed>), SearchError> {
     let observed = |chunk: &[Extracted]| {
         Ok(Observed {
+            sum: Sum::Intensities,
             reflections: chunk.iter().map(reflection).collect::<Result<_, _>>()?,
             value: chunk.iter().map(|own| own.area).sum(),
             sigma: 1.0,
@@ -113,6 +126,7 @@ pub fn group(
             })?;
             let reflections = chunk.iter().map(|&i| reflection(&list[i]));
             Ok(Observed {
+                sum: Sum::Intensities,
                 reflections: reflections.collect::<Result<_, _>>()?,
                 value,
                 sigma: esd.hypot(error * value),
@@ -152,7 +166,7 @@ fn widths(format: &str) -> Option<Vec<(char, usize)>> {
 
 /// Reads a list of integrated intensities: a title; the Fortran format of the reflections; the
 /// wavelength, 0 for F² or 1 for F, and 0 for a crystal or 2 for a powder; then on each line h, k, l,
-/// the value and its σ. A negative value adds its reflection to the lines after it, up to the
+/// the value and its σ. With 1 for the powder the values are sums of |F|. A negative value adds its reflection to the lines after it, up to the
 /// next one with a value.
 ///
 /// Of a crystal it is |F|², and of a powder this times the multiplicity and
@@ -183,9 +197,10 @@ pub fn read_intensities(text: &str, phase: &Phase) -> Result<Vec<Observed>, Sear
         1.0 => true,
         _ => return Err(refuse(at, "asks for other data than F² or F")),
     };
-    let powder = match powder {
-        0.0 => false,
-        2.0 if !amplitude => true,
+    let (powder, sum) = match powder {
+        0.0 => (false, Sum::Intensities),
+        1.0 => (false, Sum::Amplitudes),
+        2.0 if !amplitude => (true, Sum::Intensities),
         _ => {
             return Err(refuse(
                 at,
@@ -232,7 +247,7 @@ pub fn read_intensities(text: &str, phase: &Phase) -> Result<Vec<Observed>, Sear
         if value < 0.0 {
             continue;
         }
-        let (value, sigma) = match amplitude {
+        let (value, sigma) = match amplitude && sum == Sum::Intensities {
             true => (value * value, 2.0 * value * sigma),
             false => (value, sigma),
         };
@@ -241,6 +256,7 @@ pub fn read_intensities(text: &str, phase: &Phase) -> Result<Vec<Observed>, Sear
         }
         list.push(Observed {
             reflections: std::mem::take(&mut waiting),
+            sum,
             value,
             sigma,
         });
@@ -251,6 +267,70 @@ pub fn read_intensities(text: &str, phase: &Phase) -> Result<Vec<Observed>, Sear
         ));
     }
     Ok(list)
+}
+
+/// Reads the points of a profile that is laid out as sums over the reflections of `list`: the
+/// number of points, comments (`!`), then for each point two numbers of its own, the first and the
+/// last reflection, counted from 1, the measured value, its variance, the
+/// calculated one and the background; and on the next lines what |F|² of each of these reflections is
+/// multiplied with. A point with a reflection past the end of the list says nothing.
+pub fn read_points(text: &str, list: &[Observed]) -> Result<Vec<Observed>, SearchError> {
+    let hkl: Vec<[i32; 3]> = (list.iter())
+        .flat_map(|own| own.reflections.iter().map(|one| one.hkl))
+        .collect();
+    let lines = text.lines().enumerate();
+    let mut lines = lines.filter(|(_, line)| {
+        let line = line.trim_start();
+        !line.is_empty() && !line.starts_with('!')
+    });
+    let refuse = |line: usize, reason: &str| {
+        input(format!("line {} of the profile points {reason}", line + 1))
+    };
+    let numbers = |line: &str| -> Option<Vec<f64>> {
+        line.split_whitespace()
+            .map(|word| word.parse().ok())
+            .collect()
+    };
+    lines.next();
+    let mut points = Vec::new();
+    while let Some((at, line)) = lines.next() {
+        let head = numbers(line).ok_or_else(|| refuse(at, "is not of numbers"))?;
+        let [_, _, first, last, value, variance, _, background] =
+            *(head.first_chunk()).ok_or_else(|| refuse(at, "has fewer than eight numbers"))?;
+        let whole = |v: f64| (v.fract() == 0.0 && (1.0..1.0e6).contains(&v)).then_some(v as usize);
+        let (Some(first), Some(last)) = (whole(first), whole(last)) else {
+            return Err(refuse(at, "has no numbers of reflections"));
+        };
+        if last < first || variance <= 0.0 {
+            return Err(refuse(at, "has no reflection or no variance above 0"));
+        }
+        let mut factors = Vec::with_capacity(last - first + 1);
+        while factors.len() < last - first + 1 {
+            let (at, line) = lines
+                .next()
+                .ok_or_else(|| refuse(at, "has too few factors"))?;
+            factors.extend(numbers(line).ok_or_else(|| refuse(at, "is not of numbers"))?);
+        }
+        let Some(own) = hkl.get(first - 1..last) else {
+            continue;
+        };
+        if factors.len() != own.len() {
+            return Err(refuse(at, "has more factors than reflections"));
+        }
+        let reflections = own.iter().zip(factors);
+        points.push(Observed {
+            reflections: (reflections.map(|(&hkl, factor)| Reflection { hkl, factor })).collect(),
+            sum: Sum::Intensities,
+            value: value - background,
+            sigma: variance.sqrt(),
+        });
+    }
+    match points[..] {
+        [] => Err(input(
+            "no profile point has all its reflections in the list",
+        )),
+        _ => Ok(points),
+    }
 }
 
 pub(crate) fn cell(phase: &Phase) -> Result<phasesmith_crystallography::CellGeometry, SearchError> {

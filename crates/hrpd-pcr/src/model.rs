@@ -534,6 +534,9 @@ pub struct Superspace {
     /// Such as `-x,-y,z+1/2,t+1/2,1`: t is the coordinate of the wave, the last item 1 or, with
     /// time reversal, -1.
     pub generators: Vec<At<String>>,
+    /// `NUC_MOD`: the letters of the waves that the program reads of atoms, out of `DOBUC`; those of
+    /// the positions, `D`, without the line.
+    pub kinds: At<String>,
     /// `Q_coeff`: the harmonics of k that the amplitudes of the atoms belong to.
     pub harmonics: Vec<At<i32>>,
     /// `nharm`.
@@ -576,6 +579,33 @@ pub struct Atom {
     pub rigid: Option<Rigid>,
     /// Of an atom in a magnetic phase.
     pub moment: Option<Moment>,
+    /// Of an atom in superspace whose `Max_Qcoeff` is negative.
+    pub modulation: Option<Modulation>,
+}
+
+/// The waves of an atom, harmonic after harmonic, each with its cosines before its sines.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Modulation {
+    /// `Dcos-Dsin`: x, y and z.
+    pub positions: Vec<Param>,
+    /// `Ocos-Osin`.
+    pub occupancies: Vec<Param>,
+    /// `Bcos-Bsin`.
+    pub displacements: Vec<Param>,
+    /// `Ucos-Usin`: U11, U22, U33, U12, U13 and U23.
+    pub tensors: Vec<Param>,
+    pub crenel: Option<Crenel>,
+}
+
+/// An atom that is there over a part of the wave alone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Crenel {
+    pub centre: Param,
+    pub width: Param,
+    /// `Leg`: x, y and z for each order of the polynomials from 1.
+    pub positions: Vec<Param>,
+    /// `LegU`: the same of the tensor.
+    pub tensors: Vec<Param>,
 }
 
 /// What stands where `N_t` is 4; the type of the atom says what it is.
@@ -729,6 +759,11 @@ pub enum Block {
     /// Preferred orientation in harmonics: `Lmax`, and the terms.
     Texture(At<i32>, Vec<HarmonicTerm>),
 }
+
+/// `Job` of a list with a wavelength for each reflection.
+pub const WHITE: i32 = -1;
+/// `Job` and `Jtyp` of electrons.
+pub const ELECTRONS: i32 = 4;
 
 /// `Nor` with several directions of preferred orientation about the scattering vector.
 pub const SEVERAL: i32 = 2;

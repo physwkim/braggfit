@@ -55,9 +55,10 @@ impl Specimen {
     }
 
     /// By how much the program's intensities exceed ours besides their polarization.
-    pub fn factor(self, is_neutron: bool) -> f64 {
+    pub fn factor(self, mu_r: f64, is_neutron: bool) -> f64 {
         match self {
-            Self::FixedIncidence(_) | Self::Transmission(Some(_)) => 0.5,
+            Self::FixedIncidence(_) => 0.5,
+            Self::Transmission(Some(_)) => mu_r,
             Self::Corrected if is_neutron => 2.0,
             _ => 1.0,
         }

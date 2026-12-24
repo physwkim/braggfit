@@ -25,9 +25,9 @@ const ATOMS: [(f64, f64, [f64; 3]); 3] = [
     (6.0, 0.015, [0.6, 0.35, 0.12]),
 ];
 
-/// |F|² of general.cif, P 21 21 21 with a, b, c = 6, 7, 8 Å and lengths of 9, 3 and 6 fm.
-fn intensities() -> String {
-    let mut list = "made up\n(3i4,2f12.4)\n 1.5000 0 0\n".to_owned();
+/// |F|² in P 21 21 21 with a, b, c = 6, 7, 8 Å.
+fn squares(atoms: &[(f64, f64, [f64; 3])]) -> Vec<([i32; 3], f64)> {
+    let mut list = Vec::new();
     for h in 0..7_i32 {
         for k in 0..8_i32 {
             for l in 0..9_i32 {
@@ -36,7 +36,7 @@ fn intensities() -> String {
                     continue;
                 }
                 let mut sum = [0.0; 2];
-                for (length, u, [x, y, z]) in ATOMS {
+                for &(length, u, [x, y, z]) in atoms {
                     let weight = length * (-2.0 * PI * PI * u * s).exp();
                     for [x, y, z] in [
                         [x, y, z],
@@ -51,10 +51,19 @@ fn intensities() -> String {
                 }
                 let square = sum[0].powi(2) + sum[1].powi(2);
                 if square > 1.0e-6 {
-                    list += &format!("{h:4}{k:4}{l:4}{square:12.4}{:12.4}\n", 1.0 + 0.02 * square);
+                    list.push(([h, k, l], square));
                 }
             }
         }
+    }
+    list
+}
+
+/// Of general.cif, with lengths of 9, 3 and 6 fm.
+fn intensities() -> String {
+    let mut list = "made up\n(3i4,2f12.4)\n 1.5000 0 0\n".to_owned();
+    for ([h, k, l], square) in squares(&ATOMS) {
+        list += &format!("{h:4}{k:4}{l:4}{square:12.4}{:12.4}\n", 1.0 + 0.02 * square);
     }
     list
 }
@@ -153,4 +162,58 @@ fn a_saved_project_takes_its_settings_from_a_file() {
         code == 1 && said.contains("settings.toml") && said.contains("phases"),
         "{said}"
     );
+}
+
+/// Ni, Mn and O; every point of the profile has two reflections, of which the next one has one too.
+#[test]
+fn a_crystal_file_becomes_a_search_of_the_points_of_a_profile() {
+    let folder = folder("search_cfl");
+    let atoms = [
+        (10.3, 0.010, [0.15, 0.22, 0.31]),
+        (-3.73, 0.008, [0.4, 0.1, 0.7]),
+        (5.803, 0.015, [0.6, 0.35, 0.12]),
+    ];
+    let squares = squares(&atoms);
+    let mut list = String::new();
+    let mut points = format!("! made up\n{}\n", squares.len() - 1);
+    for ([h, k, l], square) in &squares {
+        list += &format!("{h} {k} {l} {:.4} 1.0\n", square.sqrt());
+    }
+    for (at, pair) in squares.windows(2).enumerate() {
+        let value = 10.0 + pair[0].1 + 0.5 * pair[1].1;
+        points += &format!(
+            "{} 2 {} {} {value:.4} {:.4} {value:.4} 10.0\n1.0 0.5\n",
+            at + 1,
+            at + 1,
+            at + 2,
+            1.0 + 0.02 * value
+        );
+    }
+    std::fs::write(folder.join("made.hkl"), list).unwrap();
+    std::fs::write(folder.join("made.spr"), points).unwrap();
+    let mut text = "Cell 6 7 8 90 90 90\nSpgr P 21 21 21\n".to_owned();
+    for (label, (_, u, _)) in ["Ni", "Mn", "O"].iter().zip(atoms) {
+        let b = 8.0 * PI * PI * u;
+        text += &format!("Atom {label} {label} 0.3 0.3 0.3 {b:.5} 1.0\n");
+    }
+    text += "Vary xyz 0 1 0 1\nHKL-OBS made.hkl\nPROFILE-OBS made.spr\nRADIATION neutrons\n\
+             WAVE 1.5\nOptimize Powder_Profile 1.0\nAlgor_T 0 4 60 0 0.5\n";
+    let input = folder.join("one.cfl");
+    std::fs::write(&input, text).unwrap();
+
+    let out = folder.join("out");
+    let done = Command::new(env!("CARGO_BIN_EXE_hrpd-pcr"))
+        .args(["convert".as_ref(), &*input, "--out".as_ref(), &*out])
+        .output()
+        .unwrap();
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    let (code, said) = hrpd(&["search".as_ref(), &out.join("project.toml")]);
+    assert!(code == 0 || code == 2, "{said}");
+    let (_, best) = said.split_once("== solution 1: ").unwrap();
+    let cost = best.split_once("cost ").unwrap().1.split(' ').next();
+    assert!(cost.unwrap().parse::<f64>().unwrap() < 1.0e-3, "{said}");
 }

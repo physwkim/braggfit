@@ -1,8 +1,10 @@
 //! FullProf control files (PCR): [`Pcr::parse`] reads one into a typed structure, `Display`
 //! writes it back, and [`convert`] makes a project of `hrpd` of it.
 
+mod cfl;
 mod convert;
 mod data;
+mod elements;
 mod model;
 mod panalytical;
 mod read;
@@ -10,8 +12,10 @@ mod shelx;
 mod text;
 mod write;
 
+pub use cfl::{asks_for_search, convert_search};
 pub use convert::{Conversion, Geometry, Input, Options, convert, convert_with};
 pub use data::Data;
+pub use elements::{atomic_number, covalent_radius};
 pub use model::*;
 pub use shelx::{Structure, structure};
 pub use text::{At, Issue, IssueKind, Number};

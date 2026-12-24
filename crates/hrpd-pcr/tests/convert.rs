@@ -1133,7 +1133,22 @@ fn a_second_wavelength_with_widths_of_its_own() {
     let place = text.rfind("  0.014 -0.011").unwrap();
     let mut other = text.clone();
     other.replace_range(place..place + 7, "  0.015");
-    assert!(refusal(&other).contains("U2: is wider"));
+    let own = project(&other);
+    let lines = own.toml["instrument"]["line"].as_array().unwrap();
+    assert!(lines[1].get("own_widths").is_none() && !own.has("pattern/U2"));
+    for phase in own.toml["phase"].as_array().unwrap() {
+        assert_eq!(phase["own_line_widths"][0].as_integer(), Some(2));
+    }
+    near(own.value("Cubic/U2"), 0.002 * VARIANCE);
+    near(own.value("Hexagonal/U2"), 0.003 * VARIANCE);
+    near(own.value("Hexagonal/V2"), -0.001 * VARIANCE);
+
+    let place = text.rfind("  71.0 0.0 61.0").unwrap();
+    let mut apart = text.clone();
+    apart.replace_range(place..place + 6, "  0.0 ");
+    let apart = project(&apart);
+    assert!(!apart.is_free("Cubic/U2"));
+    assert_eq!(apart.tie("Hexagonal/U2").0, "pattern/U");
 }
 
 #[test]
@@ -1346,6 +1361,8 @@ fn the_beam_and_the_plate_are_what_the_geometry_says() {
     assert!(clear.notes().contains("1 / cos θ"));
 
     let inclined = of("4", "0.5", "80.0");
+    let thick = of("4", "0.8", "80.0");
+    near(scale(&thick) / scale(&inclined), 0.8 / 0.5);
     let table = &inclined.toml["specimen"]["transmission"];
     near(number(&table["incidence"]), 80.0);
     near(scale(&inclined), 0.5 * scale(&through));
@@ -1392,6 +1409,50 @@ fn the_second_wavelength_has_its_own_absorption_when_it_is_positive() {
     }
     for second in ["-0.8", "0.0", "0.5"] {
         assert!(own(&of("0.5", second)).is_none());
+    }
+}
+
+#[test]
+fn a_plate_in_transmission_absorbs_each_wavelength_by_itself() {
+    let own = |ilo, mu_r, second| {
+        let p = project(&lit(ilo, [mu_r, second], ["80.0", "0.0"]));
+        let line = &p.toml["instrument"]["line"].as_array().unwrap()[1];
+        assert!(line.get("mu_r").is_none());
+        line.get("mu_t")
+            .map(|own| (number(own), number(&line["weight"])))
+    };
+    let (thickness, weight) = own("2", "0.5", "0.8").unwrap();
+    near(thickness, 0.8);
+    let (thickness, inclined) = own("4", "0.5", "0.8").unwrap();
+    near(thickness, 0.8);
+    near(inclined / weight, 0.8 / 0.5);
+    assert!(own("2", "0.5", "0.5").is_none());
+    let alone = lit("2", ["0.0", "0.8"], ["0.0", "0.0"]);
+    assert!(refusal(&alone).contains("2nd-muR"));
+}
+
+/// Off the axis a plate that the beam passes moves the lines by the rule of the program.
+#[test]
+fn a_plate_that_the_beam_passes_stands_off_the_axis() {
+    let of = |ilo, mu_r, psd| {
+        let text = lit(ilo, [mu_r, "0.0"], [psd, "0.0"]);
+        let text = with(&text, "     15    !", "     92    !");
+        let shifts = "0.0  0.0  0.00000    0.0 0.000000";
+        project(&with(&text, shifts, "-0.03 911.0  0.02  921.0 0.000000"))
+    };
+    for (table, p) in [
+        ("transmission", of("2", "0.5", "0.0")),
+        ("fixed_incidence", of("1", "0.0", "8.0")),
+        ("capillary", of("2", "0.0", "0.0")),
+    ] {
+        let own = &p.toml["specimen"][table];
+        assert_eq!(own["offset"].as_bool(), Some(true), "{table}");
+        let radius = number(&p.toml["instrument"]["radius_mm"]);
+        near(p.value("pattern/displacement"), 0.03 * radius * PI / 360.0);
+        near(p.value("pattern/offset_across"), 0.0);
+        near(p.value("pattern/offset_along"), -0.02 * radius * PI / 180.0);
+        assert!(p.is_free("pattern/displacement") && p.is_free("pattern/offset_along"));
+        assert!(!p.is_free("pattern/offset_across"));
     }
 }
 
@@ -1445,7 +1506,9 @@ fn a_phase_has_shifts_of_its_own() {
     assert_eq!(read(&pcr.to_string()), pcr);
 
     assert!(project(&text("3", "0.0")).is_free("Hexagonal/shift_sin_2theta"));
-    assert!(refusal(&text("3", "0.05")).contains("SyCos_ph"));
+    let p = project(&text("3", "0.05"));
+    near(p.value("Hexagonal/shift_cos_2theta"), 0.05);
+    assert!(!p.has("Hexagonal/shift_cos_theta"));
 }
 
 fn held(text: &str, geometry: Geometry) -> Result<Project, String> {
@@ -1823,8 +1886,12 @@ fn one_pattern_of_several() {
 
 #[test]
 fn profile_matching_of_several_patterns() {
-    let reason = refusal(MULTI);
-    assert!(reason.contains("not all of the patterns"), "{reason}");
+    let p = project(MULTI);
+    let phases = p.toml["phase"].as_array().unwrap();
+    assert!(phases[0].get("patterns").is_none());
+    assert_eq!(phases[1]["lebail"].as_bool(), Some(true));
+    assert_eq!(phases[1]["patterns"].to_string(), r#"["p2"]"#);
+    assert!(!p.has("p1/Cubic_in_the_second/scale"));
     // The second phase with its control lines and values once more, for the first pattern.
     let (before, second) = MULTI.split_once("\n 0 1\n").unwrap();
     let (control, values) = second.split_once("P m -3 m\n").unwrap();
@@ -1835,6 +1902,7 @@ fn profile_matching_of_several_patterns() {
     let phases = p.toml["phase"].as_array().unwrap();
     assert!(phases[0].get("lebail").is_none());
     assert_eq!(phases[1]["lebail"].as_bool(), Some(true));
+    assert!(phases[1].get("patterns").is_none());
 }
 
 /// The made-up patterns with a structure in place of the profile matching.
@@ -1863,8 +1931,7 @@ fn several_patterns_share_the_structure() {
     assert_eq!(p.toml["phase"].as_array().unwrap().len(), 2);
 
     near(p.value("p2/Cubic_in_both/scale"), 0.02 * 0.5 * 2.0);
-    near(p.value("p1/Cubic_in_the_second/scale"), 0.0);
-    assert!(!p.is_free("p1/Cubic_in_the_second/scale"));
+    assert!(!p.has("p1/Cubic_in_the_second/scale"));
     assert!(p.is_free("p1/Cubic_in_both/scale") && p.is_free("p2/Cubic_in_both/scale"));
     near(p.value("p2/zero"), 0.001);
     // One codeword for the cell of both.
@@ -2719,30 +2786,38 @@ fn a_bank_of_channels_is_divided_by_their_widths() {
     assert!(refused(&text.replace("106", "102")).contains("twice"));
 }
 
+/// The coordinates of a layer stand in Å across it.
 #[test]
-fn layer_command_is_said_to_spoil_the_comparison() {
-    let convert = |command: &str| {
-        let text = with(
-            SINGLE,
-            "Hexagonal\n",
-            &format!("Hexagonal\nCOMMANDS\n{command}\nEND_COMMANDS\n"),
-        );
-        let pcr = Pcr::parse(&text).unwrap().pcr;
-        let options = Options {
-            drop_unsupported: true,
-            ..Options::default()
-        };
-        let notes = convert_with(&pcr, &[Input::default()], &options)
-            .unwrap()
-            .notes;
-        notes
-            .iter()
-            .map(ToString::to_string)
-            .find(|n| n.contains(command))
-            .unwrap()
+fn a_layer_is_a_turbostratic_phase() {
+    let layer = |commands: &str, symbol: &str| {
+        let block = format!("Hexagonal\nCOMMANDS\n{commands}\nEND_COMMANDS\n");
+        let text = with(SINGLE, "Hexagonal\n", &block);
+        with(&text, "P 63 m c", symbol)
     };
-    assert!(convert("LAYER_C 10").contains("cannot be compared"));
-    assert!(!convert("UNKNOWN 1").contains("cannot be compared"));
+    let p = project(&layer("layer_c 10", "P 3 m 1"));
+    let phases = p.toml["phase"].as_array().unwrap();
+    let layers = phases[1]["turbostratic"].as_table().unwrap();
+    assert_eq!(layers["stacking"].as_str(), Some("c"));
+    assert_eq!(number(&layers["layers"]), 10.0);
+    assert_eq!(number(&layers["broadening"]), 2.0);
+    assert!(phases[0].get("turbostratic").is_none());
+    let z = p.entry("Hexagonal/O/z");
+    near(number(&z["value"]), 0.382 / 5.207);
+    near(number(&z["min"]), 0.3 / 5.207);
+    near(number(&z["max"]), 0.45 / 5.207);
+    assert!(p.notes().contains("grows with the refined edge"));
+    assert!(!p.notes().contains("square to the others"));
+    let oblique = layer("LAYER_A 4", "P 3").replace("P 3", "P 1");
+    let notes = dropping(&oblique).notes();
+    assert!(notes.contains("square to the others"), "{notes}");
+
+    let refused = |commands: &str, symbol: &str| refusal(&layer(commands, symbol));
+    assert!(refused("LAYER_C 10", "P 63 m c").contains("along its normal"));
+    assert!(refused("LAYER_C", "P 3 m 1").contains("number of spacings"));
+    assert!(refused("LAYER_C 0", "P 3 m 1").contains("number of spacings"));
+    assert!(refused("LAYER_A 4\nLAYER_C 4", "P 3 m 1").contains("second axis"));
+    let dropped = dropping(&layer("LAYER_C 10", "P 63 m c")).notes();
+    assert!(dropped.contains("cannot be compared"), "{dropped}");
 }
 
 /// The codewords move 1/d² = Ah² + … + Fhk, in which F = A = B keeps a hexagonal cell.

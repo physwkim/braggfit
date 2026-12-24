@@ -5,22 +5,24 @@ use std::fmt::Write;
 use std::path::Path;
 
 use hrpd_engine::{
-    EngineError, Formula, Image, Phase, Quantity, Restraint, centring, identity_first, inversion,
-    parse_operation, space_group,
+    Body, EngineError, Formula, Image, Phase, Quantity, Restraint, centring, identity_first,
+    inversion, parse_operation, space_group,
 };
 use phasesmith_crystallography::{CellGeometry, SpaceGroup, SymmetryOperation, UnitCell};
 use phasesmith_workflows::SiteCoordinateModel;
 
 use crate::convert::{COMPONENTS, directions, tensors, written};
+use crate::elements::covalent_radius;
 use crate::text::Issue;
 
+mod equal;
+use equal::Equal;
+
 /// Instructions that are known and not taken over, by what is said of them.
-const LEFT: [(&str, &[&str]); 5] = [
+const LEFT: [(&str, &[&str]); 6] = [
     (
         "restraints without a counterpart here",
-        &[
-            "BUMP", "CHIV", "DELU", "FLAT", "ISOR", "NCSY", "RIGU", "SADI", "SAME", "SIMU", "XNPD",
-        ],
+        &["BUMP", "CHIV", "FLAT", "ISOR", "NCSY", "RIGU", "XNPD"],
     ),
     (
         "they belong to the data of the single crystal and their refinement",
@@ -37,13 +39,19 @@ const LEFT: [(&str, &[&str]); 5] = [
     (
         "they ask for tables, maps or files",
         &[
-            "ACTA", "BIND", "BOND", "CONF", "CONN", "FMAP", "FREE", "GRID", "HTAB", "LIST", "MOLE",
-            "MORE", "MPLA", "PLAN", "RTAB", "WPDB",
+            "ACTA", "BOND", "CONF", "FMAP", "GRID", "HTAB", "LIST", "MOLE", "MORE", "MPLA", "PLAN",
+            "RTAB", "WPDB",
         ],
+    ),
+    (
+        "the radii alone say what is bonded",
+        &["BIND", "CONN", "FREE"],
     ),
 ];
 /// Instructions that are followed.
-const TAKEN: &[&str] = &["DANG", "DEFS", "DFIX", "EADP", "EQIV", "EXYZ", "SUMP"];
+const TAKEN: &[&str] = &[
+    "DANG", "DEFS", "DELU", "DFIX", "EADP", "EQIV", "EXYZ", "SADI", "SAME", "SIMU", "SUMP",
+];
 /// Last digits of AFIX for atoms that move with the one before.
 const RIDING: [i32; 4] = [3, 4, 7, 8];
 /// How near (Å) an atom is taken to be on a special position without `SPEC`.
@@ -52,6 +60,10 @@ const AXES: [&str; 3] = ["x", "y", "z"];
 const WITHOUT_U: f64 = 0.05;
 /// Fractions of a cell by which the engine tells two images of an atom apart.
 const APART: f64 = 1.0e-4;
+/// Å by which a bond may be longer than the two radii.
+const LOOSE: f64 = 0.5;
+/// Å, of an element without a radius.
+const RADIUS: f64 = 1.6;
 
 /// A structure to begin with.
 #[derive(Debug)]
@@ -60,25 +72,29 @@ pub struct Structure {
     /// Parameters that follow others, by name.
     pub ties: Vec<(String, Formula)>,
     pub restraints: Vec<Restraint>,
+    pub bodies: Vec<Body>,
     /// What the file says and the rest does not hold.
     pub notes: Vec<String>,
 }
 
-/// From a CIF or, by the ending of the file, from a structure file of SHELXL.
+/// From a CIF or, by the ending of the file, from a structure file of SHELXL or a crystal file
+/// (.cfl) of the programs around `FullProf`.
 pub fn structure(name: &str, path: &Path) -> Result<Structure, EngineError> {
     let ending = path.extension().and_then(|own| own.to_str()).unwrap_or("");
-    if !["ins", "res"]
-        .map(|own| ending.eq_ignore_ascii_case(own))
-        .contains(&true)
-    {
-        let phase = Phase::from_cif(name, path)?;
-        return Ok(Structure {
-            notes: phase.cif_notes().to_vec(),
-            phase,
-            ties: Vec::new(),
-            restraints: Vec::new(),
-        });
-    }
+    let read = match ending.to_ascii_lowercase().as_str() {
+        "ins" | "res" => read,
+        "cfl" => crate::cfl::read,
+        _ => {
+            let phase = Phase::from_cif(name, path)?;
+            return Ok(Structure {
+                notes: phase.cif_notes().to_vec(),
+                phase,
+                ties: Vec::new(),
+                restraints: Vec::new(),
+                bodies: Vec::new(),
+            });
+        }
+    };
     let refuse = |error: String| EngineError::Unsupported(format!("{}: {error}", path.display()));
     let bytes = std::fs::read(path).map_err(|error| refuse(error.to_string()))?;
     let made = read(name, &String::from_utf8_lossy(&bytes));
@@ -91,7 +107,7 @@ pub fn structure(name: &str, path: &Path) -> Result<Structure, EngineError> {
 }
 
 #[derive(Debug, thiserror::Error)]
-enum Refusal {
+pub(crate) enum Refusal {
     #[error(transparent)]
     Issue(#[from] Issue),
     #[error(transparent)]
@@ -104,7 +120,7 @@ fn read(name: &str, text: &str) -> Result<Structure, Refusal> {
     let crystal = crystal(all)?;
     let phase = Phase::from_cif_text(name, crystal.cif().into())?;
     let mut links = Links::new(name, &crystal);
-    links.constraints(all);
+    links.constraints(all, &phase)?;
     links.restraints(all)?;
     let mut notes = links.notes;
     notes.extend_from_slice(phase.cif_notes());
@@ -115,6 +131,7 @@ fn read(name: &str, text: &str) -> Result<Structure, Refusal> {
         phase,
         ties: ties.collect::<Result<_, EngineError>>()?,
         restraints: links.restraints,
+        bodies: links.bodies,
         notes,
     })
 }
@@ -144,7 +161,7 @@ fn left(listed: &Listed) -> Vec<String> {
     notes
 }
 
-fn at_lines(text: &str, lines: &[usize]) -> String {
+pub(crate) fn at_lines(text: &str, lines: &[usize]) -> String {
     match lines {
         [line] => format!("{text} (line {line})"),
         [first, .., last] if lines.len() > 4 => {
@@ -178,6 +195,15 @@ impl Instruction<'_> {
             .iter()
             .map(read)
             .collect()
+    }
+}
+
+impl<'a> Instruction<'a> {
+    fn numbers_and_names(&self) -> (Vec<f64>, Vec<&'a str>) {
+        let (numbers, names): (Vec<&str>, Vec<&str>) =
+            (self.words[1..].iter()).partition(|word| word.parse::<f64>().is_ok());
+        let numbers = numbers.iter().flat_map(|word| word.parse()).collect();
+        (numbers, names)
     }
 }
 
@@ -357,6 +383,9 @@ struct Atom {
     of_u: Option<(usize, f64)>,
     /// The atom whose shifts this one follows.
     rides_on: Option<usize>,
+    /// The line of the AFIX that begins its rigid group.
+    group: Option<usize>,
+    line: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -412,7 +441,109 @@ struct Crystal {
 
 impl Crystal {
     fn cif(&self) -> String {
-        cif_text(&self.edges, &self.group, &self.atoms)
+        cif_text(self)
+    }
+
+    fn product(&self, one: [f64; 3], other: [f64; 3]) -> f64 {
+        let metric = self.cell.direct_metric;
+        (0..3)
+            .flat_map(|i| (0..3).map(move |j| one[i] * metric[i][j] * other[j]))
+            .sum()
+    }
+
+    fn length(&self, by: [f64; 3]) -> f64 {
+        self.product(by, by).max(0.0).sqrt()
+    }
+
+    fn cosine(&self, one: [f64; 3], other: [f64; 3]) -> f64 {
+        self.product(one, other) / (self.length(one) * self.length(other))
+    }
+
+    /// The form that gives the mean square of the displacement along `off` for an image of an
+    /// atom, by the U of the atom itself.
+    fn along(&self, off: [f64; 3], rotation: &[[f64; 3]; 3]) -> [f64; 6] {
+        let plane = self
+            .cell
+            .direct_metric
+            .map(|row| (0..3).map(|k| row[k] * off[k]).sum::<f64>());
+        let length = self.length(off);
+        let [a, b, c] = [0, 1, 2].map(|i| {
+            let turned: f64 = (0..3).map(|k| rotation[k][i] * plane[k]).sum();
+            turned * self.cell.reciprocal_metric[i][i].sqrt() / length
+        });
+        [a * a, b * b, c * c, 2.0 * b * c, 2.0 * a * c, 2.0 * a * b]
+    }
+
+    /// The atoms but hydrogen that are bonded to each, their images too.
+    fn bonds(&self) -> Vec<Vec<Bonded>> {
+        let radius = |atom: &Atom| covalent_radius(&atom.kind).unwrap_or(RADIUS);
+        let mut all = Vec::new();
+        for (i, one) in self.atoms.iter().enumerate() {
+            let mut found: Vec<Bonded> = Vec::new();
+            let others = self.atoms.iter().enumerate();
+            for (j, other) in others.filter(|(_, other)| !one.is_hydrogen() && !other.is_hydrogen())
+            {
+                if !one.may_bond(other) {
+                    continue;
+                }
+                let reach = radius(one) + radius(other) + LOOSE;
+                for operation in self.group.operations() {
+                    let is_same = operation == &SymmetryOperation::identity();
+                    // The identity too brings an atom beyond the cell back into it.
+                    let image = if is_same {
+                        other.xyz
+                    } else {
+                        operation.apply_fractional(other.xyz)
+                    };
+                    let off = [0, 1, 2].map(|k| image[k] - one.xyz[k]);
+                    let near = off.map(|x| x - x.round());
+                    for step in 0..27 {
+                        let step = [step % 3, step / 3 % 3, step / 9].map(|n| f64::from(n) - 1.0);
+                        let off_now = [0, 1, 2].map(|k| near[k] + step[k]);
+                        let is_moved =
+                            !is_same || (0..3).any(|k| (off_now[k] - off[k]).abs() > 0.5);
+                        let has_part = one.part != 0 && other.part != 0;
+                        if (i == j && !is_moved)
+                            || (is_moved && has_part && one.part.min(other.part) < 0)
+                            || self.length(off_now) >= reach
+                        {
+                            continue;
+                        }
+                        let is_known = found.iter().any(|own| {
+                            own.atom == j && (0..3).all(|k| (own.off[k] - off_now[k]).abs() < APART)
+                        });
+                        let is_itself = self.length(off_now) < APART;
+                        if !is_known && !is_itself {
+                            found.push(Bonded {
+                                atom: j,
+                                off: off_now,
+                                rotation: operation.rotation().map(|row| row.map(f64::from)),
+                            });
+                        }
+                    }
+                }
+            }
+            all.push(found);
+        }
+        all
+    }
+}
+
+struct Bonded {
+    atom: usize,
+    /// From the atom that it is bonded to.
+    off: [f64; 3],
+    /// Of the operation that makes this image.
+    rotation: [[f64; 3]; 3],
+}
+
+impl Atom {
+    fn is_hydrogen(&self) -> bool {
+        matches!(self.kind.as_str(), "H" | "D")
+    }
+
+    fn may_bond(&self, other: &Self) -> bool {
+        self.part == other.part || self.part == 0 || other.part == 0
     }
 }
 
@@ -535,6 +666,7 @@ fn atoms(all: &[Instruction], cell: &CellGeometry, group: &SpaceGroup) -> Result
     let mut found: Vec<Atom> = Vec::new();
     let mut before = None;
     let mut pivot = None;
+    let mut rigid = None;
     for own in all {
         match own.keyword.as_str() {
             "CELL" | "LATT" | "SYMM" | "SFAC" | "FVAR" => {}
@@ -548,6 +680,12 @@ fn atoms(all: &[Instruction], cell: &CellGeometry, group: &SpaceGroup) -> Result
                 now.afix = whole(own, numbers.first().copied())?;
                 now.of_afix = numbers.get(2).copied();
                 now.u_of_afix = numbers.get(3).copied();
+                match now.afix.rem_euclid(10) {
+                    6 | 9 => rigid = Some(own.line),
+                    5 => {}
+                    way if RIDING.contains(&way) => {}
+                    _ => rigid = None,
+                }
             }
             "MOVE" => {
                 let numbers = own.numbers(1)?;
@@ -584,8 +722,10 @@ fn atoms(all: &[Instruction], cell: &CellGeometry, group: &SpaceGroup) -> Result
                 if atom.of_u.is_none() {
                     before = Some((found.len(), atom.u.equivalent(cell)));
                 }
+                atom.group = rigid;
                 if RIDING.contains(&(now.afix % 10)) {
                     atom.rides_on = pivot;
+                    atom.group = pivot.and_then(|on: usize| found[on].group);
                 } else {
                     pivot = Some(found.len());
                 }
@@ -702,6 +842,8 @@ fn atom(
         codes,
         of_u,
         rides_on: None,
+        group: None,
+        line: own.line,
     })
 }
 
@@ -830,7 +972,6 @@ fn afix(own: &Instruction) -> Option<&'static str> {
         2 => "the occupancy and U that it holds are free to be refined here",
         4 | 8 => "the distance to the hydrogen atoms is kept, not refined",
         7 => "the angle by which the group turns is kept, not refined",
-        6 | 9 => "the group is not rigid here: its atoms move one by one",
         _ => return None,
     })
 }
@@ -849,6 +990,7 @@ struct Links<'a> {
     /// By free variable: the parameter that stands for it, and that as a function of it.
     carriers: BTreeMap<usize, (String, Coded)>,
     restraints: Vec<Restraint>,
+    bodies: Vec<Body>,
     notes: Vec<String>,
 }
 
@@ -871,6 +1013,7 @@ impl<'a> Links<'a> {
             ties: BTreeMap::new(),
             carriers: BTreeMap::new(),
             restraints: Vec::new(),
+            bodies: Vec::new(),
             notes: Vec::new(),
         }
     }
@@ -904,7 +1047,7 @@ impl<'a> Links<'a> {
         self.ties.entry(name).or_insert(to);
     }
 
-    fn constraints(&mut self, all: &[Instruction]) {
+    fn constraints(&mut self, all: &[Instruction], phase: &Phase) -> Result<(), Refusal> {
         let mut held: BTreeMap<_, Vec<usize>> = BTreeMap::new();
         for own in all {
             match own.keyword.as_str() {
@@ -922,12 +1065,102 @@ impl<'a> Links<'a> {
             let note = format!("{}: {reason}", at_lines(&text, &lines));
             self.notes.push(note);
         }
+        for own in all.iter().filter(|own| own.keyword == "AFIX") {
+            self.rigid(own, phase)?;
+        }
         for atom in 0..self.crystal.atoms.len() {
             self.ride(atom);
             self.multiple(atom);
         }
         self.variables();
         self.held();
+        Ok(())
+    }
+
+    /// AFIX with 6 or 9 at the end: the atoms of the group, which turns about the first.
+    fn rigid(&mut self, own: &Instruction, phase: &Phase) -> Result<(), Refusal> {
+        let crystal = self.crystal;
+        let atoms: Vec<usize> = (0..crystal.atoms.len())
+            .filter(|atom| crystal.atoms[*atom].group == Some(own.line))
+            .collect();
+        let Some(&pivot) = atoms.first() else {
+            return Ok(());
+        };
+        let follows = atoms.iter().any(|atom| {
+            let names = AXES.map(|axis| self.parameter(*atom, axis));
+            let is_named = |name: &str| names.iter().any(|own| own == name);
+            let codes = &crystal.atoms[*atom].codes;
+            (codes.iter()).any(|(field, code)| AXES.contains(field) && code.variable.is_some())
+                || (self.ties.iter()).any(|(name, to)| is_named(name) || to.sources().any(is_named))
+        });
+        if follows {
+            self.note(
+                own,
+                "the group is not rigid here: a coordinate of it is tied",
+            );
+            return Ok(());
+        }
+        let labels: Vec<&str> = (atoms.iter())
+            .map(|atom| crystal.atoms[*atom].label.as_str())
+            .collect();
+        let own_letter = |c: char| if c.is_ascii_alphanumeric() { c } else { '_' };
+        let name: String = labels[0].chars().map(own_letter).collect();
+        let name = format!("{name}_group");
+        let centre = crystal.atoms[pivot].xyz;
+        let off = |atom: usize| [0, 1, 2].map(|i| crystal.atoms[atom].xyz[i] - centre[i]);
+        // Near θ = 0 the other two angles turn the group alike.
+        let mut best: Option<(f64, Body)> = None;
+        for &along in &atoms[1..] {
+            for &beside in &atoms[1..] {
+                let axes = [along, beside].map(|atom| crystal.atoms[atom].label.as_str());
+                let Ok(body) = Body::from_atoms(&name, phase, &labels, centre, axes) else {
+                    continue;
+                };
+                let cosine = crystal.cosine(off(along), off(beside));
+                let score = body.angles[0].to_radians().sin().abs() * (1.0 - cosine * cosine);
+                if best
+                    .as_ref()
+                    .is_none_or(|(least, _)| score > least + 1.0e-6)
+                {
+                    best = Some((score, body));
+                }
+            }
+        }
+        let Some((_, mut body)) = best else {
+            self.note(
+                own,
+                "the group is not rigid here: its atoms are on one line",
+            );
+            return Ok(());
+        };
+        let is_scaled = own.numbers(1)?.first().is_some_and(|own| own % 10.0 == 9.0);
+        if is_scaled {
+            body.internal = body.internal.spherical()?;
+        }
+        if let Err(error) = body.parameters(std::slice::from_ref(phase)) {
+            self.note(own, format!("the group is not rigid here: {error}"));
+            return Ok(());
+        }
+        if is_scaled {
+            let radius = |atom: usize| {
+                let label = crystal.atoms[atom].label.replace('/', "_");
+                format!("{}/{name}/{label}/distance", self.phase)
+            };
+            let first = atoms[1];
+            let ties: Vec<_> = (atoms[2..].iter())
+                .map(|atom| {
+                    let factor = crystal.length(off(*atom)) / crystal.length(off(first));
+                    let to = Linear {
+                        constant: 0.0,
+                        terms: vec![(factor, radius(first))],
+                    };
+                    (radius(*atom), to)
+                })
+                .collect();
+            self.ties.extend(ties);
+        }
+        self.bodies.push(body);
+        Ok(())
     }
 
     /// `EXYZ`, `EADP`: the atoms after the first take its values.
@@ -972,6 +1205,10 @@ impl<'a> Links<'a> {
         let Some(on) = self.crystal.atoms[atom].rides_on else {
             return;
         };
+        let label = &self.crystal.atoms[atom].label;
+        if (self.bodies.iter()).any(|body| body.atoms.iter().flatten().any(|own| own == label)) {
+            return;
+        }
         let (own, other) = (self.crystal.atoms[atom].xyz, self.crystal.atoms[on].xyz);
         let own_axes: Vec<usize> = self.axes[atom].iter().map(|own| own.0).collect();
         for axis in own_axes {
@@ -1059,24 +1296,44 @@ impl<'a> Links<'a> {
     }
 
     fn restraints(&mut self, all: &[Instruction]) -> Result<(), Issue> {
-        let mut sigma = 0.02;
+        let (mut sigma, mut along, mut similar) = (0.02, 0.01, 0.04);
+        let mut equal = Equal::default();
         for own in all {
             match own.keyword.as_str() {
                 "DEFS" => {
-                    if let Some(own) = own.numbers(1)?.first() {
-                        sigma = *own;
+                    let given = own.numbers(1)?;
+                    for (at, own) in [(0, &mut sigma), (2, &mut along), (3, &mut similar)] {
+                        *own = given.get(at).copied().unwrap_or(*own);
                     }
                 }
+                "DELU" => self.rigid_bonds(own, all, along)?,
+                "SIMU" => self.similar(own, all, similar)?,
                 "DFIX" => self.distances(own, all, sigma)?,
                 "DANG" => self.distances(own, all, 2.0 * sigma)?,
+                "SADI" => self.equal_distances(own, all, sigma, &mut equal)?,
+                "SAME" => self.same_shapes(own, all, sigma, &mut equal)?,
                 "SUMP" => self.sum(own)?,
                 _ => {}
             }
         }
+        for (atoms, sigma) in equal.pairs() {
+            self.restraints.push(Restraint {
+                quantity: Quantity::Difference {
+                    phase: self.phase.to_owned(),
+                    atoms,
+                },
+                target: 0.0,
+                sigma,
+            });
+        }
         let (ties, restraints) = (self.ties.len(), self.restraints.len());
-        if ties + restraints > 0 {
-            let own =
+        let names: Vec<&str> = self.bodies.iter().map(|body| body.name.as_str()).collect();
+        if ties + restraints + names.len() > 0 {
+            let mut own =
                 format!("taken over: {ties} ties between parameters, {restraints} restraints");
+            if !names.is_empty() {
+                let _ = write!(own, ", the rigid bodies {}", names.join(", "));
+            }
             self.notes.insert(0, own);
         }
         Ok(())
@@ -1089,9 +1346,7 @@ impl<'a> Links<'a> {
         sigma: f64,
     ) -> Result<(), Issue> {
         // Real files have the numbers behind the atoms as well.
-        let (numbers, atoms): (Vec<&str>, Vec<&str>) =
-            (own.words[1..].iter()).partition(|word| word.parse::<f64>().is_ok());
-        let numbers: Vec<f64> = numbers.iter().flat_map(|word| word.parse()).collect();
+        let (numbers, atoms) = own.numbers_and_names();
         let (target, sigma) = match numbers[..] {
             [target] => (target, sigma),
             [target, sigma] => (target, sigma),
@@ -1127,6 +1382,291 @@ impl<'a> Links<'a> {
                     target,
                     sigma,
                 });
+            }
+        }
+        Ok(())
+    }
+
+    fn equal_distances(
+        &mut self,
+        own: &Instruction,
+        all: &[Instruction],
+        sigma: f64,
+        equal: &mut Equal,
+    ) -> Result<(), Issue> {
+        let (numbers, names) = own.numbers_and_names();
+        let sigma = match numbers[..] {
+            [] => sigma,
+            [sigma] => sigma,
+            _ => return Err(own.refuse("needs at most one deviation")),
+        };
+        if sigma <= 0.0 {
+            return Err(own.refuse(format!("a standard deviation of {sigma}")));
+        }
+        if names.is_empty() {
+            self.note(own, "not taken over, it names no atoms");
+            return Ok(());
+        }
+        for (is_one_of_many, atoms) in self.named(own, &names, all) {
+            let atoms = match atoms {
+                Ok(atoms) if atoms.len() % 2 == 0 => atoms,
+                Ok(_) => return Err(own.refuse("does not name pairs of atoms")),
+                Err(_) if is_one_of_many => continue,
+                Err(reason) => {
+                    self.note(own, format!("not taken over, {reason}"));
+                    continue;
+                }
+            };
+            let mut pairs = (atoms.as_chunks().0.iter())
+                .map(|[one, other]: &[(usize, Image); 2]| [one.1.clone(), other.1.clone()]);
+            let Some(first) = pairs.next() else { continue };
+            for pair in pairs {
+                equal.link(first.clone(), pair, sigma);
+            }
+        }
+        Ok(())
+    }
+
+    /// `SAME`: the bonds between the atoms that it names, and the distances between two bonded to
+    /// the same one, are those between the atoms that follow it. With the name of a residue they are
+    /// those between the atoms of each such residue, in the order of the file.
+    fn same_shapes(
+        &mut self,
+        own: &Instruction,
+        all: &[Instruction],
+        sigma: f64,
+        equal: &mut Equal,
+    ) -> Result<(), Issue> {
+        let (numbers, names) = own.numbers_and_names();
+        let near = numbers.first().copied().unwrap_or(sigma);
+        let far = numbers.get(1).copied().unwrap_or(2.0 * sigma);
+        if numbers.len() > 2 || near < 0.0 || far < 0.0 {
+            return Err(own.refuse("needs at most two deviations, none below 0"));
+        }
+        if names.is_empty() {
+            self.note(own, "not taken over, it names no atoms");
+            return Ok(());
+        }
+        let crystal = self.crystal;
+        let heavy = |atom: &usize| !crystal.atoms[*atom].is_hydrogen();
+        let mut lists = self.lists(own, &names, all);
+        for list in &mut lists {
+            list.retain(heavy);
+        }
+        let Some(first) = lists.first().cloned() else {
+            return Ok(());
+        };
+        let suffix = own.words[0].split_once('_').map(|own| own.1);
+        let followers = if suffix.is_some_and(|own| own.parse::<u32>().is_err()) {
+            for list in &mut lists {
+                list.sort_unstable();
+            }
+            lists
+        } else {
+            let after = |atom: &usize| crystal.atoms[*atom].line > own.line;
+            let atoms = (0..crystal.atoms.len()).filter(after).filter(heavy);
+            vec![atoms.take(first.len()).collect()]
+        };
+        if followers.iter().any(|list| list.len() != first.len()) {
+            self.note(own, "not taken over, it has not as many atoms to compare");
+            return Ok(());
+        }
+        let bonds = crystal.bonds();
+        // Bonds to images by symmetry have no counterpart among the atoms of the other list.
+        let is_bonded = |one: usize, other: usize| {
+            bonds[one].iter().any(|own| {
+                let apart = |k: usize| crystal.atoms[other].xyz[k] - crystal.atoms[one].xyz[k];
+                own.atom == other && (0..3).all(|k| (own.off[k] - apart(k)).abs() < APART)
+            })
+        };
+        for (i, &one) in first.iter().enumerate() {
+            for (j, &other) in first.iter().enumerate().skip(i + 1) {
+                let is_shared = |atom: &usize| is_bonded(*atom, one) && is_bonded(*atom, other);
+                let sigma = if is_bonded(one, other) {
+                    near
+                } else if first.iter().any(is_shared) {
+                    far
+                } else {
+                    continue;
+                };
+                if sigma == 0.0 {
+                    continue;
+                }
+                let ends =
+                    |list: &[usize]| [i, j].map(|k| Image::new(&crystal.atoms[list[k]].label));
+                for list in &followers {
+                    equal.link(ends(&first), ends(list), sigma);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// By the restraint: the atoms that it names, or all but hydrogen.
+    fn lists(&mut self, own: &Instruction, names: &[&str], all: &[Instruction]) -> Vec<Vec<usize>> {
+        let mut lists = Vec::new();
+        for (is_one_of_many, atoms) in self.named(own, names, all) {
+            let atoms = atoms.and_then(|atoms| {
+                let label = |atom: usize| &self.crystal.atoms[atom].label;
+                let mut list = Vec::new();
+                for (atom, image) in atoms {
+                    if image != Image::new(label(atom)) {
+                        return Err(format!("{} is asked for by symmetry", label(atom)));
+                    }
+                    if !list.contains(&atom) {
+                        list.push(atom);
+                    }
+                }
+                Ok(list)
+            });
+            match atoms {
+                Ok(list) => lists.push(list),
+                Err(_) if is_one_of_many => {}
+                Err(reason) => self.note(own, format!("not taken over, {reason}")),
+            }
+        }
+        if names.is_empty() {
+            return vec![lists.concat()];
+        }
+        lists
+    }
+
+    /// Σ form · U of an atom.
+    fn displacement(&self, atom: usize, form: [f64; 6]) -> Vec<(f64, String)> {
+        let along = |u: &[f64; 6]| form.iter().zip(u).map(|(form, u)| form * u).sum::<f64>();
+        match self.crystal.atoms[atom].u {
+            Displacement::Isotropic(_) => {
+                let metric = self.crystal.cell.reciprocal_metric;
+                let pairs = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)];
+                let round = pairs.map(|(i, j): (usize, usize)| {
+                    metric[i][j] / (metric[i][i] * metric[j][j]).sqrt()
+                });
+                vec![(along(&round), self.parameter(atom, "uiso"))]
+            }
+            Displacement::Tensor(_) => (self.components[atom].iter())
+                .map(|(free, u)| (along(u), self.parameter(atom, COMPONENTS[*free])))
+                .collect(),
+        }
+    }
+
+    /// Restrains two of them to be equal, unless they are that by symmetry or by the ties.
+    fn alike(&mut self, [one, other]: [Vec<(f64, String)>; 2], sigma: f64) {
+        let mut sum: BTreeMap<String, f64> = BTreeMap::new();
+        let other = other.into_iter().map(|(factor, name)| (-factor, name));
+        for (factor, name) in one.into_iter().chain(other) {
+            *sum.entry(name).or_default() += factor;
+        }
+        sum.retain(|_, factor| factor.abs() > 1.0e-6);
+        let mut open: Vec<(f64, &str)> = sum.iter().map(|own| (*own.1, own.0.as_str())).collect();
+        let mut free: BTreeMap<&str, f64> = BTreeMap::new();
+        while let Some((factor, name)) = open.pop() {
+            match self.ties.get(name) {
+                Some(to) => {
+                    open.extend(to.terms.iter().map(|own| (factor * own.0, own.1.as_str())))
+                }
+                None => *free.entry(name).or_default() += factor,
+            }
+        }
+        if free.values().all(|factor| factor.abs() < 1.0e-6) {
+            return;
+        }
+        // A bond between two images of an atom comes from both its ends.
+        let sign = (sum.values().next()).map_or(1.0, |first| first.signum());
+        let round = |factor: f64| (sign * factor * 1.0e6).round() / 1.0e6;
+        let quantity = Quantity::Sum(sum.into_iter().map(|own| (round(own.1), own.0)).collect());
+        if !self.restraints.iter().any(|own| own.quantity == quantity) {
+            self.restraints.push(Restraint {
+                quantity,
+                target: 0.0,
+                sigma,
+            });
+        }
+    }
+
+    /// `SIMU`: the components of atoms near each other.
+    fn similar(&mut self, own: &Instruction, all: &[Instruction], sigma: f64) -> Result<(), Issue> {
+        let (numbers, names) = own.numbers_and_names();
+        let inside = numbers.first().copied().unwrap_or(sigma);
+        let at_end = numbers.get(1).copied().unwrap_or(2.0 * inside);
+        let reach = numbers.get(2).copied().unwrap_or(2.0);
+        if inside < 0.0 || at_end < 0.0 {
+            return Err(own.refuse("a standard deviation below 0"));
+        }
+        let crystal = self.crystal;
+        let bonds = crystal.bonds();
+        for atoms in self.lists(own, &names, all) {
+            for (i, &one) in atoms.iter().enumerate() {
+                for &other in &atoms[i + 1..] {
+                    let places = [one, other].map(|atom| crystal.atoms[atom].xyz);
+                    let off = [0, 1, 2].map(|k| places[1][k] - places[0][k]);
+                    let is_end = [one, other].iter().any(|atom| bonds[*atom].len() < 2);
+                    let sigma = if is_end { at_end } else { inside };
+                    if crystal.length(off) >= reach || sigma == 0.0 {
+                        continue;
+                    }
+                    let is_round =
+                        |atom: usize| matches!(crystal.atoms[atom].u, Displacement::Isotropic(_));
+                    let count = if is_round(one) && is_round(other) {
+                        1
+                    } else {
+                        6
+                    };
+                    for component in 0..count {
+                        let mut form = [0.0; 6];
+                        form[component] = 1.0;
+                        self.alike(
+                            [one, other].map(|atom| self.displacement(atom, form)),
+                            sigma,
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `DELU`: the mean squares of the displacements along bonds, and along the lines between
+    /// atoms bonded to the same one. The directions stay as they are in the file.
+    fn rigid_bonds(
+        &mut self,
+        own: &Instruction,
+        all: &[Instruction],
+        sigma: f64,
+    ) -> Result<(), Issue> {
+        let (numbers, names) = own.numbers_and_names();
+        let near = numbers.first().copied().unwrap_or(sigma);
+        let far = numbers.get(1).copied().unwrap_or(near);
+        if near < 0.0 || far < 0.0 {
+            return Err(own.refuse("a standard deviation below 0"));
+        }
+        let crystal = self.crystal;
+        let bonds = crystal.bonds();
+        let is_tensor = |atom: usize| matches!(crystal.atoms[atom].u, Displacement::Tensor(_));
+        let unmoved = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        for atoms in self.lists(own, &names, all) {
+            let mut pairs = Vec::new();
+            for &centre in &atoms {
+                let around = bonds[centre].iter().filter(|own| atoms.contains(&own.atom));
+                let around: Vec<&Bonded> = around.collect();
+                for (i, one) in around.iter().enumerate() {
+                    if centre <= one.atom {
+                        pairs.push((near, one.off, [(centre, unmoved), (one.atom, one.rotation)]));
+                    }
+                    for other in &around[i + 1..] {
+                        if crystal.atoms[one.atom].may_bond(&crystal.atoms[other.atom]) {
+                            let off = [0, 1, 2].map(|k| other.off[k] - one.off[k]);
+                            let ends = [(one.atom, one.rotation), (other.atom, other.rotation)];
+                            pairs.push((far, off, ends));
+                        }
+                    }
+                }
+            }
+            pairs
+                .retain(|(sigma, _, ends)| *sigma > 0.0 && ends.iter().all(|end| is_tensor(end.0)));
+            for (sigma, off, ends) in pairs {
+                let sides = ends
+                    .map(|(atom, rotation)| self.displacement(atom, crystal.along(off, &rotation)));
+                self.alike(sides, sigma);
             }
         }
         Ok(())
@@ -1188,11 +1728,55 @@ impl<'a> Links<'a> {
                 wanted
             }
         };
-        let read = |number: &Option<&str>| {
-            let atoms = words.iter().map(|word| self.atom(word, *number, all));
-            (numbers.len() > 1, atoms.collect())
-        };
+        let read = |number: &Option<&str>| (numbers.len() > 1, self.list(words, *number, all));
         numbers.iter().map(read).collect()
+    }
+
+    /// Without words, all atoms of the residue but hydrogen; `$C` is all of an element, `>` and `<`
+    /// are those between two but hydrogen, forwards and backwards.
+    fn list(&self, words: &[&str], residue: Option<&str>, all: &[Instruction]) -> Named {
+        let atoms = &self.crystal.atoms;
+        let own = |is_meant: &dyn Fn(&Atom) -> bool| -> Vec<(usize, Image)> {
+            let is_own = |atom: &Atom| {
+                atom.residue.as_ref().map(|own| own.number.as_str()) == residue && is_meant(atom)
+            };
+            let found = atoms.iter().enumerate().filter(|(_, atom)| is_own(atom));
+            found
+                .map(|(i, atom)| (i, Image::new(&atom.label)))
+                .collect()
+        };
+        if words.is_empty() {
+            return Ok(own(&|atom| !atom.is_hydrogen()));
+        }
+        let text = words.join(" ").replace('>', " > ").replace('<', " < ");
+        let mut words = text.split_whitespace();
+        let mut found: Vec<(usize, Image)> = Vec::new();
+        while let Some(word) = words.next() {
+            if let Some(element) = word.strip_prefix('$') {
+                found.extend(own(&|atom| atom.kind.eq_ignore_ascii_case(element)));
+                continue;
+            }
+            if word != ">" && word != "<" {
+                found.push(self.atom(word, residue, all)?);
+                continue;
+            }
+            let (Some(from), Some(to)) = (found.last().map(|own| own.0), words.next()) else {
+                return Err(format!("{word} is not between two atoms"));
+            };
+            let last = self.atom(to, residue, all)?;
+            let mut between: Vec<usize> = match word {
+                ">" => (from + 1..last.0).collect(),
+                _ => (last.0 + 1..from).rev().collect(),
+            };
+            if (word == ">") != (from < last.0) {
+                return Err(format!("{to} does not lie in the direction of {word}"));
+            }
+            between.retain(|atom| !atoms[*atom].is_hydrogen());
+            let between = between.into_iter();
+            found.extend(between.map(|atom| (atom, Image::new(&atoms[atom].label))));
+            found.push(last);
+        }
+        Ok(found)
     }
 
     /// `C1`, `C1_3` of a residue, `C1^a` of a part, `C1_$2` by an operation of `EQIV`.
@@ -1246,8 +1830,9 @@ impl<'a> Links<'a> {
     }
 }
 
-fn cif_text(edges: &[f64; 6], group: &SpaceGroup, atoms: &[Atom]) -> String {
-    let mut text = "data_shelx\n".to_owned();
+/// The cell and the operations.
+pub(crate) fn cif_head(edges: &[f64; 6], group: &SpaceGroup) -> String {
+    let mut text = "data_crystal\n".to_owned();
     let tags = [
         "length_a",
         "length_b",
@@ -1263,6 +1848,11 @@ fn cif_text(edges: &[f64; 6], group: &SpaceGroup, atoms: &[Atom]) -> String {
     for operation in identity_first(group) {
         let _ = writeln!(text, "'{}'", written(operation));
     }
+    text
+}
+
+fn cif_text(crystal: &Crystal) -> String {
+    let mut text = cif_head(&crystal.edges, &crystal.group);
     text += "loop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n\
              _atom_site_fract_y\n_atom_site_fract_z\n_atom_site_occupancy\n\
              _atom_site_U_iso_or_equiv\n_atom_site_adp_type\n";
@@ -1274,7 +1864,7 @@ fn cif_text(edges: &[f64; 6], group: &SpaceGroup, atoms: &[Atom]) -> String {
         occupancy,
         u,
         ..
-    } in atoms
+    } in &crystal.atoms
     {
         let occupancy = occupancy.unwrap_or(1.0);
         let _ = write!(text, "{label} {kind} {x:.9} {y:.9} {z:.9} {occupancy} ");
@@ -1283,7 +1873,7 @@ fn cif_text(edges: &[f64; 6], group: &SpaceGroup, atoms: &[Atom]) -> String {
                 let _ = writeln!(text, "{u} Uiso");
             }
             Displacement::Tensor(tensor) => {
-                text += ". Uani\n";
+                let _ = writeln!(text, "{} Uani", u.equivalent(&crystal.cell));
                 tensors += label;
                 for u in tensor {
                     let _ = write!(tensors, " {u}");
@@ -1554,16 +2144,120 @@ mod tests {
     }
 
     #[test]
+    fn sadi_makes_every_two_distances_equal() {
+        let atoms = "C1 1 0.1 0.2 0.3\nC2 1 0.3 0.2 0.3\nC3 1 0.1 0.4 0.3\nC4 1 0.1 0.2 0.5\n";
+        let made = made(&format!(
+            "{PLAIN}EQIV $1 1-x, y, z\nSADI C1 C2 C1 C3 0.05\nDEFS 0.03\nSADI C3 C1 C1 C4_$1\n\
+             SADI\nSADI C1 C2 C1 C9\n{atoms}"
+        ));
+        assert_eq!(
+            restraints(&made),
+            [
+                "p: C1 – C3 minus C1 – C4 -x+1,y,z = 0 ± 0.03",
+                "p: C1 – C2 minus C1 – C3 = 0 ± 0.05",
+                "p: C1 – C2 minus C1 – C4 -x+1,y,z = 0 ± 0.05",
+            ]
+        );
+        assert!(told(&made, "names no atoms") && told(&made, "C9"));
+        for (line, reason) in [
+            ("SADI 0 C1 C2 C1 C3", "deviation of 0"),
+            ("SADI C1 C2 C3", "pairs"),
+            ("SADI 0.1 0.2 C1 C2 C1 C3", "at most one"),
+            ("SAME 0.1 -0.2 C1 C2", "below 0"),
+        ] {
+            let refusal = refusal(&format!("{PLAIN}{line}\n{atoms}"));
+            assert!(refusal.contains(reason), "{refusal}");
+        }
+    }
+
+    #[test]
+    fn same_gives_a_molecule_the_distances_of_another() {
+        // C1 and C3 are bonded to C2, the hydrogen atom does not count.
+        let molecule = |name: char, y: f64, hydrogen: &str| {
+            format!(
+                "C1{name} 1 0.1 {y} 0.3\nC2{name} 1 0.35 {y} 0.4\n{hydrogen}C3{name} 1 0.6 {y} 0.3\n"
+            )
+        };
+        let first = molecule('A', 0.1, "H1A 2 0.35 0.1 0.5\n");
+        let same = made(&format!(
+            "{PLAIN}{first}SAME C1A > C3A\n{}SAME 0.01 0 C3A < C1A\n{}",
+            molecule('B', 0.45, ""),
+            molecule('C', 0.75, ""),
+        ));
+        assert_eq!(
+            restraints(&same),
+            [
+                "p: C2A – C3A minus C1C – C2C = 0 ± 0.01",
+                "p: C1A – C2A minus C2C – C3C = 0 ± 0.01",
+                "p: C1A – C2A minus C1B – C2B = 0 ± 0.02",
+                "p: C1B – C2B minus C2C – C3C = 0 ± 0.02",
+                "p: C2A – C3A minus C2B – C3B = 0 ± 0.02",
+                "p: C2B – C3B minus C1C – C2C = 0 ± 0.02",
+                "p: C1A – C3A minus C1B – C3B = 0 ± 0.04",
+            ]
+        );
+        let short = made(&format!("{PLAIN}{first}SAME C1A > C3A\nC9 1 0.1 0.6 0.3\n"));
+        assert!(short.restraints.is_empty() && told(&short, "as many atoms"));
+    }
+
+    #[test]
+    fn what_the_file_gives_is_not_called_missing() {
+        let made = made(&format!(
+            "{PLAIN}C1 1 0.1 0.2 0.3 11 0.01 0.02 0.03 0 0 0\n"
+        ));
+        assert!(!told(&made, "missing"), "{:?}", made.notes);
+        near(made.phase.sites()[0].u_iso.unwrap(), 0.02);
+    }
+
+    #[test]
+    fn a_bond_across_the_edge_of_the_cell_is_one_within_the_molecule() {
+        let molecule = |name: char, x: f64, y: f64| {
+            let end = x + 0.25;
+            format!("C1{name} 1 {x} {y} 0.3 11 0.02\nC2{name} 1 {end} {y} 0.4 11 0.02\n")
+        };
+        let made = made(&format!(
+            "{PLAIN}PART -1\n{}SAME C1A C2A\n{}",
+            molecule('A', 0.85, 0.1),
+            molecule('B', -0.1, 0.5)
+        ));
+        assert_eq!(
+            restraints(&made),
+            ["p: C1A – C2A minus C1B – C2B = 0 ± 0.02"]
+        );
+    }
+
+    #[test]
+    fn same_of_a_residue_compares_all_of_that_name() {
+        let residue = |number: u32, y: f64| {
+            format!("RESI {number} ABC\nC1 1 0.1 {y} 0.3\nC2 1 0.35 {y} 0.4\nC3 1 0.6 {y} 0.3\n")
+        };
+        let text = [residue(1, 0.1), residue(2, 0.45), residue(3, 0.75)].concat();
+        let whole = made(&format!("{PLAIN}{text}SAME_ABC C1 > C3\n"));
+        assert_eq!(whole.restraints.len(), 9, "{:?}", restraints(&whole));
+        // Turned round, both bonds of all three are one length.
+        let turned = made(&format!("{PLAIN}SAME_ABC C3 < C1\n{text}"));
+        let of = |sigma: f64| {
+            let own = turned.restraints.iter().filter(|own| own.sigma == sigma);
+            own.count()
+        };
+        assert_eq!((of(0.02), of(0.04)), (15, 3), "{:?}", restraints(&turned));
+    }
+
+    fn told(made: &Structure, words: &str) -> bool {
+        made.notes.iter().any(|note| note.contains(words))
+    }
+
+    #[test]
     fn what_is_left_behind_is_named() {
         let made = made(&format!(
-            "{PLAIN}REM text\nTWIN\nBASF 0.2\nSIMU C1\nSIMU C1\nC1 1 10.1 0.2 0.3\n\
+            "{PLAIN}REM text\nTWIN\nBASF 0.2\nISOR C1\nISOR C1\nC1 1 10.1 0.2 0.3\n\
              HKLF 4\nREM more\n"
         ));
         assert_eq!(
             made.notes,
             [
                 "the file holds C1/x: keep them fixed here",
-                "not taken over, restraints without a counterpart here: SIMU (lines 9, 10)",
+                "not taken over, restraints without a counterpart here: ISOR (lines 9, 10)",
                 "not taken over, they belong to the data of the single crystal and their \
                  refinement: BASF (line 8), TWIN (line 7)",
                 "not taken over, they describe the crystal or the file: REM (line 6), \
@@ -1639,6 +2333,223 @@ mod tests {
         ] {
             let found = refusal(&lines);
             assert!(found.starts_with(expected), "{found}");
+        }
+    }
+
+    const RING: &str = "C1 1 0.1 0.2 0.3 11 0.02\nAFIX 65\nC2 1 0.38 0.2 0.3 11 0.02\n\
+                        C3 1 0.52 0.4 0.3 11 0.02\nAFIX 43\nH3 2 0.71 0.4 0.3 11 -1.2\nAFIX 65\n\
+                        C4 1 0.38 0.6 0.32 11 0.02\nAFIX 0\nC5 1 0.1 0.6 0.7 11 0.02\n";
+
+    #[test]
+    fn a_rigid_group_is_a_body_with_its_hydrogen_atoms() {
+        let made = made(&format!("LATT -1\nSFAC C H\nAFIX 66\n{RING}"));
+        let [body] = &made.bodies[..] else {
+            panic!("{:?}", made.notes);
+        };
+        let atoms: Vec<&str> = body.atoms.iter().flatten().map(String::as_str).collect();
+        assert_eq!(atoms, ["C1", "C2", "C3", "H3", "C4"]);
+        assert_eq!(ties(&made), ["p/H3/uiso = 1.2 * {p/C3/uiso}"]);
+        assert!(
+            made.notes[0].ends_with("the rigid bodies C1_group"),
+            "{:?}",
+            made.notes
+        );
+        assert!((10.0..170.0).contains(&body.angles[0]), "{:?}", body.angles);
+
+        let phases = [made.phase];
+        let own = body.parameters(&phases).unwrap().into_iter();
+        let cell = ["a", "b", "c", "alpha", "beta", "gamma"].into_iter();
+        let cell = cell.zip([5.0, 6.0, 7.0, 90.0, 90.0, 90.0]);
+        let cell = cell.map(|(name, value)| (format!("p/{name}"), value));
+        let mut params = hrpd_engine::Params::new();
+        for (name, value) in own.map(|own| (own.name, own.default)).chain(cell) {
+            let state = hrpd_engine::State::Fixed;
+            params.insert(name, hrpd_engine::Param { value, state });
+        }
+        let placed = body.place(&phases, &params).unwrap();
+        for site in phases[0].sites().iter().filter(|site| site.label != "C5") {
+            for (axis, x) in AXES.iter().zip(site.xyz) {
+                near(placed.atoms[&format!("p/{}/{axis}", site.label)].value, x);
+            }
+        }
+    }
+
+    #[test]
+    fn afix_9_lets_the_group_grow_evenly() {
+        let made = made(&format!("LATT -1\nSFAC C H\nAFIX 9\n{RING}"));
+        let grows = ties(&made);
+        // 0.42 · 5 Å and 0.2 · 6 Å against 0.28 · 5 Å
+        let third = format!(
+            "p/C1_group/C3/distance = {} * {{p/C1_group/C2/distance}}",
+            rounded(2.1_f64.hypot(1.2) / 1.4)
+        );
+        assert!(grows.contains(&third), "{grows:?}");
+        assert_eq!(
+            grows
+                .iter()
+                .filter(|own| own.contains("distance ="))
+                .count(),
+            3
+        );
+    }
+
+    #[test]
+    fn a_group_that_cannot_turn_freely_is_not_rigid() {
+        for (own, reason) in [
+            ("EXYZ C5 C4\nAFIX 66\n", "a coordinate of it is tied"),
+            (
+                "AFIX 66\nC7 1 0.1 0.1 0.1 11 0.02\nAFIX 0\nAFIX 1\n",
+                "on one line",
+            ),
+        ] {
+            let made = made(&format!("LATT -1\nSFAC C H\n{own}{RING}"));
+            assert!(made.bodies.is_empty());
+            assert!(
+                made.notes.iter().any(|note| note.ends_with(reason)),
+                "{:?}",
+                made.notes
+            );
+        }
+    }
+
+    fn sums(made: &Structure) -> Vec<(String, f64)> {
+        let one = |own: &Restraint| (own.quantity.to_string(), own.sigma);
+        made.restraints.iter().map(one).collect()
+    }
+
+    #[test]
+    fn simu_makes_near_atoms_alike() {
+        let text = "LATT -1\nSFAC C H\nSIMU 0.03\nC1 1 0.1 0.2 0.3 11 0.02\n\
+                    C2 1 0.38 0.2 0.3 11 0.02\nH2 2 0.4 0.3 0.3 11 0.02\nC3 1 0.52 0.4 0.3 11 0.02\n\
+                    C4 1 0.38 0.6 0.3 11 0.02\n";
+        // C1 and C4 are ends; the next but one are farther than 2 Å.
+        let expected = [("C1", "C2", 0.06), ("C2", "C3", 0.03), ("C3", "C4", 0.06)];
+        let expected = expected.map(|(a, b, s)| (format!("1 p/{a}/uiso + -1 p/{b}/uiso"), s));
+        assert_eq!(sums(&made(text)), expected);
+        for (own, count) in [
+            ("SIMU 0.03 C1 > C3", 2),
+            ("SIMU 0.03 C3 < C1", 2),
+            ("SIMU 0.03 $C", 3),
+            ("SIMU 0.03 0 $C", 1),
+            ("SIMU 0.03 0.06 3 $C", 6),
+            ("EADP C1 C2\nSIMU 0.03", 2),
+        ] {
+            let made = made(&text.replace("SIMU 0.03", own));
+            assert_eq!(made.restraints.len(), count, "{own}");
+        }
+        let backwards = made(&text.replace("SIMU 0.03", "SIMU C3 > C1"));
+        assert!(backwards.restraints.is_empty());
+        let note = "line 6: SIMU C3 > C1: not taken over, C1 does not lie in the direction of >";
+        assert!(
+            backwards.notes.iter().any(|own| own == note),
+            "{:?}",
+            backwards.notes
+        );
+    }
+
+    #[test]
+    fn simu_compares_a_tensor_with_a_sphere() {
+        let made = made(
+            "LATT -1\nSFAC C\nSIMU\nC1 1 0.1 0.2 0.3 11 0.02\n\
+             C2 1 0.38 0.2 0.3 11 0.01 0.02 0.03 0.001 0.002 0.003\n",
+        );
+        let expected =
+            ["u11", "u22", "u33"].map(|own| (format!("1 p/C1/uiso + -1 p/C2/{own}"), 0.08));
+        assert_eq!(sums(&made)[..3], expected);
+        assert_eq!(made.restraints.len(), 6);
+    }
+
+    #[test]
+    fn delu_takes_a_bond_between_images_of_an_atom_once() {
+        // 2.77 Å from two images along x, by the one screw axis.
+        let made = made(
+            "LATT -1\nSYMM 0.5+X, -Y, -Z\nSFAC FE\nDELU\n\
+             FE1 1 0.1 0.1 0.0 11 0.01 0.02 0.03 0.001 0.004 0.003\n",
+        );
+        assert_eq!(made.restraints.len(), 1, "{:?}", sums(&made));
+    }
+
+    #[test]
+    fn delu_takes_the_displacements_along_bonds() {
+        // C2 is bonded to the image of C1 by the screw axis, and C3 to C2.
+        let text = "TITL a\nCELL 0.7 5 3 7 90 110 90\nZERR 1 0 0 0 0 0 0\nLATT -1\n\
+                    SYMM -X, 0.5+Y, -Z\nSFAC C\nDELU 0.01 0.02\n\
+                    C1 1 -0.1 -0.3 0.0 11 0.01 0.02 0.03 0.001 0.004 0.003\n\
+                    C2 1 0.38 0.2 0.05 11 0.03 0.01 0.02 0.002 0.001 -0.004\n\
+                    C3 1 0.6 0.3 0.2 11 0.02 0.015 0.03 -0.002 0.003 0.001\n";
+        let made = super::read("p", text).unwrap_or_else(|issue| panic!("{issue}"));
+        let sites = made.phase.sites();
+        let cell = UnitCell {
+            a_angstrom: 5.0,
+            b_angstrom: 3.0,
+            c_angstrom: 7.0,
+            alpha_deg: 90.0,
+            beta_deg: 110.0,
+            gamma_deg: 90.0,
+        };
+        let cell = cell.geometry().unwrap();
+        let place = |xyz: [f64; 3]| {
+            (cell.direct_basis).map(|row| (0..3).map(|k| row[k] * xyz[k]).sum::<f64>())
+        };
+        // Of `u` along the line between two places, in Cartesian axes; the image by the screw
+        // axis has the x and z of the displacement turned round.
+        let along = |site: usize, is_image: bool, [from, to]: [[f64; 3]; 2]| {
+            let [u11, u22, u33, u23, u13, u12] = sites[site].u_aniso.unwrap();
+            let u = [[u11, u12, u13], [u12, u22, u23], [u13, u23, u33]];
+            let line = [0, 1, 2].map(|k| place(to)[k] - place(from)[k]);
+            let length = line.iter().map(|x| x * x).sum::<f64>().sqrt();
+            let part = [0, 1, 2].map(|k: usize| {
+                let sign = if is_image && k != 1 { -1.0 } else { 1.0 };
+                let edge: f64 = (0..3).map(|n| cell.direct_basis[n][k] * line[n]).sum();
+                sign * edge * cell.reciprocal_metric[k][k].sqrt() / length
+            });
+            let turned = u.map(|row| row.iter().zip(part).map(|(u, own)| u * own).sum::<f64>());
+            turned
+                .iter()
+                .zip(part)
+                .map(|(own, part)| own * part)
+                .sum::<f64>()
+        };
+        let xyz = [[0.1, 0.2, 0.0], sites[1].xyz, sites[2].xyz];
+        let expected = [
+            (
+                along(0, true, [xyz[0], xyz[1]]) - along(1, false, [xyz[0], xyz[1]]),
+                0.01,
+            ),
+            (
+                along(1, false, [xyz[1], xyz[2]]) - along(2, false, [xyz[1], xyz[2]]),
+                0.01,
+            ),
+            (
+                along(0, true, [xyz[0], xyz[2]]) - along(2, false, [xyz[0], xyz[2]]),
+                0.02,
+            ),
+        ];
+        let value = |name: &str| {
+            let parts: Vec<&str> = name.split('/').collect();
+            let site = sites.iter().find(|site| site.label == parts[1]).unwrap();
+            let at = COMPONENTS.iter().position(|own| *own == parts[2]).unwrap();
+            site.u_aniso.unwrap()[at]
+        };
+        let found: Vec<(f64, f64)> = (made.restraints.iter())
+            .map(|own| {
+                let Quantity::Sum(terms) = &own.quantity else {
+                    panic!("{}", own.quantity);
+                };
+                (
+                    terms
+                        .iter()
+                        .map(|(factor, name)| factor * value(name))
+                        .sum(),
+                    own.sigma,
+                )
+            })
+            .collect();
+        for (difference, sigma) in expected {
+            let is_there = found.iter().any(|(own, at)| {
+                (own.abs() - difference.abs()).abs() < 1.0e-6 && (at - sigma).abs() < 1.0e-9
+            });
+            assert!(is_there, "{difference} {sigma} in {found:?}");
         }
     }
 }
