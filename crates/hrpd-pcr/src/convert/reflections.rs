@@ -49,7 +49,12 @@ pub fn known(input: &Input, member: &Member, group: &SpaceGroup, log: &mut Log) 
         }
         return None;
     };
-    let own = Lines::read(text, &waves, irf == 2 && !is_extracted);
+    let own = Lines::read(
+        text,
+        &waves,
+        phase.superspace.is_some(),
+        irf == 2 && !is_extracted,
+    );
     if let Some(number) = own.swallowed {
         let reason = format!(
             "line {number} of the file of the reflections counts here; the program takes it for a \
@@ -59,7 +64,8 @@ pub fn known(input: &Input, member: &Member, group: &SpaceGroup, log: &mut Log) 
     }
     if own.nameless > 0 {
         let reason = format!(
-            "{} lines of the file of the reflections name no propagation vector and are left out",
+            "{} lines of the file of the reflections name a propagation vector or a harmonic that the \
+             phase does not have and are left out",
             own.nameless
         );
         log.note(line, "Irf", reason);
@@ -110,8 +116,9 @@ struct Lines {
 
 impl Lines {
     /// Two titles, with `waves` their number and one line `n k1 k2 k3` for each, then
-    /// `h k l [n] m [value]`.
-    fn read(text: &str, waves: &[[f64; 3]], has_values: bool) -> Self {
+    /// `h k l [n] m [value]`. There n is the number of a vector, in superspace the order of the
+    /// satellite.
+    fn read(text: &str, waves: &[[f64; 3]], in_superspace: bool, has_values: bool) -> Self {
         let mut own = Self {
             lines: Vec::new(),
             swallowed: None,
@@ -127,6 +134,11 @@ impl Lines {
             });
             for (_, line) in rest.by_ref().take(count.unwrap_or(0)) {
                 vectors.extend(vector(line, waves));
+            }
+            if in_superspace {
+                vectors.truncate(1);
+                let opposite = vectors.first().map(|(n, k)| (-n, k.map(|v| -v)));
+                vectors.extend(opposite);
             }
         } else if is_remark && let Some((i, line)) = rest.next() {
             let line = line_of(line, None, has_values);
