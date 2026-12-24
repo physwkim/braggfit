@@ -817,12 +817,58 @@ struct AskedStructure {
     along: Option<Along>,
     /// The longest bond in Å, at most 10, 0 for none; the covalent radii decide if left out.
     longest_bond: Option<f64>,
+    /// Pairs of elements whose bonds are left out, such as [["Ba", "O"]].
+    #[serde(default)]
+    without_bonds: Vec<[String; 2]>,
+    /// Along a, b and c; if left out those after which moments and waves repeat.
+    cells: Option<[usize; 3]>,
+    /// Factor on the radii of the balls, 0.1 to 2; 1 if left out.
+    ball_size: Option<f64>,
+    /// The ellipsoid that holds an atom half of the time, in the place of its ball.
+    #[serde(default)]
+    ellipsoids: bool,
+    /// Arrows for the moments, if there are any; drawn if left out.
+    moments: Option<bool>,
+    /// Å for 1 μB; the longest arrow has 2 Å if left out.
+    moment_length: Option<f64>,
+    /// The curve that a turning moment goes along from cell to cell.
+    #[serde(default)]
+    envelopes: bool,
+    /// Arrows from the average places to where the waves put the atoms, which are then drawn at
+    /// the average places.
+    #[serde(default)]
+    displacements: bool,
+    /// Å for 1 Å; the longest arrow has 2 Å if left out.
+    displacement_length: Option<f64>,
+    /// Labels or elements of the atoms in the middle of polyhedra; their corners are the atoms
+    /// bound to them, also those of bonds left out.
+    #[serde(default)]
+    polyhedra: Vec<String>,
     /// Label of an atom whose neighbours are listed.
     around: Option<String>,
     /// Pixels, 200 to 2000; 900 if left out.
     width: Option<u32>,
     /// Pixels, 200 to 2000; 700 if left out.
     height: Option<u32>,
+}
+
+impl AskedStructure {
+    fn choice(&self) -> structure::Choice {
+        let known = structure::Choice::default();
+        structure::Choice {
+            longest: self.longest_bond,
+            without: self.without_bonds.clone(),
+            cells: self.cells,
+            size: self.ball_size.unwrap_or(known.size),
+            ellipsoids: self.ellipsoids,
+            moments: self.moments.unwrap_or(known.moments),
+            moment_length: self.moment_length,
+            envelopes: self.envelopes,
+            displacements: self.displacements,
+            displacement_length: self.displacement_length,
+            polyhedra: self.polyhedra.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2960,7 +3006,7 @@ impl Server {
     }
 
     #[tool(
-        description = "The structure of a phase in 3D: the atoms of a cell, the bonds, the neighbours of an atom within 3.5 Å, and a picture. Atoms on a face of the cell are drawn on each. The colours are listed by element. The picture is drawn by the window; without one the answer has only the numbers.",
+        description = "The structure of a phase in 3D: the atoms of one or more cells, the bonds, moments and displacements by waves as arrows, polyhedra, ellipsoids of displacement (50 %), the neighbours of an atom within 3.5 Å, and a picture. Atoms on a face of the cells are drawn on each. An atom of a shared or partly empty place has sectors, white for the empty part. The colours are listed by element. The picture is drawn by the window; without one the answer has only the numbers.",
         annotations(read_only_hint = true)
     )]
     async fn structure(
@@ -2988,8 +3034,10 @@ impl Server {
                     magnetic::phase(&snapshot, phase)?
                 }
             };
-            let found = structure::structure(&phase, asked.longest_bond)?;
-            let mut told = answer(&found.told(asked.around.as_deref())?)?;
+            let choice = asked.choice();
+            let found = structure::structure(&phase, &choice)?;
+            found.knows(&choice)?;
+            let mut told = answer(&found.told(&choice, asked.around.as_deref())?)?;
             match &server.painter {
                 Some(paint) => {
                     let along = asked.along;
