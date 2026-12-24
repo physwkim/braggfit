@@ -3084,11 +3084,9 @@ fn a_powder_does_not_tell_phi_in_a_uniaxial_crystal() {
     }
     params.get_mut("g/scale").unwrap().value *= 1.05;
     let outcome = rietveld(&experiment, &params, &Control::default()).unwrap();
-    assert!(
-        matches!(&outcome.status, Status::NotConverged(why) if why.contains("g/m/phi")),
-        "{:?}",
-        outcome.status
-    );
+    assert_eq!(outcome.status, Status::Converged);
+    let held = format!("{:?}", outcome.warnings);
+    assert!(held.contains("g/m/phi is held at"), "{held}");
     let esd = |name: &str| outcome.values.iter().find(|v| v.name == name).unwrap().esd;
     assert_eq!(esd("g/m/phi"), None);
     assert!(esd("g/m/theta").is_some());
