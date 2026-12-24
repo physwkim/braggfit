@@ -1145,7 +1145,7 @@ fn optics(
         log.fatal(pattern.control.line, "Ilo", reason);
         return None;
     };
-    let mut intensity = specimen.factor(setting.is_neutron());
+    let mut intensity = specimen.factor(optics.mu_r.get(), setting.is_neutron());
     if setting.is_neutron() {
         toml.push_str("radiation = \"neutron\"\n");
         intensity *= NEUTRON;

@@ -1346,6 +1346,8 @@ fn the_beam_and_the_plate_are_what_the_geometry_says() {
     assert!(clear.notes().contains("1 / cos θ"));
 
     let inclined = of("4", "0.5", "80.0");
+    let thick = of("4", "0.8", "80.0");
+    near(scale(&thick) / scale(&inclined), 0.8 / 0.5);
     let table = &inclined.toml["specimen"]["transmission"];
     near(number(&table["incidence"]), 80.0);
     near(scale(&inclined), 0.5 * scale(&through));
