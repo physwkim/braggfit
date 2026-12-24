@@ -296,8 +296,13 @@ own_shift_cos_2theta = true                  # the same + shift_cos_2theta cos 2
 ```
 
 `b_overall` comes on top of the displacements of the atoms, is one parameter for each pattern (`<pattern>/PbSO4/b_overall`
-with several) and may be below zero. Refined together with the displacements of all atoms it is not determined: the
-result says so and names them.
+with several) and may be below zero. Refined together with the displacements of all atoms it is not determined: one of
+them is held, as below.
+
+Where the data do not determine a parameter apart from others, or step after step moves some of them far without a better
+fit, one of them is held at its last sound value and the others converge. The result names it, without an esd, and what
+it cannot be told apart from: `PbSO4/b_overall is held at 0.3, without an esd: the data do not determine it apart from …`.
+Fix it, tie it or give it a restraint. The refinement ends as not converged only if nothing determined is left.
 
 `mixing` is the Lorentzian share, `start` the strain Δd/d (rms) in every direction to start from. The variance of the
 strain must not be negative in any direction, unless `<phase>/strain_mixing` is fixed at 0: then it adds to U, V and W
