@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use hrpd_io::Pattern;
@@ -542,11 +543,19 @@ pub struct Step {
     pub chi2: f64,
 }
 
+/// Under one lock, so that the parameters are those of the step.
+#[derive(Debug)]
+struct Latest {
+    step: Step,
+    params: Option<Arc<Params>>,
+}
+
 /// Watches and stops a refinement from another thread; clones act on the same one.
 #[derive(Clone, Debug, Default)]
 pub struct Control {
     cancel: CancellationToken,
-    step: Arc<Mutex<Option<Step>>>,
+    latest: Arc<Mutex<Option<Latest>>>,
+    watched: Arc<AtomicBool>,
     /// Iterations of the fits before the present one.
     before: usize,
 }
@@ -564,7 +573,24 @@ impl Control {
 
     #[must_use]
     pub fn step(&self) -> Option<Step> {
-        *self.step.lock().unwrap_or_else(PoisonError::into_inner)
+        let latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        latest.as_ref().map(|latest| latest.step)
+    }
+
+    /// From the next step on, keeps the parameters for [`Self::watched`]. An unwatched fit does not
+    /// collect them.
+    pub fn watch(&self) {
+        self.watched.store(true, Ordering::Relaxed);
+    }
+
+    /// The latest step and all parameters of the model there, tied ones too. Steps are the start
+    /// and what the fit accepted, never what it only tried. Without the intensities of a Le Bail
+    /// phase.
+    #[must_use]
+    pub fn watched(&self) -> Option<(Step, Arc<Params>)> {
+        let latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        let latest = latest.as_ref()?;
+        Some((latest.step, Arc::clone(latest.params.as_ref()?)))
     }
 
     /// For a fit that follows others with that many iterations in all.
@@ -580,8 +606,10 @@ impl Control {
         self.before + iterations
     }
 
-    pub(crate) fn report(&self, step: Step) {
-        *self.step.lock().unwrap_or_else(PoisonError::into_inner) = Some(step);
+    pub(crate) fn report(&self, step: Step, params: impl FnOnce() -> Option<Params>) {
+        let watched = self.watched.load(Ordering::Relaxed);
+        let params = watched.then(params).flatten().map(Arc::new);
+        *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(Latest { step, params });
     }
 }
 

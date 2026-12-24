@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 
 use crate::EngineError;
-use crate::model::{Control, Step};
+use crate::model::{Control, Params, Step};
 use crate::pattern::Column;
 
 /// Largest distance to the minimum, in standard uncertainties, accepted as converged.
@@ -187,6 +187,8 @@ pub(crate) struct Problem<'a> {
     pub control: &'a Control,
 }
 
+    /// What the unknowns stand for, for who watches.
+    pub params: &'a dyn Fn(&[f64]) -> Option<Params>,
 /// A step taken and how much more the slope of ½χ² changed along it than JᵀJ says:
 /// Σ (y - observed) ∇²y / σ² times `step`.
 #[derive(Clone)]
@@ -480,13 +482,14 @@ impl Problem<'_> {
         // χ² where the stationary unknowns were last tried beside their values.
         let mut tried = f64::INFINITY;
         let mut normal = self.normal(&point);
-        let report = |iterations, chi2: f64| {
-            self.control.report(Step {
+        let report = |iterations, chi2: f64, values: &[f64]| {
+            let step = Step {
                 iteration: self.control.total(iterations),
                 chi2: chi2 / freedom,
-            });
+            };
+            self.control.report(step, || (self.params)(values));
         };
-        report(iterations, normal.chi2);
+        report(iterations, normal.chi2, &values);
         loop {
             let constraints = point.constraints.clone();
             let n = unknowns.len();
@@ -668,7 +671,7 @@ impl Problem<'_> {
                 shorter = false;
                 iterations += 1;
                 normal = self.normal(&point);
-                report(iterations, normal.chi2);
+                report(iterations, normal.chi2, &values);
                 continue;
             }
             let (minimum, step, predicted) = match next {
@@ -736,7 +739,7 @@ impl Problem<'_> {
             (values, point) = (trial, next);
             iterations += 1;
             normal = self.normal(&point);
-            report(iterations, normal.chi2);
+            report(iterations, normal.chi2, &values);
         }
     }
 }
@@ -1377,6 +1380,7 @@ mod tests {
                     [0.1, 0.2],
                 ),
                 (
+                params: &|_| None,
                     "restraint",
                     bent(m, start, Some([0.1, 0.0]), free, &[]),
                     [0.1, 1.2],
@@ -1443,6 +1447,7 @@ mod tests {
         }
         let own = dot(&s, &quadratic.times(&s));
         let bent = quadratic.bent(&[beyond(-100.0, &s), beyond(-100.0, &t)]);
+            params: &|_| None,
         assert!((dot(&s, &bent.times(&s)) - LEAST_CURVATURE * own).abs() < 1.0e-12);
         let slope = quadratic.times(&s);
         let along = dot(&slope, &t) / own;
@@ -1546,3 +1551,4 @@ mod tests {
         }
     }
 }
+                params: &|_| None,

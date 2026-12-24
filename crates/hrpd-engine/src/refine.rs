@@ -888,6 +888,7 @@ fn refine_with(
         relative,
         max_iterations: setups.map(|s| s.max_iterations).max().unwrap_or(0),
         control,
+        params: &|values| Some(at(values).ok()?.params),
     };
     let mut fit = problem.minimize(&unknowns, evaluate)?;
     if stack.parts.iter().any(|part| part.weight != 1.0) && !fit.covariance.is_empty() {
