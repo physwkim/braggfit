@@ -132,6 +132,9 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
                 "absorption",
                 "structure factor",
                 "transform",
+                "wyckoff",
+                "subgroup",
+                "symmetry",
             ],
             Side::Simulate => &["poisson", "noise", "calculated pattern"],
             Side::Part(part) => match part {

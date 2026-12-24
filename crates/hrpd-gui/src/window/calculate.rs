@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use egui::{ComboBox, TextEdit, Ui};
-use hrpd_crystal::{Calculate, Calculated, Matter, Named, Radiation, Unit, calculate, input};
+use hrpd_crystal::{
+    AskSymmetry, Calculate, Calculated, Matter, Named, Radiation, Unit, calculate, input,
+};
 use hrpd_mcp::view;
 
 use super::crystal::{Answer, each, field, given};
@@ -24,6 +26,7 @@ enum Kind {
     Points,
     Matter,
     Factors,
+    Symmetry,
 }
 
 /// The label of a field and an example.
@@ -50,10 +53,16 @@ const THICKNESS: Field = ("thickness", "mm");
 const RADIUS: Field = ("radius", "mm");
 const ABSORPTION: Field = ("neutron absorption", "barn at 1.798 Å");
 
+const ANY_GROUP: Field = ("group", "P 21/c, 14 or -x,-y,-z; …");
+const SETTING: Field = ("axes and origin", "a,-c,b;1/2,0,0");
+const POINT: Field = ("point", "x y z, for its site");
+const INDEX: Field = ("subgroups to index", "4");
+const SUBGROUP: Field = ("cosets of no.", "of the list of subgroups");
+
 const LISTS: [Field; 4] = [HKL, POINTS, OF_ANGLES, DIRECTIONS];
 
 impl Kind {
-    const ALL: [(Self, &'static str, &'static [Field]); 7] = [
+    const ALL: [(Self, &'static str, &'static [Field]); 8] = [
         (
             Self::Planes,
             "d, Q and 2θ of reflections",
@@ -91,6 +100,11 @@ impl Kind {
             Self::Factors,
             "structure factors",
             &[WAVELENGTH, D_MIN, HKL],
+        ),
+        (
+            Self::Symmetry,
+            "symmetry of a group",
+            &[ANY_GROUP, SETTING, POINT, INDEX, SUBGROUP],
         ),
     ];
 }
@@ -142,6 +156,11 @@ impl Calculator {
 
     fn number(&self, field: Field) -> Result<Option<f64>, String> {
         parse_optional(self.text(field)).map_err(|reason| format!("{}: {reason}", field.0))
+    }
+
+    fn count(&self, field: Field) -> Result<Option<usize>, String> {
+        let own = given(self.text(field)).map(str::parse).transpose();
+        own.map_err(|_| format!("{}: a whole number is needed", field.0))
     }
 
     fn list<T>(
@@ -201,6 +220,13 @@ impl Calculator {
                 thickness: self.number(THICKNESS)?,
                 radius: self.number(RADIUS)?,
                 neutron_absorption: self.number(ABSORPTION)?,
+            }),
+            Kind::Symmetry => Calculate::Symmetry(AskSymmetry {
+                group: group.ok_or("a group is needed")?,
+                axes: given(self.text(SETTING)).map(str::to_owned),
+                point: given(self.text(POINT)).map(input::vector).transpose()?,
+                subgroups: self.count(INDEX)?,
+                subgroup: self.count(SUBGROUP)?,
             }),
             Kind::Factors => Calculate::Factors {
                 cif: self.cif.clone(),

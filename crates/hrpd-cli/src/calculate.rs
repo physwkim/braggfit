@@ -4,7 +4,9 @@ use std::path::PathBuf;
 
 use hrpd_cli::input::Error;
 use hrpd_cli::print;
-use hrpd_crystal::{Calculate, Matrix, Matter, Named, Radiation, Unit, Vector, calculate, input};
+use hrpd_crystal::{
+    AskSymmetry, Calculate, Matrix, Matter, Named, Radiation, Unit, Vector, calculate, input,
+};
 
 #[derive(Clone, clap::Subcommand)]
 pub enum Calculator {
@@ -113,6 +115,25 @@ pub enum Calculator {
         #[arg(long)]
         neutron_absorption: Option<f64>,
     },
+    /// Operations, Wyckoff positions, sites and maximal subgroups of a space group
+    Symmetry {
+        /// A number, a Hermann-Mauguin or Hall symbol, or operations "-x,y+1/2,-z; -x,-y,-z" from
+        /// which all others come
+        #[arg(allow_hyphen_values = true)]
+        group: String,
+        /// Other axes and origin, in the old ones: "a,-c,b;1/2,0,0"
+        #[arg(long, allow_hyphen_values = true)]
+        axes: Option<String>,
+        /// "x y z", for its site, orbit and what the site leaves free
+        #[arg(long, value_parser = input::vector, allow_hyphen_values = true)]
+        point: Option<Vector>,
+        /// Lists the maximal subgroups up to this index, 27 at most
+        #[arg(long)]
+        subgroups: Option<usize>,
+        /// The number of a subgroup in that list, for its cosets and what becomes of the point
+        #[arg(long, requires = "subgroups")]
+        subgroup: Option<usize>,
+    },
     /// Structure factors of a CIF
     Factors {
         cif: PathBuf,
@@ -133,6 +154,19 @@ pub enum Calculator {
 
 pub fn calculator(asked: &Calculator) -> Result<(), Error> {
     let asked = match asked.clone() {
+        Calculator::Symmetry {
+            group,
+            axes,
+            point,
+            subgroups,
+            subgroup,
+        } => Calculate::Symmetry(AskSymmetry {
+            group,
+            axes,
+            point,
+            subgroups,
+            subgroup,
+        }),
         Calculator::Planes {
             cell,
             group,

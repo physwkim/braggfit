@@ -558,15 +558,25 @@ of the lengths of both axes. It prints each law once for all that the symmetry o
 angle, the obliquity of a twofold one, and the matrix for `--twin` and `twins`, which take h k l to the indices in the twin.
 An AI client has `twin_laws`, and the window has Tools > Twin laws.
 
-`hrpd calculator` has seven small calculations without a project: `planes` (d, Q, 2θ, multiplicity and absence of reflections),
+`hrpd calculator` has eight small calculations without a project: `planes` (d, Q, 2θ, multiplicity and absence of reflections),
 `convert` (one of d, 2θ, Q and sin θ/λ to the others, also to another wavelength), `angles` (planes and directions, `"(1 1 1)"
 "[0 0 1]"`), `transform` (cell, indices and coordinates with other axes), `points` (distance, angle, torsion, and with `--group`
 the shortest distance between equivalents), `matter` (density, F(000), absorption, μR and the neutron scattering length density
-of a formula) and `factors` (F of a CIF). `hrpd calculator matter CeO2 --units 4 --cell "5.411 5.411 5.411 90 90 90"
+of a formula), `symmetry` (below) and `factors` (F of a CIF). `hrpd calculator matter CeO2 --units 4 --cell "5.411 5.411 5.411 90 90 90"
 --wavelength 1.5406` is an example. The X-ray absorption is the photoelectric part, from f″: scattering, which adds more the
 lighter the element and the shorter the wavelength, is not in it. The built-in tables have no neutron absorption;
 `--neutron-absorption` takes it. An AI client has `calculator`, and the window has Tools > Calculator; both also take the
 phases of the project for `factors`.
+
+`hrpd calculator symmetry "P n m a"` prints the operations of a space group with their elements, and its Wyckoff positions. The
+group may also be a number, a Hall symbol or operations from which the others come (`"-x,y+1/2,-z; -x,-y,-z"`), and `--axes
+"a,-c,b;1/2,0,0"` takes it to other axes and another origin. `--point "0.02 1/4 0.99"` adds the site: its letter and symmetry,
+what it leaves free of the position and of the β, and its orbit. `--subgroups 4` lists the maximal subgroups up to that index,
+those that keep the translations and those that keep the rotations, with the axes and origin of each; `--subgroup 3` then takes
+the third apart into its cosets, one for each domain, and says into which sites the orbit of the point falls. The subgroups are
+computed, not looked up, up to the index 27: those that are equivalent only under a larger group are listed apart. There are no
+supergroups, normalizers, Wyckoff sets or magnetic groups in it. The symbol of a site symmetry is that of the setting of the
+tables that the output names.
 
 `columns` may begin with the lines `wavelength 0.8` and, for each propagation vector, `wave 0 0 0.31`; the fourth column
 is then the number of the wave, 0 for a main reflection. A negative domain says that its spot overlaps the

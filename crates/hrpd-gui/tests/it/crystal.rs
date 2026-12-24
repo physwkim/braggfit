@@ -57,4 +57,13 @@ fn small_calculations_are_made_beside_the_pattern() {
     // 4 × 58.44 u in 125 Å³
     screen.until("the density", |s| s.sees("3.10"));
     screen.picture("calculator");
+    screen.click("kind of calculation");
+    screen.take("symmetry of a group");
+    screen.typed("group of the calculation", "P n m a");
+    screen.typed("point of the calculation", "0.02 1/4 0.99");
+    screen.typed("subgroups to index of the calculation", "2");
+    screen.settle();
+    screen.click("Calculate");
+    screen.until("the group", |s| s.sees("No. 62") && s.sees("4c"));
+    screen.picture("symmetry");
 }

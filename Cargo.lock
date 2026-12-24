@@ -1836,6 +1836,8 @@ version = "0.1.0"
 dependencies = [
  "hrpd-engine",
  "hrpd-io",
+ "moyo",
+ "nalgebra",
  "phasesmith-crystallography",
  "phasesmith-io",
  "schemars",

@@ -118,4 +118,15 @@ fn small_calculations_are_printed() {
     assert!(said.contains("4.1507") && said.contains("in fm"), "{said}");
     let refused = hrpd(folder, &["calculator", "factors", "calc.cif"]);
     assert!(!refused.status.success());
+
+    let more = ["--point", "0.02 1/4 0.99", "--subgroups", "2"];
+    let said = run(&["symmetry", "62"], &[], &more);
+    for wanted in ["P n m a  (No. 62", "4c", "x,1/4,z", "P 21 21 21"] {
+        assert!(said.contains(wanted), "{wanted} in {said}");
+    }
+    let chosen = ["--subgroups", "2", "--subgroup", "1"];
+    let said = run(&["symmetry", "P 1 21/m 1"], &[], &chosen);
+    assert!(said.contains("Left cosets"), "{said}");
+    let refused = hrpd(folder, &["calculator", "symmetry", "62", "--subgroup", "1"]);
+    assert!(!refused.status.success());
 }

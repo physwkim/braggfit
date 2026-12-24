@@ -5983,6 +5983,12 @@ fn structure_factors_are_those_of_the_list_of_reflections() {
         (found["d"].as_f64().unwrap() - 1.5).abs() < 1.0e-12,
         "{found}"
     );
+    let asked =
+        json!({ "what": "symmetry", "group": "P m -3 m", "point": [0.5, 0, 0], "subgroups": 2 });
+    let found = factors(asked).unwrap();
+    assert_eq!(found["site"]["multiplicity"], 3, "{found}");
+    assert_eq!(found["operations"].as_array().unwrap().len(), 48);
+    assert!(!found["subgroups"].as_array().unwrap().is_empty());
     let asked = json!({ "what": "factors", "cif": "none.cif", "radiation": "xray", "d_min": 1 });
     let refused = factors(asked).unwrap_err();
     assert!(refused.contains("project/none.cif"), "{refused}");

@@ -2,7 +2,7 @@
 
 use crate::{Matrix, Vector};
 
-fn number(text: &str) -> Option<f64> {
+pub fn number(text: &str) -> Option<f64> {
     let value = match text.split_once('/') {
         Some((above, below)) => above.parse::<f64>().ok()? / below.parse::<f64>().ok()?,
         None => text.parse().ok()?,
@@ -41,7 +41,12 @@ pub fn fraction(value: f64) -> String {
         let above = value * f64::from(*n);
         (above - above.round()).abs() < 1.0e-6
     };
-    match (1..=30).find(near) {
+    // Origins of subgroups have such large ones; a value that a person typed seldom does.
+    let exact = |n: &i32| {
+        let above = value * f64::from(*n);
+        (above - above.round()).abs() < 1.0e-9
+    };
+    match (1..=30).find(near).or_else(|| (31..=144).find(exact)) {
         Some(1) => format!("{}", value.round() as i64),
         Some(n) => format!("{}/{n}", (value * f64::from(n)).round() as i64),
         None => format!("{value:.4}"),

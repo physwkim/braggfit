@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::factors::{self, Factors};
 use crate::geometry::{self, Angles, Planes, Points, Position, Transformed};
 use crate::matter::{self, Matter, Properties};
+use crate::symmetry::{self, AskSymmetry, SymmetryOf};
 use crate::{CrystalError, Matrix, Vector};
 
 /// The words that stand for a choice at the command line and in the window.
@@ -133,6 +134,8 @@ pub enum Calculate {
     },
     /// Density, F(000), absorption and scattering length density.
     Matter(Matter),
+    /// Operations, Wyckoff positions, sites and maximal subgroups of a space group.
+    Symmetry(AskSymmetry),
     /// F of the reflections of a structure.
     Factors {
         /// A CIF; without one, a phase of the project where there is one.
@@ -163,6 +166,7 @@ pub enum Calculated {
     Points(Points),
     Matter(Properties),
     Factors(Factors),
+    Symmetry(Box<SymmetryOf>),
 }
 
 /// `phase_cif` gives the CIF of a phase of the project.
@@ -212,6 +216,7 @@ pub fn calculate(
             group,
             points,
         } => Calculated::Points(geometry::points(*cell, group.as_deref(), points)?),
+        Calculate::Symmetry(asked) => Calculated::Symmetry(symmetry::symmetry(asked)?.into()),
         Calculate::Matter(asked) => Calculated::Matter(matter::properties(asked)?),
         Calculate::Factors {
             cif,
@@ -270,6 +275,7 @@ impl Calculated {
             Self::Points(own) => own.write(&mut text),
             Self::Matter(own) => own.write(&mut text),
             Self::Factors(own) => own.write(&mut text),
+            Self::Symmetry(own) => own.write(&mut text),
         };
         done.expect("a string takes all text");
         text
@@ -280,6 +286,7 @@ impl Calculated {
     pub fn shown(&self) -> Value {
         let mut shown = serde_json::json!(self);
         crate::shorten(&mut shown, "/reflections", 100);
+        crate::shorten(&mut shown, "/subgroups", 60);
         shown
     }
 }
