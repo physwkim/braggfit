@@ -50,9 +50,12 @@ const SLOW: f64 = 0.01;
 const BESIDE: f64 = 1.0e-4;
 /// Iterations in which a fit on its way lowers χ² by more than the square of one uncertainty.
 const CREEPING: usize = 15;
-/// In uncertainties of the unknown by itself where those iterations began: one that has gone
-/// farther for so little is not determined by the data.
+/// In uncertainties of the unknown where those iterations began: one that has gone farther for so
+/// little is not determined by the data.
 const LOST: f64 = 3.0;
+/// Esd over the uncertainty of an unknown by itself beyond which the data hardly tell it from
+/// others.
+const ALL_BUT_ONE: f64 = 1.0e3;
 /// Cosine of two columns above which one unknown may move for the sake of the other.
 const RELATED: f64 = 0.5;
 
@@ -807,6 +810,19 @@ impl Problem<'_> {
                     })
                     .filter(|(moved, _)| *moved > LOST)
                     .collect();
+                // One that slides along a valley with others stays within its esd, however small
+                // its uncertainty by itself is.
+                if !lost.is_empty()
+                    && let Ok(factor) = cholesky(quadratic.matrix.clone(), order.len())
+                {
+                    let factor = lines(&factor, order.len());
+                    lost.retain(|&(moved, a)| {
+                        let mut unit = vec![0.0; order.len()];
+                        unit[a] = 1.0;
+                        let spread = solve(&factor, &unit)[a].sqrt();
+                        spread > ALL_BUT_ONE || moved > LOST * spread
+                    });
+                }
                 lost.sort_by(|a, b| b.0.total_cmp(&a.0));
                 let mut alone: Vec<(usize, Loose)> = Vec::new();
                 for (_, a) in lost {
@@ -2041,6 +2057,14 @@ mod tests {
         let fit = sum_and_difference(1.0e-4, f64::INFINITY, 100);
         assert_eq!((fit.end, fit.loose), (End::Converged, Vec::new()));
         assert!((fit.values[0] - 5000.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn unknowns_that_slide_along_a_valley_within_their_esd_are_not_held() {
+        // An esd of 50, and of 0.1 for each by itself.
+        let fit = sum_and_difference(1.0e-2, 1.0, 200);
+        assert_eq!((fit.end, fit.loose), (End::Converged, Vec::new()));
+        assert!((fit.values[0] - 50.0).abs() < 1.0);
     }
 
     /// A line that fades as its width grows without end: with `height` below one uncertainty the
