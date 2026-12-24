@@ -1981,6 +1981,14 @@ impl Input {
         })
     }
 
+    /// Whether an entry places atoms of a rigid body that the file of the phase has.
+    fn replaces(&self, body: &Body) -> bool {
+        self.bodies.iter().any(|own| {
+            own.phase.as_ref().is_none_or(|phase| *phase == body.phase)
+                && (body.atoms.iter().flatten()).any(|label| own.atoms.contains(label))
+        })
+    }
+
     fn structures(&self, directory: &Path) -> Result<Vec<Structure>, EngineError> {
         self.phases.iter().map(|own| own.read(directory)).collect()
     }
@@ -2109,6 +2117,12 @@ impl Input {
         }
         for structure in self.structures(directory).unwrap_or_default() {
             notes.extend(structure.notes);
+            for body in structure.bodies.iter().filter(|body| self.replaces(body)) {
+                notes.push(format!(
+                    "the rigid body {} is left out: this input has another of its atoms",
+                    body.name
+                ));
+            }
             for name in kept(structure.ties, &snapshot.params).1 {
                 notes.push(format!("the tie of {name} is left out: this input has other parameters than the structure file"));
             }
@@ -2118,12 +2132,19 @@ impl Input {
 
     pub fn project(&self, directory: &Path) -> Result<Project, Error> {
         let (mut phases, mut ties, mut restraints) = (Vec::new(), BTreeMap::new(), Vec::new());
+        let mut bodies = Vec::new();
         for structure in self.structures(directory)? {
+            bodies.extend((structure.bodies.into_iter()).filter(|body| !self.replaces(body)));
             phases.push(structure.phase);
             ties.extend(structure.ties);
             restraints.extend(structure.restraints);
         }
-        let experiment = self.experiment(directory, phases)?;
+        let of_files = bodies
+            .iter()
+            .map(|own: &Body| format!("{}/{}/", own.phase, own.name));
+        let of_files: Vec<String> = of_files.collect();
+        let mut experiment = self.experiment(directory, phases)?;
+        experiment.bodies.extend(bodies);
         let excluded = (experiment.patterns.iter().zip(self.every_data()))
             .map(|(member, data)| (member.name.clone(), data.excluded.clone()));
         let excluded = excluded.collect();
@@ -2157,8 +2178,14 @@ impl Input {
             let Some(entry) = self.entry(name)? else {
                 continue;
             };
-            // A pattern of names is not meant for what a rigid body gives.
-            if placed.contains_key(name) && !self.parameters.contains_key(name) {
+            // A pattern of names is not meant for what a rigid body gives, nor for what is rigid in
+            // one that the file of the phase has.
+            let is_inside = |body: &String| {
+                (name.strip_prefix(body.as_str())).is_some_and(|rest| rest.contains('/'))
+            };
+            if (placed.contains_key(name) || of_files.iter().any(is_inside))
+                && !self.parameters.contains_key(name)
+            {
                 continue;
             }
             if let Some(value) = entry.value {

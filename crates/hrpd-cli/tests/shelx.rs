@@ -37,7 +37,7 @@ fn an_input_keeps_the_ties_and_restraints_of_its_shelx_file() {
     std::fs::write(folder.join("data.xy"), points.collect::<String>()).unwrap();
     std::fs::write(
         folder.join("a.res"),
-        "TITL made up\nCELL 0.71 4 5 6 90 90 90\nLATT -1\nSFAC O H\nSIMU O1 H1\nDFIX 0.9 O1 H1\n\
+        "TITL made up\nCELL 0.71 4 5 6 90 90 90\nLATT -1\nSFAC O H\nISOR O1 H1\nDFIX 0.9 O1 H1\n\
          EADP O1 O2\nO1 1 0.1 0.2 0.3 11 0.01\nO2 1 0.6 0.2 0.3 11 0.01\nAFIX 3\n\
          H1 2 0.3 0.2 0.3 11 -1.2\nEND\n",
     )
@@ -63,7 +63,7 @@ fn an_input_keeps_the_ties_and_restraints_of_its_shelx_file() {
     assert_eq!(tie(&plain, "g/H1/uiso"), "1.2 * {g/O2/uiso}");
     assert_eq!(tie(&plain, "g/H1/x"), "-0.3 + {g/O2/x}");
     assert_eq!(plain.experiment.restraints.len(), 1);
-    let left = "a.res: not taken over, restraints without a counterpart here: SIMU (line 5)";
+    let left = "a.res: not taken over, restraints without a counterpart here: ISOR (line 5)";
     assert!(notes.iter().any(|note| note == left), "{notes:?}");
 
     let (own, _) = input(
@@ -81,4 +81,53 @@ fn an_input_keeps_the_ties_and_restraints_of_its_shelx_file() {
         notes.iter().any(|note| note.contains("tie of g/O2/uiso")),
         "{notes:?}"
     );
+}
+
+#[test]
+fn an_input_keeps_the_rigid_groups_of_its_shelx_file() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shelx-group");
+    std::fs::create_dir_all(&folder).unwrap();
+    let points = (0..50).map(|i| format!("{:.1} 5\n", 10.0 + f64::from(i)));
+    std::fs::write(folder.join("data.xy"), points.collect::<String>()).unwrap();
+    std::fs::write(
+        folder.join("a.res"),
+        "TITL made up\nCELL 0.71 4 5 6 90 90 90\nLATT -1\nSFAC O H\nAFIX 6\n\
+         O1 1 0.1 0.2 0.3 11 0.01\nH1 2 0.3 0.25 0.3 11 0.01\nH2 2 0.1 0.3 0.42 11 0.01\n\
+         AFIX 0\nO2 1 0.6 0.2 0.3 11 0.01\nEND\n",
+    )
+    .unwrap();
+    let input = |more: &str| {
+        let text = format!(
+            "[data]\nfile = \"data.xy\"\nsampling = \"point\"\nweighting = \"sqrt\"\n\
+             [instrument]\nwavelength = 1.2\npolarization = 0.5\n[model]\nbackground_terms = 2\n\
+             [[phase]]\nname = \"g\"\ncif = \"a.res\"\n{more}"
+        );
+        std::fs::write(folder.join("a.toml"), text).unwrap();
+        let input = Input::read(&folder.join("a.toml")).unwrap();
+        let project = input.project(&folder).unwrap();
+        let notes = input.notes(&folder, &project);
+        (project.snapshot(), notes)
+    };
+    let is_free =
+        |snapshot: &Snapshot, name: &str| matches!(snapshot.params[name].state, State::Free { .. });
+
+    let (own, _) = input("[parameters]\n\"g/*/x\" = { refine = true }\n");
+    assert!(is_free(&own, "g/O1_group/x"));
+    assert!(is_free(&own, "g/O2/x"));
+    for name in ["g/H1/x", "g/O1/x", "g/O1_group/H1/x", "g/O1_group/O1/x"] {
+        assert!(!is_free(&own, name), "{name}");
+    }
+    let (named, _) = input("[parameters]\n\"g/O1_group/H1/x\" = { refine = true }\n");
+    assert!(is_free(&named, "g/O1_group/H1/x"));
+
+    let (other, notes) = input(
+        "[[body]]\nname = \"water\"\natoms = [\"O1\", \"H1\", \"H2\"]\ncentre = \"O1\"\n\
+         along = \"H1\"\nbeside = \"H2\"\n",
+    );
+    let names: Vec<&str> = (other.experiment.bodies.iter())
+        .map(|body| body.name.as_str())
+        .collect();
+    assert_eq!(names, ["water"]);
+    let left = "the rigid body O1_group is left out: this input has another of its atoms";
+    assert!(notes.iter().any(|note| note.ends_with(left)), "{notes:?}");
 }

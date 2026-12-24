@@ -1830,6 +1830,8 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
                 }
                 phases.push(read.phase.clone());
             }
+            let bodies = &mut Arc::make_mut(&mut next.experiment).bodies;
+            bodies.extend_from_slice(&read.bodies);
             for (name, param) in hrpd_engine::initial_parameters(&*next.experiment)? {
                 next.params.entry(name).or_insert(param);
             }
