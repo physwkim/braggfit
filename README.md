@@ -369,8 +369,9 @@ a primitive cell or with a mirror `z,y,x`: the first constants of the cell are t
 `intensities = { path = "h.int", amount = "area" }` under `[[phase]]` puts the reflections of a file in the place of its
 atoms, so that only scale, cell and profile are refined: two title lines, then h k l multiplicity value. `amount` is
 `"area"` (as extracted, corrections included), `"strength"` (multiplicity × |F|²), `"amplitude"` (|F|) or
-`"reduced_amplitude"` (|F| of the primitive cell without the centre of symmetry). A fit names the reflections the
-file lacks; a mixture with such a phase has no weight fractions.
+`"reduced_amplitude"` (|F| of the primitive cell without the centre of symmetry). `intensities.<phase> = { … }` under
+`[[pattern]]` does so for one phase in one pattern, each from its own file. A fit names the reflections
+the file lacks; a mixture with such a phase has no weight fractions.
 
 `lebail = true` under `[[phase]]` lets `hrpd rietveld` take the intensities of this phase from the data and those of the
 other phases from their structure: for an impurity whose cell is known and whose atoms are not. Its scale, atoms and
