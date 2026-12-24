@@ -349,7 +349,9 @@ those of the sample; `bank` counts from 0, and `wavelengths = [λ1, λ2]` says w
 `[background]`, or `[pattern.background]` with several patterns, comes on top of the polynomial of
 `background_terms`: `points = [[2θ, height], …]` with `interpolation = "linear"` or `"spline"`, `distances = [1.6]` (Å) for
 the Debye scattering of an amorphous part, `file` for a measured one, and `filter = 400`, which takes from what the
-fit leaves all waves longer than that many points.
+fit leaves all waves longer than that many points. `peaks = [{ position = 40, area = 500, fwhm = 8, eta = 0.5 }]` adds broad
+pseudo-Voigt peaks, with `[low, high]` for a FWHM or η that differs between the sides; their parameters are
+`pattern/background/position1`, `area1`, `fwhm1` and `eta1` (`fwhm_left1`, `fwhm_right1`, …), and so on for each peak.
 
 `own_widths = true` under `[[phase]]` adds `<phase>/U` to `<phase>/Y` to the widths of the pattern, for phases that
 differ in size or strain. In time of flight it adds `<phase>/sigma0` to `<phase>/gamma2`, the alpha, beta and kappa of the

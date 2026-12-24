@@ -449,10 +449,10 @@ pub(crate) fn takes_axial(shape: &PeakShape) -> bool {
 
 /// A value, its slope by the distance from the peak and by the five [`Quantities`].
 #[derive(Clone, Copy, Default)]
-struct Point {
-    value: f64,
-    by_x: f64,
-    by: Five,
+pub(crate) struct Point {
+    pub value: f64,
+    pub by_x: f64,
+    pub by: Five,
 }
 
 /// lnΓ(m) − lnΓ(m − ½) and its derivative.
@@ -547,7 +547,8 @@ fn pseudo_voigt(x: f64, fwhm: f64, eta: f64) -> [f64; 4] {
     ]
 }
 
-fn split(x: f64, quantities: &Five) -> Point {
+/// Of unit area, with one height for both halves.
+pub(crate) fn split(x: f64, quantities: &Five) -> Point {
     let side = if x < 0.0 { 0 } else { 2 };
     let (fwhm, eta) = (quantities[side], quantities[side + 1]);
     let u = x / fwhm;

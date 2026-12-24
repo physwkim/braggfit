@@ -1025,7 +1025,8 @@ struct ResolutionName {
 struct BackgroundName {
     /// Terms of the polynomial, at most 100.
     terms: usize,
-    /// Parts on top of it, as list_models shows them.
+    /// Parts on top of it, as list_models shows them. The fwhm and eta of a broad peak are one
+    /// number, or two, of the side of low x and of the other.
     #[serde(default)]
     parts: Vec<Value>,
     /// Shortest wave, in points, that a Fourier filter takes from what the fit leaves; it has to

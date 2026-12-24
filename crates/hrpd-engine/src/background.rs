@@ -8,7 +8,8 @@ use hrpd_io::Pattern;
 use serde::{Deserialize, Serialize};
 
 use crate::EngineError;
-use crate::terms::Parameter;
+use crate::shapes::split;
+use crate::terms::{Parameter, UNLIMITED};
 
 /// A background and its derivatives.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,6 +38,8 @@ pub enum BackgroundSpec {
         two_theta: Vec<f64>,
         intensity: Vec<f64>,
     },
+    /// [`Humps::new`]
+    Peaks(Vec<Hump>),
 }
 
 impl BackgroundSpec {
@@ -58,6 +61,7 @@ impl BackgroundSpec {
                 intensity: intensity.clone(),
                 sigma: None,
             })?),
+            Self::Peaks(humps) => Arc::new(Humps::new(humps)?),
         })
     }
 }
@@ -351,6 +355,140 @@ impl Measured {
     }
 }
 
+/// One number for a whole peak, or one for the side of low x and one for the other.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Sides {
+    Both(f64),
+    Each([f64; 2]),
+}
+
+impl Sides {
+    fn numbers(&self) -> &[f64] {
+        match self {
+            Self::Both(one) => std::slice::from_ref(one),
+            Self::Each(two) => two,
+        }
+    }
+
+    pub fn numbers_mut(&mut self) -> &mut [f64] {
+        match self {
+            Self::Both(one) => std::slice::from_mut(one),
+            Self::Each(two) => two,
+        }
+    }
+
+    pub fn names(&self) -> &'static [&'static str] {
+        match self {
+            Self::Both(_) => &[""],
+            Self::Each(_) => &["_left", "_right"],
+        }
+    }
+}
+
+/// A broad pseudo-Voigt peak that no phase accounts for.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hump {
+    /// On the axis of the pattern, as is the FWHM.
+    pub position: f64,
+    pub area: f64,
+    /// Of a whole peak with that side on both.
+    pub fwhm: Sides,
+    /// Share of the Lorentzian.
+    pub eta: Sides,
+}
+
+/// Broad peaks: `pattern/background/position1`, `…/area1`, `…/fwhm1` and `…/eta1`, …, or
+/// `…/fwhm_left1` and `…/fwhm_right1` (and η) where the sides differ.
+#[derive(Clone, Debug)]
+pub struct Humps {
+    humps: Vec<Hump>,
+}
+
+impl Humps {
+    pub fn new(humps: &[Hump]) -> Result<Self, EngineError> {
+        for hump in humps {
+            if !hump.position.is_finite() || !hump.area.is_finite() {
+                return Err(refuse("needs a position and an area for each peak"));
+            }
+            if !(hump.fwhm.numbers().iter()).all(|fwhm| *fwhm > 0.0 && fwhm.is_finite()) {
+                return Err(refuse("needs peaks with a FWHM above 0"));
+            }
+            if !(hump.eta.numbers().iter()).all(|eta| (0.0..=1.0).contains(eta)) {
+                return Err(refuse("needs peaks with an eta from 0 to 1"));
+            }
+        }
+        Ok(Self {
+            humps: humps.to_vec(),
+        })
+    }
+}
+
+impl Background for Humps {
+    fn spec(&self) -> Option<BackgroundSpec> {
+        Some(BackgroundSpec::Peaks(self.humps.clone()))
+    }
+
+    fn parameters(&self) -> Vec<Parameter> {
+        let mut all = Vec::new();
+        for (i, hump) in self.humps.iter().enumerate() {
+            let mut add = |what: &str, default, limits| {
+                all.push(Parameter {
+                    limits,
+                    ..Parameter::new(&format!("pattern/background/{what}{}", i + 1), default)
+                });
+            };
+            add("position", hump.position, UNLIMITED);
+            add("area", hump.area, UNLIMITED);
+            // A narrower one would fall between the points and be lost to the fit.
+            let least = |fwhm: f64| [0.01 * fwhm, f64::INFINITY];
+            for (side, &fwhm) in hump.fwhm.names().iter().zip(hump.fwhm.numbers()) {
+                add(&format!("fwhm{side}"), fwhm, least(fwhm));
+            }
+            for (side, &eta) in hump.eta.names().iter().zip(hump.eta.numbers()) {
+                add(&format!("eta{side}"), eta, [0.0, 1.0]);
+            }
+        }
+        all
+    }
+
+    fn evaluate(&self, two_theta: &[f64], mut values: &[f64]) -> Curve {
+        let mut value = vec![0.0; two_theta.len()];
+        let mut by_parameters = Vec::new();
+        for hump in &self.humps {
+            let (&[position, area], rest) = values.split_first_chunk().expect("a peak has both");
+            let (fwhm, rest) = rest.split_at(hump.fwhm.numbers().len());
+            let (eta, rest) = rest.split_at(hump.eta.numbers().len());
+            values = rest;
+            let last = |sides: &[f64]| sides[sides.len() - 1];
+            let quantities = [fwhm[0], eta[0], last(fwhm), last(eta), 0.0];
+            let mut rows = vec![Vec::with_capacity(two_theta.len()); 2 + fwhm.len() + eta.len()];
+            for (total, x) in value.iter_mut().zip(two_theta) {
+                let point = split(x - position, &quantities);
+                *total += area * point.value;
+                rows[0].push(-area * point.by_x);
+                rows[1].push(point.value);
+                let of_sides = [(2, fwhm.len(), 0), (2 + fwhm.len(), eta.len(), 1)];
+                for (row, sides, left) in of_sides {
+                    let [left, right] = [left, left + 2].map(|i| area * point.by[i]);
+                    if sides == 1 {
+                        rows[row].push(left + right);
+                    } else {
+                        rows[row].push(left);
+                        rows[row + 1].push(right);
+                    }
+                }
+            }
+            by_parameters.append(&mut rows);
+        }
+        Curve {
+            value,
+            by_parameters,
+        }
+    }
+}
+
 impl Background for Measured {
     fn spec(&self) -> Option<BackgroundSpec> {
         Some(BackgroundSpec::Measured {
@@ -499,6 +637,42 @@ mod tests {
         })
         .unwrap();
         compare(&measured, &[1.3, 2.0, 0.01, 0.27]);
+        for (fwhm, eta) in [
+            (Sides::Both(12.0), Sides::Both(0.3)),
+            (Sides::Each([12.0, 20.0]), Sides::Each([0.3, 0.8])),
+            (Sides::Both(12.0), Sides::Each([0.3, 0.8])),
+        ] {
+            let [position, area] = [31.3, 400.0];
+            let hump = Hump {
+                position,
+                area,
+                fwhm,
+                eta,
+            };
+            let humps = Humps::new(&[hump, hump]).unwrap();
+            compare(&humps, &defaults(&humps));
+        }
+    }
+
+    #[test]
+    fn a_hump_has_its_area_and_half_its_height_at_half_its_width() {
+        let hump = Hump {
+            position: 50.0,
+            area: 7.0,
+            fwhm: Sides::Each([4.0, 8.0]),
+            eta: Sides::Each([0.0, 0.0]),
+        };
+        let humps = Humps::new(&[hump]).unwrap();
+        let at = |x: &[f64]| humps.evaluate(x, &defaults(&humps)).value;
+        let x: Vec<f64> = (0..10_000).map(|i| f64::from(i) * 0.01).collect();
+        let area = 0.01 * at(&x).iter().sum::<f64>();
+        assert!((area - 7.0).abs() < 1.0e-6, "{area}");
+        let [low, top, high] = at(&[48.0, 50.0, 54.0])[..] else {
+            unreachable!()
+        };
+        for half in [low, high] {
+            assert!((half / top - 0.5).abs() < 1.0e-12, "{half} of {top}");
+        }
     }
 
     #[test]
@@ -585,6 +759,15 @@ mod tests {
         }
         assert!(Debye::new(0.0, &[1.0]).is_err());
         assert!(Debye::new(1.0, &[-1.0]).is_err());
+        for (fwhm, eta) in [(0.0, 0.5), (1.0, 1.1), (f64::NAN, 0.5)] {
+            let hump = Hump {
+                position: 1.0,
+                area: 1.0,
+                fwhm: Sides::Both(fwhm),
+                eta: Sides::Both(eta),
+            };
+            assert!(Humps::new(&[hump]).is_err());
+        }
         let one = Pattern {
             two_theta: vec![1.0],
             intensity: vec![1.0],

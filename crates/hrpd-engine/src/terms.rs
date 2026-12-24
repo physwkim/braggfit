@@ -33,7 +33,7 @@ use crate::{
 
 /// Largest axial span, in FWHM, that [`Axial`] integrates to 0.1 % of the height.
 const AXIAL_SPAN: f64 = 24.0;
-const UNLIMITED: [f64; 2] = [f64::NEG_INFINITY, f64::INFINITY];
+pub(crate) const UNLIMITED: [f64; 2] = [f64::NEG_INFINITY, f64::INFINITY];
 
 #[derive(Clone, Debug)]
 pub struct Parameter {

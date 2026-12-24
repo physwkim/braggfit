@@ -151,6 +151,7 @@ pub fn background_parts() -> Vec<Value> {
             "points": [[10.0, 100.0], [60.0, 80.0], [120.0, 90.0]], "interpolation": "spline",
         } }),
         json!({ "debye": { "wavelength": 1.54, "distances": [1.6, 2.6] } }),
+        json!({ "peaks": [{ "position": 40.0, "area": 500.0, "fwhm": [8.0, 12.0], "eta": 0.5 }] }),
     ]
 }
 
