@@ -1988,7 +1988,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             }
             let bodies = &mut Arc::make_mut(&mut next.experiment).bodies;
             bodies.extend_from_slice(&read.bodies);
-            for (name, param) in hrpd_engine::initial_parameters(&*next.experiment)? {
+            for (name, param) in started(&next.experiment)? {
                 next.params.entry(name).or_insert(param);
             }
             for (name, formula) in &read.ties {
@@ -2383,6 +2383,34 @@ fn is_of_bank(setup: &Setup) -> bool {
     matches!(Axis::of(setup), Axis::Time | Axis::Energy | Axis::Distance)
 }
 
+/// The parameters of an experiment as they start, for what is new in it.
+fn started(experiment: &Experiment) -> Result<Params, EngineError> {
+    let start = hrpd_engine::initial_parameters(experiment)?;
+    Ok(with_free_scales(experiment, start))
+}
+
+/// The scale of a structure is free from the start, as in a new project: the number it starts with means
+/// nothing.
+fn with_free_scales(experiment: &Experiment, mut params: Params) -> Params {
+    let alone = experiment.patterns.len() == 1;
+    for member in &experiment.patterns {
+        let phases = member.setup.phases.iter();
+        for phase in phases.filter(|phase| !phase.lebail) {
+            let name = match alone {
+                true => format!("{}/scale", phase.name),
+                false => format!("{}/{}/scale", member.name, phase.name),
+            };
+            if let Some(scale) = params.get_mut(&name) {
+                scale.state = State::Free {
+                    min: None,
+                    max: None,
+                };
+            }
+        }
+    }
+    params
+}
+
 /// `bank` says what the data are: that of a time of flight, of energies, of a list or of G(r).
 fn set_bank(
     next: &mut Snapshot,
@@ -2466,7 +2494,7 @@ fn set_bank(
             params.insert(name.clone(), param.clone());
         }
     }
-    for (name, param) in wanted {
+    for (name, param) in with_free_scales(experiment, wanted) {
         params.entry(name).or_insert(param);
     }
     next.params = params;

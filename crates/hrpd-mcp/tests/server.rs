@@ -3916,6 +3916,13 @@ fn a_pattern_of_energies_is_one_everywhere() {
     assert!(shown.contains("energy 30 to 60 keV"), "{shown}");
     let refused = client.raw("plot", json!({ "min": 90 })).unwrap_err();
     assert!(refused.contains(" keV"), "{refused}");
+    // With its scale at zero the model would be the flat data.
+    shared
+        .execute(Command::SetState {
+            name: "g/scale".into(),
+            state: State::Fixed,
+        })
+        .unwrap();
     client.refine(shared.snapshot().revision);
     let regions = client.call("get_result", json!({})).unwrap()["worst_regions"].clone();
     assert!(!regions.as_array().unwrap().is_empty());
@@ -4017,6 +4024,13 @@ fn a_pattern_of_times_of_flight_is_one_everywhere() {
     assert!(shown.contains("time 12000 to 20000 µs"), "{shown}");
     let refused = client.raw("plot", json!({ "min": 90000 })).unwrap_err();
     assert!(refused.contains(" µs"), "{refused}");
+    // With its scale at zero the model would be the flat data.
+    shared
+        .execute(Command::SetState {
+            name: "g/scale".into(),
+            state: State::Fixed,
+        })
+        .unwrap();
     let base = shared.snapshot().revision;
     client.refine(base);
     let regions = client.call("get_result", json!({})).unwrap()["worst_regions"].clone();
