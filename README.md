@@ -517,8 +517,8 @@ moment is measured against it. No table of magnetic form factors is shipped, bec
 - **MCP:** `representations` with `{ "atom": "Mn1", "k": [0, 0, 0.5] }` lists them. `set_model` takes one as
   `"magnetic": { "waves": [[0, 0, 0.5]], "moments": { "representations": [{ "site": "Mn1", "number": 1,
   "form_factor": { "table": "magnetic_form_factors.json", "ion": "Mn3+" }, "start": 2.0 }] } }`, with the table in the
-  folder that the server was given. An atom takes `"spherical": true`, and a moment `{ "size": 3.8, "theta": 90,
-  "phi": 30 }`; adding or removing `spherical` in the structure that `list_models` shows keeps the moment and
+  folder that the server was given. An atom takes `"spherical": true`, and a moment
+  `{ "real": { "size": 3.8, "theta": 90, "phi": 30 } }`; adding or removing `spherical` in the structure that `list_models` shows keeps the moment and
   changes the atoms that are tied to it in the same way, with their ties. Then `set_parameters` with
   `"refine": true`, `refine` and `get_result`.
 
@@ -710,8 +710,6 @@ layers is slow, and one that would take minutes is refused. `<phase>/stacking_2_
 `…_spread`, `…_spread_normal` and `<phase>/layers`, the mean, can be refined. Such a phase has a curve and no
 reflections, so what acts by reflection (texture, extinction, size or strain by direction, extraction) is refused beside it.
 
-What is known beforehand goes in as further observations, each with its own uncertainty:
-
 A rigid body takes atoms of a phase and gives their coordinates; they stay fixed and are reported with the errors the body
 gives them:
 
@@ -731,6 +729,8 @@ angle = 109, to = [0] }, { distance = 1.5, angle = 109, torsion = 120, to = [0, 
 atoms; an empty label is a point without one. The parameters are `<phase>/<body>/x|y|z|theta|phi|chi`,
 `<phase>/<body>/<atom>/distance|angle|torsion|theta|phi|x|y|z` and `<phase>/<body>/t11…s32`, as far as the symmetry of the
 centre leaves them free.
+
+What is known beforehand goes in as further observations, each with its own uncertainty:
 
 ```toml
 [[restraint]]
@@ -786,16 +786,16 @@ give a picture only from a server that runs in the window.
 value with these σ (0 leaves a kind out): one for all that symmetry makes the same, none for those that no position changes. Put the values you know
 from elsewhere in their place. Over MCP `geometry` gives them with `sigma_distances` and `sigma_angles`; in the window "Restrain
 to the present values" adds them to the model.
-`hrpd polyhedra lab6.h5 --centre Al --corners O --reach 2.2` gives the coordination polyhedron of each such atom: the volume of the
+`hrpd polyhedra pbso4.h5 --centre S --corners O --reach 2.2` gives the coordination polyhedron of each such atom: the volume of the
 convex hull and the mean distance with their esds, the distortion ⟨((d − d̄)/d̄)²⟩, how far the atom is from the middle of its corners, and for
 tetrahedra and octahedra the quadratic elongation and the variance of the angles; then the spread of the distances of each pair of
 elements. Over MCP it is `polyhedra`, in the window below the distances.
-`hrpd valences lab6.h5 --charges Pb=2,S=6,O=-2 --table bvparm.cif` gives the bond valence sum of every atom, s = exp((r0 − d)/b) over
+`hrpd valences pbso4.h5 --charges Pb=2,S=6,O=-2 --table bvparm.cif` gives the bond valence sum of every atom, s = exp((r0 − d)/b) over
 the bonds to `--reach` (4.5 Å), with the esd of the distances, and the global instability index. `--charges` is for atoms
 whose charge the CIF does not give; `--pair "Pb2+ O2- 2.112 0.37"` gives r0 and b by hand and goes before the table. No table
 comes with the program: the one of the IUCr (`bvparm*.cif`) may be passed on for non-profit purposes only, so name your own copy of
 it. Over MCP it is `bond_valences`, in the window "Distances, angles and bond valences" of the model.
-`hrpd valence-map lab6.h5 --ion Li+ --charges Li=1,O=-2 --pair "Li+ O2- 1.17 0.52"` takes the atoms of that ion out and gives |sum − charge| for one
+`hrpd valence-map li2o.h5 --ion Li+ --charges Li=1,O=-2 --pair "Li+ O2- 1.17 0.52"` takes the atoms of that ion out and gives |sum − charge| for one
 ion at every place of the cell: the share of the cell near the minimum, and how far above the minimum a way without end first
 opens along a, b and c and in one, two and three directions (percolation). With `--well "O2- 2.07"`, the distance of the lowest energy,
 it is an energy in eV instead, with a list of its minima: Morse potentials of the bonds and a repulsion of like charges, for which it needs `--radii` and

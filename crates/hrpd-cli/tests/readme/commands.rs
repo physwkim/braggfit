@@ -1,0 +1,512 @@
+//! The commands of the block at the top and of the prose. They run in one folder, which has the
+//! projects and lists that they name.
+
+use super::*;
+
+#[path = "../../../hrpd-io/tests/support/nxazint.rs"]
+mod nxazint;
+use nxazint::Azint;
+
+/// Input files by name, without the ending: phases, wavelength and what else they have.
+const MODELS: [(&str, &str); 8] = [
+    ("edge", "[[phase]]\nname = \"LaB6\"\ncif = \"LaB6.cif\"\n"),
+    ("far", "[[phase]]\nname = \"LaB6\"\ncif = \"LaB6.cif\"\n"),
+    (
+        "pbso4",
+        "[[phase]]\nname = \"PbSO4\"\ncif = \"PbSO4.cif\"\n",
+    ),
+    ("li2o", "[[phase]]\nname = \"Li2O\"\ncif = \"Li2O.cif\"\n"),
+    ("model", MAGNETIC),
+    (
+        "cold",
+        "[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n[parameters]\n\"A/scale\" = 1\n",
+    ),
+    (
+        "wave",
+        "[[phase]]\nname = \"g\"\ncif = \"A.cif\"\n[phase.modulated]\nwave = [0, 0, 0.31]\n\
+         period = { incommensurate = { order = 1 } }\noperations = [\"x1,x2,x3,x4,1\"]\n\
+         [[phase.modulated.atoms]]\nsite = \"Mn1\"\n\
+         position = [{ cosine = [0.02, 0, 0], sine = [0, 0, 0] }]\n",
+    ),
+    ("solve", SEARCH),
+];
+const MAGNETIC: &str = "[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n[phase.magnetic]\nwaves = [[0, 0, 0.5]]\n\
+                        [[phase.magnetic.moments.atoms]]\nname = \"Mn\"\nsite = \"Mn1\"\n\
+                        form_factor = { slater = { power = 4, zeta = 8 } }\n\
+                        moments = [{ real = [4, 0, 0] }]\n";
+const SEARCH: &str = "[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n[search]\nintensities = \"list.int\"\n\
+                      options = { runs = 2, seed = 1, cycles = 20 }\n";
+
+/// Commands in the prose, and what stands in place of signs that are no values.
+const COMMANDS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "hrpd anomalous-difference joint.h5 --pattern edge --reference far --out difference.txt",
+        &[],
+    ),
+    (
+        "hrpd calculator matter CeO2 --units 4 --cell \"5.411 5.411 5.411 90 90 90\" --wavelength 1.5406",
+        &[],
+    ),
+    ("hrpd calculator symmetry \"P n m a\"", &[]),
+    (
+        "hrpd cell \"a b c α β γ\"",
+        &[("a b c α β γ", "4 5 6 90 100 90")],
+    ),
+    ("hrpd cif lab6.h5 --out lab6.cif", &[]),
+    (
+        "hrpd combine difference sample.xye can.xye --factors 1,0.8 --out less.xye",
+        &[],
+    ),
+    ("hrpd correlations lab6.h5 --above 0.5", &[]),
+    ("hrpd density lab6.h5", &[]),
+    (
+        "hrpd draw lab6.h5 --out lab6.vesta --reach 3.1 --centre La --corners B",
+        &[],
+    ),
+    ("hrpd geometry lab6.h5 --reach 2.5", &[]),
+    ("hrpd magnetic-group \"Pn'ma'\" --point \"0.5 0 0\"", &[]),
+    (
+        "hrpd polyhedra pbso4.h5 --centre S --corners O --reach 2.2",
+        &[],
+    ),
+    (
+        "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" --out merged.txt",
+        &[],
+    ),
+    ("hrpd reflections lab6.h5 --out lab6.cif", &[]),
+    (
+        "hrpd representations model.toml --atom Mn1 --wave 0,0,0.5",
+        &[],
+    ),
+    (
+        "hrpd restraints lab6.h5 --reach 2.1 --distances 0.02 --angles 2",
+        &[],
+    ),
+    (
+        "hrpd rietveld solved.h5 --stages FILE",
+        &[("FILE", "stages.toml")],
+    ),
+    (
+        "hrpd rietveld … --save fit.h5",
+        &[("…", "pbso4.toml --stages scale.toml")],
+    ),
+    (
+        "hrpd sequence … --table run.csv",
+        &[("…", "lab6.h5 run/*.xye")],
+    ),
+    (
+        "hrpd simulate model.toml --out made.xye --seed 1 --counts 10000",
+        &[],
+    ),
+    (
+        "hrpd simulate-crystal model.toml --out made.hkl --from 5 --to 60",
+        &[],
+    ),
+    (
+        "hrpd twins --cell \"3.84 3.89 11.7 90 90 90\" --group \"P m m m\"",
+        &[],
+    ),
+    (
+        "hrpd valence-map li2o.h5 --ion Li+ --charges Li=1,O=-2 --pair \"Li+ O2- 1.17 0.52\"",
+        &[],
+    ),
+    (
+        "hrpd valences pbso4.h5 --charges Pb=2,S=6,O=-2 --table bvparm.cif",
+        &[],
+    ),
+    (
+        "hrpd-pcr convert one.cfl --out FOLDER",
+        &[("FOLDER", "converted")],
+    ),
+];
+
+/// The first serves until its client goes, the second opens a window.
+const NOT_RUN: [&str; 2] = [
+    "hrpd mcp [input] --folder DIR [--export DIR]",
+    "hrpd-gui [input]",
+];
+/// A crate, no command.
+const CRATES: [&str; 1] = ["hrpd-project"];
+
+const VALENCES: &str = "data_made\nloop_\n_valence_param_atom_1\n_valence_param_atom_1_valence\n\
+                        _valence_param_atom_2\n_valence_param_atom_2_valence\n_valence_param_Ro\n\
+                        _valence_param_B\n_valence_param_ref_id\nPb 2 O -2 2.0 0.4 made\nS 6 O -2 1.6 0.4 made\n";
+const CFL: &str = "Title made up\nCell 5 6 7 90 95 90\nSpgr P 21/c\nAtom Zn Zn 0.1 0.2 0.3 0.5 1.0\n\
+                   HKL-OBS a.hkl\nWAVE 1.5\nRADIATION Neutrons\nVary xyz 0 1 0 1\nOPTIMIZE Fobs-Fcal 1.0\n";
+
+const SCALE: &str = "[[stage]]\nfree = [\"*/scale\", \"*/background/0\"]\n";
+
+const LEVELS: &str =
+    "hrpd valence-map li2o.h5 --ion Li+ --charges Li=1,O=-2 --pair \"Li+ O2- 1.17 0.52\" @";
+const SECTION: &str = "hrpd density lab6.h5 --plane 1,-1,0 @";
+
+/// Options with their values in the prose, and a command that takes them at the place of `@`.
+const OPTIONS: &[(&str, &str)] = &[
+    (
+        "--against \"sample/temperature (K)\"",
+        "hrpd sequence frames.toml frames.h5 --table frames.csv @",
+    ),
+    (
+        "--along u,v,w",
+        "hrpd density model.h5 --moment --along 1,0,0",
+    ),
+    (
+        "--arrows displacements",
+        "hrpd draw wave.h5 --out wave.vesta @",
+    ),
+    (
+        "--axes \"a,-c,b;1/2,0,0\"",
+        "hrpd calculator symmetry \"P n m a\" @",
+    ),
+    ("--cells 1 1 4", "hrpd draw model.h5 --out model.vesta @"),
+    (
+        "--counts 10000",
+        "hrpd simulate-crystal model.toml --out made.hkl --from 5 --to 60 @",
+    ),
+    (
+        "--field 0,0,1",
+        "hrpd simulate-crystal ferro.toml --out made.hkl --from 5 --to 60 @ --polarization 0.9 --flipper 0.95",
+    ),
+    (
+        "--frames \"1 to 500 by 10\"",
+        "hrpd sequence frames.toml frames.h5 @",
+    ),
+    (
+        "--frames \"2 to 9\"",
+        "hrpd sequence frames.toml frames.h5 @",
+    ),
+    ("--frames 3", "hrpd sequence frames.toml frames.h5 @"),
+    ("--http PORT", ""),
+    ("--lebail fit.json", "hrpd index data.toml @"),
+    ("--lines 40 --impurities 30", "hrpd index data.toml @"),
+    ("--map difference", "hrpd density lab6.h5 @ --out lab6.mem"),
+    (
+        "--map lab6.grd",
+        "hrpd density lab6.h5 --out lab6.grd && hrpd draw lab6.h5 --out lab6.vesta @",
+    ),
+    ("--map observed --out lab6.mem", "hrpd density lab6.h5 @"),
+    ("--orders 2", "hrpd propagation cold.toml @"),
+    ("--out lab6.edma", "hrpd reflections lab6.h5 @"),
+    ("--out lab6.inflip", "hrpd reflections lab6.h5 @"),
+    ("--out lab6.prf", "hrpd density lab6.h5 @"),
+    ("--out map.ccp4", LEVELS),
+    ("--out map.ccp4", "hrpd density lab6.h5 @"),
+    ("--out map.grd", LEVELS),
+    ("--out map.grd", "hrpd density lab6.h5 @"),
+    ("--out map.txt", LEVELS),
+    ("--out merged.int", "hrpd reflections list.toml @"),
+    ("--out peaks.txt", "hrpd density lab6.h5 @"),
+    ("--out plane.png", SECTION),
+    ("--out plane.txt", SECTION),
+    (
+        "--pair \"Pb2+ O2- 2.112 0.37\"",
+        "hrpd valences pbso4.h5 --charges Pb=2,S=6,O=-2 --pair \"S6+ O2- 1.624 0.37\" @",
+    ),
+    ("--plane 1,-1,0 --height 0.5", "hrpd density lab6.h5 @"),
+    (
+        "--point \"0.02 1/4 0.99\"",
+        "hrpd calculator symmetry \"P n m a\" @",
+    ),
+    ("--reject 5", REDUCE),
+    (
+        "--settings FILE",
+        "hrpd search solve.h5 --settings settings.toml",
+    ),
+    ("--smooth fourier:6", "hrpd peaks data.toml @"),
+    ("--smooth polynomial:7", "hrpd peaks data.toml @"),
+    ("--start initial", "hrpd sequence lab6.h5 run/*.xye @"),
+    (
+        "--subgroup 3",
+        "hrpd calculator symmetry \"P n m a\" --subgroups 4 @",
+    ),
+    ("--subgroups 4", "hrpd calculator symmetry \"P n m a\" @"),
+    (
+        "--take N",
+        "hrpd search solve.toml --save taken.h5 --take 1",
+    ),
+    ("--wave \"0 0 0.31\"", REDUCE),
+    (
+        "--well \"O2- 2.07\"",
+        "hrpd valence-map li2o.h5 --ion Li+ --charges Li=1,O=-2 --pair \"Li+ O2- 1.17 0.52\" @ \
+         --radii Li=0.76 --screening 0.7",
+    ),
+    (
+        "--x-name temperature --x-unit K --x-values \"300 290 280\"",
+        "hrpd sequence lab6.h5 run/*.xye @",
+    ),
+];
+const REDUCE: &str = "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" --group mmm @ --out merged.txt";
+
+fn wing(name: &str, wavelength: f64) -> String {
+    format!(
+        "[[pattern]]\nname = \"{name}\"\n[pattern.data]\nfile = \"{name}.xye\"\nsampling = \"point\"\n\
+         [pattern.instrument]\nwavelength = {wavelength}\npolarization = 0.5\n"
+    )
+}
+
+fn input(name: &str, wavelength: f64, radiation: &str, rest: &str) -> String {
+    format!(
+        "[data]\nfile = \"{name}.xye\"\nsampling = \"point\"\n[instrument]\nwavelength = {wavelength}\n\
+         {radiation}\n[model]\nbackground_terms = 1\n{rest}"
+    )
+}
+
+/// The folder of the commands: the examples of the repository, and data simulated from models.
+fn prepared(name: &str, readme: &Readme) -> PathBuf {
+    let folder = folder(name);
+    let write = |name: &str, text: &str| std::fs::write(folder.join(name), text).unwrap();
+    let run = |line: &str| {
+        let why = failure(&shell(&folder, line));
+        assert!(why.is_none(), "{line}: {}", why.unwrap());
+    };
+    for name in ["examples", "run", "data/nist660c"] {
+        std::fs::create_dir_all(folder.join(name)).unwrap();
+    }
+    for file in std::fs::read_dir(root().join("examples")).unwrap() {
+        let file = file.unwrap();
+        std::fs::copy(file.path(), folder.join("examples").join(file.file_name())).unwrap();
+    }
+    inputs::fill(&folder);
+    write(
+        "Li2O.cif",
+        &cif(
+            [4.6, 4.6, 4.6, 90.0, 90.0, 90.0],
+            "F m -3 m",
+            "Li Li 0.25 0.25 0.25 1 0.02\nO O 0 0 0 1 0.01\n",
+        ),
+    );
+    for (name, phases) in MODELS {
+        let (wavelength, radiation) = match name {
+            "edge" => (0.99, "polarization = 0.5"),
+            "far" => (0.7, "polarization = 0.5"),
+            "model" | "cold" => (2.4, "radiation = \"neutron\""),
+            _ => (1.54, "polarization = 0.5"),
+        };
+        write(
+            &format!("{name}.toml"),
+            &input(name, wavelength, radiation, phases),
+        );
+    }
+    write(
+        "joint.toml",
+        &format!(
+            "[[phase]]\nname = \"LaB6\"\ncif = \"LaB6.cif\"\n{}{}",
+            wing("edge", 0.99),
+            wing("far", 0.7)
+        ),
+    );
+    write(
+        "ferro.toml",
+        &input(
+            "model",
+            2.4,
+            "radiation = \"neutron\"",
+            &MAGNETIC.replace("[0, 0, 0.5]", "[0, 0, 0]"),
+        ),
+    );
+    write(
+        "list.toml",
+        "[data]\nfile = \"crystal.hkl\"\n[data.intensities]\nformat = \"hklf4\"\n\
+         [instrument]\nwavelength = 1.54\npolarization = 0.5\n[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n",
+    );
+    write("settings.toml", SEARCH.split_once("[search]\n").unwrap().1);
+    write("bvparm.cif", VALENCES);
+    write("one.cfl", CFL);
+    let (_, data) = readme
+        .blocks
+        .iter()
+        .find(|(_, text)| text.contains("unknown.xy"))
+        .unwrap();
+    write("data.toml", data);
+
+    // Data to take the points from; `simulate` then puts its counts in their place.
+    let points = |first: f64, count: i32| -> String {
+        let at = |n| first + 0.02 * f64::from(n);
+        (0..count)
+            .map(|n| format!("{:.2} 100 10\n", at(n)))
+            .collect()
+    };
+    for name in ["pbso4", "li2o", "model", "wave", "edge", "far"] {
+        write(&format!("{name}.xye"), &points(10.0, 4500));
+        run(&format!(
+            "hrpd simulate {name}.toml --out made.xye --counts 10000 && mv made.xye {name}.xye"
+        ));
+    }
+    write(
+        "scale.toml",
+        "[[stage]]\nfree = [\"*/scale\", \"*/background/0\"]\n",
+    );
+    write("stages.toml", "[[stage]]\nfree = [\"PbSO4/scale\"]\n");
+    write(
+        "a.hkl",
+        "0 0 2 10 0.1\n1 0 1 20 0.1\n1 1 0 30 0.1\n0 1 1 15 0.1\n",
+    );
+    // The model has the nuclear reflections of the cold one, and satellites besides.
+    run("cp model.xye cold.xye && cp A.cif Mn1.cif");
+    run("cp pbso4.xye sample.xye && cp pbso4.xye can.xye && cp pbso4.xye solve.xye");
+    write("data/nist660c/100a.xye", &points(20.0, 5000));
+    run(
+        "hrpd simulate examples/lab6.toml --out made.xye --counts 10000 && mv made.xye data/nist660c/100a.xye",
+    );
+    run("cp data/nist660c/100a.xye run/a.xye && cp run/a.xye run/b.xye && cp run/a.xye run/c.xye");
+    frames(&folder);
+    folder
+}
+
+/// Nine frames of one pattern, whose temperatures the file has.
+fn frames(folder: &Path) {
+    let data = hrpd_io::Pattern::read(&folder.join("pbso4.xye")).unwrap();
+    let errors = data.sigma.clone().unwrap();
+    let file = Azint {
+        wavelength: Some(1.54),
+        errors: Some(vec![errors; 9]),
+        temperature: Some((0..9).map(|n| 300.0 - 10.0 * f64::from(n)).collect()),
+        ..Azint::new(data.two_theta, vec![data.intensity; 9])
+    };
+    file.write(&folder.join("frames.h5"));
+    let input = std::fs::read_to_string(folder.join("pbso4.toml")).unwrap();
+    let input = input.replace("pbso4.xye\"", "frames.h5\"\nframe = 1") + SCALE;
+    std::fs::write(folder.join("frames.toml"), input).unwrap();
+}
+
+/// Runs all of them, two at a time, and gives those that fail.
+fn failures(folder: &Path, lines: &[String]) -> Vec<String> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let mut failed = Vec::new();
+        while let Some(line) = lines.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            failed.extend(failure(&shell(folder, line)).map(|why| format!("{line}\n{why}")));
+        }
+        failed
+    };
+    std::thread::scope(|scope| {
+        let other = scope.spawn(work);
+        let mut failed = work();
+        failed.extend(other.join().unwrap());
+        failed
+    })
+}
+
+fn told(failed: &[String]) {
+    assert!(failed.is_empty(), "{}", failed.join("\n\n"));
+}
+
+#[test]
+fn the_first_block_runs_line_by_line() {
+    let readme = readme();
+    let folder = prepared("block", &readme);
+    let (_, block) = &readme.blocks[0];
+    let mut failed = Vec::new();
+    for line in block.lines().filter(|line| !line.starts_with("cargo ")) {
+        let line = line.split(" #").next().unwrap().trim();
+        let script = line.split(' ').find(|word| word.starts_with("scripts/"));
+        if let Some(script) = script {
+            assert!(root().join(script).is_file(), "{line}");
+        } else if let Some((name, path)) = line.split_once('=').filter(|(name, _)| *name == "hrpd")
+        {
+            assert_eq!((name, path), ("hrpd", "target/release/hrpd"));
+        } else {
+            failed.extend(failure(&shell(&folder, line)).map(|why| format!("{line}\n{why}")));
+        }
+    }
+    told(&failed);
+}
+
+#[test]
+fn commands_of_the_prose_run() {
+    let readme = readme();
+    let folder = prepared("commands", &readme);
+    projects(&folder);
+    let help = String::from_utf8(shell(&folder, "hrpd --help").stdout).unwrap();
+    let known = |name: &str| {
+        help.lines()
+            .any(|line| line.split_whitespace().next() == Some(name))
+    };
+    let shown = readme.spans.iter().map(String::as_str);
+    let shown = shown.filter(|span| span.starts_with("hrpd"));
+    let shown = shown.filter(|span| !CRATES.contains(span));
+    // `hrpd NAME` alone tells of a command and is no example.
+    let (names, examples): (Vec<_>, Vec<_>) = shown.partition(|span| {
+        span.strip_prefix("hrpd ")
+            .is_some_and(|rest| !rest.contains(' '))
+    });
+    for name in names {
+        assert!(known(&name[5..]), "{name}");
+    }
+    let entered = COMMANDS.iter().map(|(command, _)| *command);
+    same_examples(examples, entered.chain(NOT_RUN));
+    let lines: Vec<String> = (COMMANDS.iter())
+        .map(|(command, values)| {
+            let command = (*command).to_owned();
+            values
+                .iter()
+                .fold(command, |line, (sign, value)| line.replace(sign, value))
+        })
+        .collect();
+    told(&failures(&folder, &lines));
+}
+
+#[test]
+fn options_of_the_prose_run() {
+    let readme = readme();
+    let folder = prepared("options", &readme);
+    projects(&folder);
+    let shown = readme.spans.iter().map(String::as_str);
+    let (examples, names): (Vec<_>, Vec<_>) = shown
+        .filter(|span| span.starts_with("--"))
+        .partition(|span| span.contains(' '));
+    same_examples(examples, OPTIONS.iter().map(|(option, _)| *option));
+    let lines: Vec<String> = (OPTIONS.iter())
+        .filter(|(_, command)| !command.is_empty())
+        .map(|(option, command)| command.replace('@', option))
+        .collect();
+    told(&failures(&folder, &lines));
+
+    let mut help = String::new();
+    let top = String::from_utf8(shell(&folder, "hrpd --help").stdout).unwrap();
+    let commands = top.lines().skip_while(|line| *line != "Commands:").skip(1);
+    let calculator = String::from_utf8(shell(&folder, "hrpd calculator --help").stdout).unwrap();
+    let small = calculator
+        .lines()
+        .skip_while(|line| *line != "Commands:")
+        .skip(1);
+    let first = |line: &str| {
+        line.split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let small = small
+        .map(first)
+        .filter(|name| !name.is_empty())
+        .take_while(|name| name != "help");
+    let asked = (commands.map(first).take_while(|name| name != "help"))
+        .chain(small.map(|name| format!("calculator {name}")));
+    for command in asked {
+        help +=
+            &String::from_utf8(shell(&folder, &format!("hrpd {command} --help")).stdout).unwrap();
+    }
+    let known: BTreeSet<&str> =
+        (help.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')).collect();
+    let unknown: Vec<_> = names
+        .iter()
+        .filter(|name| !known.contains(**name))
+        .collect();
+    assert!(unknown.is_empty(), "no command has {unknown:?}");
+}
+
+/// The saved projects of the prose, after a fit each.
+fn projects(folder: &Path) {
+    let mut lines = vec!["hrpd rietveld examples/lab6.toml --save lab6.h5".to_owned()];
+    for name in ["pbso4", "li2o", "model", "joint", "wave"] {
+        lines.push(format!(
+            "hrpd rietveld {name}.toml --stages scale.toml --save {name}.h5"
+        ));
+    }
+    told(&failures(folder, &lines));
+    told(&failures(
+        folder,
+        &["hrpd lebail pbso4.toml --save solve.h5".to_owned()],
+    ));
+    std::fs::copy(folder.join("pbso4.h5"), folder.join("solved.h5")).unwrap();
+}
