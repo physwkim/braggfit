@@ -51,6 +51,9 @@ use objects::Shell;
 use reflections::Known;
 use restraints::{restraints, restraints_of_moments};
 use rigid::{Bodies, Place, bodies};
+pub(crate) use rigid::{
+    Matrix, Vector, apply, axes, between, cross, dot, sum, times, turn, z_place,
+};
 use specimen::Specimen;
 use spline::{Corners, Spline};
 use superspace::superspace;
@@ -176,7 +179,7 @@ const DISPLACEMENT: f64 = 1.0 / (8.0 * PI * PI);
 const INDICES: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)];
 pub(crate) const COMPONENTS: [&str; 6] = ["u11", "u22", "u33", "u23", "u13", "u12"];
 /// The engine's, for site symmetry.
-const TOLERANCE: f64 = 1.0e-4;
+pub(crate) const TOLERANCE: f64 = 1.0e-4;
 /// Bound coherent scattering length of ²H in fm (Sears, Neutron News 3 (1992) 26).
 const DEUTERIUM: f64 = 6.671;
 /// Whose f₀ in the table of the engine is far from that of the program: International Tables C,
@@ -201,7 +204,7 @@ fn is_active(param: Param) -> bool {
 }
 
 /// Letters, digits, `_` and `-` alone, and different from the names in `taken`.
-fn plain_name(text: &str, fallback: &str, taken: &[String]) -> String {
+pub(crate) fn plain_name(text: &str, fallback: &str, taken: &[String]) -> String {
     let words = text.split(|c: char| !(c.is_ascii_alphanumeric() || "_-".contains(c)));
     let words: Vec<&str> = words.filter(|w| !w.is_empty()).collect();
     let stem = match words.join("_") {
@@ -2006,7 +2009,7 @@ fn without_scattering(pcr: &Pcr, log: &mut Log) -> Option<Pcr> {
 }
 
 /// `TI+4` is Ti4+ in the tables.
-fn species(kind: &str) -> Option<String> {
+pub(crate) fn species(kind: &str) -> Option<String> {
     let letters: String = kind.chars().take_while(char::is_ascii_alphabetic).collect();
     let mut symbol = letters.to_ascii_lowercase();
     symbol.get_mut(..1)?.make_ascii_uppercase();
@@ -2052,7 +2055,7 @@ fn form_factor(form: &Form) -> Option<String> {
 }
 
 /// Where the program puts the origin: at a centre of symmetry, if it has a choice.
-fn space_group(symbol: &str) -> Option<SpaceGroupInfo> {
+pub(crate) fn space_group(symbol: &str) -> Option<SpaceGroupInfo> {
     let symbol = symbol.trim();
     let mut words: Vec<String> = symbol.split_whitespace().map(str::to_lowercase).collect();
     words.first_mut()?.make_ascii_uppercase();
@@ -2090,7 +2093,7 @@ fn without_rounding(cell: UnitCell) -> UnitCell {
     }
 }
 
-fn constants(cell: UnitCell) -> [f64; 6] {
+pub(crate) fn constants(cell: UnitCell) -> [f64; 6] {
     [
         cell.a_angstrom,
         cell.b_angstrom,
@@ -2103,7 +2106,7 @@ fn constants(cell: UnitCell) -> [f64; 6] {
 
 /// The cell that the group makes of one that does not go with it, from its first constants: that
 /// of the system with as many free constants as the group has.
-fn asked_for(group: &SpaceGroup, cell: UnitCell) -> Option<(Lattice, UnitCell)> {
+pub(crate) fn asked_for(group: &SpaceGroup, cell: UnitCell) -> Option<(Lattice, UnitCell)> {
     let [a, b, c, alpha, beta, gamma] = constants(cell);
     let of = |[a, b, c, alpha, beta, gamma]: [f64; 6]| UnitCell {
         a_angstrom: a,

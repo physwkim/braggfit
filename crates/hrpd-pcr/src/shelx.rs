@@ -78,21 +78,23 @@ pub struct Structure {
     pub notes: Vec<String>,
 }
 
-/// From a CIF or, by the ending of the file, from a structure file of SHELXL.
+/// From a CIF or, by the ending of the file, from a structure file of SHELXL or a crystal file
+/// (.cfl) of the programs around `FullProf`.
 pub fn structure(name: &str, path: &Path) -> Result<Structure, EngineError> {
     let ending = path.extension().and_then(|own| own.to_str()).unwrap_or("");
-    if !["ins", "res"]
-        .map(|own| ending.eq_ignore_ascii_case(own))
-        .contains(&true)
-    {
-        return Ok(Structure {
-            phase: Phase::from_cif(name, path)?,
-            ties: Vec::new(),
-            restraints: Vec::new(),
-            bodies: Vec::new(),
-            notes: Vec::new(),
-        });
-    }
+    let read = match ending.to_ascii_lowercase().as_str() {
+        "ins" | "res" => read,
+        "cfl" => crate::cfl::read,
+        _ => {
+            return Ok(Structure {
+                phase: Phase::from_cif(name, path)?,
+                ties: Vec::new(),
+                restraints: Vec::new(),
+                bodies: Vec::new(),
+                notes: Vec::new(),
+            });
+        }
+    };
     let refuse = |error: String| EngineError::Unsupported(format!("{}: {error}", path.display()));
     let bytes = std::fs::read(path).map_err(|error| refuse(error.to_string()))?;
     let made = read(name, &String::from_utf8_lossy(&bytes));
@@ -105,7 +107,7 @@ pub fn structure(name: &str, path: &Path) -> Result<Structure, EngineError> {
 }
 
 #[derive(Debug, thiserror::Error)]
-enum Refusal {
+pub(crate) enum Refusal {
     #[error(transparent)]
     Issue(#[from] Issue),
     #[error(transparent)]
@@ -158,7 +160,7 @@ fn left(listed: &Listed) -> Vec<String> {
     notes
 }
 
-fn at_lines(text: &str, lines: &[usize]) -> String {
+pub(crate) fn at_lines(text: &str, lines: &[usize]) -> String {
     match lines {
         [line] => format!("{text} (line {line})"),
         [first, .., last] if lines.len() > 4 => {
@@ -1692,8 +1694,9 @@ impl<'a> Links<'a> {
     }
 }
 
-fn cif_text(edges: &[f64; 6], group: &SpaceGroup, atoms: &[Atom]) -> String {
-    let mut text = "data_shelx\n".to_owned();
+/// The cell and the operations.
+pub(crate) fn cif_head(edges: &[f64; 6], group: &SpaceGroup) -> String {
+    let mut text = "data_crystal\n".to_owned();
     let tags = [
         "length_a",
         "length_b",
@@ -1709,6 +1712,11 @@ fn cif_text(edges: &[f64; 6], group: &SpaceGroup, atoms: &[Atom]) -> String {
     for operation in identity_first(group) {
         let _ = writeln!(text, "'{}'", written(operation));
     }
+    text
+}
+
+fn cif_text(edges: &[f64; 6], group: &SpaceGroup, atoms: &[Atom]) -> String {
+    let mut text = cif_head(edges, group);
     text += "loop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n\
              _atom_site_fract_y\n_atom_site_fract_z\n_atom_site_occupancy\n\
              _atom_site_U_iso_or_equiv\n_atom_site_adp_type\n";

@@ -193,7 +193,7 @@ const KEYS: [Key; 7] = [
 
 /// The curves keep at least this much where the window allows it.
 /// The endings that `hrpd_pcr::phase` reads.
-const STRUCTURES: &[&str] = &["cif", "CIF", "ins", "INS", "res", "RES"];
+const STRUCTURES: &[&str] = &["cif", "CIF", "ins", "INS", "res", "RES", "cfl", "CFL"];
 const PLOT_HEIGHT: f32 = 330.0;
 const DRAWER_HEIGHT: f32 = 130.0;
 /// What the lower part needs; below it, it scrolls.

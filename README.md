@@ -152,6 +152,12 @@ first atom (`phase/C1_group/x`, `theta`, ...); a `[[body]]` with one of the atom
 keeps the directions of the bonds as they are in the file. A note names every other instruction. An entry for all of `phase/*/x` leaves
 the ties of the file as they are, one with the name of a parameter replaces its tie.
 
+A crystal file (`.cfl`) of the programs around FullProf (`Bond_Str`, `GLOpSAnn`) starts a phase too: cell, space group and atoms,
+`DFIX` and `AFIX` as restraints, a molecule (`MOLEX`) as a rigid body whose Z-matrix can be refined. Occupancies are m/M times
+the occupancy there and are turned back. The images a restraint names by the number of an operation are found by its
+distance, as the order of the operations differs between versions of those programs; a note says when the coordinates of
+the file do not settle one.
+
 `[specimen.capillary]` with `mu_r = 0.7` (radius times the packed powder's absorption coefficient, 0 to 20)
 corrects the absorption in a capillary; every emission line gets the same value. It appears as `pattern/muR`,
 fixed: over a limited range of angles the scale and the displacement parameters imitate it. `offset = true` adds

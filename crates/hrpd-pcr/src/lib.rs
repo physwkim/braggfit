@@ -1,6 +1,7 @@
 //! FullProf control files (PCR): [`Pcr::parse`] reads one into a typed structure, `Display`
 //! writes it back, and [`convert`] makes a project of `hrpd` of it.
 
+mod cfl;
 mod convert;
 mod data;
 mod elements;

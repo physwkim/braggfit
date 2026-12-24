@@ -79,7 +79,7 @@ impl Number {
         self.0
     }
 
-    fn parse(text: &str) -> Option<Self> {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
         let known = |c: char| c.is_ascii_digit() || "+-.eEdD".contains(c);
         if !text.chars().all(known) {
             return None;
