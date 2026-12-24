@@ -1,7 +1,7 @@
 //! The pattern of a cell, with no structure behind its intensities.
 
 #[path = "q.rs"]
-mod q;
+pub mod q;
 
 /// Counts at `two_theta` of the cell at a wavelength of 1 Å, with `zero` added to its places, and
 /// of `foreign` lines. The peaks are 0.05° wide, their areas and the scatter of the counts look

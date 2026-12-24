@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use hrpd_engine::{
     Amount, BackgroundSpec, Body, Coordination, Experiment, FormFactor, IntensityFormat,
-    IntensityList, Interpolation, Line, ListFile, Listed, Listing, MapKind, Member, Parameter,
-    PeakShape, Phase, Quantity, Radiation, Restraint, Sampling, Setup, State, Synthesis, Term,
-    TermSpec, Weighting,
+    IntensityList, Interpolation, Line, ListFile, Listed, Listing, MapKind, MapOf, Member,
+    Parameter, PeakShape, Phase, Quantity, Radiation, Restraint, Sampling, Setup, State, Synthesis,
+    Term, TermSpec, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_mcp::drawing::{Look, drawing};
@@ -1033,6 +1033,85 @@ fn the_cif_of_a_joint_fit_has_a_block_for_each_pattern() {
     let text = std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap();
     assert_eq!(text.matches("data_").count(), 1, "{text}");
     assert!(text.contains("_diffrn_radiation_probe neutron\n"), "{text}");
+}
+
+#[test]
+fn the_anomalous_difference_goes_out_with_what_it_is_of() {
+    let mut experiment = Experiment::clone(&project(900, 20).snapshot().experiment);
+    experiment.patterns[0].name = "edge".into();
+    experiment.patterns[0].setup.phases[0].anomalous.sites =
+        [("Pb1".to_owned(), vec![[-15.0, 4.0]])].into();
+    let mut far = experiment.patterns[0].clone();
+    far.name = "far".into();
+    far.setup.lines = vec![Line::sharp(1.1)];
+    far.setup.phases[0].anomalous.sites = [("Pb1".to_owned(), vec![[-3.0, 8.0]])].into();
+    experiment.patterns.push(far);
+    let shared = Project::new(experiment).unwrap();
+    let place = Place::new("contrast", Some(shared.clone()));
+    let client = place.client();
+    let settings = json!([
+        { "name": "edge/g/scale", "value": 2.0 },
+        { "name": "far/g/scale", "value": 3.0 },
+        { "name": "edge/background/0", "value": 50.0 },
+    ]);
+    client.set(shared.snapshot().revision, settings).unwrap();
+    let asked = |more: Value| {
+        let mut asked = json!({ "kind": "anomalous_difference", "path": "difference.txt" });
+        let more = more.as_object().unwrap().clone();
+        asked.as_object_mut().unwrap().extend(more);
+        client.call("export", asked)
+    };
+    let told = asked(json!({ "pattern": "edge", "reference": "far" })).unwrap();
+    let text = std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap();
+    let title = "# what resonant scattering changes in edge, against far\n";
+    assert!(text.starts_with(title), "{text}");
+    let (head, lines): (Vec<&str>, Vec<&str>) =
+        text.lines().partition(|line| line.starts_with('#'));
+    let columns = head.last().unwrap().trim_start_matches('#');
+    let columns: Vec<&str> = columns.split_whitespace().collect();
+    let column = |name: &str| columns.iter().position(|own| *own == name);
+    let lines: Vec<Vec<f64>> = (lines.iter())
+        .map(|line| {
+            line.split_whitespace()
+                .map(|v| v.parse().unwrap())
+                .collect()
+        })
+        .collect();
+    let of = |name: &str| -> Vec<f64> {
+        let place = column(name).unwrap_or_else(|| panic!("{name}: {columns:?}"));
+        lines.iter().map(|line| line[place]).collect()
+    };
+
+    // The model with the f′ and f″ of the other pattern given by hand.
+    let snapshot = shared.snapshot();
+    let mut bare = Experiment::clone(&snapshot.experiment);
+    bare.patterns[0].setup.phases[0].anomalous = bare.patterns[1].setup.phases[0].anomalous.clone();
+    let bare = hrpd_engine::calculate_all(&bare, &snapshot.params).unwrap();
+    let whole = hrpd_engine::calculate_all(&*snapshot.experiment, &snapshot.params).unwrap();
+    let pairs = whole[0].calculated.iter().zip(&bare[0].calculated);
+    let highest = whole[0].calculated.iter().copied().fold(0.0, f64::max);
+    let mut largest = 0.0_f64;
+    for (found, (with, without)) in of("difference_calculated").iter().zip(pairs) {
+        assert!((found - (with - without)).abs() < 1.0e-4 * highest);
+        largest = largest.max((with - without).abs());
+    }
+    assert!(largest > 0.05 * highest, "{largest} {highest}");
+    // Both start at 15°, where the longer wavelength is at the smaller 1/d and ends at one too.
+    let sine = |angle: f64| (0.5 * angle.to_radians()).sin();
+    for (angle, reduced) in of("two_theta").iter().zip(of("reduced_calculated")) {
+        let is_common = 1.1 * sine(*angle) < sine(75.0 - 60.0 / 900.0);
+        assert_eq!(reduced.is_finite(), is_common, "{angle}");
+    }
+
+    let refused = asked(json!({ "pattern": "edge" })).unwrap_err().to_string();
+    assert!(refused.contains("needs `reference`"), "{refused}");
+    let refused = asked(json!({ "reference": "far" }))
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("near the edge"), "{refused}");
+    let refused = asked(json!({ "pattern": "edge", "reference": "third" }));
+    let refused = refused.unwrap_err().to_string();
+    assert!(refused.contains("no pattern third"), "{refused}");
 }
 
 /// Of `general.cif`, in Å.
@@ -3035,6 +3114,63 @@ fn a_fit_result_has_the_net_moment_of_a_ferromagnet() {
         let own = net["per_asymmetric_unit"].as_f64().unwrap();
         assert!((own - 2.0).abs() < 1.0e-6, "{net}");
     }
+}
+
+#[test]
+fn a_map_of_the_moments_goes_out_as_the_library_has_it() {
+    let mut setup = project(1500, 5).snapshot().experiment.patterns[0]
+        .setup
+        .clone();
+    setup.radiation = Radiation::Neutron;
+    let shared = Project::new(setup).unwrap();
+    let place = Place::new("moment-map", Some(shared.clone()));
+    let client = place.client();
+    let refused = client.call("density", json!({ "map": { "moment": true } }));
+    let refused = refused.unwrap_err();
+    assert!(refused.contains("no magnetic structure"), "{refused}");
+    std::fs::copy(ions(), place.root.join("project/ions.txt")).unwrap();
+    let atom = json!({
+        "name": "Mn", "site": "Pb1",
+        "form_factor": { "table": "ions.txt", "ion": "MX2" },
+        "moments": [{ "real": [0.0, 0.0, 2.0] }],
+    });
+    let magnetic = json!({ "waves": [[0.0, 0.0, 0.5]], "moments": { "atoms": [atom] } });
+    let asked = json!({ "base_revision": 0, "magnetic": magnetic });
+    client.call("set_model", asked).unwrap();
+    let map = json!({ "kind": "calculated", "moment": true, "along": [0, 0, 2], "peaks": 4 });
+    let told = client.call("density", json!({ "map": map })).unwrap();
+    let wanted = Synthesis {
+        of: MapOf::Moment {
+            along: Some([0.0, 0.0, 2.0]),
+        },
+        kind: MapKind::Calculated,
+        peaks: 4,
+        ..Synthesis::default()
+    };
+    let drawn = hrpd_mcp::density::density(&shared, None, None, None, wanted).unwrap();
+    assert_eq!(told, drawn.shown());
+    assert_eq!(told["cells"], json!([1, 1, 2]));
+    assert_eq!(told["unit"], "μB/Å³");
+    let first = &told["peaks"][0];
+    assert_eq!(first["nearest_atom"], "Pb1", "{told}");
+    for file in ["moment.txt", "moment.ccp4", "moment.grd"] {
+        let asked = json!({ "kind": "density", "path": file, "map": map });
+        let told = client.call("export", asked).unwrap();
+        let written = std::fs::read(told["path"].as_str().unwrap()).unwrap();
+        assert!(written == drawn.file(Path::new(file)).unwrap(), "{file}");
+    }
+    for (map, says) in [
+        (json!({ "along": [0, 0, 1] }), "only a map of the moment"),
+        (json!({ "moment": true, "along": [0, 0, 0] }), "not all 0"),
+    ] {
+        let error = client.call("density", json!({ "map": map })).unwrap_err();
+        assert!(error.contains(says), "{error}");
+    }
+    let asked = json!({
+        "kind": "density", "path": "m.mem", "map": { "kind": "observed", "moment": true }
+    });
+    let error = client.call("export", asked).unwrap_err();
+    assert!(error.contains("maximum entropy"), "{error}");
 }
 
 #[test]
@@ -5103,6 +5239,14 @@ fn every_command_has_a_tool() {
             "simulate",
             "export",
             json!({ "kind": "simulated", "path": "made.xye", "pattern": "first" }),
+        ),
+        (
+            "contrast",
+            "export",
+            json!({
+                "kind": "anomalous_difference", "path": "difference.txt", "pattern": "first",
+                "reference": "second",
+            }),
         ),
         ("calculate", "plot", json!({ "pattern": "second" })),
         ("save", "export", saved),

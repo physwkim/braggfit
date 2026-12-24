@@ -885,13 +885,7 @@ impl Terms {
         }
         no_pulse(setup)?;
         crate::geometry::check(&setup.terms)?;
-        let polarization = LorentzPolarization {
-            polarization: match setup.radiation {
-                Radiation::XRay { polarization } => polarization,
-                Radiation::Neutron | Radiation::Electron => 1.0,
-            },
-            law: LorentzLaw::of(&setup.terms),
-        };
+        let polarization = LorentzPolarization::of(setup);
         if let Some(list) = IntensityList::of(setup) {
             list.check(setup)?;
             let integrated = Arc::new(Integrated::new(&list, &setup.phases)?);
@@ -1263,13 +1257,20 @@ struct LorentzPolarization {
     law: Option<LorentzLaw>,
 }
 
-impl Term for LorentzPolarization {
-    fn parameters(&self) -> Vec<Parameter> {
-        Vec::new()
+impl LorentzPolarization {
+    fn of(setup: &Setup) -> Self {
+        Self {
+            polarization: match setup.radiation {
+                Radiation::XRay { polarization } => polarization,
+                Radiation::Neutron | Radiation::Electron => 1.0,
+            },
+            law: LorentzLaw::of(&setup.terms),
+        }
     }
 
-    fn intensity(&self, ray: &Ray, _: &[f64]) -> Option<Effect> {
-        let theta = (0.5 * ray.two_theta).to_radians();
+    /// With its slope by θ (radians); `None` for data that are corrected for both.
+    fn at(&self, two_theta: f64) -> Option<[f64; 2]> {
+        let theta = (0.5 * two_theta).to_radians();
         let (sin, cos) = theta.sin_cos();
         let (lorentz, relative) = match self.law {
             None => (1.0 / (sin * sin * cos), sin / cos - 2.0 * cos / sin),
@@ -1280,9 +1281,29 @@ impl Term for LorentzPolarization {
         let polarization = p + (1.0 - p) * (2.0 * theta).cos().powi(2);
         let d_polarization = -2.0 * (1.0 - p) * (4.0 * theta).sin();
         let d_lorentz = lorentz * relative;
+        Some([
+            polarization * lorentz,
+            d_polarization * lorentz + polarization * d_lorentz,
+        ])
+    }
+}
+
+/// The Lorentz-polarization factor by 2θ (degrees).
+pub(crate) fn lorentz_polarization(setup: &Setup) -> impl Fn(f64) -> f64 + use<> {
+    let own = LorentzPolarization::of(setup);
+    move |two_theta| own.at(two_theta).map_or(1.0, |[value, _]| value)
+}
+
+impl Term for LorentzPolarization {
+    fn parameters(&self) -> Vec<Parameter> {
+        Vec::new()
+    }
+
+    fn intensity(&self, ray: &Ray, _: &[f64]) -> Option<Effect> {
+        let [value, slope] = self.at(ray.two_theta)?;
         Some(Effect {
-            value: polarization * lorentz,
-            by_two_theta: (d_polarization * lorentz + polarization * d_lorentz) * PER_DEGREE,
+            value,
+            by_two_theta: slope * PER_DEGREE,
             by_wavelength: 0.0,
             by_cell: [0.0; 6],
             by_parameters: Vec::new(),

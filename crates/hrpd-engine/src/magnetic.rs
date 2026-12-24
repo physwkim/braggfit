@@ -722,14 +722,47 @@ impl Now {
         }
     }
 
-    /// Which of the waves is k = 0.
-    pub(crate) fn uniform(&self) -> Option<usize> {
-        let waves = match &self.built {
+    /// The propagation vectors; none for a modulated structure.
+    pub(crate) fn waves(&self) -> &[[f64; 3]] {
+        match &self.built {
             Built::Atoms(built) => &built.model().waves,
             Built::Modes(built) => &built.model().waves,
-            Built::Modulated(_) => return None,
+            Built::Modulated(_) => &[],
+        }
+    }
+
+    /// Which of the waves is k = 0.
+    pub(crate) fn uniform(&self) -> Option<usize> {
+        self.waves().iter().position(|k| *k == [0.0; 3])
+    }
+
+    /// [`magnetic::Structure::coefficient`]; `None` for a modulated structure.
+    pub(crate) fn coefficient(&self, wave: usize, q: [f64; 3]) -> Option<[Complex64; 3]> {
+        let densities = &self.densities;
+        match &self.built {
+            Built::Atoms(built) => {
+                Some(built.coefficient(wave, q, |atom, q| densities.at(atom, 0, q)))
+            }
+            Built::Modes(built) => {
+                let density = |(site, image), q| densities.at(site, image, q);
+                Some(built.coefficient(wave, q, density))
+            }
+            Built::Modulated(_) => None,
+        }
+    }
+
+    /// Every atom of the cell with its occupancy; none of a modulated structure.
+    pub(crate) fn filled(&self) -> Vec<(magnetic::Filled, f64)> {
+        let (all, atoms) = match &self.built {
+            Built::Atoms(built) => (built.filled(), &built.model().atoms),
+            Built::Modes(built) => (built.filled(), &built.atoms().atoms),
+            Built::Modulated(_) => return Vec::new(),
         };
-        waves.iter().position(|k| *k == [0.0; 3])
+        let with = |own: magnetic::Filled| {
+            let occupancy = atoms[own.atom].occupancy;
+            (own, occupancy)
+        };
+        all.into_iter().map(with).collect()
     }
 
     /// `None` where [`magnetic::Structure::polarized_with`] has it.

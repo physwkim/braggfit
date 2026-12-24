@@ -74,6 +74,21 @@ impl Structure {
         polarized.map(|polarized| (strength, polarized))
     }
 
+    /// The Fourier coefficient ∫ M(r) exp(2πi q·r) dr of the moments over one cell (μB), along unit
+    /// vectors parallel to a, b and c, for `q` that is a reciprocal lattice vector and the wave.
+    /// `density` as in [`Self::evaluate_with`].
+    pub fn coefficient(
+        &self,
+        wave: usize,
+        q: [f64; 3],
+        density: impl Fn(usize, [f64; 3]) -> Option<Aspherical>,
+    ) -> [Complex64; 3] {
+        let square = self.cell.inverse_square(q);
+        let still = vec![0.0; self.parameters().len()];
+        let (total, _) = self.sum(wave, q, square, &still, &[], density);
+        total.map(|own| half(self.model.waves[wave]) * own)
+    }
+
     fn both(
         &self,
         reflection: &Reflection,
@@ -125,9 +140,7 @@ impl Structure {
             }),
         );
 
-        // −k has half of a wave whose opposite is another reflection.
-        let half = if is_self_opposite(k) { 1.0 } else { 0.5 };
-        let scale = f64::from(reflection.multiplicity) * (half * LENGTH_PER_MAGNETON).powi(2);
+        let scale = f64::from(reflection.multiplicity) * (half(k) * LENGTH_PER_MAGNETON).powi(2);
         let spacing = square.sqrt().recip();
         let strength = Strength {
             spacing,
@@ -287,6 +300,11 @@ impl Structure {
             add(target, atom.occupancy * by * unit, &moment);
         }
     }
+}
+
+/// −k has half of a wave whose opposite is another reflection.
+fn half(k: [f64; 3]) -> f64 {
+    if is_self_opposite(k) { 1.0 } else { 0.5 }
 }
 
 pub(crate) fn damping(cell: &Cell, displacement: &Displacement, h: [f64; 3]) -> Damping {

@@ -209,7 +209,11 @@ pub fn density<'a>(
         .ok_or_else(|| unsupported(format!("no pattern is named {pattern}")))?;
     let local = part.local(&params)?;
     let own = extracted.get(i).map_or(&[][..], Vec::as_slice);
-    let list = observed(part, &local, own)?.reflections;
+    let list = match part.model.listed(&local) {
+        Ok(None) => observed(part, &local, own)?.reflections,
+        Ok(Some(own)) => own,
+        Err(error) => return Err(part.explain(error)),
+    };
     let density = part.model.density(phase, &list, own, &local, wanted);
     density.map_err(|error| part.explain(error))
 }

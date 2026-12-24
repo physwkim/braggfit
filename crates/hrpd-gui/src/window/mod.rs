@@ -31,7 +31,9 @@ use egui::{
     Align, Button, FontDefinitions, FontFamily, Key, Layout, Modifiers, RichText, Ui,
     ViewportCommand,
 };
-use hrpd_engine::{Amount, EnergyDispersive, IntensityList, ListFile, State, TimeOfFlight};
+use hrpd_engine::{
+    Amount, EnergyDispersive, IntensityList, ListFile, Member, Radiation, State, TimeOfFlight,
+};
 use hrpd_mcp::Reader;
 use hrpd_mcp::view::{Axis, Grade, counted};
 use hrpd_project::background;
@@ -173,6 +175,8 @@ const KEYS: [Key; 7] = [
 ];
 
 /// The curves keep at least this much where the window allows it.
+/// The endings that `hrpd_pcr::phase` reads.
+const STRUCTURES: &[&str] = &["cif", "CIF", "ins", "INS", "res", "RES"];
 const PLOT_HEIGHT: f32 = 330.0;
 const DRAWER_HEIGHT: f32 = 130.0;
 /// What the lower part needs; below it, it scrolls.
@@ -897,10 +901,7 @@ impl App {
                     }
                     let drawn = self.session.place().density.clone();
                     let text = match &drawn {
-                        Some(drawn) => {
-                            let kind = drawn.density.kind.name();
-                            format!("Density: {kind} map of {} in {}…", drawn.phase, drawn.pattern)
-                        }
+                        Some(drawn) => format!("Density: {}…", drawn.name()),
                         None => "Density map…".to_owned(),
                     };
                     let about = "The map calculated under Density of the Result, or its peaks as \
@@ -989,6 +990,26 @@ impl App {
                         }
                         if ui.button(format!("Data of {pattern}…")).clicked() {
                             self.ask(&ctx, Purpose::Export(data));
+                        }
+                        let by_angle = |own: &Member| {
+                            matches!(own.setup.radiation, Radiation::XRay { .. })
+                                && Axis::of(&own.setup) == Axis::Angle
+                        };
+                        let others = patterns.iter().filter(|other| {
+                            other.name != *pattern && by_angle(member) && by_angle(other)
+                        });
+                        for other in others {
+                            let reference = &other.name;
+                            let text = format!("Resonance in {pattern} against {reference}…");
+                            let about = "What f′ and f″ change in the first, near an absorption \
+                                         edge, taken from the model and from the data of the second";
+                            if ui.button(text).on_hover_text(about).clicked() {
+                                let difference = Export::AnomalousDifference {
+                                    pattern: pattern.clone(),
+                                    reference: reference.clone(),
+                                };
+                                self.ask(&ctx, Purpose::Export(difference));
+                            }
                         }
                         if !view.snapshot.peaks(pattern).is_empty()
                             && ui.button(format!("Peaks of {pattern}…")).clicked()
@@ -2013,6 +2034,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             "Write simulated data",
             new(&format!("-{pattern}-simulated.xye")),
         ),
+        Purpose::Export(Export::AnomalousDifference { pattern, reference }) => ask(
+            "Export the anomalous difference",
+            new(&format!("-{pattern}-against-{reference}.txt")),
+        ),
         Purpose::Export(Export::Peaks { pattern }) => {
             ask("Export the peaks", new(&format!("-{pattern}-peaks.txt")))
         }
@@ -2036,7 +2061,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ..ask("Choose the data", None)
         },
         Purpose::NewStructures => Question {
-            kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
+            kinds: vec![("structure", STRUCTURES), ("any file", &["*"])],
             many: true,
             ..ask("Choose the structures", None)
         },
@@ -2069,7 +2094,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ..ask("Import a FullProf PCR file", None)
         },
         Purpose::Phase { .. } => Question {
-            kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
+            kinds: vec![("structure", STRUCTURES), ("any file", &["*"])],
             ..ask("Add a phase", None)
         },
         Purpose::PcrData | Purpose::Data { .. } => ask("Choose the data", None),

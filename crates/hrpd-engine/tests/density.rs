@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Amount, Density, EngineError, Extracted, Line, Listed, Listing, MapKind, Params, Peak, Phase,
-    Plane, Radiation, Sampling, Setup, Synthesis, calculate, density, initial_parameters,
+    Amount, Density, EngineError, Extracted, FourierMoment, Line, Listed, Listing, Magnetic,
+    MagneticAtom, MagneticFormFactor, MapKind, Moments, Params, Peak, Phase, Plane, RadialTerm,
+    Radiation, Sampling, Setup, Synthesis, calculate, density, initial_parameters,
     observed_intensities,
 };
 use hrpd_io::Pattern;
@@ -446,6 +447,69 @@ fn intensities_of_a_le_bail_fit_give_maps() {
     let refused = ask(&[]);
     let refused = refused.unwrap_err().to_string();
     assert!(refused.contains("only a Patterson map"), "{refused}");
+}
+
+/// A satellite at (0 0 1/2), or a magnetic reflection at the place of a nuclear one, tells
+/// nothing of the nuclei.
+#[test]
+fn extracted_magnetic_intensities_are_not_in_the_map() {
+    let cell = [6.1, 7.3, 8.9, 90.0, 90.0, 90.0];
+    for wave in [[0.0; 3], [0.0, 0.0, 0.5]] {
+        let mut magnetic = phase(cell, ONE, &ATOMS, 0.01);
+        magnetic.magnetic = Some(Magnetic {
+            nuclear: true,
+            waves: vec![wave],
+            operations: Vec::new(),
+            moments: Moments::Atoms(vec![MagneticAtom {
+                name: "m".into(),
+                site: "Mn1".into(),
+                image: "x,y,z".into(),
+                form_factor: MagneticFormFactor::from(vec![RadialTerm {
+                    weight: 1.0,
+                    order: 0,
+                    gaussians: [[1.0, 11.0], [0.0; 2], [0.0; 2]],
+                    constant: 0.0,
+                }]),
+                multipoles: Vec::new(),
+                moments: vec![FourierMoment {
+                    real: [1.0, 2.0, 3.0],
+                    imaginary: [0.0; 3],
+                }],
+                spherical: false,
+            }]),
+        });
+        let (mut setup, params) = made(magnetic, 1.54);
+        let list = observed_intensities(&setup, &params, &[]).unwrap();
+        let extracted = |with: bool| {
+            let own = list[0].reflections.iter().filter(|r| with || !r.magnetic);
+            let own = own.map(|r| Extracted {
+                phase: r.phase.clone(),
+                hkl: r.hkl,
+                multiplicity: r.multiplicity,
+                position: r.position,
+                width: 0.1,
+                area: match r.magnetic {
+                    true => 500.0,
+                    false => r.multiplicity as f64 * r.squared.unwrap(),
+                },
+                esd: None,
+                held: false,
+                factor: r.multiplicity as f64,
+                covariances: Vec::new(),
+            });
+            [own.collect::<Vec<_>>()]
+        };
+        let (all, nuclear) = (extracted(true), extracted(false));
+        assert!(all[0].len() > nuclear[0].len());
+        setup.phases[0].lebail = true;
+        let params = initial_parameters(&setup).unwrap();
+        for kind in [MapKind::Patterson, MapKind::Observed] {
+            let ask = |list: &[Vec<Extracted>]| {
+                density(&setup, &params, list, ["pattern", "g"], &of(kind)).unwrap()
+            };
+            assert_eq!(ask(&all).values, ask(&nuclear).values, "{wave:?} {kind:?}");
+        }
+    }
 }
 
 #[test]

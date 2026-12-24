@@ -12,8 +12,9 @@ use hrpd_engine::{
     Outcome, Pair, Phase, RFactors, Setup, Soft, State, Status, Synthesis, Texture, TimeOfFlight,
     Valences,
 };
+use hrpd_mcp::contrast::contrast;
 use hrpd_mcp::correlation::{self, Correlations};
-use hrpd_mcp::density::{AskedSection, density};
+use hrpd_mcp::density::{AskedSection, density, map_of};
 use hrpd_mcp::drawing::{Arrows, Look, drawing};
 use hrpd_mcp::reflections::{file_text, reflections, text};
 use hrpd_mcp::simulate::simulated;
@@ -52,6 +53,13 @@ fn arrows(text: &str) -> Result<Arrows, String> {
 fn map_kind(text: &str) -> Result<MapKind, String> {
     let found = MapKind::ALL.into_iter().find(|kind| kind.name() == text);
     found.ok_or_else(|| MapKind::ALL.map(MapKind::name).join(", ") + " are the maps there are")
+}
+
+fn direction(text: &str) -> Result<[f64; 3], String> {
+    let read = text.split(',').map(|part| part.trim().parse());
+    let read = read.collect::<Result<Vec<f64>, _>>().ok();
+    let read = read.and_then(|read| read.try_into().ok());
+    read.ok_or_else(|| "a direction is three numbers such as 1,-1,0".into())
 }
 
 fn indices(text: &str) -> Result<[i32; 3], String> {
@@ -94,6 +102,20 @@ enum Action {
         to: Option<f64>,
         #[arg(long, requires = "from")]
         step: Option<f64>,
+    },
+    /// Write what resonant scattering changes in a pattern near an absorption edge, against another
+    /// X-ray pattern of the same phases.
+    AnomalousDifference {
+        input: PathBuf,
+        /// The one near the edge
+        #[arg(long)]
+        pattern: String,
+        /// The one away from it
+        #[arg(long)]
+        reference: String,
+        /// Write a file instead
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// Write the structure of a phase as CIF, with esds when a saved project ends in a fit.
     Cif {
@@ -271,6 +293,12 @@ enum Action {
         /// patterson_calculated (Fc²)
         #[arg(long, default_value = "difference", value_parser = map_kind)]
         map: MapKind,
+        /// Of the magnetic moment (μB/Å³) in place of the electrons or nuclei
+        #[arg(long)]
+        moment: bool,
+        /// The direction u,v,w along which the moment is shown [default: that of the largest one]
+        #[arg(long, requires = "moment", value_parser = direction, allow_hyphen_values = true)]
+        along: Option<[f64; 3]>,
         /// Leave out reflections of a smaller d (Å)
         #[arg(long)]
         d_min: Option<f64>,
@@ -978,6 +1006,20 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 std::fs::write(place(out, &experiment, &member.name), found.text())?;
             }
         }
+        Action::AnomalousDifference {
+            input,
+            pattern,
+            reference,
+            out,
+        } => {
+            let project = open(input)?.1;
+            note_missing_anomalous(&project);
+            let text = contrast(&project, None, pattern, reference)?.text();
+            match out {
+                Some(path) => std::fs::write(path, text)?,
+                None => print!("{text}"),
+            }
+        }
         Action::Correlations {
             input,
             above,
@@ -994,6 +1036,8 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             pattern,
             phase,
             map,
+            moment,
+            along,
             d_min,
             step,
             peaks,
@@ -1003,6 +1047,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             out,
         } => {
             let synthesis = Synthesis {
+                of: map_of(*moment, *along)?,
                 kind: *map,
                 d_min: *d_min,
                 step: *step,

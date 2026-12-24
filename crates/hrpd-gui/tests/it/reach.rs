@@ -245,6 +245,16 @@ fn every_command_has_a_widget() {
     });
     reached.insert("refine".into());
 
+    let table = folder.join("difference.txt");
+    screen.pick(&table);
+    screen.click("Export");
+    screen.click("Resonance in first against second…");
+    screen.until("difference", |s| s.sees("difference.txt"));
+    let title = "# what resonant scattering changes in first, against second\n";
+    let text = std::fs::read_to_string(&table).unwrap();
+    assert!(text.starts_with(title), "{text}");
+    reached.insert("contrast".into());
+
     screen.drawer("Series");
     let series = folder.join("series.xye");
     std::fs::copy(&data, &series).unwrap();

@@ -205,6 +205,22 @@ impl ModeStructure {
         Some((self.by_site(strength, own), polarized))
     }
 
+    /// As [`Structure::coefficient`], with `density` as in [`Self::evaluate_with`].
+    pub fn coefficient(
+        &self,
+        wave: usize,
+        q: [f64; 3],
+        density: impl Fn((usize, usize), [f64; 3]) -> Option<Aspherical>,
+    ) -> [Complex64; 3] {
+        let of_atom = |atom: usize, q| density(self.origins[atom], q);
+        self.structure.coefficient(wave, q, of_atom)
+    }
+
+    /// Those of [`Self::atoms`].
+    pub fn filled(&self) -> Vec<crate::Filled> {
+        self.structure.filled()
+    }
+
     /// Of the atoms, from those of the sites.
     fn counts(&self, own: &[usize]) -> Vec<usize> {
         let count = |&(site, _): &(usize, usize)| own.get(site).copied().unwrap_or(0);

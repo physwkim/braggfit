@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cells::{self, AddCell, CompareCells, Index};
+use crate::contrast::contrast;
 use crate::correlation::{self, Correlations};
 use crate::density::{self, AskedSection};
 use crate::drawing::{self, Arrows, Look};
@@ -713,6 +714,13 @@ enum MapName {
 struct AskedMap {
     /// difference if left out
     kind: Option<MapName>,
+    /// Of the magnetic moment (μB/Å³) in place of the electrons or nuclei; the phase needs a
+    /// magnetic structure. Moments that repeat after several cells have a map of all of them.
+    #[serde(default)]
+    moment: bool,
+    /// The direction [u, v, w] in the cell along which the moment is shown; that of the largest
+    /// moment if left out.
+    along: Option<[f64; 3]>,
     /// Leaves out reflections of a smaller d (Å).
     d_min: Option<f64>,
     /// The largest distance of grid points (Å); a quarter of the smallest d if left out.
@@ -722,9 +730,10 @@ struct AskedMap {
 }
 
 impl AskedMap {
-    fn synthesis(self) -> Synthesis {
+    fn synthesis(self) -> Result<Synthesis, String> {
         let usual = Synthesis::default();
-        Synthesis {
+        Ok(Synthesis {
+            of: density::map_of(self.moment, self.along)?,
             kind: match self.kind {
                 None => usual.kind,
                 Some(MapName::Difference) => MapKind::Difference,
@@ -737,7 +746,7 @@ impl AskedMap {
             d_min: self.d_min,
             step: self.step,
             peaks: self.peaks.unwrap_or(usual.peaks),
-        }
+        })
     }
 }
 
@@ -1103,6 +1112,9 @@ struct Export {
     path: PathBuf,
     /// Of this snapshot instead of the current one; not for a project, which has its history.
     revision: Option<u64>,
+    /// For anomalous_difference, which needs it and `pattern`: the pattern to compare with, of the
+    /// same phases at a wavelength away from the absorption edge.
+    reference: Option<String>,
     /// For cif, density and drawing, not needed when there is only one, and for reflections, all if left out.
     phase: Option<String>,
     /// For cif, xye, curves, simulated, peaks, reflections and density; not needed when there is only one.
@@ -1215,6 +1227,11 @@ enum Kind {
     /// The calculated pattern with the noise of counting (Poisson), as data for load_data: a
     /// refinement of them shows what such a measurement could tell.
     Simulated,
+    /// Of a joint fit of X-ray patterns near an absorption edge and away from it, what the
+    /// resonance changes in `pattern`: against the same model with the f′ and f″ of `reference`,
+    /// and against the data of `reference` at the same 1/d, freed of background and
+    /// Lorentz-polarization, with esds.
+    AnomalousDifference,
     /// The list of peaks: place, standard uncertainty, spacing d, width, height, area, and 1 where
     /// the cell has to explain the peak.
     Peaks,
@@ -1676,6 +1693,12 @@ impl Server {
         if asked.simulation.is_some() && asked.kind != Kind::Simulated {
             return Err("`simulation` is for the kind simulated".into());
         }
+        if asked.reference.is_some() != (asked.kind == Kind::AnomalousDifference) {
+            return Err(
+                "the kind anomalous_difference needs `reference`, and no other kind takes it"
+                    .into(),
+            );
+        }
         if asked.drawing.is_some() && asked.kind != Kind::Drawing {
             return Err("`drawing` is for the kind drawing".into());
         }
@@ -1695,7 +1718,7 @@ impl Server {
             return answer(&json!({ "path": paths[0], "hdf5": paths[1] }));
         }
         if asked.kind == Kind::Density {
-            let map = asked.map.unwrap_or_default().synthesis();
+            let map = asked.map.unwrap_or_default().synthesis()?;
             let (pattern, phase) = (asked.pattern.as_deref(), asked.phase.as_deref());
             let found = density::density(&project, asked.revision, pattern, phase, map)?;
             let cut = asked
@@ -1773,6 +1796,11 @@ impl Server {
                 };
                 let simulation = asked.simulation.map_or(usual, AskedSimulation::read);
                 simulated(&project, asked.revision, pattern, simulation)?.text()
+            }
+            Kind::AnomalousDifference => {
+                let pattern = pattern.ok_or("say in `pattern` which one is near the edge")?;
+                let reference = asked.reference.as_deref().unwrap_or_default();
+                contrast(&project, asked.revision, pattern, reference)?.text()
             }
             Kind::Peaks => peaks::text(&snapshot, pattern)?,
             Kind::Report => report_text(&project, asked.revision)?,
@@ -2718,7 +2746,7 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let project = server.project()?;
-            let map = asked.map.unwrap_or_default().synthesis();
+            let map = asked.map.unwrap_or_default().synthesis()?;
             let (pattern, phase) = (asked.pattern.as_deref(), asked.phase.as_deref());
             let found = density::density(&project, asked.revision, pattern, phase, map)?;
             let mut told = answer(&found.shown())?;
@@ -2752,7 +2780,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Change the list of peaks of a pattern: add, remove, move or fit peaks, or say which of them the cell has to explain. The answer is the new list. Peaks of a region that is excluded, or of data that are replaced, leave the list by themselves."
+        description = "Change the list of peaks of a pattern: add, remove, move or fit peaks, or say which of them the cell has to explain; for a mixture, rest leaves those that the cell of one phase does not explain, for index to go on with. The answer is the new list. Peaks of a region that is excluded, or of data that are replaced, leave the list by themselves."
     )]
     async fn edit_peaks(
         &self,
@@ -2762,7 +2790,7 @@ impl Server {
             let pattern = pattern_name(&server.project()?.snapshot(), asked.pattern.as_deref())?;
             let command = Command::EditPeaks {
                 pattern: pattern.clone(),
-                edit: asked.change.into(),
+                edit: asked.change.of(&server.project()?)?,
             };
             server.change_peaks(asked.base_revision, &pattern, command)
         })
@@ -2982,7 +3010,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Look for the cell of an unknown phase from the list of peaks of a pattern, in all crystal systems by two independent methods, and return the job number at once. Find the peaks first with find_peaks, and look at them: the first 20 in use count most, a missing one does no harm, a false one may. A zero shift of the pattern is found with the cell. The project stays as it is: job_status has the cells, the best first by the figures of merit M(N) and F(N), with the indices of the peaks. Above M(20) = 10 with at most two peaks left over a cell is mostly right; compare_cells then tells the first few apart by the whole pattern."
+        description = "Look for the cell of an unknown phase from the list of peaks of a pattern, in all crystal systems by two independent methods, and return the job number at once. Find the peaks first with find_peaks, and look at them: the first 20 in use count most, a missing one does no harm, a false one may. A zero shift of the pattern is found with the cell. The project stays as it is: job_status has the cells, the best first by rank, the ln of the odds against so good an agreement by chance, with M(N), F(N) and the indices of the peaks. Below a rank of 10 a cell may be one of chance, whatever its M(N) if many peaks are left over; compare_cells tells the first few apart by the whole pattern. For a mixture allow more lines and more of them left over (lines 40, impurities 30), then edit_peaks with rest and index again for the next phase."
     )]
     async fn index(
         &self,
@@ -3047,7 +3075,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Write a CIF, the data (xye), the calculated curves, simulated data with the noise of counting, the list of peaks, the plot (PNG or SVG), a text report or the whole project to a file in the project folder or the export folder."
+        description = "Write a CIF, the data (xye), the calculated curves, simulated data with the noise of counting, the anomalous difference of two patterns, the list of peaks, the plot (PNG or SVG), a text report or the whole project to a file in the project folder or the export folder."
     )]
     async fn export(
         &self,

@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use hrpd_engine::{Density, MapKind, Member, Phase, Plane, Section, Synthesis};
+use hrpd_engine::{Density, MapKind, MapOf, Member, Phase, Plane, Section, Synthesis};
 use hrpd_project::numbers::number;
 use hrpd_project::{Command, Project, Reply};
 use rmcp::schemars::{self, JsonSchema};
@@ -54,6 +54,14 @@ pub struct Cut {
     pub levels: [Vec<f64>; 2],
     /// Of the same, in the picture (Å).
     pub lines: [Vec<Vec<[f64; 2]>>; 2],
+}
+
+pub fn map_of(moment: bool, along: Option<[f64; 3]>) -> Result<MapOf, String> {
+    match (moment, along) {
+        (true, along) => Ok(MapOf::Moment { along }),
+        (false, None) => Ok(MapOf::Scattering),
+        (false, Some(_)) => Err("only a map of the moment has a direction".into()),
+    }
 }
 
 /// Of `phase` in `pattern`, each of which may be left out when there is only one.
@@ -173,10 +181,25 @@ impl Drawn {
         })
     }
 
+    pub fn name(&self) -> String {
+        let kind = self.density.kind.name();
+        let of = match self.along() {
+            Some(along) => format!("the moment along [{}] of ", along.map(number).join(" ")),
+            None => String::new(),
+        };
+        format!("{kind} map of {of}{} in {}", self.phase, self.pattern)
+    }
+
+    /// The direction of a map of the moment.
+    fn along(&self) -> Option<[f64; 3]> {
+        match self.density.of {
+            MapOf::Moment { along } => along,
+            MapOf::Scattering => None,
+        }
+    }
+
     pub fn title(&self) -> String {
-        let Density { kind, unit, .. } = &self.density;
-        let (phase, pattern) = (&self.phase, &self.pattern);
-        format!("{} map of {phase} in {pattern}, {unit}/Å³", kind.name())
+        format!("{}, {}/Å³", self.name(), self.density.unit)
     }
 
     /// What the sum holds, for a reader of the peaks.
@@ -190,6 +213,13 @@ impl Drawn {
         if own.unmeasured > 0 {
             let _ = write!(text, "; {} not measured are left out", own.unmeasured);
         }
+        if own.cells != [1; 3] {
+            let [a, b, c] = own.cells;
+            let _ = write!(
+                text,
+                "; the map holds {a} × {b} × {c} cells, and x, y, z and h, k, l are of all of it"
+            );
+        }
         text
     }
 
@@ -197,7 +227,7 @@ impl Drawn {
         let mut text = format!("# {}\n# {}\n", self.title(), self.summary());
         text.push_str(match self.density.kind.is_patterson() {
             true => "# x y z height height/rms pair distance length\n",
-            false => "# x y z height height/rms atom distance\n",
+            false => "# x y z height height/rms atom distance other_peaks:distances\n",
         });
         for peak in &self.density.peaks {
             let [x, y, z] = peak.xyz;
@@ -209,6 +239,12 @@ impl Drawn {
             };
             if let Some(length) = peak.length {
                 let _ = write!(text, " {length:.3}");
+            } else {
+                let others = peak.others.iter();
+                let others = others.map(|own| format!("{}:{:.3}", own.peak + 1, own.distance));
+                let others = others.collect::<Vec<_>>().join(",");
+                text.push(' ');
+                text.push_str(if others.is_empty() { "-" } else { &others });
             }
             text.push('\n');
         }
@@ -225,7 +261,7 @@ impl Drawn {
             "prf" => self.entropy_settings(path).map(String::into_bytes),
             _ => {
                 let own = &self.density;
-                let title = self.title().replace("Å³", "A^3");
+                let title = self.title().replace("Å³", "A^3").replace("μB", "muB");
                 hrpd_io::volume(&end, own.cell, own.size, &own.values, &title).ok_or_else(|| {
                     format!(
                         "{}: a map is written as .ccp4, .map or .mrc, or as .grd for VESTA, its \
@@ -281,6 +317,9 @@ impl Drawn {
 
     fn for_entropy(&self) -> Result<&Density, String> {
         match self.density.kind {
+            _ if self.density.of != MapOf::Scattering => {
+                Err("a density of maximum entropy is not made of the moments here".into())
+            }
             MapKind::Observed | MapKind::Difference => Ok(&self.density),
             _ => Err("a density of maximum entropy needs an observed or a difference map".into()),
         }
@@ -330,11 +369,17 @@ impl Drawn {
             }
             if let Some(length) = peak.length {
                 told["length"] = json!(round(length, 3));
+            } else {
+                let others = peak
+                    .others
+                    .iter()
+                    .map(|own| json!({ "peak": own.peak + 1, "distance": round(own.distance, 3) }));
+                told["other_peaks"] = others.collect();
             }
             told
         });
         let own = &self.density;
-        json!({
+        let mut told = json!({
             "map": own.kind,
             "pattern": self.pattern,
             "phase": self.phase,
@@ -347,7 +392,12 @@ impl Drawn {
             "d": own.d.map(|d| round(d, 4)),
             "grid": own.size,
             "peaks": peaks.collect::<Vec<_>>(),
-        })
+        });
+        if let Some(along) = self.along() {
+            told["moment_along"] = json!(along);
+            told["cells"] = json!(own.cells);
+        }
+        told
     }
 }
 

@@ -672,6 +672,14 @@ of the same model gives χ² near 1; where under one count is expected σ is tha
 gives the same data. `--from`, `--to` and `--step` set the points, and `[data]` may then be left out. Over MCP it is
 `export` of `simulated`, in the window Tools ▸ Simulated data; both open an input without `[data]` or start one from CIF
 files alone, to simulate from given steps.
+`hrpd anomalous-difference joint.h5 --pattern edge --reference far --out difference.txt` says what resonant scattering changes
+in a pattern near an absorption edge, from a joint fit with a second X-ray pattern away from it. `without_resonance` is the
+pattern with the f′ and f″ that the model has in the second, and both the data and the model less it are written. The
+`reduced` columns need no model for the second: from the data of both, and from both calculated patterns, the background and
+the Lorentz-polarization factor are taken off, the first is scaled to the same integral over the common 1/d, and the second
+is subtracted, interpolated to the same 1/d; the esd is that of the counts of both, with the scale taken as exact. Peaks of
+unlike widths leave a wave at the place of each. Other wavelengths of a line are left in, so it is meant for
+monochromatic data. Over MCP it is `export` of `anomalous_difference`, in the window Export ▸ Resonance in … against ….
 `hrpd density lab6.h5` lists the peaks and holes of the difference map Fo − Fc of a phase, with the height, the height over
 the rms of the map and the nearest atom; `--map` asks for `observed` (Fo), `calculated` (Fc), `double` (2Fo − Fc) or
 `patterson` (Fo², or `patterson_calculated`, Fc²), whose peaks are the vectors between the atoms, with their length and the
@@ -681,7 +689,15 @@ writes one cell of the map as MRC2014, the format of CCP4, `--out map.grd` as te
 and `--out peaks.txt` the list. The phases and, where reflections
 overlap, the shares come from the model, so a peak is a hint to test by a refinement. The intensities of a Le Bail fit get
 the phases, and the scale, of the atoms that its phase has; without atoms there is only the Patterson map, in units of its
-own, as for a phase from a list of strengths or amplitudes. Magnetic moments have no map.
+own, as for a phase from a list of strengths or amplitudes. A list of single-crystal intensities gives maps too: an
+observation of several reflections is shared out among them as the model has it.
+The last column of the list has the other peaks within 3.5 Å, at most six, as their number in the list and the distance.
+`--moment` maps the magnetic moment in μB/Å³ in place of the nuclei, along `--along u,v,w` or the direction of the largest
+moment. Neutrons see only the part of the moment across the scattering vector; the part along it is taken from the model.
+Moments that repeat after several cells have a map of all of them, up to 12 along an axis, and x, y, z and the planes are
+then of that larger cell; a wave that does not repeat has none. Flipping ratios give this map and not that of the nuclei:
+each ratio is solved for the amplitude, and of its two solutions the one nearer to the model and to the equivalents is taken. Over MCP they are `moment` and `along` of the `map`, in the
+window "of the moment along" under Density.
 `--map observed --out lab6.mem` writes the observed structure factors, with their esds, for a density of maximum entropy
 by Dysnomia, and `--out lab6.prf` the settings for it; `--map difference` those of the difference. All of the cell is
 written, in P1. The data need σ. Both follow the manual of Dysnomia and are read back by it in the tests; neither was opened in it.
@@ -804,7 +820,8 @@ files with a warning. The exit code does not change.
 
 `hrpd peaks` lists the peaks of a pattern with their place, d, width, height and area, each with its uncertainty. A peak is
 listed if it stands out by `--significance` of its standard deviations, 5 unless told otherwise; data without uncertainties
-get them from their scatter. A peak
+get them from their scatter. A top
+broader than the others is listed as two lines where these fit it better than one. A peak
 only about one data point wide is not told from scatter. The list belongs to the project: `--save` keeps it, `--add`,
 `--remove` and `--unused` change it, and over MCP `find_peaks`, `edit_peaks` and `list_peaks` do the same as the window's
 Tools, Peaks of the pattern. A new search replaces the list, and none of this changes the model or its refinement.
@@ -823,19 +840,26 @@ polarization = 0.95      # 0.5 for an unpolarized tube without monochromator
 ```
 
 `hrpd index` looks for the cell from the first 20 of these peaks (`--lines`), in all crystal systems or in those of `--systems`.
-Up to two of them may belong to another phase (`--impurities`), and the places may have a zero shift. Two methods look for
+Up to five of them may belong to another phase (`--impurities`, up to all but five), and the places may have a zero shift. Two methods look for
 themselves, trial of small indices and dichotomy of the cell edges; the second then only confirms a good cell of the first.
-The cells are ranked by de Wolff's M(N), less for constants that were free and for lines left over, and told with M, F of Smith and Snyder
-and the indices of every line. M above 10 with 20 lines is mostly right; a `NOTE` says when it is not, or when the next
-cell is about as good. Each cell is tried against the smaller ones that explain the same lines. Without a clear answer in the
+The largest volume (`--volume`) comes from the stretch where the lines are densest, with at least 40 % of the places seen there in
+the triclinic and monoclinic systems, 33 % in the orthorhombic and 20 % in the others; give it where more are missing.
+A peak that is wider than its neighbours counts as several merged ones, and its place as less sure.
+The cells are ranked by the ln of the odds against so good an agreement by chance, for as many cells and choices of left-over lines
+as were possible, and told with de Wolff's M(N), F of Smith and Snyder and the indices of every line. With many lines left over cells of
+chance have an M of 50 as well, but a rank below 0 mostly; a `NOTE` says when the rank is below 10, or when the next
+cell is about as good. A cell is called centred only if enough of its lines are seen to tell. Each cell is tried against the smaller ones that explain the same lines. Without a clear answer in the
 high symmetries the low ones take long: the search ends after 5 minutes (`--minutes`) with what it has, and says so.
+
+For a mixture give more lines and leave more of them over, say `--lines 40 --impurities 30`, and the number of phases with `--phases`:
+the peaks that the first cell explains are taken out of use, and the next cell is looked for in the others.
 
 Then the first three cells (`--compare`, 0 for none) are fitted to the whole pattern without a structure, each with all space
 groups of its lattice. Groups that forbid the same reflections stand in one row, since only the structure tells them apart.
 `behind` is the ln of the odds of the best row against this one; below 5 the pattern does not decide, and a `NOTE` says so.
 A wrong cell falls behind because it leaves peaks unexplained or needs reflections where there is nothing.
 `--lebail fit.json` writes a project with a phase of that cell without atoms and its Le Bail fit; `--cell` and `--group`
-choose others than the best, `--name` names the phase.
+choose others than the best for the first phase, `--name` names the phase.
 Over MCP these are `index`, `compare_cells` and `add_cell`, followed by `le_bail`; `job_status` with `cell` gives the indices of
 another cell. In the window: Tools, Cell from the peaks.
 
