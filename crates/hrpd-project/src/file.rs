@@ -538,7 +538,7 @@ fn build(mut saved: Saved) -> Result<Vec<Arc<Snapshot>>, String> {
             no_data: false,
             notes: Arc::default(),
         };
-        crate::mirror::write(&mut snapshot);
+        crate::mirror::settle(&mut snapshot);
         history.push(Arc::new(snapshot));
     }
     if history.is_empty() {
