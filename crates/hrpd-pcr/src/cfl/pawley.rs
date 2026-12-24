@@ -2343,8 +2343,21 @@ impl Maker<'_> {
                         found = Some((line, false, more(2 * count)?));
                     }
                     "POLYNOMIAL" => {
-                        let reason = "the program finds no pattern with it; take Chebychev";
-                        return Err(line.refuse(reason));
+                        if self.is_background_fixed {
+                            let reason = "with fixed coefficients: the guide does not say what \
+                                          they multiply, and the program finds no pattern";
+                            return Err(line.refuse(reason));
+                        }
+                        if count + 1 > 24 {
+                            return Err(line.refuse("more than 24 coefficients are not converted"));
+                        }
+                        let mut own = more(count + 1)?;
+                        own.iter_mut().for_each(|(_, value)| *value = 0.0);
+                        found = Some((line, true, own));
+                        let reason = "refined as Chebyshev terms of the same degree, which make \
+                                      the same curves, from 0 on; the program itself finds no \
+                                      pattern with it";
+                        self.note(line, reason);
                     }
                     "PEAKS" => while lines.next_if(|line| line.keyword.is_empty()).is_some() {},
                     _ => return Err(line.refuse("not known in BACKGD")),

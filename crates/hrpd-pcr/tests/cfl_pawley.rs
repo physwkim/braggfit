@@ -475,3 +475,14 @@ fn peaks_of_the_background_come_over_with_their_commands() {
     project.is(&name("eta_left1"), 0.5);
     assert!(project.is_free(&name("eta_right1")) && !project.is_free(&name("area1")));
 }
+
+#[test]
+fn a_polynomial_background_becomes_terms_of_the_same_degree_when_refined() {
+    let points = "Linear_Interpolation 2\n    10.0 100.0\n    60.0 90.0\n";
+    let file = with(FILE, points, "Polynomial 2\n    100 10 5\n");
+    let project = Project::of(&file);
+    assert_eq!(project.0["model"]["background_terms"].as_integer(), Some(3));
+    assert!(project.is_free("pattern/background/2"));
+    let fixed = with(&file, "Ncycles 12", "Ncycles 12\n  Bck_Fixed T");
+    assert!(rewritten(&fixed).unwrap_err().contains("fixed"));
+}
