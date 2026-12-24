@@ -407,11 +407,7 @@ fn thompson_cox_hastings_is_the_shape_of_the_engine() {
         span: [0.0, 180.0],
         owner: "pattern".into(),
     };
-    let engine = PseudoVoigt {
-        floor: FLOOR,
-        axial: None,
-        asymmetry: None,
-    };
+    let engine = PseudoVoigt::plain(FLOOR);
     let x = grid(50.0, 0.05, 400);
     let peaks = [[48.0, 100.0], [51.0, 30.0]];
     let [ours, theirs] = [&shape as &dyn Shape, &engine]
@@ -444,16 +440,16 @@ fn the_asymmetry_multiplies_the_axial_profile() {
         p: [-0.04, 0.01, 0.02, -0.005],
         below: 60.0,
     };
-    let analytic = Analytic {
-        shape: PeakShape::Symmetric(Symmetric::ThompsonCoxHastings, Some(skewed)),
+    let form = |asymmetry| Analytic {
+        shape: PeakShape::Symmetric(Symmetric::ThompsonCoxHastings, asymmetry),
         floor: FLOOR,
         span: [0.0, 180.0],
         owner: "pattern".into(),
     };
+    let analytic = form(Some(skewed));
     let engine = |axial, asymmetry| PseudoVoigt {
-        floor: FLOOR,
+        form: form(asymmetry),
         axial,
-        asymmetry,
     };
     let of = |shape: &dyn Shape, position: f64, values: &[f64]| {
         let x = grid(position, 0.02, 200);
@@ -495,6 +491,51 @@ fn the_asymmetry_multiplies_the_axial_profile() {
             })
             .collect();
         near(&found, &expected);
+    }
+}
+
+/// A pseudo-Voigt function of the H and η that Thompson, Cox and Hastings give at one place.
+#[test]
+fn the_divergence_spreads_any_pseudo_voigt_function() {
+    let (position, heights) = (25.0, [0.02, 0.03]);
+    let x = grid(position, 0.02, 200);
+    let of = |symmetric, broadening: Widths, own: &[f64]| {
+        let form = Analytic {
+            shape: PeakShape::Symmetric(symmetric, None),
+            floor: 0.0,
+            span: [0.0, 180.0],
+            owner: "pattern".into(),
+        };
+        let shape = PseudoVoigt {
+            form,
+            axial: Some(heights),
+        };
+        let peaks = Peaks {
+            intensity: &[1.0],
+            position: &[position],
+            angle: &[position],
+            widths: &[broadening],
+            tails: &[],
+            broadening: &[],
+        };
+        let values = [&heights[..], own].concat();
+        shape.profile(&x, &peaks, &values).unwrap().accumulation.y
+    };
+    let [[fwhm, ..], [eta, ..]] = thompson_cox_hastings(0.002, 0.03).unwrap();
+    let both = |variance, lorentzian| Widths {
+        variance: Effect::constant(variance, 0),
+        lorentzian: Effect::constant(lorentzian, 0),
+    };
+    let expected = of(Symmetric::ThompsonCoxHastings, both(0.002, 0.03), &[]);
+    let own = [eta - 0.004 * position, 0.004];
+    let found = of(
+        Symmetric::PseudoVoigt { eta: own },
+        both(fwhm * fwhm / EIGHT_LN_2, 0.0),
+        &own,
+    );
+    let largest = expected.iter().copied().fold(0.0, f64::max);
+    for (a, b) in found.iter().zip(&expected) {
+        assert!((a - b).abs() < 1.0e-12 * largest, "{a} is not {b}");
     }
 }
 

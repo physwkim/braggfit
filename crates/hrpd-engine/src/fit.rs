@@ -32,6 +32,8 @@ const LEAST_NEW: f64 = 0.01;
 /// Relative error of a calculated intensity: a position near 100° is rounded by 10⁻¹⁴°, which is
 /// 10⁻¹² of a peak's width. Twice Σ (r/σ)(δy/σ) is then at most twice this times √(χ² Σ (y/σ)²).
 const ROUNDING: f64 = 1.0e-12;
+/// Share of χ² below which the decrease that a step promises is slow.
+const SLOW: f64 = 0.01;
 /// Of an unknown, or of 1 if that is more: how far beside a point without slope the slope is read.
 const BESIDE: f64 = 1.0e-4;
 
@@ -102,13 +104,31 @@ pub(crate) struct Fit<T> {
     pub held: Vec<(usize, Hold)>,
     /// Unknowns left where nothing calculated has a slope in them, though it has one beside.
     pub still: Vec<usize>,
+    /// One of them and a value that fits better, where no iteration was left to go on from it.
+    pub better: Option<(usize, f64)>,
 }
 
 /// What lies beside a point where unknowns have no slope.
 struct Beside<T> {
-    lower: Option<(Vec<f64>, Point<T>)>,
+    lower: Option<Lower<T>>,
     /// Unknowns with a slope there, as where a symmetry of the model takes it away at the point.
     sloped: Vec<usize>,
+}
+
+/// The lowest point found with another value of one unknown.
+struct Lower<T> {
+    unknown: usize,
+    value: f64,
+    point: Point<T>,
+}
+
+impl<T> Default for Beside<T> {
+    fn default() -> Self {
+        Self {
+            lower: None,
+            sloped: Vec::new(),
+        }
+    }
 }
 
 /// ½ sᵀAs - gᵀs over normalized unknowns: A has a unit diagonal, before `ridge`.
@@ -306,10 +326,7 @@ impl Problem<'_> {
     ) -> Beside<T> {
         const SHORTER: i32 = 30;
         let mut lowest = chi2;
-        let mut found = Beside {
-            lower: None,
-            sloped: Vec::new(),
-        };
+        let mut found = Beside::default();
         for &i in flat {
             let [low, high] = unknowns[i].limits;
             let mut at = |value: f64| {
@@ -317,7 +334,7 @@ impl Problem<'_> {
                 trial[i] = value;
                 let within = low <= value && value <= high && value != values[i];
                 let point = within.then(|| evaluate(&trial).ok()).flatten()?;
-                Some((trial, point))
+                Some((value, point))
             };
             for sign in [1.0, -1.0] {
                 let near = sign * BESIDE * values[i].abs().max(1.0);
@@ -345,15 +362,19 @@ impl Problem<'_> {
                 let step = sign * (2.0 * h * along / curvature).sqrt();
                 let mut steps = (0..SHORTER).map(|k| step * 0.5f64.powi(k));
                 let lower = steps.find_map(|step| {
-                    let (trial, point) = at(values[i] + step)?;
+                    let (value, point) = at(values[i] + step)?;
                     let there = self.chi2(&point.y);
-                    (there < chi2 - least).then_some((there, trial, point))
+                    (there < chi2 - least).then_some((there, value, point))
                 });
-                if let Some((there, trial, point)) = lower
+                if let Some((there, value, point)) = lower
                     && there < lowest
                 {
                     lowest = there;
-                    found.lower = Some((trial, point));
+                    found.lower = Some(Lower {
+                        unknown: i,
+                        value,
+                        point,
+                    });
                 }
             }
         }
@@ -456,6 +477,8 @@ impl Problem<'_> {
         // Short steps from the present point.
         let mut refused: VecDeque<(f64, Bend)> = VecDeque::new();
         let mut shorter = false;
+        // χ² where the stationary unknowns were last tried beside their values.
+        let mut tried = f64::INFINITY;
         let mut normal = self.normal(&point);
         let report = |iterations, chi2: f64| {
             self.control.report(Step {
@@ -483,7 +506,12 @@ impl Problem<'_> {
             } else {
                 1.0
             };
-            let finish = |end: End, newton: Option<&Minimum>, covariance, values, point, still| {
+            let finish = |end: End,
+                          newton: Option<&Minimum>,
+                          covariance,
+                          values,
+                          point,
+                          beside: Beside<T>| {
                 // A fit that stops on the way has not come to all that holds at its minimum.
                 let there =
                     |far: f64| end == End::Converged || far.abs() <= 10.0 * DISTANCE * unit.sqrt();
@@ -530,7 +558,8 @@ impl Problem<'_> {
                         },
                     ),
                     held,
-                    still,
+                    still: beside.sloped,
+                    better: beside.lower.map(|lower| (lower.unknown, lower.value)),
                 }
             };
             let flat: Vec<usize> = (flat.into_iter())
@@ -588,14 +617,13 @@ impl Problem<'_> {
                     break 'next Err(End::Converged);
                 }
                 if self.control.is_cancelled() {
-                    let still = Vec::new();
                     return Ok(finish(
                         End::Cancelled,
                         newton,
                         Vec::new(),
                         values,
                         point,
-                        still,
+                        Beside::default(),
                     ));
                 }
                 if iterations == self.max_iterations {
@@ -615,32 +643,43 @@ impl Problem<'_> {
                 }
                 Err(End::Stalled((distance / unit).sqrt()))
             };
+            // The others may take every iteration there is, so do not wait for their minimum.
+            let slow = |predicted: f64| {
+                predicted < SLOW * normal.chi2 && normal.chi2 < (1.0 - SLOW) * tried
+            };
+            let stationary = match &next {
+                _ if flat.is_empty() => None,
+                Ok((_, _, predicted)) if !slow(*predicted) => None,
+                _ => {
+                    tried = normal.chi2;
+                    let least = (DISTANCE * DISTANCE * unit).max(rounding);
+                    let known = [normal.chi2, total, least];
+                    Some(self.beside(&flat, unknowns, &values, &point, known, &mut evaluate))
+                }
+            };
+            let mut beside = stationary.unwrap_or_default();
+            if iterations < self.max_iterations
+                && let Some(lower) = beside.lower.take()
+            {
+                values[lower.unknown] = lower.value;
+                point = lower.point;
+                (bends, refused) = Default::default();
+                damping = Damping::first();
+                shorter = false;
+                iterations += 1;
+                normal = self.normal(&point);
+                report(iterations, normal.chi2);
+                continue;
+            }
             let (minimum, step, predicted) = match next {
                 Ok(next) => next,
                 Err(end) => {
-                    let least = (DISTANCE * DISTANCE * unit).max(rounding);
-                    let known = [normal.chi2, total, least];
-                    let beside =
-                        self.beside(&flat, unknowns, &values, &point, known, &mut evaluate);
-                    if let Some(lower) = beside.lower
-                        && iterations < self.max_iterations
-                    {
-                        (values, point) = lower;
-                        (bends, refused) = Default::default();
-                        damping = Damping::first();
-                        shorter = false;
-                        iterations += 1;
-                        normal = self.normal(&point);
-                        report(iterations, normal.chi2);
-                        continue;
-                    }
                     let covariance = match (&end, newton) {
                         (End::Converged, Some(minimum)) => quadratic.covariance(minimum, &scale),
                         _ => Vec::new(),
                     };
-                    let still = beside.sloped;
                     let mut undetermined: Vec<Vec<usize>> = (flat.iter())
-                        .filter(|i| !still.contains(i))
+                        .filter(|i| !beside.sloped.contains(i))
                         .map(|&i| vec![i])
                         .collect();
                     undetermined.extend(together);
@@ -648,7 +687,7 @@ impl Problem<'_> {
                         true => end,
                         false => End::Undetermined(undetermined),
                     };
-                    return Ok(finish(end, newton, covariance, values, point, still));
+                    return Ok(finish(end, newton, covariance, values, point, beside));
                 }
             };
             let mut trial = values.clone();

@@ -133,3 +133,25 @@ fn one_step_moves_the_others_and_names_the_one_without_a_slope() {
     let told = |w: &String| w.starts_with("main/march stays at 1");
     assert!(outcome.warnings.iter().any(told), "{:?}", outcome.warnings);
 }
+
+/// The others need more than ten steps to come to rest from a width ten times too large.
+#[test]
+fn a_texture_leaves_its_start_before_the_others_have_come_to_rest() {
+    let (mut setup, mut start) = made(1.6);
+    set(&mut start, "pattern/W", 0.06);
+    setup.max_iterations = 10;
+    let outcome = rietveld(&setup, &start, &Control::default()).unwrap();
+    let r = outcome.params["main/march"].value;
+    assert!((r - 1.6).abs() < 0.03, "{r}");
+}
+
+#[test]
+fn a_fit_out_of_steps_names_the_better_value() {
+    let (mut setup, mut start) = made(1.6);
+    set(&mut start, "pattern/W", 0.06);
+    setup.max_iterations = 5;
+    let outcome = rietveld(&setup, &start, &Control::default()).unwrap();
+    assert_eq!(outcome.params["main/march"].value, 1.0);
+    let told = |w: &String| w.starts_with("main/march fits better at 1.");
+    assert!(outcome.warnings.iter().any(told), "{:?}", outcome.warnings);
+}

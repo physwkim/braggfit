@@ -125,8 +125,9 @@ pattern that matches it; two matching patterns of equal length are an error. A f
 within its bounds; one that ends on a bound is marked with that bound or condition and has no esd. Coordinates and cell
 constants that the space group fixes are not parameters.
 
-One that starts where the pattern has no slope in it, as March's r at 1 along [111] of a cubic phase, waits until the
-others have converged and then moves to the better side. If neither is better it stays, without an esd, with a warning.
+One that starts where the pattern has no slope in it, as March's r at 1 along [111] of a cubic phase, waits until
+the others gain less than 1 % of χ² a step and then moves to the better side. If neither is better it stays, without an
+esd, with a warning. If the iterations end first, a warning gives the value that fits better.
 
 A refined `uiso` stops at zero unless its own `min` is below zero, as in `"g/O2/uiso" = { min = -0.02 }`; what is tied
 to it may then go below zero too. A value fixed below zero is calculated as it stands. U_ij have no limit. A displacement
@@ -222,8 +223,8 @@ height, which is left out here.
 
 All but the split, the triple and the numerical one take `asymmetry = [-0.05, 0, 0, 0]`, the parameters `asymmetry_1` to
 `asymmetry_4` (Bérar and Baldinozzi 1993; the first is negative for a tail towards low angles), which act below
-`asymmetry_below` (degrees 2θ, 180 without it). `axial` goes with `shape = { name = "thompson_cox_hastings", … }`,
-with or without `asymmetry`, or with no `shape`, and acts on the phases that have none of their own; it is an error with
+`asymmetry_below` (degrees 2θ, 180 without it). `axial` goes with `thompson_cox_hastings` and `pseudo_voigt` (FullProf's
+peak shapes 7 and 12), with or without `asymmetry`, or with no `shape`, and acts on the phases that have none of their own; it is an error with
 another shape or if there is no such phase. With both, the asymmetry multiplies the axial profile, whose area then is not
 exactly 1: `axial` and `asymmetry_1` describe nearly the same tail, so refine both only with sharp low-angle peaks.
 
@@ -247,7 +248,8 @@ directions, so that it does not change the scale.
 `reflection_factors = { name = "known.hkl" }` in `[data]` multiplies the intensities of single reflections of a phase, for a texture that was measured on its
 own or any other known correction. Each line has h, k, l and the factor, and counts for all equivalents; the indices of a
 satellite are not whole. `{ name = [[0, 0, 1, 0.8]] }` gives them in place. Reflections that are not in the
-list keep their intensity, and a warning names them.
+list keep their intensity, and a warning names them. `{ name = { list = "known.hkl", only_listed = true } }` leaves them out
+of the pattern instead, and an extraction gives them nothing.
 
 `turbostratic = { stacking = "c", layers = 15 }` is for layers that lie on each other at random, as in smectites (Ufer et
 al. 2004). The cell of the phase is then 15 layer spacings long along c and holds the atoms of one layer, whose rods are
@@ -349,7 +351,8 @@ vector is one of the centred lattice of the phase, unless `operations` give a ce
 Pawley fit do: `extraction = { region = [20, 60], only = "satellites", held = "known.hkl", overlap = { within = 0.3, spread
 = 1.4 } }`. Reflections outside `region` or not of the kind `only` (`"main"` or `"satellites"`, which magnetic ones are) keep
 the area `held` for them, a list of `[h, k, l, area]` or a file with these on each line, and have none without one. What is in
-`held` stays as it is everywhere. `overlap` restrains neighbours nearer than 0.3 FWHM to |F|² that differ by about 1.4 times
+`held` stays as it is everywhere. `listed = "take.hkl"`, a file with h, k and l on each line, or `listed = [[1, 0, 0]]`
+takes only these reflections and their equivalents from the data, and a warning names those that the data do not have. `overlap` restrains neighbours nearer than 0.3 FWHM to |F|² that differ by about 1.4 times
 their mean, the spread that chance gives without a centre of symmetry; the data still overrule it.
 
 A phase of a neutron pattern can have a magnetic structure, whose intensity adds to the nuclear one with the same scale,
@@ -587,16 +590,31 @@ sigma = 0.001
 
 With more than one phase, `phase = "A"` says whose atoms they are. The R factors leave restraints out; the report prints
 each with its own χ². They need weights with a scale, so not `weighting = "unit"`, and a Le Bail fit ignores them.
+`hrpd cif lab6.h5 --out lab6.cif` writes the structure of a phase as CIF, with esds after a fit; over MCP it is `export` of `cif`, in
+the window Export. A phase that differs between the patterns needs `--pattern`. The file has the number of the space group, the volume
+of the cell, the radiation, the wavelength and the R factors, with a block of its own for each of several patterns; Z and
+the formula only where the CIF of the phase gives Z. No temperature is known here: add `_diffrn_ambient_temperature` yourself.
 `hrpd geometry lab6.h5 --reach 2.5` lists distances and angles, with esds after a fit.
 `hrpd restraints lab6.h5 --reach 2.1 --distances 0.02 --angles 2` writes the same as `[[restraint]]` entries, each to its present
 value with these σ (0 leaves a kind out): one for all that symmetry makes the same, none for those that no position changes. Put the values you know
 from elsewhere in their place. Over MCP `geometry` gives them with `sigma_distances` and `sigma_angles`; in the window "Restrain
 to the present values" adds them to the model.
+`hrpd polyhedra lab6.h5 --centre Al --corners O --reach 2.2` gives the coordination polyhedron of each such atom: the volume of the
+convex hull and the mean distance with their esds, the distortion ⟨((d − d̄)/d̄)²⟩, how far the atom is from the middle of its corners, and for
+tetrahedra and octahedra the quadratic elongation and the variance of the angles; then the spread of the distances of each pair of
+elements. Over MCP it is `polyhedra`, in the window below the distances.
 `hrpd valences lab6.h5 --charges Pb=2,S=6,O=-2 --table bvparm.cif` gives the bond valence sum of every atom, s = exp((r0 − d)/b) over
 the bonds to `--reach` (4.5 Å), with the esd of the distances, and the global instability index. `--charges` is for atoms
 whose charge the CIF does not give; `--pair "Pb2+ O2- 2.112 0.37"` gives r0 and b by hand and goes before the table. No table
 comes with the program: the one of the IUCr (`bvparm*.cif`) may be passed on for non-profit purposes only, so name your own copy of
 it. Over MCP it is `bond_valences`, in the window "Distances, angles and bond valences" of the model.
+`hrpd valence-map lab6.h5 --ion Li+ --charges Li=1,O=-2 --pair "Li+ O2- 1.17 0.52"` takes the atoms of that ion out and gives |sum − charge| for one
+ion at every place of the cell: the share of the cell near the minimum, and how far above the minimum a way without end first
+opens along a, b and c and in one, two and three directions (percolation). With `--well "O2- 2.07"`, the distance of the lowest energy,
+it is an energy in eV instead, with a list of its minima: Morse potentials of the bonds and a repulsion of like charges, for which it needs `--radii` and
+`--screening` (Adams and Rao, 2011). `--out map.ccp4` writes the map, `--out map.txt` the list. The crystal is rigid in it, so
+the heights serve to compare structures and are no measured activation energies. No parameters come with the program. Over MCP it is
+`valence_map`, in the window below the sums.
 `hrpd correlations lab6.h5 --above 0.5` lists the pairs of refined parameters that go together, `--matrix` the whole matrix;
 over MCP it is `correlations`, in the window "Correlations" of the Result and Export.
 `hrpd reflections lab6.h5 --out lab6.cif` lists the reflections of every phase in the range of the data with d, position, width, |F|² observed and
@@ -612,14 +630,21 @@ calculated pattern with Poisson noise, 10000 counts expected at its highest poin
 intensities are the counts. The data keep the scale of the model, and σ is that of the expected counts, so that a refinement
 of the same model gives χ² near 1; where under one count is expected σ is that of one count, and χ² is lower. The same seed
 gives the same data. `--from`, `--to` and `--step` set the points, and `[data]` may then be left out. Over MCP it is
-`export` of `simulated`, in the window Tools ▸ Simulated data.
-`hrpd density lab6.h5` lists the peaks and holes of the difference map Fo − Fc of a phase, with the height, the height over the
-rms of the map and the nearest atom; `--map` asks for `observed` (Fo), `calculated` (Fc) or `double` (2Fo − Fc), `--d-min` and
-`--step` (Å) set the reflections and the grid, `--phase` and `--pattern` choose among several. The unit is e/Å³ with X-rays and
-fm/Å³ with neutrons. `--out map.ccp4` (or `.map`, `.mrc`) writes one cell of the map as MRC2014, the format of CCP4, and
-`--out peaks.txt` the list. The phases and, where reflections overlap, the shares come from the model, so a peak is a hint to
-test by a refinement. Le Bail phases have no phases to sum with, phases from an intensity list have none either, and there is
-no map of magnetic moments. Over MCP it is `density` and `export`, in the window "Density" of the Result and Export ▸ Density.
+`export` of `simulated`, in the window Tools ▸ Simulated data; both open an input without `[data]` or start one from CIF
+files alone, to simulate from given steps.
+`hrpd density lab6.h5` lists the peaks and holes of the difference map Fo − Fc of a phase, with the height, the height over
+the rms of the map and the nearest atom; `--map` asks for `observed` (Fo), `calculated` (Fc), `double` (2Fo − Fc) or
+`patterson` (Fo², or `patterson_calculated`, Fc²), whose peaks are the vectors between the atoms, with their length and the
+pair nearest to them; F(000)² is left out. `--d-min` and `--step` (Å) set the reflections and the grid, `--phase` and
+`--pattern` choose among several. The unit is e/Å³ with X-rays and fm/Å³ with neutrons. `--out map.ccp4` (or `.map`, `.mrc`)
+writes one cell of the map as MRC2014, the format of CCP4, and `--out peaks.txt` the list. The phases and, where reflections
+overlap, the shares come from the model, so a peak is a hint to test by a refinement. The intensities of a Le Bail fit get
+the phases, and the scale, of the atoms that its phase has; without atoms there is only the Patterson map, in units of its
+own, as for a phase from a list of strengths or amplitudes. Magnetic moments have no map.
+`--plane 1,-1,0 --height 0.5` cuts the map along a lattice plane, there where hx + ky + lz = 0.5 (0 without `--height`), and
+`--out plane.png` or `.svg` draws one cell of it with contour lines, `--contour` rms apart, and the atoms within 0.5 Å;
+`--out plane.txt` writes the values at its points. Over MCP it is `density` and `export` with `section`, in the window
+"Density" of the Result and Export ▸ Density.
 
 Mixtures print weight fractions. Their esds take the whole covariance of the fit, so those of two phases are equal.
 `particle_um = 28.0` under every `[[phase]]` corrects them for microabsorption

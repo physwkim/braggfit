@@ -14,6 +14,7 @@ use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 
 use crate::curves::{MarkRow, Scattering};
+use crate::density::Cut;
 use crate::view::{
     FILE_ALONE, ONE_OF, curves, excluded, job_status, mark_rows, of_file, of_job, one, overlay,
     shown,
@@ -108,6 +109,22 @@ struct Canvas<'a> {
 }
 
 impl Canvas<'_> {
+    fn new(size: (u32, u32)) -> Result<Self, String> {
+        let font = FontRef::try_from_slice(epaint_default_fonts::HACK_REGULAR);
+        Ok(Self {
+            size,
+            font: font.map_err(|error| error.to_string())?,
+            shapes: Vec::new(),
+        })
+    }
+
+    fn file(&self, format: Format) -> Result<Vec<u8>, String> {
+        match format {
+            Format::Png => self.png(),
+            Format::Svg => Ok(self.svg().into_bytes()),
+        }
+    }
+
     fn line(&mut self, points: impl IntoIterator<Item = (f32, f32)>, color: [u8; 3], width: f32) {
         let points = points.into_iter().collect();
         self.shapes.push(Shape::Line {
@@ -391,7 +408,7 @@ fn escaped(text: &str) -> String {
 }
 
 /// Round numbers from `low` to `high`, at most `count` or so.
-fn ticks(low: f64, high: f64, count: f64) -> (Vec<f64>, usize) {
+pub fn ticks(low: f64, high: f64, count: f64) -> (Vec<f64>, usize) {
     let rough = (high - low) / count.max(1.0);
     let power = 10f64.powf(rough.log10().floor());
     let step = [1.0, 2.0, 5.0, 10.0]
@@ -405,7 +422,7 @@ fn ticks(low: f64, high: f64, count: f64) -> (Vec<f64>, usize) {
     ((first..=last).map(|i| i as f64 * step).collect(), decimals)
 }
 
-fn number(value: f64, decimals: usize) -> String {
+pub fn number(value: f64, decimals: usize) -> String {
     if value.abs() >= 1e6 {
         return format!("{value:.2e}");
     }
@@ -626,11 +643,98 @@ fn runs(two_theta: &[f64]) -> Vec<usize> {
 
 /// The file of a figure.
 fn draw(figure: &Figure, format: Format) -> Result<Vec<u8>, String> {
-    let canvas = canvas(figure)?;
-    match format {
-        Format::Png => canvas.png(),
-        Format::Svg => Ok(canvas.svg().into_bytes()),
+    canvas(figure)?.file(format)
+}
+
+/// The longer side of the picture of a plane.
+const SIDE: f64 = 760.0;
+
+/// The plane to scale, with its contour lines, one cell of its lattice and the atoms near it.
+pub(crate) fn contours(cut: &Cut, format: Format) -> Result<Vec<u8>, String> {
+    let own = &cut.section;
+    let sides = own.sides();
+    let scale = SIDE / sides[0].max(sides[1]);
+    let [wide, high] = sides.map(|side| (side * scale) as f32);
+    // Room for the words above a narrow plane.
+    let width = (LEFT + wide + RIGHT).max(780.0);
+    let height = TOP + high + BOTTOM;
+    let mut canvas = Canvas::new((width.ceil() as u32, height.ceil() as u32))?;
+    let bottom = TOP + high;
+    let across = Scale {
+        values: [own.corner[0], own.corner[0] + sides[0]],
+        pixels: [LEFT, LEFT + wide],
+    };
+    let upward = Scale {
+        values: [own.corner[1], own.corner[1] + sides[1]],
+        pixels: [bottom, TOP],
+    };
+    let place = |[x, y]: [f64; 2]| (across.at(x), upward.at(y));
+
+    let count = |pixels: f32| f64::from(pixels / 90.0).max(2.0);
+    let (values, decimals) = ticks(across.values[0], across.values[1], count(wide));
+    for value in values {
+        let at = across.at(value);
+        canvas.line([(at, bottom), (at, bottom + 5.0)], AXIS, 1.0);
+        let label = number(value, decimals);
+        let half = 0.5 * canvas.width(&label);
+        canvas.text(&label, at - half, bottom + 20.0, SECOND_INK);
     }
+    let (values, decimals) = ticks(upward.values[0], upward.values[1], count(high));
+    for value in values {
+        let at = upward.at(value);
+        canvas.line([(LEFT - 5.0, at), (LEFT, at)], AXIS, 1.0);
+        canvas.text_right(&number(value, decimals), LEFT - 9.0, at + 5.0, SECOND_INK);
+    }
+    let right = LEFT + wide;
+    let frame = [
+        (LEFT, TOP),
+        (right, TOP),
+        (right, bottom),
+        (LEFT, bottom),
+        (LEFT, TOP),
+    ];
+    canvas.line(frame, AXIS, 1.0);
+
+    let area = Rect::from_ltrb(LEFT, TOP, right, bottom);
+    canvas.shapes.push(Shape::Clip(area));
+    canvas.line(own.outline().map(place), AXIS, 2.0);
+    for (lines, color) in cut.lines.iter().zip([OBSERVED, CALCULATED]) {
+        for line in lines {
+            canvas.line(line.iter().copied().map(place), color, 1.2);
+        }
+    }
+    canvas.shapes.push(Shape::Clip(None));
+    canvas.dots(own.atoms.iter().map(|atom| place(atom.at)), INK, 3.0);
+    for atom in &own.atoms {
+        let (x, y) = place(atom.at);
+        let label = atom.words();
+        // At the right side there is no room behind the atom.
+        let room = x + 6.0 + canvas.width(&label) < width;
+        let x = match room {
+            true => x + 6.0,
+            false => x - 6.0 - canvas.width(&label),
+        };
+        canvas.text(&label, x, y - 5.0, INK);
+    }
+
+    let title = format!("{}, snapshot {}", cut.title, cut.revision);
+    let mut pen = width - RIGHT;
+    for (name, color) in [("below", CALCULATED), ("above", OBSERVED)] {
+        pen -= canvas.width(name);
+        canvas.text(name, pen, 24.0, SECOND_INK);
+        canvas.line([(pen - 28.0, 19.0), (pen - 8.0, 19.0)], color, 2.0);
+        pen -= 48.0;
+    }
+    let title = canvas.fitted(&title, pen - 16.0);
+    canvas.text(&title, 16.0, 24.0, INK);
+    let words = format!("{}; {}", cut.plane(), cut.summary());
+    let words = canvas.fitted(&words, width - 32.0);
+    canvas.text(&words, 16.0, 48.0, SECOND_INK);
+    let [u, v, w] = own.axes[0];
+    let label = format!("Å along [{u} {v} {w}]");
+    let middle = 0.5 * (LEFT + right - canvas.width(&label));
+    canvas.text(&label, middle, height - 12.0, SECOND_INK);
+    canvas.file(format)
 }
 
 fn canvas(figure: &Figure) -> Result<Canvas<'static>, String> {
@@ -643,13 +747,7 @@ fn canvas(figure: &Figure) -> Result<Canvas<'static>, String> {
     };
     let marks = MARK_ROW * figure.marks.len() as f32;
     let (width, height) = (figure.width as f32, figure.height as f32 + marks);
-    let font = FontRef::try_from_slice(epaint_default_fonts::HACK_REGULAR)
-        .map_err(|error| error.to_string())?;
-    let mut canvas = Canvas {
-        size: (figure.width, height as u32),
-        font,
-        shapes: Vec::new(),
-    };
+    let mut canvas = Canvas::new((figure.width, height as u32))?;
 
     let x = Scale {
         values: figure.range,

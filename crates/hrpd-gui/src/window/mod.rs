@@ -4,6 +4,7 @@
 mod atoms;
 mod beside;
 mod create;
+pub mod density;
 pub mod desk;
 pub mod find;
 pub mod history;
@@ -312,6 +313,7 @@ pub struct App {
     model: model::Model,
     history: history::History,
     sequence: sequence::Sequence,
+    maps: density::Maps,
     search: search::Search,
     peaks: peaks::Peaks,
     index: index::Cells,
@@ -401,6 +403,7 @@ impl App {
             model: model::Model::default(),
             history: history::History::default(),
             sequence: sequence::Sequence::new(render),
+            maps: density::Maps::default(),
             search: search::Search::default(),
             peaks: peaks::Peaks::default(),
             index: index::Cells::default(),
@@ -908,6 +911,20 @@ impl App {
                         .clicked()
                     {
                         self.ask(&ctx, Purpose::Export(Export::Density));
+                    }
+                    let cut = self.session.place().section.clone();
+                    let text = match &cut {
+                        Some(cut) => format!("Density: {}…", cut.plane()),
+                        None => "Density: plane…".to_owned(),
+                    };
+                    let button = ui.add_enabled(cut.is_some(), Button::new(text));
+                    let about = "The contour lines drawn under Density of the Result, or the \
+                                 values in the plane as text";
+                    if (button.on_hover_text(about))
+                        .on_disabled_hover_text("Draw a plane under Density of the Result first")
+                        .clicked()
+                    {
+                        self.ask(&ctx, Purpose::Export(Export::Section));
                     }
                     let shown = self.session.shown();
                     let seen = shown.as_ref().and_then(|shown| self.plot.seen(shown));
@@ -1627,7 +1644,10 @@ impl App {
         let mut requests = Vec::new();
         match self.drawer {
             Drawer::Result => {
-                let wanted = result::show(ui, &desk, shown.map(|shown| &**shown));
+                let wanted = {
+                    let shown = shown.map(|shown| &**shown);
+                    result::show(ui, &desk, shown, &mut self.maps)
+                };
                 if let Some(target) = wanted {
                     self.go_to(ui.ctx(), view, &target, 0.0);
                 }
@@ -1907,6 +1927,18 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::Export(Export::Density) => Question {
             kinds: vec![("map", &["ccp4", "map", "mrc"]), ("peaks", &["txt"])],
             ..ask("Export the density", new("-density.ccp4"))
+        },
+        Purpose::Export(Export::ValenceMap) => Question {
+            kinds: vec![("map", &["ccp4", "map", "mrc"]), ("minima", &["txt"])],
+            ..ask("Export the bond valence map", new("-valence-map.ccp4"))
+        },
+        Purpose::Export(Export::Section) => Question {
+            kinds: vec![
+                ("PNG picture", &["png"]),
+                ("SVG drawing", &["svg"]),
+                ("values", &["txt"]),
+            ],
+            ..ask("Export the plane", new("-plane.png"))
         },
         Purpose::Export(Export::Reflections { pattern }) => Question {
             kinds: vec![("table", &["txt"]), ("CIF", &["cif"])],

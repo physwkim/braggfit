@@ -1,5 +1,7 @@
 //! Bond valence sums.
 
+pub(crate) mod landscape;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
@@ -299,18 +301,8 @@ impl Valences {
         })
     }
 
-    /// The sums with their derivatives. `params` with the tied ones calculated.
-    pub(crate) fn sums(
-        &self,
-        phase: &Phase,
-        params: &Params,
-    ) -> Result<(BondValences, Vec<Estimate>), EngineError> {
-        if !(self.reach > 0.0 && self.reach <= 6.0) {
-            return Err(unsupported(format!(
-                "bonds up to {} Å: above 0 and up to 6 can be summed",
-                self.reach
-            )));
-        }
+    /// Of each atom of the list.
+    fn species(&self, phase: &Phase) -> Result<Vec<Species>, EngineError> {
         let sites = &phase.structure.sites;
         let known = |name: &String| {
             (sites.iter()).any(|site| [&site.site_id, &site.element_symbol].contains(&name))
@@ -335,6 +327,23 @@ impl Valences {
                 unknown.join(", ")
             )));
         }
+        Ok(species)
+    }
+
+    /// The sums with their derivatives. `params` with the tied ones calculated.
+    pub(crate) fn sums(
+        &self,
+        phase: &Phase,
+        params: &Params,
+    ) -> Result<(BondValences, Vec<Estimate>), EngineError> {
+        if !(self.reach > 0.0 && self.reach <= 6.0) {
+            return Err(unsupported(format!(
+                "bonds up to {} Å: above 0 and up to 6 can be summed",
+                self.reach
+            )));
+        }
+        let sites = &phase.structure.sites;
+        let species = self.species(phase)?;
         let index: BTreeMap<&str, usize> = (sites.iter().enumerate())
             .map(|(i, site)| (site.site_id.as_str(), i))
             .collect();

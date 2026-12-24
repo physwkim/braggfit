@@ -44,11 +44,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{
     Amount, Anomalous, Background, BackgroundSpec, Body, BondValences, Calculation, Cloud,
-    Covariance, Debye, Density, EnergyDispersive, EngineError, Experiment, Extracted, Extraction,
-    FormFactor, Found, Fraction, IntensityList, Line, ListFile, Listing, Magnetic, Measured,
-    Member, Modulated, Outcome, Param, Params, PeakShape, Phase, RFactors, Radiation, Restrained,
-    Restraint, Sampling, ScatteringLength, Setup, Soft, State, Status, Synthesis, TermSpec,
-    Texture, TimeOfFlight, Valences, Value, Weighting,
+    Coordination, Covariance, Debye, Density, EnergyDispersive, EngineError, Experiment, Extracted,
+    Extraction, FormFactor, Found, Fraction, IntensityList, Landscape, Line, ListFile, Listing,
+    Magnetic, Measured, Member, Modulated, Outcome, Param, Params, PeakShape, Phase, Polyhedra,
+    Probe, RFactors, Radiation, Restrained, Restraint, Sampling, ScatteringLength, Setup, Soft,
+    State, Status, Synthesis, TermSpec, Texture, TimeOfFlight, Valences, Value, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern, PatternError};
 use serde::{Deserialize, Serialize};
@@ -147,7 +147,8 @@ impl Snapshot {
         match self.no_data {
             false => Ok(()),
             true => Err(ProjectError::Refused(format!(
-                "{what} needs data, and there are none: add [data] to the input and open it again"
+                "{what} needs data, and there are none: add [data] to the input and open it again, \
+                 or start a new refinement with them"
             ))),
         }
     }
@@ -365,7 +366,7 @@ pub enum Command {
         phase: Option<String>,
         shape: Option<PeakShape>,
     },
-    /// Axial divergence of a pattern whose shape is that of Thompson, Cox and Hastings: the
+    /// Axial divergence of a pattern whose shape is a pseudo-Voigt function of one width: the
     /// values of `pattern/S_L` and `pattern/H_L`, or nothing to take it out.
     SetAxial {
         pattern: String,
@@ -641,6 +642,18 @@ pub enum Command {
         phase: String,
         asked: Box<Valences>,
     },
+    /// What an ion meets at every place of the cell of a phase, by bond valences.
+    ValenceMap {
+        revision: Option<u64>,
+        phase: String,
+        asked: Box<Probe>,
+    },
+    /// The coordination polyhedra of a phase; with esds where a fit ended.
+    Polyhedra {
+        revision: Option<u64>,
+        phase: String,
+        asked: Box<Coordination>,
+    },
     /// Starts a job. Until it ends the project refuses changes; it is changed by the result if
     /// this converges.
     Refine {
@@ -717,6 +730,14 @@ pub enum Reply {
     Valences {
         snapshot: Arc<Snapshot>,
         found: BondValences,
+    },
+    ValenceMap {
+        snapshot: Arc<Snapshot>,
+        found: Box<Landscape>,
+    },
+    Polyhedra {
+        snapshot: Arc<Snapshot>,
+        found: Polyhedra,
     },
     Started(Arc<Job>),
     Job(JobStatus),
@@ -1246,6 +1267,34 @@ impl Project {
                     &asked,
                 )?;
                 Ok(Reply::Valences { snapshot, found })
+            }
+            Command::ValenceMap {
+                revision,
+                phase,
+                asked,
+            } => {
+                let snapshot = self.owned().at(revision)?;
+                let (experiment, params) = (&*snapshot.experiment, &snapshot.params);
+                let found = hrpd_engine::landscape(experiment, params, &phase, &asked)?;
+                Ok(Reply::ValenceMap {
+                    snapshot,
+                    found: Box::new(found),
+                })
+            }
+            Command::Polyhedra {
+                revision,
+                phase,
+                asked,
+            } => {
+                let snapshot = self.owned().at(revision)?;
+                let found = hrpd_engine::polyhedra(
+                    &*snapshot.experiment,
+                    &snapshot.params,
+                    snapshot.covariance(),
+                    &phase,
+                    &asked,
+                )?;
+                Ok(Reply::Polyhedra { snapshot, found })
             }
             Command::Refine { method } => self.start(caller, job::Task::Refine(method)),
             Command::Sequence(sequence) => self.start(caller, job::Task::sequence(sequence)),

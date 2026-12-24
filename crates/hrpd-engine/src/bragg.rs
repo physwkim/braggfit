@@ -2,8 +2,8 @@
 
 use crate::experiment::{Part, Patterns, Reflections, Stack};
 use crate::known::resolve;
-use crate::model::Params;
-use crate::pattern::{Density, Extracted, Synthesis};
+use crate::model::{Params, Setup};
+use crate::pattern::{Density, Extracted, MapKind, Synthesis};
 use crate::{EngineError, unsupported};
 
 /// The intensities of one pattern, by its reference line.
@@ -182,7 +182,8 @@ fn observed(part: &Part, local: &Params, own: &[Extracted]) -> Result<Observed, 
 }
 
 /// The Fourier synthesis of `phase` with the observed intensities of `pattern`. `extracted` is what
-/// [`observed_intensities`] takes.
+/// [`observed_intensities`] takes; those of a phase with atoms get the phases of its structure and
+/// the scale at which their sum is that of the structure.
 pub fn density<'a>(
     patterns: impl Into<Patterns<'a>>,
     params: &Params,
@@ -191,6 +192,15 @@ pub fn density<'a>(
     wanted: &Synthesis,
 ) -> Result<Density, EngineError> {
     let patterns = patterns.into();
+    let mut setups: Vec<Setup> = patterns.setups().cloned().collect();
+    let mut taken = extracted.iter().flatten();
+    if wanted.kind != MapKind::Patterson && taken.any(|own| own.phase == phase) {
+        let phases = setups.iter_mut().flat_map(|setup| &mut setup.phases);
+        for own in phases.filter(|own| own.name == phase && !own.atoms().is_empty()) {
+            own.lebail = false;
+        }
+    }
+    let patterns = patterns.with_setups(&setups);
     let params = resolve(patterns.clone(), params)?;
     let stack = Stack::new(&patterns, &Reflections::Calculated(&params))?;
     let mut parts = stack.parts.iter().enumerate();
@@ -200,6 +210,6 @@ pub fn density<'a>(
     let local = part.local(&params)?;
     let own = extracted.get(i).map_or(&[][..], Vec::as_slice);
     let list = observed(part, &local, own)?.reflections;
-    let density = part.model.density(phase, &list, &local, wanted);
+    let density = part.model.density(phase, &list, own, &local, wanted);
     density.map_err(|error| part.explain(error))
 }

@@ -396,6 +396,17 @@ pub fn example_restraints() -> Vec<&'static str> {
     ]
 }
 
+/// The phase of that name in any of the patterns; without a name the only one.
+pub fn phase_of(snapshot: &Snapshot, name: Option<&str>) -> Result<Phase, String> {
+    let mut phases: Vec<Phase> = Vec::new();
+    for own in (snapshot.experiment.patterns.iter()).flat_map(|member| &member.setup.phases) {
+        if !phases.iter().any(|known| known.name == own.name) {
+            phases.push(own.clone());
+        }
+    }
+    one(phases, name, "phase", |own: &Phase| &own.name)
+}
+
 /// The reach (Å) of [`geometry`] when nobody says another.
 pub const REACH: f64 = 2.5;
 
@@ -714,13 +725,24 @@ pub fn structure(
     let values = snapshot
         .refined()
         .map_or(&[][..], |(_, report)| &report.values);
+    let covariance = snapshot
+        .fit
+        .as_ref()
+        .and_then(|fit| fit.covariance.as_ref());
+    let volumes = hrpd_engine::volumes(&*snapshot.experiment, &snapshot.params, covariance)
+        .map_err(|error| error.to_string())?;
     let mut found: Vec<(String, String)> = Vec::new();
+    let mut seen: Vec<(String, String)> = Vec::new();
     for (name, phases) in structures(snapshot)? {
         if pattern.is_some_and(|asked| asked != name) {
             continue;
         }
         for phase in &phases {
-            let text = cif::write(phase, |parameter| {
+            let volume = (volumes.iter())
+                .find(|own| own.phase == format!("{name}/{}", phase.name))
+                .or_else(|| volumes.iter().find(|own| own.phase == phase.name));
+            let volume_esd = volume.and_then(|own| own.esd);
+            let text = cif::write(phase, volume_esd, |parameter| {
                 let shared = format!("{}/{parameter}", phase.name);
                 let own = format!("{name}/{shared}");
                 let used = match snapshot.params.contains_key(&own) {
@@ -736,6 +758,7 @@ pub fn structure(
                 }
                 None => text,
             };
+            seen.push((name.clone(), phase.name.clone()));
             let made = (phase.name.clone(), text);
             if !found.contains(&made) {
                 found.push(made);
@@ -751,7 +774,16 @@ pub fn structure(
             "{name} is not the same in every pattern: say which pattern"
         ));
     }
-    one(found, phase, "phase", |(name, _)| name).map(|(_, text)| text)
+    let (phase, mut text) = one(found, phase, "phase", |(name, _)| name)?;
+    seen.retain(|(_, own)| *own == phase);
+    for (name, _) in &seen {
+        if seen.len() > 1 {
+            let block = cif::data_name(&format!("{phase}_{name}"));
+            text += &format!("data_{block}\n_pd_block_id {}\n", cif::quoted(name));
+        }
+        text += &cif::measurement(snapshot, name, Some(&phase))?;
+    }
+    Ok(text)
 }
 
 /// The most files of a sequence in one answer.

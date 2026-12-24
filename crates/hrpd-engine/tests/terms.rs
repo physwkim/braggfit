@@ -173,6 +173,7 @@ fn a_term_gives_back_what_it_was_made_from() {
                 hkl: [1.0, 1.0, 0.31],
                 value: 0.8,
             }],
+            only_listed: true,
         },
         TermSpec::Turbostratic {
             phase: 0,

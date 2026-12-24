@@ -1015,6 +1015,10 @@ fn files_come_in_and_go_out() {
     screen.reach("Calculate map");
     screen.click("Calculate map");
     screen.until("map", |s| s.session().place().density.is_some());
+    screen.settle();
+    screen.reach("Draw plane");
+    screen.click("Draw plane");
+    screen.until("plane", |s| s.session().place().section.is_some());
     for (item, file) in [
         ("Report…", "out.txt"),
         ("Correlation matrix…", "correlations.txt"),
@@ -1023,6 +1027,9 @@ fn files_come_in_and_go_out() {
         ("Reflections of pattern…", "reflections.cif"),
         ("Density: difference map of g in pattern…", "density.ccp4"),
         ("Density: difference map of g in pattern…", "density.txt"),
+        ("Density: plane (0 0 1) at 0…", "plane.png"),
+        ("Density: plane (0 0 1) at 0…", "plane.svg"),
+        ("Density: plane (0 0 1) at 0…", "plane.txt"),
         ("Data of pattern…", "out.xye"),
         ("CIF of g in pattern…", "out.cif"),
     ] {

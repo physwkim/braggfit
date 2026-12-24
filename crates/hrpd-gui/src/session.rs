@@ -9,15 +9,17 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use hrpd_engine::{Experiment, Found, MapKind, Member, Params, Soft, State, Synthesis, Valences};
+use hrpd_engine::{
+    Coordination, Experiment, Found, MapKind, Member, Params, Soft, State, Synthesis, Valences,
+};
 use hrpd_mcp::correlation::Correlations;
-use hrpd_mcp::density::{Drawn, density};
+use hrpd_mcp::density::{AskedSection, Cut, Drawn, density};
 use hrpd_mcp::plot::{Format, Plot, picture};
 use hrpd_mcp::reflections::{file_text, reflections};
 use hrpd_mcp::simulate::simulated;
 use hrpd_mcp::view::{self, Judged};
 use hrpd_mcp::{Created, Folders, Http, Opened, Reader, Server, Source as From};
-use hrpd_mcp::{restraints, valence};
+use hrpd_mcp::{landscape, polyhedra, restraints, valence};
 use hrpd_project::beside::{self, Seen};
 use hrpd_project::control::{self, Beside, Options};
 use hrpd_project::create::New;
@@ -38,6 +40,8 @@ use crate::table::{self, Line, Row};
 /// How often a running job is looked at.
 const POLL: Duration = Duration::from_millis(100);
 
+const NO_MAP: &str = "no map was calculated yet";
+
 pub enum Action {
     /// All of them or none.
     Change(Vec<Command>),
@@ -56,6 +60,10 @@ pub enum Action {
     },
     /// Adds restraints to the present distances and angles.
     Restrain(Soft),
+    Polyhedra {
+        phase: Option<String>,
+        asked: Coordination,
+    },
     /// Of a phase, the charges and the pairs as [`hrpd_mcp::valence`] reads them.
     Valences {
         phase: Option<String>,
@@ -63,12 +71,15 @@ pub enum Action {
         pairs: String,
         table: Option<PathBuf>,
     },
+    ValenceMap(Box<landscape::Asked>),
     /// The map of a phase in a pattern.
     Density {
         pattern: String,
         phase: String,
         kind: MapKind,
     },
+    /// A plane through the map in [`Place::density`].
+    Section(AskedSection),
     Undo,
     Redo,
     /// Back to the last thing that a person did. A job of an AI that runs is cancelled.
@@ -120,6 +131,10 @@ pub enum Export {
     },
     /// The map in [`Place::density`], or its peaks, by the name of the file.
     Density,
+    /// The map in [`Place::landscape`], or its minima, by the name of the file.
+    ValenceMap,
+    /// The plane in [`Place::section`]: its picture, or its values, by the name of the file.
+    Section,
     Curves {
         pattern: String,
     },
@@ -283,8 +298,11 @@ pub struct Place {
     pub opened: u64,
     pub server: Option<Serving>,
     pub geometry: Option<Arc<Geometry>>,
+    pub polyhedra: Option<Arc<polyhedra::Shown>>,
     pub valences: Option<Arc<valence::Summed>>,
+    pub landscape: Option<Arc<landscape::Mapped>>,
     pub density: Option<Arc<Drawn>>,
+    pub section: Option<Arc<Cut>>,
 }
 
 /// The distances and angles in a snapshot.
@@ -960,6 +978,10 @@ impl Worker {
                 let commands = vec![Command::SetRestraints(all)];
                 self.change(commands, self.caller_until(base, snapshot.revision))?;
             }
+            Action::Polyhedra { phase, asked } => {
+                let found = polyhedra::polyhedra(&self.project, None, phase.as_deref(), asked)?;
+                self.place(|place| place.polyhedra = Some(Arc::new(found)));
+            }
             Action::Valences {
                 phase,
                 charges,
@@ -978,6 +1000,10 @@ impl Worker {
                 let found = valence::valences(&self.project, None, phase.as_deref(), asked)?;
                 self.place(|place| place.valences = Some(Arc::new(found)));
             }
+            Action::ValenceMap(asked) => {
+                let found = landscape::landscape(&self.project, &asked)?;
+                self.place(|place| place.landscape = Some(Arc::new(found)));
+            }
             Action::Density {
                 pattern,
                 phase,
@@ -989,7 +1015,15 @@ impl Worker {
                 };
                 let (pattern, phase) = (Some(pattern.as_str()), Some(phase.as_str()));
                 let drawn = density(&self.project, None, pattern, phase, synthesis)?;
-                self.place(|place| place.density = Some(Arc::new(drawn)));
+                self.place(|place| {
+                    place.density = Some(Arc::new(drawn));
+                    place.section = None;
+                });
+            }
+            Action::Section(asked) => {
+                let drawn = locked(&self.shared.place).density.clone();
+                let cut = drawn.ok_or(NO_MAP)?.section(asked)?;
+                self.place(|place| place.section = Some(Arc::new(cut)));
             }
             Action::Undo => self.step(Command::Undo, base)?,
             Action::Redo => self.step(Command::Redo, base)?,
@@ -1082,7 +1116,14 @@ impl Worker {
 
     fn create(&mut self, new: &New, base: u64) -> Result<Done, String> {
         let Created { opened, notes } = hrpd_mcp::create(new, &self.reader)?;
-        let done = self.take_over(opened, base, &new.patterns[0], false)?;
+        let mut files = new
+            .patterns
+            .iter()
+            .chain(new.structures.iter().map(|one| &one.path));
+        let beside = files
+            .next()
+            .ok_or("neither data nor a structure was given")?;
+        let done = self.take_over(opened, base, beside, false)?;
         Ok(Done {
             words: Some("made a new refinement, which is not saved yet".into()),
             notes: done.notes.into_iter().chain(notes).collect(),
@@ -1116,8 +1157,11 @@ impl Worker {
             place.stages = opened.stages;
             place.opened = revision;
             place.geometry = None;
+            place.polyhedra = None;
             place.valences = None;
+            place.landscape = None;
             place.density = None;
+            place.section = None;
         });
         // The folders of a server are those it was started with.
         if moved && let Some(http) = self.http.take() {
@@ -1175,13 +1219,23 @@ impl Worker {
             }
             Export::Density => {
                 let drawn = locked(&self.shared.place).density.clone();
-                return drawn.ok_or("no map was calculated yet")?.file(path);
+                return drawn.ok_or(NO_MAP)?.file(path);
+            }
+            Export::ValenceMap => {
+                let found = locked(&self.shared.place).landscape.clone();
+                return found
+                    .ok_or("no bond valence map was calculated yet")?
+                    .file(path);
+            }
+            Export::Section => {
+                let cut = locked(&self.shared.place).section.clone();
+                return cut.ok_or("no plane was drawn yet")?.file(path);
             }
             Export::Report => view::report_text(&self.project, None),
             Export::Correlations => Correlations::of(&snapshot).map(|found| found.text()),
             Export::Reflections { pattern } => {
                 reflections(&self.project, None, Some(pattern), None)
-                    .map(|found| file_text(&found, path))
+                    .and_then(|found| file_text(&self.project, None, &found, path))
             }
             Export::Curves { pattern } => {
                 view::curves_text(&self.project, &snapshot, Some(pattern))

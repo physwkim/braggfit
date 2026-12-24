@@ -18,6 +18,9 @@ pub struct Extraction {
     /// The others are held.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only: Option<Part>,
+    /// Any of the equivalents of each; the reflections that are not here are held. Empty for all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub listed: Vec<[f64; 3]>,
     /// These are held wherever they are. What is held without being here has no intensity.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<Held>,
@@ -74,6 +77,12 @@ impl Extraction {
         {
             return refuse(format!("overlap needs {within} and {spread} above zero"));
         }
+        for hkl in &self.listed {
+            if hkl.iter().any(|v| !v.is_finite()) || *hkl == [0.0; 3] {
+                let [h, k, l] = hkl;
+                return refuse(format!("{h} {k} {l} is no reflection"));
+            }
+        }
         for Held { hkl, area } in &self.held {
             let [h, k, l] = hkl;
             if !(area.is_finite() && *area >= 0.0) || hkl.iter().any(|v| !v.is_finite()) {
@@ -104,24 +113,36 @@ pub(crate) fn is_same(images: &[[f64; 3]], hkl: [f64; 3]) -> bool {
     })
 }
 
-/// Reads h, k, l and the area on each line; what follows on a line is ignored, and so are lines
-/// that start with # or !.
-pub fn read_held(text: &str) -> Result<Vec<Held>, EngineError> {
+/// The first `N` numbers of each line; what follows on a line is ignored, and so are lines that
+/// start with # or !.
+fn read_numbers<const N: usize>(text: &str, wanted: &str) -> Result<Vec<[f64; N]>, EngineError> {
     let lines = text.lines().enumerate().filter(|(_, line)| {
         let line = line.trim();
         !line.is_empty() && !line.starts_with(['#', '!'])
     });
     let read = lines.map(|(i, line)| {
-        let mut numbers = (line.split(|c: char| c == ',' || c.is_whitespace()))
+        let numbers = (line.split(|c: char| c == ',' || c.is_whitespace()))
             .filter(|field| !field.is_empty())
             .map_while(|field| field.parse::<f64>().ok());
-        let mut four = || {
-            let hkl = [numbers.next()?, numbers.next()?, numbers.next()?];
-            let area = numbers.next()?;
-            Some(Held { hkl, area })
-        };
-        let line = || format!("line {} is not h k l and a value: {line}", i + 1);
-        four().ok_or_else(|| unsupported(line()))
+        let numbers: Vec<f64> = numbers.take(N).collect();
+        let line = |_| unsupported(format!("line {} is not {wanted}: {line}", i + 1));
+        numbers.try_into().map_err(line)
     });
     read.collect()
+}
+
+/// Reads h, k, l and the area on each line; what follows on a line is ignored, and so are lines
+/// that start with # or !.
+pub fn read_held(text: &str) -> Result<Vec<Held>, EngineError> {
+    let read = read_numbers(text, "h k l and a value")?.into_iter();
+    let read = read.map(|[h, k, l, area]| Held {
+        hkl: [h, k, l],
+        area,
+    });
+    Ok(read.collect())
+}
+
+/// Reads h, k and l on each line, as [`read_held`] does.
+pub fn read_indices(text: &str) -> Result<Vec<[f64; 3]>, EngineError> {
+    read_numbers(text, "h k l")
 }
