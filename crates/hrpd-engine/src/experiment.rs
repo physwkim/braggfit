@@ -340,7 +340,7 @@ impl<'a> Stack<'a> {
 
     /// Refuse to refine a wavelength, or the constant of a detector, that nothing holds. The lines
     /// depend on its ratio to the cell alone, so a fixed one of either is needed in the pattern, or
-    /// in others that share a cell with it.
+    /// in others that share a cell or a wavelength with it, also by a tie.
     pub fn check_wavelengths(&self, now: &Resolved) -> Result<(), EngineError> {
         let moves = |name: &String| now.free.contains(name) || now.slopes.contains_key(name);
         let global = |part: &Part, local: &str| {
@@ -365,19 +365,31 @@ impl<'a> Stack<'a> {
                 names.filter_map(|name| global(part, name)).collect()
             })
             .collect();
-        let mut held: BTreeSet<&String> = cells.iter().flatten().filter(|n| !moves(n)).collect();
-        let mut left: Vec<usize> = (0..self.parts.len()).collect();
+        let holds = |i: usize, held: &BTreeSet<&String>| {
+            let mut own = cells[i].iter().chain(&refined[i]);
+            refined[i].is_none() || own.any(|n| now.follows(n).iter().all(|f| held.contains(f)))
+        };
+        let mut held: BTreeSet<&String> = BTreeSet::new();
         loop {
-            let holds =
-                |&i: &usize| refined[i].is_none() || cells[i].iter().any(|n| held.contains(n));
-            let (known, rest): (Vec<usize>, Vec<usize>) = left.iter().partition(|i| holds(i));
-            if known.is_empty() {
+            let before = held.len();
+            for i in 0..self.parts.len() {
+                if !holds(i, &held) {
+                    continue;
+                }
+                for name in cells[i].iter().chain(&refined[i]) {
+                    let open = now.follows(name).into_iter().filter(|f| !held.contains(f));
+                    // A sum of two that are both open tells neither.
+                    if let [one] = open.collect::<Vec<_>>()[..] {
+                        held.insert(one);
+                    }
+                }
+            }
+            if held.len() == before {
                 break;
             }
-            held.extend(known.iter().flat_map(|&i| &cells[i]));
-            left = rest;
         }
-        let Some(name) = left.first().and_then(|&i| refined[i].as_ref()) else {
+        let left = (0..self.parts.len()).find(|&i| !holds(i, &held));
+        let Some(name) = left.and_then(|i| refined[i].as_ref()) else {
             return Ok(());
         };
         Err(EngineError::Unsupported(format!(
@@ -398,12 +410,9 @@ impl<'a> Stack<'a> {
                 })
             })
         };
-        let placed: BTreeSet<&String> = cells(false).collect();
-        let moves = |name: &&String| now.free.contains(*name) || now.slopes.contains_key(*name);
-        match cells(true)
-            .filter(moves)
-            .find(|name| !placed.contains(name))
-        {
+        let placed: BTreeSet<&String> = cells(false).flat_map(|name| now.follows(name)).collect();
+        let told = |name: &String| now.follows(name).iter().all(|free| placed.contains(free));
+        match cells(true).find(|name| !told(name)) {
             Some(name) => Err(unsupported(format!(
                 "{name} cannot be refined: a list of intensities says nothing of the cell"
             ))),

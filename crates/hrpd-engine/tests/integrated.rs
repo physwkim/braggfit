@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Anomalous, Component, Control, EngineError, Experiment, Extinction, ExtinctionModel,
+    Anomalous, Component, Control, EngineError, Experiment, Extinction, ExtinctionModel, Formula,
     IntensityFormat, IntensityList, Line, ListFile, ListKind, Member, Outcome, OwnBeam, Param,
     Params, Phase, Radiation, Sampling, Setup, Shell, State, Status, TermSpec, Weighting,
     calculate_all, initial_parameters, lebail, rietveld, sigma_of,
@@ -455,6 +455,28 @@ fn a_crystal_is_refined_with_a_powder_pattern() {
         let off = (value.value - truth) / value.esd.unwrap();
         assert!(off.abs() < 0.01, "{name}: {off} esd");
     }
+}
+
+#[test]
+fn a_cell_of_a_list_is_refined_through_a_tie_to_that_of_the_pattern() {
+    let (experiment, params, _) = prepared(beside_a_pattern());
+    let tied = |to: &str| State::Tied(Formula::parse(to).unwrap());
+    let with = |list: State, pattern: State| {
+        let mut params = params.clone();
+        let own = |state| Param { value: 6.0, state };
+        params.insert("crystal/g/a".into(), own(list));
+        params.insert("g/a".into(), own(pattern));
+        rietveld(&experiment, &params, &Control::default())
+    };
+    for (list, pattern) in [(tied("{g/a}"), FREE), (FREE, tied("{crystal/g/a}"))] {
+        let outcome = with(list, pattern).unwrap();
+        assert!((fitted(&outcome, "crystal/g/a").value - 6.0).abs() < 1.0e-5);
+    }
+    let said = reason(with(FREE, FREE));
+    assert!(
+        said.contains("crystal/g/a cannot be refined: a list"),
+        "{said}"
+    );
 }
 
 /// Deterministic standard normal deviates (xorshift64* and Box–Muller).

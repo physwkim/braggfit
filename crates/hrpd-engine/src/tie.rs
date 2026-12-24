@@ -324,6 +324,17 @@ pub(crate) struct Resolved {
 }
 
 impl Resolved {
+    /// The free parameters that `name` moves with: itself, or what it is tied to.
+    pub fn follows(&self, name: &str) -> Vec<&String> {
+        let slopes = self.slopes.get(name);
+        let along = |(i, free): &(usize, &String)| match slopes {
+            Some(slopes) => slopes[*i] != 0.0,
+            None => free.as_str() == name,
+        };
+        let free = self.free.iter().enumerate().filter(along);
+        free.map(|(_, free)| free).collect()
+    }
+
     pub fn new(params: &Params) -> Result<Self, EngineError> {
         let is_free = |name: &&String| matches!(params[*name].state, State::Free { .. });
         let free: Vec<String> = params.keys().filter(is_free).cloned().collect();

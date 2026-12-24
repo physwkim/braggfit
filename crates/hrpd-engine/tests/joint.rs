@@ -337,6 +337,16 @@ fn a_wavelength_needs_something_that_holds_it() {
     // Following a free length is moving.
     own.get_mut("two/g/c").unwrap().state = State::Tied(Formula::parse("{two/g/a} + 2").unwrap());
     refused(&both, &own);
+    // Two lengths that follow the shared cell bring its scale over, whichever follows the other.
+    let tied = |to: &str| State::Tied(Formula::parse(to).unwrap());
+    for (follower, leader) in [("two/g/a", "g/a"), ("g/a", "two/g/a")] {
+        let mut linked = own.clone();
+        for name in ["g/a", "two/g/a", "two/g/c"] {
+            linked.get_mut(name).unwrap().state = FREE;
+        }
+        linked.get_mut(follower).unwrap().state = tied(&format!("{{{leader}}}"));
+        rietveld(&both, &linked, &Control::default()).unwrap();
+    }
 
     both.patterns[0].setup.terms = vec![Arc::new(Wavelength)];
     let mut params = initial_parameters(&both).unwrap();
