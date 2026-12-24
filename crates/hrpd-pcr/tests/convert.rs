@@ -1413,6 +1413,50 @@ fn the_second_wavelength_has_its_own_absorption_when_it_is_positive() {
 }
 
 #[test]
+fn a_plate_in_transmission_absorbs_each_wavelength_by_itself() {
+    let own = |ilo, mu_r, second| {
+        let p = project(&lit(ilo, [mu_r, second], ["80.0", "0.0"]));
+        let line = &p.toml["instrument"]["line"].as_array().unwrap()[1];
+        assert!(line.get("mu_r").is_none());
+        line.get("mu_t")
+            .map(|own| (number(own), number(&line["weight"])))
+    };
+    let (thickness, weight) = own("2", "0.5", "0.8").unwrap();
+    near(thickness, 0.8);
+    let (thickness, inclined) = own("4", "0.5", "0.8").unwrap();
+    near(thickness, 0.8);
+    near(inclined / weight, 0.8 / 0.5);
+    assert!(own("2", "0.5", "0.5").is_none());
+    let alone = lit("2", ["0.0", "0.8"], ["0.0", "0.0"]);
+    assert!(refusal(&alone).contains("2nd-muR"));
+}
+
+/// Off the axis a plate that the beam passes moves the lines by the rule of the program.
+#[test]
+fn a_plate_that_the_beam_passes_stands_off_the_axis() {
+    let of = |ilo, mu_r, psd| {
+        let text = lit(ilo, [mu_r, "0.0"], [psd, "0.0"]);
+        let text = with(&text, "     15    !", "     92    !");
+        let shifts = "0.0  0.0  0.00000    0.0 0.000000";
+        project(&with(&text, shifts, "-0.03 911.0  0.02  921.0 0.000000"))
+    };
+    for (table, p) in [
+        ("transmission", of("2", "0.5", "0.0")),
+        ("fixed_incidence", of("1", "0.0", "8.0")),
+        ("capillary", of("2", "0.0", "0.0")),
+    ] {
+        let own = &p.toml["specimen"][table];
+        assert_eq!(own["offset"].as_bool(), Some(true), "{table}");
+        let radius = number(&p.toml["instrument"]["radius_mm"]);
+        near(p.value("pattern/displacement"), 0.03 * radius * PI / 360.0);
+        near(p.value("pattern/offset_across"), 0.0);
+        near(p.value("pattern/offset_along"), -0.02 * radius * PI / 180.0);
+        assert!(p.is_free("pattern/displacement") && p.is_free("pattern/offset_along"));
+        assert!(!p.is_free("pattern/offset_across"));
+    }
+}
+
+#[test]
 fn the_phases_of_a_film_lie_in_the_order_of_the_file() {
     let more = |text: &str, atoms: &str, mu_t: &str| {
         let end = "0        0.000   0   7   ";

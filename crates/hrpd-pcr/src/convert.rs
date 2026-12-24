@@ -1237,21 +1237,32 @@ fn optics(
         mu_r = 0.0;
     }
     // The program takes the first one for a second one that is not positive.
-    let other = Some(optics.second_mu_r.get()).filter(|&own| split && own > 0.0 && own != mu_r);
+    let is_crossed = matches!(specimen, Specimen::Transmission(_)) && optics.mu_r.get() > 0.0;
+    let of_first = if is_crossed { optics.mu_r.get() } else { mu_r };
+    let other = Some(optics.second_mu_r.get());
+    let other = other.filter(|&own| split && own > 0.0 && own != of_first);
+    let second_mu_t = other.filter(|_| is_crossed);
     let second_mu_r = other.filter(|_| round && specimen::has_mu_r(pattern));
-    if other.is_some() && second_mu_r.is_none() {
+    if other.is_some() && second_mu_r.is_none() && second_mu_t.is_none() {
         let reason = "an absorption of its own for the second wavelength in a plate";
         log.drop(line, "2nd-muR", reason);
     }
     let is_shifted = is_active(shifts.sycos) || is_active(shifts.sysin);
-    let [offset, mut depth] = [shifts.sycos, shifts.sysin].map(|p| is_active(p) && !round);
+    let is_through = matches!(
+        specimen,
+        Specimen::Transmission(_) | Specimen::FixedIncidence(_)
+    );
+    let is_across = round || is_through && setting.shifts_about_an_axis;
+    let is_along = round || is_through;
+    let offset = is_active(shifts.sycos) && !is_across;
+    let mut depth = is_active(shifts.sysin) && !is_along;
     if depth && !specimen.is_reflecting() {
         let reason = "the transparency of a plate in symmetric reflection, with another specimen";
         log.drop(shifts.sysin.line, "SySin", reason);
         depth = false;
     }
-    let beside_axis = round && is_shifted;
-    if is_shifted && !(setting.is_neutron() && setting.shifts_about_an_axis) {
+    let beside_axis = is_across && is_active(shifts.sycos) || is_along && is_active(shifts.sysin);
+    if is_shifted && !is_through && !(setting.is_neutron() && setting.shifts_about_an_axis) {
         shifted(setting, round, rough.is_some() || mu_r > 0.0, log);
     }
     if options.radius_mm.is_some() || is_shifted {
@@ -1271,6 +1282,10 @@ fn optics(
             (shifts.sycos, "SyCos", "pattern/offset_across", per_mm),
             (shifts.sysin, "SySin", "pattern/offset_along", -per_mm),
         ] {
+            if item == "SyCos" && !is_across {
+                links.set(name, 0.0);
+                continue;
+            }
             let unit = Unit::scale(unit);
             links.set(name, unit.of(param.item.value.get()));
             links.refine(name, param, unit, log);
@@ -1280,7 +1295,13 @@ fn optics(
         }
     }
     if split {
-        for (wavelength, weight) in [(first, 1.0), (second, ratio.abs())] {
+        // Of a plate at an angle the program's intensities go with the thickness.
+        let thicker = match (specimen, second_mu_t) {
+            (Specimen::Transmission(Some(_)), Some(own)) => own / of_first,
+            _ => 1.0,
+        };
+        let second_weight = ratio.abs() * thicker;
+        for (wavelength, weight) in [(first, 1.0), (second, second_weight)] {
             writeln!(
                 toml,
                 "\n[[{}]]\nwavelength = {wavelength:?}\nweight = {weight:?}",
@@ -1292,14 +1313,18 @@ fn optics(
             writeln!(toml, "mu_r = {own:?}").ok()?;
             links.set("pattern/muR2", own);
         }
+        if let Some(own) = second_mu_t {
+            writeln!(toml, "mu_t = {own:?}").ok()?;
+            links.set("pattern/mu_t2", own);
+        }
         if links.refines(lambda) {
             toml.push_str("own_wavelength = true\n");
             links.set("pattern/wavelength2", second);
         }
         if links.refines(pattern.ratio) {
             toml.push_str("own_ratio = true\n");
-            links.set("pattern/ratio2", ratio.abs());
-            let unit = Unit::scale(ratio.signum());
+            links.set("pattern/ratio2", second_weight);
+            let unit = Unit::scale(ratio.signum() * thicker);
             links.refine("pattern/ratio2", pattern.ratio, unit, log);
         }
         if setting.has_second_widths() && !peaks::own_line_widths(setting) {
@@ -1308,8 +1333,9 @@ fn optics(
     }
 
     let textured = texture::is_there(setting);
-    if !specimen.is_reflecting() {
-        toml.push_str(&specimen.table(setting, log));
+    let table = specimen.table(setting, log);
+    if !table.is_empty() {
+        toml.push_str(&table);
     } else if mu_r > 0.0 || second_mu_r.is_some() || beside_axis || round && textured {
         let table = setting.table("specimen.capillary");
         writeln!(toml, "\n[{table}]").ok()?;
