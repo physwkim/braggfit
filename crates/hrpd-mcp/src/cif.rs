@@ -173,6 +173,7 @@ pub(crate) fn measurement(
     let probe = match setup.radiation {
         Radiation::XRay { .. } => "x-ray",
         Radiation::Neutron => "neutron",
+        Radiation::Electron => "electron",
     };
     let mut text = format!("_diffrn_radiation_probe {probe}\n");
     let lines = match axis {

@@ -1537,6 +1537,8 @@ fn the_iteration_limit_and_the_radiation_are_set() {
     assert_eq!(model["weighting"], "likelihood");
     let model = ask(json!({ "radiation": "neutron" })).unwrap()["model"][0].clone();
     assert_eq!(model["radiation"], "neutron");
+    let model = ask(json!({ "radiation": "electron" })).unwrap()["model"][0].clone();
+    assert_eq!(model["radiation"], "electron");
     let given = json!([{ "wavelength": 0.7 }, { "wavelength": 0.71, "weight": 0.5 }]);
     let model = ask(json!({ "lines": given })).unwrap()["model"][0].clone();
     let lines = json!([

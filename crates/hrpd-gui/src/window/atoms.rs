@@ -486,7 +486,9 @@ pub fn scattering(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member, phase: &Pha
         };
         let words = ["curve", "scattering curve"];
         of.show(ui, desk, &phase.name, words, &format!("{at}: scattering"));
-        anomalous(ui, desk, member, phase, &at);
+        if member.setup.radiation.is_x_ray() {
+            anomalous(ui, desk, member, phase, &at);
+        }
     }
     let of = Given {
         all: &phase.shells,

@@ -9,8 +9,8 @@ use std::sync::Arc;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use hrpd_engine::{
     Anomalous, Coordination, EnergyDispersive, Experiment, Found, Fraction, IntensityList, MapKind,
-    Outcome, Pair, Phase, RFactors, Radiation, Setup, Soft, State, Status, Synthesis, Texture,
-    TimeOfFlight, Valences,
+    Outcome, Pair, Phase, RFactors, Setup, Soft, State, Status, Synthesis, Texture, TimeOfFlight,
+    Valences,
 };
 use hrpd_mcp::correlation::{self, Correlations};
 use hrpd_mcp::density::{AskedSection, density};
@@ -662,7 +662,7 @@ fn note_missing_anomalous(project: &Project) {
     let snapshot = project.snapshot();
     let mut noted = Vec::new();
     for setup in snapshot.experiment.patterns.iter().map(|m| &m.setup) {
-        if setup.radiation == Radiation::Neutron {
+        if !setup.radiation.is_x_ray() {
             continue;
         }
         for phase in &setup.phases {

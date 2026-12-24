@@ -443,6 +443,16 @@ pub enum Radiation {
     },
     /// Constant wavelength, nuclear scattering and, of phases with [`Phase::magnetic`], magnetic scattering.
     Neutron,
+    /// Kinematical scattering by the electrostatic potential, with the mass that electrons have at
+    /// the wavelength.
+    Electron,
+}
+
+impl Radiation {
+    #[must_use]
+    pub fn is_x_ray(self) -> bool {
+        matches!(self, Self::XRay { .. })
+    }
 }
 
 #[derive(Clone, Debug)]

@@ -45,7 +45,7 @@ pub struct Component {
     /// this reflection so many times. For a crystal `None` is 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub multiplicity: Option<u32>,
-    /// Real and imaginary part (electrons or fm) of what atoms outside the model add to F, for the
+    /// Real and imaginary part (electrons, fm or Å) of what atoms outside the model add to F, for the
     /// origin and the sign of the phase that F = Σ f exp(2πi h·x) has. Of a crystal only.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub partial: [f64; 2],

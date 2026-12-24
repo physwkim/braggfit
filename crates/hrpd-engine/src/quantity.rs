@@ -4,7 +4,7 @@ use crate::layers::Turbostratic;
 use crate::model::{Fraction, Setup};
 use crate::pattern::Contents;
 use crate::sampling::gauss_legendre;
-use crate::{EngineError, Phase, Radiation, anomalous};
+use crate::{EngineError, Phase, anomalous};
 
 /// Classical electron radius (Å).
 const RADIUS: f64 = 2.817_940_3e-5;
@@ -109,9 +109,9 @@ impl<'a> Quantities<'a> {
                 _ => {}
             }
         }
-        if corrected && setup.radiation == Radiation::Neutron {
+        if corrected && !setup.radiation.is_x_ray() {
             return Err(EngineError::Unsupported(
-                "the correction for microabsorption is for X-rays, not for neutrons".into(),
+                "the correction for microabsorption is for X-rays alone".into(),
             ));
         }
         // A phase of given or extracted intensities has a scale that says nothing about its mass.
@@ -206,7 +206,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::{Line, Sampling};
+    use crate::{Line, Radiation, Sampling};
 
     /// Sample 1g of Madsen et al. (2001): weighed percentages, and the number of formula units
     /// with their mass in the cell of volume V.

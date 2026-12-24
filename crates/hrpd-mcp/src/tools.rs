@@ -146,6 +146,7 @@ struct WidthValues {
 enum BeamName {
     Xray,
     Neutron,
+    Electron,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -899,6 +900,8 @@ enum SamplingName {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum RadiationName {
     Neutron,
+    /// Scattered once, by the electrostatic potential.
+    Electron,
     XRay {
         /// The fraction p of the factor p + (1 - p) cos²2θ; 1 for data that are corrected already.
         polarization: f64,
@@ -2177,6 +2180,7 @@ impl Server {
                     pattern: pattern.clone(),
                     radiation: match radiation {
                         RadiationName::Neutron => Radiation::Neutron,
+                        RadiationName::Electron => Radiation::Electron,
                         RadiationName::XRay { polarization } => Radiation::XRay { polarization },
                     },
                 });

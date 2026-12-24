@@ -894,6 +894,7 @@ enum RadiationEntry {
     #[default]
     Xray,
     Neutron,
+    Electron,
 }
 
 /// Either the fraction p of the factor p + (1 − p)cos²2θ, or `"corrected"` for data
@@ -938,7 +939,9 @@ impl Instrument {
         if self.energy_dispersive.is_some() {
             return match (self.radiation, &self.polarization) {
                 (RadiationEntry::Xray, None) => Ok(Radiation::XRay { polarization: 1.0 }),
-                (RadiationEntry::Neutron, _) => Err("energy_dispersive is for X-rays".into()),
+                (RadiationEntry::Neutron | RadiationEntry::Electron, _) => {
+                    Err("energy_dispersive is for X-rays".into())
+                }
                 _ => Err(
                     "energy_dispersive takes no polarization: at one angle it is part of \
                           the scale"
@@ -956,8 +959,9 @@ impl Instrument {
             }),
             (RadiationEntry::Xray, None) => Err("an X-ray instrument needs a polarization".into()),
             (RadiationEntry::Neutron, None) => Ok(Radiation::Neutron),
-            (RadiationEntry::Neutron, Some(_)) => {
-                Err("polarization is for X-rays, not for neutrons".into())
+            (RadiationEntry::Electron, None) => Ok(Radiation::Electron),
+            (RadiationEntry::Neutron | RadiationEntry::Electron, Some(_)) => {
+                Err("polarization is for X-rays alone".into())
             }
         }
     }
@@ -1665,7 +1669,7 @@ impl Input {
             let detector = detector.read(directory)?;
             terms.push(TermSpec::EnergyDispersive(detector).build(phases)?);
         }
-        let xray = instrument.radiation == RadiationEntry::Xray;
+        let xray = instrument.radiation != RadiationEntry::Neutron;
         let listed = own.data.intensities.as_ref();
         let listed = listed.and_then(|list| list.phase.as_ref());
         let seen = |phase: &Phase| {
@@ -1819,10 +1823,12 @@ impl Input {
                 phase.shape = Some(shape.clone());
             }
             match instrument.radiation {
-                RadiationEntry::Xray => {
-                    let given = own.anomalous.and_then(|given| given.get(&entry.name));
-                    let given = given.or(entry.anomalous.as_ref());
-                    phase.anomalous = given.map(AnomalousEntry::read).unwrap_or_default();
+                RadiationEntry::Xray | RadiationEntry::Electron => {
+                    if instrument.radiation == RadiationEntry::Xray {
+                        let given = own.anomalous.and_then(|given| given.get(&entry.name));
+                        let given = given.or(entry.anomalous.as_ref());
+                        phase.anomalous = given.map(AnomalousEntry::read).unwrap_or_default();
+                    }
                     phase.form_factors = entry.form_factors.clone().unwrap_or_default();
                     if !self.has_waves_alone(phase) {
                         phase.magnetic = None;
@@ -1867,7 +1873,7 @@ impl Input {
             }
         }
         for name in own.anomalous.into_iter().flat_map(BTreeMap::keys) {
-            if instrument.radiation == RadiationEntry::Neutron {
+            if instrument.radiation != RadiationEntry::Xray {
                 return Err(format!("{name}: anomalous is for X-rays").into());
             }
             if !phases.iter().any(|phase| phase.name == *name) {
@@ -2023,7 +2029,7 @@ impl Input {
         let mut all = own.chain(self.patterns.iter().map(|p| &p.instrument));
         phase.lebail
             && (phase.magnetic.as_ref()).is_some_and(|magnetic| !magnetic.has_moments())
-            && all.all(|instrument| instrument.radiation == RadiationEntry::Xray)
+            && all.all(|instrument| instrument.radiation != RadiationEntry::Neutron)
     }
 
     /// Refuses values of a phase for a radiation that no pattern has.
@@ -2043,8 +2049,11 @@ impl Input {
                 ("magnetic_widths", "neutrons")
             } else if phase.anomalous.is_some() && !has(RadiationEntry::Xray) {
                 ("anomalous", "X-rays")
-            } else if phase.form_factors.is_some() && !has(RadiationEntry::Xray) {
-                ("form_factors", "X-rays")
+            } else if phase.form_factors.is_some()
+                && !has(RadiationEntry::Xray)
+                && !has(RadiationEntry::Electron)
+            {
+                ("form_factors", "X-rays and electrons")
             } else {
                 continue;
             };
@@ -2544,7 +2553,12 @@ mod tests {
         let own = &given.snapshot().experiment.patterns[0].setup.phases[0].form_factors;
         assert_eq!(own["S1"], FormFactor::Table(vec![[0.0, 16.0], [2.0, 1.0]]));
         assert_eq!(own.len(), 2);
-        for instrument in [neutron, polarization] {
+        let electron = "radiation = \"electron\"";
+        let given = project(electron, factors).unwrap().snapshot();
+        let setup = &given.experiment.patterns[0].setup;
+        assert_eq!(setup.radiation, Radiation::Electron);
+        assert_eq!(setup.phases[0].form_factors.len(), 2);
+        for instrument in [neutron, polarization, electron] {
             let given = project(instrument, "shells = { O1 = { radius = 0.4, order = 1 } }");
             let snapshot = given.unwrap().snapshot();
             assert_eq!(snapshot.params["g/O1/radius"].value, 0.4);
@@ -2566,6 +2580,21 @@ mod tests {
                 "g: anomalous is for X-rays",
             ),
             (neutron, factors, "g: form_factors is for X-rays"),
+            (
+                electron,
+                "anomalous = \"table\"",
+                "g: anomalous is for X-rays",
+            ),
+            (
+                electron,
+                "lengths = { Pb1 = 9.5 }",
+                "g: lengths is for neutrons",
+            ),
+            (
+                &format!("{electron}\n{polarization}"),
+                "",
+                "polarization is for X-rays",
+            ),
             (
                 &format!("{neutron}\n{polarization}"),
                 "",

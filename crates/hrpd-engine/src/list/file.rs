@@ -72,10 +72,9 @@ impl ListFile {
     ) -> Result<(Radiation, Option<TermSpec>), EngineError> {
         let is_neutron = radiation == Radiation::Neutron;
         let radiation = match file.polarization {
-            Some(_) if is_neutron => {
+            Some(_) if !radiation.is_x_ray() => {
                 return Err(unsupported(
-                    "the file has the polarization of X-rays, and the radiation is of neutrons"
-                        .into(),
+                    "the file has the polarization of X-rays, and the radiation is another".into(),
                 ));
             }
             Some(polarization) => Radiation::XRay { polarization },
@@ -83,8 +82,8 @@ impl ListFile {
         };
         if file.mu_r.is_some() && !is_neutron {
             return Err(unsupported(
-                "the fourth number of the third line is μR for neutrons, and the radiation is of \
-                 X-rays: take it out there and give the absorption of the capillary itself"
+                "the fourth number of the third line is μR for neutrons, and the radiation is \
+                 another: take it out there and give the absorption of the capillary itself"
                     .into(),
             ));
         }

@@ -194,6 +194,7 @@ fn everything() -> Project {
     let mut second = setup(40);
     second.phases[0].own_widths = true;
     second.weighting = Some(Weighting::Likelihood);
+    second.radiation = Radiation::Electron;
     let slit = TermSpec::VariableSlit.build(&second.phases).unwrap();
     second.terms.push(slit);
     second.phases[0].lengths = [
@@ -1097,6 +1098,7 @@ versions! {
     version_41 41
     version_42 42
     version_43 43
+    version_44 44
 }
 
 #[test]

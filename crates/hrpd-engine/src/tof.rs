@@ -124,7 +124,7 @@ impl TimeOfFlight {
 
     pub(crate) fn check(&self, setup: &Setup) -> Result<(), EngineError> {
         let refused = [
-            (setup.radiation != Radiation::Neutron, "X-rays"),
+            (setup.radiation != Radiation::Neutron, "X-rays or electrons"),
             (
                 self.relative_bins.is_some() && setup.sampling != Sampling::Point,
                 "both a relative and a constant bin width",

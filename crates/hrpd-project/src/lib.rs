@@ -1850,7 +1850,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
         } => {
             let setup = &mut member(&mut next, pattern)?.setup;
             if setup.radiation == Radiation::Neutron {
-                let reason = format!("{phase}: form factors are for X-rays");
+                let reason = format!("{phase}: form factors are for X-rays and electrons");
                 return Err(EngineError::Unsupported(reason));
             }
             phase_mut(setup, phase)?
@@ -1886,7 +1886,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             anomalous,
         } => {
             let setup = &mut member(&mut next, pattern)?.setup;
-            if setup.radiation == Radiation::Neutron {
+            if !setup.radiation.is_x_ray() {
                 let reason = format!("{phase}: f′ and f″ are for X-rays");
                 return Err(EngineError::Unsupported(reason));
             }
@@ -2191,8 +2191,8 @@ fn set_bank(
     setup.radiation = match (bank, setup.radiation) {
         (TermSpec::Intensities(_), own) => own,
         (TermSpec::TimeOfFlight(_), _) => Radiation::Neutron,
-        (_, Radiation::Neutron) => Radiation::XRay { polarization: 1.0 },
-        (_, xrays) => xrays,
+        (_, own) if own.is_x_ray() => own,
+        _ => Radiation::XRay { polarization: 1.0 },
     };
     setup.lines = vec![Line::sharp(1.0)];
     (setup.shape, setup.axial, setup.radius_mm) = (None, None, None);
@@ -2299,13 +2299,13 @@ fn set_magnetic(
     }
     if !found {
         return refuse(format!(
-            "{name}: a magnetic structure is for neutrons, not for X-rays, but without moments in \
+            "{name}: a magnetic structure is for neutrons alone, but without moments in \
              a phase whose intensities are extracted"
         ));
     }
     if let Some(without) = without.filter(|_| alone) {
         return refuse(format!(
-            "{name}: magnetic reflections alone are for neutrons, and {without} has X-rays"
+            "{name}: magnetic reflections alone are for neutrons, and {without} has others"
         ));
     }
     let common = Arc::clone(&next.experiment);
@@ -2460,7 +2460,7 @@ fn set_particles(
     setup: &mut Setup,
     particle_um: &BTreeMap<String, f64>,
 ) -> Result<(), EngineError> {
-    if !particle_um.is_empty() && setup.radiation == Radiation::Neutron {
+    if !particle_um.is_empty() && !setup.radiation.is_x_ray() {
         return Err(EngineError::Unsupported(
             "particle sizes correct for microabsorption, which is for X-rays".into(),
         ));

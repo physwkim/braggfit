@@ -28,7 +28,7 @@ use crate::background::{Curve, fourier_filter};
 use crate::displacement::{self, COMPONENTS, Displacement, INDICES};
 use crate::energy::Plain;
 use crate::fixed::FixedIntensities;
-use crate::form_factors::{FormFactors, form_factor};
+use crate::form_factors::{ElectronFactors, FormFactors, form_factor};
 use crate::harmonics::Metric;
 use crate::lattice::{Bounds, Lattice};
 use crate::magnetic::{By, Kind, MagneticModel, Now, Nuclear, Own, SiteNow, from_crate};
@@ -144,6 +144,7 @@ struct SiteModel {
 
 enum Scattering {
     XRay(FormFactors),
+    Electron(ElectronFactors),
     /// With f′ and f″, since each reflection has its own wavelength.
     EnergyDispersive(FormFactors, Dispersion),
     /// Real part of the length (fm) by site, the same at every angle.
@@ -156,6 +157,7 @@ impl Scattering {
     fn evaluate(&self, s: &[f64]) -> Result<ScatteringBatch, EngineError> {
         match self {
             Self::XRay(factors) => factors.evaluate(s),
+            Self::Electron(factors) => factors.evaluate(s),
             Self::EnergyDispersive(factors, dispersion) => {
                 let mut batch = factors.evaluate(s)?;
                 let sites = batch.site_count;
@@ -776,6 +778,7 @@ impl PhaseModel {
             _ if fixed.is_some() || phase.lebail || detector.is_some() => {
                 constant(vec![[0.0; 2]; atoms.len()])
             }
+            Radiation::Electron => constant(vec![[0.0; 2]; atoms.len()]),
             Radiation::XRay { .. } => anomalous::resolve(phase, &setup.lines)?,
             Radiation::Neutron => {
                 let own = neutron::lengths(phase)?;
@@ -853,6 +856,11 @@ impl PhaseModel {
                         Scattering::EnergyDispersive(factors, dispersion)
                     }
                 }
+            }
+            Radiation::Electron if fixed.is_none() && !phase.lebail => {
+                let species = species(phase, &mut warnings);
+                let wavelength = setup.lines[0].wavelength;
+                Scattering::Electron(ElectronFactors::new(phase, species, wavelength)?)
             }
             _ => neutrons,
         };
@@ -957,7 +965,7 @@ fn waves(phase: &Phase, setup: &Setup) -> Result<Option<Waves>, EngineError> {
         }
         (Some(own), _) if !neutrons && (own.has_moments() || !phase.lebail) => {
             return refuse(
-                "a magnetic structure is for neutrons, not for X-rays, but without moments in a \
+                "a magnetic structure is for neutrons alone, but without moments in a \
                  phase whose intensities are extracted",
             );
         }
@@ -3049,6 +3057,7 @@ impl<'a> Model<'a> {
         let unit = match self.setup.radiation {
             Radiation::XRay { .. } => ELECTRON,
             Radiation::Neutron => FEMTOMETRE,
+            Radiation::Electron => 1.0,
         };
         let multiplicity = |r: usize| self.phases[ray.phase].multiplicity[r] as f64;
         let square = strengths[r] / multiplicity(r);

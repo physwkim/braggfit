@@ -548,6 +548,11 @@ X-ray form factors come from the table of Waasmaier and Kirfel, by element and c
 sets them by atom: `O1 = { gaussians = { terms = [[a, b], …], constant = c } }` for f₀ = Σ a exp(−b s²) + c with
 s = sin θ/λ (Å⁻¹), or `O1 = { table = [[s, f₀], …] }`, joined by a spline. f′ and f″ stay those of `anomalous`.
 
+`radiation = "electron"` is for intensities of electron diffraction, scattered once (kinematical); it needs no
+`polarization`. Neutral atoms scatter with the amplitudes of Lobato and Van Dyck (2014). What an ion differs by from the
+atom, and a form factor given by hand, go in by the formula of Mott and Bethe, f = (Z − f₀)/(8π²a₀s²), and all of them
+with the relativistic mass at the wavelength of the first line. Structure factors are in Å.
+
 `shells = { C1 = { radius = 3.55, order = 10 } }` spreads an atom over a sphere about its site, as in a molecule that turns;
 its occupancy is then the number of atoms on the sphere. `<phase>/C1/radius` can be refined, and with an `order` above 0 the
 coefficients `shell_…` of those harmonics of the density up to it that the symmetry of the site allows. Their mean square

@@ -775,10 +775,11 @@ impl Model {
             Axis::Time | Axis::Energy => {}
         }
 
-        let kinds = ["X-rays".to_owned(), "neutrons".to_owned()];
+        let kinds = ["X-rays", "neutrons", "electrons"].map(str::to_owned);
         let (now, polarization) = match setup.radiation {
             Radiation::XRay { polarization } => (0, Some(polarization)),
             Radiation::Neutron => (1, None),
+            Radiation::Electron => (2, None),
         };
         let radiation = |radiation| {
             Ok(vec![Command::SetRadiation {
@@ -799,7 +800,8 @@ impl Model {
                         0 => Radiation::XRay {
                             polarization: polarization.unwrap_or(0.5),
                         },
-                        _ => Radiation::Neutron,
+                        1 => Radiation::Neutron,
+                        _ => Radiation::Electron,
                     })
                 },
             );
@@ -1152,7 +1154,7 @@ impl Model {
             self.intensities(ui, desk, member, index, requests);
         }
         let phases = &member.setup.phases;
-        let x_rays = member.setup.radiation != Radiation::Neutron;
+        let x_rays = member.setup.radiation.is_x_ray();
         // Sizes from before a change to neutrons stop a fit until they are removed.
         let sized = x_rays && Axis::of(&member.setup) == Axis::Angle;
         if sized && !phases.is_empty() || phases.iter().any(|phase| phase.particle_um.is_some()) {
@@ -1284,6 +1286,9 @@ fn scattering_of(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member) {
         return;
     }
     ui.label(colored(crate::curves::EXAMPLE, desk.colors.muted));
+    if !member.setup.radiation.is_x_ray() {
+        return;
+    }
     let anomalous = match Axis::of(&member.setup) {
         Axis::Energy => crate::curves::ANOMALOUS_OF_ENERGIES,
         _ => crate::curves::ANOMALOUS,

@@ -881,7 +881,7 @@ impl Terms {
         let polarization = LorentzPolarization {
             polarization: match setup.radiation {
                 Radiation::XRay { polarization } => polarization,
-                Radiation::Neutron => 1.0,
+                Radiation::Neutron | Radiation::Electron => 1.0,
             },
             law: LorentzLaw::of(&setup.terms),
         };

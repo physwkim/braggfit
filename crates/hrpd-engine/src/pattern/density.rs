@@ -662,6 +662,8 @@ impl Model<'_> {
                 _ if phase.extracted || listed => "arb.",
                 (Radiation::XRay { .. }, false) => "e",
                 (Radiation::XRay { .. }, true) => "e²",
+                (Radiation::Electron, false) => "Å",
+                (Radiation::Electron, true) => "Å²",
                 (_, false) => "fm",
                 (_, true) => "fm²",
             },

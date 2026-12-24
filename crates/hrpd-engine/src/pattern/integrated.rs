@@ -606,7 +606,7 @@ pub(super) mod tests {
     #[test]
     fn derivatives_of_a_list_match_finite_differences() {
         for cif in ["general.cif", "oblique.cif"] {
-            for radiation in [X_RAYS, Radiation::Neutron] {
+            for radiation in [X_RAYS, Radiation::Neutron, Radiation::Electron] {
                 let own = list(of(cif, radiation), ListKind::Crystal, twinned(some(&[0])));
                 check(
                     &with_extinction(own, 0.02),
@@ -1111,7 +1111,7 @@ pub(super) mod tests {
             let polarized = |place: i64| {
                 let sine = 1.3 / (2.0 * place as f64 * 1.0e-9);
                 let p = match pattern.radiation {
-                    Radiation::Neutron => 1.0,
+                    Radiation::Neutron | Radiation::Electron => 1.0,
                     Radiation::XRay { polarization } => polarization,
                 };
                 let cos_squared = (2.0 * sine.asin()).cos().powi(2);

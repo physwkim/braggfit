@@ -58,8 +58,12 @@ pub(crate) fn all(azint: &Azint, setup: &Setup) -> Vec<String> {
         ),
         _ => {}
     }
-    let neutrons = setup.radiation == Radiation::Neutron;
-    if (azint.probe.as_deref()).is_some_and(|probe| (probe == "neutron") != neutrons) {
+    let own = match setup.radiation {
+        Radiation::XRay { .. } => "x-ray",
+        Radiation::Neutron => "neutron",
+        Radiation::Electron => "electron",
+    };
+    if (azint.probe.as_deref()).is_some_and(|probe| probe != own) {
         note("the file is of another radiation than the pattern");
     }
     if let Some(width) = azint.bin_width {
