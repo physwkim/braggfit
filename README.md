@@ -985,7 +985,10 @@ beside the kind of map. `--from own.txt` maps coefficients of your own in the ce
 reflection with F = A + iB, or as `--columns "h k l Fo Fc phase - sigma"` names them (phase in degrees, `-` for a column that
 is not used), and then `--map` says what is summed. `--f000 118` adds F(000) and `--scale 0.5` multiplies all of them.
 The unique reflections are enough; a list that does not have the symmetry of the group, as after a shift of the origin, is
-refused. Over MCP it is `from` of the `map`, in the window "Map from a file…". The unit is e/Å³ with X-rays and fm/Å³ with neutrons. `--out map.ccp4` (or `.map`, `.mrc`)
+refused. `--from entropy.pgrid` reads a map itself, as one of maximum entropy: `.pgrid` and `.ggrid` of VESTA and Dysnomia,
+`.grd`, or `.ccp4`, `.map`, `.mrc` of one whole cell. Its peaks get the nearest atoms, and planes and files are made of it as of any
+other map; the cell must be that of the phase within 0.1 %, and the group is checked as above. Only `--scale` goes with it.
+Over MCP both are `from` of the `map`, in the window "Map from a file…". The unit is e/Å³ with X-rays and fm/Å³ with neutrons. `--out map.ccp4` (or `.map`, `.mrc`)
 writes one cell of the map as MRC2014, the format of CCP4, `--out map.grd` as text for VESTA, which does not read the other,
 and `--out peaks.txt` the list. The phases and, where reflections
 overlap, the shares come from the model, so a peak is a hint to test by a refinement. The intensities of a Le Bail fit get

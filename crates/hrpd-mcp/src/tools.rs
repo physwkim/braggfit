@@ -827,7 +827,9 @@ enum MapName {
 }
 
 /// The coefficients of a map in a text file, one line for each reflection; lines that begin with # or
-/// ! are left out. The unique reflections are enough, and more are averaged by the group.
+/// ! are left out. The unique reflections are enough, and more are averaged by the group. Or a map
+/// itself, as of maximum entropy, when the path ends in .pgrid, .ggrid, .grd, .ccp4, .map or .mrc:
+/// only `scale` goes with it, and the map has its own step and all its reflections.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct AskedCoefficients {
@@ -838,7 +840,7 @@ struct AskedCoefficients {
     columns: Option<String>,
     /// F(000); 0 if left out.
     f000: Option<f64>,
-    /// What F(000) and all coefficients are times; 1 if left out.
+    /// What F(000) and all coefficients, or the values of a map, are times; 1 if left out.
     scale: Option<f64>,
 }
 

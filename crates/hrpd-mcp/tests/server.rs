@@ -1329,6 +1329,14 @@ fn a_map_has_its_peaks_at_the_atoms_and_is_written_as_a_volume() {
         std::fs::read(told["path"].as_str().unwrap()).unwrap()
     };
     let volume = write("map.ccp4");
+    let read = json!({ "map": { "from": { "path": "map.ccp4" }, "peaks": 1 } });
+    let read = client.call("density", read).unwrap();
+    assert_eq!(read["file"], "map.ccp4", "{read}");
+    assert_eq!(read["grid"], found["grid"]);
+    assert_eq!(read["peaks"][0]["nearest_atom"], peaks[0]["nearest_atom"]);
+    let named = json!({ "map": { "from": { "path": "map.ccp4", "columns": "h k l A B" } } });
+    let refused = client.call("density", named).unwrap_err();
+    assert!(refused.to_string().contains("neither columns"), "{refused}");
     let word = |n: usize| -> [u8; 4] { volume[4 * n..][..4].try_into().unwrap() };
     let size = [0, 1, 2].map(|n| i32::from_le_bytes(word(n)));
     assert_eq!(json!(size), found["grid"]);

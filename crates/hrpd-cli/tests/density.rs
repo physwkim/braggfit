@@ -88,6 +88,41 @@ fn a_map_is_made_of_coefficients_in_a_file() {
 }
 
 #[test]
+fn a_map_that_was_written_is_read_again() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let peaks = |options: &[&str]| -> Vec<Vec<String>> {
+        let done = density(&[options, &["--peaks", "2"]].concat());
+        assert!(done.status.success(), "{done:?}");
+        let text = String::from_utf8(done.stdout).unwrap();
+        let lines = text.lines().filter(|line| !line.starts_with('#'));
+        let words = lines.map(|line| line.split_whitespace().map(str::to_owned).collect());
+        words.collect()
+    };
+    let made = peaks(&["--map", "calculated"]);
+    for name in ["read-again.ccp4", "read-again.grd"] {
+        let path = folder.join(name);
+        let path = path.to_str().unwrap();
+        let done = density(&["--map", "calculated", "--out", path]);
+        assert!(done.status.success(), "{done:?}");
+        for (scale, options) in [(1.0, &[][..]), (2.0, &["--scale", "2"])] {
+            let read = peaks(&[&["--from", path], options].concat());
+            assert_eq!(read.len(), made.len());
+            for (a, b) in read.iter().zip(&made) {
+                assert_eq!(a[5], b[5], "{read:?} {made:?}");
+                let [a, b] = [a, b].map(|own| own[3].parse::<f64>().unwrap());
+                assert!((a / b / scale - 1.0).abs() < 0.01, "{read:?} {made:?}");
+            }
+        }
+        let refused = density(&["--from", path, "--f000", "3"]);
+        let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+        assert!(
+            !refused.status.success() && said.contains("F(000)"),
+            "{said}"
+        );
+    }
+}
+
+#[test]
 fn reflections_go_out_for_charge_flipping() {
     let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tiny.toml");
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("flip.inflip");

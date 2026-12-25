@@ -387,7 +387,8 @@ enum Action {
         /// patterson_calculated (Fc²)
         #[arg(long, default_value = "difference", value_parser = map_kind)]
         map: MapKind,
-        /// Of the coefficients in this file in place of those of a pattern
+        /// Of the coefficients in this file in place of those of a pattern, or the map in it when it
+        /// ends in .pgrid, .ggrid, .grd, .ccp4, .map or .mrc
         #[arg(long, conflicts_with_all = ["pattern", "moment"])]
         from: Option<PathBuf>,
         /// What its columns are: h, k, l, A, B, Fo, Fc, phase, sigma, and - for one that is not used
@@ -397,7 +398,7 @@ enum Action {
         /// F(000) of these coefficients [default: 0]
         #[arg(long, requires = "from", allow_hyphen_values = true)]
         f000: Option<f64>,
-        /// What F(000) and all of them are times [default: 1]
+        /// What F(000) and all of them, or the values of the map, are times [default: 1]
         #[arg(long, requires = "from", allow_hyphen_values = true)]
         scale: Option<f64>,
         /// Of the magnetic moment (μB/Å³) in place of the electrons or nuclei

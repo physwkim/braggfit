@@ -98,8 +98,8 @@ pub use hrpd_io::IntensityFormat;
 pub use hrpd_magnetic::{Spherical, SphericalAxes};
 pub use instrument::ResolutionFile;
 pub use known::{
-    Found, Volume, esds, geometry, given_density, landscape, placed, polyhedra, resolve,
-    restrained, restraints, valences, volumes,
+    Found, Volume, esds, geometry, given_density, landscape, placed, polyhedra, read_density,
+    resolve, restrained, restraints, valences, volumes,
 };
 pub use lattice::Lattice;
 pub use layers::{CellAxis, Turbostratic};

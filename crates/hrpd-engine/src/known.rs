@@ -454,14 +454,37 @@ pub fn given_density<'a>(
     given: &Coefficients,
     wanted: &Synthesis,
 ) -> Result<Density, EngineError> {
-    let patterns = patterns.into();
-    let mut known = Known::new(&patterns)?;
+    of_phase(&patterns.into(), params, phase, |own, params| {
+        given::density(own, params, given, wanted)
+    })
+}
+
+/// A map that is read, with its peaks, in the cell of a phase.
+pub fn read_density<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+    phase: &str,
+    map: &hrpd_io::Volume,
+    wanted: &Synthesis,
+) -> Result<Density, EngineError> {
+    of_phase(&patterns.into(), params, phase, |own, params| {
+        given::read(own, params, map, wanted)
+    })
+}
+
+fn of_phase<T>(
+    patterns: &Patterns<'_>,
+    params: &Params,
+    phase: &str,
+    made: impl Fn(&Phase, &Params) -> Result<T, EngineError>,
+) -> Result<T, EngineError> {
+    let mut known = Known::new(patterns)?;
     let now = known.resolve(params)?;
-    known.include_phases(&patterns);
+    known.include_phases(patterns);
     let shared = known.shared(&now.params);
     let own = known.phases.iter().find(|own| own.name == phase);
     let own = own.ok_or_else(|| unsupported(format!("no phase is named {phase}")))?;
-    given::density(own, &shared.params, given, wanted)
+    made(own, &shared.params)
 }
 
 /// What an ion meets at every place of the cell of a phase.

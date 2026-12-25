@@ -4,7 +4,7 @@ use hrpd_engine::{
     Amount, Amplitude, Coefficients, Density, EngineError, Extracted, FourierMoment, Line, Listed,
     Listing, Magnetic, MagneticAtom, MagneticFormFactor, MapKind, Moments, Params, Peak, Phase,
     Plane, RadialTerm, Radiation, Reflection, Sampling, Setup, Synthesis, Weighting, calculate,
-    density, given_density, initial_parameters, observed_intensities,
+    density, given_density, initial_parameters, observed_intensities, read_density,
 };
 use hrpd_io::Pattern;
 
@@ -704,6 +704,66 @@ fn given_coefficients_make_the_map_they_are_of() {
     assert!(given(sphere.iter().map(bare).collect(), strong).is_err());
     assert!(given(Vec::new(), Synthesis::default()).is_err());
     assert!(map(&setup, &params, of(MapKind::Given)).is_err());
+}
+
+/// A map with its values alone has the peaks it had, and is refused in another cell or setting.
+#[test]
+fn a_map_that_is_read_has_its_peaks_again() {
+    let cell = [6.1, 7.3, 8.9, 90.0, 90.0, 90.0];
+    let (setup, params) = made(phase(cell, SCREWS, &ATOMS, 0.01), 1.54);
+    let made = map(&setup, &params, of(MapKind::Calculated)).unwrap();
+    let whole = hrpd_io::Volume {
+        cell,
+        size: made.size,
+        values: made.values.clone(),
+    };
+    let read = |map: &hrpd_io::Volume, wanted: Synthesis| {
+        read_density(&setup, &params, "g", map, &wanted).map_err(|error| error.to_string())
+    };
+    let own = read(&whole, Synthesis::default()).unwrap();
+    assert_eq!((own.kind, own.size), (MapKind::Given, made.size));
+    assert_eq!(own.values, made.values);
+    assert!((own.mean - made.mean).abs() < 1.0e-5 * made.rms);
+    assert!((own.rms / made.rms - 1.0).abs() < 1.0e-5);
+    for (a, b) in own.peaks.iter().zip(&made.peaks).take(ATOMS.len()) {
+        assert_eq!(a.nearest.as_ref().unwrap().0, b.nearest.as_ref().unwrap().0);
+        assert!((a.height - b.height).abs() < 1.0e-2 * b.height.abs());
+    }
+    for own in own.amplitudes() {
+        let same = made.amplitudes().find(|other| other.hkl == own.hkl);
+        let same = same.map_or([0.0; 2], |same| same.factor);
+        let far = (own.factor[0] - same[0]).hypot(own.factor[1] - same[1]);
+        assert!(far < 1.0e-4 * made.rms * cell[..3].iter().product::<f64>());
+    }
+
+    let mut moved = whole.clone();
+    let [nx, ny, nz] = whole.size;
+    for (i, value) in moved.values.iter_mut().enumerate() {
+        let [x, y, z] = [i % nx, i / nx % ny, i / (nx * ny)];
+        *value = whole.values[(z % nz * ny + y) * nx + (x + nx / 7) % nx];
+    }
+    let mut wider = whole.clone();
+    wider.cell[1] *= 1.002;
+    let mut flat = whole.clone();
+    flat.values.fill(0.3);
+    let mut short = whole.clone();
+    short.values.pop();
+    for (map, told) in [
+        (moved, "origin"),
+        (wider, "another cell"),
+        (flat, "the same everywhere"),
+        (short, "size"),
+    ] {
+        let refused = read(&map, Synthesis::default()).unwrap_err();
+        assert!(refused.contains(told), "{refused}");
+    }
+    let cut = Synthesis {
+        d_min: Some(1.0),
+        ..Synthesis::default()
+    };
+    assert!(read(&whole, cut).unwrap_err().contains("no limits of d"));
+    let vectors = read(&whole, of(MapKind::Patterson)).unwrap_err();
+    assert!(vectors.contains("Patterson"));
 }
 
 #[test]

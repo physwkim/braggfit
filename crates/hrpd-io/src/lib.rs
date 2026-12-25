@@ -24,7 +24,7 @@ pub use instprm::{InstprmBank, read_instprm};
 pub use intensities::{Beam, Indexed, Intensities, IntensityFormat, Observation};
 pub use irf::{Bank, Form, Irf, Law, Resolution, TangentLaw, TimeOfFlight};
 pub use uxd::{Uxd, UxdError};
-pub use volume::{Grid, volume};
+pub use volume::{Grid, Volume, volume};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pattern {

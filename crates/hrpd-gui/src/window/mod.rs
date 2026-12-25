@@ -2642,7 +2642,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ask("Choose the list of intensities", None)
         }
         Purpose::SearchPoints => ask("Choose the points of the profile", None),
-        Purpose::Coefficients => ask("Choose the coefficients of the map", None),
+        Purpose::Coefficients => ask("Choose the coefficients or the map", None),
         Purpose::CalculatorCif => Question {
             kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
             ..ask("Choose the structure", None)

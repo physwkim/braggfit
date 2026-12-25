@@ -1,20 +1,21 @@
-//! A Fourier map of coefficients in a file, whatever made them.
+//! A Fourier map of coefficients in a file, or the map in a file, whatever made them.
 
 use std::path::{Path, PathBuf};
 
 use hrpd_engine::{Amplitude, Coefficients, Density, Synthesis};
-use hrpd_io::{Coefficient, USUAL_COLUMNS};
+use hrpd_io::{Coefficient, USUAL_COLUMNS, Volume};
 
 use crate::Snapshot;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Given {
+    /// With one of the endings of [`Volume`] it is a map.
     pub path: PathBuf,
     /// What the values of a line are; `h k l A B` if left out.
     pub columns: Option<String>,
     /// F(000)
     pub whole: f64,
-    /// What F(000) and all coefficients are times.
+    /// What F(000) and all coefficients, or the values of a map, are times.
     pub scale: f64,
 }
 
@@ -40,10 +41,32 @@ impl Given {
         if !self.scale.is_finite() || self.scale == 0.0 {
             return Err("the scale of the coefficients is a number other than 0".into());
         }
-        let given = self.coefficients(&self.path, wanted).map_err(told)?;
         let (experiment, params) = (&*snapshot.experiment, &snapshot.params);
-        let found = hrpd_engine::given_density(experiment, params, phase, &given, &wanted);
+        let found = if let Some(ending) = self.map_ending() {
+            let map = self.map(&ending).map_err(told)?;
+            hrpd_engine::read_density(experiment, params, phase, &map, &wanted)
+        } else {
+            let given = self.coefficients(&self.path, wanted).map_err(told)?;
+            hrpd_engine::given_density(experiment, params, phase, &given, &wanted)
+        };
         found.map_err(|error| told(error.to_string()))
+    }
+
+    fn map_ending(&self) -> Option<String> {
+        let ending = self.path.extension()?.to_str()?.to_ascii_lowercase();
+        Volume::ENDINGS.contains(&ending.as_str()).then_some(ending)
+    }
+
+    fn map(&self, ending: &str) -> Result<Volume, String> {
+        if self.columns.is_some() || self.whole != 0.0 {
+            return Err("a map has neither columns nor an F(000) of its own".into());
+        }
+        let bytes = std::fs::read(&self.path).map_err(|error| error.to_string())?;
+        let mut map = Volume::read(ending, &bytes)?;
+        for value in &mut map.values {
+            *value = (f64::from(*value) * self.scale) as f32;
+        }
+        Ok(map)
     }
 
     fn coefficients(&self, path: &Path, wanted: Synthesis) -> Result<Coefficients, String> {

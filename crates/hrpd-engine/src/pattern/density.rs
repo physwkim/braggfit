@@ -308,6 +308,13 @@ impl Motion {
             turned + self.shift[i]
         })
     }
+
+    /// F(hR) = F(h) exp(−2πi h·t)
+    fn turn(&self, hkl: [i32; 3], factor: Complex64) -> ([i32; 3], Complex64) {
+        let turned = std::array::from_fn(|i| (0..3).map(|k| hkl[k] * self.rotation[k][i]).sum());
+        let phase: f64 = (0..3).map(|k| f64::from(hkl[k]) * self.shift[k]).sum();
+        (turned, factor * Complex64::cis(-TAU * phase))
+    }
 }
 
 /// With the esd of |F|.
@@ -329,11 +336,8 @@ impl Terms {
         let mut all: BTreeMap<[i32; 3], (Complex64, f64, Option<f64>)> = BTreeMap::new();
         for &(hkl, factor, esd) in list {
             let mut own: BTreeMap<[i32; 3], (Complex64, f64)> = BTreeMap::new();
-            for Motion { rotation, shift } in motions {
-                let turned: [i32; 3] =
-                    std::array::from_fn(|i| (0..3).map(|k| hkl[k] * rotation[k][i]).sum());
-                let phase: f64 = (0..3).map(|k| f64::from(hkl[k]) * shift[k]).sum();
-                let value = factor * Complex64::cis(-TAU * phase);
+            for motion in motions {
+                let (turned, value) = motion.turn(hkl, factor);
                 let (hkl, value) = match turned > [0; 3] {
                     true => (turned, value),
                     false => (turned.map(|h| -h), value.conj()),

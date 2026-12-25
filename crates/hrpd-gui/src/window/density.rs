@@ -181,7 +181,8 @@ impl Maps {
     fn file(&mut self, ui: &mut Ui, requests: &mut Vec<Request>) {
         ui.horizontal_wrapped(|ui| {
             let button = ui.button("Map from a file…").on_hover_text(
-                "of the coefficients F = A + iB of your own, a line for each reflection",
+                "of the coefficients F = A + iB of your own, a line for each reflection, or a map \
+                 itself: .pgrid, .ggrid, .grd, .ccp4, .map, .mrc",
             );
             if button.clicked() {
                 requests.push(Request::Files(Purpose::Coefficients));

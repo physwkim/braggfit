@@ -240,6 +240,26 @@ fn a_map_is_that_of_the_tool_and_says_when_it_is_old() {
     assert_eq!(drawn.density, told.density);
     screen.reach(&told.summary());
     screen.picture("result-density-given");
+
+    let map = path.with_file_name("entropy.ccp4");
+    std::fs::write(&map, drawn.file(&map).unwrap()).unwrap();
+    screen.pick(&map);
+    screen.reach("Map from a file…");
+    screen.click("Map from a file…");
+    screen.until("map file", |s| s.sees("entropy.ccp4"));
+    screen.reach("Calculate map");
+    screen.click("Calculate map");
+    screen.until("refusal", |s| s.sees("no limits of d"));
+    screen.typed("smallest d of the map", "");
+    screen.typed("largest d of the map", "");
+    screen.reach("Calculate map");
+    screen.click("Calculate map");
+    screen.until("read", |s| {
+        let place = s.session().place();
+        place.density.as_ref().unwrap().pattern == "entropy.ccp4"
+    });
+    let read = screen.session().place().density.clone().unwrap();
+    assert_eq!(read.density.values, drawn.density.values);
     screen.reach("Use the pattern for the map");
     screen.click("Use the pattern for the map");
     screen.settle();

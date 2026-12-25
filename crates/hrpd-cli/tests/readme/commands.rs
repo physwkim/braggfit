@@ -199,6 +199,7 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--lines 40 --impurities 30", "hrpd index data.toml @"),
     ("--d-max 4", "hrpd density lab6.h5 @"),
     ("--from own.txt", "hrpd density lab6.h5 @"),
+    ("--from entropy.pgrid", "hrpd density lab6.h5 @"),
     (
         "--columns \"h k l Fo Fc phase - sigma\"",
         "hrpd density lab6.h5 --from amplitudes.txt @",
@@ -324,6 +325,7 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
     inputs::fill(&folder);
     write("own.json", tools::IRREPS);
     write("own.txt", "1 0 0 12.5 0\n1 1 0 30 0\n");
+    std::fs::write(folder.join("entropy.pgrid"), cubic_map()).unwrap();
     write(
         "amplitudes.txt",
         "1 0 0 12.5 12 180 7 0.1\n1 1 0 30 31 0 7 0.2\n",
@@ -567,6 +569,26 @@ fn options_of_the_prose_run() {
         .filter(|name| !known.contains(**name))
         .collect();
     assert!(unknown.is_empty(), "no command has {unknown:?}");
+}
+
+/// Of VESTA's format, cos 2πx + cos 2πy + cos 2πz in the cell of LaB6.
+fn cubic_map() -> Vec<u8> {
+    const N: i32 = 8;
+    let mut file: Vec<u8> = [3i32, 0, 0, 0]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    file.extend([0; 80]);
+    let head = [1, 0, 1, 3, N, N, N, N * N * N];
+    file.extend(head.iter().flat_map(|v| v.to_le_bytes()));
+    let cell = [4.1568f32, 4.1568, 4.1568, 90.0, 90.0, 90.0];
+    file.extend(cell.iter().flat_map(|v| v.to_le_bytes()));
+    let wave = |i: i32| (std::f32::consts::TAU * i as f32 / N as f32).cos();
+    for i in 0..N * N * N {
+        let value = wave(i % N) + wave(i / N % N) + wave(i / (N * N));
+        file.extend(value.to_le_bytes());
+    }
+    file
 }
 
 /// The saved projects of the prose, after a fit each.
