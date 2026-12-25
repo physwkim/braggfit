@@ -1,15 +1,15 @@
 //! The search for the cell of an unknown phase.
 
-use egui::{Align, Button, ComboBox, Layout, ScrollArea, Sense, TextEdit, Ui};
+use egui::{Align, Button, CollapsingHeader, ComboBox, Layout, ScrollArea, Sense, TextEdit, Ui};
 use egui_extras::{Column, TableBuilder};
 use hrpd_mcp::cells::{FIRST, constants, method, stage, system};
 use hrpd_project::compare::{Candidate, Compared, Trial};
-use hrpd_project::index::{Cell, Found, Index, Method, Options, System};
+use hrpd_project::index::{Cell, Content, Found, Index, Limits, Method, Options, System};
 use hrpd_project::peaks::{Listed, PeakEdit};
 use hrpd_project::{AddCell, Command, Compare, End, JobStatus, Method as Fit};
 
 use super::desk::{Desk, caption, colored, name};
-use crate::cells::{number, parse_optional, parse_whole};
+use crate::cells::{number, parse_optional, parse_value, parse_whole};
 use crate::plot::PeakMark;
 use crate::session::{Action, Subject};
 
@@ -20,6 +20,12 @@ pub struct Cells {
     impurities: String,
     zero: String,
     volume: String,
+    least_volume: String,
+    longest: String,
+    beta: String,
+    weight: String,
+    density: String,
+    density_error: String,
     minutes: String,
     refused: Option<String>,
     /// Of the job whose cells are shown.
@@ -44,6 +50,12 @@ impl Default for Cells {
             impurities: number(usual.impurities as f64),
             zero: String::new(),
             volume: String::new(),
+            least_volume: String::new(),
+            longest: String::new(),
+            beta: String::new(),
+            weight: String::new(),
+            density: String::new(),
+            density_error: String::new(),
             minutes: String::new(),
             refused: None,
             job: None,
@@ -63,6 +75,41 @@ fn ticked<T: Copy>(all: &[T], ticks: &[bool]) -> Vec<T> {
 }
 
 impl Cells {
+    fn limits(&self) -> Result<Limits, String> {
+        let all = |text: &str| {
+            text.split([',', ' '])
+                .filter(|s| !s.is_empty())
+                .map(parse_value)
+                .collect::<Result<Vec<f64>, _>>()
+        };
+        let content =
+            [&self.weight, &self.density, &self.density_error].map(|own| parse_optional(own));
+        let [weight, density, within] = content;
+        Ok(Limits {
+            volume: parse_optional(&self.least_volume)?,
+            longest: match all(&self.longest)?[..] {
+                [] => None,
+                [edge] => Some([edge; 3]),
+                [a, b, c] => Some([a, b, c]),
+                _ => return Err("longest a, b, c takes one number or three".into()),
+            },
+            beta: match all(&self.beta)?[..] {
+                [] => None,
+                [from, to] => Some([from, to]),
+                _ => return Err("β takes the least and the greatest: 90, 125".into()),
+            },
+            content: match (weight?, density?) {
+                (None, None) => None,
+                (Some(weight), Some(density)) => Some(Content {
+                    weight,
+                    density,
+                    within: within?,
+                }),
+                _ => return Err("weight and density go together".into()),
+            },
+        })
+    }
+
     fn read(&self, pattern: &str) -> Result<Index, String> {
         Ok(Index {
             pattern: Some(pattern.to_owned()),
@@ -73,6 +120,7 @@ impl Cells {
                 impurities: parse_whole(&self.impurities)?,
                 zero: parse_optional(&self.zero)?,
                 volume: parse_optional(&self.volume)?,
+                limits: self.limits()?,
                 ..Options::default()
             },
             threads: 0,
@@ -187,6 +235,7 @@ impl Cells {
                 name(ui.ctx(), field.id, &format!("cell {label}"));
             });
         }
+        CollapsingHeader::new("What is known of the cell").show(ui, |ui| self.known(ui, desk));
         ui.horizontal(|ui| {
             let ready = desk.view.running().is_none() && used >= Options::LEAST_LINES;
             let start = ui.add_enabled(ready, Button::new("Look for the cell"));
@@ -212,6 +261,54 @@ impl Cells {
             ui.label(colored(format!("⚠ {reason}"), colors.critical));
         }
         to_peaks
+    }
+
+    fn known(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
+        for (label, hint, about, value) in [
+            (
+                "least volume Å³",
+                "none",
+                "The smallest of a cell",
+                &mut self.least_volume,
+            ),
+            (
+                "longest a, b, c Å",
+                "none",
+                "Of the setting in the list, where a ≤ b ≤ c if orthorhombic: three numbers, or one for all",
+                &mut self.longest,
+            ),
+            (
+                "β from, to °",
+                "any",
+                "Of a monoclinic cell, from 90 on: 90, 125",
+                &mut self.beta,
+            ),
+            (
+                "weight g/mol",
+                "unknown",
+                "Of a formula unit or molecule with its solvent: the cell holds a whole number of them",
+                &mut self.weight,
+            ),
+            (
+                "density g/cm³",
+                "unknown",
+                "Goes with the weight",
+                &mut self.density,
+            ),
+            (
+                "density error",
+                "a tenth",
+                "By how much the density may be off, in g/cm³",
+                &mut self.density_error,
+            ),
+        ] {
+            ui.horizontal(|ui| {
+                caption(ui, desk.colors, label);
+                let field = TextEdit::singleline(value).hint_text(hint);
+                let field = ui.add(field.desired_width(110.0)).on_hover_text(about);
+                name(ui.ctx(), field.id, &format!("cell {label}"));
+            });
+        }
     }
 
     fn results(&mut self, ui: &mut Ui, desk: &Desk<'_>) {

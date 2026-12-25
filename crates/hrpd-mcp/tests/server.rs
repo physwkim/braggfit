@@ -7024,6 +7024,16 @@ fn a_cell_is_found_from_the_peaks() {
     let asked = json!({ "base_revision": base, "smoothing": by });
     let found = client.call("find_peaks", asked);
     let base = found.unwrap()["revision"].as_u64().unwrap();
+    let limited = json!({
+        "base_revision": base, "threads": 2, "systems": ["tetragonal"], "least_volume": 50.0,
+        "longest": [6.0, 6.0, 9.0], "content": { "weight": 100.0, "density": 4.0, "within": 1.0 },
+    });
+    let job = client.call("index", limited).unwrap()["job"].clone();
+    let _ = own.job().unwrap().wait();
+    let status = client.call("job_status", json!({ "job": job })).unwrap();
+    for cell in status["cells"].as_array().unwrap() {
+        assert!(cell["constants"][0].as_f64().unwrap() <= 6.0, "{status}");
+    }
     let job = index(base).unwrap()["job"].clone();
     let _ = own.job().unwrap().wait();
     let status = client.call("job_status", json!({ "job": job })).unwrap();

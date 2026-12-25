@@ -1,7 +1,9 @@
 //! The tools that take an unknown phase from its peaks to a cell, and what their jobs say.
 
 use hrpd_project::compare::{Candidate, Compared, Group, Trial, Tried};
-use hrpd_project::index::{self, Cell, Found, Lattice, Method, Options, Stage, System};
+use hrpd_project::index::{
+    self, Cell, Content, Found, Lattice, Limits, Method, Options, Stage, System,
+};
 use hrpd_project::numbers::{number, with_esd};
 use hrpd_project::{AddCell as Adding, Compare as Comparing, End, JobStatus, Kind, Project};
 use rmcp::schemars::{self, JsonSchema};
@@ -50,6 +52,17 @@ impl From<SystemName> for System {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContentAsked {
+    /// Of a formula unit or a molecule with its solvent, in g/mol.
+    pub weight: f64,
+    /// In g/cm³.
+    pub density: f64,
+    /// By how much the density may be off, in g/cm³; a tenth of it if left out.
+    pub within: Option<f64>,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Index {
@@ -69,6 +82,14 @@ pub struct Index {
     pub zero: Option<f64>,
     /// The largest volume of a cell in Å³; found from where the peaks are densest if left out.
     pub volume: Option<f64>,
+    /// The smallest volume of a cell in Å³.
+    pub least_volume: Option<f64>,
+    /// The longest a, b and c in Å, of the setting that is told: a ≤ b ≤ c in an orthorhombic cell.
+    pub longest: Option<[f64; 3]>,
+    /// The least and the greatest β of a monoclinic cell in degrees, from 90 on.
+    pub beta: Option<[f64; 2]>,
+    /// Weight and density, if they are known: the cell holds a whole number of formula units.
+    pub content: Option<ContentAsked>,
     /// The least M(N) of a cell that is told, 5 if left out.
     pub merit: Option<f64>,
     /// Processors to use, all if left out.
@@ -93,6 +114,16 @@ impl From<Index> for index::Index {
                 impurities: asked.impurities.unwrap_or(usual.impurities),
                 zero: asked.zero,
                 volume: asked.volume,
+                limits: Limits {
+                    volume: asked.least_volume,
+                    longest: asked.longest,
+                    beta: asked.beta,
+                    content: asked.content.map(|own| Content {
+                        weight: own.weight,
+                        density: own.density,
+                        within: own.within,
+                    }),
+                },
                 merit: asked.merit.unwrap_or(usual.merit),
             },
             threads: asked.threads.unwrap_or(0),

@@ -30,6 +30,8 @@ struct Trial<'a> {
     rows: Vec<[f64; 6]>,
     /// How many of the rows, those of the smallest indices, meet the first lines already.
     small: usize,
+    /// No constant of a square is smaller.
+    least: f64,
     found: Mutex<Vec<Cell>>,
     sure: AtomicBool,
 }
@@ -108,11 +110,15 @@ impl Trial<'_> {
     fn take(&self, own: &[f64; 6], zero: f64, windows: &Windows) {
         let task = self.task;
         let volume = volume(task.system.full(own));
-        if !(volume >= task.volume[0] && volume <= task.volume[1]) || !self.hopeful(own, windows) {
+        let long = own[..task.system.size().min(3)]
+            .iter()
+            .any(|q| *q < self.least);
+        if long || !task.has([volume; 2]) || !self.hopeful(own, windows) {
             return;
         }
         let wide = (WIDE, None);
-        if let Some(cell) = polish(task.system, own, zero, task.lines, &task.rules, wide) {
+        let cell = polish(task.system, own, zero, task.lines, &task.rules, wide);
+        if let Some(cell) = cell.filter(|cell| task.admits(cell)) {
             if task.system.size() > 2 && cell.rank >= task.enough {
                 self.sure.store(true, Ordering::Relaxed);
             }
@@ -191,6 +197,7 @@ pub fn search(task: &Task<'_>) -> Vec<Cell> {
         task,
         rows: allowed.iter().map(|hkl| system.row(*hkl)).collect(),
         small: allowed.iter().filter(|hkl| largest(hkl) <= Some(3)).count(),
+        least: 0.98 * task.limits.least_q(),
         found: Mutex::new(Vec::new()),
         sure: AtomicBool::new(false),
     };

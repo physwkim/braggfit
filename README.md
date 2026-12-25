@@ -1343,6 +1343,9 @@ Up to five of them may belong to another phase (`--impurities`, up to all but fi
 themselves, trial of small indices and dichotomy of the cell edges; the second then only confirms a good cell of the first.
 The largest volume (`--volume`) comes from the stretch where the lines are densest, with at least 40 % of the places seen there in
 the triclinic and monoclinic systems, 33 % in the orthorhombic and 20 % in the others; give it where more are missing.
+What is known of the cell shortens the search: the longest edges and the angle (`--longest 12 --beta 90,125`), the smallest volume
+(`--least-volume`), and the weight of a formula unit with the density (`--weight 249.5 --density 5.2`), of which the cell then holds a whole
+number within a tenth of the density (`--density-error`). The edges and β are those of the setting that is told.
 A peak that is wider than its neighbours counts as several merged ones, and its place as less sure.
 The cells are ranked by the ln of the odds against so good an agreement by chance, for as many cells and choices of left-over lines
 as were possible, and told with de Wolff's M(N), F of Smith and Snyder and the indices of every line. With many lines left over cells of

@@ -344,6 +344,7 @@ const OPTIONS: &[(&str, &str)] = &[
         "hrpd reciprocal-plane 0 0 1 --in lab6.h5 --d-min 1 @",
     ),
     ("--sigmas 3", "hrpd density lab6.h5 @"),
+    ("--longest 12 --beta 90,125", "hrpd index data.toml @"),
     ("--map difference", "hrpd density lab6.h5 @ --out lab6.mem"),
     (
         "--map lab6.grd",

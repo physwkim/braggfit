@@ -3,7 +3,9 @@
 #[path = "support/q.rs"]
 mod q;
 
-use hrpd_index::{IndexError, Lattice, Line, Method, Options, System, index, same_lattice};
+use hrpd_index::{
+    Content, IndexError, Lattice, Limits, Line, Method, Options, System, index, same_lattice,
+};
 use q::q;
 
 const WAVELENGTH: f64 = 1.5406;
@@ -240,6 +242,86 @@ fn the_largest_volume_holds_where_most_of_the_later_lines_are_missing() {
     }
 }
 
+fn limited(limits: Limits) -> Options {
+    Options {
+        limits,
+        ..Options::default()
+    }
+}
+
+#[test]
+fn only_cells_within_the_limits_are_told() {
+    let known = cells(System::Orthorhombic)[0];
+    let lines_of = lines(known, 0.0, 0, 20, |_| 0.1);
+    // 4 units of 249.5 g/mol in 318.7 Å³ are 5.2 g/cm³.
+    let content = |density| {
+        Some(Content {
+            weight: 249.5,
+            density,
+            within: Some(0.05),
+        })
+    };
+    let around = Limits {
+        volume: Some(300.0),
+        longest: Some([5.5, 7.1, 8.6]),
+        beta: None,
+        content: content(5.2),
+    };
+    let short = Limits {
+        longest: Some([5.5, 6.8, 8.6]),
+        ..Limits::default()
+    };
+    let dense = Limits {
+        content: content(5.4),
+        ..Limits::default()
+    };
+    for method in Method::ALL {
+        let found = |limits: &Limits| {
+            let options = Options {
+                methods: vec![method],
+                systems: vec![System::Orthorhombic],
+                ..limited(limits.clone())
+            };
+            index(&lines_of, &options, 2, &mut |_| {}, &|| false).unwrap()
+        };
+        let best = &found(&around)[0];
+        assert!(same_lattice((best.cell, best.lattice), known, 3.0e-3));
+        for cell in found(&short) {
+            assert!(cell.cell[1] <= 6.8, "{method:?} {:?}", cell.cell);
+        }
+        for cell in found(&dense) {
+            let units = cell.volume * 5.4 / (1.660_539 * 249.5);
+            let off = (units - units.round()).abs() / units.round();
+            assert!(off <= 0.05 / 5.4 + 1.0e-6, "{method:?} {units}");
+        }
+    }
+}
+
+#[test]
+fn the_angle_of_a_monoclinic_cell_is_limited() {
+    let known = cells(System::Monoclinic)[0];
+    let lines = lines(known, 0.0, 0, 20, |_| 0.1);
+    for (beta, holds) in [([100.0, 105.0], true), ([90.0, 100.0], false)] {
+        let options = Options {
+            systems: vec![System::Monoclinic],
+            methods: vec![Method::Trial],
+            ..limited(Limits {
+                beta: Some(beta),
+                ..Limits::default()
+            })
+        };
+        let found = index(&lines, &options, 2, &mut |_| {}, &|| false).unwrap();
+        let known =
+            |cell: &hrpd_index::Cell| same_lattice((cell.cell, cell.lattice), known, 3.0e-3);
+        assert_eq!(found.iter().any(known), holds);
+        assert!(
+            found
+                .iter()
+                .all(|c| (beta[0]..=beta[1]).contains(&c.cell[4]))
+        );
+    }
+}
+
 #[test]
 fn a_search_is_told_of_and_stops() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -300,6 +382,33 @@ fn what_makes_no_sense_is_refused_in_words() {
         Options {
             merit: f64::NAN,
             ..usual()
+        },
+        limited(Limits {
+            volume: Some(f64::NAN),
+            ..Limits::default()
+        }),
+        limited(Limits {
+            longest: Some([10.0, 0.0, 10.0]),
+            ..Limits::default()
+        }),
+        limited(Limits {
+            beta: Some([80.0, 100.0]),
+            ..Limits::default()
+        }),
+        limited(Limits {
+            content: Some(Content {
+                weight: 100.0,
+                density: 0.0,
+                within: None,
+            }),
+            ..Limits::default()
+        }),
+        Options {
+            volume: Some(400.0),
+            ..limited(Limits {
+                volume: Some(500.0),
+                ..Limits::default()
+            })
         },
     ] {
         assert!(refused(&lines, options).len() > 20);

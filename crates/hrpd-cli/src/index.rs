@@ -9,7 +9,7 @@ use hrpd_cli::{open, println};
 use hrpd_engine::State;
 use hrpd_mcp::cells::{FIRST, constants, method, rows, stage, system};
 use hrpd_project::compare::{Compared, Trial, Tried};
-use hrpd_project::index::{Cell, Found, Index, Method, Options, System};
+use hrpd_project::index::{Cell, Content, Found, Index, Limits, Method, Options, System};
 use hrpd_project::peaks::{PeakEdit, Search};
 use hrpd_project::{
     AddCell, Command as Request, Compare, End, JobStatus, Method as Fit, Project, Reply,
@@ -42,6 +42,24 @@ pub struct Args {
     /// The largest volume of a cell in Å³. Without it, it is found from where the peaks are densest.
     #[arg(long)]
     volume: Option<f64>,
+    /// The smallest volume of a cell in Å³.
+    #[arg(long)]
+    least_volume: Option<f64>,
+    /// The longest a, b and c in Å, of the setting in the list, or one number for all: "10,12,25".
+    #[arg(long, value_delimiter = ',')]
+    longest: Vec<f64>,
+    /// The least and the greatest β of a monoclinic cell in degrees: "90,125".
+    #[arg(long, value_delimiter = ',', num_args = 1..=2)]
+    beta: Vec<f64>,
+    /// Of a formula unit in g/mol: with the density, the cell holds a whole number of them.
+    #[arg(long, requires = "density")]
+    weight: Option<f64>,
+    /// In g/cm³.
+    #[arg(long, requires = "weight")]
+    density: Option<f64>,
+    /// By how much the density may be off, in g/cm³. A tenth of it without this.
+    #[arg(long, requires = "density")]
+    density_error: Option<f64>,
     /// The least M(N) of a cell in the list.
     #[arg(long, default_value_t = Options::default().merit)]
     merit: f64,
@@ -220,6 +238,31 @@ fn lines_of(cell: &Cell) {
     }
 }
 
+fn limits(args: &Args) -> Result<Limits, Error> {
+    Ok(Limits {
+        volume: args.least_volume,
+        longest: match args.longest[..] {
+            [] => None,
+            [all] => Some([all; 3]),
+            [a, b, c] => Some([a, b, c]),
+            _ => return Err("--longest takes one number or a, b and c".into()),
+        },
+        beta: match args.beta[..] {
+            [] => None,
+            [from, to] => Some([from, to]),
+            _ => return Err("--beta takes the least and the greatest: 90,125".into()),
+        },
+        content: args
+            .weight
+            .zip(args.density)
+            .map(|(weight, density)| Content {
+                weight,
+                density,
+                within: args.density_error,
+            }),
+    })
+}
+
 /// The cell to go on with and its group, if any cell was found.
 fn round(
     project: &Project,
@@ -241,6 +284,7 @@ fn round(
         impurities: args.impurities,
         zero: args.zero,
         volume: args.volume,
+        limits: limits(args)?,
         merit: args.merit,
     };
     let index = Index {

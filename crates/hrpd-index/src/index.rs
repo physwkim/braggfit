@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 
 use crate::form::{Lattice, System};
+use crate::limits::Limits;
 use crate::merit::{Cell, Line, Rules, polish};
 use crate::reduce::{monoclinic, niggli, same_lattice};
 use crate::{IndexError, dichotomy, form, refuse, trial};
@@ -16,6 +17,7 @@ pub struct Task<'a> {
     pub rules: Rules,
     /// Å³, of the cells looked for.
     pub volume: [f64; 2],
+    pub limits: &'a Limits,
     /// A cell of this rank ends the search in a system of more than two constants.
     pub enough: f64,
     pub control: &'a Control<'a>,
@@ -66,6 +68,7 @@ pub struct Options {
     /// The largest volume in Å³; found from where the lines are densest if it is not given.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub volume: Option<f64>,
+    pub limits: Limits,
     /// The least M(N) of a cell that is told.
     pub merit: f64,
 }
@@ -79,6 +82,7 @@ impl Default for Options {
             impurities: 5,
             zero: None,
             volume: None,
+            limits: Limits::default(),
             merit: 5.0,
         }
     }
@@ -107,6 +111,7 @@ impl Options {
         if self.volume.is_some_and(|v| !(v > 0.0 && v.is_finite())) {
             return refuse("the largest volume is a number above zero");
         }
+        self.limits.check(self.volume)?;
         if !(self.merit > 0.0 && self.merit.is_finite()) {
             return refuse("the least M(N) is a number above zero");
         }
@@ -215,6 +220,22 @@ impl Task<'_> {
         match method {
             Method::Dichotomy => dichotomy::search(self),
             Method::Trial => trial::search(self),
+        }
+    }
+
+    /// Whether some volume of these is in question.
+    pub fn has(&self, [from, to]: [f64; 2]) -> bool {
+        let volume = [from.max(self.volume[0]), to.min(self.volume[1])];
+        volume[0] <= volume[1] && self.limits.volumes(volume)
+    }
+
+    /// Whether a cell that was found is told: the limits are on its usual setting.
+    pub fn admits(&self, cell: &Cell) -> bool {
+        if self.limits.depend_on_setting() {
+            self.limits
+                .admit(&usual(cell.clone(), self.lines, &self.rules))
+        } else {
+            self.limits.admit(cell)
         }
     }
 }
@@ -347,6 +368,7 @@ impl Hunt<'_, '_> {
                 lines: self.lines,
                 rules,
                 volume,
+                limits: &self.options.limits,
                 enough: SURE,
                 control: &self.control,
             };
@@ -384,6 +406,7 @@ impl Hunt<'_, '_> {
                 ..rules
             },
             volume: [0.95 * known.volume, 1.05 * known.volume],
+            limits: &self.options.limits,
             enough: known.rank - 1.0,
             control: &self.control,
         };

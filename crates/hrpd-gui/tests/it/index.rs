@@ -92,6 +92,15 @@ fn a_cell_is_found_and_marks_the_peaks() {
     screen.settle();
     assert!(screen.sees("⚠ “many” is not a whole number"));
     screen.typed("cell lines", "20");
+    screen.click("What is known of the cell");
+    screen.settle();
+    screen.typed("cell weight g/mol", "200");
+    screen.click("Look for the cell");
+    screen.settle();
+    assert!(screen.sees("⚠ weight and density go together"));
+    screen.typed("cell weight g/mol", "");
+    screen.typed("cell longest a, b, c Å", "7, 7, 6.5");
+    screen.picture("index-known");
     screen.click("Look for the cell");
     screen.until("cells", |s| s.session().view().indexed().is_some());
     screen.settle();
