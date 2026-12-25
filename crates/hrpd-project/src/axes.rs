@@ -476,6 +476,11 @@ fn term(turn: &Turn, spec: TermSpec, index: usize) -> Result<TermSpec, EngineErr
                 own.direction = plane(own.direction)?;
             }
         }
+        TermSpec::MagneticDomains { phase, domains } if *phase == index => {
+            for own in domains {
+                own.rotation = turn.rotation(&own.rotation)?;
+            }
+        }
         TermSpec::HklFactors { phase, factors, .. } if *phase == index => {
             for own in factors {
                 own.hkl = turn.hkl(own.hkl);
