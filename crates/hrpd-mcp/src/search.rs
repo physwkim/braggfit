@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use hrpd_engine::{Body, Experiment, Params, Phase, State};
 use hrpd_project::notes::sorted;
-use hrpd_project::search::{Candidate, Found};
+use hrpd_project::search::{Candidate, Found, FoundMoment, SearchMoments, moment_names};
 use hrpd_project::{End, JobStatus, Snapshot, Solved, guarded};
 use hrpd_search::Contact;
 use rmcp::schemars::{self, JsonSchema};
@@ -83,6 +83,35 @@ pub struct Search {
     /// of the Le Bail fit: slower, but nothing is lost where reflections overlap. Not with a list
     /// or an overlap.
     profile: Option<bool>,
+    /// Searches the magnetic moments of the phase, whose atoms stay where they are, in place of
+    /// the positions. The phase needs its `magnetic` first. `limits`, `periodic` and `fixed` are
+    /// then of its moment parameters, as "phase/atom/mx", and `same_within` is in μB.
+    moments: Option<Moments>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Moments {
+    /// Components and amplitudes without limits are searched up to this on either side of 0, in
+    /// μB; 10 if left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    largest: Option<f64>,
+    /// `fitted` for the best scale of each trial, `kept` for that of the project, which must then
+    /// be right. Left out, it is fitted if some of the intensities are of nuclei: those of moments
+    /// alone do not tell the scale from the size of the moments.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scale: Option<Scale>,
+    /// Pairs of parameters of which one at a time is not 0, as the real and the imaginary part of
+    /// a coefficient that is one or the other: ["A/Mn/c1", "A/Mn/s1"].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    either: Vec<[String; 2]>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Scale {
+    Fitted,
+    Kept,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
@@ -390,11 +419,21 @@ pub fn arguments(search: hrpd_project::Search) -> Value {
         overlap_within: unusual(overlap.within, usual.overlap.within),
         overlap_error: unusual(overlap.error, usual.overlap.error),
         profile: search.profile.then_some(true),
+        moments: search.moments.map(|own| Moments {
+            largest: unusual(own.largest, SearchMoments::default().largest),
+            scale: own.scale.map(|scale| match scale {
+                hrpd_search::Scale::Fitted => Scale::Fitted,
+                hrpd_search::Scale::Kept => Scale::Kept,
+            }),
+            either: own.either,
+        }),
     };
     let mut asked = json!(asked);
     if let Value::Object(fields) = &mut asked {
         let empty = [Value::Null, json!([]), json!({})];
-        fields.retain(|name, value| name == "bodies" && !value.is_null() || !empty.contains(value));
+        fields.retain(|name, value| {
+            ["bodies", "moments"].contains(&&**name) && !value.is_null() || !empty.contains(value)
+        });
     }
     asked
 }
@@ -452,6 +491,14 @@ impl Search {
         put(&mut search.overlap.within, self.overlap_within);
         put(&mut search.overlap.error, self.overlap_error);
         put(&mut search.profile, self.profile);
+        search.moments = self.moments.map(|own| SearchMoments {
+            largest: own.largest.unwrap_or(SearchMoments::default().largest),
+            scale: own.scale.map(|scale| match scale {
+                Scale::Fitted => hrpd_search::Scale::Fitted,
+                Scale::Kept => hrpd_search::Scale::Kept,
+            }),
+            either: own.either,
+        });
         Ok(search)
     }
 }
@@ -488,13 +535,27 @@ pub fn progress(status: &JobStatus, value: &mut Value) {
     value["le_bail"] = json!(found.factors.map(Factors::from));
     value["intensities"] = json!(found.observed);
     let solution = |(index, one): (usize, &Candidate)| {
-        json!({
+        let mut shown = json!({
             "solution": index + 1,
             "runs": one.runs.len(),
             "cost": one.cost,
-            "spread_angstrom": one.spread,
-            "atoms": one.atoms,
-        })
+        });
+        if one.moments.is_empty() {
+            shown["spread_angstrom"] = json!(one.spread);
+            shown["atoms"] = json!(one.atoms);
+        } else {
+            shown["spread_bohr_magnetons"] = json!(one.spread);
+            let moment = |own: &FoundMoment| {
+                let values: BTreeMap<_, _> = own.values.iter().cloned().collect();
+                json!({
+                    "name": own.name,
+                    "largest_bohr_magnetons": own.largest,
+                    "values": values,
+                })
+            };
+            shown["moments"] = one.moments.iter().map(moment).collect();
+        }
+        shown
     };
     let solutions = found.candidates.iter().enumerate().map(solution);
     value["solutions"] = solutions.collect();
@@ -523,8 +584,8 @@ pub fn positions_of(phase: &Phase, bodies: &[Body]) -> Result<Params, String> {
     guarded(|| hrpd_search::positions(phase, bodies).map_err(|error| error.to_string()))
 }
 
-/// The phase a solution is of, and its positions: besides them it has the cell and the zero of the
-/// Le Bail fit.
+/// The phase a solution is of, and its positions or moments: besides them it has the cell and the
+/// zero of the Le Bail fit.
 pub fn positions(experiment: &Experiment, solved: &Solved) -> Option<(String, Vec<String>)> {
     let bodies = solved.bodies.as_ref().unwrap_or(&experiment.bodies);
     let phases = (experiment.patterns.iter()).flat_map(|member| &member.setup.phases);
@@ -532,13 +593,14 @@ pub fn positions(experiment: &Experiment, solved: &Solved) -> Option<(String, Ve
         let own = positions_of(phase, bodies).ok()?;
         let own = own
             .into_keys()
+            .chain(moment_names(phase))
             .filter(|name| solved.values.contains_key(name));
         let own: Vec<_> = own.collect();
         (!own.is_empty()).then(|| (phase.name.clone(), own))
     })
 }
 
-/// The positions of a solution that no refinement moves until they are freed.
+/// The positions or moments of a solution that no refinement moves until they are freed.
 pub fn still_fixed(snapshot: &Snapshot, solved: &Solved) -> Vec<String> {
     let Some((_, mut positions)) = positions(&snapshot.experiment, solved) else {
         return Vec::new();

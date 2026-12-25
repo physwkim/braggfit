@@ -21,6 +21,7 @@ $hrpd cell     "3.988 3.988 3.988 60 60 60"   # the usual cells of a lattice, fr
 $hrpd axes     lab6.h5 LaB6 "1 0 1; 0 1 0; -1 0 0" --save turned.h5   # a phase on other axes of its lattice
 $hrpd search   examples/search.toml --save solved.h5   # positions of the atoms from the intensities
 $hrpd rietveld solved.h5 --stages examples/search-stages.toml   # and their refinement
+$hrpd search   examples/moments.toml --save solved.h5   # magnetic moments, with oriented crystals
 scripts/validate-nist-660c.sh   # certified lattice parameter on all 20 specimens
 scripts/validate-4b-sim.sh <dir>  # simulated 4B patterns (local data)
 scripts/validate-reference.sh <dir>  # physics terms against independent tables (local data)
@@ -1383,6 +1384,26 @@ for a powder; 1 there means that the values of overlapping reflections are sums 
 FullProf writes with such a list: every point of the profile as a sum over the reflections of the list. An input with
 such a file needs no `[data]`, but then there is nothing to save, fit or plot. A saved project has no `[search]`;
 `--settings FILE` gives its fields.
+
+With `[search.moments]` the atoms stay, and the moments of the phase are searched in the same way: those of single atoms,
+the amplitudes of basis vectors, at several waves, with domains, and with the preferred orientation, form factors and
+polarization that the project has.
+
+```toml
+[search]
+limits = { "A/Mn/mz" = [0, 5] }               # fixed and periodic too, by the names of the parameters
+[search.moments]
+largest = 4                                   # μB: components and amplitudes without limits are searched from −4 to 4
+scale = "kept"                                # that of the project; "fitted": the best one for each trial
+either = [["A/Mn/mx", "A/Mn/ix"], ["A/Mn/mz", "A/Mn/iz"]]   # of each pair one is 0, and the runs find which
+```
+
+Intensities of moments alone tell their size only with a known scale, so refine it with the nuclear reflections first. Without
+`scale` it is fitted if some of the intensities are of nuclei, and kept if not. `either` is for coefficients that are purely real or
+purely imaginary. A powder pattern leaves much open, such as moments all turned about together: solutions that explain it equally
+well are named. The moments are searched by their components along the axes; one given by size and angles gets its size and
+angles back, but none of these can be tied. `[[search.contacts]]`, `around`, `[[search.bodies]]` and a file of `intensities`
+are for atoms only, extinction is left out, and flipping ratios are refused.
 
 Runs that end at the same structure, whatever its origin or hand, are one solution. A solution that several runs find is
 one to believe; if only one run found the best, the exit code is 2. `--save` takes the best over, or `--take N` the N-th,

@@ -91,6 +91,7 @@ pub fn run(args: &Args) -> Result<ExitCode, Error> {
     if !fitted && !stages(staged, &project, Method::LeBail, None, |_| Ok(()))? {
         return Ok(ExitCode::from(2));
     }
+    let of_moments = search.moments.is_some();
     let found = searched(&project, search)?;
     of_engine(&found.warnings, &project.snapshot().experiment);
     if let Some(of_fit) = &found.factors {
@@ -98,9 +99,10 @@ pub fn run(args: &Args) -> Result<ExitCode, Error> {
         factors(of_fit);
     }
     println!("{} intensities", found.observed);
+    let unit = if of_moments { "μB" } else { "Å" };
     for (index, candidate) in found.candidates.iter().enumerate() {
         println!(
-            "== solution {}: {} of {} runs  cost {:.4}  spread {:.3} Å",
+            "== solution {}: {} of {} runs  cost {:.4}  spread {:.3} {unit}",
             index + 1,
             candidate.runs.len(),
             found.runs.len(),
@@ -109,6 +111,13 @@ pub fn run(args: &Args) -> Result<ExitCode, Error> {
         );
         for (label, [x, y, z]) in &candidate.atoms {
             println!("  {label:<6} x {x:.5} y {y:.5} z {z:.5}");
+        }
+        for one in &candidate.moments {
+            let largest = one.largest.map(|own| format!("  largest {own:.3} μB"));
+            println!("  {}{}", one.name, largest.unwrap_or_default());
+            for (name, value) in &one.values {
+                println!("    {name:<8} {value:.4}");
+            }
         }
     }
     if let Some(path) = args.save.clone() {

@@ -4748,7 +4748,14 @@ fn example(name: &str) -> Place {
     let folder = root.join("project");
     std::fs::create_dir_all(&folder).unwrap();
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-    for file in ["search.toml", "search.cif", "search.xy"] {
+    for file in [
+        "search.toml",
+        "search.cif",
+        "search.xy",
+        "moments.toml",
+        "moments.cif",
+        "moments.xy",
+    ] {
         std::fs::copy(examples.join(file), folder.join(file)).unwrap();
     }
     let folders = Folders::new(&folder, None).unwrap();
@@ -5460,6 +5467,78 @@ fn the_example_is_solved_and_refined_with_the_tools() {
         result["factors"]["chi2"].as_f64().unwrap() < 1.1,
         "{result}"
     );
+}
+
+#[test]
+fn the_moments_of_the_example_are_searched_and_taken() {
+    let place = example("search-moments");
+    let client = place.client();
+    let opened = json!({ "path": "moments.toml" });
+    let opened = client.call("open_project", opened).unwrap();
+    let mut search = opened["search"].clone();
+    assert_eq!(
+        search,
+        json!({ "runs": 6, "cycles": 60, "moments": { "largest": 5.0 } })
+    );
+    search["base_revision"] = opened["revision"].clone();
+    let with = |more: Value| {
+        let mut asked = search.clone();
+        for (name, value) in more.as_object().unwrap() {
+            asked[name] = value.clone();
+        }
+        client.raw("search", asked)
+    };
+    let refused = with(json!({ "contacts": [{ "apart":
+        { "atoms": ["Mn1", "Mn1"], "least": 3, "sigma": 0.1 } }] }));
+    let refused = refused.unwrap_err();
+    assert!(refused.contains("no use for `contacts`"), "{refused}");
+    let refused = with(json!({ "moments": { "either": [["A/one/mx", "A/one/ix"]] } }));
+    let refused = refused.unwrap_err();
+    assert!(refused.contains("A/one/ix is no moment"), "{refused}");
+    let ended = |tool: &str, asked: Value| {
+        let job = client.call(tool, asked).unwrap()["job"].clone();
+        client.until(job.as_u64().unwrap(), |status| status["state"] != "running")
+    };
+    let free = json!([{ "name": "pattern/background/0", "refine": true },
+        { "name": "A/a", "refine": true }, { "name": "A/b", "refine": true },
+        { "name": "A/c", "refine": true }]);
+    let mut base = json!(
+        client
+            .set(opened["revision"].as_u64().unwrap(), free)
+            .unwrap()
+    );
+    let fitted = ended(
+        "refine",
+        json!({ "base_revision": base, "method": "le_bail" }),
+    );
+    assert_eq!(fitted["state"], "converged", "{fitted}");
+    base = client.call("list_snapshots", json!({})).unwrap()["current"].clone();
+    search["base_revision"] = base.clone();
+    let status = ended("search", search);
+    let best = &status["solutions"][0];
+    let names = |own: &Value| own["name"].as_str().unwrap().to_owned();
+    let moments = best["moments"].as_array().unwrap();
+    assert_eq!(
+        moments.iter().map(names).collect::<Vec<_>>(),
+        ["one", "two"]
+    );
+    let mut sizes: Vec<f64> = (moments.iter())
+        .map(|own| own["largest_bohr_magnetons"].as_f64().unwrap())
+        .collect();
+    sizes.sort_by(f64::total_cmp);
+    assert!(
+        (sizes[0] - 2.18).abs() < 0.1 && (sizes[1] - 2.42).abs() < 0.1,
+        "{best}"
+    );
+    assert!(best["spread_bohr_magnetons"].is_number() && best.get("atoms").is_none());
+
+    let taken = json!({ "base_revision": base, "job": status["job"] });
+    let taken = client.call("take_solution", taken).unwrap();
+    let fixed: Vec<&str> = (taken["fixed"].as_array().unwrap().iter())
+        .map(|name| name.as_str().unwrap())
+        .collect();
+    let all = ["one", "two"].map(|atom| ["mx", "my", "mz"].map(|own| format!("A/{atom}/{own}")));
+    assert_eq!(fixed, all.concat());
 }
 
 #[test]

@@ -2279,7 +2279,7 @@ fn take_solution(
     }
     if next.has_data() {
         for phase in solved.phases() {
-            rescale(next, phase)?;
+            rescale(next, phase, &solved.values)?;
         }
     }
     Ok(())
@@ -2287,8 +2287,12 @@ fn take_solution(
 
 /// The scale of a phase in every pattern, by linear least squares with everything else as it is. The
 /// one there was belongs to where the atoms were, and a refinement that starts far off can lose the
-/// shape of the peaks before it has found the scale.
-fn rescale(next: &mut Snapshot, phase: &str) -> Result<(), EngineError> {
+/// shape of the peaks before it has found the scale. Those that are `given` stay.
+fn rescale(
+    next: &mut Snapshot,
+    phase: &str,
+    given: &BTreeMap<String, f64>,
+) -> Result<(), EngineError> {
     let experiment = Arc::clone(&next.experiment);
     for (i, member) in experiment.patterns.iter().enumerate() {
         let name = match experiment.patterns.len() {
@@ -2298,7 +2302,7 @@ fn rescale(next: &mut Snapshot, phase: &str) -> Result<(), EngineError> {
         let Some(own) = next.params.get(&name).cloned() else {
             continue;
         };
-        if matches!(own.state, State::Tied(_)) {
+        if matches!(own.state, State::Tied(_)) || given.contains_key(&name) {
             continue;
         }
         // Those of further domains keep their ratio to it.

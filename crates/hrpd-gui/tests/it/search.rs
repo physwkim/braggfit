@@ -87,7 +87,14 @@ fn curves(screen: &Screen) -> Vec<Vec<f64>> {
 fn example(name: &str) -> PathBuf {
     let folder = folder(name);
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-    for file in ["search.toml", "search.cif", "search.xy"] {
+    for file in [
+        "search.toml",
+        "search.cif",
+        "search.xy",
+        "moments.toml",
+        "moments.cif",
+        "moments.xy",
+    ] {
         std::fs::copy(examples.join(file), folder.join(file)).unwrap();
     }
     folder.join("search.toml")
@@ -252,6 +259,53 @@ fn the_example_is_solved_and_refined_in_the_window() {
     for (name, value) in &found.candidates[0].solved.values {
         assert_eq!(again.params[name].value, *value, "{name}");
     }
+}
+
+#[test]
+fn the_moments_of_the_example_are_searched_in_the_window() {
+    let input = example("search-moments").with_file_name("moments.toml");
+    let mut screen = Screen::opened("", &input, SIZES[0]);
+    screen.click("method");
+    screen.click("Le Bail");
+    for step in 1..=2 {
+        refines(&mut screen, |s| {
+            s.click("Stages");
+            s.click_part(&format!("{step}: "));
+        });
+    }
+    screen.tool("Search for a structure");
+    screen.settle();
+    screen.click("More about the search");
+    screen.until("the rest of the form", |s| {
+        s.sees("largest moment of the search")
+    });
+    screen.harness.run_steps(20);
+    assert!(!screen.sees("Choose a list…") && !screen.sees("Add an angle"));
+    pictures(&mut screen, "search-moments");
+    screen.reach("range of A/one/mx");
+    screen.typed("range of A/one/mx", "-2 to 2");
+    screen.reach("Add one or the other");
+    screen.click("Add one or the other");
+    screen.settle();
+    pictures(&mut screen, "search-moments-pairs");
+    screen.reach("Remove pair 1");
+    screen.click("Remove pair 1");
+    let job = search(&mut screen);
+    let Some(End::Search { found, .. }) = &job.end else {
+        unreachable!();
+    };
+    assert!(!found.candidates[0].moments.is_empty());
+    pictures(&mut screen, "search-moments-found");
+    click(&mut screen, "Take over solution 1");
+    let free = "Free the 6 components of the moments";
+    assert!(screen.sees(free));
+    pictures(&mut screen, "search-moments-taken");
+    click(&mut screen, free);
+    assert!(!screen.sees(free));
+    screen.click("method");
+    screen.click("Rietveld");
+    let chi2 = refines(&mut screen, |s| s.click("Refine"));
+    assert!(chi2 < 1.1, "{chi2}");
 }
 
 #[test]

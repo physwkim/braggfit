@@ -186,7 +186,15 @@ const BLOCKS: &[Entry] = &[
     ),
     ("file = \"unknown.xy\"", &[], "@"),
     (
-        "[search]",
+        "[search.moments]",
+        &[],
+        "[instrument]\nradiation = \"neutron\"\n[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n\
+         [phase.magnetic]\nwaves = [[0, 0, 0.25]]\n[[phase.magnetic.moments.atoms]]\n\
+         name = \"Mn\"\nsite = \"Mn1\"\nmoments = [{ real = [1, 0, 1], imaginary = [1, 0, 1] }]\n\
+         form_factor = { table = \"magnetic_form_factors.json\", ion = \"Mn3+\" }\n@",
+    ),
+    (
+        "[[search.contacts]]",
         &[(r#""C1", "C2", "C3", "C4""#, r#""Pb", "O1", "S", "O2""#)],
         "[[phase]]\nname = \"A\"\ncif = \"alone.cif\"\n[[body]]\nname = \"so4\"\n\
          atoms = [\"S\", \"O1\", \"O2\", \"O3\"]\ncentre = \"S\"\n\

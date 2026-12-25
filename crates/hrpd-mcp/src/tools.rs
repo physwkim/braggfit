@@ -3893,7 +3893,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Look for the positions of the atoms of one phase, from nothing but its cell, space group and atoms, and return the job number at once. The model is first refined by Le Bail for the intensities, with what is free now, so do that with refine first until it fits; a pattern that is itself a list of a crystal gives its own instead. Then simulated annealing runs several times from random positions. The project stays as it is: job_status has the solutions, and take_solution puts one into the project. The solutions are kept until the next search, also while one of them is refined, but not in a saved project."
+        description = "Look for the positions of the atoms of one phase, from nothing but its cell, space group and atoms, and return the job number at once. The model is first refined by Le Bail for the intensities, with what is free now, so do that with refine first until it fits; a pattern that is itself a list of a crystal gives its own instead. Then simulated annealing runs several times from random positions. With `moments` it looks for the magnetic moments of a phase of known atoms instead: give it its `magnetic` with set_model first, and refine by Le Bail; texture and scale count as the project has them, except that the scale is fitted where nuclei scatter too. The project stays as it is: job_status has the solutions, and take_solution puts one into the project. The solutions are kept until the next search, also while one of them is refined, but not in a saved project."
     )]
     async fn search(
         &self,
@@ -3966,7 +3966,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Put the atoms where a search found them, with its rigid bodies and its known distances as restraints, and set the scale to match. One step of the history. The positions stay fixed: the answer names them, to be freed with set_parameters for a Rietveld refinement."
+        description = "Put the atoms where a search found them, with its rigid bodies and its known distances as restraints, or the magnetic moments as a search for them found them, and set the scale to match. One step of the history. The positions or moments stay fixed: the answer names them, to be freed with set_parameters for a Rietveld refinement."
     )]
     async fn take_solution(
         &self,
