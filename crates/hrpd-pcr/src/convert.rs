@@ -1757,12 +1757,6 @@ fn background(
         _ => {}
     }
     let mut keys = String::new();
-    let is_by_angle = setting.pattern.flight.is_none() && setting.pattern.energy.is_none();
-    if let (false, Background::Debye { .. }) = (is_by_angle, given) {
-        let reason = "a diffuse background with time of flight or energies";
-        log.fatal(line, "Nba", reason);
-        return keys;
-    }
     if let Background::Debye {
         amplitudes,
         distances,

@@ -271,3 +271,18 @@ fn a_file_of_corrections_acts_on_measured_points_alone() {
     let notes = made("own\n2 1 2\n1.5 0\n0.01 0\n");
     assert!(!notes.contains("its file changes nothing"), "{notes}");
 }
+
+#[test]
+fn a_diffuse_background_stands_over_energies_too() {
+    let text = with(BEAM, "   0   7   2   2   0 ", "   0   7   2  -1   0 ");
+    let none = " 0 0 0 0 0 0\n";
+    let rows = format!(" 50 0 0 0 0 0\n{none} 7 0 0 0 0 0\n 121 0 0 0 0 0\n 2.5 0 0 0 0 0\n{none}");
+    let text = with(&text, "  20.0  10.0  0.0\n  110.0 12.0  0.0\n", "");
+    let text = with(&text, LINE, &format!("{LINE}{rows}"));
+    let text = with(&text, "      10    !", "      12    !");
+    let p = project(&text);
+    let distances = &p.toml["background"]["distances"];
+    assert_eq!(distances[0].as_float(), Some(2.5));
+    p.is("pattern/background/debye1", 7.0);
+    assert!(p.is_free("pattern/background/debye1"));
+}
