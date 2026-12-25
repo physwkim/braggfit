@@ -758,14 +758,82 @@ mod tests {
             width,
             ..oblique_faults()
         });
-        let points = 0..400;
+        shorten(&mut own, 400);
+        let params = start(&own, 1.0);
+        check_params(&own, params, &Intensities::Structure, true, 1.0e-3);
+    }
+
+    fn shorten(own: &mut Setup, count: usize) {
+        let points = 0..count;
         own.data = Arc::new(hrpd_io::Pattern {
             intensity: own.data.intensity[points.clone()].to_vec(),
             two_theta: own.data.two_theta[points].to_vec(),
             sigma: None,
         });
-        let params = start(&own, 1.0);
+    }
+
+    /// Close-packed layers with an oxygen at `x` 0 0.4, on the threefold axis only at zero.
+    fn close_packed(x: f64) -> Setup {
+        let third = 1.0 / 3.0;
+        let cell = [2.5, 2.5, 2.05, 90.0, 90.0, 120.0];
+        let sites = [
+            ("Co1", "Co", [0.0; 3], 0.006),
+            ("O1", "O", [x, 0.0, 0.4], 0.006),
+        ];
+        let mut own = setup(phase(cell, "P 1", &sites));
+        let turns = [("A", "B"), ("B", "C"), ("C", "A")].map(|(a, b)| {
+            [
+                next(a, b, None, [third, 2.0 * third, 1.0]),
+                next(b, a, Some(0.1), [-third, -2.0 * third, 1.0]),
+            ]
+        });
+        own.phases[0].faults = Some(Stacked {
+            layers: ["A", "B", "C"]
+                .map(|name| layer(name, &["Co1", "O1"]))
+                .into(),
+            transitions: turns.concat(),
+            count: StackCount::Layers("ABCB".chars().map(String::from).collect()),
+            average: None,
+            width: None,
+        });
+        shorten(&mut own, 250);
+        own
+    }
+
+    #[test]
+    fn derivatives_in_a_hexagonal_cell_match_finite_differences() {
+        let own = close_packed(0.1);
+        let params = start(&own, 12.0);
         check_params(&own, params, &Intensities::Structure, true, 1.0e-3);
+    }
+
+    /// A tilt of the stacking axis is a vector in the layer, which a threefold axis leaves no slope.
+    #[test]
+    fn a_threefold_stack_does_not_change_with_a_small_tilt() {
+        let own = close_packed(0.0);
+        let params = start(&own, 12.0);
+        let model = Model::new(&own).unwrap();
+        let model = model.with_tails_to(1.0e-4, &params).unwrap();
+        let largest = |values: &[f64]| values.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        for name in ["g/alpha", "g/beta"] {
+            let at = |by: f64| {
+                let mut moved = params.clone();
+                moved.get_mut(name).unwrap().value += by;
+                let own = model.evaluate(&moved, &Intensities::Structure, &[]);
+                own.unwrap().y
+            };
+            let [by_ten, by_one] = [1.0e-1, 1.0e-2].map(|step| {
+                let (up, down) = (at(step), at(-step));
+                let pairs = up.iter().zip(&down);
+                let slopes: Vec<f64> = pairs.map(|(u, d)| (u - d) / (2.0 * step)).collect();
+                largest(&slopes)
+            });
+            assert!((by_ten / by_one / 100.0 - 1.0).abs() < 0.01);
+            let wanted = [name.to_string()];
+            let own = model.evaluate(&params, &Intensities::Structure, &wanted);
+            let own = own.unwrap();
+            assert!(largest(&own.columns[0].values) < 1.0e-12 * largest(&own.y));
+        }
     }
 
     #[test]
