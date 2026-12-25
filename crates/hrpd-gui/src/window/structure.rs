@@ -19,8 +19,9 @@ use hrpd_mcp::view::parse_list;
 use hrpd_project::Snapshot;
 
 use super::desk::{colored, name};
+use super::fragment::{Fragmenting, Pick};
 use crate::plot::Colors;
-use crate::scene::{IN_WINDOW, Scene, Shell, arrow_color, shell_color, shells};
+use crate::scene::{IN_WINDOW, Marked, Scene, Shell, arrow_color, shell_color, shells};
 use crate::session::{Action, At, Pace, Session, Shown, Subject, View};
 
 /// Å
@@ -143,8 +144,8 @@ pub struct Solid {
     size: Option<f64>,
     /// The best run of the last search instead of the model.
     searched: bool,
-    /// Its number in the structure.
-    picked: Option<usize>,
+    /// By their numbers in the structure.
+    marked: Marked,
     around: Vec<Neighbour>,
     made: Option<(Wanted, Made)>,
     making: Option<(Wanted, Receiver<(Made, Duration)>)>,
@@ -561,7 +562,7 @@ impl Solid {
             choice: Choice::default(),
             size: None,
             searched: false,
-            picked: None,
+            marked: Marked::default(),
             around: Vec::new(),
             made: None,
             making: None,
@@ -591,7 +592,7 @@ impl Solid {
         let Built {
             structure, shells, ..
         } = built;
-        (self.scene).picture(|scene| scene.fill(structure, shells, None, false))
+        (self.scene).picture(|scene| scene.fill(structure, shells, &Marked::default(), false))
     }
 
     /// The map that was calculated last for this phase.
@@ -613,11 +614,16 @@ impl Solid {
 
     /// The atom that was clicked, by its number in the structure.
     pub fn picked(&self) -> Option<usize> {
-        self.picked
+        self.marked.picked
+    }
+
+    /// Which bonds are drawn, among other things.
+    pub fn choice(&self) -> &Choice {
+        &self.choice
     }
 
     fn pick(&mut self, ball: Option<usize>) {
-        self.picked = ball;
+        self.marked.picked = ball;
         self.around = match (self.structure(), ball) {
             (Some(structure), Some(ball)) => structure.around(ball),
             _ => Vec::new(),
@@ -673,12 +679,15 @@ impl Solid {
                 if was.phase != is.phase || far(was.cell, is.cell) {
                     self.scene.anew();
                 }
-                (self.picked.and_then(|ball| again(was, ball, is)), Ok(now))
+                (
+                    self.marked.picked.and_then(|ball| again(was, ball, is)),
+                    Ok(now),
+                )
             }
             // What was drawn stays, with what to choose beside it.
             (Some(before), Err(reason)) if before.structure.phase == of.phase => {
                 self.refused = Some(reason);
-                (self.picked, Ok(before))
+                (self.marked.picked, Ok(before))
             }
             (_, made) => (None, made),
         };
@@ -730,25 +739,39 @@ impl Solid {
         self.follow(ui.ctx(), wanted);
     }
 
-    pub fn show(&mut self, ui: &mut Ui, colors: &Colors, session: &Session, revision: u64) {
+    /// Whether the fragment shall be shown.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        colors: &Colors,
+        session: &Session,
+        revision: u64,
+        fragment: &mut Fragmenting,
+    ) -> bool {
         let (step, built) = match &self.made {
             None => {
                 ui.centered_and_justified(|ui| ui.spinner());
-                return;
+                return false;
             }
             Some((_, Err(reason))) => {
                 ui.centered_and_justified(|ui| ui.label(reason));
-                return;
+                return false;
             }
             Some((of, Ok(built))) => (of.step, built),
         };
         let structure = &built.structure;
         let dark = ui.visuals().dark_mode;
+        let chosen = fragment.balls(structure);
+        if chosen != self.marked.chosen {
+            self.marked.chosen = chosen;
+            self.filled = None;
+        }
         if self.filled != Some(dark) {
-            self.scene.fill(structure, &built.shells, self.picked, dark);
+            (self.scene).fill(structure, &built.shells, &self.marked, dark);
             self.filled = Some(dark);
         }
         let mut look = None;
+        let mut pick = None;
         let panel = match ui.available_width() < NARROW {
             true => egui::Panel::bottom("atom under 3D").exact_size(190.0),
             false => egui::Panel::right("atom in 3D").exact_size(176.0),
@@ -782,8 +805,9 @@ impl Solid {
                         session.send(action, revision, Subject::Window);
                     }
                     ui.separator();
-                    let (picked, choice) = (self.picked, &self.choice);
-                    beside(ui, structure, picked, &self.around, choice, colors);
+                    let ball = self.marked.picked;
+                    pick = chosen_atoms(ui, &self.marked, fragment.refused(), colors);
+                    beside(ui, structure, ball, &self.around, &self.choice, colors);
                 });
         });
         if let Some(eye) = look {
@@ -801,10 +825,66 @@ impl Solid {
                 clicked = Some(at.and_then(|at| self.scene.pick(structure, at, size)));
             }
         });
+        if let Some(Some(ball)) = clicked
+            && ui.input(|input| input.modifiers.shift)
+        {
+            pick = Some(Pick::Turn(ball));
+        }
+        if let (Some(structure), Some(pick)) = (self.structure(), pick) {
+            fragment.pick(structure, pick);
+        }
         if let Some(ball) = clicked {
             self.pick(ball);
         }
+        pick == Some(Pick::Open)
     }
+}
+
+/// What there is of a fragment, and what the atom that was clicked can do for it.
+fn chosen_atoms(
+    ui: &mut Ui,
+    marked: &Marked,
+    refused: Option<&str>,
+    colors: &Colors,
+) -> Option<Pick> {
+    let mut pick = None;
+    if let Some(ball) = marked.picked {
+        let turn = match marked.chosen.contains(&ball) {
+            true => "Take out of fragment",
+            false => "Add to fragment",
+        };
+        let about = "Also Shift and click on an atom";
+        if ui.button(turn).on_hover_text(about).clicked() {
+            pick = Some(Pick::Turn(ball));
+        }
+        let about = "All atoms that the drawn bonds lead to from this one";
+        if ui.button("Whole molecule").on_hover_text(about).clicked() {
+            pick = Some(Pick::Whole(ball));
+        }
+    }
+    if let Some(reason) = refused {
+        ui.label(colored(format!("⚠ {reason}"), colors.warning));
+    }
+    if !marked.chosen.is_empty() {
+        let count = marked.chosen.len();
+        let atoms = if count == 1 { "atom" } else { "atoms" };
+        ui.label(format!("{count} {atoms} chosen"));
+        ui.horizontal(|ui| {
+            let about = "The Z-matrix, the torsions and a rigid body of these atoms";
+            if ui.button("Z-matrix").on_hover_text(about).clicked() {
+                pick = Some(Pick::Open);
+            }
+            let clear = ui.button("Clear");
+            name(ui.ctx(), clear.id, "Clear the chosen atoms");
+            if clear.clicked() {
+                pick = Some(Pick::Clear);
+            }
+        });
+    }
+    if marked.picked.is_some() || !marked.chosen.is_empty() {
+        ui.separator();
+    }
+    pick
 }
 
 /// The atom that was clicked.
@@ -817,7 +897,7 @@ fn beside(
     colors: &Colors,
 ) {
     let Some(ball) = picked else {
-        let text = "Click an atom for its place and its distances. Drag to turn, Ctrl and drag to move, wheel to zoom.";
+        let text = "Click an atom for its place and its distances. Shift and click: choose it for a Z-matrix. Drag to turn, Ctrl and drag to move, wheel to zoom.";
         ui.label(colored(text, colors.muted));
         return;
     };
