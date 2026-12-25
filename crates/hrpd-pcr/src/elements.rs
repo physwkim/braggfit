@@ -109,6 +109,13 @@ pub fn atomic_number(element: &str) -> Option<usize> {
     known(element).map(|at| at + 1)
 }
 
+/// By its atomic number.
+#[must_use]
+pub fn element(number: usize) -> Option<&'static str> {
+    let own = RADII.get(number.checked_sub(1)?)?;
+    Some(own.0)
+}
+
 /// Å
 #[must_use]
 pub fn covalent_radius(element: &str) -> Option<f64> {

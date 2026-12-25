@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 hrpd-engine.workspace = true
 hrpd-io.workspace = true
+hrpd-pcr = { path = "../hrpd-pcr" }
 moyo.workspace = true
 nalgebra.workspace = true
 phasesmith-crystallography.workspace = true

@@ -117,6 +117,7 @@ pub enum Purpose {
     /// To be merged.
     CrystalData,
     CalculatorCif,
+    CalculatorMolecule,
     Data {
         pattern: String,
         frame: Option<usize>,
@@ -764,6 +765,10 @@ impl App {
             }
             Purpose::CalculatorCif => {
                 self.calculator.cif = Some(path);
+                return;
+            }
+            Purpose::CalculatorMolecule => {
+                self.calculator.molecule = Some(path);
                 return;
             }
             Purpose::SearchList => {
@@ -2605,6 +2610,13 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::CalculatorCif => Question {
             kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
             ..ask("Choose the structure", None)
+        },
+        Purpose::CalculatorMolecule => Question {
+            kinds: vec![
+                ("molecule", &["xyz", "mol", "sdf", "pdb", "cif", "CIF"]),
+                ("any file", &["*"]),
+            ],
+            ..ask("Choose the molecule", None)
         },
         Purpose::ValenceTable | Purpose::SearchValences(_) => Question {
             kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
