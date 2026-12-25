@@ -97,6 +97,10 @@ impl PairDistribution {
             ),
             (any(|phase| phase.faults.is_some()), "stacking faults"),
             (
+                matches!(setup.weighting, Some(Weighting::Shelx { .. })),
+                "SHELX weights",
+            ),
+            (
                 setup.weighting == Some(Weighting::Likelihood)
                     || (setup.weighting == Some(Weighting::Sqrt) && setup.data.sigma.is_none()),
                 "the weights of counts",

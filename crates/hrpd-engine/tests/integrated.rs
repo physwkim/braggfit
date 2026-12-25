@@ -897,6 +897,12 @@ fn shelx_weights_are_refused_where_they_mean_nothing() {
     }
     let mut pattern = setup("general.cif", vec![10.0, 10.1]);
     pattern.weighting = weights(0.1, 0.3);
+    assert!(initial_parameters(&pattern).is_ok());
+    for angles in [[3.0, 0.0, 0.0], [0.0, 0.0, 1.0]] {
+        pattern.weighting = Some(shelx(0.1, angles, 0.3));
+        assert!(said(&pattern).contains("with c or e are for a list of intensities"));
+    }
+    pattern.weighting = Some(Weighting::Common);
     assert!(said(&pattern).contains("are for a list of intensities"));
     let text = serde_json::from_str(r#"{"shelx": {"a": 0.1}}"#).unwrap();
     assert_eq!(weights(0.1, 1.0 / 3.0), Some(text));

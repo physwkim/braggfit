@@ -2504,12 +2504,15 @@ fn set_bank(
         setup.background_terms = 0;
     }
     // What is only for a list, or for anything but a list.
-    let goes = |own: &Weighting| own.is_of_list() != is_list;
+    let goes = |own: &Weighting| match is_list {
+        true => !own.suits_list(),
+        false => own.is_of_list(),
+    };
     setup.weighting = setup.weighting.filter(|own| !goes(own));
     if matches!(bank, TermSpec::PairDistribution(_)) {
         // The weights of counts mean nothing here, which leaves one choice without esds.
         let own = data.sigma.is_none().then_some(Weighting::Unit);
-        setup.weighting = own.or(setup.weighting.filter(|own| *own != Weighting::Likelihood));
+        setup.weighting = own.or(setup.weighting.filter(|own| !own.follows()));
     }
     for phase in &mut setup.phases {
         phase.shape = None;

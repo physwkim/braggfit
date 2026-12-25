@@ -212,6 +212,53 @@ fn a_refinement_reaches_the_maximum_of_the_likelihood() {
     }
 }
 
+/// The fit is the one that has the σ of its own result as fixed weights.
+#[test]
+fn shelx_weights_of_a_pattern_are_those_of_the_result() {
+    let mut own = setup("corundum");
+    let mut start = params(&own, &PROFILE);
+    let exact = calculate(&own, &start).unwrap().calculated;
+    let mut state = 7;
+    let observed: Vec<f64> = exact.iter().map(|c| count(&mut state, *c)).collect();
+    for name in ["g/scale", "pattern/background/0"] {
+        start.get_mut(name).unwrap().state = State::Free {
+            min: Some(0.0),
+            max: None,
+        };
+    }
+    let own_sigma: Vec<f64> = observed.iter().map(|y| y.max(1.0).sqrt()).collect();
+    for sigma in [None, Some(own_sigma.clone())] {
+        own.data = Arc::new(Pattern {
+            intensity: observed.clone(),
+            sigma,
+            ..(*own.data).clone()
+        });
+        own.weighting = Some(Weighting::Shelx {
+            a: 0.1,
+            b: 0.5,
+            c: 0.0,
+            d: 2.0,
+            e: 0.0,
+            f: 1.0 / 3.0,
+        });
+        let followed = rietveld(&own, &start, &Control::default()).unwrap();
+        assert_eq!(followed.status, Status::Converged);
+        let calculated = &followed.patterns[0].calculated;
+        let sigma = (observed.iter().zip(calculated).zip(&own_sigma)).map(|((y, c), sigma)| {
+            let p = (y + 2.0 * c) / 3.0;
+            (sigma * sigma + 0.01 * p * p + 0.5 * p + 2.0).sqrt()
+        });
+        let mut fixed = own.clone();
+        fixed.weighting = None;
+        Arc::make_mut(&mut fixed.data).sigma = Some(sigma.collect());
+        let again = rietveld(&fixed, &start, &Control::default()).unwrap();
+        for (one, other) in followed.values.iter().zip(&again.values) {
+            let off = (one.value - other.value).abs();
+            assert!(off < 1.0e-3 * other.esd.unwrap_or(1.0), "{one:?} {other:?}");
+        }
+    }
+}
+
 #[test]
 fn a_cif_in_another_code_than_utf_8_is_read() {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/general.cif");

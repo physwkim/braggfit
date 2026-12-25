@@ -964,7 +964,12 @@ impl Model {
             (Axis::Number, true) => &[Weighting::Common, shelx],
             (Axis::Number, false) => &[Weighting::Sqrt, Weighting::Unit],
             (Axis::Distance, _) => &[Weighting::Unit],
-            _ => &[Weighting::Sqrt, Weighting::Unit, Weighting::Likelihood],
+            _ => &[
+                Weighting::Sqrt,
+                Weighting::Unit,
+                Weighting::Likelihood,
+                shelx,
+            ],
         };
         let words: Vec<String> = (choices.iter())
             .map(|weighting| model::weighting(*weighting).to_owned())
@@ -990,7 +995,7 @@ impl Model {
                 }])
             });
             let hint = "1/w = σ² + (aP)² + bP + d + e sin θ/λ, P = f max(I, 0) + (1 - f) I calc; \
-                        c as in WGHT of SHELXL; with a and b at 0 the σ of the data";
+                        c as in WGHT of SHELXL; with a and b at 0 the σ of the data. A pattern has neither c nor e";
             ui.label(colored(hint, desk.colors.muted));
         }
         if desk.view.snapshot.experiment.patterns.len() > 1 {

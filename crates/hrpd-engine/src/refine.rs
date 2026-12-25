@@ -223,7 +223,7 @@ enum Weigher<'a> {
     Counts(Counts),
     Shelx {
         intensity: &'a [f64],
-        sigma: &'a [f64],
+        sigma: Vec<f64>,
         /// sin θ/λ
         place: Vec<f64>,
         weighting: Weighting,
@@ -241,12 +241,20 @@ impl<'a> Weigher<'a> {
             (Some(Weighting::Likelihood), sigma) => {
                 Some(Self::Counts(Counts::new(&data.intensity, sigma)?))
             }
-            (Some(weighting @ Weighting::Shelx { .. }), Some(sigma)) => Some(Self::Shelx {
-                intensity: &data.intensity,
-                sigma,
-                place: place()?,
-                weighting,
-            }),
+            (Some(weighting @ Weighting::Shelx { .. }), _) => setup
+                .sigma()
+                .map(|sigma| -> Result<Self, EngineError> {
+                    Ok(Self::Shelx {
+                        intensity: &data.intensity,
+                        place: match weighting.is_of_list() {
+                            true => place()?,
+                            false => vec![0.0; sigma.len()],
+                        },
+                        sigma,
+                        weighting,
+                    })
+                })
+                .transpose()?,
             _ => None,
         })
     }
@@ -264,7 +272,7 @@ impl<'a> Weigher<'a> {
         let Weighting::Shelx { a, b, c, d, e, f } = weighting else {
             unreachable!("it is made for these alone");
         };
-        let points = intensity.iter().zip(*sigma).zip(calculated).zip(place);
+        let points = intensity.iter().zip(sigma).zip(calculated).zip(place);
         (1..)
             .zip(points)
             .map(|(n, (((intensity, sigma), calculated), s))| {

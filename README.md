@@ -643,6 +643,8 @@ The first fit has the σ of the data, and the weights follow the calculated inte
 fit does not converge; a fit that ends before they are used says so. A point or reflection that alone makes most of chi2
 is named with its values in every result.
 
+A pattern takes `shelx` too, without `c` and `e`.
+
 Without `weighting` the weights are 1/σ²; `"common"` gives all the mean of the σ², and `shelx` also takes `c`, `d`, `e`
 and `f` of WGHT. A σ of 0 is none: a list without any takes `weighting = "unit"`, and where others have one the
 reflection is left out. `columns` may have the number of the domain after σ, or those of the phase and the domain. μR and the

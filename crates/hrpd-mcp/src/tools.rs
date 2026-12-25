@@ -1139,7 +1139,7 @@ enum WeightingName {
     Likelihood,
     /// For a list of intensities: the mean of the σ² of all for each.
     Common,
-    /// For a list of intensities, the scheme WGHT of SHELXL:
+    /// The scheme WGHT of SHELXL, of which only a list of intensities has c and e:
     /// 1/w = (σ² + (aP)² + bP + d + e sin θ/λ) / q, P = f max(I, 0) + (1 - f) I_calc; q is 1, or
     /// exp(c s²) for c > 0 and 1 - exp(c s²) for c < 0, with s = sin θ/λ.
     Shelx {
