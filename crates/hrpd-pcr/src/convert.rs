@@ -734,9 +734,6 @@ struct Entry {
     keys: Vec<String>,
     /// `[phase.magnetic]`, or empty.
     magnetic: String,
-    /// By radiation, the lines of `keys` with what the first pattern gives of its own instead of
-    /// the tables.
-    scattering: [Option<Vec<String>>; 2],
     /// Cell of the first pattern with the phase.
     cell: Vec<Param>,
     /// Tables of rigid bodies and restraints.
@@ -745,13 +742,7 @@ struct Entry {
 
 impl Entry {
     /// Add what another pattern gives the phase.
-    fn join(&mut self, keys: Vec<String>, is_neutron: bool, line: usize, log: &mut Log) {
-        let own = own_scattering(&keys);
-        let before = self.scattering[usize::from(is_neutron)].get_or_insert_with(|| own.clone());
-        if *before != own {
-            let reason = "of an atom differs between the patterns, and a project has one for all";
-            log.fatal(line, "scattering length or form factor", reason);
-        }
+    fn join(&mut self, keys: Vec<String>, line: usize, log: &mut Log) {
         // The start of a texture stands also in `[parameters]`, for each pattern.
         let meaning = |key: &str| {
             let is_texture = ["march = ", "texture = "]
@@ -800,11 +791,6 @@ fn united(first: &str, second: &str) -> String {
     let all: BTreeSet<String> = hkls(first).into_iter().chain(hkls(second)).collect();
     let all: Vec<String> = all.into_iter().collect();
     format!("single = [[{}]]", all.join("], ["))
-}
-
-fn own_scattering(keys: &[String]) -> Vec<String> {
-    let is_own = |key: &&String| key.starts_with("lengths") || key.starts_with("form_factors");
-    keys.iter().filter(is_own).cloned().collect()
 }
 
 /// The tables of one pattern; its phases go to `entries` and `files`.
@@ -900,13 +886,12 @@ fn pattern_tables(
         }
         if setting.scope.is_some() {
             // What the pattern can hold need not agree with the others.
-            for key in keys.extract_if(.., |key| key.starts_with("anomalous = ")) {
-                let value = &key["anomalous = ".len()..];
-                writeln!(of_phases, "anomalous.{name} = {value}").ok()?;
-            }
-            for key in keys.extract_if(.., |key| key.starts_with("intensities = ")) {
-                let value = &key["intensities = ".len()..];
-                writeln!(of_phases, "intensities.{name} = {value}").ok()?;
+            for own in ["anomalous", "form_factors", "intensities", "lengths"] {
+                let is_own = |key: &mut String| key.split(" = ").next() == Some(own);
+                for key in keys.extract_if(.., is_own) {
+                    let value = &key[own.len() + " = ".len()..];
+                    writeln!(of_phases, "{own}.{name} = {value}").ok()?;
+                }
             }
             if let Some(shape) = shape {
                 writeln!(of_phases, "shapes.{name} = {shape}").ok()?;
@@ -951,17 +936,14 @@ fn pattern_tables(
         match place {
             Some(place) => {
                 entries[place].patterns.extend(setting.scope.clone());
-                entries[place].join(keys, setting.is_neutron(), line, log);
+                entries[place].join(keys, line, log);
             }
             None => {
-                let mut scattering = [None, None];
-                scattering[usize::from(setting.is_neutron())] = Some(own_scattering(&keys));
                 entries.push(Entry {
                     name: name.clone(),
                     patterns: setting.scope.iter().cloned().collect(),
                     magnetic: converted.magnetic,
                     tables: converted.tables,
-                    scattering,
                     keys,
                     cell,
                 });

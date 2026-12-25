@@ -2165,7 +2165,7 @@ fn a_refined_wavelength_keeps_its_codeword() {
 }
 
 #[test]
-fn patterns_have_to_agree_on_a_form_factor() {
+fn an_atom_scatters_differently_in_each_pattern() {
     let text = joint("P m -3 m", "P m -3 m");
     let text = with(
         &text,
@@ -2174,8 +2174,39 @@ fn patterns_have_to_agree_on_a_form_factor() {
     );
     let excluded = "        0.00       12.00\n";
     let own = format!("{excluded}ni -3.0 0.5 0\n 12.8 3.9 7.3 0.3 4.4 10.3 2.3 38.5 1.0\n");
-    let refused = refusal(&with(&text, excluded, &own));
-    assert!(refused.contains("one for all"), "{refused}");
+    let p = project(&with(&text, excluded, &own));
+    let patterns = p.toml["pattern"].as_array().unwrap();
+    assert!(patterns[0].get("form_factors").is_none());
+    assert!(
+        patterns[1]["form_factors"]["Cubic_in_both"]
+            .get("Ni")
+            .is_some()
+    );
+    assert!(
+        p.toml["phase"].as_array().unwrap()[0]
+            .get("form_factors")
+            .is_none()
+    );
+
+    let neutrons = with(
+        &text,
+        "   0   7   0   0   0   0   0",
+        "   1   7   0   0   0   0   0",
+    );
+    let neutrons = with(
+        &neutrons,
+        "   0   7   2   1   1   0",
+        "   1   7   2   1   1   0",
+    );
+    let own = format!("{excluded}NI -0.72 0.05 0\n");
+    let p = project(&with(&neutrons, excluded, &own));
+    let patterns = p.toml["pattern"].as_array().unwrap();
+    assert!(patterns[0].get("lengths").is_none());
+    let length = patterns[1]["lengths"]["Cubic_in_both"]["Ni"]
+        .as_array()
+        .unwrap();
+    near(length[0].as_float().unwrap(), -7.2);
+    near(length[1].as_float().unwrap(), 0.5);
 }
 
 #[test]
