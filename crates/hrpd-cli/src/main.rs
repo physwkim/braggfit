@@ -97,7 +97,8 @@ fn matrix(text: &str) -> Result<Matrix, String> {
 enum Action {
     /// List parameter names, values and states.
     Params { input: PathBuf },
-    /// Export the calculated pattern at the input values without refining.
+    /// Export the calculated pattern at the input values without refining, as Igor Text if the file
+    /// ends in .itx, with tabs and titles if in .tsv.
     Calc {
         input: PathBuf,
         #[arg(long)]
@@ -209,15 +210,16 @@ enum Action {
         /// Not needed when there is only one
         #[arg(long)]
         phase: Option<String>,
-        /// Write a file instead
+        /// Write a file instead; magnetic CIF, with the moments and their symmetry, if it ends in
+        /// .mcif
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Write a phase with its moments for a program that draws it: VESTA, FullProf Studio, or one
-    /// that reads magnetic CIF.
+    /// Write a phase with its moments for a program that draws it: VESTA, FullProf Studio, SCHAKAL,
+    /// STRUPLO, or one that reads magnetic CIF.
     Draw {
         input: PathBuf,
-        /// Ends in .vesta, .fst or .mcif
+        /// Ends in .vesta, .fst, .mcif, .sch for SCHAKAL or .dat for STRUPLO
         #[arg(long)]
         out: PathBuf,
         /// Not needed when there is only one
@@ -400,7 +402,8 @@ enum Action {
         #[arg(long, requires = "plane")]
         contour: Option<f64>,
         /// Write a file instead: the map as .ccp4, .map or .mrc, or as .grd for VESTA, the peaks as .txt,
-        /// the structure factors as .mem and settings as .prf for Dysnomia; a plane as .png
+        /// the structure factors as .mem and settings as .prf for Dysnomia, the coefficients as
+        /// .fou and the input as .inp for GFourier; a plane as .png
         /// or .svg with contour lines, its values as .txt
         #[arg(long)]
         out: Option<PathBuf>,
@@ -414,8 +417,8 @@ enum Action {
         pattern: Option<String>,
         #[arg(long)]
         phase: Option<String>,
-        /// Write a file instead, a CIF if its name ends in .cif, the means of a list of
-        /// intensities as such a list if in .int
+        /// Write a file instead, a CIF if its name ends in .cif, the magnetic structure factors
+        /// if in .mstf, |F|² and the crystal for SHELXS if in .hkl and .ins, the means of a list of intensities as such a list if in .int
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -494,7 +497,8 @@ struct Refine {
     /// TOML file with only [[stage]], in place of those of the input. A saved project has none.
     #[arg(long)]
     stages: Option<PathBuf>,
-    /// Export the calculated pattern of the last stage.
+    /// Export the calculated pattern of the last stage, as Igor Text if the file ends in .itx, with
+    /// tabs and titles if in .tsv.
     #[arg(long)]
     calc: Option<PathBuf>,
     /// Export the calculated pattern at the start and after every iteration while the refinement
@@ -608,7 +612,7 @@ fn work(
 }
 
 fn write(path: &Path, header: &[&str], columns: &[&[f64]]) -> Result<(), Error> {
-    std::fs::write(path, hrpd_io::table(header, columns))
+    std::fs::write(path, hrpd_io::table_for(path, header, columns))
         .map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(())
 }
@@ -1374,7 +1378,9 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             out,
         } => {
             let snapshot = open(input)?.1.snapshot();
-            let text = hrpd_mcp::view::structure(&snapshot, pattern.as_deref(), phase.as_deref())?;
+            let (pattern, phase) = (pattern.as_deref(), phase.as_deref());
+            let path = out.as_deref().unwrap_or(Path::new(""));
+            let text = hrpd_mcp::view::structure_file(&snapshot, pattern, phase, path)?;
             match out {
                 Some(path) => std::fs::write(path, text)?,
                 None => print!("{text}"),

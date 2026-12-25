@@ -13,9 +13,9 @@ use hrpd_engine::{
     IncidentSpectrum, IntensityCurve, IntensityList, Internal, Interpolation, Inverse,
     LeastMeasured, Line, LineAbsorption, LineRatio, LineThickness, LineWavelength, LineWidths,
     Link, ListFile, ListKind, Listing, Lorentz, LorentzLaw, Magnetic, MagneticDomain,
-    MagneticDomains, MagneticLines, March, Measured, Member, ModeAmplitudes, Modulated, Offset,
-    Oriented, OverallDisplacement, Overflow, Overlap, PairDistribution, Part, PeakShape, Phase,
-    PhaseLineWidths, PhaseShift, PhaseZero, Pitschke, Plate, PlateLine, Points, PoleDensity,
+    MagneticDomains, MagneticLines, March, Measured, Member, ModeAmplitudes, Modulated, Moments,
+    Offset, Oriented, OverallDisplacement, Overflow, Overlap, PairDistribution, Part, PeakShape,
+    Phase, PhaseLineWidths, PhaseShift, PhaseZero, Pitschke, Plate, PlateLine, Points, PoleDensity,
     PoleShare, Poles, PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness,
     Sampling, SatelliteSize, ScatteringLength, Setup, Single, Size, SizeShape,
     SmallestMagneticSpacing, SmallestSpacing, SpecimenShape, SpectrumCurve, Sphere, Spherical,
@@ -1292,6 +1292,8 @@ struct PhaseFile {
     /// Those after the first, with their shares `<phase>/domain2` and so on, in a list of a crystal.
     #[serde(default)]
     magnetic_domains: Vec<MagneticDomain>,
+    /// For the moments of a magnetic CIF, by atom, as [`form_factor`] takes them.
+    magnetic_form_factors: Option<BTreeMap<String, toml::Value>>,
     /// A [`Modulated`], whose form factors are as [`form_factor`] takes them.
     modulated: Option<toml::Table>,
     /// Parameters of the widths and the shift of the magnetic lines alone.
@@ -1586,6 +1588,13 @@ impl PhaseFile {
                 EngineError::Unsupported(format!("{}: magnetic: {error}", self.name))
             })?);
         }
+        if let Some(given) = &self.magnetic_form_factors {
+            let read = with_form_factors(phase, given, directory);
+            read.map_err(|error| {
+                let name = &self.name;
+                EngineError::Unsupported(format!("{name}: magnetic_form_factors: {error}"))
+            })?;
+        }
         if let Some(entry) = &self.modulated {
             let modulated = modulated(entry.clone(), directory);
             phase.modulated = Some(modulated.map_err(|error| {
@@ -1635,6 +1644,26 @@ fn read_table(directory: &Path) -> impl Fn(&str) -> Result<String, String> {
 fn read_form_factor(own: &mut toml::Value, directory: &Path) -> Result<(), Error> {
     let found = form_factor(serde_json::to_value(&*own)?, read_table(directory))?;
     *own = toml::Value::try_from(found)?;
+    Ok(())
+}
+
+fn with_form_factors(
+    phase: &mut Phase,
+    given: &BTreeMap<String, toml::Value>,
+    directory: &Path,
+) -> Result<(), Error> {
+    let Some(Moments::Atoms(atoms)) = phase.magnetic.as_mut().map(|own| &mut own.moments) else {
+        return Err("only for the moments that a magnetic CIF gives by atom".into());
+    };
+    for (label, value) in given {
+        let found = form_factor(serde_json::to_value(value)?, read_table(directory))?;
+        let mut own = atoms.iter_mut().filter(|atom| atom.site == *label);
+        let first = own.next();
+        let first = first.ok_or_else(|| format!("no moment at an atom {label}"))?;
+        for atom in std::iter::once(first).chain(own) {
+            atom.form_factor = found.clone();
+        }
+    }
     Ok(())
 }
 
@@ -2158,6 +2187,8 @@ impl Input {
             if let Some(given) = given {
                 phase.intensities = Some(given.read(directory)?);
             }
+            // X-rays have no lines of a magnetic structure that neutrons share the phase with.
+            let mut without = false;
             match instrument.radiation {
                 RadiationEntry::Xray | RadiationEntry::Electron => {
                     if instrument.radiation == RadiationEntry::Xray {
@@ -2169,7 +2200,7 @@ impl Input {
                     let given = given.or(entry.form_factors.as_ref());
                     phase.form_factors = given.cloned().unwrap_or_default();
                     if !self.has_waves_alone(phase) {
-                        phase.magnetic = None;
+                        without = phase.magnetic.take().is_some();
                     }
                 }
                 RadiationEntry::Neutron => {
@@ -2183,8 +2214,6 @@ impl Input {
             }
             phase.shells = entry.shells.clone().unwrap_or_default();
             phase.faults.clone_from(&entry.faults);
-            // X-rays have no lines of a magnetic structure that neutrons share the phase with.
-            let without = entry.magnetic.is_some() && phase.magnetic.is_none();
             if has_lines && entry.satellite_widths && !without {
                 terms.push(Arc::new(SatelliteSize::new(index, phase)?));
             }
@@ -2447,6 +2476,8 @@ impl Input {
                 && !self.has_waves_alone(made)
             {
                 ("magnetic", "neutrons")
+            } else if phase.magnetic_form_factors.is_some() && !has(RadiationEntry::Neutron) {
+                ("magnetic_form_factors", "neutrons")
             } else if phase.has_wave_moments() && !has(RadiationEntry::Neutron) {
                 ("the moment of modulated", "neutrons")
             } else if phase.magnetic_widths && !has(RadiationEntry::Neutron) {
@@ -2724,7 +2755,7 @@ impl Input {
 
 #[cfg(test)]
 mod tests {
-    use hrpd_engine::{HklRule, MagneticCurve, Moments, StrainLaw, TermSpec};
+    use hrpd_engine::{HklRule, MagneticCurve, StrainLaw, TermSpec};
 
     use super::*;
 

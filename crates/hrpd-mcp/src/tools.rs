@@ -61,7 +61,7 @@ use crate::view::{
     cycles_text, data_text, diverging_shapes, example_bodies, example_faults, example_form_factors,
     example_restraints, example_scattering_lengths, example_shells, found, geometry, history,
     job_status, makes_parameters_anew, matches, model, one, parts, pattern_name, progress, reached,
-    report_text, shapes, shapes_by, shown, structure, terms, words,
+    report_text, shapes, shapes_by, shown, structure, structure_file, terms, words,
 };
 use crate::waves::{self, PropagationVector};
 use crate::{Created, Opened, Server, Source, create, read_pcr};
@@ -350,7 +350,7 @@ enum KindName {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ImportModel {
-    /// A CIF, a structure file of SHELX (.ins, .res) or a crystal file of the programs around
+    /// A CIF, also a magnetic one (.mcif), whose moments come with it, a structure file of SHELX (.ins, .res) or a crystal file of the programs around
     /// FullProf (.cfl), whose structure is added as a phase; a control file of FullProf (.pcr) or a
     /// crystal file that says how to search for its structure (GLOpSAnn) or holds the patterns of a
     /// Pawley refinement, which replace the whole model and the data; or instrument parameters of GSAS-II (.instprm) or a
@@ -1503,11 +1503,13 @@ impl AskedSimulation {
 #[serde(rename_all = "snake_case")]
 enum Kind {
     /// The structure of a phase, with standard uncertainties after a refinement; of a modulated
-    /// phase the average structure, without the waves.
+    /// phase the average structure, without the waves. A `path` in .mcif: magnetic CIF, with the
+    /// moments and the operations that keep them, in the cell after which they repeat.
     Cif,
     /// The observed data: 2θ (`two_theta`), time of flight in µs (`time_us`) energy in keV (`energy_kev`) or number of the reflection in a list (`number`), intensity, standard uncertainty.
     Xye,
-    /// 2θ, time, energy or number, observed, calculated, background, difference.
+    /// 2θ, time, energy or number, observed, calculated, background, difference; as Igor Text where
+    /// the path ends in .itx, with tabs and titles, as KaleidaGraph opens it, in .tsv.
     Curves,
     /// 2θ, time, energy or number, observed, and the calculated pattern at the start and after
     /// every iteration of the last refinement, also of one that runs or did not converge; with
@@ -1542,20 +1544,24 @@ enum Kind {
     /// The reflections with d, position, F² observed and calculated, width, apparent size and
     /// strain; the path ends in .cif for a CIF, in .inflip for an input of Superflip (charge
     /// flipping, which needs no phases: right for a Le Bail fit), in .edma for one of EDMA, which
-    /// finds the atoms in the result of Superflip; else it is a table. Those of a list of
+    /// finds the atoms in the result of Superflip, in .mstf for the magnetic structure factors and
+    /// interaction vectors of the reflections from moments, in .hkl and .ins for |F|² and the
+    /// crystal as SHELXS reads them for direct methods, one phase each; else it is a table. Those of a list of
     /// intensities are merged, as a table or, in .int, as a list to load again.
     Reflections,
     /// The Fourier map that `map` describes, over one cell; the path ends in .ccp4, .map or .mrc,
     /// in .grd for VESTA, or in .txt for its peaks. For a density of maximum entropy, .mem has the structure factors of
     /// an observed or a difference map for Dysnomia, on a grid of `step` (0.1 Å if left out), and
-    /// .prf of the same name its settings. With `section` it is a plane of the map: .png or .svg for its
+    /// .prf of the same name its settings. For GFourier, .fou has the coefficients of any map and
+    /// .inp of the same name the input. With `section` it is a plane of the map: .png or .svg for its
     /// contour lines, .txt for its values.
     Density,
     /// The map that `valence_map` describes, over one cell; the path ends in .ccp4, .map or .mrc, in
     /// .grd for VESTA, or in .txt for its minima and ways.
     ValenceMap,
     /// A phase with its moments for a program that draws it: the path ends in .vesta, in .fst for
-    /// FullProf Studio, or in .mcif for a magnetic CIF of the cells drawn. `drawing` says what is in it.
+    /// FullProf Studio, in .mcif for a magnetic CIF of the cells drawn, or without the moments in
+    /// .sch for SCHAKAL and in .dat for STRUPLO. `drawing` says what is in it.
     Drawing,
     /// The picture that the tool structure shows, as .png; `structure` says what is in it. It
     /// needs the window.
@@ -2212,9 +2218,9 @@ impl Server {
             | Kind::Drawing
             | Kind::Picture
             | Kind::Series => unreachable!("handled above"),
-            Kind::Cif => structure(&snapshot, pattern, asked.phase.as_deref())?,
+            Kind::Cif => structure_file(&snapshot, pattern, asked.phase.as_deref(), &asked.path)?,
             Kind::Xye => data_text(&snapshot, pattern)?,
-            Kind::Curves => curves_text(&project, &snapshot, pattern)?,
+            Kind::Curves => curves_text(&project, &snapshot, pattern, &asked.path)?,
             Kind::Cycles => cycles_text(&project, asked.revision, pattern)?,
             Kind::Simulated => {
                 let usual = Simulation {
@@ -2458,7 +2464,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Add the structure of a CIF or of a SHELX file (.ins, .res) or a crystal file (.cfl) as a phase, bring in the model of a FullProf control file (PCR) or the search or Pawley refinement that a crystal file (.cfl) asks for, or the values of an instrument from GSAS-II (.instprm) or FullProf (.irf). Read the notes: they name what was changed or left out."
+        description = "Add the structure of a CIF or magnetic CIF (.mcif) or of a SHELX file (.ins, .res) or a crystal file (.cfl) as a phase, bring in the model of a FullProf control file (PCR) or the search or Pawley refinement that a crystal file (.cfl) asks for, or the values of an instrument from GSAS-II (.instprm) or FullProf (.irf). Read the notes: they name what was changed or left out."
     )]
     async fn import_model(
         &self,
@@ -2483,10 +2489,13 @@ impl Server {
             ];
             let is_instrument = is("instprm") || is("instparm") || is("irf");
             if !is_instrument {
-                if !["cif", "ins", "res", "cfl"].iter().any(|end| is(end)) {
+                if !["cif", "mcif", "ins", "res", "cfl"]
+                    .iter()
+                    .any(|end| is(end))
+                {
                     let path = path.display();
                     return Err(format!(
-                        "{path}: neither .cif, .ins, .res, .cfl, .pcr, .instprm nor .irf"
+                        "{path}: neither .cif, .mcif, .ins, .res, .cfl, .pcr, .instprm nor .irf"
                     ));
                 }
                 if for_instrument.contains(&true) {

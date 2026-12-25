@@ -100,6 +100,11 @@ const BLOCKS: &[Entry] = &[
          moments = [{ real = [0, 0, 3] }]\n@",
     ),
     (
+        "cif = \"a.mcif\"",
+        &[],
+        "[instrument]\nradiation = \"neutron\"\n@",
+    ),
+    (
         "[phase.modulated]",
         &[],
         "[instrument]\nradiation = \"neutron\"\n[[phase]]\nname = \"g\"\ncif = \"Pb1.cif\"\nsymmetry = [\"-x,1/2+y,1/2-z\"]\n@",
@@ -829,6 +834,16 @@ pub fn fill(folder: &Path) {
         &["Li1 Li 0 0 0 1 0.01", "Gd1 Gd 0.5 0.5 0.5 1 0.01"],
     );
     write("bvparm.cif", commands::VALENCES);
+    let moments = "loop_\n_space_group_symop_magn_operation.id\n\
+        _space_group_symop_magn_operation.xyz\n1 x,y,z,+1\n2 -x,-y,-z,+1\n\
+        loop_\n_atom_site_moment.label\n_atom_site_moment.crystalaxis_x\n\
+        _atom_site_moment.crystalaxis_y\n_atom_site_moment.crystalaxis_z\nMn1 0 0 3\n";
+    let magnetic = cif(
+        right(4.0, 5.0, 6.0),
+        "P -1",
+        &atoms(&["Mn1 Mn 0 0 0 1 0.01"]),
+    );
+    write("a.mcif", &(magnetic + "\n" + moments));
     let factors = r#"{ "Mn3+": {
         "j0": [0.4, 15.0, 0.3, 10.0, 0.3, 5.0, 0.0],
         "j2": [2.0, 15.0, 2.0, 8.0, 1.0, 3.0, 0.01],

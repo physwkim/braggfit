@@ -1539,7 +1539,7 @@ impl Worker {
                     .and_then(|found| file_text(project, None, &found, path))
             }
             Export::Curves { pattern } => {
-                view::curves_text(&self.project, &snapshot, Some(pattern))
+                view::curves_text(&self.project, &snapshot, Some(pattern), path)
             }
             Export::Cycles { pattern } => view::cycles_text(&self.project, None, Some(pattern)),
             Export::Data { pattern } => view::data_text(&snapshot, Some(pattern)),
@@ -1566,7 +1566,7 @@ impl Worker {
                 })
             }
             Export::Structure { pattern, phase } => {
-                view::structure(&snapshot, Some(pattern), Some(phase))
+                view::structure_file(&snapshot, Some(pattern), Some(phase), path)
             }
         };
         text.map(String::into_bytes)

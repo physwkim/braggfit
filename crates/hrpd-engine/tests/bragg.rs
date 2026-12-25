@@ -327,6 +327,7 @@ fn overlapping_reflections_count_as_one() {
         calculated,
         squared: None,
         factor: None,
+        moment: None,
         size: None,
         strain: None,
         observed: None,

@@ -62,6 +62,8 @@ Over MCP they are the part `points` of the background in `set_model`.
 Export > "Plot image…" writes the pattern, range and scale on the screen as a PNG, or as an SVG made of lines and text if the
 name ends in `.svg`. The tools `plot` and `export` (kind `plot`) draw the same picture from the same numbers.
 Regions that are left out of the fit are shaded in it.
+The numbers of the curves are a table; `--out calc.itx` of `calc`, `--calc` of a refinement, and Export > "Curves of …" (`export` of
+`curves`) write them as Igor Text if the name ends in `.itx`, and with tabs and a line of titles, as KaleidaGraph and spreadsheets open it, with `--out calc.tsv`.
 
 "Overlay" beside a line of History lays the calculated curve of that snapshot, and its difference, under those that are
 shown. `plot` does the same with `against`.
@@ -196,8 +198,9 @@ depend on the direction (quadratic, platelet, needle, by rules, harmonics), sate
 one wave with the operators of a superspace group, single reflections, `Pawley_Region`, `Fixed_Intensities`, the restraint
 of overlapping reflections, and `VARY`, `FIX`, `TIE`, `CONSTRAIN` and `LIMITS`. Of the harmonics
 of a size those of triclinic, monoclinic (unique axis b) and orthorhombic crystals are converted, turned at the starting
-cell, and the first three of cubic ones; elsewhere only the constant. A shape of the instrument over times of flight and
-a least background are not converted; what is only left out needs `--drop-unsupported`.
+cell, and the first three of cubic ones; elsewhere only the constant. `BCK_MIN` and `BCK_POSITIVE` become `least` of the
+background. A shape of the instrument over times of flight is not converted; what is only left out needs
+`--drop-unsupported`.
 
 `[specimen.capillary]` with `mu_r = 0.7` (radius times the packed powder's absorption coefficient, 0 to 20)
 corrects the absorption in a capillary; every emission line gets the same value. It appears as `pattern/muR`,
@@ -499,6 +502,18 @@ A form factor of one's own is `form_factor = { table = [[0, 1], [0.05, 0.99], �
 and the value, with a natural cubic spline in (sin θ/λ)² through them; `ion` may be left out. The table has to reach every
 magnetic reflection, else the calculation is refused. The field "ion" of the window takes it as
 `Mn3+: table 0 1, 0.05 0.99, …`.
+
+The CIF of a phase can be a magnetic one (`.mcif`, with a magnetic space group): cell, atoms, operations and moments come with it, in its
+own cell and so with k = 0. It names no form factors: give them by atom, else they are 1 at every angle.
+
+```toml
+[[phase]]
+name = "A"
+cif = "a.mcif"
+magnetic_form_factors = { Mn1 = { table = "magnetic_form_factors.json", ion = "Mn3+" } }   # in place of [phase.magnetic]
+```
+
+Files with a superspace group, with operations given only in another setting (OG) or with Cartesian or spherical components are refused.
 
 A density that depends on the direction in the atom has `multipoles = { table = "…", ion = "Mn3+", orders = [2, 4] }`
 beside `form_factor`, for an atom or a site of basis vectors: 1 + Σ C y with the harmonics y that the symmetry of the site
@@ -835,6 +850,12 @@ factors leave restraints out; the report prints each with its own χ². They nee
 the window Export. A phase that differs between the patterns needs `--pattern`. The file has the number of the space group, the volume
 of the cell, the radiation, the wavelength and the R factors, with a block of its own for each of several patterns; Z and
 the formula only where the CIF of the phase gives Z. No temperature is known here: add `_diffrn_ambient_temperature` yourself.
+With `--out a.mcif`, or `path` in `.mcif`, it is a magnetic CIF: the cell after which the moments repeat, the operations with time reversal
+that keep them, and one atom of each orbit. Atoms of one site that the moments tell apart are named `Mn1_1`, `Mn1_2`. The magnetic space
+group is given by its operations, not by its number or symbol. Moments have esds only for k = 0 and components by atom. A wave that does not
+repeat within 12 cells, and a modulated phase, are refused; `hrpd draw` writes some of their cells. The operations and moments are tested
+against structures worked out by hand, and the file read back gives the same pattern. VESTA 3.5.8 read one of nine cells with its atoms
+and moments.
 `hrpd draw lab6.h5 --out lab6.vesta --reach 3.1 --centre La --corners B` writes a phase for a program that draws it, with the moments as
 arrows, bonds, and polyhedra around the centre: `.vesta`, `.fst` for FullProf Studio or `.mcif`, by the ending. The first and the last hold as many
 cells as the waves need to repeat (`--cells 1 1 4` for others), the second holds the waves. `--arrows displacements` shows what the waves
@@ -842,9 +863,11 @@ of a modulated phase do to its atoms. Occupancies are averages over the waves. O
 `--map lab6.grd` lets VESTA open a map of `hrpd density` or `hrpd valence-map` with the structure; it lies in the folder of the
 drawing, whose cell must be that of the map, so one cell is drawn, also of waves that need more. In the window it is the field "map".
 Its surface lies halfway between the highest maximum that is at no atom and the lowest atom above that, and what it leaves out is printed.
+`.sch` for SCHAKAL and `.dat` for STRUPLO or STRUVIR have every atom of the cells drawn in P 1, without occupancies and moments, which these
+formats do not have; STRUPLO draws polyhedra with 4 or 6 corners and no bonds, so it needs `--centre`.
 The files follow the published descriptions, for `.vesta` an unofficial one (vestacrystparser), and the tests read them back by those.
 VESTA 3.5.8 read `.vesta` (atoms, ellipsoids, moments, bonds, polyhedra and the map), `.mcif`, the CIF of `hrpd cif` and `.grd`, and wrote
-the same numbers back; how long it draws the arrows and at what height the surface was not looked at. `.fst` was not opened in FullProf Studio.
+the same numbers back; how long it draws the arrows and at what height the surface was not looked at. `.fst` was not opened in FullProf Studio, nor `.sch` and `.dat` in their programs.
 In the window "Structure" beside "Pattern" shows the phase in 3D: atoms as balls by element, bonds, the cell with its axes. It follows
 every change and undo, and shows the best run of a search on request. While a refinement of the project runs, the pattern and the structure
 show its latest step, and go back to the model if it is stopped or fails; drawing gets at most a twentieth of the time, so a short fit shows
@@ -890,6 +913,9 @@ that are weighted equally. The size λ/(β cos θ) and the strain β/(4 tan θ) 
 breadths β that the size and strain models give this reflection, or X/cos θ and U, Y once a resolution file has the widths
 of the instrument (V and W must be 0 then). A phase of a Le Bail fit has observed values only, |F|² up to its scale. Over
 MCP it is `reflections`, in the window Export ▸ Reflections.
+`--out lab6.mstf` writes the reflections from moments with their magnetic structure factor ∫ M(r) exp(2πi q·r) dr of one cell and
+the magnetic interaction vector, its part across q, both complex in μB along unit vectors parallel to a, b and c; those of a
+modulated structure and of a phase in several magnetic domains have none here.
 Of a list of integrated intensities of a crystal it gives the means over equivalent reflections instead, as a table or with `--out merged.int`
 as a list to load again: by the magnetic group for satellites and wherever moments add to the main reflections, by the space group else.
 Mates h k l and −h −k −l are merged for satellites, and for main reflections where the group has the inversion. What the model forbids is left out
@@ -899,6 +925,11 @@ In the window it is Export ▸ Merged reflections.
 no phases, so it suits a Le Bail fit; `--out lab6.edma` one of EDMA, which looks for the atoms in the result. The atoms of
 the phase, where it has any, give the composition. `--phase` chooses among several, and moments are left out. Both follow the
 manuals of the programs and are read back by these in the tests; neither was opened in the programs.
+`--out lab6.hkl` and `--out lab6.ins` write |F|² with its esd (`HKLF 4`, on a scale of its own) and the crystal as SHELXS reads them, with `TREF` for
+direct methods; from a powder pattern without the reflections that have less than half of their profile in the data, or from the merged
+list of a crystal. What is in the cell comes from the atoms, or without any from the formula and Z of the CIF; for neutrons every
+scattering length stands in its own `SFAC`, with an absorption cross-section of 0. A lattice that `LATT` does not have and inversion centres of which none is at the origin
+are refused. SHELXS itself has not read them.
 `hrpd simulate model.toml --out made.xye --seed 1 --counts 10000` writes data as a counter would give them for the model: the
 calculated pattern with Poisson noise, 10000 counts expected at its highest point; without `--counts` the calculated
 intensities are the counts. The data keep the scale of the model, and σ is that of the expected counts, so that a refinement
@@ -944,6 +975,8 @@ window "of the moment along" under Density.
 `--map observed --out lab6.mem` writes the observed structure factors, with their esds, for a density of maximum entropy
 by Dysnomia, and `--out lab6.prf` the settings for it; `--map difference` those of the difference. All of the cell is
 written, in P1. The data need σ. Both follow the manual of Dysnomia and are read back by it in the tests; neither was opened in it.
+`--out lab6.fou` writes the coefficients of any of the maps, that of a moment too, and `--out lab6.inp` the input with which GFourier
+and Fourier of the FullProf suite draw it, also in P1. These programs count h and −h as one term, so the input asks for half of F(000) and twice the sum.
 `--plane 1,-1,0 --height 0.5` cuts the map along a lattice plane, there where hx + ky + lz = 0.5 (0 without `--height`), and
 `--out plane.png` or `.svg` draws one cell of it with contour lines, `--contour` rms apart, and the atoms within 0.5 Å;
 `--out plane.txt` writes the values at its points. Over MCP it is `density` and `export` with `section`, in the window

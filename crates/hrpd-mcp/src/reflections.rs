@@ -12,6 +12,7 @@ use serde_json::{Map, Value, json};
 
 use crate::charge_flipping;
 use crate::cif::{measurement, quoted};
+use crate::shelxs;
 use crate::view::{self, one, words};
 
 /// Those of `pattern`, or of the only one, and of one phase if it is given.
@@ -51,7 +52,8 @@ pub fn reflections(
 
 /// Of a list merged intensities, a table or a list to load again (.int). Of a pattern, by the end
 /// of the name, a CIF (.cif), the input of a program that looks for a density without
-/// phases (.inflip) or for the atoms in it (.edma), or else a table.
+/// phases (.inflip) or for the atoms in it (.edma), the magnetic structure factors (.mstf), or
+/// else a table. Of either the crystal and |F|² for SHELXS (.ins, .hkl).
 pub fn file_text(
     project: &Project,
     revision: Option<u64>,
@@ -60,9 +62,14 @@ pub fn file_text(
 ) -> Result<String, String> {
     let end = path.extension().and_then(|end| end.to_str());
     let end = end.unwrap_or("").to_ascii_lowercase();
+    match end.as_str() {
+        "ins" => return shelxs::ins(&*view::shown(project, revision)?, found),
+        "hkl" => return shelxs::hkl(&*view::shown(project, revision)?, found),
+        _ => {}
+    }
     if let Some(Ok(merged)) = &found.merged {
         return match end.as_str() {
-            "cif" | "inflip" | "edma" => Err(format!(
+            "cif" | "inflip" | "edma" | "mstf" => Err(format!(
                 "{} is a list of intensities: merged it is written as a table or as .int",
                 found.pattern
             )),
@@ -78,6 +85,7 @@ pub fn file_text(
         "cif" => cif(&*view::shown(project, revision)?, found),
         "inflip" => charge_flipping::superflip(project, revision, found, path),
         "edma" => charge_flipping::edma(project, revision, found, path),
+        "mstf" => magnetic_factors(found),
         _ => Ok(text(found)),
     }
 }
@@ -283,6 +291,53 @@ pub fn text(found: &Reflections) -> String {
         }
     }
     text
+}
+
+const ABOUT_MOMENTS: &str = "of one cell in μB: m = ∫ M(r) exp(2πi q·r) dr, the magnetic structure \
+     factor, and p, its part across q, the magnetic interaction vector, by their real (r) and \
+     imaginary (i) components along unit vectors parallel to a, b and c; \
+     f2_calculated = |p|² in fm²; d in Å";
+
+/// The magnetic structure factors and interaction vectors of the reflections from moments.
+fn magnetic_factors(found: &Reflections) -> Result<String, String> {
+    let list: Vec<_> = (found.list.iter())
+        .filter_map(|own| Some((own, own.moment?)))
+        .collect();
+    if list.is_empty() {
+        return Err(format!(
+            "{} has no reflection with a magnetic structure factor: a phase with moments that are \
+             not of a modulated structure and in one magnetic domain, and is no Le Bail fit, has them",
+            found.pattern
+        ));
+    }
+    let mut text = format!("# {}\n# {ABOUT_MOMENTS}\n", found.pattern);
+    text.push_str("# h k l multiplicity d f2_calculated");
+    for name in ["m", "p"] {
+        for axis in ["a", "b", "c"] {
+            let _ = write!(text, " {name}{axis}_r {name}{axis}_i");
+        }
+    }
+    text.push('\n');
+    let mut phase = None;
+    for (own, moment) in list {
+        if phase != Some(&own.phase) {
+            let _ = writeln!(text, "# phase {}", own.phase);
+            phase = Some(&own.phase);
+        }
+        let [h, k, l] = own.hkl.map(number);
+        let squared = own.squared_calculated.map_or("nan".to_owned(), number);
+        let _ = write!(
+            text,
+            "{h} {k} {l} {} {} {squared}",
+            own.multiplicity,
+            number(own.d)
+        );
+        for part in (moment.whole.iter().chain(&moment.across)).flatten() {
+            let _ = write!(text, " {part:.6}");
+        }
+        text.push('\n');
+    }
+    Ok(text)
 }
 
 /// By the names of the core and the powder dictionary of the IUCr, which have none for a size and a

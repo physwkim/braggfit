@@ -2438,6 +2438,26 @@ fn strain_blocks(
             _ => &[],
         };
         coded_blocks(lines, STRAIN, counts, blocks)?;
+    } else if str == 4 && model != 0 {
+        let counts: &[usize] = match model {
+            1 => &[5, 1],
+            2 | -2 => &[5, 4],
+            3 => &[6],
+            4 => &[4, 4],
+            5 | 11 => &[4, 2],
+            6 | 8 | 12 => &[4, 1],
+            7 | 9 | 10 => &[4, 3],
+            13 => &[5],
+            14 => &[4],
+            _ => &[],
+        };
+        coded_blocks(lines, STRAIN, counts, blocks)?;
+        if model == 1 {
+            let above = lines.numbers("line after the strain", &AXIS, 2)?;
+            let reason = "not read: the program takes the Lorentzian strain from the line after it";
+            (lines.remarks).push(Issue::new(above.line, "strain model 1", reason));
+            blocks.push(Block::Plain(above));
+        }
     } else if matches!(str, 1 | 3) {
         coded_blocks(lines, STRAIN, &[6, 6], blocks)?;
     }

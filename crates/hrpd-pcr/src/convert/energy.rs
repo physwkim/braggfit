@@ -170,7 +170,7 @@ pub fn optics(
     }
     for member in &setting.phases {
         let phase = member.phase;
-        if !super::is_extracted(phase) {
+        if !matches!(phase.control.item.jbt, 2 | 3) {
             let reason = "a pattern of energies without profile matching: the program has no \
                           intensities for it";
             log.fatal(phase.control.line, "Jbt", reason);

@@ -9,10 +9,10 @@ use hrpd_engine::{
     Component, Density, EngineError, Flipping, FourierMoment, IntensityList, Line, ListKind,
     Magnetic, MagneticAtom, MagneticFormFactor, MapKind, MapOf, Moments, Params, Phase, RadialTerm,
     Radiation, Sampling, Setup, Synthesis, TermSpec, Weighting, calculate, density,
-    initial_parameters,
+    initial_parameters, observed_intensities,
 };
 use hrpd_io::Pattern;
-use hrpd_magnetic::Complex64;
+use hrpd_magnetic::{Complex64, LENGTH_PER_MAGNETON};
 
 type Vector = [f64; 3];
 
@@ -308,6 +308,54 @@ fn a_spiral_has_a_map_of_one_turn() {
 fn two_waves_are_in_one_map() {
     let waves = [[0.0; 3], [0.5, 0.0, 0.0]];
     is_the_density_of_the_atoms(&waves, &[0, 2], false, 0.6);
+}
+
+#[test]
+fn a_magnetic_reflection_has_its_structure_factor_and_interaction_vector() {
+    for (wave, imaginary) in [([0.0; 3], false), ([0.0, 1.0 / 3.0, 0.0], true)] {
+        let some = sphere(&[wave], &[1], 2.0);
+        let (mut setup, mut params) = crystal(phase(&[wave], imaginary), some, None);
+        let angles: Vec<f64> = (0..3000).map(|i| 5.0 + 0.02 * f64::from(i)).collect();
+        setup.data = Arc::new(Pattern {
+            intensity: vec![1.0; angles.len()],
+            two_theta: angles,
+            sigma: None,
+        });
+        setup.terms.clear();
+        setup.lines = vec![Line::sharp(1.5)];
+        for (name, own) in initial_parameters(&setup).unwrap() {
+            params.entry(name).or_insert(own);
+        }
+        params.get_mut("pattern/W").unwrap().value = 0.02;
+        let found = observed_intensities(&setup, &params, &[])
+            .unwrap()
+            .remove(0);
+        let mut count = 0;
+        for own in &found.reflections {
+            assert_eq!(own.moment.is_some(), own.magnetic);
+            assert_eq!(own.factor.is_some(), !own.magnetic);
+            let Some(moment) = own.moment else {
+                continue;
+            };
+            let whole = coefficient(own.hkl, imaginary);
+            let along = unit(sum(reciprocal(), own.hkl));
+            let part: Complex64 = (0..3).map(|i| whole[i] * along[i]).sum();
+            let across: [Complex64; 3] = std::array::from_fn(|i| whole[i] - part * along[i]);
+            let units = edges().map(unit);
+            for (found, expected) in [(moment.whole, whole), (moment.across, across)] {
+                let [real, other] = [0, 1].map(|n| sum(units, found.map(|own| own[n])));
+                for i in 0..3 {
+                    let away = (Complex64::new(real[i], other[i]) - expected[i]).norm();
+                    assert!(away < 1.0e-9, "{:?} {away}", own.hkl);
+                }
+            }
+            let square: f64 = across.iter().map(Complex64::norm_sqr).sum();
+            let squared = LENGTH_PER_MAGNETON.powi(2) * square;
+            assert!((own.squared.unwrap() - squared).abs() < 1.0e-9 * squared.max(1.0e-3));
+            count += 1;
+        }
+        assert!(count > 30, "{count}");
+    }
 }
 
 /// Of moments that are larger in the data than in the model, only the part across the scattering

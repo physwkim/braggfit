@@ -11,8 +11,8 @@ use phasesmith_io::{space_group_by_hall_symbol, space_group_by_number};
 
 use super::{Block, Item, Statement, parse, statements, symmetry, value};
 use crate::convert::{
-    BackgroundPeak, Crystal, Folded, asked_for, average, constants, listed_image, members,
-    quartic_terms, space_group, standard,
+    BackgroundPeak, Crystal, Folded, SampleWidth, SampleWidths, asked_for, average, constants,
+    listed_image, members, quartic_terms, space_group, standard,
 };
 use crate::model::{Coded, Param, Pcr, Superspace};
 use crate::text::{At, Issue, Number};
@@ -36,8 +36,12 @@ pub struct Rewritten {
     /// Gaussian share of the size that depends on the direction, by the number of the phase, from
     /// 1, and the place of the pattern.
     pub sizes: BTreeMap<(usize, usize), f64>,
+    /// What crystallites alike in all directions add to the widths, by the same.
+    pub sample_widths: BTreeMap<(usize, usize), SampleWidths>,
     /// Broad peaks of the background of each pattern.
     pub background_peaks: Vec<Vec<BackgroundPeak>>,
+    /// Below which no background may fall.
+    pub least_background: Option<f64>,
     /// Shape that the instrument alone gives the peaks of each pattern.
     pub folded: Vec<Option<Folded>>,
     /// Whether the ratio of the two wavelengths of each pattern is refined.
@@ -948,6 +952,7 @@ impl<'a> Maker<'a> {
         beside: &dyn Fn(&str) -> Option<String>,
     ) -> Result<usize, Issue> {
         let (mut within, mut weight, mut cycles) = (0.1, 1.0, 30);
+        let mut least: Option<f64> = None;
         let blocks: Vec<&Block> = file.blocks("PAWLEY").collect();
         for line in blocks.iter().flat_map(|block| block.lines()) {
             match line.keyword.as_str() {
@@ -961,10 +966,13 @@ impl<'a> Maker<'a> {
                         self.note(line, "the background is free from the first cycle on");
                     }
                 }
-                "BCK_MIN" => self.unsupported(line, "a least background has no counterpart"),
+                "BCK_MIN" => {
+                    let v = line.number(0, "the least background")?;
+                    least = Some(least.map_or(v, |least| least.max(v)));
+                }
                 "BCK_POSITIVE" => {
                     if line.words.first().is_none_or(|word| is_true(word)) {
-                        self.unsupported(line, "a least background has no counterpart");
+                        least = Some(least.map_or(0.0, |least| least.max(0.0)));
                     }
                 }
                 "GENERATE_IRF" => {
@@ -976,6 +984,7 @@ impl<'a> Maker<'a> {
                 _ => self.unsupported(line, "not known in PAWLEY"),
             }
         }
+        self.made.least_background = least;
         for index in 0..self.phases.len() {
             let mut own = Extraction::default();
             if within > 0.0 && weight > 0.0 {
@@ -1936,97 +1945,122 @@ impl Maker<'_> {
         all.filter(|code| Some(code.0) == own).count()
     }
 
-    /// The program refines the size and the strain, the control file the width that they make.
+    /// The program refines the size and the strain, a project the width that they make.
     fn isotropic(&mut self) {
-        for index in 0..self.phases.len() {
-            for p in self.phases[index].patterns.clone() {
-                let place = Place::Both(index, p);
-                let is_timed = matches!(self.patterns[p].profile, Profile::Pulse { .. });
-                // Of a size of 1 Å, of a strain of 1e-4; the times want variances.
-                let (of_size, of_strain, of_square) = if is_timed {
-                    let per_angstrom = self.model.value(Place::Pattern(p), "DTT1");
-                    let of_strain = per_angstrom * 1.0e-4 * FWHM / 2.0;
-                    let of_size = per_angstrom * std::f64::consts::FRAC_2_PI;
-                    (of_size, of_strain, FWHM.powi(-2))
-                } else {
-                    let of_size = DEGREE * self.patterns[p].wavelength;
-                    (of_size, DEGREE * 1.0e-4 * FWHM, 1.0)
+        let mut found = Vec::new();
+        for p in 0..self.patterns.len() {
+            let phases: Vec<usize> = (0..self.phases.len())
+                .filter(|&index| self.phases[index].patterns.contains(&p))
+                .collect();
+            let is_timed = matches!(self.patterns[p].profile, Profile::Pulse { .. });
+            // Of a size of 1 Å, of a strain of 1e-4.
+            let (of_size, of_strain) = if is_timed {
+                let per_angstrom = self.model.value(Place::Pattern(p), "DTT1");
+                let of_strain = per_angstrom * 1.0e-4 * FWHM / 2.0;
+                (per_angstrom * std::f64::consts::FRAC_2_PI, of_strain)
+            } else {
+                let of_size = DEGREE * self.patterns[p].wavelength;
+                (of_size, DEGREE * 1.0e-4 * FWHM)
+            };
+            let made = |keyword: &str, value: f64| match keyword {
+                SIZE => of_size / value,
+                _ => of_strain * value,
+            };
+            for keyword in [SIZE, STRAIN] {
+                let own = |index: usize| match keyword {
+                    SIZE => self.phases[index].size.get(&p).copied(),
+                    _ => self.phases[index].strain.get(&p).copied(),
                 };
-                let [for_size, for_strain] = if is_timed {
-                    [("GAM2", "SIG2"), ("GAM1", "SIG1")]
-                } else {
-                    [("Y", "G"), ("X", "U")]
-                };
-                let phase = &self.phases[index];
-                for (keyword, own) in [(SIZE, phase.size.get(&p)), (STRAIN, phase.strain.get(&p))] {
-                    let Some(&Isotropic { line, fraction, .. }) = own else {
+                let is_refined =
+                    |index: usize| self.model.code(Place::Both(index, p), keyword).is_some();
+                let is_everywhere = phases.iter().all(|&index| is_refined(index));
+                for &index in &phases {
+                    let Some(Isotropic { line, fraction, .. }) = own(index) else {
                         continue;
                     };
+                    let place = Place::Both(index, p);
                     let value = self.model.value(place, keyword);
-                    let made = |value: f64| match keyword {
-                        SIZE => of_size / value,
-                        _ => of_strain * value,
+                    let gaussian = match keyword {
+                        SIZE => fraction,
+                        _ => 1.0 - fraction,
                     };
-                    let width = match keyword {
-                        SIZE if value <= 0.0 => 0.0,
-                        _ => made(value),
+                    let mut width = SampleWidth {
+                        fwhm: match keyword {
+                            SIZE if value <= 0.0 => 0.0,
+                            _ => made(keyword, value),
+                        },
+                        gaussian,
+                        ..SampleWidth::default()
                     };
-                    let (linear, square) = if keyword == SIZE {
-                        for_size
-                    } else {
-                        for_strain
+                    let names: &[&str] = match (is_timed, keyword, gaussian == 0.0) {
+                        (true, SIZE, true) => &["GAM2"],
+                        (true, SIZE, false) => &["SIG2"],
+                        (true, _, true) => &["GAM1"],
+                        (true, _, false) => &["SIG1"],
+                        (false, SIZE, true) => &["Y"],
+                        (false, SIZE, false) => &["U", "W"],
+                        (false, _, true) => &["X"],
+                        (false, _, false) => &["U"],
                     };
-                    let gaussian = if keyword == SIZE {
-                        fraction
-                    } else {
-                        1.0 - fraction
-                    };
-                    let factor = self.model.code(place, keyword).map(|code| code.1);
-                    let users = self.users(place, keyword);
-                    let add = |name: &str, more: f64, model: &mut Model| {
-                        *model.values.entry((place, name.to_owned())).or_default() += more;
-                    };
-                    add(linear, (1.0 - gaussian) * width, &mut self.model);
-                    add(
-                        square,
-                        of_square * (gaussian * width).powi(2),
-                        &mut self.model,
-                    );
-                    let Some(factor) = factor else {
-                        continue;
-                    };
-                    let code = self.model.codes.remove(&(place, keyword.to_owned()));
-                    let own = if gaussian == 0.0 { linear } else { square };
-                    let is_alone = users == 1 && factor == 1.0;
-                    let is_pure = gaussian == 0.0 || gaussian == 1.0;
-                    if is_alone && is_pure && self.model.code(place, own).is_none() {
-                        let key = (place, own.to_owned());
-                        let of_width = |width: f64| match own == linear {
-                            true => width,
-                            false => of_square * width.max(0.0).powi(2),
+                    let mut reason = None;
+                    if let Some((_, factor)) = self.model.code(place, keyword) {
+                        let codes = |index: usize| -> Vec<Option<Code>> {
+                            let place = Place::Both(index, p);
+                            let codes = names.iter().map(|name| self.model.code(place, name));
+                            codes.collect()
                         };
-                        let rest = self.model.values[&key] - of_width(width);
-                        let is_own = |key: &Key| *key == (place, keyword.to_owned());
-                        for limit in self.model.limits.iter_mut().filter(|own| is_own(&own.1)) {
-                            // A size of zero makes a width without end, one of 1 Å is no crystal.
-                            let ends = limit.2.map(|end| match keyword {
-                                SIZE => rest + of_width(made(end.max(1.0))),
-                                _ => rest + of_width(made(end)),
-                            });
-                            limit.1 = key.clone();
-                            limit.2 = [ends[0].min(ends[1]), ends[0].max(ends[1])];
-                        }
-                        self.model.codes.insert(key, code.expect("just seen"));
-                        let reason = format!("refined as {own}, the width that it makes");
-                        self.made.notes.push(Issue::new(line, keyword, reason));
-                    } else {
-                        let reason = "refined beside a width that does the same, tied or with a \
-                                      part of the other shape: it has no counterpart";
-                        self.made
-                            .unsupported
-                            .push(Issue::new(line, keyword, reason));
+                        let is_shared = phases.iter().all(|&other| codes(other) == codes(index));
+                        let is_coded = codes(index).iter().all(Option::is_some);
+                        reason = if self.users(place, keyword) != 1 || factor != 1.0 {
+                            Some("refined with a tie: it has no counterpart")
+                        } else if gaussian != 0.0 && gaussian != 1.0 {
+                            Some("refined with a part of the other shape: it has no counterpart")
+                        } else if !is_shared || is_coded && is_everywhere {
+                            Some(
+                                "refined beside a width that does the same: only their sum is known",
+                            )
+                        } else {
+                            width.is_refined = true;
+                            None
+                        };
                     }
+                    let key = (place, keyword.to_owned());
+                    let mut limits = self.model.limits.iter().filter(|own| own.1 == key);
+                    if let Some(limit) = limits.next_back().filter(|_| width.is_refined) {
+                        // A size of zero makes a width without end, one of 1 Å is no crystal.
+                        let ends = limit.2.map(|end| match keyword {
+                            SIZE => made(keyword, end.max(1.0)),
+                            _ => made(keyword, end),
+                        });
+                        width.limits = Some([ends[0].min(ends[1]), ends[0].max(ends[1])]);
+                    }
+                    found.push((index, p, line, keyword, width, reason));
                 }
+            }
+        }
+        for (index, p, line, keyword, width, mut reason) in found {
+            self.model
+                .codes
+                .remove(&(Place::Both(index, p), keyword.to_owned()));
+            let own = self.made.sample_widths.entry((index + 1, p)).or_default();
+            // The width in tan²θ is then their sum, and moves with the size.
+            let is_timed = matches!(self.patterns[p].profile, Profile::Pulse { .. });
+            let is_sum = !is_timed && own.size.is_refined;
+            if is_sum && own.size.gaussian == 1.0 && width.gaussian == 1.0 && width.limits.is_some()
+            {
+                reason = Some("its limits have no counterpart beside a refined Gaussian size");
+            }
+            match keyword {
+                SIZE => own.size = width,
+                _ => own.strain = width,
+            }
+            if let Some(reason) = reason {
+                self.made
+                    .unsupported
+                    .push(Issue::new(line, keyword, reason));
+            } else if width.is_refined {
+                let reason = "refined as the width that it makes";
+                self.made.notes.push(Issue::new(line, keyword, reason));
             }
         }
     }
@@ -2085,7 +2119,11 @@ impl Maker<'_> {
                 self.push(*line, text);
             }
         }
-        let refined = self.model.variables + heads.iter().map(|head| head.free).sum::<usize>();
+        let of_sample = self.made.sample_widths.values();
+        let of_sample = of_sample.flat_map(|own| [own.size, own.strain]);
+        let of_sample = of_sample.filter(|width| width.is_refined).count();
+        let refined =
+            self.model.variables + heads.iter().map(|head| head.free).sum::<usize>() + of_sample;
         self.push(1, format!("{refined}"));
         for (p, head) in heads.iter().enumerate() {
             let place = Place::Pattern(p);

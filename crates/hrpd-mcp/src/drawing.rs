@@ -1,6 +1,9 @@
 //! Files for programs that draw structures: VESTA (Momma & Izumi, J. Appl. Cryst. 44 (2011) 1272),
-//! FullProf Studio, and those that read magnetic CIF (Perez-Mato et al., Annu. Rev. Mater. Res. 45
-//! (2015) 217).
+//! FullProf Studio, SCHAKAL, STRUPLO, and those that read magnetic CIF (Perez-Mato et al., Annu.
+//! Rev. Mater. Res. 45 (2015) 217).
+
+mod schakal;
+mod struplo;
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -21,7 +24,7 @@ const REPEAT: usize = 12;
 const MOST_ATOMS: usize = 100_000;
 /// Å of the longest arrow when no length is asked for.
 pub(crate) const LONGEST: f64 = 2.0;
-const SAME: f64 = 1.0e-4;
+pub(crate) const SAME: f64 = 1.0e-4;
 /// Å or degrees.
 const SAME_CELL: f64 = 1.0e-3;
 /// Å from an atom to the maximum of a map that is its peak.
@@ -72,6 +75,8 @@ enum Kind {
     Vesta,
     Studio,
     MagneticCif,
+    Schakal,
+    Struplo,
 }
 
 impl Kind {
@@ -81,11 +86,18 @@ impl Kind {
             Some("vesta") => Ok(Self::Vesta),
             Some("fst") => Ok(Self::Studio),
             Some("mcif") => Ok(Self::MagneticCif),
+            Some("sch") => Ok(Self::Schakal),
+            Some("dat") => Ok(Self::Struplo),
             _ => Err(
-                "the path of a drawing ends in .vesta, in .fst for FullProf Studio or in .mcif"
+                "the path of a drawing ends in .vesta, in .fst for FullProf Studio, in .mcif, in \
+                 .sch for SCHAKAL or in .dat for STRUPLO"
                     .into(),
             ),
         }
+    }
+
+    fn has_arrows(self) -> bool {
+        !matches!(self, Self::Schakal | Self::Struplo)
     }
 }
 
@@ -116,14 +128,14 @@ fn word(label: &str) -> String {
     label.split_whitespace().collect::<Vec<_>>().join("_")
 }
 
-fn apart(a: [f64; 3], b: [f64; 3]) -> bool {
+pub(crate) fn apart(a: [f64; 3], b: [f64; 3]) -> bool {
     (0..3).any(|i| {
         let between = a[i] - b[i];
         (between - between.round()).abs() > SAME
     })
 }
 
-fn first(x: f64) -> f64 {
+pub(crate) fn first(x: f64) -> f64 {
     let own = x - (x + 0.5 * SAME).floor();
     if own.abs() < 1.0e-9 { 0.0 } else { own }
 }
@@ -131,7 +143,7 @@ fn first(x: f64) -> f64 {
 const PAIRS: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)];
 
 /// U_ij, which counts in lengths of the reciprocal axes, of the atom that `rotation` makes.
-fn turned(u: [f64; 6], rotation: [[i32; 3]; 3], reciprocal: [f64; 3]) -> [f64; 6] {
+pub(crate) fn turned(u: [f64; 6], rotation: [[i32; 3]; 3], reciprocal: [f64; 3]) -> [f64; 6] {
     let mut beta = [[0.0; 3]; 3];
     for ((i, j), own) in PAIRS.into_iter().zip(u) {
         beta[i][j] = own * reciprocal[i] * reciprocal[j];
@@ -149,7 +161,7 @@ fn turned(u: [f64; 6], rotation: [[i32; 3]; 3], reciprocal: [f64; 3]) -> [f64; 6
 }
 
 /// Lengths of a*, b* and c* but for a common factor.
-fn reciprocal(cell: [f64; 6]) -> [f64; 3] {
+pub(crate) fn reciprocal(cell: [f64; 6]) -> [f64; 3] {
     [0, 1, 2].map(|i| cell[i + 3].to_radians().sin() / cell[i])
 }
 
@@ -200,7 +212,7 @@ pub(crate) fn arrow_at(arrow: &Arrow, position: [f64; 3], r: [f64; 3]) -> [f64; 
     arrow.at([0, 1, 2].map(|i| r[i] + (position[i] - arrow.position[i]).round()))
 }
 
-fn seen(moment: &FourierMoment) -> bool {
+pub(crate) fn seen(moment: &FourierMoment) -> bool {
     (moment.real.iter().chain(&moment.imaginary)).any(|component| component.abs() > 1.0e-9)
 }
 
@@ -741,7 +753,10 @@ pub fn drawing(
     let moments = arrows::moments(&phase)?;
     let shifts = arrows::displacements(&phase)?;
     let wanted = match look.arrows {
-        None if moments.is_empty() => None,
+        Some(_) if !kind.has_arrows() => {
+            return Err("a drawing for SCHAKAL or STRUPLO has no arrows".into());
+        }
+        None if moments.is_empty() || !kind.has_arrows() => None,
         None => Some(Arrows::Moments),
         Some(Arrows::Moments) if moments.is_empty() => {
             return Err(format!("{} has no magnetic moments", phase.name));
@@ -758,7 +773,8 @@ pub fn drawing(
     if atoms.is_empty() {
         return Err(format!("{} has no atoms to draw", phase.name));
     }
-    let waves: Vec<&Arrow> = moments.iter().chain(&shifts).collect();
+    let told: &[Arrow] = if kind.has_arrows() { &moments } else { &[] };
+    let waves: Vec<&Arrow> = told.iter().chain(&shifts).collect();
     let cells = look.cells.unwrap_or_else(|| match look.map {
         Some(_) => [1; 3],
         None => [0, 1, 2].map(|axis| repeat(&waves, axis)),
@@ -798,6 +814,9 @@ pub fn drawing(
     };
     if let Some(asked) = &look.bonds {
         let polyhedral = asked.centre.is_some();
+        if kind == Kind::Struplo && !polyhedral {
+            return Err("STRUPLO draws polyhedra and no bonds: name their centre".into());
+        }
         let made = polyhedra::polyhedra(project, revision, Some(&phase.name), asked.clone())?;
         scene.bonds = (made.found.contacts.iter())
             .map(|own| Bond {
@@ -819,6 +838,9 @@ pub fn drawing(
         };
         let _ = write!(about, ", {what} up to {longest:.3} {unit}");
     }
+    if !kind.has_arrows() && !moments.is_empty() {
+        about += ", without its moments, which the file cannot hold";
+    }
     if let Some(map) = &scene.map {
         let Map {
             name,
@@ -835,6 +857,8 @@ pub fn drawing(
         Kind::Vesta => scene.vesta(),
         Kind::Studio => scene.studio(),
         Kind::MagneticCif => scene.magnetic_cif(),
+        Kind::Schakal => scene.schakal(),
+        Kind::Struplo => scene.struplo(),
     };
     Ok(Drawing {
         revision: snapshot.revision,

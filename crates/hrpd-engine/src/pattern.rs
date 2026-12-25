@@ -11,6 +11,7 @@ mod listed;
 mod paired;
 mod polarized;
 mod shelled;
+mod vectors;
 
 pub use contrast::{Contrast, Difference, contrast};
 pub use density::{
@@ -20,6 +21,7 @@ pub use extracted::{Amplitudes, Cause, Extracted, amplitudes, esd_of_sum};
 pub(crate) use extracted::{Areas, Pair};
 use faulted::StackedModel;
 pub use generated::{Generated, Generation, Spot, generate};
+pub use vectors::MagneticFactor;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
