@@ -2900,6 +2900,55 @@ fn satellites_of_x_rays_are_extracted_in_one_call() {
 }
 
 #[test]
+fn magnetic_reflections_moments_strains_and_weights_are_set() {
+    let served = project(300, 5);
+    let place = Place::new("settings", Some(served.clone()));
+    std::fs::copy(ions(), place.root.join("project/ions.txt")).unwrap();
+    let client = place.client();
+    let ask = |mut arguments: Value| {
+        arguments["base_revision"] = json!(served.snapshot().revision);
+        client.call("set_model", arguments)
+    };
+    ask(json!({
+        "phase": "g",
+        "radiation": "neutron",
+        "magnetic": { "waves": [[0, 0, 0]], "moments": { "atoms": [
+            { "name": "Pb", "site": "Pb1", "moments": [{ "real": [0, 0, 3] }],
+              "form_factor": { "table": "ions.txt", "ion": "MX2" } },
+        ] } },
+    }))
+    .unwrap();
+    let restraint = "g: moment Pb = 4 ± 0.1";
+    let answer = ask(json!({ "restraints": [restraint] })).unwrap();
+    assert_eq!(answer["restraints"], json!([restraint]));
+
+    let extraction = json!({ "only": "magnetic" });
+    let answer = ask(json!({ "phase": "g", "lebail": true, "extraction": extraction })).unwrap();
+    let phase = &answer["model"][0]["phases"][0];
+    assert_eq!(phase["extraction"]["only"], "magnetic", "{phase}");
+
+    let strain = json!({ "harmonic_strain": {
+        "phase": 0, "strain": 0.001, "order": 2, "mixing": 0.5,
+    } });
+    let inverse = json!({ "inverse": { "at": 12.0, "terms": 2 } });
+    let answer = ask(json!({
+        "corrections": [strain],
+        "background": { "terms": 2, "parts": [inverse] },
+        "weighting": { "shelx": { "a": 0.05, "d": 1.0 } },
+    }))
+    .unwrap();
+    let model = &answer["model"][0];
+    assert_eq!(model["corrections"][0], strain);
+    assert_eq!(model["background_parts"], json!([inverse]));
+    assert_eq!(model["weighting"]["shelx"]["a"], 0.05, "{model}");
+    let snapshot = served.snapshot();
+    let names = ["pattern/background/inverse2", "g/strain_2_0"];
+    assert!(names.iter().all(|name| snapshot.params.contains_key(*name)));
+    let refused = ask(json!({ "weighting": { "shelx": { "c": 0.1 } } }));
+    assert!(refused.is_err(), "{refused:?}");
+}
+
+#[test]
 fn scattering_lengths_are_those_of_the_project() {
     let (direct, served) = (project(300, 5), project(300, 5));
     let place = Place::new("lengths", Some(served.clone()));
@@ -4260,6 +4309,17 @@ fn a_pattern_of_times_of_flight_is_one_everywhere() {
     let highest = points.max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;
     let nearest = (rows[0].marks.iter()).map(|mark| (mark.two_theta - highest).abs());
     assert!(nearest.fold(f64::MAX, f64::min) < 60.0);
+
+    let mut correction = json!({ "time_of_flight": bank });
+    correction["time_of_flight"]["two_theta"] = json!(120.0);
+    correction["time_of_flight"]["pulse"] = json!("symmetric");
+    let turned = json!({ "corrections": [correction] });
+    let turned = call("set_model", turned).unwrap()["model"][0]["corrections"][0].clone();
+    assert_eq!(turned["time_of_flight"]["two_theta"], 120.0);
+    assert_eq!(turned["time_of_flight"]["pulse"], "symmetric");
+    let params = shared.snapshot().params.clone();
+    let values = ["difA", "difB"].map(|name| params[&format!("pattern/{name}")].value);
+    assert_eq!(values, [-3.0, 5.0]);
 }
 
 #[test]
