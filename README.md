@@ -777,7 +777,8 @@ not whole for satellites, `--twin` gives the law of a further domain, and `--rej
 its equivalents. For a rhombohedral lattice on hexagonal axes it counts what follows the obverse condition, the reverse one,
 both and neither, and gives the share of a domain in the reverse setting for each of the two twin laws, with the χ² that
 tells which one holds. The formats are those above, `sxd`, `denzo` (a `.x` file, of which
-spots that go on in the next image are left out), `cif` (`_refln_` or `_diffrn_refln_`), `coll5` (.fsq and .col of the
+spots that go on in the next image are left out), `sca` (the merged list of Scalepack, with or without Friedel mates; one
+written with `no merge original index` is read as `"(3i4,25x,2f8.0)"` with `--skip` for the lines before its reflections), `cif` (`_refln_` or `_diffrn_refln_`), `coll5` (.fsq and .col of the
 ILL), `d3` and any Fortran format of h k l, the intensity and σ, `"(6x,3f7.3,2f10.2)"`; `--amplitudes` is for F. With
 `--indices 4` `columns` and a Fortran format have h k l m, as Jana writes them, with m the order of the satellite of `--wave`;
 for up to three waves there are as many orders. `d3` has the flipping ratios of D3 (.fli, .bpbres), of one temperature and
