@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Amount, AngleCurve, Anomalous, Background, Bank, BeamAbsorption, Body, Capillary, CellAxis,
-    Cloud, CorrelatedStrain, Debye, DirectedPart, DirectedStrain, EnergyAbsorption,
+    Amount, AngleCurve, Anomalous, Background, Bank, BeamAbsorption, Body, Calibration, Capillary,
+    CellAxis, Cloud, CorrelatedStrain, Debye, DirectedPart, DirectedStrain, EnergyAbsorption,
     EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel, ExtraSize, Extraction,
     Film, FilmLayer, FixedIncidence, FormFactor, Formula, HarmonicStrain, Harmonics, Held,
     HeldBackground, HklFactor, HklFactors, HklShift, HklShifts, Hump, Humps, Image,
@@ -690,8 +690,9 @@ fn table(file: &Path) -> Result<Vec<[f64; 2]>, Error> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BankEntry {
-    two_theta: f64,
-    dif_c: f64,
+    /// Both are needed, unless the resolution file is to give the calibration and has them.
+    two_theta: Option<f64>,
+    dif_c: Option<f64>,
     pulse: PulseShape,
     spectrum: Option<SpectrumEntry>,
     absorption: Option<AbsorptionEntry>,
@@ -747,7 +748,28 @@ enum AbsorptionEntry {
 }
 
 impl BankEntry {
-    fn read(&self, relative_bins: Option<f64>, directory: &Path) -> Result<TimeOfFlight, Error> {
+    fn read(
+        &self,
+        relative_bins: Option<f64>,
+        file: Option<&Calibration>,
+        directory: &Path,
+    ) -> Result<TimeOfFlight, Error> {
+        let missing = |what: &str| match file {
+            Some(_) => {
+                format!("time_of_flight: neither the input nor the resolution file has {what}")
+            }
+            None => {
+                format!("time_of_flight needs {what}, or a resolution file with calibration = true")
+            }
+        };
+        let of_file = |name: &str| {
+            let mut values = file?.values.iter();
+            Some(values.find(|(own, _)| *own == name)?.1)
+        };
+        let two_theta = self.two_theta.or_else(|| file?.two_theta);
+        let two_theta = two_theta.ok_or_else(|| missing("two_theta"))?;
+        let dif_c = self.dif_c.or_else(|| of_file("difC"));
+        let dif_c = dif_c.ok_or_else(|| missing("dif_c"))?;
         let spectrum = match &self.spectrum {
             None => None,
             Some(SpectrumEntry::File(file)) => {
@@ -785,7 +807,7 @@ impl BankEntry {
             relative_bins,
             spectrum,
             absorption,
-            ..TimeOfFlight::new(self.two_theta, self.dif_c, self.pulse)
+            ..TimeOfFlight::new(two_theta, dif_c, self.pulse)
         })
     }
 
@@ -810,7 +832,7 @@ struct ResolutionEntry {
     bank: usize,
     /// Those that the two sets of constants belong to, if the file does not say.
     wavelengths: Option<[f64; 2]>,
-    /// The zero, difC, difA and angle in the file take the place of those of the bank.
+    /// The zero, difC, difA, difB and angle in the file take the place of those of the bank.
     #[serde(default)]
     calibration: bool,
 }
@@ -1894,12 +1916,15 @@ impl Input {
                 terms.push(Arc::new(LineThickness::new(line, mu_t)));
             }
         }
+        let mut calibration = None;
         if let Some(resolution) = &instrument.resolution {
-            terms.push(Arc::new(resolution.read(directory)?));
+            let file = resolution.read(directory)?;
+            calibration = resolution.calibration.then(|| file.calibration());
+            terms.push(Arc::new(file));
         }
         let relative_bins = own.data.relative_bins();
         if let Some(bank) = &instrument.time_of_flight {
-            let bank = bank.read(relative_bins, directory)?;
+            let bank = bank.read(relative_bins, calibration.as_ref(), directory)?;
             terms.push(TermSpec::TimeOfFlight(bank).build(phases)?);
         } else if relative_bins.is_some() {
             return Err("a relative_bin_width needs time_of_flight of the instrument".into());
@@ -2616,8 +2641,18 @@ impl Input {
                 continue;
             }
             let bank = Bank::of(&member.setup)?;
-            if bank.is_none_or(|bank| bank.calibration().is_empty()) {
+            if bank
+                .as_ref()
+                .is_none_or(|bank| bank.calibration().is_empty())
+            {
                 return Err("resolution: the file has no calibration of a bank".into());
+            }
+            let unknown = bank.and_then(|bank| bank.unknown_calibration());
+            if let Some(name) = unknown {
+                return Err(format!(
+                    "resolution: the file has a {name}, which the pulse of the bank has not"
+                )
+                .into());
             }
             if calibration::offered(&snapshot, &member.name).is_some() {
                 project.execute(Command::TakeCalibration {
@@ -3954,6 +3989,29 @@ mod tests {
         let setup = &taken.snapshot().experiment.patterns[0].setup;
         assert_eq!(TimeOfFlight::of(setup).unwrap().two_theta, 90.0);
         assert_eq!(taken.snapshot().params["pattern/zero"].value, 0.5);
+        let bank = "[instrument.time_of_flight]\npulse = \"back_to_back\"";
+        let refused = |file: &str, reason: &str| {
+            let error = read(&format!("radiation = \"neutron\"\n{file}{bank}")).err();
+            let error = error.unwrap().to_string();
+            assert!(error.contains(reason), "{error}");
+        };
+        refused("", "needs two_theta, or a resolution file");
+        refused(file, "neither the input nor the resolution file has dif_c");
+        let of_file = file.replace("flight", "calibrated");
+        refused(&of_file.replace("true", "false"), "needs two_theta");
+        let of_other = file.replace("flight", "over_d");
+        let of_other = of_other.replace("res = 5", "res = 6");
+        let crossover = bank.replace("back_to_back", "crossover");
+        let error = read(&format!("radiation = \"neutron\"\n{of_other}{crossover}"));
+        let error = error.err().unwrap().to_string();
+        assert!(error.contains("has a difB_e, which the pulse"), "{error}");
+        let taken = read(&format!("radiation = \"neutron\"\n{of_file}{bank}")).unwrap();
+        let snapshot = taken.snapshot();
+        let spec = TimeOfFlight::of(&snapshot.experiment.patterns[0].setup).unwrap();
+        assert_eq!((spec.two_theta, spec.dif_c), (90.0, 21.0));
+        let of = |name: &str| snapshot.params[&format!("pattern/{name}")].value;
+        assert_eq!((of("zero"), of("difC")), (1.5, 21.0));
+        assert_eq!((of("difA"), of("difB")), (-0.2, 0.5));
         let angles = format!("wavelength = 1.2\npolarization = 0.5\n{file}");
         let error = read(&angles).err().unwrap().to_string();
         assert!(error.contains("needs a time-of-flight pattern"), "{error}");
