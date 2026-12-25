@@ -2,14 +2,19 @@
 
 use crate::magnetic::refusal;
 use crate::terms::{Condition, Effect, Parameter, Term, TermSpec};
-use crate::{EngineError, Phase, unsupported};
+use crate::{EngineError, Moments, Phase, unsupported};
 use serde::{Deserialize, Serialize};
 
 /// The arrangement of the moments in a domain, from that of the first one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MagneticDomain {
+    /// Which entry of [`crate::BasisVector::domains`] every basis vector has here, from 1; 0 for the
+    /// amplitudes of the first domain. The coefficients are the same.
+    #[serde(default)]
+    pub amplitudes: usize,
     /// By rows, of coordinates in the cell.
+    #[serde(default = "unturned")]
     pub rotation: [[i32; 3]; 3],
     /// The atoms with their moments, after the operations of the magnetic group; without it the
     /// moments alone, before them.
@@ -18,6 +23,10 @@ pub struct MagneticDomain {
     /// The complex conjugate of the Fourier coefficients: the other sense of a helix.
     #[serde(default)]
     pub conjugate: bool,
+}
+
+fn unturned() -> [[i32; 3]; 3] {
+    hrpd_magnetic::Domain::FIRST.rotation
 }
 
 /// The shares `<phase>/domain2` and so on of the magnetic domains of a phase, the first having the
@@ -42,10 +51,25 @@ impl MagneticDomains {
         if domains.is_empty() {
             return refuse("there is no second one");
         }
-        if !(phase.magnetic.as_ref()).is_some_and(crate::Magnetic::has_moments) {
+        let magnetic = (phase.magnetic.as_ref()).filter(|magnetic| magnetic.has_moments());
+        let Some(magnetic) = magnetic else {
             return refuse("the phase has no magnetic structure with moments");
-        }
+        };
+        let given = match &magnetic.moments {
+            Moments::Atoms(_) => 0,
+            Moments::Modes(sites) => (sites.iter().flat_map(|site| &site.modes))
+                .map(|mode| mode.domains.len())
+                .min()
+                .unwrap_or(0),
+        };
         for (n, domain) in (2..).zip(domains) {
+            if domain.amplitudes > given {
+                return refuse(&format!(
+                    "domain {n} takes the amplitudes {} of `domains`, of which every basis vector \
+                     has {given}",
+                    domain.amplitudes
+                ));
+            }
             let own = hrpd_magnetic::Domain::from(domain);
             if !own.fits(phase.cell()).map_err(refusal)? {
                 return refuse(&format!(
@@ -65,6 +89,7 @@ impl MagneticDomains {
 impl From<&MagneticDomain> for hrpd_magnetic::Domain {
     fn from(own: &MagneticDomain) -> Self {
         Self {
+            amplitudes: own.amplitudes,
             rotation: own.rotation,
             turns_atoms: own.turns_atoms,
             conjugate: own.conjugate,

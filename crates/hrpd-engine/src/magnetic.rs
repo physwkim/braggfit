@@ -157,6 +157,10 @@ pub struct BasisVector {
     pub wave: usize,
     /// `[real, imaginary]` of the three components at each image.
     pub amplitudes: Vec<[[f64; 2]; 3]>,
+    /// The same in each further magnetic domain that [`crate::MagneticDomain::amplitudes`] can name,
+    /// for all basis vectors of the phase or for none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub domains: Vec<Vec<[[f64; 2]; 3]>>,
     /// Coefficient.
     pub real: f64,
     #[serde(default)]
@@ -614,11 +618,18 @@ pub(crate) struct MagneticModel {
 #[derive(Clone, Debug)]
 struct ModeSite {
     images: Vec<Operation>,
-    modes: Vec<(usize, magnetic::Amplitudes)>,
+    modes: Vec<ModeWaves>,
+}
+
+/// The amplitudes in the first domain and in the further ones.
+#[derive(Clone, Debug)]
+struct ModeWaves {
+    wave: usize,
+    domains: Vec<magnetic::Amplitudes>,
 }
 
 pub(crate) enum Built {
-    Atoms(magnetic::Structure),
+    Atoms(Box<magnetic::Structure>),
     Modes(magnetic::ModeStructure),
     Modulated(Box<magnetic::ModulatedStructure>),
 }
@@ -1545,17 +1556,25 @@ impl MagneticModel {
                 self.carriers.push(carrier);
             }
         }
-        let modes: Vec<(usize, magnetic::Amplitudes)> = (site.modes.iter())
+        let modes: Vec<ModeWaves> = (site.modes.iter())
             .map(|mode| {
                 let complex = |[re, im]: [f64; 2]| Complex64::new(re, im);
-                let amplitudes = mode.amplitudes.iter().map(|a| a.map(complex)).collect();
-                (mode.wave, amplitudes)
+                let all = std::iter::once(&mode.amplitudes).chain(&mode.domains);
+                ModeWaves {
+                    wave: mode.wave,
+                    domains: all
+                        .map(|own| own.iter().map(|a| a.map(complex)).collect())
+                        .collect(),
+                }
             })
             .collect();
-        let fits = |(wave, amplitudes): &(usize, magnetic::Amplitudes)| {
-            *wave < waves.len()
-                && amplitudes.len() == images.len()
-                && (amplitudes.iter().flatten()).all(|a| a.re.is_finite() && a.im.is_finite())
+        let fits = |mode: &ModeWaves| {
+            mode.wave < waves.len()
+                && mode.domains.iter().all(|amplitudes| {
+                    amplitudes.len() == images.len()
+                        && (amplitudes.iter().flatten())
+                            .all(|a| a.re.is_finite() && a.im.is_finite())
+                })
         };
         if modes.is_empty() || images.is_empty() || !modes.iter().all(fits) {
             return Err(unsupported(format!(
@@ -1563,10 +1582,18 @@ impl MagneticModel {
                  every image"
             )));
         }
-        // What coefficient c gives to image j: twice as many as basis vectors.
+        let earlier = self.modes.iter().flatten().flat_map(|site| &site.modes);
+        let count = modes[0].domains.len();
+        if !(earlier.chain(&modes)).all(|mode| mode.domains.len() == count) {
+            return Err(unsupported(format!(
+                "{what}: `domains` has to have as many entries for every basis vector of the phase"
+            )));
+        }
+        // What coefficient c gives to image j in a domain: twice as many as basis vectors.
         let width = 2 * modes.len();
-        let given_by = |c: usize, wave: usize, j: usize| {
-            let (own, amplitudes) = &modes[c / 2];
+        let given_by = |c: usize, wave: usize, j: usize, domain: usize| {
+            let ModeWaves { wave: own, domains } = &modes[c / 2];
+            let amplitudes = &domains[domain];
             let unit = [Complex64::ONE, Complex64::I][c % 2];
             let opposite = self_opposite(waves[wave]);
             amplitudes[j].map(|a| match (*own == wave, opposite) {
@@ -1586,7 +1613,11 @@ impl MagneticModel {
         let mut rows = Vec::new();
         for (w, &k) in waves.iter().enumerate() {
             for j in 0..images.len() {
-                effect.extend(as_rows((0..width).map(|c| given_by(c, w, j)).collect()));
+                for domain in 0..count {
+                    effect.extend(as_rows(
+                        (0..width).map(|c| given_by(c, w, j, domain)).collect(),
+                    ));
+                }
                 for member in members {
                     let to = moved(&member.rotation, member.translation, positions[j]);
                     let found = (positions.iter().enumerate())
@@ -1598,8 +1629,8 @@ impl MagneticModel {
                         )));
                     };
                     let columns = (0..width).map(|c| {
-                        let made = member.image(w, k, cells, given_by(c, w, j), lengths);
-                        let there = given_by(c, w, other);
+                        let made = member.image(w, k, cells, given_by(c, w, j, 0), lengths);
+                        let there = given_by(c, w, other, 0);
                         std::array::from_fn(|i| -> Complex64 { made[i] - there[i] })
                     });
                     rows.extend(as_rows(columns.collect()));
@@ -1786,9 +1817,10 @@ impl MagneticModel {
                     form_factor: carrier.form_factor.clone(),
                     images: site.images.clone(),
                     modes: (site.modes.iter().enumerate())
-                        .map(|(m, (wave, amplitudes))| magnetic::Mode {
-                            wave: *wave,
-                            amplitudes: amplitudes.clone(),
+                        .map(|(m, mode)| magnetic::Mode {
+                            wave: mode.wave,
+                            amplitudes: mode.domains[0].clone(),
+                            domains: mode.domains[1..].to_vec(),
                             real: raw[first + 2 * m],
                             imaginary: raw[first + 2 * m + 1],
                         })
@@ -1866,7 +1898,7 @@ impl MagneticModel {
             .chain(self.density_targets())
             .collect();
         Ok(Now {
-            built: Built::Atoms(built),
+            built: Built::Atoms(Box::new(built)),
             targets,
             densities: self.densities(cell, own),
         })
@@ -2534,6 +2566,7 @@ mod tests {
         let mode = |i, j, real| BasisVector {
             wave: 0,
             amplitudes: unit(i, j),
+            domains: Vec::new(),
             real,
             imaginary: 0.0,
         };
@@ -2855,6 +2888,7 @@ mod tests {
             BasisVector {
                 wave: 0,
                 amplitudes: vec![unit(1.0), unit(if axis == 2 { 1.0 } else { -1.0 })],
+                domains: Vec::new(),
                 real: moment.real[axis],
                 imaginary: 0.0,
             }

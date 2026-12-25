@@ -53,6 +53,9 @@ pub struct Domain {
     /// Whether every atom has the complex conjugate of the coefficient given for it, before the
     /// operations.
     pub conjugate: bool,
+    /// Of [`crate::Mode::domains`] from 1, or 0 for the amplitudes of the first domain; atoms with
+    /// moments of their own have no others.
+    pub amplitudes: usize,
 }
 
 const UNTURNED: Rotation = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
@@ -62,6 +65,7 @@ impl Domain {
         rotation: UNTURNED,
         turns_atoms: false,
         conjugate: false,
+        amplitudes: 0,
     };
 
     /// Whether the rotation takes a cell (Å and degrees) to itself.

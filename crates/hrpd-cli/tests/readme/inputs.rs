@@ -219,6 +219,28 @@ const PIECES: &[Entry] = &[
          name = \"Mn\"\nsite = \"Mn1\"\nmoments = [{ real = [0, 0, 3] }]\n\
          form_factor = { table = \"magnetic_form_factors.json\", ion = \"Mn3+\" }",
     ),
+    (
+        "domains = […]",
+        &[("…", "[[[1, 0], [0, 0], [0, 0]]]")],
+        "[data]\nfile = \"columns.hkl\"\n[data.intensities]\nformat = \"columns\"\n[instrument]\n\
+         radiation = \"neutron\"\n[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n\
+         magnetic_domains = [{ amplitudes = 1 }]\n\
+         [phase.magnetic]\nwaves = [[0, 0, 0]]\n[[phase.magnetic.moments.modes]]\nname = \"Mn\"\n\
+         site = \"Mn1\"\nimages = [\"x,y,z\"]\n\
+         form_factor = { table = \"magnetic_form_factors.json\", ion = \"Mn3+\" }\n\
+         modes = [{ amplitudes = [[[0, 0], [0, 0], [1, 0]]], real = 1, @ }]",
+    ),
+    (
+        "{ amplitudes = 1 }",
+        &[],
+        "[data]\nfile = \"columns.hkl\"\n[data.intensities]\nformat = \"columns\"\n[instrument]\n\
+         radiation = \"neutron\"\n[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n\
+         magnetic_domains = [@]\n\
+         [phase.magnetic]\nwaves = [[0, 0, 0]]\n[[phase.magnetic.moments.modes]]\nname = \"Mn\"\n\
+         site = \"Mn1\"\nimages = [\"x,y,z\"]\n\
+         form_factor = { table = \"magnetic_form_factors.json\", ion = \"Mn3+\" }\n\
+         modes = [{ amplitudes = [[[0, 0], [0, 0], [1, 0]]], real = 1, domains = [[[[1, 0], [0, 0], [0, 0]]]] }]",
+    ),
     ("{ bin_width = 0.010 }", &[], "[data]\nsampling = @"),
     ("frame = 3", &[], ""),
     ("excluded = [[20.0, 21.5], [35.2, 35.6]]", &[], DATA),

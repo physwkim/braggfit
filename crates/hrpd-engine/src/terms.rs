@@ -1028,6 +1028,11 @@ impl Terms {
                 "magnetic domains need the intensities of a crystal".into(),
             ));
         }
+        for term in &setup.terms {
+            if let Some(own @ TermSpec::MagneticDomains { .. }) = term.spec() {
+                own.build(&setup.phases)?;
+            }
+        }
         crate::background::Debye::check(setup)?;
         if let Some(own) = PairDistribution::of(setup) {
             own.check(setup)?;

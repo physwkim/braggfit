@@ -249,6 +249,7 @@ fn basis_vectors_give_the_ratios_of_the_moments() {
         modes: vec![BasisVector {
             wave: 0,
             amplitudes: vec![atom.moments[0].real.map(|c| [c / 2.0, 0.0])],
+            domains: Vec::new(),
             real: 2.0,
             imaginary: 0.0,
         }],

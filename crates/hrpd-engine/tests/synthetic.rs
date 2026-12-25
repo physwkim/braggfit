@@ -3240,6 +3240,7 @@ const MODES: Case = Case {
         let mode = |along: [[f64; 3]; 4], real: f64| BasisVector {
             wave: 0,
             amplitudes: along.map(|image| image.map(|v| [v, 0.0])).to_vec(),
+            domains: Vec::new(),
             real,
             imaginary: 0.0,
         };

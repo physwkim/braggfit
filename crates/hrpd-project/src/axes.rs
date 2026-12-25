@@ -306,7 +306,11 @@ fn magnetic(turn: &Turn, own: &Magnetic) -> Result<Magnetic, EngineError> {
                 for own in &mut site.images {
                     *own = image(own)?;
                 }
-                for amplitude in site.modes.iter_mut().flat_map(|mode| &mut mode.amplitudes) {
+                let all = site.modes.iter_mut().flat_map(|mode| {
+                    let further = mode.domains.iter_mut().flatten();
+                    mode.amplitudes.iter_mut().chain(further)
+                });
+                for amplitude in all {
                     let part = |i: usize| turn.moment(amplitude.map(|c| c[i]));
                     let (real, imaginary) = (part(0), part(1));
                     *amplitude = [0, 1, 2].map(|i| [real[i], imaginary[i]]);

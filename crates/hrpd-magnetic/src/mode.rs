@@ -40,6 +40,8 @@ pub struct Mode {
     pub wave: usize,
     /// One for each image, computed or given.
     pub amplitudes: Amplitudes,
+    /// Those in each further domain, with the same coefficient; as many for every mode.
+    pub domains: Vec<Amplitudes>,
     pub real: f64,
     pub imaginary: f64,
 }
@@ -74,22 +76,39 @@ pub enum SitePart {
 /// ±(hkl + k) are taken together.
 pub struct ModeStructure {
     model: ModeModel,
-    structure: Structure,
     parameters: Vec<ModeParameter>,
-    /// For each parameter of `structure`, how it moves with those here.
-    links: Vec<Vec<(usize, f64)>>,
+    /// By [`Domain::amplitudes`], the first always there.
+    domains: Vec<Arrangement>,
     /// Site and image of each atom of `structure`.
     origins: Vec<(usize, usize)>,
+}
+
+struct Arrangement {
+    structure: Structure,
+    /// For each parameter of `structure`, how it moves with those of the modes.
+    links: Vec<Vec<(usize, f64)>>,
+}
+
+impl Mode {
+    /// By [`Domain::amplitudes`].
+    fn of_domain(&self, domain: usize) -> &Amplitudes {
+        match domain.checked_sub(1) {
+            None => &self.amplitudes,
+            Some(further) => &self.domains[further],
+        }
+    }
 }
 
 impl ModeStructure {
     pub fn new(model: ModeModel) -> Result<Self, Error> {
         let cell = Cell::new(model.cell)?;
-        let mut atoms = Vec::new();
+        let mut modes = model.sites.iter().flat_map(|site| &site.modes);
+        let further = modes.next().map_or(0, |mode| mode.domains.len());
         let mut origins = Vec::new();
         for (number, site) in model.sites.iter().enumerate() {
             for (mode, given) in site.modes.iter().enumerate() {
-                let is_complete = given.amplitudes.len() == site.images.len();
+                let is_complete = given.domains.len() == further
+                    && (0..=further).all(|n| given.of_domain(n).len() == site.images.len());
                 if !is_complete || given.wave >= model.waves.len() {
                     return Err(Error::Mode { site: number, mode });
                 }
@@ -98,47 +117,17 @@ impl ModeStructure {
                 if !fits(operation, &cell) {
                     return Err(Error::Metric { operation: image });
                 }
-                atoms.push(site.atom(image, model.waves.len(), &cell));
                 origins.push((number, image));
             }
         }
-        let structure = Structure::new(Model {
-            cell: model.cell,
-            operations: Vec::new(),
-            waves: model.waves.clone(),
-            atoms,
-        })?;
         let parameters = parameters(&model);
-        let links = structure
-            .parameters()
-            .iter()
-            .map(|&parameter| {
-                let mut link = Vec::new();
-                let mut add = |target: ModeParameter, weight: f64| {
-                    if let Some(at) = parameters.iter().position(|p| *p == target) {
-                        link.push((at, weight));
-                    }
-                };
-                match parameter {
-                    Parameter::Cell(i) => add(ModeParameter::Cell(i), 1.0),
-                    Parameter::WaveVector { wave, axis } => {
-                        add(ModeParameter::WaveVector { wave, axis }, 1.0);
-                    }
-                    Parameter::Atom { atom, part } => {
-                        let (site, image) = origins[atom];
-                        model.sites[site].link(image, part, &cell, &mut |target, weight| {
-                            add(target.on(site), weight);
-                        });
-                    }
-                }
-                link
-            })
-            .collect();
+        let domains = (0..=further)
+            .map(|domain| Arrangement::new(&model, domain, &cell, &origins, &parameters))
+            .collect::<Result<_, _>>()?;
         Ok(Self {
             model,
-            structure,
             parameters,
-            links,
+            domains,
             origins,
         })
     }
@@ -149,7 +138,7 @@ impl ModeStructure {
 
     /// The structure with every atom of the cell and its moments.
     pub fn atoms(&self) -> &Model {
-        self.structure.model()
+        self.domains[0].structure.model()
     }
 
     /// In the order of every list of derivatives.
@@ -158,7 +147,7 @@ impl ModeStructure {
     }
 
     pub fn reflections(&self, smallest: f64) -> Result<Vec<Reflection>, Error> {
-        self.structure.reflections(smallest)
+        self.domains[0].structure.reflections(smallest)
     }
 
     pub fn evaluate(&self, reflection: &Reflection) -> Strength {
@@ -176,7 +165,7 @@ impl ModeStructure {
         self.evaluate_turned(reflection, &Domain::FIRST, own, density)
     }
 
-    /// As [`Structure::evaluate_turned`].
+    /// As [`Structure::evaluate_turned`]. Panics where the modes have no such amplitudes.
     pub fn evaluate_turned(
         &self,
         reflection: &Reflection,
@@ -186,8 +175,9 @@ impl ModeStructure {
     ) -> Strength {
         let counts = self.counts(own);
         let of_atom = |atom: usize, q| density(self.origins[atom], q);
-        let full = (self.structure).evaluate_turned(reflection, domain, &counts, of_atom);
-        self.by_site(full, own)
+        let given = &self.domains[domain.amplitudes];
+        let full = (given.structure).evaluate_turned(reflection, domain, &counts, of_atom);
+        self.by_site(full, own, &given.links)
     }
 
     /// As [`Structure::polarized_with`].
@@ -200,20 +190,20 @@ impl ModeStructure {
     ) -> Option<(Strength, Polarized)> {
         let counts = self.counts(own);
         let of_atom = |atom: usize, q| density(self.origins[atom], q);
-        let (strength, found) =
-            (self.structure).polarized_with(reflection, &counts, of_atom, field)?;
+        let Arrangement { structure, links } = &self.domains[0];
+        let (strength, found) = structure.polarized_with(reflection, &counts, of_atom, field)?;
         let part = |of: fn(&Complex64) -> f64| {
             let values: Vec<f64> = found.along_by.iter().map(of).collect();
-            self.gather_all(&values, own)
+            self.gather_all(&values, own, links)
         };
         let polarized = Polarized {
             along_by: (part(|by| by.re).into_iter().zip(part(|by| by.im)))
                 .map(|(re, im)| Complex64::new(re, im))
                 .collect(),
-            handed_by: self.gather_all(&found.handed_by, own),
+            handed_by: self.gather_all(&found.handed_by, own, links),
             ..found
         };
-        Some((self.by_site(strength, own), polarized))
+        Some((self.by_site(strength, own, links), polarized))
     }
 
     /// As [`Structure::coefficient`], with `density` as in [`Self::evaluate_with`].
@@ -224,12 +214,12 @@ impl ModeStructure {
         density: impl Fn((usize, usize), [f64; 3]) -> Option<Aspherical>,
     ) -> [Complex64; 3] {
         let of_atom = |atom: usize, q| density(self.origins[atom], q);
-        self.structure.coefficient(wave, q, of_atom)
+        self.domains[0].structure.coefficient(wave, q, of_atom)
     }
 
     /// Those of [`Self::atoms`].
     pub fn filled(&self) -> Vec<crate::Filled> {
-        self.structure.filled()
+        self.domains[0].structure.filled()
     }
 
     /// Of the atoms, from those of the sites.
@@ -238,20 +228,20 @@ impl ModeStructure {
         self.origins.iter().map(count).collect()
     }
 
-    fn by_site(&self, full: Strength, own: &[usize]) -> Strength {
+    fn by_site(&self, full: Strength, own: &[usize], links: &[Vec<(usize, f64)>]) -> Strength {
         Strength {
-            spacing_by: self.gather(&full.spacing_by),
-            intensity_by: self.gather_all(&full.intensity_by, own),
+            spacing_by: self.gather(&full.spacing_by, links),
+            intensity_by: self.gather_all(&full.intensity_by, own, links),
             ..full
         }
     }
 
     /// With the parameters of the densities after the others.
-    fn gather_all(&self, by: &[f64], own: &[usize]) -> Vec<f64> {
-        let mut all = self.gather(by);
+    fn gather_all(&self, by: &[f64], own: &[usize], links: &[Vec<(usize, f64)>]) -> Vec<f64> {
+        let mut all = self.gather(by, links);
         let known = all.len();
         all.resize(known + own.iter().sum::<usize>(), 0.0);
-        let mut added = &by[self.links.len()..];
+        let mut added = &by[links.len()..];
         for (&(site, _), count) in self.origins.iter().zip(self.counts(own)) {
             let (here, rest) = added.split_at(count);
             let first = known + own.iter().take(site).sum::<usize>();
@@ -263,14 +253,66 @@ impl ModeStructure {
         all
     }
 
-    fn gather(&self, by: &[f64]) -> Vec<f64> {
+    fn gather(&self, by: &[f64], links: &[Vec<(usize, f64)>]) -> Vec<f64> {
         let mut sum = vec![0.0; self.parameters.len()];
-        for (value, link) in by.iter().zip(&self.links) {
+        for (value, link) in by.iter().zip(links) {
             for (target, weight) in link {
                 sum[*target] += value * weight;
             }
         }
         sum
+    }
+}
+
+impl Arrangement {
+    fn new(
+        model: &ModeModel,
+        domain: usize,
+        cell: &Cell,
+        origins: &[(usize, usize)],
+        parameters: &[ModeParameter],
+    ) -> Result<Self, Error> {
+        let atom = |&(site, image): &(usize, usize)| {
+            let site: &Site = &model.sites[site];
+            site.atom((image, domain), model.waves.len(), cell)
+        };
+        let structure = Structure::new(Model {
+            cell: model.cell,
+            operations: Vec::new(),
+            waves: model.waves.clone(),
+            atoms: origins.iter().map(atom).collect(),
+        })?;
+        let links = structure
+            .parameters()
+            .iter()
+            .map(|&parameter| {
+                let mut link = Vec::new();
+                let mut add = |target: ModeParameter, weight: f64| {
+                    if let Some(at) = parameters.iter().position(|p| *p == target) {
+                        link.push((at, weight));
+                    }
+                };
+                match parameter {
+                    Parameter::Cell(i) => add(ModeParameter::Cell(i), 1.0),
+                    Parameter::WaveVector { wave, axis } => {
+                        add(ModeParameter::WaveVector { wave, axis }, 1.0);
+                    }
+                    Parameter::Atom { atom, part } => {
+                        let (site, image) = origins[atom];
+                        model.sites[site].link(
+                            (image, domain),
+                            part,
+                            cell,
+                            &mut |target, weight| {
+                                add(target.on(site), weight);
+                            },
+                        );
+                    }
+                }
+                link
+            })
+            .collect();
+        Ok(Self { structure, links })
     }
 }
 
@@ -289,7 +331,9 @@ fn parameters(model: &ModeModel) -> Vec<ModeParameter> {
         parts.extend((0..components).map(SitePart::Displacement));
         for (index, mode) in site.modes.iter().enumerate() {
             let complex = !is_self_opposite(model.waves[mode.wave]);
-            let mut components = mode.amplitudes.iter().flatten();
+            let mut components = (0..=mode.domains.len())
+                .flat_map(|domain| mode.of_domain(domain))
+                .flatten();
             if complex || components.clone().any(|c| c.re != 0.0) {
                 parts.push(SitePart::Real(index));
             }
@@ -312,13 +356,13 @@ impl SitePart {
 const PAIRS: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)];
 
 impl Site {
-    fn atom(&self, image: usize, waves: usize, cell: &Cell) -> Atom {
+    fn atom(&self, (image, domain): (usize, usize), waves: usize, cell: &Cell) -> Atom {
         let operation = &self.images[image];
         let mut moments = vec![Moment::default(); waves];
         for mode in &self.modes {
             let coefficient = Complex64::new(mode.real, mode.imaginary);
             let moment = &mut moments[mode.wave];
-            for (axis, basis) in mode.amplitudes[image].iter().enumerate() {
+            for (axis, basis) in mode.of_domain(domain)[image].iter().enumerate() {
                 let amplitude = coefficient * basis;
                 moment.real[axis] += amplitude.re;
                 moment.imaginary[axis] += amplitude.im;
@@ -343,8 +387,15 @@ impl Site {
         }
     }
 
-    /// Gives `add` each parameter that moves this part of the image, with the derivative.
-    fn link(&self, image: usize, part: Part, cell: &Cell, add: &mut impl FnMut(Target, f64)) {
+    /// Gives `add` each parameter that moves this part of the image in a domain, with the
+    /// derivative.
+    fn link(
+        &self,
+        (image, domain): (usize, usize),
+        part: Part,
+        cell: &Cell,
+        add: &mut impl FnMut(Target, f64),
+    ) {
         let operation = &self.images[image];
         match part {
             Part::Position(a) => {
@@ -372,7 +423,7 @@ impl Site {
                     if mode.wave != wave {
                         continue;
                     }
-                    let basis = mode.amplitudes[image][axis];
+                    let basis = mode.of_domain(domain)[image][axis];
                     let (by_real, by_imaginary) = if is_real {
                         (basis.re, -basis.im)
                     } else {

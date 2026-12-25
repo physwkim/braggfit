@@ -97,7 +97,10 @@ pub enum Error {
         found: usize,
         expected: usize,
     },
-    #[error("mode {mode} of site {site} has no wave, or not one amplitude for each atom")]
+    #[error(
+        "mode {mode} of site {site} has no wave, not one amplitude for each atom, or not as many \
+             domains as the others"
+    )]
     Mode { site: usize, mode: usize },
     #[error("{0:?} is not a direction")]
     Direction([f64; 3]),
