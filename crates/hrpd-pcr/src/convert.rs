@@ -125,6 +125,8 @@ pub struct Input {
     pub sample_widths: BTreeMap<usize, SampleWidths>,
     /// Added to the background, for a program that has them.
     pub background_peaks: Vec<BackgroundPeak>,
+    /// The background is kept at this height or above, for a program that has that.
+    pub least_background: Option<f64>,
     /// Folded with the peaks of all phases, for a program that has it.
     pub folded: Option<Folded>,
     /// The ratio of the two wavelengths is refined, whatever the control file says.
@@ -1017,6 +1019,17 @@ fn curve(
         links,
         log,
     ));
+    if let Some(least) = setting.input.least_background {
+        if matches!(setting.pattern.background, Background::Filter(_)) {
+            log.drop(
+                setting.pattern.background.line(),
+                "background",
+                "a least background beside a filtered one",
+            );
+        } else {
+            writeln!(parts, "least = {least:?}").ok()?;
+        }
+    }
     if setting.scope.is_none() {
         writeln!(tables, "\n[model]\nbackground_terms = {terms}").ok()?;
     }

@@ -68,6 +68,7 @@ fn converted(made: &Rewritten) -> Conversion {
             .collect(),
         background_peaks: made.background_peaks[0].clone(),
         folded: made.folded[0],
+        least_background: made.least_background,
         refines_ratio: made.refined_ratios[0],
         ..Input::default()
     };
@@ -528,7 +529,6 @@ fn issues_name_the_line_of_the_crystal_file() {
 #[test]
 fn what_has_no_counterpart_is_listed() {
     for (old, new, word) in [
-        ("  Ncycles 12\n", "  Bck_Min 5\n", "least background"),
         ("  Ncycles 12\n", "  Unheard_Of 5\n", "not known"),
         ("  ZERO 0.02\n", "  Unheard_Of 5\n", "not known"),
     ] {
@@ -537,6 +537,20 @@ fn what_has_no_counterpart_is_listed() {
         let told: Vec<String> = told.collect();
         assert!(told.len() == 1 && told[0].contains(word), "{told:?}");
     }
+}
+
+#[test]
+fn a_least_background_is_kept_from_the_first_cycle() {
+    let least = |lines: &str| {
+        let project = Project::of(&with(FILE, "  Ncycles 12\n", lines));
+        project.0["background"]
+            .get("least")
+            .and_then(toml::Value::as_float)
+    };
+    assert_eq!(least("  Bck_Min 5\n"), Some(5.0));
+    assert_eq!(least("  Bck_Positive T\n"), Some(0.0));
+    assert_eq!(least("  Bck_Positive F\n"), None);
+    assert_eq!(least("  Bck_Positive T\n  Bck_Min 5\n"), Some(5.0));
 }
 
 /// `FILE` in an orthorhombic cell with satellites along c.

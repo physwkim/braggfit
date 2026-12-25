@@ -40,6 +40,8 @@ pub struct Rewritten {
     pub sample_widths: BTreeMap<(usize, usize), SampleWidths>,
     /// Broad peaks of the background of each pattern.
     pub background_peaks: Vec<Vec<BackgroundPeak>>,
+    /// Below which no background may fall.
+    pub least_background: Option<f64>,
     /// Shape that the instrument alone gives the peaks of each pattern.
     pub folded: Vec<Option<Folded>>,
     /// Whether the ratio of the two wavelengths of each pattern is refined.
@@ -950,6 +952,7 @@ impl<'a> Maker<'a> {
         beside: &dyn Fn(&str) -> Option<String>,
     ) -> Result<usize, Issue> {
         let (mut within, mut weight, mut cycles) = (0.1, 1.0, 30);
+        let mut least: Option<f64> = None;
         let blocks: Vec<&Block> = file.blocks("PAWLEY").collect();
         for line in blocks.iter().flat_map(|block| block.lines()) {
             match line.keyword.as_str() {
@@ -963,10 +966,13 @@ impl<'a> Maker<'a> {
                         self.note(line, "the background is free from the first cycle on");
                     }
                 }
-                "BCK_MIN" => self.unsupported(line, "a least background has no counterpart"),
+                "BCK_MIN" => {
+                    let v = line.number(0, "the least background")?;
+                    least = Some(least.map_or(v, |least| least.max(v)));
+                }
                 "BCK_POSITIVE" => {
                     if line.words.first().is_none_or(|word| is_true(word)) {
-                        self.unsupported(line, "a least background has no counterpart");
+                        least = Some(least.map_or(0.0, |least| least.max(0.0)));
                     }
                 }
                 "GENERATE_IRF" => {
@@ -978,6 +984,7 @@ impl<'a> Maker<'a> {
                 _ => self.unsupported(line, "not known in PAWLEY"),
             }
         }
+        self.made.least_background = least;
         for index in 0..self.phases.len() {
             let mut own = Extraction::default();
             if within > 0.0 && weight > 0.0 {
