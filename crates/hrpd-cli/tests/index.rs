@@ -47,6 +47,14 @@ fn the_cell_of_a_pattern_is_found() {
     let done = hrpd(&folder, &[&["index", "a.toml"], &limits[..]].concat());
     let said = String::from_utf8(done.stdout).unwrap();
     assert!(!said.contains("4.76"), "{said}");
+    let given = ["--try", "4.77 4.77 6.13 90 90 120", "--compare", "0"];
+    let done = hrpd(&folder, &[&["index", "a.toml"], &given[..]].concat());
+    let said = String::from_utf8(done.stdout).unwrap();
+    assert!(
+        said.contains("1 cells") && said.contains("(given)"),
+        "{said}"
+    );
+    assert_eq!(said.matches("not explained").count(), 1, "{said}");
     let wrong = hrpd(&folder, &["index", "a.toml", "--longest", "4,5"]);
     let said = String::from_utf8(wrong.stderr).unwrap();
     assert!(said.contains("one number or a, b and c"), "{said}");

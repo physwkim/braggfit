@@ -100,9 +100,24 @@ fn a_cell_is_found_and_marks_the_peaks() {
     assert!(screen.sees("⚠ weight and density go together"));
     screen.typed("cell weight g/mol", "");
     screen.typed("cell longest a, b, c Å", "7, 7, 6.5");
-    screen.picture("index-known");
+    screen.typed("cell try only", "6.61 6.61 5.97 90 90");
     screen.click("Look for the cell");
-    screen.until("cells", |s| s.session().view().indexed().is_some());
+    screen.settle();
+    assert!(screen.sees("⚠ “6.61 6.61 5.97 90 90”: a cell is a, b, c, α, β, γ"));
+    screen.typed("cell try only", "6.61 6.61 5.97 90 90 90");
+    screen.click("Look for the cell");
+    screen.until("the given cell", |s| {
+        let view = s.session().view();
+        view.indexed().is_some_and(|found| found.cells.len() == 1)
+    });
+    screen.settle();
+    screen.picture("index-known");
+    screen.typed("cell try only", "");
+    screen.click("Look for the cell");
+    screen.until("cells", |s| {
+        let view = s.session().view();
+        (view.indexed()).is_some_and(|found| !found.cells[0].methods.is_empty())
+    });
     screen.settle();
     screen.picture("index");
 

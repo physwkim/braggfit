@@ -25,6 +25,10 @@ pub struct Index {
     pub pattern: Option<String>,
     #[serde(default)]
     pub options: Options,
+    /// Only these are refined on the lines and judged, without a search: a, b, c in Å, then α, β, γ
+    /// in degrees.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cells: Vec<[f64; 6]>,
     /// 0 for all processors.
     #[serde(default)]
     pub threads: usize,
@@ -42,6 +46,8 @@ pub struct Found {
     pub cells: Vec<Cell>,
     /// How many of the first peaks in use the cells had to explain.
     pub lines: usize,
+    /// Cells that were given and explain too few of the peaks to be refined.
+    pub unfit: Vec<[f64; 6]>,
     /// The minutes after which the search ended before all was tried.
     pub ended_after: Option<f64>,
 }
@@ -64,7 +70,16 @@ impl Found {
                  name fewer crystal systems"
             ));
         }
+        for [a, b, c, alpha, beta, gamma] in &self.unfit {
+            doubts.push(format!(
+                "the cell {a} {b} {c} {alpha} {beta} {gamma} explains too few of the peaks to be \
+                 refined"
+            ));
+        }
         let Some(best) = self.cells.first() else {
+            if !self.unfit.is_empty() {
+                return doubts;
+            }
             doubts.push(
                 "no cell explains the peaks: leave out those that may be of another phase, allow \
                  more lines left over, or a larger volume"
@@ -187,6 +202,7 @@ impl Index {
         let check = || {
             let words = |error: IndexError| error.to_string();
             self.options.check().map_err(words)?;
+            (self.cells.iter()).try_for_each(|own| hrpd_index::sound(own).map_err(words))?;
             if (self.minutes).is_some_and(|own| !(own >= 0.0 && own.is_finite())) {
                 return Err("the minutes are a number from 0, which is no limit".into());
             }
@@ -225,12 +241,27 @@ impl Index {
             }
             late || control.is_cancelled()
         };
-        let cells = hrpd_index::index(&lines, &self.options, threads, told, &stop)
-            .map_err(|error| error.to_string())?;
+        let words = |error: IndexError| error.to_string();
+        let mut unfit = Vec::new();
+        let cells = if self.cells.is_empty() {
+            hrpd_index::index(&lines, &self.options, threads, told, &stop).map_err(words)?
+        } else {
+            let all = hrpd_index::refined(&lines, &self.cells, &self.options).map_err(words)?;
+            let mut cells = Vec::new();
+            for (given, cell) in self.cells.iter().zip(all) {
+                match cell {
+                    Some(cell) => cells.push(cell),
+                    None => unfit.push(*given),
+                }
+            }
+            cells.sort_by(|a, b| b.rank.total_cmp(&a.rank));
+            cells
+        };
         let found = Found {
             pattern: pattern(self.pattern.as_deref(), snapshot)?.to_owned(),
             cells,
             lines: lines.len().min(self.options.lines),
+            unfit,
             ended_after: ended.into_inner().then_some(minutes),
         };
         Ok((control.is_cancelled(), Arc::new(found)))

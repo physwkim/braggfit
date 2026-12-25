@@ -73,6 +73,9 @@ pub struct Index {
     pub systems: Option<Vec<SystemName>>,
     /// Both if left out: the one confirms the cells of the other.
     pub methods: Option<Vec<MethodName>>,
+    /// Only refines these cells on the peaks and judges them, without a search: each a, b, c in Å,
+    /// then α, β, γ in degrees. The systems and limits do not count then.
+    pub cells: Option<Vec<[f64; 6]>>,
     /// How many of the first peaks the cell has to explain, 20 if left out.
     pub lines: Option<usize>,
     /// How many of them may belong to something else, 5 if left out. All but five may.
@@ -126,6 +129,7 @@ impl From<Index> for index::Index {
                 },
                 merit: asked.merit.unwrap_or(usual.merit),
             },
+            cells: asked.cells.unwrap_or_default(),
             threads: asked.threads.unwrap_or(0),
             minutes: asked.minutes,
         }
@@ -414,6 +418,7 @@ fn of_cell((index, cell): (usize, &Cell)) -> Value {
         "explained": cell.explained,
         "possible": cell.possible,
         "found_by": methods.collect::<Vec<_>>(),
+        "given": cell.methods.is_empty(),
     })
 }
 

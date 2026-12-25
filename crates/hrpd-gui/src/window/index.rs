@@ -20,6 +20,7 @@ pub struct Cells {
     impurities: String,
     zero: String,
     volume: String,
+    given: String,
     least_volume: String,
     longest: String,
     beta: String,
@@ -50,6 +51,7 @@ impl Default for Cells {
             impurities: number(usual.impurities as f64),
             zero: String::new(),
             volume: String::new(),
+            given: String::new(),
             least_volume: String::new(),
             longest: String::new(),
             beta: String::new(),
@@ -110,6 +112,18 @@ impl Cells {
         })
     }
 
+    /// The cells to refine, one after another with a semicolon between.
+    fn given(&self) -> Result<Vec<[f64; 6]>, String> {
+        let one = |text: &str| {
+            let numbers = text.split([',', ' ']).filter(|own| !own.is_empty());
+            let numbers: Vec<f64> = numbers.map(parse_value).collect::<Result<_, _>>()?;
+            let six = numbers.try_into();
+            six.map_err(|_| format!("“{}”: a cell is a, b, c, α, β, γ", text.trim()))
+        };
+        let all = self.given.split(';').filter(|own| !own.trim().is_empty());
+        all.map(one).collect()
+    }
+
     fn read(&self, pattern: &str) -> Result<Index, String> {
         Ok(Index {
             pattern: Some(pattern.to_owned()),
@@ -123,6 +137,7 @@ impl Cells {
                 limits: self.limits()?,
                 ..Options::default()
             },
+            cells: self.given()?,
             threads: 0,
             minutes: parse_optional(&self.minutes)?,
         })
@@ -265,6 +280,12 @@ impl Cells {
 
     fn known(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
         for (label, hint, about, value) in [
+            (
+                "try only",
+                "a b c α β γ; …",
+                "These cells are refined on the peaks and judged, without a search",
+                &mut self.given,
+            ),
             (
                 "least volume Å³",
                 "none",
@@ -681,11 +702,11 @@ fn details(ui: &mut Ui, desk: &Desk<'_>, index: usize, cell: &Cell) {
     ui.label(format!("a {a}  b {b}  c {c} Å"));
     ui.label(format!("α {alpha}  β {beta}  γ {gamma} °"));
     let methods: Vec<&str> = cell.methods.iter().map(|own| method(*own)).collect();
-    ui.label(format!(
-        "zero shift {:.4}, found by {}",
-        cell.zero,
-        methods.join(" and ")
-    ));
+    let from = match &methods[..] {
+        [] => "refined from the cell given".into(),
+        all => format!("found by {}", all.join(" and ")),
+    };
+    ui.label(format!("zero shift {:.4}, {from}", cell.zero));
     TableBuilder::new(ui)
         .id_salt("lines of the cell")
         .striped(true)

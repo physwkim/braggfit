@@ -7034,6 +7034,15 @@ fn a_cell_is_found_from_the_peaks() {
     for cell in status["cells"].as_array().unwrap() {
         assert!(cell["constants"][0].as_f64().unwrap() <= 6.0, "{status}");
     }
+    let given = json!({
+        "base_revision": base,
+        "cells": [[6.61, 6.61, 5.97, 90.0, 90.0, 90.0], [31.0, 3.0, 3.0, 90.0, 90.0, 90.0]],
+    });
+    let job = client.call("index", given).unwrap()["job"].clone();
+    let _ = own.job().unwrap().wait();
+    let status = client.call("job_status", json!({ "job": job })).unwrap();
+    assert_eq!(status["cells"][0]["given"], json!(true), "{status}");
+    assert_eq!(status["cells"][0]["lattice"], json!("I"), "{status}");
     let job = index(base).unwrap()["job"].clone();
     let _ = own.job().unwrap().wait();
     let status = client.call("job_status", json!({ "job": job })).unwrap();

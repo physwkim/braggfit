@@ -39,6 +39,10 @@ pub struct Args {
     /// the widths.
     #[arg(long)]
     zero: Option<f64>,
+    /// Only refine this cell on the peaks and judge it, without a search: "a b c α β γ". May be
+    /// given several times.
+    #[arg(long = "try", value_parser = constants_of)]
+    given: Vec<Six>,
     /// The largest volume of a cell in Å³. Without it, it is found from where the peaks are densest.
     #[arg(long)]
     volume: Option<f64>,
@@ -238,6 +242,24 @@ fn lines_of(cell: &Cell) {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Six([f64; 6]);
+
+fn constants_of(text: &str) -> Result<Six, String> {
+    let all: Result<Vec<f64>, _> = text.split_whitespace().map(str::parse).collect();
+    let all = all.ok().and_then(|all| all.try_into().ok());
+    let wrong = || format!("{text}: a cell is a, b, c in Å, then α, β, γ in degrees");
+    all.map(Six).ok_or_else(wrong)
+}
+
+fn found_by(cell: &Cell) -> String {
+    if cell.methods.is_empty() {
+        return "given".into();
+    }
+    let methods: Vec<&str> = cell.methods.iter().map(|own| method(*own)).collect();
+    methods.join(", ")
+}
+
 fn limits(args: &Args) -> Result<Limits, Error> {
     Ok(Limits {
         volume: args.least_volume,
@@ -290,6 +312,7 @@ fn round(
     let index = Index {
         pattern: Some(pattern.to_owned()),
         options,
+        cells: args.given.iter().map(|own| own.0).collect(),
         threads: args.threads,
         minutes: Some(args.minutes),
     };
@@ -315,11 +338,7 @@ fn round(
             cell.lattice.letter(),
             constants(cell).join(" "),
             cell.zero,
-            cell.methods
-                .iter()
-                .map(|own| method(*own))
-                .collect::<Vec<_>>()
-                .join(", "),
+            found_by(cell),
         );
     }
     for doubt in found.doubts() {

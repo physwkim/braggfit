@@ -345,6 +345,10 @@ const OPTIONS: &[(&str, &str)] = &[
     ),
     ("--sigmas 3", "hrpd density lab6.h5 @"),
     ("--longest 12 --beta 90,125", "hrpd index data.toml @"),
+    (
+        "--try \"5.43 5.43 5.43 90 90 90\"",
+        "hrpd index data.toml @",
+    ),
     ("--map difference", "hrpd density lab6.h5 @ --out lab6.mem"),
     (
         "--map lab6.grd",

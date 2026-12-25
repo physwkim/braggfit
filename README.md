@@ -1347,6 +1347,8 @@ the triclinic and monoclinic systems, 33 % in the orthorhombic and 20 % in the o
 What is known of the cell shortens the search: the longest edges and the angle (`--longest 12 --beta 90,125`), the smallest volume
 (`--least-volume`), and the weight of a formula unit with the density (`--weight 249.5 --density 5.2`), of which the cell then holds a whole
 number within a tenth of the density (`--density-error`). The edges and β are those of the setting that is told.
+`--try "5.43 5.43 5.43 90 90 90"` looks for nothing: this cell, and others given the same way, is refined on the peaks and judged, with the
+indices of every line.
 A peak that is wider than its neighbours counts as several merged ones, and its place as less sure.
 The cells are ranked by the ln of the odds against so good an agreement by chance, for as many cells and choices of left-over lines
 as were possible, and told with de Wolff's M(N), F of Smith and Snyder and the indices of every line. With many lines left over cells of

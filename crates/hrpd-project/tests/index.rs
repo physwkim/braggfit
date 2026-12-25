@@ -76,6 +76,7 @@ fn two_threads() -> Index {
     Index {
         pattern: None,
         options: Options::default(),
+        cells: Vec::new(),
         threads: 2,
         minutes: None,
     }
@@ -189,6 +190,25 @@ fn a_search_changes_nothing_and_tells_where_it_is() {
 }
 
 #[test]
+fn the_cells_that_are_given_are_refined_and_no_other_is_looked_for() {
+    let project = unknown(CUBIC, &[17.3]);
+    let near = [8.34, 8.34, 8.34, 90.0, 90.0, 90.0];
+    let far = [2.1, 2.2, 2.3, 90.0, 90.0, 90.0];
+    let given = Index {
+        cells: vec![far, near],
+        ..two_threads()
+    };
+    let found = found(&project, given);
+    let best = &found.cells[0];
+    assert!(same_lattice((best.cell, best.lattice), CUBIC, 1.0e-3));
+    assert!(best.methods.is_empty());
+    assert_eq!(found.cells.len() + found.unfit.len(), 2);
+    let told = found.doubts();
+    let unfit = |own: &String| own.contains("2.1 2.2 2.3 90 90 90 explains too few");
+    assert_eq!(told.iter().any(unfit), found.unfit == [far], "{told:?}");
+}
+
+#[test]
 fn a_cancelled_search_ends() {
     let project = unknown(CUBIC, &[]);
     let low = Index {
@@ -255,6 +275,11 @@ fn what_cannot_be_looked_for_is_refused_at_once() {
         ..two_threads()
     };
     refused(backwards, "minutes");
+    let flat = Index {
+        cells: vec![[5.0, 5.0, 5.0, 30.0, 30.0, 90.0]],
+        ..two_threads()
+    };
+    refused(flat, "is no cell");
     let edit = PeakEdit::Use {
         peaks: (5..=project.snapshot().peaks("pattern").len()).collect(),
         used: false,

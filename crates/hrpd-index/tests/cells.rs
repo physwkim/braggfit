@@ -4,7 +4,8 @@
 mod q;
 
 use hrpd_index::{
-    Content, IndexError, Lattice, Limits, Line, Method, Options, System, index, same_lattice,
+    Content, IndexError, Lattice, Limits, Line, Method, Options, System, index, refined,
+    same_lattice,
 };
 use q::q;
 
@@ -295,6 +296,38 @@ fn only_cells_within_the_limits_are_told() {
             assert!(off <= 0.05 / 5.4 + 1.0e-6, "{method:?} {units}");
         }
     }
+}
+
+#[test]
+fn a_given_cell_is_refined_and_one_that_is_wrong_is_judged() {
+    for system in System::ALL {
+        for (n, known) in cells(system).into_iter().enumerate() {
+            let lines = lines(known, 0.05, 2, 30 + n as u64, |_| 0.1);
+            let mut near = known.0;
+            let edges = if system == System::Cubic {
+                1.003
+            } else {
+                1.002
+            };
+            near[..3].iter_mut().for_each(|edge| *edge *= edges);
+            let wrong = [5.0, 5.0, 5.0, 90.0, 90.0, 90.0];
+            let both = refined(&lines, &[near, wrong], &Options::default()).unwrap();
+            let own = both[0].as_ref().unwrap();
+            assert!(
+                same_lattice((own.cell, own.lattice), known, 3.0e-3),
+                "{known:?} {:?} {:?}",
+                own.cell,
+                own.lattice
+            );
+            assert!(own.explained >= 18 && own.methods.is_empty(), "{known:?}");
+            assert!((own.zero - 0.05).abs() < 0.02, "{}", own.zero);
+            let other = both[1].as_ref();
+            assert!(other.is_none_or(|cell| cell.rank < own.rank), "{known:?}");
+        }
+    }
+    let lines = lines(cells(System::Cubic)[0], 0.0, 0, 1, |_| 0.1);
+    let flat = [5.0, 5.0, 5.0, 30.0, 30.0, 90.0];
+    assert!(refined(&lines, &[flat], &Options::default()).is_err());
 }
 
 #[test]

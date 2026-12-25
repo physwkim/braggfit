@@ -167,29 +167,7 @@ pub fn index(
     told: &mut dyn FnMut(Stage),
     stop: &(dyn Fn() -> bool + Sync),
 ) -> Result<Vec<Cell>, IndexError> {
-    let mut lines = lines.to_vec();
-    if lines.iter().any(|l| {
-        let sound = [l.q, l.tolerance, l.slope.abs(), l.weight]
-            .iter()
-            .all(|v| *v > 0.0 && v.is_finite());
-        !(sound && l.place.is_finite())
-    }) {
-        return refuse("a line has a place, and 1/d², a tolerance and a weight above zero");
-    }
-    options.check()?;
-    lines.sort_by(|a, b| a.q.total_cmp(&b.q));
-    lines.truncate(options.lines);
-    if lines.len() < Options::LEAST_LINES {
-        return refuse(format!(
-            "a cell needs five lines at least, and there are {}",
-            lines.len()
-        ));
-    }
-    let mut tolerances: Vec<f64> = lines.iter().map(|l| l.tolerance).collect();
-    tolerances.sort_by(f64::total_cmp);
-    let zero = options
-        .zero
-        .unwrap_or(3.0 * tolerances[tolerances.len() / 2]);
+    let (lines, zero) = prepared(lines, options)?;
     let control = Control {
         threads,
         stop,
@@ -213,6 +191,34 @@ pub fn index(
     }
     hunt.cells.truncate(KEPT);
     Ok(hunt.cells)
+}
+
+/// The lines that count, by rising 1/d², and the largest zero shift.
+pub(crate) fn prepared(lines: &[Line], options: &Options) -> Result<(Vec<Line>, f64), IndexError> {
+    let mut lines = lines.to_vec();
+    if lines.iter().any(|l| {
+        let sound = [l.q, l.tolerance, l.slope.abs(), l.weight]
+            .iter()
+            .all(|v| *v > 0.0 && v.is_finite());
+        !(sound && l.place.is_finite())
+    }) {
+        return refuse("a line has a place, and 1/d², a tolerance and a weight above zero");
+    }
+    options.check()?;
+    lines.sort_by(|a, b| a.q.total_cmp(&b.q));
+    lines.truncate(options.lines);
+    if lines.len() < Options::LEAST_LINES {
+        return refuse(format!(
+            "a cell needs five lines at least, and there are {}",
+            lines.len()
+        ));
+    }
+    let mut tolerances: Vec<f64> = lines.iter().map(|l| l.tolerance).collect();
+    tolerances.sort_by(f64::total_cmp);
+    let zero = options
+        .zero
+        .unwrap_or(3.0 * tolerances[tolerances.len() / 2]);
+    Ok((lines, zero))
 }
 
 impl Task<'_> {
@@ -490,7 +496,7 @@ impl Hunt<'_, '_> {
 }
 
 /// The cell in its usual setting.
-fn usual(cell: Cell, lines: &[Line], rules: &Rules) -> Cell {
+pub(crate) fn usual(cell: Cell, lines: &[Line], rules: &Rules) -> Cell {
     let [a, b, c, ..] = cell.cell;
     let own = match cell.system {
         System::Orthorhombic => {
