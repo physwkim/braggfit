@@ -2563,10 +2563,6 @@ fn structure(
     }
     if let Some(amount) = listed(phase) {
         let line = phase.control.line;
-        if setting.pattern.flight.is_some() {
-            let reason = "constant relative intensities with time of flight";
-            log.fatal(line, "Jbt", reason);
-        }
         if contribution.control.item.irf != 2 {
             log.fatal(
                 line,

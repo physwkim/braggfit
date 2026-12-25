@@ -826,3 +826,35 @@ fn a_layer_over_times() {
     assert_eq!(layers["layers"].as_integer(), Some(10));
     assert_eq!(layers["broadening"].as_integer(), Some(1));
 }
+
+#[test]
+fn intensities_of_a_list_over_times() {
+    let atom = "Ni      NI      0.00000  0.00000  0.00000  0.30000   0.02083   0   0   0    0\n                  0.00     0.00     0.00    51.00     0.00\n";
+    let list = "one\ntwo\n 1 1 1 8 40.0\n 2 0 0 6 30.0\n";
+    let inputs = [1, 2].map(|_| Input {
+        intensities: [(1, list.to_owned())].into(),
+        ..Input::default()
+    });
+    // A crystal of eight reduced cells to the conventional one.
+    for (jbt, amount, gain) in [("3", "area", 1.0), ("-3", "reduced_amplitude", 1.0 / 64.0)] {
+        let phase = "Nickel in both\n!Nat Dis Ang Jbt Isy Str Furth        ATZ     Nvk More\n";
+        let text = with(BANKS, atom, "");
+        let text = with(
+            &text,
+            &format!("{phase}   1   0   0   0"),
+            &format!("{phase}   0   0   0  {jbt}"),
+        );
+        let text = text.replacen("   0   9   -1      0", "   2   9   -1      0", 2);
+        let conversion = convert_with(&read(&text), &inputs, &Options::default()).unwrap();
+        let toml: toml::Table = conversion.files[0].1.parse().unwrap();
+        let p = Project { conversion, toml };
+        for (place, scale) in [50.0, 20.0].into_iter().enumerate() {
+            p.is(
+                &format!("p{}/Nickel_in_both/scale", place + 1),
+                scale * gain,
+            );
+            let given = &p.toml["pattern"][place]["intensities"]["Nickel_in_both"];
+            assert_eq!(given["amount"].as_str(), Some(amount));
+        }
+    }
+}
