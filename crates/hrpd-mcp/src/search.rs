@@ -29,8 +29,8 @@ pub struct Search {
     /// value and σ, a line with the wavelength, 0 for F² or 1 for F, and 0 for a crystal or 2 for
     /// a powder, then one reflection on each line. A relative path starts from the project folder.
     intensities: Option<PathBuf>,
-    /// The points of a profile as sums over the reflections of `intensities`, compared in place of
-    /// its values: the .spr file that FullProf writes with that list.
+    /// The points of a profile as sums over the reflections of `intensities`, or for moments over
+    /// those of the list that the pattern is, compared in place of its values: the .spr file that FullProf writes with that list.
     points: Option<PathBuf>,
     /// All rigid bodies of the search, as `bodies` of set_model takes them; left out, those of the
     /// project. A group of known shape is worth making one: it is six unknowns.

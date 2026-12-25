@@ -11,8 +11,8 @@ use hrpd_engine::{
     Outcome, Params, Phase, Quantity, RFactors, Restraint, Setup, State, Status, area_squares,
 };
 use hrpd_search::{
-    Around, Contact, Observed, Options, Overlap, Problem, Reflection, Run, Sum, group, positions,
-    read_intensities, read_points,
+    Around, Contact, Observed, Options, Overlap, Problem, Reflection, Run, Sum, group,
+    observed_points, positions, read_intensities,
 };
 use serde::{Deserialize, Serialize};
 
@@ -50,8 +50,8 @@ pub struct Search {
     pub pattern: Option<String>,
     /// A list in place of those, see [`hrpd_search::read_intensities`].
     pub intensities: Option<PathBuf>,
-    /// The points of a profile as sums over the reflections of `intensities`, compared in place of
-    /// its values, see [`hrpd_search::read_points`].
+    /// The points of a profile as sums over the reflections of `intensities`, or for moments over
+    /// those of the list that the pattern is, compared in place of its values, see [`hrpd_search::read_points`].
     pub points: Option<PathBuf>,
     /// Searches the magnetic moments, or the amplitudes of their basis vectors, in place of the
     /// atoms. The fields for parameters are then for theirs, in μB.
@@ -342,6 +342,10 @@ fn listed(
     }
 }
 
+fn text(path: &Path) -> Result<String, String> {
+    hrpd_io::text(path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
 fn words(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
@@ -534,10 +538,22 @@ impl Search {
                 moments.check(self)?;
             }
             self.own_list(snapshot)?;
-            if self.points.is_some() && self.intensities.is_none() {
-                return refuse(
-                    "`points` counts the reflections of `intensities`, which is missing".into(),
-                );
+            if self.points.is_some() {
+                match &self.moments {
+                    None if self.intensities.is_none() => {
+                        return refuse(
+                            "`points` counts the reflections of `intensities`, which is missing"
+                                .into(),
+                        );
+                    }
+                    Some(_) if self.own_list(snapshot)?.is_none() => {
+                        return refuse(
+                            "`points` counts the reflections of a list, but the pattern is none"
+                                .into(),
+                        );
+                    }
+                    _ => {}
+                }
             }
             if self.profile && (self.intensities.is_some() || self.own_list(snapshot)?.is_some()) {
                 return refuse("a list of intensities has no profile to search with".into());
@@ -662,13 +678,10 @@ impl Search {
                 None => group(&fitted.fitted.extracted, name, self.overlap).map_err(words)?,
             }
         } else if let Some(path) = &self.intensities {
-            let text = |path: &Path| {
-                hrpd_io::text(path).map_err(|error| format!("{}: {error}", path.display()))
-            };
             let list = read_intensities(&text(path)?, self.phase(&setup)?)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
             let mut list = match &self.points {
-                Some(path) => read_points(&text(path)?, &list)
+                Some(path) => observed_points(&text(path)?, &list)
                     .map_err(|error| format!("{}: {error}", path.display()))?,
                 None => list,
             };

@@ -9,9 +9,10 @@ use hrpd_engine::{
 };
 use hrpd_io::Pattern;
 use hrpd_search::{
-    Intensities, MomentProblem, Options, Overlap, Report, Scale, SearchError, moments,
-    search_moments,
+    Intensities, MomentProblem, Options, Overlap, ProfilePoint, Report, Scale, SearchError,
+    moments, search_moments,
 };
+use phasesmith_crystallography::UnitCell;
 
 type Values = BTreeMap<String, f64>;
 
@@ -337,6 +338,84 @@ fn a_list_of_intensities_gives_the_moments() {
         "{:?}",
         best.values
     );
+}
+
+#[test]
+fn points_of_a_profile_over_a_list_of_a_powder_give_the_moments() {
+    let mut setup = in_the_cell();
+    let hkls: Vec<[i32; 3]> = (0..=2)
+        .flat_map(|h| (-2..=2).flat_map(move |k| (1..=3).map(move |l| [h, k, l])))
+        .collect();
+    let one = |&hkl: &[i32; 3]| Component {
+        hkl,
+        multiplicity: Some(2),
+        ..Component::default()
+    };
+    let count = hkls.len();
+    setup.data = Arc::new(Pattern {
+        two_theta: (1..=count).map(|n| n as f64).collect(),
+        intensity: vec![1.0; count],
+        sigma: Some(vec![1.0; count]),
+    });
+    setup.background_terms = 0;
+    let list = TermSpec::Intensities(IntensityList {
+        kind: ListKind::Powder,
+        half_wavelength: false,
+        domain_scales: false,
+        flipping: None,
+        observations: Arc::new(hkls.iter().map(|hkl| vec![one(hkl)]).collect()),
+    });
+    setup.terms = vec![list.build(&setup.phases).unwrap()];
+    let mut values = known(&setup);
+    values.get_mut("A/scale").unwrap().value = 3.0;
+    let areas = calculate(&setup, &values).unwrap().calculated;
+
+    let wavelength = setup.lines[0].wavelength;
+    let [a, b, c, alpha, beta, gamma] = setup.phases[0].cell();
+    let cell = UnitCell {
+        a_angstrom: a,
+        b_angstrom: b,
+        c_angstrom: c,
+        alpha_deg: alpha,
+        beta_deg: beta,
+        gamma_deg: gamma,
+    };
+    let cell = cell.geometry().unwrap();
+    let factor = |hkl: &[i32; 3]| {
+        let sine = 0.5 * wavelength * cell.q_squared(*hkl).sqrt();
+        1.0 / (sine * sine * (1.0 - sine * sine).sqrt())
+    };
+    // Each point has two peaks, a quarter and three quarters of them.
+    let points: Vec<ProfilePoint> = (0..count - 1)
+        .map(|i| ProfilePoint {
+            first: i,
+            factors: vec![0.25 * factor(&hkls[i]), 0.75 * factor(&hkls[i + 1])],
+            value: 0.25 * areas[i] + 0.75 * areas[i + 1],
+            sigma: 1.0,
+        })
+        .collect();
+    let mut all = moments(&setup, "A", &values).unwrap();
+    let truth = truth(&all);
+    free(&mut all, -5.0, 5.0);
+    bare(&mut all);
+    let new = |setup: &Setup, points: &[ProfilePoint]| {
+        let given = Intensities::Points(points);
+        MomentProblem::new(setup, "A", &values, &all, given, Some(Scale::Kept))
+    };
+    let problem = new(&setup, &points).unwrap();
+    assert_eq!(problem.observed(), count - 1);
+    let report = run(&problem);
+    let best = report.best().unwrap();
+    assert!(
+        off_or_inverted(&best.values, &truth) < 1.0e-3,
+        "{:?}",
+        best.values
+    );
+    let mut far = points.clone();
+    far[0].first = count - 1;
+    assert!(reason(new(&setup, &far)).contains("does not have"));
+    setup.terms.clear();
+    assert!(reason(new(&setup, &points)).contains("no list"));
 }
 
 #[test]

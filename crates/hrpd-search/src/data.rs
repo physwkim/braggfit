@@ -365,15 +365,25 @@ fn corrections(
     Ok(Some((factor, 1.0 - 2.0 * sine * sine)))
 }
 
-/// Reads the points of a profile that is laid out as sums over the reflections of `list`: the
+/// A point of a profile as a sum over reflections that follow each other in a list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProfilePoint {
+    /// Place of the first of them in the list.
+    pub first: usize,
+    /// What |F|² of each is multiplied with: the multiplicity, 1/(2 sin²θ cos θ), other corrections
+    /// and the height of the peak.
+    pub factors: Vec<f64>,
+    /// Without the background.
+    pub value: f64,
+    pub sigma: f64,
+}
+
+/// Reads the points of a profile over a list of `count` reflections: the
 /// number of points, comments (`!`), then for each point two numbers of its own, the first and the
 /// last reflection, counted from 1, the measured value, its variance, the
-/// calculated one and the background; and on the next lines what |F|² of each of these reflections is
-/// multiplied with. A point with a reflection past the end of the list says nothing.
-pub fn read_points(text: &str, list: &[Observed]) -> Result<Vec<Observed>, SearchError> {
-    let hkl: Vec<[i32; 3]> = (list.iter())
-        .flat_map(|own| own.reflections.iter().map(|one| one.hkl))
-        .collect();
+/// calculated one and the background; and on the next lines the factors. A point with a reflection
+/// past the end of the list says nothing.
+pub fn read_points(text: &str, count: usize) -> Result<Vec<ProfilePoint>, SearchError> {
     let lines = text.lines().enumerate();
     let mut lines = lines.filter(|(_, line)| {
         let line = line.trim_start();
@@ -407,16 +417,15 @@ pub fn read_points(text: &str, list: &[Observed]) -> Result<Vec<Observed>, Searc
                 .ok_or_else(|| refuse(at, "has too few factors"))?;
             factors.extend(numbers(line).ok_or_else(|| refuse(at, "is not of numbers"))?);
         }
-        let Some(own) = hkl.get(first - 1..last) else {
+        if last > count {
             continue;
-        };
-        if factors.len() != own.len() {
+        }
+        if factors.len() != last - first + 1 {
             return Err(refuse(at, "has more factors than reflections"));
         }
-        let reflections = own.iter().zip(factors);
-        points.push(Observed {
-            reflections: (reflections.map(|(&hkl, factor)| Reflection { hkl, factor })).collect(),
-            sum: Sum::Intensities,
+        points.push(ProfilePoint {
+            first: first - 1,
+            factors,
             value: value - background,
             sigma: variance.sqrt(),
         });
@@ -427,6 +436,23 @@ pub fn read_points(text: &str, list: &[Observed]) -> Result<Vec<Observed>, Searc
         )),
         _ => Ok(points),
     }
+}
+
+/// The points that `text` has, see [`read_points`], as observations of the reflections of `list`.
+pub fn observed_points(text: &str, list: &[Observed]) -> Result<Vec<Observed>, SearchError> {
+    let hkl: Vec<[i32; 3]> = (list.iter())
+        .flat_map(|own| own.reflections.iter().map(|one| one.hkl))
+        .collect();
+    let of_point = |own: ProfilePoint| Observed {
+        reflections: (hkl[own.first..].iter().zip(own.factors))
+            .map(|(&hkl, factor)| Reflection { hkl, factor })
+            .collect(),
+        sum: Sum::Intensities,
+        value: own.value,
+        sigma: own.sigma,
+    };
+    let points = read_points(text, hkl.len())?;
+    Ok(points.into_iter().map(of_point).collect())
 }
 
 pub(crate) fn cell(phase: &Phase) -> Result<CellGeometry, SearchError> {

@@ -602,7 +602,7 @@ impl Search {
                 }
             }
         });
-        if form.list.is_some() && !form.moments {
+        if form.has_list(&snapshot.experiment) {
             ui.horizontal(|ui| {
                 caption(ui, colors, "points");
                 if ui.button("Choose a profile…").clicked() {

@@ -1,9 +1,10 @@
+use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Formula, FourierMoment, Line, Magnetic, MagneticAtom, MagneticFormFactor, March, Member,
-    Moments, Phase, RadialTerm, Radiation, Sampling, ScatteringLength, Setup, State, TextureAxis,
-    Weighting, calculate, parameters,
+    Component, Formula, FourierMoment, IntensityList, Line, ListKind, Magnetic, MagneticAtom,
+    MagneticFormFactor, March, Member, Moments, Phase, RadialTerm, Radiation, Sampling,
+    ScatteringLength, Setup, State, TermSpec, TextureAxis, Weighting, calculate, parameters,
 };
 use hrpd_io::Pattern;
 use hrpd_project::search::{Found, SearchMoments};
@@ -260,4 +261,75 @@ fn moments_by_size_and_angles_come_back_so_and_what_has_no_meaning_is_refused() 
     assert_eq!(first, ["size", "theta", "phi"]);
     take(&project, &found);
     assert!(off(&project) < 0.02, "{}", off(&project));
+}
+
+#[test]
+fn moments_are_found_from_the_points_of_a_profile_over_the_own_list() {
+    let mut own = setup([0.0; 3], IN_THE_CELL);
+    let hkls: Vec<[i32; 3]> = (0..=2)
+        .flat_map(|h| (-2..=2).flat_map(move |k| (1..=3).map(move |l| [h, k, l])))
+        .collect();
+    let one = |&hkl: &[i32; 3]| Component {
+        hkl,
+        ..Component::default()
+    };
+    let list = TermSpec::Intensities(IntensityList {
+        kind: ListKind::Crystal,
+        half_wavelength: false,
+        domain_scales: false,
+        flipping: None,
+        observations: Arc::new(hkls.iter().map(|hkl| vec![one(hkl)]).collect()),
+    });
+    own.terms = vec![list.build(&own.phases).unwrap()];
+    own.background_terms = 0;
+    own.weighting = None;
+    own.data = Arc::new(Pattern {
+        two_theta: (1..=hkls.len()).map(|n| n as f64).collect(),
+        intensity: vec![1.0; hkls.len()],
+        sigma: Some(vec![1.0; hkls.len()]),
+    });
+    let mates = |sign: i32| {
+        let mut own = own.clone();
+        let hkls = hkls.iter().map(|hkl| hkl.map(|h| sign * h));
+        let list = TermSpec::Intensities(IntensityList {
+            kind: ListKind::Crystal,
+            half_wavelength: false,
+            domain_scales: false,
+            flipping: None,
+            observations: Arc::new(hkls.map(|hkl| vec![one(&hkl)]).collect()),
+        });
+        own.terms = vec![list.build(&own.phases).unwrap()];
+        calculate(&own, &parameters(&own).unwrap())
+            .unwrap()
+            .calculated
+    };
+    let [there, back] = [1, -1].map(mates);
+    Arc::make_mut(&mut own.data).intensity.clone_from(&there);
+    let mut text = format!("! made up\n {} 0 0\n", hkls.len());
+    for (at, (one, other)) in there.iter().zip(&back).enumerate() {
+        let n = at + 1;
+        let value = 0.5 * (one + other) + 7.0;
+        text += &format!(" {n} 9 {n} {n} {value:.6} 1.0 0.0 7.0\n 0.5\n");
+    }
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let path = folder.join("made.spr");
+    std::fs::write(&path, text).unwrap();
+
+    let project = unsolved(hrpd_engine::Experiment::from(own.clone()));
+    let mut search = search();
+    search.points = Some(path.clone());
+    search.moments.as_mut().unwrap().scale = Some(Scale::Kept);
+    let found = found(&project, search.clone());
+    take(&project, &found);
+    assert!(off(&project) < 0.02, "{}", off(&project));
+
+    search.points = Some(folder.join("none.spr"));
+    let reply = project.execute(Command::Search(Box::new(search.clone())));
+    let end = reply.unwrap().job().unwrap().wait().end.unwrap();
+    assert!(matches!(end, End::Failed(why) if why.to_string().contains("none.spr")));
+    let powder = Project::new(setup([0.0; 3], IN_THE_CELL)).unwrap();
+    search.points = Some(path);
+    let reply = powder.execute(Command::Search(Box::new(search)));
+    let refused = reply.map(|_| ()).unwrap_err().to_string();
+    assert!(refused.contains("the pattern is none"), "{refused}");
 }

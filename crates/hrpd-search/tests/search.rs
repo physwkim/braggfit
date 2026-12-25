@@ -11,7 +11,7 @@ use hrpd_engine::{
 use hrpd_io::Pattern;
 use hrpd_search::{
     Around, Contact, Observed, Options, Overlap, Problem, Reflection, Report, SearchError, Sum,
-    Weights, group, positions, read_intensities, read_points, search, write_intensities,
+    Weights, group, observed_points, positions, read_intensities, search, write_intensities,
 };
 
 type Values = BTreeMap<String, f64>;
@@ -1002,7 +1002,7 @@ fn points_of_a_profile_are_sums_over_a_list() {
     let list = read_intensities(list, &phase).unwrap();
     let points = "! two of them\n 3 3 0\n! N i first last\n 1 7 1 2 50.0 4.0 48.0 30.0 20.0 19 21\n \
                   0.5 1.5\n 2 9 3 3 90.0 9.0 80.0 30.0 21.0 21 21\n 2.5\n 3 9 3 4 90 9 80 30\n 1 2\n";
-    let read = read_points(points, &list).unwrap();
+    let read = observed_points(points, &list).unwrap();
     assert_eq!(read.len(), 2);
     assert_eq!((read[0].value, read[0].sigma), (20.0, 2.0));
     let own: Vec<_> = read[0]
@@ -1016,7 +1016,7 @@ fn points_of_a_profile_are_sums_over_a_list() {
         ("0.5 1.5", "0.5 1.5 1"),
         ("1 7 1 2", "1 7 2 1"),
     ] {
-        assert!(read_points(&points.replace(from, to), &list).is_err());
+        assert!(observed_points(&points.replace(from, to), &list).is_err());
     }
 }
 
