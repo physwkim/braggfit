@@ -286,3 +286,22 @@ fn a_diffuse_background_stands_over_energies_too() {
     p.is("pattern/background/debye1", 7.0);
     assert!(p.is_free("pattern/background/debye1"));
 }
+
+#[test]
+fn a_shift_by_indices_is_a_share_of_the_energy() {
+    let shifted = |lines: &str| {
+        let old =
+            "Second\n!\n   0   0   0 0.0 0.0 1.0   2   0   0   0   0        100.000   0   7   0\n";
+        let more = " 0 0 0 1 0 0 1.0 0 0 0 0 0 0\n";
+        let new = old.replace("7   0\n", &format!("7   1\n{more}"));
+        let text = with(BEAM, old, &new);
+        let end = "  0.0  0.0  0.0 0.0 0.0 0.0  0.0  0.0\n!  2Th1/TOF1";
+        let new = end.replace("!", &format!("{lines}!"));
+        project(&with(&text, end, &new))
+    };
+    let unit = 0.5_f64.to_degrees();
+    let p = shifted(" 0 0 0 114\n 0 0 0\n 0\n 0\n 0.03 0.01\n 0 0\n");
+    p.is("Second/shift_400", 0.03 * unit);
+    let p = shifted(" 0 0 0 -2\n 0 0 0\n 1 1 1 2 1 0.3 0\n 0 0 0 1 0 0 0\n");
+    p.is("Second/shift_rule1", 0.3 * unit);
+}

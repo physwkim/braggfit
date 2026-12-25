@@ -1044,6 +1044,7 @@ fn shifts(
     reader: &mut Reader,
     crystal: &Crystal,
     owner: &str,
+    along: Option<Axis>,
     links: &mut Links,
     log: &mut Log,
 ) -> Option<String> {
@@ -1057,11 +1058,31 @@ fn shifts(
         None
     };
     let model = model.item;
+    // Over angles the program takes degrees; over times d changes by d³/100, over energies by half.
+    let gain = match along {
+        Some(Axis::Time(_)) => 1.0_f64.to_degrees(),
+        Some(Axis::Energy(_)) => 0.5_f64.to_degrees(),
+        Some(Axis::Degrees(_)) | None => 1.0,
+    };
+    let is_pulsed = matches!(along, Some(Axis::Time(_)));
+    if is_pulsed && active(first).is_some() {
+        let reason = "the program changes the rise and fall of the pulse by them too; here the \
+                      pulse stays as it is written";
+        log.note(line, SHIFTS, reason);
+    }
+    let unused = if matches!(model, 1 | -1) {
+        &first[1..]
+    } else {
+        first
+    };
+    if !is_pulsed {
+        idle(unused, SHIFTS, log);
+    }
     match model {
+        0 => None,
         1 | -1 => {
             let axis = reader.plain(1)[0];
             let param = first[0];
-            idle(&first[1..], SHIFTS, log);
             if !is_active(param) {
                 return None;
             }
@@ -1102,8 +1123,8 @@ fn shifts(
             }
             for (i, rule) in rules.iter().enumerate() {
                 let name = format!("{owner}/shift_rule{}", i + 1);
-                links.set(&name, value(rule.size));
-                links.refine(&name, rule.size, Unit::scale(1.0), log);
+                links.set(&name, value(rule.size) * gain);
+                links.refine(&name, rule.size, Unit::scale(gain), log);
             }
             let rules: Vec<String> = (rules.iter())
                 .map(|rule| format!("{{ {} }}", rule.toml()))
@@ -1111,7 +1132,6 @@ fn shifts(
             Some(format!("shifts = [{}]", rules.join(", ")))
         }
         _ => {
-            idle(first, SHIFTS, log);
             let class = model.signum() * (model.abs() - 100);
             let (Some(two), Some(four)) = (quadratic(class), quartic(class)) else {
                 return refuse(&format!("model {model}"), log);
@@ -1124,7 +1144,7 @@ fn shifts(
                     continue;
                 }
                 let owner = format!("{owner}/shift_");
-                if let Err(reason) = crystal.forms(&owner, list, &values, 1.0, links, log) {
+                if let Err(reason) = crystal.forms(&owner, list, &values, gain, links, log) {
                     return refuse(reason, log);
                 }
                 keys.push(format!("{{ form = {degree} }}"));
@@ -1711,7 +1731,7 @@ pub fn anisotropy(
             .into_iter(),
     };
     let mut lines = Vec::new();
-    lines.extend(shifts(&mut reader, crystal, &member.name, links, log));
+    lines.extend(shifts(&mut reader, crystal, &member.name, axis, links, log));
     lines.extend(size(&mut reader, crystal, member, links, log));
     lines.extend(general_size(&mut reader, crystal, member, links, log));
     lines.extend(strain(&mut reader, crystal, member, axis, links, log));

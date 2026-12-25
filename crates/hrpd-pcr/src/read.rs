@@ -2253,10 +2253,6 @@ fn flight_contribution(
     let (sample, strain_model) = coded_with(lines, "scale", FLIGHT_SAMPLE, "Strain-Model")?;
     let own = FlightProfile::LABELS;
     let (gaussian, size_model) = coded_with(lines, "widths", &own[1..8], "Size-Model")?;
-    if sol != 0 {
-        let reason = format!("{sol}: not supported with time of flight");
-        return Err(Issue::new(control.line, "Sol", reason));
-    }
     if phase.str == 3 || phase.str == 1 && strain_model.item == 0 {
         let reason = format!(
             "{}: the program does not read the strain parameters by the lines of the manual over \
@@ -2293,6 +2289,9 @@ fn flight_contribution(
     let poles = poles(lines, nor)?;
     let absorption = pairs(lines, "absorption", &own[19..21])?;
     let mut anisotropic = Vec::new();
+    if sol != 0 {
+        shift_blocks(lines, &mut anisotropic)?;
+    }
     size_blocks(lines, size_model, &mut anisotropic)?;
     strain_blocks(lines, phase.str, strain_model, npr, &mut anisotropic)?;
     anisotropic.extend(special(lines, control.item.nsp_ref)?);

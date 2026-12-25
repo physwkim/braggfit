@@ -920,6 +920,36 @@ fn a_file_of_corrections_counts_in_microseconds() {
     );
 }
 
+/// The first phase with these lines of shifts in the first bank and without a shift in the second.
+fn shifted(lines: &str) -> String {
+    let more = "Nickel in both\n!Nat Dis Ang Jbt Isy Str Furth        ATZ     Nvk More\n   \
+                1   0   0   0   0   0   0        0.0000   0   ";
+    let text = with(
+        BANKS,
+        &format!("{more}0\n"),
+        &format!("{more}1\n 0 0 0 1 0 0 0\n"),
+    );
+    let first = format!("{FIRST_ABSORPTION}{lines}");
+    let text = with(&text, FIRST_ABSORPTION, &first);
+    let second = "    0.06000  131.00  0.00000    0.00\nCubic";
+    let shift = " 0 0 0 0\n 0 0 0\nCubic";
+    with(&text, second, &second.replace("Cubic", shift))
+}
+
+#[test]
+fn a_shift_by_indices_is_a_share_of_the_time() {
+    let unit = 1.0_f64.to_degrees();
+    let p = project(&shifted(" 0 0 0 114\n 0 0 0\n 0\n 0\n 0.03 0.01\n 201 0\n"));
+    p.is("p1/Nickel_in_both/shift_400", 0.03 * unit);
+    assert!(p.is_free("p1/Nickel_in_both/shift_400"));
+    p.is("p2/Nickel_in_both/shift_400", 0.0);
+
+    let p = project(&shifted(
+        " 0 0 0 -2\n 0 0 0\n 1 1 1 2 1 0.3 201\n 0 0 0 1 0 0 0\n",
+    ));
+    p.is("p1/Nickel_in_both/shift_rule1", 0.3 * unit);
+}
+
 #[test]
 fn shifts_of_a_phase_as_a_whole_move_nothing_over_times() {
     let control = "   0   9   -1      0      0\n     0.000  0.000  1.000  1.000    0.000    \
@@ -936,4 +966,19 @@ fn shifts_of_a_phase_as_a_whole_move_nothing_over_times() {
     let notes = p.notes();
     assert!(notes.contains("they move no line over times"), "{notes}");
     assert_eq!(p.toml, project(BANKS).toml);
+}
+
+#[test]
+fn a_shift_by_an_angle_keeps_its_microseconds_and_the_pulse() {
+    // No direction of a cubic crystal is its own, so the space group is an orthorhombic one.
+    let text = shifted(" 2.5 0 0 1\n 201 0 0\n 0 0 1\n");
+    let p = project(&with(&text, "F m -3 m", "F m m m"));
+    p.is("p1/Nickel_in_both/shift_cos", 2.5);
+    assert!(p.is_free("p1/Nickel_in_both/shift_cos"));
+    assert!(
+        p.notes().contains("rise and fall of the pulse"),
+        "{}",
+        p.notes()
+    );
+    assert_eq!(p.entry("p1/alpha0"), project(BANKS).entry("p1/alpha0"));
 }
