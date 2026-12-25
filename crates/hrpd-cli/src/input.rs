@@ -241,6 +241,8 @@ struct RestraintEntry {
     angle: Option<[String; 3]>,
     /// The first distance less the second.
     difference: Option<[[String; 2]; 2]>,
+    /// Name of a magnetic atom.
+    moment: Option<String>,
     sum: Option<Vec<(f64, String)>>,
     target: f64,
     sigma: f64,
@@ -271,6 +273,7 @@ pub fn restraint(restraint: &Restraint) -> String {
             let pairs = pairs.map(|[from, to]| [from.to_string(), named(to)]);
             format!("phase = {phase:?}\ndifference = {pairs:?}")
         }
+        Quantity::Moment { phase, atom } => format!("phase = {phase:?}\nmoment = {atom:?}"),
         Quantity::Sum(terms) => {
             let terms = terms
                 .iter()
@@ -292,20 +295,27 @@ impl RestraintEntry {
             (None, []) => Err("a restraint needs a phase, and there is none"),
             _ => Err("a restraint needs the phase its atoms belong to"),
         };
-        let quantity = match (&self.distance, &self.angle, &self.difference, &self.sum) {
-            (Some([from, to]), None, None, None) => {
+        let given = (
+            &self.distance,
+            &self.angle,
+            &self.difference,
+            &self.moment,
+            &self.sum,
+        );
+        let quantity = match given {
+            (Some([from, to]), None, None, None, None) => {
                 let phase = phase()?;
                 let [to] = images(project, &phase, from, [to])?;
                 let atoms = [Image::parse(from)?, to];
                 Quantity::Distance { phase, atoms }
             }
-            (None, Some([a, centre, b]), None, None) => {
+            (None, Some([a, centre, b]), None, None, None) => {
                 let phase = phase()?;
                 let [a, b] = images(project, &phase, centre, [a, b])?;
                 let atoms = [a, Image::parse(centre)?, b];
                 Quantity::Angle { phase, atoms }
             }
-            (None, None, Some([[a, b], [c, d]]), None) => {
+            (None, None, Some([[a, b], [c, d]]), None, None) => {
                 let phase = phase()?;
                 // Two of a kind around one atom are two atoms.
                 let [to, other] = if a.trim() == c.trim() {
@@ -318,8 +328,16 @@ impl RestraintEntry {
                 let atoms = [[Image::parse(a)?, to], [Image::parse(c)?, other]];
                 Quantity::Difference { phase, atoms }
             }
-            (None, None, None, Some(terms)) => Quantity::Sum(terms.clone()),
-            _ => return Err("a restraint is of one of distance, angle, difference and sum".into()),
+            (None, None, None, Some(atom), None) => Quantity::Moment {
+                phase: phase()?,
+                atom: atom.clone(),
+            },
+            (None, None, None, None, Some(terms)) => Quantity::Sum(terms.clone()),
+            _ => {
+                return Err(
+                    "a restraint is of one of distance, angle, difference, moment and sum".into(),
+                );
+            }
         };
         Ok(Restraint {
             quantity,
@@ -2801,6 +2819,23 @@ mod tests {
             nearest.unwrap().value,
             lengths.fold(f64::INFINITY, f64::min)
         );
+
+        let held = Restraint {
+            quantity: Quantity::Moment {
+                phase: "g".into(),
+                atom: "Fe1".into(),
+            },
+            target: 4.0,
+            sigma: 0.1,
+        };
+        #[derive(Deserialize)]
+        struct Written {
+            restraint: Vec<RestraintEntry>,
+        }
+        let written: Written = toml::from_str(&restraint(&held)).unwrap();
+        assert_eq!(written.restraint[0].read(&[], &given).unwrap(), held);
+        let refused = project("moment = \"Fe1\"").err().unwrap().to_string();
+        assert!(refused.contains("no magnetic structure"), "{refused}");
 
         let angle = project(r#"angle = ["O1", "S1", "O1"]"#).unwrap();
         let Quantity::Angle {

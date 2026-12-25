@@ -6,9 +6,10 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Amount, BasisVector, Control, Experiment, FourierMoment, Line, Listed, Listing, Magnetic,
-    MagneticAtom, MagneticFormFactor, MagneticSite, Member, Moments, Params, Phase, RadialTerm,
-    Radiation, Sampling, Setup, Single, SmallestMagneticSpacing, SmallestSpacing, State, Status,
-    Weighting, calculate, initial_parameters, observed_intensities, rietveld,
+    MagneticAtom, MagneticFormFactor, MagneticSite, Member, Moments, Params, Phase, Quantity,
+    RadialTerm, Radiation, Restraint, Sampling, Setup, Single, SmallestMagneticSpacing,
+    SmallestSpacing, State, Status, Weighting, calculate, initial_parameters, observed_intensities,
+    rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -508,6 +509,117 @@ fn basis_vectors_give_the_same_pattern_as_the_moments_they_add_to() {
             &pattern(oblique(Some(atoms)), 1.0),
         );
     }
+}
+
+fn size_of(atom: &str) -> Quantity {
+    Quantity::Moment {
+        phase: "g".into(),
+        atom: atom.into(),
+    }
+}
+
+#[test]
+fn the_size_of_a_moment_and_its_slopes_are_those_of_its_vector() {
+    let (plain, _) = in_oblique([0.5, 0.0, 0.5], true, true);
+    let Moments::Atoms(own) = &plain.moments else {
+        unreachable!()
+    };
+    let mut turned = plain.clone();
+    if let Moments::Atoms(atoms) = &mut turned.moments {
+        atoms.iter_mut().for_each(|atom| atom.spherical = true);
+    }
+    // The first gives 0.75 m, along b and c by i·(−0.75 i).
+    let sites = own.iter().map(|atom| {
+        let m = atom.moments[0].real;
+        let vector = |amplitude: [[f64; 2]; 3], real, imaginary| BasisVector {
+            wave: 0,
+            amplitudes: vec![amplitude],
+            real,
+            imaginary,
+        };
+        MagneticSite {
+            name: atom.name.clone(),
+            site: atom.site.clone(),
+            images: vec!["x,y,z".into()],
+            form_factor: form_factor(),
+            multipoles: Vec::new(),
+            modes: vec![
+                vector([[m[0], 0.0], [0.0, m[1]], [0.0, m[2]]], 0.75, -0.75),
+                vector([[0.0, 0.0], [0.0, m[1]], [0.0, -m[2]]], 0.0, 0.0),
+            ],
+        }
+    });
+    let modes = Magnetic {
+        moments: Moments::Modes(sites.collect()),
+        ..plain.clone()
+    };
+    for (magnetic, share) in [(&plain, 1.0), (&turned, 1.0), (&modes, 0.75)] {
+        let phases = [oblique(Some(magnetic.clone()))];
+        let params = initial_parameters(&setup(phases[0].clone())).unwrap();
+        for atom in own {
+            let m = atom.moments[0].real;
+            let length = |v: &[f64; 3]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+            let axes = vectors(OBLIQUE);
+            let along: [f64; 3] =
+                std::array::from_fn(|i| (0..3).map(|j| axes[i][j] * m[j] / OBLIQUE[j]).sum());
+            let found = size_of(&atom.name).measure(&phases, &params).unwrap();
+            assert!((found.value - share * length(&along)).abs() < 1e-9);
+            assert!(!found.by.is_empty());
+            for (name, param) in &params {
+                let at = |step: f64| {
+                    let mut moved = params.clone();
+                    moved.get_mut(name).unwrap().value += step;
+                    size_of(&atom.name).measure(&phases, &moved).unwrap().value
+                };
+                let step = 1e-5 * param.value.abs().max(1.0);
+                let slope = (at(step) - at(-step)) / (2.0 * step);
+                let own = found.by.get(name).copied().unwrap_or(0.0);
+                assert!((own - slope).abs() < 1e-7, "{name}: {own} for {slope}");
+            }
+        }
+    }
+    let refused = |magnetic: Option<Magnetic>, atom: &str, why: &str| {
+        let phases = [oblique(magnetic)];
+        let params = initial_parameters(&setup(phases[0].clone())).unwrap();
+        let error = size_of(atom).measure(&phases, &params).unwrap_err();
+        assert!(error.to_string().contains(why), "{error}");
+    };
+    refused(None, "one", "no magnetic structure");
+    refused(Some(plain), "three", "no magnetic atom three");
+    let (third, _) = in_oblique([1.0 / 3.0, 0.0, 0.0], false, true);
+    refused(Some(third), "one", "one propagation vector");
+}
+
+#[test]
+fn a_moment_is_held_at_the_size_of_its_restraint() {
+    let (magnetic, _) = in_oblique([0.0; 3], true, true);
+    let mut setup = setup(oblique(Some(magnetic)));
+    let mut params = initial_parameters(&setup).unwrap();
+    params.get_mut("pattern/W").unwrap().value = 0.02;
+    let mut data = (*setup.data).clone();
+    data.intensity = calculate(&setup, &params).unwrap().calculated;
+    setup.data = Arc::new(data);
+    setup.max_iterations = 40;
+    for (name, param) in &mut params {
+        param.state = match name.starts_with("g/one/m") {
+            true => State::Free {
+                min: None,
+                max: None,
+            },
+            false => State::Fixed,
+        };
+    }
+    let mut experiment = Experiment::from(setup);
+    let phases = experiment.patterns[0].setup.phases.clone();
+    let before = size_of("one").measure(&phases, &params).unwrap().value;
+    let target = 1.02 * before;
+    experiment.restraints = vec![Restraint {
+        quantity: size_of("one"),
+        target,
+        sigma: 1e-6,
+    }];
+    let refined = rietveld(&experiment, &params, &Control::default()).unwrap();
+    assert!((refined.restraints[0].value - target).abs() < 1e-5);
 }
 
 #[test]

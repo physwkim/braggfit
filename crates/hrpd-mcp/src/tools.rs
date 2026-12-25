@@ -679,6 +679,7 @@ struct SetModel {
     /// Replaces all restraints of the project, one text each: "A: Si - O = 1.61 ± 0.01" for a
     /// distance in phase A, "A: O - Si - O x,-y,z = 109.5 ± 1" for the angle at the second atom,
     /// "A: Si - O minus Al - O = 0 ± 0.02" for the difference of two distances,
+    /// "A: moment Fe1 = 4 ± 0.1" for the size of a magnetic moment (μ_B),
     /// "sum: 1 A/Si/occ + 1 A/Al/occ = 1 ± 0.01" for parameters. An atom takes a symmetry
     /// operation, as the tool geometry writes them.
     restraints: Option<Vec<String>>,

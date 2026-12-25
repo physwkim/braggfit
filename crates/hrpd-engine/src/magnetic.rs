@@ -1898,6 +1898,78 @@ impl MagneticModel {
         Ok(spec)
     }
 
+    /// Size of the moment of an atom in μ_B, with its slopes by the parameters and by the cell.
+    pub(crate) fn size(
+        &self,
+        spec: &Magnetic,
+        atom: &str,
+        cell: [f64; 6],
+        own: &[f64],
+    ) -> Result<(f64, Vec<f64>, [f64; 6]), EngineError> {
+        let missing = || unsupported(format!("no magnetic atom {atom}"));
+        let alike = matches!(spec.waves[..], [_]) && self_opposite(self.wave(0, own));
+        if !alike {
+            return Err(unsupported(format!(
+                "the moment of {atom} has a size of its own in every cell: only one propagation \
+                 vector of zeros and halves keeps it"
+            )));
+        }
+        // The components as sums of `raw`.
+        let weights: Vec<(usize, [f64; 3])> = match &spec.moments {
+            Moments::Atoms(atoms) => {
+                let at = atoms.iter().position(|one| one.name == atom);
+                let first = 6 * at.ok_or_else(missing)?;
+                (0..3).map(|c| (first + c, one(c).map(|v| v.re))).collect()
+            }
+            Moments::Modes(sites) => {
+                let at = sites.iter().position(|one| one.name == atom);
+                let at = at.ok_or_else(missing)?;
+                let first = 2 * sites[..at].iter().map(|own| own.modes.len()).sum::<usize>();
+                (sites[at].modes.iter().enumerate())
+                    .flat_map(|(m, mode)| {
+                        let parts = [0, 1].map(|c| mode.amplitudes[0].map(|v| v[c]));
+                        let raw = first + 2 * m;
+                        [(raw, parts[0]), (raw + 1, parts[1].map(|v| -v))]
+                    })
+                    .collect()
+            }
+        };
+        let vectors = self.vectors(cell, own)?;
+        let raw = self.raw_at(&vectors, own);
+        let moment = [0, 1, 2].map(|i| weights.iter().map(|(n, by)| raw[*n] * by[i]).sum::<f64>());
+        let size = length(cell, moment);
+        let (mut by_own, mut by_cell) = (vec![0.0; own.len()], [0.0; 6]);
+        if size == 0.0 {
+            return Ok((size, by_own, by_cell));
+        }
+        let cosines = [3, 4, 5].map(|i| cell[i].to_radians().cos());
+        let along = [0, 1, 2].map(|i| {
+            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+            (moment[i] + moment[j] * cosines[k] + moment[k] * cosines[j]) / size
+        });
+        for (k, slope) in by_cell[3..].iter_mut().enumerate() {
+            let sine = cell[3 + k].to_radians().sin().to_radians();
+            *slope = -moment[(k + 1) % 3] * moment[(k + 2) % 3] * sine / size;
+        }
+        let mut add = |by: By, slope: f64| match by {
+            By::Own(i) => by_own[i] += slope,
+            By::Cell(i) => by_cell[i] += slope,
+            _ => {}
+        };
+        for (n, by) in weights {
+            let by = dot(along, by);
+            match &self.raw[n] {
+                Raw::Tied(tied) => (tied.by.iter()).for_each(|(i, w)| add(By::Own(*i), by * w)),
+                Raw::Turned { vector, axis, .. } => {
+                    for (own, slope) in &vectors[*vector].by {
+                        add(*own, by * slope[*axis]);
+                    }
+                }
+            }
+        }
+        Ok((size, by_own, by_cell))
+    }
+
     /// Value and sources of a quantity that is not a parameter.
     pub(crate) fn absent(&self, name: &str) -> Option<(f64, Vec<&str>)> {
         if let Some((_, value)) = self.set.iter().find(|(set, _)| set == name) {

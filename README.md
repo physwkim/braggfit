@@ -772,8 +772,11 @@ target = 1.0
 sigma = 0.001
 ```
 
-With more than one phase, `phase = "A"` says whose atoms they are. The R factors leave restraints out; the report prints
-each with its own χ². They need weights with a scale, so not `weighting = "unit"`, and a Le Bail fit ignores them.
+With more than one phase, `phase = "A"` says whose atoms they are. `moment = "Fe1"`, the name of a magnetic
+atom, in place of a distance holds the size of its moment (μ_B). It needs a structure with one propagation
+vector of zeros and halves, as with others the size changes from cell to cell; with basis vectors it is that of the first image. The R
+factors leave restraints out; the report prints each with its own χ². They need weights with a scale, so not
+`weighting = "unit"`, and a Le Bail fit ignores them.
 `hrpd cif lab6.h5 --out lab6.cif` writes the structure of a phase as CIF, with esds after a fit; over MCP it is `export` of `cif`, in
 the window Export. A phase that differs between the patterns needs `--pattern`. The file has the number of the space group, the volume
 of the cell, the radiation, the wavelength and the R factors, with a block of its own for each of several patterns; Z and

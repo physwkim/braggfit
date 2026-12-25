@@ -512,6 +512,7 @@ pub fn measured(found: &Found) -> String {
     let unit = match found.quantity {
         Quantity::Distance { .. } | Quantity::Difference { .. } => " Å",
         Quantity::Angle { .. } => " degrees",
+        Quantity::Moment { .. } => " μ_B",
         Quantity::Sum(_) => "",
     };
     let value = crate::cells::value(found.value, found.esd);

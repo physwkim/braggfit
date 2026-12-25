@@ -448,6 +448,7 @@ pub fn example_restraints() -> Vec<&'static str> {
     vec![
         "A: Si - O 1-x,y,z = 1.61 ± 0.01",
         "A: O - Si - O x,-y,z = 109.5 ± 1",
+        "A: moment Fe1 = 4 ± 0.1",
         "sum: 1 A/Si/occ + 1 A/Al/occ = 1 ± 0.01",
     ]
 }

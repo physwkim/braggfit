@@ -7,7 +7,8 @@ use crate::result::parse_value;
 
 pub const EXAMPLE: &str = "A: Si - O 1-x,y,z = 1.61 ± 0.01 is a distance in phase A, three atoms \
                            make an angle at the second; A: Si - O minus Al - O = 0 ± 0.02 is a \
-                           difference of two distances; sum: 1 A/x + 2 A/y = 1 ± 0.01";
+                           difference of two distances; A: moment Fe1 = 4 ± 0.1 is the size \
+                           of a magnetic moment in μ_B; sum: 1 A/x + 2 A/y = 1 ± 0.01";
 
 pub fn text(restraint: &Restraint) -> String {
     let sum = match restraint.quantity {
@@ -46,7 +47,10 @@ pub fn parse(text: &str) -> Result<Restraint, String> {
             atoms.map_err(|error| error.to_string())
         };
         let phase = kind.to_owned();
-        if let Some((one, other)) = rest.split_once(" minus ") {
+        if let Some(atom) = rest.trim().strip_prefix("moment ") {
+            let atom = atom.trim().to_owned();
+            Quantity::Moment { phase, atom }
+        } else if let Some((one, other)) = rest.split_once(" minus ") {
             let pair = |text| atoms(text)?.try_into().map_err(|_| form());
             let atoms = [pair(one)?, pair(other)?];
             Quantity::Difference { phase, atoms }
@@ -106,6 +110,7 @@ mod tests {
             "A: Si – O 1-x,y,z = 1.61 ± 0.01",
             "A: O – Si – O x,-y,z+1/2 = 109.5 ± 1",
             "A: Si – O 1-x,y,z minus Al – O x,y,z+1 = 0 ± 0.02",
+            "A: moment Fe-1 = 4 ± 0.1",
             "sum: 1 A/x + -2 A/y = 1 ± 0.01",
         ] {
             let read = parse(line).unwrap();

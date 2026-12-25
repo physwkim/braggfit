@@ -631,6 +631,11 @@ const PIECES: &[Entry] = &[
     ),
     ("particle_um = 28.0", &[], PHASE),
     (
+        "moment = \"Fe1\"",
+        &[("Fe1", "Mn")],
+        "FACTOR\n[[restraint]]\n@\ntarget = 3.0\nsigma = 0.1",
+    ),
+    (
         "{ tie = \"0.999 * {PbSO4/a}\" }",
         &[],
         "[[phase]]\nname = \"PbSO4\"\ncif = \"PbSO4.cif\"\n[[pattern]]\nname = \"n\"\n[pattern.data]\nfile = \"neutrons.xye\"\nsampling = \"point\"\n[pattern.instrument]\nwavelength = 1.9\nradiation = \"neutron\"\n[[pattern]]\nname = \"x\"\n[pattern.data]\nfile = \"data.xye\"\n\

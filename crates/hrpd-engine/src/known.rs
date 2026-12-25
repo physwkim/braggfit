@@ -190,9 +190,10 @@ impl<'a> Known<'a> {
         // A sum names its parameters as they are.
         let params = match quantity {
             Quantity::Sum(_) => &now.params,
-            Quantity::Distance { .. } | Quantity::Angle { .. } | Quantity::Difference { .. } => {
-                &*shared.params
-            }
+            Quantity::Distance { .. }
+            | Quantity::Angle { .. }
+            | Quantity::Difference { .. }
+            | Quantity::Moment { .. } => &*shared.params,
         };
         let estimate = quantity.at(&self.phases, params)?;
         let slopes = now.gradient(&shared.original(estimate.by))?;
