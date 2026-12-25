@@ -14,7 +14,7 @@ mod target;
 pub use anneal::{Options, Report, Run, Solution, search};
 pub use contacts::{Contact, Weights};
 pub use data::{Observed, Overlap, Reflection, Sum, group, read_intensities, read_points};
-pub use problem::{Problem, positions};
+pub use problem::{Around, Problem, positions};
 pub use random::Random;
 
 #[derive(Debug, thiserror::Error)]

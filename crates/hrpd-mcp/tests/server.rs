@@ -4546,6 +4546,7 @@ fn the_search_of_an_input_is_given_to_the_tool() {
     let text = std::fs::read_to_string(&input).unwrap();
     let asked = "intensities = \"few.int\"\nfixed = [\"sulfate/Pb/x\"]\n\
                  limits = { \"sulfate/Pb/z\" = [0.1, 0.6] }\nperiodic = [\"sulfate/Pb/z\"]\n\
+                 around = { distance = 0.5 }\n\
                  overlap = { error = 0.05 }\n\
                  options = { runs = 1, cycles = 1, temperatures = 2, seed = 4 }\n\
                  [[search.bodies]]\nname = \"own\"\nphase = \"sulfate\"\natoms = [\"S\", \"O1\"]\n\
@@ -4560,6 +4561,7 @@ fn the_search_of_an_input_is_given_to_the_tool() {
         ("fixed", json!(["sulfate/Pb/x"])),
         ("limits", json!({ "sulfate/Pb/z": [0.1, 0.6] })),
         ("periodic", json!(["sulfate/Pb/z"])),
+        ("around", json!({ "distance": 0.5, "angle": 30.0 })),
         ("overlap_error", json!(0.05)),
         ("seed", json!(4)),
     ] {
