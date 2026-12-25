@@ -653,7 +653,7 @@ fn files(
     let has_sample_widths = members.any(|member| member.sample_widths.is_some());
 
     let mut links = Links::new(pcr.control.item.aut != 0, pcr.refined.item)
-        .with_amplitudes(amplitudes.unwrap_or_default())
+        .with_amplitudes(amplitudes.unwrap_or_default(), &names, log)
         .with_numbered(pcr.numbered.clone())
         .with_constraints(pcr.constraints.clone());
     if !links.is_active() {
@@ -2634,6 +2634,10 @@ fn structure(
     }
 
     toml.push_str(own_shifts(setting, contribution, name, links, log));
+    let amplitudes = links.amplitudes(name);
+    if !amplitudes.is_empty() {
+        writeln!(toml, "amplitudes = {amplitudes:?}").ok()?;
+    }
 
     if let Some(own) = &own {
         writeln!(toml, "symmetry = {:?}", own.entries).ok()?;

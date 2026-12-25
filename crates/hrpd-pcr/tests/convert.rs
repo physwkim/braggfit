@@ -595,22 +595,37 @@ fn positions_by_amplitudes_of_modes() {
 }
 
 #[test]
-fn refined_amplitudes_become_coordinates() {
-    let zinc = " 1 Zn G1 0.0 0.0 0.1 1.0\n";
-    let modes = of_modes("A1 0.6 131.0\nA2 -0.2 191.0\n");
-    let p = project(&with(&modes, zinc, &zinc.replace("0.1", "0.0")));
-    // The third coordinate moves with both amplitudes and is the only one with the first.
-    assert!(p.is_free("Hexagonal/O/y") && p.is_free("Hexagonal/O/z"));
-    let (master, factor) = p.tie("Hexagonal/O/x");
-    assert_eq!(master, "Hexagonal/O/y");
-    assert!((factor - 1.0 / 3.0).abs() < 1.0e-5, "{factor}");
-    assert!(p.entry("Hexagonal/O/z").get("max").is_none());
+fn refined_amplitudes_move_the_coordinates() {
+    let p = project(&of_modes("A1 0.6 131.0\nA2 -0.2 190.5\n"));
+    let phase = &p.toml["phase"].as_array().unwrap()[1];
+    let names = phase["amplitudes"].as_array().unwrap().iter();
+    let names: Vec<&str> = names.map(|name| name.as_str().unwrap()).collect();
+    assert_eq!(names, ["A1", "A2"]);
+    let [first, second] = ["A1", "A2"].map(|a| format!("Hexagonal/amplitude_{a}"));
+    for (name, value) in [(&first, 0.6), (&second, -0.2)] {
+        assert!(p.is_free(name));
+        near(p.value(name), value);
+    }
+    // A sum of both, and one coordinate for each.
+    let z = |a1: f64, a2: f64| tied(&p, "Hexagonal/O/z", &[(&first, a1), (&second, a2)]);
+    near(z(0.6, -0.2), 0.382 + 0.03 - 0.04);
+    near(z(1.0, 0.5), 0.382 + 0.05 + 0.1);
+    for (name, master) in [("Hexagonal/Zn/z", &first), ("Hexagonal/O/x", &second)] {
+        let at = |value: f64| tied(&p, name, &[(master, value)]);
+        assert!((at(1.0) - at(0.0) - 0.1).abs() < 1.0e-6);
+        near(at(p.value(master)), p.value(name));
+    }
+}
 
-    // With the zinc it is a sum of two others.
-    let reason = refusal(&modes);
-    assert!(reason.contains("add in a value"), "{reason}");
-    let p = dropping(&modes);
-    assert!(p.is_free("Hexagonal/Zn/z") && !p.has("Hexagonal/O/z"));
+#[test]
+fn an_amplitude_that_moves_nothing_stays_fixed() {
+    let zinc = " 1 Zn G1 0.0 0.0 0.1 1.0\n";
+    let oxygen = " 1 O  G1 0.0 0.0 0.1 0.5\n";
+    let modes = of_modes("A1 0.6 131.0\nA2 -0.2 191.0\n");
+    let still = with(&modes, zinc, &zinc.replace("0.1", "0.0"));
+    let p = project(&with(&still, oxygen, &oxygen.replace("0.1", "0.0")));
+    assert!(!p.has("Hexagonal/amplitude_A1") && p.is_free("Hexagonal/amplitude_A2"));
+    assert!(p.notes().contains("A1 is refined, but moves no atom"));
 }
 
 #[test]
@@ -630,7 +645,7 @@ fn multipliers_beside_modes_name_no_parameter_without_aut() {
     assert!(p.notes().contains("A2 has a multiplier but no parameter"));
     assert!(!p.notes().contains("refined itself and by modes"));
     assert_eq!(p.toml, project(&modes).toml);
-    assert!(p.is_free("Hexagonal/O/z"));
+    assert!(p.is_free("Hexagonal/amplitude_A1") && !p.has("Hexagonal/amplitude_A2"));
 }
 
 /// The value of a tie at these values of others, the rest as in the project.
@@ -655,13 +670,9 @@ fn tied(p: &Project, name: &str, at: &[(&str, f64)]) -> f64 {
 #[test]
 fn a_value_with_the_codeword_of_an_amplitude_moves_with_it() {
     let p = project(&of_modes("A1 0.6 41.0\nA2 -0.2 0.0\n"));
-    let z = "Hexagonal/Zn/z";
-    assert!(p.is_free(z) && !p.is_free("Cubic/Zr/uiso"));
-    near(tied(&p, "Cubic/Zr/uiso", &[]), p.value("Cubic/Zr/uiso"));
-    // The coordinate moves by 0.1 with an amplitude of 1.
-    let moved = tied(&p, "Cubic/Zr/uiso", &[(z, p.value(z) + 0.1)]);
-    let biso = 8.0 * std::f64::consts::PI.powi(2);
-    assert!((moved - p.value("Cubic/Zr/uiso") - 1.0 / biso).abs() < 1.0e-6);
+    let (master, factor) = p.tie("Cubic/Zr/uiso");
+    assert_eq!(master, "Hexagonal/amplitude_A1");
+    near(factor, 1.0 / (8.0 * std::f64::consts::PI.powi(2)));
 }
 
 #[test]

@@ -1751,13 +1751,14 @@ fn a_reference_cell_sets_the_length_of_magnetic_modes() {
 fn a_refined_magnetic_amplitude_moves_the_components_together() {
     let project = project(&of_modes(" A1 3.0 91.0\n A2 -0.4 0.0\n", ""));
     let is_free = |name: &str| project.entry(name).get("refine").is_some();
-    assert!(is_free("Nuclei/Fe/c1") && !is_free("Nuclei/Fe/c2"));
-    let (master, factor, offset) = project.tie("Nuclei/Fe/c3");
-    assert_eq!(master, "{Nuclei/Fe/c1}");
-    let ratio = 0.1 * 6.1 / (0.2 * 5.2);
-    assert!((factor - ratio).abs() < 1.0e-5, "{factor}");
-    let [first, _, third] = moments(&project);
-    assert!((ratio * first + offset - third).abs() < 1.0e-5, "{offset}");
+    assert!(is_free("Nuclei/amplitude_A1") && !is_free("Nuclei/Fe/c2"));
+    for (name, by) in [("Nuclei/Fe/c1", 0.2 * 5.2), ("Nuclei/Fe/c3", 0.1 * 6.1)] {
+        let (master, factor, _) = project.tie(name);
+        assert_eq!(master, "{Nuclei/amplitude_A1}");
+        assert!((factor - 0.5 * by).abs() < 1.0e-5, "{factor}");
+    }
+    let expected = [0.3 + 1.5 * 0.2 * 5.2, -0.08 * 7.4, 0.15 * 6.1];
+    close(moments(&project), expected);
 }
 
 /// Without propagation vector and with `restraints` of moments.
