@@ -460,11 +460,15 @@ fn white_read(setting: &Setting, member: &Member, text: &str, log: &mut Log) -> 
     let domains = 1 + all().map(|own| own.domain).max().unwrap_or(0);
     let has_absorption = |own: &Indexed| own.beam.is_some_and(|beam| beam.absorption.is_some());
     let absorbed = all().filter(|own| has_absorption(own)).count();
-    if absorbed != 0 && absorbed != all().count() {
-        let reason = "an absorption for some of the reflections only";
-        log.fatal(control.line, "data", reason);
-        return None;
-    }
+    let without = all().count() - absorbed;
+    let text = if absorbed != 0 && without != 0 {
+        let reason =
+            format!("{without} without an absorption above zero, which the program leaves out");
+        log.note(control.line, "data", reason);
+        with_transmissions(&text)?
+    } else {
+        text
+    };
     let transmission = if absorbed > 0 {
         "transmission = true\n"
     } else {
@@ -615,8 +619,28 @@ fn with_uncertainties(text: &str, places: Places) -> Option<(String, usize)> {
     Some((lines.join("\n") + "\n", count))
 }
 
-/// Where the value and its σ stand.
-fn reals(format: &str) -> Option<[(usize, usize); 2]> {
+/// A white list with 1 for each absorption that is not above zero.
+fn with_transmissions(text: &str) -> Option<String> {
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let [format, start] = white_places(&lines)?;
+    let [value, .., (from, width)] = reals::<5>(lines.get(format)?)?;
+    let body = start + vectors(lines.get(start)?)?;
+    for line in lines.get_mut(body..)? {
+        let read = |(from, width): (usize, usize)| {
+            let part = line.get(from..(from + width).min(line.len()))?.trim();
+            part.replace(['d', 'D'], "e").parse::<f64>().ok()
+        };
+        if read(value).is_some() && read((from, width)).is_none_or(|v| v <= 0.0) {
+            let end = (from + width).min(line.len());
+            let start = from.min(end);
+            line.replace_range(start..end, &format!("{:>1$}", "1.0", from + width - start));
+        }
+    }
+    Some(lines.join("\n") + "\n")
+}
+
+/// Where the first real numbers stand: the value, its σ, and what follows them.
+fn reals<const N: usize>(format: &str) -> Option<[(usize, usize); N]> {
     let inner = format.trim_start().strip_prefix('(')?;
     let mut from = 0;
     let mut found = Vec::new();
@@ -636,8 +660,8 @@ fn reals(format: &str) -> Option<[(usize, usize); 2]> {
             if item[letter..].starts_with(['f', 'e', 'g']) {
                 found.push((from, width));
             }
-            if let [value, sigma] = found[..] {
-                return Some([value, sigma]);
+            if let Ok(found) = <[_; N]>::try_from(&found[..]) {
+                return Some(found);
             }
             from += width;
         }

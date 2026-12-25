@@ -516,7 +516,12 @@ fn a_crystal_in_a_white_beam_has_a_wavelength_for_each_reflection() {
     assert_eq!(read.observations[1].sigma, 2.0);
 
     let bare = WHITE.replace("0.9000  0.1", "0.0000  0.1");
-    assert!(refusal(&text, &bare).contains("some of the reflections only"));
+    let conversion = convert(&text, Some(&bare), false).unwrap();
+    let lists = conversion.files.iter().skip(1);
+    let mut lists = lists.filter_map(|f| Intensities::parse(&f.1, IntensityFormat::White).ok());
+    let read = lists.next().unwrap();
+    let absorption = |n: usize| read.observations[n].reflections[0].beam.unwrap().absorption;
+    assert_eq!([absorption(0), absorption(1)], [Some(1.0), Some(0.8)]);
     let bare = bare.replace("0.8000  0.1", "0.0000  0.1");
     let p = project(&text, &bare);
     assert!(p["data"]["intensities"].get("transmission").is_none());
