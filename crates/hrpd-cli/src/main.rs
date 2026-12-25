@@ -293,6 +293,9 @@ enum Action {
         /// Longest distance to a corner (Å), up to 5
         #[arg(long, default_value_t = REACH)]
         reach: f64,
+        /// Count the distances of each pair of elements in intervals of this many Å
+        #[arg(long)]
+        step: Option<f64>,
     },
     /// List bond valence sums, with esds when a saved project ends in a fit.
     Valences {
@@ -1582,6 +1585,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             centre,
             corners,
             reach,
+            step,
         } => {
             let asked = Coordination {
                 centre: centre.clone(),
@@ -1591,7 +1595,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             let project = open(input)?.1;
             print!(
                 "{}",
-                polyhedra::polyhedra(&project, None, phase.as_deref(), asked)?.text()
+                polyhedra::polyhedra(&project, None, phase.as_deref(), asked, *step)?.text()
             );
         }
         Action::Valences {

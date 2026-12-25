@@ -2721,14 +2721,14 @@ fn polyhedra_have_the_distances_of_the_geometry_at_every_snapshot() {
     let shared = project(500, 20);
     let place = Place::new("polyhedra", Some(shared.clone()));
     let client = place.client();
-    let asked = json!({ "centre": "Pb", "corners": ["O"], "reach": 4.5 });
+    let asked = json!({ "centre": "Pb", "corners": ["O"], "reach": 4.5, "step": 0.5 });
     let told = client.call("polyhedra", asked).unwrap();
     let wanted = hrpd_engine::Coordination {
         centre: Some("Pb".into()),
         corners: vec!["O".into()],
         reach: 4.5,
     };
-    let same = hrpd_mcp::polyhedra::polyhedra(&shared, None, Some("g"), wanted).unwrap();
+    let same = hrpd_mcp::polyhedra::polyhedra(&shared, None, Some("g"), wanted, Some(0.5)).unwrap();
     assert_eq!(told, same.shown());
     let found = client.call("geometry", json!({ "reach": 4.5 })).unwrap();
     let listed: Vec<f64> = (found["found"].as_array().unwrap().iter())
@@ -2744,6 +2744,9 @@ fn polyhedra_have_the_distances_of_the_geometry_at_every_snapshot() {
         .collect();
     assert!(!own.is_empty());
     assert_eq!(own, listed);
+    let spread = told["contacts"][0]["distribution"].as_array().unwrap();
+    let counted: u64 = spread.iter().map(|one| one[1].as_u64().unwrap()).sum();
+    assert_eq!(Some(counted), told["contacts"][0]["count"].as_u64());
     let refused = client.call("polyhedra", json!({ "centre": "Xe" }));
     assert!(refused.unwrap_err().contains("no atom Xe"));
 }

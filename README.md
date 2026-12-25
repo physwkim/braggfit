@@ -928,8 +928,8 @@ from elsewhere in their place. Over MCP `geometry` gives them with `sigma_distan
 to the present values" adds them to the model.
 `hrpd polyhedra pbso4.h5 --centre S --corners O --reach 2.2` gives the coordination polyhedron of each such atom: the volume of the
 convex hull and the mean distance with their esds, the distortion ⟨((d − d̄)/d̄)²⟩, how far the atom is from the middle of its corners, and for
-tetrahedra and octahedra the quadratic elongation and the variance of the angles; then the spread of the distances of each pair of
-elements. Over MCP it is `polyhedra`, in the window below the distances.
+tetrahedra and octahedra the quadratic elongation and the variance of the angles; then the shortest, mean and longest distance of each pair of
+elements, and with `--step 0.05` how many distances of the cell lie in each interval of that many Å. Over MCP it is `polyhedra`, in the window below the distances.
 `hrpd valences pbso4.h5 --charges Pb=2,S=6,O=-2 --table bvparm.cif` gives the bond valence sum of every atom, s = exp((r0 − d)/b) over
 the bonds to `--reach` (4.5 Å), with the esd of the distances, and the global instability index in four forms: the root mean square of
 sum − charge over the atoms of the cell (the usual one) and over those of the list, and the mean of |sum − charge| and of its share of the charge. `--charges` is for atoms

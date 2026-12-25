@@ -307,6 +307,10 @@ const OPTIONS: &[(&str, &str)] = &[
     ),
     ("--smooth fourier:6", "hrpd peaks data.toml @"),
     ("--smooth polynomial:7", "hrpd peaks data.toml @"),
+    (
+        "--step 0.05",
+        "hrpd polyhedra pbso4.h5 --centre S --corners O --reach 2.2 @",
+    ),
     ("--start initial", "hrpd sequence lab6.h5 run/*.xye @"),
     (
         "--subgroup 3",

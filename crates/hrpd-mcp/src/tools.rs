@@ -1111,6 +1111,9 @@ struct AskedPolyhedra {
     corners: Vec<String>,
     /// The longest distance to a corner in Å, at most 5; 2.5 if left out.
     reach: Option<f64>,
+    /// Gives with each pair of elements how its distances are spread, in intervals of this many Å:
+    /// where each begins and how many of the cell are in it.
+    step: Option<f64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -3756,7 +3759,9 @@ impl Server {
                 reach: asked.reach.unwrap_or(REACH),
             };
             let (project, phase) = (server.project()?, asked.phase.as_deref());
-            answer(&polyhedra::polyhedra(&project, asked.revision, phase, wanted)?.shown())
+            answer(
+                &polyhedra::polyhedra(&project, asked.revision, phase, wanted, asked.step)?.shown(),
+            )
         })
         .await
     }

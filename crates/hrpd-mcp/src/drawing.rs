@@ -817,7 +817,7 @@ pub fn drawing(
         if kind == Kind::Struplo && !polyhedral {
             return Err("STRUPLO draws polyhedra and no bonds: name their centre".into());
         }
-        let made = polyhedra::polyhedra(project, revision, Some(&phase.name), asked.clone())?;
+        let made = polyhedra::polyhedra(project, revision, Some(&phase.name), asked.clone(), None)?;
         scene.bonds = (made.found.contacts.iter())
             .map(|own| Bond {
                 from: element(&own.from),

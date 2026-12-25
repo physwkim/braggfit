@@ -30,6 +30,8 @@ pub struct Atoms {
     sigmas: [String; 2],
     centre: String,
     corners: String,
+    /// Of the distribution of the distances (Å).
+    step: String,
     drawn_map: String,
     /// Bond valence parameters.
     pub table: Option<PathBuf>,
@@ -50,6 +52,7 @@ impl Default for Atoms {
             sigmas: [restraints::DISTANCES, restraints::ANGLES].map(cells::number),
             centre: String::new(),
             corners: String::new(),
+            step: String::new(),
             drawn_map: String::new(),
             table: None,
             phase: String::new(),
@@ -183,6 +186,7 @@ impl Atoms {
             ("phase", "the only one", &mut self.phase),
             ("centre", "every atom", &mut self.centre),
             ("corners", "every neighbour", &mut self.corners),
+            ("step (Å)", "no distribution", &mut self.step),
         ] {
             ui.horizontal(|ui| {
                 caption(ui, desk.colors, label);
@@ -191,7 +195,8 @@ impl Atoms {
                 name(ui.ctx(), response.id, &format!("{label} of the polyhedra"));
             });
         }
-        let words = "atoms by label or element, up to the distance above";
+        let words = "atoms by label or element, up to the distance above; with a step the distances \
+                     of each pair of elements are counted in intervals of it";
         ui.label(colored(words, desk.colors.muted));
         let coordination = |own: &Self| {
             cells::parse_value(&own.reach).map(|reach| Coordination {
@@ -211,10 +216,11 @@ impl Atoms {
         });
         ui.horizontal(|ui| {
             if ui.button("Calculate polyhedra").clicked() {
-                match coordination(self) {
-                    Ok(asked) => {
+                let step = filled(&self.step).map(|text| cells::parse_value(&text));
+                match coordination(self).and_then(|asked| Ok((asked, step.transpose()?))) {
+                    Ok((asked, step)) => {
                         let phase = filled(&self.phase);
-                        let action = Action::Polyhedra { phase, asked };
+                        let action = Action::Polyhedra { phase, asked, step };
                         let now = desk.view.snapshot.revision;
                         desk.session.send(action, now, Subject::Window);
                     }
@@ -409,8 +415,12 @@ fn solids(ui: &mut Ui, desk: &Desk<'_>, shown: &polyhedra::Shown) {
                 }
             });
     }
-    for own in &shown.found.contacts {
+    for (own, spread) in shown.contacts() {
         ui.label(polyhedra::contact(own));
+        for one in spread {
+            let words = format!("   {}", polyhedra::interval(*one));
+            ui.label(colored(words, desk.colors.muted));
+        }
     }
 }
 

@@ -112,6 +112,8 @@ pub enum Action {
     Polyhedra {
         phase: Option<String>,
         asked: Coordination,
+        /// Of the distribution of the distances (Å).
+        step: Option<f64>,
     },
     /// Of a phase, the charges and the pairs as [`hrpd_mcp::valence`] reads them.
     Valences {
@@ -1283,8 +1285,9 @@ impl Worker {
                 let commands = vec![Command::SetRestraints(all)];
                 self.change(commands, self.caller_until(base, snapshot.revision))?;
             }
-            Action::Polyhedra { phase, asked } => {
-                let found = polyhedra::polyhedra(&self.project, None, phase.as_deref(), asked)?;
+            Action::Polyhedra { phase, asked, step } => {
+                let found =
+                    polyhedra::polyhedra(&self.project, None, phase.as_deref(), asked, step)?;
                 self.place(|place| place.polyhedra = Some(Arc::new(found)));
             }
             Action::Valences {

@@ -573,11 +573,14 @@ fn every_command_has_a_widget() {
     });
     screen.reach("centre of the polyhedra");
     screen.typed("centre of the polyhedra", "Pb");
+    screen.typed("step (Å) of the polyhedra", "0.1");
     screen.reach("Calculate polyhedra");
     screen.click("Calculate polyhedra");
     screen.until("polyhedra", |s| s.session().place().polyhedra.is_some());
     reached.insert("polyhedra".into());
     screen.settle();
+    let shown = screen.session().place().polyhedra.clone().unwrap();
+    assert!(!shown.spread.is_empty());
     screen.picture("polyhedra");
     let drawn = folder.join("drawn.vesta");
     screen.pick(&drawn);
