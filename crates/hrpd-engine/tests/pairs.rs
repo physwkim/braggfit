@@ -1030,6 +1030,15 @@ fn listed_pairs_add_to_the_curve() {
 }
 
 #[test]
+fn pairs_of_no_mean_scattering_length_are_refused() {
+    let mut own = nickel(0.002);
+    own.atoms[..2].iter_mut().for_each(|a| a.weight = -10.3);
+    let found = pairs::list(&own, &Terms::default(), &[0, 1, 2, 3], 5.0);
+    let error = found.map(|list| list.len()).unwrap_err();
+    assert!(error.contains("mean scattering length"), "{error}");
+}
+
+#[test]
 fn pairs_alike_by_symmetry_are_listed_once() {
     let mut own = nickel(0.002);
     let list = |crystal: &Crystal, sites: &[usize]| {

@@ -76,7 +76,7 @@ impl Given {
             Ok(Amplitude {
                 hkl: own.hkl,
                 factor: factor(&own, wanted)?.map(|part| part * self.scale),
-                esd: own.sigma.map(|esd| (esd * self.scale).abs()),
+                esd: own.sigma.map(|esd| esd * self.scale.abs()),
             })
         });
         Ok(Coefficients {

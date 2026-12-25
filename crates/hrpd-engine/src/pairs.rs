@@ -642,6 +642,18 @@ pub struct Alike {
 /// Distances (Å) and widths (as a part) of pairs that symmetry makes alike differ by less.
 const ALIKE: f64 = 1.0e-5;
 
+/// Of all atoms of the cell, by the square of which G(r) is divided.
+fn whole_length(atoms: &[Atom]) -> Result<f64, String> {
+    let lengths = atoms.iter().map(|a| a.occupancy * a.weight);
+    let (whole, size) = lengths.fold((0.0, 0.0), |(whole, size), own| {
+        (whole + own, size + own.abs())
+    });
+    if whole.is_nan() || whole.abs() <= 1.0e-6 * size {
+        return Err("the mean scattering length is 0, by which G(r) is divided".into());
+    }
+    Ok(whole)
+}
+
 /// The pairs less than `reach` (Å) apart by their distance, those of the same sites, distance and
 /// width together. `sites` has the site of each atom of the cell.
 pub fn list(
@@ -660,7 +672,7 @@ pub fn list(
         widths: Vec::new(),
     };
     let count: f64 = atoms.iter().map(|a| a.occupancy).sum();
-    let mean: f64 = atoms.iter().map(|a| a.occupancy * a.weight).sum();
+    let mean = whole_length(atoms)?;
     let mut found: Vec<Alike> = Vec::new();
     for one in (0..atoms.len()).filter(|&i| atoms[i].equivalents > 0) {
         for other in (0..atoms.len()).filter(|&j| sites[one] <= sites[j]) {
@@ -744,11 +756,7 @@ pub fn calculate(
     }
     let atoms = &crystal.atoms;
     let count: f64 = atoms.iter().map(|a| a.occupancy).sum();
-    let mean: f64 = atoms.iter().map(|a| a.occupancy * a.weight).sum();
-    let size: f64 = atoms.iter().map(|a| (a.occupancy * a.weight).abs()).sum();
-    if mean.is_nan() || mean.abs() <= 1.0e-6 * size {
-        return Err("the mean scattering length is 0, by which G(r) is divided".into());
-    }
+    let mean = whole_length(atoms)?;
     let mut changes = Vec::new();
     let mut widths = Vec::new();
     for (column, which) in wanted.iter().enumerate() {

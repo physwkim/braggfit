@@ -3,7 +3,7 @@ use std::process::Command;
 
 use hrpd_engine::Coordination;
 use hrpd_mcp::drawing::{Look, drawing};
-use hrpd_mcp::view::structure;
+use hrpd_mcp::view::{structure, structure_file};
 
 #[test]
 fn the_structure_is_that_of_the_project() {
@@ -28,6 +28,98 @@ fn the_structure_is_that_of_the_project() {
     let done = run(&["--phase", "other"]);
     let said = String::from_utf8_lossy(&done.stderr);
     assert!(!done.status.success() && said.contains("other"), "{said}");
+}
+
+#[test]
+fn the_ending_chooses_the_program_that_reads_the_structure() {
+    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tiny.toml");
+    let snapshot = hrpd_cli::open(&input).unwrap().1.snapshot();
+    for (ending, begin) in [
+        ("ace", "CaRIne Crystallography 3.0\r\n"),
+        ("cel", "CELL "),
+        ("stin", "P "),
+    ] {
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("structure.{ending}"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hrpd"));
+        let done = (command.arg("cif").arg(&input).arg("--out").arg(&path)).output();
+        let done = done.unwrap();
+        let said = String::from_utf8_lossy(&done.stderr);
+        assert!(done.status.success(), "{said}");
+        let written = std::fs::read(&path).unwrap();
+        assert!(written.starts_with(begin.as_bytes()), "{ending}");
+        assert_eq!(
+            written,
+            structure_file(&snapshot, None, None, &path).unwrap()
+        );
+    }
+}
+
+#[test]
+fn an_archive_takes_the_items_of_another_file() {
+    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tiny.toml");
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let (items, out) = (folder.join("items.cif"), folder.join("archive.cif"));
+    let run = |given: &str| {
+        std::fs::write(&items, given).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hrpd"));
+        command.arg("archive").arg(&input);
+        command.arg("--with").arg(&items).arg("--out").arg(&out);
+        let done = command.output().unwrap();
+        let said = String::from_utf8_lossy(&done.stderr).into_owned();
+        (done.status.success(), said)
+    };
+    let (done, said) = run("data_x\n_cell_volume ?\n_diffrn_ambient_temperature 295\n");
+    assert!(done, "{said}");
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert!(text.starts_with("data_g\n") && !text.contains("\ndata_"));
+    assert!(text.contains("\n_diffrn_ambient_temperature 295\n"));
+    assert_eq!(text.matches("_cell_volume").count(), 1);
+    let (done, said) = run("data_x\n_cell_volume 12\n");
+    assert!(!done && said.contains("_cell_volume"), "{said}");
+}
+
+#[test]
+fn a_report_has_the_title_the_tables_and_the_picture() {
+    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tiny.toml");
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("report");
+    std::fs::create_dir_all(&folder).unwrap();
+    let items =
+        "data_x\n_publ_section_title 'Lead_1 & H~2~O at 5\\%'\n_publ_author_name 'Other, A.'\n";
+    std::fs::write(folder.join("items.cif"), items).unwrap();
+    std::fs::write(folder.join("own.svg"), "<svg id=\"mine\"/>").unwrap();
+    std::fs::write(folder.join("own.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    let run = |picture: &str, out: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hrpd"));
+        command.arg("archive").arg(&input);
+        command.arg("--with").arg(folder.join("items.cif"));
+        command.arg("--picture").arg(folder.join(picture));
+        let done = command.arg("--out").arg(folder.join(out)).output().unwrap();
+        match done.status.success() {
+            true => Ok(std::fs::read_to_string(folder.join(out)).unwrap()),
+            false => Err(String::from_utf8_lossy(&done.stderr).into_owned()),
+        }
+    };
+    let html = run("own.svg", "report.html").unwrap();
+    assert!(
+        html.contains("Lead_1 &amp; H<sub>2</sub>O at 5°</h1>"),
+        "{html}"
+    );
+    assert!(html.contains("Other, A.") && html.contains(">Atoms<"));
+    // The picture given, and the plot of the one pattern.
+    assert_eq!(html.matches("<img ").count(), 2);
+    assert!(!html.contains("own.svg\""));
+    let latex = run("own.png", "report.tex").unwrap();
+    assert!(latex.contains("Lead\\_1 \\& H"), "{latex}");
+    assert!(latex.contains("{own.png}") && latex.ends_with("\\end{document}\n"));
+    for (picture, out, why) in [
+        ("own.svg", "report.cif", ".html or .tex"),
+        ("own.svg", "report.tex", "LaTeX"),
+        ("own.png", "report.pdf", ".html or .tex"),
+        ("none.png", "report.html", "none.png"),
+    ] {
+        let said = run(picture, out).unwrap_err();
+        assert!(said.contains(why), "{said}");
+    }
 }
 
 #[test]

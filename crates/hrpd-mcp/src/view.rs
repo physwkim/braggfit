@@ -25,6 +25,7 @@ use crate::magnetic;
 use crate::magnetic_cif;
 pub use crate::models::{background_parts, brief, brief_command, corrections, parts, terms};
 use crate::modulated;
+use crate::programs::Program;
 use crate::restraints;
 use crate::result::text;
 pub use crate::result::{
@@ -886,31 +887,43 @@ pub fn structure(
     pattern: Option<&str>,
     phase: Option<&str>,
 ) -> Result<String, String> {
-    written(snapshot, pattern, phase, false)
+    written(snapshot, pattern, phase, Layout::Cif)
 }
 
-/// As [`structure`], for a `path` that ends in `.mcif` as magnetic CIF with the moments.
+/// As [`structure`], for a `path` that ends in `.mcif` as magnetic CIF with the moments, in .ace,
+/// .cel or .stin for the program that reads such files.
 pub fn structure_file(
     snapshot: &Snapshot,
     pattern: Option<&str>,
     phase: Option<&str>,
     path: &Path,
-) -> Result<String, String> {
+) -> Result<Vec<u8>, String> {
     let ending = path.extension().unwrap_or_default();
-    written(
-        snapshot,
-        pattern,
-        phase,
-        ending.eq_ignore_ascii_case("mcif"),
-    )
+    if let Some(program) = Program::of(path) {
+        let text = written(snapshot, pattern, phase, Layout::Program(program))?;
+        return Ok(program.bytes(&text));
+    }
+    let form = match ending.eq_ignore_ascii_case("mcif") {
+        true => Layout::Magnetic,
+        false => Layout::Cif,
+    };
+    written(snapshot, pattern, phase, form).map(String::into_bytes)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Layout {
+    Cif,
+    Magnetic,
+    Program(Program),
 }
 
 fn written(
     snapshot: &Snapshot,
     pattern: Option<&str>,
     phase: Option<&str>,
-    with_moments: bool,
+    form: Layout,
 ) -> Result<String, String> {
+    let with_moments = form == Layout::Magnetic;
     let covariance = snapshot
         .fit
         .as_ref()
@@ -934,10 +947,11 @@ fn written(
                 .or_else(|| volumes.iter().find(|own| own.phase == phase.name));
             let volume_esd = volume.and_then(|own| own.esd);
             let esd = |parameter: &str| esd_of(snapshot, &name, &phase.name, parameter);
-            let text = match with_moments {
-                true if asked_other(&phase.name) => continue,
-                true => magnetic_cif::write(phase, volume_esd, esd)?,
-                false => cif::write(phase, volume_esd, esd)?,
+            let text = match form {
+                Layout::Magnetic | Layout::Program(_) if asked_other(&phase.name) => continue,
+                Layout::Magnetic => magnetic_cif::write(phase, volume_esd, esd)?,
+                Layout::Cif => cif::write(phase, volume_esd, esd)?,
+                Layout::Program(program) => program.write(phase)?,
             };
             let text = match &phase.modulated {
                 Some(_) => {
@@ -965,6 +979,9 @@ fn written(
         ));
     }
     let (phase, mut text) = one(found, phase, "phase", |(name, _)| name)?;
+    if matches!(form, Layout::Program(_)) {
+        return Ok(text);
+    }
     seen.retain(|(_, own)| *own == phase);
     for (name, _) in &seen {
         if seen.len() > 1 {

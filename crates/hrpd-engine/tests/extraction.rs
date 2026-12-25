@@ -523,6 +523,28 @@ fn a_weighted_restraint_reaches_as_far_as_the_width_without_the_phase() {
     assert!((ratio(1.9, Tie::Spread(1.0e-4)) - 1.0).abs() < 0.01);
 }
 
+#[test]
+fn a_weighted_restraint_without_a_width_to_count_in_is_told() {
+    let (mut setup, _, _) = made(0.2, false);
+    setup.phases[0].own_widths = true;
+    setup.phases[0].extraction.overlap = Some(Overlap {
+        within: 5.0,
+        tie: Tie::Weight(1.0),
+    });
+    let mut start = initial_parameters(&setup).unwrap();
+    for name in ["U", "V", "W", "X", "Y"] {
+        start.get_mut(&format!("pattern/{name}")).unwrap().value = 0.0;
+    }
+    start.get_mut("o/W").unwrap().value = 0.03;
+    let told = |start: &Params| {
+        let warnings = fit(&setup, start).warnings;
+        warnings.iter().any(|text| text.contains("no width"))
+    };
+    assert!(told(&start));
+    start.get_mut("pattern/W").unwrap().value = 0.01;
+    assert!(!told(&start));
+}
+
 /// A start where the two are too far apart for the restraint, or the first is outside the region.
 #[test]
 fn the_refined_cell_tells_what_is_tied_and_inside() {

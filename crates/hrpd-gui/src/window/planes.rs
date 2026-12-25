@@ -47,6 +47,7 @@ pub struct Planes {
     source: Source,
     as_measured: bool,
     angles: String,
+    distance: String,
     wavelength: String,
     ub: String,
     view: View,
@@ -68,6 +69,7 @@ impl Default for Planes {
             source: Source::Nothing,
             as_measured: false,
             angles: String::new(),
+            distance: String::new(),
             wavelength: String::new(),
             ub: String::new(),
             view: View::default(),
@@ -125,6 +127,7 @@ impl Planes {
                 waves: each(&self.waves, input::vector)?,
                 wavelength: parse_optional(&self.wavelength)?,
                 angles: settings(&self.angles)?,
+                distance: parse_optional(&self.distance)?,
                 as_measured: self.as_measured,
                 ..AskPlane::default()
             },
@@ -261,6 +264,8 @@ impl Planes {
             }
             let label = ("wavelength", "Å, for the settings", OF);
             field(ui, desk, label, &mut self.wavelength);
+            let hint = "mm; the settings then begin with x y on it";
+            field(ui, desk, ("detector at", hint, OF), &mut self.distance);
             let label = ("UB", "1/Å, by rows: 0.2 0 0; 0 0.2 0; 0 0 0.1", OF);
             field(ui, desk, label, &mut self.ub);
         });

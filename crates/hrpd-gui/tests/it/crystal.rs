@@ -28,6 +28,12 @@ fn intensities_of_a_crystal_are_merged() {
     screen.pick(&powder);
     screen.click("Write as a powder…");
     screen.until("the powder", |_| powder.exists());
+    // 1 0 0 is absent for a glide plane that the merging does not know of.
+    screen.typed("absences by of the crystal data", "P b a n");
+    screen.settle();
+    screen.click("Merge");
+    screen.until("the absent one", |s| s.sees("forbidden by P b a n: 1"));
+    screen.typed("absences by of the crystal data", "");
     screen.typed("group of the crystal data", "x,y,-z,-1; -x,-y,-z,1");
     screen.settle();
     screen.click("Merge");
@@ -157,6 +163,21 @@ fn small_calculations_are_made_beside_the_pattern() {
     screen.click("Calculate");
     screen.until("the volume", |s| s.sees("sphere of this volume"));
     screen.picture("faces");
+    let smart = files.join("cube.p4p");
+    let head = "CELL 10 10 10 90 90 90 1000\nORT1 0 -0.1 0\nORT2 0.1 0 0\nORT3 0 0 0.1\n";
+    std::fs::write(
+        &smart,
+        format!("{head}SOURCE Mo 0.71073 0.70930 0.71359 2 50 30\n"),
+    )
+    .unwrap();
+    screen.click("kind of calculation");
+    screen.take("crystal of a P4P, M50 or .x");
+    screen.pick(&smart);
+    screen.click("Choose the P4P, M50 or .x…");
+    screen.until("the file", |s| s.sees("cube.p4p"));
+    screen.click("Calculate");
+    screen.until("the wavelength", |s| s.sees("0.71073"));
+    screen.picture("p4p");
     let molecules = files.join("two.xyz");
     let water = "3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n";
     let peroxide = "4\nperoxide\nO 0 0 0\nO 1.46 0 0\nH 0 0.95 0\nH 1.46 0 0.95\n";
@@ -225,4 +246,20 @@ fn a_plane_of_the_reciprocal_lattice_is_drawn_and_written() {
     let list = std::fs::read_to_string(&file).unwrap();
     // 111, 200, 220, 311, 222, 400 and 331
     assert!(list.contains("364, of them 276 forbidden"), "{list}");
+
+    // With sin θ = 0.25 for 2 0 0 on a detector that stands there.
+    screen.click("Satellites and diffractometer settings");
+    screen.settle();
+    screen.typed("settings of the plane", "0 0 14.47751 0 0");
+    screen.typed("wavelength of the plane", "1");
+    screen.typed("detector at of the plane", "150");
+    screen.settle();
+    screen.click("Draw the plane");
+    std::fs::remove_file(&file).unwrap();
+    screen.until("the body again", |s| s.sees("Drag to turn"));
+    screen.pick(&file);
+    screen.click("Write the plane…");
+    screen.until("the list again", |_| file.exists());
+    let list = std::fs::read_to_string(&file).unwrap();
+    assert!(list.contains("setting"), "{list}");
 }

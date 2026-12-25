@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::drawing::{self, Arrows, LONGEST, arrow_at, repeat};
 use crate::magnetic;
 
+pub mod fragment;
 pub(crate) mod shapes;
 mod surface;
 
@@ -313,6 +314,7 @@ pub struct Structure {
     pub surface: Option<Surface>,
     /// The atoms of one cell.
     once: Vec<drawing::Atom>,
+    rule: Rule,
     /// Whether the atoms are where their waves put them.
     moved: bool,
 }
@@ -452,8 +454,12 @@ fn position(atom: &drawing::Atom, cell: [f64; 6], r: [i32; 3], moved: bool) -> [
     [0, 1, 2].map(|i| atom.position[i] + r[i] + shift[i] / cell[i])
 }
 
+/// The number of an atom, its cell, its place (Å) and how far it is.
+type Near = (usize, [i32; 3], [f64; 3], f64);
+
 /// What decides whether two atoms are bound.
-struct Rule {
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Rule {
     longest: Option<f64>,
     /// Radius of each atom of the cell, and whether it is a metal.
     atoms: Vec<(f64, bool)>,
@@ -461,7 +467,16 @@ struct Rule {
 }
 
 impl Rule {
-    fn bound(&self, one: usize, two: usize, length: f64) -> bool {
+    pub fn of<'a>(elements: impl Iterator<Item = &'a str>, longest: Option<f64>) -> Self {
+        let atoms: Vec<_> = elements.map(|own| (covalent(own), is_metal(own))).collect();
+        Self {
+            longest,
+            metals_alone: atoms.iter().all(|(_, metal)| *metal),
+            atoms,
+        }
+    }
+
+    pub fn bound(&self, one: usize, two: usize, length: f64) -> bool {
         let ((one, metal), (two, other)) = (self.atoms[one], self.atoms[two]);
         length > SPLIT * (one + two)
             && length <= self.longest.unwrap_or(LOOSE * (one + two))
@@ -469,9 +484,14 @@ impl Rule {
     }
 
     /// Å
-    fn reach(&self) -> f64 {
-        let most = self.atoms.iter().map(|own| own.0).fold(0.0, f64::max);
-        self.longest.unwrap_or(LOOSE * 2.0 * most)
+    pub fn reach(&self) -> f64 {
+        let largest = |metals: bool| {
+            let own = self.atoms.iter().filter(|(_, metal)| metals || !metal);
+            own.map(|own| own.0).fold(0.0, f64::max)
+        };
+        // One of two that are bound is no metal, unless there is nothing else.
+        let most = largest(true) + largest(self.metals_alone);
+        self.longest.unwrap_or(LOOSE * most)
     }
 }
 
@@ -503,6 +523,7 @@ pub fn structure(phase: &Phase, choice: &Choice) -> Result<Structure, String> {
             "{a} × {b} × {c} cells have more atoms than can be drawn, {MOST_ATOMS}"
         ));
     }
+    let rule = Rule::of(once.iter().map(|atom| &*atom.element), choice.longest);
     let mut made = Structure {
         phase: phase.name.clone(),
         cell: phase.cell(),
@@ -520,6 +541,7 @@ pub fn structure(phase: &Phase, choice: &Choice) -> Result<Structure, String> {
         turns: false,
         surface: None,
         moved: !choice.displacements,
+        rule: rule.clone(),
         once,
     };
     let once = made.once.clone();
@@ -547,13 +569,6 @@ pub fn structure(phase: &Phase, choice: &Choice) -> Result<Structure, String> {
         let text = "are more than can be drawn";
         return Err(format!("{} atoms {text}, {MOST_ATOMS}", made.balls.len()));
     }
-    let rule = Rule {
-        longest: choice.longest,
-        atoms: (once.iter())
-            .map(|atom| (covalent(&atom.element), is_metal(&atom.element)))
-            .collect(),
-        metals_alone: once.iter().all(|atom| is_metal(&atom.element)),
-    };
     made.surround(&rule, choice);
     made.bind(&rule, choice);
     made.point(choice);
@@ -786,8 +801,13 @@ impl Structure {
 
     /// The atoms within `most` Å of a ball but itself, with the cell they are in, their position
     /// and distance.
-    fn near(&self, ball: usize, most: f64) -> Vec<(usize, [i32; 3], [f64; 3], f64)> {
+    fn near(&self, ball: usize, most: f64) -> Vec<Near> {
         let centre = &self.balls[ball];
+        self.near_to(centre.place, centre.of, most)
+    }
+
+    /// Without `of` itself, the atom at this place (Å).
+    fn near_to(&self, centre: [f64; 3], of: (usize, [i32; 3]), most: f64) -> Vec<Near> {
         let volume = dot(self.axes[0], cross(self.axes[1], self.axes[2]));
         // Between two faces of the cell. Waves put an atom less than a cell from its average.
         let reach: [i32; 3] = std::array::from_fn(|i| {
@@ -799,11 +819,11 @@ impl Structure {
             for x in -reach[0]..=reach[0] {
                 for y in -reach[1]..=reach[1] {
                     for z in -reach[2]..=reach[2] {
-                        let (of, [u, v, w]) = centre.of;
+                        let [u, v, w] = of.1;
                         let r = [u + x, v + y, w + z];
                         let position = position(atom, self.cell, r, self.moved);
-                        let own = distance(centre.place, self.place(position));
-                        if own <= most && (number, r) != (of, centre.of.1) {
+                        let own = distance(centre, self.place(position));
+                        if own <= most && (number, r) != of {
                             found.push((number, r, position, own));
                         }
                     }

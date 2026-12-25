@@ -468,6 +468,16 @@ fn outline(lines: &mut Scene3dGeometry, shape: &Shape, width: f32) {
     }
 }
 
+/// Balls with a ring, by their numbers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Marked {
+    /// The one that was clicked.
+    pub picked: Option<usize>,
+    pub chosen: Vec<usize>,
+}
+
+const CHOSEN: Color32 = Color32::from_rgb(220, 50, 170);
+
 fn ring(lines: &mut Scene3dGeometry, centre: Vec3, radius: f32, color: Color32, width: f32) {
     let axes = [
         Vec3::new(1.0, 0.0, 0.0),
@@ -601,13 +611,7 @@ impl Scene {
     }
 
     /// The view stays where a person turned it, but for the first structure.
-    pub fn fill(
-        &mut self,
-        structure: &Structure,
-        shells: &[Shell],
-        picked: Option<usize>,
-        dark: bool,
-    ) {
+    pub fn fill(&mut self, structure: &Structure, shells: &[Shell], marked: &Marked, dark: bool) {
         let scale = self.scale;
         let ink = self.blank(dark);
 
@@ -655,8 +659,11 @@ impl Scene {
             if few && (long - short).abs() > 1.0e-4 {
                 outline(&mut lines, &shape, scale);
             }
-            if picked == Some(number) {
-                ring(&mut lines, shape.centre, radius * 1.12, ink, 2.0 * scale);
+            if marked.chosen.contains(&number) {
+                ring(&mut lines, shape.centre, radius * 1.12, CHOSEN, 3.0 * scale);
+            }
+            if marked.picked == Some(number) {
+                ring(&mut lines, shape.centre, radius * 1.2, ink, 2.0 * scale);
             }
         }
         for bond in &structure.bonds {
@@ -977,7 +984,7 @@ pub fn painter(render: &RenderState) -> Painter {
         scene.widget.camera_mut().set_size(size);
         match shown {
             Shown::Structure(structure) => {
-                scene.fill(structure, &shells(structure)?, None, false);
+                scene.fill(structure, &shells(structure)?, &Marked::default(), false);
                 scene.look(&structure.axes, sight.eye);
             }
             Shown::Zone(zone) => {

@@ -782,7 +782,10 @@ impl Forms {
 
     /// The members of each group.
     fn classes(&self) -> Vec<Vec<Member>> {
-        let settings = self.group.settings();
+        self.classes_by(&self.group.settings())
+    }
+
+    fn classes_by(&self, settings: &[Setting]) -> Vec<Vec<Member>> {
         let unmoved = &settings[0];
         let mut members = Vec::new();
         let mut place = HashMap::new();
@@ -1188,7 +1191,7 @@ mod tests {
 
     /// Stokes and Campbell, Acta Cryst. A78 (2022) 364, count 9303 and 53 756. In eight groups of
     /// type IV on a primitive monoclinic lattice they keep apart what
-    /// `oblique_axes_join_two_magnetic_groups` joins; every other group has as many as there.
+    /// `oblique_axes_join_eight_pairs_of_magnetic_groups` joins; every other group has as many as there.
     #[test]
     fn there_are_as_many_magnetic_groups_but_for_those_that_oblique_axes_join() {
         assert_eq!(magnetic_sum(1), 9303 - 8);
@@ -1238,17 +1241,114 @@ mod tests {
         assert_eq!(shifts, [[0.0, 0.0], [0.0, 0.5], [0.5, 0.0], [0.5, 0.5]]);
     }
 
-    /// With a' = a - 2c the wave (0, β, 1/2) is (-1, β, 1/2), and the whole number in it adds 1/2
-    /// to the phase of a/2, which goes with time reversal.
+    /// An operation on (x, y, z, x4) as whole numbers, the shift in 48ths, and -1 for time reversal.
+    type Four = ([[i64; 4]; 4], [i64; 4], i64);
+
+    fn in_four(own: &Superspace) -> Vec<Four> {
+        let all = Operations::generated(&own.operations.join(";")).unwrap();
+        let four = |own: &Operation| -> Four {
+            let linear = std::array::from_fn(|i| std::array::from_fn(|j| own.linear[i][j] as i64));
+            let shift =
+                std::array::from_fn(|i| ((own.shift[i] * 48.0).round() as i64).rem_euclid(48));
+            (linear, shift, if own.reverses_time { -1 } else { 1 })
+        };
+        all.all.iter().map(four).collect()
+    }
+
+    /// The operations after x' = `linear` x + `shift`, `back` being the inverse of `linear`.
+    fn carried(
+        all: &[Four],
+        linear: [[i64; 4]; 4],
+        back: [[i64; 4]; 4],
+        shift: [i64; 4],
+    ) -> Vec<Four> {
+        let product = |a: [[i64; 4]; 4], b: [[i64; 4]; 4]| -> [[i64; 4]; 4] {
+            std::array::from_fn(|i| {
+                std::array::from_fn(|j| (0..4).map(|k| a[i][k] * b[k][j]).sum())
+            })
+        };
+        assert_eq!(
+            product(linear, back),
+            std::array::from_fn(|i| std::array::from_fn(|j| i64::from(i == j)))
+        );
+        let one = |(turn, step, time): &Four| -> Four {
+            let made = product(product(linear, *turn), back);
+            let moved = std::array::from_fn(|i| {
+                let own: i64 = (0..4)
+                    .map(|j| linear[i][j] * step[j] - made[i][j] * shift[j])
+                    .sum();
+                (own + shift[i]).rem_euclid(48)
+            });
+            (made, moved, *time)
+        };
+        all.iter().map(one).collect()
+    }
+
+    /// The published table has one entry more for each of these with one wave, and with two as many
+    /// more as follow the name. They are apart here too when axes such as a - 2c are not tried, and
+    /// x3' = x3 + 2 x1, x4' = x4 + x1 (x1 and x3 the other way round for a wave (1/2, β, 0)), which
+    /// keeps the lattice, the hand and time, takes every operation of the one to one of the other.
     #[test]
-    fn oblique_axes_join_two_magnetic_groups() {
-        let own = crate::hall::group("-x,y,-z,1; x+1/2,y,z,-1").unwrap();
-        let found = superspace_groups(&own, true, None, 1).unwrap();
-        let halved = found
-            .iter()
-            .filter(|own| own.waves == ["(0,β,1/2)"])
-            .count();
-        assert_eq!((found.len(), halved), (7, 1));
+    fn oblique_axes_join_eight_pairs_of_magnetic_groups() {
+        let eight = [
+            ("3.4", 4),
+            ("4.10", 2),
+            ("6.21", 4),
+            ("7.28", 4),
+            ("10.47", 5),
+            ("11.55", 3),
+            ("13.72", 5),
+            ("14.82", 3),
+        ];
+        let serial = |name: &str| {
+            let is = |own: &i32| {
+                moyo::data::get_magnetic_space_group_type(*own)
+                    .unwrap()
+                    .bns_number
+                    == name
+            };
+            (1..=1651).find(is).unwrap()
+        };
+        for (name, more) in eight {
+            let apart = |count: usize| {
+                let forms = Forms::possible(Group::new(&magnetic(serial(name))).unwrap(), count);
+                let settings = forms.group.settings();
+                let is_near =
+                    |own: &&super::Setting| own.axes.iter().flatten().all(|v| v.abs() < 2);
+                let near: Vec<_> = settings.iter().filter(is_near).cloned().collect();
+                let classes = [forms.classes_by(&settings), forms.classes_by(&near)];
+                (forms, classes)
+            };
+            let (_, [joined, split]) = apart(2);
+            assert_eq!(split.len() - joined.len(), more, "{name}");
+            let (forms, [joined, split]) = apart(1);
+            assert_eq!(split.len() - joined.len(), 1, "{name}");
+            let whole = joined.iter().find(|own| !split.contains(own)).unwrap();
+            let pair = split.iter().filter(|own| whole.contains(&own[0]));
+            let pair: Vec<Superspace> = pair.map(|own| forms.shown(own, true).1).collect();
+            assert_eq!(pair.len(), 2);
+            let [from, to] = [0, 1].map(|n| in_four(&pair[n]));
+            let sorted = |mut own: Vec<Four>| {
+                own.sort_unstable();
+                own
+            };
+            let to = sorted(to);
+            assert_ne!(sorted(from.clone()), to);
+            let (i, j) = if pair[0].waves == ["(0,β,1/2)"] {
+                (0, 2)
+            } else {
+                (2, 0)
+            };
+            let by = |sign: i64| {
+                let mut own = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
+                own[j][i] = 2 * sign;
+                own[3][i] = sign;
+                own
+            };
+            let shifts = (0..256).map(|n| [0, 1, 2, 3].map(|i| n / 4_i64.pow(i) % 4 * 12));
+            let mut fits = shifts.filter(|own| sorted(carried(&from, by(1), by(-1), *own)) == to);
+            assert!(fits.next().is_some(), "{name}");
+        }
     }
 
     #[test]

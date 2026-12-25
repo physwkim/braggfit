@@ -54,7 +54,7 @@ pub fn reflections(
 /// of the name, a CIF (.cif), the sums over reflections that overlap in a Le Bail fit (.int), the
 /// input of a program that looks for a density without phases (.inflip) or for the atoms in it
 /// (.edma), the magnetic structure factors (.mstf), or else a table. Of either the crystal and
-/// |F|² for SHELXS (.ins, .hkl).
+/// |F|² for SHELXS (.ins, .hkl) and SIR97 (.sir, .hkl).
 pub fn file_text(
     project: &Project,
     revision: Option<u64>,
@@ -65,6 +65,10 @@ pub fn file_text(
     let end = end.unwrap_or("").to_ascii_lowercase();
     match end.as_str() {
         "ins" => return shelxs::ins(&*view::shown(project, revision)?, found),
+        "sir" => {
+            let stem = charge_flipping::stem(path)?;
+            return shelxs::sir(&*view::shown(project, revision)?, found, &stem);
+        }
         "hkl" => return shelxs::hkl(&*view::shown(project, revision)?, found),
         _ => {}
     }
@@ -356,6 +360,42 @@ pub fn cif(snapshot: &Snapshot, found: &Reflections) -> Result<String, String> {
     let first = phases.next();
     let only = first.filter(|first| phases.all(|own| own == *first));
     text += &measurement(snapshot, &found.pattern, only)?;
+    text += &cif_loops(found);
+    Ok(text)
+}
+
+/// The means over the equivalents, on the scale of the list.
+pub(crate) fn merged_loop(merged: &[Merged], are_ratios: bool) -> String {
+    let plain = |mean: &&Mean| mean.wave == [0.0; 3] && mean.component.domain == 0;
+    let all: Vec<(&str, &Mean)> = (merged.iter())
+        .flat_map(|own| own.list.iter().map(|mean| (own.phase.as_str(), mean)))
+        .collect();
+    let kept: Vec<_> = all.iter().filter(|(_, mean)| plain(mean)).collect();
+    if are_ratios || kept.is_empty() {
+        return "# The list is left out: no dictionary has names for what was measured\n".into();
+    }
+    let mut text = String::new();
+    if kept.len() < all.len() {
+        let left = all.len() - kept.len();
+        let _ = writeln!(
+            text,
+            "# {left} satellites and reflections of further domains are left out"
+        );
+    }
+    text += "loop_\n_refln_index_h\n_refln_index_k\n_refln_index_l\n_pd_refln_phase_id\n\
+             _refln_intensity_meas\n_refln_intensity_sigma\n_refln_intensity_calc\n";
+    for (phase, mean) in kept {
+        let [h, k, l] = mean.component.hkl;
+        let [observed, esd, calculated] = [mean.observed, mean.esd, mean.calculated].map(number);
+        let phase = quoted(phase);
+        let _ = writeln!(text, "{h} {k} {l} {phase} {observed} {esd} {calculated}");
+    }
+    text
+}
+
+/// The reflections and, over angles, their peaks.
+pub(crate) fn cif_loops(found: &Reflections) -> String {
+    let mut text = String::new();
     let whole = |own: &&Listed| own.hkl.iter().all(|h| h.fract() == 0.0);
     let list: Vec<&Listed> = found.list.iter().filter(whole).collect();
     if list.len() < found.list.len() {
@@ -410,7 +450,7 @@ pub fn cif(snapshot: &Snapshot, found: &Reflections) -> Result<String, String> {
             let _ = writeln!(text, "{id} {position} {width} {}", number(own.d));
         }
     }
-    Ok(text)
+    text
 }
 
 /// One reflection of an answer, without what it does not have.

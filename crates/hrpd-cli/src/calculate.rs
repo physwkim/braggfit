@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use hrpd_cli::input::Error;
 use hrpd_cli::print;
 use hrpd_crystal::{
-    AskBody, AskDisplacements, AskFaces, AskIons, AskMatrices, AskMolecule, AskOrientation,
-    AskPositions, AskRadii, AskStar, AskSymmetry, Calculate, Displacement, Frame, Matrix, Matter,
-    Named, Radiation, Unit, Vector, calculate, input,
+    AskBody, AskDisplacements, AskFaces, AskFile, AskIons, AskMatrices, AskMolecule,
+    AskOrientation, AskPositions, AskRadii, AskStar, AskSymmetry, Calculate, Displacement, Frame,
+    Matrix, Matter, Named, Radiation, Unit, Vector, calculate, input,
 };
 
 #[derive(Clone, clap::Subcommand)]
@@ -184,6 +184,8 @@ pub enum Calculator {
         #[arg(long)]
         group: Option<String>,
     },
+    /// Cell, wavelength, group and orientation from a .p4p, .m50 or .x file
+    File { file: PathBuf },
     /// Density, F(000), absorption and scattering length density
     Matter {
         /// La0.7Sr0.3MnO3, Ca(OH)2; an isotope as [11B]2O3, or D
@@ -419,6 +421,7 @@ pub fn calculator(asked: &Calculator) -> Result<(), Error> {
             faces,
             file,
         }),
+        Calculator::File { file } => Calculate::File(AskFile { file }),
         Calculator::Matter {
             formula,
             units,

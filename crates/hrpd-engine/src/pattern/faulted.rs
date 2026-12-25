@@ -16,6 +16,10 @@ const MOST_POINTS: f64 = 200_000.0;
 /// second and thread, and so of a second or two a step of a fit, and of the better part of a minute.
 const SLOW_ROD_POINTS: f64 = 1.0e6;
 const MOST_ROD_POINTS: f64 = 2.0e7;
+/// A point of a stack in a given order goes through all its layers: so many of those take a few
+/// seconds and a minute.
+const SLOW_ROD_LAYERS: f64 = 4.0e8;
+const MOST_ROD_LAYERS: f64 = 7.0e9;
 /// Where the width of a line is looked at.
 const PROBES: usize = 64;
 /// sin θ/λ (Å⁻¹): that of an ion for electrons has no value at zero.
@@ -347,7 +351,11 @@ impl Model<'_> {
         let shifts = own.transitions.iter().map(|next| next.shift[2].abs());
         let cells = 2.0 / 3.0 * PI * top.powi(3) * volume;
         let points = 2.0 * POINTS * cells * f64::from(count) * shifts.fold(0.0, f64::max);
-        if points <= SLOW_ROD_POINTS {
+        let (work, slow, most) = match own.count {
+            StackCount::Exactly(_) => (points, SLOW_ROD_POINTS, MOST_ROD_POINTS),
+            _ => (points * f64::from(count), SLOW_ROD_LAYERS, MOST_ROD_LAYERS),
+        };
+        if work <= slow {
             return Ok(None);
         }
         let name = &self.setup.phases[p].name;
@@ -363,7 +371,7 @@ impl Model<'_> {
                 "take fewer of them".into(),
             ),
         };
-        if points > MOST_ROD_POINTS {
+        if work > most {
             return Err(unsupported(format!(
                 "{why} would take a minute or more at every step of a fit; {instead}"
             )));
@@ -758,14 +766,82 @@ mod tests {
             width,
             ..oblique_faults()
         });
-        let points = 0..400;
+        shorten(&mut own, 400);
+        let params = start(&own, 1.0);
+        check_params(&own, params, &Intensities::Structure, true, 1.0e-3);
+    }
+
+    fn shorten(own: &mut Setup, count: usize) {
+        let points = 0..count;
         own.data = Arc::new(hrpd_io::Pattern {
             intensity: own.data.intensity[points.clone()].to_vec(),
             two_theta: own.data.two_theta[points].to_vec(),
             sigma: None,
         });
-        let params = start(&own, 1.0);
+    }
+
+    /// Close-packed layers with an oxygen at `x` 0 0.4, on the threefold axis only at zero.
+    fn close_packed(x: f64) -> Setup {
+        let third = 1.0 / 3.0;
+        let cell = [2.5, 2.5, 2.05, 90.0, 90.0, 120.0];
+        let sites = [
+            ("Co1", "Co", [0.0; 3], 0.006),
+            ("O1", "O", [x, 0.0, 0.4], 0.006),
+        ];
+        let mut own = setup(phase(cell, "P 1", &sites));
+        let turns = [("A", "B"), ("B", "C"), ("C", "A")].map(|(a, b)| {
+            [
+                next(a, b, None, [third, 2.0 * third, 1.0]),
+                next(b, a, Some(0.1), [-third, -2.0 * third, 1.0]),
+            ]
+        });
+        own.phases[0].faults = Some(Stacked {
+            layers: ["A", "B", "C"]
+                .map(|name| layer(name, &["Co1", "O1"]))
+                .into(),
+            transitions: turns.concat(),
+            count: StackCount::Layers("ABCB".chars().map(String::from).collect()),
+            average: None,
+            width: None,
+        });
+        shorten(&mut own, 250);
+        own
+    }
+
+    #[test]
+    fn derivatives_in_a_hexagonal_cell_match_finite_differences() {
+        let own = close_packed(0.1);
+        let params = start(&own, 12.0);
         check_params(&own, params, &Intensities::Structure, true, 1.0e-3);
+    }
+
+    /// A tilt of the stacking axis is a vector in the layer, which a threefold axis leaves no slope.
+    #[test]
+    fn a_threefold_stack_does_not_change_with_a_small_tilt() {
+        let own = close_packed(0.0);
+        let params = start(&own, 12.0);
+        let model = Model::new(&own).unwrap();
+        let model = model.with_tails_to(1.0e-4, &params).unwrap();
+        let largest = |values: &[f64]| values.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        for name in ["g/alpha", "g/beta"] {
+            let at = |by: f64| {
+                let mut moved = params.clone();
+                moved.get_mut(name).unwrap().value += by;
+                let own = model.evaluate(&moved, &Intensities::Structure, &[]);
+                own.unwrap().y
+            };
+            let [by_ten, by_one] = [1.0e-1, 1.0e-2].map(|step| {
+                let (up, down) = (at(step), at(-step));
+                let pairs = up.iter().zip(&down);
+                let slopes: Vec<f64> = pairs.map(|(u, d)| (u - d) / (2.0 * step)).collect();
+                largest(&slopes)
+            });
+            assert!((by_ten / by_one / 100.0 - 1.0).abs() < 0.01);
+            let wanted = [name.to_string()];
+            let own = model.evaluate(&params, &Intensities::Structure, &wanted);
+            let own = own.unwrap();
+            assert!(largest(&own.columns[0].values) < 1.0e-12 * largest(&own.y));
+        }
     }
 
     #[test]
@@ -1136,6 +1212,27 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(refused.contains("give 100000 as the mean"), "{refused}");
+    }
+
+    #[test]
+    fn the_time_of_a_given_order_grows_as_the_square_of_its_length() {
+        let given = |count: usize| {
+            let mut own = setup(oblique());
+            own.phases[0].faults = Some(oblique_faults());
+            let params = start(&own, 1.0);
+            own.phases[0].faults.as_mut().unwrap().count =
+                StackCount::Transitions(vec![1; count - 1]);
+            let model = Model::new(&own).unwrap();
+            model.slow_layers(&params, 0, (60.0, 1.5))
+        };
+        assert!(given(200).unwrap().is_none());
+        let slow = given(1000).unwrap().unwrap();
+        assert!(
+            slow.contains("1000 layers in a given order make a fit slow"),
+            "{slow}"
+        );
+        let refused = given(8000).err().unwrap().to_string();
+        assert!(refused.contains("take fewer of them"), "{refused}");
     }
 
     #[test]

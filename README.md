@@ -200,6 +200,10 @@ too: what has a codeword moves within the limits of the file, the rest stays, wi
 annealing. Random trials become an annealing within the same limits. With `Ipr` −1 or −2 the points of the profile come
 along from the `.spr` file beside it. `hrpd rietveld` refines the same file from its values.
 
+A file of PowderCell (`.cel`) starts a phase with its cell, space group and atoms, each with its atomic number or its ion,
+occupancy and B. Only the first setting of a group is read, as PowderCell counts the others in its own way; where a group
+has two origins, the first is taken and named.
+
 One that also says how `GLOpSAnn` is to look for its structure (`HKL-OBS`, `OPTIMIZE`, `VARY`, ...) becomes a project for
 `hrpd search` by `hrpd-pcr convert one.cfl --out FOLDER`, by the import of a PCR file in the window or by `import_model`: list,
 points of a profile (`PROFILE-OBS`), what moves within which limits, ties, `DFIX`, `AFIX`, `Damin`, `Coordination` and bond
@@ -777,7 +781,8 @@ what disagrees with its equivalents. Without `--group` it takes the highest Laue
 not whole for satellites, `--twin` gives the law of a further domain, and `--reject 5` leaves out what is 5 σ or more from
 its equivalents. For a rhombohedral lattice on hexagonal axes it counts what follows the obverse condition, the reverse one,
 both and neither, and gives the share of a domain in the reverse setting for each of the two twin laws, with the χ² that
-tells which one holds. The formats are those above, `sxd`, `cif` (`_refln_` or `_diffrn_refln_`), `coll5` (.fsq and .col of the
+tells which one holds. The formats are those above, `sxd`, `denzo` (a `.x` file, of which
+spots that go on in the next image are left out), `cif` (`_refln_` or `_diffrn_refln_`), `coll5` (.fsq and .col of the
 ILL), `d3` and any Fortran format of h k l, the intensity and σ, `"(6x,3f7.3,2f10.2)"`; `--amplitudes` is for F. With
 `--indices 4` `columns` and a Fortran format have h k l m, as Jana writes them, with m the order of the satellite of `--wave`;
 for up to three waves there are as many orders. `d3` has the flipping ratios of D3 (.fli, .bpbres), of one temperature and
@@ -806,7 +811,8 @@ from `--turn` and `--tilt`, and `--wave "0 0 0.31"` adds satellites. `--out` wri
 `--file crystal.hkl --format hklf4` has the measured intensities of a crystal. Equivalents of the group get the same disc, unless `--as-measured` is
 given. To index a crystal, `--angles settings.txt --wavelength 1.5406` shows reflections as rings at the place their settings give, one in each line: ω χ φ with 2θ = 2ω,
 or 2θ ω χ φ. With `--ub "0.2 0 0; 0 0.2 0; 0 0 0.1"`, the orientation matrix in 1/Å, the lattice is turned as the crystal is and each setting gets its h k l; without it
-the rings are in the frame of the diffractometer. An AI client has `reciprocal_plane`, and the window has Tools > Reciprocal planes, where the body turns
+the rings are in the frame of the diffractometer. `--distance 150` tells how many mm a flat detector stands from the sample, facing it at 2θ: each line then begins
+with the place of the reflection on it, x y ω χ φ or x y 2θ ω χ φ, in mm from its centre towards larger 2θ and up along the axis of ω. An AI client has `reciprocal_plane`, and the window has Tools > Reciprocal planes, where the body turns
 with the mouse and the pointer reads the indices.
 
 `hrpd twins --cell "3.84 3.89 11.7 90 90 90" --group "P m m m"` looks for the laws by which a crystal may twin: rotations
@@ -819,12 +825,13 @@ their UB matrices, the domain that the indices are of first, all on the same axe
 their place `--supercell` has a, b, c of each domain in the axes of a smaller cell that all share, and `--axes` with `--cell` the
 directions of a, b, c of each in one frame. It prints the angle between the domains and how many reflections fall together.
 `hrpd reduce` counts a reflection of a twin with the measured one if its indices are whole within `--tolerance`, or, with
-`--overlap 0.5`, if it is within half a degree. An AI client has `twin_domains`, and the window has it in Tools > Twin laws, "By the domains found".
+`--overlap 0.5`, if it is within half a degree. `--domain-group "R -3 m"` beside a `--group` of lower symmetry leaves out what the space group of the
+domains forbids in each of them, and yet merges only what `--group` makes equivalent. An AI client has `twin_domains`, and the window has it in Tools > Twin laws, "By the domains found".
 
 `hrpd calculator` has small calculations without a project: `planes` (d, Q, 2θ, multiplicity and absence of reflections),
 `convert` (one of d, 2θ, Q and sin θ/λ to the others, also to another wavelength), `angles` (planes and directions, `"(1 1 1)"
 "[0 0 1]"`), `transform` (cell, indices and coordinates with other axes), `points` (distance, angle, torsion, and with `--group`
-the shortest distance between equivalents), `positions`, `displacements`, `matrices`, `orientation`, `star`, `ions`, `radii` and `faces` (below), `matter` (density, F(000), absorption, μR and the neutron scattering length density
+the shortest distance between equivalents), `positions`, `displacements`, `matrices`, `orientation`, `star`, `ions`, `radii`, `faces` and `file` (below), `matter` (density, F(000), absorption, μR and the neutron scattering length density
 of a formula), `symmetry` and `molecule` (below) and `factors` (F of a CIF). `hrpd calculator matter CeO2 --units 4 --cell "5.411 5.411 5.411 90 90 90"
 --wavelength 1.5406` is an example. The X-ray absorption is the photoelectric part, from f″: scattering, which adds more the
 lighter the element and the shorter the wavelength, is not in it. The built-in tables have no neutron absorption;
@@ -868,6 +875,12 @@ state where there is one, the radius in Å, and a second one, as the crystal rad
 distances in mm from a point inside, and prints the area of each, the volume, the surface, the longest and the least width, and the
 radius of the sphere with the same volume. With `--group` a face stands for its whole form. `--file` reads the faces from a text,
 one in a line, or from a CIF that lists them, which gives the cell too.
+
+`hrpd calculator file crystal.p4p` prints what a file of another program says of a crystal: the cell with its σ, the wavelength and
+the orientation from a `.p4p` of SAINT; the cell, wavelength, space group with its operations, formula, units in the cell and wave
+vectors from an `.m50` of Jana; the cell, wavelength, space group and orientation from a `.x` of DENZO, for one image. It says so where the cell
+of the orientation matrix is another than the one given, and where the operations are not those of the group with its usual axes
+and origin. Records of further domains and faces in a `.p4p`, twin and composite matrices in an `.m50` are not read.
 
 `hrpd calculator symmetry "P n m a"` prints the operations of a space group with their elements, and its Wyckoff positions. The
 group may also be a number, a Hall symbol or operations from which the others come (`"-x,y+1/2,-z; -x,-y,-z"`), and `--axes
@@ -934,7 +947,8 @@ The layers lie in the plane of a and b, the cell is that of one layer spacing, a
 takes the rest. `count` is `{ mean = n }`, `"infinite"` or `{ exactly = n }`; an exact number of more than about a hundred
 layers is slow, and one that would take minutes is refused. `{ layers = ["A", "B", "A"] }` is a single stack in this order, whatever
 the probabilities; where more than one transition leads from a layer to the next, `{ transitions = [1, 1, 2] }` gives their
-numbers instead. `<phase>/stacking_2_probability`, `…_x`, `…_y`, `…_z`,
+numbers instead. The time of such an order grows as the square of its length: with a cell of one atom and six threads a step of a fit takes
+1 s for 400 layers, 3 s for 800 and 15 s for 1600; one of more than a minute is refused. `<phase>/stacking_2_probability`, `…_x`, `…_y`, `…_z`,
 `…_spread`, `…_spread_normal` and `<phase>/layers`, the mean, can be refined. Such a phase has a curve and no
 reflections, so what acts by reflection (texture, extinction, size or strain by direction, extraction) is refused beside it.
 The marks under the pattern are those of the cell of a layer. `average = { cycle = [1, 1, 1], group = "R -3 m" }` in `faults`
@@ -943,7 +957,7 @@ marks the reflections of the crystal of transitions that repeat for ever, whose 
 `width = [120, 80]` in `faults` gives the layers mean widths (Å, weighted by volume) along a and in their plane normal to it, which
 widens the rods in the plane of the layers; `<phase>/layer_width_a` and `…_b` can be refined. The size along the normal is `count`.
 The correlation falls as exp(−2r/W) with the distance r, and a rod between the two directions has a width between
-theirs. `rod` and `image` of `hrpd layers` leave the widths out. From a pattern made by the sum over the pairs of
+theirs. The picture of a plane below has the widths; the list along a rod has the intensity integrated across it, which they do not change. From a pattern made by the sum over the pairs of
 atoms, with widths of 45 and 80 Å, they come back within 2 %.
 
 `hrpd layers draw faulted.toml --layers 60 --seed 2 --hold "11-20: A"` draws an order with these probabilities, the same for the same
@@ -984,6 +998,12 @@ atoms; an empty label is a point without one. The parameters are `<phase>/<body>
 `<phase>/<body>/<atom>/distance|angle|torsion|theta|phi|x|y|z` and `<phase>/<body>/t11…s32`, as far as the symmetry of the
 centre leaves them free.
 
+In the window a molecule becomes such a body from the picture of the structure: click an atom and "Whole molecule" takes all that the
+drawn bonds lead to, Shift and click puts single atoms in or out. "Z-matrix" (also Tools > Fragment of a structure) then shows
+distances, angles and the torsions about bonds outside rings, with the first atom chosen by itself or by you, and "Add to the model" makes
+the rigid body with the atoms where they are. Images by symmetry are written with their operation, `O2 -x+1,y,z`; the fragment is moved to
+where most of its atoms are those of the list, and an image is a point without an atom in the body. An AI client has `fragment`.
+
 What is known beforehand goes in as further observations, each with its own uncertainty:
 
 ```toml
@@ -1020,6 +1040,24 @@ group is given by its operations, not by its number or symbol. Moments have esds
 repeat within 12 cells, and a modulated phase, are refused; `hrpd draw` writes some of their cells. The operations and moments are tested
 against structures worked out by hand, and the file read back gives the same pattern. VESTA 3.5.8 read one of nine cells with its atoms
 and moments.
+With `--out a.ace` the structure goes to CaRIne, with `.cel` to PowderCell and with `.stin` to STRUCTURE TIDY, over MCP and in the window
+by the same endings. These hold the cell, the group and the atoms, no moments and no tensors, and a modulated phase is refused. CaRIne
+gets every atom of the cell with the charge its CIF gives and the covalent radius. PowderCell gets the number of the group where this
+says all; another setting, or a group with two origins, goes out as `RGNR 1` with every atom of the cell. TIDY needs a setting of the
+tables, a monoclinic one with the axis b, and others are refused. The layouts of CaRIne and PowderCell follow files and pages shown in public; neither program was run.
+`hrpd archive lab6.h5 --out lab6-archive.cif --with items.cif` writes the whole refinement as one CIF for an archive or a journal, by the
+names of the core and the powder dictionary of the IUCr: a block for each phase with its density, bonds and angles, and one for each
+pattern with every point, its weight and curves, the reflections, the agreement and the weight fractions; one phase with one pattern
+share a block. What counts as a bond is judged as in the picture of the structure: up to 1.15 times the sum of the covalent radii.
+`--with` names a CIF with what is not known here, such as the authors, the temperature and the instrument: a block named like a
+pattern or a phase goes to the block of that, any other to the first; an item with the value `?` is left out, and one that the refinement
+already gives is refused. Moments and waves are left out with a remark, and so are flipping ratios and the points of a G(r),
+for which these dictionaries have no names. Over MCP it is `export` of `archive`, with the further file in `items`, in the window Export.
+`hrpd archive lab6.h5 --out lab6-report.html --with items.cif --picture lab6.svg` writes the same as a structure report for people:
+tables of the crystal, the measurement, the refinement, the atoms, the distances and the angles, with the plot of each fit and the
+number of points and reflections in place of their lists. The file stands alone, a picture given is put into it. An ending `.tex` gives
+the report for LaTeX: it has no plots of its own, and it names the picture (PNG, JPEG or PDF), which stays beside it. The title and the
+authors are those of `--with`. Over MCP the picture is `picture`, in the window it is chosen together with the CIF.
 `hrpd draw lab6.h5 --out lab6.vesta --reach 3.1 --centre La --corners B` writes a phase for a program that draws it, with the moments as
 arrows, bonds, and polyhedra around the centre: `.vesta`, `.fst` for FullProf Studio or `.mcif`, by the ending. The first and the last hold as many
 cells as the waves need to repeat (`--cells 1 1 4` for others), the second holds the waves. `--arrows displacements` shows what the waves
@@ -1120,6 +1158,10 @@ direct methods; from a powder pattern without the reflections that have less tha
 list of a crystal. What is in the cell comes from the atoms, or without any from the formula and Z of the CIF; for neutrons every
 scattering length stands in its own `SFAC`, with an absorption cross-section of 0. A lattice that `LATT` does not have and inversion centres of which none is at the origin
 are refused. SHELXS itself has not read them.
+`--out lab6.sir` writes the crystal for SIR97, which reads the reflections of `lab6.hkl` beside it, by the public pages and examples of
+the SIR programs. The group goes by its symbol, as before 1992, so it has to be a setting of the tables, a monoclinic one with the axis
+b. Data of neutrons or electrons are marked by a word that the manual of Sir2019 has; the older programs may not know it, and lengths of
+your own are not passed on. SIR97 itself has not read the file.
 `hrpd simulate model.toml --out made.xye --seed 1 --counts 10000` writes data as a counter would give them for the model: the
 calculated pattern with Poisson noise, 10000 counts expected at its highest point; without `--counts` the calculated
 intensities are the counts. The data keep the scale of the model, and σ is that of the expected counts, so that a refinement
@@ -1572,7 +1614,8 @@ space group of a phase in its own axes, with its wave if it is modulated. After 
 the average one: by which part of a turn the phase goes, 0, s 1/2, t 1/3, q 1/4 or h 1/6, and one more for time reversal. There are
 letters for one wave and groups in the axes of the tables. The origin along the wave decides between equal symbols, so a published
 list may write the same group with other letters. The groups are worked out and not read from a table: their numbers are those of the
-list, not published ones. A phase takes one wave, and operations that are signed permutations of its axes. An AI client has
+list, not published ones. In eight magnetic groups (BNS 3.4, 4.10, 6.21, 7.28, 10.47, 11.55, 13.72 and 14.82) the published
+table has one entry more with one wave, which the axes a − 2c turn into another of its entries. A phase takes one wave, and operations that are signed permutations of its axes. An AI client has
 `superspace_groups`, and the window Tools, Space groups, where Use for gives one to a modulated phase.
 
 A group of types I to III has the same symbol after Opechowski and Guccione as in the BNS tables; for type IV the number stands

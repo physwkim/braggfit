@@ -126,6 +126,9 @@ fn merged_reflections_of_a_crystal_go_to_shelxs() {
     for (value, share) in values.iter().zip([0.05, 0.25, 1.0]) {
         assert!((value - 9999.0 * share).abs() < 0.01, "{text}");
     }
+    let text = run("mean.sir");
+    assert!(text.contains("\nreflections mean.hkl\n"), "{text}");
+    assert!(text.ends_with("\nneutrons\n%continue\n"), "{text}");
     let text = run("mean.ins");
     assert!(
         text.contains("\nCELL 0.80000 6.00000 7.00000 8.00000 "),

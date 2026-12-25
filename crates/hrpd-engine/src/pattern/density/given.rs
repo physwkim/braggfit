@@ -52,6 +52,9 @@ pub(crate) fn density(
     if !given.list.iter().all(is_number) || !given.whole.is_finite() {
         return refuse("a coefficient is not a number");
     }
+    if (given.list.iter()).any(|own| own.esd.is_some_and(|esd| esd < 0.0)) {
+        return refuse("a coefficient has a negative standard uncertainty");
+    }
     if (given.list.iter()).any(|own| own.hkl.iter().any(|h| !(-HIGHEST..=HIGHEST).contains(h))) {
         return refuse("an index is too high");
     }

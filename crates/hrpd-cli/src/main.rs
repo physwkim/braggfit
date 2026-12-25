@@ -15,6 +15,7 @@ mod survey;
 mod waves;
 mod zone;
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -31,6 +32,7 @@ use hrpd_mcp::correlation::{self, Correlations};
 use hrpd_mcp::density::{AskedSection, density, given, map_of};
 use hrpd_mcp::drawing::{Arrows, Look, drawing};
 use hrpd_mcp::magnetic::{self, Quantity};
+use hrpd_mcp::paper::{self, Further};
 use hrpd_mcp::reflections::{file_text, reflections, text};
 use hrpd_mcp::simulate::{simulated, simulated_crystal};
 use hrpd_mcp::view::{REACH, carriers, of_fit, parse_list, pattern_name};
@@ -227,7 +229,22 @@ enum Action {
         #[arg(long)]
         phase: Option<String>,
         /// Write a file instead; magnetic CIF, with the moments and their symmetry, if it ends in
-        /// .mcif
+        /// .mcif, for CaRIne in .ace, for PowderCell in .cel, for STRUCTURE TIDY in .stin
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Write the whole refinement as one CIF for an archive or a journal: phases with bonds and
+    /// angles, data and curves point by point, reflections and agreement; or as a report.
+    Archive {
+        input: PathBuf,
+        /// A CIF with what a refinement does not know, such as the authors, the temperature and the
+        /// instrument; a block named like a pattern or a phase goes to the block of that
+        #[arg(long)]
+        with: Option<PathBuf>,
+        /// Of the structure, for a report: PNG or JPEG, for .html also SVG, for .tex also PDF
+        #[arg(long)]
+        picture: Option<PathBuf>,
+        /// Write a file instead; in .html or .tex a report without the points and reflections
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -490,7 +507,8 @@ enum Action {
         #[arg(long)]
         phase: Option<String>,
         /// Write a file instead, a CIF if its name ends in .cif, the magnetic structure factors
-        /// if in .mstf, |F|² and the crystal for SHELXS if in .hkl and .ins; in .int the means of a
+        /// if in .mstf, |F|² and the crystal for SHELXS if in .hkl and .ins, or for SIR97 if in
+        /// .hkl and .sir; in .int the means of a
         /// list of intensities as such a list, or the sums over reflections that overlap in a Le
         /// Bail fit
         #[arg(long)]
@@ -1575,10 +1593,28 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             let snapshot = open(input)?.1.snapshot();
             let (pattern, phase) = (pattern.as_deref(), phase.as_deref());
             let path = out.as_deref().unwrap_or(Path::new(""));
-            let text = hrpd_mcp::view::structure_file(&snapshot, pattern, phase, path)?;
+            let file = hrpd_mcp::view::structure_file(&snapshot, pattern, phase, path)?;
+            match out {
+                Some(path) => std::fs::write(path, file)?,
+                None => std::io::stdout().write_all(&file)?,
+            }
+        }
+        Action::Archive {
+            input,
+            with,
+            picture,
+            out,
+        } => {
+            let project = open(input)?.1;
+            let further = Further {
+                items: with.as_deref(),
+                picture: picture.as_deref(),
+            };
+            let path = out.as_deref().unwrap_or(Path::new(""));
+            let text = paper::file(&project, None, further, path)?;
             match out {
                 Some(path) => std::fs::write(path, text)?,
-                None => print!("{text}"),
+                None => std::io::stdout().write_all(text.as_bytes())?,
             }
         }
         Action::Draw {

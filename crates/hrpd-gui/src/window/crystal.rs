@@ -112,8 +112,8 @@ pub(super) fn field(
     });
 }
 
-const FORMATS: [&str; 9] = [
-    "columns", "fullprof", "hklf3", "hklf4", "hklf5", "sxd", "cif", "coll5", "d3",
+const FORMATS: [&str; 10] = [
+    "columns", "fullprof", "hklf3", "hklf4", "hklf5", "sxd", "denzo", "cif", "coll5", "d3",
 ];
 
 pub struct Reduction {
@@ -132,6 +132,7 @@ pub struct Reduction {
     orders: String,
     twins: String,
     overlap: String,
+    domain_group: String,
     reject: String,
     friedel_apart: bool,
     average_arms: bool,
@@ -155,6 +156,7 @@ impl Default for Reduction {
             orders: String::new(),
             twins: String::new(),
             overlap: String::new(),
+            domain_group: String::new(),
             reject: String::new(),
             friedel_apart: false,
             average_arms: false,
@@ -209,6 +211,7 @@ impl Reduction {
             orders: each(&self.orders, input::orders)?,
             twins: each(&self.twins, input::matrix)?,
             overlap: parse_optional(&self.overlap)?,
+            domain_group: given(&self.domain_group).map(str::to_owned),
             reject: parse_optional(&self.reject)?,
             ..Reduce::default()
         };
@@ -265,6 +268,11 @@ impl Reduction {
                 "twins within",
                 "degrees; by indices if left out",
                 &mut self.overlap,
+            ),
+            (
+                "absences by",
+                "group of the domains; as merged if left out",
+                &mut self.domain_group,
             ),
             ("leave out beyond", "σ from the mean", &mut self.reject),
         ] {

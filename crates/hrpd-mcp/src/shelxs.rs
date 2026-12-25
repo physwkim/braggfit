@@ -1,5 +1,6 @@
 //! Input of SHELXS and the programs that read the same files (Sheldrick, Acta Cryst. A64 (2008)
-//! 112): the crystal as .ins and the observed |F|² as .hkl.
+//! 112): the crystal as .ins and the observed |F|² as .hkl; and of SIR97 (Altomare et al.,
+//! J. Appl. Cryst. 32 (1999) 115), which takes the same .hkl, the crystal as .sir.
 
 use std::fmt::Write as _;
 
@@ -15,6 +16,7 @@ use hrpd_project::{Snapshot, read_cif};
 
 use crate::cif::{element, operation_text, orbits};
 use crate::magnetic;
+use crate::programs::tabulated_symbol;
 use crate::view::esd_of;
 
 /// The numbers 1 to 7 of `LATT`.
@@ -169,7 +171,7 @@ fn by_formula(phase: &Phase) -> Result<Vec<(String, f64)>, String> {
     let formula = given("chemical_formula_sum");
     let (Some(units), Some(formula)) = (units.filter(|own| *own > 0.0), formula) else {
         return Err(format!(
-            "SHELXS has to know what is in the cell: {} has neither atoms nor, in its CIF, \
+            "the program has to know what is in the cell: {} has neither atoms nor, in its CIF, \
              _chemical_formula_sum and _cell_formula_units_Z",
             phase.name
         ));
@@ -290,6 +292,59 @@ pub fn ins(snapshot: &Snapshot, found: &Reflections) -> Result<String, String> {
     text.push_str(&contents(&phase, member.setup.radiation)?);
     text.push_str("TREF\nHKLF 4\nEND\n");
     Ok(text)
+}
+
+/// For direct methods with the reflections of `stem`.hkl.
+pub fn sir(snapshot: &Snapshot, found: &Reflections, stem: &str) -> Result<String, String> {
+    /// "commands and directives are in free format (between columns 1-80)"
+    const WIDTH: usize = 80;
+    let name = phase_name(found)?;
+    let phase = magnetic::phase(snapshot, Some(name))?;
+    let mut members = snapshot.experiment.patterns.iter();
+    let member = members.find(|member| member.name == found.pattern);
+    let member = member.ok_or_else(|| format!("no pattern {}", found.pattern))?;
+    let mut counts: Vec<(String, f64)> = Vec::new();
+    let sites = phase.sites();
+    let own: Vec<(String, f64)> = if sites.is_empty() {
+        by_formula(&phase)?
+    } else {
+        let made = orbits(&phase)?;
+        let of = |(site, made): (&hrpd_engine::Site, usize)| {
+            (element(&site.element), site.occupancy * made as f64)
+        };
+        sites.iter().zip(made).map(of).collect()
+    };
+    for (name, count) in own {
+        match counts.iter_mut().find(|own| own.0 == name) {
+            Some(own) => own.1 += count,
+            None => counts.push((name, count)),
+        }
+    }
+    let counts = counts
+        .iter()
+        .map(|(name, count)| format!(" {name} {}", count.round().max(1.0)));
+    let title: String = format!("{name} in {}", found.pattern)
+        .chars()
+        .filter(char::is_ascii)
+        .take(WIDTH - 5)
+        .collect();
+    let cell = phase.cell().map(|value| format!(" {value:.4}")).concat();
+    let mut text = format!(
+        "%window\n%structure {stem}\n%init\n%job {title}\n%data\ncell{cell}\nspacegroup {}\n\
+         cont{}\nreflections {stem}.hkl\nformat (3I4,2F8.2)\nfosquared\n",
+        tabulated_symbol(&phase, "SIR97")?,
+        counts.collect::<String>()
+    );
+    text.push_str(match member.setup.radiation {
+        Radiation::XRay { .. } => "",
+        Radiation::Electron => "electrons\n",
+        _ => "neutrons\n",
+    });
+    text.push_str("%continue\n");
+    match text.lines().find(|line| line.len() > WIDTH) {
+        Some(line) => Err(format!("a line over {WIDTH} characters: {line}")),
+        None => Ok(text),
+    }
 }
 
 #[cfg(test)]

@@ -110,6 +110,7 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         "hrpd calculator faces --cell \"5 5 8 90 90 90\" --group \"P 4/m m m\" \"1 0 0 0.05\" \"0 0 1 0.02\"",
         &[],
     ),
+    ("hrpd calculator file crystal.p4p", &[]),
     (
         "hrpd absences fit.hrpd --to 40",
         &[("fit.hrpd", "profile.hkl --system tetragonal")],
@@ -131,6 +132,14 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[("a b c α β γ", "4 5 6 90 100 90")],
     ),
     ("hrpd cif lab6.h5 --out lab6.cif", &[]),
+    (
+        "hrpd archive lab6.h5 --out lab6-archive.cif --with items.cif",
+        &[],
+    ),
+    (
+        "hrpd archive lab6.h5 --out lab6-report.html --with items.cif --picture lab6.svg",
+        &[],
+    ),
     (
         "hrpd combine difference sample.xye can.xye --factors 1,0.8 --out less.xye",
         &[],
@@ -309,6 +318,10 @@ const OPTIONS: &[(&str, &str)] = &[
         "hrpd reciprocal-plane 0 0 1 --cell \"5 6 7 90 90 90\" --d-min 1 @",
     ),
     (
+        "--distance 150",
+        "hrpd reciprocal-plane 0 0 1 --cell \"5 6 7 90 90 90\" --angles places.txt --wavelength 1 @",
+    ),
+    (
         "--ub \"0.2 0 0; 0 0.2 0; 0 0 0.1\"",
         "hrpd reciprocal-plane 0 0 1 --d-min 1 @",
     ),
@@ -436,6 +449,7 @@ const OPTIONS: &[(&str, &str)] = &[
         "--origin \"0 0 0.25\"",
         "hrpd axes pbso4.h5 PbSO4 \"1 0 0; 0 1 0; 0 0 1\" --save moved.h5 @",
     ),
+    ("--out a.ace", "hrpd cif model.h5 @"),
     ("--out a.mcif", "hrpd cif model.h5 @"),
     ("--out calc.itx", "hrpd calc lab6.h5 @"),
     ("--out calc.tsv", "hrpd calc lab6.h5 @"),
@@ -451,6 +465,7 @@ const OPTIONS: &[(&str, &str)] = &[
     ),
     ("--out lab6.mstf", "hrpd reflections model.h5 @"),
     ("--out lab6.prf", "hrpd density lab6.h5 @"),
+    ("--out lab6.sir", "hrpd reflections lab6.h5 @"),
     ("--out map.ccp4", LEVELS),
     ("--out map.ccp4", "hrpd density lab6.h5 @"),
     ("--out map.grd", LEVELS),
@@ -512,6 +527,11 @@ const OPTIONS: &[(&str, &str)] = &[
         "--overlap 0.5",
         "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" --group mmm \
          --twin \"-1 0 0; 0 1 0; 0 0 1\" @ --out merged.txt",
+    ),
+    (
+        "--domain-group \"R -3 m\"",
+        "hrpd reduce crystal.hkl --format hklf4 --cell \"5 5 7 90 90 120\" --group -1 \
+         --twin \"-1 0 0; 0 -1 0; 0 0 1\" @ --out merged.txt",
     ),
     (
         "--settings FILE",
@@ -595,6 +615,7 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
     write("own.json", tools::IRREPS);
     write("own.txt", "1 0 0 12.5 0\n1 1 0 30 0\n");
     write("settings.txt", "8.9 90 0\n8.9 0 0\n");
+    write("places.txt", "3 -2 8.9 90 0\n0 5 8.9 0 0\n");
     std::fs::write(folder.join("entropy.pgrid"), cubic_map()).unwrap();
     write(
         "amplitudes.txt",
@@ -659,6 +680,9 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
     write("one.cfl", CFL);
     write("molecule.sdf", MOLECULE);
     write("sulfate.cif", SULFATE);
+    write("crystal.p4p", "CELL 10 10 10 90 90 90 1000\n");
+    write("lab6.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+    write("items.cif", "data_items\n_diffrn_ambient_temperature 295\n");
     write("radii.txt", "Fe3+ VI HS 0.65 0.79\nO2- VI 1.5 1.4\n");
     let (_, data) = readme
         .blocks

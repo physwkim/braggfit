@@ -332,6 +332,11 @@ fn small_calculations_are_printed() {
     let form = ["--group", "P m -3 m", "1 0 0 0.1", "-1 0 0 0.1"];
     let said = run(&["faces"], &cubic, &form);
     assert!(said.contains("volume   0.008000000 mm³"), "{said}");
+    let jana = Path::new(env!("CARGO_TARGET_TMPDIR")).join("salt.m50");
+    std::fs::write(&jana, "cell 5.64 5.64 5.64 90 90 90\nlambda 0.71\nend\n").unwrap();
+    let said = run(&["file", jana.to_str().unwrap()], &[], &[]);
+    std::fs::remove_file(&jana).unwrap();
+    assert!(said.contains("volume      179.406 Å³"), "{said}");
     let more = ["--units", "4", "--wavelength", "1.5406"];
     let said = run(
         &["matter", "CeO2"],
@@ -494,6 +499,16 @@ fn a_plane_of_the_reciprocal_lattice_has_intensities_and_settings_on_it() {
     assert_eq!(settings.matches("1 0 0").count(), 2, "{said}");
     let drawn = std::fs::read_to_string(folder.join("plane.svg")).unwrap();
     assert!(drawn.contains("largest intensity 25"), "{drawn}");
+
+    // 2θ = 17.25386° is 100 tan 2θ = 31.0582 mm off the beam on a detector 100 mm away.
+    std::fs::write(folder.join("s.txt"), "31.0582 0 0 8.62693 0 0\n").unwrap();
+    let done = hrpd(&folder, &[&args[..], &["--distance", "100"]].concat());
+    let said = String::from_utf8(done.stdout).unwrap();
+    let settings = said.lines().skip_while(|line| !line.contains("setting"));
+    assert!(settings.collect::<String>().contains("1 0 0"), "{said}");
+    let done = hrpd(&folder, &args);
+    let error = String::from_utf8(done.stderr).unwrap();
+    assert!(error.contains("distance"), "{error}");
     let refused = hrpd(&folder, &["reciprocal-plane", "--file", "a.txt"]);
     assert!(!refused.status.success());
 }

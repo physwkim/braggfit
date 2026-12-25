@@ -335,6 +335,7 @@ fn the_tools_are_those_of_the_design() {
             "find_groups",
             "find_peaks",
             "fit_resolution",
+            "fragment",
             "geometry",
             "get_result",
             "groups_from_reflections",
@@ -1116,6 +1117,46 @@ fn the_cif_of_a_joint_fit_has_a_block_for_each_pattern() {
     let text = std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap();
     assert_eq!(text.matches("data_").count(), 1, "{text}");
     assert!(text.contains("_diffrn_radiation_probe neutron\n"), "{text}");
+
+    let items = "data_who\n_audit_author_name 'A. N. Other'\ndata_neutrons\nloop_\n\
+                 _diffrn_ambient_temperature\n_diffrn_ambient_pressure\n295 '1 bar'\n";
+    std::fs::write(place.root.join("project/items.cif"), items).unwrap();
+    let asked = json!({ "kind": "archive", "path": "all.cif", "items": "items.cif" });
+    let told = client.call("export", asked).unwrap();
+    let path = told["path"].as_str().unwrap();
+    let text = std::fs::read_to_string(path).unwrap();
+    let blocks: Vec<&str> = text.split("\ndata_").collect();
+    assert_eq!(blocks.len(), 3, "{text}");
+    assert!(blocks[0].starts_with("data_g\n") && blocks[1].starts_with("x_rays\n"));
+    assert!(blocks[0].ends_with("\n_audit_author_name 'A. N. Other'"));
+    assert!(blocks[2].contains("_diffrn_ambient_pressure\n295 '1 bar'\n"));
+    assert!(blocks[0].contains("loop_\n_pd_block_diffractogram_id\nx_rays\nneutrons\n"));
+    let points = shared.snapshot().experiment.patterns[1]
+        .setup
+        .data
+        .two_theta
+        .len();
+    for (block, name) in blocks[1..].iter().zip(["x_rays", "neutrons"]) {
+        assert!(block.contains(&format!("_pd_block_id {name}\n")));
+        assert!(block.contains(&format!("_pd_proc_number_of_points {points}\n")));
+        assert!(block.contains("_pd_phase_block_id\ng g\n"), "{block}");
+        assert_eq!(block.matches("_pd_proc_ls_weight").count(), 1);
+        assert_eq!(block.matches("_refln_index_h").count(), 1);
+    }
+    let read = Phase::from_cif("g", std::path::Path::new(path)).unwrap();
+    assert_eq!(read.sites().len(), 3);
+    let asked = json!({ "kind": "archive", "path": "all.html", "items": "items.cif" });
+    let told = client.call("export", asked).unwrap();
+    let text = std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap();
+    assert_eq!(text.matches("<h2>").count(), 3, "{text}");
+    assert_eq!(text.matches("<img ").count(), 2);
+    let refused = json!({ "kind": "xye", "path": "a.xye", "items": "items.cif" });
+    assert!(
+        client
+            .call("export", refused)
+            .unwrap_err()
+            .contains("archive")
+    );
 }
 
 #[test]
@@ -1365,6 +1406,11 @@ fn a_map_has_its_peaks_at_the_atoms_and_is_written_as_a_volume() {
         let refused = client.call("density", asked).unwrap_err();
         assert!(refused.to_string().contains(told), "{refused}");
     }
+
+    std::fs::write(&list, "2 0 0 50 180 4\n0 2 0 60 0 -1\n").unwrap();
+    let refused = client.call("density", json!({ "map": from(columns) }));
+    let refused = refused.unwrap_err().to_string();
+    assert!(refused.contains("negative"), "{refused}");
 
     let write = |file: &str| {
         let asked = json!({ "kind": "density", "path": file, "map": map });
@@ -1764,6 +1810,15 @@ fn files_for_other_ways_to_a_density_hold_the_observed_amplitudes() {
         text.contains("SFAC Pb\nSFAC S\nSFAC O\nUNIT 4 4 4\nTREF\nHKLF 4\nEND\n"),
         "{text}"
     );
+    let text = write("reflections", "pb.sir", Value::Null).unwrap();
+    assert!(
+        text.ends_with(
+            "\nspacegroup P 21 21 21\ncont Pb 4 S 4 O 4\nreflections pb.hkl\nformat (3I4,2F8.2)\n\
+             fosquared\n%continue\n"
+        ),
+        "{text}"
+    );
+    let text = write("reflections", "pb.ins", Value::Null).unwrap();
     let whole = text.replace("TREF", "FVAR 1\nPB1 1 0.15 0.22 0.31 11 0.05");
     let file = place.root.join("whole.ins");
     std::fs::write(&file, whole).unwrap();
@@ -1985,7 +2040,23 @@ fn a_plane_of_the_reciprocal_lattice_is_drawn_of_a_cell_and_of_the_phase() {
     let words = content[0]["text"].as_str().unwrap();
     assert!(words.contains("intensit"), "{words}");
 
+    let on_detector = cubic(&[
+        ("wavelength", json!(1.5)),
+        ("distance", json!(100.0)),
+        ("angles", json!([[0.0, 0.0, 22.0, 0.0, 0.0]])),
+    ]);
+    let asked = json!({ "plane": on_detector, "path": "plane.svg" });
+    let made = client.call("reciprocal_plane", asked).unwrap();
+    assert!(made["shows"].as_str().unwrap().contains("setting"));
+
     for (asked, reason) in [
+        (
+            json!({ "plane": cubic(&[
+                ("wavelength", json!(1.5)),
+                ("angles", json!([[0.0, 0.0, 22.0, 0.0, 0.0]])),
+            ]) }),
+            "distance",
+        ),
         (json!({ "plane": { "axis": [0, 0, 0] } }), "direction"),
         (json!({ "phase": "nothing" }), "nothing"),
         (
@@ -6712,6 +6783,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         "correlations",
         "density",
         "find_groups",
+        "fragment",
         "geometry",
         "get_result",
         "integrate_pattern",
@@ -7412,6 +7484,115 @@ fn the_conventional_cell_is_of_a_cell_or_of_the_present_phase() {
     }
 }
 
+/// Glycol about a centre of symmetry, of which the list has a half.
+const GLYCOL: &str = "data_g
+_cell_length_a 8
+_cell_length_b 8
+_cell_length_c 8
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 90
+_symmetry_space_group_name_H-M 'P -1'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+_atom_site_occupancy
+_atom_site_U_iso_or_equiv
+C1 C 0.5875 0.5375 0.5 1 0.01
+O1 O 0.675 0.3875 0.525 1 0.01
+H1 H 0.7875 0.4 0.5625 1 0.01
+";
+
+#[test]
+fn atoms_that_are_picked_become_a_z_matrix_and_a_rigid_body() {
+    let mut setup = project(500, 1).snapshot().experiment.patterns[0]
+        .setup
+        .clone();
+    setup.phases = vec![Phase::from_cif_text("g", GLYCOL.into()).unwrap()];
+    let place = Place::new("fragment", Some(Project::new(setup).unwrap()));
+    let client = place.client();
+    let ask = |own: Value| client.call("fragment", own);
+
+    // From the half that the list does not have, in the next cell.
+    let asked = json!({ "atoms": ["O1 -x+2,-y+1,-z+1"], "whole": true, "body": "glycol" });
+    let whole = ask(asked).unwrap();
+    let mut atoms: Vec<&str> = (whole["atoms"].as_array().unwrap().iter())
+        .map(|own| own["atom"].as_str().unwrap())
+        .collect();
+    atoms.sort_unstable();
+    let image = |label: &str| format!("{label} -x+1,-y+1,-z+1");
+    let images = ["C1", "H1", "O1"].map(image);
+    assert_eq!(
+        atoms,
+        ["C1", &images[0], "H1", &images[1], "O1", &images[2]]
+    );
+    let torsions = whole["torsions"].as_array().unwrap();
+    let middle = torsions.iter().find(|own| {
+        let about = own["about"].as_array().unwrap();
+        about
+            .iter()
+            .all(|own| own.as_str().unwrap().starts_with('C'))
+    });
+    let value = middle.unwrap()["value"].as_f64().unwrap();
+    assert!((value.abs() - 180.0).abs() < 1.0e-6, "{value}");
+    assert_eq!(whole["warnings"].as_array().unwrap().len(), 1, "{whole}");
+
+    let body = &whole["body"]["body"];
+    assert_eq!(body["atoms"].as_array().unwrap().len(), 6);
+    let named = |own: &&Value| own.is_string();
+    assert_eq!(
+        body["atoms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(named)
+            .count(),
+        3
+    );
+    client
+        .call("set_model", json!({ "bodies": [body], "base_revision": 0 }))
+        .unwrap();
+    let after = ask(json!({ "atoms": ["C1", "O1", "H1"], "first": "O1" })).unwrap();
+    assert_eq!(after["labels"], json!(["O1", "C1", "H1"]));
+    for (own, there) in after["atoms"].as_array().unwrap().iter().zip([
+        [0.5875, 0.5375, 0.5],
+        [0.675, 0.3875, 0.525],
+        [0.7875, 0.4, 0.5625],
+    ]) {
+        for (i, there) in there.iter().enumerate() {
+            let own = own["position"][i].as_f64().unwrap();
+            assert!((own - there).abs() < 1.0e-6, "{after}");
+        }
+    }
+
+    let heavy = json!({ "atoms": ["C1"], "whole": true, "without_hydrogens": true });
+    assert_eq!(ask(heavy).unwrap()["atoms"].as_array().unwrap().len(), 4);
+    let across = json!({ "atoms": ["C1", image("C1"), image("O1")], "body": "part" });
+    let across = ask(across).unwrap();
+    let told = across["warnings"].to_string();
+    assert!(!told.contains("only an image of C1"), "{told}");
+    let endless = json!({ "atoms": ["C1"], "whole": true, "longest_bond": 8.5 });
+    for (asked, why) in [
+        (endless, "without an end"),
+        (json!({ "atoms": ["C1", "H1"] }), "hang together"),
+        (json!({ "atoms": ["C1"] }), "no molecule"),
+        (json!({ "atoms": ["C2"], "whole": true }), "no atom C2"),
+        (json!({ "atoms": ["C1 -x,y,z"] }), "no C1 -x,y,z"),
+        (
+            json!({ "atoms": ["C1", "O1"], "first": "H1" }),
+            "not one of",
+        ),
+        (json!({ "atoms": ["C1", "O1"], "body": "a/b" }), "name"),
+        (json!({ "atoms": ["C1"], "phase": "x" }), "no phase x"),
+    ] {
+        let refused = ask(asked).unwrap_err();
+        assert!(refused.contains(why), "{refused}");
+    }
+}
+
 #[test]
 fn the_brillouin_zone_marks_the_vectors_that_are_asked_about() {
     let shared = project(500, 20);
@@ -7621,6 +7802,18 @@ fn twin_laws_go_into_a_reduction_as_they_are() {
     let written = std::fs::read_to_string(place.root.join("project/merged.txt")).unwrap();
     let lines = written.lines().filter(|line| !line.starts_with('#'));
     assert_eq!(lines.count(), 3, "{written}");
+
+    // The two domains are of P n m a, which forbids 1 0 0, and only ± is merged.
+    std::fs::write(place.root.join("project/b.txt"), "0 1 1 9 1\n0 -1 -1 9 1\n").unwrap();
+    let asked = |how: Value| json!({ "path": "b.txt", "file": { "format": "columns" }, "how": how, "out": "merged.txt" });
+    let twin = [[0, 1, 0], [1, 0, 0], [0, 0, -1]];
+    for (domain_group, places) in [(None, 2), (Some("P n a m"), 1)] {
+        let how = json!({ "group": "-1", "twins": [twin], "domain_group": domain_group });
+        let made = client.call("reduce_crystal_data", asked(how)).unwrap();
+        let written = std::fs::read_to_string(place.root.join("project/merged.txt")).unwrap();
+        let lines = written.lines().filter(|line| !line.starts_with('#'));
+        assert_eq!(lines.count(), places, "{made}\n{written}");
+    }
 }
 
 #[test]
@@ -7697,6 +7890,13 @@ fn structure_factors_are_those_of_the_list_of_reflections() {
         "file": "faces.txt" });
     let volume = factors(asked).unwrap()["volume"].as_f64().unwrap();
     assert!((volume - 0.008).abs() < 1.0e-9);
+    std::fs::write(
+        place.root.join("project/cube.p4p"),
+        "CELL 10 10 10 90 90 90 1000\n",
+    )
+    .unwrap();
+    let found = factors(json!({ "what": "file", "file": "cube.p4p" })).unwrap();
+    assert_eq!(found["cell"]["volume"], 1000.0);
     let asked =
         json!({ "what": "symmetry", "group": "P m -3 m", "point": [0.5, 0, 0], "subgroups": 2 });
     let found = factors(asked).unwrap();
@@ -7757,6 +7957,23 @@ fn a_phase_is_added_with_what_its_file_has_wrong() {
         told.contains("Z1 has a displacement below zero in the file"),
         "{told}"
     );
+}
+
+#[test]
+fn a_powder_cell_file_goes_out_and_comes_in() {
+    let shared = project(300, 5);
+    let place = Place::new("powder-cell", Some(shared.clone()));
+    let client = place.client();
+    for path in ["a.cel", "a.ace", "a.stin"] {
+        let asked = json!({ "kind": "cif", "path": path });
+        client.call("export", asked).unwrap();
+    }
+    let base = shared.snapshot().revision;
+    let asked = json!({ "base_revision": base, "path": "a.cel", "name": "again" });
+    client.call("import_model", asked).unwrap();
+    let snapshot = shared.snapshot();
+    let cell = |name: &str| snapshot.params[name].value;
+    assert!((cell("again/a") - cell("g/a")).abs() < 1.0e-4);
 }
 
 #[test]
