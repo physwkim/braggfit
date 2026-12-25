@@ -1,5 +1,5 @@
 use crate::support::{CUBIC, FD3M, HEXAGONAL, IA3D, ORTHORHOMBIC, P3M1, PNMA, cases, group};
-use hrpd_magnetic::{Complex64, Operation, Representation, Star};
+use hrpd_magnetic::{Complex64, Error, Operation, Representation, Star};
 use std::f64::consts::TAU;
 
 const EXACT: f64 = 1.0e-9;
@@ -172,8 +172,12 @@ fn a_representation_can_be_given() {
                 assert_close(found, own);
             }
         }
-        operations.pop();
-        assert!(star.given(&operations, &moved).is_err());
+        operations.push(operations[0].clone());
+        let refused = star.given(&operations, &moved).unwrap_err();
+        assert!(matches!(refused, Error::LittleGroup { .. }));
+        operations.truncate(own[0].matrices.len() - 1);
+        let refused = star.given(&operations, &moved).unwrap_err();
+        assert!(matches!(refused, Error::Missing { .. }));
     }
 }
 

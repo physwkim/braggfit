@@ -112,6 +112,8 @@ pub enum Error {
         rotation: [[i32; 3]; 3],
         translation: [f64; 3],
     },
+    #[error("the representations are of {found} operations, but {expected} keep the wave vector")]
+    LittleGroup { found: usize, expected: usize },
     #[error("there is no atom of the site at {0:?}, or it is there twice")]
     Sublattice([f64; 3]),
     #[error("{0:?} is not a direction")]

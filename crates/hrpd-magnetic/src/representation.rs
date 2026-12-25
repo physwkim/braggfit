@@ -71,6 +71,10 @@ impl Star {
             .iter()
             .map(|own| self.source(own, operations));
         let sources: Vec<(usize, Complex64)> = sources.collect::<Result<_, _>>()?;
+        let [found, expected] = [operations.len(), self.little_group.len()];
+        if found != expected {
+            return Err(Error::LittleGroup { found, expected });
+        }
         let products = Products::new(self);
         let taken = representations.iter().enumerate();
         let taken = taken.map(|(number, given)| {
