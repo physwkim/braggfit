@@ -6888,6 +6888,11 @@ fn structure_factors_are_those_of_the_list_of_reflections() {
     let asked = json!({ "what": "factors", "cif": "wrong.cif", "radiation": "xray", "d_min": 1 });
     let refused = factors(asked).unwrap_err();
     assert!(refused.contains("project/wrong.cif: "), "{refused}");
+    let peroxide = "4\nperoxide\nO 0 0 0\nO 1.46 0 0\nH 0 0.95 0\nH 1.46 0 0.95\n";
+    std::fs::write(place.root.join("project/peroxide.xyz"), peroxide).unwrap();
+    let found = factors(json!({ "what": "molecule", "file": "peroxide.xyz" })).unwrap();
+    let torsion = &found["molecule"]["torsions"][0];
+    assert!((torsion["value"].as_f64().unwrap().abs() - 90.0).abs() < 1.0e-6);
     let cell = [5.0, 5.0, 5.0, 90.0, 90.0, 90.0];
     for asked in [
         json!({ "what": "factors", "radiation": "xray" }),

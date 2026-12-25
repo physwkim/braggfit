@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use hrpd_cli::input::Error;
 use hrpd_cli::print;
 use hrpd_crystal::{
-    AskSymmetry, Calculate, Matrix, Matter, Named, Radiation, Unit, Vector, calculate, input,
+    AskMolecule, AskSymmetry, Calculate, Matrix, Matter, Named, Radiation, Unit, Vector, calculate,
+    input,
 };
 
 #[derive(Clone, clap::Subcommand)]
@@ -134,6 +135,27 @@ pub enum Calculator {
         #[arg(long, requires = "subgroups")]
         subgroup: Option<usize>,
     },
+    /// A molecule of an .xyz, .mol, .sdf, .pdb or .cif file as a Z-matrix, with the torsions about
+    /// its bonds
+    Molecule {
+        file: PathBuf,
+        /// Its number, its name or its formula, where the file has more than one; without it they
+        /// are listed
+        #[arg(long)]
+        which: Option<String>,
+        /// Label of the first atom [default: the one with most bonds, nearest to the centre]
+        #[arg(long)]
+        first: Option<String>,
+        /// Leaves the hydrogen atoms out
+        #[arg(long)]
+        without_hydrogens: bool,
+        /// Å that a bond may be longer than the sum of the covalent radii [default: 0.45]
+        #[arg(long)]
+        reach: Option<f64>,
+        /// Of a CIF: the labels of the only atoms to take, "S1,O1,O2"
+        #[arg(long, value_delimiter = ',')]
+        atoms: Vec<String>,
+    },
     /// Structure factors of a CIF
     Factors {
         cif: PathBuf,
@@ -238,6 +260,21 @@ pub fn calculator(asked: &Calculator) -> Result<(), Error> {
             thickness,
             radius,
             neutron_absorption,
+        }),
+        Calculator::Molecule {
+            file,
+            which,
+            first,
+            without_hydrogens,
+            reach,
+            atoms,
+        } => Calculate::Molecule(AskMolecule {
+            file,
+            which,
+            atoms,
+            first,
+            without_hydrogens,
+            reach,
         }),
         Calculator::Factors {
             cif,

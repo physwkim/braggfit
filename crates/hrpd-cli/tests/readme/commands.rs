@@ -37,6 +37,21 @@ const MAGNETIC: &str = "[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n[phase.magneti
 const SEARCH: &str = "[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n[search]\nintensities = \"list.int\"\n\
                       options = { runs = 2, seed = 1, cycles = 20 }\n";
 
+const SULFATE: &str = "data_a\n_cell_length_a 10\n_cell_length_b 10\n_cell_length_c 10\n\
+                       _cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n\
+                       _space_group_name_Hall 'P 1'\nloop_\n_atom_site_label\n\
+                       _atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n\
+                       _atom_site_fract_z\nPb1 Pb 0 0 0\nS1 S 0.5 0.5 0.5\n\
+                       O1 O 0.585 0.585 0.585\nO2 O 0.415 0.415 0.585\n\
+                       O3 O 0.415 0.585 0.415\nO4 O 0.585 0.415 0.415\n";
+
+const MOLECULE: &str = "peroxide\n\n\n  4  3  0  0  0  0            999 V2000\n    \
+                        0.0000    0.0000    0.0000 O   0  0\n    \
+                        1.4600    0.0000    0.0000 O   0  0\n   \
+                        -0.1700    0.9500    0.0000 H   0  0\n    \
+                        1.6300   -0.3500    0.8800 H   0  0\n  \
+                        1  2  1  0\n  1  3  1  0\n  2  4  1  0\nM  END\n$$$$\n";
+
 /// Commands in the prose, and what stands in place of signs that are no values.
 const COMMANDS: &[(&str, &[(&str, &str)])] = &[
     (
@@ -47,6 +62,7 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         "hrpd calculator matter CeO2 --units 4 --cell \"5.411 5.411 5.411 90 90 90\" --wavelength 1.5406",
         &[],
     ),
+    ("hrpd calculator molecule molecule.sdf", &[]),
     ("hrpd calculator symmetry \"P n m a\"", &[]),
     (
         "hrpd axes project.json phase \"1 0 1; 0 1 0; -1 0 0\" --save new.json",
@@ -170,6 +186,10 @@ const OPTIONS: &[(&str, &str)] = &[
     (
         "--axes \"a,-c,b;1/2,0,0\"",
         "hrpd calculator symmetry \"P n m a\" @",
+    ),
+    (
+        "--atoms S1,O1,O2,O3,O4",
+        "hrpd calculator molecule sulfate.cif @",
     ),
     ("--cells 1 1 4", "hrpd draw model.h5 --out model.vesta @"),
     (
@@ -344,6 +364,8 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
     );
     write("settings.toml", SEARCH.split_once("[search]\n").unwrap().1);
     write("one.cfl", CFL);
+    write("molecule.sdf", MOLECULE);
+    write("sulfate.cif", SULFATE);
     let (_, data) = readme
         .blocks
         .iter()

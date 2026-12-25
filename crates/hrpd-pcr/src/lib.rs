@@ -19,7 +19,7 @@ pub use convert::{
     convert, convert_with,
 };
 pub use data::Data;
-pub use elements::{atomic_number, covalent_radius};
+pub use elements::{atomic_number, covalent_radius, element};
 pub use mcif::magnetic_cif;
 pub use model::*;
 pub use shelx::{Structure, structure};

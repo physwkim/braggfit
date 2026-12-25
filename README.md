@@ -741,11 +741,11 @@ of the lengths of both axes. It prints each law once for all that the symmetry o
 angle, the obliquity of a twofold one, and the matrix for `--twin` and `twins`, which take h k l to the indices in the twin.
 An AI client has `twin_laws`, and the window has Tools > Twin laws.
 
-`hrpd calculator` has eight small calculations without a project: `planes` (d, Q, 2θ, multiplicity and absence of reflections),
+`hrpd calculator` has nine small calculations without a project: `planes` (d, Q, 2θ, multiplicity and absence of reflections),
 `convert` (one of d, 2θ, Q and sin θ/λ to the others, also to another wavelength), `angles` (planes and directions, `"(1 1 1)"
 "[0 0 1]"`), `transform` (cell, indices and coordinates with other axes), `points` (distance, angle, torsion, and with `--group`
 the shortest distance between equivalents), `matter` (density, F(000), absorption, μR and the neutron scattering length density
-of a formula), `symmetry` (below) and `factors` (F of a CIF). `hrpd calculator matter CeO2 --units 4 --cell "5.411 5.411 5.411 90 90 90"
+of a formula), `symmetry` and `molecule` (below) and `factors` (F of a CIF). `hrpd calculator matter CeO2 --units 4 --cell "5.411 5.411 5.411 90 90 90"
 --wavelength 1.5406` is an example. The X-ray absorption is the photoelectric part, from f″: scattering, which adds more the
 lighter the element and the shorter the wavelength, is not in it. The built-in tables have no neutron absorption;
 `--neutron-absorption` takes it. An atom without a displacement in the CIF gets U = 0.005 Å² in `factors`, as in a phase, and a
@@ -761,6 +761,15 @@ the third apart into its cosets, one for each domain, and says into which sites 
 computed, not looked up, up to the index 27: those that are equivalent only under a larger group are listed apart. There are no
 supergroups, normalizers, Wyckoff sets or magnetic groups in it. The symbol of a site symmetry is that of the setting of the
 tables that the output names.
+
+`hrpd calculator molecule molecule.sdf` prints the Z-matrix of a molecule of an .xyz, .mol, .sdf, .pdb or .cif file, and the
+torsions about bonds that are in no ring and not known to be double, with the number of atoms that each turns: these are what a
+search has to vary. The atoms on one side of such a bond follow one torsion, the others are held to it, so that a change of it
+turns the whole group. Where a file has several molecules they are listed, and `--which` takes one by number, name or formula. The
+molecules of a CIF are completed by its symmetry; `--atoms S1,O1,O2,O3,O4` takes only these, as the sulfate of a salt. Bonds are
+those of the .mol or .sdf file, otherwise all distances up to 0.45 Å (`--reach`) above the sum of the covalent radii.
+Atoms whose bonds go on without end through a crystal are no molecule and are left out.
+`--first` sets the first atom, `--without-hydrogens` leaves the hydrogen out.
 
 `columns` may begin with the lines `wavelength 0.8` and, for each propagation vector, `wave 0 0 0.31`; the fourth column
 is then the number of the wave, 0 for a main reflection. A negative domain says that its spot overlaps the
