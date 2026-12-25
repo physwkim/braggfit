@@ -43,6 +43,7 @@ use crate::density::{self, AskedSection};
 use crate::drawing::{self, Arrows, Look};
 use crate::groups::placed::places;
 use crate::groups::subgroups::{AskSubgroups, subgroups};
+use crate::groups::superspace::{AskSuperspace, superspaces};
 use crate::groups::{AskMagneticGroup, FindGroups, find_groups, magnetic_group};
 use crate::landscape;
 use crate::layers;
@@ -4048,6 +4049,27 @@ impl Server {
                 }
             };
             answer(&modulated_sites(&asked, phase.as_ref())?)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The superspace groups that a space group or a magnetic one makes with one to three waves, one of each class that a choice of axes, origin or wave vectors joins. Of `group`, or of the space group of a phase of the project; `grey` adds time reversal by itself, for a crystal whose moments are all in the waves. `waves` leaves the groups with these wave vectors, and a modulated phase brings its own; otherwise `count` waves of every kind that the average group allows. Each has `operations` that make it, as set_modulated takes them for one wave in the axes of the phase, and a symbol such as `Pnma(0,0,γ)0s0`: a letter for each place of the average symbol, whose phase goes by 0, s 1/2, t 1/3, q 1/4 or h 1/6 of a turn, with one more for time reversal. A group can have several such symbols, so another list may write it otherwise. The numbers are those of this list, not of a published table. `pick` adds all operations of one, with its centring translations.",
+        annotations(read_only_hint = true)
+    )]
+    async fn superspace_groups(
+        &self,
+        Parameters(asked): Parameters<AskSuperspace>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let phase = match asked.group {
+                Some(_) => None,
+                None => {
+                    let snapshot = server.project()?.snapshot();
+                    Some(magnetic::phase(&snapshot, asked.phase.as_deref())?)
+                }
+            };
+            answer(&superspaces(&asked, phase.as_ref())?)
         })
         .await
     }

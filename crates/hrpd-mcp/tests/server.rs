@@ -365,6 +365,7 @@ fn the_tools_are_those_of_the_design() {
             "set_model",
             "set_parameters",
             "structure",
+            "superspace_groups",
             "take_solution",
             "trial_cell",
             "twin_domains",
@@ -3828,6 +3829,18 @@ fn a_phase_gets_waves_and_satellites_with_their_order() {
         2
     );
 
+    // The group in use is one of those of the average crystal with its wave.
+    let all = client
+        .call("superspace_groups", json!({ "pick": 1 }))
+        .unwrap();
+    let count = all["groups"].as_array().unwrap().len();
+    assert!(count > 1 && all["picked"]["number"] == 1, "{all}");
+    let named = json!({ "group": "62", "grey": true });
+    let named = client.call("superspace_groups", named).unwrap();
+    assert_eq!(named["groups"].as_array().unwrap().len(), 12);
+    let refused = client.call("superspace_groups", json!({ "group": "62", "count": 4 }));
+    assert!(refused.unwrap_err().contains("one to three waves"));
+
     let marks = || {
         let now = shared.snapshot();
         hrpd_mcp::view::mark_rows(&now, &now.params, "pattern", [15.0, 40.0]).unwrap()
@@ -6256,6 +6269,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         "reflections",
         "representations",
         "structure",
+        "superspace_groups",
         "trial_cell",
         "twin_domains",
         "twin_laws",

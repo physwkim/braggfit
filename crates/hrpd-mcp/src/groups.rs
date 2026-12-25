@@ -9,6 +9,7 @@
 mod named;
 pub mod placed;
 pub mod subgroups;
+pub mod superspace;
 
 use std::sync::LazyLock;
 
@@ -687,11 +688,26 @@ fn inverse(m: &[[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
         .then(|| std::array::from_fn(|i| std::array::from_fn(|j| minor(j, i) / volume)))
 }
 
+/// The symbol of a space group by its places, `C m c a`, as the BNS tables have it.
+fn tabled(number: i32) -> Option<String> {
+    let former = FORMER.iter().find(|own| own.0 == number);
+    match former {
+        Some(own) => Some(own.1.to_owned()),
+        None => Some(setting_symbol(&space_group_by_number(number).ok()?)),
+    }
+}
+
+/// The order of an element of a symbol and whether it is improper: `-4`, `21`, `n`.
+fn element_of(text: &str) -> Option<(u32, bool)> {
+    let bare = text.strip_prefix('-').unwrap_or(text);
+    let improper = bare != text || text.starts_with(|c: char| c.is_ascii_alphabetic());
+    Some((bare.chars().next()?.to_digit(10).unwrap_or(2), improper))
+}
+
 /// The BNS symbol of a group in the setting of the tables.
 fn symbol(number: i32, kind: u8, own: &Operations) -> Option<String> {
-    let space = setting_symbol(&space_group_by_number(number).ok()?);
-    let former = FORMER.iter().find(|own| own.0 == number);
-    let (lattice, places) = former.map_or(space.as_str(), |own| own.1).split_once(' ')?;
+    let space = tabled(number)?;
+    let (lattice, places) = space.split_once(' ')?;
     let body = body(number, places, own)?;
     Some(match kind {
         1 | 3 => format!("{lattice}{body}"),
@@ -720,14 +736,7 @@ fn body(number: i32, places: &str, own: &Operations) -> Option<String> {
             if index > 0 {
                 text.push('/');
             }
-            let (improper, bare) = match element.strip_prefix('-') {
-                Some(bare) => (true, bare),
-                None => (
-                    element.starts_with(|c: char| c.is_ascii_alphabetic()),
-                    element,
-                ),
-            };
-            let order = bare.chars().next()?.to_digit(10).unwrap_or(2);
+            let (order, improper) = element_of(element)?;
             text += element;
             if !improper && element.len() == 2 {
                 text.insert(text.len() - 1, '_');

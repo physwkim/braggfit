@@ -471,6 +471,8 @@ enum Action {
     /// Print the waves that a superspace group allows for an atom, and those of its equivalent
     /// atoms.
     ModulatedSite(groups::ModulatedSite),
+    /// List the superspace groups that a group of the average crystal makes with waves.
+    SuperspaceGroups(groups::WithWaves),
     /// Merge the measured intensities of a single crystal, and tell its Laue class and the space
     /// groups that its absences allow.
     Reduce(crystal::Reduction),
@@ -1559,6 +1561,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::MagneticGroup(args) => groups::magnetic(args)?,
         Action::MagneticSubgroups(args) => groups::lower(args)?,
         Action::ModulatedSite(args) => groups::modulated_site(args)?,
+        Action::SuperspaceGroups(args) => groups::with_waves(args)?,
         Action::Reduce(args) => crystal::reduction(args)?,
         Action::Twins(args) => crystal::twins(args)?,
         Action::TwinDomains(args) => crystal::domains(args)?,

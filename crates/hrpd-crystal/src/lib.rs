@@ -6,6 +6,7 @@ use hrpd_io::PatternError;
 mod affine;
 mod calculate;
 pub mod classes;
+mod congruence;
 mod factors;
 mod geometry;
 pub mod hall;
@@ -17,6 +18,7 @@ mod orientation;
 mod reduce;
 mod settings;
 mod subgroups;
+mod superspace;
 mod symmetry;
 mod twins;
 mod waves;
@@ -34,6 +36,7 @@ pub use reduce::{
     Reduce, Reduced, Shell, reduce,
 };
 pub use settings::{Standard, standard};
+pub use superspace::{Phasing, Superspace, superspace_groups};
 pub use symmetry::{
     AskSymmetry, Cosets, Domain, DomainKind, Keeps, Operator, Site, Split, Subgroup, SymmetryOf,
     Wyckoff,

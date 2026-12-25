@@ -1341,8 +1341,8 @@ operations or by a Hall symbol. They keep the cell, so a wave vector of 1/2 need
 `--axes "2 0 0; 0 1 0; 0 0 1"`. The index is 2 unless `--index` or `--all` say otherwise, and `--kind 4` leaves one type. `--pick 3
 --point "0.5 0 0"` takes one from the list, prints an operation for each of its domains with its kind (time reversal, antiphase,
 inversion, orientation) and the sites into which that one falls, each with its moment. Operations of superspace,
-`"-x1,-x2,-x3,-x4,1; x1,x2,x3,x4+1/2,-1"`, are taken too; no table of superspace groups comes with the program, so a subgroup is named
-by the group of its average crystal. An AI client has `magnetic_subgroups`, and the window Tools, Space groups, Subgroups, where one
+`"-x1,-x2,-x3,-x4,1; x1,x2,x3,x4+1/2,-1"`, are taken too; a subgroup is named by the group of
+its average crystal. An AI client has `magnetic_subgroups`, and the window Tools, Space groups, Subgroups, where one
 becomes the magnetic symmetry of a phase.
 
 `hrpd modulated-site "-x1,x2,-x3,-x4,1; x1,x2,x3,x4+1/2,-1" --point "0 0.2 0"` prints what a superspace group lets the waves of an atom
@@ -1355,6 +1355,18 @@ All waves count from x₄ = k·r of the atom's own average position. Where an op
 tensor hold for a phase, whose cell is known, and not for operations alone. The Legendre terms of a crenel are not told. An AI
 client has `modulated_site`, and the window Tools, Space groups, Magnetic groups, where Waves in is for a phase and operations of
 superspace bring the fields for a site.
+
+`hrpd superspace-groups "P n m a"` lists the superspace groups that a group of the average crystal makes with a wave: with every kind
+of wave vector that it allows, one group of each class that a choice of axes, origin or wave vector joins, and operations that make it,
+as `modulated-site` and a modulated phase take them. `hrpd superspace-groups 62.442 --pick 4` does so for a magnetic group and prints
+the operations of the fourth, with its centring translations; `--grey` adds time reversal by itself to a space group. `--waves "0 0 0.31"` leaves the groups with these
+wave vectors, and `--count 2` takes two of every kind, or three. `hrpd superspace-groups --in project.hrpd --phase name` is for the
+space group of a phase in its own axes, with its wave if it is modulated. After the wave vector a symbol has a letter for each place of
+the average one: by which part of a turn the phase goes, 0, s 1/2, t 1/3, q 1/4 or h 1/6, and one more for time reversal. There are
+letters for one wave and groups in the axes of the tables. The origin along the wave decides between equal symbols, so a published
+list may write the same group with other letters. The groups are worked out and not read from a table: their numbers are those of the
+list, not published ones. A phase takes one wave, and operations that are signed permutations of its axes. An AI client has
+`superspace_groups`, and the window Tools, Space groups, where Use for gives one to a modulated phase.
 
 A group of types I to III has the same symbol after Opechowski and Guccione as in the BNS tables; for type IV the number stands
 alone.

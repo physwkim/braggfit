@@ -20,8 +20,10 @@ use super::desk::{Desk, caption, colored, name};
 use crate::magnetic::set;
 
 mod lower;
+mod superspace;
 
 use lower::{Beside, Lower};
+use superspace::Waves;
 
 const OF: &str = "the groups";
 /// Subgroups with the rotations or the translations of up to so many times fewer.
@@ -50,6 +52,7 @@ pub struct Browser {
     /// Of the snapshot with this number.
     places: Option<(u64, Answer<Places>)>,
     lower: Lower,
+    superspace: Waves,
     waves: Option<Answer<ModulatedSites>>,
     average: String,
     harmonics: String,
@@ -150,6 +153,12 @@ impl Browser {
         pattern: usize,
         requests: &mut Vec<Request>,
     ) {
+        if self.superspace.is_listed() {
+            let member = desk.view.snapshot.experiment.patterns.get(pattern);
+            let phases = member.map_or(&[][..], |member| &member.setup.phases);
+            self.superspace.show(ui, desk, phases, requests);
+            return;
+        }
         if self.asked.magnetic && self.lower.is_listed() {
             self.lower(ui, desk, pattern, requests);
             return;
@@ -183,6 +192,7 @@ impl Browser {
                 return;
             }
         }
+        self.with_waves(ui, desk, pattern, requests);
         ui.separator();
         match self.chosen {
             Some(Chosen::Space(own)) if !self.asked.magnetic => self.space(ui, desk, own),
@@ -195,6 +205,28 @@ impl Browser {
                 ui.label(colored(about, desk.colors.muted));
             }
         }
+    }
+
+    fn with_waves(
+        &mut self,
+        ui: &mut Ui,
+        desk: &Desk<'_>,
+        pattern: usize,
+        requests: &mut Vec<Request>,
+    ) {
+        let member = desk.view.snapshot.experiment.patterns.get(pattern);
+        let phases = member.map_or(&[][..], |member| &member.setup.phases);
+        let group = match self.chosen {
+            Some(Chosen::Space(own)) if !self.asked.magnetic => Some(own.ask()),
+            Some(Chosen::Magnetic(own)) if self.asked.magnetic => {
+                Some(self.named.clone().unwrap_or_else(|| own.bns.to_owned()))
+            }
+            _ => None,
+        };
+        let is_space = !self.asked.magnetic;
+        // The phase has a space group.
+        let phases = if is_space { phases } else { &[] };
+        (self.superspace).ask(ui, desk, group, is_space, phases, requests);
     }
 
     fn lower(&mut self, ui: &mut Ui, desk: &Desk<'_>, pattern: usize, requests: &mut Vec<Request>) {

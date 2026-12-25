@@ -1926,6 +1926,27 @@ fn a_wave_has_fields_only_for_what_symmetry_allows() {
         screen.click("Close waves");
         screen.settle();
         assert!(screen.sees("1651 groups"));
+        screen.click("Space groups");
+        screen.settle();
+        screen.click("Superspace groups of g");
+        screen.until("the superspace groups", |s| {
+            s.sees("superspace groups of P222")
+        });
+        screen.settle();
+        screen.picture("superspace-of-phase");
+        screen.click("Use for g");
+        screen.settle();
+        assert!(screen.sees("give a number of the list"));
+        screen.typed(&of("number in the list"), "2");
+        screen.click("All operations");
+        screen.until("one of them", |s| s.sees("operations of number 2"));
+        takes(&mut screen, |s| s.click("Use for g"));
+        let made = waves(&screen).operations;
+        assert_eq!(made.len(), 2);
+        assert!(made.iter().any(|own| own.contains("x4+1/2")), "{made:?}");
+        screen.click("Close superspace groups");
+        screen.settle();
+        assert!(screen.sees("230 groups"));
     }
 }
 

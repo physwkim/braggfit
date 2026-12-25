@@ -8,6 +8,7 @@ use hrpd_crystal::input::numbers;
 use hrpd_engine::Phase;
 use hrpd_mcp::groups::placed::places;
 use hrpd_mcp::groups::subgroups::{AskSubgroups, subgroups};
+use hrpd_mcp::groups::superspace::{AskSuperspace, superspaces};
 use hrpd_mcp::groups::{AskMagneticGroup, FindGroups, System, find_groups, magnetic_group};
 use hrpd_mcp::magnetic::phase;
 use hrpd_mcp::site_waves::{AskModulatedSite, modulated_sites};
@@ -94,6 +95,34 @@ pub struct ModulatedSite {
     /// cosines and sines [default: those of the atom]
     #[arg(long, allow_hyphen_values = true)]
     amplitudes: Option<String>,
+}
+
+#[derive(clap::Args)]
+pub struct WithWaves {
+    /// The group of the average crystal: a space group by number, symbol or operations, 62 or
+    /// "P n m a", or a magnetic one by BNS number, symbol or operations, 62.442
+    #[arg(allow_hyphen_values = true, required_unless_present = "input")]
+    group: Option<String>,
+    /// Instead: input or project, for the space group of a phase of it
+    #[arg(long = "in", conflicts_with = "group")]
+    input: Option<PathBuf>,
+    /// Not needed when there is only one
+    #[arg(long, requires = "input")]
+    phase: Option<String>,
+    /// Add time reversal by itself to a space group: for a crystal whose moments are all in the
+    /// waves
+    #[arg(long)]
+    grey: bool,
+    /// Only the groups with these wave vectors, one to three: "0 0 0.31; 0.2 0 0" [default: every
+    /// kind, or those of a modulated phase]
+    #[arg(long, allow_hyphen_values = true, conflicts_with = "count")]
+    waves: Option<String>,
+    /// So many waves of every kind, 1 to 3 [default: 1]
+    #[arg(long)]
+    count: Option<usize>,
+    /// Print the operations of the one with this number, and its centring translations
+    #[arg(long)]
+    pick: Option<usize>,
 }
 
 #[derive(clap::Args)]
@@ -216,5 +245,21 @@ pub fn modulated_site(args: &ModulatedSite) -> Result<(), Error> {
         amplitudes: args.amplitudes.clone(),
     };
     print!("{}", modulated_sites(&asked, phase.as_ref())?.text());
+    Ok(())
+}
+
+pub fn with_waves(args: &WithWaves) -> Result<(), Error> {
+    let phase = (args.input.as_ref())
+        .map(|input| phase_in(input, args.phase.as_deref()))
+        .transpose()?;
+    let asked = AskSuperspace {
+        group: args.group.clone(),
+        phase: None,
+        grey: args.grey,
+        waves: args.waves.clone(),
+        count: args.count,
+        pick: args.pick,
+    };
+    print!("{}", superspaces(&asked, phase.as_ref())?.text());
     Ok(())
 }
