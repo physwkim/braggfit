@@ -24,6 +24,7 @@ mod result;
 mod screen;
 mod search;
 mod session;
+mod settings;
 #[path = "../../../hrpd-mcp/tests/setup/mod.rs"]
 mod setup;
 mod steps;
