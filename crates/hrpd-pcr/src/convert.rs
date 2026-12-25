@@ -2213,6 +2213,9 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
         if let Some((_, what)) = WRITES.iter().find(|(word, _)| *word == keyword) {
             reason += " only writes ";
             reason += what;
+            if keyword == "MAG_MERGE" {
+                reason += ", as `hrpd reflections RESULT --out merged.int` does";
+            }
             log.note(command.line, "command", reason);
             continue;
         }
