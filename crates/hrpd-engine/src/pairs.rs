@@ -3,9 +3,9 @@
 //! Acta Cryst. A65 (2009) 232.
 
 use crate::pattern::execution;
+use fearless_simd::{Level, dispatch};
+use std::collections::BTreeMap;
 use std::f64::consts::PI;
-use std::ops::Range;
-use std::sync::Mutex;
 
 #[path = "pairs/edge.rs"]
 mod edge;
@@ -21,10 +21,14 @@ const LEAST: f64 = 0.01;
 /// Beyond the last distance the curve fades to 0 over this many waves of Qmax, as its end would
 /// otherwise ripple back through the cut-off. [`edge`] adds what this takes from it.
 const FADE: f64 = 40.0;
-/// Points of the curve that one thread sums at a time.
-const TILE: usize = 128;
-/// About as many peaks are held at once.
-const HELD: f64 = 32768.0;
+/// Points of the curve whose pairs one thread sums at a time.
+const WINDOW: usize = 256;
+/// The least number of parts that the pairs are summed in.
+const PARTS: usize = 64;
+/// Terms of the series in [`Moments`].
+const ORDERS: usize = 10;
+/// Leading bits of a mean square width that tell its level: 32 levels to each power of 2.
+const LEVEL: u32 = 52 - 5;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Thermal {
@@ -241,72 +245,153 @@ struct Peak {
 /// By column, the slopes of area, distance and mean square width of a peak.
 type Slopes = Vec<(usize, [f64; 3])>;
 
-/// A peak on the points of the curve.
-struct Placed {
-    peak: Peak,
-    points: Range<usize>,
-    /// In [`Found::slopes`].
-    slopes: Range<usize>,
+const NONE: usize = usize::MAX;
+
+/// Peaks summed before they are drawn, each on the nearest point of the curve and level of width.
+///
+/// With t = -σ d/dr, the peak at the distance r + δσ with the width σ²(1 + ε) is that at r with σ²
+/// after exp(δt + εt²/2), and tⁿ makes the Hermite polynomial Heₙ of the Gaussian. The series
+/// ends before [`ORDERS`], and |δ| ≤ 1/(2 [`FINE`]) and |ε| ≤ 1/64. So it leaves out at most 1.3e-9
+/// of the height of a peak, and of the largest slope of a peak 5e-8 by its distance and 7e-7 by
+/// its width.
+struct Moments {
+    step: f64,
+    /// The first point of the window.
+    first: usize,
+    /// The curve, then its slopes.
+    columns: usize,
+    /// By level, for each point where its columns begin in `sums`, or [`NONE`].
+    levels: BTreeMap<usize, [usize; WINDOW]>,
+    sums: Vec<[f64; ORDERS]>,
 }
 
-/// The peaks between two atoms of the cell and their images.
-#[derive(Default)]
-struct Found {
-    peaks: Vec<Placed>,
-    slopes: Slopes,
+/// The mean square width in the middle of a level.
+fn middle(level: usize) -> f64 {
+    f64::from_bits((level as u64) << LEVEL | 1 << (LEVEL - 1))
 }
 
-impl Found {
-    /// Adds the peaks to the points from `first` on, which `sums` has one column after another:
-    /// the curve, then its slopes.
-    fn add(&self, step: f64, first: usize, sums: &mut [f64]) {
-        let (mut u, mut gauss) = ([0.0; TILE], [0.0; TILE]);
-        for Placed {
-            peak,
-            points,
-            slopes,
-        } in &self.peaks
-        {
-            let from = points.start.max(first);
-            let to = points.end.min(first + TILE);
-            if from >= to {
-                continue;
-            }
-            let Peak {
-                distance,
-                area,
-                square,
-            } = *peak;
-            let here = from - first..to - first;
-            let (u, gauss) = (&mut u[here.clone()], &mut gauss[here.clone()]);
-            let norm = 1.0 / (distance * (2.0 * PI * square).sqrt());
-            for (k, (u, gauss)) in (from..to).zip(u.iter_mut().zip(gauss.iter_mut())) {
-                *u = step * k as f64 - distance;
-                *gauss = norm * (-0.5 * *u * *u / square).exp();
-            }
-            for (y, g) in sums[here.clone()].iter_mut().zip(&*gauss) {
-                *y += area * g;
-            }
-            for &(column, [by_area, by_distance, by_square]) in &self.slopes[slopes.clone()] {
-                let still = by_area - area * (by_distance / distance + 0.5 * by_square / square);
-                let first = area * by_distance / square;
-                let second = 0.5 * area * by_square / (square * square);
-                let own = &mut sums[(1 + column) * TILE..][here.clone()];
-                for (y, (u, g)) in own.iter_mut().zip(u.iter().zip(&*gauss)) {
-                    *y += g * (still + u * (first + u * second));
-                }
+impl Moments {
+    fn add(&mut self, peak: &Peak, slopes: &Slopes) {
+        let Peak {
+            distance,
+            area,
+            square,
+        } = *peak;
+        let level = (square.to_bits() >> LEVEL) as usize;
+        let wide = middle(level);
+        // Rounding may take a pair at the edge of the window to the next one.
+        let index =
+            ((distance / self.step).round() as usize).clamp(self.first, self.first + WINDOW - 1);
+        let place = index as f64;
+        let by_width = 1.0 / wide.sqrt();
+        let off = (distance - self.step * place) * by_width;
+        let wider = square / wide - 1.0;
+        let mut series = [1.0; ORDERS];
+        series[1] = off;
+        for n in 2..ORDERS {
+            series[n] = (off * series[n - 1] + wider * series[n - 2]) * INVERSE[n];
+        }
+        let [once, twice] = [1, 2].map(|by| -> [f64; ORDERS] {
+            std::array::from_fn(|n| if n < by { 0.0 } else { series[n - by] })
+        });
+        let start =
+            &mut self.levels.entry(level).or_insert_with(|| [NONE; WINDOW])[index - self.first];
+        if *start == NONE {
+            *start = self.sums.len();
+            (self.sums).resize(*start + self.columns, [0.0; ORDERS]);
+        }
+        let own = &mut self.sums[*start..][..self.columns];
+        let by_distance = 1.0 / distance;
+        let height = area * by_distance;
+        for (sum, term) in own[0].iter_mut().zip(series) {
+            *sum += height * term;
+        }
+        for &(column, [by_area, along, by_square]) in slopes {
+            let still = (by_area - height * along) * by_distance;
+            let first = height * along * by_width;
+            let second = 0.5 * height * by_square / wide;
+            for (n, sum) in own[1 + column].iter_mut().enumerate() {
+                *sum += still * series[n] + first * once[n] + second * twice[n];
             }
         }
     }
+
+    /// The peaks on the first `points` of the curve: where they begin, and one column after
+    /// another.
+    fn drawn(&self, points: usize) -> (usize, Vec<f64>) {
+        dispatch!(Level::new(), _simd => self.drawn_with(points))
+    }
+
+    #[inline(always)]
+    fn drawn_with(&self, points: usize) -> (usize, Vec<f64>) {
+        let reach = |level: usize| (REACH * middle(level).sqrt() / self.step) as usize;
+        let most = self.levels.keys().last().map_or(0, |level| reach(*level));
+        let from = self.first.saturating_sub(most);
+        let to = (self.first + WINDOW + most).min(points).max(from);
+        let mut sums = vec![0.0; self.columns * (to - from)];
+        for (&level, own) in &self.levels {
+            let (reach, by_width) = (reach(level), 1.0 / middle(level).sqrt());
+            let norm = by_width / (2.0 * PI).sqrt();
+            let mut shapes: [Vec<f64>; ORDERS] = Default::default();
+            for k in 0..=2 * reach {
+                let u = (k as f64 - reach as f64) * self.step * by_width;
+                let (mut before, mut now) = (0.0, norm * (-0.5 * u * u).exp());
+                for (n, shape) in shapes.iter_mut().enumerate() {
+                    shape.push(now);
+                    (before, now) = (now, u * now - n as f64 * before);
+                }
+            }
+            for (i, &first) in own.iter().enumerate().filter(|(_, first)| **first != NONE) {
+                let place = self.first + i;
+                let start = place.saturating_sub(reach);
+                let end = (place + reach + 1).min(points);
+                if start >= end {
+                    continue;
+                }
+                let [a, b, c, d, e, f, g, h, i, j]: [&[f64]; ORDERS] =
+                    std::array::from_fn(|n| &shapes[n][start + reach - place..][..end - start]);
+                let own = &self.sums[first..][..self.columns];
+                for (sum, y) in own.iter().zip(sums.chunks_exact_mut(to - from)) {
+                    if sum.iter().all(|v| *v == 0.0) {
+                        continue;
+                    }
+                    for (k, y) in y[start - from..end - from].iter_mut().enumerate() {
+                        *y += sum[0] * a[k]
+                            + sum[1] * b[k]
+                            + sum[2] * c[k]
+                            + sum[3] * d[k]
+                            + sum[4] * e[k]
+                            + sum[5] * f[k]
+                            + sum[6] * g[k]
+                            + sum[7] * h[k]
+                            + sum[8] * i[k]
+                            + sum[9] * j[k];
+                    }
+                }
+            }
+        }
+        (from, sums)
+    }
 }
 
+/// 1/n.
+const INVERSE: [f64; ORDERS] = {
+    let mut own = [1.0; ORDERS];
+    let mut n = 2;
+    while n < ORDERS {
+        own[n] = 1.0 / n as f64;
+        n += 1;
+    }
+    own
+};
+
 impl Pairs<'_> {
-    /// Calls `each` for the pairs of two atoms and their images up to `end` apart; `slopes` is
-    /// empty unless `with_slopes`.
+    /// Calls `each` for the pairs of two atoms and their images from `start` to below `end`
+    /// apart; the slopes are empty unless `with_slopes`.
     fn visit(
         &self,
         ends: [usize; 2],
-        end: f64,
+        [start, end]: [f64; 2],
         with_slopes: bool,
         each: &mut dyn FnMut(&Peak, &Slopes),
     ) -> Result<(), String> {
@@ -318,17 +403,39 @@ impl Pairs<'_> {
             .collect();
         let mut slopes = Slopes::new();
         let between: [f64; 3] = std::array::from_fn(|x| other.xyz[x] - one.xyz[x]);
+        // A little wide, as the distance itself decides.
+        let outside = end * (1.0 + 1.0e-9);
         let [xs, ys, zs] = std::array::from_fn(|x| {
-            let far = end * self.metric.lengths[x];
+            let far = outside * self.metric.lengths[x];
             (-far - between[x]).ceil() as i32..=(far - between[x]).floor() as i32
         });
+        let direct = &self.metric.direct;
+        let start = start.max(SHARED);
         for x in xs {
             for y in ys.clone() {
-                for z in zs.clone() {
-                    let d = sum(between, [x, y, z].map(f64::from));
-                    let covariant = times(&self.metric.direct, d);
+                // Along c the squared distance is a parabola.
+                let flat = sum(between, [f64::from(x), f64::from(y), 0.0]);
+                let covariant = times(direct, flat);
+                let lowest = -covariant[2] / direct[2][2];
+                let nearest = dot(covariant, flat) + covariant[2] * lowest;
+                let half = |r: f64| ((r * r - nearest) / direct[2][2]).max(0.0).sqrt();
+                let [inner, outer] = [start, outside].map(half);
+                if outer == 0.0 {
+                    continue;
+                }
+                let from = (*zs.start()).max((lowest - outer).floor() as i32);
+                let to = (*zs.end()).min((lowest + outer).ceil() as i32);
+                let skipped = (lowest - inner).ceil() as i32 + 1..(lowest + inner).floor() as i32;
+                let mut z = from;
+                while z <= to {
+                    if skipped.contains(&z) {
+                        z = skipped.end;
+                    }
+                    let d = sum(flat, [0.0, 0.0, f64::from(z)]);
+                    z += 1;
+                    let covariant = times(direct, d);
                     let square = dot(covariant, d);
-                    if square > end * end || square < SHARED * SHARED {
+                    if square < start * start || square >= end * end {
                         continue;
                     }
                     slopes.clear();
@@ -338,26 +445,6 @@ impl Pairs<'_> {
             }
         }
         Ok(())
-    }
-
-    /// Those of [`Self::visit`] that reach the first `points`, `step` apart from 0 on.
-    fn found(&self, ends: [usize; 2], end: f64, step: f64, points: usize) -> Result<Found, String> {
-        let mut found = Found::default();
-        self.visit(ends, end, true, &mut |peak, by| {
-            let reach = REACH * peak.square.sqrt();
-            let from = ((peak.distance - reach) / step).ceil().max(0.0) as usize;
-            let to = (((peak.distance + reach) / step) as usize + 1).min(points);
-            if from < to {
-                let first = found.slopes.len();
-                found.slopes.extend_from_slice(by);
-                found.peaks.push(Placed {
-                    peak: *peak,
-                    points: from..to,
-                    slopes: first..found.slopes.len(),
-                });
-            }
-        })?;
-        Ok(found)
     }
 
     fn peak(
@@ -520,25 +607,41 @@ pub fn calculate(
     };
 
     let fade = terms.qmax.map_or(0.0, |q| FADE * 2.0 * PI / q);
-    let mut least = f64::INFINITY;
-    let mut widest = 0.0_f64;
     let firsts = (0..atoms.len()).filter(|&i| atoms[i].equivalents > 0);
     let ends: Vec<[usize; 2]> = firsts
         .flat_map(|i| (0..atoms.len()).map(move |j| [i, j]))
         .collect();
-    let squares = execution().map_ordered(ends.len(), 2, |i| {
-        let (mut least, mut widest) = (f64::INFINITY, 0.0_f64);
-        pairs.visit(ends[i], last + fade, false, &mut |peak, _| {
-            least = least.min(peak.square);
-            widest = widest.max(peak.square);
-        })?;
-        Ok::<_, String>([least, widest])
-    });
-    for own in squares {
-        let own = own?;
-        least = least.min(own[0]);
-        widest = widest.max(own[1]);
-    }
+    // Shells of the same width and groups of atoms, whatever the number of threads.
+    let parts = |shells: usize| {
+        let groups = PARTS.div_ceil(shells).min(ends.len());
+        let each = ends.len().div_ceil(groups);
+        let ends = &ends;
+        (0..shells).flat_map(move |shell| ends.chunks(each).map(move |ends| (shell, ends)))
+    };
+    let shells = PARTS / 4;
+    let own: Vec<_> = parts(shells).collect();
+    let squares = |from: f64, to: f64, sofar: [f64; 2]| -> Result<[f64; 2], String> {
+        let found = execution().map_ordered(own.len(), 2, |i| {
+            let (shell, ends) = own[i];
+            let ring = [shell, shell + 1].map(|k| from + (to - from) * k as f64 / shells as f64);
+            let [mut least, mut widest] = [f64::INFINITY, 0.0];
+            for ends in ends {
+                pairs.visit(*ends, ring, false, &mut |peak, _| {
+                    least = least.min(peak.square);
+                    widest = widest.max(peak.square);
+                })?;
+            }
+            Ok::<_, String>([least, widest])
+        });
+        found.into_iter().try_fold(sofar, |[least, widest], own| {
+            let own = own?;
+            Ok([least.min(own[0]), widest.max(own[1])])
+        })
+    };
+    let within = squares(0.0, last + fade, [f64::INFINITY, 0.0])?;
+    // Those beyond, of which a side is on the curve.
+    let beyond = last + fade + 0.05 * last + REACH * within[1].sqrt();
+    let [least, widest] = squares(last + fade, beyond, within)?;
     let mut step = (last / 100.0).min(least.sqrt() / FINE[0]);
     if let Some(q) = terms.qmax {
         step = step.min(PI / q / FINE[1]);
@@ -549,33 +652,37 @@ pub fn calculate(
     let points = ((flat + fade) / step).ceil() as usize + 1;
     let end = step * points as f64;
 
-    // Every point takes the peaks in the order of the atoms, whatever the number of threads.
     let far = end + REACH * widest.sqrt();
-    let each = 4.0 / 3.0 * PI * far.powi(3) / pairs.metric.volume;
-    let together = ((HELD / each) as usize).max(execution().threads());
-    let tiles: Vec<Mutex<Vec<f64>>> = (0..points.div_ceil(TILE))
-        .map(|_| Mutex::new(vec![0.0; (1 + wanted.len()) * TILE]))
-        .collect();
-    for ends in ends.chunks(together) {
-        let found =
-            execution().map_ordered(ends.len(), 2, |i| pairs.found(ends[i], far, step, points));
-        let found = found.into_iter().collect::<Result<Vec<Found>, _>>()?;
-        execution().map_ordered(tiles.len(), 2, |i| {
-            let mut sums = tiles[i].lock().expect("no thread panicked");
-            for own in &found {
-                own.add(step, i * TILE, &mut sums);
-            }
-        });
-    }
-    let tiles: Vec<Vec<f64>> = (tiles.into_iter())
-        .map(|own| own.into_inner().expect("no thread panicked"))
-        .collect();
-    let mut columns = (0..=wanted.len()).map(|column| {
-        let own = tiles.iter().flat_map(|sums| &sums[column * TILE..][..TILE]);
-        own.copied().take(points).collect::<Vec<f64>>()
+    let shells = (far / step) as usize / WINDOW + 1;
+    let own: Vec<_> = parts(shells).collect();
+    let drawn = execution().map_ordered(own.len(), 2, |i| {
+        let (shell, ends) = own[i];
+        let mut moments = Moments {
+            step,
+            first: shell * WINDOW,
+            columns: 1 + wanted.len(),
+            levels: BTreeMap::new(),
+            sums: Vec::new(),
+        };
+        // From half a step before its first point to half a step before the next one's.
+        let ring = [shell, shell + 1].map(|k| (step * ((WINDOW * k) as f64 - 0.5)).min(far));
+        for ends in ends {
+            pairs.visit(*ends, ring, true, &mut |peak, by| moments.add(peak, by))?;
+        }
+        Ok::<_, String>(moments.drawn(points))
     });
-    let mut curve = columns.next().expect("the curve comes first");
-    let mut slopes: Vec<Vec<f64>> = columns.collect();
+    let mut columns = vec![vec![0.0; points]; 1 + wanted.len()];
+    for part in drawn {
+        let (from, sums) = part?;
+        let each = sums.len() / columns.len();
+        if each > 0 {
+            for (column, sums) in columns.iter_mut().zip(sums.chunks_exact(each)) {
+                (column[from..].iter_mut().zip(sums)).for_each(|(y, own)| *y += own);
+            }
+        }
+    }
+    let mut slopes = columns.split_off(1);
+    let mut curve = columns.remove(0);
 
     // Σ is divided by N <b>², and what a homogeneous crystal has is taken away.
     let by_composition = count / (mean * mean);
@@ -832,5 +939,63 @@ fn fourier(values: &mut [[f64; 2]], waves: &[[f64; 2]]) {
             }
         }
         half *= 2;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The curve and its slopes by area, distance and mean square width.
+    fn gaussian(peak: &Peak, r: f64) -> [f64; 4] {
+        let u = (r - peak.distance) / peak.square.sqrt();
+        let own = (-0.5 * u * u).exp() / (peak.distance * (2.0 * PI * peak.square).sqrt());
+        let by_distance = peak.area * own * (u / peak.square.sqrt() - 1.0 / peak.distance);
+        let by_square = 0.5 * peak.area * own * (u * u - 1.0) / peak.square;
+        [peak.area * own, own, by_distance, by_square]
+    }
+
+    #[test]
+    fn a_sum_of_peaks_is_theirs_within_its_bound() {
+        let step = 0.01;
+        let least = (FINE[0] * step).powi(2);
+        let slopes: Slopes = (0..3)
+            .map(|k| (k, std::array::from_fn(|i| f64::from(u8::from(i == k)))))
+            .collect();
+        let mut worst = [0.0_f64; 4];
+        // Between two points of the curve, over two levels of width from the finest step on.
+        for (i, j) in (0..=20).flat_map(|i| (0..=64).map(move |j| (i, j))) {
+            let peak = Peak {
+                distance: step * (300.0 + 0.05 * f64::from(i)),
+                area: 1.7,
+                square: least * (1.0 + f64::from(j) / 640.0),
+            };
+            let mut moments = Moments {
+                step,
+                first: WINDOW,
+                columns: 4,
+                levels: BTreeMap::new(),
+                sums: Vec::new(),
+            };
+            moments.add(&peak, &slopes);
+            let (from, sums) = moments.drawn(1000);
+            let each = sums.len() / 4;
+            let mut off = [0.0_f64; 4];
+            let mut top = [0.0_f64; 4];
+            for k in 0..each {
+                let own = gaussian(&peak, step * (from + k) as f64);
+                for (column, own) in own.into_iter().enumerate() {
+                    off[column] = off[column].max((own - sums[column * each + k]).abs());
+                    top[column] = top[column].max(own.abs());
+                }
+            }
+            for column in 0..4 {
+                worst[column] = worst[column].max(off[column] / top[column]);
+            }
+        }
+        println!("{}", worst.map(|v| format!("{v:.1e}")).join(" "));
+        for (worst, bound) in worst.into_iter().zip([1.3e-9, 1.3e-9, 5.0e-8, 7.0e-7]) {
+            assert!(worst < bound, "{worst:e} {bound:e}");
+        }
     }
 }

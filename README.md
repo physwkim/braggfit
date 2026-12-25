@@ -991,7 +991,10 @@ diameters = { NaCl = 50 }          # Å: phases that are spheres, `<phase>/diame
 
 The radiation gives the weights of the pairs; there is neither a wavelength, a polarization nor a background. The peaks are
 as wide as the displacement parameters of the two atoms, narrowed by `<phase>/delta1` and `/delta2` for near pairs that move
-together; `pattern/qdamp` and `pattern/qbroad` are the resolution of the instrument. The points of a G(r) are not
+together; `pattern/qdamp` and `pattern/qbroad` are the resolution of the instrument. As is usual, a peak is a Gaussian at the
+mean distance, as wide as the motion along the pair. Motion across it, which moves and skews the true peak, counts only
+as if it were the same as along it, so strongly anisotropic atoms bias the cell: by up to 0.00004 Å for a perovskite, by
+0.0006 Å in c of 4.6 Å for layers whose U33 is four times U11 (exact G(r), 1.5 to 20 Å). The points of a G(r) are not
 independent, so its esds are too small when it is finer than π/Qmax. Neutron weights are the scattering lengths and X-ray
 weights the form factors at Q = 0 without f′. Refused with it are corrections, magnetic and modulated structures, spread
 atoms, faults, electrons, bins, Le Bail and density maps; its scales give no weight fractions.
@@ -1261,5 +1264,8 @@ Known limits:
   to 0.5 esd; a refinement with intensities held at zero prints a warning. A reflection centred up to one of its widths outside the data takes part, with a pulse one width beyond where 1 % of its
   decay is left; those further out are
   left out with their tails, so end the data between lines.
+- Where the data begin or end within a line, its Le Bail intensity comes from the part inside alone. A peak shape that does
+  not describe the line then gives another intensity than the whole line would, by more than the esd says: on neutron
+  times of flight with χ² = 2.2, up to 4 % of the highest peak at the first points, and 0.03 % once the shape is right.
 
 MIT OR Apache-2.0.
