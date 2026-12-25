@@ -40,6 +40,8 @@ pub struct Rewritten {
     pub background_peaks: Vec<Vec<BackgroundPeak>>,
     /// Shape that the instrument alone gives the peaks of each pattern.
     pub folded: Vec<Option<Folded>>,
+    /// Whether the ratio of the two wavelengths of each pattern is refined.
+    pub refined_ratios: Vec<bool>,
     pub notes: Vec<Issue>,
     /// What has no counterpart.
     pub unsupported: Vec<Issue>,
@@ -74,6 +76,7 @@ const RISES: [&str; 2] = ["ALPHA0", "ALPHA1"];
 const FALLS: [&str; 2] = ["BETA0", "BETA1"];
 const SHIFTS: [&str; 3] = ["ZERO", "SYCOS", "SYSIN"];
 const TIMES: [&str; 4] = ["ZERO", "DTT1", "DTT2", "DTT_1OVERD"];
+const RATIO: &str = "RATIO";
 const OWN_SHIFTS: [&str; 3] = ["PHZERO", "PHSYCOS", "PHSYSIN"];
 const PEAK: [&str; 3] = ["BCKPV_X", "BCKPV_FWHM", "BCKPV_ETA"];
 const SPLIT_PEAK: [&str; 5] = [
@@ -467,6 +470,12 @@ impl<'a> Maker<'a> {
                 "D2TOF" => &TIMES,
                 "LAMBDA" => {
                     wavelength = line.number(0, "the wavelength")?;
+                    if line.words.len() > 2 {
+                        let [_, second, ratio] = line.numbers::<3>(0, "the wavelengths")?;
+                        if ratio > 0.0 && second != wavelength {
+                            (self.model.values).insert((place, RATIO.to_owned()), ratio);
+                        }
+                    }
                     continue;
                 }
                 "PATT_FILE" => {
@@ -1545,7 +1554,7 @@ impl<'a> Maker<'a> {
         let words: Vec<String> = line.words.iter().map(|word| word.to_uppercase()).collect();
         let is_left = |name: &str| {
             let foreign = ["GAUSS_", "LORENTZ_", "SGAUR", "SLORR"];
-            foreign.iter().any(|stem| name.starts_with(stem)) || name == "RATIO"
+            foreign.iter().any(|stem| name.starts_with(stem))
         };
         match line.keyword.as_str() {
             "VARY" | "FIX" => {
@@ -1844,6 +1853,25 @@ impl Maker<'_> {
         Ok(())
     }
 
+    /// The control file has no code for the ratio.
+    fn refined_ratio(&mut self, p: usize) -> bool {
+        let place = Place::Pattern(p);
+        let is_alone = self.users(place, RATIO) == 1;
+        let key = (place, RATIO.to_owned());
+        let Some((_, factor)) = self.model.codes.remove(&key) else {
+            return false;
+        };
+        let is_limited = self.model.limits.iter().any(|limit| limit.1 == key);
+        let has_counterpart = is_alone && factor == 1.0 && !is_limited;
+        if !has_counterpart && let Some(line) = self.patterns[p].block.line("LAMBDA") {
+            self.unsupported(
+                line,
+                "a refined ratio with a tie or limits has no counterpart",
+            );
+        }
+        has_counterpart
+    }
+
     /// The program shares the area of a background peak that is alike on both sides between its two
     /// shapes, a project the height, as the program does with the others.
     fn shares_of_height(&mut self) {
@@ -2012,6 +2040,9 @@ impl Maker<'_> {
             let areas = all.filter(|key| key.1.starts_with(PEAK_AREA)).cloned();
             self.model.free(&areas.collect::<Vec<_>>(), false);
         }
+        self.made.refined_ratios = (0..self.patterns.len())
+            .map(|p| self.refined_ratio(p))
+            .collect();
         self.numbered();
         self.made.background_peaks = (self.patterns.iter().enumerate())
             .map(|(p, pattern)| self.broad(Place::Pattern(p), &pattern.peaks))

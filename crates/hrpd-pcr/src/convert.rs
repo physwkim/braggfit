@@ -124,6 +124,8 @@ pub struct Input {
     pub background_peaks: Vec<BackgroundPeak>,
     /// Folded with the peaks of all phases, for a program that has it.
     pub folded: Option<Folded>,
+    /// The ratio of the two wavelengths is refined, whatever the control file says.
+    pub refines_ratio: bool,
 }
 
 /// What the instrument alone gives a peak, by the shape of the sample with which it is folded, as
@@ -1453,7 +1455,10 @@ fn optics(
             toml.push_str("own_wavelength = true\n");
             links.set("pattern/wavelength2", second);
         }
-        if links.refines(pattern.ratio) {
+        if setting.input.refines_ratio {
+            toml.push_str("own_ratio = true\n");
+            links.free("pattern/ratio2".to_owned(), second_weight);
+        } else if links.refines(pattern.ratio) {
             toml.push_str("own_ratio = true\n");
             links.set("pattern/ratio2", second_weight);
             let unit = Unit::scale(ratio.signum() * thicker);

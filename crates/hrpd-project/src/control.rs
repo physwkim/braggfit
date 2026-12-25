@@ -372,6 +372,7 @@ fn rewritten(
             .collect(),
         background_peaks: made.background_peaks[index].clone(),
         folded: made.folded[index],
+        refines_ratio: made.refined_ratios[index],
         ..Input::default()
     })
 }

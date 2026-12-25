@@ -65,6 +65,7 @@ fn converted(made: &Rewritten) -> Conversion {
             .collect(),
         background_peaks: made.background_peaks[0].clone(),
         folded: made.folded[0],
+        refines_ratio: made.refined_ratios[0],
         ..Input::default()
     };
     convert_with(&pcr.pcr, &[input], &Options::default())
@@ -736,6 +737,30 @@ fn a_gaussian_width_of_a_reflection_asks_for_a_lorentzian_sample() {
     assert_eq!(own(&of_strain("1.0"), "10.0"), 0);
     assert_eq!(own(&of_size("0.4"), "10.0"), 1);
     assert_eq!(own(&of_size("0.0"), "10.0"), 0);
+}
+
+#[test]
+fn the_ratio_of_two_wavelengths_is_refined() {
+    let two = with(FILE, "LAMBDA 1.5 1.5 0.0", "LAMBDA 1.5 1.504 0.5");
+    assert!(
+        Project::of(&two).0["parameters"]
+            .get("pattern/ratio2")
+            .is_none()
+    );
+    let project = Project::of(&ordered(&two, "VARY RATIO ZERO", ""));
+    project.is("pattern/ratio2", 0.5);
+    for name in ["pattern/ratio2", "pattern/zero"] {
+        assert_eq!(
+            project.entry(name).get("refine"),
+            Some(&true.into()),
+            "{name}"
+        );
+    }
+
+    let limited = ordered(&two, "VARY RATIO\nLIMITS RATIO 0.4 0.6", "");
+    assert_eq!(rewritten(&limited).unwrap().unsupported.len(), 1);
+    let told = rewritten(&ordered(FILE, "VARY RATIO", "")).unwrap_err();
+    assert!(told.contains("no such parameter"), "{told}");
 }
 
 #[test]
