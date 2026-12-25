@@ -3,7 +3,8 @@
 use std::path::PathBuf;
 
 use hrpd_crystal::{
-    AsBody, AskBody, AskMolecule, Calculate, Calculated, Molecule, Molecules, calculate,
+    AsBody, AskBody, AskFragment, AskMolecule, Calculate, Calculated, Given, Molecule, Molecules,
+    calculate, fragment,
 };
 use hrpd_engine::{Body, Internal, Link};
 
@@ -534,4 +535,63 @@ fn fragments_of_a_library_are_molecules_by_name() {
         let refused = refused.unwrap_err();
         assert!(refused.contains(reason), "{refused}");
     }
+}
+
+#[test]
+fn atoms_at_hand_make_a_molecule_without_a_file() {
+    let axes = axes(SKEW);
+    let given = |label: &str, x: [f64; 3], image| Given {
+        label: label.to_owned(),
+        element: label[..1].to_owned(),
+        place: [0, 1, 2].map(|i| (0..3).map(|j| axes[j][i] * x[j]).sum::<f64>()),
+        image,
+    };
+    let own = AskFragment {
+        atoms: vec![
+            given("O1", [0.69, 0.69, 0.02], true),
+            given("C1", [0.5, 0.61, 0.0], false),
+            given("O1", [0.31, 0.69, -0.02], false),
+            given("C1", [0.5, 0.39, 0.0], true),
+        ],
+        cell: Some(SKEW),
+        first: Some("C1".into()),
+        body: Some(named("own")),
+        ..AskFragment::default()
+    };
+    let found = fragment(&own).unwrap();
+    assert_eq!(found.molecule.labels[0], "C1");
+    let mut images = found.molecule.images.clone();
+    images.sort();
+    assert_eq!(images, ["C1_2", "O1_2"]);
+    assert_eq!(found.warnings.len(), 1, "{:?}", found.warnings);
+    let body = found.body.unwrap().body;
+    assert_eq!(body.atoms.iter().flatten().count(), 2);
+    let places = stands(&body, SKEW);
+    for (label, place) in found.molecule.labels.iter().zip(places) {
+        let source = match label.as_str() {
+            "O1_2" => 0,
+            "C1" => 1,
+            "O1" => 2,
+            _ => 3,
+        };
+        assert!(apart(place, own.atoms[source].place) < 1.0e-9, "{label}");
+    }
+
+    let bonds = |bonds: &[[usize; 2]]| AskFragment {
+        bonds: Some(bonds.to_vec()),
+        ..own.clone()
+    };
+    // Either way round and twice is one bond.
+    let chain = fragment(&bonds(&[[1, 0], [0, 1], [2, 1], [3, 0]])).unwrap();
+    assert_eq!(chain.molecule.labels.len(), 4);
+    assert_eq!(chain.molecule.torsions[0].about, ["C1", "O1_2"]);
+    let refused = |own: &AskFragment| fragment(own).unwrap_err().to_string();
+    assert!(refused(&bonds(&[[0, 1], [2, 3]])).contains("hang together"));
+    assert!(refused(&bonds(&[[0, 4]])).contains("no bond"));
+    assert!(refused(&bonds(&[[1, 1]])).contains("no bond"));
+    let mut twice = own.clone();
+    twice.atoms[0].image = false;
+    assert!(refused(&twice).contains("two atoms have the label O1"));
+    twice.atoms.truncate(1);
+    assert!(refused(&twice).contains("no molecule"));
 }
