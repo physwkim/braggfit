@@ -9,18 +9,19 @@ use hrpd_engine::{
     Cloud, CorrelatedStrain, Debye, DirectedPart, DirectedStrain, EnergyAbsorption,
     EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel, ExtraSize, Extraction,
     Film, FilmLayer, FixedIncidence, FormFactor, Formula, HarmonicStrain, Harmonics, Held,
-    HklFactor, HklFactors, HklShift, HklShifts, Hump, Humps, Image, IncidentSpectrum,
-    IntensityCurve, IntensityList, Internal, Interpolation, Inverse, LeastMeasured, Line,
-    LineAbsorption, LineRatio, LineThickness, LineWavelength, LineWidths, Link, ListFile, ListKind,
-    Listing, Lorentz, LorentzLaw, Magnetic, MagneticDomain, MagneticDomains, MagneticLines, March,
-    Measured, Member, ModeAmplitudes, Modulated, Offset, Oriented, OverallDisplacement, Overflow,
-    Overlap, PairDistribution, Part, PeakShape, Phase, PhaseLineWidths, PhaseShift, PhaseZero,
-    Pitschke, Plate, PlateLine, Points, PoleDensity, PoleShare, Poles, PulseShape, Quantity,
-    Radiation, ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize, ScatteringLength,
-    Setup, Single, Size, SizeShape, SmallestMagneticSpacing, SmallestSpacing, SpecimenShape,
-    SpectrumCurve, Sphere, Spherical, SphericalAxes, Stacked, State, Strain, StrainComponent, Term,
-    TermSpec, TextureAxis, TextureMixture, TimeOfFlight, Tls, Transmission, Turbostratic,
-    VariableSlit, Wavelength, Weighting,
+    HeldBackground, HklFactor, HklFactors, HklShift, HklShifts, Hump, Humps, Image,
+    IncidentSpectrum, IntensityCurve, IntensityList, Internal, Interpolation, Inverse,
+    LeastMeasured, Line, LineAbsorption, LineRatio, LineThickness, LineWavelength, LineWidths,
+    Link, ListFile, ListKind, Listing, Lorentz, LorentzLaw, Magnetic, MagneticDomain,
+    MagneticDomains, MagneticLines, March, Measured, Member, ModeAmplitudes, Modulated, Offset,
+    Oriented, OverallDisplacement, Overflow, Overlap, PairDistribution, Part, PeakShape, Phase,
+    PhaseLineWidths, PhaseShift, PhaseZero, Pitschke, Plate, PlateLine, Points, PoleDensity,
+    PoleShare, Poles, PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness,
+    Sampling, SatelliteSize, ScatteringLength, Setup, Single, Size, SizeShape,
+    SmallestMagneticSpacing, SmallestSpacing, SpecimenShape, SpectrumCurve, Sphere, Spherical,
+    SphericalAxes, Stacked, State, Strain, StrainComponent, Term, TermSpec, TextureAxis,
+    TextureMixture, TimeOfFlight, Tls, Transmission, Turbostratic, VariableSlit, Wavelength,
+    Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_pcr::Structure;
@@ -845,6 +846,8 @@ struct BackgroundEntry {
     filter: Option<usize>,
     /// The background of a fit is nowhere below it.
     least: Option<f64>,
+    /// Iterations at the start of a fit that leave its parameters as they are.
+    held: Option<usize>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -2167,6 +2170,9 @@ impl Input {
             if let Some(d) = least {
                 terms.push(Arc::new(SmallestMagneticSpacing::new(index, phase, d)?));
             }
+        }
+        if let Some(iterations) = own.background.as_ref().and_then(|own| own.held) {
+            terms.push(Arc::new(HeldBackground::new(iterations)?));
         }
         if let Some(share) = own.data.least_measured {
             if !has_peaks {

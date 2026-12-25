@@ -16,7 +16,7 @@ use crate::model::{
 use crate::pattern::{Areas, Column, Extracted, Floor, Intensities, Model, Pair, excess};
 use crate::quantity::Quantities;
 use crate::restraints::Covariance;
-use crate::terms::{Condition, beyond};
+use crate::terms::{Condition, HeldBackground, beyond};
 use crate::tie::Resolved;
 use crate::tof::Bank;
 use crate::{EngineError, Phase, RFactors, Weighting};
@@ -486,7 +486,13 @@ pub fn rietveld<'a>(
     control: &Control,
 ) -> Result<Outcome, EngineError> {
     check_bounds(params)?;
-    weighted(&patterns.into(), params, control, rietveld_once)
+    let patterns = patterns.into();
+    let (params, control) = match with_held_backgrounds(&patterns, params, control, rietveld_once)?
+    {
+        Held::Released(params, control) => (params, control),
+        Held::Cancelled(outcome) => return Ok(*outcome),
+    };
+    weighted(&patterns, &params, &control, rietveld_once)
 }
 
 fn rietveld_once(
@@ -500,6 +506,69 @@ fn rietveld_once(
         control,
         refine,
     )
+}
+
+enum Held {
+    Released(Params, Control),
+    Cancelled(Box<Outcome>),
+}
+
+/// The fits that [`HeldBackground`] asks for before the one of all parameters, and where they lead.
+fn with_held_backgrounds(
+    patterns: &Patterns,
+    params: &Params,
+    control: &Control,
+    fit: impl Fn(&Patterns, &Params, &Control) -> Result<Outcome, EngineError>,
+) -> Result<Held, EngineError> {
+    let alone = patterns.names().count() == 1;
+    let held: Vec<(String, usize)> = (patterns.names().zip(patterns.setups()))
+        .map(|(name, setup)| {
+            let name = if alone { "pattern" } else { name };
+            (format!("{name}/background/"), HeldBackground::of(setup))
+        })
+        .collect();
+    let mut at = params.clone();
+    let mut control = control.clone();
+    let mut done = 0;
+    loop {
+        let holds = |name: &str, own: &(String, usize)| own.1 > done && name.starts_with(&own.0);
+        let is_free = |own: &Param| matches!(own.state, State::Free { .. });
+        let now = held
+            .iter()
+            .filter(|own| (at.iter()).any(|(name, param)| is_free(param) && holds(name, own)));
+        let Some(until) = now.map(|own| own.1).min() else {
+            break;
+        };
+        let mut start = at.clone();
+        for (name, param) in &mut start {
+            if is_free(param) && held.iter().any(|own| holds(name, own)) {
+                param.state = State::Fixed;
+            }
+        }
+        if !start.values().any(is_free) {
+            break;
+        }
+        let setups: Vec<Setup> = (patterns.setups())
+            .map(|setup| Setup {
+                max_iterations: until - done,
+                ..setup.clone()
+            })
+            .collect();
+        let mut outcome = fit(&patterns.with_setups(&setups), &start, &control)?;
+        for (name, param) in &mut at {
+            param.value = outcome.params[name].value;
+        }
+        if outcome.status == Status::Cancelled {
+            outcome.params = at;
+            return Ok(Held::Cancelled(Box::new(outcome)));
+        }
+        control = control.following(&outcome);
+        done = match outcome.status {
+            Status::Converged => usize::MAX,
+            _ => until,
+        };
+    }
+    Ok(Held::Released(at, control))
 }
 
 fn check_bounds(params: &Params) -> Result<(), EngineError> {
@@ -557,7 +626,11 @@ pub fn lebail<'a>(
         return Err(EngineError::NoWeighting);
     }
     check_bounds(params)?;
-    weighted(&patterns, params, control, lebail_once)
+    let (params, control) = match with_held_backgrounds(&patterns, params, control, lebail_once)? {
+        Held::Released(params, control) => (params, control),
+        Held::Cancelled(outcome) => return Ok(*outcome),
+    };
+    weighted(&patterns, &params, &control, lebail_once)
 }
 
 fn lebail_once(
@@ -1393,4 +1466,110 @@ fn refine_with(
         params: now.params,
         patterns,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use hrpd_io::Pattern;
+
+    use super::*;
+    use crate::{Experiment, Line, Member, Radiation, Sampling};
+
+    #[test]
+    fn each_background_is_held_for_its_own_iterations() {
+        let held = |name: &str, iterations: usize| Member {
+            name: name.into(),
+            weight: 1.0,
+            setup: Setup {
+                data: Arc::new(Pattern {
+                    two_theta: vec![10.0, 11.0, 12.0],
+                    intensity: vec![1.0, 2.0, 1.0],
+                    sigma: Some(vec![1.0; 3]),
+                }),
+                sampling: Sampling::Point,
+                weighting: None,
+                lines: vec![Line::sharp(1.5)],
+                radiation: Radiation::Neutron,
+                axial: None,
+                radius_mm: None,
+                shape: None,
+                phases: Vec::new(),
+                background_terms: 1,
+                background_parts: Vec::new(),
+                background_filter: None,
+                background_least: None,
+                max_iterations: 9,
+                terms: vec![Arc::new(HeldBackground::new(iterations).unwrap())],
+            },
+        };
+        let experiment = Experiment {
+            patterns: vec![held("a", 2), held("b", 5)],
+            restraints: Vec::new(),
+            bodies: Vec::new(),
+        };
+        let patterns = Patterns::from(&experiment);
+        let free = State::Free {
+            min: None,
+            max: None,
+        };
+        let mut params = crate::parameters(&experiment).unwrap();
+        params.insert(
+            "other".into(),
+            Param {
+                value: 0.0,
+                state: free.clone(),
+            },
+        );
+        for name in ["a/background/0", "b/background/0"] {
+            params.get_mut(name).unwrap().state = free.clone();
+        }
+        let some = rietveld(
+            &held("a", 1).setup,
+            &{
+                let mut own = crate::parameters(&held("a", 1).setup).unwrap();
+                own.get_mut("pattern/background/0").unwrap().state = free.clone();
+                own
+            },
+            &Control::default(),
+        )
+        .unwrap();
+        let seen = RefCell::new(Vec::new());
+        let fit = |converges: bool| {
+            let (seen, some) = (&seen, &some);
+            move |patterns: &Patterns, params: &Params, _: &Control| {
+                let free = (params.iter()).filter(|(_, own)| own.state != State::Fixed);
+                let most = patterns.setups().map(|setup| setup.max_iterations).max();
+                seen.borrow_mut()
+                    .push((free.map(|(name, _)| name.clone()).collect::<Vec<_>>(), most));
+                let mut params = params.clone();
+                params.get_mut("other").unwrap().value += 1.0;
+                Ok(Outcome {
+                    status: match converges {
+                        true => Status::Converged,
+                        false => Status::NotConverged("max_iterations".into()),
+                    },
+                    params,
+                    ..some.clone()
+                })
+            }
+        };
+        let after = |converges| {
+            let control = Control::default();
+            match with_held_backgrounds(&patterns, &params, &control, fit(converges)).unwrap() {
+                Held::Released(params, _) => params,
+                Held::Cancelled(_) => panic!("cancelled"),
+            }
+        };
+        let found = after(false);
+        assert_eq!(found["other"].value, 2.0);
+        assert_eq!(found["a/background/0"], params["a/background/0"]);
+        let first = (vec!["other".to_owned()], Some(2));
+        let second = (
+            vec!["a/background/0".to_owned(), "other".to_owned()],
+            Some(3),
+        );
+        assert_eq!(seen.take(), [first.clone(), second]);
+        after(true);
+        assert_eq!(seen.take(), [first]);
+    }
 }

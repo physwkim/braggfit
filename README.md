@@ -430,6 +430,8 @@ pseudo-Voigt peaks, with `[low, high]` for a FWHM or η that differs between the
 `pattern/background/inverse1`, … are the heights of the terms at 2θ = `at`, and 1 there gives the B₁ to B₃ of FullProf's
 background −3. `least = 0` keeps the background of a fit at this value or above at every point, whatever its parts; a warning says where it
 rests there. It does not go with `filter`.
+`held = 3` leaves the refined parameters of the background where they start for the first three iterations of a fit, or until
+the others have converged, so that a flexible background does not take what belongs to peaks that are not yet in place.
 
 `own_widths = true` under `[[phase]]` adds `<phase>/U` to `<phase>/Y` to the widths of the pattern, for phases that
 differ in size or strain, over energies `<phase>/sigma0` to `<phase>/gamma1`. In time of flight it adds `<phase>/sigma0` to `<phase>/gamma2`, the alpha, beta and kappa of the

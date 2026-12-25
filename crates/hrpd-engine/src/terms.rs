@@ -282,6 +282,10 @@ pub enum TermSpec {
         phase: usize,
         d: f64,
     },
+    /// [`HeldBackground::new`]
+    HeldBackground {
+        iterations: usize,
+    },
     /// [`LeastMeasured::new`]
     LeastMeasured {
         share: f64,
@@ -490,6 +494,7 @@ impl TermSpec {
             Self::SmallestSpacing { phase: index, d } => {
                 Arc::new(SmallestSpacing::new(index, phase(index)?, d)?)
             }
+            Self::HeldBackground { iterations } => Arc::new(HeldBackground::new(iterations)?),
             Self::LeastMeasured { share } => Arc::new(LeastMeasured::new(share)?),
             Self::SmallestMagneticSpacing { phase: index, d } => {
                 Arc::new(SmallestMagneticSpacing::new(index, phase(index)?, d)?)
@@ -1827,6 +1832,48 @@ impl Term for SmallestSpacing {
         Some(TermSpec::SmallestSpacing {
             phase: self.phase,
             d: self.d,
+        })
+    }
+}
+
+/// Holds the refined parameters of the background where they start for the first iterations, or until
+/// the others have converged. The fit then goes on with all of them, and
+/// [`Setup::max_iterations`] counts from there.
+#[derive(Debug)]
+pub struct HeldBackground {
+    iterations: usize,
+}
+
+impl HeldBackground {
+    pub fn new(iterations: usize) -> Result<Self, EngineError> {
+        if iterations == 0 {
+            return Err(EngineError::Unsupported(
+                "a background is held for one iteration or more".into(),
+            ));
+        }
+        Ok(Self { iterations })
+    }
+
+    /// What `setup` has, or 0.
+    #[must_use]
+    pub fn of(setup: &Setup) -> usize {
+        let specs = setup.terms.iter().filter_map(|term| term.spec());
+        let own = specs.filter_map(|spec| match spec {
+            TermSpec::HeldBackground { iterations } => Some(iterations),
+            _ => None,
+        });
+        own.max().unwrap_or(0)
+    }
+}
+
+impl Term for HeldBackground {
+    fn parameters(&self) -> Vec<Parameter> {
+        Vec::new()
+    }
+
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::HeldBackground {
+            iterations: self.iterations,
         })
     }
 }

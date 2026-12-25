@@ -169,6 +169,7 @@ fn a_term_gives_back_what_it_was_made_from() {
         },
         TermSpec::SmallestSpacing { phase: 0, d: 1.5 },
         TermSpec::LeastMeasured { share: 0.95 },
+        TermSpec::HeldBackground { iterations: 3 },
         TermSpec::LineWidths { line: 1 },
         TermSpec::PhaseLineWidths { phase: 0, line: 1 },
         TermSpec::LineRatio { line: 1 },

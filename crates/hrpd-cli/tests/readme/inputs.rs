@@ -198,6 +198,7 @@ const PIECES: &[Entry] = &[
         "[[phase]]\nname = \"PbSO4\"\ncif = \"PbSO4.cif\"\namplitudes = [\"Q1\"]\n[parameters]\n@",
     ),
     ("least = 0", &[], "[background]\n@"),
+    ("held = 3", &[], "[background]\n@"),
     (
         "magnetic_domains = [{ rotation = [[1, 0, 0], [0, -1, 0], [0, 0, -1]] }, { rotation = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], conjugate = true }]",
         &[],

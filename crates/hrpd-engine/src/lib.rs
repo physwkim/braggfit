@@ -159,9 +159,9 @@ pub use symmetry::{
     parse_operation, setting_symbol, space_group,
 };
 pub use terms::{
-    Condition, Depth, Effect, LeastMeasured, LineRatio, LineWavelength, LineWidths, Parameter,
-    PhaseLineWidths, Ray, RayKind, SmallestMagneticSpacing, SmallestSpacing, Tails, Term, TermSpec,
-    Wavelength, Widths,
+    Condition, Depth, Effect, HeldBackground, LeastMeasured, LineRatio, LineWavelength, LineWidths,
+    Parameter, PhaseLineWidths, Ray, RayKind, SmallestMagneticSpacing, SmallestSpacing, Tails,
+    Term, TermSpec, Wavelength, Widths,
 };
 pub use texture::{March, Oriented, PoleDensity, PoleShare, Poles, TextureAxis, TextureMixture};
 pub use tie::{Formula, check_ties};

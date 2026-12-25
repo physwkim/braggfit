@@ -43,6 +43,7 @@ pub fn corrections() -> Vec<Value> {
         json!("wavelength"),
         json!({ "line_wavelength": { "line": 1 } }),
         json!({ "smallest_spacing": { "phase": 0, "d": 1.0 } }),
+        json!({ "held_background": { "iterations": 3 } }),
         json!({ "least_measured": { "share": 0.95 } }),
         json!({ "smallest_magnetic_spacing": { "phase": 0, "d": 1.0 } }),
         json!({ "line_widths": { "line": 1 } }),
