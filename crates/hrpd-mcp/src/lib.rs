@@ -33,6 +33,7 @@ pub mod magnetic;
 mod magnetic_cif;
 mod models;
 pub mod modulated;
+pub mod paper;
 mod pcr;
 pub mod peaks;
 pub mod plot;

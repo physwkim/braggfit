@@ -39,6 +39,16 @@ pub fn archive(
     revision: Option<u64>,
     items: Option<&str>,
 ) -> Result<String, String> {
+    let made = made(project, revision, items)?;
+    Ok(made.into_iter().map(|own| own.text).collect())
+}
+
+/// The blocks of the archive.
+pub(crate) fn made(
+    project: &Project,
+    revision: Option<u64>,
+    items: Option<&str>,
+) -> Result<Vec<Made>, String> {
     let snapshot = &*view::shown(project, revision)?;
     let mut placed = placed(snapshot)?;
     let curves = view::curves(project, snapshot)?;
@@ -96,6 +106,8 @@ pub fn archive(
         };
         made.push(Made {
             names: vec![own.phase.name.clone(), own.block.clone()],
+            pattern: None,
+            remarks: Vec::new(),
             text,
         });
     }
@@ -105,18 +117,25 @@ pub fn archive(
             true => {
                 let whole = &mut made[0];
                 whole.names.push(own.pattern.clone());
+                whole.pattern = Some(own.pattern.clone());
                 let _ = write!(whole.text, "_pd_block_id {block}\n{text}");
             }
             false => made.push(Made {
                 names: vec![own.pattern.clone(), block.clone()],
+                pattern: Some(own.pattern.clone()),
+                remarks: Vec::new(),
                 text: format!("data_{block}\n_pd_block_id {block}\n{text}"),
             }),
         }
     }
+    for own in &mut made {
+        let remarks = own.text.lines().filter_map(|line| line.strip_prefix("# "));
+        own.remarks = remarks.map(str::to_owned).collect();
+    }
     if let Some(items) = items {
         add(&mut made, items)?;
     }
-    Ok(made.into_iter().map(|own| own.text).collect())
+    Ok(made)
 }
 
 fn placed(snapshot: &Snapshot) -> Result<Vec<Placed>, String> {
@@ -407,9 +426,13 @@ fn profile(snapshot: &Snapshot, own: &Curves) -> String {
 }
 
 /// A block of the file, with the names that further items may call it by.
-struct Made {
-    names: Vec<String>,
-    text: String,
+pub(crate) struct Made {
+    pub names: Vec<String>,
+    /// Whose points are in it.
+    pub pattern: Option<String>,
+    /// The comments, which are lost to one who reads the items.
+    pub remarks: Vec<String>,
+    pub text: String,
 }
 
 /// An item, or a loop of them.

@@ -12,11 +12,11 @@ use std::time::{Duration, Instant};
 use hrpd_engine::{
     Coordination, Experiment, Found, Member, Params, Soft, State, Synthesis, Valences,
 };
-use hrpd_mcp::archive::archive;
 use hrpd_mcp::contrast::contrast;
 use hrpd_mcp::correlation::Correlations;
 use hrpd_mcp::density::{AskedSection, Cut, Drawn, density, given as given_density};
 use hrpd_mcp::drawing::{Look, drawing};
+use hrpd_mcp::paper::{self, Further};
 use hrpd_mcp::plot::{Format, Plot, picture};
 use hrpd_mcp::reflections::{file_text, reflections};
 use hrpd_mcp::simulate::{simulated, simulated_crystal};
@@ -187,9 +187,10 @@ pub struct Pcr {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Export {
     Report,
-    /// The whole refinement as a CIF, with the items of another one.
+    /// The whole refinement as a CIF with the items of another one, or as a report with a picture.
     Archive {
         items: Option<PathBuf>,
+        picture: Option<PathBuf>,
     },
     Correlations,
     /// Those of a list of intensities.
@@ -1590,12 +1591,12 @@ impl Worker {
                 return cut.ok_or("no plane was drawn yet")?.file(path);
             }
             Export::Report => view::report_text(&self.project, None),
-            Export::Archive { items } => {
-                let read = |path: &PathBuf| {
-                    std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+            Export::Archive { items, picture } => {
+                let further = Further {
+                    items: items.as_deref(),
+                    picture: picture.as_deref(),
                 };
-                let items = items.as_ref().map(read).transpose()?;
-                archive(&self.project, None, items.as_deref())
+                paper::file(&self.project, None, further, path)
             }
             Export::Correlations => Correlations::of(&snapshot).map(|found| found.text()),
             Export::Overlapping { pattern, phase } => snapshot.overlap_list(pattern, phase),

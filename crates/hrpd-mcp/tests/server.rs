@@ -1105,6 +1105,11 @@ fn the_cif_of_a_joint_fit_has_a_block_for_each_pattern() {
     }
     let read = Phase::from_cif("g", std::path::Path::new(path)).unwrap();
     assert_eq!(read.sites().len(), 3);
+    let asked = json!({ "kind": "archive", "path": "all.html", "items": "items.cif" });
+    let told = client.call("export", asked).unwrap();
+    let text = std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap();
+    assert_eq!(text.matches("<h2>").count(), 3, "{text}");
+    assert_eq!(text.matches("<img ").count(), 2);
     let refused = json!({ "kind": "xye", "path": "a.xye", "items": "items.cif" });
     assert!(
         client

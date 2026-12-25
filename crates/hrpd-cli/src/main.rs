@@ -28,6 +28,7 @@ use hrpd_mcp::correlation::{self, Correlations};
 use hrpd_mcp::density::{AskedSection, density, given, map_of};
 use hrpd_mcp::drawing::{Arrows, Look, drawing};
 use hrpd_mcp::magnetic::{self, Quantity};
+use hrpd_mcp::paper::{self, Further};
 use hrpd_mcp::reflections::{file_text, reflections, text};
 use hrpd_mcp::simulate::{simulated, simulated_crystal};
 use hrpd_mcp::view::{REACH, carriers, of_fit, parse_list, pattern_name};
@@ -229,14 +230,17 @@ enum Action {
         out: Option<PathBuf>,
     },
     /// Write the whole refinement as one CIF for an archive or a journal: phases with bonds and
-    /// angles, data and curves point by point, reflections and agreement.
+    /// angles, data and curves point by point, reflections and agreement; or as a report.
     Archive {
         input: PathBuf,
         /// A CIF with what a refinement does not know, such as the authors, the temperature and the
         /// instrument; a block named like a pattern or a phase goes to the block of that
         #[arg(long)]
         with: Option<PathBuf>,
-        /// Write a file instead
+        /// Of the structure, for a report: PNG or JPEG, for .html also SVG, for .tex also PDF
+        #[arg(long)]
+        picture: Option<PathBuf>,
+        /// Write a file instead; in .html or .tex a report without the points and reflections
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -1536,13 +1540,19 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 None => std::io::stdout().write_all(&file)?,
             }
         }
-        Action::Archive { input, with, out } => {
+        Action::Archive {
+            input,
+            with,
+            picture,
+            out,
+        } => {
             let project = open(input)?.1;
-            let read = |path: &PathBuf| {
-                std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+            let further = Further {
+                items: with.as_deref(),
+                picture: picture.as_deref(),
             };
-            let items = with.as_ref().map(read).transpose()?;
-            let text = hrpd_mcp::archive::archive(&project, None, items.as_deref())?;
+            let path = out.as_deref().unwrap_or(Path::new(""));
+            let text = paper::file(&project, None, further, path)?;
             match out {
                 Some(path) => std::fs::write(path, text)?,
                 None => std::io::stdout().write_all(text.as_bytes())?,

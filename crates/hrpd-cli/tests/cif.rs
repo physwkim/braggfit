@@ -79,6 +79,50 @@ fn an_archive_takes_the_items_of_another_file() {
 }
 
 #[test]
+fn a_report_has_the_title_the_tables_and_the_picture() {
+    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tiny.toml");
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("report");
+    std::fs::create_dir_all(&folder).unwrap();
+    let items =
+        "data_x\n_publ_section_title 'Lead_1 & H~2~O at 5\\%'\n_publ_author_name 'Other, A.'\n";
+    std::fs::write(folder.join("items.cif"), items).unwrap();
+    std::fs::write(folder.join("own.svg"), "<svg id=\"mine\"/>").unwrap();
+    std::fs::write(folder.join("own.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    let run = |picture: &str, out: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hrpd"));
+        command.arg("archive").arg(&input);
+        command.arg("--with").arg(folder.join("items.cif"));
+        command.arg("--picture").arg(folder.join(picture));
+        let done = command.arg("--out").arg(folder.join(out)).output().unwrap();
+        match done.status.success() {
+            true => Ok(std::fs::read_to_string(folder.join(out)).unwrap()),
+            false => Err(String::from_utf8_lossy(&done.stderr).into_owned()),
+        }
+    };
+    let html = run("own.svg", "report.html").unwrap();
+    assert!(
+        html.contains("Lead_1 &amp; H<sub>2</sub>O at 5°</h1>"),
+        "{html}"
+    );
+    assert!(html.contains("Other, A.") && html.contains(">Atoms<"));
+    // The picture given, and the plot of the one pattern.
+    assert_eq!(html.matches("<img ").count(), 2);
+    assert!(!html.contains("own.svg\""));
+    let latex = run("own.png", "report.tex").unwrap();
+    assert!(latex.contains("Lead\\_1 \\& H"), "{latex}");
+    assert!(latex.contains("{own.png}") && latex.ends_with("\\end{document}\n"));
+    for (picture, out, why) in [
+        ("own.svg", "report.cif", ".html or .tex"),
+        ("own.svg", "report.tex", "LaTeX"),
+        ("own.png", "report.pdf", ".html or .tex"),
+        ("none.png", "report.html", "none.png"),
+    ] {
+        let said = run(picture, out).unwrap_err();
+        assert!(said.contains(why), "{said}");
+    }
+}
+
+#[test]
 fn a_drawing_is_that_of_the_project() {
     let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tiny.toml");
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));

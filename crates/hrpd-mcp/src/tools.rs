@@ -36,7 +36,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::archive::archive;
 use crate::cells::{self, AddCell, CompareCells, Index};
 use crate::change::{ChangePattern, IntegratePattern};
 use crate::contrast::contrast;
@@ -52,6 +51,7 @@ use crate::landscape;
 use crate::layers;
 use crate::magnetic;
 use crate::modulated;
+use crate::paper::{self, Further};
 use crate::peaks::{self, EditPeaks, FindPeaks};
 use crate::plot::{Format, Plot, contours, picture};
 use crate::polyhedra;
@@ -1499,6 +1499,9 @@ struct Export {
     /// temperature and the instrument. A block named like a pattern or a phase goes to the block of
     /// that, any other to the first; an item that the refinement gives is refused.
     items: Option<PathBuf>,
+    /// For archive in .html or .tex: a picture of the structure in PNG or JPEG, for .html also SVG,
+    /// for .tex also PDF.
+    picture: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
@@ -1643,7 +1646,8 @@ impl AskedSimulation {
 enum Kind {
     /// The whole refinement as one CIF for an archive or a journal: every phase with its bonds and
     /// angles, every pattern point by point with its curves, reflections and agreement. `items`
-    /// adds what is not known here.
+    /// adds what is not known here. A `path` in .html or .tex: the same as a report to read and
+    /// print, without the points and reflections; .html has a plot of every fit.
     Archive,
     /// The structure of a phase, with standard uncertainties after a refinement; of a modulated
     /// phase the average structure, without the waves. A `path` in .mcif: magnetic CIF, with the
@@ -2273,11 +2277,26 @@ impl Server {
             })?;
             return answer(&json!({ "path": path, "revision": revision }));
         }
-        if asked.items.is_some() && asked.kind != Kind::Archive {
-            return Err("`items` is for the kind archive".into());
+        if (asked.items.is_some() || asked.picture.is_some()) && asked.kind != Kind::Archive {
+            return Err("`items` and `picture` are for the kind archive".into());
         }
-        if asked.kind == Kind::Archive && (asked.pattern.is_some() || asked.phase.is_some()) {
-            return Err("an archive has every pattern and phase: leave them out".into());
+        if asked.kind == Kind::Archive {
+            if asked.pattern.is_some() || asked.phase.is_some() {
+                return Err("an archive has every pattern and phase: leave them out".into());
+            }
+            let input = |path: &PathBuf| self.folders.input(path);
+            let [items, picture] =
+                [&asked.items, &asked.picture].map(|own| own.as_ref().map(input));
+            let further = Further {
+                items: items.as_deref(),
+                picture: picture.as_deref(),
+            };
+            let revision = shown(&project, asked.revision)?.revision;
+            let (path, ()) = self.folders.write(&asked.path, |path| {
+                let text = paper::file(&project, Some(revision), further, path)?;
+                std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
+            })?;
+            return answer(&json!({ "path": path, "revision": revision }));
         }
         if asked.map.is_some() && asked.kind != Kind::Density {
             return Err("`map` is for the kind density".into());
@@ -2441,6 +2460,7 @@ impl Server {
             | Kind::Drawing
             | Kind::Shape
             | Kind::Picture
+            | Kind::Archive
             | Kind::Series => unreachable!("handled above"),
             Kind::Cif => {
                 let phase = asked.phase.as_deref();
@@ -2487,14 +2507,6 @@ impl Server {
             }
             Kind::Widths => file_of_pattern(&snapshot, &pattern_name(&snapshot, pattern)?)?,
             Kind::Report => report_text(&project, asked.revision)?,
-            Kind::Archive => {
-                let read = |path: &PathBuf| {
-                    let path = self.folders.input(path);
-                    std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
-                };
-                let items = asked.items.as_ref().map(read).transpose()?;
-                archive(&project, asked.revision, items.as_deref())?
-            }
             Kind::Correlations => Correlations::of(&snapshot)?.text(),
             Kind::Reflections => {
                 let phase = asked.phase.as_deref();

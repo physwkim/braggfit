@@ -120,6 +120,10 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[],
     ),
     (
+        "hrpd archive lab6.h5 --out lab6-report.html --with items.cif --picture lab6.svg",
+        &[],
+    ),
+    (
         "hrpd combine difference sample.xye can.xye --factors 1,0.8 --out less.xye",
         &[],
     ),
@@ -492,6 +496,7 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
     write("molecule.sdf", MOLECULE);
     write("sulfate.cif", SULFATE);
     write("crystal.p4p", "CELL 10 10 10 90 90 90 1000\n");
+    write("lab6.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
     write("items.cif", "data_items\n_diffrn_ambient_temperature 295\n");
     write("radii.txt", "Fe3+ VI HS 0.65 0.79\nO2- VI 1.5 1.4\n");
     let (_, data) = readme

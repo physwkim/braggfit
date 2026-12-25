@@ -280,7 +280,12 @@ impl Screen {
 
     /// The answer to the next question for a file.
     pub fn pick(&mut self, path: &Path) {
-        self.picks.lock().unwrap().push(vec![path.to_owned()]);
+        self.pick_all(&[path]);
+    }
+
+    pub fn pick_all(&mut self, paths: &[&Path]) {
+        let paths = paths.iter().map(|path| path.to_path_buf()).collect();
+        self.picks.lock().unwrap().push(paths);
     }
 
     pub fn close_button(&mut self) {

@@ -90,8 +90,8 @@ pub enum Purpose {
     Open,
     SaveAs,
     Export(Export),
-    /// A CIF whose items go into the archive that is then asked for.
-    ArchiveItems,
+    /// What goes into the archive that is then asked for: a CIF with further items, a picture.
+    ArchiveFiles,
     /// New data of these, which are not of the project.
     Combine(Combination),
     /// For a new refinement.
@@ -718,9 +718,20 @@ impl App {
                 }
             },
             Purpose::Export(export) => Action::Export(export, path),
-            Purpose::ArchiveItems => {
-                let items = Some(path);
-                self.ask(ctx, Purpose::Export(Export::Archive { items }));
+            Purpose::ArchiveFiles => {
+                let is_cif = |path: &PathBuf| {
+                    let ending = path.extension();
+                    ending.is_some_and(|ending| ending.eq_ignore_ascii_case("cif"))
+                };
+                let (mut items, mut pictures): (Vec<_>, Vec<_>) =
+                    paths.into_iter().partition(is_cif);
+                if items.len() > 1 || pictures.len() > 1 {
+                    let text = "An archive takes one CIF and one picture";
+                    self.notice = Some((true, text.into()));
+                    return;
+                }
+                let (items, picture) = (items.pop(), pictures.pop());
+                self.ask(ctx, Purpose::Export(Export::Archive { items, picture }));
                 return;
             }
             Purpose::Combine(asked) => Action::Combine(asked, path),
@@ -1198,16 +1209,19 @@ impl App {
                         self.ask(&ctx, Purpose::Export(Export::Report));
                     }
                     let about = "The whole refinement as one CIF for an archive or a journal: \
-                                 phases with bonds and angles, data, curves, reflections";
-                    if ui.button("Archive…").on_hover_text(about).clicked() {
-                        self.ask(&ctx, Purpose::Export(Export::Archive { items: None }));
+                                 phases with bonds and angles, data, curves, reflections; a \
+                                 name in .html or .tex gives a report to read and print";
+                    if ui.button("Archive or structure report…").on_hover_text(about).clicked() {
+                        let (items, picture) = (None, None);
+                        self.ask(&ctx, Purpose::Export(Export::Archive { items, picture }));
                     }
                     let about = "First choose a CIF with what is not known here, such as the \
-                                 authors, the temperature and the instrument. A block named like \
-                                 a pattern or a phase goes to the block of that";
-                    let button = ui.button("Archive with items of a CIF…");
+                                 authors, the temperature and the instrument, for a report also \
+                                 or only a picture of the structure. A block of the CIF named \
+                                 like a pattern or a phase goes to the block of that";
+                    let button = ui.button("The same with items of a CIF or a picture…");
                     if button.on_hover_text(about).clicked() {
-                        self.ask(&ctx, Purpose::ArchiveItems);
+                        self.ask(&ctx, Purpose::ArchiveFiles);
                     }
                     if ui.button("Correlation matrix…").clicked() {
                         self.ask(&ctx, Purpose::Export(Export::Correlations));
@@ -2497,12 +2511,23 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         },
         Purpose::Export(Export::Report) => ask("Export the report", new("-report.txt")),
         Purpose::Export(Export::Archive { .. }) => Question {
-            kinds: vec![("CIF", &["cif"])],
-            ..ask("Export the archive", new("-archive.cif"))
+            kinds: vec![
+                ("CIF", &["cif"]),
+                ("report in HTML", &["html"]),
+                ("report in LaTeX", &["tex"]),
+            ],
+            ..ask("Export the archive or report", new("-archive.cif"))
         },
-        Purpose::ArchiveItems => Question {
-            kinds: vec![("CIF", &["cif"]), ("any file", &["*"])],
-            ..ask("Choose the CIF of further items", None)
+        Purpose::ArchiveFiles => Question {
+            kinds: vec![
+                (
+                    "CIF or picture",
+                    &["cif", "png", "jpg", "jpeg", "svg", "pdf"],
+                ),
+                ("any file", &["*"]),
+            ],
+            many: true,
+            ..ask("Choose the CIF of further items, a picture or both", None)
         },
         Purpose::Export(Export::Correlations) => {
             ask("Export the correlation matrix", new("-correlations.txt"))
