@@ -23,9 +23,7 @@ pub fn read(setting: &Setting) -> Option<Result<Correction, String>> {
         _ if pattern.flight.is_some() || pattern.energy.is_some() => Some(Err(
             "a correction of the intensities over anything but angles".into(),
         )),
-        _ if pattern.list.is_some() => {
-            Some(Err("a correction of a list of single intensities".into()))
-        }
+        _ if pattern.is_list => Some(Err("a correction of a list of single intensities".into())),
         cor => Some(match &setting.input.correction {
             None => Err("the file with intensity corrections (.cor) is missing".into()),
             Some(text) => parse(text, cor),

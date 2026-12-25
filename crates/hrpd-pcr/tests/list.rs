@@ -65,8 +65,8 @@ fn a_list_is_read_and_written() {
     let pcr = Pcr::parse(CRYSTAL).unwrap().pcr;
     let again = Pcr::parse(&pcr.to_string()).unwrap().pcr;
     assert_eq!(again.to_string(), pcr.to_string());
-    let list = again.patterns[0].list.as_ref().unwrap();
-    assert!(list.weights.as_ref().unwrap().item.contains("0.05"));
+    let weights = again.patterns[0].weights.as_ref().unwrap();
+    assert!(weights.item.contains("0.05"));
 }
 
 #[test]

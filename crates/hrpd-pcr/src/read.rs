@@ -195,6 +195,28 @@ fn repeat<T>(count: usize, mut read: impl FnMut() -> Result<T>) -> Result<Vec<T>
     Ok(list)
 }
 
+/// The `WGHT` lines, one for each pattern that asks for one as long as they last.
+fn weights(lines: &mut Lines, heads: &[Head]) -> Result<Vec<Option<At<String>>>> {
+    let mut given = Vec::new();
+    while lines.peek().is_some_and(|l| l.first_word() == "WGHT") {
+        given.push(text(lines, "WGHT")?);
+    }
+    let asks = |head: &&Head| head.control.item.iwg == 3;
+    let asking = heads.iter().filter(asks).count();
+    if let Some(extra) = given.get(asking) {
+        let reason = "more of them than patterns with Iwg = 3";
+        return Err(Issue::new(extra.line, "WGHT", reason));
+    }
+    if let (Some(first), true) = (given.first(), asking > 1) {
+        let reason = "taken in the order of the patterns with Iwg = 3; the program gives the last \
+                      line to the first of them and the standard weights to the others";
+        lines.remarks.push(Issue::new(first.line, "WGHT", reason));
+    }
+    let mut given = given.into_iter();
+    let own = |head: &Head| asks(&head).then(|| given.next()).flatten();
+    Ok(heads.iter().map(own).collect())
+}
+
 fn text(lines: &mut Lines, what: &str) -> Result<At<String>> {
     let line = lines.line(what)?;
     Ok(line.at(line.text.trim().to_owned()))
@@ -236,14 +258,14 @@ struct Head {
     nba: i32,
     nex: usize,
     nsc: i32,
-    list: Option<List>,
+    is_list: bool,
 }
 
 /// `alone` is whether a list is meant by `Cry` and not by `Int`.
-fn head(lines: &mut Lines, row: &Row, alone: bool) -> Result<Head> {
+fn head(row: &Row, alone: bool) -> Result<Head> {
     let mut control = PatternControl::find(|name| row.int(name));
-    let mut list = None;
-    if alone || control.int != 0 {
+    let is_list = alone || control.int != 0;
+    if is_list {
         let lines_of = [("Nba", "background"), ("Nex", "excluded regions")];
         for (name, what) in lines_of {
             if row.int(name).unwrap_or(0) != 0 {
@@ -257,13 +279,6 @@ fn head(lines: &mut Lines, row: &Row, alone: bool) -> Result<Head> {
         if control.uni != 0 {
             return Err(row.issue("Uni", "a list has one wavelength"));
         }
-        let given = lines.peek().is_some_and(|l| l.first_word() == "WGHT");
-        let weights = if given {
-            Some(text(lines, "WGHT")?)
-        } else {
-            None
-        };
-        list = Some(List { weights });
     }
     if control.uni == 1 {
         if ![-1, -3].contains(&control.job) {
@@ -290,7 +305,7 @@ fn head(lines: &mut Lines, row: &Row, alone: bool) -> Result<Head> {
         let reason = format!("{}: angles, times and energies are 0 to 2", control.uni);
         return Err(row.issue("Uni", reason));
     } else if !(0..=3).contains(&control.job)
-        && !(list.is_some() && [WHITE, ELECTRONS].contains(&control.job))
+        && !(is_list && [WHITE, ELECTRONS].contains(&control.job))
     {
         return Err(row.issue(
             "Job",
@@ -308,7 +323,7 @@ fn head(lines: &mut Lines, row: &Row, alone: bool) -> Result<Head> {
         nba: row.int("Nba").unwrap_or(0),
         nex: row.count("Nex")?,
         nsc: row.int("Nsc").unwrap_or(0),
-        list,
+        is_list,
     })
 }
 
@@ -345,16 +360,17 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
         job(&common)?;
         let heads = repeat(flags.len(), || {
             let row = row(lines, "line of Job", LINE_4_PATTERN, 2)?;
-            head(lines, &row, false)
+            head(&row, false)
         })?;
         (common, heads)
     } else {
         let row = row(lines, "line of Job", LINE_4, 2)?;
         let alone = job(&row)? != 0;
-        let head = head(lines, &row, alone)?;
+        let head = head(&row, alone)?;
         (row, vec![head])
     };
     let count = heads.len();
+    let mut weights = weights(lines, &heads)?.into_iter();
     let nre = common.count("Nre")?;
     let nph = common.count("Nph")?;
 
@@ -406,7 +422,7 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
 
     let mut optics = Vec::new();
     for head in &heads {
-        if head.list.is_some() {
+        if head.is_list {
             optics.push((head.control.at(Optics::default()), None));
             continue;
         }
@@ -449,7 +465,7 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
             let common = row(lines, "line of NCY", Cycles::LABELS, 0)?;
             let mut own = Vec::new();
             for head in &heads {
-                own.push(if head.list.is_some() {
+                own.push(if head.is_list {
                     head.control.at(Range::default())
                 } else {
                     let row = row(lines, "line of Thmin", Range::LABELS, 2)?;
@@ -514,7 +530,7 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
         match absorption {
             Some(iabscor) if head.control.item.uni == 2 => own.2 = Some(energy(lines, iabscor)?),
             Some(iabscor) => own.1 = Some(flight(lines, iabscor, head.control.item.npr)?),
-            None if head.list.is_some() => {}
+            None if head.is_list => {}
             None => (own.0, more) = shifts(lines)?,
         }
         let (shifts, flight, energy) = own;
@@ -528,7 +544,7 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
             None
         };
         let (points, excluded) = table;
-        let background = if head.list.is_some() {
+        let background = if head.is_list {
             Background::Polynomial(Vec::new())
         } else {
             background(lines, head.nba, points)?
@@ -558,7 +574,8 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
             shifts,
             microabsorption,
             plot: None,
-            list: head.list,
+            is_list: head.is_list,
+            weights: weights.next().flatten(),
         });
     }
 
@@ -1973,7 +1990,7 @@ fn contribution(
         0 => pattern.control.item.npr,
         npr => npr,
     };
-    if pattern.list.is_some() {
+    if pattern.is_list {
         let domains = extra.map_or(0, |extra| extra.domains);
         return list_contribution(lines, control, orientation, domains);
     }

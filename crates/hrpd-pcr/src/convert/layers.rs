@@ -48,7 +48,7 @@ pub fn layer(setting: &Setting, phase: &Phase, group: &SpaceGroup, log: &mut Log
         return refuse(line, given, "without the number of spacings in the cell");
     };
     let pattern = setting.pattern;
-    if pattern.energy.is_some() || pattern.list.is_some() {
+    if pattern.energy.is_some() || pattern.is_list {
         return refuse(line, given, "over energies or with a list of reflections");
     }
     if is_magnetic(phase) || phase.control.item.jbt != 0 {

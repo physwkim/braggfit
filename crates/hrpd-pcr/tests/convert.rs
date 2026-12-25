@@ -2626,15 +2626,7 @@ fn linear_restraints_that_a_project_cannot_hold() {
         "1   1   1   0   2   0   0   0   0   1",
     );
     let p = project(&weights);
-    assert!(p.toml["data"].get("weighting").is_none());
     near(off_target(&p, 0), 0.382 - 0.4);
-    let sigma = |line: &str| line.split_whitespace().nth(2).map(str::to_owned);
-    let mut points = p
-        .file("data.xye")
-        .lines()
-        .filter(|line| !line.starts_with('#'));
-    let first = sigma(points.next().unwrap());
-    assert!(first.is_some() && points.all(|line| sigma(line) == first));
     let issue = |rows: &str| {
         Pcr::parse(&with_sums(SINGLE, rows))
             .unwrap_err()
@@ -2655,6 +2647,79 @@ fn a_flag_without_linear_restraints_is_told() {
             .contains("no linear restraints")
     );
     assert_eq!(project(&text).toml, project(SINGLE).toml);
+}
+
+#[test]
+fn weights_that_follow_the_calculated_intensity() {
+    let control = "1   1   1   0   0   0   0   0   0   1";
+    let asked = |iwg: &str, line: &str| {
+        let own = format!("1   1   1   0   {iwg}   0   0   0   0   1");
+        let text = with(SINGLE, control, &own);
+        with(&text, "\n!Ipr", &format!("\n{line}!Ipr"))
+    };
+    let shelx = |p: &Project, name: &str| {
+        let own = &p.toml["data"]["weighting"]["shelx"];
+        own.get(name).and_then(toml::Value::as_float)
+    };
+    let sigmas = |p: &Project| {
+        let points = p.file("data.xye").lines().filter(|l| !l.starts_with('#'));
+        let sigma = |l: &str| {
+            l.split_whitespace()
+                .nth(2)
+                .map(|s| s.parse::<f64>().unwrap())
+        };
+        points.map(sigma).collect::<Vec<_>>()
+    };
+    let even = project(&asked("2", ""));
+    assert_eq!(
+        [shelx(&even, "a"), shelx(&even, "b")],
+        [Some(0.2), Some(0.0)]
+    );
+    assert!(sigmas(&even).iter().all(|sigma| *sigma == Some(1.0)));
+
+    let bare = project(&asked("3", ""));
+    assert_eq!(
+        [shelx(&bare, "a"), shelx(&bare, "b")],
+        [Some(0.2), Some(0.0)]
+    );
+    assert_eq!(sigmas(&bare), sigmas(&project(SINGLE)));
+    let given = project(&asked("3", "WGHT 0.05 3.0 0.0 7.0 0.0 0.5 fixed\n"));
+    let values = ["a", "b", "c", "d", "e", "f"].map(|name| shelx(&given, name));
+    let expected = [Some(0.05), Some(3.0), None, Some(7.0), None, Some(0.5)];
+    assert_eq!(values, expected);
+    assert!(!given.notes().contains("no use in a powder"));
+    let more = project(&asked("3", "WGHT 0.05 3.0 1.0 7.0 0.0 0.5 fixed\n"));
+    assert!(more.notes().contains("no use in a powder"));
+    let missing = refusal(&asked("3", "WGHT 0.05 3.0\n"));
+    assert!(missing.contains("six numbers"), "{missing}");
+}
+
+#[test]
+fn weights_of_several_patterns() {
+    let first = "   0   7   0   0   0   0   0   0";
+    let second = "   0   7   2   1   0   0   0   0";
+    let weigh = "WGHT 0.07 2.0 0.0 5.0 0.0 0.5 fixed\n";
+    let one = with(MULTI, second, "   0   7   2   1   0   0   3   0");
+    let one = with(&one, "first.dat\n", &format!("{weigh}first.dat\n"));
+    let read = |text: &str| Pcr::parse(text).unwrap();
+    let own = |text: &str| {
+        let pcr = read(text).pcr;
+        [0, 1].map(|p| pcr.patterns[p].weights.as_ref().map(|w| w.item.clone()))
+    };
+    assert_eq!(own(&one), [None, Some(weigh.trim().to_owned())]);
+    assert_eq!(own(&read(&one).pcr.to_string()), own(&one));
+    assert!(read(&one).remarks.is_empty());
+
+    let other = weigh.replace("0.07", "0.05");
+    let both = with(&one, first, "   0   7   0   0   0   0   3   0");
+    let both = with(&both, weigh, &format!("{other}{weigh}"));
+    let expected = [&*other, weigh].map(|w| Some(w.trim().to_owned()));
+    assert_eq!(own(&both), expected);
+    assert_eq!(own(&read(&both).pcr.to_string()), expected);
+    assert!(read(&both).remarks[0].to_string().contains("in the order"));
+    let extra = with(&both, weigh, &weigh.repeat(2));
+    let issue = Pcr::parse(&extra).unwrap_err().to_string();
+    assert!(issue.contains("more of them"), "{issue}");
 }
 
 #[test]

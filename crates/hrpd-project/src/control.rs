@@ -407,9 +407,9 @@ pub fn data_beside(path: &Path, options: &Options) -> Vec<Option<PathBuf>> {
 fn sought(control: &Path, text: &str, pcr: &Pcr, index: usize) -> Option<(usize, PathBuf)> {
     const PROFILES: [&str; 7] = ["dat", "xye", "xys", "xy", "gsa", "gss", "uxd"];
     let pattern = &pcr.patterns[index];
-    let ends = match pattern.list {
-        Some(_) => &["int"][..],
-        None => &PROFILES,
+    let ends = match pattern.is_list {
+        true => &["int"][..],
+        false => &PROFILES,
     };
     let folder = control.parent()?;
     let folder = match folder.as_os_str().is_empty() {
@@ -464,7 +464,7 @@ fn input(pcr: &Pcr, index: usize, control: &Path, data: Option<&Path>) -> Result
     let first = |paths: &[PathBuf]| paths.iter().find(|path| path.is_file()).cloned();
     let mut input = Input::default();
     match data {
-        Some(data) if pattern.list.is_some() => input.list = Some(read(data)?),
+        Some(data) if pattern.is_list => input.list = Some(read(data)?),
         Some(data) => {
             input.data = Some(named(data, pcr.data(index, &read(data)?))?);
         }
@@ -499,7 +499,7 @@ fn input(pcr: &Pcr, index: usize, control: &Path, data: Option<&Path>) -> Result
     let stem = control.file_stem().unwrap_or_default().to_string_lossy();
     for number in 1..=pcr.phases.len() {
         let names = [stem.as_ref(), "hkl", "HKL"];
-        let kind = if pattern.list.is_some() { "int" } else { "hkl" };
+        let kind = if pattern.is_list { "int" } else { "hkl" };
         let of =
             |end: String| names.map(|name| control.with_file_name(format!("{name}{end}.{kind}")));
         // Of several patterns, each may have its own.

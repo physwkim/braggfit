@@ -7,8 +7,7 @@ use hrpd_io::{Indexed, Intensities, IntensityFormat};
 use super::flipping::Flipping;
 use super::links::{Links, Unit};
 use super::{Input, Log, Member, Setting, holds_restraints, is_active};
-use crate::model::{DomainScales, List, ListScale, Param, Pcr, Phase};
-use crate::text::At;
+use crate::model::{DomainScales, ListScale, Param, Pattern, Pcr, Phase};
 
 const FILE: &str = "list.int";
 /// The program has neutron lengths in 10⁻¹² cm and the engine in fm.
@@ -56,7 +55,7 @@ pub fn parted(pcr: &Pcr, chosen: &[usize], inputs: &[Input], log: &mut Log) -> O
             .filter(|&i| is_in(&pcr.phases[i]))
             .collect();
         let is_one = members.len() < 2 || input.list.as_deref().is_some_and(is_mixed);
-        if is_one || pattern.list.is_none() {
+        if is_one || !pattern.is_list {
             all.chosen.push(origin);
             all.origins.push(origin);
             all.inputs.push(input);
@@ -112,7 +111,6 @@ const UNUSED_FOR_POWDER: &str = "the program has no use for it in a list of powd
 /// at the same scale.
 pub fn tables(
     setting: &Setting,
-    list: &List,
     files: &mut Vec<(String, String)>,
     log: &mut Log,
 ) -> Option<(String, Given, f64)> {
@@ -160,7 +158,7 @@ pub fn tables(
 
     let name = setting.file(FILE);
     let mut toml = format!("[{}]\nfile = \"{name}\"\n", setting.table("data"));
-    if let Some(weighting) = weighting(control.at(control.item.iwg), list, log) {
+    if let Some(weighting) = weighting(setting.pattern, log) {
         writeln!(toml, "weighting = {weighting}").ok()?;
     }
     let table = setting.table("data.intensities");
@@ -502,9 +500,11 @@ fn is_remark(line: &str) -> bool {
     line.trim_start().starts_with('!')
 }
 
-fn weighting(iwg: At<i32>, list: &List, log: &mut Log) -> Option<String> {
+/// By `Iwg` 1 to 3, the last two for a powder pattern as well.
+pub fn weighting(pattern: &Pattern, log: &mut Log) -> Option<String> {
+    let iwg = pattern.control.at(pattern.control.item.iwg);
     let default = "{ shelx = { a = 0.2, b = 0.0 } }".to_owned();
-    match (iwg.item, &list.weights) {
+    match (iwg.item, &pattern.weights) {
         (0, _) => None,
         (1, _) => Some("\"common\"".into()),
         (2, _) | (3, None) => Some(default),
@@ -515,6 +515,15 @@ fn weighting(iwg: At<i32>, list: &List, log: &mut Log) -> Option<String> {
                 log.fatal(given.line, "WGHT", "needs six numbers");
                 return None;
             };
+            if !pattern.is_list {
+                if c != 0.0 || e != 0.0 {
+                    let reason = "c and e have no use in a powder pattern";
+                    log.note(given.line, "WGHT", reason);
+                }
+                return Some(format!(
+                    "{{ shelx = {{ a = {a:?}, b = {b:?}, d = {d:?}, f = {f:?} }} }}"
+                ));
+            }
             Some(format!(
                 "{{ shelx = {{ a = {a:?}, b = {b:?}, c = {c:?}, d = {d:?}, e = {e:?}, f = {f:?} }} }}"
             ))

@@ -565,7 +565,7 @@ fn terms(setting: &Setting, contribution: &Contribution) -> [Option<Param>; 5] {
 
 /// Whether the phases need widths of their own.
 pub fn own_widths(setting: &Setting) -> bool {
-    if setting.pattern.list.is_some() {
+    if setting.pattern.is_list {
         return false;
     }
     if setting.pattern.flight.is_some() {
@@ -684,7 +684,7 @@ fn wider([first, second]: [Param; 2]) -> f64 {
 /// Whether the second wavelength is wider than the first by another amount in each phase, or is
 /// refined so.
 pub fn own_line_widths(setting: &Setting) -> bool {
-    if setting.pattern.list.is_some() || !setting.has_two_lines() || !setting.has_second_widths() {
+    if setting.pattern.is_list || !setting.has_two_lines() || !setting.has_second_widths() {
         return false;
     }
     let codes = |pair: [Param; 2]| pair.map(|p| p.item.code.get());

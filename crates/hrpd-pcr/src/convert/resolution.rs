@@ -181,8 +181,7 @@ pub fn applied(pcr: &Pcr, chosen: &[usize], inputs: &[Input], log: &mut Log) -> 
     let mut changed = None;
     for (&index, input) in chosen.iter().zip(inputs) {
         let pattern = &pcr.patterns[index];
-        let is_by_angle =
-            pattern.flight.is_none() && pattern.energy.is_none() && pattern.list.is_none();
+        let is_by_angle = pattern.flight.is_none() && pattern.energy.is_none() && !pattern.is_list;
         let Some(text) = &input.resolution else {
             continue;
         };

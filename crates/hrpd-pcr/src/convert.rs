@@ -390,10 +390,12 @@ impl Setting<'_> {
     }
 
     fn wavelength(&self) -> Option<f64> {
-        match self.pattern.list {
-            Some(_) if self.is_white() => None,
-            Some(_) => list::wavelength(self.input),
-            None => Some(self.pattern.optics.item.lambda1.get()),
+        if !self.pattern.is_list {
+            Some(self.pattern.optics.item.lambda1.get())
+        } else if self.is_white() {
+            None
+        } else {
+            list::wavelength(self.input)
         }
     }
 
@@ -412,7 +414,7 @@ impl Setting<'_> {
 }
 
 fn is_white(pattern: &Pattern) -> bool {
-    pattern.list.is_some() && pattern.control.item.job == WHITE
+    pattern.is_list && pattern.control.item.job == WHITE
 }
 
 fn is_of_neutrons(pattern: &Pattern) -> bool {
@@ -623,7 +625,7 @@ fn files(
     }
     if !scopes.is_empty() {
         let (lists, others): (Vec<_>, Vec<_>) =
-            (settings.iter()).partition(|setting| setting.pattern.list.is_some());
+            (settings.iter()).partition(|setting| setting.pattern.is_list);
         for alike in [lists, others] {
             let scopes: Vec<String> = alike.iter().filter_map(|s| s.scope.clone()).collect();
             for entry in &entries {
@@ -773,16 +775,12 @@ fn pattern_tables(
             log.note(line, "Jbt", reason);
         }
     }
-    let (mut tables, list, intensity, terms) = match &setting.pattern.list {
-        Some(own) => {
-            let (tables, list, intensity) = list::tables(setting, own, files, log)?;
-            (tables, Some(list), intensity, None)
-        }
-        None => {
-            let (tables, intensity, terms) =
-                curve(setting, options, own_widths, files, links, log)?;
-            (tables, None, intensity, Some(terms))
-        }
+    let (mut tables, list, intensity, terms) = if setting.pattern.is_list {
+        let (tables, list, intensity) = list::tables(setting, files, log)?;
+        (tables, Some(list), intensity, None)
+    } else {
+        let (tables, intensity, terms) = curve(setting, options, own_widths, files, links, log)?;
+        (tables, None, intensity, Some(terms))
     };
     let mut of_phases = String::new();
     let mut factors = String::new();
@@ -927,8 +925,12 @@ fn pattern_tables(
         .weight
         .as_ref()
         .map_or(1.0, |w| w.item.get());
-    let of_list = setting.pattern.list.as_ref();
-    let weight = of_list.map_or(1.0, |_| list::weight(setting)) * weight;
+    let of_list = if setting.pattern.is_list {
+        list::weight(setting)
+    } else {
+        1.0
+    };
+    let weight = of_list * weight;
     let terms = terms.map_or(String::new(), |terms| {
         format!("background_terms = {terms}\n")
     });
@@ -948,12 +950,10 @@ fn curve(
     log: &mut Log,
 ) -> Option<(String, f64, usize)> {
     let mut data = observed(setting, setting.input.data.as_ref(), log)?;
-    let is_even = setting.pattern.control.item.iwg == 2 && holds_restraints(setting);
-    if is_even {
+    if setting.pattern.control.item.iwg == 2 {
         data.weigh_evenly();
-        let reason = "a restraint has no weight against unit weights, and that of the program \
-                      changes with the starting values; all points get the mean standard \
-                      uncertainty of the data instead, which leaves their fit as it is";
+        let reason = "all points have the standard uncertainty 1 beside what follows the \
+                      intensity, as in the program, in place of that of the data";
         log.note(setting.pattern.control.line, "Iwg", reason);
     }
     let measured = setting.file(DATA);
@@ -984,8 +984,10 @@ fn curve(
         log.note(control.line, "Iwg", reason);
     }
     match (control.item.iwg, &data.kept.sigma) {
-        (2, _) if is_even => {}
-        (2, _) => tables.push_str("weighting = \"unit\"\n"),
+        (2 | 3, _) => {
+            let weighting = list::weighting(setting.pattern, log)?;
+            writeln!(tables, "weighting = {weighting}").ok()?;
+        }
         (1, _) if data.kept.intensity.iter().all(|y| *y >= 0.0) => {
             tables.push_str("weighting = \"likelihood\"\n");
         }
@@ -1075,7 +1077,7 @@ fn check_pattern(setting: &Setting, links: &Links, log: &mut Log) {
     } = pattern.control;
     if pattern.flight.is_none()
         && pattern.energy.is_none()
-        && pattern.list.is_none()
+        && !pattern.is_list
         && !(0..=3).contains(&control.job)
     {
         let reason = format!("{}: only constant wavelengths, 0 to 3", control.job);
@@ -1128,15 +1130,8 @@ struct Observed {
 
 impl Observed {
     fn weigh_evenly(&mut self) {
-        let points = self.kept.intensity.len() as f64;
-        let sum: f64 = match &self.kept.sigma {
-            Some(sigma) => sigma.iter().map(|sigma| sigma * sigma).sum(),
-            None => self.kept.intensity.iter().map(|y| y.max(0.0)).sum(),
-        };
-        let mean = (sum / points).sqrt();
-        let sigma = if mean > 0.0 { mean } else { 1.0 };
         for data in [&mut self.whole, &mut self.kept] {
-            data.sigma = Some(vec![sigma; data.intensity.len()]);
+            data.sigma = Some(vec![1.0; data.intensity.len()]);
         }
     }
 }
@@ -1587,8 +1582,7 @@ fn own_shifts(
     log: &mut Log,
 ) -> &'static str {
     let pattern = setting.pattern;
-    let is_by_angle =
-        pattern.flight.is_none() && pattern.energy.is_none() && pattern.list.is_none();
+    let is_by_angle = pattern.flight.is_none() && pattern.energy.is_none() && !pattern.is_list;
     let of_all = Some(pattern.shifts.sysin)
         .filter(|&param| is_by_angle && is_active(param) && !setting.has_offset_along());
     let about_axis = setting.shifts_about_an_axis;
