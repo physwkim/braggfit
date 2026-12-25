@@ -3182,6 +3182,20 @@ fn an_angle_with_the_codeword_of_an_edge_does_not_follow_it() {
     assert!(refusal(&other).contains("shares its codeword with an edge"));
 }
 
+/// One side of a Lorentzian curve beyond 20 widths is ½ − 1/π·atan 40 of it.
+#[test]
+fn reflections_near_a_gap_stay_out_of_the_lists() {
+    let least = |p: &Project| p.toml["data"].get("least_measured").cloned();
+    assert_eq!(least(&project(SINGLE)), None);
+    let p = project(&with(
+        SINGLE,
+        "   0   7   2   4   1   1   1   0   0",
+        "   0   7   2   4   1   1   1   3   0",
+    ));
+    near(number(&least(&p).unwrap()), 0.992);
+    assert!(p.notes().contains("within 20 widths of an excluded region"));
+}
+
 /// Outside ±20 widths a Lorentzian curve holds 1 − 2/π·atan 40 of its area, and that to the power
 /// 3/2 the share 1 − t/√(1 + t²) with t = 40·√(2^⅔ − 1).
 #[test]

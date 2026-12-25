@@ -491,6 +491,11 @@ pub fn cut(setting: &Setting, angles: &[f64], log: &mut Log) {
     log.note(optics.line, "Wdt", reason);
 }
 
+/// The share of a Lorentzian peak on one side of a point `limit` widths off its middle.
+pub fn least_measured(limit: f64) -> f64 {
+    1.0 - bell(1.0, limit) / 2.0
+}
+
 /// Two significant digits.
 fn digits(number: f64) -> String {
     let places = (1.0 - number.log10().floor()).max(0.0) as usize;

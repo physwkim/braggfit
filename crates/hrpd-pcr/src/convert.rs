@@ -1021,6 +1021,17 @@ fn curve(
     }
     let control = &setting.pattern.control;
     if control.item.iwg == 1 && data.kept.intensity.iter().any(|y| *y < 0.0) {
+    if setting.pcr.control.item.dum == 3 {
+        let limit = setting.pattern.optics.item.wdt.get();
+        let share = peaks::least_measured(limit);
+        writeln!(tables, "least_measured = {share:.4}").ok()?;
+        let reason = format!(
+            "the program leaves the reflections within {limit} widths of an excluded region or an \
+             end of the data out of the R values and lists; a project goes by the share of the \
+             peak that was measured, here the {share:.4} that a Lorentzian peak has there"
+        );
+        log.note(setting.pcr.control.line, "Dum", reason);
+    }
         let reason = "negative intensities have no likelihood; the weights are those of the data";
         log.note(control.line, "Iwg", reason);
     }
