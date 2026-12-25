@@ -17,6 +17,7 @@ use crate::quantity::Quantities;
 use crate::restraints::Covariance;
 use crate::terms::{Condition, beyond};
 use crate::tie::Resolved;
+use crate::tof::Bank;
 use crate::{EngineError, Phase, RFactors, Weighting};
 
 /// A share of a mixture this near to 0 or 1 is held there.
@@ -1142,6 +1143,9 @@ fn refine_with(
         found.extend(model.cautions(&local));
         found.extend(model.range_warnings());
         found.extend(model.floor_warning(&local)?);
+        if let Some(bank) = Bank::of(part.setup)? {
+            found.extend(bank.calibration_warnings(&local));
+        }
         found.extend(model.share_warnings(&local)?);
         found.extend(model.lifted_warnings(&local)?);
         found.extend(model.left_out(&local)?);

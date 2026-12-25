@@ -391,7 +391,9 @@ constants add to the parameters of the same meaning (SIGMA to sigma2, sigma1, si
 ALFBE and ALFBT to the rates), and its lists of widths, rates and shifts are linear in d between their points and
 constant beyond. sigma1 and the rates that the file gives start at 0 then and stand for what the sample adds; in a
 project that has them already, set them to 0 after `load_resolution`. A beta0 or kappa of `ikeda_carpenter` that is 0 in the file
-is none. The pattern keeps its own zero, difC, difA and 2θ: a warning names those of the file.
+is none. The pattern keeps its own zero, difC, difA and 2θ, and a fit that holds others than the file says so.
+`calibration = true` beside `res` takes those of the file, unless `[parameters]` gives one; in a project
+`take_calibration` does, which names what it replaces and leaves refined values alone unless it is told to take them too.
 
 `[background]`, or `[pattern.background]` with several patterns, comes on top of the polynomial of
 `background_terms`: `points = [[2θ, height], …]` with `interpolation = "linear"` or `"spline"`, `distances = [1.6]` (Å) for

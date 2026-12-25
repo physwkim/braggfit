@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::absorption::{hollow_transmission, transmission};
 use crate::background::{curvature, spline};
 use crate::instrument::ResolutionFile;
-use crate::model::{Phase, Radiation, Sampling, Setup};
+use crate::model::{Params, Phase, Radiation, Sampling, Setup, State};
 use crate::shapes::{Drawn, accumulate, thompson_cox_hastings};
 use crate::tails::{Pulse, erfc, pulse};
 use crate::terms::{
@@ -377,10 +377,42 @@ struct Given {
     rise: Vec<[f64; 2]>,
     fall: Vec<[f64; 2]>,
     shift: Vec<[f64; 2]>,
-    /// Its scattering angle.
-    two_theta: Option<f64>,
-    /// zero, difC, difA and further ones, where they are not 0.
-    calibration: Vec<(&'static str, f64)>,
+    calibration: Calibration,
+}
+
+/// What a resolution file says of the positions of a bank. A pattern keeps its own.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Calibration {
+    /// Scattering angle of the bank (degrees).
+    pub two_theta: Option<f64>,
+    /// By the names of the parameters of the pattern, without `pattern/`.
+    pub values: Vec<(&'static str, f64)>,
+}
+
+impl Calibration {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.two_theta.is_none() && self.values.is_empty()
+    }
+
+    /// Both angles, if that of the pattern is another.
+    #[must_use]
+    pub fn other_angle(&self, own: f64) -> Option<[f64; 2]> {
+        let given = self.two_theta?;
+        ((given - own).abs() > 0.01).then_some([given, own])
+    }
+
+    /// The values that `own` does not have, with those it has.
+    pub fn others(
+        &self,
+        own: impl Fn(&str) -> Option<f64>,
+    ) -> impl Iterator<Item = (&'static str, f64, f64)> {
+        let with_own = move |&(name, given)| Some((name, given, own(name)?));
+        let differ = |(_, given, own): &(&str, f64, f64)| {
+            (given - own).abs() > 1.0e-6 * given.abs().max(1.0e-3)
+        };
+        self.values.iter().filter_map(with_own).filter(differ)
+    }
 }
 
 impl Given {
@@ -583,25 +615,62 @@ impl Bank {
         self.given.rise = column(&flight.rise_and_decay_by_d, 1);
         self.given.fall = column(&flight.rise_and_decay_by_d, 2);
         self.given.shift.clone_from(&flight.shift_by_d);
-        self.given.two_theta = file.bank().two_theta;
         let names: &[&'static str] = match pulse {
             PulseShape::Crossover => &["zero_e", "difC_e"],
             _ => &["zero", "difC", "difA"],
         };
-        let thermal = flight.thermal_time.filter(|_| res == 6).unwrap_or_default();
+        let thermal = flight.thermal_time.filter(|_| res == 6);
         let of_thermal = ["zero", "difC", "difB", "crossover", "crossover_width"];
-        let mut calibration: Vec<(&'static str, f64)> =
-            names.iter().copied().zip(flight.time).collect();
-        calibration.extend(of_thermal.into_iter().zip(thermal));
+        // Without a Dtt1 there is no such line in the file.
+        let time = Some(flight.time).filter(|time| time[1] != 0.0);
+        let mut calibration: Vec<(&'static str, f64)> = names
+            .iter()
+            .copied()
+            .zip(time.into_iter().flatten())
+            .collect();
+        calibration.extend(of_thermal.into_iter().zip(thermal.into_iter().flatten()));
         // TOFt = Zerot + Dtt1t d - Dtt2t/d.
         for (name, value) in &mut calibration {
             if *name == "difB" {
                 *value = -*value;
             }
         }
-        calibration.retain(|(_, value)| *value != 0.0);
-        self.given.calibration = calibration;
+        self.given.calibration = Calibration {
+            two_theta: file.bank().two_theta,
+            values: calibration,
+        };
         Ok(self)
+    }
+
+    /// That of the resolution file; empty without one.
+    #[must_use]
+    pub fn calibration(&self) -> &Calibration {
+        &self.given.calibration
+    }
+
+    /// Where the file differs from what the pattern has and does not refine.
+    pub(crate) fn calibration_warnings(&self, params: &Params) -> Vec<String> {
+        let own = |name: &str| {
+            let own = params.get(&format!("pattern/{name}"))?;
+            (own.state == State::Fixed).then_some(own.value)
+        };
+        let others: Vec<String> = (self.calibration().others(own))
+            .map(|(name, given, own)| format!("{name} {given}, not {own}"))
+            .collect();
+        let mut warnings = Vec::new();
+        if !others.is_empty() {
+            warnings.push(format!(
+                "the resolution file has another calibration than the pattern, which keeps its \
+                 own: {}",
+                others.join("; ")
+            ));
+        }
+        if let Some([given, own]) = self.calibration().other_angle(self.spec.two_theta) {
+            warnings.push(format!(
+                "the resolution file is of a bank at {given}°, the pattern of one at {own}°"
+            ));
+        }
+        warnings
     }
 
     /// 0 without a file.
@@ -1301,22 +1370,6 @@ impl Term for Bank {
                      the data from {low:.3} to {high:.3} Å: its end values are taken beyond"
                 ));
             }
-        }
-        if !given.calibration.is_empty() {
-            let values = given.calibration.iter();
-            let values: Vec<String> = values.map(|(name, v)| format!("{name} = {v}")).collect();
-            warnings.push(format!(
-                "the calibration in the resolution file ({}) is not used: the pattern has its own",
-                values.join(", ")
-            ));
-        }
-        if let Some(two_theta) = given.two_theta
-            && (two_theta - self.spec.two_theta).abs() > 0.01
-        {
-            warnings.push(format!(
-                "the resolution file is of a bank at {two_theta}°, the pattern of one at {}°",
-                self.spec.two_theta
-            ));
         }
         warnings
     }

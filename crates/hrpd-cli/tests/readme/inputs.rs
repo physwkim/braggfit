@@ -406,6 +406,13 @@ const PIECES: &[Entry] = &[
          dif_c = 20752.1\npulse = \"back_to_back\"",
     ),
     (
+        "calibration = true",
+        &[],
+        "[data]\nfile = \"bank.dat\"\nsampling = { bin_width = 5.0 }\n[instrument]\nradiation = \"neutron\"\n\
+         resolution = { file = \"flight.irf\", res = 5, @ }\n[instrument.time_of_flight]\ntwo_theta = 152.9\n\
+         dif_c = 20752.1\npulse = \"back_to_back\"",
+    ),
+    (
         "res = 6",
         &[],
         "[data]\nfile = \"bank.dat\"\nsampling = { bin_width = 5.0 }\n[instrument]\nradiation = \"neutron\"\n\
@@ -847,7 +854,7 @@ pub fn fill(folder: &Path) {
     assert_eq!(failure(&shell(folder, made)), None);
     let resolution = root().join("crates/hrpd-cli/tests/data/tiny.irf");
     std::fs::copy(resolution, folder.join("instrument.irf")).unwrap();
-    let widths = "made up\nSIGMA 0 400 0\nGAMMA 0 0 0\nALFBE 0 0.05 1 0\n";
+    let widths = "made up\nTWOTH 153\nSIGMA 0 400 0\nGAMMA 0 0 0\nALFBE 0 0.05 1 0\n";
     write("flight.irf", widths);
     write("crossed.irf", &format!("{widths}ALFBT 5 60 1 5\n"));
 }

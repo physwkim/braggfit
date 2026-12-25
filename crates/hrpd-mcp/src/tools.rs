@@ -583,6 +583,10 @@ struct SetModel {
     corrections: Option<Vec<Value>>,
     /// Adds the widths of the instrument from a file, in place of those of another file.
     resolution: Option<ResolutionName>,
+    /// Gives a time-of-flight pattern the zero, difC, difA and angle of its resolution file, which
+    /// list_models shows as `calibration_in_file` where they differ from its own: {} or, to
+    /// replace refined values too, {"refined": true}.
+    calibration: Option<CalibrationName>,
     background: Option<BackgroundName>,
     /// A measured background (2θ, time or energy, intensity), as of an empty holder, that is scaled and added to
     /// the others in place of another measured one.
@@ -1042,6 +1046,14 @@ struct ResolutionName {
     bank: usize,
     /// Those of the file where it holds one law for each.
     wavelengths: Option<[f64; 2]>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CalibrationName {
+    /// Values that are free or that the last refinement found, too.
+    #[serde(default)]
+    refined: bool,
 }
 
 /// Replaces the whole background of the pattern.
@@ -2949,6 +2961,13 @@ impl Server {
             commands.extend(list);
             commands.extend(waves);
             commands.extend(stack);
+            // Last, as only the last change's notes are in the answer.
+            if let Some(CalibrationName { refined }) = asked.calibration {
+                commands.push(Command::TakeCalibration {
+                    pattern: pattern.clone(),
+                    refined,
+                });
+            }
             if commands.is_empty() {
                 return Err("nothing to change".into());
             }
@@ -2957,14 +2976,11 @@ impl Server {
             let snapshot = project
                 .change(caller(asked.base_revision), commands)
                 .map_err(words)?;
-            let notes = match anew {
-                true => snapshot.lost_ties(&before),
-                false => Vec::new(),
-            };
-            answer(&Changed {
-                notes,
-                ..Changed::of(&snapshot)
-            })
+            let mut changed = Changed::of(&snapshot);
+            if anew {
+                changed.notes.extend(snapshot.lost_ties(&before));
+            }
+            answer(&changed)
         })
         .await
     }

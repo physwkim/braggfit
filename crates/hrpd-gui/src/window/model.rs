@@ -9,7 +9,7 @@ use hrpd_engine::{
 };
 use hrpd_mcp::view::{self, Axis};
 use hrpd_project::groups::Group;
-use hrpd_project::{Command, Snapshot, mirror};
+use hrpd_project::{Command, Snapshot, calibration, mirror};
 use serde_json::{Value, json};
 
 use super::atoms::{Atoms, scattering};
@@ -640,7 +640,7 @@ impl Model {
         if !none.is_empty() {
             ui.label(colored(none, desk.colors.muted));
             if (part, axis) == (Part::Shape, Axis::Time) {
-                self.resolution(ui, member, requests);
+                self.resolution(ui, desk, member, requests);
             }
             return;
         }
@@ -649,7 +649,7 @@ impl Model {
             Part::OtherData => self.other_data(ui, desk, member, requests),
             Part::Shape => {
                 self.shape(ui, desk, member, None);
-                self.resolution(ui, member, requests);
+                self.resolution(ui, desk, member, requests);
             }
             Part::Background => self.background(ui, desk, member, requests),
             Part::Corrections => self.corrections(ui, desk, member),
@@ -1091,7 +1091,13 @@ impl Model {
         }
     }
 
-    fn resolution(&mut self, ui: &mut Ui, member: &Member, requests: &mut Vec<Request>) {
+    fn resolution(
+        &mut self,
+        ui: &mut Ui,
+        desk: &Desk<'_>,
+        member: &Member,
+        requests: &mut Vec<Request>,
+    ) {
         ui.horizontal(|ui| {
             if ui.button("Load resolution file…").clicked() {
                 let Resolution { res, bank } = &self.resolution;
@@ -1120,6 +1126,27 @@ impl Model {
                 );
             }
         });
+        let Some(offer) = calibration::offered(&desk.view.snapshot, &member.name) else {
+            return;
+        };
+        let refined = offer.values.iter().any(|value| value.refined);
+        let angle = offer.two_theta.map(|both| ("angle of the bank", both));
+        let values = offer.values.iter();
+        let values = values.map(|value| (value.name.as_str(), [value.in_file, value.own]));
+        let others: Vec<String> = (angle.into_iter().chain(values))
+            .map(|(name, [in_file, own])| format!("{name} {in_file}, not {own}"))
+            .collect();
+        ui.label(format!("The resolution file has {}", others.join("; ")));
+        let words = match refined {
+            true => "Take its calibration, in place of refined values too",
+            false => "Take its calibration",
+        };
+        if ui.button(words).clicked() {
+            desk.change(vec![Command::TakeCalibration {
+                pattern: member.name.clone(),
+                refined,
+            }]);
+        }
     }
 
     fn background(

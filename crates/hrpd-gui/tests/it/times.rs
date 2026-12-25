@@ -1,6 +1,7 @@
 //! A pattern of times of flight.
 
 use hrpd_engine::{BeamAbsorption, PulseShape, Sampling, TermSpec, TimeOfFlight};
+use hrpd_project::calibration::offered;
 
 use crate::common::{folder, project, save, times};
 use crate::screen::{SIZES, Screen};
@@ -102,7 +103,8 @@ fn times_of_flight_are_loaded_with_their_bank_in_one_step() {
     let times = (0..900).map(|i| 10_000.0 * 1.001f64.powi(i));
     let lines: String = times.map(|time| format!("{time:.3} 7\n")).collect();
     std::fs::write(folder.join("times.xy"), lines).unwrap();
-    let flight = "Made up\nTWOTH 90\nSIGMA 0 4 0\nGAMMA 0 0 0\nALFBE 0 0.05 1 0\n";
+    let flight =
+        "Made up\nZD2TOF 1.5 5001 0\nTWOTH 91\nSIGMA 0 4 0\nGAMMA 0 0 0\nALFBE 0 0.05 1 0\n";
     std::fs::write(folder.join("flight.irf"), flight).unwrap();
     for size in SIZES {
         let mut screen = Screen::opened("times-loaded", &path, size);
@@ -176,7 +178,13 @@ fn times_of_flight_are_loaded_with_their_bank_in_one_step() {
         });
         screen.settle();
         of_times(&screen);
+        screen.reach("Take its calibration");
         screen.picture("times-widths");
+        screen.click("Take its calibration");
+        screen.until("calibration", |s| {
+            let snapshot = &s.session().view().snapshot;
+            offered(snapshot, &snapshot.experiment.patterns[0].name).is_none()
+        });
         screen.click("1 Data");
         let own = |s: &Screen| {
             let params = &s.session().view().snapshot.params;

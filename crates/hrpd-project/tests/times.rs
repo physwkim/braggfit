@@ -8,6 +8,7 @@ use hrpd_engine::{
     Experiment, Formula, Line, Member, PulseShape, Radiation, Sampling, State, TermSpec,
     TextureAxis, TimeOfFlight,
 };
+use hrpd_project::calibration::offered;
 use hrpd_project::groups::{Group, group};
 use hrpd_project::{Command, Method, Project, Snapshot, VERSION};
 
@@ -358,6 +359,63 @@ fn a_bank_takes_a_resolution_file_over_times() {
     let save = Command::Save { path: file.clone() };
     project.execute(save).unwrap();
     assert_eq!(highest(&Project::open(&file).unwrap()), broad);
+}
+
+#[test]
+fn the_calibration_of_a_resolution_file_is_offered_and_taken_when_asked() {
+    let project = project(50);
+    let path = write("calibrated", 10.0);
+    let times = load("pattern", &path, Some(bank(5000.0)));
+    project.execute(times).unwrap();
+    let take = |refined| {
+        project.execute(Command::TakeCalibration {
+            pattern: "pattern".into(),
+            refined,
+        })
+    };
+    assert!(take(true).is_err());
+    let flight = "Made up\nZD2TOF 1.5 5001 -0.25\nTWOTH 91\nSIGMA 0 4 0\nGAMMA 0 0 0\n\
+                  ALFBE 0 0.05 1 0\n";
+    let file = path.with_file_name("times-calibrated.irf");
+    std::fs::write(&file, flight).unwrap();
+    let loaded = Command::LoadResolution {
+        pattern: "pattern".into(),
+        path: file,
+        res: 5,
+        bank: 0,
+        wavelengths: None,
+    };
+    project.execute(loaded).unwrap();
+    set(&project, "pattern/difB", 2.0);
+    let own = |name: &str| project.snapshot().params[&format!("pattern/{name}")].value;
+    let all = || ["zero", "difC", "difA"].map(own);
+    assert_eq!(all(), [0.0, 5000.0, 0.0]);
+    let offer = offered(&project.snapshot(), "pattern").unwrap();
+    assert_eq!(offer.two_theta, Some([91.0, 90.0]));
+    assert_eq!(offer.values.len(), 3);
+
+    let state = |state| Command::SetState {
+        name: "pattern/difC".into(),
+        state,
+    };
+    let free = State::Free {
+        min: None,
+        max: None,
+    };
+    project.execute(state(free.clone())).unwrap();
+    let error = take(false).unwrap_err().to_string();
+    assert!(error.contains("pattern/difC"), "{error}");
+    assert_eq!(all(), [0.0, 5000.0, 0.0]);
+
+    take(true).unwrap();
+    let now = project.snapshot();
+    assert_eq!(all(), [1.5, 5001.0, -0.25]);
+    assert_eq!(own("difB"), 2.0);
+    assert_eq!(now.params["pattern/difC"].state, free);
+    let bank = TimeOfFlight::of(&now.experiment.patterns[0].setup).unwrap();
+    assert_eq!((bank.two_theta, bank.dif_c), (91.0, 5001.0));
+    assert_eq!(now.notes().len(), 4, "{:?}", now.notes());
+    assert_eq!(offered(&now, "pattern"), None);
 }
 
 #[test]

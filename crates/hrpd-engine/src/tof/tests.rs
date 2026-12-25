@@ -374,13 +374,53 @@ fn the_lists_of_a_file_are_linear_in_between_and_constant_beyond() {
         .over([2500.0, 14000.0])
         .unwrap()
         .warnings([2500.0, 14000.0]);
-    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(
         warnings[0].contains("from d = 1.000 to 3.000 Å"),
         "{}",
         warnings[0]
     );
-    assert!(warnings[1].contains("60°"), "{}", warnings[1]);
+}
+
+#[test]
+fn a_calibration_in_a_file_is_told_of_where_the_pattern_holds_another() {
+    let given = |pulse, text, res| filed(pulse, text, res).unwrap().calibration().clone();
+    let one = given(PulseShape::BackToBack, FILE, 5);
+    assert_eq!(one.two_theta, Some(90.0));
+    assert_eq!(one.values, [("zero", 1.0), ("difC", 5000.0), ("difA", 2.0)]);
+    let two = given(PulseShape::Crossover, CROSSED, 6);
+    assert_eq!(two.values[..2], [("zero_e", 1.0), ("difC_e", 5000.0)]);
+    assert_eq!(
+        two.values[2..],
+        [
+            ("zero", 2.0),
+            ("difC", 4900.0),
+            ("difB", -3.0),
+            ("crossover", 0.7),
+            ("crossover_width", 1.5)
+        ]
+    );
+    assert_eq!(given(PulseShape::BackToBack, LISTS, 5).values, []);
+
+    let bank = filed(PulseShape::BackToBack, FILE, 5).unwrap();
+    let value = |value: f64, state: State| crate::Param { value, state };
+    let mut own = Params::from([
+        ("pattern/zero".to_owned(), value(1.0, State::Fixed)),
+        ("pattern/difC".to_owned(), value(5000.0, State::Fixed)),
+        ("pattern/difA".to_owned(), value(-1.0, State::Fixed)),
+    ]);
+    let warnings = bank.calibration_warnings(&own);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].ends_with("difA 2, not -1"), "{}", warnings[0]);
+    let free = State::Free {
+        min: None,
+        max: None,
+    };
+    own.insert("pattern/difA".into(), value(-1.0, free));
+    assert_eq!(bank.calibration_warnings(&own), [""; 0]);
+    let other = filed(PulseShape::BackToBack, LISTS, 5).unwrap();
+    let warnings = other.calibration_warnings(&own);
+    assert!(warnings[0].contains("60°"), "{warnings:?}");
 }
 
 #[test]

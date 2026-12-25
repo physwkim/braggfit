@@ -693,6 +693,8 @@ fn every_command_has_a_widget() {
     reached.insert("focus".into());
     // What only an AI sends.
     reached.insert("point".into());
+    // `times_of_flight_are_loaded_with_their_bank_in_one_step` does, on data of its own.
+    reached.insert("take_calibration".into());
     reached.extend(INDEXING.map(str::to_owned));
     assert_eq!(reached, commands());
 }

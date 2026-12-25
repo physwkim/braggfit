@@ -8,7 +8,7 @@ use hrpd_project::bragg::{extracted, partition};
 use hrpd_project::net::net_moments;
 use hrpd_project::{
     Author, Command, End, FileEnd, Job, JobStatus, Kind, Method, Origin, Project, ProjectError,
-    Reached, Reply, Report, Snapshot, mirror, moments,
+    Reached, Reply, Report, Snapshot, calibration, mirror, moments,
     steps::{last_freed, lineage},
 };
 use serde::Serialize;
@@ -300,6 +300,9 @@ pub fn model(snapshot: &Snapshot) -> Value {
         let peaks = snapshot.peaks(&member.name).len();
         if peaks > 0 {
             shown["peaks"] = json!(peaks);
+        }
+        if let Some(offer) = calibration::offered(snapshot, &member.name) {
+            shown["calibration_in_file"] = json!(offer);
         }
         if axis == Axis::Energy {
             shown["radiation"] = json!("x_ray");

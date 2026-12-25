@@ -4058,6 +4058,21 @@ fn a_pattern_of_times_of_flight_is_one_everywhere() {
     for name in ["two_theta", "lines", "shape", "axial", "radius_mm"] {
         assert!(now.get(name).is_none(), "{name}");
     }
+    let flight = "Made up\nZD2TOF 1.5 5000 -3\nTWOTH 91\nSIGMA 0 4 0\nGAMMA 0 0 0\n\
+                  ALFBE 0 0.05 1 0\n";
+    std::fs::write(folder.join("flight.irf"), flight).unwrap();
+    let filed = json!({ "resolution": { "path": "flight.irf", "res": 5 } });
+    call("set_model", filed).unwrap();
+    let model = || client.call("list_models", json!({})).unwrap()["in_use"][0].clone();
+    let offer = json!({
+        "two_theta": [91.0, 90.0],
+        "values": [{ "name": "pattern/zero", "in_file": 1.5, "own": 20.0, "refined": false }],
+    });
+    assert_eq!(model()["calibration_in_file"], offer);
+    let taken = call("set_model", json!({ "calibration": {} }));
+    let taken = taken.unwrap().to_string();
+    assert!(taken.contains("was 20"), "{taken}");
+    assert!(model().get("calibration_in_file").is_none());
     let shown = client.raw("plot", json!({ "min": 12000, "max": 20000 }));
     let shown = shown.unwrap();
     assert!(shown.contains("time 12000 to 20000 µs"), "{shown}");
@@ -5612,6 +5627,8 @@ fn every_command_has_a_tool() {
     asked("focus", "view_state", json!({}));
     let point = json!({ "parameter": "g/a", "words": "this one" });
     asked("point", "point_at", point);
+    // `a_pattern_of_times_of_flight_is_one_everywhere` does, on data of its own.
+    reached.insert("take_calibration".into());
     assert_eq!(reached, commands());
 }
 

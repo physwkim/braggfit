@@ -9,6 +9,7 @@ pub mod azint;
 pub mod background;
 pub mod beside;
 pub mod bragg;
+pub mod calibration;
 mod cell;
 pub mod combine;
 pub mod compare;
@@ -134,7 +135,10 @@ impl Snapshot {
     pub fn notes(&self) -> &[String] {
         match self.origin {
             Origin::Changed(
-                Command::AddPhase { .. } | Command::ChangeAxes(_) | Command::LoadPairs { .. },
+                Command::AddPhase { .. }
+                | Command::ChangeAxes(_)
+                | Command::LoadPairs { .. }
+                | Command::TakeCalibration { .. },
             ) => &self.notes,
             _ => &[],
         }
@@ -437,6 +441,13 @@ pub enum Command {
         #[serde(default)]
         bank: usize,
         wavelengths: Option<[f64; 2]>,
+    },
+    /// Gives a pattern of times of flight the zero, difC, difA and angle that its resolution file
+    /// has, see [`calibration::offered`]. Refined values are replaced only when `refined` says so.
+    TakeCalibration {
+        pattern: String,
+        #[serde(default)]
+        refined: bool,
     },
     /// The background of a pattern: a polynomial of so many terms, parts on top of it and a
     /// Fourier filter, see [`hrpd_engine::Setup::background_filter`]. Its parameters stay or start as
@@ -1310,6 +1321,7 @@ impl Project {
             | Command::SetSampling { .. }
             | Command::SetTerms { .. }
             | Command::LoadResolution { .. }
+            | Command::TakeCalibration { .. }
             | Command::SetBackground { .. }
             | Command::LoadBackground { .. }
             | Command::LoadData { .. }
@@ -1861,6 +1873,9 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
                 wavelengths: *wavelengths,
             });
             set_terms(&mut next, current, pattern, &terms)?;
+        }
+        Command::TakeCalibration { pattern, refined } => {
+            calibration::take(&mut next, current, pattern, *refined)?;
         }
         Command::SetBackground {
             pattern,

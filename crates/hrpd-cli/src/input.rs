@@ -5,14 +5,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Amount, AngleCurve, Anomalous, Background, BeamAbsorption, Body, Capillary, CellAxis, Cloud,
-    CorrelatedStrain, Debye, DirectedPart, DirectedStrain, EnergyAbsorption, EnergyDispersive,
-    EngineError, Experiment, Extinction, ExtinctionModel, ExtraSize, Extraction, Film, FilmLayer,
-    FixedIncidence, FormFactor, Formula, Harmonics, Held, HklFactor, HklFactors, HklShift,
-    HklShifts, Hump, Humps, Image, IncidentSpectrum, IntensityCurve, IntensityList, Internal,
-    Interpolation, Line, LineAbsorption, LineRatio, LineThickness, LineWavelength, LineWidths,
-    Link, ListFile, ListKind, Listing, Lorentz, LorentzLaw, Magnetic, MagneticLines, March,
-    Measured, Member, Modulated, Offset, Oriented, OverallDisplacement, Overflow, Overlap,
+    Amount, AngleCurve, Anomalous, Background, Bank, BeamAbsorption, Body, Capillary, CellAxis,
+    Cloud, CorrelatedStrain, Debye, DirectedPart, DirectedStrain, EnergyAbsorption,
+    EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel, ExtraSize, Extraction,
+    Film, FilmLayer, FixedIncidence, FormFactor, Formula, Harmonics, Held, HklFactor, HklFactors,
+    HklShift, HklShifts, Hump, Humps, Image, IncidentSpectrum, IntensityCurve, IntensityList,
+    Internal, Interpolation, Line, LineAbsorption, LineRatio, LineThickness, LineWavelength,
+    LineWidths, Link, ListFile, ListKind, Listing, Lorentz, LorentzLaw, Magnetic, MagneticLines,
+    March, Measured, Member, Modulated, Offset, Oriented, OverallDisplacement, Overflow, Overlap,
     PairDistribution, Part, PeakShape, Phase, PhaseLineWidths, PhaseShift, Pitschke, Plate, Points,
     PoleDensity, PoleShare, Poles, PulseShape, Quantity, Radiation, ResolutionFile, Restraint,
     Roughness, Sampling, SatelliteSize, ScatteringLength, Setup, Single, Size, SizeShape,
@@ -25,7 +25,7 @@ use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_pcr::Structure;
 use hrpd_project::create::read_structure;
 use hrpd_project::magnetic::{form_factor, ion_table, multipoles};
-use hrpd_project::{Axis, Caller, Command, Project, Reply, Search};
+use hrpd_project::{Axis, Caller, Command, Project, Reply, Search, calibration};
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -779,6 +779,9 @@ struct ResolutionEntry {
     bank: usize,
     /// Those that the two sets of constants belong to, if the file does not say.
     wavelengths: Option<[f64; 2]>,
+    /// The zero, difC, difA and angle in the file take the place of those of the bank.
+    #[serde(default)]
+    calibration: bool,
 }
 
 impl ResolutionEntry {
@@ -2366,6 +2369,7 @@ impl Input {
             Some(data) if data.absent => Project::without_data(experiment)?,
             _ => Project::excluding(experiment, excluded)?,
         };
+        self.take_calibrations(&project)?;
         let snapshot = project.snapshot();
         let placed = hrpd_engine::placed(&*snapshot.experiment, &snapshot.params)?;
         // Entries that give a pattern its own value of a shared parameter.
@@ -2440,6 +2444,29 @@ impl Input {
         }
         project.begin();
         Ok(project)
+    }
+
+    fn take_calibrations(&self, project: &Project) -> Result<(), Error> {
+        let snapshot = project.snapshot();
+        let members = &snapshot.experiment.patterns;
+        let instruments =
+            (self.instrument.iter()).chain(self.patterns.iter().map(|p| &p.instrument));
+        for (instrument, member) in instruments.zip(members) {
+            if !(instrument.resolution.as_ref()).is_some_and(|resolution| resolution.calibration) {
+                continue;
+            }
+            let bank = Bank::of(&member.setup)?;
+            if bank.is_none_or(|bank| bank.calibration().is_empty()) {
+                return Err("resolution: the file has no calibration of a bank".into());
+            }
+            if calibration::offered(&snapshot, &member.name).is_some() {
+                project.execute(Command::TakeCalibration {
+                    pattern: member.name.clone(),
+                    refined: false,
+                })?;
+            }
+        }
+        Ok(())
     }
 
     /// The entry of a parameter: under its own name, else under the matching pattern with the
@@ -3693,6 +3720,13 @@ mod tests {
         let project = read(&format!("radiation = \"neutron\"\n{file}{bank}")).unwrap();
         let of = |name: &str| project.snapshot().params[&format!("pattern/{name}")].value;
         assert_eq!((of("sigma1"), of("alpha1"), of("beta0")), (0.0, 0.0, 0.0));
+        let file = "resolution = { file = \"flight.irf\", res = 5, calibration = true }\n";
+        let bank = "[instrument.time_of_flight]\ntwo_theta = 91\ndif_c = 20\n\
+                    pulse = \"back_to_back\"\n[parameters]\n\"pattern/zero\" = 0.5";
+        let taken = read(&format!("radiation = \"neutron\"\n{file}{bank}")).unwrap();
+        let setup = &taken.snapshot().experiment.patterns[0].setup;
+        assert_eq!(TimeOfFlight::of(setup).unwrap().two_theta, 90.0);
+        assert_eq!(taken.snapshot().params["pattern/zero"].value, 0.5);
         let angles = format!("wavelength = 1.2\npolarization = 0.5\n{file}");
         let error = read(&angles).err().unwrap().to_string();
         assert!(error.contains("needs a time-of-flight pattern"), "{error}");
