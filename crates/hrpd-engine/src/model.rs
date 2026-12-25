@@ -355,10 +355,11 @@ pub enum Weighting {
     /// σ from the calculated pattern, so that the fit ends at the maximum of the likelihood of
     /// counts. Where the data carry σ, this says how large one count is.
     Likelihood,
-    /// 1/w = (σ² + (aP)² + bP + d + es) / q with P = f max(I, 0) + (1 - f) I_calc, for lists of
-    /// intensities that carry σ: Sheldrick, Acta Cryst. C71 (2015) 3, the scheme WGHT. s is the
-    /// sin θ/λ of the first reflection of each at the cell a refinement starts from; q is 1, or
-    /// exp(cs²) for c > 0 and 1 - exp(cs²) for c < 0.
+    /// 1/w = (σ² + (aP)² + bP + d + es) / q with P = f max(I, 0) + (1 - f) I_calc:
+    /// Sheldrick, Acta Cryst. C71 (2015) 3, the scheme WGHT. s is the sin θ/λ of the first
+    /// reflection of each intensity of a list at the cell a refinement starts from; q is 1, or
+    /// exp(cs²) for c > 0 and 1 - exp(cs²) for c < 0. A pattern has neither c nor e, and √I for σ
+    /// where it carries none.
     Shelx {
         a: f64,
         #[serde(default)]
@@ -400,11 +401,20 @@ impl Weighting {
     /// Whether it is for a list of intensities and nothing else.
     #[must_use]
     pub fn is_of_list(self) -> bool {
+        match self {
+            Self::Shelx { c, e, .. } => c != 0.0 || e != 0.0,
+            _ => self == Self::Common,
+        }
+    }
+
+    /// Whether a list of intensities can have it, given σ.
+    #[must_use]
+    pub fn suits_list(self) -> bool {
         matches!(self, Self::Shelx { .. } | Self::Common)
     }
 
     pub(crate) fn check(self, setup: &Setup) -> Result<(), EngineError> {
-        if !self.is_of_list() {
+        if !self.suits_list() {
             return Ok(());
         }
         let is_wrong = match self {
@@ -415,9 +425,13 @@ impl Weighting {
             }
             _ => false,
         };
-        let wrong = if crate::IntensityList::of(setup).is_none() {
-            "are for a list of intensities"
-        } else if setup.data.sigma.is_none() {
+        let is_list = crate::IntensityList::of(setup).is_some();
+        let wrong = if !is_list && self.is_of_list() {
+            match self {
+                Self::Common => "are for a list of intensities",
+                _ => "with c or e are for a list of intensities",
+            }
+        } else if is_list && setup.data.sigma.is_none() {
             "need σ in the data"
         } else if is_wrong {
             "need a and b of 0 or more, numbers for c, d and e, and f from 0 to 1"
@@ -522,6 +536,8 @@ pub struct Setup {
     /// Shortest wave of the background, in points, that [`crate::fourier_filter`] takes from what
     /// the fit leaves. The data have to be evenly spaced.
     pub background_filter: Option<usize>,
+    /// The background of a fit is nowhere below it.
+    pub background_least: Option<f64>,
     /// Of one fit; see [`Outcome::iterations`].
     pub max_iterations: usize,
     /// Effects on the peaks besides those the fields above describe.
@@ -548,11 +564,11 @@ impl Setup {
         }
         let y = &self.data.intensity;
         match self.weighting? {
-            Weighting::Sqrt | Weighting::Likelihood => {
+            Weighting::Sqrt | Weighting::Likelihood | Weighting::Shelx { .. } => {
                 Some(y.iter().map(|value| value.max(1.0).sqrt()).collect())
             }
             Weighting::Unit => Some(vec![1.0; y.len()]),
-            Weighting::Shelx { .. } | Weighting::Common => None,
+            Weighting::Common => None,
         }
     }
 }

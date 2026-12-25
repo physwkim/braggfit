@@ -213,6 +213,7 @@ pub fn pick(snapshot: &Snapshot, pattern: &str, pick: Pick) -> Result<Vec<Comman
         terms: 0,
         parts,
         filter: None,
+        least: found.member.setup.background_least,
     }];
     let moved = (found.points.iter()).position(|point| Some(point.at) == moved);
     commands.extend(moved.map(|index| Command::SetState {
@@ -302,5 +303,6 @@ pub fn add_peak(
         terms: setup.background_terms,
         parts,
         filter: setup.background_filter,
+        least: setup.background_least,
     }])
 }

@@ -156,6 +156,7 @@ impl Case {
             background_terms: 2,
             background_parts: Vec::new(),
             background_filter: None,
+            background_least: None,
             max_iterations: 200,
             terms,
         });
@@ -764,6 +765,7 @@ fn a_line_of_a_list_is_weakened_as_in_a_pattern() {
                 background_terms: 0,
                 background_parts: Vec::new(),
                 background_filter: None,
+                background_least: None,
                 max_iterations: 100,
                 terms: vec![
                     list.build(std::slice::from_ref(&phase)).unwrap(),

@@ -9,6 +9,7 @@ pub mod azint;
 pub mod background;
 pub mod beside;
 pub mod bragg;
+pub mod calibration;
 mod cell;
 pub mod combine;
 pub mod compare;
@@ -134,7 +135,10 @@ impl Snapshot {
     pub fn notes(&self) -> &[String] {
         match self.origin {
             Origin::Changed(
-                Command::AddPhase { .. } | Command::ChangeAxes(_) | Command::LoadPairs { .. },
+                Command::AddPhase { .. }
+                | Command::ChangeAxes(_)
+                | Command::LoadPairs { .. }
+                | Command::TakeCalibration { .. },
             ) => &self.notes,
             _ => &[],
         }
@@ -438,6 +442,13 @@ pub enum Command {
         bank: usize,
         wavelengths: Option<[f64; 2]>,
     },
+    /// Gives a pattern of times of flight the zero, difC, difA and angle that its resolution file
+    /// has, see [`calibration::offered`]. Refined values are replaced only when `refined` says so.
+    TakeCalibration {
+        pattern: String,
+        #[serde(default)]
+        refined: bool,
+    },
     /// The background of a pattern: a polynomial of so many terms, parts on top of it and a
     /// Fourier filter, see [`hrpd_engine::Setup::background_filter`]. Its parameters stay or start as
     /// in [`Self::SetTerms`].
@@ -447,6 +458,9 @@ pub enum Command {
         #[serde(default)]
         parts: Vec<BackgroundSpec>,
         filter: Option<usize>,
+        /// See [`hrpd_engine::Setup::background_least`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        least: Option<f64>,
     },
     /// Adds a measured background to that of a pattern, in place of another measured one.
     LoadBackground {
@@ -1307,6 +1321,7 @@ impl Project {
             | Command::SetSampling { .. }
             | Command::SetTerms { .. }
             | Command::LoadResolution { .. }
+            | Command::TakeCalibration { .. }
             | Command::SetBackground { .. }
             | Command::LoadBackground { .. }
             | Command::LoadData { .. }
@@ -1859,15 +1874,26 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             });
             set_terms(&mut next, current, pattern, &terms)?;
         }
+        Command::TakeCalibration { pattern, refined } => {
+            calibration::take(&mut next, current, pattern, *refined)?;
+        }
         Command::SetBackground {
             pattern,
             terms,
             parts,
             filter,
+            least,
         } => {
             let built = parts.iter().map(BackgroundSpec::build);
             let built = built.collect::<Result<_, _>>()?;
-            set_background(&mut next, current, pattern, *terms, built, *filter)?;
+            set_background(
+                &mut next,
+                current,
+                pattern,
+                *terms,
+                built,
+                (*filter, *least),
+            )?;
         }
         Command::LoadBackground { pattern, .. } => {
             let Content::Data { data, .. } = &change.content else {
@@ -1875,13 +1901,14 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             };
             let setup = &member(&mut next, pattern)?.setup;
             let (terms, filter) = (setup.background_terms, setup.background_filter);
+            let least = setup.background_least;
             let measured = |part: &Arc<dyn Background>| {
                 matches!(part.spec(), Some(BackgroundSpec::Measured { .. }))
             };
             let mut parts = setup.background_parts.clone();
             parts.retain(|part| !measured(part));
             parts.push(Arc::new(Measured::new((**data).clone())?));
-            set_background(&mut next, current, pattern, terms, parts, filter)?;
+            set_background(&mut next, current, pattern, terms, parts, (filter, least))?;
         }
         Command::LoadData {
             pattern,
@@ -2375,13 +2402,25 @@ fn set_terms(
     }
     let wanted = terms.iter().map(|spec| spec.build(&setup.phases));
     let wanted = wanted.collect::<Result<Vec<_>, _>>()?;
-    let forms: Vec<_> = terms.iter().map(Form::form).collect();
-    let stays = |spec: &TermSpec| forms.contains(&spec.form());
+    // At another angle a bank has the same parameters.
+    let form = |spec: &TermSpec| {
+        let mut form = spec.form();
+        if let TermSpec::TimeOfFlight(bank) = &mut form {
+            bank.two_theta = 0.0;
+        }
+        form
+    };
+    let forms: Vec<_> = terms.iter().map(form).collect();
+    let stays = |spec: &TermSpec| forms.contains(&form(spec));
     let bank = own.iter().find(|spec| kind_of_data(spec).is_some());
     let has_axis = bank.is_none_or(stays);
     setup.terms.retain(|term| {
         let spec = term.spec();
-        let needs_axis = matches!(spec, Some(TermSpec::Single { of_axis: true, .. }));
+        let needs_axis = match spec {
+            Some(TermSpec::Single { of_axis, .. }) => of_axis,
+            Some(TermSpec::ResolutionFile { res, .. }) => hrpd_engine::is_of_times(res),
+            _ => false,
+        };
         spec.is_some_and(|spec| stays(&spec)) && (has_axis || !needs_axis)
     });
     let common = Arc::clone(&next.experiment);
@@ -2458,19 +2497,22 @@ fn set_bank(
     (setup.shape, setup.axial, setup.radius_mm) = (None, None, None);
     setup.sampling = Sampling::Point;
     setup.background_parts.clear();
-    setup.background_filter = None;
+    (setup.background_filter, setup.background_least) = (None, None);
     let is_list = matches!(bank, TermSpec::Intensities(_));
     let has_peaks = !is_list && !matches!(bank, TermSpec::PairDistribution(_));
     if !has_peaks {
         setup.background_terms = 0;
     }
     // What is only for a list, or for anything but a list.
-    let goes = |own: &Weighting| own.is_of_list() != is_list;
+    let goes = |own: &Weighting| match is_list {
+        true => !own.suits_list(),
+        false => own.is_of_list(),
+    };
     setup.weighting = setup.weighting.filter(|own| !goes(own));
     if matches!(bank, TermSpec::PairDistribution(_)) {
         // The weights of counts mean nothing here, which leaves one choice without esds.
         let own = data.sigma.is_none().then_some(Weighting::Unit);
-        setup.weighting = own.or(setup.weighting.filter(|own| *own != Weighting::Likelihood));
+        setup.weighting = own.or(setup.weighting.filter(|own| !own.follows()));
     }
     for phase in &mut setup.phases {
         phase.shape = None;
@@ -2718,11 +2760,11 @@ fn set_background(
     pattern: &str,
     terms: usize,
     parts: Vec<Arc<dyn Background>>,
-    filter: Option<usize>,
+    (filter, least): (Option<usize>, Option<f64>),
 ) -> Result<(), EngineError> {
     let setup = &mut member(next, pattern)?.setup;
     setup.background_terms = setup.background_terms.min(terms);
-    setup.background_filter = None;
+    (setup.background_filter, setup.background_least) = (None, None);
     let form = |part: &Arc<dyn Background>| part.spec().map(|spec| spec.form());
     let wanted: Vec<_> = parts.iter().map(form).collect();
     (setup.background_parts).retain(|part| wanted.contains(&form(part)));
@@ -2730,7 +2772,7 @@ fn set_background(
     let setup = &mut member(next, pattern)?.setup;
     setup.background_terms = terms;
     setup.background_parts = parts;
-    setup.background_filter = filter;
+    (setup.background_filter, setup.background_least) = (filter, least);
     next.cuts.allow_filter(&next.experiment, pattern)?;
     renew(next, current, &common)?;
     mirror::take(next, current);

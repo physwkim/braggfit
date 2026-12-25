@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use hrpd_engine::{Contrast, Density, Experiment, Extracted, IntensityList, Merged, Synthesis};
+use hrpd_engine::{
+    Cause, Contrast, Density, Experiment, Extracted, IntensityList, Merged, Synthesis,
+};
 
 use crate::axis::Axis;
 use crate::bragg::partition;
@@ -26,7 +28,10 @@ pub struct Listed {
     /// Whole numbers but for a satellite.
     pub hkl: [f64; 3],
     pub multiplicity: usize,
+    /// From moments alone.
     pub magnetic: bool,
+    /// Extracted with a magnetic reflection of the group at the same place, as their sum.
+    pub joined: bool,
     pub d: f64,
     pub position: f64,
     /// FWHM
@@ -61,6 +66,7 @@ impl Listed {
             hkl: own.hkl,
             multiplicity: own.multiplicity,
             magnetic: own.magnetic,
+            joined: false,
             d: own.d,
             position: own.position,
             width: own.width,
@@ -80,7 +86,8 @@ impl Listed {
             phase: own.phase.clone(),
             hkl: own.hkl,
             multiplicity: own.multiplicity,
-            magnetic: false,
+            magnetic: own.cause == Cause::Magnetic,
+            joined: own.cause == Cause::Both,
             d: spacing(cell, own.hkl),
             position: own.position,
             width: Some(own.width),

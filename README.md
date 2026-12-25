@@ -325,6 +325,7 @@ These keys of `[[phase]]` broaden, shift and weigh reflections by their directio
 strain = { start = 1e-3, mixing = 0.5 }      # Stephens (1999): PbSO4/s400, …, PbSO4/strain_mixing
 correlated_strain = { components = [{ form = [1, 0, 0, 0, 0, 0], start = 1e-4 }], mixing = 0 }   # PbSO4/strain1
 directed_strain = { parts = [{ law = { stretch = [1, 1, 0] }, start = 1e-3 }], mixing = 0 }   # PbSO4/strain_variance1
+harmonic_strain = { start = 1e-3, order = 4, mixing = 0 }   # PbSO4/strain_0_0, …
 size = { diameter = 500, mixing = 1.0 }      # Å, Scherrer constant 1: PbSO4/size_…, PbSO4/size_mixing
 shifts = [{ cosine = [0, 0, 1] }, { form = 2 }]
 texture_order = 6                            # spherical harmonics, PbSO4/texture_…; needs [specimen.…]
@@ -369,8 +370,11 @@ still give a reflection a negative variance; that is an error too, and a fit sta
 along a lattice vector, has cos⁴ φ of the angle φ to it, `{ cosine = [0, 0, 1] }` cos² φ, `"uniform"` 1. `"l4"`,
 `"h2k2_k2l2"` and `"h2k2"` have l⁴, h²k² + k²l² and h²k² over N² with N = h² + k² + l², meant for LaNi₅;
 `"h2k2_plus_k2l2_over_n2"` is h²k² + k²l²/N², the third part as FullProf's strain model 9 has it.
-Factors are means over the equivalent reflections, so that two diagonals the symmetry exchanges are one part. A phase
-takes one of `strain`, `correlated_strain` and `directed_strain`.
+Factors are means over the equivalent reflections, so that two diagonals the symmetry exchanges are one part.
+
+`harmonic_strain` has the strain Δd/d (rms) itself as harmonics with the symmetry of the crystal up to the even `order`,
+as `size` has 1/D: `<phase>/strain_0_0`, the mean, `strain_2_0`, … in units of 10⁻⁴. It must not be negative in any
+direction. A phase takes one of `strain`, `correlated_strain`, `directed_strain` and `harmonic_strain`.
 
 `single = [[1, 0, 1], [2, 0, -1]]` gives these reflections and their equivalents parameters of their own:
 `<phase>/variance_1_0_1` (deg², Gaussian) and `<phase>/lorentzian_1_0_1` (FWHM in degrees), which add to the widths and
@@ -387,12 +391,14 @@ published values, and every fit with it says so.
 
 `resolution = { file = "instrument.irf", res = 1 }` under `[instrument]` adds the widths of a resolution file to
 those of the sample; `bank` counts from 0, and `wavelengths = [λ1, λ2]` says which lines two sets of constants are for.
-With `time_of_flight` the file is one with `res = 5` (`back_to_back`, `ikeda_carpenter`) or `res = 6` (`crossover`). Its
+With `time_of_flight` the file is one with `res = 5` (`back_to_back`, `ikeda_carpenter`, `symmetric` without rates) or `res = 6` (`crossover`). Its
 constants add to the parameters of the same meaning (SIGMA to sigma2, sigma1, sigma0, GAMMA to gamma2, gamma1, gamma0,
 ALFBE and ALFBT to the rates), and its lists of widths, rates and shifts are linear in d between their points and
 constant beyond. sigma1 and the rates that the file gives start at 0 then and stand for what the sample adds; in a
 project that has them already, set them to 0 after `load_resolution`. A beta0 or kappa of `ikeda_carpenter` that is 0 in the file
-is none. The pattern keeps its own zero, difC, difA and 2θ: a warning names those of the file.
+is none. The pattern keeps its own zero, difC, difA and 2θ, and a fit that holds others than the file says so.
+`calibration = true` beside `res` takes those of the file, unless `[parameters]` gives one; in a project
+`take_calibration` does, which names what it replaces and leaves refined values alone unless it is told to take them too.
 
 `[background]`, or `[pattern.background]` with several patterns, comes on top of the polynomial of
 `background_terms`: `points = [[2θ, height], …]` with `interpolation = "linear"` or `"spline"`, `distances = [1.6]` (Å) for
@@ -400,6 +406,10 @@ the Debye scattering of an amorphous part, `file` for a measured one, and `filte
 fit leaves all waves longer than that many points. `peaks = [{ position = 40, area = 500, fwhm = 8, eta = 0.5 }]` adds broad
 pseudo-Voigt peaks, with `[low, high]` for a FWHM or η that differs between the sides; their parameters are
 `pattern/background/position1`, `area1`, `fwhm1` and `eta1` (`fwhm_left1`, `fwhm_right1`, …), and so on for each peak.
+`inverse = { at = 10, terms = 3 }` adds b₁ (10/2θ) + b₂ (10/2θ)² + b₃ (10/2θ)³ for a background that rises towards the beam;
+`pattern/background/inverse1`, … are the heights of the terms at 2θ = `at`, and 1 there gives the B₁ to B₃ of FullProf's
+background −3. `least = 0` keeps the background of a fit at this value or above at every point, whatever its parts; a warning says where it
+rests there. It does not go with `filter`.
 
 `own_widths = true` under `[[phase]]` adds `<phase>/U` to `<phase>/Y` to the widths of the pattern, for phases that
 differ in size or strain. In time of flight it adds `<phase>/sigma0` to `<phase>/gamma2`, the alpha, beta and kappa of the
@@ -427,17 +437,20 @@ the file lacks; a mixture with such a phase has no weight fractions.
 other phases from their structure: for an impurity whose cell is known and whose atoms are not. Its scale, atoms and
 moments cannot be refined then, and the mixture has no weight fractions. The phase may have satellites or a magnetic
 group; `moments = { atoms = [] }` gives a wave vector without moments, in this case for X-rays as well. Such a wave
-vector is one of the centred lattice of the phase, unless `operations` give a centring translation another sign.
+vector is one of the centred lattice of the phase, unless `operations` give a centring translation another sign. With the wave
+vector 0 and the `operations` of a magnetic group the reflections are those of both groups, each by its own extinctions, and the
+list says which are magnetic and which are the sum of the two; `nuclear = false` leaves the magnetic ones alone.
 
 `extraction` beside it, or in the file of `hrpd lebail`, says which of these intensities the data give, as the options of a
 Pawley fit do: `extraction = { region = [20, 60], only = "satellites", held = "known.hkl", overlap = { within = 0.3, spread
-= 1.4 } }`. Reflections outside `region` or not of the kind `only` (`"main"` or `"satellites"`, which magnetic ones are) keep
+= 1.4 } }`. Reflections outside `region` or not of the kind `only` (`"main"`, `"satellites"`, to which those of moments alone belong, or `"magnetic"`, also those at the place of a nuclear one) keep
 the area `held` for them, a list of `[h, k, l, area]` or a file with these on each line, and have none without one. What is in
 `held` stays as it is everywhere. `listed = "take.hkl"`, a file with h, k and l on each line, or `listed = [[1, 0, 0]]`
 takes only these reflections and their equivalents from the data, and a warning names those that the data do not have. `overlap` restrains neighbours nearer than 0.3 FWHM to |F|² that differ by about 1.4 times
 their mean, the spread that chance gives without a centre of symmetry; the data still overrule it. `overlap = { within = 0.1,
 weight = 1.0 }` instead is the restraint of FullProf's Pawley program (`Overlap_Fraction`, `Restraint_Weight`): stiffer the
-closer two reflections are, and measured against what the data say of each.
+closer two reflections are, and measured against what the data say of each. Its FWHM leaves out the size,
+strain and own widths of the phase.
 
 A phase of a neutron pattern can have a magnetic structure, whose intensity adds to the nuclear one with the same scale,
 cell, positions, occupancies and displacements:
@@ -632,6 +645,8 @@ The first fit has the σ of the data, and the weights follow the calculated inte
 fit does not converge; a fit that ends before they are used says so. A point or reflection that alone makes most of chi2
 is named with its values in every result.
 
+A pattern takes `shelx` too, without `c` and `e`.
+
 Without `weighting` the weights are 1/σ²; `"common"` gives all the mean of the σ², and `shelx` also takes `c`, `d`, `e`
 and `f` of WGHT. A σ of 0 is none: a list without any takes `weighting = "unit"`, and where others have one the
 reflection is left out. `columns` may have the number of the domain after σ, or those of the phase and the domain. μR and the
@@ -767,8 +782,11 @@ target = 1.0
 sigma = 0.001
 ```
 
-With more than one phase, `phase = "A"` says whose atoms they are. The R factors leave restraints out; the report prints
-each with its own χ². They need weights with a scale, so not `weighting = "unit"`, and a Le Bail fit ignores them.
+With more than one phase, `phase = "A"` says whose atoms they are. `moment = "Fe1"`, the name of a magnetic
+atom, in place of a distance holds the size of its moment (μ_B). It needs a structure with one propagation
+vector of zeros and halves, as with others the size changes from cell to cell; with basis vectors it is that of the first image. The R
+factors leave restraints out; the report prints each with its own χ². They need weights with a scale, so not
+`weighting = "unit"`, and a Le Bail fit ignores them.
 `hrpd cif lab6.h5 --out lab6.cif` writes the structure of a phase as CIF, with esds after a fit; over MCP it is `export` of `cif`, in
 the window Export. A phase that differs between the patterns needs `--pattern`. The file has the number of the space group, the volume
 of the cell, the radiation, the wavelength and the R factors, with a block of its own for each of several patterns; Z and
@@ -932,7 +950,7 @@ radiation = "neutron"
 [instrument.time_of_flight]
 two_theta = 152.9
 dif_c = 20752.1                    # µs/Å
-pulse = "back_to_back"             # or "ikeda_carpenter", "crossover"
+pulse = "back_to_back"             # or "ikeda_carpenter", "crossover", "symmetric"
 spectrum = { file = "vanadium.dat" }          # of data not divided by it; or { range = […], coefficients = […] }
 absorption = { cylinder = { mu_r = 0.0, per_angstrom = 0.16 } }   # or plate, exponential
 ```
@@ -945,7 +963,7 @@ The time is zero + difC d + difA d² + difB/d, the Gaussian variance sigma0 + si
 sigma_over_d2/d² + sigma_times_d d and the Lorentzian FWHM gamma0 + gamma1 d + gamma2 d², all under `pattern/`. The sigmaQ of files
 before version 31 is sigma_over_d2. The pulse rises with alpha0 + alpha1/d + alphaQ/√d and falls with beta0 + beta1/d⁴ +
 betaQ/d² (back to back), or has the alpha0, alpha1, beta0 and kappa of Ikeda and Carpenter; `crossover` has a second
-set for epithermal neutrons, whose names end in `_e`. Start with sigma1 and the rates near those of the instrument: a
+set for epithermal neutrons, whose names end in `_e`; `symmetric` has neither rise nor fall (Npr = 7), for long pulses. Start with sigma1 and the rates near those of the instrument: a
 peak below a third of a bin is refused. GSAS files of times are not read.
 
 White X-rays with a detector that measures energies at a fixed angle have energies (keV) in place of angles
@@ -1071,6 +1089,12 @@ needed; the pattern should be that of a standard whose grains are large and free
 has the width of each peak by itself beside the law; a peak far above it is of something else or is two, and is better taken out of the
 list. The result goes to the pattern, to a resolution file of FullProf (`.irf`, read with Res = 1) or to the values of an
 instrument (`.json`) for new projects. An AI client has `fit_resolution`.
+
+`hrpd resolution lab6.h5 --out lab6.irf` writes the widths that a refined pattern has as such a file, to be read for other
+samples. The sizes, strains and own widths of the phases belong to the sample and are left out. For times of flight it is a
+file for Res = 5 with the calibration and a list of σ², γ, α and β at 100 d-spacings over the range of the data; `difB` has no
+place in it, nor have other pulses than `back_to_back`. In the window it is "Widths of …" under Export, over MCP `export` with
+`widths`.
 
 `hrpd index` looks for the cell from the first 20 of these peaks (`--lines`), in all crystal systems or in those of `--systems`.
 Up to five of them may belong to another phase (`--impurities`, up to all but five), and the places may have a zero shift. Two methods look for

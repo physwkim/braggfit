@@ -64,8 +64,8 @@ mod valence;
 pub use absorption::{Capillary, LineAbsorption};
 pub use anomalous::{Anomalous, anomalous_factors, atomic_mass};
 pub use background::{
-    Background, BackgroundSpec, Curve, Debye, Hump, Humps, Interpolation, Measured, Points, Sides,
-    fourier_filter,
+    Background, BackgroundSpec, Curve, Debye, Hump, Humps, Interpolation, Inverse, Measured,
+    Points, Sides, fourier_filter,
 };
 pub use bragg::{
     Observed, PhaseFit, Reflection, density, effective_reflections, observed_intensities,
@@ -122,7 +122,7 @@ pub use paired::{PairDistribution, Sphere};
 pub use pattern::{
     Amplitude, Density, MapKind, MapOf, Mark, Neighbour, Peak, Plane, Section, Synthesis,
 };
-pub use pattern::{Amplitudes, Extracted, amplitudes, esd_of_sum};
+pub use pattern::{Amplitudes, Cause, Extracted, amplitudes, esd_of_sum};
 pub use pattern::{Contrast, Difference, contrast};
 pub use pattern::{Generated, Generation, Spot, generate};
 pub use plate::{Pitschke, Plate, Roughness};
@@ -146,7 +146,8 @@ pub use squares::{AreaSquares, area_squares};
 pub use stacked::{StackCount, StackLayer, StackTransition, Stacked};
 pub use stats::{ProfileR, RFactors, SerialCorrelation, Statistics};
 pub use strain::{
-    CorrelatedStrain, DirectedPart, DirectedStrain, Strain, StrainComponent, StrainLaw,
+    CorrelatedStrain, DirectedPart, DirectedStrain, HarmonicStrain, Strain, StrainComponent,
+    StrainLaw,
 };
 pub use symmetry::{
     centring, centring_vectors, identity_first, inversion, inversion_centre, laue_class, operation,
@@ -159,7 +160,9 @@ pub use terms::{
 };
 pub use texture::{March, Oriented, PoleDensity, PoleShare, Poles, TextureAxis, TextureMixture};
 pub use tie::{Formula, check_ties};
-pub use tof::{Bank, BeamAbsorption, IncidentSpectrum, PulseShape, TimeOfFlight, is_of_times};
+pub use tof::{
+    Bank, BeamAbsorption, Calibration, IncidentSpectrum, PulseShape, TimeOfFlight, is_of_times,
+};
 pub use valence::landscape::{Basin, Energies, Landscape, Probe, Well};
 pub use valence::{Bond, BondValences, Pair, Species, ValenceSum, Valences, read_pairs};
 

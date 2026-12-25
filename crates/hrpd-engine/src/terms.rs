@@ -17,18 +17,17 @@ use crate::paired::Paired;
 use crate::shapes::{
     Accumulation, Analytic, Drawn, LOCAL, PeakShape, Symmetric, accumulate, asymmetry_factor,
 };
-use crate::tails::scaled_erfc;
+use crate::tails::{Pulse, scaled_erfc};
 use crate::tof::{Bank, is_of_times};
 use crate::{
     AngleCurve, Capillary, CellAxis, Component, CorrelatedStrain, DirectedPart, DirectedStrain,
     Distribution, EnergyDispersive, EngineError, Extinction, ExtinctionModel, Extinguished,
-    ExtraSize, Film, FilmLayer, FixedIncidence, Harmonics, HklFactor, HklFactors, HklShift,
-    HklShifts, Integrated, IntensityCurve, IntensityList, LineAbsorption, LineThickness, Lorentz,
-    LorentzLaw, MagneticLines, March, Offset, Oriented, OverallDisplacement, Overflow,
-    PairDistribution, PhaseShift, Pitschke, Plate, PoleDensity, PoleShare, Poles, PulseShape,
-    Radiation, ResolutionFile, Roughness, SatelliteSize, Single, Size, SizeShape, Strain,
-    StrainComponent, TextureAxis, TextureMixture, TimeOfFlight, Transmission, Turbostratic,
-    VariableSlit, upstream,
+    ExtraSize, Film, FilmLayer, FixedIncidence, HarmonicStrain, Harmonics, HklFactor, HklFactors,
+    HklShift, HklShifts, Integrated, IntensityCurve, IntensityList, LineAbsorption, LineThickness,
+    Lorentz, LorentzLaw, MagneticLines, March, Offset, Oriented, OverallDisplacement, Overflow,
+    PairDistribution, PhaseShift, Pitschke, Plate, PoleDensity, PoleShare, Poles, Radiation,
+    ResolutionFile, Roughness, SatelliteSize, Single, Size, SizeShape, Strain, StrainComponent,
+    TextureAxis, TextureMixture, TimeOfFlight, Transmission, Turbostratic, VariableSlit, upstream,
 };
 
 /// Largest axial span, in FWHM, that [`Axial`] integrates to 0.1 % of the height.
@@ -332,6 +331,14 @@ pub enum TermSpec {
         parts: Vec<DirectedPart>,
         mixing: f64,
     },
+    /// [`HarmonicStrain::new`]
+    HarmonicStrain {
+        phase: usize,
+        /// Δd/d
+        strain: f64,
+        order: usize,
+        mixing: f64,
+    },
     /// [`Size::new`]
     Size {
         phase: usize,
@@ -512,6 +519,15 @@ impl TermSpec {
                 ref parts,
                 mixing,
             } => Arc::new(DirectedStrain::new(index, phase(index)?, parts, mixing)?),
+            Self::HarmonicStrain {
+                phase: index,
+                strain,
+                order,
+                mixing,
+            } => {
+                let strain = HarmonicStrain::new(index, phase(index)?, strain, order, mixing)?;
+                Arc::new(strain)
+            }
             Self::Size {
                 phase: index,
                 diameter,
@@ -653,6 +669,12 @@ pub trait Term: Debug + Send + Sync {
     /// Whether what [`Self::widths`] and [`Self::tails`] add to a line may be below 0, as no limit
     /// keeps it. The refinement then keeps the widths and rates of this line in total.
     fn may_narrow(&self, _ray: &Ray) -> bool {
+        false
+    }
+
+    /// Whether the widths and rates are those of single reflections, and not of a phase or the
+    /// instrument.
+    fn is_of_reflections(&self) -> bool {
         false
     }
 
@@ -867,7 +889,7 @@ pub(crate) trait FixedAngle: Term {
     fn per_degree(&self, ray: &Ray, values: &[f64]) -> Effect;
 
     /// Of the source, which then gives the shape of all peaks.
-    fn pulse(&self) -> Option<PulseShape> {
+    fn pulse(&self) -> Option<Pulse> {
         None
     }
 }
@@ -917,12 +939,16 @@ impl Terms {
         if let Some(spec) = TimeOfFlight::of(setup) {
             spec.check(setup)?;
             let bank = Bank::of(setup)?.expect("it has its specification");
+            if bank.pulse().is_none() {
+                nothing_of_a_pulse(setup)?;
+            }
             let bank = Arc::new(bank.with_phases(&setup.phases).over(ends)?);
             return Ok(Self::at_one_angle(setup, bank));
         }
         if let Some(detector) = EnergyDispersive::of(setup) {
             EnergyDispersive::check(setup)?;
             nothing_of_times(setup)?;
+            nothing_of_a_pulse(setup)?;
             let detector = Arc::new(EnergyDetector::new(&detector)?.over(ends)?);
             return Ok(Self::at_one_angle(setup, detector));
         }
@@ -934,6 +960,7 @@ impl Terms {
             ));
         }
         nothing_of_times(setup)?;
+        nothing_of_a_pulse(setup)?;
         crate::geometry::check(&setup.terms)?;
         let polarization = LorentzPolarization::of(setup);
         if let Some(list) = IntensityList::of(setup) {
@@ -1294,6 +1321,34 @@ impl Terms {
         }
     }
 
+    /// Variance, Lorentzian width and the rates of rise and fall without what the phase as a whole
+    /// adds to them.
+    pub fn without_phase(&self, ray: &Ray, values: &[f64]) -> [f64; 4] {
+        let of_none = Ray {
+            phase: usize::MAX,
+            ..ray.clone()
+        };
+        let mut total = [(); 4].map(|()| self.none());
+        for (place, (term, own)) in self.terms.iter().enumerate() {
+            let ray = if term.is_of_reflections() {
+                ray
+            } else {
+                &of_none
+            };
+            let [variance, lorentzian, rise, fall] = &mut total;
+            if let Some(widths) = term.widths(ray, &values[own.clone()]) {
+                let at = (ray, values);
+                self.gather(variance, widths.variance, place, 2, at);
+                self.gather(lorentzian, widths.lorentzian, place, 1, at);
+            }
+            if let Some(tails) = term.tails(ray, &values[own.clone()]) {
+                rise.add(&tails.rise, own);
+                fall.add(&tails.fall, own);
+            }
+        }
+        total.map(|effect| effect.value)
+    }
+
     /// See [`Term::may_narrow`].
     pub fn may_narrow(&self, ray: &Ray) -> bool {
         self.terms.iter().any(|(term, _)| term.may_narrow(ray))
@@ -1342,11 +1397,15 @@ fn nothing_of_times(setup: &Setup) -> Result<(), EngineError> {
             "a resolution file over times of flight needs a time-of-flight pattern".into(),
         ));
     }
+    Ok(())
+}
+
+fn nothing_of_a_pulse(setup: &Setup) -> Result<(), EngineError> {
     let mut specs = setup.terms.iter().filter_map(|term| term.spec());
     if specs.any(|spec| matches!(spec, TermSpec::Single { pulse: true, .. })) {
         return Err(EngineError::Unsupported(
             "the rise and the fall of the pulse of a single reflection need a time-of-flight \
-             pattern"
+             pattern whose pulse has them"
                 .into(),
         ));
     }

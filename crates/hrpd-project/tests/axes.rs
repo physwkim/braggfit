@@ -106,6 +106,7 @@ fn setup(phase: Phase, radiation: Radiation, points: u32) -> Setup {
         background_terms: 2,
         background_parts: Vec::new(),
         background_filter: None,
+        background_least: None,
         max_iterations: 20,
         terms: Vec::new(),
     }
@@ -687,6 +688,21 @@ fn a_size_and_a_texture_by_direction_go_along() {
         change(&project, TO_C, [0.0; 3]);
         assert_ne!(value(&project, "g/size_rule1"), 0.0);
     }
+}
+
+#[test]
+fn a_strain_in_harmonics_goes_along() {
+    let strain = TermSpec::HarmonicStrain {
+        phase: 0,
+        strain: 0.004,
+        order: 4,
+        mixing: 0.4,
+    };
+    let project = with_terms(MONOCLINIC, vec![strain]);
+    set(&project, "g/strain_2_2+", 5.0);
+    set(&project, "g/strain_4_2-", -3.0);
+    returned(&project, TO_C);
+    change(&project, TO_C, [0.0; 3]);
 }
 
 #[test]

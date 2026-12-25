@@ -35,11 +35,15 @@ fn all(azint: &Azint, setup: &Setup) -> Vec<String> {
             None => note(
                 "the file has no uncertainties (I_errors): choose the weights before a refinement",
             ),
-            Some(Weighting::Sqrt | Weighting::Likelihood) if azint.normalized => note(
-                "the file has no uncertainties (I_errors), and the chosen weights are those of \
+            Some(Weighting::Sqrt | Weighting::Likelihood | Weighting::Shelx { .. })
+                if azint.normalized =>
+            {
+                note(
+                    "the file has no uncertainties (I_errors), and the chosen weights are those of \
                  counts, which normalised intensities are not: the uncertainties of the results \
                  have no true scale",
-            ),
+                )
+            }
             Some(_) => {}
         }
     }

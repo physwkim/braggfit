@@ -112,6 +112,9 @@ struct SavedMember {
     /// Since version 4.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     background_filter: Option<usize>,
+    /// Since version 7.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    background_least: Option<f64>,
     max_iterations: usize,
     terms: Vec<TermSpec>,
 }
@@ -220,6 +223,7 @@ fn save_member(
         background_terms,
         background_parts,
         background_filter,
+        background_least,
         max_iterations,
         terms,
     } = setup;
@@ -267,6 +271,7 @@ fn save_member(
         background_terms: *background_terms,
         background_parts: parts.collect::<Result<_, _>>()?,
         background_filter: *background_filter,
+        background_least: *background_least,
         max_iterations: *max_iterations,
         terms: terms.collect::<Result<_, _>>()?,
     })
@@ -394,6 +399,7 @@ fn load_member(
             background_terms: saved.background_terms,
             background_parts: parts.map_err(|error| error.to_string())?,
             background_filter: saved.background_filter,
+            background_least: saved.background_least,
             max_iterations: saved.max_iterations,
         },
     })

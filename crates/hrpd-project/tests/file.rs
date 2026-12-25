@@ -199,6 +199,7 @@ fn everything() -> Project {
             fwhm: Sides::Each([4.0, 6.0]),
             eta: Sides::Both(0.5),
         }]),
+        BackgroundSpec::Inverse { at: 15.0, terms: 3 },
     ];
     first.background_parts = parts.iter().map(|spec| spec.build().unwrap()).collect();
     first.background_filter = Some(400);
@@ -207,6 +208,7 @@ fn everything() -> Project {
     second.phases[0].own_widths = true;
     second.weighting = Some(Weighting::Likelihood);
     second.radiation = Radiation::Electron;
+    second.background_least = Some(0.1 + 0.2);
     let slit = TermSpec::VariableSlit.build(&second.phases).unwrap();
     second.terms.push(slit);
     second.phases[0].lengths = [
@@ -1381,6 +1383,37 @@ fn a_correlated_strain_survives() {
     assert_eq!(terms[0].spec(), Some(strain));
     assert_eq!(before.params, after.params);
     assert_eq!(after.params["g/strain1_2"].value, -0.7);
+}
+
+#[test]
+fn a_harmonic_strain_survives() {
+    let path = directory("harmonic").join("p.json");
+    let project = project(50);
+    let strain = TermSpec::HarmonicStrain {
+        phase: 0,
+        strain: 1.0e-3 / 3.0,
+        order: 4,
+        mixing: 0.25,
+    };
+    project
+        .execute(Command::SetTerms {
+            pattern: "pattern".into(),
+            terms: vec![strain.clone()],
+        })
+        .unwrap();
+    project
+        .execute(Command::Set {
+            name: "g/strain_2_0".into(),
+            value: -0.7,
+        })
+        .unwrap();
+    save(&project, &path).unwrap();
+    survives_hdf5(&path);
+    let opened = Project::open(&path).unwrap().snapshot();
+    let terms = &opened.experiment.patterns[0].setup.terms;
+    assert_eq!(terms[0].spec(), Some(strain));
+    assert_eq!(project.snapshot().params, opened.params);
+    assert_eq!(opened.params["g/strain_2_0"].value, -0.7);
 }
 
 #[test]

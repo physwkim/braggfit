@@ -157,7 +157,8 @@ impl AddCell {
             .is_none_or(|own| *own == PeakShape::Symmetric(Symmetric::ThompsonCoxHastings, None));
         if setup.background_parts.is_empty() && setup.background_filter.is_none() {
             let terms = setup.background_terms.max(BACKGROUND_TERMS);
-            set_background(next, current, pattern, terms, Vec::new(), None)?;
+            let least = setup.background_least;
+            set_background(next, current, pattern, terms, Vec::new(), (None, least))?;
             for i in 0..terms {
                 free(next, &format!("{pattern}/background/{i}"), None);
             }

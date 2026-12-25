@@ -8,7 +8,7 @@ use hrpd_project::bragg::{extracted, partition};
 use hrpd_project::net::net_moments;
 use hrpd_project::{
     Author, Command, End, FileEnd, Job, JobStatus, Kind, Method, Origin, Project, ProjectError,
-    Reached, Reply, Report, Snapshot, mirror, moments,
+    Reached, Reply, Report, Snapshot, calibration, mirror, moments,
     steps::{last_freed, lineage},
 };
 use serde::Serialize;
@@ -183,7 +183,7 @@ pub fn makes_parameters_anew(command: &Command) -> bool {
 pub fn model(snapshot: &Snapshot) -> Value {
     /// What a pattern of times of flight or energies does not have or use.
     const OF_ANGLES: [&str; 4] = ["lines", "shape", "axial", "radius_mm"];
-    const OF_PEAKS: [&str; 8] = [
+    const OF_PEAKS: [&str; 9] = [
         "lines",
         "shape",
         "axial",
@@ -192,6 +192,7 @@ pub fn model(snapshot: &Snapshot) -> Value {
         "background_terms",
         "background_parts",
         "background_filter",
+        "background_least",
     ];
 
     const OF_DATA: [&str; 7] = [
@@ -291,6 +292,7 @@ pub fn model(snapshot: &Snapshot) -> Value {
             "background_parts":
                 setup.background_parts.iter().map(|part| brief(&part.spec())).collect::<Vec<_>>(),
             "background_filter": setup.background_filter,
+            "background_least": setup.background_least,
             "corrections": setup.terms.iter().map(|term| brief(&term.spec())).collect::<Vec<_>>(),
             "max_iterations": setup.max_iterations,
             "phases": phases.collect::<Vec<_>>(),
@@ -298,6 +300,9 @@ pub fn model(snapshot: &Snapshot) -> Value {
         let peaks = snapshot.peaks(&member.name).len();
         if peaks > 0 {
             shown["peaks"] = json!(peaks);
+        }
+        if let Some(offer) = calibration::offered(snapshot, &member.name) {
+            shown["calibration_in_file"] = json!(offer);
         }
         if axis == Axis::Energy {
             shown["radiation"] = json!("x_ray");
@@ -443,6 +448,7 @@ pub fn example_restraints() -> Vec<&'static str> {
     vec![
         "A: Si - O 1-x,y,z = 1.61 ± 0.01",
         "A: O - Si - O x,-y,z = 109.5 ± 1",
+        "A: moment Fe1 = 4 ± 0.1",
         "sum: 1 A/Si/occ + 1 A/Al/occ = 1 ± 0.01",
     ]
 }

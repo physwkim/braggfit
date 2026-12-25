@@ -6,7 +6,7 @@ use std::sync::Arc;
 use hrpd_engine::{Line, Radiation, Sampling, Setup, Weighting};
 use hrpd_io::Pattern;
 use hrpd_project::create::{Instrument, Widths};
-use hrpd_project::resolution::{Asked, Constant};
+use hrpd_project::resolution::{Asked, Constant, file_of_pattern};
 use hrpd_project::{Author, Caller, Command, Project, Snapshot};
 
 const LAW: [f64; 3] = [6.0e-4, -3.0e-4, 9.0e-4];
@@ -34,6 +34,7 @@ fn level(data: Pattern) -> Project {
         background_terms: 2,
         background_parts: Vec::new(),
         background_filter: None,
+        background_least: None,
         max_iterations: 5,
         terms: Vec::new(),
     })
@@ -156,6 +157,36 @@ fn a_resolution_file_of_the_pattern_gives_way() {
             .terms
             .is_empty()
     );
+}
+
+#[test]
+fn a_pattern_gives_its_widths_to_a_file() {
+    let project = measured();
+    let snapshot = project.snapshot();
+    let pattern = name(&snapshot);
+    let found = gaussian(&snapshot).run(&snapshot).unwrap();
+    let commands = found.commands(&snapshot).unwrap();
+    project.change(USER, commands).unwrap();
+    let own = |file: &str| {
+        let form = hrpd_io::Form::Law(hrpd_io::Law::Tangent);
+        let irf = hrpd_io::Irf::parse(file, form).unwrap();
+        [20.0, 60.0, 110.0].map(|at| irf.banks[0].widths(false, at).unwrap())
+    };
+    let file = file_of_pattern(&project.snapshot(), &pattern).unwrap();
+    assert_eq!(own(&file), own(&found.file(Path::new("w.irf")).unwrap()));
+
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("of-pattern.irf");
+    std::fs::write(&path, file).unwrap();
+    let load = Command::LoadResolution {
+        pattern: pattern.clone(),
+        path,
+        res: 1,
+        bank: 0,
+        wavelengths: None,
+    };
+    project.change(USER, vec![load]).unwrap();
+    let refused = file_of_pattern(&project.snapshot(), &pattern).unwrap_err();
+    assert!(refused.contains("already come from"), "{refused}");
 }
 
 #[test]

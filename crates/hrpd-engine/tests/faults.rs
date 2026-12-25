@@ -148,6 +148,7 @@ fn ordinary(
         background_terms: 0,
         background_parts: Vec::new(),
         background_filter: None,
+        background_least: None,
         max_iterations: 0,
         terms,
     };

@@ -337,6 +337,9 @@ fn describe(snapshot: &Snapshot, notation: Notation) -> String {
         Command::LoadResolution { pattern, path, .. } => {
             format!("resolution of {pattern} from {}", path.display())
         }
+        Command::TakeCalibration { pattern, .. } => {
+            format!("calibration of {pattern} from its resolution file")
+        }
         Command::AddPhase { name, path } => format!("phase {name} from {}", path.display()),
         Command::ChangeAxes(change) => format!("{} on other axes", change.phase),
         Command::AddCell(add) => format!("phase {} from its cell", add.name),

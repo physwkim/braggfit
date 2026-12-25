@@ -565,6 +565,7 @@ fn an_unchanged_form_after_a_refinement_changes_nothing() {
         terms: 0,
         parts: vec![points],
         filter: None,
+        least: None,
     };
     project.execute(background).unwrap();
     for index in 1..=3 {

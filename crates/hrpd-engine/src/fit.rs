@@ -186,13 +186,50 @@ struct Quadratic {
     rows: Vec<Row>,
 }
 
-/// `coefficients · s + slack ≥ 0`. The limits of an unknown that takes part in a constraint are
+/// A row of a matrix that is mostly 0, by column.
+type Sparse = Vec<(usize, f64)>;
+
+/// `Σ coefficient × s + slack ≥ 0`. The limits of an unknown that takes part in a constraint are
 /// rows as well, so that no unknown is subject to both `room` and a row.
 #[derive(Clone)]
 struct Row {
-    coefficients: Vec<f64>,
+    /// None of them 0, and each unknown once.
+    coefficients: Sparse,
     slack: f64,
     source: Source,
+}
+
+impl Row {
+    fn has(&self, unknown: usize) -> bool {
+        self.coefficients.iter().any(|(i, _)| *i == unknown)
+    }
+
+    /// Over the unknowns that `places` gives a new number.
+    fn among(&self, places: &[Option<usize>]) -> Sparse {
+        let own = self.coefficients.iter();
+        own.filter_map(|&(i, c)| Some((places[i]?, c))).collect()
+    }
+}
+
+/// Where each of `n` is in `chosen`.
+fn numbered(chosen: &[usize], n: usize) -> Vec<Option<usize>> {
+    let mut places = vec![None; n];
+    for (a, &i) in chosen.iter().enumerate() {
+        places[i] = Some(a);
+    }
+    places
+}
+
+fn along(row: &[(usize, f64)], step: &[f64]) -> f64 {
+    row.iter().map(|&(i, c)| c * step[i]).sum()
+}
+
+fn whole(row: &[(usize, f64)], n: usize) -> Vec<f64> {
+    let mut all = vec![0.0; n];
+    for &(i, c) in row {
+        all[i] = c;
+    }
+    all
 }
 
 #[derive(Clone, Copy)]
@@ -516,25 +553,21 @@ impl Problem<'_> {
         let each = |f: &dyn Fn(usize, f64) -> f64| -> Vec<f64> {
             order.iter().zip(scale).map(|(&i, &s)| f(i, s)).collect()
         };
-        let shared: Vec<bool> = order
-            .iter()
-            .map(|&i| {
-                let mut terms = constraints.iter().flat_map(|k| &k.terms);
-                terms.any(|&(j, c)| j == i && c != 0.0)
-            })
-            .collect();
+        let places = numbered(order, n);
+        let mut shared = vec![false; m];
+        for &(i, c) in constraints.iter().flat_map(|k| &k.terms) {
+            if let Some(a) = places[i].filter(|_| c != 0.0) {
+                shared[a] = true;
+            }
+        }
         let mut rows: Vec<Row> = constraints
             .iter()
             .enumerate()
             .map(|(k, constraint)| {
-                let mut coefficients = vec![0.0; m];
-                for &(i, c) in &constraint.terms {
-                    if let Some(a) = order.iter().position(|&k| k == i) {
-                        coefficients[a] += c / scale[a];
-                    }
-                }
+                let terms = constraint.terms.iter().filter(|(_, c)| *c != 0.0);
+                let own = terms.filter_map(|&(i, c)| places[i].map(|a| (a, c / scale[a])));
                 Row {
-                    coefficients,
+                    coefficients: own.collect(),
                     slack: constraint.slack(values),
                     source: Source::Constraint(k),
                 }
@@ -547,10 +580,8 @@ impl Problem<'_> {
                 (high - value, -1.0, Source::High(a)),
             ] {
                 if slack.is_finite() {
-                    let mut coefficients = vec![0.0; m];
-                    coefficients[a] = sign / scale[a];
                     rows.push(Row {
-                        coefficients,
+                        coefficients: vec![(a, sign / scale[a])],
                         slack,
                         source,
                     });
@@ -697,7 +728,8 @@ impl Problem<'_> {
                 let mut held: Vec<(usize, Hold)> = Vec::new();
                 if let Some(minimum) = newton {
                     for row in minimum.binding.iter().map(|&k| &quadratic.rows[k]) {
-                        let length = dot(&row.coefficients, &row.coefficients).sqrt();
+                        let squares = row.coefficients.iter().map(|(_, c)| c * c);
+                        let length = squares.sum::<f64>().sqrt();
                         if !there(row.slack / length) {
                             continue;
                         }
@@ -916,7 +948,7 @@ impl Problem<'_> {
                         return false;
                     };
                     let mut rows = minimum.binding.iter().map(|&k| &quadratic.rows[k]);
-                    minimum.places[a] != Place::Free || rows.any(|row| row.coefficients[a] != 0.0)
+                    minimum.places[a] != Place::Free || rows.any(|row| row.has(a))
                 };
                 let far = |i: usize| {
                     let moved = (values[i] - began.values[i]).abs();
@@ -1333,10 +1365,11 @@ impl Quadratic {
                 let free = face.free.iter();
                 free.map(|&i| self.pull(damping, &step, i)).collect()
             });
-            let rows: Vec<(Vec<f64>, f64)> = (self.rows.iter())
+            let numbers = numbered(&face.free, n);
+            let rows: Vec<(Sparse, f64)> = (self.rows.iter())
                 .map(|row| {
-                    let own = face.free.iter().map(|&i| row.coefficients[i]);
-                    (own.collect(), row.slack + dot(&row.coefficients, &step))
+                    let slack = row.slack + along(&row.coefficients, &step);
+                    (row.among(&numbers), slack)
                 })
                 .collect();
             let by = face.minimum(&pulls, &rows);
@@ -1423,13 +1456,9 @@ impl Quadratic {
             .iter()
             .map(|&i| self.gradient[i] - dot(&self.matrix[i * n..(i + 1) * n], &step))
             .collect();
-        let rows: Vec<(Vec<f64>, f64)> = (self.rows.iter())
-            .map(|row| {
-                (
-                    free.iter().map(|&i| row.coefficients[i]).collect(),
-                    row.slack,
-                )
-            })
+        let numbers = numbered(&free, n);
+        let rows: Vec<(Sparse, f64)> = (self.rows.iter())
+            .map(|row| (row.among(&numbers), row.slack))
             .collect();
         let (solved, binding) = constrained(&lines(&factor, m), &right, &rows);
         for (&i, value) in free.iter().zip(solved) {
@@ -1556,8 +1585,8 @@ impl Quadratic {
     fn active(&self, minimum: &Minimum) -> Vec<usize> {
         let fixed: Vec<usize> = (minimum.binding.iter())
             .filter_map(|&k| {
-                let row = &self.rows[k].coefficients;
-                let mut taking_part = minimum.free.iter().filter(|&&i| row[i] != 0.0);
+                let row = &self.rows[k];
+                let mut taking_part = minimum.free.iter().filter(|&&i| row.has(i));
                 taking_part.next().filter(|_| taking_part.next().is_none())
             })
             .copied()
@@ -1571,9 +1600,10 @@ impl Quadratic {
     fn covariance(&self, minimum: &Minimum, scale: &[f64]) -> Vec<f64> {
         let (m, free) = (minimum.free.len(), &minimum.free);
         let mut inverse = inverse(&minimum.factor, m);
+        let numbers = numbered(free, self.gradient.len());
         for &k in &minimum.binding {
-            let row: Vec<f64> = free.iter().map(|&i| self.rows[k].coefficients[i]).collect();
-            condition(&mut inverse, &row);
+            let row = self.rows[k].among(&numbers);
+            condition(&mut inverse, &whole(&row, m));
         }
         let active = self.active(minimum);
         active
@@ -1638,7 +1668,7 @@ impl Face {
         }
     }
 
-    fn minimum(&self, right: &[f64], rows: &[(Vec<f64>, f64)]) -> Vec<f64> {
+    fn minimum(&self, right: &[f64], rows: &[(Sparse, f64)]) -> Vec<f64> {
         constrained(&self.factor, right, rows).0
     }
 }
@@ -1711,10 +1741,19 @@ fn cholesky(mut matrix: Vec<f64>, n: usize) -> Result<Vec<f64>, Vec<usize>> {
 }
 
 fn solve(factor: &[impl AsRef<[f64]>], right: &[f64]) -> Vec<f64> {
-    let mut x = right.to_vec();
+    backward(factor, forward(factor, right.to_vec()))
+}
+
+/// L⁻¹x.
+fn forward(factor: &[impl AsRef<[f64]>], mut x: Vec<f64>) -> Vec<f64> {
     for (i, row) in factor.iter().map(AsRef::as_ref).enumerate() {
         x[i] = (x[i] - dot(&row[..i], &x[..i])) / row[i];
     }
+    x
+}
+
+/// L⁻ᵀx.
+fn backward(factor: &[impl AsRef<[f64]>], mut x: Vec<f64>) -> Vec<f64> {
     for (i, row) in factor.iter().map(AsRef::as_ref).enumerate().rev() {
         x[i] /= row[i];
         let value = x[i];
@@ -1729,50 +1768,143 @@ fn lines(matrix: &[f64], n: usize) -> Vec<&[f64]> {
     matrix.chunks(n.max(1)).collect()
 }
 
-/// Hildreth's dual coordinate ascent, Naval Res. Logist. Q. 4 (1957) 79: multipliers ≥ 0
-/// raised one at a time until every constraint holds. Returns the step and the constraints
-/// with a positive multiplier.
+/// Rows that bind, in the space where the quadratic form is a sphere.
+#[derive(Clone, Default)]
+struct Binding {
+    rows: Vec<usize>,
+    normals: Vec<Vec<f64>>,
+    multipliers: Vec<f64>,
+    /// Orthonormal; `normals[j] = Σ shares[j][i] basis[i]` over i ≤ j.
+    basis: Vec<Vec<f64>>,
+    shares: Vec<Vec<f64>>,
+}
+
+impl Binding {
+    /// The shares of `normal` in the basis, and what is left of it.
+    fn split(&self, normal: &[f64]) -> (Vec<f64>, Vec<f64>) {
+        let mut left = normal.to_vec();
+        let mut shares = vec![0.0; self.basis.len()];
+        // Once more for what rounding leaves.
+        for _ in 0..2 {
+            for (own, share) in self.basis.iter().zip(&mut shares) {
+                let along = dot(own, &left);
+                *share += along;
+                (left.iter_mut().zip(own)).for_each(|(l, o)| *l -= along * o);
+            }
+        }
+        (shares, left)
+    }
+
+    fn push(&mut self, row: usize, normal: Vec<f64>, multiplier: f64) {
+        let (mut shares, mut left) = self.split(&normal);
+        let length = dot(&left, &left).sqrt();
+        left.iter_mut().for_each(|l| *l /= length);
+        shares.push(length);
+        self.rows.push(row);
+        self.normals.push(normal);
+        self.multipliers.push(multiplier);
+        self.basis.push(left);
+        self.shares.push(shares);
+    }
+
+    fn remove(&mut self, j: usize) {
+        self.basis.truncate(j);
+        self.shares.truncate(j);
+        let rows = self.rows.split_off(j);
+        let normals = self.normals.split_off(j);
+        let multipliers = self.multipliers.split_off(j);
+        let after = rows.into_iter().zip(normals).zip(multipliers).skip(1);
+        for ((row, normal), multiplier) in after {
+            self.push(row, normal, multiplier);
+        }
+    }
+
+    /// The normals that add up to what `shares` say.
+    fn combination(&self, mut shares: Vec<f64>) -> Vec<f64> {
+        for j in (0..shares.len()).rev() {
+            shares[j] /= self.shares[j][j];
+            let own = shares[j];
+            for (s, r) in shares[..j].iter_mut().zip(&self.shares[j]) {
+                *s -= own * r;
+            }
+        }
+        shares
+    }
+}
+
+/// The dual active set method: Goldfarb & Idnani, Math. Program. 27 (1983) 1, which ends. Returns
+/// the step and the constraints with a positive multiplier; one that contradicts those before it
+/// stays broken.
 fn constrained(
     factor: &[impl AsRef<[f64]>],
     gradient: &[f64],
-    rows: &[(Vec<f64>, f64)],
+    rows: &[(Sparse, f64)],
 ) -> (Vec<f64>, Vec<usize>) {
-    const SWEEPS: usize = 20_000;
-    let mut step = solve(factor, gradient);
-    let mut multipliers = vec![0.0; rows.len()];
-    let violated = |step: &[f64]| rows.iter().any(|(row, slack)| slack + dot(row, step) < 0.0);
-    if violated(&step) {
-        let responses: Vec<Vec<f64>> = rows.iter().map(|(row, _)| solve(factor, row)).collect();
-        let count = rows.len();
-        let dual: Vec<f64> = (0..count * count)
-            .map(|k| dot(&rows[k / count].0, &responses[k % count]))
-            .collect();
-        let free: Vec<f64> = rows.iter().map(|(row, s)| s + dot(row, &step)).collect();
-        for _ in 0..SWEEPS {
-            let mut change = 0.0f64;
-            for k in 0..count {
-                let pivot = dual[k * count + k];
-                if pivot <= 0.0 {
-                    continue;
-                }
-                let slack = free[k] + dot(&dual[k * count..(k + 1) * count], &multipliers);
-                let next = f64::max(0.0, multipliers[k] - slack / pivot);
-                // In units of σ of the constrained combination.
-                change = change.max((next - multipliers[k]).abs() * pivot.sqrt());
-                multipliers[k] = next;
-            }
-            if change < 1.0e-6 {
+    /// Of the length of a row: less than this is left of one that depends on those that bind.
+    const DEPENDENT: f64 = 1.0e-9;
+    /// How far beyond a constraint a step may end, in units of σ.
+    const BEYOND: f64 = 1.0e-9;
+    let n = gradient.len();
+    let start = forward(factor, gradient.to_vec());
+    let lengths: Vec<f64> = (rows.iter())
+        .map(|(row, _)| row.iter().map(|(_, c)| c * c).sum::<f64>().sqrt())
+        .collect();
+    let mut place = start.clone();
+    let mut step = backward(factor, start.clone());
+    let mut binding = Binding::default();
+    let mut left_out = vec![false; rows.len()];
+    for _ in 0..10 * (n + rows.len()) {
+        let reach = BEYOND + 1.0e-12 * dot(&step, &step).sqrt();
+        let worst = (0..rows.len())
+            .filter(|&k| lengths[k] > 0.0 && !left_out[k] && !binding.rows.contains(&k))
+            .map(|k| (k, (rows[k].1 + along(&rows[k].0, &step)) / lengths[k]))
+            .filter(|(_, slack)| *slack < -reach)
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        let Some((k, _)) = worst else { break };
+        let before = (binding.clone(), place.clone());
+        let normal = forward(factor, whole(&rows[k].0, n));
+        let length = dot(&normal, &normal);
+        let mut multiplier = 0.0;
+        loop {
+            let (shares, left) = binding.split(&normal);
+            let against = binding.combination(shares);
+            let square = dot(&left, &left);
+            let slack = rows[k].1 + dot(&normal, &place);
+            let full = match square > DEPENDENT * DEPENDENT * length {
+                true => (-slack / square).max(0.0),
+                false => f64::INFINITY,
+            };
+            let first = (against.iter().zip(&binding.multipliers).enumerate())
+                .filter(|(_, (r, _))| **r > 0.0)
+                .map(|(j, (r, u))| (j, u / r))
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            let by = first.map_or(full, |(_, by)| by.min(full));
+            if by.is_infinite() {
+                (binding, place) = before;
+                left_out[k] = true;
                 break;
             }
-        }
-        for (response, multiplier) in responses.iter().zip(&multipliers) {
-            for (s, r) in step.iter_mut().zip(response) {
-                *s += multiplier * r;
+            multiplier += by;
+            for (u, r) in binding.multipliers.iter_mut().zip(&against) {
+                *u = (*u - by * r).max(0.0);
+            }
+            if full.is_finite() {
+                (place.iter_mut().zip(&left)).for_each(|(p, l)| *p += by * l);
+            }
+            match first {
+                Some((j, own)) if own < full => binding.remove(j),
+                _ => {
+                    binding.push(k, normal, multiplier);
+                    break;
+                }
             }
         }
+        step = backward(factor, place.clone());
     }
-    let binding = (0..rows.len()).filter(|&k| multipliers[k] > 0.0).collect();
-    (step, binding)
+    let own = binding.rows.iter().zip(&binding.multipliers);
+    let mut holding: Vec<usize> = own.filter(|(_, u)| **u > 0.0).map(|(&k, _)| k).collect();
+    holding.sort_unstable();
+    (step, holding)
 }
 
 /// The nearest place to `values` that `constraints` leave, or near it when they leave none. Each
@@ -1786,12 +1918,10 @@ pub(crate) fn nearest(values: &[f64], constraints: &[Constraint]) -> Vec<f64> {
     let unit: Vec<f64> = (0..n * n)
         .map(|k| f64::from(u8::from(k / n == k % n)))
         .collect();
-    let rows: Vec<(Vec<f64>, f64)> = (constraints.iter())
+    let rows: Vec<(Sparse, f64)> = (constraints.iter())
         .map(|constraint| {
-            let mut row = vec![0.0; n];
-            for &(i, c) in constraint.terms.iter().filter(|(_, c)| *c != 0.0) {
-                row[i] += c / scale[i];
-            }
+            let terms = constraint.terms.iter().filter(|(_, c)| *c != 0.0);
+            let row = terms.map(|&(i, c)| (i, c / scale[i])).collect();
             (row, constraint.slack(values))
         })
         .collect();
@@ -2654,5 +2784,40 @@ mod tests {
             damping.raise();
             assert!((damping.value - 8.0 * expected).abs() < 1.0e-2, "{ratio}");
         }
+    }
+
+    #[test]
+    fn a_step_ends_where_its_constraints_meet() {
+        // A = [[4, 2], [2, 5]].
+        let factor = [vec![2.0, 0.0], vec![1.0, 2.0]];
+        let near = |(step, binding): (Vec<f64>, Vec<usize>), x: [f64; 2], rows: &[usize]| {
+            let far = step.iter().zip(x).map(|(a, b)| (a - b).abs());
+            assert!(far.fold(0.0, f64::max) < 1.0e-9, "{step:?} for {x:?}");
+            assert_eq!(binding, rows);
+        };
+        let gradient = [10.0, 13.0];
+        near(constrained(&factor, &gradient, &[]), [1.5, 2.0], &[]);
+        // y ≤ 1.
+        let low = (vec![(1, -1.0)], 1.0);
+        near(
+            constrained(&factor, &gradient, std::slice::from_ref(&low)),
+            [2.0, 1.0],
+            &[0],
+        );
+        // y ≤ x − 0.95 is the more broken at first, and let go once y ≤ 1 holds.
+        let below = (vec![(0, 1.0), (1, -1.0)], -0.95);
+        let rows = [low.clone(), below];
+        near(constrained(&factor, &gradient, &rows), [2.0, 1.0], &[0]);
+        let first = (vec![(0, 1.0), (1, -1.0)], -1.5);
+        let both = [low.clone(), first];
+        near(constrained(&factor, &gradient, &both), [2.5, 1.0], &[0, 1]);
+        // Twice the same, and with its opposite: an equality.
+        let opposite = (vec![(1, 1.0)], -1.0);
+        let same = [low.clone(), low.clone(), opposite];
+        assert_eq!(constrained(&factor, &gradient, &same).1.len(), 1);
+        // y ≥ 3 contradicts y ≤ 1: one of them holds.
+        let against = [low, (vec![(1, 1.0)], -3.0)];
+        let (step, _) = constrained(&factor, &gradient, &against);
+        assert!(step[1] < 1.0 + 1.0e-9 || step[1] > 3.0 - 1.0e-9, "{step:?}");
     }
 }
