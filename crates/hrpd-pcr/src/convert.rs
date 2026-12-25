@@ -36,7 +36,8 @@ use std::f64::consts::{LN_2, PI};
 use std::fmt::Write;
 
 use hrpd_engine::{
-    Extraction, Held, Lattice, Overlap, TabulatedLength, Tie, centring_vectors, tabulated_length,
+    Extraction, Held, Lattice, Overlap, Part, TabulatedLength, Tie, centring_vectors,
+    tabulated_length,
 };
 use phasesmith_crystallography::{SpaceGroup, UnitCell, xray_species_metadata};
 use phasesmith_io::{SpaceGroupInfo, space_group_by_symbol};
@@ -436,6 +437,14 @@ fn extraction(own: &Extraction, name: &str) -> (Vec<String>, Option<(String, Str
     let mut keys = Vec::new();
     if let Some([low, high]) = own.region {
         keys.push(format!("region = [{low:?}, {high:?}]"));
+    }
+    if let Some(only) = own.only {
+        let only = match only {
+            Part::Main => "main",
+            Part::Satellites => "satellites",
+            Part::Magnetic => "magnetic",
+        };
+        keys.push(format!("only = {only:?}"));
     }
     if let Some(Overlap { within, tie }) = own.overlap {
         let tie = match tie {

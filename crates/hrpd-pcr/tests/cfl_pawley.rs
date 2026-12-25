@@ -619,6 +619,13 @@ fn known_satellites_have_their_order_in_the_file() {
 }
 
 #[test]
+fn the_part_that_is_extracted_is_in_the_project() {
+    let project = Project::of(&modulated("  Pawley_Only Satellites\n"));
+    let own = &project.phase()["extraction"]["only"];
+    assert_eq!(own.as_str(), Some("satellites"));
+}
+
+#[test]
 fn a_wave_that_cannot_be_converted_is_refused() {
     let text = modulated("");
     for (old, new, word) in [
