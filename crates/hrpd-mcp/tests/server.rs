@@ -2083,6 +2083,18 @@ fn the_iteration_limit_and_the_radiation_are_set() {
     assert_eq!(model["max_iterations"], 7);
     assert_eq!(model["radiation"], radiation);
     assert_eq!(model["weighting"], "likelihood");
+    let crystal = |mosaic: f64| {
+        let polarization = json!({ "monochromator": 60.0, "mosaic": mosaic });
+        ask(json!({ "radiation": { "x_ray": { "polarization": polarization } } }))
+    };
+    for (mosaic, fraction) in [(1.0, 0.8), (0.0, 2.0 / 3.0)] {
+        let model = crystal(mosaic).unwrap()["model"][0].clone();
+        let own = model["radiation"]["x_ray"]["polarization"]
+            .as_f64()
+            .unwrap();
+        assert!((own - fraction).abs() < 1e-12, "{own}");
+    }
+    assert!(crystal(1.5).is_err());
     let model = ask(json!({ "radiation": "neutron" })).unwrap()["model"][0].clone();
     assert_eq!(model["radiation"], "neutron");
     let model = ask(json!({ "radiation": "electron" })).unwrap()["model"][0].clone();

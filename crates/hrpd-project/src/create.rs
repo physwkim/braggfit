@@ -38,10 +38,57 @@ pub enum Polarization {
     Fraction(f64),
     /// The data are already corrected.
     Applied(Applied),
+    Monochromator(Monochromator),
+}
+
+/// A crystal in the beam of an unpolarized tube, before or behind the specimen.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Monochromator {
+    /// 2θ of the reflection that it uses, in degrees.
+    pub monochromator: f64,
+    /// The share R that reflects as a mosaic crystal, which weakens the light in the plane by
+    /// cos²2θ; a perfect one weakens it by |cos 2θ|.
+    #[serde(default = "Monochromator::whole")]
+    pub mosaic: f64,
+}
+
+impl Monochromator {
+    #[must_use]
+    pub const fn whole() -> f64 {
+        1.0
+    }
+
+    /// R(1 + c²cos²2θ)/(1 + c²) + (1 - R)(1 + c cos²2θ)/(1 + c) is p + (1 - p)cos²2θ with this p.
+    pub fn fraction(self) -> Result<f64, String> {
+        let Self {
+            monochromator,
+            mosaic,
+        } = self;
+        if !(monochromator > 0.0 && monochromator < 180.0) {
+            return Err(format!(
+                "the monochromator reflects at a 2θ between 0 and 180°, not {monochromator}"
+            ));
+        }
+        if !(0.0..=1.0).contains(&mosaic) {
+            return Err(format!("mosaic is a share from 0 to 1, not {mosaic}"));
+        }
+        let c = monochromator.to_radians().cos().abs();
+        Ok(mosaic / (1.0 + c * c) + (1.0 - mosaic) / (1.0 + c))
+    }
 }
 
 impl Polarization {
     pub const CORRECTED: Self = Self::Applied(Applied::Corrected);
+
+    /// p of the factor p + (1 - p)cos²2θ, which is the Lorentz factor alone for 1.
+    pub fn fraction(self) -> Result<f64, String> {
+        match self {
+            Self::Fraction(p) => Ok(p),
+            Self::Applied(Applied::Corrected) => Ok(1.0),
+            Self::Monochromator(own) => own.fraction(),
+        }
+    }
 }
 
 /// What one point of the data is.
@@ -630,6 +677,34 @@ mod tests {
                 bank: 0,
             }),
         }
+    }
+
+    #[test]
+    fn a_monochromator_weakens_the_light_in_its_plane() {
+        let square = |degrees: f64| degrees.to_radians().cos().powi(2);
+        for (monochromator, mosaic) in [(26.6_f64, 1.0), (26.6, 0.0), (45.3, 0.3), (120.0, 0.5)] {
+            let own = Monochromator {
+                monochromator,
+                mosaic,
+            };
+            let p = own.fraction().unwrap();
+            let c = monochromator.to_radians().cos().abs();
+            for angle in [0.0, 40.0, 90.0] {
+                let light = |weak: f64| (1.0 + weak * square(angle)) / (1.0 + weak);
+                let expected = mosaic * light(c * c) + (1.0 - mosaic) * light(c);
+                assert!((p + (1.0 - p) * square(angle) - expected).abs() < 1e-14);
+            }
+        }
+        let wrong = |monochromator, mosaic| {
+            let own = Monochromator {
+                monochromator,
+                mosaic,
+            };
+            own.fraction().is_err()
+        };
+        assert!(wrong(0.0, 1.0) && wrong(180.0, 1.0) && wrong(26.6, -0.1));
+        let read: Polarization = serde_json::from_str(r#"{ "monochromator": 90.0 }"#).unwrap();
+        assert!((read.fraction().unwrap() - 1.0).abs() < 1e-12);
     }
 
     #[test]

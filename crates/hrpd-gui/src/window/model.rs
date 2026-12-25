@@ -8,6 +8,7 @@ use hrpd_engine::{
     Sphere, StackCount, StackLayer, StackTransition, Stacked, Tie, TimeOfFlight, Weighting,
 };
 use hrpd_mcp::view::{self, Axis};
+use hrpd_project::create::Monochromator;
 use hrpd_project::groups::Group;
 use hrpd_project::{Command, Snapshot, calibration, mirror};
 use serde_json::{Value, json};
@@ -928,6 +929,27 @@ impl Model {
                     polarization: cells::parse_value(text)?,
                 })
             });
+        }
+        if polarization.is_some() && axis == Axis::Angle {
+            let caption = "monochromator 2θ (°)";
+            desk.line(ui, &key("monochromator"), caption, "", |text| {
+                let mut words = text.split_whitespace();
+                let monochromator = cells::parse_value(words.next().unwrap_or_default())?;
+                let mosaic = (words.next()).map_or(Ok(Monochromator::whole()), cells::parse_value);
+                if words.next().is_some() {
+                    return Err("give the angle and, if you like, the mosaic share".into());
+                }
+                let own = Monochromator {
+                    monochromator,
+                    mosaic: mosaic?,
+                };
+                radiation(Radiation::XRay {
+                    polarization: own.fraction()?,
+                })
+            });
+            let hint = "sets the polarization for a crystal in the beam of an unpolarized tube; \
+                        a second number is its mosaic share, 1 without";
+            ui.label(colored(hint, desk.colors.muted));
         }
         if axis == Axis::Angle {
             let shown = setup.radius_mm.map_or_else(String::new, cells::number);
