@@ -58,10 +58,20 @@ pub struct Crystal {
     pub cell: [f64; 6],
     /// All atoms of the cell.
     pub atoms: Vec<Atom>,
+    /// The pairs that move together whatever their distance, from both of their atoms.
+    pub bound: Vec<Bound>,
+}
+
+/// The pair of one atom with another one, that in the cell so many cells away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Bound {
+    pub ends: [usize; 2],
+    pub cells: [i32; 3],
 }
 
 /// The mean square width of the peak of a pair at the distance r is
-/// (U_i + U_j along it) (1 - delta1/r - delta2/r² + qbroad² r²), times ratio² for r < within.
+/// (U_i + U_j along it) (1 - delta1/r - delta2/r² + qbroad² r²), and of near pairs, which are those
+/// with r < within and [`Crystal::bound`], times ratio² (1 - exp(-sharpening r))².
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Terms {
     /// Å.
@@ -69,6 +79,8 @@ pub struct Terms {
     /// Å².
     pub delta2: f64,
     pub ratio: f64,
+    /// Å⁻¹: of the notes on MolPDF, equation 13. `None` leaves the factor out.
+    pub sharpening: Option<f64>,
     /// Å.
     pub within: f64,
     /// Å⁻¹.
@@ -78,8 +90,11 @@ pub struct Terms {
     /// Å⁻¹. `None` is no cut-off. Without qdamp a reflection within about 0.006 Å⁻¹ of it is
     /// cut in part.
     pub qmax: Option<f64>,
-    /// Of spherical particles (Å).
+    /// Of spherical particles (Å), the mean one with a degree.
     pub diameter: Option<f64>,
+    /// n in the distribution d^n exp(-d/D) of the diameters over the atoms, 3 to 100; `None` is
+    /// one size.
+    pub degree: Option<u32>,
 }
 
 impl Default for Terms {
@@ -88,13 +103,44 @@ impl Default for Terms {
             delta1: 0.0,
             delta2: 0.0,
             ratio: 1.0,
+            sharpening: None,
             within: 0.0,
             qbroad: 0.0,
             qdamp: 0.0,
             qmax: None,
             diameter: None,
+            degree: None,
         }
     }
+}
+
+pub(crate) const DEGREES: std::ops::RangeInclusive<u32> = 3..=100;
+
+/// The share of the pairs at the distance r that spheres of the diameter d have, and its slope by d:
+/// Kodama et al., Acta Cryst. A62 (2006) 444.
+fn sphere(r: f64, d: f64) -> [f64; 2] {
+    let x = r / d;
+    if x >= 1.0 {
+        return [0.0; 2];
+    }
+    let by = 1.5 * (x - x * x * x) / d;
+    [1.0 - 1.5 * x + 0.5 * x * x * x, by]
+}
+
+/// The same for diameters with the mean d distributed as in Howell, Proffen & Conradson, Phys. Rev.
+/// B73 (2006) 094107: the integral of [`sphere`] over x^n exp(-x)/n! is a sum of Poisson terms.
+fn spheres(r: f64, d: f64, degree: u32) -> [f64; 2] {
+    let n = f64::from(degree);
+    let x = r * (n + 1.0) / d;
+    let share =
+        |k: f64| 1.0 - 1.5 * k / n + 0.5 * k * (k - 1.0) * (k - 2.0) / (n * (n - 1.0) * (n - 2.0));
+    let (mut term, mut value, mut by_x) = ((-x).exp(), 0.0, 0.0);
+    for k in (0..degree - 1).map(f64::from) {
+        value += share(k) * term;
+        by_x += (share(k + 1.0) - share(k)) * term;
+        term *= x / (k + 1.0);
+    }
+    [value, -by_x * x / d]
 }
 
 /// Change of an atom with a parameter.
@@ -118,6 +164,7 @@ pub enum Which {
     Delta1,
     Delta2,
     Ratio,
+    Sharpening,
     Qbroad,
     Qdamp,
     Diameter,
@@ -229,7 +276,9 @@ struct Pairs<'a> {
     terms: &'a Terms,
     metric: Metric,
     changes: Vec<Change>,
-    /// The columns of delta1, delta2, ratio and qbroad.
+    /// The cells of [`Crystal::bound`].
+    bound: BTreeMap<[usize; 2], Vec<[i32; 3]>>,
+    /// The columns of delta1, delta2, ratio, sharpening and qbroad.
     widths: Vec<(usize, &'a Which)>,
 }
 
@@ -240,6 +289,8 @@ struct Peak {
     /// Without the normalization by the composition.
     area: f64,
     square: f64,
+    /// What the width of a near pair is times.
+    factor: f64,
 }
 
 /// By column, the slopes of area, distance and mean square width of a peak.
@@ -276,6 +327,7 @@ impl Moments {
             distance,
             area,
             square,
+            ..
         } = *peak;
         let level = (square.to_bits() >> LEVEL) as usize;
         let wide = middle(level);
@@ -410,6 +462,7 @@ impl Pairs<'_> {
             (-far - between[x]).ceil() as i32..=(far - between[x]).floor() as i32
         });
         let direct = &self.metric.direct;
+        let bound = self.bound.get(&ends).map_or(&[][..], Vec::as_slice);
         let start = start.max(SHARED);
         for x in xs {
             for y in ys.clone() {
@@ -432,6 +485,7 @@ impl Pairs<'_> {
                         z = skipped.end;
                     }
                     let d = sum(flat, [0.0, 0.0, f64::from(z)]);
+                    let is_bound = bound.contains(&[x, y, z]);
                     z += 1;
                     let covariant = times(direct, d);
                     let square = dot(covariant, d);
@@ -439,7 +493,7 @@ impl Pairs<'_> {
                         continue;
                     }
                     slopes.clear();
-                    let peak = self.peak(ends, d, covariant, &own, &mut slopes)?;
+                    let peak = self.peak(ends, d, is_bound, &own, &mut slopes)?;
                     each(&peak, &slopes);
                 }
             }
@@ -451,7 +505,7 @@ impl Pairs<'_> {
         &self,
         ends: [usize; 2],
         d: [f64; 3],
-        covariant: [f64; 3],
+        is_bound: bool,
         changes: &[&Change],
         slopes: &mut Slopes,
     ) -> Result<Peak, String> {
@@ -459,10 +513,12 @@ impl Pairs<'_> {
             delta1,
             delta2,
             ratio,
+            sharpening,
             within,
             qbroad,
             ..
         } = *self.terms;
+        let covariant = times(&self.metric.direct, d);
         let square = dot(covariant, d);
         let r = square.sqrt();
         let pair = ends.map(|i| &self.crystal.atoms[i]);
@@ -473,13 +529,24 @@ impl Pairs<'_> {
             Thermal::Anisotropic(u) => along(u, s, [0.0; 3])[0] / square,
         });
         let still = u[0] + u[1];
-        let sharp = if r < within { ratio * ratio } else { 1.0 };
+        let is_near = r < within || is_bound;
+        // The factor on the width, and its slopes with the sharpening and the distance.
+        let [sharpened, by_sharpening, by_distance] = match sharpening {
+            Some(own) if is_near => {
+                let rest = (-own * r).exp();
+                [1.0 - rest, r * rest, own * rest]
+            }
+            _ => [1.0, 0.0, 0.0],
+        };
+        let factor = if is_near { ratio * sharpened } else { 1.0 };
+        let sharp = factor * factor;
         let joint = sharp * (1.0 - delta1 / r - delta2 / square + qbroad * qbroad * square);
         let peak = Peak {
             distance: r,
             area: f64::from(pair[0].equivalents)
                 * pair.iter().map(|a| a.occupancy * a.weight).product::<f64>(),
             square: still * joint,
+            factor,
         };
         if peak.square.is_nan() || peak.square < LEAST * LEAST {
             return Err(format!(
@@ -513,9 +580,10 @@ impl Pairs<'_> {
                     }
                 };
             }
-            let by_joint = sharp
-                * by_r
-                * (delta1 / square + 2.0 * delta2 / (square * r) + 2.0 * qbroad * qbroad * r);
+            let by_joint = by_r
+                * (sharp
+                    * (delta1 / square + 2.0 * delta2 / (square * r) + 2.0 * qbroad * qbroad * r)
+                    + 2.0 * joint * by_distance / sharpened);
             let [one, other] = [0, 1].map(|x| {
                 shifts[x].occupancy
                     * pair[x].weight
@@ -534,7 +602,8 @@ impl Pairs<'_> {
                     Which::Delta1 => -still * sharp / r,
                     Which::Delta2 => -still * sharp / square,
                     Which::Qbroad => 2.0 * still * sharp * qbroad * square,
-                    Which::Ratio if r < within => 2.0 * peak.square / ratio,
+                    Which::Ratio if is_near => 2.0 * peak.square / ratio,
+                    Which::Sharpening if is_near => 2.0 * peak.square * by_sharpening / sharpened,
                     _ => continue,
                 };
                 slopes.push((*column, [0.0, 0.0, by]));
@@ -542,6 +611,108 @@ impl Pairs<'_> {
         }
         Ok(peak)
     }
+}
+
+fn by_ends(bound: &[Bound]) -> BTreeMap<[usize; 2], Vec<[i32; 3]>> {
+    let mut found: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for own in bound {
+        found.entry(own.ends).or_default().push(own.cells);
+    }
+    found
+}
+
+/// The pairs of two sites at one distance.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Alike {
+    /// The lower one first.
+    pub sites: [usize; 2],
+    /// Å.
+    pub distance: f64,
+    /// Of the cell, each pair once.
+    pub count: f64,
+    /// Of their peak in the radial distribution function, whose peaks have the mean number of
+    /// neighbours of an atom when all atoms scatter alike.
+    pub area: f64,
+    /// Mean square width of the peak (Å²).
+    pub square: f64,
+    /// What the width is times because the pairs are near ones.
+    pub factor: f64,
+}
+
+/// Distances (Å) and widths (as a part) of pairs that symmetry makes alike differ by less.
+const ALIKE: f64 = 1.0e-5;
+
+/// The pairs less than `reach` (Å) apart by their distance, those of the same sites, distance and
+/// width together. `sites` has the site of each atom of the cell.
+pub fn list(
+    crystal: &Crystal,
+    terms: &Terms,
+    sites: &[usize],
+    reach: f64,
+) -> Result<Vec<Alike>, String> {
+    let atoms = &crystal.atoms;
+    let pairs = Pairs {
+        bound: by_ends(&crystal.bound),
+        crystal,
+        terms,
+        metric: Metric::new(&crystal.cell).ok_or("this is no cell")?,
+        changes: Vec::new(),
+        widths: Vec::new(),
+    };
+    let count: f64 = atoms.iter().map(|a| a.occupancy).sum();
+    let mean: f64 = atoms.iter().map(|a| a.occupancy * a.weight).sum();
+    let mut found: Vec<Alike> = Vec::new();
+    for one in (0..atoms.len()).filter(|&i| atoms[i].equivalents > 0) {
+        for other in (0..atoms.len()).filter(|&j| sites[one] <= sites[j]) {
+            // A pair of two sites is met from one of its ends only, one within a site from both.
+            let ends = if sites[one] == sites[other] { 1.0 } else { 2.0 };
+            let own = found.len();
+            pairs.visit([one, other], [0.0, reach], false, &mut |peak, _| {
+                let is_same = |to: &&mut Alike| {
+                    (to.distance - peak.distance).abs() < ALIKE
+                        && (to.square - peak.square).abs() < ALIKE * peak.square
+                        && (to.factor - peak.factor).abs() < ALIKE
+                };
+                let count_here = 0.5 * ends * f64::from(atoms[one].equivalents);
+                let area = ends * peak.area * count / (mean * mean);
+                match found[own..].iter_mut().find(is_same) {
+                    Some(same) => {
+                        same.count += count_here;
+                        same.area += area;
+                    }
+                    None => found.push(Alike {
+                        sites: [sites[one], sites[other]],
+                        distance: peak.distance,
+                        count: count_here,
+                        area,
+                        square: peak.square,
+                        factor: peak.factor,
+                    }),
+                }
+            })?;
+        }
+    }
+    found.sort_by(|a, b| (a.sites.cmp(&b.sites)).then(a.distance.total_cmp(&b.distance)));
+    let mut alike: Vec<Alike> = Vec::new();
+    for own in found {
+        let near = alike
+            .iter_mut()
+            .rev()
+            .take_while(|to| to.sites == own.sites && own.distance - to.distance < ALIKE);
+        let mut near = near.filter(|to| {
+            (to.square - own.square).abs() < ALIKE * own.square
+                && (to.factor - own.factor).abs() < ALIKE
+        });
+        match near.next() {
+            Some(same) => {
+                same.count += own.count;
+                same.area += own.area;
+            }
+            None => alike.push(own),
+        }
+    }
+    alike.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+    Ok(alike)
 }
 
 /// G(r) at the distances `r` (Å), which rise from above 0.
@@ -563,6 +734,9 @@ pub fn calculate(
     let whole = |v: f64| v.is_finite() && v > 0.0;
     if terms.qmax.is_some_and(|v| !whole(v)) || terms.diameter.is_some_and(|v| !whole(v)) {
         return Err("Qmax and the diameter must be above 0".into());
+    }
+    if (terms.degree).is_some_and(|n| terms.diameter.is_none() || !DEGREES.contains(&n)) {
+        return Err("a distribution of diameters needs their mean and a degree of 3 to 100".into());
     }
     let equivalents: u32 = crystal.atoms.iter().map(|a| a.equivalents).sum();
     if equivalents as usize != crystal.atoms.len() {
@@ -594,11 +768,15 @@ pub fn calculate(
             Which::Diameter if terms.diameter.is_none() => {
                 return Err("there is no diameter".into());
             }
+            Which::Sharpening if terms.sharpening.is_none() => {
+                return Err("there is no sharpening".into());
+            }
             Which::Qdamp | Which::Diameter => {}
             _ => widths.push((column, which)),
         }
     }
     let pairs = Pairs {
+        bound: by_ends(&crystal.bound),
         crystal,
         terms,
         metric,
@@ -687,15 +865,10 @@ pub fn calculate(
     // Σ is divided by N <b>², and what a homogeneous crystal has is taken away.
     let by_composition = count / (mean * mean);
     let density = count / pairs.metric.volume;
-    let sphere = |r: f64| -> [f64; 2] {
-        terms.diameter.map_or([1.0, 0.0], |d| {
-            let x = r / d;
-            if x >= 1.0 {
-                return [0.0; 2];
-            }
-            let by = 1.5 * (x - x * x * x) / d;
-            [1.0 - 1.5 * x + 0.5 * x * x * x, by]
-        })
+    let shared = |r: f64| match (terms.diameter, terms.degree) {
+        (None, _) => [1.0, 0.0],
+        (Some(d), None) => sphere(r, d),
+        (Some(d), Some(degree)) => spheres(r, d, degree),
     };
     let faded = |r: f64| {
         if fade == 0.0 || r <= flat {
@@ -707,7 +880,7 @@ pub fn calculate(
     // With its slopes by qdamp and the diameter.
     let envelope = |r: f64, part: f64| -> [f64; 3] {
         let damped = part * (-0.5 * (r * terms.qdamp).powi(2)).exp();
-        let [value, by] = sphere(r);
+        let [value, by] = shared(r);
         let value = damped * value;
         [value, -r * r * terms.qdamp * value, damped * by]
     };
@@ -969,6 +1142,7 @@ mod tests {
                 distance: step * (300.0 + 0.05 * f64::from(i)),
                 area: 1.7,
                 square: least * (1.0 + f64::from(j) / 640.0),
+                factor: 1.0,
             };
             let mut moments = Moments {
                 step,

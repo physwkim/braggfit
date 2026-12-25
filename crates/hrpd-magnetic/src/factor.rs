@@ -68,6 +68,14 @@ impl Domain {
         amplitudes: 0,
     };
 
+    /// Of the arrangement, and of the coefficients in it.
+    fn turns(&self) -> (Rotation, Rotation) {
+        match self.turns_atoms {
+            true => (self.rotation, UNTURNED),
+            false => (UNTURNED, self.rotation),
+        }
+    }
+
     /// Whether the rotation takes a cell (Å and degrees) to itself.
     pub fn fits(&self, cell: [f64; 6]) -> Result<bool, Error> {
         let operation = Operation {
@@ -135,19 +143,21 @@ impl Structure {
         &self,
         wave: usize,
         q: [f64; 3],
+        domain: &Domain,
         density: impl Fn(usize, [f64; 3]) -> Option<Aspherical>,
     ) -> [Complex64; 3] {
         let square = self.cell.inverse_square(q);
         let still = vec![0.0; self.parameters().len()];
+        let (moved, coefficient) = domain.turns();
         let seen = Seen {
             wave,
-            q,
-            moved: UNTURNED,
-            coefficient: UNTURNED,
-            conjugate: false,
+            q: turn(q, &moved),
+            moved,
+            coefficient,
+            conjugate: domain.conjugate,
         };
         let (total, _) = self.sum(&seen, square, &still, &[], density);
-        total.map(|own| half(self.model.waves[wave]) * own)
+        turn_moment(&moved, total, self.cell.lengths).map(|own| half(self.model.waves[wave]) * own)
     }
 
     fn both(
@@ -160,10 +170,7 @@ impl Structure {
     ) -> (Strength, Option<Polarized>) {
         let wave = reflection.wave;
         let k = self.model.waves[wave];
-        let (moved, coefficient) = match domain.turns_atoms {
-            true => (domain.rotation, UNTURNED),
-            false => (UNTURNED, domain.rotation),
-        };
+        let (moved, coefficient) = domain.turns();
         let q = turn(vector(reflection.hkl, k), &moved);
         let square = self.cell.inverse_square(q);
         let square_by: Vec<f64> = self

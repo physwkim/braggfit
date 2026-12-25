@@ -48,6 +48,7 @@ use hrpd_engine::{
     TimeOfFlight,
 };
 use hrpd_mcp::Reader;
+use hrpd_mcp::magnetic::Irreps;
 use hrpd_mcp::view::{Axis, Grade, counted};
 use hrpd_project::background;
 use hrpd_project::beside::{Pointed, Seen, Target};
@@ -120,6 +121,8 @@ pub enum Purpose {
     /// To be merged.
     CrystalData,
     CalculatorCif,
+    /// Of the map of a phase.
+    Coefficients,
     CalculatorMolecule,
     /// The pattern to make other data of.
     ChangeData,
@@ -151,6 +154,10 @@ pub enum Purpose {
     },
     /// The table of magnetic form factors.
     Ions,
+    /// Irreducible representations of the user's own.
+    Irreps {
+        phase: String,
+    },
     /// The table of bond valence parameters.
     ValenceTable,
 }
@@ -786,6 +793,10 @@ impl App {
                 self.calculator.cif = Some(path);
                 return;
             }
+            Purpose::Coefficients => {
+                self.maps.read(path);
+                return;
+            }
             Purpose::CalculatorMolecule => {
                 self.calculator.molecule = Some(path);
                 return;
@@ -883,6 +894,19 @@ impl App {
                 path,
                 amount,
             }),
+            Purpose::Irreps { phase } => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let read = hrpd_io::text(&path).map_err(|error| error.to_string());
+                match read.and_then(|text| Irreps::parse(&text)) {
+                    Ok(irreps) => {
+                        let irreps = Some((name.into_owned(), irreps));
+                        self.model.magnetic.set_irreps(&phase, irreps);
+                        self.notice = None;
+                    }
+                    Err(error) => self.notice = Some((true, format!("{name}: {error}"))),
+                }
+                return;
+            }
             Purpose::Ions => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 match hrpd_project::magnetic::ion_table(&path) {
@@ -1312,6 +1336,15 @@ impl App {
                             if button.on_hover_text(about).clicked() {
                                 let pattern = pattern.clone();
                                 self.ask(&ctx, Purpose::Export(Export::Widths { pattern }));
+                            }
+                        }
+                        if Axis::of(&member.setup) == Axis::Distance {
+                            let button = ui.button(format!("Pairs of {pattern}…"));
+                            let about = "The pairs of atoms up to 20 Å whose peaks make the G(r): \
+                                         distance, atoms, number, area and width";
+                            if button.on_hover_text(about).clicked() {
+                                let pattern = pattern.clone();
+                                self.ask(&ctx, Purpose::Export(Export::Pairs { pattern }));
                             }
                         }
                         for phase in &member.setup.phases {
@@ -2157,7 +2190,7 @@ impl App {
             Drawer::Result => {
                 let wanted = {
                     let shown = shown.map(|shown| &**shown);
-                    result::show(ui, &desk, shown, &mut self.maps)
+                    result::show(ui, &desk, shown, &mut self.maps, &mut requests)
                 };
                 if let Some(target) = wanted {
                     self.go_to(ui.ctx(), view, &target, 0.0);
@@ -2525,6 +2558,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             "Export the iterations",
             new(&format!("-{pattern}-iterations.txt")),
         ),
+        Purpose::Export(Export::CyclesOfFile { file, pattern, .. }) => ask(
+            "Export the iterations of a file",
+            new(&format!("-{pattern}-file-{file}-iterations.txt")),
+        ),
         Purpose::Export(Export::Data { pattern }) => {
             ask("Export the data", new(&format!("-{pattern}.xye")))
         }
@@ -2542,6 +2579,9 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         ),
         Purpose::Export(Export::Peaks { pattern }) => {
             ask("Export the peaks", new(&format!("-{pattern}-peaks.txt")))
+        }
+        Purpose::Export(Export::Pairs { pattern }) => {
+            ask("Export the pairs", new(&format!("-{pattern}-pairs.txt")))
         }
         Purpose::Export(Export::Widths { pattern }) => Question {
             kinds: vec![("FullProf", &["irf"])],
@@ -2666,6 +2706,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ask("Choose the list of intensities", None)
         }
         Purpose::SearchPoints => ask("Choose the points of the profile", None),
+        Purpose::Coefficients => ask("Choose the coefficients or the map", None),
         Purpose::CalculatorCif => Question {
             kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
             ..ask("Choose the structure", None)
@@ -2686,6 +2727,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
             ..ask("Choose the table of bond valence parameters", None)
         },
+        Purpose::Irreps { .. } => ask("Choose the representations", None),
         Purpose::Ions | Purpose::PcrIons => ask("Choose the table of magnetic form factors", None),
     }
 }

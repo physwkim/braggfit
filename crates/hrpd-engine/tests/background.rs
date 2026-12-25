@@ -441,8 +441,59 @@ fn a_least_value_needs_a_background_that_can_reach_it() {
     (constant.value, constant.state) = (0.0, State::Fixed);
     let error = rietveld(&setup, &params, &Control::default()).unwrap_err();
     assert!(error.to_string().contains("is below 5, its least value"));
-    let mut both = setup;
-    both.background_filter = Some(400);
-    let error = initial_parameters(&both).unwrap_err();
-    assert!(error.to_string().contains("takes no least value"));
+}
+
+#[test]
+fn a_filtered_background_is_cut_off_at_the_least_value() {
+    let wave = |t: f64| 30.0 + 40.0 * (9.0 * t).cos();
+    let fit = |least| {
+        let (mut setup, mut params) = bare(1, least, wave);
+        setup.background_filter = Some(200);
+        params.get_mut("pattern/background/0").unwrap().state = State::Fixed;
+        params.get_mut("g/scale").unwrap().state = FREE;
+        let outcome = rietveld(&setup, &params, &Control::default()).unwrap();
+        assert_eq!(outcome.status, Status::Converged);
+        outcome
+    };
+    let (free, kept) = (fit(None), fit(Some(5.0)));
+    let rests = |warning: &&String| warning.contains("rests on its least value 5");
+    assert_eq!(free.warnings.iter().filter(rests).count(), 0);
+    assert_eq!(kept.warnings.iter().filter(rests).count(), 1);
+    let [free, kept] = [free, kept].map(|outcome| outcome.patterns[0].background.clone());
+    assert!(lowest(&free) < -5.0);
+    for (free, kept) in free.iter().zip(&kept) {
+        // The scale is another where the data are below.
+        assert!((free.max(5.0) - kept).abs() < 1.0, "{free} {kept}");
+    }
+    assert_eq!(lowest(&kept), 5.0);
+}
+
+#[test]
+fn an_amorphous_part_moves_with_the_zero_and_the_wavelength() {
+    let mut setup = setup(vec![Arc::new(Debye::new(0.62, &[2.1]).unwrap())], None);
+    setup.terms.push(Arc::new(hrpd_engine::Wavelength));
+    let mut truth = initial_parameters(&setup).unwrap();
+    for (name, value) in [
+        ("g/scale", 0.0),
+        ("pattern/background/0", 300.0),
+        ("pattern/background/debye1", 200.0),
+        ("pattern/zero", 0.3),
+        ("pattern/wavelength", 0.63),
+    ] {
+        truth.get_mut(name).unwrap().value = value;
+    }
+    measure(&mut setup, &truth);
+    let data = setup.data.two_theta.iter().zip(&setup.data.intensity);
+    for (x, y) in data {
+        let q = 4.0 * std::f64::consts::PI * (0.5 * (x - 0.3)).to_radians().sin() / 0.63;
+        let wanted = 300.0 + 200.0 * (q * 2.1).sin() / (q * 2.1);
+        assert!((y - wanted).abs() < 1.0e-9, "{y} for {wanted} at {x}");
+    }
+    let mut params = truth;
+    for (name, value) in [("pattern/zero", 0.0), ("pattern/background/debye1", 150.0)] {
+        let param = params.get_mut(name).unwrap();
+        (param.value, param.state) = (value, FREE);
+    }
+    let outcome = rietveld(&setup, &params, &Control::default()).unwrap();
+    assert!((outcome.params["pattern/zero"].value - 0.3).abs() < 1.0e-6);
 }

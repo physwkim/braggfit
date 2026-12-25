@@ -25,6 +25,7 @@ pub mod drawing;
 mod folders;
 pub mod groups;
 mod http;
+mod irreps;
 pub mod landscape;
 pub mod layers;
 pub mod magnetic;

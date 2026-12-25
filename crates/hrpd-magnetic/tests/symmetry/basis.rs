@@ -480,3 +480,80 @@ fn both_arms_of_ca3cuni2po44() {
         }
     }
 }
+
+/// The order and the cells of the atoms change nothing of the moments that are possible.
+#[test]
+fn sublattices_can_be_listed() {
+    for (cell, generators, k) in cases() {
+        let star = group(cell, generators).star(k);
+        let position = [0.13, 0.27, 0.41];
+        let plain = star.orbits(position);
+        let mut listed: Vec<[f64; 3]> = plain
+            .iter()
+            .flat_map(|orbit| orbit.positions.clone())
+            .collect();
+        listed.reverse();
+        listed.truncate(listed.len().div_ceil(2));
+        for place in &mut listed {
+            *place = [place[0] + 1.0, place[1] - 2.0, place[2]];
+        }
+        let orbits = star.orbits_from(position, &listed).unwrap();
+        assert_eq!(orbits.len(), plain.len());
+        let first = orbits.iter().flat_map(|orbit| &orbit.positions);
+        assert_eq!(
+            first.clone().count(),
+            plain.iter().map(|o| o.positions.len()).sum::<usize>()
+        );
+        for place in &listed {
+            assert!(
+                first
+                    .clone()
+                    .any(|p| (0..3).all(|a| (p[a] - place[a]).abs() < 1.0e-9))
+            );
+        }
+        for orbit in &orbits {
+            for (image, place) in orbit.images.iter().zip(&orbit.positions) {
+                for ((row, shift), at) in image.rotation.iter().zip(image.translation).zip(place) {
+                    let turned: f64 = row
+                        .iter()
+                        .zip(position)
+                        .map(|(&r, x)| f64::from(r) * x)
+                        .sum();
+                    assert!((turned + shift - at).abs() < 1.0e-9);
+                }
+            }
+        }
+        for one in star.representations() {
+            for orbit in &orbits {
+                let same = plain.iter().find(|o| {
+                    let close = |p: &[f64; 3]| {
+                        (0..3).all(|a| {
+                            let shift = p[a] - orbit.positions[0][a];
+                            (shift - shift.round()).abs() < 1.0e-6
+                        })
+                    };
+                    o.positions.iter().any(close)
+                });
+                let same = same.unwrap();
+                let vectors: Vec<_> = star.basis(same, &one).into_iter().flatten().collect();
+                let found: Vec<_> = star.basis(orbit, &one).into_iter().flatten().collect();
+                assert_eq!(found.len(), vectors.len());
+                for vector in found {
+                    // In the order and the cells of `same`.
+                    let mut there = vec![[Complex64::ZERO; 3]; vector.len()];
+                    for (at, amplitude) in orbit.positions.iter().zip(&vector) {
+                        let (atom, phase) = place(same, k, *at);
+                        there[atom] = amplitude.map(|c| phase * c);
+                    }
+                    let parts = vectors.iter().map(|known| {
+                        product(cell, known, &there).norm_sqr() / product(cell, known, known).re
+                    });
+                    let whole = product(cell, &there, &there).re;
+                    assert!((parts.sum::<f64>() / whole - 1.0).abs() < EXACT);
+                }
+            }
+        }
+        assert!(star.orbits_from(position, &[[0.0; 3]]).is_err());
+        assert!(star.orbits_from(position, &[position, position]).is_err());
+    }
+}

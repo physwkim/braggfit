@@ -24,7 +24,7 @@ use hrpd_engine::{
 };
 use hrpd_mcp::contrast::contrast;
 use hrpd_mcp::correlation::{self, Correlations};
-use hrpd_mcp::density::{AskedSection, density, map_of};
+use hrpd_mcp::density::{AskedSection, density, given, map_of};
 use hrpd_mcp::drawing::{Arrows, Look, drawing};
 use hrpd_mcp::magnetic::{self, Quantity};
 use hrpd_mcp::reflections::{file_text, reflections, text};
@@ -32,8 +32,10 @@ use hrpd_mcp::simulate::{simulated, simulated_crystal};
 use hrpd_mcp::view::{REACH, carriers, of_fit, parse_list, pattern_name};
 use hrpd_mcp::{Folders, Http, Server};
 use hrpd_mcp::{landscape, polyhedra, restraints, valence};
+use hrpd_project::given::Given;
 use hrpd_project::moments::{problems_of, without_form_factors};
 use hrpd_project::notes::sorted;
+use hrpd_project::pairs;
 use hrpd_project::resolution::file_of_pattern;
 use hrpd_project::{
     Command as Request, CrystalSimulation, End, FieldAt, FileEnd, FilesOf, Frames, JobStatus,
@@ -147,6 +149,13 @@ enum Action {
         /// Of shifts of the atoms, polar vectors, in place of moments
         #[arg(long)]
         displacements: bool,
+        /// Irreducible representations of your own in place of those worked out, as JSON
+        #[arg(long, value_name = "FILE")]
+        irreps: Option<PathBuf>,
+        /// The atom and its equivalents in the order and the cells wanted, such as
+        /// "0 0 1/2; 1/4 3/4 3/4"; those left out come after them
+        #[arg(long, value_name = "POSITIONS", allow_hyphen_values = true)]
+        sublattices: Option<String>,
     },
     /// Write every reflection that a single crystal of a phase has between two angles, satellites
     /// included, as a list that [data.intensities] reads: h, k, l, F² and σ, or flipping ratios.
@@ -380,6 +389,20 @@ enum Action {
         /// patterson_calculated (Fc²)
         #[arg(long, default_value = "difference", value_parser = map_kind)]
         map: MapKind,
+        /// Of the coefficients in this file in place of those of a pattern, or the map in it when it
+        /// ends in .pgrid, .ggrid, .grd, .ccp4, .map or .mrc
+        #[arg(long, conflicts_with_all = ["pattern", "moment"])]
+        from: Option<PathBuf>,
+        /// What its columns are: h, k, l, A, B, Fo, Fc, phase, sigma, and - for one that is not used
+        /// [default: h k l A B, which are summed as they are]
+        #[arg(long, requires = "from")]
+        columns: Option<String>,
+        /// F(000) of these coefficients [default: 0]
+        #[arg(long, requires = "from", allow_hyphen_values = true)]
+        f000: Option<f64>,
+        /// What F(000) and all of them, or the values of the map, are times [default: 1]
+        #[arg(long, requires = "from", allow_hyphen_values = true)]
+        scale: Option<f64>,
         /// Of the magnetic moment (μB/Å³) in place of the electrons or nuclei
         #[arg(long)]
         moment: bool,
@@ -389,6 +412,12 @@ enum Action {
         /// Leave out reflections of a smaller d (Å)
         #[arg(long)]
         d_min: Option<f64>,
+        /// Leave out reflections of a larger d (Å)
+        #[arg(long)]
+        d_max: Option<f64>,
+        /// Leave out reflections whose |F| is less than this many of its esds
+        #[arg(long)]
+        sigmas: Option<f64>,
         /// Largest distance of grid points (Å) [default: a quarter of the smallest d]
         #[arg(long)]
         step: Option<f64>,
@@ -434,6 +463,22 @@ enum Action {
         #[arg(long)]
         pattern: Option<String>,
         /// Write a file (.irf) instead
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// The pairs of atoms whose peaks make a G(r): distance, atoms, number, area and width.
+    Pairs {
+        input: PathBuf,
+        /// Not needed when there is only one
+        #[arg(long)]
+        pattern: Option<String>,
+        /// All phases when left out
+        #[arg(long)]
+        phase: Option<String>,
+        /// Å, at most 50; the end of the data, but not beyond 20, when left out
+        #[arg(long)]
+        reach: Option<f64>,
+        /// Write a file instead
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -551,6 +596,10 @@ struct Files {
     /// CSV file with a line for each file, and NAME-sequence.h5 with the same beside it.
     #[arg(long)]
     table: Option<PathBuf>,
+    /// Export the calculated pattern at the start and after every iteration of each file:
+    /// "fit.xy" gives fit-1-0.xy, fit-1-1.xy and so on for the first one.
+    #[arg(long)]
+    cycles: Option<PathBuf>,
     /// What the files do not say, one value for each in their order: "300 290 280", or "$(cat
     /// temperatures.txt)". It is a column of the table.
     #[arg(
@@ -598,6 +647,16 @@ fn write_cycles(job: &hrpd_project::Job, path: &Path, number: &mut usize) -> Res
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+fn write_cycles_of(project: &Project, id: u64, file: usize, path: &Path) -> Result<(), Error> {
+    for (number, reached) in project.job_by_id(id)?.cycles_of(file)?.iter().enumerate() {
+        let patterns = reached.calculated()?;
+        let curves = patterns.iter().map(|p| (&*p.calculated, &*p.background));
+        let path = beside(path, &format!("{file}-{number}"));
+        write_calculated(&path, &reached.values.experiment, curves)?;
+    }
+    Ok(())
 }
 
 /// Carries out a request that starts a job and waits for its end.
@@ -1090,7 +1149,9 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
         rwp_factor: args.rwp_factor,
         x_axis,
         table: args.table.clone(),
+        cycles: args.cycles.is_some(),
     });
+    let mut unwritten = None;
     let status = work(&project, request, |index, status| {
         let result = &status.files[index];
         for note in &result.notes {
@@ -1122,7 +1183,17 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
         for warning in result.warnings() {
             println!("  warning: {warning}");
         }
+        if let (Some(path), None, false) = (
+            &args.cycles,
+            &unwritten,
+            matches!(result.end, FileEnd::Failed(_)),
+        ) {
+            unwritten = write_cycles_of(&project, status.id, index + 1, path).err();
+        }
     })?;
+    if let Some(error) = unwritten {
+        return Err(error);
+    }
     match status.end {
         Some(End::Failed(reason)) => return Err(reason.into()),
         Some(End::Sequence {
@@ -1241,6 +1312,8 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             wave,
             phase,
             displacements,
+            irreps,
+            sublattices,
         } => {
             let project = match is_project(input) {
                 true => open(input)?.1,
@@ -1252,7 +1325,17 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 true => Quantity::Displacement,
                 false => Quantity::Moment,
             };
-            let found = magnetic::choices(&phase, position, *wave, quantity)?;
+            let irreps = irreps.as_deref().map(|path| {
+                let text = hrpd_io::text(path).map_err(|error| error.to_string());
+                let read = text.and_then(|text| magnetic::Irreps::parse(&text));
+                read.map_err(|error| format!("{}: {error}", path.display()))
+            });
+            let sublattices = sublattices.as_deref().unwrap_or_default();
+            let own = magnetic::Own {
+                irreps: irreps.transpose()?,
+                sublattices: magnetic::parse_positions(sublattices)?,
+            };
+            let found = magnetic::choices(&phase, position, *wave, quantity, &own)?;
             print!("{}", magnetic::listed(&found));
         }
         Action::SimulateCrystal {
@@ -1326,9 +1409,15 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             pattern,
             phase,
             map,
+            from,
+            columns,
+            f000,
+            scale,
             moment,
             along,
             d_min,
+            d_max,
+            sigmas,
             step,
             peaks,
             plane,
@@ -1340,12 +1429,25 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 of: map_of(*moment, *along)?,
                 kind: *map,
                 d_min: *d_min,
+                d_max: *d_max,
+                sigmas: *sigmas,
                 step: *step,
                 peaks: *peaks,
             };
             let project = open(input)?.1;
             let (pattern, phase) = (pattern.as_deref(), phase.as_deref());
-            let found = density(&project, None, pattern, phase, synthesis)?;
+            let found = match from {
+                None => density(&project, None, pattern, phase, synthesis)?,
+                Some(path) => {
+                    let from = Given {
+                        path: path.clone(),
+                        columns: columns.clone(),
+                        whole: f000.unwrap_or(0.0),
+                        scale: scale.unwrap_or(1.0),
+                    };
+                    given(&project, None, None, phase, &from, synthesis)?
+                }
+            };
             let cut = plane.map(|hkl| {
                 found.section(AskedSection {
                     hkl,
@@ -1384,6 +1486,21 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             match out {
                 Some(path) => std::fs::write(path, file)?,
                 None => print!("{file}"),
+            }
+        }
+        Action::Pairs {
+            input,
+            pattern,
+            phase,
+            reach,
+            out,
+        } => {
+            let snapshot = open(input)?.1.snapshot();
+            let pattern = pattern_name(&snapshot, pattern.as_deref())?;
+            let found = pairs::listed(&snapshot, &pattern, phase.as_deref(), *reach)?;
+            match out {
+                Some(path) => std::fs::write(path, pairs::text(&found))?,
+                None => print!("{}", pairs::text(&found)),
             }
         }
         Action::Cif {

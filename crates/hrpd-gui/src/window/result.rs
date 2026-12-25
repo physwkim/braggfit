@@ -4,6 +4,7 @@ use hrpd_mcp::view::{BraggR, Judged, PatternResult, Problem};
 use hrpd_project::axis::Axis;
 use hrpd_project::beside::Target;
 
+use super::Request;
 use super::density::Maps;
 use super::desk::{Desk, caption, colored, fact, fold, heading, parameter_text};
 use crate::cells;
@@ -20,6 +21,7 @@ pub fn show(
     desk: &Desk<'_>,
     shown: Option<&Shown>,
     maps: &mut Maps,
+    requests: &mut Vec<Request>,
 ) -> Option<Target> {
     let judged = match shown.and_then(|shown| shown.judged.as_ref()) {
         None => {
@@ -46,7 +48,7 @@ pub fn show(
                 }
                 net_moments(ui, desk, judged);
                 misfit(ui, shown, judged, &mut region);
-                maps.show(ui, desk);
+                maps.show(ui, desk, requests);
             },
         ];
         for (index, (ui, part)) in columns.iter_mut().zip(parts).enumerate() {

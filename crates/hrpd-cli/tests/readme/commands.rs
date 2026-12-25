@@ -143,6 +143,7 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" --out merged.txt",
         &[],
     ),
+    ("hrpd pairs nacl.json --reach 5 --out pairs.txt", &[]),
     ("hrpd reflections lab6.h5 --out lab6.cif", &[]),
     ("hrpd resolution lab6.h5 --out lab6.irf", &[]),
     (
@@ -167,6 +168,10 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "hrpd sequence … --table run.csv",
+        &[("…", "lab6.h5 run/*.xye")],
+    ),
+    (
+        "hrpd sequence … --cycles fit.xy",
         &[("…", "lab6.h5 run/*.xye")],
     ),
     (
@@ -259,6 +264,16 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--http PORT", ""),
     ("--lebail fit.json", "hrpd index data.toml @"),
     ("--lines 40 --impurities 30", "hrpd index data.toml @"),
+    ("--d-max 4", "hrpd density lab6.h5 @"),
+    ("--from own.txt", "hrpd density lab6.h5 @"),
+    ("--from entropy.pgrid", "hrpd density lab6.h5 @"),
+    (
+        "--columns \"h k l Fo Fc phase - sigma\"",
+        "hrpd density lab6.h5 --from amplitudes.txt @",
+    ),
+    ("--f000 118", "hrpd density lab6.h5 --from own.txt @"),
+    ("--scale 0.5", "hrpd density lab6.h5 --from own.txt @"),
+    ("--sigmas 3", "hrpd density lab6.h5 @"),
     ("--map difference", "hrpd density lab6.h5 @ --out lab6.mem"),
     (
         "--map lab6.grd",
@@ -320,6 +335,14 @@ const OPTIONS: &[(&str, &str)] = &[
         "--settings FILE",
         "hrpd search solve.h5 --settings settings.toml",
     ),
+    (
+        "--irreps own.json",
+        "hrpd representations own.toml --atom Mn1 --wave 0,0,0.5 @",
+    ),
+    (
+        "--sublattices \"0.9 0.8 0.7; 0.1 0.2 0.3\"",
+        "hrpd representations own.toml --atom Mn1 --wave 0,0,0.5 @",
+    ),
     ("--smooth fourier:6", "hrpd peaks data.toml @"),
     ("--smooth polynomial:7", "hrpd peaks data.toml @"),
     ("--start initial", "hrpd sequence lab6.h5 run/*.xye @"),
@@ -375,6 +398,26 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
         std::fs::copy(file.path(), folder.join("examples").join(file.file_name())).unwrap();
     }
     inputs::fill(&folder);
+    write("own.json", tools::IRREPS);
+    write("own.txt", "1 0 0 12.5 0\n1 1 0 30 0\n");
+    std::fs::write(folder.join("entropy.pgrid"), cubic_map()).unwrap();
+    write(
+        "amplitudes.txt",
+        "1 0 0 12.5 12 180 7 0.1\n1 1 0 30 31 0 7 0.2\n",
+    );
+    write(
+        "own.cif",
+        &cif(
+            [4.0, 5.0, 6.0, 90.0, 90.0, 90.0],
+            "P -1",
+            "Mn1 Mn 0.1 0.2 0.3 1 0.01\n",
+        ),
+    );
+    write(
+        "own.toml",
+        "[instrument]\nwavelength = 1.5\nradiation = \"neutron\"\n\
+         [[phase]]\nname = \"A\"\ncif = \"own.cif\"\n",
+    );
     write(
         "Li2O.cif",
         &cif(
@@ -606,6 +649,26 @@ fn options_of_the_prose_run() {
     assert!(unknown.is_empty(), "no command has {unknown:?}");
 }
 
+/// Of VESTA's format, cos 2πx + cos 2πy + cos 2πz in the cell of LaB6.
+fn cubic_map() -> Vec<u8> {
+    const N: i32 = 8;
+    let mut file: Vec<u8> = [3i32, 0, 0, 0]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    file.extend([0; 80]);
+    let head = [1, 0, 1, 3, N, N, N, N * N * N];
+    file.extend(head.iter().flat_map(|v| v.to_le_bytes()));
+    let cell = [4.1568f32, 4.1568, 4.1568, 90.0, 90.0, 90.0];
+    file.extend(cell.iter().flat_map(|v| v.to_le_bytes()));
+    let wave = |i: i32| (std::f32::consts::TAU * i as f32 / N as f32).cos();
+    for i in 0..N * N * N {
+        let value = wave(i % N) + wave(i / N % N) + wave(i / (N * N));
+        file.extend(value.to_le_bytes());
+    }
+    file
+}
+
 /// The saved projects of the prose, after a fit each.
 fn projects(folder: &Path) {
     let mut lines = vec!["hrpd rietveld examples/lab6.toml --save lab6.h5".to_owned()];
@@ -614,6 +677,18 @@ fn projects(folder: &Path) {
             "hrpd rietveld {name}.toml --stages scale.toml --save {name}.h5"
         ));
     }
+    let distances = "[data]\nfile = \"nacl.gr\"\n[data.pair_distribution]\nqmax = 25\n[instrument]\nradiation = \"neutron\"\n\
+                     [[phase]]\nname = \"NaCl\"\ncif = \"NaCl.cif\"\n[[stage]]\nfree = [\"*/scale\"]\n";
+    std::fs::write(folder.join("nacl.toml"), distances).unwrap();
+    let calc = "hrpd calc nacl.toml --out made.txt".to_owned();
+    told(&failures(folder, &[calc]));
+    let made = std::fs::read_to_string(folder.join("made.txt")).unwrap();
+    let curve = made.lines().skip(1).map(|line| {
+        let own: Vec<&str> = line.split_whitespace().collect();
+        format!("{} {} 0.01\n", own[0], own[2])
+    });
+    std::fs::write(folder.join("nacl.gr"), curve.collect::<String>()).unwrap();
+    lines.push("hrpd rietveld nacl.toml --save nacl.json".to_owned());
     told(&failures(folder, &lines));
     told(&failures(
         folder,

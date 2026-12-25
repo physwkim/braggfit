@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Amount, Density, EngineError, Extracted, FourierMoment, Line, Listed, Listing, Magnetic,
-    MagneticAtom, MagneticFormFactor, MapKind, Moments, Params, Peak, Phase, Plane, RadialTerm,
-    Radiation, Sampling, Setup, Synthesis, calculate, density, initial_parameters,
-    observed_intensities,
+    Amount, Amplitude, Coefficients, Density, EngineError, Extracted, FourierMoment, Line, Listed,
+    Listing, Magnetic, MagneticAtom, MagneticFormFactor, MapKind, Moments, Params, Peak, Phase,
+    Plane, RadialTerm, Radiation, Reflection, Sampling, Setup, Synthesis, Weighting, calculate,
+    density, given_density, initial_parameters, observed_intensities, read_density,
 };
 use hrpd_io::Pattern;
 
@@ -394,6 +394,7 @@ fn intensities_of_a_le_bail_fit_give_maps() {
             cause: hrpd_engine::Cause::Nuclear,
             position: r.position,
             width: 0.1,
+            voigt: None,
             area: 3.0 * factor * r.squared.unwrap(),
             esd: None,
             held: false,
@@ -491,6 +492,7 @@ fn extracted_magnetic_intensities_are_not_in_the_map() {
                 cause: hrpd_engine::Cause::Nuclear,
                 position: r.position,
                 width: 0.1,
+                voigt: None,
                 area: match r.magnetic {
                     true => 500.0,
                     false => r.multiplicity as f64 * r.squared.unwrap(),
@@ -603,6 +605,165 @@ fn the_difference_shows_an_atom_the_model_lacks_and_one_it_has_too_much() {
         first.height < 0.0 && label == "O1" && *distance < 0.1,
         "{first:?}"
     );
+}
+
+#[test]
+fn weak_reflections_and_those_of_a_large_d_stay_out() {
+    let cell = [6.1, 7.3, 8.9, 90.0, 90.0, 90.0];
+    let (mut setup, params) = made(phase(cell, SCREWS, &ATOMS, 0.01), 1.54);
+    let strong = Synthesis {
+        sigmas: Some(500.0),
+        ..of(MapKind::Observed)
+    };
+    setup.weighting = Some(Weighting::Unit);
+    let refused = map(&setup, &params, strong).unwrap_err().to_string();
+    assert!(refused.contains("uncertainties"), "{refused}");
+    setup.weighting = Some(Weighting::Sqrt);
+    let all = map(&setup, &params, of(MapKind::Observed)).unwrap();
+    let found = map(&setup, &params, strong).unwrap();
+    let list = &observed_intensities(&setup, &params, &[]).unwrap()[0].reflections;
+    let is_strong = |r: &&Reflection| {
+        let (squared, esd) = (r.squared_observed().unwrap(), r.squared_esd().unwrap());
+        squared.sqrt() >= 500.0 * ((squared + esd).sqrt() - squared.sqrt())
+    };
+    let known = list
+        .iter()
+        .filter(|r| r.measured >= 0.5 && r.squared != Some(0.0));
+    let known: Vec<_> = known.filter(is_strong).collect();
+    assert_eq!(found.reflections, known.len());
+    assert!(found.weak > 0);
+    assert_eq!(found.weak + found.reflections, all.reflections);
+
+    let near = Synthesis {
+        d_max: Some(3.0),
+        ..of(MapKind::Observed)
+    };
+    let near = map(&setup, &params, near).unwrap();
+    assert!(near.d[1] <= 3.0 && near.d[0] == all.d[0]);
+    assert!(
+        near.amplitudes()
+            .all(|own| all.amplitudes().any(|whole| whole == own))
+    );
+    for wrong in [Some(-1.0), Some(f64::NAN)] {
+        let wrong = Synthesis {
+            sigmas: wrong,
+            ..Synthesis::default()
+        };
+        assert!(map(&setup, &params, wrong).is_err());
+    }
+}
+
+/// The whole sphere of a map with its F(000), and one of each set of equivalent ones, give the
+/// map again; those of another origin do not have the symmetry of the group.
+#[test]
+fn given_coefficients_make_the_map_they_are_of() {
+    let cell = [6.1, 7.3, 8.9, 90.0, 90.0, 90.0];
+    let (setup, params) = made(phase(cell, SCREWS, &ATOMS, 0.01), 1.54);
+    let made = map(&setup, &params, of(MapKind::Calculated)).unwrap();
+    let volume: f64 = cell[..3].iter().product();
+    let sphere: Vec<_> = made.amplitudes().collect();
+    let given = |list: Vec<Amplitude>, wanted: Synthesis| {
+        let whole = made.mean * volume;
+        let given = Coefficients { list, whole };
+        given_density(&setup, &params, "g", &given, &wanted)
+    };
+    let positive = |own: &Amplitude| own.hkl.iter().all(|h| *h >= 0);
+    let unique: Vec<_> = sphere.iter().copied().filter(positive).collect();
+    for list in [sphere.clone(), unique.clone()] {
+        let own = given(list, Synthesis::default()).unwrap();
+        assert_eq!((own.kind, own.size), (MapKind::Given, made.size));
+        assert!((own.mean - made.mean).abs() < 1.0e-9);
+        let mut values = own.values.iter().zip(&made.values);
+        assert!(values.all(|(a, b)| f64::from((a - b).abs()) < 1.0e-5 * made.rms));
+        for (a, b) in own.peaks.iter().zip(&made.peaks).take(ATOMS.len()) {
+            assert_eq!(a.nearest.as_ref().unwrap().0, b.nearest.as_ref().unwrap().0);
+            assert!((a.height - b.height).abs() < 1.0e-4 * b.height.abs());
+        }
+    }
+    let near = Synthesis {
+        d_min: Some(1.0),
+        d_max: Some(3.0),
+        ..Synthesis::default()
+    };
+    let near = given(unique.clone(), near).unwrap();
+    assert!(near.d[0] >= 1.0 && near.d[1] <= 3.0 && near.reflections < unique.len());
+
+    let moved = sphere.iter().map(|own| {
+        let angle = -std::f64::consts::TAU * (0.13 * f64::from(own.hkl[0]));
+        let ([a, b], (sin, cos)) = (own.factor, angle.sin_cos());
+        let factor = [a * cos - b * sin, a * sin + b * cos];
+        Amplitude { factor, ..*own }
+    });
+    let refused = given(moved.collect(), Synthesis::default()).unwrap_err();
+    assert!(refused.to_string().contains("origin"), "{refused}");
+    let bare = |own: &Amplitude| Amplitude { esd: None, ..*own };
+    let strong = Synthesis {
+        sigmas: Some(3.0),
+        ..Synthesis::default()
+    };
+    assert!(given(sphere.iter().map(bare).collect(), strong).is_err());
+    assert!(given(Vec::new(), Synthesis::default()).is_err());
+    assert!(map(&setup, &params, of(MapKind::Given)).is_err());
+}
+
+/// A map with its values alone has the peaks it had, and is refused in another cell or setting.
+#[test]
+fn a_map_that_is_read_has_its_peaks_again() {
+    let cell = [6.1, 7.3, 8.9, 90.0, 90.0, 90.0];
+    let (setup, params) = made(phase(cell, SCREWS, &ATOMS, 0.01), 1.54);
+    let made = map(&setup, &params, of(MapKind::Calculated)).unwrap();
+    let whole = hrpd_io::Volume {
+        cell,
+        size: made.size,
+        values: made.values.clone(),
+    };
+    let read = |map: &hrpd_io::Volume, wanted: Synthesis| {
+        read_density(&setup, &params, "g", map, &wanted).map_err(|error| error.to_string())
+    };
+    let own = read(&whole, Synthesis::default()).unwrap();
+    assert_eq!((own.kind, own.size), (MapKind::Given, made.size));
+    assert_eq!(own.values, made.values);
+    assert!((own.mean - made.mean).abs() < 1.0e-5 * made.rms);
+    assert!((own.rms / made.rms - 1.0).abs() < 1.0e-5);
+    for (a, b) in own.peaks.iter().zip(&made.peaks).take(ATOMS.len()) {
+        assert_eq!(a.nearest.as_ref().unwrap().0, b.nearest.as_ref().unwrap().0);
+        assert!((a.height - b.height).abs() < 1.0e-2 * b.height.abs());
+    }
+    for own in own.amplitudes() {
+        let same = made.amplitudes().find(|other| other.hkl == own.hkl);
+        let same = same.map_or([0.0; 2], |same| same.factor);
+        let far = (own.factor[0] - same[0]).hypot(own.factor[1] - same[1]);
+        assert!(far < 1.0e-4 * made.rms * cell[..3].iter().product::<f64>());
+    }
+
+    let mut moved = whole.clone();
+    let [nx, ny, nz] = whole.size;
+    for (i, value) in moved.values.iter_mut().enumerate() {
+        let [x, y, z] = [i % nx, i / nx % ny, i / (nx * ny)];
+        *value = whole.values[(z % nz * ny + y) * nx + (x + nx / 7) % nx];
+    }
+    let mut wider = whole.clone();
+    wider.cell[1] *= 1.002;
+    let mut flat = whole.clone();
+    flat.values.fill(0.3);
+    let mut short = whole.clone();
+    short.values.pop();
+    for (map, told) in [
+        (moved, "origin"),
+        (wider, "another cell"),
+        (flat, "the same everywhere"),
+        (short, "size"),
+    ] {
+        let refused = read(&map, Synthesis::default()).unwrap_err();
+        assert!(refused.contains(told), "{refused}");
+    }
+    let cut = Synthesis {
+        d_min: Some(1.0),
+        ..Synthesis::default()
+    };
+    assert!(read(&whole, cut).unwrap_err().contains("no limits of d"));
+    let vectors = read(&whole, of(MapKind::Patterson)).unwrap_err();
+    assert!(vectors.contains("Patterson"));
 }
 
 #[test]

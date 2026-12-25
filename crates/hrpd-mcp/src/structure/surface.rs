@@ -63,9 +63,10 @@ impl Volume {
             highest,
             of: match own.kind {
                 MapKind::Observed | MapKind::Calculated | MapKind::Double => Of::Atoms,
-                MapKind::Difference | MapKind::Patterson | MapKind::PattersonCalculated => {
-                    Of::Contrast
-                }
+                MapKind::Difference
+                | MapKind::Patterson
+                | MapKind::PattersonCalculated
+                | MapKind::Given => Of::Contrast,
             },
         }
     }

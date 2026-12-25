@@ -130,6 +130,50 @@ impl Star {
         }
         orbits
     }
+
+    /// The same atoms with those at `listed` first, in that order and in the cells named there.
+    /// All of them are of the site at `position`.
+    pub fn orbits_from(
+        &self,
+        position: [f64; 3],
+        listed: &[[f64; 3]],
+    ) -> Result<Vec<Orbit>, Error> {
+        let mut rest = self.orbits(position);
+        let mut orbits: Vec<(usize, Orbit)> = Vec::new();
+        for &place in listed {
+            let found = rest.iter().enumerate().find_map(|(number, orbit)| {
+                find(&orbit.positions, place).map(|(atom, cells)| (number, atom, cells))
+            });
+            let (number, atom, cells) = found.ok_or(Error::Sublattice(place))?;
+            let mut operation = rest[number].images.remove(atom);
+            let mut at = rest[number].positions.remove(atom);
+            for a in 0..3 {
+                operation.translation[a] += cells[a];
+                at[a] += cells[a];
+            }
+            let known = orbits.iter().position(|(own, _)| *own == number);
+            let known = known.unwrap_or_else(|| {
+                let empty = Orbit {
+                    images: Vec::new(),
+                    positions: Vec::new(),
+                };
+                orbits.push((number, empty));
+                orbits.len() - 1
+            });
+            orbits[known].1.images.push(operation);
+            orbits[known].1.positions.push(at);
+        }
+        for (number, orbit) in rest.into_iter().enumerate() {
+            match orbits.iter_mut().find(|(own, _)| *own == number) {
+                Some((_, own)) => {
+                    own.images.extend(orbit.images);
+                    own.positions.extend(orbit.positions);
+                }
+                None => orbits.push((number, orbit)),
+            }
+        }
+        Ok(orbits.into_iter().map(|(_, orbit)| orbit).collect())
+    }
 }
 
 /// The rotation part of the inverse, which is in every group with the member.

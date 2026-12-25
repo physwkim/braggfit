@@ -23,6 +23,7 @@ mod cut;
 pub mod emission;
 mod file;
 pub mod forms;
+pub mod given;
 pub mod groups;
 mod guard;
 pub mod index;
@@ -35,6 +36,7 @@ pub mod net;
 mod nexus;
 pub mod notes;
 pub mod numbers;
+pub mod pairs;
 pub mod peaks;
 mod placed;
 pub mod reflections;
@@ -1285,6 +1287,10 @@ impl Project {
         self.owned().jobs.last().cloned()
     }
 
+    pub fn job_by_id(&self, id: u64) -> Result<Arc<Job>, ProjectError> {
+        self.owned().job(id).cloned()
+    }
+
     /// The last one of its kind, unless it was for a project that this one has replaced. The
     /// solutions of a search are here until the next search.
     #[must_use]
@@ -2529,12 +2535,21 @@ fn common_to(own: &TermSpec, wanted: &TermSpec) -> TermSpec {
         }
         (
             TermSpec::PairDistribution(common),
-            TermSpec::PairDistribution(_),
+            TermSpec::PairDistribution(wanted),
             TermSpec::PairDistribution(own),
         ) => {
             let has = |phase| own.spheres.iter().any(|sphere| sphere.phase == phase);
             common.spheres.retain(|sphere| has(sphere.phase));
-            if own.within == 0.0 {
+            let is_narrowed = |of: &PairDistribution, phase| {
+                of.within > 0.0 || of.molecules.iter().any(|own| own.phase == phase)
+            };
+            let has_one_law = wanted.exponential == own.exponential;
+            common.molecules.extend(own.molecules.iter().cloned());
+            (common.molecules).retain(|molecule| {
+                let phase = molecule.phase;
+                has_one_law && is_narrowed(wanted, phase) && is_narrowed(&own, phase)
+            });
+            if !has_one_law || own.within == 0.0 {
                 common.within = 0.0;
             }
         }

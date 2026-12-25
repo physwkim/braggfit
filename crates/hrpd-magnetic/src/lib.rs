@@ -102,6 +102,20 @@ pub enum Error {
              domains as the others"
     )]
     Mode { site: usize, mode: usize },
+    #[error("representation {} {what}", number + 1)]
+    Given { number: usize, what: &'static str },
+    #[error(
+        "the representations have no matrix for the operation with rotation {rotation:?} and \
+         translation {translation:?}, which keeps the wave vector"
+    )]
+    Missing {
+        rotation: [[i32; 3]; 3],
+        translation: [f64; 3],
+    },
+    #[error("the representations are of {found} operations, but {expected} keep the wave vector")]
+    LittleGroup { found: usize, expected: usize },
+    #[error("there is no atom of the site at {0:?}, or it is there twice")]
+    Sublattice([f64; 3]),
     #[error("{0:?} is not a direction")]
     Direction([f64; 3]),
     #[error("the symmetry of its site does not allow the moment of atom {atom} in wave {wave}")]

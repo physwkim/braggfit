@@ -70,7 +70,8 @@ pub use background::{
     Points, Sides, background_part_at, fourier_filter,
 };
 pub use bragg::{
-    Observed, PhaseFit, Reflection, density, effective_reflections, observed_intensities,
+    Observed, PairPeak, PhaseFit, Reflection, density, effective_reflections, measured_shares,
+    observed_intensities, pair_peaks,
 };
 pub use cif::{CifRead, read_cif, read_filled};
 pub use density::{
@@ -97,8 +98,8 @@ pub use hrpd_io::IntensityFormat;
 pub use hrpd_magnetic::{Spherical, SphericalAxes};
 pub use instrument::ResolutionFile;
 pub use known::{
-    Found, Volume, esds, geometry, landscape, placed, polyhedra, resolve, restrained, restraints,
-    valences, volumes,
+    Found, Volume, esds, geometry, given_density, landscape, placed, polyhedra, read_density,
+    resolve, restrained, restraints, valences, volumes,
 };
 pub use lattice::Lattice;
 pub use layers::{CellAxis, Turbostratic};
@@ -122,10 +123,11 @@ pub use modulated::{
 pub use neutron::ScatteringLength;
 pub use nuclides::{TabulatedLength, tabulated_length};
 pub use offset::Offset;
-pub use paired::{PairDistribution, Sphere};
+pub use paired::{Molecule, PairDistribution, Sphere};
 pub use pattern::MagneticFactor;
 pub use pattern::{
-    Amplitude, Density, MapKind, MapOf, Mark, Neighbour, Peak, Plane, Section, Synthesis,
+    Amplitude, Coefficients, Density, MapKind, MapOf, Mark, Neighbour, Peak, Plane, Section,
+    Synthesis,
 };
 pub use pattern::{Amplitudes, Cause, Extracted, amplitudes, esd_of_sum};
 pub use pattern::{Contrast, Difference, contrast};
@@ -142,7 +144,7 @@ pub use restraints::{Covariance, Estimate, Image, Quantity, Restrained, Restrain
 pub use rigid::{Body, Internal, Link, Placed, Tls};
 pub use shapes::{
     Asymmetry, AxisWidths, Folded, HalfWidths, InstrumentWidths, Numerical, PeakShape, Split,
-    Symmetric, Triple, VoigtWidths,
+    Symmetric, Triple, Voigt, VoigtWidths,
 };
 pub use shell::{Cloud, Shell};
 pub use single::{MagneticLines, Single};

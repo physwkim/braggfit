@@ -211,10 +211,12 @@ impl ModeStructure {
         &self,
         wave: usize,
         q: [f64; 3],
+        domain: &Domain,
         density: impl Fn((usize, usize), [f64; 3]) -> Option<Aspherical>,
     ) -> [Complex64; 3] {
         let of_atom = |atom: usize, q| density(self.origins[atom], q);
-        self.domains[0].structure.coefficient(wave, q, of_atom)
+        let given = &self.domains[domain.amplitudes];
+        (given.structure).coefficient(wave, q, domain, of_atom)
     }
 
     /// Those of [`Self::atoms`].

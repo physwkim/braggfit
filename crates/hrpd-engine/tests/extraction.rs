@@ -523,6 +523,58 @@ fn a_weighted_restraint_reaches_as_far_as_the_width_without_the_phase() {
     assert!((ratio(1.9, Tie::Spread(1.0e-4)) - 1.0).abs() < 0.01);
 }
 
+/// A start where the two are too far apart for the restraint, or the first is outside the region.
+#[test]
+fn the_refined_cell_tells_what_is_tied_and_inside() {
+    let (mut setup, start, _) = made(0.2, false);
+    let mut truth = fit(&setup, &start).patterns.remove(0).extracted;
+    let is = |one: &Extracted, hkl: [f64; 3]| one.hkl.map(f64::abs) == hkl;
+    let pair = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    for one in &mut truth {
+        one.area = if is(one, pair[0]) { 4000.0 } else { 1000.0 };
+    }
+    let y = calculate_extracted(&setup, &start, &[truth.clone()]).unwrap();
+    Arc::make_mut(&mut setup.data).intensity = y.into_iter().next().unwrap().calculated;
+    let [a, b] = pair.map(|hkl| truth.iter().find(|one| is(one, hkl)).unwrap());
+    let distance = (a.position - b.position).abs();
+    let mut off = start.clone();
+    let cell = off.get_mut("o/b").unwrap();
+    cell.value += 0.003;
+    cell.state = State::Free {
+        min: None,
+        max: None,
+    };
+    let of = |setup: &Setup| {
+        let found = fit(setup, &off);
+        assert_eq!(found.status, Status::Converged, "{:?}", found.warnings);
+        assert!((found.params["o/b"].value - 6.2).abs() < 3.0e-4);
+        let own = &found.patterns[0].extracted;
+        pair.map(|hkl| {
+            let one = own.iter().find(|one| is(one, hkl)).unwrap();
+            (one.area / one.factor, one.held)
+        })
+    };
+    let tied = Extraction {
+        overlap: Some(Overlap {
+            within: 1.005 * distance / (0.5 * (a.width + b.width)),
+            tie: Tie::Spread(1.0e-4),
+        }),
+        ..Extraction::default()
+    };
+    let [first, second] = of(&with(&setup, tied));
+    assert!(
+        (first.0 / second.0 - 1.0).abs() < 0.01,
+        "{first:?} {second:?}"
+    );
+    // The larger cell brings 0 1 0 to a lower angle than it has.
+    let inside = Extraction {
+        region: Some([b.position - 0.003, 60.0]),
+        ..Extraction::default()
+    };
+    let [_, second] = of(&with(&setup, inside));
+    assert!(!second.1 && second.0 > 0.0, "{second:?}");
+}
+
 #[test]
 fn what_cannot_be_held_is_refused() {
     let (setup, start, _) = made(0.8, false);

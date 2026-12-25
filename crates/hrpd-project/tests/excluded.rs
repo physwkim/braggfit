@@ -293,6 +293,7 @@ fn a_sequence_leaves_the_regions_out_of_every_file() {
             rwp_factor: RWP_FACTOR,
             x_axis: None,
             table: None,
+            cycles: false,
         };
         let started = project.execute(Command::Sequence(sequence)).unwrap();
         let files = started.job().unwrap().wait().files;

@@ -3,8 +3,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::model::is_zero;
+use crate::pairs::DEGREES;
 use crate::{
-    EngineError, Parameter, Phase, Radiation, Sampling, Setup, Term, TermSpec, Weighting,
+    EngineError, Image, Parameter, Phase, Radiation, Sampling, Setup, Term, TermSpec, Weighting,
     unsupported,
 };
 
@@ -15,8 +16,21 @@ const QBROAD: &str = "pattern/qbroad";
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sphere {
     pub phase: usize,
-    /// Å, where a refinement starts.
+    /// Å, where a refinement starts; the mean one with a `degree`.
     pub diameter: f64,
+    /// n of diameters that are distributed over the atoms as d^n exp(-d (n + 1)/mean), 3 to 100;
+    /// `None` is one size. The variance is mean²/(n + 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub degree: Option<u32>,
+}
+
+/// Atoms of one phase that move together.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Molecule {
+    pub phase: usize,
+    /// As [`Image::parse`] reads them; none are all atoms where the phase lists them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub atoms: Vec<String>,
 }
 
 /// The points are G(r) (Å⁻²) at distances r (Å) in place of an angle, and the calculated curve is
@@ -24,7 +38,7 @@ pub struct Sphere {
 /// [`Setup::lines`] is not used.
 ///
 /// Its parameters are `pattern/qdamp` and `pattern/qbroad` (Å⁻¹), and by phase `delta1` (Å),
-/// `delta2` (Å²), `ratio` and, for `spheres`, `diameter` (Å).
+/// `delta2` (Å²), `ratio` or `sharpening` (Å⁻¹) of the near pairs and, for `spheres`, `diameter` (Å).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PairDistribution {
     /// Where the data in Q ended (Å⁻¹); `None` is no cut-off.
@@ -33,6 +47,12 @@ pub struct PairDistribution {
     /// The peaks of pairs nearer than this (Å) have `<phase>/ratio` times the width.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub within: f64,
+    /// So have the pairs within each of these, and within what the space group makes of it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub molecules: Vec<Molecule>,
+    /// The near pairs have 1 - exp(-`<phase>/sharpening` r) times the width in place of the ratio.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exponential: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spheres: Vec<Sphere>,
 }
@@ -118,6 +138,8 @@ impl PairDistribution {
 pub(crate) struct Paired {
     own: PairDistribution,
     names: Vec<String>,
+    /// By [`PairDistribution::molecules`], the sites of the phase that have images.
+    molecules: Vec<Vec<(usize, Image)>>,
 }
 
 /// Those of one phase.
@@ -125,7 +147,9 @@ pub(crate) struct Correlation {
     pub delta1: f64,
     pub delta2: f64,
     pub ratio: f64,
+    pub sharpening: Option<f64>,
     pub diameter: Option<f64>,
+    pub degree: Option<u32>,
 }
 
 /// What a parameter of [`Paired`] is.
@@ -136,7 +160,36 @@ pub(crate) enum Part {
     Delta1(usize),
     Delta2(usize),
     Ratio(usize),
+    Sharpening(usize),
     Diameter(usize),
+}
+
+fn members(molecule: &Molecule, phases: &[Phase]) -> Result<Vec<(usize, Image)>, EngineError> {
+    let Some(phase) = phases.get(molecule.phase) else {
+        return Err(unsupported(format!(
+            "a molecule is of phase {}, which is missing",
+            molecule.phase
+        )));
+    };
+    let sites = &phase.structure.sites;
+    let images = match molecule.atoms.is_empty() {
+        true => sites.iter().map(|site| Image::new(&site.site_id)).collect(),
+        false => (molecule.atoms.iter())
+            .map(|text| Image::parse(text))
+            .collect::<Result<Vec<_>, _>>()?,
+    };
+    if images.len() < 2 {
+        return Err(unsupported(format!(
+            "{}: a molecule needs two atoms or more",
+            phase.name
+        )));
+    }
+    let place = |image: Image| {
+        let own = sites.iter().position(|site| site.site_id == image.label);
+        let own = own.map(|site| (site, image.clone()));
+        own.ok_or_else(|| unsupported(format!("{} has no atom {}", phase.name, image.label)))
+    };
+    images.into_iter().map(place).collect()
 }
 
 impl Paired {
@@ -163,6 +216,12 @@ impl Paired {
                     phase.name
                 )));
             }
+            if sphere.degree.is_some_and(|n| !DEGREES.contains(&n)) {
+                return Err(unsupported(format!(
+                    "{}: the degree of the diameters must be 3 to 100",
+                    phase.name
+                )));
+            }
             if own.spheres[..i]
                 .iter()
                 .any(|other| other.phase == sphere.phase)
@@ -170,7 +229,11 @@ impl Paired {
                 return Err(unsupported(format!("{}: two diameters", phase.name)));
             }
         }
+        let molecules = (own.molecules.iter())
+            .map(|molecule| members(molecule, phases))
+            .collect::<Result<_, _>>()?;
         Ok(Self {
+            molecules,
             own: own.clone(),
             names: phases.iter().map(|phase| phase.name.clone()).collect(),
         })
@@ -180,15 +243,29 @@ impl Paired {
         &self.own
     }
 
+    /// The molecules of a phase.
+    pub fn molecules(&self, phase: usize) -> impl Iterator<Item = &[(usize, Image)]> {
+        let all = self.own.molecules.iter().zip(&self.molecules);
+        let own = all.filter(move |(molecule, _)| molecule.phase == phase);
+        own.map(|(_, members)| members.as_slice())
+    }
+
+    fn sphere(&self, phase: usize) -> Option<&Sphere> {
+        self.own.spheres.iter().find(|sphere| sphere.phase == phase)
+    }
+
     /// In the order of the parameters.
     pub fn parts(&self) -> Vec<Part> {
         let mut parts = vec![Part::Qdamp, Part::Qbroad];
         for p in 0..self.names.len() {
             parts.extend([Part::Delta1(p), Part::Delta2(p)]);
-            if self.own.within > 0.0 {
-                parts.push(Part::Ratio(p));
+            if self.own.within > 0.0 || self.molecules(p).next().is_some() {
+                parts.push(match self.own.exponential {
+                    false => Part::Ratio(p),
+                    true => Part::Sharpening(p),
+                });
             }
-            if self.own.spheres.iter().any(|sphere| sphere.phase == p) {
+            if self.sphere(p).is_some() {
                 parts.push(Part::Diameter(p));
             }
         }
@@ -202,7 +279,9 @@ impl Paired {
             delta1: of(Part::Delta1(phase)).unwrap_or(0.0),
             delta2: of(Part::Delta2(phase)).unwrap_or(0.0),
             ratio: of(Part::Ratio(phase)).unwrap_or(1.0),
+            sharpening: of(Part::Sharpening(phase)),
             diameter: of(Part::Diameter(phase)),
+            degree: self.sphere(phase).and_then(|sphere| sphere.degree),
         }
     }
 }
@@ -217,10 +296,10 @@ impl Term for Paired {
                 Part::Delta1(p) => (of(p, "delta1"), 0.0),
                 Part::Delta2(p) => (of(p, "delta2"), 0.0),
                 Part::Ratio(p) => (of(p, "ratio"), 1.0),
+                Part::Sharpening(p) => (of(p, "sharpening"), 1.0),
                 Part::Diameter(p) => {
-                    let mut spheres = self.own.spheres.iter();
-                    let own = spheres.find(|sphere| sphere.phase == p);
-                    (of(p, "diameter"), own.expect("has one").diameter)
+                    let own = self.sphere(p).expect("has one");
+                    (of(p, "diameter"), own.diameter)
                 }
             };
             Parameter {

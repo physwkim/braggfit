@@ -252,7 +252,7 @@ impl Desk<'_> {
                     with(words[index].replace(' ', "_").into())
                 });
             } else {
-                let shown = forms::show(&leaf.value);
+                let shown = forms::show_at(&leaf.pointer, &leaf.value);
                 self.line(ui, &field, label, &shown, |text| {
                     with(forms::read_at(&leaf.pointer, text, &leaf.value)?)
                 });

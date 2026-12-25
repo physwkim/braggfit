@@ -75,7 +75,7 @@ pub(super) fn beyond(
             Some(Which::Qbroad) => -2.0 * value * damping * terms.qbroad * r * r,
             Some(Which::Qdamp) => by_qdamp,
             Some(Which::Diameter) => by_diameter,
-            Some(Which::Ratio) => 0.0,
+            Some(Which::Ratio | Which::Sharpening) => 0.0,
         }
     };
     let sample = |which: Option<&Which>| -> Vec<f64> {
@@ -112,7 +112,7 @@ pub(super) fn beyond(
                     }
                     Some(across(&moved, &whole, nodes, width))
                 }
-                Which::Ratio => None,
+                Which::Ratio | Which::Sharpening => None,
                 which => Some(through(which)),
             },
         }
