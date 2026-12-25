@@ -280,7 +280,7 @@ impl Source<'_> {
         if given > wanted {
             return Err(format!("{name}: {given} data files for {wanted} patterns"));
         }
-        let table = beside.magnetic_form_factors.map(read).transpose()?;
+        let table = (beside.magnetic_form_factors.map(crate::magnetic::ion_table)).transpose()?;
         let inputs = chosen.iter().enumerate().map(|(place, &index)| {
             let given = beside.data.get(place).map(PathBuf::as_path);
             let of = |data| match &made {
@@ -377,10 +377,7 @@ fn rewritten(
 }
 
 fn read(path: &Path) -> Result<String, String> {
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
-        Err(error) => Err(format!("{}: {error}", path.display())),
-    }
+    hrpd_io::text(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// The data of each pattern that is converted, in their order, as far as a file of the name that

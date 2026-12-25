@@ -372,8 +372,12 @@ impl Setting<'_> {
 
     /// Whether each reflection of the list has a wavelength of its own.
     fn is_white(&self) -> bool {
-        self.pattern.list.is_some() && self.pattern.control.item.job == WHITE
+        is_white(self.pattern)
     }
+}
+
+fn is_white(pattern: &Pattern) -> bool {
+    pattern.list.is_some() && pattern.control.item.job == WHITE
 }
 
 fn is_of_neutrons(pattern: &Pattern) -> bool {
@@ -497,6 +501,8 @@ fn files(
     let pcr = without_modes.as_ref().unwrap_or(pcr);
     let listed = shubnikov::listed(pcr, log);
     let pcr = listed.as_ref().unwrap_or(pcr);
+    let parted = list::parted(pcr, &chosen, inputs, log)?;
+    let (pcr, chosen, inputs) = (&parted.pcr, &parted.chosen, &parted.inputs);
     let scopes: Vec<String> = match chosen.len() {
         1 => Vec::new(),
         count => (1..=count).map(|i| format!("p{i}")).collect(),
@@ -530,14 +536,15 @@ fn files(
             })
         });
         let phases: Vec<Member> = phases.collect();
+        let origin = parted.origins[place];
         let setting = Setting {
             pcr,
             pattern: &pcr.patterns[index],
-            number: index + 1,
+            number: origin + 1,
             input: inputs.get(place).unwrap_or(&none),
             phases,
             scope: scopes.get(place).cloned(),
-            shifts_about_an_axis: is_about_an_axis(&as_given.patterns[index])
+            shifts_about_an_axis: is_about_an_axis(&as_given.patterns[origin])
                 && !inputs.get(place).unwrap_or(&none).shifts_with_cos_theta,
         };
         if setting.phases.is_empty() {

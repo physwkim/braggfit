@@ -110,7 +110,7 @@ specimen are then set in the correction `energy_dispersive`.
 A list of integrated intensities is loaded with "Load a list of intensities…", or `load_data` with `intensity_list`. Its axis
 is the place in the list, from 1. A G(r) is loaded with "Load G(r)…", or `load_data` with
 `pair_distribution`; a new refinement starts from one too, if its name ends in `.gr` or it has the settings of PDFgetX before
-its points, and takes Qmax and the radiation from these. A list, times, energies or a G(r) give way to angles with "Load data…" or `load_data`.
+its points. Both take Qmax, qdamp and qbroad from these, a new refinement the radiation too. A list, times, energies or a G(r) give way to angles with "Load data…" or `load_data`.
 
 A PCR file with moments needs the table of magnetic form factors (see below): "Choose table…" in the window's form for a PCR file,
 `magnetic_form_factors` in `import_model`. The form also asks how the sample was held and for its temperature where the file leaves
@@ -633,7 +633,8 @@ X-ray intensities of a crystal are taken as corrected for polarization. A twin a
 the domains, the first being the rest; `hklf5` brings the domains itself, and FullProf's list of several phases
 (`dim 3` on its second line) with `format = "fullprof"` the phases, in the order of the project, and their domains.
 `white` is FullProf's file of a crystal in a white beam (Laue or time of flight): each reflection has its own wavelength,
-which its extinction follows, and the number of its scale becomes the domain. Its equivalents are not averaged, and it is
+which its extinction follows, and the number of its scale becomes the domain. It names no phases: with several, give each its own
+list in its own `[[pattern]]`, with `phase` in `[pattern.data.intensities]` and `patterns` under the `[[phase]]`. Its equivalents are not averaged, and it is
 refused for electrons and for X-rays with f′ and f″ from the table.
 Equivalent reflections stay apart in the refinement; `hrpd reflections` writes their means.
 `extinction` can then also be `model = "anisotropic"`, with `<phase>/extinction11` to `extinction23`. Beside patterns, a
@@ -1203,7 +1204,8 @@ The solutions of a search are kept until the next search, so the second can be t
 project does not have them: take over what you want to keep, `list_snapshots` and History lead back to it.
 
 Undo and Redo (Ctrl+Z, Ctrl+Shift+Z; over MCP `undo` and `redo`) take back and bring back all that one call or one click
-changed. They only add snapshots: nothing leaves the history, and it still works after saving and opening the project.
+changed. They only add snapshots: nothing leaves the history, and it still works after saving and opening the project. What New or an
+input file makes is the start, which Undo does not go behind.
 
 The intensities of a Le Bail fit belong to the snapshot it made: they are saved, and undo comes back to them. A change of the
 model starts without them. Refined scales, atoms and whatever else only the intensities determine are held during the fit, which
@@ -1239,7 +1241,8 @@ Known limits:
   for each phase bring all weight fractions within the limits, with or without it. The correction alone brings
   corundum within them and puts brucite 0.4 wt% below.
 - Where U, V, W leave no Gaussian width at some angle a refinement can creep: 65 iterations for one PbSO4
-  case, which was within 0.02 esd of the end after 13.
+  case, which was within 0.02 esd of the end after 13. One that is within 0.05 esd of the end ends as
+  converged when 15 iterations have not brought more than that.
 - PbSO4 (Hill 1992) with neutrons: O2 x and O3 y end up to 0.0002 outside the range of the round robin,
   0.4 to 2 esd, alone and together with the X-rays.
 - NdB4 on WISH (time of flight, four banks): `a` is 0.56 % above the published single crystal, where 0.5 % was

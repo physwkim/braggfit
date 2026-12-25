@@ -621,7 +621,7 @@ impl Session {
                 project: project.clone(),
                 shared: Arc::clone(&shared),
                 reader,
-                painter,
+                painter: painter.map(Lent::new),
                 own: BTreeSet::new(),
                 http: None,
             };
@@ -1069,12 +1069,37 @@ fn refined(project: &Project) -> bool {
     view::history(project).is_ok_and(|history| history.iter().any(refined))
 }
 
+/// The server's threads may outlive the session, and a graphics driver that is shut down on one of
+/// them while the program ends crashes it. So they only borrow the painter, and its drop waits for
+/// a drawing they are at.
+struct Lent(Arc<Mutex<Option<Painter>>>);
+
+impl Lent {
+    fn new(painter: Painter) -> Self {
+        Self(Arc::new(Mutex::new(Some(painter))))
+    }
+
+    fn lend(&self) -> Painter {
+        let lent = Arc::clone(&self.0);
+        Arc::new(move |structure, sight| match &*locked(&lent) {
+            Some(paint) => paint(structure, sight),
+            None => Err("the window is closed".into()),
+        })
+    }
+}
+
+impl Drop for Lent {
+    fn drop(&mut self) {
+        *locked(&self.0) = None;
+    }
+}
+
 struct Worker {
     project: Project,
     shared: Arc<Shared>,
     reader: Reader,
     /// Draws structures for a client.
-    painter: Option<Painter>,
+    painter: Option<Lent>,
     /// The snapshots that this window made.
     own: BTreeSet<u64>,
     http: Option<Http>,
@@ -1543,7 +1568,7 @@ impl Worker {
         let project = Some(self.project.clone());
         let mut server = Server::new(project, folders, Arc::clone(&self.reader));
         if let Some(painter) = &self.painter {
-            server = server.with_painter(Arc::clone(painter));
+            server = server.with_painter(painter.lend());
         }
         let http = Http::start(server, port, token, &[]).map_err(|error| error.to_string())?;
         let serving = Serving {

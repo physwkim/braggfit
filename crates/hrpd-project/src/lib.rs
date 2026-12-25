@@ -62,10 +62,10 @@ use hrpd_engine::{
     ScatteringLength, Setup, Soft, Stacked, State, Status, Synthesis, TermSpec, Texture,
     TimeOfFlight, Valences, Value, Weighting,
 };
-use hrpd_io::{Intensities, Loaded, Pattern, PatternError};
+use hrpd_io::{Distances, Intensities, Loaded, Pattern, PatternError};
 use serde::{Deserialize, Serialize};
 
-use axis::Axis;
+pub use axis::Axis;
 use beside::{Beside, Seen, Target};
 use cut::Cuts;
 use mirror::Form;
@@ -133,7 +133,9 @@ impl Snapshot {
     #[must_use]
     pub fn notes(&self) -> &[String] {
         match self.origin {
-            Origin::Changed(Command::AddPhase { .. } | Command::ChangeAxes(_)) => &self.notes,
+            Origin::Changed(
+                Command::AddPhase { .. } | Command::ChangeAxes(_) | Command::LoadPairs { .. },
+            ) => &self.notes,
             _ => &[],
         }
     }
@@ -482,7 +484,8 @@ pub enum Command {
     /// Puts G(r) of a file, r in Å and cut to a range of it, in the place of the data of a pattern,
     /// whose radiation tells how the atoms are weighted. Of what the pattern had, only the phases
     /// and its weight stay; its scales start anew and it loses its background, instrument and
-    /// excluded regions. [`Self::LoadData`] then loads another G(r).
+    /// excluded regions. A `qmax` that is not given, qdamp and qbroad are those that the file
+    /// states. [`Self::LoadData`] then loads another G(r).
     LoadPairs {
         pattern: String,
         path: PathBuf,
@@ -889,6 +892,7 @@ enum Content {
     Data {
         data: Arc<Pattern>,
         holds: Holds,
+        distances: Option<Distances>,
     },
     List(Box<Intensities>),
     /// Of a resolution file that can be read.
@@ -914,16 +918,21 @@ impl Holds {
         }
     }
 
-    /// Why the file cannot be the data of the pattern as it is.
-    fn misplaced(self, setup: &Setup) -> Option<&'static str> {
-        match self {
-            Self::Angles if is_of_bank(setup) => {
+    fn misplaced(self, axis: Axis) -> Option<&'static str> {
+        match (self, axis) {
+            (Self::Angles, Axis::Time | Axis::Energy | Axis::Distance) => {
                 Some("the file is of angles, and this pattern is not")
             }
-            Self::Distances if Axis::of(setup) != Axis::Distance => Some(IS_PAIRS),
+            (Self::Distances, axis) if axis != Axis::Distance => Some(IS_PAIRS),
             _ => None,
         }
     }
+}
+
+/// Why a file cannot be the data of a pattern with this axis, as far as the file tells.
+#[must_use]
+pub fn misplaced(read: &Loaded, axis: Axis) -> Option<&'static str> {
+    Holds::of(read).misplaced(axis)
 }
 
 const IS_PAIRS: &str = "the file is a G(r): load it as one, with its Qmax";
@@ -938,7 +947,7 @@ impl Change {
             },
         };
         let pattern = |path: &Path| Pattern::read(path).map_err(|error| failed(path, error));
-        let text = |path: &Path| std::fs::read_to_string(path).map_err(ProjectError::io(path));
+        let text = |path: &Path| hrpd_io::text(path).map_err(ProjectError::io(path));
         let not_that = |path: &Path, error: EngineError| ProjectError::File {
             path: path.display().to_string(),
             reason: error.to_string(),
@@ -967,7 +976,7 @@ impl Change {
                         reason: IS_PAIRS.into(),
                     });
                 }
-                let data = loaded.pattern;
+                let (data, distances) = (loaded.pattern, loaded.distances);
                 let (min, max) = (min.unwrap_or(f64::MIN), max.unwrap_or(f64::MAX));
                 let data = data.window(min, max);
                 if data.two_theta.len() < 2 {
@@ -979,6 +988,7 @@ impl Change {
                 Content::Data {
                     data: Arc::new(data),
                     holds,
+                    distances,
                 }
             }
             Command::LoadIntensityList { path, list, .. } => {
@@ -988,6 +998,7 @@ impl Change {
             Command::LoadBackground { path, .. } => Content::Data {
                 data: Arc::new(pattern(path)?),
                 holds: Holds::Points,
+                distances: None,
             },
             Command::LoadResolution {
                 path,
@@ -1515,6 +1526,15 @@ impl Project {
         self.replace(caller, history, filed, discard)
     }
 
+    /// Makes the current state the start of the history: what led to it cannot be undone.
+    pub fn begin(&self) {
+        let mut owned = self.owned();
+        let mut start = (**owned.current()).clone();
+        start.origin = Origin::Start;
+        start.same_step = false;
+        owned.history = vec![Arc::new(start)];
+    }
+
     /// Says that no file holds what this project was made of.
     pub fn without_file(&self) {
         self.owned().saved = None;
@@ -1884,11 +1904,31 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             set_bank(&mut next, pattern, Arc::clone(data), &detector)?;
         }
         Command::LoadPairs { pattern, pairs, .. } => {
-            let Content::Data { data, .. } = &change.content else {
+            let Content::Data {
+                data, distances, ..
+            } = &change.content
+            else {
                 unreachable!("read before");
             };
-            let pairs = TermSpec::PairDistribution(pairs.clone());
+            let told = distances.unwrap_or_default();
+            let mut pairs = pairs.clone();
+            let from_file = told.qmax.filter(|_| pairs.qmax.is_none());
+            pairs.qmax = pairs.qmax.or(from_file);
+            let pairs = TermSpec::PairDistribution(pairs);
             set_bank(&mut next, pattern, Arc::clone(data), &pairs)?;
+            let own = match &next.experiment.patterns[..] {
+                [_] => "pattern",
+                _ => pattern,
+            };
+            let mut stated = Vec::from_iter(from_file.map(|qmax| ("Qmax", qmax)));
+            for (name, value) in told.falls() {
+                parameter(&mut next, &format!("{own}/{name}"))?.value = value;
+                stated.push((name, value));
+            }
+            let stated = stated.into_iter();
+            next.notes = stated
+                .map(|(what, value)| create::cut(what, value))
+                .collect();
         }
         Command::LoadIntensityList {
             pattern,
@@ -1922,7 +1962,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             hrpd_engine::initial_parameters(&*next.experiment)?;
         }
         Command::LoadData { pattern, .. } => {
-            let Content::Data { data, holds } = &change.content else {
+            let Content::Data { data, holds, .. } = &change.content else {
                 unreachable!("read before");
             };
             let setup = &member(&mut next, pattern)?.setup;
@@ -1933,7 +1973,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
                         .into(),
                 ));
             }
-            if let Some(reason) = holds.misplaced(setup) {
+            if let Some(reason) = holds.misplaced(Axis::of(setup)) {
                 return Err(EngineError::Unsupported(reason.into()));
             }
             let no_angles = data.two_theta.last().is_some_and(|last| *last > 180.0);
@@ -1974,7 +2014,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             }
             let bodies = &mut Arc::make_mut(&mut next.experiment).bodies;
             bodies.extend_from_slice(&read.bodies);
-            for (name, param) in hrpd_engine::initial_parameters(&*next.experiment)? {
+            for (name, param) in started(&next.experiment)? {
                 next.params.entry(name).or_insert(param);
             }
             for (name, formula) in &read.ties {
@@ -2369,6 +2409,34 @@ fn is_of_bank(setup: &Setup) -> bool {
     matches!(Axis::of(setup), Axis::Time | Axis::Energy | Axis::Distance)
 }
 
+/// The parameters of an experiment as they start, for what is new in it.
+fn started(experiment: &Experiment) -> Result<Params, EngineError> {
+    let start = hrpd_engine::initial_parameters(experiment)?;
+    Ok(with_free_scales(experiment, start))
+}
+
+/// The scale of a structure is free from the start, as in a new project: the number it starts with means
+/// nothing.
+fn with_free_scales(experiment: &Experiment, mut params: Params) -> Params {
+    let alone = experiment.patterns.len() == 1;
+    for member in &experiment.patterns {
+        let phases = member.setup.phases.iter();
+        for phase in phases.filter(|phase| !phase.lebail) {
+            let name = match alone {
+                true => format!("{}/scale", phase.name),
+                false => format!("{}/{}/scale", member.name, phase.name),
+            };
+            if let Some(scale) = params.get_mut(&name) {
+                scale.state = State::Free {
+                    min: None,
+                    max: None,
+                };
+            }
+        }
+    }
+    params
+}
+
 /// `bank` says what the data are: that of a time of flight, of energies, of a list or of G(r).
 fn set_bank(
     next: &mut Snapshot,
@@ -2452,7 +2520,7 @@ fn set_bank(
             params.insert(name.clone(), param.clone());
         }
     }
-    for (name, param) in wanted {
+    for (name, param) in with_free_scales(experiment, wanted) {
         params.entry(name).or_insert(param);
     }
     next.params = params;

@@ -500,6 +500,67 @@ fn a_crystal_in_a_white_beam_has_a_wavelength_for_each_reflection() {
 }
 
 #[test]
+fn each_phase_in_a_white_beam_has_a_list_of_its_own() {
+    let text = two_phases(4, str::to_owned);
+    let text = with(
+        &text,
+        "\n   1   0   2   0   0   0   0   0   3",
+        "\n  -1   0   2   0   0   0   0   0   3",
+    );
+    let text = text.replace("0.0000    1      0      0", "0.0000   -1      0      0");
+    let text = text.replace("     0.00200", "     0.00000");
+    let text = text.replace("61.00", " 0.00");
+    let pcr = Pcr::parse(&text).unwrap().pcr;
+    let attempt = |list: Option<&str>, own: &[(usize, &str)]| {
+        let own = own.iter().map(|(number, list)| (*number, (*list).into()));
+        let input = Input {
+            list: list.map(str::to_owned),
+            intensities: own.collect(),
+            ..Input::default()
+        };
+        convert_with(&pcr, &[input], &Options::default())
+    };
+    let second = with(WHITE, "19.9000  0.8000", "19.9000  0.0000");
+    let second = with(&second, "21.0600  0.9000", "21.0600  0.0000");
+    let second = with(&second, "1.5000", "1.7000");
+    let conversion = attempt(Some(WHITE), &[(1, WHITE), (2, &second)]).unwrap();
+    let p: toml::Table = conversion.files[0].1.parse().unwrap();
+    let patterns = p["pattern"].as_array().unwrap();
+    assert_eq!(patterns.len(), 2);
+    for (pattern, (phase, wavelength)) in patterns.iter().zip([("Oxide", 1.5), ("Film", 1.7)]) {
+        let given = &pattern["data"]["intensities"];
+        assert_eq!(given["format"].as_str(), Some("white"));
+        assert_eq!(given["phase"].as_str(), Some(phase));
+        assert_eq!(given.get("transmission").is_some(), phase == "Oxide");
+        let name = pattern["data"]["file"].as_str().unwrap();
+        let (_, list) = conversion.files.iter().find(|f| f.0 == name).unwrap();
+        let read = Intensities::parse(list, IntensityFormat::White).unwrap();
+        let beam = read.observations[0].reflections[0].beam.unwrap();
+        near(beam.wavelength, wavelength);
+    }
+    let of = |i: usize| p["phase"][i]["patterns"].as_array().unwrap().clone();
+    assert_eq!(of(0), ["p1".into()]);
+    assert_eq!(of(1), ["p2".into()]);
+    near(value(&p, "p1/Oxide/twin2"), 0.25);
+    near(value(&p, "p2/Film/twin2"), 0.25);
+
+    let told = |conversion: &Conversion| {
+        let common = |note: &&hrpd_pcr::Issue| note.to_string().contains("the common one");
+        conversion.notes.iter().filter(common).count()
+    };
+    assert_eq!(told(&conversion), 0);
+    assert_eq!(told(&attempt(Some(WHITE), &[]).unwrap()), 2);
+    let issues = attempt(None, &[(1, WHITE)]).err().unwrap();
+    assert!(issues.iter().any(|i| i.to_string().contains("is missing")));
+    let issues = attempt(Some(MIXED), &[]).err().unwrap();
+    assert!(
+        issues
+            .iter()
+            .any(|i| i.to_string().contains("one wavelength"))
+    );
+}
+
+#[test]
 fn half_a_wavelength_is_not_taken_beside_a_wavelength_for_each_reflection() {
     let reasons = refusal(&of_job(-1), WHITE);
     assert!(reasons.contains("x-Lambda/2"), "{reasons}");

@@ -169,11 +169,29 @@ pub enum Calculated {
     Symmetry(Box<SymmetryOf>),
 }
 
+impl Calculate {
+    /// Without a list and a limit there would be an answer, an empty one.
+    fn check(&self) -> Result<(), CrystalError> {
+        match self {
+            Self::Planes { hkl, d_min, .. } | Self::Factors { hkl, d_min, .. }
+                if hkl.is_empty() && d_min.is_none() =>
+            {
+                Err(CrystalError::Refused(
+                    "no reflections: give h k l, or the d down to which all of them are wanted"
+                        .into(),
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 /// `phase_cif` gives the CIF of a phase of the project.
 pub fn calculate(
     asked: &Calculate,
     phase_cif: impl FnOnce(Option<&str>) -> Result<String, String>,
 ) -> Result<Calculated, CrystalError> {
+    asked.check()?;
     Ok(match asked {
         Calculate::Planes {
             cell,
@@ -226,24 +244,25 @@ pub fn calculate(
             hkl,
             d_min,
         } => {
+            let named = |reason: String| {
+                CrystalError::Refused(match cif {
+                    Some(path) => format!("{}: {reason}", path.display()),
+                    None => reason,
+                })
+            };
             let text = match cif {
-                Some(path) => std::fs::read_to_string(path)
-                    .map_err(|error| CrystalError::Refused(format!("{}: {error}", path.display()))),
-                None => phase_cif(phase.as_deref()).map_err(CrystalError::Refused),
-            }?;
+                Some(path) => hrpd_io::text(path).map_err(|error| error.to_string()),
+                None => phase_cif(phase.as_deref()),
+            };
+            let text = text.map_err(named)?;
             let whole = |own: &Vector| {
                 let refusal =
                     || geometry::refused(format!("{} is no reflection of a crystal", plain(*own)));
                 geometry::whole(*own).ok_or_else(refusal)
             };
             let hkl: Result<Vec<_>, _> = hkl.iter().map(whole).collect();
-            Calculated::Factors(factors::factors(
-                &text,
-                *radiation,
-                *wavelength,
-                &hkl?,
-                *d_min,
-            )?)
+            let found = factors::factors(&text, *radiation, *wavelength, &hkl?, *d_min);
+            Calculated::Factors(found.map_err(|error| named(error.to_string()))?)
         }
     })
 }

@@ -120,7 +120,8 @@ fn a_pattern_of_angles_becomes_one_of_times_in_one_step() {
     }
     assert_eq!(now.params["pattern/difC"].value, 5000.0);
     assert_eq!(now.params["pattern/zero"].value, 0.0);
-    assert_eq!(now.params["g/scale"].state, State::Fixed);
+    let scale = &now.params["g/scale"].state;
+    assert!(matches!(scale, State::Free { .. }), "{scale:?}");
     project.execute(sqrt()).unwrap();
     project
         .execute(Command::SetState {

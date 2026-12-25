@@ -15,7 +15,7 @@ fn the_program_names_its_option_for_the_table() {
     std::fs::create_dir_all(&folder).unwrap();
     let [pcr, table, out] = ["a.pcr", "table.json", "out"].map(|name| folder.join(name));
     std::fs::write(&pcr, MOMENTS).unwrap();
-    std::fs::write(&table, "{}").unwrap();
+    std::fs::write(&table, "MX2 0 0.5 20.0 0.25 6.0 0.125 2.0 0.125\n").unwrap();
     let said = |with_table: bool| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_hrpd-pcr"));
         command.arg("convert").arg(&pcr).arg("--out").arg(&out);
@@ -28,6 +28,12 @@ fn the_program_names_its_option_for_the_table() {
     };
     assert!(said(false).contains("give it with --magnetic-form-factors"));
     assert!(said(true).contains("given with --magnetic-form-factors"));
+    std::fs::write(&table, "10.0 5.0 1.0\n").unwrap();
+    let refused = said(true);
+    assert!(
+        refused.contains("table.json: this is no table of magnetic form factors"),
+        "{refused}"
+    );
 }
 
 #[test]

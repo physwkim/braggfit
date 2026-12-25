@@ -6,8 +6,8 @@ use hrpd_io::{Indexed, Intensities, IntensityFormat};
 
 use super::flipping::Flipping;
 use super::links::{Links, Unit};
-use super::{Input, Log, Member, Setting, is_active};
-use crate::model::{DomainScales, List, ListScale, Param};
+use super::{Input, Log, Member, Setting, is_active, is_white};
+use crate::model::{DomainScales, List, ListScale, Param, Pcr, Phase};
 use crate::text::At;
 
 const FILE: &str = "list.int";
@@ -24,6 +24,74 @@ pub struct Given {
     is_flipping: bool,
     /// How many scales the reflections of each phase use.
     domains: Vec<usize>,
+}
+
+const NO_LIST_OF_PHASE: &str = "the list of this phase is missing: the name of the control file \
+                                with the number of the phase, and .int";
+
+/// The control file with each phase of a crystal in a white beam in a pattern of its own.
+pub struct Parted {
+    pub pcr: Pcr,
+    /// By index, the patterns to convert.
+    pub chosen: Vec<usize>,
+    /// Of each of these, the pattern of the control file it comes from.
+    pub origins: Vec<usize>,
+    pub inputs: Vec<Input>,
+}
+
+/// In a white beam the program reads one list per phase, as no list has both the phase and the
+/// wavelength of a reflection.
+pub fn parted(pcr: &Pcr, chosen: &[usize], inputs: &[Input], log: &mut Log) -> Option<Parted> {
+    let mut all = Parted {
+        pcr: pcr.clone(),
+        chosen: Vec::new(),
+        origins: Vec::new(),
+        inputs: Vec::new(),
+    };
+    for (place, &origin) in chosen.iter().enumerate() {
+        let input = inputs.get(place).cloned().unwrap_or_default();
+        let pattern = &pcr.patterns[origin];
+        let is_in = |phase: &Phase| matches!(phase.contributions.get(origin), Some(Some(_)));
+        let members: Vec<usize> = (0..pcr.phases.len())
+            .filter(|&i| is_in(&pcr.phases[i]))
+            .collect();
+        let is_one = members.len() < 2 || input.list.as_deref().is_some_and(is_mixed);
+        if is_one || !is_white(pattern) {
+            all.chosen.push(origin);
+            all.origins.push(origin);
+            all.inputs.push(input);
+            continue;
+        }
+        log.note(
+            pattern.control.line,
+            "phases",
+            "each phase has a list of its own here, as a pattern of the project",
+        );
+        for member in members {
+            let line = pcr.phases[member].control.line;
+            let own = input.intensities.get(&(member + 1));
+            if own.is_none() && input.list.is_some() {
+                let reason = "without a list of its own the phase takes the common one";
+                log.note(line, "data", reason);
+            }
+            let Some(list) = own.or(input.list.as_ref()) else {
+                log.fatal(line, "data", NO_LIST_OF_PHASE);
+                return None;
+            };
+            all.chosen.push(all.pcr.patterns.len());
+            all.origins.push(origin);
+            all.inputs.push(Input {
+                list: Some(list.clone()),
+                ..input.clone()
+            });
+            all.pcr.patterns.push(pattern.clone());
+            for (i, phase) in all.pcr.phases.iter_mut().enumerate() {
+                let own = phase.contributions.get(origin).cloned().flatten();
+                phase.contributions.push(own.filter(|_| i == member));
+            }
+        }
+    }
+    Some(all)
 }
 
 /// `[data]` and `[instrument]`. With them comes by how much the program's intensities exceed ours
@@ -45,8 +113,9 @@ pub fn tables(
     }
     let kind = member.contribution.control;
     let read = match &setting.input.list {
-        Some(_) if setting.is_white() && setting.phases.len() > 1 => {
-            let reason = "a list with a wavelength for each reflection and several phases";
+        Some(text) if setting.is_white() && is_mixed(text) => {
+            let reason = "a list that names the phases has one wavelength for all reflections; give \
+                          each phase a list of its own";
             log.fatal(control.line, "data", reason);
             return None;
         }
@@ -248,9 +317,7 @@ fn joined(setting: &Setting, log: &mut Log) -> Option<String> {
             return fatal("Irf", format!("{}: {reason}", kind.item.irf));
         }
         let Some(text) = setting.input.intensities.get(&member.number) else {
-            let reason = "the list of this phase is missing: the name of the control file with \
-                          the number of the phase, and .int";
-            return fatal("data", reason.into());
+            return fatal("data", NO_LIST_OF_PHASE.into());
         };
         let text = match with_uncertainties(text, places) {
             Some((text, _)) => text,
