@@ -61,14 +61,20 @@ pub enum Resolution {
 pub struct TimeOfFlight {
     /// Zero, Dtt1 and Dtt2: zero + Dtt1 d + Dtt2 d².
     pub time: [f64; 3],
+    /// Dtt_1overd, the factor of 1/d in the time.
+    pub over_d: f64,
     /// Zerot, Dtt1t, Dtt2t, x-cross and width of the thermal neutrons.
     pub thermal_time: Option<[f64; 5]>,
     /// Factors of d⁴, d² and 1 in the Gaussian variance.
     pub sigma: [f64; 3],
+    /// Sigma-Q, the factor of 1/d² in the Gaussian variance.
+    pub sigma_q: f64,
     /// Factors of d², d and 1 in the Lorentzian FWHM.
     pub gamma: [f64; 3],
     /// alpha0, beta0, alpha1, beta1.
     pub rise_and_decay: [f64; 4],
+    /// alphQ and betaQ.
+    pub rise_and_decay_by_q: [f64; 2],
     pub thermal_rise_and_decay: Option<[f64; 4]>,
     /// d, σ² and γ to interpolate, in place of `sigma` and `gamma`. All lists are in the order of d.
     pub widths_by_d: Vec<[f64; 3]>,
@@ -419,8 +425,14 @@ impl Open {
             "UVWXYZ" if by_law => self.add_numbers(values, form)?,
             "S2ENRG" if by_law => self.energy = Some(numbers(values, 1)?),
             "D2TOF" if by_time => {
-                let [first, second, zero] = numbers(values, 1)?;
+                let [first, second, third, fourth] = numbers(values, 1)?;
+                // Only a fourth number makes the third that of 1/d.
+                let (zero, over_d) = match values.len() {
+                    0..4 => (third, 0.0),
+                    _ => (fourth, third),
+                };
                 flight.time = [zero, first, second];
+                flight.over_d = over_d;
             }
             "ZD2TOF" if by_time => flight.time = numbers(values, 2)?,
             "D2TOT" if by_time => {
@@ -428,9 +440,17 @@ impl Open {
                 flight.thermal_time = Some([0.0, first, second, cross, width]);
             }
             "ZD2TOT" if by_time => flight.thermal_time = Some(numbers(values, 5)?),
-            "SIGMA" if by_time => flight.sigma = numbers(values, 3)?,
+            "SIGMA" if by_time => {
+                let [second, first, constant, by_q] = numbers(values, 3)?;
+                flight.sigma = [second, first, constant];
+                flight.sigma_q = by_q;
+            }
             "GAMMA" if by_time => flight.gamma = numbers(values, 3)?,
-            "ALFBE" if by_time => flight.rise_and_decay = numbers(values, 4)?,
+            "ALFBE" if by_time => {
+                let [alpha0, beta0, alpha1, beta1, alpha_q, beta_q] = numbers(values, 4)?;
+                flight.rise_and_decay = [alpha0, beta0, alpha1, beta1];
+                flight.rise_and_decay_by_q = [alpha_q, beta_q];
+            }
             "ALFBT" if by_time => flight.thermal_rise_and_decay = Some(numbers(values, 4)?),
             list if by_time && Columns::of(list).is_some() => {
                 self.left = Some(whole(values)?);
@@ -560,9 +580,8 @@ impl Open {
             Form::AsymmetryTable => Resolution::AsymmetryTable(self.rows),
             Form::TimeOfFlight => {
                 let mut flight = self.flight;
-                let given = ["SIGMA", "GAMMA"].iter().any(|k| self.seen.contains(k));
-                if !given && flight.widths_by_d.is_empty() {
-                    return Err("no widths");
+                if self.seen.is_empty() && flight.widths_by_d.is_empty() {
+                    return Err("no values");
                 }
                 let by_d = |a: &[f64; 3], b: &[f64; 3]| a[0].total_cmp(&b[0]);
                 flight.widths_by_d.sort_by(by_d);
@@ -746,6 +765,19 @@ mod tests {
                 ..TimeOfFlight::default()
             }
         );
+        let four = "t\nD2TOF 7000 20 0.5 1.5\nSIGMA 1 2 3 4\nALFBE 1 2 3 4 5 6\n";
+        assert_eq!(
+            *flight(&parse(four, 5).unwrap().banks[0]),
+            TimeOfFlight {
+                time: [1.5, 7000.0, 20.0],
+                over_d: 0.5,
+                sigma: [1.0, 2.0, 3.0],
+                sigma_q: 4.0,
+                rise_and_decay: [1.0, 2.0, 3.0, 4.0],
+                rise_and_decay_by_q: [5.0, 6.0],
+                ..TimeOfFlight::default()
+            }
+        );
         let whole = "t\nLIST_SIG_GAM_ALF_BET_SHIFT 1\n1 2 3 4 5 6 7\n";
         let bare = "t\n1 2 3 4 5\n";
         for (text, shift) in [(whole, vec![[1.0, 6.0]]), (bare, vec![])] {
@@ -801,7 +833,6 @@ mod tests {
             ("t\n1 1 1\n2 -1 1\n", 4, 3),
             ("t\n1 1 1 1\n", 8, 2),
             ("t\n-3\n", 4, 2),
-            ("t\nTWOTH 90\nEND\n", 5, 3),
             ("t\nLISTSIGGAM 2\n1 1 1\nTWOTH 90\n", 5, 4),
             ("t\nLISTSIGGAM 1\n0 1 1\n", 5, 3),
             ("t\nLIST_SHIFT 1\n1\n", 5, 3),
