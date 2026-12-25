@@ -97,7 +97,7 @@ enum Action {
     /// List parameter names, values and states.
     Params { input: PathBuf },
     /// Export the calculated pattern at the input values without refining, as Igor Text if the file
-    /// ends in .itx.
+    /// ends in .itx, with tabs and titles if in .tsv.
     Calc {
         input: PathBuf,
         #[arg(long)]
@@ -495,7 +495,8 @@ struct Refine {
     /// TOML file with only [[stage]], in place of those of the input. A saved project has none.
     #[arg(long)]
     stages: Option<PathBuf>,
-    /// Export the calculated pattern of the last stage, as Igor Text if the file ends in .itx.
+    /// Export the calculated pattern of the last stage, as Igor Text if the file ends in .itx, with
+    /// tabs and titles if in .tsv.
     #[arg(long)]
     calc: Option<PathBuf>,
     /// Export the observed data and weights used.

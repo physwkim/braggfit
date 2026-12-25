@@ -1480,7 +1480,7 @@ enum Kind {
     /// The observed data: 2θ (`two_theta`), time of flight in µs (`time_us`) energy in keV (`energy_kev`) or number of the reflection in a list (`number`), intensity, standard uncertainty.
     Xye,
     /// 2θ, time, energy or number, observed, calculated, background, difference; as Igor Text where
-    /// the path ends in .itx.
+    /// the path ends in .itx, with tabs and titles, as KaleidaGraph opens it, in .tsv.
     Curves,
     /// The calculated pattern with the noise of counting (Poisson), as data for load_data: a
     /// refinement of them shows what such a measurement could tell.

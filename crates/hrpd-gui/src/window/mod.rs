@@ -2430,7 +2430,11 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             )
         },
         Purpose::Export(Export::Curves { pattern }) => Question {
-            kinds: vec![("table", &["txt"]), ("Igor", &["itx"])],
+            kinds: vec![
+                ("table", &["txt"]),
+                ("Igor", &["itx"]),
+                ("KaleidaGraph", &["tsv"]),
+            ],
             ..ask("Export the curves", new(&format!("-{pattern}-curves.txt")))
         },
         Purpose::Export(Export::Data { pattern }) => {

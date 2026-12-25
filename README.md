@@ -63,7 +63,7 @@ Export > "Plot image…" writes the pattern, range and scale on the screen as a 
 name ends in `.svg`. The tools `plot` and `export` (kind `plot`) draw the same picture from the same numbers.
 Regions that are left out of the fit are shaded in it.
 The numbers of the curves are a table; `--out calc.itx` of `calc`, `--calc` of a refinement, and Export > "Curves of …" (`export` of
-`curves`) write them as Igor Text if the name ends in `.itx`.
+`curves`) write them as Igor Text if the name ends in `.itx`, and with tabs and a line of titles, as KaleidaGraph and spreadsheets open it, if in `.tsv`.
 
 "Overlay" beside a line of History lays the calculated curve of that snapshot, and its difference, under those that are
 shown. `plot` does the same with `against`.

@@ -200,6 +200,7 @@ const OPTIONS: &[(&str, &str)] = &[
         "hrpd axes pbso4.h5 PbSO4 \"1 0 0; 0 1 0; 0 0 1\" --save moved.h5 @",
     ),
     ("--out calc.itx", "hrpd calc lab6.h5 @"),
+    ("--out calc.tsv", "hrpd calc lab6.h5 @"),
     ("--out lab6.edma", "hrpd reflections lab6.h5 @"),
     ("--out lab6.fou", "hrpd density lab6.h5 @"),
     ("--out lab6.hkl", "hrpd reflections lab6.h5 @"),

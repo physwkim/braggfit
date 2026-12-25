@@ -1030,6 +1030,7 @@ fn files_come_in_and_go_out() {
         ("Correlation matrix…", "correlations.txt"),
         ("Curves of pattern…", "curves.txt"),
         ("Curves of pattern…", "curves.itx"),
+        ("Curves of pattern…", "curves.tsv"),
         ("Reflections of pattern…", "reflections.txt"),
         ("Reflections of pattern…", "reflections.cif"),
         ("Density: difference map of g in pattern…", "density.ccp4"),

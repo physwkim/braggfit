@@ -204,7 +204,8 @@ pub fn table(header: &[&str], columns: &[&[f64]]) -> String {
 }
 
 /// The same for the program that reads files of the ending of `path`: `.itx` is Igor Text, with
-/// one wave for a column; any other is that of [`table`].
+/// one wave for a column; `.tsv` has tabs and a line of titles, for KaleidaGraph and spreadsheets;
+/// any other is that of [`table`].
 #[must_use]
 pub fn table_for(path: &Path, header: &[&str], columns: &[&[f64]]) -> String {
     let ending = path.extension().and_then(|own| own.to_str());
@@ -216,6 +217,7 @@ pub fn table_for(path: &Path, header: &[&str], columns: &[&[f64]]) -> String {
                 header.join(", ")
             )
         }
+        Some("tsv") => header.join("\t") + "\n" + &delimited(columns),
         _ => table(header, columns),
     }
 }
@@ -234,11 +236,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn igor_gets_a_wave_for_each_column() {
+    fn igor_gets_a_wave_and_kaleidagraph_a_titled_column() {
         let columns: [&[f64]; 2] = [&[10.0, 10.5], &[3.0, f64::NAN]];
         let text = table_for(Path::new("a.itx"), &["two_theta", "observed"], &columns);
         let known = "IGOR\nWAVES/D two_theta, observed\nBEGIN\n10\t3\n10.5\tNaN\nEND\n\n";
         assert_eq!(text, known);
+        let text = table_for(Path::new("a.TSV"), &["two_theta", "observed"], &columns);
+        assert_eq!(text, "two_theta\tobserved\n10\t3\n10.5\tNaN\n");
     }
 
     #[test]
