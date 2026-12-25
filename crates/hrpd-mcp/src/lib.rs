@@ -33,6 +33,7 @@ mod models;
 pub mod modulated;
 mod pcr;
 pub mod peaks;
+pub mod planes;
 pub mod plot;
 pub mod polyhedra;
 pub mod reflections;

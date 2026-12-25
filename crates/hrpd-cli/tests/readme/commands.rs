@@ -197,6 +197,10 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[],
     ),
     (
+        "hrpd reciprocal-plane 0 0 1 --cell \"5.411 5.411 5.411 90 90 90\" --group \"F m -3 m\" --d-min 0.8 --out plane.svg",
+        &[],
+    ),
+    (
         "hrpd twins --cell \"3.84 3.89 11.7 90 90 90\" --group \"P m m m\"",
         &[],
     ),
@@ -236,6 +240,26 @@ const SECTION: &str = "hrpd density lab6.h5 --plane 1,-1,0 @";
 
 /// Options with their values in the prose, and a command that takes them at the place of `@`.
 const OPTIONS: &[(&str, &str)] = &[
+    (
+        "--level 1",
+        "hrpd reciprocal-plane 0 0 1 --cell \"5 6 7 90 90 90\" --d-min 1 @",
+    ),
+    (
+        "--in pbso4.toml --shown calculated",
+        "hrpd reciprocal-plane 0 1 0 @",
+    ),
+    (
+        "--file crystal.hkl --format hklf4",
+        "hrpd reciprocal-plane --cell \"5 6 7 90 90 90\" @",
+    ),
+    (
+        "--angles settings.txt --wavelength 1.5406",
+        "hrpd reciprocal-plane 0 0 1 --cell \"5 6 7 90 90 90\" --d-min 1 @",
+    ),
+    (
+        "--ub \"0.2 0 0; 0 0.2 0; 0 0 0.1\"",
+        "hrpd reciprocal-plane 0 0 1 --d-min 1 @",
+    ),
     ("--waves \"0 0 0.31\"", "hrpd superspace-groups 62 @"),
     ("--count 2", "hrpd superspace-groups 62 @"),
     (

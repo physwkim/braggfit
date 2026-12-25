@@ -7,6 +7,7 @@ mod index;
 mod lattice;
 mod layers;
 mod peaks;
+mod planes;
 mod search;
 mod waves;
 
@@ -521,6 +522,9 @@ enum Action {
     /// Merge the measured intensities of a single crystal, and tell its Laue class and the space
     /// groups that its absences allow.
     Reduce(crystal::Reduction),
+    /// Draw a plane of the reciprocal lattice with the reflections that the group forbids,
+    /// intensities and settings of a diffractometer.
+    ReciprocalPlane(Box<planes::Plane>),
     /// Look for the laws by which a crystal may twin, from its cell and space group.
     Twins(crystal::Twins),
     /// Twin laws from the orientations of the domains, by their UB matrices or cells
@@ -1680,6 +1684,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::ModulatedSite(args) => groups::modulated_site(args)?,
         Action::SuperspaceGroups(args) => groups::with_waves(args)?,
         Action::Reduce(args) => crystal::reduction(args)?,
+        Action::ReciprocalPlane(args) => planes::plane(args)?,
         Action::Twins(args) => crystal::twins(args)?,
         Action::TwinDomains(args) => crystal::domains(args)?,
         Action::Layers(asked) => layers::run(asked)?,

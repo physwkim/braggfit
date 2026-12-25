@@ -171,6 +171,13 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
                 "subgroups",
                 "time reversal",
             ],
+            Side::Planes => &[
+                "reciprocal lattice",
+                "layer",
+                "ewald",
+                "zone axis",
+                "indexing a crystal",
+            ],
             Side::Twins => &["twinning", "merohedry", "coincidence lattice", "obliquity"],
             Side::Calculator => &[
                 "d spacing",

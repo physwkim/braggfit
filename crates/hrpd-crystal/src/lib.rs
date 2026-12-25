@@ -16,6 +16,7 @@ mod matter;
 mod molecule;
 mod operations;
 mod orientation;
+mod plane;
 mod reduce;
 mod settings;
 mod subgroups;
@@ -33,6 +34,7 @@ pub use matter::{Absorption, Matter, Properties};
 pub use molecule::{AskMolecule, Listed, Molecule, Molecules, Torsion};
 pub use operations::{Nature, Operations};
 pub use orientation::{DomainLaw, DomainLaws, Given, Orientations, domain_laws};
+pub use plane::{AskPlane, Intense, Node, ReciprocalPlane, Setting, indices, reciprocal_plane};
 pub use reduce::{
     Absent, Class, Condition, Disagreeing, Forbidding, Friedel, MeanIntensity, Natures, Place,
     Reduce, Reduced, Shell, reduce,

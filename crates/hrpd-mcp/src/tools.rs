@@ -54,6 +54,7 @@ use crate::layers;
 use crate::magnetic;
 use crate::modulated;
 use crate::peaks::{self, EditPeaks, FindPeaks};
+use crate::planes::{self, AskedPlane};
 use crate::plot::{Format, Plot, contours, picture};
 use crate::polyhedra;
 use crate::reflections;
@@ -3359,6 +3360,37 @@ impl Server {
                 std::fs::write(path, &file).map_err(|e| format!("{}: {e}", path.display()))
             })?;
             answer(&json!({ "path": path, "shows": words }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "A picture of a plane of the reciprocal lattice perpendicular to a direction u v w of the crystal, at any level h·u + k·v + l·w, or with `all_levels` of the whole body, seen from the side that `view` says: allowed nodes as dots, those that the group forbids as crosses, satellites of propagation vectors. Of a phase of the project, or of a cell and a group. Intensities are discs whose area goes with |F|: F² of the phase in a pattern with `shown`, or a file of measured intensities of a crystal; equivalents of the group get the same one unless `as_measured`. `angles` puts settings of a four-circle diffractometer on it as rings and gives their h k l, as a help to index a crystal; with `ub` in the orientation of the crystal. Nothing of the project is changed. With `path` the picture goes to a PNG or SVG file in the project folder or the export folder.",
+        annotations(destructive_hint = false)
+    )]
+    async fn reciprocal_plane(
+        &self,
+        Parameters(asked): Parameters<AskedPlane>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let mut asked = asked;
+            for file in [&mut asked.file, &mut asked.angles].into_iter().flatten() {
+                *file = server.folders.input(file);
+            }
+            let project = asked.needs_phase().then(|| server.project()).transpose()?;
+            let format = asked.path.as_deref().map_or(Ok(Format::Png), Format::of)?;
+            let found = asked.answer(project.as_ref())?;
+            let file = planes::picture(&found, &asked.view, asked.size, format)?;
+            let Some(path) = &asked.path else {
+                return Ok(CallToolResult::success(vec![
+                    ContentBlock::text(found.text()),
+                    image(&file),
+                ]));
+            };
+            let (path, ()) = server.folders.write(path, |path| {
+                std::fs::write(path, &file).map_err(|e| format!("{}: {e}", path.display()))
+            })?;
+            answer(&json!({ "path": path, "shows": found.text() }))
         })
         .await
     }

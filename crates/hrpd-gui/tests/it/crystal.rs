@@ -118,3 +118,31 @@ fn small_calculations_are_made_beside_the_pattern() {
     screen.click("Calculate");
     screen.until("the file", |s| s.sees("data.xye: PhaseSmith: invalid CIF"));
 }
+
+#[test]
+fn a_plane_of_the_reciprocal_lattice_is_drawn_and_written() {
+    let mut screen = Screen::sized("plane", None, SIZES[0]);
+    screen.tool("Reciprocal planes");
+    screen.click("Draw the plane");
+    screen.until("what is needed", |s| s.sees("give a cell"));
+    screen.typed("cell of the plane", "4 4 4 90 90 90");
+    screen.typed("group of the plane", "F m -3 m");
+    screen.typed("down to d of the plane", "0.9");
+    screen.settle();
+    screen.click("Draw the plane");
+    screen.until("the picture", |s| s.sees("picture of the plane"));
+    screen.picture("reciprocal-plane");
+    screen.click("all planes, as a body");
+    screen.settle();
+    screen.click("Draw the plane");
+    screen.until("the body", |s| s.sees("Drag to turn"));
+    screen.picture("reciprocal-body");
+    let file = folder("plane-files").join("plane.txt");
+    let _ = std::fs::remove_file(&file);
+    screen.pick(&file);
+    screen.click("Write the plane…");
+    screen.until("the list", |_| file.exists());
+    let list = std::fs::read_to_string(&file).unwrap();
+    // 111, 200, 220, 311, 222, 400 and 331
+    assert!(list.contains("364, of them 276 forbidden"), "{list}");
+}

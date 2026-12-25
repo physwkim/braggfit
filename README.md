@@ -777,6 +777,18 @@ those of other orders that the group turns into them; with two waves an order is
 operations go together, the time last. The waves must be ones that the operations take to themselves, their opposites or each
 other.
 
+`hrpd reciprocal-plane 0 0 1 --cell "5.411 5.411 5.411 90 90 90" --group "F m -3 m" --d-min 0.8 --out plane.svg` draws the plane
+of the reciprocal lattice perpendicular to a direction u v w of the crystal, with dots for the nodes and crosses for those that the
+group forbids, and prints how many there are, with the intensities and settings on it. `--level 1` takes the plane with h·u + k·v + l·w = 1, `--all-levels` the whole body, seen
+from `--turn` and `--tilt`, and `--wave "0 0 0.31"` adds satellites. `--out` writes `.svg`, `.png` or the list as `.txt`.
+`--in pbso4.toml --shown calculated` takes cell, group and waves of a phase, and draws F² as discs whose area goes with |F|;
+`--shown observed` has the F² that a refinement shared out of the pattern, in which lines that overlap are not measured apart.
+`--file crystal.hkl --format hklf4` has the measured intensities of a crystal. Equivalents of the group get the same disc, unless `--as-measured` is
+given. To index a crystal, `--angles settings.txt --wavelength 1.5406` shows reflections as rings at the place their settings give, one in each line: ω χ φ with 2θ = 2ω,
+or 2θ ω χ φ. With `--ub "0.2 0 0; 0 0.2 0; 0 0 0.1"`, the orientation matrix in 1/Å, the lattice is turned as the crystal is and each setting gets its h k l; without it
+the rings are in the frame of the diffractometer. An AI client has `reciprocal_plane`, and the window has Tools > Reciprocal planes, where the body turns
+with the mouse and the pointer reads the indices.
+
 `hrpd twins --cell "3.84 3.89 11.7 90 90 90" --group "P m m m"` looks for the laws by which a crystal may twin: rotations
 that bring its lattice, or one in `--index` (5) of its points, onto itself with a·a, a·b and so on within `--tolerance` (0.03)
 of the lengths of both axes. It prints each law once for all that the symmetry of the crystal makes equal, with the axis and

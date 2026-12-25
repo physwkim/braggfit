@@ -20,6 +20,7 @@ pub mod model;
 mod modulated;
 pub mod parameters;
 pub mod peaks;
+mod planes;
 mod resolution;
 pub mod result;
 pub mod search;
@@ -189,6 +190,7 @@ pub enum Side {
     Simulate,
     /// The intensities of a single crystal.
     Crystal,
+    Planes,
     Twins,
     Calculator,
     Ai,
@@ -250,6 +252,11 @@ fn tools() -> impl Iterator<Item = (Side, &'static str, &'static str)> {
         (Side::Search, "Search for a structure", "Search"),
         (Side::Simulate, "Simulated data", "Simulated data"),
         (Side::Crystal, "Single-crystal data", "Single-crystal data"),
+        (
+            Side::Planes,
+            "Reciprocal planes",
+            "Planes of the reciprocal lattice",
+        ),
         (Side::Twins, "Twin laws", "Twin laws"),
         (Side::Calculator, "Calculator", "Calculator"),
     ];
@@ -484,6 +491,7 @@ pub struct App {
     trial: trial::Trying,
     resolution: resolution::Resolving,
     groups: groups::Browser,
+    planes: planes::Planes,
     twins: crystal::Twins,
     calculator: calculate::Calculator,
     server: server::Server,
@@ -597,6 +605,7 @@ impl App {
             trial: trial::Trying::default(),
             resolution: resolution::Resolving::new(render),
             groups: groups::Browser::default(),
+            planes: planes::Planes::default(),
             twins: crystal::Twins::default(),
             calculator: calculate::Calculator::default(),
             server: server::Server::default(),
@@ -2072,6 +2081,7 @@ impl App {
             | Side::Groups
             | Side::Simulate
             | Side::Crystal
+            | Side::Planes
             | Side::Twins
             | Side::Calculator
             | Side::Ai
@@ -2147,6 +2157,13 @@ impl App {
             Side::Groups => {
                 let pattern = self.plot.pattern;
                 self.groups.show(ui, &desk, pattern, &mut requests);
+            }
+            Side::Planes => {
+                let (pattern, reduction) = (self.plot.pattern, &self.reduction);
+                let planes = &mut self.planes;
+                whole(ui, |ui| {
+                    planes.show(ui, &desk, pattern, || reduction.file(), &mut requests);
+                });
             }
             Side::Twins => self.twins.show(ui, &desk, &mut requests),
             Side::Calculator => self.calculator.show(ui, &desk, &mut requests),
@@ -2679,6 +2696,14 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::Export(Export::Layers(_)) => Question {
             kinds: vec![("PNG picture", &["png"]), ("intensities", &["txt"])],
             ..ask("Write the picture", new("-plane.png"))
+        },
+        Purpose::Export(Export::Plane(..)) => Question {
+            kinds: vec![
+                ("PNG picture", &["png"]),
+                ("SVG picture", &["svg"]),
+                ("reflections", &["txt"]),
+            ],
+            ..ask("Write the plane", new("-reciprocal.png"))
         },
         Purpose::Export(Export::Resolution(_)) => Question {
             kinds: vec![("resolution file", &["irf"]), ("instrument", &["json"])],

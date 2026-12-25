@@ -357,6 +357,7 @@ fn the_tools_are_those_of_the_design() {
             "point_at",
             "polyhedra",
             "propagation_vector",
+            "reciprocal_plane",
             "redo",
             "reduce_crystal_data",
             "refine",
@@ -1941,6 +1942,55 @@ fn the_reflections_of_a_crystal_are_written() {
 /// The data are the calculated pattern of the parameters set here, so that every reflection is
 /// observed as it is calculated, and the area is scale × multiplicity × |F|² × its corrections
 /// also in a Le Bail fit.
+#[test]
+fn a_plane_of_the_reciprocal_lattice_is_drawn_of_a_cell_and_of_the_phase() {
+    let own = Place::new("reciprocal-plane", Some(project(200, 1)));
+    let client = own.client();
+    let cubic = |more: &[(&str, Value)]| {
+        let mut plane = json!({
+            "cell": [4.0, 4.0, 4.0, 90.0, 90.0, 90.0], "group": "F m -3 m", "d_min": 1.0,
+        });
+        for (name, value) in more {
+            plane[*name] = value.clone();
+        }
+        plane
+    };
+    let asked = json!({ "plane": cubic(&[]), "path": "plane.svg" });
+    let made = client.call("reciprocal_plane", asked).unwrap();
+    let shows = made["shows"].as_str().unwrap();
+    assert!(
+        shows.contains("plane perpendicular to [0 0 1], l = 0"),
+        "{shows}"
+    );
+    let drawn = std::fs::read_to_string(made["path"].as_str().unwrap()).unwrap();
+    assert!(
+        drawn.contains("forbidden") && drawn.contains("2 2 0"),
+        "{drawn}"
+    );
+
+    // Without a file the picture comes with the words.
+    let seen = client.message(
+        "tools/call",
+        json!({ "name": "reciprocal_plane", "arguments": { "shown": "calculated" } }),
+    );
+    let content = seen["result"]["content"].as_array().unwrap();
+    assert_eq!(content[1]["mimeType"], "image/png", "{seen}");
+    let words = content[0]["text"].as_str().unwrap();
+    assert!(words.contains("intensit"), "{words}");
+
+    for (asked, reason) in [
+        (json!({ "plane": { "axis": [0, 0, 0] } }), "direction"),
+        (json!({ "phase": "nothing" }), "nothing"),
+        (
+            json!({ "plane": cubic(&[]), "pattern": "x" }),
+            "intensities shown",
+        ),
+    ] {
+        let told = client.call("reciprocal_plane", asked).unwrap_err();
+        assert!(told.contains(reason), "{told}");
+    }
+}
+
 #[test]
 fn reflections_are_listed_and_written_as_a_table_and_as_a_cif() {
     let shared = project(3000, 5);
@@ -6443,6 +6493,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
             "plot_series",
             json!({ "files": ["data.xye", "data.xye"], "path": "series.svg" }),
         ),
+        ("reciprocal_plane", json!({ "path": "plane.svg" })),
         ("fit_resolution", json!({ "path": "widths.irf" })),
         ("find_background", json!({})),
         ("find_peaks", json!({})),
@@ -6479,6 +6530,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
             "export",
             "fit_resolution",
             "plot_series",
+            "reciprocal_plane",
             "reduce_crystal_data",
         ];
         if !own.contains(&name) {

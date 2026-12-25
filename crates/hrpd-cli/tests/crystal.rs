@@ -359,3 +359,47 @@ fn small_calculations_are_printed() {
     let refused = hrpd(folder, &["calculator", "symmetry", "62", "--subgroup", "1"]);
     assert!(!refused.status.success());
 }
+
+#[test]
+fn a_plane_of_the_reciprocal_lattice_has_intensities_and_settings_on_it() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("plane-cli");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a.txt"), "1 0 0 25 1\n0 2 0 9 1\n").unwrap();
+    // With a = 5 Å and λ = 1.5 Å, sin θ of 1 0 0 is 0.15: ω = 8.62693°, along the scattering
+    // vector at zero of the other angles.
+    std::fs::write(
+        folder.join("s.txt"),
+        "# omega chi phi\n8.62693 0 0\n17.25386 8.62693 0 0\n",
+    )
+    .unwrap();
+    let args = [
+        "reciprocal-plane",
+        "0",
+        "0",
+        "1",
+        "--ub",
+        "0.2 0 0; 0 0.2 0; 0 0 0.1",
+        "--file",
+        "a.txt",
+        "--format",
+        "columns",
+        "--angles",
+        "s.txt",
+        "--wavelength",
+        "1.5",
+        "--out",
+        "plane.svg",
+    ];
+    let done = hrpd(&folder, &args);
+    let said = String::from_utf8(done.stdout).unwrap();
+    let error = String::from_utf8(done.stderr).unwrap();
+    assert!(done.status.success(), "{error}");
+    println!("{said}");
+    let settings = said.lines().skip_while(|line| !line.contains("setting"));
+    let settings: String = settings.collect::<Vec<_>>().join("\n");
+    assert_eq!(settings.matches("1 0 0").count(), 2, "{said}");
+    let drawn = std::fs::read_to_string(folder.join("plane.svg")).unwrap();
+    assert!(drawn.contains("largest intensity 25"), "{drawn}");
+    let refused = hrpd(&folder, &["reciprocal-plane", "--file", "a.txt"]);
+    assert!(!refused.status.success());
+}

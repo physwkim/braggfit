@@ -207,7 +207,7 @@ fn letters(own: &Superspace, number: i32, places: &str) -> Option<String> {
     Some(text)
 }
 
-fn of_phase(phase: &Phase) -> String {
+pub(crate) fn of_phase(phase: &Phase) -> String {
     let all =
         phase.space_group().operations().iter().map(|own| {
             super::written(&own.rotation(), own.translation().map(|part| part.as_f64()))

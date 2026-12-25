@@ -284,19 +284,19 @@ struct Equivalents<'a> {
     orders: &'a [Vec<i32>],
 }
 
-enum Rules {
+pub(crate) enum Rules {
     Table(SpaceGroup),
     Given(Operations),
 }
 
 /// What the request names.
-struct Group {
-    name: String,
-    rules: Rules,
+pub(crate) struct Group {
+    pub(crate) name: String,
+    pub(crate) rules: Rules,
 }
 
 impl Group {
-    fn read(text: &str) -> Result<Self, CrystalError> {
+    pub(crate) fn read(text: &str) -> Result<Self, CrystalError> {
         // A symbol has commas only in the axes behind its colon.
         let (name, rules) = if text.contains(',') && !text.contains(':') {
             let own = Operations::generated(text)?;
@@ -316,7 +316,7 @@ impl Group {
         Ok(Self { name, rules })
     }
 
-    fn laue(&self) -> BTreeSet<Rotation> {
+    pub(crate) fn laue(&self) -> BTreeSet<Rotation> {
         match &self.rules {
             Rules::Table(own) => laue(own),
             Rules::Given(own) => own.laue(),

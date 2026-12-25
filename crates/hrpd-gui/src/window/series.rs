@@ -195,12 +195,7 @@ impl Series {
             size,
         };
         if self.drawn.as_ref().is_none_or(|(own, _)| *own != key) {
-            let [r, g, b, _] = ui.visuals().panel_fill.to_array();
-            let paper = Paper {
-                surface: [r, g, b],
-                ..if key.dark { Paper::DARK } else { Paper::LIGHT }
-            };
-            let made = shapes(&stack, &key.look, &paper, axis.title(), size.into());
+            let made = shapes(&stack, &key.look, &paper(ui), axis.title(), size.into());
             self.drawn = Some((key, made));
         }
         let Some((_, made)) = &self.drawn else { return };
@@ -288,8 +283,20 @@ impl Series {
     }
 }
 
+pub(super) fn paper(ui: &Ui) -> Paper {
+    let visuals = ui.visuals();
+    let [r, g, b, _] = visuals.panel_fill.to_array();
+    Paper {
+        surface: [r, g, b],
+        ..match visuals.dark_mode {
+            true => Paper::DARK,
+            false => Paper::LIGHT,
+        }
+    }
+}
+
 /// The shapes of a picture, moved to `area`.
-fn paint(ui: &Ui, area: Rect, shapes: &[Shape]) {
+pub(super) fn paint(ui: &Ui, area: Rect, shapes: &[Shape]) {
     let painter = ui.painter_at(area);
     let place = |(x, y): (f32, f32)| area.min + vec2(x, y);
     let solid = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b);
@@ -330,7 +337,16 @@ fn paint(ui: &Ui, area: Rect, shapes: &[Shape]) {
                 let at = place(*at);
                 painter.galley(pos2(at.x, at.y - ascent), galley, solid(*color));
             }
-            Shape::Dots { .. } | Shape::Bars { .. } | Shape::Clip(_) => {}
+            Shape::Dots {
+                points,
+                color,
+                radius,
+            } => {
+                for own in points {
+                    painter.circle_filled(place(*own), *radius, solid(*color));
+                }
+            }
+            Shape::Bars { .. } | Shape::Clip(_) => {}
         }
     }
 }

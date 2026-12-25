@@ -181,7 +181,8 @@ impl Reduction {
         matches!(self.format, None | Some("columns"))
     }
 
-    fn read(&self) -> Result<(PathBuf, CrystalFile, Reduce), String> {
+    /// The file that was chosen, and how it is read.
+    pub(super) fn file(&self) -> Result<(PathBuf, CrystalFile), String> {
         let path = (self.file.clone()).ok_or("Single-crystal data: choose the file first")?;
         let mut file = CrystalFile::new(self.format.unwrap_or(self.layout.trim()));
         if self.format.is_none() {
@@ -192,6 +193,11 @@ impl Reduction {
             file.indices = parse_whole(&self.indices)?;
         }
         file.amplitudes = self.amplitudes;
+        Ok((path, file))
+    }
+
+    fn read(&self) -> Result<(PathBuf, CrystalFile, Reduce), String> {
+        let (path, file) = self.file()?;
         let group = given(&self.group).map(str::to_owned);
         let how = Reduce {
             cell: given(&self.cell).map(input::cell).transpose()?,

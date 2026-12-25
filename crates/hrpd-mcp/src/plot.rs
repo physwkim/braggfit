@@ -162,7 +162,12 @@ impl Canvas<'_> {
         }
     }
 
-    fn dots(&mut self, points: impl IntoIterator<Item = (f32, f32)>, color: [u8; 3], radius: f32) {
+    pub(crate) fn dots(
+        &mut self,
+        points: impl IntoIterator<Item = (f32, f32)>,
+        color: [u8; 3],
+        radius: f32,
+    ) {
         let points = points.into_iter().collect();
         self.shapes.push(Shape::Dots {
             points,

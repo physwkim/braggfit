@@ -9,6 +9,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use hrpd_crystal::ReciprocalPlane;
 use hrpd_engine::{
     Coordination, Experiment, Found, Member, Params, Soft, StackOrder, State, Synthesis, Valences,
 };
@@ -16,6 +17,7 @@ use hrpd_mcp::contrast::contrast;
 use hrpd_mcp::correlation::Correlations;
 use hrpd_mcp::density::{AskedSection, Cut, Drawn, density, given as given_density};
 use hrpd_mcp::drawing::{Look, drawing};
+use hrpd_mcp::planes;
 use hrpd_mcp::plot::{Format, Plot, picture};
 use hrpd_mcp::reflections::{file_text, reflections};
 use hrpd_mcp::simulate::{simulated, simulated_crystal};
@@ -266,6 +268,8 @@ pub enum Export {
     },
     /// A plane of reciprocal space of layers.
     Layers(Arc<layers::Picture>),
+    /// A plane of a reciprocal lattice as it was seen.
+    Plane(Arc<ReciprocalPlane>, planes::View),
     /// The structure in 3D as the window showed it, a PNG.
     Picture(Vec<u8>),
     /// For a program that draws structures, by the name of the file.
@@ -675,6 +679,11 @@ impl Session {
             wake,
             threads,
         })
+    }
+
+    /// To read what `view` does not have.
+    pub fn project(&self) -> Option<Project> {
+        self.project.clone()
     }
 
     pub fn view(&self) -> Arc<View> {
@@ -1562,6 +1571,7 @@ impl Worker {
                 Export::Picture(file) => return Ok(file.clone()),
                 Export::Rod(found) => return Ok(found.file(path).into_bytes()),
                 Export::Layers(found) => return found.file(path),
+                Export::Plane(found, view) => return planes::file(found, view, path),
                 Export::Resolution(found) => return Ok(found.file(path)?.into_bytes()),
                 Export::Density => {
                     let drawn = locked(&self.shared.place).density.clone();
