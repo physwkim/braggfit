@@ -2084,8 +2084,8 @@ impl App {
                 });
             }
             Side::Change => {
-                let pattern = self.plot.pattern;
-                whole(ui, |ui| self.change.show(ui, &desk, pattern, &mut requests));
+                let seen = (self.plot.pattern, self.plot.range());
+                whole(ui, |ui| self.change.show(ui, &desk, seen, &mut requests));
             }
             Side::Trial => whole(ui, |ui| self.trial.show(ui, &desk, self.plot.pattern)),
             Side::Groups => {

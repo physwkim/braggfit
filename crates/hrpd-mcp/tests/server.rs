@@ -335,6 +335,7 @@ fn the_tools_are_those_of_the_design() {
             "get_result",
             "import_model",
             "index",
+            "integrate_pattern",
             "job_status",
             "list_models",
             "list_parameters",
@@ -4966,6 +4967,11 @@ fn frames_of_an_area_detector_are_loaded_started_and_refined_in_turn() {
     assert_eq!(made["made_of"], "slope of frames.h5, frame 2 over 5 points");
     let written = hrpd_io::Pattern::read(Path::new(made["path"].as_str().unwrap())).unwrap();
     assert_eq!(made["points"], written.two_theta.len());
+    let area = json!({ "file": "frames.h5", "frame": 2, "ends": 0 });
+    let area = client.call("integrate_pattern", area).unwrap();
+    assert_eq!(area["points"], made["points"]);
+    assert_eq!(area["area"], area["net_area"]);
+    assert_eq!(area["range"], made["range"]);
     let told = slope(json!({ "file": "frames.h5", "pattern": "p" })).unwrap_err();
     assert!(told.contains("without a name"), "{told}");
     let told = slope(json!({ "frame": 2 })).unwrap_err();
@@ -6116,6 +6122,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         "find_groups",
         "geometry",
         "get_result",
+        "integrate_pattern",
         "job_status",
         "list_models",
         "list_parameters",

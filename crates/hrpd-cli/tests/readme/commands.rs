@@ -102,6 +102,10 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[],
     ),
     (
+        "hrpd pattern integrate sample.xye --from 20 --to 24 --ends 5",
+        &[],
+    ),
+    (
         "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" --out merged.txt",
         &[],
     ),

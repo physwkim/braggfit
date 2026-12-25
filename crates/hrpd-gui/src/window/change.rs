@@ -1,4 +1,4 @@
-//! One pattern made into other data, which are drawn and written to a file.
+//! One pattern made into other data, which are drawn and written to a file, or integrated.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -6,10 +6,11 @@ use std::sync::Arc;
 use egui::{DragValue, Ui, vec2};
 use hrpd_io::Pattern;
 use hrpd_project::Axis;
+use hrpd_project::area::{Area, Limits};
 use hrpd_project::change::{Change, Changed, Source};
 use rsplot::{CurveSpec, Plot1D, YAxis};
 
-use super::crystal::Answer;
+use super::crystal::{Answer, field};
 use super::desk::{Desk, colored, name};
 use super::{Purpose, Request};
 use crate::picture::span;
@@ -35,20 +36,46 @@ impl PartialEq for Of {
     }
 }
 
-struct Made {
-    changed: Arc<Changed>,
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Slope,
+    Area,
+}
+
+#[derive(Clone, PartialEq)]
+enum Asked {
+    Change(Change),
+    Area(Limits),
+}
+
+enum Made {
+    Changed(Arc<Changed>),
+    Area(Box<Area>, Pattern),
+}
+
+struct Drawn {
+    made: Made,
     axis: Option<Axis>,
+}
+
+fn limit(text: &str) -> Result<Option<f64>, String> {
+    let text = text.trim();
+    let place = text.parse().map_err(|_| format!("{text} is no place"));
+    (!text.is_empty()).then_some(place).transpose()
 }
 
 pub struct Changing {
     /// In place of the pattern that is shown.
     pub file: Option<PathBuf>,
     frame: usize,
+    kind: Kind,
     points: usize,
-    asked: Option<(Of, Change)>,
-    answer: Answer<Arc<Made>>,
+    limits: [String; 2],
+    ends: usize,
+    asked: Option<(Of, Asked)>,
+    answer: Answer<Arc<Drawn>>,
     plot: Plot1D,
-    drawn: Option<(Arc<Made>, bool)>,
+    drawn: Option<(Arc<Drawn>, bool)>,
 }
 
 impl Changing {
@@ -56,7 +83,10 @@ impl Changing {
         Self {
             file: None,
             frame: 1,
+            kind: Kind::Slope,
             points: 3,
+            limits: Default::default(),
+            ends: 3,
             asked: None,
             answer: Answer::default(),
             plot: plot::new_plot(render, 10),
@@ -89,16 +119,7 @@ impl Changing {
         });
     }
 
-    pub fn show(
-        &mut self,
-        ui: &mut Ui,
-        desk: &Desk<'_>,
-        pattern: usize,
-        requests: &mut Vec<Request>,
-    ) {
-        let snapshot = &desk.view.snapshot;
-        let member = snapshot.experiment.patterns.get(pattern);
-        self.choose(ui, member.map(|own| &*own.name), requests);
+    fn slope(&mut self, ui: &mut Ui) -> Asked {
         ui.horizontal_wrapped(|ui| {
             ui.label("Slope at each point, from a parabola through");
             let field = DragValue::new(&mut self.points).range(3..=501);
@@ -110,8 +131,57 @@ impl Changing {
             self.points |= 1;
             ui.label("points");
         });
-        let change = Change::Derivative {
+        Asked::Change(Change::Derivative {
             points: self.points,
+        })
+    }
+
+    fn area(&mut self, ui: &mut Ui, desk: &Desk<'_>, seen: (f64, f64)) -> Result<Asked, String> {
+        let hints = ["the first point", "the last point"];
+        for ((label, hint), text) in ["from", "to"].into_iter().zip(hints).zip(&mut self.limits) {
+            field(ui, desk, (label, hint, "the integral"), text);
+        }
+        ui.horizontal_wrapped(|ui| {
+            if self.file.is_none() && ui.button("As zoomed in").clicked() {
+                self.limits = [seen.0, seen.1].map(|at| format!("{at:.4}"));
+            }
+            ui.label("Background through the mean of");
+            let field = ui.add(DragValue::new(&mut self.ends).range(0..=1000));
+            name(ui.ctx(), field.id, "points at each limit");
+            ui.label("points at each limit (0: none)");
+        });
+        Ok(Asked::Area(Limits {
+            from: limit(&self.limits[0])?,
+            to: limit(&self.limits[1])?,
+            ends: self.ends,
+        }))
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        desk: &Desk<'_>,
+        (pattern, seen): (usize, (f64, f64)),
+        requests: &mut Vec<Request>,
+    ) {
+        let snapshot = &desk.view.snapshot;
+        let member = snapshot.experiment.patterns.get(pattern);
+        self.choose(ui, member.map(|own| &*own.name), requests);
+        ui.horizontal_wrapped(|ui| {
+            for (kind, word) in [(Kind::Slope, "Slope"), (Kind::Area, "Area between limits")] {
+                ui.selectable_value(&mut self.kind, kind, word);
+            }
+        });
+        let task = match self.kind {
+            Kind::Slope => Ok(self.slope(ui)),
+            Kind::Area => self.area(ui, desk, seen),
+        };
+        let task = match task {
+            Ok(task) => task,
+            Err(reason) => {
+                ui.label(colored(&reason, desk.colors.critical));
+                return;
+            }
         };
         let of = match (&self.file, member) {
             (Some(file), _) => Of::File(file.clone(), self.frame),
@@ -121,10 +191,10 @@ impl Changing {
             }
             (None, None) => return,
         };
-        let asked = Some((of, change));
+        let asked = Some((of, task));
         if self.asked != asked && !self.answer.waits() {
             let snapshot = snapshot.clone();
-            let (of, change) = asked.clone().expect("it was just made");
+            let (of, task) = asked.clone().expect("it was just made");
             self.asked = asked;
             self.answer.ask(ui.ctx(), move || {
                 let source = match of {
@@ -134,27 +204,48 @@ impl Changing {
                     }
                     Of::Shown(name, _) => Source::of(&snapshot, &name)?,
                 };
-                let changed = Arc::new(change.run(&source)?);
+                let made = match task {
+                    Asked::Change(change) => Made::Changed(Arc::new(change.run(&source)?)),
+                    Asked::Area(limits) => {
+                        let area = limits.area(&source)?;
+                        Made::Area(Box::new(area), source.pattern.clone())
+                    }
+                };
                 let axis = source.axis;
-                Ok(Arc::new(Made { changed, axis }))
+                Ok(Arc::new(Drawn { made, axis }))
             });
         }
         let Some(made) = self.answer.ready(ui, desk.colors).cloned() else {
             return;
         };
         self.draw(ui, desk, &made);
-        for note in &made.changed.notes {
+        let notes = match &made.made {
+            Made::Changed(changed) => &changed.notes,
+            Made::Area(area, _) => {
+                egui::Grid::new("area").num_columns(2).show(ui, |ui| {
+                    for (what, value) in area.lines() {
+                        ui.label(colored(what, desk.colors.muted));
+                        ui.label(value);
+                        ui.end_row();
+                    }
+                });
+                &area.notes
+            }
+        };
+        for note in notes {
             ui.label(colored(note, desk.colors.muted));
         }
-        if ui.button("Write data…").clicked() {
-            let export = Export::Changed(made.changed.clone());
+        if let Made::Changed(changed) = &made.made
+            && ui.button("Write data…").clicked()
+        {
+            let export = Export::Changed(changed.clone());
             requests.push(Request::Files(Purpose::Export(export)));
         }
     }
 
-    fn draw(&mut self, ui: &mut Ui, desk: &Desk<'_>, made: &Arc<Made>) {
+    fn draw(&mut self, ui: &mut Ui, desk: &Desk<'_>, made: &Arc<Drawn>) {
         let dark = ui.visuals().dark_mode;
-        let same = |(own, was): &(Arc<Made>, bool)| Arc::ptr_eq(own, made) && *was == dark;
+        let same = |(own, was): &(Arc<Drawn>, bool)| Arc::ptr_eq(own, made) && *was == dark;
         if !self.drawn.as_ref().is_some_and(same) {
             plot::paint(&mut self.plot, desk.colors);
             self.plot.clear();
@@ -162,17 +253,22 @@ impl Changing {
                 two_theta: x,
                 intensity: y,
                 ..
-            } = &made.changed.pattern;
+            } = made.pattern();
+            let (x, y) = made.part(x, y);
             self.plot
                 .add_curve_spec(CurveSpec::new(x, y, desk.colors.observed));
+            if let Made::Area(area, _) = &made.made {
+                let line = [area.from, area.to];
+                let line = CurveSpec::new(&line, &area.line, desk.colors.background);
+                self.plot.add_curve_spec(line);
+            }
             if let Some(((from, to), (low, high))) = span(x).zip(span(y)) {
                 self.plot.set_graph_x_limits(from, to);
                 self.plot.set_graph_y_limits(low, high, YAxis::Left);
             }
             let title = made.axis.map_or("x of the file", Axis::title);
             self.plot.set_graph_x_label(title);
-            self.plot
-                .set_graph_y_label(made.changed.column, YAxis::Left);
+            self.plot.set_graph_y_label(made.column(), YAxis::Left);
             self.drawn = Some((made.clone(), dark));
         }
         let size = vec2(ui.available_width(), 240.0);
@@ -180,5 +276,32 @@ impl Changing {
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         plot::fit_margins(&mut self.plot, size, plot::LEFT, 40.0);
         self.plot.show(&mut inner);
+    }
+}
+
+impl Drawn {
+    fn pattern(&self) -> &Pattern {
+        match &self.made {
+            Made::Changed(changed) => &changed.pattern,
+            Made::Area(_, pattern) => pattern,
+        }
+    }
+
+    /// Of an area what is between its limits and half as much on either side.
+    fn part<'a>(&self, x: &'a [f64], y: &'a [f64]) -> (&'a [f64], &'a [f64]) {
+        let Made::Area(area, _) = &self.made else {
+            return (x, y);
+        };
+        let beside = 0.5 * (area.to - area.from);
+        let start = x.partition_point(|x| *x < area.from - beside);
+        let end = x.partition_point(|x| *x <= area.to + beside);
+        (&x[start..end], &y[start..end])
+    }
+
+    fn column(&self) -> &str {
+        match &self.made {
+            Made::Changed(changed) => changed.column,
+            Made::Area(..) => "intensity",
+        }
     }
 }

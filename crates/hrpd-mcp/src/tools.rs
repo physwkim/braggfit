@@ -8,6 +8,7 @@ use hrpd_engine::{
     PeakShape, Radiation, Sampling, ScatteringLength, Soft, State, Synthesis, TermSpec, Valences,
     Weighting,
 };
+use hrpd_project::area::{Area, Limits};
 use hrpd_project::axis::Axis;
 use hrpd_project::beside::Target;
 use hrpd_project::change;
@@ -34,7 +35,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cells::{self, AddCell, CompareCells, Index};
-use crate::change::ChangePattern;
+use crate::change::{ChangePattern, IntegratePattern};
 use crate::contrast::contrast;
 use crate::conventional::{ChangeAxes, ConventionalCell, conventional_cell};
 use crate::correlation::{self, Correlations};
@@ -3236,6 +3237,44 @@ impl Server {
                 "range": [places[0], places[places.len() - 1]],
                 "has_uncertainties": made.pattern.sigma.is_some(),
                 "notes": made.notes,
+            }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The area of a pattern between two places of its x axis by trapezoids: in all, of the straight background through the means of a few points at each limit, and net of it, with the highest point, the centroid, the full width at half height and the net area by the height of what stands above the background. Uncertainties are those of the counts; data without them are taken as counts. The pattern is that of a data file, or a measured one of the project. Nothing is fitted: for overlapping peaks use find_peaks.",
+        annotations(read_only_hint = true)
+    )]
+    async fn integrate_pattern(
+        &self,
+        Parameters(asked): Parameters<IntegratePattern>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let source =
+                server.source(asked.file.as_deref(), asked.frame, asked.pattern.as_deref())?;
+            let limits = Limits {
+                from: asked.from,
+                to: asked.to,
+                ends: asked.ends.unwrap_or(3),
+            };
+            let area = limits.area(&source)?;
+            let known = |(value, esd): (f64, Option<f64>)| json!({ "value": value, "esd": esd });
+            let Area { from, to, .. } = area;
+            answer(&json!({
+                "pattern": area.of,
+                "range": [from, to],
+                "points": area.points,
+                "area": known(area.total),
+                "background": known(area.background),
+                "net_area": known(area.net),
+                "highest_at": area.at,
+                "height": known(area.height),
+                "centroid": area.centroid.map(known),
+                "fwhm": area.fwhm,
+                "net_area_by_height": area.breadth,
+                "background_at_limits": area.line,
+                "notes": area.notes,
             }))
         })
         .await

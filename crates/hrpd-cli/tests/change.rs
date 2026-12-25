@@ -60,3 +60,24 @@ fn the_slope_of_a_file_is_written_as_data() {
     ];
     assert!(folder.refused(&named).contains("without a name"));
 }
+
+#[test]
+fn the_area_between_limits_is_printed() {
+    let folder = Folder::new("change-area");
+    folder.file("tent.xye", "0 10 1\n1 10 1\n2 30 1\n3 10 1\n4 10 1\n");
+    let args = "pattern integrate tent.xye --from 0.5 --to 3.5 --ends 1";
+    let said = folder.said(&args.split(' ').collect::<Vec<_>>());
+    let line = |of: &str| {
+        let line = said.lines().find_map(|line| line.trim().strip_prefix(of));
+        line.unwrap_or_else(|| panic!("{said}")).trim().to_owned()
+    };
+    assert!(
+        said.starts_with("tent.xye: 3 points from 0.5 to 3.5\n"),
+        "{said}"
+    );
+    assert!(line("net area ").starts_with("20.0("), "{said}");
+    assert!(line("background").starts_with("30("), "{said}");
+    assert_eq!((&*line("highest at"), &*line("fwhm")), ("2", "1"));
+    let past = ["pattern", "integrate", "tent.xye", "--to", "5"];
+    assert!(folder.refused(&past).contains("where the data are"));
+}

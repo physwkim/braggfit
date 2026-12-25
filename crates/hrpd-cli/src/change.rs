@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use hrpd_cli::input::Error;
 use hrpd_cli::{open, println};
+use hrpd_project::area::{Area, Limits};
 use hrpd_project::change::{Change, Source};
 use hrpd_project::is_project;
 
@@ -19,6 +20,20 @@ pub enum Asked {
         points: usize,
         #[command(flatten)]
         to: To,
+    },
+    /// The area between two places, above a straight background, with its place and width
+    Integrate {
+        #[command(flatten)]
+        of: Of,
+        /// On the x axis of the data; without it from the first point
+        #[arg(long)]
+        from: Option<f64>,
+        #[arg(long)]
+        to: Option<f64>,
+        /// The background is the line through the means of so many points at each limit; 0 for
+        /// none
+        #[arg(long, default_value_t = 3)]
+        ends: usize,
     },
 }
 
@@ -59,11 +74,30 @@ impl Of {
 pub fn run(asked: &Asked) -> Result<(), Error> {
     let (change, of, to) = match asked {
         Asked::Derivative { of, points, to } => (Change::Derivative { points: *points }, of, to),
+        Asked::Integrate { of, from, to, ends } => {
+            let (from, to, ends) = (*from, *to, *ends);
+            return integrate(of, Limits { from, to, ends });
+        }
     };
     let made = change.run(&of.source()?)?;
     made.write(&to.out)?;
     println!("wrote {}: {}", to.out.display(), made.title);
     for note in &made.notes {
+        println!("note: {note}");
+    }
+    Ok(())
+}
+
+fn integrate(of: &Of, limits: Limits) -> Result<(), Error> {
+    let area = limits.area(&of.source()?)?;
+    let Area {
+        from, to, points, ..
+    } = area;
+    println!("{}: {points} points from {from} to {to}", area.of);
+    for (what, value) in area.lines() {
+        println!("  {what:<17}  {value}");
+    }
+    for note in &area.notes {
         println!("note: {note}");
     }
     Ok(())

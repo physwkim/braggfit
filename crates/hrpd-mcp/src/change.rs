@@ -39,3 +39,20 @@ impl AskedChange {
         }
     }
 }
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IntegratePattern {
+    /// A data file. Without it a measured pattern of the project is meant.
+    pub file: Option<PathBuf>,
+    /// Of an NXazint1d file with several frames, from 1.
+    pub frame: Option<usize>,
+    /// Of a project with several patterns.
+    pub pattern: Option<String>,
+    /// On the x axis of the data; without it from the first point.
+    pub from: Option<f64>,
+    pub to: Option<f64>,
+    /// The background is the straight line through the means of so many points at each limit: 3 if
+    /// left out, 0 for none.
+    pub ends: Option<usize>,
+}

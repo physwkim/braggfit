@@ -1,4 +1,4 @@
-//! A pattern made into other data, in the window.
+//! A pattern made into other data or integrated, in the window.
 
 use hrpd_io::Pattern;
 use hrpd_project::change::{Change, Source};
@@ -7,16 +7,21 @@ use crate::common::{folder, until};
 use crate::pictures::no_clash;
 use crate::screen::{SIZES, Screen};
 
-#[test]
-fn the_slope_of_a_file_is_drawn_and_written() {
-    let folder = folder("change-files");
-    let hill = |i: u32| {
+/// A peak of height 900 at 12 on a level of 100.
+fn hill() -> String {
+    let point = |i: u32| {
         let x = 10.0 + 0.02 * f64::from(i);
         let height = 900.0 * (-(x - 12.0f64).powi(2) / 0.08).exp();
         format!("{x:.2} {:.1} 5\n", 100.0 + height)
     };
+    (0..200).map(point).collect()
+}
+
+#[test]
+fn the_slope_of_a_file_is_drawn_and_written() {
+    let folder = folder("change-files");
     let file = folder.join("hill.xye");
-    std::fs::write(&file, (0..200).map(hill).collect::<String>()).unwrap();
+    std::fs::write(&file, hill()).unwrap();
 
     let mut screen = Screen::sized("change", None, SIZES[0]);
     screen.tool("Pattern operations");
@@ -44,4 +49,29 @@ fn the_slope_of_a_file_is_drawn_and_written() {
     let made = Change::Derivative { points: 7 }.run(&source).unwrap();
     assert_eq!(written, made.file(&slope).unwrap());
     assert_eq!(Pattern::parse(&written).unwrap().two_theta.len(), 200);
+}
+
+#[test]
+fn the_area_between_two_places_of_a_file_is_shown_with_its_background() {
+    let folder = folder("area-files");
+    let file = folder.join("hill.xye");
+    std::fs::write(&file, hill()).unwrap();
+    let mut screen = Screen::sized("area", None, SIZES[0]);
+    screen.tool("Pattern operations");
+    screen.settle();
+    screen.picks.lock().unwrap().push(vec![file]);
+    screen.click("a file…");
+    screen.click("Area between limits");
+    screen.until("the area", |s| s.sees("net area"));
+    screen.enter("from of the integral", "10.9");
+    screen.enter("to of the integral", "13.1");
+    screen.settle();
+    // 900 √(0.08 π) of the peak, and 2.2 × 100 below it.
+    screen.until("the background", |s| s.sees("220("));
+    assert!(screen.sees("451("));
+    no_clash(&screen);
+    screen.picture("change-area");
+    screen.enter("to of the integral", "x");
+    screen.settle();
+    assert!(screen.sees("x is no place"));
 }

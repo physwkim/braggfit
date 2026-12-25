@@ -16,7 +16,7 @@ pub struct Source {
     /// Not known of a file alone.
     pub axis: Option<Axis>,
     pub pattern: Pattern,
-    notes: Vec<String>,
+    pub(crate) notes: Vec<String>,
 }
 
 impl Source {

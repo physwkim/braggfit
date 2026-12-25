@@ -1159,6 +1159,9 @@ what was measured alike: a measured background is better refined with a factor o
 In the window, Tools, Pattern operations makes other data of one pattern, the one shown or a file, and draws them before they are
 written; the AI client has `change_pattern`. The slope at each point is that of a parabola fitted to the points around it, three or
 more, and is not taken over a gap: `hrpd pattern derivative sample.xye --points 7 --out slope.xye`.
+The area between two places is given with and without a straight background, through the means of a few points at each limit, and with
+the height, the centroid and the width of what stands above it: `hrpd pattern integrate sample.xye --from 20 --to 24 --ends 5`, or
+`integrate_pattern`.
 
 Accepted does not mean that the model still fits: a refinement also converges on a phase that has changed. An accepted file
 gets a warning if its Rwp is more than 1.5 times (`--rwp-factor`) the lowest one so far in the series, and if a parameter is at its bound.
