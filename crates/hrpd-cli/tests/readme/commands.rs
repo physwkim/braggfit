@@ -204,6 +204,8 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         "hrpd twins --cell \"3.84 3.89 11.7 90 90 90\" --group \"P m m m\"",
         &[],
     ),
+    ("hrpd charges pbso4.h5", &[]),
+    ("hrpd survey PbSO4.cif Li2O.cif --table bvparm.cif", &[]),
     (
         "hrpd valence-map li2o.h5 --ion Li+ --charges Li=1,O=-2 --pair \"Li+ O2- 1.17 0.52\"",
         &[],
@@ -375,6 +377,12 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--out map.txt", LEVELS),
     ("--out merged.int", "hrpd reflections list.toml @"),
     ("--out peaks.txt", "hrpd density lab6.h5 @"),
+    ("--charges Fe=3", "hrpd charges pbso4.h5 --charges S=6"),
+    (
+        "--ion Li+",
+        "hrpd survey Li2O.cif --pair \"Li+ O2- 1.17 0.52\" --map @",
+    ),
+    ("--out survey.csv", "hrpd survey Li2O.cif PbSO4.cif @"),
     ("--out plane.png", SECTION),
     ("--out plane.txt", SECTION),
     (
@@ -438,6 +446,10 @@ const OPTIONS: &[(&str, &str)] = &[
     ),
     ("--smooth fourier:6", "hrpd peaks data.toml @"),
     ("--smooth polynomial:7", "hrpd peaks data.toml @"),
+    (
+        "--step 0.05",
+        "hrpd polyhedra pbso4.h5 --centre S --corners O --reach 2.2 @",
+    ),
     ("--start initial", "hrpd sequence lab6.h5 run/*.xye @"),
     (
         "--subgroup 3",

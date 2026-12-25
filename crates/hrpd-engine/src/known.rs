@@ -16,6 +16,7 @@ use crate::restraints::{
 use crate::rigid::Body;
 use crate::terms::Parameter;
 use crate::tie::Resolved;
+use crate::valence::charges::{Charges, charges as found_charges};
 use crate::valence::landscape::{Landscape, Probe};
 use crate::valence::{BondValences, Valences};
 use crate::{EngineError, unsupported};
@@ -444,6 +445,21 @@ pub fn valences<'a>(
         atom.esd = covariance.map(|own| own.esd(&now.free, &slopes));
     }
     Ok(found)
+}
+
+/// The charges of the atoms of a phase, by common ones, neutrality and the pairs of `asked`.
+pub fn charges<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+    phase: &str,
+    asked: &Valences,
+) -> Result<Charges, EngineError> {
+    let patterns = patterns.into();
+    let mut known = Known::new(&patterns)?;
+    let now = known.resolve(params)?;
+    known.include_phases(&patterns);
+    let shared = known.shared(&now.params);
+    found_charges(known.with_atoms(phase)?, &shared.params, asked)
 }
 
 /// The map of amplitudes that are given, in the cell of a phase.

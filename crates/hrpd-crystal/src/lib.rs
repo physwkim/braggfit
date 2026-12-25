@@ -25,7 +25,7 @@ mod symmetry;
 mod twins;
 mod waves;
 
-pub use affine::Affine;
+pub use affine::{Affine, element};
 pub use calculate::{Calculate, Calculated, Named, Radiation, Unit, calculate};
 pub use factors::{Factor, Factors};
 pub use geometry::{Angle, Angles, Nearest, Plane, Planes, Points, Position, Transformed};

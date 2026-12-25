@@ -759,7 +759,7 @@ pub fn drawing(
     let snapshot = shown(project, revision)?;
     let phase = magnetic::phase(&snapshot, phase)?;
     let (text, about) = drawn(&phase, look, path, |asked| {
-        polyhedra::polyhedra(project, revision, Some(&phase.name), asked)
+        polyhedra::polyhedra(project, revision, Some(&phase.name), asked, None)
     })?;
     Ok(Drawing {
         revision: snapshot.revision,

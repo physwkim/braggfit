@@ -24,7 +24,7 @@ use hrpd_mcp::simulate::{simulated, simulated_crystal};
 use hrpd_mcp::structure::Painter;
 use hrpd_mcp::view::{self, Judged};
 use hrpd_mcp::{Created, Folders, Http, Opened, Reader, Server, Source as From};
-use hrpd_mcp::{landscape, layers, polyhedra, restraints, valence};
+use hrpd_mcp::{landscape, layers, polyhedra, restraints, survey, valence};
 use hrpd_project::beside::{self, Seen};
 use hrpd_project::combine::Combination;
 use hrpd_project::control::{self, Beside, Options};
@@ -37,8 +37,8 @@ use hrpd_project::resolution::{Resolution, file_of_pattern};
 use hrpd_project::steps::{Steps, steps};
 use hrpd_project::{
     Author, Caller, Command, Compare, CrystalSimulation, End, Index, Job, JobStatus, Kind, Method,
-    Project, ProjectError, Reached, Reply, Search, Sequence, Simulation, Snapshot, Waves, azint,
-    guarded, index, waves,
+    Project, ProjectError, Reached, Reply, Search, Sequence, Simulation, Snapshot, Survey, Waves,
+    azint, guarded, index, waves,
 };
 use serde_json::Value;
 
@@ -114,9 +114,18 @@ pub enum Action {
     Polyhedra {
         phase: Option<String>,
         asked: Coordination,
+        /// Of the distribution of the distances (Å).
+        step: Option<f64>,
     },
     /// Of a phase, the charges and the pairs as [`hrpd_mcp::valence`] reads them.
     Valences {
+        phase: Option<String>,
+        charges: String,
+        pairs: String,
+        table: Option<PathBuf>,
+    },
+    /// Finds them; `charges` has those that are known, the rest as for [`Self::Valences`].
+    Charges {
         phase: Option<String>,
         charges: String,
         pairs: String,
@@ -149,6 +158,7 @@ pub enum Action {
     Index(Box<Index>),
     Waves(Box<Waves>),
     Compare(Box<Compare>),
+    Survey(Box<Survey>),
     Open(PathBuf),
     /// A file of [`Session::rescue`], which goes once its project is saved or given up.
     Recover(PathBuf),
@@ -205,6 +215,8 @@ pub enum Export {
     Density,
     /// The map in [`Place::landscape`], or its minima, by the name of the file.
     ValenceMap,
+    /// Of the last survey of structures.
+    Survey,
     /// The plane in [`Place::section`]: its picture, or its values, by the name of the file.
     Section,
     Curves {
@@ -321,6 +333,7 @@ pub struct View {
     pub waves: Option<JobStatus>,
     /// The last comparison of cells.
     pub compare: Option<JobStatus>,
+    pub survey: Option<JobStatus>,
     pub unsaved: bool,
     pub beside: beside::Beside,
     /// `None` if a person had the last word.
@@ -474,6 +487,7 @@ pub struct Place {
     pub geometry: Option<Arc<Geometry>>,
     pub polyhedra: Option<Arc<polyhedra::Shown>>,
     pub valences: Option<Arc<valence::Summed>>,
+    pub charges: Option<Arc<valence::Charged>>,
     pub landscape: Option<Arc<landscape::Mapped>>,
     pub density: Option<Arc<Drawn>>,
     pub section: Option<Arc<Cut>>,
@@ -829,6 +843,18 @@ impl Drop for Session {
     }
 }
 
+fn parameters(charges: &str, pairs: &str, table: Option<&Path>) -> Result<Valences, String> {
+    let mut pairs = valence::pairs(pairs)?;
+    if let Some(table) = table {
+        pairs.extend(valence::read(table)?.pairs);
+    }
+    Ok(Valences {
+        charges: valence::charges(charges)?,
+        pairs,
+        ..Valences::default()
+    })
+}
+
 fn forget(place: &mut Arc<Place>) {
     if let Some(path) = Arc::make_mut(place).recovered.take() {
         // One that stays is only offered again.
@@ -872,6 +898,7 @@ fn look(project: &Project, before: Option<&View>) -> View {
         index: last(Kind::Index),
         waves: last(Kind::Waves),
         compare: last(Kind::Compare),
+        survey: last(Kind::Survey),
         unsaved,
         beside,
         theirs,
@@ -1298,8 +1325,9 @@ impl Worker {
                 let commands = vec![Command::SetRestraints(all)];
                 self.change(commands, self.caller_until(base, snapshot.revision))?;
             }
-            Action::Polyhedra { phase, asked } => {
-                let found = polyhedra::polyhedra(&self.project, None, phase.as_deref(), asked)?;
+            Action::Polyhedra { phase, asked, step } => {
+                let found =
+                    polyhedra::polyhedra(&self.project, None, phase.as_deref(), asked, step)?;
                 self.place(|place| place.polyhedra = Some(Arc::new(found)));
             }
             Action::Valences {
@@ -1308,17 +1336,19 @@ impl Worker {
                 pairs,
                 table,
             } => {
-                let mut pairs = valence::pairs(&pairs)?;
-                if let Some(table) = table {
-                    pairs.extend(valence::read(&table)?);
-                }
-                let asked = Valences {
-                    charges: valence::charges(&charges)?,
-                    pairs,
-                    ..Valences::default()
-                };
+                let asked = parameters(&charges, &pairs, table.as_deref())?;
                 let found = valence::valences(&self.project, None, phase.as_deref(), asked)?;
                 self.place(|place| place.valences = Some(Arc::new(found)));
+            }
+            Action::Charges {
+                phase,
+                charges,
+                pairs,
+                table,
+            } => {
+                let asked = parameters(&charges, &pairs, table.as_deref())?;
+                let found = valence::find_charges(&self.project, None, phase.as_deref(), asked)?;
+                self.place(|place| place.charges = Some(Arc::new(found)));
             }
             Action::ValenceMap(asked) => {
                 let found = landscape::landscape(&self.project, &asked)?;
@@ -1366,6 +1396,7 @@ impl Worker {
             Action::Index(index) => return self.start(Command::Index(index), base),
             Action::Waves(waves) => return self.start(Command::Waves(waves), base),
             Action::Compare(compare) => return self.start(Command::Compare(compare), base),
+            Action::Survey(survey) => return self.start(Command::Survey(survey), base),
             Action::Open(path) => return self.open(&path, base),
             Action::Recover(path) => {
                 let opened = (self.reader)(From::File(&path))?;
@@ -1499,6 +1530,7 @@ impl Worker {
             place.geometry = None;
             place.polyhedra = None;
             place.valences = None;
+            place.charges = None;
             place.landscape = None;
             place.density = None;
             place.section = None;
@@ -1576,6 +1608,13 @@ impl Worker {
                 Export::Density => {
                     let drawn = locked(&self.shared.place).density.clone();
                     return drawn.ok_or(NO_MAP)?.file(path);
+                }
+                Export::Survey => {
+                    let job = self.project.last(Kind::Survey).map(|job| job.status());
+                    let job = job.filter(|job| job.end.is_some());
+                    Ok(survey::table(
+                        &job.ok_or("no survey of structures has ended yet")?,
+                    ))
                 }
                 Export::ValenceMap => {
                     let found = locked(&self.shared.place).landscape.clone();

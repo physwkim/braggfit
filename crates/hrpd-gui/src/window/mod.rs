@@ -155,6 +155,7 @@ pub enum Purpose {
     },
     /// The table of bond valence parameters.
     ValenceTable,
+    SurveyFiles,
 }
 
 /// What a panel wants of the window.
@@ -773,6 +774,10 @@ impl App {
             }
             Purpose::SequenceTable => {
                 self.sequence.table = Some(path);
+                return;
+            }
+            Purpose::SurveyFiles => {
+                self.model.atoms.surveyed = paths;
                 return;
             }
             Purpose::ValenceTable => {
@@ -2406,6 +2411,7 @@ impl App {
                     Kind::Refinement | Kind::Sequence => "refinement",
                     Kind::Search | Kind::Index | Kind::Waves => "search",
                     Kind::Compare => "comparison",
+                    Kind::Survey => "survey of structures",
                 };
                 ui.label(format!(
                     "A {what} is running. It is cancelled and its result is lost."
@@ -2502,6 +2508,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
                 ("GFourier, coefficients", &["fou"]),
             ],
             ..ask("Export the density", new("-density.ccp4"))
+        },
+        Purpose::Export(Export::Survey) => Question {
+            kinds: vec![("table", &["csv"])],
+            ..ask("Write the survey of structures", new("-survey.csv"))
         },
         Purpose::Export(Export::ValenceMap) => Question {
             kinds: vec![
@@ -2668,6 +2678,11 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ..ask("Add a phase", None)
         },
         Purpose::PcrData | Purpose::Data { .. } => ask("Choose the data", None),
+        Purpose::SurveyFiles => Question {
+            many: true,
+            kinds: vec![("structure", &["cif", "CIF"]), ("any file", &["*"])],
+            ..ask("Choose the structures", None)
+        },
         Purpose::SequenceFiles | Purpose::SequenceFilesOf { .. } => Question {
             many: true,
             ..ask("Choose the files of the series", None)
@@ -2741,7 +2756,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ..ask("Choose the molecule", None)
         },
         Purpose::ValenceTable | Purpose::SearchValences(_) => Question {
-            kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
+            kinds: vec![
+                ("CIF or text", &["cif", "CIF", "txt"]),
+                ("any file", &["*"]),
+            ],
             ..ask("Choose the table of bond valence parameters", None)
         },
         Purpose::Irreps { .. } => ask("Choose the representations", None),

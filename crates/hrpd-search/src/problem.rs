@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use hrpd_engine::{
     AreaSquares, Body, Internal, Link, Pair, Param, Params, Phase, Quantity, Restraint, Setup,
-    Species, State, Valences, read_pairs,
+    Species, State, ValenceTable, Valences,
 };
 use phasesmith_workflows::SiteCoordinateModel;
 use serde::{Deserialize, Serialize};
@@ -1020,7 +1020,11 @@ fn rule(
                 let failed =
                     |error: &dyn std::fmt::Display| input(format!("{}: {error}", path.display()));
                 let text = hrpd_io::text(path).map_err(|error| failed(&error))?;
-                pairs.extend(read_pairs(&text).map_err(|error| failed(&error))?);
+                pairs.extend(
+                    ValenceTable::read(&text)
+                        .map_err(|error| failed(&error))?
+                        .pairs,
+                );
             }
             let valences = Valences {
                 charges: charges.clone(),

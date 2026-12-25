@@ -15,6 +15,7 @@ use crate::index::{self, Index, Stage};
 use crate::notes::not_refined;
 use crate::search::{Found, Search};
 use crate::sequence::{FileResult, Opened, Sequence, Together};
+use crate::survey::{Survey, Surveyed};
 use crate::waves::{self, Waves};
 use crate::{Author, Method, Project, ProjectError, Reply, Snapshot, Tally, refined};
 
@@ -26,6 +27,7 @@ pub(crate) enum Task {
     Index(Box<Index>),
     Waves(Box<Waves>),
     Compare(Box<Compare>),
+    Survey(Box<Survey>),
 }
 
 impl Task {
@@ -44,6 +46,7 @@ pub enum Kind {
     Index,
     Waves,
     Compare,
+    Survey,
 }
 
 /// The last job of each kind and the last refinement that made a snapshot, in the order of their
@@ -100,6 +103,7 @@ struct Done {
     runs: Vec<Run>,
     stages: Vec<Stage>,
     compared: usize,
+    surveyed: Vec<Arc<Surveyed>>,
     tried: u64,
     end: Option<End>,
 }
@@ -153,6 +157,13 @@ pub enum End {
         cancelled: bool,
         compared: Arc<Compared>,
     },
+    /// The results are [`JobStatus::surveyed`].
+    Survey {
+        /// Then the files after them were not looked at.
+        cancelled: bool,
+        /// See [`Survey::unused`]; empty if it was cancelled.
+        unused: Vec<String>,
+    },
     Failed(String),
 }
 
@@ -185,6 +196,10 @@ pub struct JobStatus {
     pub tried: u64,
     /// How many cells the comparison has; 0 for any other job.
     pub cell_count: usize,
+    /// Of a survey, those done so far.
+    pub surveyed: Vec<Arc<Surveyed>>,
+    /// How many files the survey has; 0 for any other job.
+    pub survey_count: usize,
     /// `None` while it runs.
     pub end: Option<End>,
 }
@@ -363,6 +378,18 @@ impl Job {
                     Err(reason) => End::Failed(reason),
                 }
             }
+            Task::Survey(survey) => {
+                let cancelled = survey.run(&self.control, |row| {
+                    self.done().surveyed.push(row);
+                    self.changed.notify_all();
+                    project.owned().tell();
+                });
+                let unused = match cancelled {
+                    true => Vec::new(),
+                    false => survey.unused(&self.done().surveyed),
+                };
+                End::Survey { cancelled, unused }
+            }
         };
         (end, None)
     }
@@ -421,6 +448,7 @@ impl Job {
             Task::Index(_) => Kind::Index,
             Task::Waves(_) => Kind::Waves,
             Task::Compare(_) => Kind::Compare,
+            Task::Survey(_) => Kind::Survey,
         }
     }
 
@@ -524,7 +552,11 @@ impl Job {
         match &self.task {
             Task::Refine(method) => *method,
             Task::Sequence(sequence, _) => sequence.method,
-            Task::Search(_) | Task::Index(_) | Task::Waves(_) | Task::Compare(_) => Method::LeBail,
+            Task::Search(_)
+            | Task::Index(_)
+            | Task::Waves(_)
+            | Task::Compare(_)
+            | Task::Survey(_) => Method::LeBail,
         }
     }
 
@@ -539,7 +571,8 @@ impl Job {
             | Task::Search(_)
             | Task::Index(_)
             | Task::Waves(_)
-            | Task::Compare(_) => Err("it is not a sequence".into()),
+            | Task::Compare(_)
+            | Task::Survey(_) => Err("it is not a sequence".into()),
         };
         opened.map_err(|reason| ProjectError::Refused(format!("job {}: {reason}", self.id)))
     }
@@ -562,14 +595,15 @@ impl Job {
         sequence.write_table(path, steps, &done, &self.snapshot)
     }
 
-    /// Returns when more than `seen` files, runs, stages or cells are there or the job has ended.
+    /// Returns when more than `seen` files, runs, stages, cells or structures are there or the job has ended.
     #[must_use]
     pub fn wait_beyond(&self, seen: usize) -> JobStatus {
         let news = |done: &mut Done| {
             let count = (done.files.len())
                 .max(done.runs.len())
                 .max(done.stages.len())
-                .max(done.compared);
+                .max(done.compared)
+                .max(done.surveyed.len());
             done.end.is_none() && count <= seen
         };
         let done = self.changed.wait_while(self.done(), news);
@@ -598,7 +632,8 @@ impl Job {
                 | Task::Search(_)
                 | Task::Index(_)
                 | Task::Waves(_)
-                | Task::Compare(_) => 0,
+                | Task::Compare(_)
+                | Task::Survey(_) => 0,
             },
             runs: done.runs.clone(),
             run_count: match &self.task {
@@ -607,13 +642,19 @@ impl Job {
                 | Task::Sequence(..)
                 | Task::Index(_)
                 | Task::Waves(_)
-                | Task::Compare(_) => 0,
+                | Task::Compare(_)
+                | Task::Survey(_) => 0,
             },
             stages: done.stages.clone(),
             compared: done.compared,
             tried: done.tried,
             cell_count: match &self.task {
                 Task::Compare(compare) => compare.cells.len(),
+                _ => 0,
+            },
+            surveyed: done.surveyed.clone(),
+            survey_count: match &self.task {
+                Task::Survey(survey) => survey.files.len(),
                 _ => 0,
             },
             end: done.end.clone(),

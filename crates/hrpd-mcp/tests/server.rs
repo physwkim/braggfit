@@ -320,6 +320,7 @@ fn the_tools_are_those_of_the_design() {
             "calculator",
             "cancel",
             "change_axes",
+            "charges",
             "combine_patterns",
             "compare",
             "compare_cells",
@@ -370,6 +371,7 @@ fn the_tools_are_those_of_the_design() {
             "set_parameters",
             "structure",
             "superspace_groups",
+            "survey_structures",
             "take_solution",
             "trial_cell",
             "twin_domains",
@@ -2819,14 +2821,14 @@ fn polyhedra_have_the_distances_of_the_geometry_at_every_snapshot() {
     let shared = project(500, 20);
     let place = Place::new("polyhedra", Some(shared.clone()));
     let client = place.client();
-    let asked = json!({ "centre": "Pb", "corners": ["O"], "reach": 4.5 });
+    let asked = json!({ "centre": "Pb", "corners": ["O"], "reach": 4.5, "step": 0.5 });
     let told = client.call("polyhedra", asked).unwrap();
     let wanted = hrpd_engine::Coordination {
         centre: Some("Pb".into()),
         corners: vec!["O".into()],
         reach: 4.5,
     };
-    let same = hrpd_mcp::polyhedra::polyhedra(&shared, None, Some("g"), wanted).unwrap();
+    let same = hrpd_mcp::polyhedra::polyhedra(&shared, None, Some("g"), wanted, Some(0.5)).unwrap();
     assert_eq!(told, same.shown());
     let found = client.call("geometry", json!({ "reach": 4.5 })).unwrap();
     let listed: Vec<f64> = (found["found"].as_array().unwrap().iter())
@@ -2842,6 +2844,9 @@ fn polyhedra_have_the_distances_of_the_geometry_at_every_snapshot() {
         .collect();
     assert!(!own.is_empty());
     assert_eq!(own, listed);
+    let spread = told["contacts"][0]["distribution"].as_array().unwrap();
+    let counted: u64 = spread.iter().map(|one| one[1].as_u64().unwrap()).sum();
+    assert_eq!(Some(counted), told["contacts"][0]["count"].as_u64());
     let refused = client.call("polyhedra", json!({ "centre": "Xe" }));
     assert!(refused.unwrap_err().contains("no atom Xe"));
 }
@@ -2950,6 +2955,13 @@ fn a_valence_map_and_its_files_are_those_of_the_project() {
 
     let sums = json!({ "charges": asked["charges"], "pairs": ["Pb2+ O2- 2.112", "S6+ O2- 1.624"] });
     let sums = client.call("bond_valences", sums).unwrap();
+    let choices = json!({ "charges": { "S": 6 } });
+    let choices = client.call("charges", choices).unwrap();
+    assert_eq!(
+        choices["choices"][0]["charges"],
+        json!({ "O": -2, "Pb": 2, "S": 6 })
+    );
+    assert_eq!(choices["neutral"], json!(false));
     let lead = &sums["atoms"][0];
     assert_eq!(lead["atom"], "Pb1");
     let miss = (lead["sum"].as_f64().unwrap() - 2.0).abs();
@@ -2978,6 +2990,54 @@ fn a_valence_map_and_its_files_are_those_of_the_project() {
     }
     let refused = client.call("export", json!({ "kind": "valence_map", "path": "m.ccp4" }));
     assert!(refused.unwrap_err().contains("needs `valence_map`"));
+}
+
+#[test]
+fn structures_are_surveyed_without_a_project_of_their_own() {
+    let empty = Project::new(Experiment {
+        patterns: Vec::new(),
+        restraints: Vec::new(),
+        bodies: Vec::new(),
+    });
+    let shared = empty.unwrap();
+    let place = Place::new("survey", Some(shared.clone()));
+    let folder = place.root.join("project");
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data");
+    std::fs::copy(data.join("fluorite.cif"), folder.join("fluorite.cif")).unwrap();
+    std::fs::write(folder.join("broken.cif"), "data_broken\n").unwrap();
+    let client = place.client();
+    let asked = json!({
+        "base_revision": 0,
+        "files": ["broken.cif", "fluorite.cif"],
+        "charges": { "Zr": 4 },
+        "pairs": ["Ca2+ F- 1.842"],
+        "map": true,
+        "step": 0.5,
+    });
+    let job = client.call("survey_structures", asked).unwrap()["job"].clone();
+    let _ = shared.job().unwrap().wait();
+    let status = client.call("job_status", json!({ "job": job })).unwrap();
+    assert_eq!(status["state"], "done", "{status}");
+    assert_eq!(status["files_done"], 2);
+    let [broken, fluorite] = &status["structures"].as_array().unwrap()[..] else {
+        panic!("{status}");
+    };
+    assert_eq!(broken["problems"].as_array().unwrap().len(), 1);
+    assert_eq!(fluorite["charges"], json!({ "Ca": 2, "F": -1 }));
+    assert_eq!(fluorite["problems"], json!([]));
+    assert_eq!(fluorite["map"]["ion"], "F-");
+    let summary = status["summary"].to_string();
+    assert!(summary.contains("1 of 2 structures"), "{summary}");
+    assert!(summary.contains("no structure has Zr"), "{summary}");
+    assert_eq!(shared.snapshot().revision, 0);
+    let later = client.call("job_status", json!({ "job": job, "first_file": 2 }));
+    assert_eq!(later.unwrap()["structures"][0], *fluorite);
+
+    let idle = json!({ "base_revision": 0, "files": ["fluorite.cif"], "ion": "F-" });
+    let refused = client.call("survey_structures", idle).unwrap_err();
+    assert!(refused.contains("ask for one"), "{refused}");
+    let none = json!({ "base_revision": 0, "files": [] });
+    assert!(client.call("survey_structures", none).is_err());
 }
 
 #[test]
@@ -4059,6 +4119,13 @@ fn a_representation_becomes_the_magnetic_structure_of_a_phase() {
     assert_eq!(all.len(), 2);
     let count = all[1]["vectors"].as_array().unwrap().len();
     assert!(all[1]["vectors"][0].get("position").is_none());
+    assert_eq!(found["elements"][0], "1");
+    let matrices = all.iter().map(|one| one["matrices"].clone());
+    assert_eq!(
+        matrices.collect::<Vec<_>>(),
+        [json!(["1", "a"]), json!(["1", "-a"])]
+    );
+    assert_eq!(found["constants"][0]["form"], "exp(2πi(kz/2))");
 
     // A wave of shifts is taken as it is told.
     let asked = json!({ "atom": "Pb1", "k": k, "displacements": true });
@@ -6265,6 +6332,9 @@ fn every_command_has_a_tool() {
     let compare = json!({ "base_revision": base, "pattern": "first", "cells": given.clone() });
     asked("compare", "compare_cells", compare);
     let _ = shared.job().unwrap().wait();
+    let survey = json!({ "base_revision": base, "files": ["none.cif"] });
+    asked("survey", "survey_structures", survey);
+    let _ = shared.job().unwrap().wait();
     let add = json!({
         "base_revision": base, "pattern": "first", "name": "added", "given": given[0].clone(),
     });
@@ -6289,6 +6359,7 @@ fn every_command_has_a_tool() {
             "bond_valences",
             json!({ "charges": { "Pb": 2, "S": 6, "O": -2 }, "pairs": ["Pb2+ O2- 2.112", "S6+ O2- 1.624"] }),
         ),
+        ("charges", "charges", json!({})),
         ("polyhedra", "polyhedra", json!({ "centre": "Pb" })),
         (
             "valence_map",
@@ -6504,6 +6575,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         ("index", json!({})),
         ("propagation_vector", json!({})),
         ("compare_cells", json!({})),
+        ("survey_structures", json!({ "files": ["none.cif"] })),
         ("add_cell", json!({ "name": "added" })),
         ("layers", json!({ "draw": {} })),
         (
@@ -6546,6 +6618,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
     let reading = [
         "bond_valences",
         "calculator",
+        "charges",
         "compare",
         "conventional_cell",
         "correlations",

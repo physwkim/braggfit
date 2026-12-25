@@ -9,6 +9,7 @@ mod layers;
 mod peaks;
 mod planes;
 mod search;
+mod survey;
 mod waves;
 
 use std::path::{Path, PathBuf};
@@ -297,6 +298,9 @@ enum Action {
         /// Longest distance to a corner (Å), up to 5
         #[arg(long, default_value_t = REACH)]
         reach: f64,
+        /// Count the distances of each pair of elements in intervals of this many Å
+        #[arg(long)]
+        step: Option<f64>,
     },
     /// List bond valence sums, with esds when a saved project ends in a fit.
     Valences {
@@ -317,12 +321,34 @@ enum Action {
         /// the table and may be given again
         #[arg(long)]
         pair: Vec<Pair>,
-        /// CIF with the bond valence parameters of the IUCr
+        /// CIF with the bond valence parameters of the IUCr, or lines with ions, "Li+ 0.1 0.59 4":
+        /// softness (1/eV), radius (Å) and number of bonds, and with pairs
         #[arg(long)]
         table: Option<PathBuf>,
         /// Longest bond (Å), up to 6
         #[arg(long, default_value_t = Valences::default().reach)]
         reach: f64,
+    },
+    /// Find the charges of the atoms from common ones and neutrality, and the ion that may move.
+    Charges {
+        input: PathBuf,
+        /// Not needed when there is only one
+        #[arg(long)]
+        phase: Option<String>,
+        /// Those that are known, as for valences; the CIF's are kept too
+        #[arg(
+            long,
+            default_value = "",
+            hide_default_value = true,
+            allow_hyphen_values = true
+        )]
+        charges: String,
+        /// As for valences; with parameters the least instability index chooses between neutral ones
+        #[arg(long)]
+        pair: Vec<Pair>,
+        /// As for valences
+        #[arg(long)]
+        table: Option<PathBuf>,
     },
     /// Map what an ion meets in the crystal by bond valences, and how far it has to rise to go through.
     ValenceMap {
@@ -351,6 +377,9 @@ enum Action {
         /// (eV), calculated from the valences if left out; may be given again
         #[arg(long)]
         well: Vec<String>,
+        /// For energies: take what --well and --radii lack from the ions of the table
+        #[arg(long)]
+        energy: bool,
         /// For energies: radii (Å) of the ion and of those with a charge of its sign, "Li=0.76, La=1.03"
         #[arg(long, default_value = "", hide_default_value = true)]
         radii: String,
@@ -370,6 +399,8 @@ enum Action {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Compare the structures of many CIFs by bond valences: charges, instability, ways of an ion.
+    Survey(Box<survey::Survey>),
     /// List the strong correlations of the fit that a saved project ends in.
     Correlations {
         input: PathBuf,
@@ -1604,6 +1635,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             centre,
             corners,
             reach,
+            step,
         } => {
             let asked = Coordination {
                 centre: centre.clone(),
@@ -1613,7 +1645,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             let project = open(input)?.1;
             print!(
                 "{}",
-                polyhedra::polyhedra(&project, None, phase.as_deref(), asked)?.text()
+                polyhedra::polyhedra(&project, None, phase.as_deref(), asked, *step)?.text()
             );
         }
         Action::Valences {
@@ -1626,7 +1658,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         } => {
             let mut pairs = pair.clone();
             if let Some(table) = table {
-                pairs.extend(valence::read(table)?);
+                pairs.extend(valence::read(table)?.pairs);
             }
             let asked = Valences {
                 charges: valence::charges(charges)?,
@@ -1637,6 +1669,26 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             let found = valence::valences(&project, None, phase.as_deref(), asked)?;
             print!("{}", found.text());
         }
+        Action::Charges {
+            input,
+            phase,
+            charges,
+            pair,
+            table,
+        } => {
+            let mut pairs = pair.clone();
+            if let Some(table) = table {
+                pairs.extend(valence::read(table)?.pairs);
+            }
+            let asked = Valences {
+                charges: valence::charges(charges)?,
+                pairs,
+                ..Valences::default()
+            };
+            let project = open(input)?.1;
+            let found = valence::find_charges(&project, None, phase.as_deref(), asked)?;
+            print!("{}", found.text());
+        }
         Action::ValenceMap {
             input,
             ion,
@@ -1645,6 +1697,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             pair,
             table,
             well,
+            energy,
             radii,
             screening,
             reach,
@@ -1660,6 +1713,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 pairs: pair.clone(),
                 table: table.clone(),
                 wells: well.clone(),
+                energy: *energy,
                 radii: landscape::radii(radii)?,
                 screening: *screening,
                 reach: *reach,
@@ -1672,6 +1726,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 None => print!("{}", found.text()),
             }
         }
+        Action::Survey(args) => return survey::run(args),
         Action::Rietveld(args) => return refine(Method::Rietveld, args),
         Action::Lebail(args) => return refine(Method::LeBail, args),
         Action::Sequence(args) => return sequence(args),

@@ -46,6 +46,7 @@ pub mod simulate;
 pub mod site_waves;
 pub mod stack;
 pub mod structure;
+pub mod survey;
 mod tools;
 pub mod trial;
 pub mod valence;

@@ -65,6 +65,7 @@ use crate::simulate::{simulated, simulated_crystal};
 use crate::site_waves::{AskModulatedSite, modulated_sites};
 use crate::stack::{self, CombinePatterns, PlotSeries, ValuesOfFiles};
 use crate::structure::{self, Along, Eye, Part, Sight, Volume};
+use crate::survey;
 use crate::trial::{TrialCell, trial_cell};
 use crate::valence;
 use crate::view::{
@@ -1125,6 +1126,9 @@ struct AskedPolyhedra {
     corners: Vec<String>,
     /// The longest distance to a corner in Å, at most 5; 2.5 if left out.
     reach: Option<f64>,
+    /// Gives with each pair of elements how its distances are spread, in intervals of this many Å:
+    /// where each begins and how many of the cell are in it.
+    step: Option<f64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1142,10 +1146,47 @@ struct AskedValences {
     /// those of the table.
     #[serde(default)]
     pairs: Vec<String>,
-    /// CIF with bond valence parameters as the IUCr publishes them. This program has none itself.
+    /// CIF with bond valence parameters as the IUCr publishes them, or lines of text with ions,
+    /// "Li+ 0.1 0.59 4" (softness in 1/eV, radius in Å, number of bonds; an anion without the last),
+    /// from which r0 and b follow by the softBV rule, and with pairs as above. This program has none
+    /// itself.
     table: Option<PathBuf>,
     /// The longest bond in Å, at most 6; 4.5 if left out.
     reach: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedSurvey {
+    base_revision: u64,
+    /// CIFs; one that cannot be read does not stop the others.
+    files: Vec<PathBuf>,
+    /// As for bond_valences, for all files; atoms that a structure does not have do no harm.
+    #[serde(default)]
+    charges: BTreeMap<String, i32>,
+    /// As for bond_valences. Without these and `table` only charges and the ion that may move are
+    /// found.
+    #[serde(default)]
+    pairs: Vec<String>,
+    /// As for bond_valences.
+    table: Option<PathBuf>,
+    /// Make the map of valence_map for each, which takes seconds or minutes per structure.
+    #[serde(default)]
+    map: bool,
+    /// The ion of the maps, such as "Li+"; in each the one that may move if left out.
+    #[serde(default)]
+    ion: String,
+    /// As for valence_map, like the following ones.
+    #[serde(default)]
+    wells: Vec<String>,
+    #[serde(default)]
+    energy: bool,
+    #[serde(default)]
+    radii: BTreeMap<String, f64>,
+    screening: Option<f64>,
+    reach: Option<f64>,
+    step: Option<f64>,
+    above: Option<f64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1360,7 +1401,7 @@ struct JobId {
 #[serde(deny_unknown_fields)]
 struct Progress {
     job: u64,
-    /// Number of the first file of a sequence to show, from 1.
+    /// Number of the first file of a sequence or of survey_structures to show, from 1.
     first_file: Option<usize>,
     /// Number of a cell that index found, from 1: then the peaks come with the indices that this
     /// one gives them, instead of those of the best. Of propagation_vector, number of a solution.
@@ -2024,6 +2065,18 @@ impl Server {
         let done = tokio::task::spawn_blocking(move || guarded(|| work(&server))).await;
         let done = done.unwrap_or_else(|error| Err(format!("the server failed: {error}")));
         Ok(done.unwrap_or_else(|reason| CallToolResult::error(vec![ContentBlock::text(reason)])))
+    }
+
+    fn valences(&self, asked: AskedValences) -> Result<Valences, String> {
+        let mut pairs = valence::pairs(&asked.pairs.join(";"))?;
+        if let Some(table) = &asked.table {
+            pairs.extend(valence::read(&self.folders.input(table))?.pairs);
+        }
+        Ok(Valences {
+            charges: asked.charges,
+            pairs,
+            reach: asked.reach.unwrap_or(Valences::default().reach),
+        })
     }
 
     fn with_table(&self, asked: landscape::Asked) -> landscape::Asked {
@@ -3269,7 +3322,7 @@ impl Server {
     }
 
     #[tool(
-        description = "How far a job is and how it ended: iteration, chi2, the files of a sequence, the solutions of a search, the cells that index found, and the candidates of compare_cells: `behind` is ln of the odds of the first one against each, and below 5 nothing is decided. Of a sequence at most 20 files come at once, the last ones without `first_file`; `verdict` is the whole in one sentence, to be passed on as it is; `not_accepted`, `warned` and `rwp_risen` have numbers of files. Accepted means only that the fit converged on a solution: one with `warnings` may have a model that no longer fits. `from_file` is what the data file says of the pattern, such as its temperature, and `x_axis` the value that was given with run_sequence. get_result and plot open one file with `file`. A note on the data comes only with the first file it is true of, so look at file 1 too. `summary` has each refined quantity, share and cell volume over all accepted files: extremes, weighted mean, and slope; a `chi2` near 1 means that the values scatter as their esds say, as a constant or, in `trend`, as a straight line.",
+        description = "How far a job is and how it ended: iteration, chi2, the files of a sequence, the solutions of a search, the cells that index found, and the candidates of compare_cells, and the structures of survey_structures, 50 at once: `behind` is ln of the odds of the first one against each, and below 5 nothing is decided. Of a sequence at most 20 files come at once, the last ones without `first_file`; `verdict` is the whole in one sentence, to be passed on as it is; `not_accepted`, `warned` and `rwp_risen` have numbers of files. Accepted means only that the fit converged on a solution: one with `warnings` may have a model that no longer fits. `from_file` is what the data file says of the pattern, such as its temperature, and `x_axis` the value that was given with run_sequence. get_result and plot open one file with `file`. A note on the data comes only with the first file it is true of, so look at file 1 too. `summary` has each refined quantity, share and cell volume over all accepted files: extremes, weighted mean, and slope; a `chi2` near 1 means that the values scatter as their esds say, as a constant or, in `trend`, as a straight line.",
         annotations(read_only_hint = true)
     )]
     async fn job_status(
@@ -3741,6 +3794,36 @@ impl Server {
     }
 
     #[tool(
+        description = "Bond valences of many structures in one run, each as its CIF has it: the charges as charges finds them, the instability indices, and with `map` how far the ion that may move has to rise to go through, as in valence_map. Returns the job number at once; job_status has the structures and a summary. The project may be empty and stays as it is. Charges and the ion are guesses, and the parameters are for the person to give, as for bond_valences."
+    )]
+    async fn survey_structures(
+        &self,
+        Parameters(asked): Parameters<AskedSurvey>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let files = asked.files.iter().map(|file| server.folders.input(file));
+            let files = files.collect();
+            let wanted = server.with_table(landscape::Asked {
+                ion: asked.ion,
+                charges: asked.charges,
+                pairs: asked.pairs,
+                table: asked.table,
+                wells: asked.wells,
+                energy: asked.energy,
+                radii: asked.radii,
+                screening: asked.screening,
+                reach: asked.reach,
+                step: asked.step,
+                above: asked.above,
+                ..landscape::Asked::default()
+            });
+            let survey = survey::survey(files, &wanted, asked.map)?;
+            answer(&server.start(asked.base_revision, Command::Survey(Box::new(survey)))?)
+        })
+        .await
+    }
+
+    #[tool(
         description = "The layers of a phase with faults (set_model `faults`) apart from its pattern. `draw` gives an order of layers at random with the probabilities, the same for the same seed, with pieces held if wanted, and `base_revision` makes it the order of the phase. `rod` gives |F|² per layer along h k l for any l, `image` a plane of reciprocal space as electron diffraction shows it (one scattering, a flat Ewald sphere), in arbitrary units. `structure` writes a stack, or transitions that repeat, as a CIF or a drawing.",
         annotations(destructive_hint = false)
     )]
@@ -3858,13 +3941,15 @@ impl Server {
                 reach: asked.reach.unwrap_or(REACH),
             };
             let (project, phase) = (server.project()?, asked.phase.as_deref());
-            answer(&polyhedra::polyhedra(&project, asked.revision, phase, wanted)?.shown())
+            answer(
+                &polyhedra::polyhedra(&project, asked.revision, phase, wanted, asked.step)?.shown(),
+            )
         })
         .await
     }
 
     #[tool(
-        description = "Bond valence sums of the atoms of a phase, sum of exp((r0 − d)/b) over the neighbours of the opposite charge, beside the charge that each should come near, and the global instability index. A sum far from the charge points to a wrong position, species or occupancy, or to parameters that do not fit. Never take r0 from memory: ask the person for a table, or for the numbers and where they are from.",
+        description = "Bond valence sums of the atoms of a phase, sum of exp((r0 − d)/b) over the neighbours of the opposite charge, beside the charge that each should come near, and the global instability index with its other forms. A sum far from the charge points to a wrong position, species or occupancy, or to parameters that do not fit. Never take r0 from memory: ask the person for a table, or for the numbers and where they are from.",
         annotations(read_only_hint = true)
     )]
     async fn bond_valences(
@@ -3872,25 +3957,37 @@ impl Server {
         Parameters(asked): Parameters<AskedValences>,
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
-            let mut pairs = valence::pairs(&asked.pairs.join(";"))?;
-            if let Some(table) = &asked.table {
-                pairs.extend(valence::read(&server.folders.input(table))?);
-            }
-            let wanted = Valences {
-                charges: asked.charges,
-                pairs,
-                reach: asked.reach.unwrap_or(Valences::default().reach),
-            };
+            let phase = asked.phase.clone();
+            let revision = asked.revision;
+            let wanted = server.valences(asked)?;
             let project = server.project()?;
-            let found =
-                valence::valences(&project, asked.revision, asked.phase.as_deref(), wanted)?;
+            let found = valence::valences(&project, revision, phase.as_deref(), wanted)?;
             answer(&found.shown())
         })
         .await
     }
 
     #[tool(
-        description = "What a propagation vector allows the magnetic moments of an atom, or with `displacements` its shifts, to do: the star and whether −k is in it, the operations that keep k, and for each irreducible representation its characters and its basis vectors as complex components along a, b and c on every atom. The numbers are those of this program; compare characters with other tables. set_model takes a choice in `magnetic`.",
+        description = "The charges of the atoms of a phase, for bond_valences and valence_map: common ones of the elements that make the cell neutral, the sign of S, N, P, C and the like by the atoms bonded to them; with a guess of the ion that may move. With pairs or a table the choice of the least instability index comes first. Each atom has one whole charge, so mixed valence on one site is not found; where nothing is neutral the net charge says by how much. Say to the person that it is a guess.",
+        annotations(read_only_hint = true)
+    )]
+    async fn charges(
+        &self,
+        Parameters(asked): Parameters<AskedValences>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let phase = asked.phase.clone();
+            let revision = asked.revision;
+            let wanted = server.valences(asked)?;
+            let project = server.project()?;
+            let found = valence::find_charges(&project, revision, phase.as_deref(), wanted)?;
+            answer(&found.shown())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "What a propagation vector allows the magnetic moments of an atom, or with `displacements` its shifts, to do: the star and whether −k is in it, the operations that keep k, and for each irreducible representation its characters and its basis vectors as complex components along a, b and c on every atom. The numbers are those of this program; compare characters with other tables. `elements` names the symmetry element of each operation, and `matrices` writes the representation with letters for special numbers, whose values and formulas stand in `constants`: a* is the complex conjugate of a. set_model takes a choice in `magnetic`.",
         annotations(read_only_hint = true)
     )]
     async fn representations(

@@ -46,6 +46,7 @@ mod simulate;
 pub mod stack;
 pub mod steps;
 mod summary;
+mod survey;
 mod tally;
 pub mod trial;
 pub mod units;
@@ -57,7 +58,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{
-    Amount, Anomalous, Background, BackgroundSpec, Body, BondValences, Calculation, Cloud,
+    Amount, Anomalous, Background, BackgroundSpec, Body, BondValences, Calculation, Charges, Cloud,
     Contrast, Coordination, Covariance, Debye, Density, EnergyDispersive, EngineError, Experiment,
     Extracted, Extraction, FormFactor, Found, Fraction, IntensityList, Landscape, Line, ListFile,
     Listing, Magnetic, Measured, Member, Modulated, Outcome, PairDistribution, Param, Params,
@@ -92,6 +93,7 @@ pub use sequence::{
 };
 pub use simulate::{Simulation, Steps};
 pub use summary::{Extreme, NUMBER, RWP, Summary, Summed, Trend};
+pub use survey::{Survey, Surveyed};
 pub use tally::Tally;
 pub use waves::Waves;
 
@@ -745,6 +747,13 @@ pub enum Command {
         phase: String,
         asked: Box<Valences>,
     },
+    /// The charges of the atoms of a phase from common ones and neutrality. `asked` has those that
+    /// are known, and pairs if the sums are to choose between neutral ones.
+    Charges {
+        revision: Option<u64>,
+        phase: String,
+        asked: Box<Valences>,
+    },
     /// What an ion meets at every place of the cell of a phase, by bond valences.
     ValenceMap {
         revision: Option<u64>,
@@ -775,6 +784,9 @@ pub enum Command {
     /// Starts a job that leaves the project as it is: it compares cells and the space groups that
     /// each may have by the whole pattern.
     Compare(Box<Compare>),
+    /// Starts a job that leaves the project as it is: it asks the structures of many files about
+    /// their bond valences. The project may be empty.
+    Survey(Box<Survey>),
     Job {
         id: u64,
     },
@@ -844,6 +856,10 @@ pub enum Reply {
     Valences {
         snapshot: Arc<Snapshot>,
         found: BondValences,
+    },
+    Charges {
+        snapshot: Arc<Snapshot>,
+        found: Charges,
     },
     ValenceMap {
         snapshot: Arc<Snapshot>,
@@ -1475,6 +1491,16 @@ impl Project {
                 )?;
                 Ok(Reply::Valences { snapshot, found })
             }
+            Command::Charges {
+                revision,
+                phase,
+                asked,
+            } => {
+                let snapshot = self.owned().at(revision)?;
+                let (experiment, params) = (&*snapshot.experiment, &snapshot.params);
+                let found = hrpd_engine::charges(experiment, params, &phase, &asked)?;
+                Ok(Reply::Charges { snapshot, found })
+            }
             Command::ValenceMap {
                 revision,
                 phase,
@@ -1509,6 +1535,7 @@ impl Project {
             Command::Index(index) => self.start(caller, job::Task::Index(index)),
             Command::Waves(waves) => self.start(caller, job::Task::Waves(waves)),
             Command::Compare(compare) => self.start(caller, job::Task::Compare(compare)),
+            Command::Survey(survey) => self.start(caller, job::Task::Survey(survey)),
             Command::Job { id } => Ok(Reply::Job(self.owned().job(id)?.status())),
             Command::Cancel { id } => {
                 let job = Arc::clone(self.owned_by(caller)?.job(id)?);
@@ -1625,7 +1652,8 @@ impl Project {
 
     fn start(&self, caller: Caller, task: job::Task) -> Result<Reply, ProjectError> {
         let mut owned = self.owned_by(caller)?;
-        if owned.current().experiment.patterns.is_empty() {
+        let of_files = matches!(task, job::Task::Survey(_));
+        if !of_files && owned.current().experiment.patterns.is_empty() {
             let reason = "the project is empty: there is nothing to refine";
             return Err(ProjectError::Refused(reason.into()));
         }
@@ -1639,6 +1667,7 @@ impl Project {
             job::Task::Index(index) => index.check(owned.current())?,
             job::Task::Waves(waves) => waves.check(owned.current())?,
             job::Task::Compare(compare) => compare.check(owned.current())?,
+            job::Task::Survey(survey) => survey.check().map_err(ProjectError::Refused)?,
         }
         if let Some(job) = owned.jobs.last().filter(|job| job.running()) {
             return Err(ProjectError::Busy(job.id()));

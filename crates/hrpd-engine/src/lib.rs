@@ -98,8 +98,8 @@ pub use hrpd_io::IntensityFormat;
 pub use hrpd_magnetic::{Spherical, SphericalAxes};
 pub use instrument::ResolutionFile;
 pub use known::{
-    Found, Volume, esds, geometry, given_density, landscape, placed, polyhedra, read_density,
-    resolve, restrained, restraints, valences, volumes,
+    Found, Volume, charges, esds, geometry, given_density, landscape, placed, polyhedra,
+    read_density, resolve, restrained, restraints, valences, volumes,
 };
 pub use lattice::Lattice;
 pub use layers::{CellAxis, Turbostratic};
@@ -175,8 +175,11 @@ pub use tie::{Formula, check_ties};
 pub use tof::{
     Bank, BeamAbsorption, Calibration, IncidentSpectrum, PulseShape, TimeOfFlight, is_of_times,
 };
+pub use valence::charges::{Charges, Choice};
+pub use valence::ions::{Ion, ValenceTable};
 pub use valence::landscape::{Basin, Energies, Landscape, Probe, Well};
-pub use valence::{Bond, BondValences, Pair, Species, ValenceSum, Valences, read_pairs};
+pub use valence::survey::{Answer, Inquiry, Passage, Passing};
+pub use valence::{Bond, BondValences, Instability, Pair, Species, ValenceSum, Valences};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {

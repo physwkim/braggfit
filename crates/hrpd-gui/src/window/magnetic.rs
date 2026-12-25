@@ -917,18 +917,29 @@ fn star(ui: &mut Ui, desk: &Desk<'_>, choices: &Choices) {
 fn characters(ui: &mut Ui, desk: &Desk<'_>, phase: &str, choices: &Choices, chosen: usize) {
     let grid = Grid::new(("characters", phase)).striped(true);
     grid.show(ui, |ui| {
-        ui.label(colored("operation", desk.colors.muted));
-        ui.label(colored("character", desk.colors.muted));
+        for title in ["operation", "element", "character", "matrix"] {
+            ui.label(colored(title, desk.colors.muted));
+        }
         ui.end_row();
         let characters = &choices.representations[chosen].characters;
-        for (operation, character) in choices.operations.iter().zip(characters) {
+        let matrices = &choices.table.matrices[chosen];
+        for (place, operation) in choices.operations.iter().enumerate() {
             ui.label(operation);
-            ui.label(shared::complex(*character));
+            ui.label(&choices.table.elements[place]);
+            ui.label(shared::complex(characters[place]));
+            ui.label(&matrices[place]);
             ui.end_row();
         }
     });
+    for line in choices.constants().lines() {
+        ui.label(line);
+    }
     let words = "The number is that of this program; compare the characters with a table";
     ui.label(colored(words, desk.colors.muted));
+    let words = "all representations with their matrices and constants, as columns for a table";
+    if (ui.button("Copy the table").on_hover_text(words)).clicked() {
+        ui.ctx().copy_text(choices.symbolic());
+    }
 }
 
 fn vectors(
