@@ -9,6 +9,7 @@ use hrpd_engine::{
     Weighting,
 };
 use hrpd_project::axis::Axis;
+use hrpd_project::background::{self, Find};
 use hrpd_project::beside::Target;
 use hrpd_project::control::{self, Beside, Options, Place};
 use hrpd_project::create::{Monochromator, New, Polarization, Structure};
@@ -1228,6 +1229,22 @@ struct CalibrationName {
     /// Values that are free or that the last refinement found, too.
     #[serde(default)]
     refined: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct FindBackground {
+    base_revision: u64,
+    /// Not needed when there is only one.
+    pattern: Option<String>,
+    /// The range, in the unit of the axis; the whole pattern if left out.
+    from: Option<f64>,
+    to: Option<f64>,
+    /// At most so many points, from 2 to 100; 15 if left out.
+    points: Option<usize>,
+    /// A part whose lowest data stand above those of its neighbours by more than this share of the
+    /// height of the pattern lies within a peak; 0.02 if left out.
+    threshold: Option<f64>,
 }
 
 /// Replaces the whole background of the pattern.
@@ -3582,6 +3599,34 @@ impl Server {
     }
 
     #[tool(
+        description = "Put points found in the data in the place of the points of the background, or of its polynomial: the range is divided into parts of as many data points each, and each gives the mean of its lowest stretch, unless it lies within a peak. The answer is the snapshot and the points [position, height]. Look at them with plot. They are fixed; set_parameters frees the heights, `pattern/background/point*`. The background must not have a Fourier filter."
+    )]
+    async fn find_background(
+        &self,
+        Parameters(asked): Parameters<FindBackground>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let project = server.project()?;
+            let base = shown(&project, Some(asked.base_revision))?;
+            let pattern = pattern_name(&base, asked.pattern.as_deref())?;
+            let usual = Find::default();
+            let how = Find {
+                from: asked.from,
+                to: asked.to,
+                points: asked.points.unwrap_or(usual.points),
+                threshold: asked.threshold.unwrap_or(usual.threshold),
+            };
+            let commands = background::pick_found(&base, &pattern, how)?;
+            let made = project.change(caller(asked.base_revision), commands);
+            let snapshot = made.map_err(words)?;
+            let mut told = json!(Changed::of(&snapshot));
+            told["points"] = json!(background::points(&snapshot, &pattern)?);
+            answer(&told)
+        })
+        .await
+    }
+
+    #[tool(
         description = "Find the peaks of a pattern and fit each by itself, without a model of the sample, in the place of the list it has. The answer is the new list: place, spacing d, width, height and area with uncertainties. The parameters and the last refinement stay as they are. The list is what a search of the cell starts from; put it right with edit_peaks, then call index."
     )]
     async fn find_peaks(
@@ -3990,7 +4035,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Look for the positions of the atoms of one phase, from nothing but its cell, space group and atoms, and return the job number at once. The model is first refined by Le Bail for the intensities, with what is free now, so do that with refine first until it fits; a pattern that is itself a list of a crystal gives its own instead. Then simulated annealing runs several times from random positions. The project stays as it is: job_status has the solutions, and take_solution puts one into the project. The solutions are kept until the next search, also while one of them is refined, but not in a saved project."
+        description = "Look for the positions of the atoms of one phase, from nothing but its cell, space group and atoms, and return the job number at once. The model is first refined by Le Bail for the intensities, with what is free now, so do that with refine first until it fits; a pattern that is itself a list of a crystal gives its own instead. Then simulated annealing runs several times from random positions. With `moments` it looks for the magnetic moments of a phase of known atoms instead: give it its `magnetic` with set_model first, and refine by Le Bail; texture and scale count as the project has them, except that the scale is fitted where nuclei scatter too. The project stays as it is: job_status has the solutions, and take_solution puts one into the project. The solutions are kept until the next search, also while one of them is refined, but not in a saved project."
     )]
     async fn search(
         &self,
@@ -4063,7 +4108,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Put the atoms where a search found them, with its rigid bodies and its known distances as restraints, and set the scale to match. One step of the history. The positions stay fixed: the answer names them, to be freed with set_parameters for a Rietveld refinement."
+        description = "Put the atoms where a search found them, with its rigid bodies and its known distances as restraints, or the magnetic moments as a search for them found them, and set the scale to match. One step of the history. The positions or moments stay fixed: the answer names them, to be freed with set_parameters for a Rietveld refinement."
     )]
     async fn take_solution(
         &self,
@@ -4148,7 +4193,7 @@ impl Server {
     }
 
     #[tool(
-        description = "The peak widths of the instrument from the peaks of a standard, without a cell or a structure: all peaks in use of the list (find_peaks) are fitted together with one law of the widths, U V W X Y and the axial divergence, while their places and areas are free. `own_fwhm` is the width of a peak fitted by itself: one that is much broader than `fwhm` is of something else or two peaks, so take it out of use or split it with edit_peaks. The answer holds the text of a FullProf resolution file; path writes it or the values of an instrument, for new_project and other patterns. The project changes only with apply_at_revision.",
+        description = "The peak widths of the instrument from the peaks of a standard, without a cell or a structure: all peaks in use of the list (find_peaks) are fitted together with one law of the widths, U V W X Y and the axial divergence, or over times of flight sigma, gamma, alpha and beta by the d-spacing, while their places and areas are free. Of times, `each` gives single peaks values of their own (`sigma` is the Gaussian variance in µs², `gamma` the Lorentzian FWHM in µs, `alpha` and `beta` the rates in 1/µs). `own_fwhm` is the width of a peak fitted by itself: one that is much broader than `fwhm` is of something else or two peaks, so take it out of use or split it with edit_peaks. The answer holds the text of a FullProf resolution file; path writes it or the values of an instrument, for new_project and other patterns. The project changes only with apply_at_revision.",
         annotations(destructive_hint = false)
     )]
     async fn fit_resolution(

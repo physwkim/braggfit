@@ -5,6 +5,7 @@
 
 mod conventional;
 mod dichotomy;
+pub mod flight;
 pub mod form;
 mod index;
 mod merit;
@@ -13,6 +14,7 @@ mod reduce;
 pub mod resolution;
 pub mod smooth;
 mod solve;
+mod together;
 mod trial;
 pub mod wave;
 pub mod whole;

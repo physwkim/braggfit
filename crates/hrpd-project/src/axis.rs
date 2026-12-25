@@ -1,11 +1,14 @@
 //! The horizontal axis of a pattern: angles, times of flight in a bank of detectors, energies in a
 //! detector that tells them apart, or the numbers of the reflections in a list of intensities.
 
+use std::f64::consts::TAU;
+use std::sync::Arc;
+
 use hrpd_engine::{
     Bank, EnergyDetector, EnergyDispersive, ExtinctionModel, IntensityList, Line, ListKind,
     PairDistribution, Params, Ray, RayKind, Setup, Term, TermSpec, TimeOfFlight,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// What the abscissa of a pattern is, which the engine calls `two_theta` in every case.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -209,6 +212,105 @@ impl Axis {
     }
 }
 
+/// What the curves of a pattern are drawn over.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Across {
+    /// The axis that the pattern was measured on.
+    #[default]
+    Measured,
+    /// The spacing d.
+    D,
+    /// Q = 2π/d.
+    Q,
+    /// s = 1/d.
+    S,
+}
+
+impl Across {
+    pub const ALL: [Self; 4] = [Self::Measured, Self::D, Self::Q, Self::S];
+
+    pub fn title(self, axis: Axis) -> &'static str {
+        match self {
+            Self::Measured => axis.title(),
+            Self::D => "d (Å)",
+            Self::Q => "Q (1/Å)",
+            Self::S => "1/d (1/Å)",
+        }
+    }
+
+    pub fn word(self, axis: Axis) -> &'static str {
+        match self {
+            Self::Measured => axis.quantity(),
+            Self::D => "d",
+            Self::Q => "Q",
+            Self::S => "1/d",
+        }
+    }
+
+    /// From a spacing, and back again. Not for [`Self::Measured`].
+    fn turn(self, value: f64) -> f64 {
+        match self {
+            Self::Measured | Self::D => value,
+            Self::Q => TAU / value,
+            Self::S => value.recip(),
+        }
+    }
+}
+
+/// Takes the places of a pattern to where they are drawn, and back.
+#[derive(Clone, Debug, Default)]
+pub struct Ruler {
+    across: Across,
+    places: Option<Arc<Places>>,
+}
+
+impl Ruler {
+    /// Without places the measured axis is the only one.
+    pub fn new(across: Across, places: Option<Arc<Places>>) -> Self {
+        Self {
+            across: places.as_ref().map_or(Across::Measured, |_| across),
+            places,
+        }
+    }
+
+    pub fn across(&self) -> Across {
+        self.across
+    }
+
+    pub fn places(&self) -> Option<&Places> {
+        self.places.as_deref()
+    }
+
+    /// Infinite where no spacing is long enough.
+    pub fn drawn(&self, at: f64) -> f64 {
+        match (self.across, &self.places) {
+            (Across::Measured, _) | (_, None) => at,
+            (across, Some(places)) => across.turn(places.spacing_or_end(at)),
+        }
+    }
+
+    pub fn measured(&self, drawn: f64) -> f64 {
+        match (self.across, &self.places) {
+            (Across::Measured, _) | (_, None) => drawn,
+            (across, Some(places)) => places.undo(across.turn(drawn.max(1.0e-3))),
+        }
+    }
+
+    /// The ends of a range where they are drawn, the lower first.
+    pub fn range(&self, range: [f64; 2]) -> [f64; 2] {
+        sorted(range.map(|at| self.drawn(at)))
+    }
+
+    pub fn measured_range(&self, drawn: [f64; 2]) -> [f64; 2] {
+        sorted(drawn.map(|at| self.measured(at)))
+    }
+}
+
+fn sorted([a, b]: [f64; 2]) -> [f64; 2] {
+    [a.min(b), a.max(b)]
+}
+
 /// How spacings and places on the axis of a pattern go together.
 #[derive(Debug)]
 pub enum Places {
@@ -335,15 +437,57 @@ impl Places {
                         return None;
                     }
                 }
+                // By chords; an end that stays twice has its miss halved, or the other crawls.
+                let mut miss = [low, high].map(|x| place(x) - at);
+                let mut stays = 0;
                 for _ in 0..60 {
-                    let middle = 0.5 * (low + high);
-                    match place(middle) < at {
-                        true => low = middle,
-                        false => high = middle,
+                    let chord = high - miss[1] * (high - low) / (miss[1] - miss[0]);
+                    if !(low < chord && chord < high) {
+                        break;
+                    }
+                    let off = place(chord) - at;
+                    if off < 0.0 {
+                        (low, miss[0]) = (chord, off);
+                        miss[1] *= if stays == 1 { 0.5 } else { 1.0 };
+                        stays = 1;
+                    } else {
+                        (high, miss[1]) = (chord, off);
+                        miss[0] *= if stays == -1 { 0.5 } else { 1.0 };
+                        stays = -1;
+                    }
+                    if off.abs() <= 1.0e-13 * at {
+                        return Some(spacing(chord));
                     }
                 }
                 Some(spacing(high))
             }
+        }
+    }
+
+    /// [`Self::spacing`], or zero or infinity where the axis goes on beyond all spacings.
+    fn spacing_or_end(&self, at: f64) -> f64 {
+        self.spacing(at).unwrap_or_else(|| {
+            let grows = matches!(
+                self,
+                Self::Detector {
+                    with_spacing: true,
+                    ..
+                }
+            );
+            match (at < self.undo(1.0)) == grows {
+                true => 0.0,
+                false => f64::INFINITY,
+            }
+        })
+    }
+
+    /// The place that [`Self::spacing`] takes back to `d`.
+    fn undo(&self, d: f64) -> f64 {
+        match self {
+            Self::Angle { wavelength, .. } => {
+                2.0 * (0.5 * wavelength / d).min(1.0).asin().to_degrees()
+            }
+            Self::Detector { .. } => self.place(d),
         }
     }
 
@@ -416,6 +560,37 @@ mod tests {
             two_theta: spec.two_theta,
             with_spacing: true,
         }
+    }
+
+    #[test]
+    fn a_place_comes_back_from_where_it_is_drawn() {
+        let angles = Places::Angle {
+            wavelength: 1.54,
+            zero: 0.3,
+            displacement: 0.0,
+            radius: None,
+        };
+        let times = bank([-3.0, 5000.0, 2.0, 1.0]);
+        for (places, at, low) in [
+            (angles, [10.0, 60.0, 150.0], 0.0),
+            (times, [2.0e3, 9.0e3, 3.0e4], 0.0),
+        ] {
+            let places = Arc::new(places);
+            for across in Across::ALL {
+                let ruler = Ruler::new(across, Some(Arc::clone(&places)));
+                for at in at {
+                    let back = ruler.measured(ruler.drawn(at));
+                    assert!((back - at).abs() < 1.0e-8 * at, "{across:?} {at} {back}");
+                }
+                let [from, to] = ruler.range([at[0], at[2]]);
+                assert!(from < to);
+                assert!(!ruler.drawn(low).is_nan());
+            }
+            let [d, q, s] = [Across::D, Across::Q, Across::S]
+                .map(|across| Ruler::new(across, Some(Arc::clone(&places))).drawn(at[1]));
+            assert!((q * d - TAU).abs() < 1.0e-12 && (s * d - 1.0).abs() < 1.0e-12);
+        }
+        assert_eq!(Ruler::new(Across::D, None).across(), Across::Measured);
     }
 
     #[test]

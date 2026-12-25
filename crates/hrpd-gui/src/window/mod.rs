@@ -47,7 +47,7 @@ use hrpd_engine::{
 };
 use hrpd_mcp::Reader;
 use hrpd_mcp::magnetic::Irreps;
-use hrpd_mcp::view::{Axis, Grade, counted};
+use hrpd_mcp::view::{Across, Axis, Grade, counted};
 use hrpd_project::background;
 use hrpd_project::beside::{Pointed, Seen, Target};
 use hrpd_project::combine::Combination;
@@ -496,6 +496,8 @@ pub struct App {
     busy: Option<Instant>,
     /// Only their number is shown.
     notes_folded: bool,
+    /// How many points of the background are looked for.
+    found_points: usize,
     /// Why the settings could not be read, for the notes of the project of the command line.
     unread: Option<String>,
     pcr: Option<PcrForm>,
@@ -603,6 +605,7 @@ impl App {
             notice: None,
             notes: unread.iter().cloned().collect(),
             notes_folded: false,
+            found_points: background::Find::default().points,
             busy: None,
             unread,
             pcr: control.map(PcrForm::of),
@@ -1771,6 +1774,20 @@ impl App {
                     false => Scale::Linear,
                 };
             }
+            if self.plot.has_spacings() {
+                let axis = self.plot.data.axis;
+                let combo = egui::ComboBox::from_id_salt("plot axis").width(50.0);
+                let combo = combo.selected_text(self.plot.across.word(axis));
+                let chosen = combo.show_ui(ui, |ui| {
+                    for across in Across::ALL {
+                        let word = across.title(axis);
+                        ui.selectable_value(&mut self.plot.across, across, word);
+                    }
+                });
+                let about = "What the curves are drawn over";
+                let response = chosen.response.on_hover_text(about);
+                name(ui.ctx(), response.id, "plot axis");
+            }
             // What is marked has to be marked in what is changed.
             let present = shown.wanted.source == Source::Current;
             let regions = present && !is_list;
@@ -1895,6 +1912,27 @@ impl App {
                 ui.label("calculating");
             }
             if self.plot.drag == Drag::Points {
+                let most = egui::DragValue::new(&mut self.found_points).range(2..=100);
+                let most = ui.add(most.prefix("up to "));
+                name(ui.ctx(), most.id, "most background points");
+                let about = "Replaces the points by the lowest places of the data in the range \
+                             that is shown, one for each of as many parts of it, without those \
+                             where a part lies within a peak";
+                if ui.button("Find points").on_hover_text(about).clicked() {
+                    let (from, to) = self.plot.range();
+                    let how = background::Find {
+                        from: Some(from),
+                        to: Some(to),
+                        points: self.found_points,
+                        ..background::Find::default()
+                    };
+                    let snapshot = &view.snapshot;
+                    let pattern = &snapshot.experiment.patterns[self.plot.pattern].name;
+                    match background::pick_found(snapshot, pattern, how) {
+                        Ok(commands) => self.send(Action::Change(commands)),
+                        Err(reason) => self.notice = Some((true, reason)),
+                    }
+                }
                 let text = match self.plot.first {
                     Some(_) => "One more point starts the background; Esc drops this one",
                     // The place under the pointer needs the room.

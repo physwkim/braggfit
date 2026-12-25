@@ -34,7 +34,7 @@ pub use crate::result::{
 use crate::search;
 use crate::survey;
 use crate::waves;
-pub use hrpd_project::axis::{Axis, Places};
+pub use hrpd_project::axis::{Across, Axis, Places, Ruler};
 pub use hrpd_project::structures;
 
 pub fn words(error: ProjectError) -> String {

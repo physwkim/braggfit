@@ -23,6 +23,7 @@ use hrpd_io::Pattern;
 use hrpd_mcp::drawing::{Look, drawing};
 use hrpd_mcp::view::{self, Added, Scattering};
 use hrpd_mcp::{Folders, Http, Opened, Server, Source, magnetic};
+use hrpd_project::background;
 use hrpd_project::beside::{Seen, Target};
 use hrpd_project::peaks::PeakEdit;
 use hrpd_project::{
@@ -328,6 +329,7 @@ fn the_tools_are_those_of_the_design() {
             "density",
             "edit_peaks",
             "export",
+            "find_background",
             "find_groups",
             "find_peaks",
             "fit_resolution",
@@ -728,6 +730,33 @@ fn what_list_models_shows_after_a_refinement_can_be_given_back() {
     let given = compared(fitted.revision);
     assert_eq!(given["parameters"], json!([]));
     assert!(given["model"].is_null(), "{given}");
+}
+
+#[test]
+fn points_of_the_background_are_found_as_the_window_finds_them() {
+    let served = project(500, 20);
+    let place = Place::new("background", Some(served.clone()));
+    let client = place.client();
+    let before = served.snapshot();
+    let how = background::Find {
+        points: 6,
+        ..Default::default()
+    };
+    let wanted = background::pick_found(&before, "pattern", how).unwrap();
+    let asked = json!({ "base_revision": before.revision, "points": 6 });
+    let told = client.call("find_background", asked.clone()).unwrap();
+    let points = background::points(&served.snapshot(), "pattern").unwrap();
+    assert_eq!(told["points"], json!(points));
+    let direct = project(500, 20);
+    direct
+        .change(hrpd_project::Caller::default(), wanted)
+        .unwrap();
+    assert_eq!(
+        background::points(&direct.snapshot(), "pattern").unwrap(),
+        points
+    );
+    let old = client.call("find_background", asked).unwrap_err();
+    assert!(old.to_string().contains("changed"), "{old}");
 }
 
 #[test]
@@ -2448,6 +2477,20 @@ fn a_plot_is_written_as_a_picture_or_as_a_drawing() {
     // What is higher than the picture is cut and does not lie over the title.
     assert_eq!(svg.matches("<g clip-path=").count(), 1);
     assert_eq!(svg.matches("<g").count(), svg.matches("</g>").count());
+
+    let over = json!({ "min": 30, "max": 40, "over": "d" });
+    let done = write("d.svg", over).unwrap();
+    assert!(
+        done["shows"]
+            .as_str()
+            .unwrap()
+            .ends_with("drawn over d (Å)")
+    );
+    let svg = std::fs::read_to_string(folder.join("d.svg")).unwrap();
+    assert!(
+        svg.contains(">d (Å)</text>") && !svg.contains("2θ"),
+        "{svg}"
+    );
 
     let refused = write("a.jpg", json!({})).unwrap_err();
     assert!(refused.contains(".png or .svg"), "{refused}");
@@ -4815,7 +4858,14 @@ fn example(name: &str) -> Place {
     let folder = root.join("project");
     std::fs::create_dir_all(&folder).unwrap();
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-    for file in ["search.toml", "search.cif", "search.xy"] {
+    for file in [
+        "search.toml",
+        "search.cif",
+        "search.xy",
+        "moments.toml",
+        "moments.cif",
+        "moments.xy",
+    ] {
         std::fs::copy(examples.join(file), folder.join(file)).unwrap();
     }
     let folders = Folders::new(&folder, None).unwrap();
@@ -5530,6 +5580,78 @@ fn the_example_is_solved_and_refined_with_the_tools() {
 }
 
 #[test]
+fn the_moments_of_the_example_are_searched_and_taken() {
+    let place = example("search-moments");
+    let client = place.client();
+    let opened = json!({ "path": "moments.toml" });
+    let opened = client.call("open_project", opened).unwrap();
+    let mut search = opened["search"].clone();
+    assert_eq!(
+        search,
+        json!({ "runs": 6, "cycles": 60, "moments": { "largest": 5.0 } })
+    );
+    search["base_revision"] = opened["revision"].clone();
+    let with = |more: Value| {
+        let mut asked = search.clone();
+        for (name, value) in more.as_object().unwrap() {
+            asked[name] = value.clone();
+        }
+        client.raw("search", asked)
+    };
+    let refused = with(json!({ "contacts": [{ "apart":
+        { "atoms": ["Mn1", "Mn1"], "least": 3, "sigma": 0.1 } }] }));
+    let refused = refused.unwrap_err();
+    assert!(refused.contains("no use for `contacts`"), "{refused}");
+    let refused = with(json!({ "moments": { "either": [["A/one/mx", "A/one/ix"]] } }));
+    let refused = refused.unwrap_err();
+    assert!(refused.contains("A/one/ix is no moment"), "{refused}");
+    let ended = |tool: &str, asked: Value| {
+        let job = client.call(tool, asked).unwrap()["job"].clone();
+        client.until(job.as_u64().unwrap(), |status| status["state"] != "running")
+    };
+    let free = json!([{ "name": "pattern/background/0", "refine": true },
+        { "name": "A/a", "refine": true }, { "name": "A/b", "refine": true },
+        { "name": "A/c", "refine": true }]);
+    let mut base = json!(
+        client
+            .set(opened["revision"].as_u64().unwrap(), free)
+            .unwrap()
+    );
+    let fitted = ended(
+        "refine",
+        json!({ "base_revision": base, "method": "le_bail" }),
+    );
+    assert_eq!(fitted["state"], "converged", "{fitted}");
+    base = client.call("list_snapshots", json!({})).unwrap()["current"].clone();
+    search["base_revision"] = base.clone();
+    let status = ended("search", search);
+    let best = &status["solutions"][0];
+    let names = |own: &Value| own["name"].as_str().unwrap().to_owned();
+    let moments = best["moments"].as_array().unwrap();
+    assert_eq!(
+        moments.iter().map(names).collect::<Vec<_>>(),
+        ["one", "two"]
+    );
+    let mut sizes: Vec<f64> = (moments.iter())
+        .map(|own| own["largest_bohr_magnetons"].as_f64().unwrap())
+        .collect();
+    sizes.sort_by(f64::total_cmp);
+    assert!(
+        (sizes[0] - 2.18).abs() < 0.1 && (sizes[1] - 2.42).abs() < 0.1,
+        "{best}"
+    );
+    assert!(best["spread_bohr_magnetons"].is_number() && best.get("atoms").is_none());
+
+    let taken = json!({ "base_revision": base, "job": status["job"] });
+    let taken = client.call("take_solution", taken).unwrap();
+    let fixed: Vec<&str> = (taken["fixed"].as_array().unwrap().iter())
+        .map(|name| name.as_str().unwrap())
+        .collect();
+    let all = ["one", "two"].map(|atom| ["mx", "my", "mz"].map(|own| format!("A/{atom}/{own}")));
+    assert_eq!(fixed, all.concat());
+}
+
+#[test]
 fn a_search_that_is_cancelled_or_not_repeated_says_so() {
     let shared = project(300, 5);
     let place = Place::new("search-few", Some(shared.clone()));
@@ -5794,6 +5916,7 @@ fn every_command_has_a_tool() {
         answer.unwrap_or_else(|error| panic!("{tool}: {error}"))
     };
 
+    based("find_background", json!({ "pattern": "first" }));
     based("find_peaks", json!({ "pattern": "first" }));
     let clear = json!({ "pattern": "first", "change": "clear" });
     based("edit_peaks", clear);
@@ -6288,6 +6411,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
             json!({ "files": ["data.xye", "data.xye"], "path": "series.svg" }),
         ),
         ("fit_resolution", json!({ "path": "widths.irf" })),
+        ("find_background", json!({})),
         ("find_peaks", json!({})),
         ("index", json!({})),
         ("propagation_vector", json!({})),

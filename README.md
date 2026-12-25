@@ -21,6 +21,7 @@ $hrpd cell     "3.988 3.988 3.988 60 60 60"   # the usual cells of a lattice, fr
 $hrpd axes     lab6.h5 LaB6 "1 0 1; 0 1 0; -1 0 0" --save turned.h5   # a phase on other axes of its lattice
 $hrpd search   examples/search.toml --save solved.h5   # positions of the atoms from the intensities
 $hrpd rietveld solved.h5 --stages examples/search-stages.toml   # and their refinement
+$hrpd search   examples/moments.toml --save solved.h5   # magnetic moments, with oriented crystals
 scripts/validate-nist-660c.sh   # certified lattice parameter on all 20 specimens
 scripts/validate-4b-sim.sh <dir>  # simulated 4B patterns (local data)
 scripts/validate-reference.sh <dir>  # physics terms against independent tables (local data)
@@ -58,10 +59,17 @@ it. The first two take the place of the polynomial. New points are fixed; their 
 "broad peak" beside it adds one where glass or a sample holder scatters: drag from one foot of it to the other. Its position,
 area and widths are then parameters too, and the widths take two numbers, "8 12", where the sides differ.
 Over MCP they are the part `points` of the background in `set_model`.
+"Find points" there replaces them by points found in the data that are shown: the range is divided into 15 parts, or as many as
+the field beside it says, and each gives the mean of its lowest stretch, unless that lies within a peak. `find_background` does
+the same over MCP and `find_points = 15` under `[background]` of an input file.
 
 Export > "Plot image…" writes the pattern, range and scale on the screen as a PNG, or as an SVG made of lines and text if the
 name ends in `.svg`. The tools `plot` and `export` (kind `plot`) draw the same picture from the same numbers.
 Regions that are left out of the fit are shaded in it.
+"plot axis" beside "√ scale" draws the pattern over d, Q or 1/d instead of the axis it was measured on, and so do both
+pictures; `plot` takes `over`: `measured`, `d`, `q` or `s`. Only the drawing changes: ranges, regions, peaks and points of the
+background stay on the measured axis. d comes from Bragg's law with the first wavelength, without zero and displacement, or
+from the calibration of the detector for times and energies.
 The numbers of the curves are a table; `--out calc.itx` of `calc`, `--calc` of a refinement, and Export > "Curves of …" (`export` of
 `curves`) write them as Igor Text if the name ends in `.itx`, and with tabs and a line of titles, as KaleidaGraph and spreadsheets open it, with `--out calc.tsv`.
 
@@ -442,6 +450,9 @@ pseudo-Voigt peaks, with `[low, high]` for a FWHM or η that differs between the
 `pattern/background/inverse1`, … are the heights of the terms at 2θ = `at`, and 1 there gives the B₁ to B₃ of FullProf's
 background −3. `least = 0` keeps the background of a fit at this value or above at every point, whatever its parts; a warning says where it
 rests there. With `filter` the filtered background is cut off at this value.
+`find_points = 15`, in the place of `points` and with `background_terms` at 0, takes points found in the data, or with
+`find_points = { points = 30, threshold = 0.05 }` those that stand above their neighbours by up to 5 % of the height of the
+pattern instead of 2 %; the more it is, the more of a peak may pass for background.
 `held = 3` leaves the refined parameters of the background where they start for the first three iterations of a fit, or until
 the others have converged, so that a flexible background does not take what belongs to peaks that are not yet in place.
 
@@ -1262,7 +1273,11 @@ In the window, Tools, Instrument widths fits all peaks in use of the list togeth
 and, if the pattern has it, the axial divergence. The place and the area of each peak are free, so neither a cell nor a structure is
 needed; the pattern should be that of a standard whose grains are large and free of strain. A constant can be held at a value. The picture
 has the width of each peak by itself beside the law; a peak far above it is of something else or is two, and is better taken out of the
-list. The result goes to the pattern, to a resolution file of FullProf (`.irf`, read with Res = 1) or to the values of an
+list. Of times of flight with the pulse `back_to_back` the constants are those of the pattern: σ² and γ by powers of d and the rates α
+and β of rise and fall. After the law, "of its own for every peak" fits σ², γ, α or β of each peak by itself (`each` over MCP); the
+file and the pattern then get the list by d-spacing (Res = 5) in place of the law. With an "error of the places" above 0, in steps from one point to the next, the distance of every point to the curve is made
+least along both axes (orthogonal distance regression), for sharp peaks on few points or an axis that is not exact; `place_error`
+over MCP. The result goes to the pattern, to a resolution file of FullProf (`.irf`, read with Res = 1) or to the values of an
 instrument (`.json`) for new projects. An AI client has `fit_resolution`.
 
 `hrpd resolution lab6.h5 --out lab6.irf` writes the widths that a refined pattern has as such a file, to be read for other
@@ -1404,6 +1419,26 @@ for a powder; 1 there means that the values of overlapping reflections are sums 
 FullProf writes with such a list: every point of the profile as a sum over the reflections of the list. An input with
 such a file needs no `[data]`, but then there is nothing to save, fit or plot. A saved project has no `[search]`;
 `--settings FILE` gives its fields.
+
+With `[search.moments]` the atoms stay, and the moments of the phase are searched in the same way: those of single atoms,
+the amplitudes of basis vectors, at several waves, with domains, and with the preferred orientation, form factors and
+polarization that the project has.
+
+```toml
+[search]
+limits = { "A/Mn/mz" = [0, 5] }               # fixed and periodic too, by the names of the parameters
+[search.moments]
+largest = 4                                   # μB: components and amplitudes without limits are searched from −4 to 4
+scale = "kept"                                # that of the project; "fitted": the best one for each trial
+either = [["A/Mn/mx", "A/Mn/ix"], ["A/Mn/mz", "A/Mn/iz"]]   # of each pair one is 0, and the runs find which
+```
+
+Intensities of moments alone tell their size only with a known scale, so refine it with the nuclear reflections first. Without
+`scale` it is fitted if some of the intensities are of nuclei, and kept if not. `either` is for coefficients that are purely real or
+purely imaginary. A powder pattern leaves much open, such as moments all turned about together: solutions that explain it equally
+well are named. The moments are searched by their components along the axes; one given by size and angles gets its size and
+angles back, but none of these can be tied. `[[search.contacts]]`, `around`, `[[search.bodies]]` and a file of `intensities`
+are for atoms only, extinction is left out, and flipping ratios are refused.
 
 Runs that end at the same structure, whatever its origin or hand, are one solution. A solution that several runs find is
 one to believe; if only one run found the best, the exit code is 2. `--save` takes the best over, or `--take N` the N-th,

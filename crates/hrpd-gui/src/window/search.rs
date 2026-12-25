@@ -3,17 +3,18 @@ use egui::{
     Sense, Stroke, TextEdit, Ui, pos2, vec2,
 };
 use egui_extras::{Column, TableBuilder};
-use hrpd_engine::{Param, State};
+use hrpd_engine::{Experiment, Param, Params, State};
 use hrpd_mcp::search::{doubts, still_fixed};
 use hrpd_mcp::valence;
-use hrpd_project::search::{Candidate, Found};
+use hrpd_project::search::{Candidate, Found, moment_names};
 use hrpd_project::{Command, End, JobStatus, Snapshot};
+use hrpd_search::Scale;
 
 use super::desk::{Desk, caption, colored, fact, heading, long_name, name};
 use super::{Purpose, Request};
 use crate::cells::{limits, number, parse_optional};
 use crate::plot::Colors;
-use crate::search::{Drawing, Form, KINDS, Near, Vector, distance, drawing_of, taken};
+use crate::search::{Drawing, Form, KINDS, Near, Vector, distance, drawing_of, parts, taken};
 use crate::session::{Action, Subject};
 
 pub struct Search {
@@ -347,6 +348,108 @@ fn places(ui: &mut Ui, form: &mut Form, id: &str, positions: &[(&String, &Param)
     });
 }
 
+/// Which rigid bodies are moved as a whole, and how far.
+fn moved(ui: &mut Ui, colors: &Colors, form: &mut Form, experiment: &Experiment) {
+    let bodies = &experiment.bodies;
+    if let Some(own) = &form.bodies {
+        let names: Vec<&str> = own.iter().map(|body| body.name.as_str()).collect();
+        let text = match names.is_empty() {
+            true => "every atom is moved for itself, as the input file says".into(),
+            false => format!("rigid bodies of the input file: {}", names.join(", ")),
+        };
+        ui.label(text);
+        if ui.button("Use the rigid bodies of the model").clicked() {
+            form.bodies = None;
+        }
+    }
+    let own = form.bodies.is_some();
+    for body in bodies
+        .iter()
+        .filter(|body| !own && body.phase == form.phase)
+    {
+        let mut whole = !form.apart.contains(&body.name);
+        let label = format!("move {} as one rigid body", body.name);
+        if ui.checkbox(&mut whole, label).changed() {
+            match whole {
+                true => form.apart.remove(&body.name),
+                false => form.apart.insert(body.name.clone()),
+            };
+        }
+    }
+    let note = "Without limits a position is searched everywhere in the cell. A group of known \
+                shape is best made a rigid body first, in the step Phases.";
+    ui.label(colored(note, colors.muted));
+    ui.horizontal(|ui| {
+        caption(ui, colors, "near the start");
+        let [distance, angle] = &mut form.around;
+        ui.label("±");
+        text(ui, "distance from the start", distance, 50.0);
+        ui.label("Å ±");
+        text(ui, "angle from the start", angle, 50.0);
+        ui.label("°");
+        ui.label(colored("empty to search everywhere", colors.muted));
+    });
+}
+
+/// How large the moments may be, and what sets their size.
+fn size(ui: &mut Ui, colors: &Colors, form: &mut Form) {
+    let about = "μB, on either side of 0, where there are no limits";
+    line(ui, colors, "largest moment", about, &mut form.largest);
+    let words = |scale: Option<Scale>| match scale {
+        None => "fitted where nuclei scatter too",
+        Some(Scale::Fitted) => "fitted to each trial",
+        Some(Scale::Kept) => "that of the project",
+    };
+    ui.horizontal(|ui| {
+        caption(ui, colors, "scale");
+        let combo = ComboBox::from_id_salt("scale of the search").width(200.0);
+        let shown = combo.selected_text(words(form.scale)).show_ui(ui, |ui| {
+            for scale in [None, Some(Scale::Fitted), Some(Scale::Kept)] {
+                ui.selectable_value(&mut form.scale, scale, words(scale));
+            }
+        });
+        let shown = shown.response.on_hover_text(
+            "Moments alone do not tell the scale from their size: then it must be right in the \
+             project",
+        );
+        name(ui.ctx(), shown.id, "scale of the search");
+    });
+}
+
+/// Pairs of parameters of which one at a time is not 0.
+fn pairs(ui: &mut Ui, colors: &Colors, form: &mut Form, moments: &Params) {
+    let names = moments.keys().map(String::as_str);
+    let mut gone = None;
+    for (index, pair) in form.either.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            let [one, other] = pair;
+            let own = |what: &str| format!("{what} of pair {}", index + 1);
+            choice(ui, &own("first"), one, names.clone(), 150.0);
+            ui.label("or");
+            choice(ui, &own("second"), other, names.clone(), 150.0);
+            let remove = ui.button("×");
+            name(ui.ctx(), remove.id, &format!("Remove pair {}", index + 1));
+            if remove.clicked() {
+                gone = Some(index);
+            }
+        });
+    }
+    if let Some(index) = gone {
+        form.either.remove(index);
+    }
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Add one or the other").clicked() {
+            form.either.push(Default::default());
+        }
+        let every = ui.button("Every real or imaginary part");
+        let every = every.on_hover_text("Each coefficient is one or the other, not both");
+        if every.clicked() {
+            form.either = parts(moments.keys());
+        }
+        ui.label(colored("of a pair one is 0", colors.muted));
+    });
+}
+
 impl Search {
     pub fn show(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
         let experiment = &desk.view.snapshot.experiment;
@@ -390,6 +493,14 @@ impl Search {
             );
         });
         self.form.follow(experiment);
+        let phase = self.form.phase(experiment);
+        if self.form.moments || phase.is_some_and(|phase| !moment_names(phase).is_empty()) {
+            ui.horizontal(|ui| {
+                caption(ui, colors, "looks for");
+                ui.radio_value(&mut self.form.moments, false, "atoms");
+                ui.radio_value(&mut self.form.moments, true, "magnetic moments");
+            });
+        }
         CollapsingHeader::new("More about the search").show(ui, |ui| self.more(ui, desk, requests));
         ui.horizontal(|ui| {
             let ready = desk.view.running().is_none();
@@ -434,46 +545,11 @@ impl Search {
             line(ui, colors, label, about, value);
         }
 
-        heading(ui, "Positions");
-        let bodies = &snapshot.experiment.bodies;
-        if let Some(own) = &form.bodies {
-            let names: Vec<&str> = own.iter().map(|body| body.name.as_str()).collect();
-            let text = match names.is_empty() {
-                true => "every atom is moved for itself, as the input file says".into(),
-                false => format!("rigid bodies of the input file: {}", names.join(", ")),
-            };
-            ui.label(text);
-            if ui.button("Use the rigid bodies of the model").clicked() {
-                form.bodies = None;
-            }
+        heading(ui, if form.moments { "Moments" } else { "Positions" });
+        match form.moments {
+            true => size(ui, colors, form),
+            false => moved(ui, colors, form, &snapshot.experiment),
         }
-        let own = form.bodies.is_some();
-        for body in bodies
-            .iter()
-            .filter(|body| !own && body.phase == form.phase)
-        {
-            let mut whole = !form.apart.contains(&body.name);
-            let label = format!("move {} as one rigid body", body.name);
-            if ui.checkbox(&mut whole, label).changed() {
-                match whole {
-                    true => form.apart.remove(&body.name),
-                    false => form.apart.insert(body.name.clone()),
-                };
-            }
-        }
-        let note = "Without limits a position is searched everywhere in the cell. A group of known \
-                    shape is best made a rigid body first, in the step Phases.";
-        ui.label(colored(note, colors.muted));
-        ui.horizontal(|ui| {
-            caption(ui, colors, "near the start");
-            let [distance, angle] = &mut form.around;
-            ui.label("±");
-            text(ui, "distance from the start", distance, 50.0);
-            ui.label("Å ±");
-            text(ui, "angle from the start", angle, 50.0);
-            ui.label("°");
-            ui.label(colored("empty to search everywhere", colors.muted));
-        });
         match form.positions(snapshot) {
             Err(reason) => {
                 ui.label(colored(format!("⚠ {reason}"), colors.critical));
@@ -491,18 +567,23 @@ impl Search {
                 }
                 let note = "A range is written as 0 to 0.5.";
                 ui.label(colored(note, colors.muted));
+                if form.moments {
+                    pairs(ui, colors, form, &positions);
+                }
             }
         }
 
-        known(ui, colors, form, snapshot, requests);
+        if !form.moments {
+            known(ui, colors, form, snapshot, requests);
+        }
 
         heading(ui, "Intensities");
         ui.horizontal(|ui| {
             caption(ui, colors, "from");
-            if ui.button("Choose a list…").clicked() {
+            if !form.moments && ui.button("Choose a list…").clicked() {
                 requests.push(Request::Files(Purpose::SearchList));
             }
-            match &form.list {
+            match form.list.as_ref().filter(|_| !form.moments) {
                 None => {
                     ui.label(match form.of_list(&snapshot.experiment) {
                         true => "the list that the pattern is",
@@ -521,7 +602,7 @@ impl Search {
                 }
             }
         });
-        if form.list.is_some() {
+        if form.list.is_some() && !form.moments {
             ui.horizontal(|ui| {
                 caption(ui, colors, "points");
                 if ui.button("Choose a profile…").clicked() {
@@ -584,7 +665,10 @@ impl Search {
             ),
             (
                 "one structure within",
-                "Å: runs that count as the same",
+                match form.moments {
+                    true => "μB: runs that count as the same",
+                    false => "Å: runs that count as the same",
+                },
                 &mut form.same_within,
             ),
             ("threads", "0 for all processors", &mut form.threads),
@@ -657,6 +741,7 @@ impl Search {
         }
         self.chosen = self.chosen.min(found.candidates.len() - 1);
         let runs = found.runs.len();
+        let magnetic = !found.candidates[0].moments.is_empty();
         TableBuilder::new(ui)
             .id_salt("solutions")
             .striped(true)
@@ -674,7 +759,10 @@ impl Search {
                         "cost",
                         "Misfit of the intensities and of the known distances",
                     ),
-                    ("spread Å", "How far the atoms of these runs are apart"),
+                    match magnetic {
+                        true => ("spread μB", "How far the moments of these runs are apart"),
+                        false => ("spread Å", "How far the atoms of these runs are apart"),
+                    },
                 ] {
                     header.col(|ui| {
                         ui.label(colored(text, colors.muted)).on_hover_text(about);
@@ -722,6 +810,10 @@ impl Search {
             let text = "History takes all of it back in one step.";
             ui.label(colored(text, colors.muted));
         });
+        if magnetic {
+            moments(ui, colors, one);
+            return;
+        }
         let wanted = (job.id, self.chosen);
         if self.drawn != Some(wanted) {
             self.drawing = drawing_of(&job.snapshot, one);
@@ -873,10 +965,19 @@ impl Search {
             return;
         }
         heading(ui, "The solution is in the model");
-        let about = "Its positions are fixed. Refine the scale by Rietveld first, then free them \
-                     and refine again.";
+        let experiment = &snapshot.experiment;
+        let phases = experiment.patterns.iter().flat_map(|m| &m.setup.phases);
+        let magnetic = (phases.map(moment_names)).any(|names| names.contains(&fixed[0]));
+        let what = if magnetic { "moments" } else { "positions" };
+        let about = format!(
+            "Its {what} are fixed. Refine the scale by Rietveld first, then free them and refine \
+             again."
+        );
         ui.label(about);
-        let label = format!("Free the {} positions", fixed.len());
+        let label = match magnetic {
+            true => format!("Free the {} components of the moments", fixed.len()),
+            false => format!("Free the {} positions", fixed.len()),
+        };
         let ready = desk.view.running().is_none();
         let button = ui.add_enabled(ready, Button::new(label));
         if button.on_hover_text(fixed.join("\n")).clicked() {
@@ -891,6 +992,25 @@ impl Search {
         }
         ui.separator();
     }
+}
+
+fn moments(ui: &mut Ui, colors: &Colors, one: &Candidate) {
+    heading(ui, "Moments");
+    let grid = Grid::new("moments found").striped(true);
+    grid.spacing([18.0, 4.0]).show(ui, |ui| {
+        for text in ["of", "largest μB", "components and amplitudes"] {
+            ui.label(colored(text, colors.muted));
+        }
+        ui.end_row();
+        for own in &one.moments {
+            ui.label(&own.name);
+            ui.label(own.largest.map_or("–".into(), |size| format!("{size:.3}")));
+            let values = own.values.iter();
+            let values = values.map(|(name, value)| format!("{name} {value:.3}"));
+            ui.add(egui::Label::new(values.collect::<Vec<_>>().join("   ")).wrap());
+            ui.end_row();
+        }
+    });
 }
 
 enum Mark {
