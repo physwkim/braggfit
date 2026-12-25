@@ -106,6 +106,8 @@ pub fn weight(setting: &Setting) -> f64 {
     setting.phases.first().map_or(1.0, weight_of)
 }
 
+const UNUSED_FOR_POWDER: &str = "the program has no use for it in a list of powder lines";
+
 /// `[data]` and `[instrument]`. With them comes by how much the program's intensities exceed ours
 /// at the same scale.
 pub fn tables(
@@ -212,7 +214,7 @@ pub fn tables(
         }
     }
     if setting.pattern.control.item.ste > 1 {
-        log.drop(control.line, "Ste", "only some of the list");
+        log.note(control.line, "Ste", "the program reads all of a list");
     }
     write!(toml, "\n[{}]\n", setting.table("instrument")).ok()?;
     if is_flipping {
@@ -733,8 +735,10 @@ pub fn scale(
         if setting.is_white() {
             let reason = "half the wavelength where each reflection has its own";
             log.drop(half.line, "x-Lambda/2", reason);
-        } else if given.is_powder || given.is_flipping {
-            let reason = "half the wavelength in a list of powder lines or flipping ratios";
+        } else if given.is_powder {
+            log.note(half.line, "x-Lambda/2", UNUSED_FOR_POWDER);
+        } else if given.is_flipping {
+            let reason = "half the wavelength in a list of flipping ratios";
             log.drop(half.line, "x-Lambda/2", reason);
         } else {
             let name = "pattern/half_wavelength";
@@ -752,7 +756,7 @@ pub fn scale(
     let values = own.extinction.values();
     let first = values.iter().copied().find(|p| is_active(*p))?;
     if given.is_powder {
-        log.drop(first.line, "Ext1", "extinction in a list of powder lines");
+        log.note(first.line, "Ext1", UNUSED_FOR_POWDER);
         return None;
     }
     let (model, labels, unit): (_, &[&str], _) = match own.model.item {

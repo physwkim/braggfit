@@ -175,9 +175,19 @@ fn the_share_of_the_last_domain_is_the_rest() {
 
 #[test]
 fn powder_lines_have_half_the_factor_and_no_extinction() {
-    let refused = refusal(CRYSTAL, POWDER);
-    assert!(refused.contains("Ext1"), "{refused}");
-    assert!(refused.contains("x-Lambda/2"), "{refused}");
+    let row = "   1   0   1   0   0   0   0   0   3   0   0   0   0 ";
+    let thinned = with(
+        CRYSTAL,
+        row,
+        &row.replace("   0   0   0   0 ", "   0   0   0   3 "),
+    );
+    let made = convert(&thinned, Some(POWDER), false).unwrap_or_else(|r| panic!("{r}"));
+    for item in ["Ste", "x-Lambda/2", "Ext1"] {
+        assert!(made.notes.iter().any(|n| n.item == item), "{item}");
+    }
+    let p: toml::Table = made.files[0].1.parse().unwrap();
+    assert!(p["parameters"].get("pattern/half_wavelength").is_none());
+    assert!(p["parameters"].get("Oxide/extinction").is_none());
     let plain = with(CRYSTAL, "  0.500      0.000", "  0.000      0.000");
     let plain = with(&plain, "      51.00       0.00", "       0.00       0.00");
     let plain = with(&plain, "     0.00200 ", "     0.00000 ");
