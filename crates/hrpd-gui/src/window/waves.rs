@@ -39,6 +39,8 @@ pub enum Next {
     Peaks,
     /// The magnetic structure of a phase, with these wave vectors.
     Moments(String, Vec<[f64; 3]>),
+    /// The zone of a phase with these vectors.
+    Zone(String, Vec<[f64; 3]>),
 }
 
 impl Default for Vectors {
@@ -596,6 +598,14 @@ fn take(ui: &mut Ui, desk: &mut Desk<'_>, found: &Found, own: &Solution) -> Opti
                     desk.change(vec![set(&found.phase, Some(magnetic))]);
                 }
             }
+        }
+        let zone = ui.button("Brillouin zone");
+        if zone
+            .on_hover_text("Where the vector lies in it, in 3D")
+            .clicked()
+        {
+            let waves = own.waves.iter().map(|own| own.k).collect();
+            next = Some(Next::Zone(found.phase.clone(), waves));
         }
         if let Err(reason) = taker {
             ui.label(colored(reason, desk.colors.muted));

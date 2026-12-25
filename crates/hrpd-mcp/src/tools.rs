@@ -65,7 +65,7 @@ use crate::search::{self, Search};
 use crate::simulate::{simulated, simulated_crystal};
 use crate::site_waves::{AskModulatedSite, modulated_sites};
 use crate::stack::{self, CombinePatterns, PlotSeries, ValuesOfFiles};
-use crate::structure::{self, Along, Eye, Part, Sight, Volume};
+use crate::structure::{self, Along, Eye, Part, Shown as Drawn, Sight, Volume};
 use crate::survey;
 use crate::trial::{TrialCell, trial_cell};
 use crate::valence;
@@ -78,6 +78,7 @@ use crate::view::{
     words,
 };
 use crate::waves::{self, PropagationVector};
+use crate::zone::{self, BrillouinZone};
 use crate::{Created, Opened, Server, Source, create, read_pcr};
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1095,22 +1096,32 @@ impl AskedStructure {
     }
 
     fn sight(&self) -> Result<Sight, String> {
-        let size = [self.width.unwrap_or(900), self.height.unwrap_or(700)];
-        if size.iter().any(|side| !(200..=2000).contains(side)) {
-            return Err("a picture has 200 to 2000 pixels a side".into());
-        }
-        let eyes = [
-            self.along.map(Eye::Axis),
-            self.direction.map(Eye::Direction),
-            self.plane.map(Eye::Plane),
-        ];
-        let mut eyes = eyes.into_iter().flatten();
-        let eye = eyes.next().map(Eye::check).transpose()?;
-        if eyes.next().is_some() {
-            return Err("give one of along, direction and plane".into());
-        }
-        Ok(Sight { eye, size })
+        sight(
+            [self.width, self.height],
+            (self.along, self.direction, self.plane),
+        )
     }
+}
+
+pub fn sight(
+    [width, height]: [Option<u32>; 2],
+    (along, direction, plane): (Option<Along>, Option<[f64; 3]>, Option<[f64; 3]>),
+) -> Result<Sight, String> {
+    let size = [width.unwrap_or(900), height.unwrap_or(700)];
+    if size.iter().any(|side| !(200..=2000).contains(side)) {
+        return Err("a picture has 200 to 2000 pixels a side".into());
+    }
+    let eyes = [
+        along.map(Eye::Axis),
+        direction.map(Eye::Direction),
+        plane.map(Eye::Plane),
+    ];
+    let mut eyes = eyes.into_iter().flatten();
+    let eye = eyes.next().map(Eye::check).transpose()?;
+    if eyes.next().is_some() {
+        return Err("give one of along, direction and plane".into());
+    }
+    Ok(Sight { eye, size })
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1556,6 +1567,8 @@ struct Export {
     drawing: Option<AskedDrawing>,
     /// For picture: what is in it, as for the tool structure.
     structure: Option<AskedStructure>,
+    /// For picture: a Brillouin zone in the place of the structure, as for the tool brillouin_zone.
+    zone: Option<BrillouinZone>,
     /// For simulated; with the seed 1 and the points of the data if left out.
     simulation: Option<AskedSimulation>,
     /// For simulated_crystal, which needs it. `phase` may be left out when there is only one.
@@ -1765,8 +1778,8 @@ enum Kind {
     /// FullProf Studio, in .mcif for a magnetic CIF of the cells drawn, or without the moments in
     /// .sch for SCHAKAL and in .dat for STRUPLO. `drawing` says what is in it.
     Drawing,
-    /// The picture that the tool structure shows, as .png; `structure` says what is in it. It
-    /// needs the window.
+    /// The picture that the tool structure shows, as .png; `structure` says what is in it, or
+    /// `zone` for that of brillouin_zone. It needs the window.
     Picture,
     /// The results of a sequence that has ended, in a table (CSV) with a line for each file, and
     /// with the summary in NAME-sequence.h5 beside it.
@@ -2107,6 +2120,13 @@ impl Server {
         density::given(project, revision, pattern, phase, &given, wanted)
     }
 
+    fn painted(&self, drawn: Drawn<'_>, sight: Sight) -> Result<ContentBlock, String> {
+        Ok(match &self.painter {
+            Some(paint) => image(&paint(drawn, sight)?),
+            None => ContentBlock::text("There is no picture: this server runs without the window."),
+        })
+    }
+
     /// The structure as it is asked for, with the snapshot it is of.
     fn drawn(
         &self,
@@ -2342,8 +2362,11 @@ impl Server {
                     .into(),
             );
         }
-        if asked.structure.is_some() && asked.kind != Kind::Picture {
-            return Err("`structure` is for the kind picture".into());
+        if (asked.structure.is_some() || asked.zone.is_some()) && asked.kind != Kind::Picture {
+            return Err("`structure` and `zone` are for the kind picture".into());
+        }
+        if asked.structure.is_some() && asked.zone.is_some() {
+            return Err("a picture shows `structure` or `zone`, not both".into());
         }
         if asked.drawing.is_some() && asked.kind != Kind::Drawing {
             return Err("`drawing` is for the kind drawing".into());
@@ -2420,13 +2443,24 @@ impl Server {
         }
         if asked.kind == Kind::Picture {
             if asked.pattern.is_some() || asked.phase.is_some() || asked.revision.is_some() {
-                return Err("say what is in a picture in `structure`".into());
+                return Err("say what is in a picture in `structure` or `zone`".into());
             }
             if !(asked.path.extension()).is_some_and(|end| end.eq_ignore_ascii_case("png")) {
-                return Err("a picture of the structure is written as .png".into());
+                return Err("a picture in 3D is written as .png".into());
             }
             let paint = self.painter.as_ref();
             let paint = paint.ok_or("there is no picture: this server runs without the window")?;
+            let write = |file: &[u8]| {
+                self.folders.write(&asked.path, |path| {
+                    std::fs::write(path, file).map_err(|e| format!("{}: {e}", path.display()))
+                })
+            };
+            if let Some(own) = &asked.zone {
+                let (snapshot, zone) = zone::zone(&project, own)?;
+                let (path, ()) = write(&paint(Drawn::Zone(&zone), own.sight()?)?)?;
+                let (shows, revision) = (json!({ "phase": zone.phase }), snapshot.revision);
+                return answer(&json!({ "path": path, "shows": shows, "revision": revision }));
+            }
             let own = asked.structure.clone().unwrap_or_default();
             let (sight, (revision, found, choice)) = (own.sight()?, self.drawn(&own)?);
             let told = serde_json::to_value(found.told(&choice, own.around.as_deref())?);
@@ -2436,10 +2470,7 @@ impl Server {
                 .map(|(own, value)| (own.to_owned(), value))
                 .into_iter()
                 .collect();
-            let file = paint(&found, sight)?;
-            let (path, ()) = self.folders.write(&asked.path, |path| {
-                std::fs::write(path, &file).map_err(|e| format!("{}: {e}", path.display()))
-            })?;
+            let (path, ()) = write(&paint(Drawn::Structure(&found), sight)?)?;
             return answer(&json!({ "path": path, "shows": shows, "revision": revision }));
         }
         if asked.kind == Kind::Plot {
@@ -3915,13 +3946,27 @@ impl Server {
             let sight = asked.sight()?;
             let (_, found, choice) = server.drawn(&asked)?;
             let mut told = answer(&found.told(&choice, asked.around.as_deref())?)?;
-            match &server.painter {
-                Some(paint) => told.content.push(image(&paint(&found, sight)?)),
-                None => {
-                    let text = "There is no picture: this server runs without the window.";
-                    told.content.push(ContentBlock::text(text));
-                }
-            }
+            told.content
+                .push(server.painted(Drawn::Structure(&found), sight)?);
+            Ok(told)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The first Brillouin zone of a phase: its corners and faces, and the special points and lines, with their letters, in one part of it that the symmetry repeats. The propagation vectors of the phase and those in `vectors` are moved into this part and marked. All in a*, b* and c* of the phase, without 2π; `axes` has these at right angles in Å⁻¹. The picture is drawn by the window; without one the answer has only the numbers.",
+        annotations(read_only_hint = true)
+    )]
+    async fn brillouin_zone(
+        &self,
+        Parameters(asked): Parameters<BrillouinZone>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let sight = asked.sight()?;
+            let (_, found) = zone::zone(&server.project()?, &asked)?;
+            let mut told = answer(&zone::told(&found))?;
+            told.content
+                .push(server.painted(Drawn::Zone(&found), sight)?);
             Ok(told)
         })
         .await

@@ -33,6 +33,7 @@ pub mod steps;
 pub mod structure;
 mod trial;
 mod waves;
+mod zone;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -207,6 +208,7 @@ pub enum Side {
 enum Middle {
     Pattern,
     Structure,
+    Zone,
     Series,
 }
 
@@ -226,9 +228,12 @@ impl Middle {
     fn choose(&mut self, ui: &mut Ui) {
         ui.selectable_value(self, Self::Pattern, "Pattern");
         ui.selectable_value(self, Self::Structure, "Structure");
-        // The bar above the curves has no room for a third at 960 px; the lower part leads there.
-        if *self == Self::Series {
-            ui.selectable_value(self, Self::Series, "Side by side");
+        // The bar above the curves has no room for a third at 960 px; the lower part and the tools
+        // lead there.
+        for (own, text) in [(Self::Zone, "Zone"), (Self::Series, "Side by side")] {
+            if *self == own {
+                ui.selectable_value(self, own, text);
+            }
         }
         ui.separator();
     }
@@ -474,6 +479,7 @@ pub struct App {
     middle: Middle,
     series: series::Series,
     pub solid: structure::Solid,
+    pub zone: zone::Body,
     pub side: Side,
     /// The right side is closed.
     folded: bool,
@@ -589,6 +595,7 @@ impl App {
             middle: Middle::Pattern,
             series: series::Series::default(),
             solid: structure::Solid::new(render),
+            zone: zone::Body::new(render),
             side: Side::Step(Group::Data),
             folded: false,
             drawer: Drawer::Result,
@@ -1074,6 +1081,7 @@ impl App {
             Go::Whole => self.plot.whole(),
             Go::Side(side) => self.look_into(side),
             Go::Structure => self.middle = Middle::Structure,
+            Go::Zone => self.middle = Middle::Zone,
             Go::SideBySide => self.go_beside(),
             Go::Drawer(drawer) => {
                 self.drawer = drawer;
@@ -1418,6 +1426,9 @@ impl App {
                 if ui.button("Structure in 3D").clicked() {
                     self.middle = Middle::Structure;
                 }
+                if ui.button("Brillouin zone").clicked() {
+                    self.middle = Middle::Zone;
+                }
                 for (tool, text, _) in tools() {
                     if ui.button(text).clicked() {
                         self.look_into(tool);
@@ -1678,7 +1689,11 @@ impl App {
     }
 
     fn save_picture(&mut self, ctx: &egui::Context) {
-        match self.solid.picture() {
+        let made = match self.middle {
+            Middle::Zone => self.zone.picture(),
+            _ => self.solid.picture(),
+        };
+        match made {
             Ok(file) => self.ask(ctx, Purpose::Export(Export::Picture(file))),
             Err(reason) => self.notice = Some((true, reason)),
         }
@@ -1722,6 +1737,17 @@ impl App {
             });
             self.solid
                 .show(ui, colors, &self.session, view.snapshot.revision);
+            return;
+        }
+        if self.middle == Middle::Zone {
+            ui.horizontal_wrapped(|ui| {
+                self.middle.choose(ui);
+                self.zone.bar(ui, &shown.values);
+                if ui.button("Save PNG…").clicked() {
+                    self.save_picture(ui.ctx());
+                }
+            });
+            self.zone.show(ui, colors);
             return;
         }
         ui.horizontal_wrapped(|ui| {
@@ -2144,6 +2170,10 @@ impl App {
                 Some(waves::Next::Moments(phase, waves)) => {
                     self.model.magnetic.offer(&phase, &waves);
                     self.side = Side::Part(Part::Magnetic);
+                }
+                Some(waves::Next::Zone(phase, waves)) => {
+                    self.zone.offer(&phase, waves);
+                    self.middle = Middle::Zone;
                 }
             },
             Side::Simulate => {
@@ -2701,7 +2731,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::Background { .. } => ask("Choose the measured background", None),
         Purpose::Export(Export::Picture(_)) => Question {
             kinds: vec![("PNG picture", &["png"])],
-            ..ask("Save the picture", new("-structure.png"))
+            ..ask("Save the picture", new("-3d.png"))
         },
         Purpose::Export(Export::Stack { .. }) => Question {
             kinds: vec![

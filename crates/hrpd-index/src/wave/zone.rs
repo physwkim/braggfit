@@ -205,6 +205,15 @@ impl Stratum {
         k
     }
 
+    /// Whether k is on it, up to a vector of the reciprocal lattice.
+    pub fn holds(&self, k: Vector, off: f64) -> bool {
+        let at = self.at();
+        split(&split(&self.along).free).bound.iter().all(|row| {
+            let along: f64 = (0..3).map(|i| f64::from(row[i]) * (k[i] - at[i])).sum();
+            (along - along.round()).abs() <= off
+        })
+    }
+
     /// How the operations that take the stratum to itself move u: by a matrix and a shift.
     pub fn folds(&self, operations: &[Matrix]) -> Vec<(Vec<Vec<i32>>, Vec<f64>)> {
         let across = stairs(split(&split(&self.along).free).bound);

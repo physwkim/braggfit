@@ -28,6 +28,7 @@ pub enum Go {
     Side(Side),
     /// The structure in the middle of the window.
     Structure,
+    Zone,
     SideBySide,
     Drawer(Drawer),
     Notation(Notation),
@@ -242,6 +243,8 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
     }
     let others = ["atoms", "bonds", "cell", "crystal", "studio"];
     add(true, "Structure in 3D", "Tools", Go::Structure, &others);
+    let others = ["reciprocal", "special points", "propagation vector", "k"];
+    add(true, "Brillouin zone", "Tools", Go::Zone, &others);
     let others = ["stack", "waterfall", "surface", "contour", "sequence"];
     add(
         true,

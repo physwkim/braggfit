@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use hrpd_engine::{Experiment, Parameter, State, Term};
 use hrpd_gui::session::{Action, Answer, Session, Source, Subject};
 use hrpd_mcp::Opened;
-use hrpd_mcp::structure::{Sight, Structure};
+use hrpd_mcp::structure::{Shown as Drawn, Sight};
 use hrpd_project::{Author, Command, End, Method, Project};
 use serde_json::json;
 
@@ -323,7 +323,7 @@ fn nothing_holds_the_graphics_card_once_the_session_is_closed() {
     let card = Arc::new(());
     let held = Arc::downgrade(&card);
     let (drawing, begun) = channel();
-    let painter = move |_: &Structure, _: Sight| {
+    let painter = move |_: Drawn<'_>, _: Sight| {
         let _card = &card;
         drawing.send(()).unwrap();
         std::thread::sleep(Duration::from_millis(300));

@@ -238,6 +238,18 @@ fn reflections(phase: &Phase, most: f64) -> Result<Vec<f64>, String> {
     Ok(all)
 }
 
+/// The cell of a phase with its centring and rotations.
+pub(crate) fn basic(phase: &Phase) -> Basic {
+    let group = phase.space_group();
+    let turn = |own: &SymmetryOperation| own.rotation();
+    let still = turn(&SymmetryOperation::identity());
+    let shift = |own: &SymmetryOperation| own.translation().map(Rational::as_f64);
+    let centrings = group.operations().iter().filter(|own| turn(own) == still);
+    let centrings: Vec<_> = centrings.map(shift).filter(|t| *t != [0.0; 3]).collect();
+    let rotations = group.operations().iter().map(turn).collect();
+    Basic::new(phase.cell(), &centrings, rotations)
+}
+
 struct Sought<'a> {
     pattern: &'a str,
     phase: Phase,
@@ -330,14 +342,7 @@ impl Waves {
         told: &(dyn Fn(u64) + Sync),
     ) -> Result<(bool, Arc<Found>), String> {
         let sought = self.sought(snapshot)?;
-        let group = sought.phase.space_group();
-        let turn = |own: &SymmetryOperation| own.rotation();
-        let still = turn(&SymmetryOperation::identity());
-        let shift = |own: &SymmetryOperation| own.translation().map(Rational::as_f64);
-        let centrings = group.operations().iter().filter(|own| turn(own) == still);
-        let centrings: Vec<_> = centrings.map(shift).filter(|t| *t != [0.0; 3]).collect();
-        let rotations = group.operations().iter().map(turn).collect();
-        let basic = Basic::new(sought.phase.cell(), &centrings, rotations);
+        let basic = basic(&sought.phase);
         let threads = match self.threads {
             0 => std::thread::available_parallelism().map_or(1, usize::from),
             threads => threads,

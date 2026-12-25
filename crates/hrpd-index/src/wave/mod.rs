@@ -5,6 +5,7 @@
 mod boxes;
 mod lattice;
 mod letter;
+mod shape;
 pub mod zone;
 
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,7 @@ use boxes::Hunt;
 pub use lattice::Basic;
 use lattice::{Near, Space};
 use letter::Letters;
+pub use shape::{Face, Mark, Shape, Special, shape};
 use zone::{Stratum, strata};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

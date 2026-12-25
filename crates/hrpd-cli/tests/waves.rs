@@ -93,6 +93,13 @@ fn the_vector_of_the_extra_peaks_is_found() {
     let wrong = hrpd(&folder, &["propagation", "a.toml", "--up-to", "volume"]);
     let error = String::from_utf8(wrong.stderr).unwrap();
     assert!(error.contains("point, line, plane, general"), "{error}");
+    let vector = ["--vector", "0.5 -0.5 1", "--vector", "0.1 0.2 0.3"];
+    let done = hrpd(&folder, &[&["zone", "a.toml"][..], &vector].concat());
+    let said = String::from_utf8(done.stdout).unwrap();
+    assert!(said.contains("magnet: 6 faces, 8 corners"), "{said}");
+    assert!(said.contains("is point M, at (0.5, 0.5, 0)"), "{said}");
+    assert!(said.contains("is any place in the zone"), "{said}");
+    assert!(said.contains("Γ – Z"), "{said}");
     let none = hrpd(&folder, &["propagation", "a.toml", "--solution", "99"]);
     let error = String::from_utf8(none.stderr).unwrap();
     assert!(error.contains("no solution 99"), "{error}");

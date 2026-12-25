@@ -59,6 +59,7 @@ const MOLECULE: &str = "peroxide\n\n\n  4  3  0  0  0  0            999 V2000\n 
 
 /// Commands in the prose, and what stands in place of signs that are no values.
 const COMMANDS: &[(&str, &[(&str, &str)])] = &[
+    ("hrpd zone cold.toml", &[]),
     (
         "hrpd layers draw faulted.toml --layers 60 --seed 2 --hold \"11-20: A\"",
         &[],
@@ -370,6 +371,7 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--map observed --out lab6.mem", "hrpd density lab6.h5 @"),
     ("--orders 2", "hrpd propagation cold.toml @"),
     ("--points 90", "hrpd propagation cold.toml @"),
+    ("--vector \"0.5 0 0.5\"", "hrpd zone cold.toml @"),
     ("--supercell 4", "hrpd propagation cold.toml @"),
     ("--supercell 2,2,6", "hrpd propagation cold.toml @"),
     (

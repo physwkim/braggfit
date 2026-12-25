@@ -12,6 +12,7 @@ mod planes;
 mod search;
 mod survey;
 mod waves;
+mod zone;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -532,6 +533,9 @@ enum Action {
     /// Look for the propagation vector of the peaks that no phase explains: magnetic or other
     /// satellites.
     Propagation(waves::Args),
+    /// Corners, faces and special points and lines of the Brillouin zone of a phase, and where
+    /// its propagation vectors lie in it.
+    Zone(zone::Args),
     /// Write the sum, the mean or the difference of patterns as new data.
     Combine(combine::Args),
     /// List the reduced cell and the conventional cells of a lattice that is given by any of its
@@ -1738,6 +1742,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Peaks(args) => peaks::run(args)?,
         Action::Index(args) => return index::run(args),
         Action::Propagation(args) => return waves::run(args),
+        Action::Zone(args) => zone::run(args)?,
         Action::Combine(args) => combine::run(args)?,
         Action::Cell(args) => lattice::run(args)?,
         Action::Axes(args) => axes::run(args)?,

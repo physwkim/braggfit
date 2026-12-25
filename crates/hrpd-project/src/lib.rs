@@ -52,6 +52,7 @@ mod tally;
 pub mod trial;
 pub mod units;
 pub mod waves;
+pub mod zone;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

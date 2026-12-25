@@ -1,4 +1,4 @@
-//! Draws a structure in 3D, in the window and into a picture for a client.
+//! Draws a structure or a Brillouin zone in 3D, in the window and into a picture for a client.
 
 use std::f32::consts::TAU;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -6,7 +6,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use eframe::egui::{Color32, Response, Ui};
 use eframe::egui_wgpu::RenderState;
 use hrpd_mcp::drawing::Arrows;
-use hrpd_mcp::structure::{Along, Ball, Eye, Painter, Sight, Structure};
+use hrpd_mcp::structure::{
+    Along, Ball, Eye, Painter, Shown, Sight, Structure, cross, length, place, seen,
+};
+use hrpd_project::zone::Zone;
 use rsplot::{
     GeometryItem, ItemId, Mesh3D, MeshColor, MeshDrawMode, Projection, Scene3dGeometry, Scene3dId,
     SceneProjection, SceneWidget, Vec3, encode_png, isosurface, window_to_ndc,
@@ -15,6 +18,7 @@ use rsplot::{
 /// Numbers of the scenes.
 pub const IN_WINDOW: Scene3dId = 0x4_8000;
 const FOR_CLIENTS: Scene3dId = 0x4_9000;
+pub const ZONE_IN_WINDOW: Scene3dId = 0x4_A000;
 
 /// Å
 const STICK: f32 = 0.08;
@@ -42,6 +46,12 @@ const BELOW: [u8; 3] = [86, 180, 233];
 const WAYS: [u8; 3] = [0, 158, 115];
 /// Pixels between the structure and the edge of the picture.
 const EDGE: f32 = 16.0;
+/// From the middle of a zone to its farthest corner, in the lengths that a structure has in Å.
+const ZONE: f64 = 5.0;
+const PANE: Color32 = Color32::from_rgba_unmultiplied_const(120, 150, 190, 38);
+/// Okabe & Ito (2008).
+const SPECIAL_LINE: Color32 = Color32::from_rgb(0, 114, 178);
+pub const VECTOR: Color32 = Color32::from_rgb(213, 94, 0);
 /// Of the axes, in the order a, b, c.
 const AXES: [Color32; 3] = [
     Color32::from_rgb(214, 64, 60),
@@ -83,6 +93,8 @@ struct Clear {
     mesh: Mesh,
     /// By which each triangle is before or behind others; those of one flat face are as one.
     depths: Vec<Vec3>,
+    /// Only those that look away from the eye: a face hides the letters behind it.
+    behind: bool,
 }
 
 impl Clear {
@@ -123,12 +135,17 @@ impl Clear {
 
     /// The far ones first, each lit on the side that is seen.
     fn seen_from(&self, eye: Vec3) -> Mesh {
+        let triangles = self.mesh.indices.as_chunks::<3>().0;
+        let away = |own: u32| {
+            let corner = triangles[own as usize][0];
+            Vec3::from_array(self.mesh.normals[corner as usize]).dot(eye) < 0.0
+        };
         let mut order: Vec<(f32, u32)> = (self.depths.iter().zip(0..))
+            .filter(|(_, own)| !self.behind || away(*own))
             .map(|(at, own)| (at.dot(eye), own))
             .collect();
         // Triangles of one face are at one depth and stay together.
         order.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let triangles = self.mesh.indices.as_chunks::<3>().0;
         let normals = self.mesh.normals.iter().map(|own| {
             let out = Vec3::from_array(*own);
             if out.dot(eye) < 0.0 {
@@ -367,6 +384,13 @@ impl Mesh {
     }
 }
 
+/// The axes of the cell in the frame of the picture of its zone.
+#[must_use]
+pub fn cell_of(zone: &Zone) -> [[f64; 3]; 3] {
+    let [a, b, c] = zone.shape.axes;
+    [cross(b, c), cross(c, a), cross(a, b)]
+}
+
 fn point(place: [f64; 3]) -> Vec3 {
     Vec3::from_array(place.map(|x| x as f32))
 }
@@ -561,6 +585,21 @@ impl Scene {
         self.drawn = Some((self.widget.add_item(mesh.item()), eye));
     }
 
+    /// Takes away what was drawn; gives the color of what is written.
+    fn blank(&mut self, dark: bool) -> Color32 {
+        let (ink, paper) = match dark {
+            true => (Color32::from_gray(225), Color32::from_gray(27)),
+            false => (Color32::from_gray(40), Color32::WHITE),
+        };
+        self.widget.set_background(paper);
+        let root = self.widget.tree().root();
+        self.widget.tree_mut().clear(root);
+        self.reach.clear();
+        self.clear = Clear::default();
+        self.drawn = None;
+        ink
+    }
+
     /// The view stays where a person turned it, but for the first structure.
     pub fn fill(
         &mut self,
@@ -570,28 +609,15 @@ impl Scene {
         dark: bool,
     ) {
         let scale = self.scale;
-        let ink = match dark {
-            true => Color32::from_gray(225),
-            false => Color32::from_gray(40),
-        };
-        let paper = match dark {
-            true => Color32::from_gray(27),
-            false => Color32::WHITE,
-        };
-        self.widget.set_background(paper);
-        let root = self.widget.tree().root();
-        self.widget.tree_mut().clear(root);
+        let ink = self.blank(dark);
 
         let few = structure.balls.len() <= MANY;
         let round = round(if few { 2 } else { 1 });
         let mut mesh = Mesh::default();
         let mut lines = Scene3dGeometry::default();
-        self.reach.clear();
-        self.clear = Clear::default();
         for shell in shells {
             self.clear.shell(shell, VEIL);
         }
-        self.drawn = None;
         let color = |element: &str| {
             let mut all = structure.elements.iter();
             let own = all.find(|own| own.name == element);
@@ -747,10 +773,120 @@ impl Scene {
             self.reach.push((at, 0.0));
         }
 
+        let before = std::mem::replace(&mut self.range, range);
+        let middle = corner(range.map(|[from, to]| f64::midpoint(from, to)));
+        self.finish(&structure.axes, (mesh, lines), middle, before != range);
+    }
+
+    /// Special points are balls and special lines blue, in the part of the zone that the symmetry
+    /// repeats; vectors k are orange balls.
+    pub fn fill_zone(&mut self, zone: &Zone, dark: bool) {
+        let ink = self.blank(dark);
+        let own = &zone.shape;
+        let long = |k: &[f64; 3]| length(place(&own.axes, *k));
+        let factor = ZONE
+            / own
+                .corners
+                .iter()
+                .map(long)
+                .fold(f64::MIN_POSITIVE, f64::max);
+        let at = |k: &[f64; 3]| point(place(&own.axes, *k).map(|x| factor * x));
+        let scale = self.scale;
+        let round = round(2);
+        let mut mesh = Mesh::default();
+        let mut lines = Scene3dGeometry::default();
+        let corners: Vec<Vec3> = own.corners.iter().map(at).collect();
+        self.reach.extend(corners.iter().map(|own| (*own, 0.0)));
+        let line = |lines: &mut Scene3dGeometry, ends: [Vec3; 2], color, width: f32| {
+            let [from, to] = ends.map(|end| end.to_array());
+            lines.add_wide_line(from, to, color, width * scale, true);
+        };
+        self.clear.behind = true;
+        for face in &own.faces {
+            let ring: Vec<Vec3> = face.ring.iter().map(|corner| corners[*corner]).collect();
+            for (from, to) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+                line(&mut lines, [*from, *to], ink, 1.5);
+            }
+            let out = at(&face.hkl.map(f64::from));
+            (self.clear).pane(out * 0.5, &ring, out.normalized(), PANE);
+        }
+        for (axis, (name, color)) in ["a*", "b*", "c*"].iter().zip(AXES).enumerate() {
+            let along = point(own.axes[axis]).normalized();
+            let through = own.faces.iter().filter_map(|face| {
+                let out = at(&face.hkl.map(f64::from));
+                let toward = along.dot(out);
+                (toward > 1.0e-6).then(|| 0.5 * out.dot(out) / toward)
+            });
+            let edge = along * through.fold(f32::MAX, f32::min);
+            let tip = edge + along * 1.3;
+            line(&mut lines, [Vec3::new(0.0, 0.0, 0.0), edge], color, 1.0);
+            mesh.arrow([edge, tip], color);
+            let text = tip + along * 0.45;
+            lines.add_text(text.to_array(), name, 18.0 * scale, color);
+            self.reach.push((text, 0.3));
+        }
+        let ball = |centre: Vec3, radius: f32| {
+            let half = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+            Shape {
+                centre,
+                half: half.map(|own| (Vec3::from_array(own), radius)),
+            }
+        };
+        // Beside a place, away from the middle of the part that is marked.
+        let marked: Vec<Vec3> = own.points.iter().flat_map(|own| &own.at).map(at).collect();
+        let middle = marked
+            .iter()
+            .fold(Vec3::new(0.0, 0.0, 0.0), |sum, own| sum + *own)
+            * (1.0 / marked.len().max(1) as f32);
+        let beside = |at: Vec3, by: f32| {
+            let out = at - middle;
+            match out.length() > 0.1 {
+                true => at + out.normalized() * by,
+                false => at - point(own.axes[2]).normalized() * by,
+            }
+        };
+        for own in &own.lines {
+            for ends in own.at.windows(2) {
+                let ends = [at(&ends[0]), at(&ends[1])];
+                line(&mut lines, ends, SPECIAL_LINE, 3.0);
+                if let Some(letter) = &own.letter {
+                    let text = beside((ends[0] + ends[1]) * 0.5, 0.3);
+                    lines.add_text(text.to_array(), letter, 14.0 * scale, SPECIAL_LINE);
+                }
+            }
+        }
+        for own in &own.points {
+            for place in own.at.iter().map(at) {
+                mesh.ball(&round, &ball(place, 0.12), ink);
+                if let Some(letter) = &own.letter {
+                    let text = beside(place, 0.5);
+                    lines.add_text(text.to_array(), letter, 17.0 * scale, ink);
+                    self.reach.push((text, 0.2));
+                }
+            }
+        }
+        for own in &zone.marks {
+            mesh.ball(&round, &ball(at(&own.at), 0.21), VECTOR);
+        }
+        self.finish(
+            &cell_of(zone),
+            (mesh, lines),
+            Vec3::new(0.0, 0.0, 0.0),
+            false,
+        );
+    }
+
+    fn finish(
+        &mut self,
+        axes: &[[f64; 3]; 3],
+        (mesh, lines): (Mesh, Scene3dGeometry),
+        middle: Vec3,
+        again: bool,
+    ) {
         self.widget.add_item(mesh.item());
         self.widget.add_item(GeometryItem::new(lines));
         // What is drawn turns about its middle.
-        self.middle = corner(range.map(|[from, to]| f64::midpoint(from, to)));
+        self.middle = middle;
         let mut half = [0.0_f32; 3];
         for (at, by) in &self.reach {
             for (half, from) in half.iter_mut().zip((*at - self.middle).to_array()) {
@@ -759,13 +895,12 @@ impl Scene {
         }
         let half = Vec3::from_array(half);
         let bounds = (self.middle - half, self.middle + half);
-        let before = std::mem::replace(&mut self.range, range);
         if std::mem::take(&mut self.empty) {
             self.widget.set_bounds(&self.render, bounds);
-            self.look(structure, None);
+            self.look(axes, None);
         } else {
             self.widget.set_bounds_keep_view(&self.render, bounds);
-            if before != range {
+            if again {
                 self.fit();
             }
         }
@@ -776,17 +911,17 @@ impl Scene {
         self.empty = true;
     }
 
-    /// `None` for a little beside a, with c up.
-    pub fn look(&mut self, structure: &Structure, eye: Option<Eye>) {
+    /// At what is drawn with these axes of its cell; `None` for a little beside a, with c up.
+    pub fn look(&mut self, axes: &[[f64; 3]; 3], eye: Option<Eye>) {
         let (eye, up) = match eye {
             Some(eye) => {
-                let (eye, up) = structure.eye(eye);
+                let (eye, up) = seen(axes, eye);
                 (point(eye), point(up))
             }
             None => {
-                let star = |along| point(structure.eye(Eye::Axis(along)).0).normalized();
+                let star = |along| point(seen(axes, Eye::Axis(along)).0).normalized();
                 let eye = star(Along::AStar) + star(Along::BStar) * 0.38 + star(Along::CStar) * 0.3;
-                (eye, point(structure.axes[2]))
+                (eye, point(axes[2]))
             }
         };
         let camera = self.widget.camera_mut();
@@ -813,11 +948,11 @@ impl Scene {
     }
 
     /// What the window shows, larger and on white; the scene has to be filled again then.
-    pub fn picture(&mut self, structure: &Structure, shells: &[Shell]) -> Result<Vec<u8>, String> {
+    pub fn picture(&mut self, fill: impl FnOnce(&mut Self)) -> Result<Vec<u8>, String> {
         let (width, height) = self.widget.camera().size();
         let scale = LARGER.min(LARGEST_SIDE / width.max(height));
         self.scale = scale;
-        self.fill(structure, shells, None, false);
+        fill(self);
         let made = self.png([width, height].map(|side| (side * scale).round().max(1.0) as u32));
         self.scale = 1.0;
         made
@@ -834,14 +969,22 @@ impl Scene {
 /// Draws beside the window, whose own view stays as it is.
 pub fn painter(render: &RenderState) -> Painter {
     let (render, one) = (render.clone(), Mutex::new(()));
-    Arc::new(move |structure: &Structure, sight: Sight| {
+    Arc::new(move |shown: Shown<'_>, sight: Sight| {
         let _one = one.lock().unwrap_or_else(PoisonError::into_inner);
         let mut scene = Scene::new(&render, FOR_CLIENTS);
         let [width, height] = sight.size;
         let size = (width as f32, height as f32);
         scene.widget.camera_mut().set_size(size);
-        scene.fill(structure, &shells(structure)?, None, false);
-        scene.look(structure, sight.eye);
+        match shown {
+            Shown::Structure(structure) => {
+                scene.fill(structure, &shells(structure)?, None, false);
+                scene.look(&structure.axes, sight.eye);
+            }
+            Shown::Zone(zone) => {
+                scene.fill_zone(zone, false);
+                scene.look(&cell_of(zone), sight.eye);
+            }
+        }
         scene.png(sight.size)
     })
 }

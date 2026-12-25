@@ -10,7 +10,7 @@ type Whole = [Row; 3];
 
 const ONE: Whole = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 /// Vectors k that are apart by less are one.
-const SAME: f64 = 1.0e-5;
+const SAME: f64 = 5.0e-4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum System {

@@ -53,6 +53,7 @@ pub mod trial;
 pub mod valence;
 pub mod view;
 pub mod waves;
+pub mod zone;
 
 pub use create::{Created, create};
 pub use folders::Folders;

@@ -317,6 +317,7 @@ fn the_tools_are_those_of_the_design() {
         [
             "add_cell",
             "bond_valences",
+            "brillouin_zone",
             "calculator",
             "cancel",
             "change_axes",
@@ -6623,6 +6624,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
     }
     let reading = [
         "bond_valences",
+        "brillouin_zone",
         "calculator",
         "charges",
         "compare",
@@ -7311,6 +7313,54 @@ fn the_conventional_cell_is_of_a_cell_or_of_the_present_phase() {
         (json!({ "cell": cube, "within": 30 }), "10"),
     ] {
         let refused = ask(asked).unwrap_err();
+        assert!(refused.contains(why), "{refused}");
+    }
+}
+
+#[test]
+fn the_brillouin_zone_marks_the_vectors_that_are_asked_about() {
+    let shared = project(500, 20);
+    let place = Place::new("zone", Some(shared.clone()));
+    let client = place.client();
+    let asked = json!({ "vectors": [[0.0, 0.0, 0.5], [1.0, 0.0, 0.1]] });
+    let asked = json!({ "name": "brillouin_zone", "arguments": asked });
+    let told = &client.message("tools/call", asked)["result"]["content"];
+    let missing = told[1]["text"].as_str().unwrap();
+    assert!(missing.contains("without the window"), "{missing}");
+    let zone: Value = serde_json::from_str(told[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(zone["phase"], "g");
+    let cell = ["g/a", "g/b", "g/c"].map(|name| shared.snapshot().params[name].value);
+    let volume = zone["volume"].as_f64().unwrap() * cell.iter().product::<f64>();
+    assert!((volume - 1.0).abs() < 1.0e-9, "{volume}");
+    assert_eq!(zone["faces"].as_array().unwrap().len(), 6);
+    assert_eq!(zone["corners"].as_array().unwrap().len(), 8);
+    let marks = &zone["vectors"];
+    assert_eq!(marks[0]["stands"], "point Z");
+    assert_eq!(marks[1]["stands"], "line Λ");
+    assert_eq!(marks[1]["at"], json!([0.0, 0.0, 0.1]));
+    for (asked, why) in [
+        (json!({ "phase": "x" }), "no phase x"),
+        (json!({ "along": "a", "plane": [1, 0, 0] }), "one of along"),
+        (json!({ "width": 50 }), "200 to 2000"),
+    ] {
+        let refused = client.call("brillouin_zone", asked).unwrap_err();
+        assert!(refused.contains(why), "{refused}");
+    }
+    for (own, why) in [
+        (
+            json!({ "kind": "cif", "path": "z.cif", "zone": {} }),
+            "kind picture",
+        ),
+        (
+            json!({ "kind": "picture", "path": "z.png", "zone": {} }),
+            "without the window",
+        ),
+        (
+            json!({ "kind": "picture", "path": "z.png", "zone": {}, "structure": {} }),
+            "not both",
+        ),
+    ] {
+        let refused = client.call("export", own).unwrap_err();
         assert!(refused.contains(why), "{refused}");
     }
 }

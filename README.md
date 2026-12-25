@@ -1391,6 +1391,11 @@ far the first is ahead of the second says something. If no multiple explains the
 Over MCP this is `propagation_vector`, followed by `set_magnetic`. In the window: Tools, Propagation vector; from there the vector goes to
 the phase, as satellites of a Le Bail fit or on to the moments of its atoms; two vectors that belong together go on together.
 
+`hrpd zone cold.toml` gives the first Brillouin zone of a phase: its faces, and the special points and lines with their letters in one part of
+it that the symmetry repeats. The propagation vectors of the phase, and each `--vector "0.5 0 0.5"`, are moved into this part and named. In the
+window Tools, Brillouin zone draws it in 3D, points as balls, lines in blue, vectors in orange; a button beside a vector that was found leads there too.
+Over MCP it is `brillouin_zone`, and `export` of `picture` with `zone` writes the picture.
+
 `hrpd cell "a b c α β γ"` takes any cell of a lattice, with its centring (`--lattice`), and lists the reduced cell of Niggli and the
 usual cell of each symmetry that the lattice has, the highest first, then for each two-fold axis one that is P or C, and
 after a C one the I-centred one of the same axis; rhombohedral cells are on hexagonal axes. `off` is the largest angle by which an axis misses its direction, and `--within` (1°)

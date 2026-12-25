@@ -273,6 +273,51 @@ fn a_set_of_points_is_found_as_a_client_finds_it() {
 }
 
 #[test]
+fn the_zone_shows_the_vector_as_a_client_sees_it() {
+    let path = folder("zone").join("p.json");
+    save(&measured(bare()), &path);
+    let mut screen = Screen::opened("zone", &path, SIZES[0]);
+    screen.tool("Brillouin zone");
+    screen.settle();
+    assert!(screen.sees("6 faces, 8 corners"));
+    assert!(screen.harness.state().zone.zone().unwrap().marks.is_empty());
+    screen.tool("Propagation vector");
+    screen.click("Look for the vector");
+    screen.until("vectors", |s| s.session().view().vectors().is_some());
+    screen.click("Pattern");
+    screen.settle();
+    screen.click_button("Brillouin zone");
+    screen.settle();
+    screen.picture("zone-vector");
+    let k = screen.session().view().vectors().unwrap().solutions[0].waves[0].k;
+    assert_eq!(screen.harness.state().zone.zone().unwrap().marks[0].k, k);
+    assert!(screen.sees("line Λ"));
+    screen.typed("vector in the zone", "0.5 0.5 -0.5");
+    screen.settle();
+    assert!(screen.sees("point A"));
+    screen.click("c*");
+    screen.settle();
+    screen.picture("zone-along-c");
+
+    screen.tool("AI client");
+    screen.click("Let an AI client in");
+    screen.until("server", |s| s.session().place().server.is_some());
+    let client = Client::new(screen.session().place().server.as_ref().unwrap());
+    let vectors = json!([k, [0.5, 0.5, -0.5]]);
+    let asked = json!({ "vectors": vectors });
+    let content = client.content("brillouin_zone", asked.clone()).unwrap();
+    let told: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+    let own = hrpd_mcp::zone::told(screen.harness.state().zone.zone().unwrap());
+    assert_eq!(told, own);
+    assert_eq!(content[1]["mimeType"], "image/png");
+    let write = json!({ "kind": "picture", "path": "zone.png", "zone": asked });
+    let wrote = client.call("export", write).unwrap();
+    assert_eq!(wrote["shows"]["phase"], "magnet");
+    let file = std::fs::read(wrote["path"].as_str().unwrap()).unwrap();
+    assert!(file.starts_with(b"\x89PNG"));
+}
+
+#[test]
 fn a_phase_with_atoms_goes_on_to_its_moments() {
     let folder = folder("waves-atoms");
     let atoms = atoms(&folder);
