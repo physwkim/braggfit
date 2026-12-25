@@ -956,16 +956,17 @@ fn negative_powers_end_the_long_polynomial() {
     let none = "  0 0 0 0 0 0\n";
     let p = background(
         "-3",
-        &format!("  5.0 0 0 0 0 0\n{none}  0 0 0 0 100.0 0\n{none}"),
+        &format!("  5.0 0 0 0 0 0\n{none}  0 0 0 0 100.0 0\n  0 0 0 0 171.0 0\n"),
     );
     for x in [20.0, 47.0, 100.0] {
-        let expected = 5.0 + 100.0 / (x * x);
-        assert!(
-            (p.background(x) - expected).abs() < 1.0e-2,
-            "{x}: {} {expected}",
-            p.background(x)
-        );
+        near(p.background(x), 5.0);
     }
+    let inverse = &p.toml["background"]["inverse"];
+    assert_eq!(inverse["at"].as_float(), Some(1.0));
+    assert_eq!(inverse["terms"].as_integer(), Some(3));
+    near(p.value("pattern/background/inverse2"), 100.0);
+    assert!(p.is_free("pattern/background/inverse2"));
+    assert!(!p.is_free("pattern/background/inverse1"));
 }
 
 #[test]

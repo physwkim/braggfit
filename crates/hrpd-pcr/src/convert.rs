@@ -1724,6 +1724,15 @@ fn background(
             keys = format!("distances = {starts:?}\n");
         }
     }
+    let inverse = given.inverse();
+    if inverse.iter().any(|param| is_active(*param)) {
+        for (n, param) in (1..).zip(inverse) {
+            let name = format!("pattern/background/inverse{n}");
+            links.set(&name, param.item.value.get());
+            links.refine(name, *param, Unit::scale(1.0), log);
+        }
+        keys = format!("inverse = {{ at = 1.0, terms = {} }}\n", inverse.len());
+    }
     let origin = setting.pattern.optics.item.bkpos.get();
     if origin == 0.0 {
         log.fatal(setting.pattern.optics.line, "Bkpos", "is zero");
