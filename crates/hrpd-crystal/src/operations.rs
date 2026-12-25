@@ -184,6 +184,14 @@ impl Operations {
         Ok(Self { all, is_magnetic })
     }
 
+    /// The part in the crystal of each operation.
+    pub fn turns(&self) -> impl Iterator<Item = (Rotation, Vector, bool)> {
+        self.all.iter().map(|own| {
+            let shift = std::array::from_fn(|i| own.shift[i]);
+            (own.rotation(), shift, own.reverses_time)
+        })
+    }
+
     /// Waves that the coordinates beyond the third belong to.
     pub fn waves(&self) -> usize {
         self.all[0].shift.len() - 3

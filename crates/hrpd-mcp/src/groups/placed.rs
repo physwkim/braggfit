@@ -10,16 +10,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use hrpd_crystal::{Rotation, Vector};
 use hrpd_engine::{FourierMoment, Magnetic, MagneticAtom, Moments, Phase};
 use hrpd_project::magnetic::applied;
-use moyo::base::{Lattice, MagneticOperation as Primitive};
-use moyo::data::MagneticHallSymbol;
-use moyo::identify::MagneticSpaceGroup;
 use nalgebra::{Matrix3, Vector3};
 use phasesmith_crystallography::SymmetryOperation;
 use serde_json::{Value, json};
 
+use super::named::{identified, in_tables};
 use super::{
-    EXCHANGED, MagneticGroupOf, ON_SITE, ONE, Operation, Operations, combination, components,
-    determinant, free, known, mean, position, rounded, turned, within, written,
+    MagneticGroupOf, ON_SITE, ONE, Operation, Operations, combination, components, determinant,
+    free, known, mean, position, rounded, turned, within, written,
 };
 
 /// One way to put a magnetic group into a phase.
@@ -360,88 +358,6 @@ impl Parent {
             })
     }
 
-    /// Of the translations over which moments stay, by columns.
-    fn primitive(&self) -> Matrix3<f64> {
-        // Centrings are halves and thirds.
-        const PARTS: f64 = 12.0;
-        let turning = self.steps.iter().find(|own| self.sign(**own) == Some(-1));
-        let mut rows: Vec<[i64; 3]> = Vec::new();
-        for step in &self.steps {
-            let plus = |by: f64, other: Vector| -> [i64; 3] {
-                std::array::from_fn(|i| (PARTS * (step[i] + by * other[i])).round() as i64)
-            };
-            match turning {
-                Some(other) if self.sign(*step) == Some(-1) => {
-                    rows.extend([plus(1.0, *other), plus(-1.0, *other)]);
-                }
-                _ => rows.push(plus(0.0, [0.0; 3])),
-            }
-        }
-        let mut basis = [[0; 3]; 3];
-        for (column, made) in basis.iter_mut().enumerate() {
-            loop {
-                rows.retain(|row| *row != [0; 3]);
-                let filled = rows.iter().filter(|row| row[column] != 0);
-                let Some(least) = filled.copied().min_by_key(|row| row[column].abs()) else {
-                    break;
-                };
-                *made = least;
-                let mut reduced = false;
-                let mut met = false;
-                for row in &mut rows {
-                    if *row == least && !met {
-                        met = true;
-                        continue;
-                    }
-                    let times = row[column].div_euclid(least[column]);
-                    reduced |= times != 0;
-                    for i in 0..3 {
-                        row[i] -= times * least[i];
-                    }
-                }
-                if !reduced {
-                    rows.retain(|row| *row != least);
-                    break;
-                }
-            }
-        }
-        Matrix3::from_fn(|i, j| basis[j][i] as f64 / PARTS)
-    }
-
-    /// The group of the tables that this is, and its axes and origin.
-    fn identified(
-        &self,
-        signs: &Signs,
-        cell: &Matrix3<f64>,
-    ) -> Option<(i32, Matrix3<f64>, Vector)> {
-        // `MagneticSpaceGroup::from_lattice` of moyo 0.15 multiplies the reduction from the wrong
-        // side, so the axes are reduced here.
-        let basis = self.primitive();
-        let lattice = Lattice {
-            basis: cell * basis,
-        };
-        let basis = basis * lattice.minkowski_reduce().ok()?.1.map(f64::from);
-        let back = basis.try_inverse()?;
-        let turning = self.steps.iter().find(|own| self.sign(**own) == Some(-1));
-        let turning = turning.map(|own| (*own, -1));
-        let mut all = Vec::new();
-        for (member, sign) in signs {
-            let (rotation, shift) = self.turns[*member];
-            let rotation = (back * matrix(&rotation) * basis).map(|v| v.round() as i32);
-            for (step, by) in [([0.0; 3], 1)].into_iter().chain(turning) {
-                let shift = back * (Vector3::from(shift) + Vector3::from(step));
-                let shift = shift.map(within);
-                all.push(Primitive::new(rotation, shift, sign * by < 0));
-            }
-        }
-        let found = MagneticSpaceGroup::new(&all, 1.0e-4).ok()?;
-        let centring = MagneticHallSymbol::from_uni_number(found.uni_number)?.centering;
-        let axes = basis * found.transformation.linear_as_f64();
-        let axes = axes * centring.linear().map(f64::from);
-        let origin = basis * found.transformation.origin_shift;
-        Some((found.uni_number, axes, origin.map(within).into()))
-    }
-
     fn placed(
         &self,
         signs: &Signs,
@@ -449,33 +365,21 @@ impl Parent {
         table: &Operations,
         cell: &Matrix3<f64>,
     ) -> Option<(Matrix3<f64>, Vector)> {
-        let turned = proper().into_iter().find_map(|axes| {
-            let is = self.is(signs, table, &axes, [0.0; 3]);
-            is.then_some((axes, [0.0; 3]))
+        let steps = self.steps.iter();
+        let steps: Vec<_> = steps
+            .map(|own| (*own, self.sign(*own) == Some(-1)))
+            .collect();
+        let turns = signs.iter().map(|(member, sign)| {
+            let (rotation, shift) = self.turns[*member];
+            (rotation, shift, *sign < 0)
         });
-        if turned.is_some() {
-            return turned;
-        }
-        let (serial, mut axes, origin) = self.identified(signs, cell)?;
-        if serial != group.serial {
-            return None;
-        }
-        if let Some((_, [a, b])) = EXCHANGED.iter().find(|own| own.0 == group.bns) {
-            axes.swap_columns(*a, *b);
-        }
-        // Right-handed again; the glide planes may then lie by quarters of an axis elsewhere.
-        (0..64_u8).find_map(|quarters| {
-            let moved = |i: u8| f64::from(quarters >> (2 * i) & 3) / 4.0;
-            let shift = axes * Vector3::new(moved(0), moved(1), moved(2));
-            let origin: Vector = std::array::from_fn(|i| within(origin[i] + shift[i]));
-            let hands = (0..8_u8).map(|way| {
-                let sign = |j: usize| if way >> j & 1 == 1 { -1.0 } else { 1.0 };
-                Matrix3::from_fn(|i, j| sign(j) * axes[(i, j)])
-            });
-            let hands = hands.filter(|own| self.is(signs, table, own, origin));
-            let backward = |own: &Matrix3<f64>| own.iter().filter(|v| **v < 0.0).count();
-            Some((hands.min_by_key(backward)?, origin))
-        })
+        in_tables(
+            |axes, origin| self.is(signs, table, axes, origin),
+            || {
+                let own = identified(&steps, &turns.collect::<Vec<_>>(), cell)?;
+                (own.0 == group.serial).then_some((own.1, own.2))
+            },
+        )
     }
 
     /// Domains count once.
@@ -702,31 +606,6 @@ fn basis([a, b, c, alpha, beta, gamma]: [f64; 6]) -> Matrix3<f64> {
 
 fn matrix(rotation: &Rotation) -> Matrix3<f64> {
     Matrix3::from_fn(|i, j| f64::from(rotation[i][j]))
-}
-
-/// The axes exchanged and turned round, right-handed, with the fewest changes first.
-fn proper() -> Vec<Matrix3<f64>> {
-    let mut all: Vec<Matrix3<f64>> = Vec::new();
-    for order in [
-        [0, 1, 2],
-        [1, 2, 0],
-        [2, 0, 1],
-        [1, 0, 2],
-        [0, 2, 1],
-        [2, 1, 0],
-    ] {
-        for way in 0..8_u8 {
-            let axes = Matrix3::from_fn(|i, j| match (order[j] == i, way >> j & 1) {
-                (false, _) => 0.0,
-                (true, 0) => 1.0,
-                (true, _) => -1.0,
-            });
-            if axes.determinant() > 0.0 {
-                all.push(axes);
-            }
-        }
-    }
-    all
 }
 
 /// By which the rotations of two groups can be told apart in any axes.

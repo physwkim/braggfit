@@ -33,6 +33,9 @@ pub struct Browser {
     text: String,
     listed: Option<(FindGroups, Groups)>,
     chosen: Option<Chosen>,
+    operations: String,
+    /// The operations by which the chosen magnetic group was asked for.
+    named: Option<String>,
     axes: String,
     origin: String,
     point: String,
@@ -122,7 +125,7 @@ impl Browser {
 
     fn of(&self, group: &MagneticGroupOf) -> Result<AskMagneticGroup, String> {
         Ok(AskMagneticGroup {
-            group: group.bns.to_owned(),
+            group: self.named.clone().unwrap_or_else(|| group.bns.to_owned()),
             axes: given(&self.axes).map(str::to_owned),
             origin: given(&self.origin).map(str::to_owned),
             point: given(&self.point).map(numbers::<3>).transpose()?,
@@ -144,7 +147,11 @@ impl Browser {
             return;
         };
         if let Some(chosen) = table(ui, desk, groups, self.chosen) {
+            self.named = None;
             self.choose(ui.ctx(), chosen);
+        }
+        if self.asked.magnetic {
+            self.name_it(ui, desk, requests);
         }
         ui.separator();
         match self.chosen {
@@ -157,6 +164,32 @@ impl Browser {
                              moments that it allows.";
                 ui.label(colored(about, desk.colors.muted));
             }
+        }
+    }
+
+    fn name_it(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
+        let hint = "-x,y+1/2,-z,-1; -x,-y,-z,1 or -P 4n' 1'u";
+        field(ui, desk, ("operations", hint, OF), &mut self.operations);
+        let Some(text) = given(&self.operations) else {
+            return;
+        };
+        let about = "The group that these operations, or those of a magnetic Hall symbol, make, \
+                     in their own axes.";
+        if !ui.button("Name the group").on_hover_text(about).clicked() {
+            return;
+        }
+        let asked = AskMagneticGroup {
+            group: text.to_owned(),
+            ..AskMagneticGroup::default()
+        };
+        match magnetic_group(&asked) {
+            Ok(found) => {
+                self.named = Some(asked.group);
+                self.axes.clear();
+                self.origin.clear();
+                self.choose(ui.ctx(), Chosen::Magnetic(found.group));
+            }
+            Err(reason) => requests.push(Request::Refuse(reason)),
         }
     }
 

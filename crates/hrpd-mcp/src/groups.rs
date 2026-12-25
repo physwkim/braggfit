@@ -6,12 +6,15 @@
 //! BNS number names: primes on the elements that go with time reversal, 1' at the end, or a
 //! subscript on the lattice for the translation that goes with it.
 
+mod named;
 pub mod placed;
 
 use std::sync::LazyLock;
 
 use hrpd_crystal::input::{fraction, matrix, numbers};
-use hrpd_crystal::{AskSymmetry, Calculate, Calculated, Rotation, SymmetryOf, Vector, calculate};
+use hrpd_crystal::{
+    AskSymmetry, Calculate, Calculated, Rotation, SymmetryOf, Vector, calculate, hall,
+};
 use hrpd_engine::setting_symbol;
 use moyo::data::{
     ConstructType, MagneticHallSymbol, NUM_MAGNETIC_SPACE_GROUP_TYPES, Setting,
@@ -340,6 +343,27 @@ impl Groups {
 }
 
 impl MagneticGroupOf {
+    /// `4/mm'm'`, or `4/m1'` with a translation that reverses time.
+    #[must_use]
+    pub fn point_group(&self) -> String {
+        let mut text = String::new();
+        let lattice = if self.kind == 4 { 3 } else { 1 };
+        let mut letters = self.symbol.chars().skip(lattice).peekable();
+        while let Some(own) = letters.next() {
+            match own {
+                '_' => drop(letters.next()),
+                // The place without an element of a trigonal group.
+                '1' if (143..=167).contains(&self.number) && letters.peek() != Some(&'\'') => {}
+                own if own.is_ascii_alphabetic() => text.push('m'),
+                own => text.push(own),
+            }
+        }
+        if self.kind == 4 {
+            text += "1'";
+        }
+        if text == "11'" { "1'".into() } else { text }
+    }
+
     /// Only the groups that reverse the moments over a translation have another one than the BNS
     /// symbol, and no table of those comes with this program.
     #[must_use]
@@ -520,6 +544,30 @@ impl Operations {
             turns: once(all),
             lattice: made(&steps),
         })
+    }
+
+    fn made_of(mut all: Vec<Operation>) -> Self {
+        let unit = |own: &Operation| own.rotation == ONE && !own.reverses && own.shift == [0.0; 3];
+        all.sort_by_key(|own| (own.reverses, !unit(own)));
+        let steps = all.iter().copied().filter(|own| own.rotation == ONE);
+        let lattice = steps.collect();
+        Self {
+            turns: once(all),
+            lattice,
+        }
+    }
+
+    /// Whether both have the same operations.
+    fn is(&self, other: &Self) -> bool {
+        let steps = |own: &Operation| self.lattice.iter().any(|step| step.is(own));
+        self.lattice.len() == other.lattice.len()
+            && self.turns.len() == other.turns.len()
+            && other.lattice.iter().all(steps)
+            && other.turns.iter().all(|own| {
+                let mut all = self.turns.iter();
+                all.find(|had| had.rotation == own.rotation)
+                    .is_some_and(|had| self.lattice.iter().any(|step| step.after(had).is(own)))
+            })
     }
 
     fn all(&self) -> impl Iterator<Item = Operation> {
@@ -770,7 +818,9 @@ fn central(rotation: &Rotation) -> bool {
 #[serde(deny_unknown_fields)]
 pub struct AskMagneticGroup {
     /// The BNS number, such as 62.448, the OG number, such as 62.8.509, or the BNS symbol, such as
-    /// `Pn'ma'`, `P_anma` or `I4/mmm1'`.
+    /// `Pn'ma'`, `P_anma` or `I4/mmm1'`. Or operations that make it, `-x,y+1/2,-z,-1; -x,-y,-z,1`,
+    /// or its Hall symbol, `-P 4n' 1'u` or `-P 4n' 1'u : a+b,a-b,c;0,0,0`, with `Hall ` before one
+    /// that could be a BNS symbol.
     pub group: String,
     /// Other axes in those of the tables, by rows: `0 1 0; 0 0 1; 1 0 0`.
     pub axes: Option<String>,
@@ -806,6 +856,8 @@ pub struct MagneticGroup {
     pub group: &'static MagneticGroupOf,
     /// Whether the axes or the origin are others than those of the tables.
     pub changed: bool,
+    /// For a group given by its operations, the axes and the origin of the tables in its own.
+    pub tables: Option<String>,
     /// What becomes of the group without regard to time reversal.
     pub space: String,
     /// The operations without time reversal alone, where they are fewer.
@@ -820,22 +872,29 @@ pub struct MagneticGroup {
     pub site: Option<MagneticSite>,
 }
 
-fn known(text: &str) -> Result<&'static MagneticGroupOf, String> {
+/// The groups that a number or a symbol may mean.
+fn named_so(text: &str) -> Vec<&'static MagneticGroupOf> {
     let wanted: String = text.chars().filter(|c| !c.is_whitespace()).collect();
     let all = || MAGNETIC.iter();
     if let Some(own) = all().find(|own| own.bns == wanted || own.og == wanted) {
-        return Ok(own);
+        return vec![own];
     }
     // P21' is P2 with 1' as well as P2_1' without its underscore.
     let loose = |own: &&MagneticGroupOf| own.symbol.replace('_', "") == wanted;
-    let found: Vec<_> = match all().find(|own| wanted.contains('_') && own.symbol == wanted) {
+    match all().find(|own| wanted.contains('_') && own.symbol == wanted) {
         Some(own) => vec![own],
         None => all().filter(loose).collect(),
-    };
+    }
+}
+
+fn known(text: &str) -> Result<&'static MagneticGroupOf, String> {
+    let wanted = text.trim();
+    let found = named_so(text);
     match found[..] {
         [own] => Ok(own),
         [] => Err(format!(
-            "“{wanted}” is no BNS number, no OG number and no BNS symbol: find_groups lists them"
+            "“{wanted}” is no BNS number, no OG number and no BNS symbol (find_groups lists \
+             them), nor a Hall symbol such as -P 4n' 1'u"
         )),
         _ => {
             let all = found
@@ -875,9 +934,32 @@ fn title(own: &SymmetryOf) -> String {
     format!("{} (No. {}){setting}", own.symbol, own.number)
 }
 
+/// Those of a name, or of a list or a Hall symbol, and the group if it was named.
+fn asked_for(text: &str) -> Result<(Operations, Option<&'static MagneticGroupOf>), String> {
+    let (text, told) = match text.trim().strip_prefix("Hall ") {
+        Some(own) => (own, true),
+        None => (text, text.contains(',')),
+    };
+    if !told && !named_so(text).is_empty() {
+        let group = known(text)?;
+        let own = Operations::of(group.serial).ok_or("the tables have no such group")?;
+        return Ok((own, Some(group)));
+    }
+    let made = match hall::group(text) {
+        Ok(own) => own.into_iter(),
+        Err(_) if !told => return Err(known(text).err().unwrap_or_default()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let all = made.map(|(rotation, shift, reverses)| Operation {
+        rotation,
+        shift: shift.map(within),
+        reverses,
+    });
+    Ok((Operations::made_of(all.collect()), None))
+}
+
 pub fn magnetic_group(asked: &AskMagneticGroup) -> Result<MagneticGroup, String> {
-    let group = known(&asked.group)?;
-    let mut own = Operations::of(group.serial).ok_or("the tables have no such group")?;
+    let (mut own, group) = asked_for(&asked.group)?;
     let axes = asked.axes.as_deref().map(matrix).transpose()?;
     let origin = asked.origin.as_deref().map(numbers::<3>).transpose()?;
     let changed = axes.is_some() || origin.is_some();
@@ -885,6 +967,14 @@ pub fn magnetic_group(asked: &AskMagneticGroup) -> Result<MagneticGroup, String>
         let axes = axes.unwrap_or(ONE.map(|row| row.map(f64::from)));
         own = own.with(&axes, origin.unwrap_or_default())?;
     }
+    let (group, tables) = match group {
+        Some(group) => (group, None),
+        None => {
+            let (group, to) = named::known(&own)
+                .ok_or("the tables have no magnetic group with these operations")?;
+            (group, Some(to.axes_text()))
+        }
+    };
     let free: Vec<Operation> = own.all().filter(|own| !own.reverses).collect();
     let all: Vec<Operation> = own.all().collect();
     let whole = space(&all)?;
@@ -909,6 +999,7 @@ pub fn magnetic_group(asked: &AskMagneticGroup) -> Result<MagneticGroup, String>
     Ok(MagneticGroup {
         group,
         changed,
+        tables,
         space: title(&whole),
         unprimed: unprimed.as_ref().map(title),
         net: moment(&turns),
@@ -1034,6 +1125,8 @@ impl MagneticGroup {
             "og_symbol": self.group.og_symbol(),
             "kind": self.group.kind,
             "about": self.about(),
+            "point_group": self.group.point_group(),
+            "axes_of_the_tables": self.tables,
             "system": System::of(self.group.number).word(),
             "other_axes": self.changed,
             "without_regard_to_time": self.space,
@@ -1069,6 +1162,10 @@ impl MagneticGroup {
             None => ")\n",
         };
         text += &format!("{system}, {}\n", self.about());
+        text += &format!("point group: {}\n", own.point_group());
+        if let Some(own) = &self.tables {
+            text += &format!("axes and origin of the tables: {own}\n");
+        }
         text += &format!("without regard to time reversal: {}\n", self.space);
         if let Some(unprimed) = &self.unprimed {
             text += &format!("operations without time reversal: {unprimed}\n");
@@ -1289,6 +1386,83 @@ mod tests {
                 "{}",
                 own.bns
             );
+        }
+    }
+
+    fn of_operations(text: &str) -> MagneticGroup {
+        let asked = AskMagneticGroup {
+            group: text.into(),
+            ..AskMagneticGroup::default()
+        };
+        magnetic_group(&asked).unwrap_or_else(|error| panic!("{text}: {error}"))
+    }
+
+    /// The two examples of J. Appl. Cryst. 54, 338 (2021).
+    #[test]
+    fn a_hall_symbol_and_its_operations_are_named() {
+        let own = of_operations("-P 4n' 1'u : -a/4-b/4,a/4-b/4,c;-1/8,-1/8,0");
+        assert_eq!((own.group.bns, own.group.kind), ("84.57", 4));
+        assert_eq!(own.group.symbol, "P_C4_2/m");
+        assert_eq!(own.group.point_group(), "4/m1'");
+        assert_eq!(own.tables.as_deref(), Some("a,b,c;0,0,0"));
+        assert_eq!(own.translations[1..], [([0.5, 0.5, 0.0], true)]);
+        let own = of_operations("X 4' 1u");
+        assert_eq!((own.group.bns, own.group.kind), ("75.3", 3));
+        assert_eq!(own.group.point_group(), "4'");
+        assert_eq!(own.tables.as_deref(), Some("b/4,-a/4,c;0,0,0"));
+        assert_eq!(own.translations.len(), 16);
+        let own = of_operations("-x+1/2,-y,z+1/2,-1; -x,y+1/2,-z,1; -x,-y,-z,-1");
+        assert_eq!(own.group.number, 62);
+        let plain = of_operations("-x,-y,-z");
+        assert_eq!((plain.group.bns, plain.group.kind), ("2.4", 1));
+        assert_eq!(of_operations("Hall P 4 2").group.bns, "89.87");
+        for wrong in ["P 21'", "Pq", "x,y", "x,y,z,t+1/2", "Hall Pnma"] {
+            let asked = AskMagneticGroup {
+                group: wrong.into(),
+                ..AskMagneticGroup::default()
+            };
+            assert!(magnetic_group(&asked).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn point_groups_have_the_primes_of_their_groups() {
+        for (bns, own) in [
+            ("1.2", "1'"),
+            ("1.3", "1'"),
+            ("2.6", "-1'"),
+            ("2.7", "-11'"),
+            ("62.448", "m'mm'"),
+            ("162.77", "-3m'"),
+            ("152.35", "32'"),
+            ("221.95", "m-3m'"),
+        ] {
+            let group = known(bns).unwrap();
+            assert_eq!(group.point_group(), own, "{bns} {}", group.symbol);
+        }
+    }
+
+    /// Every group of the tables, in other axes and with another origin, is found again.
+    #[test]
+    fn all_groups_are_named_from_their_operations() {
+        for group in MAGNETIC.iter() {
+            let table = Operations::of(group.serial).unwrap();
+            let axes = [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [2.0, 0.0, 0.0]];
+            let same = ONE.map(|row| row.map(f64::from));
+            let origin = [0.25, 0.125, 0.375];
+            let own = table.with(&axes, origin);
+            let own = own.or_else(|_| table.with(&same, origin));
+            let own = own.unwrap();
+            let texts: Vec<String> = own.generators().iter().map(Operation::text).collect();
+            let texts = match texts[..] {
+                [] => "x,y,z,1".to_owned(),
+                _ => texts.join("; "),
+            };
+            let (own, _) = asked_for(&texts).unwrap();
+            let found = named::known(&own);
+            let (found, _) =
+                found.unwrap_or_else(|| panic!("{} {}: {texts}", group.bns, group.symbol));
+            assert_eq!(found.bns, group.bns, "{texts}");
         }
     }
 }

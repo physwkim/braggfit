@@ -35,7 +35,9 @@ pub struct Find {
 
 #[derive(clap::Args)]
 pub struct Magnetic {
-    /// The BNS number, such as 62.448, the OG number or the BNS symbol, such as "Pn'ma'"
+    /// The BNS number, such as 62.448, the OG number or the BNS symbol, such as "Pn'ma'"; or
+    /// operations that make it, "-x,y+1/2,-z,-1; -x,-y,-z,1", or its Hall symbol, "-P 4n' 1'u"
+    #[arg(allow_hyphen_values = true)]
     group: String,
     /// Other axes in those of the tables, by rows: "0 1 0; 0 0 1; 1 0 0"
     #[arg(long, allow_hyphen_values = true)]

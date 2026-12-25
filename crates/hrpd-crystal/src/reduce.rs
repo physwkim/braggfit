@@ -12,6 +12,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::hall::generators;
 use crate::lattice::{
     Hkl, Matrix, Rotation, Vector, any_metric, averaged, cell, determinant, inverse, laue, length,
     metric, named, product, real, settings, symmetry, times, transposed,
@@ -296,13 +297,21 @@ struct Group {
 
 impl Group {
     fn read(text: &str) -> Result<Self, CrystalError> {
-        // A Hall symbol and a Hermann-Mauguin one have no commas.
-        let (name, rules) = if text.contains(',') {
+        // A symbol has commas only in the axes behind its colon.
+        let (name, rules) = if text.contains(',') && !text.contains(':') {
             let own = Operations::generated(text)?;
             (text.trim().to_owned(), Rules::Given(own))
         } else {
-            let (name, own) = named(text)?;
-            (name, Rules::Table(own))
+            match named(text) {
+                Ok((name, own)) => (name, Rules::Table(own)),
+                Err(error) => {
+                    let Ok(all) = generators(text) else {
+                        return Err(error);
+                    };
+                    let own = Operations::generated(&all)?;
+                    (text.trim().to_owned(), Rules::Given(own))
+                }
+            }
         };
         Ok(Self { name, rules })
     }
@@ -1869,16 +1878,18 @@ mod tests {
                 let _ = writeln!(text, "{h} {k} {l} {own:.9} 1e-4");
             }
         }
-        let group = "x,-y,z,-1; x+1/2,y+1/2,z,1; x,y,z+1/2,-1";
-        let own = reduce(
-            &data(&text),
-            &Reduce {
+        let merged = |group: &str| {
+            let asked = Reduce {
                 cell: Some(ORTHORHOMBIC),
                 group: Some(group.into()),
                 ..Reduce::default()
-            },
-        )
-        .unwrap();
+            };
+            reduce(&data(&text), &asked).unwrap()
+        };
+        let own = merged("x,-y,z,-1; x+1/2,y+1/2,z,1; x,y,z+1/2,-1");
+        let named = merged("C -2y' 1'c");
+        assert_eq!(named.list.len(), own.list.len());
+        assert_eq!(named.r_internal, own.r_internal);
         assert!(own.r_internal.unwrap() < 1.0e-6, "{:?}", own.r_internal);
         let absent = own.absent.as_ref().unwrap();
         assert!(absent.count > 300 && absent.seen.is_empty(), "{absent:?}");

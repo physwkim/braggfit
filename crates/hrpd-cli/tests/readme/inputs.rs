@@ -532,6 +532,11 @@ const PIECES: &[Entry] = &[
         PHASE,
     ),
     (
+        "intensities = { path = \"powder.int\", amount = \"strength\" }",
+        &[("powder.int", "h.int")],
+        PHASE,
+    ),
+    (
         "intensities.<phase> = { … }",
         &[
             ("<phase>", "PbSO4"),

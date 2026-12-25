@@ -743,7 +743,8 @@ phase takes in the place of its atoms: `intensities = { path = "powder.int", amo
 `--group`, and look at the shells for reflections that were not measured, for the pattern lacks them. An AI
 client has `reduce_crystal_data`, and the window has Tools > Single-crystal data.
 
-`--group` also takes the operations that generate a magnetic group or one of superspace, with semicolons between them.
+`--group` also takes the operations that generate a magnetic group or one of superspace, with semicolons between them, or a magnetic
+Hall symbol.
 `--group "x,-y,z,-1; x+1/2,y+1/2,z,1; x,y,z+1/2,-1"` has 1 or -1 for the time as the last item: only what neither the nuclei
 nor the moments may give is absent, and the list tells what comes from the nuclei alone, the moments alone and both, with
 the mean I/σ of each. `--group "-x1,x2,x3,x4+1/2; -x1,-x2,-x3,-x4"` with `--wave "0 0 0.31"` has one more coordinate for each
@@ -1306,6 +1307,12 @@ moment that it allows, and the site and moment at a point; `--axes` and `--origi
 that of a phase. P21' may be P2 with 1' or P2_1', and is refused for the number instead. An AI client has `find_groups` and
 `magnetic_group`, and the window Tools, Space groups. There the operations of a magnetic group go to a phase whose moments are given
 by atom; a translation with time reversal that the nuclear cell does not have is given by a wave vector instead.
+
+Operations are named by the same command, tool and window: `hrpd magnetic-group "-x+1/2,-y,z+1/2,-1; -x,y+1/2,-z,1; -x,-y,-z,-1"`
+finds the group that they make, its BNS and OG numbers, its magnetic point group, and the axes and the origin of the tables in
+their own. A magnetic Hall symbol after González-Platas, Katcho and Rodríguez-Carvajal (J. Appl. Cryst. 54, 338, 2021) does as
+well, with a change of axes and origin after a colon: `hrpd magnetic-group "-P 4n' 1'u : -a/4-b/4,a/4-b/4,c;-1/8,-1/8,0"`. One that
+could also be a BNS symbol needs the word before it, as `Hall P 4 2`.
 
 `hrpd magnetic-group "P_c4/mcc" --in project.hrpd --phase name --wave 0,0,0.5` finds where the group can lie in the axes of a phase:
 for each place that is not a domain of another one the axes and the origin, the operations for the phase, and the moment that each

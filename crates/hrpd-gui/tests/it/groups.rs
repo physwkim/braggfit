@@ -116,6 +116,22 @@ fn a_magnetic_group_becomes_the_symmetry_of_a_phase() {
     assert_eq!(json!(phase.magnetic), place["magnetic"]);
     assert!(!place["magnetic"].is_null());
 
+    // A list of operations and a Hall symbol are named, and a line of the table takes over again.
+    let list = "-x+1/2,-y,z+1/2,-1; -x,y+1/2,-z,1; -x,-y,-z,-1";
+    let theirs = client.call("magnetic_group", json!({ "group": list }));
+    let theirs = theirs.unwrap();
+    screen.typed("operations of the groups", list);
+    screen.click("Name the group");
+    let bns = format!("BNS {}", theirs["bns"].as_str().unwrap());
+    screen.until("the name", |s| s.sees(&bns) && s.sees("point group:"));
+    let tables = theirs["axes_of_the_tables"].as_str().unwrap();
+    assert!(screen.sees(tables), "{tables}");
+    screen.typed("operations of the groups", "-P 4n' 1'u");
+    screen.click("Name the group");
+    screen.until("the name", |s| s.sees("BNS 84.57"));
+    screen.settle();
+    screen.picture("groups-named");
+
     // An operation that the phase has not is refused, and the phase stays as it was.
     let before = operations(&screen);
     screen.typed("find of the groups", "Pn'ma'");
