@@ -3762,7 +3762,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Bond valence sums of the atoms of a phase, sum of exp((r0 − d)/b) over the neighbours of the opposite charge, beside the charge that each should come near, and the global instability index. A sum far from the charge points to a wrong position, species or occupancy, or to parameters that do not fit. Never take r0 from memory: ask the person for a table, or for the numbers and where they are from.",
+        description = "Bond valence sums of the atoms of a phase, sum of exp((r0 − d)/b) over the neighbours of the opposite charge, beside the charge that each should come near, and the global instability index with its other forms. A sum far from the charge points to a wrong position, species or occupancy, or to parameters that do not fit. Never take r0 from memory: ask the person for a table, or for the numbers and where they are from.",
         annotations(read_only_hint = true)
     )]
     async fn bond_valences(

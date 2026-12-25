@@ -6,7 +6,7 @@ use std::path::Path;
 use std::str::FromStr;
 
 pub use hrpd_engine::Bond;
-use hrpd_engine::{BondValences, Pair, Species, Valences, read_pairs};
+use hrpd_engine::{BondValences, Instability, Pair, Species, Valences, read_pairs};
 use hrpd_project::{Command, Project, Reply};
 use serde_json::{Value, json};
 
@@ -85,6 +85,28 @@ pub fn source(pair: &Pair) -> String {
     }
 }
 
+/// Each form of the instability index with what it is.
+pub fn indices(own: &Instability) -> [(String, &'static str); 4] {
+    [
+        (
+            format!("{:.4}", own.cell),
+            "root mean square over the atoms of the cell",
+        ),
+        (
+            format!("{:.4}", own.list),
+            "root mean square over the atoms of the list",
+        ),
+        (
+            format!("{:.4}", own.mean),
+            "mean of |sum − charge| over the atoms of the cell",
+        ),
+        (
+            format!("{:.2} %", 100.0 * own.relative),
+            "the same as a share of the charge",
+        ),
+    ]
+}
+
 impl Summed {
     pub fn text(&self) -> String {
         let BondValences {
@@ -130,13 +152,16 @@ impl Summed {
                 );
             }
         }
-        let _ = writeln!(text, "global instability index {instability:.4}");
+        for (value, what) in indices(instability) {
+            let _ = writeln!(text, "global instability index {value}  {what}");
+        }
         text
     }
 
     pub fn shown(&self) -> Value {
         let round = |value: f64| (value * 1.0e4).round() / 1.0e4;
         let species = |own: &Species| own.to_string();
+        let index = &self.found.instability;
         let atoms = self.found.atoms.iter().map(|atom| {
             let listed = atom.bonds.iter().filter(|bond| bond.valence >= LISTED);
             let listed: Vec<Value> = listed
@@ -171,7 +196,12 @@ impl Summed {
             "phase": self.found.phase,
             "atoms": atoms.collect::<Vec<_>>(),
             "pairs": pairs.collect::<Vec<_>>(),
-            "global_instability_index": round(self.found.instability),
+            "global_instability_index": round(index.cell),
+            "other_forms_of_the_index": {
+                "root_mean_square_over_the_list": round(index.list),
+                "mean_miss_over_the_cell": round(index.mean),
+                "mean_miss_as_share_of_the_charge": round(index.relative),
+            },
         })
     }
 }

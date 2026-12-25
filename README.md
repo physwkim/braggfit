@@ -931,7 +931,8 @@ convex hull and the mean distance with their esds, the distortion ⟨((d − d̄
 tetrahedra and octahedra the quadratic elongation and the variance of the angles; then the spread of the distances of each pair of
 elements. Over MCP it is `polyhedra`, in the window below the distances.
 `hrpd valences pbso4.h5 --charges Pb=2,S=6,O=-2 --table bvparm.cif` gives the bond valence sum of every atom, s = exp((r0 − d)/b) over
-the bonds to `--reach` (4.5 Å), with the esd of the distances, and the global instability index. `--charges` is for atoms
+the bonds to `--reach` (4.5 Å), with the esd of the distances, and the global instability index in four forms: the root mean square of
+sum − charge over the atoms of the cell (the usual one) and over those of the list, and the mean of |sum − charge| and of its share of the charge. `--charges` is for atoms
 whose charge the CIF does not give; `--pair "Pb2+ O2- 2.112 0.37"` gives r0 and b by hand and goes before the table. No table
 comes with the program: the one of the IUCr (`bvparm*.cif`) may be passed on for non-profit purposes only, so name your own copy of
 it. Over MCP it is `bond_valences`, in the window "Distances, angles and bond valences" of the model.

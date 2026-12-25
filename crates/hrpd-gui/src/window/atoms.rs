@@ -418,8 +418,10 @@ fn sums(ui: &mut Ui, desk: &Desk<'_>, summed: &valence::Summed) {
     let words = format!("of {} in snapshot {}", summed.found.phase, summed.revision);
     ui.label(colored(words, desk.colors.muted));
     is_of(ui, desk, summed.revision);
-    let index = cells::number((summed.found.instability * 1.0e4).round() / 1.0e4);
-    fact(ui, desk.colors, "instability index", &index);
+    for (value, what) in valence::indices(&summed.found.instability) {
+        let words = format!("instability index {value}, {what}");
+        ui.label(colored(words, desk.colors.muted));
+    }
     for atom in &summed.found.atoms {
         let esd = atom.esd.map_or_else(String::new, |esd| {
             format!(" ± {}", cells::uncertainty(Some(esd)))

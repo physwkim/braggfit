@@ -41,7 +41,11 @@ fn a_pair_by_hand_goes_before_the_table() {
     assert!(by_hand.status.success(), "{said}");
     let text = String::from_utf8(by_hand.stdout).unwrap();
     assert!(text.contains("r0 2.1 Å, b 0.37 Å, given by hand"), "{text}");
-    assert!(text.contains("global instability index"), "{text}");
+    assert_eq!(
+        text.matches("global instability index").count(),
+        4,
+        "{text}"
+    );
 }
 
 #[test]

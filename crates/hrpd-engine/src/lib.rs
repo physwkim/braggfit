@@ -174,7 +174,9 @@ pub use tof::{
     Bank, BeamAbsorption, Calibration, IncidentSpectrum, PulseShape, TimeOfFlight, is_of_times,
 };
 pub use valence::landscape::{Basin, Energies, Landscape, Probe, Well};
-pub use valence::{Bond, BondValences, Pair, Species, ValenceSum, Valences, read_pairs};
+pub use valence::{
+    Bond, BondValences, Instability, Pair, Species, ValenceSum, Valences, read_pairs,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {

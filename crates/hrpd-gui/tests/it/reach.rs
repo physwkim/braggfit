@@ -602,6 +602,7 @@ fn every_command_has_a_widget() {
     screen.click("Calculate bond valence sums");
     screen.until("sums", |s| s.session().place().valences.is_some());
     screen.settle();
+    assert!(screen.sees("over the atoms of the list"));
     screen.picture("valences");
     reached.insert("valences".into());
     screen.reach("ion of the map");
