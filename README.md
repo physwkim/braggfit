@@ -206,6 +206,11 @@ cell, and the first three of cubic ones; elsewhere only the constant. `BCK_MIN` 
 background. A shape of the instrument over times of flight is not converted; what is only left out needs
 `--drop-unsupported`.
 
+One of `MolPDF` with a measured G(r) (`PDFGETFILE`) becomes a project for `hrpd rietveld` in the same ways: several patterns of
+X-rays and neutrons, phases with their fractions, `DELTAS`, `SPHSIZE`, `SHARPF` with its model, `VARY`, `FIX`,
+`EQUAL`, `GVARY`, `GFIX`, and the distances and angles of `RESTR_FILE`. That program calculates G(r) a little differently, and
+notes say where, so values refined there are a start and not the end. A supercell is refused.
+
 `[specimen.capillary]` with `mu_r = 0.7` (radius times the packed powder's absorption coefficient, 0 to 20)
 corrects the absorption in a capillary; every emission line gets the same value. It appears as `pattern/muR`,
 fixed: over a limited range of angles the scale and the displacement parameters imitate it. `offset = true` adds

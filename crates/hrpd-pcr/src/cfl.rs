@@ -1,6 +1,7 @@
 //! Crystal files (.cfl) of the programs around FullProf, by the guides of `Bond_Str` and
 //! `GLOpSAnn`.
 
+mod pairs;
 mod pawley;
 mod search;
 mod valence;
@@ -21,6 +22,7 @@ use crate::convert::{
 use crate::shelx::{Refusal, Structure, at_lines, cif_head};
 use crate::text::{Issue, Number};
 
+pub use pairs::{asks_for_pairs, convert_pairs};
 pub use pawley::{Rewritten, asks_for_pawley, rewrite_pawley};
 pub use search::{asks_for_search, convert_search};
 
