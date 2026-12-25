@@ -1,6 +1,7 @@
 //! What a project shows, in the form that every front end gives it.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Site};
@@ -1108,11 +1109,13 @@ pub fn curves_text(
     project: &Project,
     snapshot: &Snapshot,
     pattern: Option<&str>,
+    path: &Path,
 ) -> Result<String, String> {
     let curves = one(curves(project, snapshot)?, pattern, "pattern", |c| {
         &c.pattern
     })?;
-    Ok(hrpd_io::table(
+    Ok(hrpd_io::table_for(
+        path,
         &[
             curves.axis.column(),
             "observed",

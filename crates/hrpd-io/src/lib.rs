@@ -203,9 +203,43 @@ pub fn table(header: &[&str], columns: &[&[f64]]) -> String {
     text
 }
 
+/// The same for the program that reads files of the ending of `path`: `.itx` is Igor Text, with
+/// one wave for a column; any other is that of [`table`].
+#[must_use]
+pub fn table_for(path: &Path, header: &[&str], columns: &[&[f64]]) -> String {
+    let ending = path.extension().and_then(|own| own.to_str());
+    match ending.map(str::to_ascii_lowercase).as_deref() {
+        Some("itx") => {
+            let numbers = delimited(columns);
+            format!(
+                "IGOR\nWAVES/D {}\nBEGIN\n{numbers}END\n\n",
+                header.join(", ")
+            )
+        }
+        _ => table(header, columns),
+    }
+}
+
+fn delimited(columns: &[&[f64]]) -> String {
+    let rows = columns.first().map_or(0, |column| column.len());
+    let line = |row: usize| {
+        let own: Vec<String> = columns.iter().map(|own| own[row].to_string()).collect();
+        own.join("\t") + "\n"
+    };
+    (0..rows).map(line).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn igor_gets_a_wave_for_each_column() {
+        let columns: [&[f64]; 2] = [&[10.0, 10.5], &[3.0, f64::NAN]];
+        let text = table_for(Path::new("a.itx"), &["two_theta", "observed"], &columns);
+        let known = "IGOR\nWAVES/D two_theta, observed\nBEGIN\n10\t3\n10.5\tNaN\nEND\n\n";
+        assert_eq!(text, known);
+    }
 
     #[test]
     fn a_text_in_another_code_keeps_its_numbers() {

@@ -1535,7 +1535,7 @@ impl Worker {
                     .and_then(|found| file_text(project, None, &found, path))
             }
             Export::Curves { pattern } => {
-                view::curves_text(&self.project, &snapshot, Some(pattern))
+                view::curves_text(&self.project, &snapshot, Some(pattern), path)
             }
             Export::Data { pattern } => view::data_text(&snapshot, Some(pattern)),
             Export::Simulated {

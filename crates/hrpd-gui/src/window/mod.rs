@@ -2429,9 +2429,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
                 new(&format!("-{pattern}-reflections.txt")),
             )
         },
-        Purpose::Export(Export::Curves { pattern }) => {
-            ask("Export the curves", new(&format!("-{pattern}-curves.txt")))
-        }
+        Purpose::Export(Export::Curves { pattern }) => Question {
+            kinds: vec![("table", &["txt"]), ("Igor", &["itx"])],
+            ..ask("Export the curves", new(&format!("-{pattern}-curves.txt")))
+        },
         Purpose::Export(Export::Data { pattern }) => {
             ask("Export the data", new(&format!("-{pattern}.xye")))
         }

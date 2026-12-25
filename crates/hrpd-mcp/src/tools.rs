@@ -1479,7 +1479,8 @@ enum Kind {
     Cif,
     /// The observed data: 2θ (`two_theta`), time of flight in µs (`time_us`) energy in keV (`energy_kev`) or number of the reflection in a list (`number`), intensity, standard uncertainty.
     Xye,
-    /// 2θ, time, energy or number, observed, calculated, background, difference.
+    /// 2θ, time, energy or number, observed, calculated, background, difference; as Igor Text where
+    /// the path ends in .itx.
     Curves,
     /// The calculated pattern with the noise of counting (Poisson), as data for load_data: a
     /// refinement of them shows what such a measurement could tell.
@@ -2185,7 +2186,7 @@ impl Server {
             | Kind::Series => unreachable!("handled above"),
             Kind::Cif => structure(&snapshot, pattern, asked.phase.as_deref())?,
             Kind::Xye => data_text(&snapshot, pattern)?,
-            Kind::Curves => curves_text(&project, &snapshot, pattern)?,
+            Kind::Curves => curves_text(&project, &snapshot, pattern, &asked.path)?,
             Kind::Simulated => {
                 let usual = Simulation {
                     seed: 1,

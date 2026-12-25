@@ -96,7 +96,8 @@ fn matrix(text: &str) -> Result<Matrix, String> {
 enum Action {
     /// List parameter names, values and states.
     Params { input: PathBuf },
-    /// Export the calculated pattern at the input values without refining.
+    /// Export the calculated pattern at the input values without refining, as Igor Text if the file
+    /// ends in .itx.
     Calc {
         input: PathBuf,
         #[arg(long)]
@@ -494,7 +495,7 @@ struct Refine {
     /// TOML file with only [[stage]], in place of those of the input. A saved project has none.
     #[arg(long)]
     stages: Option<PathBuf>,
-    /// Export the calculated pattern of the last stage.
+    /// Export the calculated pattern of the last stage, as Igor Text if the file ends in .itx.
     #[arg(long)]
     calc: Option<PathBuf>,
     /// Export the observed data and weights used.
@@ -580,7 +581,7 @@ fn work(
 }
 
 fn write(path: &Path, header: &[&str], columns: &[&[f64]]) -> Result<(), Error> {
-    std::fs::write(path, hrpd_io::table(header, columns))
+    std::fs::write(path, hrpd_io::table_for(path, header, columns))
         .map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(())
 }

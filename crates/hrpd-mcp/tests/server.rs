@@ -2124,6 +2124,15 @@ fn excluded_points_are_in_no_curve_and_come_back() {
         .lines()
         .filter(|line| line.starts_with(char::is_numeric));
     assert_eq!(points.count(), 180);
+    let written = json!({ "kind": "curves", "path": "curves.itx" });
+    client.call("export", written).unwrap();
+    let text = std::fs::read_to_string(place.root.join("project/curves.itx")).unwrap();
+    let waves = "WAVES/D two_theta, observed, calculated, background, difference";
+    assert!(
+        text.starts_with(&format!("IGOR\n{waves}\nBEGIN\n")),
+        "{text}"
+    );
+    assert_eq!(text.lines().count(), 180 + 5);
 
     let arguments = json!({ "from": start.revision, "to": marked });
     let compared = client.call("compare", arguments).unwrap();
