@@ -155,6 +155,7 @@ fn of_pattern(name: &str, axis: Axis) -> Option<&'static str> {
         (Axis::Angle, _) if numbered(name, "mu") => "1/cm",
         (Axis::Angle, "eta_slope") => "1/degree",
         (Axis::Time, "zero") => "us",
+        (Axis::Time, "inner") => "",
         (Axis::Time, "difC") => "us/angstrom",
         (Axis::Time, "difA") => "us/angstrom^2",
         (Axis::Time, "difB") => "us angstrom",

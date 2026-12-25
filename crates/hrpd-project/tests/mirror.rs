@@ -442,15 +442,26 @@ fn a_bank_and_bodies_show_their_parameters() {
     let data = Arc::make_mut(&mut own.data);
     data.two_theta.iter_mut().for_each(|at| *at *= 400.0);
     own.radiation = Radiation::Neutron;
-    let bank = TermSpec::TimeOfFlight(TimeOfFlight {
-        absorption: Some(BeamAbsorption::Cylinder {
-            mu_r: 0.2,
-            per_angstrom: 0.3,
-        }),
-        ..TimeOfFlight::new(90.0, 5000.0, PulseShape::BackToBack)
-    });
-    own.terms = vec![bank.build(&own.phases).unwrap()];
-    owned(&Project::new(own).unwrap(), &["difC", "muR"]);
+    let (mu_r, per_angstrom) = (0.2, 0.3);
+    let annulus = BeamAbsorption::Annulus {
+        mu_r,
+        per_angstrom,
+        inner: 0.5,
+    };
+    for (absorption, names) in [
+        (
+            BeamAbsorption::Cylinder { mu_r, per_angstrom },
+            &["difC", "muR"][..],
+        ),
+        (annulus, &["difC", "muR", "inner"]),
+    ] {
+        let bank = TermSpec::TimeOfFlight(TimeOfFlight {
+            absorption: Some(absorption),
+            ..TimeOfFlight::new(90.0, 5000.0, PulseShape::BackToBack)
+        });
+        own.terms = vec![bank.build(&own.phases).unwrap()];
+        owned(&Project::new(own.clone()).unwrap(), names);
+    }
 
     let project = project(5);
     let phase = &project.snapshot().experiment.patterns[0].setup.phases[0];

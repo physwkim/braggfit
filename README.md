@@ -952,7 +952,8 @@ absorption = { cylinder = { mu_r = 0.0, per_angstrom = 0.16 } }   # or plate, ex
 
 `absorption` is also `{ exponential = { coefficient } }` for exp(−Aλ²), `{ exponential_linear = { coefficient } }` for
 exp(−Aλ), A being `pattern/absorption`, and `{ annulus = { mu_r, per_angstrom, inner } }` for a hollow cylinder whose inner
-radius is `inner` times the outer one R of μR.
+radius is `inner` times the outer one R of μR. `pattern/inner` can be refined where the drawing of the holder is not to be
+trusted; the absorption and the displacement parameters imitate it, so fix those first.
 
 The time is zero + difC d + difA d² + difB/d, the Gaussian variance sigma0 + sigma1 d² + sigma2 d⁴ +
 sigma_over_d2/d² + sigma_times_d d and the Lorentzian FWHM gamma0 + gamma1 d + gamma2 d², all under `pattern/`. The sigmaQ of files

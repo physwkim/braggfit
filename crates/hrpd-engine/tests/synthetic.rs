@@ -3,10 +3,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Amount, Anomalous, Asymmetry, BasisVector, Body, Capillary, Control, CorrelatedStrain, Crenel,
-    DirectedPart, DirectedStrain, DisplacementWave, EnergyAbsorption, EnergyDispersive,
-    EngineError, Experiment, Extinction, ExtinctionModel, Folded, FormFactor, Formula,
-    FourierMoment, HalfWidths, Harmonic, Image, Internal, Line, LineAbsorption, LineRatio,
+    Amount, Anomalous, Asymmetry, BasisVector, BeamAbsorption, Body, Capillary, Control,
+    CorrelatedStrain, Crenel, DirectedPart, DirectedStrain, DisplacementWave, EnergyAbsorption,
+    EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel, Folded, FormFactor,
+    Formula, FourierMoment, HalfWidths, Harmonic, Image, Internal, Line, LineAbsorption, LineRatio,
     LineThickness, LineWavelength, LineWidths, Link, Listed, Listing, Magnetic, MagneticAtom,
     MagneticCurve, MagneticFormFactor, MagneticLines, MagneticSite, March, Modulated,
     ModulatedAtom, ModulatedMoment, Moments, Multipole, Numerical, Offset, OrbitalCoefficient,
@@ -75,6 +75,7 @@ fn start_offset(name: &str, truth: f64) -> f64 {
         "g/extinction" => 0.5 * truth,
         "pattern/muR" | "pattern/muR2" | "pattern/mu_t" => 0.3,
         "pattern/mu" => 5.0,
+        "pattern/inner" => 0.1,
         "pattern/zero" => -0.02,
         "pattern/offset_across" | "pattern/offset_along" => 0.1,
         "pattern/background/0" => 10.0,
@@ -427,6 +428,35 @@ const BACK_TO_BACK: Case = Case {
         ("g/b", 6.9987),
         ("g/c", 8.0013),
         ("g/Pb1/uiso", 0.012),
+        ("pattern/sigma1", 30.0),
+        ("pattern/alpha1", 0.2),
+        ("pattern/beta0", 0.05),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+/// In a holder of two walls, the radius of the inner one refined at a known absorption.
+const HOLLOW: Case = Case {
+    prepare: |setup| {
+        bank(setup, PulseShape::BackToBack, Some(6.0e-4));
+        let bank = TimeOfFlight {
+            relative_bins: Some(6.0e-4),
+            absorption: Some(BeamAbsorption::Annulus {
+                mu_r: 0.0,
+                per_angstrom: 0.5,
+                inner: 0.5,
+            }),
+            ..TimeOfFlight::new(90.0, 5000.0, PulseShape::BackToBack)
+        };
+        setup.terms = vec![TermSpec::TimeOfFlight(bank).build(&setup.phases).unwrap()];
+    },
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 6.0021),
+        ("g/Pb1/uiso", 0.012),
+        ("pattern/inner", 0.5),
         ("pattern/sigma1", 30.0),
         ("pattern/alpha1", 0.2),
         ("pattern/beta0", 0.05),
@@ -1722,6 +1752,11 @@ fn extinction_recovers_the_truth() {
 #[test]
 fn extinction_pulls_are_standard_normal() {
     pulls_are_standard_normal(&EXTINCTION, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn the_ratio_of_the_radii_of_a_hollow_specimen_recovers_the_truth() {
+    recovers_the_truth(&HOLLOW);
 }
 
 #[test]
