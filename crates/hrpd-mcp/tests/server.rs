@@ -2732,6 +2732,27 @@ fn layers_are_drawn_set_and_pictured() {
     let count = json!(now.faults.unwrap().count);
     assert_eq!(count, json!({ "transitions": drawn["transitions"] }));
 
+    let average = |group: &str| {
+        let mut faults = faults.clone();
+        faults["average"] = json!({ "cell": [6, 6, 6, 90, 90, 90], "group": group });
+        json!({ "base_revision": shared.snapshot().revision, "faults": faults })
+    };
+    let refused = client.call("set_model", average("Q 9"));
+    assert!(refused.unwrap_err().contains("Q 9 is no space group"));
+    client.call("set_model", average("F m -3 m")).unwrap();
+    let own = shared.snapshot();
+    let rows = view::mark_rows(&own, &own.params, "pattern", [15.0, 60.0]).unwrap();
+    assert!(rows[0].marks.len() > 3);
+    for mark in &rows[0].marks {
+        let even = mark.hkl.map(|own| own.rem_euclid(2));
+        assert!(even == [0; 3] || even == [1; 3], "{:?}", mark.hkl);
+        let square: i32 = mark.hkl.iter().map(|own| own * own).sum();
+        assert!((mark.d - 6.0 / f64::from(square).sqrt()).abs() < 1.0e-9);
+    }
+    client
+        .call("undo", json!({ "base_revision": own.revision }))
+        .unwrap();
+
     let refused = client.call("layers", json!({ "structure": {} }));
     assert!(refused.unwrap_err().contains("`path`"));
     let asked = json!({ "structure": { "cycle": [1, 2] }, "path": "cycle.cif" });

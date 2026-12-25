@@ -29,6 +29,30 @@ pub struct Stacked {
     pub transitions: Vec<StackTransition>,
     #[serde(default)]
     pub count: StackCount,
+    /// Whose reflections are marked under the pattern; without it those of the cell of a layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub average: Option<Average>,
+}
+
+/// A crystal near to the stack. The intensities do not depend on it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(
+    untagged,
+    deny_unknown_fields,
+    expecting = "the average is { cell = [a, b, c, alpha, beta, gamma], group = \"R -3 m\" } or has \
+                 a `cycle` of transitions in place of the cell"
+)]
+pub enum Average {
+    Cell {
+        cell: [f64; 6],
+        /// Symbol of Hermann and Mauguin or of Hall.
+        group: String,
+    },
+    Cycle {
+        /// Transitions by number from 1, the last of them back to the first layer.
+        cycle: Vec<usize>,
+        group: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -797,6 +821,7 @@ mod tests {
                 link("C", "B", None),
             ],
             count: StackCount::Infinite,
+            average: None,
         }
     }
 

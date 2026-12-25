@@ -162,6 +162,8 @@ impl StackedModel {
         };
         let factors = |s: &[f64]| Ok(vec![vec![nothing; atoms]; s.len()]);
         Rods::new(&stacking, grid, &factors, &[])
+            .map(|_| ())
+            .and_then(|()| own.average_crystal(phase.cell()).map(|_| ()))
             .map_err(|why| unsupported(format!("{}: {why}", phase.name)))?;
         Ok(Some(Self {
             model,
@@ -680,6 +682,7 @@ mod tests {
                 next("two", "two", None, [0.2, 0.0, 1.0]),
             ],
             count: StackCount::Mean(12.0),
+            average: None,
         };
         for transition in &mut faults.transitions {
             transition.spread = [0.02, 0.01];
@@ -699,6 +702,7 @@ mod tests {
                 layers: vec![layer("all", &["Fe1", "O1", "S1"])],
                 transitions: vec![next("all", "all", None, [0.0, 0.0, 1.0])],
                 count: StackCount::Infinite,
+                average: None,
             });
             let off = apart(&curve(&ordinary, 1.0), &curve(&stacked, 1.0));
             assert!(off < 2.0e-3, "{off}");
@@ -723,6 +727,7 @@ mod tests {
                 next("B", "A", None, [-third, -2.0 * third, 1.0]),
             ],
             count: StackCount::Infinite,
+            average: None,
         });
         let off = apart(&curve(&ordinary, 0.25), &curve(&stacked, 1.0));
         assert!(off < 2.0e-3, "{off}");
@@ -768,6 +773,7 @@ mod tests {
                 next("B", "A", None, [-third, -2.0 * third, 1.0]),
             ],
             count: StackCount::Infinite,
+            average: None,
         });
         let params = start(&own, 1.0);
         let points = [
@@ -831,6 +837,7 @@ mod tests {
                 next("B", "A", None, [0.2, -0.4, 0.9]),
             ],
             count: StackCount::Infinite,
+            average: None,
         });
         let params = start(&own, 1.0);
         let name = own.phases[0].name.clone();
@@ -884,6 +891,7 @@ mod tests {
                 layers: vec![layer("S", &all)],
                 transitions: vec![next("S", "S", None, [0.0, 0.0, 1.0])],
                 count: StackCount::Exactly(1),
+                average: None,
             });
             let params = start(&single, 1.0);
             let found = crate::stack_intensities(&single, &params, of, None, &points).unwrap();
@@ -917,6 +925,7 @@ mod tests {
                 next("B", "A", None, [-1.0 / 3.0, -2.0 / 3.0, 1.0]),
             ],
             count: StackCount::Infinite,
+            average: None,
         };
         let near = |steps: &[usize], truth: [f64; 6]| {
             let found = own.repeated(cell, steps).unwrap().0;
@@ -975,6 +984,7 @@ mod tests {
             layers: vec![layer("all", &["Fe1", "O1", "S1"])],
             transitions: vec![next("all", "all", None, [0.0, 0.0, 1.0])],
             count: StackCount::Infinite,
+            average: None,
         });
         let own = |setup: &Setup| calculate(setup, &start_of_bank(setup)).unwrap().calculated;
         let off = apart(&own(&ordinary), &own(&stacked));
@@ -1131,6 +1141,7 @@ mod tests {
             layers: atoms.into(),
             transitions: turns.concat(),
             count: StackCount::Layers(order.chars().map(String::from).collect()),
+            average: None,
         });
         let params = start(&stacked, 12.0);
         assert!(!params.contains_key("g/stacking_2_probability"));
@@ -1152,6 +1163,7 @@ mod tests {
             layers: vec![layer("all", &labels)],
             transitions: vec![next("all", "all", None, [0.0, 0.0, 12.0])],
             count: StackCount::Exactly(1),
+            average: None,
         });
         let off = apart(&curve(&stacked, 12.0), &curve(&whole, 1.0));
         assert!(off < 2.0e-3, "{off}");

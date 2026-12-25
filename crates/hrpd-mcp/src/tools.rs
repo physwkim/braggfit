@@ -668,7 +668,9 @@ struct SetModel {
     /// and `spread`, the mean square deviation (Å²) from it in the plane and normal to it.
     /// `count` is "infinite", {"exactly": n} or {"mean": n} layers in a crystal. The parameters
     /// are <phase>/stacking_1_probability, _x, _y, _z, _spread and _spread_normal of transition 1
-    /// and <phase>/layers of a mean, and start with the numbers given.
+    /// and <phase>/layers of a mean, and start with the numbers given. `average`, {"cell": [a, b,
+    /// c, α, β, γ], "group": "R -3 m"} or {"cycle": [1, 2], "group": …} with transitions that
+    /// repeat, is the crystal whose reflections are marked; it does not change the pattern.
     faults: Option<Value>,
     /// Replaces f′ and f″ of the phase. Not for neutrons.
     anomalous: Option<AnomalousName>,

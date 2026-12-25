@@ -691,6 +691,16 @@ const PIECES: &[Entry] = &[
         &[("\"B\"", "\"A\"")],
         "FAULTS @ }",
     ),
+    (
+        "average = { cycle = [1, 1, 1], group = \"R -3 m\" }",
+        &[],
+        "FAULTS \"infinite\", @ }",
+    ),
+    (
+        "average = { cell = [2.5, 2.5, 6.1, 90, 90, 120], group = \"R -3 m\" }",
+        &[],
+        "FAULTS \"infinite\", @ }",
+    ),
     ("{ transitions = [1, 1, 2] }", &[("2]", "1]")], "FAULTS @ }"),
     (
         "z_matrix = [{}, { distance = 1.5 }, { distance = 1.5, angle = 109, to = [0] }, { distance = 1.5, angle = 109, torsion = 120, to = [0, 1, 2] }]",

@@ -2,7 +2,10 @@
 
 use std::fmt::Write as _;
 
-use super::{StackCount, Stacked};
+use phasesmith_crystallography::SpaceGroup;
+use phasesmith_io::{space_group_by_symbol, space_group_from_hall_symbol};
+
+use super::{Average, StackCount, Stacked};
 use crate::displacement::{INDICES, matrix, reciprocal_lengths};
 use crate::faults::{Atom, Count, Stacking, Thermal};
 use crate::model::unit_cell;
@@ -27,6 +30,25 @@ pub enum StackOrder {
 }
 
 impl Stacked {
+    /// Cell and space group of the average, with `cell` that of a layer.
+    pub fn average_crystal(
+        &self,
+        cell: [f64; 6],
+    ) -> Result<Option<([f64; 6], SpaceGroup)>, String> {
+        let Some(average) = &self.average else {
+            return Ok(None);
+        };
+        let (cell, group) = match average {
+            Average::Cell { cell, group } => (*cell, group),
+            Average::Cycle { cycle, group } => (self.repeated(cell, cycle)?.0, group),
+        };
+        unit_cell(cell).geometry().map_err(|e| e.to_string())?;
+        let known = space_group_by_symbol(group).map(|own| own.space_group);
+        let known = known.or_else(|_| space_group_from_hall_symbol(group));
+        let known = known.map_err(|_| format!("average: {group} is no space group"))?;
+        Ok(Some((cell, known)))
+    }
+
     /// The cell of layers that follow each other by `transitions` again and again, and its third
     /// axis in the edges of `cell`, which is that of a layer.
     pub fn repeated(

@@ -5,9 +5,9 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Body, CellAxis, EngineError, Experiment, ExtraSize, Formula, HklShift, Image, IntensityList,
-    Magnetic, Moments, Param, Params, Phase, Quantity, Setup, State, StrainLaw, TermSpec,
-    identity_first, is_scale, parse_operation, read_filled, space_group,
+    Average, Body, CellAxis, EngineError, Experiment, ExtraSize, Formula, HklShift, Image,
+    IntensityList, Magnetic, Moments, Param, Params, Phase, Quantity, Setup, State, StrainLaw,
+    TermSpec, identity_first, is_scale, parse_operation, read_filled, space_group,
 };
 use hrpd_magnetic::{Fourth, Operation};
 use serde::{Deserialize, Serialize};
@@ -450,6 +450,15 @@ fn turned(
         .map(|own| magnetic(turn, own))
         .transpose()?;
     new.faults = own.faults.clone();
+    // The group of an average crystal is that of its own axes.
+    if let Some(faults) = &mut new.faults
+        && let Some(Average::Cycle { cycle, group }) = &faults.average
+    {
+        let repeated = faults.repeated(own.cell(), cycle);
+        let (cell, _) = repeated.map_err(EngineError::Unsupported)?;
+        let group = group.clone();
+        faults.average = Some(Average::Cell { cell, group });
+    }
     for transition in new.faults.iter_mut().flat_map(|own| &mut own.transitions) {
         transition.shift = turn.vector(transition.shift);
     }

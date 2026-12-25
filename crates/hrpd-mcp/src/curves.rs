@@ -410,6 +410,12 @@ pub fn marks(
         return Ok(Vec::new());
     }
     let spacings = [shortest, longest];
+    if let Some(own) = &phase.faults {
+        let own = own.with_values(&phase.name, params);
+        if let Some((cell, group)) = own.average_crystal(phase.cell())? {
+            return lattice(&places, &group, cell, spacings, [from, to]);
+        }
+    }
     lattice(
         &places,
         phase.space_group(),

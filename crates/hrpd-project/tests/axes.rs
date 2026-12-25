@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Body, CellAxis, Component, DirectedPart, Experiment, ExtraSize, FourierMoment, HklRule,
-    HklShift, IntensityList, Internal, Line, Link, ListKind, Magnetic, MagneticAtom,
+    Average, Body, CellAxis, Component, DirectedPart, Experiment, ExtraSize, FourierMoment,
+    HklRule, HklShift, IntensityList, Internal, Line, Link, ListKind, Magnetic, MagneticAtom,
     MagneticDomain, MagneticFormFactor, Member, Moments, Phase, RadialTerm, Radiation, Sampling,
     Setup, SizeShape, StackCount, StackLayer, StackTransition, Stacked, State, StrainComponent,
     StrainLaw, TermSpec, TextureAxis, Tls,
@@ -824,6 +824,10 @@ fn faults_go_along_while_the_stacking_axis_stays() {
         }],
         transitions: vec![next(Some(0.8), [0.0; 3]), next(None, [0.31, 0.12, 0.02])],
         count: StackCount::Infinite,
+        average: Some(Average::Cycle {
+            cycle: vec![2],
+            group: "P 1".into(),
+        }),
     };
     let project = xray(LAYER);
     project
@@ -839,7 +843,15 @@ fn faults_go_along_while_the_stacking_axis_stays() {
     // The command compares the patterns itself, and these are slow to calculate.
     let turn = |axes| project.execute(asked(axes, [0.0; 3])).unwrap();
     let before = now(&project);
+    let average = || {
+        let phase = now(&project).experiment.patterns[0].setup.phases[0].clone();
+        let faults = phase.faults.as_ref().unwrap();
+        faults.average_crystal(phase.cell()).unwrap().unwrap().0
+    };
+    let crystal = average();
     turn(IN_LAYER);
+    let turned = average();
+    assert!((crystal.iter().zip(turned)).all(|(one, two)| (one - two).abs() < 1.0e-9));
     turn(back(IN_LAYER));
     let probability = "g/stacking_1_probability";
     assert_eq!(
