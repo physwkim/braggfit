@@ -52,8 +52,8 @@ pub struct Listed {
     pub squared_calculated: Option<f64>,
     /// [`hrpd_engine::Reflection::factor`]
     pub factor: Option<[f64; 2]>,
-    /// [`hrpd_engine::Reflection::moment`]
-    pub moment: Option<MagneticFactor>,
+    /// [`hrpd_engine::Reflection::moments`]
+    pub moments: Vec<MagneticFactor>,
     /// Å, [`hrpd_engine::Reflection::size`]
     pub size: Option<f64>,
     /// [`hrpd_engine::Reflection::strain`]
@@ -81,7 +81,7 @@ impl Listed {
             calculated: Some(own.calculated),
             squared_calculated: own.squared,
             factor: own.factor,
-            moment: own.moment,
+            moments: own.moments,
             size: own.size,
             strain: own.strain,
             measured: Some(own.measured),
@@ -106,7 +106,7 @@ impl Listed {
             squared_esd: (own.esd.filter(|_| own.factor > 0.0)).map(|esd| esd / own.factor),
             squared_calculated: None,
             factor: None,
-            moment: None,
+            moments: Vec::new(),
             size: None,
             strain: None,
             measured: None,

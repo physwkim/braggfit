@@ -550,6 +550,7 @@ pub(super) mod tests {
 
     use super::*;
     use crate::OwnBeam;
+    use crate::pattern::vectors::MagneticFactor;
 
     const X_RAYS: Radiation = Radiation::XRay { polarization: 0.5 };
 
@@ -1058,23 +1059,24 @@ pub(super) mod tests {
         calculate(setup, &params).unwrap().calculated
     }
 
+    fn turned(setup: &Setup, domain: &MagneticDomain) -> Setup {
+        let mut setup = setup.clone();
+        let magnetic = setup.phases[0].magnetic.as_mut().unwrap();
+        let crate::Moments::Atoms(atoms) = &mut magnetic.moments else {
+            unreachable!()
+        };
+        for moment in atoms.iter_mut().flat_map(|atom| &mut atom.moments) {
+            for i in 0..3 {
+                let turn = f64::from(domain.rotation[i][i]);
+                moment.real[i] *= turn;
+                moment.imaginary[i] *= if domain.conjugate { -turn } else { turn };
+            }
+        }
+        setup
+    }
+
     #[test]
     fn magnetic_domains_are_as_many_crystals_with_other_moments() {
-        let turned = |setup: &Setup, domain: &MagneticDomain| {
-            let mut setup = setup.clone();
-            let magnetic = setup.phases[0].magnetic.as_mut().unwrap();
-            let crate::Moments::Atoms(atoms) = &mut magnetic.moments else {
-                unreachable!()
-            };
-            for moment in atoms.iter_mut().flat_map(|atom| &mut atom.moments) {
-                for i in 0..3 {
-                    let turn = f64::from(domain.rotation[i][i]);
-                    moment.real[i] *= turn;
-                    moment.imaginary[i] *= if domain.conjugate { -turn } else { turn };
-                }
-            }
-            setup
-        };
         for waves in WAVES {
             let all = twinned(some(&[0, 1, -1]));
             let own = list(directional(waves, true), ListKind::Crystal, all);
@@ -1282,11 +1284,31 @@ pub(super) mod tests {
             model.listed(&params).unwrap().unwrap()
         };
         let one = of(&own, &[]);
-        let found = of(&with_domains(own, &DOMAINS), &SHARES);
+        let alone = DOMAINS.map(|domain| of(&turned(&own, &domain), &[]));
+        let with_atoms = MagneticDomain {
+            turns_atoms: true,
+            ..DOMAINS[0]
+        };
+        let domains = [&DOMAINS[..], &[with_atoms]].concat();
+        let shares = [&SHARES[..], &[("g/domain6", 0.12)]].concat();
+        let found = of(&with_domains(own, &domains), &shares);
         assert_eq!(found.len(), one.len());
-        for (a, b) in found.iter().zip(&one) {
+        for (n, (a, b)) in found.iter().zip(&one).enumerate() {
             assert_eq!(a.hkl, b.hkl);
-            assert!(a.moment.is_none() && b.moment.is_some());
+            assert_eq!((a.moments.len(), b.moments.len()), (6, 1));
+            assert_eq!(a.moments[0].whole, b.moments[0].whole);
+            assert!((a.moments[0].share - 0.18).abs() < 1.0e-12);
+            for (own, alone) in a.moments[1..].iter().zip(&alone) {
+                let parts = |own: &MagneticFactor| [own.whole, own.across].concat().concat();
+                let expected = parts(&alone[n].moments[0]);
+                let mut both = parts(own).into_iter().zip(expected);
+                assert!(both.all(|(a, b)| (a - b).abs() < 1.0e-9), "{own:?}");
+            }
+            for own in [a, b] {
+                let sum: f64 = own.moments.iter().map(|own| own.share * own.squared).sum();
+                let squared = own.squared.unwrap();
+                assert!((sum - squared).abs() < 1.0e-9 * squared, "{own:?}");
+            }
             let squared = 0.7 * a.squared.unwrap();
             assert!(
                 (squared - a.calculated).abs() < 1.0e-9 * a.calculated,

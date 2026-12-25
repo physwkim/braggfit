@@ -752,15 +752,20 @@ impl Now {
     }
 
     /// [`magnetic::Structure::coefficient`]; `None` for a modulated structure.
-    pub(crate) fn coefficient(&self, wave: usize, q: [f64; 3]) -> Option<[Complex64; 3]> {
+    pub(crate) fn coefficient(
+        &self,
+        wave: usize,
+        q: [f64; 3],
+        domain: &magnetic::Domain,
+    ) -> Option<[Complex64; 3]> {
         let densities = &self.densities;
         match &self.built {
             Built::Atoms(built) => {
-                Some(built.coefficient(wave, q, |atom, q| densities.at(atom, 0, q)))
+                Some(built.coefficient(wave, q, domain, |atom, q| densities.at(atom, 0, q)))
             }
             Built::Modes(built) => {
                 let density = |(site, image), q| densities.at(site, image, q);
-                Some(built.coefficient(wave, q, density))
+                Some(built.coefficient(wave, q, domain, density))
             }
             Built::Modulated(_) => None,
         }

@@ -328,7 +328,7 @@ fn overlapping_reflections_count_as_one() {
         calculated,
         squared: None,
         factor: None,
-        moment: None,
+        moments: Vec::new(),
         size: None,
         strain: None,
         observed: None,

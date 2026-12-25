@@ -551,7 +551,7 @@ mod tests {
             calculated: 1.0,
             squared: None,
             factor: None,
-            moment: None,
+            moments: Vec::new(),
             size: None,
             strain: None,
             observed: None,

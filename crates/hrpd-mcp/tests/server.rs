@@ -3453,7 +3453,7 @@ fn the_magnetic_structure_factors_go_out_as_a_table() {
     let mut largest = 0.0f64;
     for line in text.lines().filter(|line| !line.starts_with('#')) {
         let own = numbers(line);
-        assert_eq!(own.len(), 18, "{line}");
+        assert_eq!((own.len(), &own[18..]), (20, &[1.0, 1.0][..]), "{line}");
         let q: Vec<f64> = (0..3).map(|i| own[i] / edges[i]).collect();
         let square: f64 = q.iter().map(|q| q * q).sum();
         assert!((square.powf(-0.5) - own[4]).abs() < 1.0e-4, "{line}");

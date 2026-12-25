@@ -306,17 +306,18 @@ pub fn text(found: &Reflections) -> String {
 const ABOUT_MOMENTS: &str = "of one cell in μB: m = ∫ M(r) exp(2πi q·r) dr, the magnetic structure \
      factor, and p, its part across q, the magnetic interaction vector, by their real (r) and \
      imaginary (i) components along unit vectors parallel to a, b and c; \
-     f2_calculated = |p|² in fm²; d in Å";
+     f2_calculated = |p|² in fm²; d in Å; the magnetic domain and its share, by which its \
+     f2_calculated adds to that of the crystal";
 
 /// The magnetic structure factors and interaction vectors of the reflections from moments.
 fn magnetic_factors(found: &Reflections) -> Result<String, String> {
     let list: Vec<_> = (found.list.iter())
-        .filter_map(|own| Some((own, own.moment?)))
+        .flat_map(|own| own.moments.iter().enumerate().map(move |of| (own, of)))
         .collect();
     if list.is_empty() {
         return Err(format!(
             "{} has no reflection with a magnetic structure factor: a phase with moments that are \
-             not of a modulated structure and in one magnetic domain, and is no Le Bail fit, has them",
+             not of a modulated structure, and is no Le Bail fit, has them",
             found.pattern
         ));
     }
@@ -327,24 +328,20 @@ fn magnetic_factors(found: &Reflections) -> Result<String, String> {
             let _ = write!(text, " {name}{axis}_r {name}{axis}_i");
         }
     }
-    text.push('\n');
+    text.push_str(" domain share\n");
     let mut phase = None;
-    for (own, moment) in list {
+    for (own, (domain, moment)) in list {
         if phase != Some(&own.phase) {
             let _ = writeln!(text, "# phase {}", own.phase);
             phase = Some(&own.phase);
         }
         let [h, k, l] = own.hkl.map(number);
-        let squared = own.squared_calculated.map_or("nan".to_owned(), number);
-        let _ = write!(
-            text,
-            "{h} {k} {l} {} {} {squared}",
-            own.multiplicity,
-            number(own.d)
-        );
+        let (d, squared) = (number(own.d), number(moment.squared));
+        let _ = write!(text, "{h} {k} {l} {} {d} {squared}", own.multiplicity);
         for part in (moment.whole.iter().chain(&moment.across)).flatten() {
             let _ = write!(text, " {part:.6}");
         }
+        let _ = write!(text, " {} {}", domain + 1, number(moment.share));
         text.push('\n');
     }
     Ok(text)

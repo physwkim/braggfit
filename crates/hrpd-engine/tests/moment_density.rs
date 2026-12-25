@@ -332,9 +332,9 @@ fn a_magnetic_reflection_has_its_structure_factor_and_interaction_vector() {
             .remove(0);
         let mut count = 0;
         for own in &found.reflections {
-            assert_eq!(own.moment.is_some(), own.magnetic);
+            assert_eq!(!own.moments.is_empty(), own.magnetic);
             assert_eq!(own.factor.is_some(), !own.magnetic);
-            let Some(moment) = own.moment else {
+            let Some(moment) = own.moments.first() else {
                 continue;
             };
             let whole = coefficient(own.hkl, imaginary);

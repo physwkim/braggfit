@@ -3,7 +3,7 @@
 
 use std::f64::consts::TAU;
 
-use hrpd_magnetic::Complex64;
+use hrpd_magnetic::{Complex64, Domain};
 
 use super::{
     Density, MapOf, Motion, Place, Synthesis, Target, Term, Terms, determinant, extrema,
@@ -171,7 +171,7 @@ impl Model<'_> {
                     continue;
                 };
                 let q = q.map(|c| sign * c);
-                let Some(whole) = now.coefficient(wave, q) else {
+                let Some(whole) = now.coefficient(wave, q, &Domain::FIRST) else {
                     continue;
                 };
                 let whole: [Complex64; 3] = std::array::from_fn(|i| whole[i] / edges[i]);

@@ -388,7 +388,7 @@ impl Model<'_> {
                     squared: (!phase.has_areas())
                         .then(|| strengths[r] / phase.multiplicity[r] as f64),
                     factor: factors.get(r).copied(),
-                    moment: moments.get(r).copied().flatten(),
+                    moments: moments.get(r).copied().flatten().into_iter().collect(),
                     size: size.map(|breadth| wavelength / (breadth * theta.cos())),
                     strain: strain.map(|breadth| breadth / (4.0 * theta.tan())),
                     observed,

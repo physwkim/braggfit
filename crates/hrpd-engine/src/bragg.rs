@@ -75,9 +75,9 @@ pub struct Reflection {
     /// absorbing part of the scattering factors adds to `squared` alone. `None` for a satellite and
     /// where `squared` is.
     pub factor: Option<[f64; 2]>,
-    /// `None` but for a reflection from moments alone, and where several magnetic domains add up in
-    /// it.
-    pub moment: Option<MagneticFactor>,
+    /// Of a reflection from moments alone that is not of a modulated structure, in each magnetic
+    /// domain; empty else.
+    pub moments: Vec<MagneticFactor>,
     /// The volume-weighted size λ / (β cos θ) in Å along the scattering vector that the integral
     /// breadth β of the size broadening stands for: Scherrer's equation without a shape constant.
     pub size: Option<f64>,

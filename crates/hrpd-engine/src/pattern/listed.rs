@@ -162,7 +162,9 @@ impl Model<'_> {
                     squared: (!phase.has_areas())
                         .then(|| group.iter().map(each).sum::<f64>() / group.len() as f64),
                     factor: factors.get(r).copied(),
-                    moment: (moments.get(r).copied().flatten()).filter(|_| domains(r).len() == 1),
+                    moments: domains(r)
+                        .filter_map(|n| moments.get(r + n).copied().flatten())
+                        .collect(),
                     size: None,
                     strain: None,
                     observed: mean.value().map(|x| calculated * x),

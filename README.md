@@ -928,7 +928,7 @@ MCP it is `reflections`, in the window Export ▸ Reflections. The last columns 
 of every peak, of its low and its high side, as the `.wid` file of FullProf's Pawley program has them.
 `--out lab6.mstf` writes the reflections from moments with their magnetic structure factor ∫ M(r) exp(2πi q·r) dr of one cell and
 the magnetic interaction vector, its part across q, both complex in μB along unit vectors parallel to a, b and c; those of a
-modulated structure and of a phase in several magnetic domains have none here.
+modulated structure have none here. In the list of a crystal every magnetic domain has a line of its own, with its number and share at the end.
 Of a list of integrated intensities of a crystal it gives the means over equivalent reflections instead, as a table or with `--out merged.int`
 as a list to load again: by the magnetic group for satellites and wherever moments add to the main reflections, by the space group else.
 Mates h k l and −h −k −l are merged for satellites, and for main reflections where the group has the inversion. What the model forbids is left out
