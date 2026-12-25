@@ -260,7 +260,9 @@ const KEYS: [Key; 7] = [
 
 /// The curves keep at least this much where the window allows it.
 /// The endings that `hrpd_pcr::phase` reads.
-const STRUCTURES: &[&str] = &["cif", "CIF", "ins", "INS", "res", "RES", "cfl", "CFL"];
+const STRUCTURES: &[&str] = &[
+    "cif", "CIF", "mcif", "MCIF", "ins", "INS", "res", "RES", "cfl", "CFL",
+];
 /// What is done sooner needs no word.
 const AT_ONCE: Duration = Duration::from_millis(400);
 const PLOT_HEIGHT: f32 = 330.0;
@@ -1205,7 +1207,7 @@ impl App {
                         if !is_list {
                             let text = format!("Reflections of {pattern}…");
                             let about = "Positions, widths, F² observed and calculated, size and strain, \
-                                         as a table or as CIF";
+                                         as a table or as CIF, or the magnetic structure factors";
                             if ui.button(text).on_hover_text(about).clicked() {
                                 let reflections = Export::Reflections {
                                     pattern: pattern.clone(),
@@ -1215,9 +1217,10 @@ impl App {
                             }
                             for phase in &member.setup.phases {
                                 let name = &phase.name;
-                                let text = format!("Charge flipping: {name} in {pattern}…");
-                                let about = "The observed F² of this phase as input of Superflip, or \
-                                             what EDMA needs to find the atoms in its result";
+                                let text = format!("Structure solution: {name} in {pattern}…");
+                                let about = "The observed F² of this phase as input of Superflip, with \
+                                             what EDMA needs to find the atoms in its result, or \
+                                             of SHELXS";
                                 if ui.button(text).on_hover_text(about).clicked() {
                                     let reflections = Export::Reflections {
                                         pattern: pattern.clone(),
@@ -2387,6 +2390,8 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
                 ("peaks", &["txt"]),
                 ("Dysnomia, structure factors", &["mem"]),
                 ("Dysnomia, settings", &["prf"]),
+                ("GFourier, input", &["inp"]),
+                ("GFourier, coefficients", &["fou"]),
             ],
             ..ask("Export the density", new("-density.ccp4"))
         },
@@ -2409,29 +2414,48 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::Export(Export::Reflections {
             phase: Some(phase), ..
         }) => Question {
-            kinds: vec![("Superflip", &["inflip"]), ("EDMA", &["edma"])],
+            kinds: vec![
+                ("Superflip", &["inflip"]),
+                ("EDMA", &["edma"]),
+                ("SHELXS, crystal", &["ins"]),
+                ("SHELXS, |F|²", &["hkl"]),
+            ],
             ..ask(
-                "Export for charge flipping",
+                "Export to solve the structure",
                 new(&format!("-{phase}.inflip")),
             )
         },
         Purpose::Export(Export::Merged { phase, .. }) => Question {
-            kinds: vec![("table", &["txt"]), ("intensities", &["int"])],
+            kinds: vec![
+                ("table", &["txt"]),
+                ("intensities", &["int"]),
+                ("SHELXS, crystal", &["ins"]),
+                ("SHELXS, |F|²", &["hkl"]),
+            ],
             ..ask(
                 "Export the merged reflections",
                 new(&format!("-{phase}-merged.txt")),
             )
         },
         Purpose::Export(Export::Reflections { pattern, .. }) => Question {
-            kinds: vec![("table", &["txt"]), ("CIF", &["cif"])],
+            kinds: vec![
+                ("table", &["txt"]),
+                ("CIF", &["cif"]),
+                ("magnetic structure factors", &["mstf"]),
+            ],
             ..ask(
                 "Export the reflections",
                 new(&format!("-{pattern}-reflections.txt")),
             )
         },
-        Purpose::Export(Export::Curves { pattern }) => {
-            ask("Export the curves", new(&format!("-{pattern}-curves.txt")))
-        }
+        Purpose::Export(Export::Curves { pattern }) => Question {
+            kinds: vec![
+                ("table", &["txt"]),
+                ("Igor", &["itx"]),
+                ("KaleidaGraph", &["tsv"]),
+            ],
+            ..ask("Export the curves", new(&format!("-{pattern}-curves.txt")))
+        },
         Purpose::Export(Export::Cycles { pattern }) => ask(
             "Export the iterations",
             new(&format!("-{pattern}-iterations.txt")),
@@ -2463,12 +2487,15 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
                 ("VESTA", &["vesta"]),
                 ("FullProf Studio", &["fst"]),
                 ("magnetic CIF", &["mcif"]),
+                ("SCHAKAL", &["sch"]),
+                ("STRUPLO", &["dat"]),
             ],
             ..ask("Export a drawing", new("-structure.vesta"))
         },
-        Purpose::Export(Export::Structure { phase, .. }) => {
-            ask("Export the structure", new(&format!("-{phase}.cif")))
-        }
+        Purpose::Export(Export::Structure { phase, .. }) => Question {
+            kinds: vec![("CIF", &["cif"]), ("magnetic CIF", &["mcif"])],
+            ..ask("Export the structure", new(&format!("-{phase}.cif")))
+        },
         Purpose::Export(Export::Plot(_)) => Question {
             kinds: vec![("PNG picture", &["png"]), ("SVG drawing", &["svg"])],
             ..ask("Export the plot", new("-plot.png"))

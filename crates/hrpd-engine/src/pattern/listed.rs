@@ -108,6 +108,7 @@ impl Model<'_> {
         for (p, phase) in self.phases.iter().enumerate() {
             let indices = self.indices(p, params)?;
             let factors = self.factors(p, &spacings[p], params)?;
+            let moments = self.magnetic_factors(p, &indices, params)?;
             let strengths = &structures[p][phase.set[0]].intensity;
             // The magnetic domains of a reflection follow each other and are one here.
             let domains = |r: usize| match self.domain(p, r) {
@@ -160,6 +161,7 @@ impl Model<'_> {
                     squared: (!phase.has_areas())
                         .then(|| group.iter().map(each).sum::<f64>() / group.len() as f64),
                     factor: factors.get(r).copied(),
+                    moment: (moments.get(r).copied().flatten()).filter(|_| domains(r).len() == 1),
                     size: None,
                     strain: None,
                     observed: mean.value().map(|x| calculated * x),

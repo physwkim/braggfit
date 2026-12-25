@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Cause, Contrast, Density, Experiment, Extracted, IntensityList, Merged, Synthesis,
+    Cause, Contrast, Density, Experiment, Extracted, IntensityList, MagneticFactor, Merged,
+    Synthesis,
 };
 
 use crate::axis::Axis;
@@ -49,6 +50,8 @@ pub struct Listed {
     pub squared_calculated: Option<f64>,
     /// [`hrpd_engine::Reflection::factor`]
     pub factor: Option<[f64; 2]>,
+    /// [`hrpd_engine::Reflection::moment`]
+    pub moment: Option<MagneticFactor>,
     /// Å, [`hrpd_engine::Reflection::size`]
     pub size: Option<f64>,
     /// [`hrpd_engine::Reflection::strain`]
@@ -75,6 +78,7 @@ impl Listed {
             calculated: Some(own.calculated),
             squared_calculated: own.squared,
             factor: own.factor,
+            moment: own.moment,
             size: own.size,
             strain: own.strain,
             measured: Some(own.measured),
@@ -98,6 +102,7 @@ impl Listed {
             squared_esd: (own.esd.filter(|_| own.factor > 0.0)).map(|esd| esd / own.factor),
             squared_calculated: None,
             factor: None,
+            moment: None,
             size: None,
             strain: None,
             measured: None,

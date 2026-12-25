@@ -5,6 +5,7 @@ mod cfl;
 mod convert;
 mod data;
 mod elements;
+mod mcif;
 mod model;
 mod panalytical;
 mod read;
@@ -19,6 +20,7 @@ pub use convert::{
 };
 pub use data::Data;
 pub use elements::{atomic_number, covalent_radius};
+pub use mcif::magnetic_cif;
 pub use model::*;
 pub use shelx::{Structure, structure};
 pub use text::{At, Issue, IssueKind, Number};

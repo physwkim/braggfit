@@ -14,7 +14,7 @@ use crate::cif::{formula, operation_text};
 use crate::magnetic;
 use crate::view::shown;
 
-fn stem(path: &Path) -> Result<String, String> {
+pub(crate) fn stem(path: &Path) -> Result<String, String> {
     let stem = path.file_stem().and_then(|own| own.to_str());
     let read = |own: &&str| !own.contains(|c: char| c.is_whitespace() || "#!".contains(c));
     match stem.filter(read) {

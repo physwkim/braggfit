@@ -10,6 +10,7 @@ use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::charge_flipping::stem;
 use crate::plot::{Format, contours};
 use crate::view::{one, words};
 
@@ -259,14 +260,16 @@ impl Drawn {
             "txt" => Ok(self.text().into_bytes()),
             "mem" => self.structure_factors().map(String::into_bytes),
             "prf" => self.entropy_settings(path).map(String::into_bytes),
+            "fou" => Ok(self.coefficients().into_bytes()),
+            "inp" => self.fourier_input(path).map(String::into_bytes),
             _ => {
                 let own = &self.density;
                 let title = self.title().replace("Å³", "A^3").replace("μB", "muB");
                 hrpd_io::volume(&end, own.cell, own.size, &own.values, &title).ok_or_else(|| {
                     format!(
                         "{}: a map is written as .ccp4, .map or .mrc, or as .grd for VESTA, its \
-                         peaks as .txt, and for Dysnomia its structure factors as .mem and the \
-                         settings as .prf",
+                         peaks as .txt, for Dysnomia its structure factors as .mem and the settings \
+                         as .prf, and for GFourier its coefficients as .fou and the input as .inp",
                         path.display()
                     )
                 })
@@ -312,6 +315,47 @@ impl Drawn {
                 esd * unit
             );
         }
+        Ok(text)
+    }
+
+    /// For the program Fourier (its manual, `FORMAT` and `FOURIER AABB`): one of each h and −h of
+    /// the whole sphere, for P 1, which is right for every setting of every group.
+    fn coefficients(&self) -> String {
+        let mut text = String::new();
+        for term in self.density.amplitudes() {
+            let ([h, k, l], [a, b]) = (term.hkl, term.factor);
+            let _ = writeln!(text, "{h:4} {k:4} {l:4} {a:14.6} {b:14.6}");
+        }
+        text
+    }
+
+    /// What reads a file of this name that ends in .fou.
+    fn fourier_input(&self, path: &Path) -> Result<String, String> {
+        let own = &self.density;
+        let stem = stem(path)?;
+        let title = self.title().replace("Å³", "A^3").replace("μB", "muB");
+        let mut text = format!("TITLE {title}\nCELL");
+        for value in own.cell {
+            let _ = write!(text, " {value:.6}");
+        }
+        text.push_str("\n! all of the cell is in the files\nSPGR P 1\n");
+        for (label, [x, y, z]) in own.atoms() {
+            let label: String = label.chars().take(4).collect();
+            let _ = writeln!(text, "ATOM {label} {x:.6} {y:.6} {z:.6}");
+        }
+        let [a, b, c, angles @ ..] = own.cell;
+        let cosines = angles.map(|angle| angle.to_radians().cos());
+        let square = 1.0 - cosines.iter().map(|c| c * c).sum::<f64>()
+            + 2.0 * cosines.iter().product::<f64>();
+        let whole = own.mean * a * b * c * square.sqrt();
+        let [nx, ny, nz] = own.size;
+        let _ = writeln!(
+            text,
+            "! the program counts h and -h as one term: half of F(000) and the factor 2 give the \
+             density\nF000 {:.6} 2.0\nGRID {nx} {ny} {nz}\nFILE fou {stem}.fou\nFORMAT h k l A B\n\
+             FOURIER AABB\nSCAN 20\nEND",
+            0.5 * whole
+        );
         Ok(text)
     }
 

@@ -44,7 +44,13 @@ fn a_drawing_is_that_of_the_project() {
         ..Look::default()
     };
     let project = hrpd_cli::open(&input).unwrap().1;
-    for file in ["drawn.vesta", "drawn.fst", "drawn.mcif"] {
+    for file in [
+        "drawn.vesta",
+        "drawn.fst",
+        "drawn.mcif",
+        "drawn.sch",
+        "drawn.dat",
+    ] {
         let path = folder.join(file);
         let done = Command::new(env!("CARGO_BIN_EXE_hrpd"))
             .arg("draw")
@@ -61,4 +67,76 @@ fn a_drawing_is_that_of_the_project() {
         let printed = String::from_utf8(done.stdout).unwrap();
         assert_eq!(printed.trim_end(), known.about);
     }
+}
+
+#[test]
+fn a_magnetic_cif_is_written_and_read_with_its_form_factors() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("magnetic-cif");
+    std::fs::create_dir_all(&folder).unwrap();
+    let start = std::fs::read_to_string(data.join("tiny.toml")).unwrap();
+    let start = start.replace("tiny.xye", data.join("tiny.xye").to_str().unwrap());
+    let general = "../../../hrpd-engine/tests/data/general.cif";
+    let neutrons = start
+        .replace(general, data.join(general).to_str().unwrap())
+        .replace("polarization = 0.5", "radiation = \"neutron\"");
+    let table = data.join("made_up_ions.txt");
+    let ion = format!("{{ table = \"{}\", ion = \"MX2\" }}", table.display());
+    let run = |action: &str, name: &str, text: &str, options: &[&str]| {
+        let input = folder.join(name);
+        std::fs::write(&input, text).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hrpd"));
+        let done = command.arg(action).arg(&input).args(options).output();
+        let done = done.unwrap();
+        let said = String::from_utf8_lossy(&done.stderr).into_owned();
+        (done.status.success(), said)
+    };
+    let given = format!(
+        "{neutrons}\n[phase.magnetic]\nwaves = [[0, 0, 0.5]]\n[[phase.magnetic.moments.atoms]]\n\
+         name = \"m\"\nsite = \"Pb1\"\nform_factor = {ion}\n\
+         moments = [{{ real = [0, 0, 3] }}]\n"
+    );
+    let file = folder.join("m.mcif");
+    let (done, said) = run(
+        "cif",
+        "given.toml",
+        &given,
+        &["--out", file.to_str().unwrap()],
+    );
+    assert!(done, "{said}");
+
+    let general = data.join(general);
+    let from_file = neutrons.replace(general.to_str().unwrap(), "m.mcif");
+    let with =
+        |label: &str| format!("{from_file}\nmagnetic_form_factors = {{ {label} = {ion} }}\n");
+    let project = |name: &str, text: &str| {
+        let input = folder.join(name);
+        std::fs::write(&input, text).unwrap();
+        hrpd_cli::open(&input).map(|(_, project)| project.snapshot())
+    };
+    let factor = |snapshot: &hrpd_project::Snapshot| {
+        let phase = &snapshot.experiment.patterns[0].setup.phases[0];
+        match phase.magnetic.as_ref().map(|own| &own.moments) {
+            Some(hrpd_engine::Moments::Atoms(atoms)) => atoms[0].form_factor.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    // The other atom of the site has no moment, so the file names the two apart.
+    let known = factor(&project("given.toml", &given).unwrap());
+    assert_eq!(
+        factor(&project("read.toml", &with("Pb1_1")).unwrap()),
+        known
+    );
+    assert_ne!(factor(&project("bare.toml", &from_file).unwrap()), known);
+    let refusal = |name: &str, text: &str| match project(name, text) {
+        Err(error) => error.to_string(),
+        Ok(_) => panic!("{text}"),
+    };
+    assert!(refusal("other.toml", &with("O9")).contains("no moment at an atom O9"));
+    let xrays = with("Pb1_1").replace("radiation = \"neutron\"", "polarization = 0.5");
+    assert!(refusal("xrays.toml", &xrays).contains("is for neutrons"));
+    let bare = from_file.replace("radiation = \"neutron\"", "polarization = 0.5");
+    let bare = project("bare-xrays.toml", &bare).unwrap();
+    let phase = &bare.experiment.patterns[0].setup.phases[0];
+    assert!(phase.magnetic.is_none());
 }

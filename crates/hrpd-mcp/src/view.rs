@@ -1,6 +1,7 @@
 //! What a project shows, in the form that every front end gives it.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Site};
@@ -21,6 +22,7 @@ pub use crate::cif::{operation_text, with_esd};
 pub use crate::curves::{Added, Curves, Mark, MarkRow, Region, Scattering, marks, reflections};
 use crate::curves::{of_outcome, offenders};
 use crate::magnetic;
+use crate::magnetic_cif;
 pub use crate::models::{background_parts, brief, brief_command, corrections, parts, terms};
 use crate::modulated;
 use crate::restraints;
@@ -856,15 +858,55 @@ pub fn phases(snapshot: &Snapshot) -> Result<Vec<PhaseNow>, String> {
     Ok(all.collect())
 }
 
+/// Of a parameter of a phase, such as `a` or `La/uiso`, whether the patterns share it or not.
+pub(crate) fn esd_of(
+    snapshot: &Snapshot,
+    pattern: &str,
+    phase: &str,
+    parameter: &str,
+) -> Option<f64> {
+    let shared = format!("{phase}/{parameter}");
+    let own = format!("{pattern}/{shared}");
+    let used = match snapshot.params.contains_key(&own) {
+        true => own,
+        false => shared,
+    };
+    let (_, report) = snapshot.refined()?;
+    let value = report.values.iter().find(|value| value.name == used);
+    value.and_then(|value| value.esd)
+}
+
 /// The CIF of a phase, of `pattern` where the patterns do not agree on it.
 pub fn structure(
     snapshot: &Snapshot,
     pattern: Option<&str>,
     phase: Option<&str>,
 ) -> Result<String, String> {
-    let values = snapshot
-        .refined()
-        .map_or(&[][..], |(_, report)| &report.values);
+    written(snapshot, pattern, phase, false)
+}
+
+/// As [`structure`], for a `path` that ends in `.mcif` as magnetic CIF with the moments.
+pub fn structure_file(
+    snapshot: &Snapshot,
+    pattern: Option<&str>,
+    phase: Option<&str>,
+    path: &Path,
+) -> Result<String, String> {
+    let ending = path.extension().unwrap_or_default();
+    written(
+        snapshot,
+        pattern,
+        phase,
+        ending.eq_ignore_ascii_case("mcif"),
+    )
+}
+
+fn written(
+    snapshot: &Snapshot,
+    pattern: Option<&str>,
+    phase: Option<&str>,
+    with_moments: bool,
+) -> Result<String, String> {
     let covariance = snapshot
         .fit
         .as_ref()
@@ -873,25 +915,26 @@ pub fn structure(
         .map_err(|error| error.to_string())?;
     let mut found: Vec<(String, String)> = Vec::new();
     let mut seen: Vec<(String, String)> = Vec::new();
+    let asked_other = |name: &str| phase.is_some_and(|asked| asked != name);
     for (name, phases) in structures(snapshot)? {
         if pattern.is_some_and(|asked| asked != name) {
             continue;
         }
         for phase in &phases {
+            // X-ray patterns have the phase without its moments.
+            if with_moments && phase.magnetic.is_none() && phase.modulated.is_none() {
+                continue;
+            }
             let volume = (volumes.iter())
                 .find(|own| own.phase == format!("{name}/{}", phase.name))
                 .or_else(|| volumes.iter().find(|own| own.phase == phase.name));
             let volume_esd = volume.and_then(|own| own.esd);
-            let text = cif::write(phase, volume_esd, |parameter| {
-                let shared = format!("{}/{parameter}", phase.name);
-                let own = format!("{name}/{shared}");
-                let used = match snapshot.params.contains_key(&own) {
-                    true => own,
-                    false => shared,
-                };
-                let value = values.iter().find(|value| value.name == used);
-                value.and_then(|value| value.esd)
-            })?;
+            let esd = |parameter: &str| esd_of(snapshot, &name, &phase.name, parameter);
+            let text = match with_moments {
+                true if asked_other(&phase.name) => continue,
+                true => magnetic_cif::write(phase, volume_esd, esd)?,
+                false => cif::write(phase, volume_esd, esd)?,
+            };
             let text = match &phase.modulated {
                 Some(_) => {
                     format!("# The average structure: the waves of the phase are left out\n{text}")
@@ -904,6 +947,9 @@ pub fn structure(
                 found.push(made);
             }
         }
+    }
+    if with_moments && found.is_empty() {
+        return Err("no such phase has magnetic moments".to_owned());
     }
     let same = |name: &str| found.iter().filter(|(other, _)| other == name).count();
     if let Some((name, _)) = (found.iter())
@@ -1140,11 +1186,13 @@ pub fn curves_text(
     project: &Project,
     snapshot: &Snapshot,
     pattern: Option<&str>,
+    path: &Path,
 ) -> Result<String, String> {
     let curves = one(curves(project, snapshot)?, pattern, "pattern", |c| {
         &c.pattern
     })?;
-    Ok(hrpd_io::table(
+    Ok(hrpd_io::table_for(
+        path,
         &[
             curves.axis.column(),
             "observed",

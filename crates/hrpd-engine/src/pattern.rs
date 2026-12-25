@@ -11,6 +11,7 @@ mod listed;
 mod paired;
 mod polarized;
 mod shelled;
+mod vectors;
 
 pub use contrast::{Contrast, Difference, contrast};
 pub use density::{
@@ -20,6 +21,7 @@ pub use extracted::{Amplitudes, Cause, Extracted, amplitudes, esd_of_sum};
 pub(crate) use extracted::{Areas, Pair};
 use faulted::StackedModel;
 pub use generated::{Generated, Generation, Spot, generate};
+pub use vectors::MagneticFactor;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -5683,6 +5685,7 @@ mod tests {
         let mut angles = setup.clone();
         let single = crate::Single::new(0, &setup.phases[0], &[[1, 1, 0]]).unwrap();
         angles.terms = vec![Arc::new(single.of_axis())];
+        angles.background_parts.clear();
         let error = Model::new(&angles).err().unwrap().to_string();
         assert!(error.contains("µs or keV need"), "{error}");
         check_single(

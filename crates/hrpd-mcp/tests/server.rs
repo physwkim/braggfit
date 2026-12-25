@@ -4,6 +4,7 @@ mod list;
 mod setup;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::TAU;
 use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -1562,6 +1563,39 @@ fn files_for_other_ways_to_a_density_hold_the_observed_amplitudes() {
     ] {
         assert_eq!(settings[question], answer, "{question}");
     }
+    let map = json!({ "kind": "observed" });
+    let input = write("density", "pb.inp", map.clone()).unwrap();
+    let said = |word: &str| -> Vec<&str> {
+        let lines = input.lines().filter_map(|line| line.split_once(' '));
+        (lines.filter(|(own, _)| *own == word).map(|(_, rest)| rest)).collect()
+    };
+    for (word, value) in [
+        ("SPGR", "P 1"),
+        ("FILE", "fou pb.fou"),
+        ("FORMAT", "h k l A B"),
+        ("FOURIER", "AABB"),
+    ] {
+        assert_eq!(said(word), [value]);
+    }
+    let edges = numbers(said("CELL")[0]);
+    let volume: f64 = edges[..3].iter().product();
+    let sum = write("density", "pb.fou", map.clone()).unwrap();
+    let sum: Vec<_> = sum.lines().map(numbers).collect();
+    let told = client.call("density", json!({ "map": map })).unwrap();
+    let [half, scale] = numbers(said("F000")[0])[..] else {
+        panic!("{input}")
+    };
+    assert_eq!(scale, 2.0);
+    for peak in told["peaks"].as_array().unwrap() {
+        let at: Vec<f64> = serde_json::from_value(peak["xyz"].clone()).unwrap();
+        let terms = sum.iter().map(|own| {
+            let turn: f64 = TAU * (0..3).map(|i| own[i] * at[i]).sum::<f64>();
+            own[3] * turn.cos() + own[4] * turn.sin()
+        });
+        let height = scale * (half + terms.sum::<f64>()) / volume;
+        let away = height - peak["height"].as_f64().unwrap();
+        assert!(away.abs() < 0.01 * height.abs(), "{height} {peak}");
+    }
     let refused = write("density", "no.mem", json!({ "kind": "calculated" }));
     assert!(refused.unwrap_err().contains("observed or a difference"));
 
@@ -1610,6 +1644,43 @@ fn files_for_other_ways_to_a_density_hold_the_observed_amplitudes() {
     }
     assert_eq!(atoms["composition"], flip["composition"]);
     assert_eq!(whole(&atoms), GENERAL);
+    let text = write("reflections", "pb.hkl", Value::Null).unwrap();
+    let list = hrpd_io::Intensities::parse(&text, IntensityFormat::Hklf4).unwrap();
+    let told: Vec<_> = (list.observations.iter())
+        .map(|own| {
+            let hkl = own.reflections[0].hkl.map(f64::from);
+            let names = ["f2_observed", "f2_esd"];
+            (
+                own.value,
+                own.sigma,
+                names.map(|name| of(&hkl, name).unwrap()),
+            )
+        })
+        .collect();
+    assert!(told.len() > 50);
+    let sums = told
+        .iter()
+        .fold([0.0; 2], |sums, own| [sums[0] + own.0, sums[1] + own.2[0]]);
+    let scale = sums[0] / sums[1];
+    for (value, sigma, [squared, esd]) in told {
+        assert!((value - scale * squared).abs() < 0.02, "{value} {squared}");
+        assert!((sigma - scale * esd).abs() < 0.02, "{sigma} {esd}");
+    }
+    let text = write("reflections", "pb.ins", Value::Null).unwrap();
+    assert!(
+        text.contains("SFAC Pb\nSFAC S\nSFAC O\nUNIT 4 4 4\nTREF\nHKLF 4\nEND\n"),
+        "{text}"
+    );
+    let whole = text.replace("TREF", "FVAR 1\nPB1 1 0.15 0.22 0.31 11 0.05");
+    let file = place.root.join("whole.ins");
+    std::fs::write(&file, whole).unwrap();
+    let read = hrpd_pcr::structure("g", &file).unwrap().phase;
+    assert!((read.cell()[0] - a * 1.0002).abs() < 1.0e-5);
+    let mut operations: Vec<String> = (read.space_group().operations().iter())
+        .map(|own| view::operation_text(*own).replace(',', " "))
+        .collect();
+    operations.sort();
+    assert_eq!(operations, GENERAL);
     let refused = write("reflections", "p b.inflip", Value::Null).unwrap_err();
     assert!(refused.contains("without spaces"), "{refused}");
 }
@@ -2053,6 +2124,15 @@ fn excluded_points_are_in_no_curve_and_come_back() {
         .lines()
         .filter(|line| line.starts_with(char::is_numeric));
     assert_eq!(points.count(), 180);
+    let written = json!({ "kind": "curves", "path": "curves.itx" });
+    client.call("export", written).unwrap();
+    let text = std::fs::read_to_string(place.root.join("project/curves.itx")).unwrap();
+    let waves = "WAVES/D two_theta, observed, calculated, background, difference";
+    assert!(
+        text.starts_with(&format!("IGOR\n{waves}\nBEGIN\n")),
+        "{text}"
+    );
+    assert_eq!(text.lines().count(), 180 + 5);
 
     let arguments = json!({ "from": start.revision, "to": marked });
     let compared = client.call("compare", arguments).unwrap();
@@ -3083,7 +3163,7 @@ fn a_drawing_goes_out_with_what_was_asked() {
         }),
         ..Look::default()
     };
-    for file in ["a.vesta", "a.fst", "a.mcif"] {
+    for file in ["a.vesta", "a.fst", "a.mcif", "a.sch", "a.dat"] {
         let asked = json!({ "kind": "drawing", "path": file, "phase": "g",
             "drawing": { "cells": [2, 1, 1], "length": 1.5, "bonds": bonds } });
         let answer = client.call("export", asked).unwrap();
@@ -3271,6 +3351,63 @@ fn a_map_of_the_moments_goes_out_as_the_library_has_it() {
     });
     let error = client.call("export", asked).unwrap_err();
     assert!(error.contains("maximum entropy"), "{error}");
+}
+
+#[test]
+fn the_magnetic_structure_factors_go_out_as_a_table() {
+    let mut setup = project(1500, 5).snapshot().experiment.patterns[0]
+        .setup
+        .clone();
+    setup.radiation = Radiation::Neutron;
+    let shared = Project::new(setup).unwrap();
+    let place = Place::new("magnetic-factors", Some(shared.clone()));
+    let client = place.client();
+    let export = || {
+        let asked = json!({ "kind": "reflections", "path": "m.mstf" });
+        let told = client.call("export", asked)?;
+        Ok::<_, String>(std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap())
+    };
+    let refused = export().unwrap_err();
+    assert!(
+        refused.contains("no reflection with a magnetic"),
+        "{refused}"
+    );
+    std::fs::copy(ions(), place.root.join("project/ions.txt")).unwrap();
+    let atom = json!({
+        "name": "Mn", "site": "Pb1",
+        "form_factor": { "table": "ions.txt", "ion": "MX2" },
+        "moments": [{ "real": [0.0, 1.0, 2.0] }],
+    });
+    let magnetic = json!({ "waves": [[0.0, 0.0, 0.5]], "moments": { "atoms": [atom] } });
+    let asked = json!({ "base_revision": 0, "magnetic": magnetic });
+    client.call("set_model", asked).unwrap();
+    let text = export().unwrap();
+    let params = &shared.snapshot().params;
+    let edges = ["a", "b", "c"].map(|axis| params[&format!("g/{axis}")].value);
+    let mut largest = 0.0f64;
+    for line in text.lines().filter(|line| !line.starts_with('#')) {
+        let own = numbers(line);
+        assert_eq!(own.len(), 18, "{line}");
+        let q: Vec<f64> = (0..3).map(|i| own[i] / edges[i]).collect();
+        let square: f64 = q.iter().map(|q| q * q).sum();
+        assert!((square.powf(-0.5) - own[4]).abs() < 1.0e-4, "{line}");
+        let mut scattered = 0.0;
+        for part in 0..2 {
+            let [whole, across] = [6, 12].map(|from| [0, 1, 2].map(|i| own[from + 2 * i + part]));
+            assert!(whole[0] == 0.0 && (whole[2] - 2.0 * whole[1]).abs() < 1.0e-5);
+            let along: f64 = (0..3).map(|i| whole[i] * q[i]).sum();
+            for i in 0..3 {
+                let expected = whole[i] - along * q[i] / square;
+                assert!((across[i] - expected).abs() < 1.0e-5, "{line}");
+                scattered += across[i].powi(2);
+            }
+        }
+        // 2.695 fm for a moment of 1 μB
+        let away = scattered * 2.695f64.powi(2) - own[5];
+        assert!(away.abs() < 1.0e-3 * own[5].max(0.1), "{line}");
+        largest = largest.max(scattered);
+    }
+    assert!(largest > 1.0, "{text}");
 }
 
 #[test]
@@ -6706,4 +6843,37 @@ fn a_phase_is_added_with_what_its_file_has_wrong() {
         told.contains("Z1 has a displacement below zero in the file"),
         "{told}"
     );
+}
+
+#[test]
+fn a_magnetic_cif_goes_out_and_comes_in_with_its_moments() {
+    let shared = project(300, 5);
+    let place = Place::new("magnetic-cif", Some(shared.clone()));
+    let client = place.client();
+    let refused = client.call("export", json!({ "kind": "cif", "path": "a.mcif" }));
+    assert!(refused.unwrap_err().contains("magnetic moments"));
+    let magnetic = json!({ "waves": [[0.0, 0.0, 0.5]], "moments": { "atoms": [{
+        "name": "Pb", "site": "Pb1", "image": "x,y,z",
+        "moments": [{ "real": [0.0, 1.5, 3.0], "imaginary": [0.0, 0.0, 0.0] }],
+        "form_factor": hrpd_project::magnetic::constant(),
+    }] } });
+    let base = shared.snapshot().revision;
+    let asked = json!({ "base_revision": base, "radiation": "neutron", "magnetic": magnetic });
+    client.call("set_model", asked).unwrap();
+    client
+        .call("export", json!({ "kind": "cif", "path": "a.mcif" }))
+        .unwrap();
+    let file = place.root.join("project/a.mcif");
+    let written = std::fs::read_to_string(&file).unwrap();
+    assert!(written.contains("x,y,z+1/2,-1"), "{written}");
+    let base = shared.snapshot().revision;
+    let asked = json!({ "base_revision": base, "path": "a.mcif", "name": "again" });
+    let answer = client.call("import_model", asked).unwrap();
+    assert!(answer.to_string().contains("form factors"), "{answer}");
+    let shown = client.call("list_models", json!({})).unwrap();
+    let phases = shown["in_use"][0]["phases"].as_array().unwrap();
+    let again = phases.iter().find(|own| own["name"] == "again").unwrap();
+    let atoms = again["magnetic"]["moments"]["atoms"].as_array().unwrap();
+    let moment = |own: &Value| own["moments"][0]["real"].clone();
+    assert_eq!(moment(&atoms[0]), json!([0.0, 1.5, 3.0]), "{again}");
 }

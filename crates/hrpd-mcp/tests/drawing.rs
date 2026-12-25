@@ -533,6 +533,126 @@ fn bonds_and_polyhedra_go_by_the_elements() {
     );
 }
 
+/// Two cells along c, by the records of the tutorial of SCHAKAL and the description of STRUPLO.
+#[test]
+fn schakal_and_struplo_get_every_atom_of_the_cells() {
+    let sites = "Ti Ti4+ 0.5 0.5 0.5 1 0.004\nSr Sr 0 0 0 1 0.004\nO O 0.5 0.5 0 1 0.004\n";
+    let cubic = [4.0, 4.0, 4.0, 90.0, 90.0, 90.0];
+    let cube = project(phase("P m -3 m", cubic, sites));
+    let look = |centre: Option<&str>| Look {
+        cells: Some([1, 1, 2]),
+        bonds: Some(Coordination {
+            centre: centre.map(Into::into),
+            corners: vec!["O".into()],
+            reach: 2.2,
+        }),
+        ..Look::default()
+    };
+    // By hand: Ti in the middle, Sr at the corner, O at the middles of the faces of each cell.
+    let known: [(&str, [f64; 3]); 10] = [
+        ("TI", [0.5, 0.5, 0.25]),
+        ("TI", [0.5, 0.5, 0.75]),
+        ("SR", [0.0, 0.0, 0.0]),
+        ("SR", [0.0, 0.0, 0.5]),
+        ("O", [0.5, 0.5, 0.0]),
+        ("O", [0.5, 0.5, 0.5]),
+        ("O", [0.5, 0.0, 0.25]),
+        ("O", [0.5, 0.0, 0.75]),
+        ("O", [0.0, 0.5, 0.25]),
+        ("O", [0.0, 0.5, 0.75]),
+    ];
+    let same = |atoms: &[(String, Vec<f64>)]| {
+        assert_eq!(atoms.len(), known.len());
+        for (element, place) in known {
+            let own = |(name, xyz): &&(String, Vec<f64>)| name == element && near(xyz, &place);
+            assert_eq!(atoms.iter().filter(own).count(), 1, "{element} {place:?}");
+        }
+    };
+
+    let text = drawn(&cube, &look(None), "a.sch");
+    let records: Vec<Vec<&str>> = (text.lines())
+        .map(|line| line.split_whitespace().collect())
+        .collect();
+    assert_eq!(records[0], ["TITL", "t"]);
+    assert_eq!(records[1][0], "CELL");
+    assert!(near(
+        &numbers(&records[1][1..]),
+        &[4.0, 4.0, 8.0, 90.0, 90.0, 90.0]
+    ));
+    let atoms: Vec<_> = records.iter().filter(|own| own[0] == "ATOM").collect();
+    let mut names: Vec<&str> = atoms.iter().map(|own| own[1]).collect();
+    let atoms = atoms.iter().map(|own| {
+        let element = own[1].trim_end_matches(|c: char| c.is_ascii_digit());
+        assert!(element.len() < own[1].len());
+        (element.to_uppercase(), numbers(&own[2..]))
+    });
+    same(&atoms.collect::<Vec<_>>());
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), known.len());
+    assert!(text.contains("\nSPGR P 1\n"), "{text}");
+    let bonds: Vec<_> = records.iter().filter(|own| own[0] == "DIST").collect();
+    assert!(
+        bonds.iter().any(|own| own[1..] == ["Ti", "O", "2.00100"]),
+        "{text}"
+    );
+    assert_eq!(*records.last().unwrap(), ["END"]);
+
+    let text = drawn(&cube, &look(Some("Ti")), "a.dat");
+    assert!(text.lines().all(|line| line.len() <= 80) && !text.contains(char::is_lowercase));
+    let (told, atoms) = text.split_once("\nEND\n").unwrap();
+    assert!(told.starts_with("TITL T\nCELL 4.00000 4.00000 8.00000 "));
+    assert!(told.contains("\nSPGR P 1\n"));
+    let after = |head: &str| {
+        let line = told.lines().find_map(|line| line.strip_prefix(head));
+        numbers(&line.unwrap().split_whitespace().collect::<Vec<_>>())
+    };
+    // The distance of Ti and O, 2 Å, and none beyond it is among those that make a polyhedron.
+    for head in ["TETR", "OCTA"] {
+        let [_, _, mean, tolerance] = after(head)[..] else {
+            panic!("{told}")
+        };
+        assert!(mean - tolerance < 2.0 && 2.0 < mean + tolerance && mean + tolerance < 2.1);
+    }
+    let para = after("PARA");
+    assert!(
+        para[1] == 0.0 && para[4..6] == [1.0, 1.0] && para[7] > 2.0,
+        "{told}"
+    );
+    let atoms: Vec<(String, Vec<f64>)> = (atoms.lines())
+        .map(|line| {
+            let number: usize = line[2..4].trim().parse().unwrap();
+            assert!((1..100).contains(&number));
+            let xyz = line[4..].split_whitespace().collect::<Vec<_>>();
+            (line[..2].trim().to_owned(), numbers(&xyz))
+        })
+        .collect();
+    same(&atoms);
+    let bare = drawn(&cube, &Look::default(), "a.dat");
+    assert!(bare.contains("\nPARA 1 0 1 1 0 0 "), "{bare}");
+
+    let refused = |project: &Project, look: &Look, file: &str, about: &str| {
+        let error = drawing(project, None, None, look, Path::new(file)).unwrap_err();
+        assert!(error.contains(about), "{error}");
+    };
+    refused(&cube, &look(None), "a.dat", "name their centre");
+    let screw = screw();
+    for file in ["a.sch", "a.dat"] {
+        let made = drawing(&screw, None, None, &Look::default(), Path::new(file)).unwrap();
+        // The moments alone would need four cells.
+        assert!(
+            made.about.contains("1 × 1 × 1 cells, without its moments"),
+            "{}",
+            made.about
+        );
+        let look = Look {
+            arrows: Some(Arrows::Moments),
+            ..Look::default()
+        };
+        refused(&screw, &look, file, "no arrows");
+    }
+}
+
 #[test]
 fn vesta_opens_a_map_of_the_same_cell_with_the_structure() {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("drawing-map");

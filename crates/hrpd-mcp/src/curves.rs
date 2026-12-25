@@ -550,6 +550,7 @@ mod tests {
             calculated: 1.0,
             squared: None,
             factor: None,
+            moment: None,
             size: None,
             strain: None,
             observed: None,

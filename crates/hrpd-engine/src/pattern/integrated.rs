@@ -1162,6 +1162,7 @@ pub(super) mod tests {
         assert_eq!(found.len(), one.len());
         for (a, b) in found.iter().zip(&one) {
             assert_eq!(a.hkl, b.hkl);
+            assert!(a.moment.is_none() && b.moment.is_some());
             let squared = 0.7 * a.squared.unwrap();
             assert!(
                 (squared - a.calculated).abs() < 1.0e-9 * a.calculated,

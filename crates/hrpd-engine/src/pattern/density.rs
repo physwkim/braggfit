@@ -181,6 +181,11 @@ impl Density {
             esd,
         })
     }
+
+    /// Every atom of the cell with its label; none in a Patterson map.
+    pub fn atoms(&self) -> &[(String, [f64; 3])] {
+        &self.atoms
+    }
 }
 
 /// A maximum above the mean, or a minimum below it.
