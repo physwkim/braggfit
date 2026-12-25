@@ -73,6 +73,13 @@ impl Axis {
             _ if axis == Self::Number => false,
             TermSpec::Single { of_axis: true, .. } if axis == Self::Angle => false,
             TermSpec::Single { pulse: true, .. } if axis != Self::Time => false,
+            TermSpec::ResolutionFile { res, .. } => {
+                let needs = match hrpd_engine::is_of_times(*res) {
+                    true => Self::Time,
+                    false => Self::Angle,
+                };
+                axis == needs
+            }
             _ if axis == Self::Angle => true,
             TermSpec::Capillary { .. }
             | TermSpec::LineAbsorption { .. }
@@ -93,8 +100,7 @@ impl Axis {
             | TermSpec::LineWidths { .. }
             | TermSpec::PhaseLineWidths { .. }
             | TermSpec::LineRatio { .. }
-            | TermSpec::Offset { .. }
-            | TermSpec::ResolutionFile { .. } => false,
+            | TermSpec::Offset { .. } => false,
             TermSpec::HklShifts { shifts, .. } => !shifts.iter().any(in_degrees),
             // X-rays have none.
             TermSpec::MagneticLines { .. } | TermSpec::SmallestMagneticSpacing { .. } => {
@@ -245,7 +251,8 @@ impl Places {
             })
         };
         if let Some(spec) = TimeOfFlight::of(setup) {
-            let bank = Bank::new(&spec).map_err(|error| error.to_string())?;
+            let bank = Bank::of(setup).map_err(|error| error.to_string())?;
+            let bank = bank.ok_or("no bank")?;
             return detector(Box::new(bank), spec.two_theta, true);
         }
         if let Some(spec) = EnergyDispersive::of(setup) {

@@ -4,11 +4,13 @@
 use std::f64::consts::PI;
 use std::sync::OnceLock;
 
+use hrpd_io::{Form, Resolution};
 use phasesmith_core::{GridView, TofIncidentSpectrum};
 use serde::{Deserialize, Serialize};
 
 use crate::absorption::{hollow_transmission, transmission};
 use crate::background::{curvature, spline};
+use crate::instrument::ResolutionFile;
 use crate::model::{Phase, Radiation, Sampling, Setup};
 use crate::shapes::{Drawn, accumulate, thompson_cox_hastings};
 use crate::tails::{Pulse, erfc, pulse};
@@ -168,11 +170,13 @@ pub(crate) fn for_angles(setup: &Setup) -> Option<&'static str> {
         TermSpec::Wavelength => Some("a refined wavelength: refine the calibration of the bank"),
         TermSpec::LineWavelength { .. } => Some("a wavelength of an emission line"),
         TermSpec::LineRatio { .. } => Some("the ratio of two emission lines"),
+        TermSpec::ResolutionFile { res, .. } if !is_of_times(*res) => {
+            Some("a resolution file in degrees")
+        }
         TermSpec::LineWidths { .. } | TermSpec::PhaseLineWidths { .. } => {
             Some("widths of an emission line")
         }
         TermSpec::Offset { .. } => Some("an offset capillary"),
-        TermSpec::ResolutionFile { .. } => Some("a resolution file in degrees"),
         TermSpec::HklShifts { shifts, .. } => shifts
             .iter()
             .any(|s| matches!(s, HklShift::Cosine(_) | HklShift::Sine(_)))
@@ -194,6 +198,12 @@ pub(crate) fn for_angles(setup: &Setup) -> Option<&'static str> {
     ];
     let first = refused.iter().find(|(is, _)| *is).map(|(_, what)| *what);
     first.or_else(|| specs.iter().find_map(unfit))
+}
+
+/// Whether a resolution file with this Res is one over times of flight.
+#[must_use]
+pub fn is_of_times(res: i32) -> bool {
+    Form::from_res(res) == Some(Form::TimeOfFlight)
 }
 
 /// By time (µs) or energy (keV).
@@ -353,6 +363,55 @@ pub struct Bank {
     /// all but what gives the time.
     shared: Vec<usize>,
     first_of_absorption: usize,
+    given: Given,
+}
+
+/// What a resolution file gives, on top of which come the parameters.
+#[derive(Debug, Default)]
+struct Given {
+    /// By the parameters of the pattern.
+    constants: Vec<f64>,
+    /// The others are by the d-spacing.
+    variance: Vec<[f64; 2]>,
+    lorentzian: Vec<[f64; 2]>,
+    rise: Vec<[f64; 2]>,
+    fall: Vec<[f64; 2]>,
+    shift: Vec<[f64; 2]>,
+    /// Its scattering angle.
+    two_theta: Option<f64>,
+    /// zero, difC, difA and further ones, where they are not 0.
+    calibration: Vec<(&'static str, f64)>,
+}
+
+impl Given {
+    /// Adds what is linear between the points and constant beyond them.
+    fn add(points: &[[f64; 2]], d: f64, to: &mut Effect) {
+        let [value, slope] = Self::at(points, d);
+        to.value += value;
+        to.by_wavelength += d * slope;
+    }
+
+    fn at(points: &[[f64; 2]], d: f64) -> [f64; 2] {
+        let after = points.partition_point(|point| point[0] <= d);
+        match (after.checked_sub(1).map(|i| points[i]), points.get(after)) {
+            (Some([d0, v0]), Some([d1, v1])) => {
+                let slope = (v1 - v0) / (d1 - d0);
+                [v0 + slope * (d - d0), slope]
+            }
+            (Some([_, value]), None) | (None, Some(&[_, value])) => [value, 0.0],
+            (None, None) => [0.0; 2],
+        }
+    }
+
+    fn lists(&self) -> [&Vec<[f64; 2]>; 5] {
+        [
+            &self.variance,
+            &self.lorentzian,
+            &self.rise,
+            &self.fall,
+            &self.shift,
+        ]
+    }
 }
 
 /// Positions among the parameters: the time, the variance, the Lorentzian width, then those of
@@ -418,7 +477,136 @@ impl Bank {
             phases: Vec::new(),
             alone: true,
             cylinder: Cylinder::new(spec.two_theta, inner),
+            given: Given::default(),
         })
+    }
+
+    /// That of a pattern with its resolution file, if it is one.
+    ///
+    /// # Errors
+    ///
+    /// When a number has no meaning or the file is not one of this pulse.
+    pub fn of(setup: &Setup) -> Result<Option<Self>, EngineError> {
+        let Some(spec) = TimeOfFlight::of(setup) else {
+            return Ok(None);
+        };
+        let mut bank = Self::new(&spec)?;
+        for term in &setup.terms {
+            if let Some(TermSpec::ResolutionFile {
+                text,
+                res,
+                bank: number,
+                wavelengths,
+            }) = term.spec()
+            {
+                let file = ResolutionFile::new(&text, res, number, wavelengths)?;
+                bank = bank.with_file(&file, res)?;
+            }
+        }
+        Ok(Some(bank))
+    }
+
+    /// The constants of the file have the meaning of the parameters of the same pulse, those of
+    /// FullProf's Npr 9 or 13 with Res = 5 and Npr 10 with Res = 6.
+    fn with_file(mut self, file: &ResolutionFile, res: i32) -> Result<Self, EngineError> {
+        let refuse = |what: &str| {
+            Err(EngineError::Unsupported(format!(
+                "resolution file: Res = {res} {what}"
+            )))
+        };
+        let Resolution::TimeOfFlight(flight) = &file.bank().resolution else {
+            return refuse("is for a scan of 2θ");
+        };
+        let pulse = self.spec.pulse;
+        if (res == 6) != (pulse == PulseShape::Crossover) {
+            return refuse(match res {
+                6 => "needs the pulse crossover",
+                _ => "is not for the pulse crossover, which needs 6",
+            });
+        }
+        let by_d = !flight.rise_and_decay_by_d.is_empty();
+        if by_d && pulse == PulseShape::IkedaCarpenter {
+            return refuse("with rates by d is for the pulse back_to_back");
+        }
+        let constants = flight.rise_and_decay;
+        let has_pulse = by_d || constants.iter().any(|value| *value != 0.0);
+        let thermal = flight.thermal_rise_and_decay;
+        if has_pulse && pulse == PulseShape::Crossover && thermal.is_none() {
+            return refuse("gives ALFBE and not ALFBT");
+        }
+        let of_pulse: [&str; 4] = match pulse {
+            PulseShape::BackToBack => ["alpha0", "beta0", "alpha1", "beta1"],
+            PulseShape::IkedaCarpenter => ["alpha0", "beta0", "alpha1", "kappa"],
+            PulseShape::Crossover => ["alpha0_e", "beta0_e", "alpha1_e", "beta1_e"],
+        };
+        let widths = ["sigma2", "sigma1", "sigma0", "gamma2", "gamma1", "gamma0"];
+        let mut named: Vec<(&str, f64)> = (widths.into_iter())
+            .zip(flight.sigma.into_iter().chain(flight.gamma))
+            .chain(of_pulse.into_iter().zip(constants))
+            .collect();
+        if let Some(thermal) = thermal.filter(|_| pulse == PulseShape::Crossover) {
+            named.extend(
+                ["alpha0_t", "beta0_t", "alpha1_t", "beta1_t"]
+                    .into_iter()
+                    .zip(thermal),
+            );
+        }
+        self.given.constants = vec![0.0; self.of_pattern.len()];
+        for (name, value) in named {
+            let own = |p: &Parameter| p.name.strip_prefix("pattern/") == Some(name);
+            let at = self.of_pattern.iter().position(own);
+            self.given.constants[at.expect("a parameter of this pulse")] = value;
+        }
+
+        let first_of_pulse = match pulse {
+            PulseShape::Crossover => RISE_TIME,
+            _ => PULSE,
+        };
+        for own in &mut self.of_pattern[SIGMA..PULSE] {
+            own.default = 0.0;
+        }
+        if has_pulse {
+            for at in first_of_pulse..self.first_of_absorption {
+                let own = &mut self.of_pattern[at];
+                // beta0 and kappa of Ikeda and Carpenter: a 0 in the file is none.
+                if own.limits[0] > 0.0 && self.given.constants[at] == 0.0 {
+                    continue;
+                }
+                own.default = 0.0;
+                own.limits = [f64::NEG_INFINITY, f64::INFINITY];
+            }
+        }
+
+        let column = |rows: &[[f64; 3]], i: usize| rows.iter().map(|r| [r[0], r[i]]).collect();
+        self.given.variance = column(&flight.widths_by_d, 1);
+        self.given.lorentzian = column(&flight.widths_by_d, 2);
+        self.given.rise = column(&flight.rise_and_decay_by_d, 1);
+        self.given.fall = column(&flight.rise_and_decay_by_d, 2);
+        self.given.shift.clone_from(&flight.shift_by_d);
+        self.given.two_theta = file.bank().two_theta;
+        let names: &[&'static str] = match pulse {
+            PulseShape::Crossover => &["zero_e", "difC_e"],
+            _ => &["zero", "difC", "difA"],
+        };
+        let thermal = flight.thermal_time.filter(|_| res == 6).unwrap_or_default();
+        let of_thermal = ["zero", "difC", "difB", "crossover", "crossover_width"];
+        let mut calibration: Vec<(&'static str, f64)> =
+            names.iter().copied().zip(flight.time).collect();
+        calibration.extend(of_thermal.into_iter().zip(thermal));
+        // TOFt = Zerot + Dtt1t d - Dtt2t/d.
+        for (name, value) in &mut calibration {
+            if *name == "difB" {
+                *value = -*value;
+            }
+        }
+        calibration.retain(|(_, value)| *value != 0.0);
+        self.given.calibration = calibration;
+        Ok(self)
+    }
+
+    /// 0 without a file.
+    fn constant(&self, at: usize) -> f64 {
+        self.given.constants.get(at).copied().unwrap_or(0.0)
     }
 
     /// Gives those of `phases` that have widths of their own parameters which add to what
@@ -443,11 +631,18 @@ impl Bank {
         make: impl Fn(&[f64]) -> [Effect; N],
     ) -> [Effect; N] {
         let mut own = self.phases.iter().filter(|(p, ..)| *p == ray.phase);
-        let Some(&(_, _, first)) = own.next() else {
+        let first = own.next().map(|(.., first)| *first);
+        if first.is_none() && self.given.constants.is_empty() {
             return make(values);
-        };
+        }
         let shared = &self.shared;
         let mut sums = values.to_vec();
+        for (sum, constant) in sums.iter_mut().zip(&self.given.constants) {
+            *sum += constant;
+        }
+        let Some(first) = first else {
+            return make(&sums);
+        };
         for (i, &at) in shared.iter().enumerate() {
             sums[at] += values[first + i];
         }
@@ -510,6 +705,7 @@ impl Bank {
                 by_width * step,
             ]);
         }
+        Given::add(&self.given.shift, d, &mut time);
         time
     }
 
@@ -590,11 +786,17 @@ impl Bank {
         };
         let none = Effect::constant(0.0, values.len());
         match self.spec.pulse {
-            PulseShape::BackToBack => Tails {
-                rise: linear(0, &[1.0, 1.0 / d, d.powf(-0.5)], &[0.0, -1.0, -0.5]),
-                fall: linear(3, &[1.0, d.powi(-4), d.powi(-2)], &[0.0, -4.0, -2.0]),
-                share: none,
-            },
+            PulseShape::BackToBack => {
+                let mut rise = linear(0, &[1.0, 1.0 / d, d.powf(-0.5)], &[0.0, -1.0, -0.5]);
+                let mut fall = linear(3, &[1.0, d.powi(-4), d.powi(-2)], &[0.0, -4.0, -2.0]);
+                Given::add(&self.given.rise, d, &mut rise);
+                Given::add(&self.given.fall, d, &mut fall);
+                Tails {
+                    rise,
+                    fall,
+                    share: none,
+                }
+            }
             PulseShape::IkedaCarpenter => {
                 let square = ray.line.wavelength.powi(2);
                 let (beta, kappa) = (1.0 / own[2], own[3]);
@@ -645,7 +847,7 @@ impl Bank {
             let place = |at: usize| Some(own? + shared.iter().position(|i| *i == at)?);
             let mut sums = values.to_vec();
             for (at, sum) in sums.iter_mut().enumerate() {
-                *sum += place(at).map_or(0.0, |own| values[own]);
+                *sum += place(at).map_or(0.0, |own| values[own]) + self.constant(at);
             }
             for i in 0..=INTERVALS {
                 let d = low * (high / low).powf(f64::from(i) / f64::from(INTERVALS));
@@ -656,7 +858,7 @@ impl Bank {
                     let mut terms = Vec::new();
                     for at in slopes {
                         let slope = time.by_parameters[at];
-                        offset -= slope * sums[at];
+                        offset -= slope * (sums[at] - self.constant(at));
                         for at in std::iter::once(at).chain(place(at)) {
                             terms.push((names[at].name.clone(), slope));
                         }
@@ -889,7 +1091,7 @@ impl Term for Bank {
         let mut of_phases = |what: &str, end: &str, least: f64, first: usize, factors: &[f64]| {
             for (_, phase, start) in &self.phases {
                 all.push(Condition {
-                    offset: -least,
+                    offset: self.constant(first) - least,
                     terms: sum(first, factors, Some(*start)),
                     beside: Vec::new(),
                     slack: if least > 0.0 { 0.0 } else { 1.0e-9 },
@@ -921,7 +1123,29 @@ impl Term for Bank {
             }
             None => {}
         }
+        if self.spec.pulse == PulseShape::IkedaCarpenter && self.alone {
+            for (at, what) in [(2, "beta0"), (3, "kappa")].map(|(i, what)| (PULSE + i, what)) {
+                if self.of_pattern[at].limits[0] < LEAST {
+                    all.push(Condition {
+                        offset: self.constant(at) - LEAST,
+                        terms: vec![(names[at].name.clone(), 1.0)],
+                        beside: Vec::new(),
+                        slack: 0.0,
+                        broken: format!("{what} with that of the resolution file is below {LEAST}"),
+                    });
+                }
+            }
+        }
         let mut add = |what: &str, d: f64, slack: f64, first: usize, factors: &[f64]| {
+            let constants = factors.iter().enumerate();
+            let constants = constants.map(|(i, factor)| factor * self.constant(first + i));
+            let list = match first {
+                SIGMA => &self.given.variance,
+                GAMMA => &self.given.lorentzian,
+                PULSE => &self.given.rise,
+                _ => &self.given.fall,
+            };
+            let offset = constants.sum::<f64>() + Given::at(list, d)[0];
             let own = self.phases.iter().map(|(_, phase, start)| {
                 let who = format!(" of the pattern and {phase} together");
                 (Some(*start), who)
@@ -929,7 +1153,7 @@ impl Term for Bank {
             let pattern = self.alone.then(|| (None, String::new()));
             for (own, who) in pattern.into_iter().chain(own) {
                 all.push(Condition {
-                    offset: 0.0,
+                    offset,
                     terms: sum(first, factors, own),
                     beside: Vec::new(),
                     slack,
@@ -937,8 +1161,17 @@ impl Term for Bank {
                 });
             }
         };
-        for i in 0..=INTERVALS {
-            let d = low * (high / low).powf(f64::from(i) / f64::from(INTERVALS));
+        let steps = (0..=INTERVALS).map(|i| f64::from(i) / f64::from(INTERVALS));
+        let steps = steps.map(|part| low * (high / low).powf(part));
+        // And where a list of the file is lowest.
+        let lowest = self.given.lists().into_iter().filter_map(|list| {
+            let within = list.iter().filter(|[d, _]| low < *d && *d < high);
+            within.min_by(|a, b| a[1].total_cmp(&b[1])).map(|[d, _]| *d)
+        });
+        let mut spacings: Vec<f64> = steps.chain(lowest).collect();
+        spacings.sort_by(f64::total_cmp);
+        spacings.dedup();
+        for d in spacings {
             let square = d * d;
             add(
                 "Gaussian variance (sigma0, sigma1, sigma2, sigma_over_d2, sigma_times_d)",
@@ -1007,7 +1240,7 @@ impl Term for Bank {
 
     fn widths(&self, ray: &Ray, values: &[f64]) -> Option<Widths> {
         let d = self.spacing(ray);
-        let sum = |values: &[f64], first: usize, factors: &[f64], powers: &[f64]| {
+        let sum = |values: &[f64], first: usize, factors: &[f64], powers: &[f64], list| {
             let mut effect = Effect::constant(0.0, values.len());
             for (i, &factor) in factors.iter().enumerate() {
                 let part = values[first + i] * factor;
@@ -1015,13 +1248,27 @@ impl Term for Bank {
                 effect.by_wavelength += powers[i] * part;
                 effect.by_parameters[first + i] = factor;
             }
+            Given::add(list, d, &mut effect);
             effect.not_negative(1.0e-9)
         };
+        let given = &self.given;
         let factors = [1.0, d * d, d.powi(4), d.powi(-2), d];
         let [variance, lorentzian] = self.summed(ray, values, |values| {
             [
-                sum(values, SIGMA, &factors, &[0.0, 2.0, 4.0, -2.0, 1.0]),
-                sum(values, GAMMA, &[1.0, d, d * d], &[0.0, 1.0, 2.0]),
+                sum(
+                    values,
+                    SIGMA,
+                    &factors,
+                    &[0.0, 2.0, 4.0, -2.0, 1.0],
+                    &given.variance,
+                ),
+                sum(
+                    values,
+                    GAMMA,
+                    &[1.0, d, d * d],
+                    &[0.0, 1.0, 2.0],
+                    &given.lorentzian,
+                ),
             ]
         });
         Some(Widths {
@@ -1036,6 +1283,42 @@ impl Term for Bank {
             [rise, fall, share]
         });
         Some(Tails { rise, fall, share })
+    }
+
+    fn warnings(&self, _: [f64; 2]) -> Vec<String> {
+        let mut warnings = Vec::new();
+        let given = &self.given;
+        if let Some([low, high]) = self.range {
+            let ends = given.lists().into_iter().filter_map(|list| {
+                let (first, last) = (list.first()?, list.last()?);
+                (low < first[0] || last[0] < high).then_some([first[0], last[0]])
+            });
+            let mut ends: Vec<[f64; 2]> = ends.collect();
+            ends.dedup();
+            for [first, last] in ends {
+                warnings.push(format!(
+                    "a list of the resolution file goes from d = {first:.3} to {last:.3} Å and \
+                     the data from {low:.3} to {high:.3} Å: its end values are taken beyond"
+                ));
+            }
+        }
+        if !given.calibration.is_empty() {
+            let values = given.calibration.iter();
+            let values: Vec<String> = values.map(|(name, v)| format!("{name} = {v}")).collect();
+            warnings.push(format!(
+                "the calibration in the resolution file ({}) is not used: the pattern has its own",
+                values.join(", ")
+            ));
+        }
+        if let Some(two_theta) = given.two_theta
+            && (two_theta - self.spec.two_theta).abs() > 0.01
+        {
+            warnings.push(format!(
+                "the resolution file is of a bank at {two_theta}°, the pattern of one at {}°",
+                self.spec.two_theta
+            ));
+        }
+        warnings
     }
 }
 

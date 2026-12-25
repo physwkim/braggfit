@@ -188,7 +188,7 @@ terms, a refined polynomial or points, with broad peaks, isotropic size and stra
 depend on the direction (quadratic, platelet, needle, by rules, harmonics of a cubic crystal), satellites of
 one wave with the operators of a superspace group, single reflections, `Pawley_Region`, `Fixed_Intensities`, the restraint
 of overlapping reflections, and `VARY`, `FIX`, `TIE`, `CONSTRAIN` and `LIMITS`. Other harmonics of a size, a shape
-of the instrument over times of flight and a least background have no counterpart; what is only left out needs
+of the instrument over times of flight and a least background are not converted; what is only left out needs
 `--drop-unsupported`.
 
 `[specimen.capillary]` with `mu_r = 0.7` (radius times the packed powder's absorption coefficient, 0 to 20)
@@ -386,6 +386,12 @@ published values, and every fit with it says so.
 
 `resolution = { file = "instrument.irf", res = 1 }` under `[instrument]` adds the widths of a resolution file to
 those of the sample; `bank` counts from 0, and `wavelengths = [λ1, λ2]` says which lines two sets of constants are for.
+With `time_of_flight` the file is one with `res = 5` (`back_to_back`, `ikeda_carpenter`) or `res = 6` (`crossover`). Its
+constants add to the parameters of the same meaning (SIGMA to sigma2, sigma1, sigma0, GAMMA to gamma2, gamma1, gamma0,
+ALFBE and ALFBT to the rates), and its lists of widths, rates and shifts are linear in d between their points and
+constant beyond. sigma1 and the rates that the file gives start at 0 then and stand for what the sample adds; in a
+project that has them already, set them to 0 after `load_resolution`. A beta0 or kappa of `ikeda_carpenter` that is 0 in the file
+is none. The pattern keeps its own zero, difC, difA and 2θ: a warning names those of the file.
 
 `[background]`, or `[pattern.background]` with several patterns, comes on top of the polynomial of
 `background_terms`: `points = [[2θ, height], …]` with `interpolation = "linear"` or `"spline"`, `distances = [1.6]` (Å) for

@@ -468,7 +468,7 @@ FullProf 예제 파일은 저장소에 넣지 않고 로컬 경로에서만 읽�
 | 3 | MCP 서버(화면 없이), GUI와 내장 MCP, PCR 가져오기, 순차 정련, 다중 패턴 정련 | 기존 PCR의 결과 재현, 다중 패턴의 검증 4와 검증 7 통과 |
 | 4 | X선 분말의 나머지 FullProf 기능(4.2) | 기능별 검증 1–2, 5 통과 |
 | 5 | 자기구조, 변조 구조 | FullProf 예제와 기능별 검증 1–2 통과 |
-| 6 | TOF(완료: 펄스 3종, 입사 스펙트럼, 흡수, 다중 뱅크), 에너지 분산(완료: 에너지 축, 분해능, 반사별 f′·f″, 흡수, 스펙트럼 표와 정련 가능한 곡선), 단결정·적분강도(완료: `TermSpec::Intensities`, `LoadIntensityList`), 짝분포함수 G(r)(완료: `TermSpec::PairDistribution`, `LoadPairs`), 전역 탐색 | 위와 같음 |
+| 6 | TOF(완료: 펄스 3종, 입사 스펙트럼, 흡수, 다중 뱅크, Res = 5·6 분해능 파일), 에너지 분산(완료: 에너지 축, 분해능, 반사별 f′·f″, 흡수, 스펙트럼 표와 정련 가능한 곡선), 단결정·적분강도(완료: `TermSpec::Intensities`, `LoadIntensityList`), 짝분포함수 G(r)(완료: `TermSpec::PairDistribution`, `LoadPairs`), 전역 탐색 | 위와 같음 |
 | 7 | 창 전체의 재설계와 창·MCP의 동등성([gui-design.md](gui-design.md)) | gui-design.md 7절의 단계별 확인 통과 |
 
 모델 인터페이스를 2단계에 두는 이유는, 뒤로 미루면 4–6단계의 기능마다 엔진을 다시 뜯어야 하기 때문이다.

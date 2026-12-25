@@ -11,7 +11,8 @@ use crate::terms::{Effect, Parameter, Ray, Term, TermSpec, Widths};
 const STEP: f64 = 1.0e-4;
 
 /// Widths that a resolution file gives, on top of U, V, W, X, Y and the terms of the sample. It
-/// has no parameters.
+/// has no parameters. One over times of flight gives nothing by itself: the
+/// [`Bank`](crate::Bank) of the pattern takes it in.
 #[derive(Debug)]
 pub struct ResolutionFile {
     spec: TermSpec,
@@ -51,9 +52,6 @@ impl ResolutionFile {
             Resolution::Law(..) if bank.scans_energy => {
                 return Err(refuse("it is for a scan of the energy".into()));
             }
-            Resolution::TimeOfFlight(_) => {
-                return Err(refuse("it is for times of flight".into()));
-            }
             Resolution::Law(_, [first, second]) if first != second => {
                 let given = bank.wavelengths.map(|[first, second, _]| [first, second]);
                 match wavelengths.or(given) {
@@ -82,6 +80,10 @@ impl ResolutionFile {
             bank,
             border,
         })
+    }
+
+    pub(crate) fn bank(&self) -> &Bank {
+        &self.bank
     }
 
     /// Squared Gaussian and Lorentzian FWHM; a table keeps its end values beyond its ends.
@@ -115,6 +117,9 @@ impl Term for ResolutionFile {
     }
 
     fn widths(&self, ray: &Ray, _: &[f64]) -> Option<Widths> {
+        if matches!(self.bank.resolution, Resolution::TimeOfFlight(_)) {
+            return None;
+        }
         let second = (self.border.as_ref())
             .is_some_and(|b| (ray.line.wavelength > b.wavelength) == b.second_is_longer);
         let [here, before, after] = [0.0, -STEP, STEP]
@@ -135,6 +140,9 @@ impl Term for ResolutionFile {
     fn warnings(&self, [first, last]: [f64; 2]) -> Vec<String> {
         const POINTS: usize = 200;
         let mut warnings = Vec::new();
+        if matches!(self.bank.resolution, Resolution::TimeOfFlight(_)) {
+            return warnings;
+        }
         if let Some([low, high]) = self.table()
             && (first < low || high < last)
         {

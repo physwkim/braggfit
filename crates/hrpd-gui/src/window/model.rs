@@ -639,6 +639,9 @@ impl Model {
         };
         if !none.is_empty() {
             ui.label(colored(none, desk.colors.muted));
+            if (part, axis) == (Part::Shape, Axis::Time) {
+                self.resolution(ui, member, requests);
+            }
             return;
         }
         match part {

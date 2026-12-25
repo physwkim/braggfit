@@ -1,6 +1,6 @@
 //! A pattern of times of flight.
 
-use hrpd_engine::{BeamAbsorption, PulseShape, Sampling, TimeOfFlight};
+use hrpd_engine::{BeamAbsorption, PulseShape, Sampling, TermSpec, TimeOfFlight};
 
 use crate::common::{folder, project, save, times};
 use crate::screen::{SIZES, Screen};
@@ -102,6 +102,8 @@ fn times_of_flight_are_loaded_with_their_bank_in_one_step() {
     let times = (0..900).map(|i| 10_000.0 * 1.001f64.powi(i));
     let lines: String = times.map(|time| format!("{time:.3} 7\n")).collect();
     std::fs::write(folder.join("times.xy"), lines).unwrap();
+    let flight = "Made up\nTWOTH 90\nSIGMA 0 4 0\nGAMMA 0 0 0\nALFBE 0 0.05 1 0\n";
+    std::fs::write(folder.join("flight.irf"), flight).unwrap();
     for size in SIZES {
         let mut screen = Screen::opened("times-loaded", &path, size);
         screen.click("1 Data");
@@ -159,6 +161,23 @@ fn times_of_flight_are_loaded_with_their_bank_in_one_step() {
         screen.until("0.16", |s| per_angstrom(s) == Some(0.16));
         screen.settle();
         screen.picture("times-absorption");
+        screen.click("6 Widths");
+        screen.reach("Res of the resolution file");
+        screen.enter("Res of the resolution file", "5");
+        screen.reach("Load resolution file…");
+        screen.pick(&folder.join("flight.irf"));
+        screen.click("Load resolution file…");
+        screen.until("resolution file", |s| {
+            let terms = &s.session().view().snapshot.experiment.patterns[0]
+                .setup
+                .terms;
+            let mut specs = terms.iter().filter_map(|term| term.spec());
+            specs.any(|spec| matches!(spec, TermSpec::ResolutionFile { res: 5, .. }))
+        });
+        screen.settle();
+        of_times(&screen);
+        screen.picture("times-widths");
+        screen.click("1 Data");
         let own = |s: &Screen| {
             let params = &s.session().view().snapshot.params;
             ["sigma1", "alpha0", "muR"].map(|name| {

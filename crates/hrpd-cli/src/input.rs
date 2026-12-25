@@ -3662,6 +3662,25 @@ mod tests {
         assert!(error.contains("tiny.xye: "), "{error}");
     }
 
+    #[test]
+    fn a_bank_has_a_resolution_file_over_times() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let text = std::fs::read_to_string(directory.join("tiny.toml")).unwrap();
+        let read = |instrument: &str| {
+            let text = text.replace("wavelength = 1.2\npolarization = 0.5", instrument);
+            toml::from_str::<Input>(&text).unwrap().project(&directory)
+        };
+        let file = "resolution = { file = \"flight.irf\", res = 5 }\n";
+        let bank = "[instrument.time_of_flight]\ntwo_theta = 90\ndif_c = 20\n\
+                    pulse = \"back_to_back\"";
+        let project = read(&format!("radiation = \"neutron\"\n{file}{bank}")).unwrap();
+        let of = |name: &str| project.snapshot().params[&format!("pattern/{name}")].value;
+        assert_eq!((of("sigma1"), of("alpha1"), of("beta0")), (0.0, 0.0, 0.0));
+        let angles = format!("wavelength = 1.2\npolarization = 0.5\n{file}");
+        let error = read(&angles).err().unwrap().to_string();
+        assert!(error.contains("needs a time-of-flight pattern"), "{error}");
+    }
+
     const TWO: &str = r#"
         [model]
         background_terms = 2

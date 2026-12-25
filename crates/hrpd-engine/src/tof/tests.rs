@@ -235,3 +235,213 @@ fn a_line_ends_below_the_rounding_error() {
         );
     }
 }
+
+const FILE: &str = "Made up\n\
+    ZD2TOF 1 5000 2\nTWOTH 90\nSIGMA 2 40 5\nGAMMA 3 2 1\nALFBE 0.1 0.03 0.4 0.05\n";
+const CROSSED: &str = "Made up\n\
+    ZD2TOF 1 5000\nZD2TOT 2 4900 3 0.7 1.5\nTWOTH 90\nSIGMA 2 40 5\nGAMMA 3 2 1\n\
+    ALFBE 0.5 1 2 10\nALFBT 9 60 1 5\n";
+const LISTS: &str = "Made up\nTWOTH 60\nLIST_SIG_GAM_ALF_BET_SHIFT 3\n\
+    1.0 50 3 0.6 0.08 -1\n2.0 200 5 0.3 0.04 3\n3.0 500 6 0.2 0.03 2\n";
+
+fn filed(pulse: PulseShape, text: &str, res: i32) -> Result<Bank, EngineError> {
+    Bank::new(&bank(pulse))?.with_file(&ResolutionFile::new(text, res, 0, None)?, res)
+}
+
+/// One shift and the widths and rates of a peak.
+fn effects(bank: &Bank, d: f64, values: &[f64]) -> Vec<Effect> {
+    let ray = ray(bank, d);
+    let widths = bank.widths(&ray, values).unwrap();
+    let tails = bank.tails(&ray, values).unwrap();
+    let shift = bank.shift(&ray, values).unwrap();
+    vec![
+        shift,
+        widths.variance,
+        widths.lorentzian,
+        tails.rise,
+        tails.fall,
+        tails.share,
+    ]
+}
+
+#[test]
+fn the_constants_of_a_file_add_to_the_parameters_of_the_same_meaning() {
+    let of_file = [2.0, 40.0, 5.0, 3.0, 2.0, 1.0];
+    let widths = ["sigma2", "sigma1", "sigma0", "gamma2", "gamma1", "gamma0"];
+    let cases: [(_, _, _, &[(&str, f64)]); 3] = [
+        (
+            PulseShape::BackToBack,
+            FILE,
+            5,
+            &[
+                ("alpha0", 0.1),
+                ("beta0", 0.03),
+                ("alpha1", 0.4),
+                ("beta1", 0.05),
+            ],
+        ),
+        (
+            PulseShape::IkedaCarpenter,
+            FILE,
+            5,
+            &[
+                ("alpha0", 0.1),
+                ("beta0", 0.03),
+                ("alpha1", 0.4),
+                ("kappa", 0.05),
+            ],
+        ),
+        (
+            PulseShape::Crossover,
+            CROSSED,
+            6,
+            &[
+                ("alpha0_e", 0.5),
+                ("beta0_e", 1.0),
+                ("alpha1_e", 2.0),
+                ("beta1_e", 10.0),
+                ("alpha0_t", 9.0),
+                ("beta0_t", 60.0),
+                ("alpha1_t", 1.0),
+                ("beta1_t", 5.0),
+            ],
+        ),
+    ];
+    for (pulse, text, res, of_pulse) in cases {
+        let (plain, with_file) = (Bank::new(&bank(pulse)).unwrap(), filed(pulse, text, res));
+        let with_file = with_file.unwrap();
+        let own = values(pulse, &[]);
+        let mut sums = own.clone();
+        for (name, value) in widths
+            .into_iter()
+            .zip(of_file)
+            .chain(of_pulse.iter().copied())
+        {
+            let name = format!("pattern/{name}");
+            let at = plain.parameters().iter().position(|p| p.name == name);
+            sums[at.unwrap()] += value;
+        }
+        for d in [0.8, 1.4, 2.5] {
+            let both = effects(&plain, d, &sums)
+                .into_iter()
+                .zip(effects(&with_file, d, &own));
+            for (i, (a, b)) in both.enumerate() {
+                assert_eq!(
+                    (a.value, a.by_wavelength),
+                    (b.value, b.by_wavelength),
+                    "{i} {pulse:?}"
+                );
+                assert_eq!(a.by_parameters, b.by_parameters, "{i} {pulse:?}");
+            }
+        }
+        // By itself it is the whole instrument.
+        let defaults: Vec<f64> = with_file.parameters().iter().map(|p| p.default).collect();
+        assert_eq!(
+            effects(&with_file, 1.4, &defaults)[1].value,
+            2.0 * 1.4f64.powi(4) + 40.0 * 1.4 * 1.4 + 5.0
+        );
+    }
+}
+
+#[test]
+fn the_lists_of_a_file_are_linear_in_between_and_constant_beyond() {
+    let bank = filed(PulseShape::BackToBack, LISTS, 5).unwrap();
+    let defaults: Vec<f64> = bank.parameters().iter().map(|p| p.default).collect();
+    for (d, shift, expected) in [
+        (1.5, 1.0, [125.0, 4.0, 0.45, 0.06]),
+        (2.0, 3.0, [200.0, 5.0, 0.3, 0.04]),
+        (0.5, -1.0, [50.0, 3.0, 0.6, 0.08]),
+        (4.0, 2.0, [500.0, 6.0, 0.2, 0.03]),
+    ] {
+        let found = effects(&bank, d, &defaults);
+        assert!((found[0].value - 5000.0 * d - shift).abs() < 1.0e-9, "{d}");
+        for (found, expected) in found[1..].iter().zip(expected) {
+            assert!((found.value - expected).abs() < 1.0e-9, "{d} {expected}");
+        }
+    }
+    let values = values(PulseShape::BackToBack, &[]);
+    for d in [0.7, 1.4, 2.5, 3.6] {
+        for i in 0..5 {
+            check_at(
+                &format!("{i}"),
+                &ray(&bank, d),
+                &values,
+                &|ray: &Ray, v: &[f64]| effects(&bank, bank.spacing(ray), v).swap_remove(i),
+            );
+        }
+    }
+    let warnings = bank
+        .over([2500.0, 14000.0])
+        .unwrap()
+        .warnings([2500.0, 14000.0]);
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(
+        warnings[0].contains("from d = 1.000 to 3.000 Å"),
+        "{}",
+        warnings[0]
+    );
+    assert!(warnings[1].contains("60°"), "{}", warnings[1]);
+}
+
+#[test]
+fn a_parameter_may_take_off_what_the_file_gives_and_no_more() {
+    let broken = |bank: &Bank, name: &str, value: f64| {
+        let all = bank.parameters();
+        let of = |own: &str| match own == format!("pattern/{name}") {
+            true => value,
+            false => all.iter().find(|p| p.name == own).unwrap().default,
+        };
+        let values: Vec<f64> = all.iter().map(|p| of(&p.name)).collect();
+        let is_broken = |c: &Condition| {
+            let sum: f64 = c.terms.iter().map(|(name, slope)| slope * of(name)).sum();
+            c.offset + sum < -c.slack
+        };
+        bank.conditions(&values).iter().any(is_broken)
+    };
+    let whole = |bank: Bank| bank.over([2500.0, 14000.0]).unwrap();
+    let constants = whole(filed(PulseShape::BackToBack, FILE, 5).unwrap());
+    for (name, least) in [
+        ("sigma0", -5.0),
+        ("gamma0", -1.0),
+        ("alpha0", -0.1),
+        ("beta0", -0.03),
+    ] {
+        assert!(!broken(&constants, name, least), "{name}");
+        assert!(broken(&constants, name, 40.0 * least), "{name}");
+    }
+    // Below the lowest point, which is none of the usual places.
+    let dip =
+        "Made up\nSIGMA 0 40 5\nGAMMA 0 0 0\nLISTALFBET 3\n1 0.6 0.08\n2.03 0.1 0.04\n3 0.4 0.05\n";
+    let lists = whole(filed(PulseShape::BackToBack, dip, 5).unwrap());
+    assert!(!broken(&lists, "alpha0", -0.099));
+    assert!(broken(&lists, "alpha0", -0.101));
+    let crossed = whole(filed(PulseShape::Crossover, CROSSED, 6).unwrap());
+    assert!(!broken(&crossed, "beta0_t", -40.0));
+    assert!(broken(&crossed, "beta0_t", -70.0));
+    let ikeda = whole(filed(PulseShape::IkedaCarpenter, FILE, 5).unwrap());
+    assert!(!broken(&ikeda, "kappa", -0.04));
+    assert!(broken(&ikeda, "kappa", -0.05));
+    let bare = FILE.replace("0.1 0.03 0.4 0.05", "0.1 5 0.5 0");
+    let bare = whole(filed(PulseShape::IkedaCarpenter, &bare, 5).unwrap());
+    let start = |name: &str| {
+        let all = bare.parameters();
+        let own = all.iter().find(|p| p.name == format!("pattern/{name}"));
+        own.unwrap().default
+    };
+    assert_eq!(["alpha0", "beta0", "kappa"].map(start), [0.0, 0.0, 50.0]);
+}
+
+#[test]
+fn a_file_for_another_pulse_is_refused() {
+    use PulseShape::{BackToBack, Crossover, IkedaCarpenter};
+    let bare = CROSSED.split("ALFBT").next().unwrap();
+    for (pulse, text, res) in [
+        (Crossover, FILE, 5),
+        (Crossover, bare, 6),
+        (BackToBack, CROSSED, 6),
+        (IkedaCarpenter, LISTS, 5),
+        (BackToBack, "Law\n0.02 0 0.01 0.01 0.02 0\n", 1),
+    ] {
+        assert!(filed(pulse, text, res).is_err(), "{pulse:?} {res}");
+    }
+}

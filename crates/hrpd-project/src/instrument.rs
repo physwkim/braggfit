@@ -227,6 +227,13 @@ fn fullprof(path: &Path, text: &str, choice: Choice) -> Result<Given, String> {
         .res
         .ok_or("the file does not say how it is to be read: give Res of its control file")?;
     let form = Form::from_res(res).ok_or_else(|| format!("Res = {res} is unknown"))?;
+    if form == Form::TimeOfFlight {
+        return Err(
+            "it is for times of flight: load it as the resolution file of a pattern of a \
+                    bank"
+                .into(),
+        );
+    }
     let irf = Irf::parse(text, form).map_err(|error| error.to_string())?;
     let numbers: Vec<usize> = (1..=irf.banks.len()).collect();
     let index = chosen(&numbers, choice.bank)?;

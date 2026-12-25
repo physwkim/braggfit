@@ -509,6 +509,35 @@ const SPECTRUM_CURVE: Case = Case {
     ..RIETVELD
 };
 
+/// The parameters are what the sample adds to the instrument of the file.
+const WITH_FILE: Case = Case {
+    prepare: |setup| {
+        bank(setup, PulseShape::BackToBack, Some(6.0e-4));
+        let text = "Made up\nTWOTH 90\nLIST_SIG_GAM_ALF_BET 3\n\
+                    1.0 35 1 0.22 0.052\n1.8 90 2 0.13 0.048\n4.0 480 4 0.06 0.045\n";
+        let file = TermSpec::ResolutionFile {
+            text: text.into(),
+            res: 5,
+            bank: 0,
+            wavelengths: None,
+        };
+        let file = file.build(&setup.phases).unwrap();
+        setup.terms.push(file);
+    },
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/uiso", 0.012),
+        ("pattern/sigma2", 6.0),
+        ("pattern/gamma1", 4.0),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
 const IKEDA_CARPENTER: Case = Case {
     prepare: |setup| bank(setup, PulseShape::IkedaCarpenter, None),
     truth: &[
@@ -1674,6 +1703,7 @@ fn extinction_pulls_are_standard_normal() {
 fn a_bank_recovers_the_truth() {
     recovers_the_truth(&BACK_TO_BACK);
     recovers_the_truth(&IKEDA_CARPENTER);
+    recovers_the_truth(&WITH_FILE);
     recovers_the_truth(&CROSSOVER);
 }
 

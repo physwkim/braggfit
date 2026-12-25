@@ -308,3 +308,53 @@ fn an_older_file_keeps_a_width_under_its_new_name() {
     let opened = Project::open(&file).unwrap().snapshot();
     assert_eq!(opened.params, project.snapshot().params);
 }
+
+#[test]
+fn a_bank_takes_a_resolution_file_over_times() {
+    let project = project(50);
+    let path = write("filed", 10.0);
+    let written = |name: &str, text: &str| {
+        let path = path.with_file_name(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    let flight = "Made up\nTWOTH 90\nSIGMA 0 4000 0\nGAMMA 0 0 0\nALFBE 0 0.05 1 0\n";
+    let flight = written("times-flight.irf", flight);
+    let angles = written("times-angles.irf", "Law\n0.02 0 0.01 0.01 0.02 0\n");
+    let resolution = |path: &Path, res: i32| Command::LoadResolution {
+        pattern: "pattern".into(),
+        path: path.to_owned(),
+        res,
+        bank: 0,
+        wavelengths: None,
+    };
+    let is_filed = || {
+        let now = project.snapshot();
+        let terms = now.experiment.patterns[0].setup.terms.iter();
+        let mut specs = terms.filter_map(|term| term.spec());
+        specs.any(|spec| matches!(spec, TermSpec::ResolutionFile { .. }))
+    };
+    assert!(project.execute(resolution(&flight, 5)).is_err());
+    let times = load("pattern", &path, Some(bank(5000.0)));
+    // One in degrees does not stay with times.
+    project.execute(resolution(&angles, 1)).unwrap();
+    project.execute(times).unwrap();
+    assert!(!is_filed());
+    assert!(project.execute(resolution(&angles, 1)).is_err());
+
+    let highest = |project: &Project| {
+        let now = project.snapshot();
+        let all = hrpd_engine::calculate_all(&*now.experiment, &now.params).unwrap();
+        all[0].calculated.iter().copied().fold(0.0, f64::max)
+    };
+    let sharp = highest(&project);
+    project.execute(resolution(&flight, 5)).unwrap();
+    calculates(&project.snapshot());
+    let broad = highest(&project);
+    assert!(broad < 0.9 * sharp, "{broad} {sharp}");
+
+    let file = path.with_extension("json");
+    let save = Command::Save { path: file.clone() };
+    project.execute(save).unwrap();
+    assert_eq!(highest(&Project::open(&file).unwrap()), broad);
+}

@@ -18,7 +18,7 @@ use crate::shapes::{
     Accumulation, Analytic, Drawn, LOCAL, PeakShape, Symmetric, accumulate, asymmetry_factor,
 };
 use crate::tails::scaled_erfc;
-use crate::tof::Bank;
+use crate::tof::{Bank, is_of_times};
 use crate::{
     AngleCurve, Capillary, CellAxis, Component, CorrelatedStrain, DirectedPart, DirectedStrain,
     Distribution, EnergyDispersive, EngineError, Extinction, ExtinctionModel, Extinguished,
@@ -914,14 +914,15 @@ impl Terms {
             own.paired = Some(paired);
             return Ok(own);
         }
-        if let Some(bank) = TimeOfFlight::of(setup) {
-            bank.check(setup)?;
-            let bank = Arc::new(Bank::new(&bank)?.with_phases(&setup.phases).over(ends)?);
+        if let Some(spec) = TimeOfFlight::of(setup) {
+            spec.check(setup)?;
+            let bank = Bank::of(setup)?.expect("it has its specification");
+            let bank = Arc::new(bank.with_phases(&setup.phases).over(ends)?);
             return Ok(Self::at_one_angle(setup, bank));
         }
         if let Some(detector) = EnergyDispersive::of(setup) {
             EnergyDispersive::check(setup)?;
-            no_pulse(setup)?;
+            nothing_of_times(setup)?;
             let detector = Arc::new(EnergyDetector::new(&detector)?.over(ends)?);
             return Ok(Self::at_one_angle(setup, detector));
         }
@@ -932,7 +933,7 @@ impl Terms {
                     .into(),
             ));
         }
-        no_pulse(setup)?;
+        nothing_of_times(setup)?;
         crate::geometry::check(&setup.terms)?;
         let polarization = LorentzPolarization::of(setup);
         if let Some(list) = IntensityList::of(setup) {
@@ -1334,7 +1335,13 @@ impl Terms {
     }
 }
 
-fn no_pulse(setup: &Setup) -> Result<(), EngineError> {
+fn nothing_of_times(setup: &Setup) -> Result<(), EngineError> {
+    let is_file = |spec| matches!(spec, TermSpec::ResolutionFile { res, .. } if is_of_times(res));
+    if (setup.terms.iter().filter_map(|term| term.spec())).any(is_file) {
+        return Err(EngineError::Unsupported(
+            "a resolution file over times of flight needs a time-of-flight pattern".into(),
+        ));
+    }
     let mut specs = setup.terms.iter().filter_map(|term| term.spec());
     if specs.any(|spec| matches!(spec, TermSpec::Single { pulse: true, .. })) {
         return Err(EngineError::Unsupported(

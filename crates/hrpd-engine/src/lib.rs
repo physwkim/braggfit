@@ -159,7 +159,7 @@ pub use terms::{
 };
 pub use texture::{March, Oriented, PoleDensity, PoleShare, Poles, TextureAxis, TextureMixture};
 pub use tie::{Formula, check_ties};
-pub use tof::{Bank, BeamAbsorption, IncidentSpectrum, PulseShape, TimeOfFlight};
+pub use tof::{Bank, BeamAbsorption, IncidentSpectrum, PulseShape, TimeOfFlight, is_of_times};
 pub use valence::landscape::{Basin, Energies, Landscape, Probe, Well};
 pub use valence::{Bond, BondValences, Pair, Species, ValenceSum, Valences, read_pairs};
 
