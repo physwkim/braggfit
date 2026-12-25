@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use hrpd_io::Pattern;
-use hrpd_project::change::{Change, Changed, Source};
+use hrpd_project::change::{Change, Changed, Scale, Source};
 
 fn source(name: &str, text: &str) -> Source {
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("change");
@@ -86,5 +86,86 @@ fn a_parabola_takes_an_odd_number_of_points() {
     for points in [0, 1, 4, 503] {
         let refused = Change::Derivative { points }.run(&counts).unwrap_err();
         assert!(refused.contains("odd number"), "{refused}");
+    }
+}
+
+#[test]
+fn points_go_to_every_axis_by_its_law_and_come_back() {
+    let angles = [20.02, 35.02, 60.02, 100.02];
+    let measured = source("angles.xye", &points(angles, |x| x));
+    let half = |x: f64| (0.5 * (x - 0.02)).to_radians().sin();
+    let d = angles.map(|x| 1.5 / (2.0 * half(x)));
+    let from = "angle:1.5,0.02";
+    let laws: [(&str, &dyn Fn(f64) -> f64); 7] = [
+        ("d", &|d| d),
+        ("Q", &|d| std::f64::consts::TAU / d),
+        ("s", &|d| 1.0 / d),
+        ("stl", &|d| 0.5 / d),
+        ("time:5000,-3,2,10", &|d| {
+            5000.0 * d - 3.0 + 2.0 * d * d + 10.0 / d
+        }),
+        ("energy:8", &|d| {
+            12.398_419_84 / (2.0 * d * 4f64.to_radians().sin())
+        }),
+        ("angle:0.7", &|d| 2.0 * (0.35 / d).asin().to_degrees()),
+    ];
+    for (to, law) in laws {
+        let change = |from: &str, to: &str| Change::Convert {
+            from: Some(from.parse().unwrap()),
+            to: to.parse().unwrap(),
+        };
+        let made = change(from, to).run(&measured).unwrap();
+        let mut expected = d.map(law).to_vec();
+        let falls = expected[0] > expected[3];
+        if falls {
+            expected.reverse();
+        }
+        for (found, expected) in made.pattern.two_theta.iter().zip(&expected) {
+            assert!(
+                (found / expected - 1.0).abs() < 1.0e-9,
+                "{to} {found} {expected}"
+            );
+        }
+        assert_eq!(made.pattern.intensity[0], angles[if falls { 3 } else { 0 }]);
+        let mut there = measured.clone();
+        there.pattern = made.pattern;
+        let back = change(to, from).run(&there).unwrap().pattern;
+        for (found, expected) in back.two_theta.iter().zip(angles) {
+            assert!((found - expected).abs() < 1.0e-8, "{to} {found} {expected}");
+        }
+        assert_eq!(back.intensity, angles);
+    }
+}
+
+#[test]
+fn points_without_a_place_are_left_out_and_unknown_axes_refused() {
+    let source = source("spacings.xye", &points([0.3, 0.5, 1.0, 2.0], |x| x));
+    let convert = |from: Option<&str>, to: &str| {
+        let from = from.map(|own| own.parse().unwrap());
+        let to = to.parse().unwrap();
+        Change::Convert { from, to }.run(&source)
+    };
+    let made = convert(Some("d"), "angle:1.5").unwrap();
+    assert_eq!(made.pattern.intensity, [2.0, 1.0]);
+    assert!(made.notes[0].starts_with("2 points were left out"));
+    assert!(convert(None, "Q").unwrap_err().contains("does not say"));
+    assert!(
+        convert(Some("d"), "angle:3.9")
+            .unwrap_err()
+            .contains("no places")
+    );
+    // This time falls and rises again with d.
+    let told = convert(Some("d"), "time:10,0,0,10").unwrap_err();
+    assert!(told.contains("same place"), "{told}");
+    for wrong in [
+        "angle",
+        "angle:0",
+        "angle:1.5,1,2",
+        "time:x",
+        "energy:180",
+        "d:1",
+        "e",
+    ] {
+        assert!(wrong.parse::<Scale>().is_err(), "{wrong}");
     }
 }

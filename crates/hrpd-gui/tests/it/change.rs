@@ -75,3 +75,37 @@ fn the_area_between_two_places_of_a_file_is_shown_with_its_background() {
     screen.settle();
     assert!(screen.sees("x is no place"));
 }
+
+#[test]
+fn a_file_is_put_over_another_axis() {
+    let folder = folder("axis-files");
+    let file = folder.join("hill.xye");
+    std::fs::write(&file, hill()).unwrap();
+    let mut screen = Screen::sized("axis", None, SIZES[0]);
+    screen.tool("Pattern operations");
+    screen.settle();
+    screen.picks.lock().unwrap().push(vec![file.clone()]);
+    screen.click("a file…");
+    screen.click("Another axis");
+    screen.until("what is needed", |s| s.sees("angle:wavelength"));
+    screen.enter("constants of the file", "1.5");
+    screen.settle();
+    screen.click("Q of the result");
+    screen.until("the points", |s| s.sees("the intensities are as they were"));
+    screen.settle();
+    no_clash(&screen);
+    screen.picture("change-axis");
+    let moved = folder.join("q.xye");
+    screen.picks.lock().unwrap().push(vec![moved.clone()]);
+    screen.reach("Write data…");
+    screen.click("Write data…");
+    let written = until("the file", || {
+        screen.settle();
+        let text = std::fs::read_to_string(&moved).ok();
+        text.filter(|text| !text.is_empty())
+    });
+    assert!(
+        written.contains("# q_per_angstrom observed sigma"),
+        "{written}"
+    );
+}

@@ -7,7 +7,7 @@ use egui::{DragValue, Ui, vec2};
 use hrpd_io::Pattern;
 use hrpd_project::Axis;
 use hrpd_project::area::{Area, Limits};
-use hrpd_project::change::{Change, Changed, Source};
+use hrpd_project::change::{Change, Changed, Scale, Source};
 use rsplot::{CurveSpec, Plot1D, YAxis};
 
 use super::crystal::{Answer, field};
@@ -39,6 +39,7 @@ impl PartialEq for Of {
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Slope,
+    Axis,
     Area,
 }
 
@@ -58,6 +59,46 @@ struct Drawn {
     axis: Option<Axis>,
 }
 
+struct OnAxis {
+    word: usize,
+    constants: String,
+}
+
+impl OnAxis {
+    fn new(word: usize) -> Self {
+        Self {
+            word,
+            constants: String::new(),
+        }
+    }
+
+    /// `of`: which of the two axes it is.
+    fn show(&mut self, ui: &mut Ui, desk: &Desk<'_>, label: &str, of: &str) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(label);
+            for (word, (_, title)) in Scale::WORDS.iter().zip(TITLES).enumerate() {
+                let chosen = ui.selectable_label(self.word == word, title);
+                name(ui.ctx(), chosen.id, &format!("{title} of {of}"));
+                if chosen.clicked() {
+                    *self = Self::new(word);
+                }
+            }
+        });
+        let (_, needs) = Scale::WORDS[self.word];
+        if !needs.is_empty() {
+            field(ui, desk, ("constants", needs, of), &mut self.constants);
+        }
+    }
+
+    fn scale(&self) -> Result<Scale, String> {
+        let (word, _) = Scale::WORDS[self.word];
+        format!("{word}:{}", self.constants).parse()
+    }
+}
+
+/// Those of [`Scale::WORDS`].
+const TITLES: [&str; 7] = ["2θ", "time", "energy", "d", "Q", "1/d", "sin θ/λ"];
+
 fn limit(text: &str) -> Result<Option<f64>, String> {
     let text = text.trim();
     let place = text.parse().map_err(|_| format!("{text} is no place"));
@@ -72,6 +113,8 @@ pub struct Changing {
     points: usize,
     limits: [String; 2],
     ends: usize,
+    /// Of the source, if it does not say its axis, and of the result: one of [`Scale::WORDS`].
+    axes: [OnAxis; 2],
     asked: Option<(Of, Asked)>,
     answer: Answer<Arc<Drawn>>,
     plot: Plot1D,
@@ -87,6 +130,7 @@ impl Changing {
             points: 3,
             limits: Default::default(),
             ends: 3,
+            axes: [OnAxis::new(0), OnAxis::new(3)],
             asked: None,
             answer: Answer::default(),
             plot: plot::new_plot(render, 10),
@@ -136,6 +180,19 @@ impl Changing {
         })
     }
 
+    /// `known`: whether the source says its own axis.
+    fn axis(&mut self, ui: &mut Ui, desk: &Desk<'_>, known: bool) -> Result<Asked, String> {
+        let [from, to] = &mut self.axes;
+        if !known {
+            from.show(ui, desk, "The file is over", "the file");
+        }
+        to.show(ui, desk, "Put it over", "the result");
+        Ok(Asked::Change(Change::Convert {
+            from: (!known).then(|| from.scale()).transpose()?,
+            to: to.scale()?,
+        }))
+    }
+
     fn area(&mut self, ui: &mut Ui, desk: &Desk<'_>, seen: (f64, f64)) -> Result<Asked, String> {
         let hints = ["the first point", "the last point"];
         for ((label, hint), text) in ["from", "to"].into_iter().zip(hints).zip(&mut self.limits) {
@@ -168,12 +225,20 @@ impl Changing {
         let member = snapshot.experiment.patterns.get(pattern);
         self.choose(ui, member.map(|own| &*own.name), requests);
         ui.horizontal_wrapped(|ui| {
-            for (kind, word) in [(Kind::Slope, "Slope"), (Kind::Area, "Area between limits")] {
+            for (kind, word) in [
+                (Kind::Slope, "Slope"),
+                (Kind::Axis, "Another axis"),
+                (Kind::Area, "Area between limits"),
+            ] {
                 ui.selectable_value(&mut self.kind, kind, word);
             }
         });
         let task = match self.kind {
             Kind::Slope => Ok(self.slope(ui)),
+            Kind::Axis => {
+                let hdf5 = |file: &PathBuf| hrpd_io::is_hdf5(file).unwrap_or(false);
+                self.axis(ui, desk, self.file.as_ref().is_none_or(hdf5))
+            }
             Kind::Area => self.area(ui, desk, seen),
         };
         let task = match task {
@@ -266,7 +331,7 @@ impl Changing {
                 self.plot.set_graph_x_limits(from, to);
                 self.plot.set_graph_y_limits(low, high, YAxis::Left);
             }
-            let title = made.axis.map_or("x of the file", Axis::title);
+            let title = made.title();
             self.plot.set_graph_x_label(title);
             self.plot.set_graph_y_label(made.column(), YAxis::Left);
             self.drawn = Some((made.clone(), dark));
@@ -296,6 +361,14 @@ impl Drawn {
         let start = x.partition_point(|x| *x < area.from - beside);
         let end = x.partition_point(|x| *x <= area.to + beside);
         (&x[start..end], &y[start..end])
+    }
+
+    fn title(&self) -> &str {
+        let own = match &self.made {
+            Made::Changed(changed) => changed.x.map(|(_, title)| title),
+            Made::Area(..) => None,
+        };
+        own.unwrap_or_else(|| self.axis.map_or("x of the file", Axis::title))
     }
 
     fn column(&self) -> &str {

@@ -1,21 +1,28 @@
 //! One pattern made into other data. The pattern itself stays as it is.
 
+mod scale;
+
 use std::path::Path;
+use std::sync::Arc;
 
 use hrpd_index::smooth::runs;
 use hrpd_io::{Loaded, Pattern, PatternError};
-use serde::{Deserialize, Serialize};
 
+use crate::axis::Places;
 use crate::combine::{nxazint::named_hdf5, text};
 use crate::{Axis, ProjectError, Snapshot, file};
 
+pub use scale::Scale;
+
 /// The points that are changed.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Source {
     pub name: String,
     /// Not known of a file alone.
     pub axis: Option<Axis>,
     pub pattern: Pattern,
+    /// What its axis and its parameters make of a spacing, of a pattern that knows both.
+    places: Option<Arc<Places>>,
     pub(crate) notes: Vec<String>,
 }
 
@@ -40,6 +47,14 @@ impl Source {
         };
         let counts = azint.is_none_or(|own| !own.normalized);
         let mut source = Self::new(name, axis, loaded.pattern, counts);
+        source.places = azint.and_then(|own| own.wavelength).map(|wavelength| {
+            Arc::new(Places::Angle {
+                wavelength,
+                zero: 0.0,
+                displacement: 0.0,
+                radius: None,
+            })
+        });
         source.notes.splice(0..0, loaded.remark);
         Ok(source)
     }
@@ -55,12 +70,13 @@ impl Source {
         }
         let data = snapshot.measured(pattern);
         let data = data.ok_or_else(|| format!("{pattern} has no data"))?;
-        Ok(Self::new(
-            pattern.into(),
-            Some(axis),
-            Pattern::clone(data),
-            axis != Axis::Distance,
-        ))
+        let counts = axis != Axis::Distance;
+        let mut source = Self::new(pattern.into(), Some(axis), Pattern::clone(data), counts);
+        if axis.has_places() {
+            let places = Places::of(&member.setup, &snapshot.params, pattern)?;
+            source.places = Some(Arc::new(places));
+        }
+        Ok(source)
     }
 
     fn new(name: String, axis: Option<Axis>, mut pattern: Pattern, counts: bool) -> Self {
@@ -78,16 +94,18 @@ impl Source {
             name,
             axis,
             pattern,
+            places: None,
             notes,
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Change {
     /// The slope of the parabola that is fitted to so many points around each one.
     Derivative { points: usize },
+    /// The same points on another axis; `from` is only for data that do not say what theirs is.
+    Convert { from: Option<Scale>, to: Scale },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -96,6 +114,8 @@ pub struct Changed {
     pub title: String,
     /// The name of its values in a file.
     pub column: &'static str,
+    /// The name of the axis in a file and on a plot, if it is not that of the source.
+    pub x: Option<(&'static str, &'static str)>,
     pub notes: Vec<String>,
 }
 
@@ -103,6 +123,7 @@ impl Change {
     pub fn run(&self, source: &Source) -> Result<Changed, String> {
         match self {
             Self::Derivative { points } => derivative(source, *points),
+            Self::Convert { from, to } => scale::convert(source, *from, *to),
         }
     }
 }
@@ -113,7 +134,8 @@ impl Changed {
         if named_hdf5(path) {
             return Err("this is written as text: give a name that ends in .xye".into());
         }
-        Ok(text(&self.title, &self.notes, self.column, &self.pattern))
+        let names = [self.x.map_or("x", |(column, _)| column), self.column];
+        Ok(text(&self.title, &self.notes, names, &self.pattern))
     }
 
     pub fn write(&self, path: &Path) -> Result<(), String> {
@@ -183,6 +205,7 @@ fn derivative(source: &Source, points: usize) -> Result<Changed, String> {
     Ok(Changed {
         title: format!("slope of {} over {points} points", source.name),
         column: "slope",
+        x: None,
         notes,
         pattern,
     })

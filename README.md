@@ -1173,6 +1173,8 @@ what was measured alike: a measured background is better refined with a factor o
 In the window, Tools, Pattern operations makes other data of one pattern, the one shown or a file, and draws them before they are
 written; the AI client has `change_pattern`. The slope at each point is that of a parabola fitted to the points around it, three or
 more, and is not taken over a gap: `hrpd pattern derivative sample.xye --points 7 --out slope.xye`.
+The same points over 2θ at another wavelength, times of flight, energies, d, Q, 1/d or sin θ/λ:
+`hrpd pattern convert sample.xye --from angle:1.5406 --to Q --out q.xye`; a project knows its own axis, with its zero shift.
 The area between two places is given with and without a straight background, through the means of a few points at each limit, and with
 the height, the centroid and the width of what stands above it: `hrpd pattern integrate sample.xye --from 20 --to 24 --ends 5`, or
 `integrate_pattern`.

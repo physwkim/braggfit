@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use hrpd_project::change::Change;
+use hrpd_project::change::{Change, Scale};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 
@@ -28,15 +28,27 @@ pub enum AskedChange {
         /// out, to 501. More give less noise and flatter peaks.
         points: Option<usize>,
     },
+    /// The same points over another axis. An axis is angle:WAVELENGTH[,ZERO],
+    /// time:DIFC[,ZERO[,DIFA[,DIFB]]], energy:2THETA (of the detector), d, Q, s (1/d) or stl
+    /// (sin θ/λ), in Å, degrees, µs and keV, such as angle:1.5406.
+    Convert {
+        /// The axis of a data file that does not say it. A pattern of the project knows its own.
+        from: Option<String>,
+        to: String,
+    },
 }
 
 impl AskedChange {
-    pub fn of(&self) -> Change {
-        match self {
+    pub fn of(&self) -> Result<Change, String> {
+        Ok(match self {
             Self::Derivative { points } => Change::Derivative {
                 points: points.unwrap_or(3),
             },
-        }
+            Self::Convert { from, to } => Change::Convert {
+                from: from.as_deref().map(str::parse::<Scale>).transpose()?,
+                to: to.parse()?,
+            },
+        })
     }
 }
 

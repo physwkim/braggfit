@@ -169,12 +169,12 @@ impl Combined {
     /// As a data file, which says what it is made of.
     #[must_use]
     pub fn text(&self) -> String {
-        text(&self.title, &self.notes, "observed", &self.pattern)
+        text(&self.title, &self.notes, ["x", "observed"], &self.pattern)
     }
 }
 
 /// A data file with `title` and `notes` above its columns.
-pub(crate) fn text(title: &str, notes: &[String], column: &str, pattern: &Pattern) -> String {
+pub(crate) fn text(title: &str, notes: &[String], [x, y]: [&str; 2], pattern: &Pattern) -> String {
     let mut text = format!("# {title}\n");
     for note in notes {
         let _ = writeln!(text, "# {note}");
@@ -185,8 +185,8 @@ pub(crate) fn text(title: &str, notes: &[String], column: &str, pattern: &Patter
         sigma,
     } = pattern;
     text += &match sigma {
-        Some(sigma) => hrpd_io::table(&["x", column, "sigma"], &[two_theta, intensity, sigma]),
-        None => hrpd_io::table(&["x", column], &[two_theta, intensity]),
+        Some(sigma) => hrpd_io::table(&[x, y, "sigma"], &[two_theta, intensity, sigma]),
+        None => hrpd_io::table(&[x, y], &[two_theta, intensity]),
     };
     text
 }

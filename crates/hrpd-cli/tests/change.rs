@@ -81,3 +81,37 @@ fn the_area_between_limits_is_printed() {
     let past = ["pattern", "integrate", "tent.xye", "--to", "5"];
     assert!(folder.refused(&past).contains("where the data are"));
 }
+
+#[test]
+fn a_pattern_goes_from_angles_to_spacings() {
+    let folder = Folder::new("change-axis");
+    folder.file("two.xye", "0 1 1\n30 10 1\n60 20 2\n180 5 1\n");
+    let convert = |from: &'static str, to: &'static str| {
+        [
+            "pattern", "convert", "two.xye", "--from", from, "--to", to, "--out", "d.xye",
+        ]
+    };
+    let said = folder.said(&convert("angle:1.5", "d"));
+    assert!(said.contains("1 points were left out"), "{said}");
+    let text = folder.read("d.xye");
+    assert!(text.contains("# d_angstrom observed sigma\n"), "{text}");
+    let rows = text.lines().filter(|line| !line.starts_with('#'));
+    let rows: Vec<Vec<f64>> = rows
+        .map(|line| line.split(' ').map(|own| own.parse().unwrap()).collect())
+        .collect();
+    assert_eq!(
+        rows.iter().map(|row| row[1]).collect::<Vec<_>>(),
+        [5.0, 20.0, 10.0]
+    );
+    assert!((rows[1][0] - 1.5).abs() < 1.0e-12);
+    assert!(
+        folder
+            .refused(&convert("angle", "d"))
+            .contains("angle:wavelength[,zero]")
+    );
+    assert!(
+        folder
+            .refused(&convert("d", "e"))
+            .contains("one of angle, time")
+    );
+}

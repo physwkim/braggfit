@@ -5016,6 +5016,16 @@ fn frames_of_an_area_detector_are_loaded_started_and_refined_in_turn() {
     assert_eq!(made["made_of"], "slope of frames.h5, frame 2 over 5 points");
     let written = hrpd_io::Pattern::read(Path::new(made["path"].as_str().unwrap())).unwrap();
     assert_eq!(made["points"], written.two_theta.len());
+    let over = |from: Value, to: &str| {
+        let change = json!({ "convert": { "from": from, "to": to } });
+        let asked = json!({ "file": made["path"], "change": change, "path": "q.xye" });
+        client.call("change_pattern", asked)
+    };
+    let moved = over(json!("angle:1.5"), "Q").unwrap();
+    assert_eq!(moved["made_of"], "slope.xye over Q (Å⁻¹)");
+    assert_eq!(moved["points"], made["points"]);
+    let told = over(Value::Null, "Q").unwrap_err();
+    assert!(told.contains("does not say what its x axis is"), "{told}");
     let area = json!({ "file": "frames.h5", "frame": 2, "ends": 0 });
     let area = client.call("integrate_pattern", area).unwrap();
     assert_eq!(area["points"], made["points"]);

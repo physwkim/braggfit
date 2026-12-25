@@ -119,6 +119,10 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[],
     ),
     (
+        "hrpd pattern convert sample.xye --from angle:1.5406 --to Q --out q.xye",
+        &[],
+    ),
+    (
         "hrpd pattern integrate sample.xye --from 20 --to 24 --ends 5",
         &[],
     ),

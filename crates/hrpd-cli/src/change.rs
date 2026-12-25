@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use hrpd_cli::input::Error;
 use hrpd_cli::{open, println};
 use hrpd_project::area::{Area, Limits};
-use hrpd_project::change::{Change, Source};
+use hrpd_project::change::{Change, Scale, Source};
 use hrpd_project::is_project;
 
 #[derive(clap::Subcommand)]
@@ -18,6 +18,21 @@ pub enum Asked {
         /// less noise and flatter peaks
         #[arg(long, default_value_t = 3)]
         points: usize,
+        #[command(flatten)]
+        to: To,
+    },
+    /// The same points over another axis: 2θ, time of flight, energy, d, Q, 1/d or sin θ/λ
+    ///
+    /// An axis is angle:WAVELENGTH[,ZERO], time:DIFC[,ZERO[,DIFA[,DIFB]]], energy:2THETA, d, Q, s
+    /// (1/d) or stl (sin θ/λ), with Å, degrees, µs and keV
+    Convert {
+        #[command(flatten)]
+        of: Of,
+        /// The axis of the data, if they do not say it: a project and an NXazint1d file do
+        #[arg(long)]
+        from: Option<Scale>,
+        #[arg(long = "to", value_name = "AXIS")]
+        scale: Scale,
         #[command(flatten)]
         to: To,
     },
@@ -74,6 +89,15 @@ impl Of {
 pub fn run(asked: &Asked) -> Result<(), Error> {
     let (change, of, to) = match asked {
         Asked::Derivative { of, points, to } => (Change::Derivative { points: *points }, of, to),
+        Asked::Convert {
+            of,
+            from,
+            scale,
+            to,
+        } => {
+            let (from, scale) = (*from, *scale);
+            (Change::Convert { from, to: scale }, of, to)
+        }
         Asked::Integrate { of, from, to, ends } => {
             let (from, to, ends) = (*from, *to, *ends);
             return integrate(of, Limits { from, to, ends });
