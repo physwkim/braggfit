@@ -1257,8 +1257,8 @@ With `profile = true` a structure is compared with every point of the pattern in
 background, the peak shapes and the other phases stay as the Le Bail fit left them. That is slower, but nothing is grouped or
 left out where reflections overlap. The misfit is then χ² of the profile over that without the phase.
 
-A pattern that is a list of a crystal needs no Le Bail fit: its intensities are taken as they are, with twins and λ/2
-but without extinction. One of a powder is not taken, and a pattern beside a list cannot be fitted by Le Bail; both need
+A pattern that is a list of a crystal needs no Le Bail fit: its intensities are taken as they are, with twins, λ/2 and
+the `transmission` of a white beam but without extinction. One of a powder is not taken, and a pattern beside a list cannot be fitted by Le Bail; both need
 `intensities`.
 
 With several phases or patterns, `phase` and `pattern` name the one meant. The file `intensities` has a title, the

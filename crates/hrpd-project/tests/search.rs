@@ -616,6 +616,47 @@ fn a_project_with_a_list_of_a_crystal_is_searched_from_it() {
 }
 
 #[test]
+fn a_list_of_a_white_beam_is_searched_with_its_transmission() {
+    let project = project(50);
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("search-white.hkl");
+    let rows: Vec<_> = (0..64)
+        .map(|i| {
+            let transmission = [0.9, 0.3, 0.6][i % 3];
+            ([i / 16, i / 4 % 4, i % 4 + 1], transmission)
+        })
+        .collect();
+    let load = |values: &[f64]| {
+        let mut text = "t\n(3i4,2f12.4,i3,4f9.4)\n0\n".to_owned();
+        for (([h, k, l], transmission), value) in rows.iter().zip(values) {
+            text += &format!("{h:4}{k:4}{l:4}{value:12.4}{:12.4}{:3}", 1.0, 1);
+            text += &format!("{:9.4}{:9.4}{transmission:9.4}{:9.4}\n", 1.2, 40.0, 0.1);
+        }
+        std::fs::write(&path, text).unwrap();
+        let list = Command::LoadIntensityList {
+            pattern: "pattern".into(),
+            path: path.clone(),
+            list: ListFile {
+                transmission: true,
+                ..ListFile::new(IntensityFormat::White)
+            },
+            wavelength: None,
+        };
+        project.execute(list).unwrap();
+    };
+    load(&vec![1.0; rows.len()]);
+    set(&project, "g/scale", 1.0);
+    let now = project.snapshot();
+    let values = hrpd_engine::calculate_all(&*now.experiment, &now.params).unwrap();
+    load(&values[0].calculated);
+    for (label, _) in TRUTH {
+        for axis in ["x", "y", "z"] {
+            set(&project, &format!("g/{label}/{axis}"), 0.07);
+        }
+    }
+    explained(&project, Search::default(), rows.len());
+}
+
+#[test]
 fn a_list_beside_a_pattern_is_searched_and_the_pattern_is_not() {
     let member = |name: &str| Member {
         name: name.into(),

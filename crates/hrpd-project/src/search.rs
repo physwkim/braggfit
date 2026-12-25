@@ -270,7 +270,9 @@ fn listed(
             );
         }
         let reflections = components.iter().flat_map(|own| {
-            let factor = shares[own.domain] * f64::from(own.multiplicity.unwrap_or(1));
+            let transmission = own.beam.map_or(1.0, |beam| beam.transmission);
+            let factor =
+                transmission * shares[own.domain] * f64::from(own.multiplicity.unwrap_or(1));
             let of = |hkl, factor| Reflection { hkl, factor };
             let second = half.map(|half| of(own.hkl.map(|h| 2 * h), half * factor));
             [Some(of(own.hkl, factor)), second].into_iter().flatten()
