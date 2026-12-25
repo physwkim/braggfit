@@ -2230,12 +2230,14 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
             reason += " only writes ";
             reason += what;
             let ours = match keyword.as_str() {
-                "MAG_MERGE" => Some("merged.int"),
-                "SAVE_MAG_STRF" => Some("factors.mstf"),
+                "MAG_MERGE" => Some("reflections RESULT --out merged.int"),
+                "SAVE_MAG_STRF" => Some("reflections RESULT --out factors.mstf"),
+                "GENERATE_NEW_IRF" => Some("resolution RESULT --out own.irf"),
+                "MULTCELL" => Some("draw RESULT --out cells.mcif"),
                 _ => None,
             };
-            if let Some(file) = ours {
-                reason += &format!(", as `hrpd reflections RESULT --out {file}` does");
+            if let Some(ours) = ours {
+                reason += &format!(", as `hrpd {ours}` does");
             }
             log.note(command.line, "command", reason);
             continue;
