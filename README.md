@@ -1106,6 +1106,9 @@ within = 3.0                       # Å: nearer pairs have widths of their own, 
 diameters = { NaCl = 50 }          # Å: phases that are spheres, `<phase>/diameter`
 ```
 
+`diameters = { NaCl = { mean = 50, degree = 4 } }` is for spheres of many sizes: the diameters d are distributed over the
+atoms as dⁿ exp(-d (n + 1)/mean), n the degree from 3 to 100, with the variance mean²/(n + 1).
+
 The radiation gives the weights of the pairs; there is neither a wavelength, a polarization nor a background. The peaks are
 as wide as the displacement parameters of the two atoms, narrowed by `<phase>/delta1` and `/delta2` for near pairs that move
 together; `pattern/qdamp` and `pattern/qbroad` are the resolution of the instrument. As is usual, a peak is a Gaussian at the

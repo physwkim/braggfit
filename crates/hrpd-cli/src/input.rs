@@ -506,15 +506,41 @@ struct PairsEntry {
     within: f64,
     /// Of spherical particles (Å), by phase.
     #[serde(default)]
-    diameters: BTreeMap<String, f64>,
+    diameters: BTreeMap<String, DiameterEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(
+    untagged,
+    expecting = "a diameter is a number or { mean = …, degree = 3 to 100 }"
+)]
+enum DiameterEntry {
+    One(f64),
+    Distributed(Distributed),
+}
+
+/// See [`Sphere`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Distributed {
+    mean: f64,
+    degree: u32,
 }
 
 impl PairsEntry {
     fn read(&self, phases: &[Phase]) -> Result<PairDistribution, Error> {
-        let sphere = |(name, &diameter): (&String, &f64)| {
+        let sphere = |(name, own): (&String, &DiameterEntry)| {
             let phase = phases.iter().position(|phase| phase.name == *name);
             let phase = phase.ok_or_else(|| format!("diameters: no phase is named {name}"))?;
-            Ok::<_, Error>(Sphere { phase, diameter })
+            let (diameter, degree) = match *own {
+                DiameterEntry::One(diameter) => (diameter, None),
+                DiameterEntry::Distributed(Distributed { mean, degree }) => (mean, Some(degree)),
+            };
+            Ok::<_, Error>(Sphere {
+                phase,
+                diameter,
+                degree,
+            })
         };
         Ok(PairDistribution {
             qmax: self.qmax,
@@ -3307,18 +3333,22 @@ mod tests {
         let made = "qmax = 25\nwithin = 3\ndiameters = { NAME = 50 }".replace("NAME", name);
         let made = project("", &made).unwrap();
         let setup = &made.snapshot().experiment.patterns[0].setup;
-        assert_eq!(
-            PairDistribution::of(setup),
-            Some(PairDistribution {
-                qmax: Some(25.0),
-                within: 3.0,
-                spheres: vec![Sphere {
-                    phase: 0,
-                    diameter: 50.0,
-                }],
-            })
-        );
+        let mut wanted = PairDistribution {
+            qmax: Some(25.0),
+            within: 3.0,
+            spheres: vec![Sphere {
+                phase: 0,
+                diameter: 50.0,
+                degree: None,
+            }],
+        };
+        assert_eq!(PairDistribution::of(setup), Some(wanted.clone()));
         assert_eq!(setup.background_terms, 0);
+        let made = "qmax = 25\nwithin = 3\ndiameters = { NAME = { mean = 50, degree = 4 } }";
+        let made = project("", &made.replace("NAME", name)).unwrap();
+        wanted.spheres[0].degree = Some(4);
+        let setup = &made.snapshot().experiment.patterns[0].setup;
+        assert_eq!(PairDistribution::of(setup), Some(wanted));
         let error = project("", "diameters = { other = 50 }").unwrap_err();
         assert!(error.to_string().contains("other"), "{error}");
     }

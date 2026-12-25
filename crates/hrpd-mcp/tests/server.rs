@@ -4169,7 +4169,8 @@ fn a_pattern_becomes_g_of_r() {
     assert_eq!(snapshot.params["pattern/qdamp"].value, 0.04);
     let scale = &snapshot.params["g/scale"].state;
     assert!(matches!(scale, State::Free { .. }), "{scale:?}");
-    load(json!({ "qmax": 20.0, "spheres": [{ "phase": 0, "diameter": 40.0 }] })).unwrap();
+    load(json!({ "qmax": 20.0, "spheres": [{ "phase": 0, "diameter": 40.0, "degree": 4 }] }))
+        .unwrap();
     let now = client.call("list_models", json!({})).unwrap()["in_use"][0].clone();
     assert_eq!(now["r_angstrom"], json!([1.0, 9.0]));
     plain().unwrap();

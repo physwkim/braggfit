@@ -390,6 +390,43 @@ fn a_ball_of_atoms_has_the_pairs_of_the_sphere() {
 }
 
 #[test]
+fn distributed_diameters_give_the_mean_of_their_spheres() {
+    let crystal = Crystal {
+        cell: [3.0, 3.0, 3.0, 90.0, 90.0, 90.0],
+        atoms: vec![atom([0.0; 3], 1.0, 1.0, 0.004)],
+    };
+    let points = [3.0, 9.0, 30.0];
+    let of = |diameter: f64, degree: Option<u32>| {
+        let terms = Terms {
+            diameter: Some(diameter),
+            degree,
+            ..Terms::default()
+        };
+        calculate(&crystal, &terms, &points, &[]).unwrap().value
+    };
+    for degree in [3, 4, 11] {
+        let (mean, n) = (24.0, f64::from(degree));
+        let own = of(mean, Some(degree));
+        let mut sum = [0.0; 4];
+        let step = 0.2;
+        for i in 0..800 {
+            let diameter = step * (f64::from(i) + 0.5);
+            let x = diameter * (n + 1.0) / mean;
+            let share = (n * x.ln() - x).exp();
+            for (sum, value) in sum.iter_mut().zip(of(diameter, None)) {
+                *sum += share * value;
+            }
+            sum[3] += share;
+        }
+        for i in 0..3 {
+            let wanted = sum[i] / sum[3];
+            println!("{degree} {} {:.6} {wanted:.6}", points[i], own[i]);
+            assert!((own[i] - wanted).abs() < 1.0e-4 * own[0].abs());
+        }
+    }
+}
+
+#[test]
 fn one_atom_stands_for_its_orbit() {
     let mut own = nickel(0.005);
     for (atom, equivalents) in own.atoms.iter_mut().zip([4, 0, 0, 0]) {
@@ -500,11 +537,12 @@ fn slopes_are_those_of_differences() {
     let (crystal, wanted) = everything();
     let r = distances(1.1, 0.05, 300);
     let cases = [
-        (None, 0.04, 40.0),
-        (Some(18.0), 0.04, 40.0),
-        (Some(18.0), 0.01, 300.0),
+        (None, 0.04, 40.0, None),
+        (Some(18.0), 0.04, 40.0, None),
+        (Some(18.0), 0.01, 300.0, None),
+        (Some(18.0), 0.04, 40.0, Some(4)),
     ];
-    for (qmax, qdamp, diameter) in cases {
+    for (qmax, qdamp, diameter, degree) in cases {
         let terms = Terms {
             delta1: 0.2,
             delta2: 0.6,
@@ -514,6 +552,7 @@ fn slopes_are_those_of_differences() {
             qdamp,
             qmax,
             diameter: Some(diameter),
+            degree,
         };
         let own = calculate(&crystal, &terms, &r, &wanted).unwrap();
         for (which, slope) in wanted.iter().zip(&own.slopes) {
@@ -917,6 +956,10 @@ fn what_has_no_curve_is_refused() {
     assert!(of(&|_, terms| terms.delta2 = 9.0));
     assert!(of(&|_, terms| terms.qmax = Some(0.0)));
     assert!(of(&|_, terms| terms.diameter = Some(-1.0)));
+    assert!(of(&|_, terms| terms.degree = Some(4)));
+    assert!(of(&|_, terms| {
+        (terms.diameter, terms.degree) = (Some(40.0), Some(2));
+    }));
     let nickel = nickel(0.005);
     let new = |r: &[f64], wanted: &[Which]| calculate(&nickel, &Terms::default(), r, wanted);
     assert!(new(&[], &[]).is_err());

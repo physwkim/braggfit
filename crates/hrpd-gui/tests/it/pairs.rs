@@ -38,7 +38,7 @@ fn g_of_r_is_loaded_and_refined() {
         screen.reach("Choose the G(r)…");
         screen.click("Choose the G(r)…");
         screen.until("refusal", |s| s.sees("diameters: no phase is named other"));
-        screen.enter("diameters of G(r)", "g: 40");
+        screen.enter("diameters of G(r)", "g: 40 of degree 4");
         screen.enter("range of new data", "2 to 10");
         screen.reach("Choose the G(r)…");
         screen.settle();
@@ -57,6 +57,7 @@ fn g_of_r_is_loaded_and_refined() {
             spheres: vec![Sphere {
                 phase: 0,
                 diameter: 40.0,
+                degree: Some(4),
             }],
         };
         assert_eq!(pairs(&screen), Some(wanted));

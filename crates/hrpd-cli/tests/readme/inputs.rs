@@ -434,6 +434,11 @@ const PIECES: &[Entry] = &[
         "[[phase]]\ncif = \"layers.cif\"\nturbostratic = { stacking = \"c\", layers = 15, @ }",
     ),
     (
+        "diameters = { NaCl = { mean = 50, degree = 4 } }",
+        &[],
+        "[[phase]]\nname = \"NaCl\"\ncif = \"NaCl.cif\"\n[data.pair_distribution]\n@",
+    ),
+    (
         "shape = { harmonics = 4 }",
         &[],
         "[[phase]]\nsize = { diameter = 500, mixing = 1.0, @ }",

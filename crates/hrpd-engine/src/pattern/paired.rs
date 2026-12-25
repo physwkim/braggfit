@@ -75,6 +75,7 @@ impl Model<'_> {
                 qdamp: of(Part::Qdamp),
                 qmax: own.spec().qmax,
                 diameter: correlation.diameter,
+                degree: correlation.degree,
             };
             let mut wanted = Vec::new();
             let mut places = Vec::new();
@@ -360,6 +361,7 @@ mod tests {
             spheres: vec![Sphere {
                 phase: 1,
                 diameter: 31.0,
+                degree: Some(5),
             }],
         };
         let setup = setup(vec![corundum(), mixed()], radiation, own);

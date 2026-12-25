@@ -227,9 +227,19 @@ impl PairsForm {
                 .ok_or_else(|| format!("diameters: “{own}” is not as NaCl: 50"))?;
             let phase = (phases.iter().position(|phase| phase == name.trim()))
                 .ok_or_else(|| format!("diameters: no phase is named {}", name.trim()))?;
+            let (diameter, degree) = match diameter.split_once(" of degree ") {
+                Some((diameter, degree)) => (diameter, Some(degree.trim())),
+                None => (diameter, None),
+            };
             let diameter = cells::parse_value(diameter.trim())
                 .map_err(|error| format!("diameters: {error}"))?;
-            Ok::<_, String>(Sphere { phase, diameter })
+            let degree = (degree.map(str::parse).transpose())
+                .map_err(|_| format!("diameters: “{own}” is not as NaCl: 50 of degree 4"))?;
+            Ok::<_, String>(Sphere {
+                phase,
+                diameter,
+                degree,
+            })
         };
         let spheres = self.diameters.split(',').map(str::trim);
         let spheres = spheres.filter(|own| !own.is_empty()).map(sphere);
@@ -256,14 +266,14 @@ impl PairsForm {
             (
                 "diameters",
                 &mut self.diameters,
-                "Å, of spheres, as NaCl: 50",
+                "Å, of spheres, as NaCl: 50 or NaCl: 50 of degree 4",
             ),
         ];
         for (caption, text, hint) in fields {
             ui.horizontal(|ui| {
                 super::desk::caption(ui, desk.colors, caption);
                 let edit = egui::TextEdit::singleline(text).hint_text(hint);
-                let response = ui.add(edit.desired_width(200.0));
+                let response = ui.add(edit.desired_width(300.0));
                 name(ui.ctx(), response.id, &format!("{caption} of G(r)"));
             });
         }

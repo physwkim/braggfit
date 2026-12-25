@@ -78,8 +78,11 @@ pub struct Terms {
     /// Å⁻¹. `None` is no cut-off. Without qdamp a reflection within about 0.006 Å⁻¹ of it is
     /// cut in part.
     pub qmax: Option<f64>,
-    /// Of spherical particles (Å).
+    /// Of spherical particles (Å), the mean one with a degree.
     pub diameter: Option<f64>,
+    /// n in the distribution d^n exp(-d/D) of the diameters over the atoms, 3 to 100; `None` is
+    /// one size.
+    pub degree: Option<u32>,
 }
 
 impl Default for Terms {
@@ -93,8 +96,38 @@ impl Default for Terms {
             qdamp: 0.0,
             qmax: None,
             diameter: None,
+            degree: None,
         }
     }
+}
+
+pub(crate) const DEGREES: std::ops::RangeInclusive<u32> = 3..=100;
+
+/// The share of the pairs at the distance r that spheres of the diameter d have, and its slope by d:
+/// Kodama et al., Acta Cryst. A62 (2006) 444.
+fn sphere(r: f64, d: f64) -> [f64; 2] {
+    let x = r / d;
+    if x >= 1.0 {
+        return [0.0; 2];
+    }
+    let by = 1.5 * (x - x * x * x) / d;
+    [1.0 - 1.5 * x + 0.5 * x * x * x, by]
+}
+
+/// The same for diameters with the mean d distributed as in Howell, Proffen & Conradson, Phys. Rev.
+/// B73 (2006) 094107: the integral of [`sphere`] over x^n exp(-x)/n! is a sum of Poisson terms.
+fn spheres(r: f64, d: f64, degree: u32) -> [f64; 2] {
+    let n = f64::from(degree);
+    let x = r * (n + 1.0) / d;
+    let share =
+        |k: f64| 1.0 - 1.5 * k / n + 0.5 * k * (k - 1.0) * (k - 2.0) / (n * (n - 1.0) * (n - 2.0));
+    let (mut term, mut value, mut by_x) = ((-x).exp(), 0.0, 0.0);
+    for k in (0..degree - 1).map(f64::from) {
+        value += share(k) * term;
+        by_x += (share(k + 1.0) - share(k)) * term;
+        term *= x / (k + 1.0);
+    }
+    [value, -by_x * x / d]
 }
 
 /// Change of an atom with a parameter.
@@ -564,6 +597,9 @@ pub fn calculate(
     if terms.qmax.is_some_and(|v| !whole(v)) || terms.diameter.is_some_and(|v| !whole(v)) {
         return Err("Qmax and the diameter must be above 0".into());
     }
+    if (terms.degree).is_some_and(|n| terms.diameter.is_none() || !DEGREES.contains(&n)) {
+        return Err("a distribution of diameters needs their mean and a degree of 3 to 100".into());
+    }
     let equivalents: u32 = crystal.atoms.iter().map(|a| a.equivalents).sum();
     if equivalents as usize != crystal.atoms.len() {
         return Err("the first atoms of the pairs do not stand for all of the cell".into());
@@ -687,15 +723,10 @@ pub fn calculate(
     // Σ is divided by N <b>², and what a homogeneous crystal has is taken away.
     let by_composition = count / (mean * mean);
     let density = count / pairs.metric.volume;
-    let sphere = |r: f64| -> [f64; 2] {
-        terms.diameter.map_or([1.0, 0.0], |d| {
-            let x = r / d;
-            if x >= 1.0 {
-                return [0.0; 2];
-            }
-            let by = 1.5 * (x - x * x * x) / d;
-            [1.0 - 1.5 * x + 0.5 * x * x * x, by]
-        })
+    let shared = |r: f64| match (terms.diameter, terms.degree) {
+        (None, _) => [1.0, 0.0],
+        (Some(d), None) => sphere(r, d),
+        (Some(d), Some(degree)) => spheres(r, d, degree),
     };
     let faded = |r: f64| {
         if fade == 0.0 || r <= flat {
@@ -707,7 +738,7 @@ pub fn calculate(
     // With its slopes by qdamp and the diameter.
     let envelope = |r: f64, part: f64| -> [f64; 3] {
         let damped = part * (-0.5 * (r * terms.qdamp).powi(2)).exp();
-        let [value, by] = sphere(r);
+        let [value, by] = shared(r);
         let value = damped * value;
         [value, -r * r * terms.qdamp * value, damped * by]
     };

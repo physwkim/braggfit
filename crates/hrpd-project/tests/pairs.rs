@@ -19,6 +19,7 @@ fn pairs() -> PairDistribution {
         spheres: vec![Sphere {
             phase: 0,
             diameter: 60.0,
+            degree: Some(4),
         }],
     }
 }

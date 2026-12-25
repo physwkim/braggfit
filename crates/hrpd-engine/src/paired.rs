@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::model::is_zero;
+use crate::pairs::DEGREES;
 use crate::{
     EngineError, Parameter, Phase, Radiation, Sampling, Setup, Term, TermSpec, Weighting,
     unsupported,
@@ -15,8 +16,12 @@ const QBROAD: &str = "pattern/qbroad";
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sphere {
     pub phase: usize,
-    /// Å, where a refinement starts.
+    /// Å, where a refinement starts; the mean one with a `degree`.
     pub diameter: f64,
+    /// n of diameters that are distributed over the atoms as d^n exp(-d (n + 1)/mean), 3 to 100;
+    /// `None` is one size. The variance is mean²/(n + 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub degree: Option<u32>,
 }
 
 /// The points are G(r) (Å⁻²) at distances r (Å) in place of an angle, and the calculated curve is
@@ -126,6 +131,7 @@ pub(crate) struct Correlation {
     pub delta2: f64,
     pub ratio: f64,
     pub diameter: Option<f64>,
+    pub degree: Option<u32>,
 }
 
 /// What a parameter of [`Paired`] is.
@@ -163,6 +169,12 @@ impl Paired {
                     phase.name
                 )));
             }
+            if sphere.degree.is_some_and(|n| !DEGREES.contains(&n)) {
+                return Err(unsupported(format!(
+                    "{}: the degree of the diameters must be 3 to 100",
+                    phase.name
+                )));
+            }
             if own.spheres[..i]
                 .iter()
                 .any(|other| other.phase == sphere.phase)
@@ -180,6 +192,10 @@ impl Paired {
         &self.own
     }
 
+    fn sphere(&self, phase: usize) -> Option<&Sphere> {
+        self.own.spheres.iter().find(|sphere| sphere.phase == phase)
+    }
+
     /// In the order of the parameters.
     pub fn parts(&self) -> Vec<Part> {
         let mut parts = vec![Part::Qdamp, Part::Qbroad];
@@ -188,7 +204,7 @@ impl Paired {
             if self.own.within > 0.0 {
                 parts.push(Part::Ratio(p));
             }
-            if self.own.spheres.iter().any(|sphere| sphere.phase == p) {
+            if self.sphere(p).is_some() {
                 parts.push(Part::Diameter(p));
             }
         }
@@ -203,6 +219,7 @@ impl Paired {
             delta2: of(Part::Delta2(phase)).unwrap_or(0.0),
             ratio: of(Part::Ratio(phase)).unwrap_or(1.0),
             diameter: of(Part::Diameter(phase)),
+            degree: self.sphere(phase).and_then(|sphere| sphere.degree),
         }
     }
 }
@@ -218,9 +235,8 @@ impl Term for Paired {
                 Part::Delta2(p) => (of(p, "delta2"), 0.0),
                 Part::Ratio(p) => (of(p, "ratio"), 1.0),
                 Part::Diameter(p) => {
-                    let mut spheres = self.own.spheres.iter();
-                    let own = spheres.find(|sphere| sphere.phase == p);
-                    (of(p, "diameter"), own.expect("has one").diameter)
+                    let own = self.sphere(p).expect("has one");
+                    (of(p, "diameter"), own.diameter)
                 }
             };
             Parameter {
