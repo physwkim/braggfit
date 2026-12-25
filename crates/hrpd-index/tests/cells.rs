@@ -394,6 +394,15 @@ fn a_short_axis_puts_the_first_lines_in_one_zone() {
         pairs: Vec::new(),
     };
     assert!(search(flat).is_err());
+    let one = place([1, 0, 0]);
+    for far in [one + 1.0e-4, 170.0] {
+        let own = Known {
+            zones: Vec::new(),
+            pairs: vec![[one, far]],
+        };
+        assert!(zones(&all, &options(own.clone()), 2).is_err(), "{far}");
+        assert!(search(own).is_err(), "{far}");
+    }
 }
 
 #[test]
