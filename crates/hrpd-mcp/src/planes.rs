@@ -55,7 +55,8 @@ pub struct AskedPlane {
     pub file: Option<PathBuf>,
     /// How to read `file`.
     pub format: Option<CrystalFile>,
-    /// Settings of the diffractometer, a line of ω χ φ or 2θ ω χ φ each, after `plane.angles`.
+    /// Settings of the diffractometer, a line of ω χ φ or 2θ ω χ φ each, after `plane.angles`, with x y
+    /// before them if `plane` has a `distance`.
     pub angles: Option<PathBuf>,
     #[serde(default)]
     pub view: View,
@@ -225,8 +226,13 @@ pub fn settings(text: &str) -> Result<Vec<Vec<f64>>, String> {
         }
         let own: Result<Vec<f64>, _> = parts.iter().map(|part| part.parse()).collect();
         match own {
-            Ok(own) if own.len() == 3 || own.len() == 4 => found.push(own),
-            _ => return Err(format!("line {}: a setting is ω χ φ or 2θ ω χ φ", i + 1)),
+            Ok(own) if (3..=6).contains(&own.len()) => found.push(own),
+            _ => {
+                return Err(format!(
+                    "line {}: a setting is ω χ φ or 2θ ω χ φ, with x y before them on a detector",
+                    i + 1
+                ));
+            }
         }
     }
     Ok(found)

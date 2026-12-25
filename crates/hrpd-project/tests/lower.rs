@@ -7,7 +7,7 @@ use hrpd_engine::{
     Member, Moments, Phase, Quantity, RadialTerm, Radiation, Restraint, Sampling, Setup, State,
 };
 use hrpd_io::Pattern;
-use hrpd_project::{Command, LowerSymmetry, Project, Reply, Snapshot, structures};
+use hrpd_project::{Command, End, LowerSymmetry, Method, Project, Reply, Snapshot, structures};
 
 const FREE: State = State::Free {
     min: None,
@@ -401,6 +401,91 @@ fn a_file_brings_the_subgroup_back() {
     std::fs::remove_file(&path).unwrap();
     assert_eq!(labels(&other), labels(&own));
     assert!(off(&patterns(&own), &patterns(&other)) < 1.0e-12);
+}
+
+/// Counts of a tetragonal crystal, given to the cubic one, which does not fit them and then does
+/// in the group P 4 m m, from the places and the cell of the cube.
+#[test]
+fn a_refinement_in_the_subgroup_finds_the_crystal() {
+    let sites = "Ba Ba2+ 0 0 0 1 0.005\nTi Ti4+ 0.5 0.5 0.5224 1 0.004\n\
+                 O1 O2- 0.5 0.5 -0.0244 1 0.008\nO2 O2- 0.5 0 0.4895 1 0.008\n";
+    let cell = [3.995, 3.995, 4.034, 90.0, 90.0, 90.0];
+    let truth = project(&cif(cell, "P 4 m m", sites), None);
+    set(&truth, "pattern/background/0", 200.0);
+    set(&truth, "g/scale", 1.0);
+    set(&truth, "pattern/W", 0.09);
+    let mut seed = 7u64;
+    let mut even = || {
+        seed = (seed.wrapping_mul(6_364_136_223_846_793_005)).wrapping_add(1_442_695);
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let counts = patterns(&truth).remove(0).into_iter().map(|own| {
+        let far = (-2.0 * (1.0 - even()).ln()).sqrt() * (std::f64::consts::TAU * even()).cos();
+        own + own.sqrt() * far
+    });
+    let isotropic = perovskite();
+    let isotropic = &isotropic[..isotropic.rfind("loop_").unwrap()];
+    let mut own = setup(isotropic, None);
+    Arc::make_mut(&mut own.data).intensity = counts.collect();
+    own.weighting = Some(hrpd_engine::Weighting::Sqrt);
+    own.max_iterations = 60;
+    let own = Project::new(own).unwrap();
+    set(&own, "g/scale", 1.0);
+    set(&own, "pattern/W", 0.09);
+    set(&own, "pattern/background/0", 200.0);
+    let refined = || {
+        let started = own.execute(Command::Refine {
+            method: Method::Rietveld,
+        });
+        match started.unwrap().job().unwrap().wait().end.unwrap() {
+            End::Refined { outcome, .. } => outcome,
+            _ => panic!("a refinement"),
+        }
+    };
+    for name in [
+        "g/scale",
+        "pattern/background/0",
+        "g/a",
+        "g/Ba/uiso",
+        "g/Ti/uiso",
+        "g/O/uiso",
+    ] {
+        state(&own, name, FREE);
+    }
+    let cubic = refined();
+    own.execute(asked(&["-y,x,z", "-x,y,z"])).unwrap();
+    for (name, value) in [
+        ("g/a", 3.99),
+        ("g/c", 4.03),
+        ("g/Ti/z", 0.51),
+        ("g/O_1/z", -0.01),
+        ("g/O_2/z", 0.49),
+    ] {
+        set(&own, name, value);
+        state(&own, name, FREE);
+    }
+    let lowered = refined();
+    assert!(cubic.factors.chi2 > 100.0 && lowered.factors.chi2 < 1.15);
+    let truth = [
+        ("g/a", 3.995),
+        ("g/c", 4.034),
+        ("g/Ti/z", 0.5224),
+        ("g/O_1/z", -0.0244),
+        ("g/O_2/z", 0.4895),
+        ("g/Ba/uiso", 0.005),
+        ("g/Ti/uiso", 0.004),
+        ("g/O_1/uiso", 0.008),
+        ("g/O_2/uiso", 0.008),
+    ];
+    for (name, truth) in truth {
+        let found = lowered.values.iter().find(|own| own.name == name).unwrap();
+        let esds = (found.value - truth) / found.esd.unwrap();
+        assert!(
+            esds.abs() < 3.5,
+            "{name}: {} is {esds} esd off",
+            found.value
+        );
+    }
 }
 
 #[test]

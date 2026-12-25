@@ -807,7 +807,8 @@ from `--turn` and `--tilt`, and `--wave "0 0 0.31"` adds satellites. `--out` wri
 `--file crystal.hkl --format hklf4` has the measured intensities of a crystal. Equivalents of the group get the same disc, unless `--as-measured` is
 given. To index a crystal, `--angles settings.txt --wavelength 1.5406` shows reflections as rings at the place their settings give, one in each line: ω χ φ with 2θ = 2ω,
 or 2θ ω χ φ. With `--ub "0.2 0 0; 0 0.2 0; 0 0 0.1"`, the orientation matrix in 1/Å, the lattice is turned as the crystal is and each setting gets its h k l; without it
-the rings are in the frame of the diffractometer. An AI client has `reciprocal_plane`, and the window has Tools > Reciprocal planes, where the body turns
+the rings are in the frame of the diffractometer. `--distance 150` tells how many mm a flat detector stands from the sample, facing it at 2θ: each line then begins
+with the place of the reflection on it, x y ω χ φ or x y 2θ ω χ φ, in mm from its centre towards larger 2θ and up along the axis of ω. An AI client has `reciprocal_plane`, and the window has Tools > Reciprocal planes, where the body turns
 with the mouse and the pointer reads the indices.
 
 `hrpd twins --cell "3.84 3.89 11.7 90 90 90" --group "P m m m"` looks for the laws by which a crystal may twin: rotations
@@ -820,7 +821,8 @@ their UB matrices, the domain that the indices are of first, all on the same axe
 their place `--supercell` has a, b, c of each domain in the axes of a smaller cell that all share, and `--axes` with `--cell` the
 directions of a, b, c of each in one frame. It prints the angle between the domains and how many reflections fall together.
 `hrpd reduce` counts a reflection of a twin with the measured one if its indices are whole within `--tolerance`, or, with
-`--overlap 0.5`, if it is within half a degree. An AI client has `twin_domains`, and the window has it in Tools > Twin laws, "By the domains found".
+`--overlap 0.5`, if it is within half a degree. `--domain-group "R -3 m"` beside a `--group` of lower symmetry leaves out what the space group of the
+domains forbids in each of them, and yet merges only what `--group` makes equivalent. An AI client has `twin_domains`, and the window has it in Tools > Twin laws, "By the domains found".
 
 `hrpd calculator` has small calculations without a project: `planes` (d, Q, 2θ, multiplicity and absence of reflections),
 `convert` (one of d, 2θ, Q and sin θ/λ to the others, also to another wavelength), `angles` (planes and directions, `"(1 1 1)"
@@ -941,7 +943,8 @@ The layers lie in the plane of a and b, the cell is that of one layer spacing, a
 takes the rest. `count` is `{ mean = n }`, `"infinite"` or `{ exactly = n }`; an exact number of more than about a hundred
 layers is slow, and one that would take minutes is refused. `{ layers = ["A", "B", "A"] }` is a single stack in this order, whatever
 the probabilities; where more than one transition leads from a layer to the next, `{ transitions = [1, 1, 2] }` gives their
-numbers instead. `<phase>/stacking_2_probability`, `…_x`, `…_y`, `…_z`,
+numbers instead. The time of such an order grows as the square of its length: with a cell of one atom and six threads a step of a fit takes
+1 s for 400 layers, 3 s for 800 and 15 s for 1600; one of more than a minute is refused. `<phase>/stacking_2_probability`, `…_x`, `…_y`, `…_z`,
 `…_spread`, `…_spread_normal` and `<phase>/layers`, the mean, can be refined. Such a phase has a curve and no
 reflections, so what acts by reflection (texture, extinction, size or strain by direction, extraction) is refused beside it.
 The marks under the pattern are those of the cell of a layer. `average = { cycle = [1, 1, 1], group = "R -3 m" }` in `faults`
@@ -950,7 +953,7 @@ marks the reflections of the crystal of transitions that repeat for ever, whose 
 `width = [120, 80]` in `faults` gives the layers mean widths (Å, weighted by volume) along a and in their plane normal to it, which
 widens the rods in the plane of the layers; `<phase>/layer_width_a` and `…_b` can be refined. The size along the normal is `count`.
 The correlation falls as exp(−2r/W) with the distance r, and a rod between the two directions has a width between
-theirs. `rod` and `image` of `hrpd layers` leave the widths out. From a pattern made by the sum over the pairs of
+theirs. The picture of a plane below has the widths; the list along a rod has the intensity integrated across it, which they do not change. From a pattern made by the sum over the pairs of
 atoms, with widths of 45 and 80 Å, they come back within 2 %.
 
 `hrpd layers draw faulted.toml --layers 60 --seed 2 --hold "11-20: A"` draws an order with these probabilities, the same for the same
@@ -1607,7 +1610,8 @@ space group of a phase in its own axes, with its wave if it is modulated. After 
 the average one: by which part of a turn the phase goes, 0, s 1/2, t 1/3, q 1/4 or h 1/6, and one more for time reversal. There are
 letters for one wave and groups in the axes of the tables. The origin along the wave decides between equal symbols, so a published
 list may write the same group with other letters. The groups are worked out and not read from a table: their numbers are those of the
-list, not published ones. A phase takes one wave, and operations that are signed permutations of its axes. An AI client has
+list, not published ones. In eight magnetic groups (BNS 3.4, 4.10, 6.21, 7.28, 10.47, 11.55, 13.72 and 14.82) the published
+table has one entry more with one wave, which the axes a − 2c turn into another of its entries. A phase takes one wave, and operations that are signed permutations of its axes. An AI client has
 `superspace_groups`, and the window Tools, Space groups, where Use for gives one to a modulated phase.
 
 A group of types I to III has the same symbol after Opechowski and Guccione as in the BNS tables; for type IV the number stands

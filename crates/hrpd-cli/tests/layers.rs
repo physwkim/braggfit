@@ -164,6 +164,49 @@ fn the_spots_of_a_picture_lie_on_the_reciprocal_lattice() {
     assert!(ask("plane.jpg").unwrap_err().contains(".png"));
 }
 
+/// Against the transform of the correlation exp(−2r/W) of the layers, summed over their plane, with
+/// the spot as a Gaussian factor along the row of the picture.
+#[test]
+fn the_rods_of_a_picture_are_as_wide_as_the_layers_make_them() {
+    let folder = folder("wide", [90.0, 90.0], STRAIGHT);
+    let input = std::fs::read_to_string(folder.join("in.toml")).unwrap();
+    let input = input.replace("] }\n", "], width = [30, 60] }\n");
+    std::fs::write(folder.join("in.toml"), input).unwrap();
+    for (net, [x, y]) in [("h0l", [1.0, 0.0]), ("hhl", [0.5_f64.sqrt(); 2])] {
+        let size = ["--size", "200", "--width", "0.01", "--to", "1.4"];
+        let asked = ["image", "in.toml", "--out", "plane.txt", "--plane", net];
+        run(&folder, &[&asked[..], &size[..]].concat()).unwrap();
+        let text = std::fs::read_to_string(folder.join("plane.txt")).unwrap();
+        let pixel = 1.4 / 200.0;
+        // Through l = 1, where no other rod is near.
+        let row = 100 - (0.5 / pixel) as usize;
+        let row = text.lines().skip(1).nth(row).unwrap().split(' ');
+        let row: Vec<f64> = row.map(|own| own.parse().unwrap()).collect();
+        let sigma = 0.01 / (8.0 * 2.0_f64.ln()).sqrt();
+        let truth = |off: f64| {
+            let mut sum = 0.0;
+            for i in -300..=300 {
+                for j in -300..=300 {
+                    let [r, s] = [f64::from(i) * 0.6, f64::from(j) * 1.2];
+                    let along = std::f64::consts::TAU * (r * x + s * y);
+                    let decay = 2.0 * (r / 30.0).hypot(s / 60.0);
+                    sum += (-decay - 0.5 * (sigma * along).powi(2)).exp() * (off * along).cos();
+                }
+            }
+            sum
+        };
+        let place = |i: usize| (i as f64 + 0.5) * pixel - 0.7;
+        let middle = truth(place(100));
+        for i in 100..110 {
+            let [found, truth] = [row[i] / row[100], truth(place(i)) / middle];
+            assert!(
+                (found - truth).abs() < 0.004,
+                "{net} {i}: {found} for {truth}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_stack_is_written_as_a_structure() {
     let folder = folder("structure", [90.0, 120.0], CLOSE);

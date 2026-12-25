@@ -1407,6 +1407,11 @@ fn a_map_has_its_peaks_at_the_atoms_and_is_written_as_a_volume() {
         assert!(refused.to_string().contains(told), "{refused}");
     }
 
+    std::fs::write(&list, "2 0 0 50 180 4\n0 2 0 60 0 -1\n").unwrap();
+    let refused = client.call("density", json!({ "map": from(columns) }));
+    let refused = refused.unwrap_err().to_string();
+    assert!(refused.contains("negative"), "{refused}");
+
     let write = |file: &str| {
         let asked = json!({ "kind": "density", "path": file, "map": map });
         let told = client.call("export", asked).unwrap();
@@ -2035,7 +2040,23 @@ fn a_plane_of_the_reciprocal_lattice_is_drawn_of_a_cell_and_of_the_phase() {
     let words = content[0]["text"].as_str().unwrap();
     assert!(words.contains("intensit"), "{words}");
 
+    let on_detector = cubic(&[
+        ("wavelength", json!(1.5)),
+        ("distance", json!(100.0)),
+        ("angles", json!([[0.0, 0.0, 22.0, 0.0, 0.0]])),
+    ]);
+    let asked = json!({ "plane": on_detector, "path": "plane.svg" });
+    let made = client.call("reciprocal_plane", asked).unwrap();
+    assert!(made["shows"].as_str().unwrap().contains("setting"));
+
     for (asked, reason) in [
+        (
+            json!({ "plane": cubic(&[
+                ("wavelength", json!(1.5)),
+                ("angles", json!([[0.0, 0.0, 22.0, 0.0, 0.0]])),
+            ]) }),
+            "distance",
+        ),
         (json!({ "plane": { "axis": [0, 0, 0] } }), "direction"),
         (json!({ "phase": "nothing" }), "nothing"),
         (
@@ -7781,6 +7802,18 @@ fn twin_laws_go_into_a_reduction_as_they_are() {
     let written = std::fs::read_to_string(place.root.join("project/merged.txt")).unwrap();
     let lines = written.lines().filter(|line| !line.starts_with('#'));
     assert_eq!(lines.count(), 3, "{written}");
+
+    // The two domains are of P n m a, which forbids 1 0 0, and only ± is merged.
+    std::fs::write(place.root.join("project/b.txt"), "0 1 1 9 1\n0 -1 -1 9 1\n").unwrap();
+    let asked = |how: Value| json!({ "path": "b.txt", "file": { "format": "columns" }, "how": how, "out": "merged.txt" });
+    let twin = [[0, 1, 0], [1, 0, 0], [0, 0, -1]];
+    for (domain_group, places) in [(None, 2), (Some("P n a m"), 1)] {
+        let how = json!({ "group": "-1", "twins": [twin], "domain_group": domain_group });
+        let made = client.call("reduce_crystal_data", asked(how)).unwrap();
+        let written = std::fs::read_to_string(place.root.join("project/merged.txt")).unwrap();
+        let lines = written.lines().filter(|line| !line.starts_with('#'));
+        assert_eq!(lines.count(), places, "{made}\n{written}");
+    }
 }
 
 #[test]
