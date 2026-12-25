@@ -23,9 +23,7 @@ impl Volume {
         let read = match ending {
             "pgrid" | "ggrid" => vesta(bytes),
             "ccp4" | "map" | "mrc" => mrc(bytes),
-            "grd" => std::str::from_utf8(bytes)
-                .map_err(|_| "the map is no text".to_owned())
-                .and_then(|text| Ok(Self::of_text(&Grid::parse(text)?))),
+            "grd" => Grid::parse(&crate::decoded(bytes.to_vec())).map(|grid| Self::of_text(&grid)),
             _ => Err(format!("a map ends in one of {:?}", Self::ENDINGS)),
         }?;
         if read.values.iter().any(|value| !value.is_finite()) {
@@ -346,6 +344,8 @@ mod tests {
             assert_eq!(Volume::read(ending, &file).unwrap(), own, "{ending}");
             assert!(Volume::read(ending, &file[..file.len() - 40]).is_err());
         }
+        let titled = b"e/\xc5\n1 1 1 90 90 90\n2 2 2\n1 2 3 4 5 6 7 8\n";
+        assert_eq!(Volume::read("grd", titled).unwrap().size, [2; 3]);
         assert!(Volume::read("txt", b"").is_err());
         assert!(Volume::read("mrc", b"").is_err());
         assert!(Volume::read("grd", b"a\n1 1 1 90 90 90\n1 1 1\nnan\n").is_err());
