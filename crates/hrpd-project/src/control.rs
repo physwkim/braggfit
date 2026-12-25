@@ -9,7 +9,7 @@ use hrpd_pcr::{
 
 pub use hrpd_pcr::{Geometry, Options};
 
-/// What a control file does not say for certain. The rest (`.irf`, `.bac`, `.shp`, `.hkl`) is looked for
+/// What a control file does not say for certain. The rest (`.irf`, `.cor`, `.bac`, `.shp`, `.hkl`) is looked for
 /// beside it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Beside<'a> {
@@ -467,6 +467,16 @@ fn input(pcr: &Pcr, index: usize, control: &Path, data: Option<&Path>) -> Result
     if let Some(name) = &pattern.resolution {
         let path = first(&[control.with_file_name(&name.item)]);
         input.resolution = path.as_deref().map(read).transpose()?;
+    }
+    if pattern.control.item.cor != 0 {
+        let place = match pcr.patterns.len() {
+            1 => String::new(),
+            _ => format!("_{}", index + 1),
+        };
+        let stem = control.file_stem().unwrap_or_default().to_string_lossy();
+        let names = [stem.as_ref(), "cor"];
+        let paths = names.map(|name| control.with_file_name(format!("{name}{place}.cor")));
+        input.correction = first(&paths).as_deref().map(read).transpose()?;
     }
     if let Background::File(_) | Background::Filter(_) = pattern.background {
         let places = [Some(control), data].into_iter().flatten();

@@ -5,6 +5,7 @@ mod background;
 mod bns;
 mod commands;
 mod cone;
+mod correction;
 mod density;
 mod energy;
 mod flight;
@@ -92,6 +93,9 @@ pub struct Input {
     pub list: Option<String>,
     /// Text of the resolution file, whose name [`Pattern::resolution`] holds.
     pub resolution: Option<String>,
+    /// Text of the file with corrections of the intensities, for `Cor`: the name of the control file,
+    /// or `cor`, with `.cor`; of several patterns with `_` and the number of the pattern before that.
+    pub correction: Option<String>,
     /// The measured background, which has the name of the control file or the data, with `.bac`.
     pub background: Option<Data>,
     /// Text of the intensities of a phase, by its number from 1: the file has the name of the
@@ -964,6 +968,7 @@ fn curve(
                 .copied()
                 .collect();
             peaks::cut(setting, &ends, log);
+            correction::curve(setting, angles, &mut tables, log)?;
             optics(setting, options, &mut tables, links, log)?
         }
     };
@@ -1033,8 +1038,8 @@ fn check_pattern(setting: &Setting, links: &Links, log: &mut Log) {
             format!("the resolution file {name:?} is missing"),
         );
     }
-    if control.cor != 0 {
-        log.drop(line, "Cor", "a file with intensity corrections");
+    if let Some(Err(reason)) = correction::read(setting) {
+        log.drop(line, "Cor", reason);
     }
     if !pattern.active.item {
         log.note(
@@ -1141,7 +1146,7 @@ fn observed(setting: &Setting, data: Option<&Data>, log: &mut Log) -> Option<Obs
         log.note(setting.pattern.output.line, "Ins", reason);
     }
     let limits = setting.bank.as_ref().and_then(|(_, bank)| bank.range);
-    let data = match limits {
+    let mut data = match limits {
         Some([first, _, last]) if first < last => {
             let reason = format!(
                 "TOFRG of the resolution file limits the data to {first} to {last}, as the \
@@ -1152,6 +1157,9 @@ fn observed(setting: &Setting, data: Option<&Data>, log: &mut Log) -> Option<Obs
         }
         _ => data,
     };
+    if is_given {
+        correction::divide(setting, &mut data, log)?;
+    }
     let every = setting.pattern.control.item.ste.max(1) as usize;
     let scan = data.only(|i, _| i % every == 0);
     let ends = |data: &Data| Some([*data.two_theta.first()?, *data.two_theta.last()?]);
