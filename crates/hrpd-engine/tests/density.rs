@@ -702,6 +702,13 @@ fn given_coefficients_make_the_map_they_are_of() {
         ..Synthesis::default()
     };
     assert!(given(sphere.iter().map(bare).collect(), strong).is_err());
+    let below = |own: &Amplitude| Amplitude {
+        esd: Some(-1.0),
+        ..*own
+    };
+    let refused = given(sphere.iter().map(below).collect(), Synthesis::default());
+    let refused = refused.map(|own| own.reflections).unwrap_err().to_string();
+    assert!(refused.contains("uncertainty"), "{refused}");
     assert!(given(Vec::new(), Synthesis::default()).is_err());
     assert!(map(&setup, &params, of(MapKind::Given)).is_err());
 }

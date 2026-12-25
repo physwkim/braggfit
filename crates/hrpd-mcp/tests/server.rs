@@ -1363,6 +1363,11 @@ fn a_map_has_its_peaks_at_the_atoms_and_is_written_as_a_volume() {
         assert!(refused.to_string().contains(told), "{refused}");
     }
 
+    std::fs::write(&list, "2 0 0 50 180 4\n0 2 0 60 0 -1\n").unwrap();
+    let refused = client.call("density", json!({ "map": from(columns) }));
+    let refused = refused.unwrap_err().to_string();
+    assert!(refused.contains("negative"), "{refused}");
+
     let write = |file: &str| {
         let asked = json!({ "kind": "density", "path": file, "map": map });
         let told = client.call("export", asked).unwrap();
