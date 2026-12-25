@@ -1,6 +1,8 @@
 //! Files for programs that draw structures: VESTA (Momma & Izumi, J. Appl. Cryst. 44 (2011) 1272),
-//! FullProf Studio, and those that read magnetic CIF (Perez-Mato et al., Annu. Rev. Mater. Res. 45
-//! (2015) 217).
+//! FullProf Studio, SCHAKAL, and those that read magnetic CIF (Perez-Mato et al., Annu.
+//! Rev. Mater. Res. 45 (2015) 217).
+
+mod schakal;
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -72,6 +74,7 @@ enum Kind {
     Vesta,
     Studio,
     MagneticCif,
+    Schakal,
 }
 
 impl Kind {
@@ -81,11 +84,17 @@ impl Kind {
             Some("vesta") => Ok(Self::Vesta),
             Some("fst") => Ok(Self::Studio),
             Some("mcif") => Ok(Self::MagneticCif),
+            Some("sch") => Ok(Self::Schakal),
             _ => Err(
-                "the path of a drawing ends in .vesta, in .fst for FullProf Studio or in .mcif"
+                "the path of a drawing ends in .vesta, in .fst for FullProf Studio, in .mcif or \
+                 in .sch for SCHAKAL"
                     .into(),
             ),
         }
+    }
+
+    fn has_arrows(self) -> bool {
+        self != Self::Schakal
     }
 }
 
@@ -741,7 +750,10 @@ pub fn drawing(
     let moments = arrows::moments(&phase)?;
     let shifts = arrows::displacements(&phase)?;
     let wanted = match look.arrows {
-        None if moments.is_empty() => None,
+        Some(_) if !kind.has_arrows() => {
+            return Err("a drawing for SCHAKAL has no arrows".into());
+        }
+        None if moments.is_empty() || !kind.has_arrows() => None,
         None => Some(Arrows::Moments),
         Some(Arrows::Moments) if moments.is_empty() => {
             return Err(format!("{} has no magnetic moments", phase.name));
@@ -758,7 +770,8 @@ pub fn drawing(
     if atoms.is_empty() {
         return Err(format!("{} has no atoms to draw", phase.name));
     }
-    let waves: Vec<&Arrow> = moments.iter().chain(&shifts).collect();
+    let told: &[Arrow] = if kind.has_arrows() { &moments } else { &[] };
+    let waves: Vec<&Arrow> = told.iter().chain(&shifts).collect();
     let cells = look.cells.unwrap_or_else(|| match look.map {
         Some(_) => [1; 3],
         None => [0, 1, 2].map(|axis| repeat(&waves, axis)),
@@ -819,6 +832,9 @@ pub fn drawing(
         };
         let _ = write!(about, ", {what} up to {longest:.3} {unit}");
     }
+    if !kind.has_arrows() && !moments.is_empty() {
+        about += ", without its moments, which the file cannot hold";
+    }
     if let Some(map) = &scene.map {
         let Map {
             name,
@@ -835,6 +851,7 @@ pub fn drawing(
         Kind::Vesta => scene.vesta(),
         Kind::Studio => scene.studio(),
         Kind::MagneticCif => scene.magnetic_cif(),
+        Kind::Schakal => scene.schakal(),
     };
     Ok(Drawing {
         revision: snapshot.revision,

@@ -813,9 +813,10 @@ of a modulated phase do to its atoms. Occupancies are averages over the waves. O
 `--map lab6.grd` lets VESTA open a map of `hrpd density` or `hrpd valence-map` with the structure; it lies in the folder of the
 drawing, whose cell must be that of the map, so one cell is drawn, also of waves that need more. In the window it is the field "map".
 Its surface lies halfway between the highest maximum that is at no atom and the lowest atom above that, and what it leaves out is printed.
+`.sch` for SCHAKAL has every atom of the cells drawn in P 1, without occupancies and moments, which its format does not have.
 The files follow the published descriptions, for `.vesta` an unofficial one (vestacrystparser), and the tests read them back by those.
 VESTA 3.5.8 read `.vesta` (atoms, ellipsoids, moments, bonds, polyhedra and the map), `.mcif`, the CIF of `hrpd cif` and `.grd`, and wrote
-the same numbers back; how long it draws the arrows and at what height the surface was not looked at. `.fst` was not opened in FullProf Studio.
+the same numbers back; how long it draws the arrows and at what height the surface was not looked at. `.fst` was not opened in FullProf Studio, nor `.sch` in SCHAKAL.
 In the window "Structure" beside "Pattern" shows the phase in 3D: atoms as balls by element, bonds, the cell with its axes. It follows
 every change and undo, and shows the best run of a search on request. While a refinement of the project runs, the pattern and the structure
 show its latest step, and go back to the model if it is stopped or fails; drawing gets at most a twentieth of the time, so a short fit shows

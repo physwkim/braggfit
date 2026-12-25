@@ -2464,6 +2464,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
                 ("VESTA", &["vesta"]),
                 ("FullProf Studio", &["fst"]),
                 ("magnetic CIF", &["mcif"]),
+                ("SCHAKAL", &["sch"]),
             ],
             ..ask("Export a drawing", new("-structure.vesta"))
         },

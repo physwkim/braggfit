@@ -213,11 +213,11 @@ enum Action {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Write a phase with its moments for a program that draws it: VESTA, FullProf Studio, or one
-    /// that reads magnetic CIF.
+    /// Write a phase with its moments for a program that draws it: VESTA, FullProf Studio, SCHAKAL,
+    /// or one that reads magnetic CIF.
     Draw {
         input: PathBuf,
-        /// Ends in .vesta, .fst or .mcif
+        /// Ends in .vesta, .fst, .mcif or .sch for SCHAKAL
         #[arg(long)]
         out: PathBuf,
         /// Not needed when there is only one
