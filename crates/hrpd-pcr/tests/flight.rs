@@ -815,3 +815,14 @@ fn shifts_by_d_are_noted_where_the_program_applies_them_otherwise() {
     let p = with_file(&naming("one.irf", "two.irf"), file).unwrap();
     assert!(p.notes().contains("LIST_SHIFT of the resolution file"));
 }
+
+/// The FWHM of a point is once the distance to the next one, where it is twice by angle.
+#[test]
+fn a_layer_over_times() {
+    let command = "Cubic in the second\nCOMMANDS\nLAYER_C 10\nEND_COMMANDS\n";
+    let p = project(&with(BANKS, "Cubic in the second\n", command));
+    let phases = p.toml["phase"].as_array().unwrap();
+    let layers = phases[1]["turbostratic"].as_table().unwrap();
+    assert_eq!(layers["layers"].as_integer(), Some(10));
+    assert_eq!(layers["broadening"].as_integer(), Some(1));
+}

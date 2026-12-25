@@ -10,6 +10,8 @@ pub struct Layer {
     axis: usize,
     /// Spacings of the layers to the cell.
     count: u32,
+    /// Steps between the points of a rod to the FWHM of each.
+    broadening: u32,
     line: usize,
 }
 
@@ -46,8 +48,8 @@ pub fn layer(setting: &Setting, phase: &Phase, group: &SpaceGroup, log: &mut Log
         return refuse(line, given, "without the number of spacings in the cell");
     };
     let pattern = setting.pattern;
-    if pattern.flight.is_some() || pattern.energy.is_some() || pattern.list.is_some() {
-        return refuse(line, given, "with something else than a pattern by angle");
+    if pattern.energy.is_some() || pattern.list.is_some() {
+        return refuse(line, given, "over energies or with a list of reflections");
     }
     if is_magnetic(phase) || phase.control.item.jbt != 0 {
         return refuse(
@@ -63,15 +65,21 @@ pub fn layer(setting: &Setting, phase: &Phase, group: &SpaceGroup, log: &mut Log
         let why = "with symmetry that moves the layer along its normal";
         return refuse(line, given, why);
     }
-    Some(Layer { axis, count, line })
+    Some(Layer {
+        axis,
+        count,
+        broadening: if pattern.flight.is_some() { 1 } else { 2 },
+        line,
+    })
 }
 
 impl Layer {
     pub fn toml(&self) -> String {
         format!(
-            "turbostratic = {{ stacking = \"{}\", layers = {}, broadening = 2 }}\n",
+            "turbostratic = {{ stacking = \"{}\", layers = {}, broadening = {} }}\n",
             ["a", "b", "c"][self.axis],
-            self.count
+            self.count,
+            self.broadening
         )
     }
 
