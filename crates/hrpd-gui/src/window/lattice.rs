@@ -253,7 +253,7 @@ fn table(ui: &mut Ui, desk: &Desk<'_>, all: &[&Conventional], chosen: usize) -> 
     let heads = [
         (
             "",
-            "The highest symmetry first, then one for each two-fold axis",
+            "The highest symmetry first, then for each two-fold axis one that is P or C, and I after C",
         ),
         (
             "lattice",

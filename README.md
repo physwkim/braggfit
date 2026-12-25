@@ -1388,8 +1388,8 @@ Over MCP this is `propagation_vector`, followed by `set_magnetic`. In the window
 the phase, as satellites of a Le Bail fit or on to the moments of its atoms; two vectors that belong together go on together.
 
 `hrpd cell "a b c α β γ"` takes any cell of a lattice, with its centring (`--lattice`), and lists the reduced cell of Niggli and the
-usual cell of each symmetry that the lattice has, the highest first, then one for each two-fold axis; rhombohedral cells are on
-hexagonal axes and monoclinic ones are P or C. `off` is the largest angle by which an axis misses its direction, and `--within` (1°)
+usual cell of each symmetry that the lattice has, the highest first, then for each two-fold axis one that is P or C, and
+after a C one the I-centred one of the same axis; rhombohedral cells are on hexagonal axes. `off` is the largest angle by which an axis misses its direction, and `--within` (1°)
 how much is let pass: 0 is exact, more may be chance or a small distortion, which the splitting of peaks decides. The new axes stand
 in the old ones by rows. The lattice may have more symmetry than the crystal. An AI client has `conventional_cell`, for a phase of the
 project as well, and so has the window: Tools, Conventional cell. From there a Le Bail fit adds a phase in the new cell, without

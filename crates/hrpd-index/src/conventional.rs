@@ -32,7 +32,8 @@ pub struct Conventionals {
     pub axes: Matrix,
     /// The highest symmetry first; the last is triclinic.
     pub cells: Vec<Conventional>,
-    /// One for each two-fold axis.
+    /// One for each two-fold axis, and where that is C-centred the I-centred one of the same axis
+    /// after it.
     pub monoclinic: Vec<Conventional>,
 }
 
@@ -279,7 +280,10 @@ fn setting(g: &Matrix, group: &[Whole]) -> Option<(System, Whole)> {
         1 => (System::Triclinic, ONE),
         2 => {
             let axis = axes_of(group, 2)[0];
-            (System::Monoclinic, monoclinic(g, &group[1], axis)?)
+            (
+                System::Monoclinic,
+                monoclinic(g, &group[1], axis, &[Lattice::P, Lattice::C])?,
+            )
         }
         4 => {
             let [a, b, c]: Whole = size.sorted(axes_of(group, 2)).try_into().ok()?;
@@ -331,9 +335,9 @@ fn right_handed_along([a, b, c]: Whole) -> Whole {
     }
 }
 
-/// b along the axis, a and c the shortest across it that leave the lattice primitive or
-/// C-centred, β not acute.
-fn monoclinic(g: &Matrix, two: &Whole, b: Ints) -> Option<Whole> {
+/// b along the axis, a and c the shortest across it that give the lattice one of the letters, β
+/// not acute.
+fn monoclinic(g: &Matrix, two: &Whole, b: Ints, letters: &[Lattice]) -> Option<Whole> {
     let size = Lengths(g);
     // What the turn reverses lies across the axis.
     let across = |v: &Ints| turned(two, *v) == negative(*v);
@@ -360,7 +364,7 @@ fn monoclinic(g: &Matrix, two: &Whole, b: Ints) -> Option<Whole> {
                     false => c,
                 };
                 let axes = [a, b, c];
-                if matches!(letter(axes), Some(Lattice::P | Lattice::C)) {
+                if letter(axes).is_some_and(|own| letters.contains(&own)) {
                     best = Some((sum, axes));
                     break;
                 }
@@ -439,8 +443,7 @@ pub fn conventional(
     };
     // Two axes a rounding apart belong together.
     let axes = two_folds(&g, within.max(1.0e-4));
-    let made = |group: &[Whole], off: f64| {
-        let (system, own) = setting(&g, group)?;
+    let along = |group: &[Whole], off: f64, (system, own): (System, Whole)| {
         let lattice = letter(own)?;
         Some(Conventional {
             system,
@@ -451,6 +454,7 @@ pub fn conventional(
             off,
         })
     };
+    let made = |group: &[Whole], off: f64| along(group, off, setting(&g, group)?);
     let mut cells: Vec<Conventional> = Vec::new();
     let mut last = 0;
     for count in 0..=axes.len() {
@@ -474,9 +478,12 @@ pub fn conventional(
         cells.extend(made(&group, offs.into_iter().fold(0.0, f64::max)));
     }
     cells.reverse();
-    let monoclinic = axes
-        .iter()
-        .filter_map(|axis| made(&[ONE, two_fold(axis)], axis.off));
+    let monoclinic = axes.iter().flat_map(|axis| {
+        let group = [ONE, two_fold(axis)];
+        let body = monoclinic(&g, &group[1], axis.along, &[Lattice::I]);
+        let body = body.and_then(|own| along(&group, axis.off, (System::Monoclinic, own)));
+        made(&group, axis.off).into_iter().chain(body)
+    });
     Ok(Conventionals {
         reduced,
         axes: ONE.map(given),
