@@ -4,20 +4,20 @@ use crate::experiment::{Part, Patterns, Reflections, Stack};
 use crate::known::resolve;
 use crate::model::{Params, Setup};
 use crate::pattern::{Density, Extracted, MagneticFactor, MapKind, Synthesis};
-use crate::{EngineError, unsupported};
+use crate::{EngineError, LeastMeasured, unsupported};
 
 /// The intensities of one pattern, by its reference line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Observed {
-    /// Phase by phase in the order of the pattern; empty for a list of integrated intensities,
+    /// Phase by phase in the order of the pattern, without those that [`LeastMeasured`] leaves out; empty for a list of integrated intensities,
     /// whose data are observed intensities themselves.
     pub reflections: Vec<Reflection>,
     /// Of the phases that `reflections` has.
     pub phases: Vec<PhaseFit>,
 }
 
-/// How a structure agrees with the integrated intensities, each as far as it was measured. `None`
-/// where nothing was observed. Young, The Rietveld Method (1993), ch. 1, for the R values.
+/// How a structure agrees with the integrated intensities, each as far as it was measured and those
+/// that [`LeastMeasured`] leaves out not at all. `None` where nothing was observed. Young, The Rietveld Method (1993), ch. 1, for the R values.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PhaseFit {
     pub phase: String,
@@ -27,7 +27,7 @@ pub struct PhaseFit {
     pub structure_factor: Option<f64>,
     /// `bragg` of the magnetic reflections alone.
     pub magnetic: Option<f64>,
-    /// Of ΣIo of the pattern, where the phases with extracted intensities count too.
+    /// Of ΣIo of the pattern, which has all reflections and where the phases with extracted intensities count too.
     pub share: Option<f64>,
 }
 
@@ -72,7 +72,8 @@ pub struct Reflection {
     /// absorbing part of the scattering factors adds to `squared` alone. `None` for a satellite and
     /// where `squared` is.
     pub factor: Option<[f64; 2]>,
-    /// `None` but for a reflection from moments alone.
+    /// `None` but for a reflection from moments alone, and where several magnetic domains add up in
+    /// it.
     pub moment: Option<MagneticFactor>,
     /// The volume-weighted size λ / (β cos θ) in Å along the scattering vector that the integral
     /// breadth β of the size broadening stands for: Scherrer's equation without a shape constant.
@@ -161,11 +162,14 @@ pub fn observed_intensities<'a>(
     let patterns = patterns.into();
     let params = resolve(patterns.clone(), params)?;
     let stack = Stack::new(&patterns, &Reflections::Calculated(&params))?;
-    let parts = stack.parts.iter().enumerate();
+    let parts = stack.parts.iter().zip(patterns.setups()).enumerate();
     parts
-        .map(|(i, part)| {
+        .map(|(i, (part, setup))| {
             let own = extracted.get(i).map_or(&[][..], Vec::as_slice);
-            observed(part, &part.local(&params)?, own)
+            let mut found = observed(part, &part.local(&params)?, own)?;
+            let least = LeastMeasured::of(setup);
+            found.reflections.retain(|own| own.measured >= least);
+            Ok(found)
         })
         .collect()
 }

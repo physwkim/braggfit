@@ -8,6 +8,7 @@ mod bragg;
 mod cif;
 mod density;
 mod displacement;
+mod domains;
 mod energy;
 mod experiment;
 mod extinction;
@@ -30,6 +31,7 @@ mod list;
 mod made;
 mod magnetic;
 mod model;
+mod modes;
 mod modulated;
 mod neutron;
 mod nuclides;
@@ -65,7 +67,7 @@ pub use absorption::{Capillary, LineAbsorption};
 pub use anomalous::{Anomalous, anomalous_factors, atomic_mass};
 pub use background::{
     Background, BackgroundSpec, Curve, Debye, Hump, Humps, Interpolation, Inverse, Measured,
-    Points, Sides, fourier_filter,
+    Points, Sides, background_part_at, fourier_filter,
 };
 pub use bragg::{
     Observed, PhaseFit, Reflection, density, effective_reflections, observed_intensities,
@@ -76,6 +78,7 @@ pub use density::{
     SlaterMultipole,
 };
 pub use displacement::OverallDisplacement;
+pub use domains::{MagneticDomain, MagneticDomains};
 pub use energy::{
     EnergyAbsorption, EnergyDetector, EnergyDispersive, SpecimenShape, SpectrumCurve,
 };
@@ -87,7 +90,7 @@ pub use fixed::{Amount, FixedIntensities, Listed, Listing, read_intensities};
 pub use form_factors::{FormFactor, form_factor};
 pub use geometry::{
     AngleCurve, Film, FilmLayer, FixedIncidence, IntensityCurve, LineThickness, Lorentz,
-    LorentzLaw, Overflow, PhaseShift, Transmission, VariableSlit,
+    LorentzLaw, Overflow, PhaseShift, PhaseZero, Transmission, VariableSlit,
 };
 pub use harmonics::{Distribution, Harmonics};
 pub use hrpd_io::IntensityFormat;
@@ -112,6 +115,7 @@ pub use model::{
     Control, DEFAULT_U_ISO, Fitted, Fraction, Line, Outcome, Param, Params, Phase, Radiation,
     Sampling, Setup, Site, State, Status, Step, Texture, Value, Watched, Weighting,
 };
+pub use modes::ModeAmplitudes;
 pub use modulated::{
     Crenel, DisplacementWave, Harmonic, Modulated, ModulatedAtom, ModulatedMoment, Period,
 };
@@ -137,7 +141,8 @@ pub use restraints::polyhedra::{
 pub use restraints::{Covariance, Estimate, Image, Quantity, Restrained, Restraint, Soft};
 pub use rigid::{Body, Internal, Link, Placed, Tls};
 pub use shapes::{
-    Asymmetry, Folded, HalfWidths, Numerical, PeakShape, Split, Symmetric, Triple, VoigtWidths,
+    Asymmetry, AxisWidths, Folded, HalfWidths, InstrumentWidths, Numerical, PeakShape, Split,
+    Symmetric, Triple, VoigtWidths,
 };
 pub use shell::{Cloud, Shell};
 pub use single::{MagneticLines, Single};
@@ -155,9 +160,9 @@ pub use symmetry::{
     parse_operation, setting_symbol, space_group,
 };
 pub use terms::{
-    Condition, Depth, Effect, LineRatio, LineWavelength, LineWidths, Parameter, PhaseLineWidths,
-    Ray, RayKind, SmallestMagneticSpacing, SmallestSpacing, Tails, Term, TermSpec, Wavelength,
-    Widths,
+    Condition, Depth, Effect, HeldBackground, LeastMeasured, LineRatio, LineWavelength, LineWidths,
+    Parameter, PhaseLineWidths, Ray, RayKind, SmallestMagneticSpacing, SmallestSpacing, Tails,
+    Term, TermSpec, Wavelength, Widths,
 };
 pub use texture::{March, Oriented, PoleDensity, PoleShare, Poles, TextureAxis, TextureMixture};
 pub use tie::{Formula, check_ties};

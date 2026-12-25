@@ -4,12 +4,12 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use egui_kittest::kittest::Queryable as _;
-use hrpd_engine::{BackgroundSpec, PeakShape, Sampling, TermSpec};
+use hrpd_engine::{BackgroundSpec, PeakShape, Radiation, Sampling, TermSpec};
 use hrpd_gui::forms::kind;
 use hrpd_gui::model::{example_name, shape_name};
 use hrpd_gui::session::Session;
 use hrpd_mcp::conventional::{ConventionalCell, constants, conventional_cell};
-use hrpd_mcp::view;
+use hrpd_mcp::view::{self, Axis};
 use hrpd_project::index::{Conventional, System};
 use hrpd_project::{Command, End, Origin};
 use serde::de::DeserializeOwned;
@@ -171,7 +171,7 @@ const SPHERE: &str = "atom on a sphere or in a body first/g: sphere";
 const LENGTH: &str = "scattering length first/g: length";
 
 /// A moment on one atom of the phase g, which has neutrons.
-fn magnetic(screen: &mut Screen) {
+pub fn magnetic(screen: &mut Screen) {
     screen.settle();
     screen.reach("Magnetic structure of g");
     screen.click("Magnetic structure of g");
@@ -350,6 +350,15 @@ fn every_command_has_a_widget() {
     screen.picks.lock().unwrap().push(vec![series; 500]);
     screen.click("Choose files…");
     screen.until("files", |s| s.sees("500 chosen"));
+    let further = folder.join("further.xye");
+    std::fs::copy(&data, &further).unwrap();
+    screen
+        .picks
+        .lock()
+        .unwrap()
+        .push(vec![further.clone(); 500]);
+    screen.click("files of second");
+    screen.until("more files", |s| s.sees("keeps its data").eq(&false));
     screen.click("Refine all files");
     screen.until("progress", |s| {
         let job = s.session().view().job.clone();
@@ -369,6 +378,8 @@ fn every_command_has_a_widget() {
             )
         })
     });
+    let job = screen.session().view().job.clone().unwrap();
+    assert_eq!(job.files[0].others[0].path, further);
     reached.insert("cancel".into());
     let first = screen.harness.query_all_by_label("series.xye").next();
     first.unwrap().click();
@@ -393,6 +404,16 @@ fn every_command_has_a_widget() {
     enters(&mut screen, "weight first: weight", "2");
     enters(&mut screen, "most iterations first: iterations", "3");
     enters(&mut screen, "polarization first: polarization", "0.9");
+    let monochromator = "monochromator 2θ (°) first: monochromator";
+    enters(&mut screen, monochromator, "26.6 0.8");
+    let radiation = screen.session().view().snapshot.experiment.patterns[0]
+        .setup
+        .radiation;
+    let Radiation::XRay { polarization } = radiation else {
+        panic!("{radiation:?}")
+    };
+    assert!((polarization - 0.550_153).abs() < 1e-6, "{polarization}");
+    screen.picture("reach-monochromator");
     // Off again before the excluded region, which it refuses.
     let filter = "Fourier filter first: background filter";
     enters(&mut screen, filter, "100");
@@ -746,11 +767,17 @@ fn every_correction_shape_and_background_has_a_widget() {
     ] {
         for example in examples {
             let kind = kind(&example);
-            // These come with their data, and an anisotropic extinction needs a crystal.
+            // These come with their data; an anisotropic extinction and magnetic domains need a crystal.
             let of_crystal = example["extinction"]["model"] == "anisotropic";
             if matches!(
                 kind,
-                "time_of_flight" | "energy_dispersive" | "pair_distribution"
+                "time_of_flight"
+                    | "energy_dispersive"
+                    | "pair_distribution"
+                    | "phase_zero"
+                    | "debye_over_time"
+                    | "debye_over_energy"
+                    | "magnetic_domains"
             ) || of_crystal
             {
                 continue;
@@ -821,6 +848,8 @@ fn every_correction_shape_and_background_has_a_widget() {
     screen.enter("angle of the bank", "90");
     screen.enter("difC of the bank", "5000");
     loads(&mut screen, "Choose the times…", &file);
+    chooses(&mut screen, "Add part", "debye over time");
+    chooses(&mut screen, "Add correction", "phase zero");
     note(&screen);
     let mut screen = Screen::opened("kinds", &path, SIZES[0]);
     screen.click("1 Data");
@@ -828,7 +857,13 @@ fn every_correction_shape_and_background_has_a_widget() {
     let file = folder.join("energies.xy");
     std::fs::write(&file, lines.collect::<String>()).unwrap();
     load_energies(&mut screen, &file);
+    chooses(&mut screen, "Add part", "debye over energy");
     note(&screen);
+    for shape in view::shapes_by(Axis::Energy) {
+        chooses(&mut screen, "shape first: shape", &shape_name(&shape));
+        let own = &screen.session().view().snapshot.experiment.patterns[0].setup;
+        assert_eq!(json!(own.shape)["name"], shape["name"]);
+    }
     let mut screen = Screen::opened("kinds", &path, SIZES[0]);
     screen.click("1 Data");
     let lines = (0..600).map(|i| format!("{:.2} 0.1\n", 1.0 + 0.02 * f64::from(i)));
@@ -840,7 +875,10 @@ fn every_correction_shape_and_background_has_a_widget() {
     std::fs::write(&file, "1 0 0 25 1\n0 1 0 36 2\n").unwrap();
     let mut screen = Screen::opened("kinds", &path, SIZES[0]);
     screen.click("1 Data");
+    chooses(&mut screen, "radiation first: radiation", "neutrons");
+    magnetic(&mut screen);
     load_list(&mut screen, "columns h k l F² σ", None, &file);
+    chooses(&mut screen, "Add correction", "magnetic domains");
     note(&screen);
     assert_eq!(
         reached,

@@ -258,6 +258,7 @@ pub fn mode_model(
             Mode {
                 wave: mode.wave,
                 amplitudes: mode.amplitudes.iter().map(|a| a.map(complex)).collect(),
+                domains: Vec::new(),
                 real,
                 imaginary,
             }

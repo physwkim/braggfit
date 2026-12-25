@@ -83,7 +83,7 @@ fn every() -> Vec<Analytic> {
     symmetric
         .chain([
             PeakShape::Split(SPLIT),
-            PeakShape::Folded(Folded::Split(SPLIT, VOIGT)),
+            PeakShape::Folded(Folded::Split(SPLIT, InstrumentWidths::Angles(VOIGT))),
             PeakShape::Folded(Folded::ThompsonCoxHastings {
                 left: HALVES[0],
                 right: HALVES[1],
@@ -92,12 +92,64 @@ fn every() -> Vec<Analytic> {
             numerical(),
         ])
         .map(|shape| Analytic {
+            along: Along::Angle,
             shape,
             floor: FLOOR,
             span: [0.0, 180.0],
             owner: "pattern".into(),
         })
         .collect()
+}
+
+/// Over times and over energies, at places as those of the angles.
+fn every_on_an_axis() -> Vec<Analytic> {
+    let own = |along: Along| {
+        let squares = along == Along::Spacing;
+        // Of the second and the first power of what the variance goes by.
+        let [second, first] = if squares {
+            [1.0e-11, 1.0e-7]
+        } else {
+            [2.0e-7, 1.0e-5]
+        };
+        let split = Split {
+            wider: [second, -0.5 * first, 0.003],
+            ..SPLIT
+        };
+        let instrument = AxisWidths {
+            sigma0: 0.001,
+            sigma1: first,
+            sigma2: second,
+            sigma_over_d2: if squares { 0.2 } else { 0.0 },
+            sigma_times_d: if squares { 1.0e-5 } else { 0.0 },
+            gamma0: 0.01,
+            gamma1: 1.0e-4,
+            gamma2: 1.0e-6,
+        };
+        let halves = HALVES.map(|half| HalfWidths {
+            u: second,
+            v: first,
+            ..half
+        });
+        let [left, right] = halves;
+        let symmetric = SYMMETRIC.map(|shape| PeakShape::Symmetric(shape, None));
+        let shapes = symmetric.into_iter().chain([
+            PeakShape::Split(split),
+            PeakShape::Folded(Folded::Split(split, InstrumentWidths::Axis(instrument))),
+            PeakShape::Folded(Folded::ThompsonCoxHastings { left, right }),
+            numerical(),
+        ]);
+        shapes.map(move |shape| {
+            assert_eq!(along.refuses(&shape), None);
+            Analytic {
+                along,
+                shape,
+                floor: FLOOR,
+                span: [0.0, 180.0],
+                owner: "pattern".into(),
+            }
+        })
+    };
+    own(Along::Spacing).chain(own(Along::Energy)).collect()
 }
 
 fn values(shape: &Analytic) -> Vec<f64> {
@@ -282,19 +334,31 @@ fn by_definition(shape: &Analytic, position: f64, x: f64) -> f64 {
         (h, parts[0] / (parts[0] + parts[1]))
     };
     let caglioti = |[u, v, w]: [f64; 3]| {
-        let t = (0.5 * position).to_radians().tan();
+        let t = match shape.along {
+            Along::Angle => (0.5 * position).to_radians().tan(),
+            Along::Spacing => position * position,
+            Along::Energy => position,
+        };
         u * t * t + v * t + w
     };
     match &shape.shape {
         PeakShape::Folded(Folded::Split(s, i)) => {
             let own = |(h, eta)| {
                 let (g, l) = apart((h, eta));
-                let more = EIGHT_LN_2 * caglioti([i.u, i.v, i.w]);
                 let theta = (0.5 * position).to_radians();
-                together((
-                    (g * g + more).sqrt(),
-                    l + i.x / theta.cos() + i.y * theta.tan(),
-                ))
+                let (more, broader) = match i {
+                    InstrumentWidths::Angles(i) => (
+                        caglioti([i.u, i.v, i.w]),
+                        i.x / theta.cos() + i.y * theta.tan(),
+                    ),
+                    InstrumentWidths::Axis(i) => (
+                        caglioti([i.sigma2, i.sigma1, i.sigma0])
+                            + i.sigma_over_d2 / position.powi(2)
+                            + i.sigma_times_d * position,
+                        i.gamma0 + i.gamma1 * position + i.gamma2 * position.powi(2),
+                    ),
+                };
+                together(((g * g + EIGHT_LN_2 * more).sqrt(), l + broader))
             };
             split([
                 own((single(v), s.eta[0] + s.eta[1] * position)),
@@ -343,7 +407,8 @@ fn by_definition(shape: &Analytic, position: f64, x: f64) -> f64 {
             };
             parts.into_iter().map(one).sum()
         }
-        PeakShape::Symmetric(symmetric, asymmetry) | PeakShape::Diverging(symmetric, asymmetry) => {
+        PeakShape::Symmetric(symmetric, asymmetry)
+        | PeakShape::Diverging(symmetric, asymmetry, _) => {
             let seven = |m: f64, x: f64| scaled(&power(m), bell(&power(m)), single(v), x);
             let (h, value) = match symmetric {
                 Symmetric::Gaussian => (single(v), mixed(single(v), 0.0, x)),
@@ -441,7 +506,7 @@ fn a_folded_shape_is_near_the_convolution() {
 
 #[test]
 fn shapes_follow_their_definitions() {
-    for shape in every() {
+    for shape in every().into_iter().chain(every_on_an_axis()) {
         for position in [25.0, 130.0] {
             let x = grid(position, 0.02, 12);
             let y = profile(&shape, &x, &[[position, 1.0]], BROADENING, &values(&shape))
@@ -462,7 +527,7 @@ fn shapes_follow_their_definitions() {
 
 #[test]
 fn derivatives_are_those_of_the_pattern() {
-    for shape in every() {
+    for shape in every().into_iter().chain(every_on_an_axis()) {
         let (intensity, position, angle) = (250.0, 37.4, 37.0);
         let own = values(&shape);
         let x = grid(position, 0.017, 60);
@@ -492,7 +557,9 @@ fn derivatives_are_those_of_the_pattern() {
             "pattern/m_1" => 1.0e-2,
             "pattern/m_2" => 1.0,
             "pattern/eta_slope" | "pattern/eta_right_slope" => 1.0e-4,
-            name if name.starts_with("pattern/wider") => 1.0e-5,
+            "pattern/wider_U" => 1.0e-5 / shape.along.powers(angle)[0][0].max(1.0),
+            "pattern/wider_V" => 1.0e-5 / shape.along.powers(angle)[1][0].max(1.0),
+            "pattern/wider_W" => 1.0e-5,
             "pattern/satellite_offset" => 1.0e-6,
             _ => 1.0e-3,
         }));
@@ -501,6 +568,15 @@ fn derivatives_are_those_of_the_pattern() {
                 let mut column = vec![0.0; points];
                 let slopes = &local[0].slopes[i];
                 column[local[0].start..][..slopes.len()].copy_from_slice(slopes);
+                if i == 2 && shape.along != Along::Angle {
+                    // The slope of the widths by the place comes from what broadens the line.
+                    let [a, b] = BROADENING;
+                    for (k, value) in column.iter_mut().enumerate() {
+                        let by_lorentzian = global[points + k] / angle;
+                        let by_variance = (global[k] - by_lorentzian) / (angle * angle);
+                        *value += 2.0 * a * angle * by_variance + b * by_lorentzian;
+                    }
+                }
                 column
             } else {
                 global[(i - LOCAL) * points..(i - LOCAL + 1) * points].to_vec()
@@ -556,6 +632,7 @@ fn numbers_that_are_no_profile_are_refused() {
 #[test]
 fn thompson_cox_hastings_is_the_shape_of_the_engine() {
     let shape = Analytic {
+        along: Along::Angle,
         shape: PeakShape::Symmetric(Symmetric::ThompsonCoxHastings, None),
         floor: FLOOR,
         span: [0.0, 180.0],
@@ -586,6 +663,13 @@ fn thompson_cox_hastings_is_the_shape_of_the_engine() {
     );
 }
 
+fn of_pattern(start: [f64; 2]) -> crate::terms::Divergence {
+    crate::terms::Divergence {
+        owner: "pattern".into(),
+        start,
+    }
+}
+
 /// Without the divergence that of `Analytic`, with it the product with the skewed factor, and above
 /// `below` nothing.
 #[test]
@@ -595,6 +679,7 @@ fn the_asymmetry_multiplies_the_axial_profile() {
         below: 60.0,
     };
     let form = |asymmetry| Analytic {
+        along: Along::Angle,
         shape: PeakShape::Symmetric(Symmetric::ThompsonCoxHastings, asymmetry),
         floor: FLOOR,
         span: [0.0, 180.0],
@@ -629,8 +714,12 @@ fn the_asymmetry_multiplies_the_axial_profile() {
             );
         };
         near(&found, &expected);
-        let (axial, x) = of(&engine(Some(heights), None), position, &heights);
-        let (found, _) = of(&engine(Some(heights), Some(skewed)), position, &all);
+        let (axial, x) = of(&engine(Some(of_pattern(heights)), None), position, &heights);
+        let (found, _) = of(
+            &engine(Some(of_pattern(heights)), Some(skewed)),
+            position,
+            &all,
+        );
         let w = widths(position, BROADENING);
         let fwhm = analytic.fwhm(position, &w, &skewed.p).unwrap()[0];
         let [tan, tan2] = [0.5, 1.0].map(|k| (k * position).to_radians().tan());
@@ -655,6 +744,7 @@ fn the_divergence_spreads_any_pseudo_voigt_function() {
     let x = grid(position, 0.02, 200);
     let of = |symmetric, broadening: Widths, own: &[f64]| {
         let form = Analytic {
+            along: Along::Angle,
             shape: PeakShape::Symmetric(symmetric, None),
             floor: 0.0,
             span: [0.0, 180.0],
@@ -662,7 +752,7 @@ fn the_divergence_spreads_any_pseudo_voigt_function() {
         };
         let shape = PseudoVoigt {
             form,
-            axial: Some(heights),
+            axial: Some(of_pattern(heights)),
         };
         let peaks = Peaks {
             intensity: &[1.0],
@@ -726,6 +816,7 @@ fn no_tail_is_above_a_lorentzian_times_its_excess() {
     for m in [0.6, 1.0, 3.0] {
         let pearson = PeakShape::Symmetric(Symmetric::PearsonVii { m: [m, 0.0, 0.0] }, None);
         let own = Analytic {
+            along: Along::Angle,
             shape: pearson,
             floor: FLOOR,
             span: [0.0, 180.0],
@@ -759,6 +850,7 @@ fn no_tail_is_above_a_lorentzian_times_its_excess() {
 fn asymmetry_ends_at_its_limit() {
     let below = ASYMMETRY.below;
     let of = |asymmetry| Analytic {
+        along: Along::Angle,
         shape: PeakShape::Symmetric(Symmetric::PseudoVoigt { eta: [0.4, 0.0] }, asymmetry),
         floor: FLOOR,
         span: [0.0, 180.0],
@@ -782,6 +874,7 @@ fn asymmetry_ends_at_its_limit() {
 #[test]
 fn a_negative_first_parameter_widens_the_low_angle_side() {
     let shape = Analytic {
+        along: Along::Angle,
         shape: PeakShape::Symmetric(
             Symmetric::Gaussian,
             Some(Asymmetry {
@@ -804,6 +897,7 @@ fn a_negative_first_parameter_widens_the_low_angle_side() {
 fn a_pearson_function_without_an_area_is_refused() {
     let at = |m: f64| {
         let shape = Analytic {
+            along: Along::Angle,
             shape: PeakShape::Symmetric(Symmetric::PearsonVii { m: [m, 0.0, 0.0] }, None),
             floor: FLOOR,
             span: [0.0, 180.0],

@@ -76,6 +76,10 @@ history. A name ending in `.json` gives the project alone as text; files of both
 a Le Bail fit are saved with it, so that a reopened project shows its curves; a file from before version 29 does not have them.
 `hrpd sequence … --table run.csv` makes `run-sequence.h5` beside the table.
 
+`hrpd rietveld … --cycles fit.xy` writes the calculated pattern at the start and after every iteration as the refinement runs:
+`fit-0.xy`, `fit-1.xy` and so on, over all stages. Export, "Iterations of …" and `export` with the kind `cycles` write those of
+the last refinement as one table with a column for each.
+
 `sampling` under `[data]` is required. `"point"` is a step scan. `{ bin_width = 0.010 }` is a histogram
 such as mythen-reduce writes, and the model is averaged over each bin.
 
@@ -98,12 +102,16 @@ included. They stay in the project, count nowhere, and come back when the region
 `smallest_d = 1.5` under `[data]` leaves the reflections with a spacing below 1.5 Å out of this pattern, and
 `smallest_d = { name = 2.14 }` only those of that phase, satellites included. The cell given for the phase decides, so that
 none comes or goes while the cell is refined. In the project it is the correction `smallest_spacing`.
+A reflection beside an excluded region or an end of the data counts in the R values of its phase by the share of its profile
+that was measured; `least_measured = 0.95` in `[data]` leaves those with a smaller share out of them and out of the lists of
+reflections, while the fit keeps them. Reflections of a Le Bail fit all stay in the lists.
 
 The axis of a pattern of times of flight is the time in µs everywhere: excluded regions, bin width, nodes of the
 background, plots and exports. A pattern of angles becomes one of times in one step, with the file and its detector bank:
 "Load times of flight…" in the step Data, or `load_data` with `time_of_flight` by MCP. The phases with their parameters stay
 except their scales; the radiation, instrument, background and excluded regions start anew. The bank is then the correction
-`time_of_flight`, which also holds the shape of the peaks.
+`time_of_flight`, which also holds the shape of the peaks. Another `two_theta` in it leaves the calibration and the other
+values of the bank as they are.
 
 A pattern of an energy-dispersive X-ray detector is made the same way and has its axis in keV: "Load energies…", or `load_data`
 with `energy_dispersive`, which needs only the angle of the detector. The spectrum of the beam and the absorption of the
@@ -237,7 +245,7 @@ layers = [{ phase = "ZnO", mu_t = 0.2 }, { phase = "Si", mu_t = 3 }]
 `mu_t` counts attenuation lengths. These keys of `[instrument]` go with any of them: `variable_slit = true` for a slit that
 keeps the illuminated length (sin θ), `overflow_below = 20` for a plate shorter than the beam below that 2θ,
 `lorentz = "corrected"` for data already corrected for the Lorentz and polarization factors or `"in_plane"` for
-1/sin 2θ, and `intensity_curve = { points = [[10, 1], [90, 0.9]] }`, a factor over 2θ, or with `polynomial = [c₁, c₂, …]`
+1/sin 2θ, and `intensity_curve = { points = [[10, 1], [90, 0.9]] }`, a factor over 2θ, a time (µs) or an energy (keV), or with `polynomial = [c₁, c₂, …]`
 or `maxwellian = [c₁, c₂, c₃, …]`, c₁ + c₂ exp(−c₃/x²)/x⁵ + c₄ exp(−c₅x²) + …. `mu_r = 0.4` under the second
 `[[instrument.line]]` or a later one gives that line its own absorption in the capillary, as `pattern/muR2` and so on, and `mu_t` in the same place that in a plate in transmission, as `pattern/mu_t2`.
 `mu_per_cm = 80.0` there gives it its own μ₂ in `[specimen.plate]`, as `pattern/mu2`: its transparency, and its intensity
@@ -279,6 +287,11 @@ left  = { U = 1e-3, V = -1e-3, W = 2e-3, eta = 0.6, eta_slope = 0 }
 right = { U = 1e-3, V = -1e-3, W = 1e-3, eta = 0.2, eta_slope = 0 }
 ```
 
+On a bank whose `pulse` is `symmetric` and over energies the same names go with d (Å) or E (keV) in place of 2θ:
+`eta_slope`, `m_1`, `m_2` and `angles`; and `wider_U`, `wider_V`, `wider_W`, and U, V, W of a side, with d⁴, d², 1 or E², E, 1.
+The `instrument` of a split shape is there given by `sigma0` to `gamma2`, with the units of the widths of the pattern. Asymmetry, axial divergence and the triple shape are for angles only. Beside the rise and decay of a pulse a
+shape is refused.
+
 The numbers have the units of `pattern/U` to `pattern/Y`: U, V and W give a variance (deg²), not the square of a FWHM.
 Every key but `W`, and `eta` of a side, may be left out. Each side is taken apart into its Gaussian and its Lorentzian width (Thompson, Cox
 and Hastings 1987), of which the squares and the widths themselves add up. That is within 1 % of the peak height of a
@@ -293,7 +306,8 @@ All but the split, the triple and the numerical one take `asymmetry = [-0.05, 0,
 `asymmetry_4` (Bérar and Baldinozzi 1993; the first is negative for a tail towards low angles), which act below
 `asymmetry_below` (degrees 2θ, 180 without it). `axial` goes with `thompson_cox_hastings` and `pseudo_voigt` (FullProf's
 peak shapes 7 and 12), with or without `asymmetry`, or with no `shape`, and acts on the phases that have none of their own and on those whose own `thompson_cox_hastings` or `pseudo_voigt`
-has `axial = true`, so that phases with one divergence may differ in η; it is an error if no phase takes it. With both, the asymmetry multiplies the axial profile, whose area then is not
+has `axial = true`, so that phases with one divergence may differ in η; it is an error if no phase takes it. A phase whose shape has `axial = [0.02, 0.01]` has a divergence of its own, S/L and
+H/L in the parameters `<phase>/S_L` and `<phase>/H_L`, with or without one of the pattern. With an asymmetry too, the asymmetry multiplies the axial profile, whose area then is not
 exactly 1: `axial` and `asymmetry_1` describe nearly the same tail, so refine both only with sharp low-angle peaks.
 
 `march = { direction = [0, 0, 1], r = 0.8 }` under `[[phase]]` adds March-Dollase preferred orientation as
@@ -338,9 +352,16 @@ shifts = [{ cosine = [0, 0, 1] }, { form = 2 }]
 texture_order = 6                            # spherical harmonics, PbSO4/texture_…; needs [specimen.…]
 extinction = { model = "empirical", start = 0.01 }   # PbSO4/extinction
 b_overall = 0.0                              # Å², exp(−2B sin²θ/λ²): PbSO4/b_overall
-own_shifts = true                            # PbSO4/zero + shift_cos_theta cos θ + shift_sin_2theta sin 2θ, degrees
+own_shifts = true                            # PbSO4/zero + shift_cos_theta cos θ + shift_sin_2theta sin 2θ, degrees;
+                                             # over times of flight or energies PbSO4/zero alone, µs or keV
 own_shift_cos_2theta = true                  # the same + shift_cos_2theta cos 2θ
+amplitudes = ["Q1"]                          # PbSO4/amplitude_Q1, an unknown for ties alone
 ```
+
+`amplitudes` are for the modes of a distorted structure: with them positions, occupancies, displacements or moments are
+refined as their values in the parent plus amplitude times component, each by a tie in `[parameters]`, as in
+`"PbSO4/O1/x" = { tie = "0.32 + 0.7 * {PbSO4/amplitude_Q1}" }`. They are fixed at 0 until `[parameters]` says otherwise, are the
+same for all patterns, and change nothing that is not tied to them.
 
 `b_overall` comes on top of the displacements of the atoms, is one parameter for each pattern (`<pattern>/PbSO4/b_overall`
 with several) and may be below zero. Refined together with the displacements of all atoms it is not determined: one of
@@ -358,8 +379,8 @@ or far from its start is held too, and named, if the fit hardly changes on the w
 strain must not be negative in any direction, unless `<phase>/strain_mixing` is fixed at 0: then it adds to U, V and W
 like any Gaussian width, only the total has to be positive at each reflection, and the result warns. `size` takes `shape = { harmonics = 4 }`
 or `"quadratic"` for a size that depends on the direction, and `extra`, a list of `{ platelet = [0, 0, 1] }`,
-`{ needle = [0, 0, 1] }` and `{ rule = { coefficients = [1, -1, 0], modulus = 3, remainder = 1 } }`. Shifts in 2θ are
-`cosine` and `sine` (of the angle to a lattice vector), `rule` like the one of `extra`, or `form = 2` or 4, a
+`{ needle = [0, 0, 1] }` and `{ rule = { coefficients = [1, -1, 0], modulus = 3, remainder = 1 } }`. Shifts are
+`cosine` and `sine` (of the angle to a lattice vector, in degrees 2θ, µs or keV), `rule` like the one of `extra`, or `form = 2` or 4, a
 form of that degree in h k l. A fit with `texture_order` prints the texture index and the lowest density of the
 distribution, with a warning if that is negative. Terms that act alike must not be free together: `strain` and Y,
 `size` and X or an isotropic P.
@@ -403,13 +424,14 @@ constants add to the parameters of the same meaning (SIGMA to sigma2, sigma1, si
 ALFBE and ALFBT to the rates), and its lists of widths, rates and shifts are linear in d between their points and
 constant beyond. sigma1 and the rates that the file gives start at 0 then and stand for what the sample adds; in a
 project that has them already, set them to 0 after `load_resolution`. A beta0 or kappa of `ikeda_carpenter` that is 0 in the file
-is none. The pattern keeps its own zero, difC, difA and 2θ, and a fit that holds others than the file says so.
-`calibration = true` beside `res` takes those of the file, unless `[parameters]` gives one; in a project
+is none. The pattern keeps its own zero, difC, difA, difB and 2θ, and a fit that holds others than the file says so.
+`calibration = true` beside `res` takes those of the file, unless `[parameters]` gives one, and `two_theta` and `dif_c` of
+the bank may then be left out; in a project
 `take_calibration` does, which names what it replaces and leaves refined values alone unless it is told to take them too.
 
 `[background]`, or `[pattern.background]` with several patterns, comes on top of the polynomial of
 `background_terms`: `points = [[2θ, height], …]` with `interpolation = "linear"` or `"spline"`, `distances = [1.6]` (Å) for
-the Debye scattering of an amorphous part, `file` for a measured one, and `filter = 400`, which takes from what the
+the Debye scattering of an amorphous part (over times of flight and energies too, with Q from the calibration of the bank as it is refined), `file` for a measured one, and `filter = 400`, which takes from what the
 fit leaves all waves longer than that many points. `peaks = [{ position = 40, area = 500, fwhm = 8, eta = 0.5 }]` adds broad
 pseudo-Voigt peaks, with `[low, high]` for a FWHM or η that differs between the sides; their parameters are
 `pattern/background/position1`, `area1`, `fwhm1` and `eta1` (`fwhm_left1`, `fwhm_right1`, …), and so on for each peak.
@@ -417,9 +439,11 @@ pseudo-Voigt peaks, with `[low, high]` for a FWHM or η that differs between the
 `pattern/background/inverse1`, … are the heights of the terms at 2θ = `at`, and 1 there gives the B₁ to B₃ of FullProf's
 background −3. `least = 0` keeps the background of a fit at this value or above at every point, whatever its parts; a warning says where it
 rests there. It does not go with `filter`.
+`held = 3` leaves the refined parameters of the background where they start for the first three iterations of a fit, or until
+the others have converged, so that a flexible background does not take what belongs to peaks that are not yet in place.
 
 `own_widths = true` under `[[phase]]` adds `<phase>/U` to `<phase>/Y` to the widths of the pattern, for phases that
-differ in size or strain. In time of flight it adds `<phase>/sigma0` to `<phase>/gamma2`, the alpha, beta and kappa of the
+differ in size or strain, over energies `<phase>/sigma0` to `<phase>/gamma1`. In time of flight it adds `<phase>/sigma0` to `<phase>/gamma2`, the alpha, beta and kappa of the
 pulse and, where the pattern has one, the absorption; all are 0 at first and add to those of the pattern. With widths of
 every phase free, those of the pattern must be fixed.
 `own_line_widths = [2]` adds `<phase>/U2`, `<phase>/V2` and `<phase>/W2`, for the second emission line of this phase
@@ -456,7 +480,7 @@ the area `held` for them, a list of `[h, k, l, area]` or a file with these on ea
 takes only these reflections and their equivalents from the data, and a warning names those that the data do not have. `overlap` restrains neighbours nearer than 0.3 FWHM to |F|² that differ by about 1.4 times
 their mean, the spread that chance gives without a centre of symmetry; the data still overrule it. `overlap = { within = 0.1,
 weight = 1.0 }` instead is the restraint of FullProf's Pawley program (`Overlap_Fraction`, `Restraint_Weight`): stiffer the
-closer two reflections are, and measured against what the data say of each. Its FWHM leaves out the size,
+closer two reflections are, neighbours or not, and measured against what the data say of each. Its FWHM leaves out the size,
 strain and own widths of the phase.
 
 A phase of a neutron pattern can have a magnetic structure, whose intensity adds to the nuclear one with the same scale,
@@ -683,6 +707,14 @@ the domains, the first being the rest; `hklf5` brings the domains itself, and Fu
 With `domain_scales` every domain but the first has instead a scale of its own, `<phase>/scale2`, `…3`, and `<phase>/scale` is
 that of the first alone. Each is free, fixed or tied by itself, as `"g/scale3" = { tie = "2 * {g/scale2}" }`: for a domain
 whose scale is known, or crystals measured one after the other in one list.
+Magnetic domains, which differ in the moments alone, are given to the phase:
+`magnetic_domains = [{ rotation = [[1, 0, 0], [0, -1, 0], [0, 0, -1]] }, { rotation = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], conjugate = true }]`
+has two after the first, with the shares `<phase>/domain2` and `<phase>/domain3`, the first being the rest. `rotation`, by rows for
+coordinates, has to keep the cell and turns the moments; with `turns_atoms = true` the atoms turn too, the propagation
+vector never. `conjugate` gives a helix its other sense. Where neither says it, as for a helix of several atoms
+with basis vectors, each basis vector has `domains = […]` beside `amplitudes`, with an entry of the same form for every
+further domain, and `{ amplitudes = 1 }` in `magnetic_domains` takes the first of them; the coefficients are shared.
+What the nuclei scatter is the same in all, and extinction weakens every domain by its own intensity. They are for lists of a crystal without flipping ratios.
 `white` is FullProf's file of a crystal in a white beam (Laue or time of flight): each reflection has its own wavelength,
 which its extinction follows, and the number of its scale becomes the domain. It names no phases: with several, give each its own
 list in its own `[[pattern]]`, with `phase` in `[pattern.data.intensities]` and `patterns` under the `[[phase]]`. Its equivalents are not averaged, and it is
@@ -739,6 +771,8 @@ next line.
 X-ray form factors come from the table of Waasmaier and Kirfel, by element and charge. `form_factors` under `[[phase]]`
 sets them by atom: `O1 = { gaussians = { terms = [[a, b], …], constant = c } }` for f₀ = Σ a exp(−b s²) + c with
 s = sin θ/λ (Å⁻¹), or `O1 = { table = [[s, f₀], …] }`, joined by a spline. f′ and f″ stay those of `anomalous`.
+`form_factors.<phase> = { … }` under `[[pattern]]` holds for that phase in that pattern alone, in place of those of the phase; so does
+`lengths.<phase> = { … }` for neutrons.
 
 `radiation = "electron"` is for intensities of electron diffraction, scattered once (kinematical); it needs no
 `polarization`. Neutral atoms scatter with the amplitudes of Lobato and Van Dyck (2014). What an ion differs by from the
@@ -887,12 +921,17 @@ of the instrument (V and W must be 0 then). A phase of a Le Bail fit has observe
 MCP it is `reflections`, in the window Export ▸ Reflections.
 `--out lab6.mstf` writes the reflections from moments with their magnetic structure factor ∫ M(r) exp(2πi q·r) dr of one cell and
 the magnetic interaction vector, its part across q, both complex in μB along unit vectors parallel to a, b and c; those of a
-modulated structure have none here.
+modulated structure and of a phase in several magnetic domains have none here.
 Of a list of integrated intensities of a crystal it gives the means over equivalent reflections instead, as a table or with `--out merged.int`
 as a list to load again: by the magnetic group for satellites and wherever moments add to the main reflections, by the space group else.
 Mates h k l and −h −k −l are merged for satellites, and for main reflections where the group has the inversion. What the model forbids is left out
 and counted, with its mean I/σ. Reflections of a modulated phase, sums of reflections and flipping ratios are not merged.
 In the window it is Export ▸ Merged reflections.
+Of a phase of a Le Bail fit `--out lab6.int` writes a list of the powder: reflections nearer to the next one than 0.7 of their
+mean width in one sum, with the esd that the fit gives the sum, from the lowest angle up. It is the
+`_cltr.int` of FullProf (Jvi = 11), which its annealing and `intensities` of `[search]` read. Sums that another phase shares are left out, and
+satellites are refused. Patterns by time of flight or energy get a wavelength that puts the last reflection at 60°. In the
+window it is Export ▸ Overlapping intensities.
 `--out lab6.inflip` writes the observed |F|² instead as an input of Superflip, which finds a density by charge flipping and needs
 no phases, so it suits a Le Bail fit; `--out lab6.edma` one of EDMA, which looks for the atoms in the result. The atoms of
 the phase, where it has any, give the composition. `--phase` chooses among several, and moments are left out. Both follow the
@@ -1070,7 +1109,10 @@ atoms, faults, electrons, bins, Le Bail and density maps; its scales give no wei
 `hrpd sequence` refines the stages of the input first, then each file from the last accepted result, or from the
 input with `--start initial`. A file is accepted if its fit converged on a solution; one that is not, or cannot be
 read, is recorded and the next one starts from the one before. Every frame of an NXazint1d file counts as a file;
-`--frames 3`, `--frames "2 to 9"` or `--frames "1 to 500 by 10"` picks some. The files are cut to the range of the input's
+`--frames 3`, `--frames "2 to 9"` or `--frames "1 to 500 by 10"` picks some. Of a joint refinement several patterns can
+change together, each with its own instrument and corrections: with `--pattern edge --pattern far` the first half of the files
+belongs to `edge` and the second, in the same order, to `far`; a pattern that is not named keeps its data. Series has a
+button for the files of each further pattern, and `run_sequence` takes them in `others`. The files are cut to the range of the input's
 data. The table is CSV and is written file by file. What an NXazint1d file says of each frame, such as `sample/temperature (K)`,
 is a column of it, and Series in the window can plot against it.
 
@@ -1131,7 +1173,13 @@ weighting = "sqrt"       # only without a column of uncertainties
 [instrument]
 wavelength = 0.8265      # Å
 polarization = 0.95      # 0.5 for an unpolarized tube without monochromator
+# polarization = { monochromator = 26.6, mosaic = 1.0 }   # a crystal at that 2θ in the beam of such a tube
 ```
+
+With a crystal monochromator at 2θ_M, before or behind the specimen, a tube's light has p = m/(1 + cos²2θ_M) +
+(1 − m)/(1 + |cos 2θ_M|), with m the share that reflects as a mosaic crystal (1 if not given, 0 for a perfect one). The
+window has the same under New… and as "monochromator 2θ" of a pattern, and `set_model` takes it as the
+polarization of `x_ray`.
 
 In the window, Tools, Instrument widths fits all peaks in use of the list together with one law of their widths: U, V, W, X, Y
 and, if the pattern has it, the axial divergence. The place and the area of each peak are free, so neither a cell nor a structure is
@@ -1220,14 +1268,23 @@ alone.
 
 `hrpd search` looks for the positions of the atoms of one phase by simulated annealing. It knows the cell, the space
 group and what the CIF says about element, occupancy and displacement of every site; coordinates in the CIF do not
-count, except that an atom on a special position stays on it. The stages of the input come first, as Le Bail fits, and
+count, except that an atom on a special position stays on it, and with `around`. That searches near a start that is known in
+part: atoms and centres of bodies, their angles and torsions as far as it says, and a length or a bond angle within a body, if it is
+free in the project, by a quarter of the distance or 10°. The stages of the input come first, as Le Bail fits, and
 the intensities of the last one are what the structure has to explain. Rigid bodies move as a whole, and a distance or
-angle inside one is searched only if it has limits.
+angle inside one is searched only if it has limits. A position tied in `[parameters]`, `set_parameters` or the table of
+parameters to others, as `"A/Si2/x" = { tie = "2 * {A/Si1/x} - {A/O1/z}" }`, is no variable of its own: it follows them.
+
+If the crystals are oriented, refine r of `march` or the harmonics with a phase of known structure in the same specimen, or take
+it from another measurement, and leave it at this value: the intensities are divided by it, with `profile` too. A Le Bail fit
+cannot tell it from the structure and holds it fixed.
 
 ```toml
 [search]
 fixed = ["A/Pb/y"]                            # stay where they are
-limits = { "A/so4/theta" = [0, 90] }
+limits = { "A/so4/theta" = [0, 90], "A/so4/chi" = [0, 120] }
+# around = { distance = 0.4, angle = 30 }     # Å and degrees on either side of the present values, where there are no limits
+periodic = ["A/so4/chi"]                      # its two limits are one place; at other limits a move turns back
 options = { runs = 10, seed = 1, cycles = 400 }   # also threads, cooling, temperatures, first_temperature, contact_weight, weights, same_within
 overlap = { within = 0.7, error = 0.03 }      # widths below which reflections count as one; relative error added
 intensities = "list.int"                      # in place of those of the pattern

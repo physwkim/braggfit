@@ -3,7 +3,7 @@ use crate::support::{
     powder, reciprocal, scan,
 };
 use hrpd_magnetic::{
-    Amplitudes, Atom, Complex64, Displacement, Error, Mode, ModeModel, ModeParameter,
+    Amplitudes, Atom, Complex64, Displacement, Domain, Error, Mode, ModeModel, ModeParameter,
     ModeStructure, Model, Moment, Operation, Orbit, Site, SitePart, SpaceGroup, helix, sine_wave,
 };
 use std::f64::consts::TAU;
@@ -36,6 +36,7 @@ fn mode(amplitudes: Amplitudes, coefficient: Complex64) -> Mode {
     Mode {
         wave: 0,
         amplitudes,
+        domains: Vec::new(),
         real: coefficient.re,
         imaginary: coefficient.im,
     }
@@ -374,4 +375,57 @@ fn refuses_modes_that_do_not_fit() {
     let error = ModeStructure::new(model).err();
     assert_eq!(error, Some(Error::Mode { site: 0, mode: 0 }));
     assert_eq!(helix(CUBIC, [0.0; 3]), Err(Error::Direction([0.0; 3])));
+}
+
+#[test]
+fn a_domain_with_amplitudes_of_its_own_keeps_the_coefficients() {
+    let c = Complex64::new;
+    let of = |turn: f64, down: f64| -> Amplitudes {
+        vec![
+            [c(1.0, 0.0), c(0.2, turn), c(0.3, down)],
+            [c(down, 0.4), c(-0.7, 0.1), c(turn, 0.2)],
+        ]
+    };
+    let given = [
+        [of(0.9, 0.5), of(-0.4, 1.2)],
+        [of(-0.9, 0.3), of(0.6, -0.8)],
+        [of(0.2, -0.6), of(1.1, 0.7)],
+    ];
+    let model = |domains: &[[Amplitudes; 2]]| {
+        let images = parse(&["x,y,z", "-x,-y,-z"]);
+        let modes = [(0, c(1.1, -0.6)), (1, c(0.5, 0.9))].map(|(n, coefficient)| Mode {
+            domains: domains[1..].iter().map(|own| own[n].clone()).collect(),
+            ..mode(domains[0][n].clone(), coefficient)
+        });
+        ModeModel {
+            cell: CUBIC,
+            waves: vec![[0.0, 0.0, 0.23]],
+            sites: vec![site([0.12, 0.27, 0.41], &images, modes.to_vec())],
+        }
+    };
+    let all = ModeStructure::new(model(&given)).unwrap();
+    let list = all.reflections(1.5).unwrap();
+    for turn in [Domain::FIRST.rotation, [[0, -1, 0], [1, 0, 0], [0, 0, 1]]] {
+        for (amplitudes, own) in given.iter().enumerate() {
+            let alone = ModeStructure::new(model(std::slice::from_ref(own))).unwrap();
+            assert_eq!(all.parameters(), alone.parameters());
+            for reflection in &list {
+                let at = |structure: &ModeStructure, amplitudes| {
+                    let domain = Domain {
+                        amplitudes,
+                        rotation: turn,
+                        ..Domain::FIRST
+                    };
+                    structure.evaluate_turned(reflection, &domain, &[], |_, _| None)
+                };
+                let (found, expected) = (at(&all, amplitudes), at(&alone, 0));
+                assert_eq!(found.intensity, expected.intensity);
+                assert_eq!(found.intensity_by, expected.intensity_by);
+            }
+        }
+    }
+    let mut short = model(&given);
+    short.sites[0].modes[1].domains.pop();
+    let error = ModeStructure::new(short).err();
+    assert_eq!(error, Some(Error::Mode { site: 0, mode: 1 }));
 }

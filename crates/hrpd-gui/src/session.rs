@@ -186,6 +186,11 @@ pub enum Export {
         pattern: String,
         phase: Option<String>,
     },
+    /// Those of a Le Bail fit, summed where they overlap.
+    Overlapping {
+        pattern: String,
+        phase: String,
+    },
     /// The map in [`Place::density`], or its peaks, by the name of the file.
     Density,
     /// The map in [`Place::landscape`], or its minima, by the name of the file.
@@ -193,6 +198,10 @@ pub enum Export {
     /// The plane in [`Place::section`]: its picture, or its values, by the name of the file.
     Section,
     Curves {
+        pattern: String,
+    },
+    /// Calculated after every iteration of the last refinement.
+    Cycles {
         pattern: String,
     },
     Data {
@@ -1525,6 +1534,7 @@ impl Worker {
             }
             Export::Report => view::report_text(&self.project, None),
             Export::Correlations => Correlations::of(&snapshot).map(|found| found.text()),
+            Export::Overlapping { pattern, phase } => snapshot.overlap_list(pattern, phase),
             Export::Merged { pattern, phase } => {
                 reflections(&self.project, None, Some(pattern), Some(phase))
                     .and_then(|found| file_text(&self.project, None, &found, path))
@@ -1537,6 +1547,7 @@ impl Worker {
             Export::Curves { pattern } => {
                 view::curves_text(&self.project, &snapshot, Some(pattern), path)
             }
+            Export::Cycles { pattern } => view::cycles_text(&self.project, None, Some(pattern)),
             Export::Data { pattern } => view::data_text(&snapshot, Some(pattern)),
             Export::Simulated {
                 pattern,

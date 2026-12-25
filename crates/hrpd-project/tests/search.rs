@@ -6,13 +6,13 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Body, Experiment, Formula, Image, IntensityFormat, ListFile, ListKind, Member, Quantity,
-    Restraint, State,
+    Restraint, State, TermSpec, TextureAxis,
 };
 use hrpd_project::search::Found;
 use hrpd_project::{
     Caller, Command, End, Job, Kind, Method, Project, ProjectError, Reply, Search, Solved,
 };
-use hrpd_search::{Contact, Options, Overlap};
+use hrpd_search::{Around, Contact, Options, Overlap};
 
 use common::{project, refine, setup, sqrt};
 
@@ -234,6 +234,154 @@ fn every_pattern_gets_its_scale_but_for_a_tied_one() {
     assert!(matches!(state, State::Tied(_)));
     for (taken, truth) in scales().into_iter().zip(truth) {
         assert!((taken / truth - 1.0).abs() < 1.0e-6, "{taken} {truth}");
+    }
+}
+
+/// The pattern of the structure with its crystals along \[001\], and a phase of `r` without the
+/// positions.
+fn oriented(r: f64) -> Project {
+    let march = |r: f64| TermSpec::March {
+        phase: 0,
+        direction: [0, 0, 1],
+        axis: TextureAxis::ScatteringVector,
+        r,
+    };
+    let mut setup = setup(20);
+    setup.terms = vec![march(0.66).build(&setup.phases).unwrap()];
+    let mut truth = hrpd_engine::initial_parameters(&setup).unwrap();
+    truth.get_mut("g/scale").unwrap().value = 2.0;
+    truth.get_mut("pattern/background/0").unwrap().value = 50.0;
+    let calculated = hrpd_engine::calculate(&setup, &truth).unwrap().calculated;
+    Arc::make_mut(&mut setup.data).intensity = calculated;
+    setup.terms = vec![march(r).build(&setup.phases).unwrap()];
+    let project = Project::new(setup).unwrap();
+    project.execute(sqrt()).unwrap();
+    for (label, _) in TRUTH {
+        for (axis, value) in [("x", 0.02), ("y", 0.03), ("z", 0.04)] {
+            set(&project, &format!("g/{label}/{axis}"), value);
+        }
+    }
+    set(&project, "g/scale", 2.0);
+    set(&project, "pattern/background/0", 50.0);
+    free(&project, "g/scale");
+    project
+}
+
+#[test]
+fn oriented_crystals_are_searched_with_their_known_share() {
+    let left = |r: f64, profile: bool| {
+        let project = oriented(r);
+        let search = Search {
+            options: options(6),
+            profile,
+            ..Search::default()
+        };
+        let solved = found(&project, search).candidates[0].solved.clone();
+        project.execute(Command::TakeSolution(solved)).unwrap();
+        assert_eq!(project.snapshot().params["g/march"].value, r);
+        unexplained(&project)
+    };
+    for profile in [false, true] {
+        let (known, none) = (left(0.66, profile), left(1.0, profile));
+        assert!(known < 0.01, "{profile}: {known}");
+        assert!(none > 0.05, "{profile}: {none}");
+    }
+}
+
+#[test]
+fn a_tied_position_follows_in_the_search_and_after_it() {
+    let project = unsolved();
+    let tied = State::Tied(Formula::parse("2 * {g/O1/y}").unwrap());
+    let state = Command::SetState {
+        name: "g/S1/z".into(),
+        state: tied.clone(),
+    };
+    project.execute(state).unwrap();
+    let found = found(
+        &project,
+        Search {
+            options: options(8),
+            ..Search::default()
+        },
+    );
+    let solved = found.candidates[0].solved.clone();
+    assert!(!solved.values.contains_key("g/S1/z"));
+    project.execute(Command::TakeSolution(solved)).unwrap();
+    let params = project.snapshot().params.clone();
+    assert_eq!(params["g/S1/z"].state, tied);
+    let twice = 2.0 * params["g/O1/y"].value;
+    assert!((params["g/S1/z"].value - twice).abs() < 1.0e-9);
+    let left = unexplained(&project);
+    assert!(left < 0.01, "{left}");
+}
+
+#[test]
+fn the_list_of_a_le_bail_fit_leads_to_the_structure() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("overlap-list");
+    std::fs::create_dir_all(&folder).unwrap();
+    let project = unsolved();
+    let refused = project.snapshot().overlap_list("pattern", "g").unwrap_err();
+    assert!(refused.contains("comes from a Le Bail fit"), "{refused}");
+    free(&project, "g/scale");
+    refine(&project, Method::LeBail);
+    let text = project.snapshot().overlap_list("pattern", "g").unwrap();
+    assert!(text.contains("-1.0"), "{text}");
+
+    let kept = folder.join("p.h5");
+    let save = Command::Save { path: kept.clone() };
+    project.execute(save).unwrap();
+    let opened = Project::open(&kept).unwrap().snapshot();
+    assert_eq!(opened.overlap_list("pattern", "g").unwrap(), text);
+
+    let list = folder.join("g.int");
+    std::fs::write(&list, text).unwrap();
+    let search = Search {
+        intensities: Some(list),
+        options: options(6),
+        ..Search::default()
+    };
+    let solved = found(&project, search).candidates[0].solved.clone();
+    project.execute(Command::TakeSolution(solved)).unwrap();
+    let left = unexplained(&project);
+    assert!(left < 0.01, "{left}");
+}
+
+#[test]
+fn a_search_around_a_near_start_stays_there() {
+    let project = unsolved();
+    let start = |label: &str, axis: usize| {
+        let (_, xyz) = TRUTH.iter().find(|(own, _)| *own == label).unwrap();
+        xyz[axis] + 0.02
+    };
+    let each = || {
+        TRUTH.iter().flat_map(|(label, _)| {
+            ["x", "y", "z"]
+                .iter()
+                .enumerate()
+                .map(move |(axis, name)| (format!("g/{label}/{name}"), *label, axis))
+        })
+    };
+    for (name, label, axis) in each() {
+        set(&project, &name, start(label, axis));
+    }
+    let search = Search {
+        around: Some(Around {
+            distance: 0.4,
+            angle: 30.0,
+        }),
+        options: options(2),
+        ..Search::default()
+    };
+    let edges = project.snapshot().experiment.patterns[0].setup.phases[0].cell();
+    let found = found(&project, search);
+    for run in &found.runs {
+        for (name, label, axis) in each() {
+            // The true place itself, and none that is as good by symmetry.
+            let off = (run.values[&name] - start(label, axis)) * edges[axis];
+            assert!(off.abs() < 0.4 + 1.0e-9, "{name}: {off}");
+            let off = (run.values[&name] - start(label, axis) + 0.02) * edges[axis];
+            assert!(off.abs() < 0.05, "{name}: {off}");
+        }
     }
 }
 
@@ -506,6 +654,14 @@ fn what_cannot_be_searched_or_taken_is_refused() {
     refused(named(Some("h"), None), "no phase is named h");
     refused(named(None, Some("other")), "no pattern is named other");
     refused(limits("g/scale"), "g/scale is no position parameter of g");
+    let joined = |name: &str| Search {
+        periodic: vec!["g/S1/x".into(), name.into()],
+        ..limits("g/S1/x")
+    };
+    refused(
+        joined("g/O1/x"),
+        "g/O1/x is periodic between limits, but has none",
+    );
     let state = State::Tied(Formula::parse("{g/S1/x}").unwrap());
     let name = "g/O1/x".into();
     project.execute(Command::SetState { name, state }).unwrap();

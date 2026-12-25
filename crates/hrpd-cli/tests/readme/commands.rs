@@ -96,6 +96,10 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[("FILE", "stages.toml")],
     ),
     (
+        "hrpd rietveld … --cycles fit.xy",
+        &[("…", "pbso4.toml --stages scale.toml")],
+    ),
+    (
         "hrpd rietveld … --save fit.h5",
         &[("…", "pbso4.toml --stages scale.toml")],
     ),
@@ -208,6 +212,10 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--out lab6.inflip", "hrpd reflections lab6.h5 @"),
     ("--out lab6.inp", "hrpd density lab6.h5 @"),
     ("--out lab6.ins", "hrpd reflections lab6.h5 @"),
+    (
+        "--out lab6.int",
+        "hrpd lebail examples/lab6-lebail.toml --save lebail.h5 && hrpd reflections lebail.h5 @",
+    ),
     ("--out lab6.mstf", "hrpd reflections model.h5 @"),
     ("--out lab6.prf", "hrpd density lab6.h5 @"),
     ("--out map.ccp4", LEVELS),
@@ -224,6 +232,10 @@ const OPTIONS: &[(&str, &str)] = &[
         "hrpd valences pbso4.h5 --charges Pb=2,S=6,O=-2 --pair \"S6+ O2- 1.624 0.37\" @",
     ),
     ("--plane 1,-1,0 --height 0.5", "hrpd density lab6.h5 @"),
+    (
+        "--pattern edge --pattern far",
+        "hrpd sequence joint.h5 edge.xye edge.xye far.xye far.xye @",
+    ),
     (
         "--point \"0.02 1/4 0.99\"",
         "hrpd calculator symmetry \"P n m a\" @",

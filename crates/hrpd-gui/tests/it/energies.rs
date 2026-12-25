@@ -1,6 +1,6 @@
 //! A pattern of energies.
 
-use hrpd_engine::{EnergyDispersive, SpecimenShape};
+use hrpd_engine::{BackgroundSpec, EnergyDispersive, SpecimenShape};
 
 use crate::common::{energies, folder, project, save};
 use crate::screen::{SIZES, Screen};
@@ -64,12 +64,24 @@ fn a_pattern_of_energies_is_one_everywhere() {
         let before = revision(&screen);
         screen.reach("Add part");
         screen.click("Add part");
-        assert!(!screen.sees("debye"));
+        assert!(!screen.sees("debye over time"));
+        screen.click("debye over energy");
+        screen.until("a Debye part", |s| revision(s) > before);
+        let snapshot = std::sync::Arc::clone(&screen.session().view().snapshot);
+        let setup = &snapshot.experiment.patterns[0].setup;
+        let two_theta = EnergyDispersive::of(setup).unwrap().two_theta;
+        assert!(matches!(
+            setup.background_parts[0].spec(),
+            Some(BackgroundSpec::DebyeOverEnergy { two_theta: own, .. }) if own == two_theta
+        ));
+        let before = revision(&screen);
+        screen.reach("Add part");
+        screen.click("Add part");
         screen.click("points");
         screen.until("nodes", |s| revision(s) > before);
         let snapshot = std::sync::Arc::clone(&screen.session().view().snapshot);
         let setup = &snapshot.experiment.patterns[0].setup;
-        let nodes = setup.background_parts[0].range().unwrap();
+        let nodes = setup.background_parts[1].range().unwrap();
         let data = &setup.data.two_theta;
         assert_eq!(nodes, [data[0], data[data.len() - 1]]);
         screen.settle();

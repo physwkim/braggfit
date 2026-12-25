@@ -287,6 +287,7 @@ fn a_sequence_leaves_the_regions_out_of_every_file() {
             method: Method::Rietveld,
             pattern: None,
             files: files.to_vec(),
+            others: Vec::new(),
             frames: None,
             start: Start::Last,
             rwp_factor: RWP_FACTOR,

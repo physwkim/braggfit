@@ -2,9 +2,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Amount, DirectedPart, Line, Listed, Listing, Observed, Params, Phase, Radiation, Reflection,
-    Sampling, Setup, SizeShape, StrainLaw, TermSpec, Weighting, calculate, initial_parameters,
-    observed_intensities,
+    Amount, DirectedPart, LeastMeasured, Line, Listed, Listing, Observed, Params, Phase, Radiation,
+    Reflection, Sampling, Setup, SizeShape, StrainLaw, TermSpec, Weighting, calculate,
+    initial_parameters, observed_intensities,
 };
 use hrpd_io::Pattern;
 
@@ -215,6 +215,31 @@ fn only_what_was_measured_counts() {
         1.0e-9,
     );
     close(cut.observed.unwrap(), 1.2 * cut.calculated, 1.0e-9);
+}
+
+#[test]
+fn a_reflection_measured_in_part_can_be_left_out() {
+    let (whole, params) = one();
+    let place = at(&observed(&whole, &params), [0.0, 1.0, 1.0]).position;
+    let mut setup = whole;
+    change(&mut setup, [0.0, place + 2.0], |net| 1.2 * net);
+    keep(&mut setup, |x| x > place);
+    let with = observed(&setup, &params);
+    assert!(with.phases[0].bragg.unwrap() > 1.0e-3);
+    setup.terms = vec![Arc::new(LeastMeasured::new(0.95).unwrap())];
+    let without = observed(&setup, &params);
+    assert!(without.phases[0].bragg.unwrap() < 1.0e-9);
+    assert!(without.phases[0].structure_factor.unwrap() < 1.0e-9);
+    assert_eq!(without.phases[0].share, with.phases[0].share);
+    let kept: Vec<_> = (with.reflections.iter())
+        .filter(|r| r.measured >= 0.95)
+        .cloned()
+        .collect();
+    assert!(!kept.is_empty() && kept.len() < with.reflections.len());
+    assert_eq!(without.reflections, kept);
+    for share in [0.0, 1.01, f64::NAN] {
+        assert!(LeastMeasured::new(share).is_err(), "{share}");
+    }
 }
 
 #[test]

@@ -46,7 +46,7 @@ mod superspace;
 mod table;
 
 pub use basis::{Amplitudes, Quantity};
-pub use factor::{Aspherical, LENGTH_PER_MAGNETON, Polarized};
+pub use factor::{Aspherical, Domain, LENGTH_PER_MAGNETON, Polarized};
 pub use filled::{Filled, FilledWaves};
 pub use form_factor::{FormFactor, RadialIntegral};
 pub use mode::{Mode, ModeModel, ModeParameter, ModeStructure, Site, SitePart};
@@ -97,7 +97,10 @@ pub enum Error {
         found: usize,
         expected: usize,
     },
-    #[error("mode {mode} of site {site} has no wave, or not one amplitude for each atom")]
+    #[error(
+        "mode {mode} of site {site} has no wave, not one amplitude for each atom, or not as many \
+             domains as the others"
+    )]
     Mode { site: usize, mode: usize },
     #[error("{0:?} is not a direction")]
     Direction([f64; 3]),

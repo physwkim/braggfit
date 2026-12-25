@@ -8,6 +8,7 @@ use hrpd_engine::{
     Sphere, StackCount, StackLayer, StackTransition, Stacked, Tie, TimeOfFlight, Weighting,
 };
 use hrpd_mcp::view::{self, Axis};
+use hrpd_project::create::Monochromator;
 use hrpd_project::groups::Group;
 use hrpd_project::{Command, Snapshot, calibration, mirror};
 use serde_json::{Value, json};
@@ -628,9 +629,12 @@ impl Model {
     ) {
         let axis = Axis::of(&member.setup);
         let phases = &member.setup.phases;
+        let takes_shape = takes_shape(member);
         let none = match (part, axis) {
-            (Part::Shape, Axis::Time) => "that of the pulse, under Corrections of the step Data",
-            (Part::Shape, Axis::Energy) => "that of the detector: sigma0 to gamma1 above",
+            (Part::Shape, Axis::Time) if !takes_shape => {
+                "that of the pulse, under Corrections of the step Data. Others go with the pulse \
+                 symmetric"
+            }
             (Part::Shape, Axis::Number) => {
                 "none: the reflections of a list have an intensity and no width"
             }
@@ -656,6 +660,9 @@ impl Model {
             Part::OtherData => self.other_data(ui, desk, member, requests),
             Part::Shape => {
                 self.shape(ui, desk, member, None);
+                if axis == Axis::Energy {
+                    return;
+                }
                 self.resolution(ui, desk, member, requests);
             }
             Part::Background => self.background(ui, desk, member, requests),
@@ -929,6 +936,27 @@ impl Model {
                 })
             });
         }
+        if polarization.is_some() && axis == Axis::Angle {
+            let caption = "monochromator 2θ (°)";
+            desk.line(ui, &key("monochromator"), caption, "", |text| {
+                let mut words = text.split_whitespace();
+                let monochromator = cells::parse_value(words.next().unwrap_or_default())?;
+                let mosaic = (words.next()).map_or(Ok(Monochromator::whole()), cells::parse_value);
+                if words.next().is_some() {
+                    return Err("give the angle and, if you like, the mosaic share".into());
+                }
+                let own = Monochromator {
+                    monochromator,
+                    mosaic: mosaic?,
+                };
+                radiation(Radiation::XRay {
+                    polarization: own.fraction()?,
+                })
+            });
+            let hint = "sets the polarization for a crystal in the beam of an unpolarized tube; \
+                        a second number is its mosaic share, 1 without";
+            ui.label(colored(hint, desk.colors.muted));
+        }
         if axis == Axis::Angle {
             let shown = setup.radius_mm.map_or_else(String::new, cells::number);
             desk.line(ui, &key("radius"), "radius (mm)", &shown, |text| {
@@ -993,7 +1021,11 @@ impl Model {
             }])
         });
         if let Some(Weighting::Shelx { a, b, c, d, e, f }) = setup.weighting {
-            let form = json!({ "shelx": { "a": a, "b": b, "c": c, "d": d, "e": e, "f": f } });
+            let form = match axis {
+                Axis::Number => json!({ "a": a, "b": b, "c": c, "d": d, "e": e, "f": f }),
+                _ => json!({ "a": a, "b": b, "d": d, "f": f }),
+            };
+            let form = json!({ "shelx": form });
             desk.form(ui, &key("weights"), &form, &[], |form| {
                 let weighting = serde_json::from_value(form).map_err(|error| error.to_string())?;
                 Ok(vec![Command::SetWeighting {
@@ -1001,8 +1033,16 @@ impl Model {
                     weighting,
                 }])
             });
-            let hint = "1/w = σ² + (aP)² + bP + d + e sin θ/λ, P = f max(I, 0) + (1 - f) I calc; \
-                        c as in WGHT of SHELXL; with a and b at 0 the σ of the data. A pattern has neither c nor e";
+            let hint = match axis {
+                Axis::Number => {
+                    "1/w = σ² + (aP)² + bP + d + e sin θ/λ, P = f max(I, 0) + (1 - f) I calc; \
+                     c as in WGHT of SHELXL; with a and b at 0 the σ of the data"
+                }
+                _ => {
+                    "1/w = σ² + (aP)² + bP + d, P = f max(I, 0) + (1 - f) I calc; \
+                     with a and b at 0 the σ of the data"
+                }
+            };
             ui.label(colored(hint, desk.colors.muted));
         }
         if desk.view.snapshot.experiment.patterns.len() > 1 {
@@ -1035,8 +1075,9 @@ impl Model {
             None => format!("{}: shape", member.name),
         };
         let set = |shape| model::set_shape(member, phase.map(|p| p.name.as_str()), shape);
-        let mut examples = view::shapes();
-        if phase.is_some() {
+        let axis = Axis::of(&member.setup);
+        let mut examples = view::shapes_by(axis);
+        if phase.is_some() && axis == Axis::Angle {
             examples.extend(view::diverging_shapes());
         }
         let absent = match phase {
@@ -1070,23 +1111,27 @@ impl Model {
         });
         if own.is_some() {
             if folded(&shape) {
+                let widths = match axis {
+                    Axis::Angle => "U to Y",
+                    _ => "sigma and gamma",
+                };
                 let words = match (phase, json!(member.setup.shape)["instrument"].is_object()) {
-                    (Some(_), false) => {
+                    (Some(_), false) => format!(
                         "The instrument below is folded in for this phase alone, and the parameters \
-                         U to Y of the pattern count as its sample. Give the pattern the same \
+                         {widths} of the pattern count as its sample. Give the pattern the same \
                          instrument if other phases are in it"
-                    }
-                    _ => {
-                        "The instrument below stays as it is. The parameters U to Y of the pattern \
-                         are the widths of the sample alone"
-                    }
+                    ),
+                    _ => format!(
+                        "The instrument below stays as it is. The parameters {widths} of the \
+                         pattern are the widths of the sample alone"
+                    ),
                 };
                 ui.label(colored(words, desk.colors.muted));
             }
             desk.form(ui, &key, &shape, &[], set);
             desk.json(ui, &key, &shape, set);
         }
-        if phase.is_none() {
+        if phase.is_none() && axis == Axis::Angle {
             let axial = member
                 .setup
                 .axial
@@ -1299,7 +1344,7 @@ impl Model {
         for (index, phase) in member.setup.phases.iter().enumerate() {
             heading(ui, &phase.name);
             let axis = Axis::of(&member.setup);
-            if axis == Axis::Angle {
+            if takes_shape(member) {
                 self.shape(ui, desk, member, Some(index));
             }
             let shown = phase.symmetry().join("; ");
@@ -1311,7 +1356,7 @@ impl Model {
                     operations: operations.filter(|part| !part.is_empty()).collect(),
                 }])
             });
-            if matches!(axis, Axis::Angle | Axis::Time) {
+            if axis.has_places() {
                 let words = ["those of the pattern", "own ones, added to those"];
                 let words = words.map(str::to_owned);
                 let key = format!("{}/{}: widths", member.name, phase.name);
@@ -1833,6 +1878,17 @@ fn extraction(ui: &mut Ui, desk: &mut Desk<'_>, pattern: &str, phase: &Phase) {
                  FWHM have |F|² that differ by about 1.4 times their mean. 0.3 weight 1: the \
                  closer they are the more alike, against what the data say of each";
     ui.label(colored(words, desk.colors.muted));
+}
+
+/// Whether peak shapes with rules of their own go with the data.
+fn takes_shape(member: &Member) -> bool {
+    match Axis::of(&member.setup) {
+        Axis::Angle | Axis::Energy => true,
+        Axis::Time => {
+            TimeOfFlight::of(&member.setup).is_some_and(|bank| bank.pulse == PulseShape::Symmetric)
+        }
+        Axis::Number | Axis::Distance => false,
+    }
 }
 
 #[cfg(test)]

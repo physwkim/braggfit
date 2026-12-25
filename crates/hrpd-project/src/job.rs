@@ -8,21 +8,20 @@ use hrpd_engine::{
 };
 use hrpd_search::Run;
 
-use crate::azint::{self, Item};
 use crate::bragg::{as_fitted, held};
 use crate::compare::{Compare, Compared, Trial};
 use crate::guard::guarded;
 use crate::index::{self, Index, Stage};
 use crate::notes::not_refined;
 use crate::search::{Found, Search};
-use crate::sequence::{FileResult, Opened, Sequence};
+use crate::sequence::{FileResult, Opened, Sequence, Together};
 use crate::waves::{self, Waves};
 use crate::{Author, Method, Project, ProjectError, Reply, Snapshot, Tally, refined};
 
 #[derive(Clone, Debug)]
 pub(crate) enum Task {
     Refine(Method),
-    Sequence(Box<Sequence>, Vec<Item>),
+    Sequence(Box<Sequence>, Vec<Together>),
     Search(Box<Search>),
     Index(Box<Index>),
     Waves(Box<Waves>),
@@ -31,9 +30,9 @@ pub(crate) enum Task {
 
 impl Task {
     /// Looks into the files.
-    pub fn sequence(sequence: Sequence) -> Self {
-        let items = azint::items(&sequence.files, sequence.frames);
-        Self::Sequence(Box::new(sequence), items)
+    pub fn sequence(sequence: Sequence) -> Result<Self, ProjectError> {
+        let steps = sequence.steps()?;
+        Ok(Self::Sequence(Box::new(sequence), steps))
     }
 }
 
@@ -199,6 +198,25 @@ pub struct Reached {
 }
 
 impl Reached {
+    fn new(
+        file: Option<usize>,
+        start: &Snapshot,
+        method: Method,
+        (step, model): (Step, Arc<Watched>),
+    ) -> Self {
+        let mut values = start.clone();
+        values.params = Params::clone(&model.params);
+        // Those of the fit before.
+        (values.fit, values.report) = (None, None);
+        Self {
+            file,
+            step,
+            method,
+            model,
+            values: Arc::new(values),
+        }
+    }
+
     /// The patterns there.
     pub fn calculated(&self) -> Result<Vec<Calculation>, EngineError> {
         let experiment = as_fitted(&self.values.experiment, self.method);
@@ -223,6 +241,9 @@ impl Job {
             done: Mutex::default(),
             changed: Condvar::new(),
         });
+        if matches!(job.task, Task::Refine(_)) {
+            job.control.keep();
+        }
         let own = Arc::clone(&job);
         let thread = std::thread::Builder::new().name(format!("job {id}"));
         let work = move || {
@@ -261,8 +282,8 @@ impl Job {
                 };
                 return (end, next);
             }
-            Task::Sequence(sequence, items) => sequence.run(
-                items,
+            Task::Sequence(sequence, steps) => sequence.run(
+                steps,
                 &self.snapshot,
                 &self.control,
                 |file, start| {
@@ -450,19 +471,19 @@ impl Job {
             }
             _ => return None,
         };
-        let (method, start) = (self.method(), Arc::clone(start));
+        let start = Arc::clone(start);
         drop(done);
-        let mut values = Snapshot::clone(&start);
-        values.params = Params::clone(&model.params);
-        // Those of the fit before.
-        (values.fit, values.report) = (None, None);
-        Some(Reached {
-            file,
-            step,
-            method,
-            model,
-            values: Arc::new(values),
-        })
+        Some(Reached::new(file, &start, self.method(), (step, model)))
+    }
+
+    /// The start and every step so far of a refinement that runs or has ended, without the first
+    /// `seen`; nothing for other jobs.
+    #[must_use]
+    pub fn cycles(&self, seen: usize) -> Vec<Reached> {
+        let steps = self.control.kept(seen).into_iter();
+        steps
+            .map(|at| Reached::new(None, &self.snapshot, self.method(), at))
+            .collect()
     }
 
     pub(crate) fn method(&self) -> Method {
@@ -494,7 +515,7 @@ impl Job {
             let text = format!("job {}: {reason}", self.id);
             Err(ProjectError::Refused(text))
         };
-        let Task::Sequence(sequence, items) = &self.task else {
+        let Task::Sequence(sequence, steps) = &self.task else {
             return refuse("it is not a sequence");
         };
         let done = {
@@ -504,7 +525,7 @@ impl Job {
             }
             done.files.clone()
         };
-        sequence.write_table(path, items, &done, &self.snapshot)
+        sequence.write_table(path, steps, &done, &self.snapshot)
     }
 
     /// Returns when more than `seen` files, runs, stages or cells are there or the job has ended.
@@ -537,7 +558,7 @@ impl Job {
             step: self.control.step(),
             files: done.files.clone(),
             file_count: match &self.task {
-                Task::Sequence(_, items) => items.len(),
+                Task::Sequence(_, steps) => steps.len(),
                 Task::Refine(_)
                 | Task::Search(_)
                 | Task::Index(_)

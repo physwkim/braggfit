@@ -197,11 +197,55 @@ const BLOCKS: &[Entry] = &[
 ];
 
 const PIECES: &[Entry] = &[
+    (
+        "\"PbSO4/O1/x\" = { tie = \"0.32 + 0.7 * {PbSO4/amplitude_Q1}\" }",
+        &[],
+        "[[phase]]\nname = \"PbSO4\"\ncif = \"PbSO4.cif\"\namplitudes = [\"Q1\"]\n[parameters]\n@",
+    ),
     ("least = 0", &[], "[background]\n@"),
+    ("held = 3", &[], "[background]\n@"),
+    (
+        "magnetic_domains = [{ rotation = [[1, 0, 0], [0, -1, 0], [0, 0, -1]] }, { rotation = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], conjugate = true }]",
+        &[],
+        "[data]\nfile = \"columns.hkl\"\n[data.intensities]\nformat = \"columns\"\nMOMENT",
+    ),
+    (
+        "turns_atoms = true",
+        &[],
+        "[data]\nfile = \"columns.hkl\"\n[data.intensities]\nformat = \"columns\"\n[instrument]\n\
+         radiation = \"neutron\"\n[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n\
+         magnetic_domains = [{ rotation = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], @ }]\n\
+         [phase.magnetic]\nwaves = [[0, 0, 0.5]]\n[[phase.magnetic.moments.atoms]]\n\
+         name = \"Mn\"\nsite = \"Mn1\"\nmoments = [{ real = [0, 0, 3] }]\n\
+         form_factor = { table = \"magnetic_form_factors.json\", ion = \"Mn3+\" }",
+    ),
+    (
+        "domains = […]",
+        &[("…", "[[[1, 0], [0, 0], [0, 0]]]")],
+        "[data]\nfile = \"columns.hkl\"\n[data.intensities]\nformat = \"columns\"\n[instrument]\n\
+         radiation = \"neutron\"\n[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n\
+         magnetic_domains = [{ amplitudes = 1 }]\n\
+         [phase.magnetic]\nwaves = [[0, 0, 0]]\n[[phase.magnetic.moments.modes]]\nname = \"Mn\"\n\
+         site = \"Mn1\"\nimages = [\"x,y,z\"]\n\
+         form_factor = { table = \"magnetic_form_factors.json\", ion = \"Mn3+\" }\n\
+         modes = [{ amplitudes = [[[0, 0], [0, 0], [1, 0]]], real = 1, @ }]",
+    ),
+    (
+        "{ amplitudes = 1 }",
+        &[],
+        "[data]\nfile = \"columns.hkl\"\n[data.intensities]\nformat = \"columns\"\n[instrument]\n\
+         radiation = \"neutron\"\n[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n\
+         magnetic_domains = [@]\n\
+         [phase.magnetic]\nwaves = [[0, 0, 0]]\n[[phase.magnetic.moments.modes]]\nname = \"Mn\"\n\
+         site = \"Mn1\"\nimages = [\"x,y,z\"]\n\
+         form_factor = { table = \"magnetic_form_factors.json\", ion = \"Mn3+\" }\n\
+         modes = [{ amplitudes = [[[0, 0], [0, 0], [1, 0]]], real = 1, domains = [[[[1, 0], [0, 0], [0, 0]]]] }]",
+    ),
     ("{ bin_width = 0.010 }", &[], "[data]\nsampling = @"),
     ("frame = 3", &[], ""),
     ("excluded = [[20.0, 21.5], [35.2, 35.6]]", &[], DATA),
     ("smallest_d = 1.5", &[], DATA),
+    ("least_measured = 0.95", &[], DATA),
     (
         "smallest_d = { name = 2.14 }",
         &[],
@@ -295,6 +339,19 @@ const PIECES: &[Entry] = &[
         "[[pattern]]\nname = \"n\"\n@\n[pattern.data]\nfile = \"neutrons.xye\"\nsampling = \"point\"\n[pattern.instrument]\nwavelength = 1.9\nradiation = \"neutron\"",
     ),
     (
+        "form_factors.<phase> = { … }",
+        &[
+            ("<phase>", "PbSO4"),
+            ("…", "S = { table = [[0, 16], [2, 1]] }"),
+        ],
+        "[[pattern]]\nname = \"n\"\n@\n[pattern.data]\nfile = \"neutrons.xye\"\nsampling = \"point\"\n[pattern.instrument]\nwavelength = 1.5\nradiation = \"xray\"\npolarization = 0.5",
+    ),
+    (
+        "lengths.<phase> = { … }",
+        &[("<phase>", "PbSO4"), ("…", "Pb = 9.5")],
+        "[[pattern]]\nname = \"n\"\n@\n[pattern.data]\nfile = \"neutrons.xye\"\nsampling = \"point\"\n[pattern.instrument]\nwavelength = 1.9\nradiation = \"neutron\"",
+    ),
+    (
         "eta = [0.5, 0]",
         &[],
         "[instrument]\nshape = { name = \"pseudo_voigt\", @ }",
@@ -328,6 +385,11 @@ const PIECES: &[Entry] = &[
         "axial = true",
         &[],
         "[instrument]\naxial = [0.02, 0.02]\n[[phase]]\nshape = { name = \"pseudo_voigt\", @ }",
+    ),
+    (
+        "axial = [0.02, 0.01]",
+        &[],
+        "[[phase]]\nshape = { name = \"pseudo_voigt\", @ }",
     ),
     ("march = { direction = [0, 0, 1], r = 0.8 }", &[], PLATE),
     (
@@ -652,6 +714,11 @@ const PIECES: &[Entry] = &[
         "moment = \"Fe1\"",
         &[("Fe1", "Mn")],
         "FACTOR\n[[restraint]]\n@\ntarget = 3.0\nsigma = 0.1",
+    ),
+    (
+        "\"A/Si2/x\" = { tie = \"2 * {A/Si1/x} - {A/O1/z}\" }",
+        &[("Si2", "O2"), ("Si1", "S")],
+        "[[phase]]\nname = \"A\"\ncif = \"PbSO4.cif\"\n[parameters]\n@",
     ),
     (
         "{ tie = \"0.999 * {PbSO4/a}\" }",

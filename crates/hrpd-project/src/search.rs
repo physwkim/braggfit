@@ -9,7 +9,7 @@ use hrpd_engine::{
     Quantity, RFactors, Restraint, Setup, State, Status, area_squares,
 };
 use hrpd_search::{
-    Contact, Observed, Options, Overlap, Problem, Reflection, Run, Sum, group, positions,
+    Around, Contact, Observed, Options, Overlap, Problem, Reflection, Run, Sum, group, positions,
     read_intensities, read_points,
 };
 use serde::{Deserialize, Serialize};
@@ -54,6 +54,11 @@ pub struct Search {
     /// By name of a position parameter, in place of those of the project. A distance or angle
     /// within a body is only searched if it has limits.
     pub limits: BTreeMap<String, [f64; 2]>,
+    /// Searches near the present values, in place of everywhere, what has no limits of its own.
+    pub around: Option<Around>,
+    /// Position parameters with limits that are one place, where a move goes on from the other end;
+    /// at the limits of the others it turns back.
+    pub periodic: Vec<String>,
     /// Position parameters that stay.
     pub fixed: Vec<String>,
     pub contacts: Vec<Contact>,
@@ -378,25 +383,33 @@ impl Search {
     }
 
     /// The position parameters of the phase, as they are to be searched.
+    pub fn positions(&self, snapshot: &Snapshot) -> Result<Params, String> {
+        let start = self.start(snapshot)?;
+        let member = &start.experiment.patterns[self.member(&start)?];
+        self.params(&start, self.phase(&member.setup)?)
+    }
+
     fn params(&self, start: &Snapshot, phase: &Phase) -> Result<Params, String> {
+        let limited = |state: &State| {
+            matches!(
+                state,
+                State::Free {
+                    min: Some(_),
+                    max: Some(_)
+                }
+            )
+        };
         let mut params = positions(phase, &start.experiment.bodies).map_err(words)?;
         for (name, param) in &mut params {
             let Some(own) = start.params.get(name) else {
                 continue;
             };
             param.value = own.value;
-            let limited = |state: &State| {
-                matches!(
-                    state,
-                    State::Free {
-                        min: Some(_),
-                        max: Some(_)
-                    }
-                )
-            };
             match &own.state {
                 State::Tied(_) => param.state = own.state.clone(),
-                state if limited(state) => param.state = state.clone(),
+                state @ State::Free { .. } if limited(state) || self.around.is_some() => {
+                    param.state = state.clone();
+                }
                 _ => {}
             }
         }
@@ -416,6 +429,16 @@ impl Search {
             }
             param.state = state;
         }
+        if let Some(around) = &self.around {
+            let limited = around.limit(phase, &start.experiment.bodies, &mut params);
+            limited.map_err(words)?;
+        }
+        for name in &self.periodic {
+            let state = params.get(name).map(|param| &param.state);
+            if !state.is_some_and(limited) {
+                return refuse(format!("{name} is periodic between limits, but has none"));
+            }
+        }
         Ok(params)
     }
 
@@ -433,9 +456,7 @@ impl Search {
             if self.profile && self.overlap != Overlap::default() {
                 return refuse("a search with the whole profile has no use for `overlap`".into());
             }
-            let start = self.start(snapshot)?;
-            let member = &start.experiment.patterns[self.member(&start)?];
-            self.params(&start, self.phase(&member.setup)?).map(|_| ())
+            self.positions(snapshot).map(|_| ())
         };
         check().map_err(ProjectError::Refused)?;
         match self.needs_fit(snapshot)? {
@@ -518,6 +539,7 @@ impl Search {
             Some(own) => Problem::of_profile(&setup, &name, bodies, &params, own, contacts),
             None => Problem::new(&setup, &name, bodies, &params, &observed, contacts),
         };
+        let problem = problem.and_then(|own| own.joined(&self.periodic));
         let problem = problem.map_err(words)?;
         let report =
             hrpd_search::search(&problem, &self.options, control, finished).map_err(words)?;

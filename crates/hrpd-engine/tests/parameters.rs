@@ -605,8 +605,19 @@ fn a_watched_fit_shows_the_model_of_every_step_it_accepts() {
     for steps in 0..5 {
         let mut setup = setup.clone();
         setup.max_iterations = steps;
+        let every = Control::default();
+        every.keep();
+        rietveld(&setup, &params, &every).unwrap();
+        let kept = every.kept(0);
+        let numbers = kept.iter().map(|(step, _)| step.iteration);
+        assert!(numbers.eq(0..=steps));
+        assert_eq!(every.kept(steps).len(), 1);
         let outcome = rietveld(&setup, &params, &control).unwrap();
         let (step, model) = control.watched().unwrap();
+        assert_eq!(
+            (kept[steps].0, &kept[steps].1.params),
+            (step, &model.params)
+        );
         assert_eq!(Some(step), control.step());
         assert_eq!(step.iteration, outcome.iterations);
         assert_eq!(model.extracted, [Vec::new()]);

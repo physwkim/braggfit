@@ -1,8 +1,8 @@
 //! Parts of the model as JSON, and the commands that put changed ones in their place.
 
 use hrpd_engine::{
-    Body, Found, Held, Line, ListKind, Member, Overlap, PeakShape, Quantity, State, Symmetric,
-    TermSpec, Tie, Tls, Weighting,
+    Body, Debye, Found, Held, Line, ListKind, Member, Overlap, PeakShape, Quantity, State,
+    Symmetric, TermSpec, Tie, Tls, Weighting,
 };
 use hrpd_mcp::view::{self, Axis, Centre, Form, Gathered};
 use hrpd_project::{Command, Snapshot};
@@ -74,14 +74,22 @@ pub fn with_present_instrument(
     snapshot: &Snapshot,
     member: &Member,
 ) -> Option<Value> {
+    let axis = Axis::of(&member.setup);
     let widths = width_names(snapshot, member);
     let value = |name: &String| snapshot.params.get(name).map_or(0.0, |param| param.value);
-    let [u, v, w, x, y] = widths.each_ref().map(value);
+    let all: Vec<f64> = widths.iter().map(value).collect();
+    let &[u, v, w, ..] = all.as_slice() else {
+        return None;
+    };
     let instrument = match (&member.setup.shape, example["name"].as_str()?) {
         (
             None | Some(PeakShape::Symmetric(Symmetric::ThompsonCoxHastings, None)),
             "split_pseudo_voigt",
-        ) => json!({ "U": u, "V": v, "W": w, "X": x, "Y": y }),
+        ) => own_names(axis)
+            .iter()
+            .zip(&all)
+            .map(|(name, value)| ((*name).to_owned(), json!(value)))
+            .collect(),
         (Some(PeakShape::Split(split)), "thompson_cox_hastings") => {
             let side = |[u, v, w]: [f64; 3], [eta, slope]: [f64; 2]| json!({ "U": u, "V": v, "W": w, "eta": eta, "eta_slope": slope });
             let [more_u, more_v, more_w] = split.wider;
@@ -97,21 +105,50 @@ pub fn with_present_instrument(
     Some(example)
 }
 
-fn width_names(snapshot: &Snapshot, member: &Member) -> [String; 5] {
+/// The Gaussian ones first, from the highest power down.
+fn own_names(axis: Axis) -> &'static [&'static str] {
+    match axis {
+        Axis::Angle => &["U", "V", "W", "X", "Y"],
+        Axis::Time => &[
+            "sigma2",
+            "sigma1",
+            "sigma0",
+            "sigma_over_d2",
+            "sigma_times_d",
+            "gamma0",
+            "gamma1",
+            "gamma2",
+        ],
+        Axis::Energy => &["sigma2", "sigma1", "sigma0", "gamma0", "gamma1"],
+        Axis::Number | Axis::Distance => &[],
+    }
+}
+
+fn width_names(snapshot: &Snapshot, member: &Member) -> Vec<String> {
     let owner = match snapshot.experiment.patterns.len() {
         1 => "pattern",
         _ => &member.name,
     };
-    ["U", "V", "W", "X", "Y"].map(|name| format!("{owner}/{name}"))
+    let names = own_names(Axis::of(&member.setup)).iter();
+    names.map(|name| format!("{owner}/{name}")).collect()
 }
 
 /// What of the widths is left to the sample once an instrument has them: a tenth of the Gaussian
 /// width to begin with. Tied ones follow what they are tied to.
 pub fn narrow_sample(snapshot: &Snapshot, member: &Member) -> Vec<Command> {
+    // Over times the Gaussian width goes with d.
+    let kept = match Axis::of(&member.setup) {
+        Axis::Time => 1,
+        _ => 2,
+    };
     let names = width_names(snapshot, member).into_iter().enumerate();
     let sets = names.filter_map(|(index, name)| {
         let param = snapshot.params.get(&name)?;
-        let value = if index == 2 { 0.01 * param.value } else { 0.0 };
+        let value = if index == kept {
+            0.01 * param.value
+        } else {
+            0.0
+        };
         (!matches!(param.state, State::Tied(_))).then_some(Command::Set { name, value })
     });
     sets.collect()
@@ -120,11 +157,11 @@ pub fn narrow_sample(snapshot: &Snapshot, member: &Member) -> Vec<Command> {
 pub fn shape_name(shape: &Value) -> String {
     let name = shape["name"].as_str().unwrap_or_default().replace('_', " ");
     let asymmetric = shape.get("asymmetry").is_some_and(|own| !own.is_null());
-    let axial = shape["axial"] == true;
     let folded = shape.get("instrument").is_some_and(|own| !own.is_null());
     let more = [
         (asymmetric, ", asymmetric"),
-        (axial, ", axial"),
+        (shape["axial"] == true, ", axial"),
+        (shape["axial"].is_array(), ", axial of its own"),
         (folded, ", with an instrument"),
     ];
     let more = more
@@ -285,15 +322,18 @@ pub fn fitted(example: &Value, snapshot: &Snapshot, member: &Member) -> Value {
     {
         *at = json!(range[0]);
     }
+    for debye in ["debye", "debye_over_time", "debye_over_energy"] {
+        if let Some(distances) = example.get(debye).map(|own| own["distances"].clone())
+            && let Ok(distances) = serde_json::from_value::<Vec<f64>>(distances)
+            && let Ok(own) = Debye::of(&member.setup, &distances)
+        {
+            example = json!(hrpd_engine::Background::spec(&own));
+        }
+    }
     if let Some(peaks) = example.get_mut("peaks")
         && let Some(peak) = hrpd_project::background::some_peak(member)
     {
         *peaks = json!([peak]);
-    }
-    if axis != Axis::Angle
-        && let Some(Value::Array(shifts)) = example.pointer_mut("/hkl_shifts/shifts")
-    {
-        shifts.retain(|shift| shift.get("cosine").is_none() && shift.get("sine").is_none());
     }
     for covered in [
         "/time_of_flight/spectrum/coefficients/range",
@@ -399,8 +439,8 @@ pub fn offered(example: &Value, member: &Member) -> bool {
         // What the data are is said when they are loaded.
         "time_of_flight" | "energy_dispersive" | "intensities" | "pair_distribution" => false,
         "debye" => axis == Axis::Angle,
-        // Of which only some have none.
-        "hkl_shifts" => axis.has_places(),
+        "debye_over_time" => axis == Axis::Time,
+        "debye_over_energy" => axis == Axis::Energy,
         // It needs single reflections.
         "extinction" if example["extinction"]["model"] == "anisotropic" => {
             let mut specs = member.setup.terms.iter().filter_map(|term| term.spec());

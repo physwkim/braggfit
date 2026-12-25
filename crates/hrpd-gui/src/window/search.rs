@@ -299,6 +299,17 @@ fn places(ui: &mut Ui, form: &mut Form, id: &str, positions: &[(&String, &Param)
             let hint = match (&param.state, inside || fixed) {
                 (_, true) => number(param.value),
                 (State::Free { min: None, .. }, _) => "anywhere".into(),
+                (
+                    State::Free {
+                        min: Some(low),
+                        max: Some(high),
+                    },
+                    _,
+                ) => {
+                    // As much as the field has room for.
+                    let short = |value: f64| number((value * 1.0e3).round() / 1.0e3);
+                    format!("{} to {}", short(*low), short(*high))
+                }
                 (state, _) => limits(state),
             };
             let typed = form.limits.entry((*position).clone()).or_default();
@@ -313,6 +324,21 @@ fn places(ui: &mut Ui, form: &mut Form, id: &str, positions: &[(&String, &Param)
                     match held {
                         true => form.fixed.insert((*position).clone()),
                         false => form.fixed.remove(*position),
+                    };
+                }
+            } else {
+                ui.label("");
+            }
+            if form.limited(position, &param.state) {
+                let mut joined = form.periodic.contains(*position);
+                let tick = ui.checkbox(&mut joined, "periodic").on_hover_text(
+                    "The two ends are one place: a move beyond the one goes on from the other",
+                );
+                name(ui.ctx(), tick.id, &format!("join the limits of {position}"));
+                if tick.changed() {
+                    match joined {
+                        true => form.periodic.insert((*position).clone()),
+                        false => form.periodic.remove(*position),
                     };
                 }
             }
@@ -438,6 +464,16 @@ impl Search {
         let note = "Without limits a position is searched everywhere in the cell. A group of known \
                     shape is best made a rigid body first, in the step Phases.";
         ui.label(colored(note, colors.muted));
+        ui.horizontal(|ui| {
+            caption(ui, colors, "near the start");
+            let [distance, angle] = &mut form.around;
+            ui.label("±");
+            text(ui, "distance from the start", distance, 50.0);
+            ui.label("Å ±");
+            text(ui, "angle from the start", angle, 50.0);
+            ui.label("°");
+            ui.label(colored("empty to search everywhere", colors.muted));
+        });
         match form.positions(snapshot) {
             Err(reason) => {
                 ui.label(colored(format!("⚠ {reason}"), colors.critical));

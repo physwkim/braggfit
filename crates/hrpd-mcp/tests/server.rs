@@ -1254,6 +1254,11 @@ fn intensities_of_a_le_bail_fit_have_a_patterson_map() {
             );
         }
     }
+    let asked = json!({ "kind": "reflections", "path": "g.int", "pattern": "pattern" });
+    let told = client.call("export", asked).unwrap();
+    let written = std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap();
+    let kept = shared.snapshot().overlap_list("pattern", "g").unwrap();
+    assert_eq!(written, kept);
     // The atoms of the phase give the phases and the scale.
     let observed = vectors("observed").unwrap();
     assert_eq!(observed["unit"], "e/Å³");
@@ -2078,6 +2083,18 @@ fn the_iteration_limit_and_the_radiation_are_set() {
     assert_eq!(model["max_iterations"], 7);
     assert_eq!(model["radiation"], radiation);
     assert_eq!(model["weighting"], "likelihood");
+    let crystal = |mosaic: f64| {
+        let polarization = json!({ "monochromator": 60.0, "mosaic": mosaic });
+        ask(json!({ "radiation": { "x_ray": { "polarization": polarization } } }))
+    };
+    for (mosaic, fraction) in [(1.0, 0.8), (0.0, 2.0 / 3.0)] {
+        let model = crystal(mosaic).unwrap()["model"][0].clone();
+        let own = model["radiation"]["x_ray"]["polarization"]
+            .as_f64()
+            .unwrap();
+        assert!((own - fraction).abs() < 1e-12, "{own}");
+    }
+    assert!(crystal(1.5).is_err());
     let model = ask(json!({ "radiation": "neutron" })).unwrap()["model"][0].clone();
     assert_eq!(model["radiation"], "neutron");
     let model = ask(json!({ "radiation": "electron" })).unwrap()["model"][0].clone();
@@ -2443,6 +2460,15 @@ fn exports_stay_in_the_folders_and_can_be_read_again() {
         )
         .unwrap();
     client.refine(base);
+    let every = json!({ "kind": "cycles", "path": "every.txt" });
+    client.call("export", every).unwrap();
+    let every = std::fs::read_to_string(place.root.join("project/every.txt")).unwrap();
+    let head: Vec<&str> = every.lines().next().unwrap().split(' ').collect();
+    assert_eq!(head[2..4], ["observed", "calculated_0"], "{head:?}");
+    assert_eq!(
+        *head.last().unwrap(),
+        format!("calculated_{}", head.len() - 4)
+    );
     let outside = place.root.join("x");
     std::os::unix::fs::symlink(&place.root, place.root.join("project/link")).unwrap();
     for path in ["../x", "link/x", outside.to_str().unwrap()] {
@@ -2897,6 +2923,55 @@ fn satellites_of_x_rays_are_extracted_in_one_call() {
     let snapshot = served.snapshot();
     let phase = &snapshot.experiment.patterns[0].setup.phases[0];
     assert!(phase.lebail && phase.magnetic.is_some());
+}
+
+#[test]
+fn magnetic_reflections_moments_strains_and_weights_are_set() {
+    let served = project(300, 5);
+    let place = Place::new("settings", Some(served.clone()));
+    std::fs::copy(ions(), place.root.join("project/ions.txt")).unwrap();
+    let client = place.client();
+    let ask = |mut arguments: Value| {
+        arguments["base_revision"] = json!(served.snapshot().revision);
+        client.call("set_model", arguments)
+    };
+    ask(json!({
+        "phase": "g",
+        "radiation": "neutron",
+        "magnetic": { "waves": [[0, 0, 0]], "moments": { "atoms": [
+            { "name": "Pb", "site": "Pb1", "moments": [{ "real": [0, 0, 3] }],
+              "form_factor": { "table": "ions.txt", "ion": "MX2" } },
+        ] } },
+    }))
+    .unwrap();
+    let restraint = "g: moment Pb = 4 ± 0.1";
+    let answer = ask(json!({ "restraints": [restraint] })).unwrap();
+    assert_eq!(answer["restraints"], json!([restraint]));
+
+    let extraction = json!({ "only": "magnetic" });
+    let answer = ask(json!({ "phase": "g", "lebail": true, "extraction": extraction })).unwrap();
+    let phase = &answer["model"][0]["phases"][0];
+    assert_eq!(phase["extraction"]["only"], "magnetic", "{phase}");
+
+    let strain = json!({ "harmonic_strain": {
+        "phase": 0, "strain": 0.001, "order": 2, "mixing": 0.5,
+    } });
+    let inverse = json!({ "inverse": { "at": 12.0, "terms": 2 } });
+    let answer = ask(json!({
+        "corrections": [strain],
+        "background": { "terms": 2, "parts": [inverse] },
+        "weighting": { "shelx": { "a": 0.05, "d": 1.0 } },
+    }))
+    .unwrap();
+    let model = &answer["model"][0];
+    assert_eq!(model["corrections"][0], strain);
+    assert_eq!(model["background_parts"], json!([inverse]));
+    assert_eq!(model["weighting"]["shelx"]["a"], 0.05, "{model}");
+    let snapshot = served.snapshot();
+    let names = ["pattern/background/inverse2", "g/strain_2_0"];
+    assert!(names.iter().all(|name| snapshot.params.contains_key(*name)));
+    let refused = ask(json!({ "weighting": { "shelx": { "c": 0.1 } } }));
+    assert!(refused.is_err(), "{refused:?}");
 }
 
 #[test]
@@ -3873,8 +3948,12 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
     };
     let (detectors, corrections): (Vec<Value>, _) =
         list("corrections").into_iter().partition(of_detector);
+    let is_zero = |example: &Value| example.get("phase_zero").is_some();
+    let (zero, corrections): (Vec<Value>, _) = corrections.into_iter().partition(is_zero);
     let of_crystal = |example: &Value| example["extinction"]["model"] == "anisotropic";
     let (of_crystal, corrections): (Vec<Value>, _) = corrections.into_iter().partition(of_crystal);
+    let of_moments = |example: &Value| example.get("magnetic_domains").is_some();
+    let (of_moments, corrections): (Vec<Value>, _) = corrections.into_iter().partition(of_moments);
     for example in corrections {
         let mut all = vec![example.clone()];
         let needed = match kind(&example).as_str() {
@@ -3898,21 +3977,34 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
     }
     assert_eq!(taken, variants::<PeakShape>(json!({ "name": "no such" })));
     for example in list("shapes_of_a_phase") {
-        set(json!({ "phase": "g", "shape": example, "axial": { "start": [0.01, 0.02] } }));
+        let mut asked = json!({ "phase": "g", "shape": example });
+        let of_pattern = example["axial"] == true;
+        if of_pattern {
+            asked["axial"] = json!({ "start": [0.01, 0.02] });
+        }
+        set(asked);
         let setup = &shared.snapshot().experiment.patterns[0].setup;
         assert_eq!(json!(setup.phases[0].shape), example);
-        assert_eq!(setup.axial, Some([0.01, 0.02]));
+        assert_eq!(setup.axial, of_pattern.then_some([0.01, 0.02]));
         set(json!({ "phase": "g", "shape": "default", "axial": "none" }));
     }
 
     let mut taken = BTreeSet::new();
-    for example in list("background_parts") {
+    let of_axis = [
+        ["time_of_flight", "debye_over_time"],
+        ["energy_dispersive", "debye_over_energy"],
+    ];
+    let (debyes, parts): (Vec<Value>, _) = list("background_parts")
+        .into_iter()
+        .partition(|part| of_axis.iter().any(|[_, debye]| kind(part) == *debye));
+    for example in parts {
         set(json!({ "background": { "terms": 1, "parts": [example] } }));
         taken.insert(kind(&example));
     }
     let shown = set(json!({ "background_file": "made.xy" }));
     let parts = shown["in_use"][0]["background_parts"].clone();
     taken.insert(kind(parts.as_array().unwrap().last().unwrap()));
+    taken.extend(debyes.iter().map(kind));
     assert_eq!(taken, variants::<BackgroundSpec>(json!("no such")));
 
     set(json!({
@@ -3944,18 +4036,33 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
         let shown = set(json!({ "corrections": [example] }));
         assert_eq!(shown["in_use"][0]["corrections"], json!([example]));
         corrections.insert(kind(&example));
+        for [_, debye] in of_axis.iter().filter(|[detector, _]| kind_of == *detector) {
+            let part = debyes.iter().find(|part| kind(part) == *debye).unwrap();
+            let shown = set(json!({ "background": { "terms": 1, "parts": [part] } }));
+            assert_eq!(shown["in_use"][0]["background_parts"], json!([part]));
+            let shown = set(json!({ "corrections": [example, zero[0]] }));
+            assert_eq!(shown["in_use"][0]["corrections"], json!([example, zero[0]]));
+            corrections.insert(kind(&zero[0]));
+        }
     }
-    let revision = shared.snapshot().revision;
-    let back = json!({ "base_revision": revision, "revision": 0 });
-    client.call("revert", back).unwrap();
     std::fs::write(folder.join("list.txt"), "1 0 0 25 1\n0 1 0 36 2\n").unwrap();
-    let load = json!({
-        "base_revision": shared.snapshot().revision, "path": "list.txt",
-        "intensity_list": { "format": "columns" },
-    });
-    client.call("load_data", load).unwrap();
-    let shown = client.call("list_models", json!({})).unwrap();
-    let mut shown = shown["in_use"][0]["corrections"].clone();
+    let list_after = |revision: u64| {
+        let back = json!({ "base_revision": shared.snapshot().revision, "revision": revision });
+        client.call("revert", back).unwrap();
+        let load = json!({
+            "base_revision": shared.snapshot().revision, "path": "list.txt",
+            "intensity_list": { "format": "columns" },
+        });
+        client.call("load_data", load).unwrap();
+        let shown = client.call("list_models", json!({})).unwrap();
+        shown["in_use"][0]["corrections"].clone()
+    };
+    let mut shown = list_after(neutrons);
+    shown.as_array_mut().unwrap().extend(of_moments);
+    let again = set(json!({ "corrections": shown }));
+    assert_eq!(again["in_use"][0]["corrections"], shown);
+    corrections.insert(kind(shown.as_array().unwrap().last().unwrap()));
+    let mut shown = list_after(0);
     corrections.insert(kind(&shown[0]));
     shown[0]["intensities"]["half_wavelength"] = json!(true);
     shown.as_array_mut().unwrap().extend(of_crystal);
@@ -4078,16 +4185,17 @@ fn a_pattern_of_energies_is_one_everywhere() {
     assert_eq!(now["energy_kev"], json!([20.0, 70.0]));
     assert_eq!(now["excluded"], json!([[40.0, 41.5]]));
     assert_eq!(now["radiation"], "x_ray");
-    for name in [
-        "two_theta",
-        "time_us",
-        "lines",
-        "shape",
-        "axial",
-        "radius_mm",
-    ] {
+    for name in ["two_theta", "time_us", "lines", "axial", "radius_mm"] {
         assert!(now.get(name).is_none(), "{name}");
     }
+    assert_eq!(now["shape"], "default");
+    let offered = client.call("list_models", json!({})).unwrap()["shapes_over_energies"].clone();
+    for shape in offered.as_array().unwrap() {
+        call("set_model", json!({ "shape": shape })).unwrap();
+        let now = client.call("list_models", json!({})).unwrap()["in_use"][0].clone();
+        assert_eq!(now["shape"]["name"], shape["name"]);
+    }
+    call("set_model", json!({ "shape": "default" })).unwrap();
     let shown = client.raw("plot", json!({ "min": 30, "max": 60 })).unwrap();
     assert!(shown.contains("energy 30 to 60 keV"), "{shown}");
     let refused = client.raw("plot", json!({ "min": 90 })).unwrap_err();
@@ -4192,9 +4300,12 @@ fn a_pattern_of_times_of_flight_is_one_everywhere() {
     assert_eq!(now["phases"][0]["own_widths"], true);
     assert_eq!(now["excluded"], json!([[15000.0, 15200.0]]));
     assert_eq!(now["sampling"], json!({ "bins": { "width": 5.0 } }));
-    for name in ["two_theta", "lines", "shape", "axial", "radius_mm"] {
+    for name in ["two_theta", "lines", "axial", "radius_mm"] {
         assert!(now.get(name).is_none(), "{name}");
     }
+    let shapes = client.call("list_models", json!({})).unwrap()["shapes_over_times"].clone();
+    let refused = call("set_model", json!({ "shape": shapes[0] })).unwrap_err();
+    assert!(refused.contains("symmetric"), "{refused}");
     let flight = "Made up\nZD2TOF 1.5 5000 -3\nTWOTH 91\nSIGMA 0 4 0\nGAMMA 0 0 0\n\
                   ALFBE 0 0.05 1 0\n";
     std::fs::write(folder.join("flight.irf"), flight).unwrap();
@@ -4260,6 +4371,17 @@ fn a_pattern_of_times_of_flight_is_one_everywhere() {
     let highest = points.max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;
     let nearest = (rows[0].marks.iter()).map(|mark| (mark.two_theta - highest).abs());
     assert!(nearest.fold(f64::MAX, f64::min) < 60.0);
+
+    let mut correction = json!({ "time_of_flight": bank });
+    correction["time_of_flight"]["two_theta"] = json!(120.0);
+    correction["time_of_flight"]["pulse"] = json!("symmetric");
+    let turned = json!({ "corrections": [correction] });
+    let turned = call("set_model", turned).unwrap()["model"][0]["corrections"][0].clone();
+    assert_eq!(turned["time_of_flight"]["two_theta"], 120.0);
+    assert_eq!(turned["time_of_flight"]["pulse"], "symmetric");
+    let params = shared.snapshot().params.clone();
+    let values = ["difA", "difB"].map(|name| params[&format!("pattern/{name}")].value);
+    assert_eq!(values, [-3.0, 5.0]);
 }
 
 #[test]
@@ -4485,7 +4607,9 @@ fn the_search_of_an_input_is_given_to_the_tool() {
     let input = folder.join("search.toml");
     let text = std::fs::read_to_string(&input).unwrap();
     let asked = "intensities = \"few.int\"\nfixed = [\"sulfate/Pb/x\"]\n\
-                 limits = { \"sulfate/Pb/z\" = [0.1, 0.6] }\noverlap = { error = 0.05 }\n\
+                 limits = { \"sulfate/Pb/z\" = [0.1, 0.6] }\nperiodic = [\"sulfate/Pb/z\"]\n\
+                 around = { distance = 0.5 }\n\
+                 overlap = { error = 0.05 }\n\
                  options = { runs = 1, cycles = 1, temperatures = 2, seed = 4 }\n\
                  [[search.bodies]]\nname = \"own\"\nphase = \"sulfate\"\natoms = [\"S\", \"O1\"]\n\
                  internal = { cartesian = [[0, 0, 0], [0, 0, 1.48]] }\ncentre = [0.1, 0.2, 0.3]\n\
@@ -4498,6 +4622,8 @@ fn the_search_of_an_input_is_given_to_the_tool() {
     for (name, value) in [
         ("fixed", json!(["sulfate/Pb/x"])),
         ("limits", json!({ "sulfate/Pb/z": [0.1, 0.6] })),
+        ("periodic", json!(["sulfate/Pb/z"])),
+        ("around", json!({ "distance": 0.5, "angle": 30.0 })),
         ("overlap_error", json!(0.05)),
         ("seed", json!(4)),
     ] {

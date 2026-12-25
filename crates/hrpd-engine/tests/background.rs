@@ -2,9 +2,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Background, Control, Debye, Hump, Humps, Interpolation, Inverse, Line, Measured, Params, Phase,
-    Points, Radiation, Sampling, Setup, Sides, State, Status, calculate, initial_parameters,
-    rietveld,
+    Background, Control, Debye, HeldBackground, Hump, Humps, Interpolation, Inverse, Line,
+    Measured, Param, Params, Phase, Points, Radiation, Sampling, Setup, Sides, State, Status,
+    calculate, initial_parameters, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -244,6 +244,53 @@ fn a_part_that_ends_within_the_data_is_reported() {
 }
 
 /// Without a phase in the way: the scale is 0 and fixed.
+#[test]
+fn a_held_background_is_released_after_its_iterations() {
+    let mut setup = setup(Vec::new(), None);
+    let truth = {
+        let mut truth = initial_parameters(&setup).unwrap();
+        truth.get_mut("g/scale").unwrap().value = SCALE;
+        truth.get_mut("pattern/background/0").unwrap().value = 50.0;
+        truth
+    };
+    measure(&mut setup, &truth);
+    let mut start = truth.clone();
+    for (name, value) in [("g/scale", 0.7 * SCALE), ("pattern/background/0", 80.0)] {
+        *start.get_mut(name).unwrap() = Param { value, state: FREE };
+    }
+    // One iteration with all of them is enough here, as both are linear.
+    setup.max_iterations = 1;
+    let first = |setup: &Setup| {
+        let control = Control::default();
+        rietveld(setup, &start, &control).unwrap()
+    };
+    assert_eq!(first(&setup).iterations, 1);
+    setup.terms = vec![Arc::new(HeldBackground::new(1).unwrap())];
+    setup.max_iterations = 50;
+    let found = first(&setup);
+    assert_eq!(found.status, Status::Converged);
+    assert!(found.iterations > 2, "{}", found.iterations);
+    for (name, own) in &truth {
+        let left = (found.params[name].value - own.value).abs();
+        assert!(left <= 1.0e-6 * own.value.abs(), "{name}: {left}");
+    }
+    assert_eq!(found.params["pattern/background/0"].state, FREE);
+    // Cancelled at once, it is still a refined parameter.
+    let control = Control::default();
+    control.cancel();
+    let found = rietveld(&setup, &start, &control).unwrap();
+    assert_eq!(found.status, Status::Cancelled);
+    assert_eq!(found.params, start);
+    // Nothing else is refined: there is nothing to wait for.
+    start.get_mut("g/scale").unwrap().state = State::Fixed;
+    start.get_mut("g/scale").unwrap().value = SCALE;
+    let found = rietveld(&setup, &start, &Control::default()).unwrap();
+    assert_eq!(found.status, Status::Converged);
+    let left = found.params["pattern/background/0"].value - 50.0;
+    assert!(left.abs() < 5.0e-5, "{left}");
+    assert!(HeldBackground::new(0).is_err());
+}
+
 fn bare(terms: usize, least: Option<f64>, truth: impl Fn(f64) -> f64) -> (Setup, Params) {
     let mut setup = setup(Vec::new(), None);
     setup.background_terms = terms;

@@ -664,3 +664,27 @@ fn solutions(problem: &Problem, runs: &[Run], within: f64) -> Result<Vec<Solutio
     }
     Ok(list)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_move_beyond_a_limit_turns_back_or_goes_on_from_the_other() {
+        let of = |repeats| Variable::Scalar {
+            at: 0,
+            low: 10.0,
+            high: 130.0,
+            repeats,
+        };
+        for (value, joined, apart) in [
+            (135.0, 15.0, 125.0),
+            (7.0, 127.0, 13.0),
+            (260.0, 20.0, 20.0),
+            (50.0, 50.0, 50.0),
+        ] {
+            assert_eq!(within(&of(true), value), joined);
+            assert_eq!(within(&of(false), value), apart);
+        }
+    }
+}

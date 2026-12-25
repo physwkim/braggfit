@@ -62,6 +62,7 @@ impl Model<'_> {
                 order: 1,
                 spacing: d[r],
                 multiplicity: 1,
+                domain: 0,
             };
             let (strength, polarized) = now.polarized(&satellite, field)?;
             let Polarized {

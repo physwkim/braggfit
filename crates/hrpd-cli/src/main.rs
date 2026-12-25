@@ -12,6 +12,7 @@ mod waves;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use hrpd_engine::{
@@ -33,9 +34,9 @@ use hrpd_project::moments::{problems_of, without_form_factors};
 use hrpd_project::notes::sorted;
 use hrpd_project::resolution::file_of_pattern;
 use hrpd_project::{
-    Command as Request, CrystalSimulation, End, FieldAt, FileEnd, Frames, JobStatus, Method,
-    Polarized, Project, RWP_FACTOR, Reply, Sequence, Simulation, Start, Steps, UNEXPLAINED, XAxis,
-    is_project,
+    Command as Request, CrystalSimulation, End, FieldAt, FileEnd, FilesOf, Frames, JobStatus,
+    Method, Polarized, Project, RWP_FACTOR, Reply, Sequence, Simulation, Start, Steps, UNEXPLAINED,
+    XAxis, is_project,
 };
 
 use hrpd_cli::input::{self, Error, Input};
@@ -417,7 +418,9 @@ enum Action {
         #[arg(long)]
         phase: Option<String>,
         /// Write a file instead, a CIF if its name ends in .cif, the magnetic structure factors
-        /// if in .mstf, |F|² and the crystal for SHELXS if in .hkl and .ins, the means of a list of intensities as such a list if in .int
+        /// if in .mstf, |F|² and the crystal for SHELXS if in .hkl and .ins; in .int the means of a
+        /// list of intensities as such a list, or the sums over reflections that overlap in a Le
+        /// Bail fit
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -500,6 +503,10 @@ struct Refine {
     /// tabs and titles if in .tsv.
     #[arg(long)]
     calc: Option<PathBuf>,
+    /// Export the calculated pattern at the start and after every iteration while the refinement
+    /// runs: "fit.xy" gives fit-0.xy, fit-1.xy and so on, over all stages.
+    #[arg(long)]
+    cycles: Option<PathBuf>,
     /// Export the observed data and weights used.
     #[arg(long)]
     data: Option<PathBuf>,
@@ -518,9 +525,12 @@ struct Files {
     /// "1 to 500 by 10".
     #[arg(long)]
     frames: Option<Frames>,
-    /// Name of the pattern whose data the files replace, if there are several.
+    /// Name of the pattern whose data the files replace, if there are several. Given more than
+    /// once, the files are all those of the first pattern, then as many of the second and so on:
+    /// "b1_*.xye b2_*.xye --pattern b1 --pattern b2" refines the first of each together, then the
+    /// second of each.
     #[arg(long)]
-    pattern: Option<String>,
+    pattern: Vec<String>,
     #[arg(long, value_enum, default_value_t = Begin::Last)]
     start: Begin,
     /// Le Bail extraction instead of Rietveld refinement.
@@ -560,6 +570,27 @@ enum Begin {
     Initial,
 }
 
+/// Writes the calculated patterns of a refinement as it goes, numbered from `*number`.
+fn write_cycles(job: &hrpd_project::Job, path: &Path, number: &mut usize) -> Result<(), Error> {
+    let mut seen = 0;
+    loop {
+        // Asked before the steps, so that the last ones are not missed.
+        let running = job.running();
+        for reached in job.cycles(seen) {
+            let patterns = reached.calculated()?;
+            let curves = patterns.iter().map(|p| (&*p.calculated, &*p.background));
+            let path = beside(path, &number.to_string());
+            write_calculated(&path, &reached.values.experiment, curves)?;
+            *number += 1;
+            seen += 1;
+        }
+        if !running {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// Carries out a request that starts a job and waits for its end.
 fn work(
     project: &Project,
@@ -593,6 +624,11 @@ fn place(path: &Path, experiment: &Experiment, name: &str) -> PathBuf {
     if experiment.patterns.len() == 1 {
         return path.to_owned();
     }
+    beside(path, name)
+}
+
+/// `out.csv` becomes `out-<name>.csv`.
+fn beside(path: &Path, name: &str) -> PathBuf {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let end = (path.extension()).map_or_else(String::new, |e| format!(".{}", e.to_string_lossy()));
     path.with_file_name(format!("{stem}-{name}{end}"))
@@ -920,15 +956,25 @@ fn stages(
     input: Option<&Input>,
     project: &Project,
     method: Method,
+    cycles: Option<&Path>,
     last: impl Fn(&Outcome) -> Result<(), Error>,
 ) -> Result<bool, Error> {
     let staged = input.map_or(&[][..], |input| &input.stages);
     let stages = staged.len().max(1);
+    let mut number = 0;
     for stage in 0..stages {
         if let (Some(input), Some(free)) = (input, staged.get(stage)) {
             input.free_stage(project, free)?;
         }
-        let status = work(project, Request::Refine { method }, |_, _| {})?;
+        let status = {
+            let Reply::Started(job) = project.execute(Request::Refine { method })? else {
+                unreachable!("this request starts a job");
+            };
+            if let Some(path) = cycles {
+                write_cycles(&job, path, &mut number)?;
+            }
+            job.wait()
+        };
         let (outcome, committed) = match status.end {
             Some(End::Refined { outcome, committed }) => (outcome, committed),
             Some(End::Failed(reason)) => return Err(reason.into()),
@@ -965,7 +1011,8 @@ fn refine(method: Method, args: &Refine) -> Result<ExitCode, Error> {
     if method == Method::Rietveld {
         note_missing_factors(&project);
     }
-    let solved = stages(input.as_ref(), &project, method, |outcome| {
+    let cycles = args.cycles.as_deref();
+    let solved = stages(input.as_ref(), &project, method, cycles, |outcome| {
         structures(outcome);
         if let Some(path) = &args.data {
             write_data(path, &project.snapshot().experiment)?;
@@ -1006,13 +1053,26 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
         Method::Rietveld
     };
     let staged = input.as_ref().filter(|input| !input.stages.is_empty());
-    if staged.is_some() && !stages(staged, &project, method, |_| Ok(()))? {
+    if staged.is_some() && !stages(staged, &project, method, None, |_| Ok(()))? {
         return Ok(ExitCode::from(2));
     }
+    let count = args.pattern.len().max(1);
+    let each = args.files.len() / count;
+    if each * count != args.files.len() {
+        let files = args.files.len();
+        return Err(format!("{files} files are not as many for each of {count} patterns").into());
+    }
+    let others = args.pattern.iter().zip(args.files.chunks(each)).skip(1);
+    let others = others.map(|(pattern, files)| FilesOf {
+        pattern: pattern.clone(),
+        files: files.to_vec(),
+    });
+    let others = others.collect();
     let request = Request::Sequence(Sequence {
         method,
-        pattern: args.pattern.clone(),
-        files: args.files.clone(),
+        pattern: args.pattern.first().cloned(),
+        files: args.files[..each].to_vec(),
+        others,
         frames: args.frames,
         start: match args.start {
             Begin::Last => Start::Last,
@@ -1027,7 +1087,10 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
         for note in &result.notes {
             println!("note: {}: {note}", result.item);
         }
-        print!("{} of {}  {}: ", index + 1, status.file_count, result.item);
+        let others = result.others.iter().map(|item| format!(", {item}"));
+        let others: String = others.collect();
+        let item = &result.item;
+        print!("{} of {}  {item}{others}: ", index + 1, status.file_count);
         match &result.end {
             FileEnd::Accepted(fit) => {
                 print!("accepted  ");

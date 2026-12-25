@@ -56,6 +56,7 @@ fn nothing_happens_on_a_base_that_is_not_current() {
         method: Method::Rietveld,
         pattern: None,
         files: vec![path.clone()],
+        others: Vec::new(),
         frames: None,
         start: Start::Last,
         rwp_factor: RWP_FACTOR,

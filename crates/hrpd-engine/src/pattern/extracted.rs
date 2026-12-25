@@ -14,7 +14,7 @@ use crate::extraction::{Held, Overlap, Part, Tie, equivalents, is_same};
 use crate::fit::Fit;
 use crate::model::{Params, Setup};
 use crate::modulated::Waves;
-use crate::terms::{Effect, Ray, Widths};
+use crate::terms::{Effect, LeastMeasured, Ray, Widths};
 use crate::{EngineError, unsupported};
 
 /// Correlations below this are left out of [`Extracted::covariances`].
@@ -300,6 +300,7 @@ impl Model<'_> {
             let part: f64 = column.values.iter().zip(widths).map(|(v, w)| v * w).sum();
             (part / all).clamp(0.0, 1.0)
         };
+        let least = LeastMeasured::of(self.setup);
         let (mut first, mut taken, mut everything) = (0, 0, 0.0);
         for (p, phase) in self.phases.iter().enumerate() {
             let shapes = &shapes.reflections[first..];
@@ -336,6 +337,7 @@ impl Model<'_> {
             let factors = self.factors(p, &d, params)?;
             let moments = self.magnetic_factors(p, &indices, params)?;
             let [mut bragg, mut amplitudes, mut magnetic] = [Misfit::default(); 3];
+            let mut total = 0.0;
             for (r, (&hkl, d)) in indices.iter().zip(d).enumerate() {
                 let kind = self.kind(p, r);
                 let ray = self.ray(p, (hkl, kind), cell, (0, lines[0]), d);
@@ -355,7 +357,9 @@ impl Model<'_> {
                 let column = &shapes[r];
                 let measured = on_points(column);
                 let observed = Self::share(column, &net, &calculated).map(|share| area * share);
-                if let Some(observed) = observed {
+                total += observed.map_or(0.0, |observed| measured * observed);
+                let counts = measured >= least;
+                if let Some(observed) = observed.filter(|_| counts) {
                     bragg.add(measured, observed, area);
                     if kind.magnetic {
                         magnetic.add(measured, observed, area);
@@ -388,18 +392,18 @@ impl Model<'_> {
                         .map(|esd| area * esd),
                     measured,
                 };
-                if let (Some(o), Some(c)) = (one.squared_observed(), one.squared) {
+                if let (true, Some(o), Some(c)) = (counts, one.squared_observed(), one.squared) {
                     amplitudes.add(measured, o.max(0.0).sqrt(), c.max(0.0).sqrt());
                 }
                 found.reflections.push(one);
             }
-            everything += bragg.total;
+            everything += total;
             found.phases.push(PhaseFit {
                 phase: name.clone(),
                 bragg: bragg.ratio(),
                 structure_factor: amplitudes.ratio(),
                 magnetic: magnetic.ratio(),
-                share: (bragg.total > 0.0).then_some(bragg.total),
+                share: (total > 0.0).then_some(total),
             });
         }
         for own in &mut found.phases {
@@ -469,7 +473,7 @@ impl Model<'_> {
             variance: Effect::constant(variance, 0),
             lorentzian: Effect::constant(lorentzian, 0),
         };
-        let fwhm = self.shapes[k].fwhm(ray.two_theta, &widths, &at.shapes[k]);
+        let fwhm = self.shapes[k].fwhm(self.along(ray), &widths, &at.shapes[k]);
         let own = fwhm.map_or(0.0, |[low, high]| 0.5 * (low + high));
         let has_pulse = rise > 0.0 && fall > 0.0;
         own + if has_pulse {
@@ -625,23 +629,35 @@ impl Model<'_> {
                 .filter(|(number, _, one, _)| division.held[*number].is_none() && one.factor > 0.0)
                 .collect();
             open.sort_by(|a, b| a.2.position.total_cmp(&b.2.position));
-            for two in open.windows(2) {
-                let [(i, _, a, first), (j, _, b, second)] = [two[0], two[1]];
-                let both = match tie {
-                    Tie::Spread(_) => a.width + b.width,
-                    Tie::Weight(_) => first + second,
+            let widths = open.iter().map(|(_, _, one, of_pattern)| match tie {
+                Tie::Spread(_) => one.width,
+                Tie::Weight(_) => *of_pattern,
+            });
+            let widths: Vec<f64> = widths.collect();
+            let farthest = within * widths.iter().copied().fold(0.0, f64::max);
+            for (k, (i, _, a, _)) in open.iter().enumerate() {
+                let others = match tie {
+                    Tie::Spread(_) => 1,
+                    Tie::Weight(_) => usize::MAX,
                 };
-                let (distance, reach) = (b.position - a.position, within * 0.5 * both);
-                if distance < reach {
-                    division.pairs.push(Pair {
-                        members: [(*i, a.factor), (*j, b.factor)],
-                        tie: match tie {
-                            Tie::Spread(_) => tie,
-                            Tie::Weight(weight) => {
-                                Tie::Weight(weight * (1.0 - distance / reach).powi(2))
-                            }
-                        },
-                    });
+                let following = open.iter().zip(&widths).skip(k + 1).take(others);
+                for ((j, _, b, _), width) in following {
+                    let distance = b.position - a.position;
+                    if distance >= farthest {
+                        break;
+                    }
+                    let reach = within * 0.5 * (widths[k] + width);
+                    if distance < reach {
+                        division.pairs.push(Pair {
+                            members: [(*i, a.factor), (*j, b.factor)],
+                            tie: match tie {
+                                Tie::Spread(_) => tie,
+                                Tie::Weight(weight) => {
+                                    Tie::Weight(weight * (1.0 - distance / reach).powi(2))
+                                }
+                            },
+                        });
+                    }
                 }
             }
         }

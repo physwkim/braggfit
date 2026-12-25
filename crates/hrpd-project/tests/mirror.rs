@@ -302,6 +302,11 @@ fn shapes_corrections_and_bodies_show_their_parameters() {
         ));
     });
     owned(&own, &["g/eta"]);
+    let own = with(&|setup| {
+        let tch = Symmetric::ThompsonCoxHastings;
+        setup.phases[0].shape = Some(PeakShape::Diverging(tch, None, Some([0.01, 0.02])));
+    });
+    owned(&own, &["g/S_L", "g/H_L"]);
     owned(
         &with(&|setup| setup.axial = Some([0.01, 0.02])),
         &["S_L", "H_L"],

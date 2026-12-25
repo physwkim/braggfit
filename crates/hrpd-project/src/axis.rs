@@ -2,8 +2,8 @@
 //! detector that tells them apart, or the numbers of the reflections in a list of intensities.
 
 use hrpd_engine::{
-    Bank, EnergyDetector, EnergyDispersive, ExtinctionModel, HklShift, IntensityList, Line,
-    ListKind, PairDistribution, Params, Ray, RayKind, Setup, Term, TermSpec, TimeOfFlight,
+    Bank, EnergyDetector, EnergyDispersive, ExtinctionModel, IntensityList, Line, ListKind,
+    PairDistribution, Params, Ray, RayKind, Setup, Term, TermSpec, TimeOfFlight,
 };
 use serde::Serialize;
 
@@ -53,11 +53,13 @@ impl Axis {
             TermSpec::EnergyDispersive(_) => axis == Self::Energy,
             TermSpec::Intensities(_) => axis == Self::Number,
             TermSpec::PairDistribution(_) => axis == Self::Distance,
+            TermSpec::ModeAmplitudes { .. } => true,
             _ if axis == Self::Distance => false,
             TermSpec::Extinction {
                 model: ExtinctionModel::Anisotropic,
                 ..
             } => list == Some(ListKind::Crystal),
+            TermSpec::MagneticDomains { .. } => list == Some(ListKind::Crystal),
             TermSpec::OverallDisplacement { .. } | TermSpec::Extinction { .. } => true,
             TermSpec::Capillary { .. }
             | TermSpec::March { .. }
@@ -71,7 +73,11 @@ impl Axis {
                 list == Some(ListKind::Powder)
             }
             _ if axis == Self::Number => false,
-            TermSpec::Single { of_axis: true, .. } if axis == Self::Angle => false,
+            TermSpec::Single { of_axis: true, .. } | TermSpec::PhaseZero { .. }
+                if axis == Self::Angle =>
+            {
+                false
+            }
             TermSpec::Single { pulse: true, .. } if axis != Self::Time => false,
             TermSpec::ResolutionFile { res, .. } => {
                 let needs = match hrpd_engine::is_of_times(*res) {
@@ -91,7 +97,6 @@ impl Axis {
             | TermSpec::VariableSlit
             | TermSpec::Overflow { .. }
             | TermSpec::Lorentz { .. }
-            | TermSpec::IntensityCurve { .. }
             | TermSpec::PhaseShift { .. }
             | TermSpec::Roughness { .. }
             | TermSpec::Pitschke { .. }
@@ -101,7 +106,6 @@ impl Axis {
             | TermSpec::PhaseLineWidths { .. }
             | TermSpec::LineRatio { .. }
             | TermSpec::Offset { .. } => false,
-            TermSpec::HklShifts { shifts, .. } => !shifts.iter().any(in_degrees),
             // X-rays have none.
             TermSpec::MagneticLines { .. } | TermSpec::SmallestMagneticSpacing { .. } => {
                 axis != Self::Energy
@@ -203,11 +207,6 @@ impl Axis {
         };
         (at * steps).round() / steps
     }
-}
-
-/// A shift that has no meaning at one scattering angle.
-pub fn in_degrees(shift: &HklShift) -> bool {
-    matches!(shift, HklShift::Cosine(_) | HklShift::Sine(_))
 }
 
 /// How spacings and places on the axis of a pattern go together.

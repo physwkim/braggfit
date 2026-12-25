@@ -296,16 +296,25 @@ pub fn with_representation(
         place = place.min(at);
         let of = |image: &String| Ok(applied(&Operation::parse(image).map_err(words)?, position));
         let theirs: Vec<[f64; 3]> = own.images.iter().map(of).collect::<Result<_, String>>()?;
-        for mode in own.modes.into_iter().filter(|mode| mode.wave != wave) {
+        let placed = |given: &Vec<[[f64; 2]; 3]>| {
             let mut amplitudes = vec![[[0.0; 2]; 3]; positions.len()];
-            for (at, amplitude) in theirs.iter().zip(&mode.amplitudes) {
+            for (at, amplitude) in theirs.iter().zip(given) {
                 let same = |p: &[f64; 3]| (0..3).all(|i| (p[i] - at[i]).abs() < 1.0e-3);
                 let index = positions.iter().position(same).ok_or_else(|| {
                     format!("{label} has atoms in other cells; remove it from the structure first")
                 })?;
                 amplitudes[index] = *amplitude;
             }
-            modes.push(BasisVector { amplitudes, ..mode });
+            Ok::<_, String>(amplitudes)
+        };
+        for mode in own.modes.into_iter().filter(|mode| mode.wave != wave) {
+            modes.push(BasisVector {
+                amplitudes: placed(&mode.amplitudes)?,
+                domains: (mode.domains.iter())
+                    .map(&placed)
+                    .collect::<Result<_, _>>()?,
+                ..mode
+            });
         }
         form_factor = form_factor.or(Some(own.form_factor));
         if multipoles.is_empty() {
@@ -334,6 +343,7 @@ pub fn with_representation(
         modes.push(BasisVector {
             wave,
             amplitudes: amplitudes.collect(),
+            domains: Vec::new(),
             real: if first { wanted.start } else { 0.0 },
             imaginary: 0.0,
         });

@@ -1,4 +1,4 @@
-//! Zero, Dtt1, Dtt2 and angle of a bank in the resolution file of its pattern.
+//! Zero, Dtt1, Dtt2, Dtt_1overd and angle of a bank in the resolution file of its pattern.
 
 use hrpd_engine::{Bank, EngineError, State, TermSpec};
 
@@ -71,6 +71,12 @@ pub(crate) fn take(
             "no resolution file of {pattern} has another calibration than the pattern"
         ));
     };
+    let bank = Bank::of(&member(next, pattern)?.setup)?;
+    if let Some(name) = bank.and_then(|bank| bank.unknown_calibration()) {
+        return refuse(format!(
+            "the resolution file has a {name}, which the pulse of {pattern} has not"
+        ));
+    }
     let is_tied = |own: &&Offered| matches!(current.params[&own.name].state, State::Tied(_));
     if let Some(tied) = offer.values.iter().find(is_tied) {
         return refuse(format!("{} is tied to others", tied.name));

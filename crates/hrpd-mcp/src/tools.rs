@@ -11,15 +11,15 @@ use hrpd_engine::{
 use hrpd_project::axis::Axis;
 use hrpd_project::beside::Target;
 use hrpd_project::control::{self, Beside, Options, Place};
-use hrpd_project::create::{New, Structure};
+use hrpd_project::create::{Monochromator, New, Polarization, Structure};
 use hrpd_project::groups::{self, Group, group};
 use hrpd_project::instrument::{Choice, Given, Second};
 use hrpd_project::resolution::file_of_pattern;
 use hrpd_project::units::NOTE;
 use hrpd_project::{
-    Author, Caller, Command, CrystalSimulation, FieldAt, Frames, Method, Polarized, Project,
-    ProjectError, RWP_FACTOR, Reply, Sequence, Simulation, Snapshot, Start, Steps, XAxis, azint,
-    forms, guarded,
+    Author, Caller, Command, CrystalSimulation, FieldAt, FilesOf, Frames, Method, Polarized,
+    Project, ProjectError, RWP_FACTOR, Reply, Sequence, Simulation, Snapshot, Start, Steps, XAxis,
+    azint, forms, guarded,
 };
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
@@ -57,11 +57,11 @@ use crate::structure::{self, Along, Eye, Part, Sight, Volume};
 use crate::trial::{TrialCell, trial_cell};
 use crate::valence;
 use crate::view::{
-    Entry, REACH, Together, background_parts, bodies, compare, corrections, curves_text, data_text,
-    diverging_shapes, example_bodies, example_faults, example_form_factors, example_restraints,
-    example_scattering_lengths, example_shells, found, geometry, history, job_status,
-    makes_parameters_anew, matches, model, one, parts, pattern_name, progress, reached,
-    report_text, shapes, shown, structure, structure_file, terms, words,
+    Entry, REACH, Together, background_parts, bodies, compare, corrections, curves_text,
+    cycles_text, data_text, diverging_shapes, example_bodies, example_faults, example_form_factors,
+    example_restraints, example_scattering_lengths, example_shells, found, geometry, history,
+    job_status, makes_parameters_anew, matches, model, one, parts, pattern_name, progress, reached,
+    report_text, shapes, shapes_by, shown, structure, structure_file, terms, words,
 };
 use crate::waves::{self, PropagationVector};
 use crate::{Created, Opened, Server, Source, create, read_pcr};
@@ -134,8 +134,9 @@ struct InstrumentValues {
     /// Needed.
     radiation: Option<BeamName>,
     geometry: Option<GeometryName>,
-    /// Needed for X-rays: the fraction p of p + (1 - p)cos^2(2theta), or "corrected" for data that
-    /// are corrected already.
+    /// Needed for X-rays: the fraction p of p + (1 - p)cos^2(2theta), "corrected" for data that
+    /// are corrected already, or `{"monochromator": 26.6}` for a crystal at that 2theta in the beam
+    /// of an unpolarized tube.
     polarization: Option<PolarizationValue>,
     /// Needed.
     sampling: Option<PointName>,
@@ -178,17 +179,43 @@ enum GeometryName {
     Plate,
 }
 
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(untagged)]
 enum PolarizationValue {
     Fraction(f64),
     Applied(PolarizationName),
+    Monochromator(MonochromatorValue),
 }
 
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+impl PolarizationValue {
+    fn fraction(self) -> Result<f64, String> {
+        match self {
+            Self::Fraction(p) => Polarization::Fraction(p),
+            Self::Applied(PolarizationName::Corrected) => Polarization::CORRECTED,
+            Self::Monochromator(own) => Polarization::Monochromator(Monochromator {
+                monochromator: own.monochromator,
+                mosaic: own.mosaic.unwrap_or(Monochromator::whole()),
+            }),
+        }
+        .fraction()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum PolarizationName {
     Corrected,
+}
+
+/// A crystal in the beam of an unpolarized tube.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MonochromatorValue {
+    /// 2θ of the reflection that it uses, in degrees.
+    monochromator: f64,
+    /// The share that reflects as a mosaic crystal, 1 if not given; 0 for a perfect one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mosaic: Option<f64>,
 }
 
 /// What one point of the data is.
@@ -497,8 +524,11 @@ struct SetModel {
     /// pattern, that of the pattern for a phase. `asymmetry` and `asymmetry_below` (degrees 2θ)
     /// go with every shape but the split, the triple and the numerical one. `axial` true lays the
     /// axial divergence of the pattern over a pseudo_voigt or thompson_cox_hastings of a phase,
-    /// which has none otherwise. `instrument` folds the sample with fixed widths: U, V, W, X and Y
-    /// for a split_pseudo_voigt, left and right for thompson_cox_hastings.
+    /// which has none otherwise; `axial` [S/L, H/L] gives the phase a divergence of its own, <phase>/S_L
+    /// and <phase>/H_L. `instrument` folds the sample with fixed widths: U, V, W, X and Y
+    /// for a split_pseudo_voigt, left and right for thompson_cox_hastings. Over times of flight (only
+    /// with the pulse symmetric) and energies the rules go by d (Å) and E (keV): `wider` and U, V, W
+    /// with d⁴, d², 1 or E², E, 1, and the instrument of a split one is sigma0 to gamma2.
     shape: Option<Value>,
     /// Axial divergence of a pattern: "none", or {"start": [S/L, H/L]}, half the height of the
     /// sample and of the receiving slit over the radius, from which pattern/S_L and pattern/H_L
@@ -546,9 +576,19 @@ struct SetModel {
     /// single phases from the surface down, `<phase>/mu_t`) a pattern takes one. `variable_slit`
     /// keeps the illuminated length, `overflow` says below which 2θ the plate is shorter than the
     /// beam, `lorentz` is `corrected` for data without Lorentz and polarization factors or `in_plane`
-    /// for 1/sin 2θ, and `intensity_curve` a factor over 2θ. `phase_shift` moves the lines of one
+    /// for 1/sin 2θ, and `intensity_curve` a factor over 2θ, times or energies. `phase_shift` moves the lines of one
     /// phase by `<phase>/zero` + `shift_cos_theta` cos θ + `shift_sin_2theta` sin 2θ, in degrees,
-    /// and with `cos_2theta` true also `shift_cos_2theta` cos 2θ.
+    /// and with `cos_2theta` true also `shift_cos_2theta` cos 2θ; over times (µs) or energies (keV)
+    /// `phase_zero` moves them by `<phase>/zero` alone. The `cosine` and `sine` of `hkl_shifts` are
+    /// in the unit of the axis too. `mode_amplitudes` changes nothing by itself: it adds the unknowns
+    /// `<phase>/amplitude_<name>`, one for all patterns, to which the ties of positions, occupancies,
+    /// displacements or moments can refer, as for the modes of a distorted structure.
+    /// `magnetic_domains`, for a list of a crystal alone, has the magnetic domains after the first with
+    /// their shares `<phase>/domain2`, …, the first having the rest: `rotation`, by rows of whole
+    /// numbers, turns the moments, with `turns_atoms` true the atoms as well, and `conjugate` true gives
+    /// a helix its other sense. `amplitudes` n above 0 takes instead of the `amplitudes` of the basis
+    /// vectors the n-th entry of their `domains`, with the same coefficients. What the nuclei scatter
+    /// is the same in all.
     /// `texture_mixture` has several directions of preferred orientation side by side, with a
     /// `density` that is `march` (`coefficient` r) or `exponential` (exp(G α²), G < 0 for platelets
     /// on a plate): `<phase>/pole1`, …, and the shares `<phase>/pole_share1`, …; what the shares leave
@@ -564,7 +604,11 @@ struct SetModel {
     /// such steps, 2 for FullProf's.
     /// `smallest_spacing` leaves the reflections of a phase
     /// with a spacing below `d` (Å) out of this pattern, and `smallest_magnetic_spacing` only what
-    /// its moments scatter there. `single` with `of_axis` true has its shift and
+    /// its moments scatter there. `least_measured` leaves the reflections with less than a `share` of
+    /// their profile on measured points, beside an excluded region or an end of the data, out of the
+    /// R values of the phases and the list of reflections, not out of the fit. `held_background` keeps
+    /// the refined parameters of the background as they are for the first `iterations`, or until
+    /// the others have converged. `single` with `of_axis` true has its shift and
     /// widths in µs or keV, for a time-of-flight or an energy-dispersive pattern; without, in
     /// degrees 2θ. With `pulse` true too, in a time-of-flight pattern, it has `rise_h_k_l` and
     /// `fall_h_k_l` (1/µs), which add to the rates of the pulse. A `form` of `correlated_strain`
@@ -589,7 +633,7 @@ struct SetModel {
     corrections: Option<Vec<Value>>,
     /// Adds the widths of the instrument from a file, in place of those of another file.
     resolution: Option<ResolutionName>,
-    /// Gives a time-of-flight pattern the zero, difC, difA and angle of its resolution file, which
+    /// Gives a time-of-flight pattern the zero, difC, difA, difB and angle of its resolution file, which
     /// list_models shows as `calibration_in_file` where they differ from its own: {} or, to
     /// replace refined values too, {"refined": true}.
     calibration: Option<CalibrationName>,
@@ -627,8 +671,8 @@ struct SetModel {
     faults: Option<Value>,
     /// Replaces f′ and f″ of the phase. Not for neutrons.
     anomalous: Option<AnomalousName>,
-    /// Whether the phase has <phase>/U, V, W, X and Y, which add to the widths of the pattern; in
-    /// time of flight sigma0 to gamma2, the alpha, beta and kappa of the pulse and the absorption,
+    /// Whether the phase has <phase>/U, V, W, X and Y, which add to the widths of the pattern; over
+    /// energies sigma0 to gamma1; in time of flight sigma0 to gamma2, the alpha, beta and kappa of the pulse and the absorption,
     /// which add to theirs. With those of every phase free, those of the pattern have to be fixed.
     own_widths: Option<bool>,
     /// Whether a fit by "rietveld" takes the intensities of the phase from the data, as a Le Bail
@@ -1130,8 +1174,10 @@ enum RadiationName {
     /// Scattered once, by the electrostatic potential.
     Electron,
     XRay {
-        /// The fraction p of the factor p + (1 - p) cos²2θ; 1 for data that are corrected already.
-        polarization: f64,
+        /// The fraction p of the factor p + (1 - p) cos²2θ; "corrected" for data that are corrected
+        /// already, which is 1; or `{"monochromator": 26.6, "mosaic": 1}` for a crystal at that 2θ
+        /// in the beam of an unpolarized tube, from which p follows.
+        polarization: PolarizationValue,
     },
 }
 
@@ -1273,6 +1319,11 @@ struct RunSequence {
     frames: Option<String>,
     /// The pattern whose data they replace; not needed when there is only one.
     pattern: Option<String>,
+    /// Files of further patterns, as many for each: the first ones are refined together, then the
+    /// second ones, and so on, each pattern with its own instrument and corrections. A pattern
+    /// that is not named keeps its data.
+    #[serde(default)]
+    others: Vec<FilesOfPattern>,
     /// Where each file starts: at the result of the last accepted one, or at the current values.
     #[serde(default)]
     start: StartName,
@@ -1285,6 +1336,14 @@ struct RunSequence {
     /// Also write a CSV file with a line for each file. At the end the same values go into an
     /// HDF5 (NeXus) file beside it, whose name is in the answer.
     table: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct FilesOfPattern {
+    pattern: String,
+    /// In order.
+    files: Vec<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
@@ -1319,7 +1378,7 @@ struct Export {
     reference: Option<String>,
     /// For cif, density, simulated_crystal and drawing, not needed when there is only one, and for reflections, all if left out.
     phase: Option<String>,
-    /// For cif, xye, curves, simulated, simulated_crystal, peaks, reflections and density; not needed when there is only one.
+    /// For cif, xye, curves, cycles, simulated, simulated_crystal, peaks, reflections and density; not needed when there is only one.
     pattern: Option<String>,
     /// For plot: what is in the picture, as for the tool plot; all of the pattern if left out.
     plot: Option<Plot>,
@@ -1483,6 +1542,10 @@ enum Kind {
     /// 2θ, time, energy or number, observed, calculated, background, difference; as Igor Text where
     /// the path ends in .itx, with tabs and titles, as KaleidaGraph opens it, in .tsv.
     Curves,
+    /// 2θ, time, energy or number, observed, and the calculated pattern at the start and after
+    /// every iteration of the last refinement, also of one that runs or did not converge; with
+    /// `revision` of the refinement that made it.
+    Cycles,
     /// The calculated pattern with the noise of counting (Poisson), as data for load_data: a
     /// refinement of them shows what such a measurement could tell.
     Simulated,
@@ -1512,9 +1575,11 @@ enum Kind {
     /// The reflections with d, position, F² observed and calculated, width, apparent size and
     /// strain; the path ends in .cif for a CIF, in .inflip for an input of Superflip (charge
     /// flipping, which needs no phases: right for a Le Bail fit), in .edma for one of EDMA, which
-    /// finds the atoms in the result of Superflip, in .mstf for the magnetic structure factors and
-    /// interaction vectors of the reflections from moments, in .hkl and .ins for |F|² and the
-    /// crystal as SHELXS reads them for direct methods, one phase each; else it is a table. Those of a list of
+    /// finds the atoms in the result of Superflip, in .int for the intensities of one phase of a
+    /// Le Bail fit with those that overlap in one sum, which `search` reads, in .mstf for the
+    /// magnetic structure factors and interaction vectors of the reflections from moments, in .hkl
+    /// and .ins for |F|² and the crystal as SHELXS reads them for direct methods, one phase each;
+    /// else it is a table. Those of a list of
     /// intensities are merged, as a table or, in .int, as a list to load again.
     Reflections,
     /// The Fourier map that `map` describes, over one cell; the path ends in .ccp4, .map or .mrc,
@@ -2189,6 +2254,7 @@ impl Server {
             Kind::Cif => structure_file(&snapshot, pattern, asked.phase.as_deref(), &asked.path)?,
             Kind::Xye => data_text(&snapshot, pattern)?,
             Kind::Curves => curves_text(&project, &snapshot, pattern, &asked.path)?,
+            Kind::Cycles => cycles_text(&project, asked.revision, pattern)?,
             Kind::Simulated => {
                 let usual = Simulation {
                     seed: 1,
@@ -2574,6 +2640,8 @@ impl Server {
                 "together": Together::of(&snapshot),
                 "shapes": shapes(),
                 "shapes_of_a_phase": diverging_shapes(),
+                "shapes_over_times": shapes_by(Axis::Time),
+                "shapes_over_energies": shapes_by(Axis::Energy),
                 "axial": ["none", { "start": [0.01, 0.01] }],
                 "radius": ["none", { "mm": 217.5 }],
                 "sampling": ["point", { "bins": { "width": 0.01 } }],
@@ -2723,7 +2791,9 @@ impl Server {
                     radiation: match radiation {
                         RadiationName::Neutron => Radiation::Neutron,
                         RadiationName::Electron => Radiation::Electron,
-                        RadiationName::XRay { polarization } => Radiation::XRay { polarization },
+                        RadiationName::XRay { polarization } => Radiation::XRay {
+                            polarization: polarization.fraction()?,
+                        },
                     },
                 });
             }
@@ -3529,12 +3599,19 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let files = asked.files.iter().map(|path| server.folders.input(path));
+            let others = asked.others.iter().map(|other| FilesOf {
+                pattern: other.pattern.clone(),
+                files: (other.files.iter())
+                    .map(|path| server.folders.input(path))
+                    .collect(),
+            });
             let frames: Option<Frames> = asked.frames.as_deref().map(str::parse).transpose()?;
             let sequence = |table: Option<PathBuf>| {
                 Command::Sequence(Sequence {
                     method: asked.method.into(),
                     pattern: asked.pattern.clone(),
                     files: files.clone().collect(),
+                    others: others.clone().collect(),
                     frames,
                     start: match asked.start {
                         StartName::Last => Start::Last,
@@ -3822,7 +3899,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Write a CIF, the data (xye), the calculated curves, simulated data with the noise of counting, the reflections of a simulated crystal, the anomalous difference of two patterns, the list of peaks, the widths of the instrument as a resolution file, the plot (PNG or SVG), the picture of the structure (PNG), a text report or the whole project to a file in the project folder or the export folder."
+        description = "Write a CIF, the data (xye), the calculated curves, those of every iteration, simulated data with the noise of counting, the reflections of a simulated crystal, the anomalous difference of two patterns, the list of peaks, the widths of the instrument as a resolution file, the plot (PNG or SVG), the picture of the structure (PNG), a text report or the whole project to a file in the project folder or the export folder."
     )]
     async fn export(
         &self,

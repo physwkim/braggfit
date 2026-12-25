@@ -1,7 +1,5 @@
 //! What a pattern needs whose points are G(r).
 
-use std::sync::Arc;
-
 use serde::{Deserialize, Serialize};
 
 use crate::model::is_zero;
@@ -51,13 +49,9 @@ impl PairDistribution {
     pub(crate) fn check(&self, setup: &Setup) -> Result<(), EngineError> {
         let phases = &setup.phases;
         let any = |of: fn(&Phase) -> bool| phases.iter().any(of);
-        let is_own =
-            |term: &Arc<dyn Term>| matches!(term.spec(), Some(TermSpec::PairDistribution(_)));
+        let others = (setup.terms.iter()).filter(|term| term.of_structure().is_none());
         let refused = [
-            (
-                setup.terms.len() != 1 || !setup.terms.iter().all(is_own),
-                "corrections",
-            ),
+            (others.count() != 1, "corrections"),
             (setup.radiation == Radiation::Electron, "electrons"),
             (setup.lines.len() != 1, "several emission lines"),
             (

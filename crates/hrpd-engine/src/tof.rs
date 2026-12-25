@@ -9,16 +9,16 @@ use phasesmith_core::{GridView, TofIncidentSpectrum};
 use serde::{Deserialize, Serialize};
 
 use crate::absorption::{hollow_transmission, transmission};
-use crate::background::{curvature, spline};
+use crate::background::{Momenta, curvature, spline};
 use crate::instrument::ResolutionFile;
 use crate::model::{Line, Params, Phase, Radiation, Sampling, Setup, State};
-use crate::shapes::{Drawn, accumulate, thompson_cox_hastings};
+use crate::shapes::{Along, Drawn, accumulate, thompson_cox_hastings};
 use crate::tails::{Pulse, erfc, pulse};
 use crate::terms::{
     Condition, Effect, FixedAngle, Parameter, Peaks, Profile, PseudoVoigt, Ray, RayKind, Shape,
     Tails, Term, TermSpec, Widths,
 };
-use crate::{BackgroundSpec, EngineError, HklShift, upstream};
+use crate::{EngineError, upstream};
 
 /// Of difC in the parameters of a [`Bank`].
 pub(crate) const DIF_C: &str = "pattern/difC";
@@ -165,10 +165,9 @@ pub(crate) fn for_angles(setup: &Setup) -> Option<&'static str> {
         TermSpec::LineAbsorption { .. } => Some("an absorption of an emission line"),
         TermSpec::VariableSlit => Some("a slit that follows the angle"),
         TermSpec::Lorentz { .. } => Some("a Lorentz factor of an axis of angles"),
-        TermSpec::IntensityCurve { .. } => {
-            Some("a correction of the intensities over 2θ: use the spectrum")
+        TermSpec::PhaseShift { .. } => {
+            Some("shifts of a phase in degrees (PhaseZero is in the unit of the axis)")
         }
-        TermSpec::PhaseShift { .. } => Some("shifts of a phase in degrees"),
         TermSpec::Roughness { .. } | TermSpec::Pitschke { .. } => Some("surface roughness"),
         TermSpec::Wavelength => Some("a refined wavelength: refine the calibration of the bank"),
         TermSpec::LineWavelength { .. } => Some("a wavelength of an emission line"),
@@ -180,24 +179,25 @@ pub(crate) fn for_angles(setup: &Setup) -> Option<&'static str> {
             Some("widths of an emission line")
         }
         TermSpec::Offset { .. } => Some("an offset capillary"),
-        TermSpec::HklShifts { shifts, .. } => shifts
-            .iter()
-            .any(|s| matches!(s, HklShift::Cosine(_) | HklShift::Sine(_)))
-            .then_some("shifts in degrees"),
         _ => None,
     };
-    let mut parts = setup.background_parts.iter().filter_map(|part| part.spec());
-    let shapes = setup.phases.iter().any(|phase| phase.shape.is_some());
+    let own = setup.phases.iter().filter_map(|phase| phase.shape.as_ref());
+    let mut shapes = setup.shape.iter().chain(own);
+    let is_drawn_out = TimeOfFlight::of(setup).is_some_and(|b| b.pulse.exponentials().is_some());
+    let shape = match (TimeOfFlight::of(setup), shapes.clone().next()) {
+        (_, None) => None,
+        (Some(_), Some(_)) if is_drawn_out => {
+            Some("a peak shape beside the rise and decay of its pulse: give it the pulse symmetric")
+        }
+        (Some(_), _) => shapes.find_map(|shape| Along::Spacing.refuses(shape)),
+        (None, _) => shapes.find_map(|shape| Along::Energy.refuses(shape)),
+    };
     let refused = [
         (setup.lines.len() != 1, "several emission lines"),
         (setup.axial.is_some(), "axial divergence"),
-        (setup.shape.is_some() || shapes, "a peak shape in degrees"),
+        (shape.is_some(), shape.unwrap_or_default()),
         (setup.radius_mm.is_some(), "a specimen displacement"),
         (banks.count() > 1, "a second bank"),
-        (
-            parts.any(|p| matches!(p, BackgroundSpec::Debye { .. })),
-            "a Debye background",
-        ),
     ];
     let first = refused.iter().find(|(is, _)| *is).map(|(_, what)| *what);
     first.or_else(|| specs.iter().find_map(unfit))
@@ -663,30 +663,7 @@ impl Bank {
         self.given.rise = column(&flight.rise_and_decay_by_d, 1);
         self.given.fall = column(&flight.rise_and_decay_by_d, 2);
         self.given.shift.clone_from(&flight.shift_by_d);
-        let names: &[&'static str] = match pulse {
-            PulseShape::Crossover => &["zero_e", "difC_e"],
-            _ => &["zero", "difC", "difA"],
-        };
-        let thermal = flight.thermal_time.filter(|_| res == 6);
-        let of_thermal = ["zero", "difC", "difB", "crossover", "crossover_width"];
-        // Without a Dtt1 there is no such line in the file.
-        let time = Some(flight.time).filter(|time| time[1] != 0.0);
-        let mut calibration: Vec<(&'static str, f64)> = names
-            .iter()
-            .copied()
-            .zip(time.into_iter().flatten())
-            .collect();
-        calibration.extend(of_thermal.into_iter().zip(thermal.into_iter().flatten()));
-        // TOFt = Zerot + Dtt1t d - Dtt2t/d.
-        for (name, value) in &mut calibration {
-            if *name == "difB" {
-                *value = -*value;
-            }
-        }
-        self.given.calibration = Calibration {
-            two_theta: file.bank().two_theta,
-            values: calibration,
-        };
+        self.given.calibration = file.calibration();
         Ok(self)
     }
 
@@ -694,6 +671,17 @@ impl Bank {
     #[must_use]
     pub fn calibration(&self) -> &Calibration {
         &self.given.calibration
+    }
+
+    /// What the calibration of the resolution file has and a bank with this pulse has not.
+    #[must_use]
+    pub fn unknown_calibration(&self) -> Option<&'static str> {
+        let has = |name: &str| {
+            let mut own = self.of_pattern.iter();
+            own.any(|p| p.name.strip_prefix("pattern/") == Some(name))
+        };
+        let mut names = self.calibration().values.iter().map(|(name, _)| *name);
+        names.find(|name| !has(name))
     }
 
     /// Gaussian variance (µs²), Lorentzian FWHM (µs) and the rates of rise and fall (1/µs) at this
@@ -1199,6 +1187,41 @@ impl FixedAngle for Bank {
         values: &[f64],
     ) -> Result<f64, EngineError> {
         self.arriving(first - margin, values)
+    }
+
+    fn place(&self, ray: &Ray) -> [f64; 2] {
+        [self.spacing(ray), 1.0]
+    }
+
+    fn places(&self, [first, last]: [f64; 2], values: &[f64]) -> Result<[f64; 2], EngineError> {
+        Ok([self.arriving(first, values)?, self.arriving(last, values)?])
+    }
+
+    fn momenta(&self, x: &[f64], values: &[f64]) -> Result<Momenta, EngineError> {
+        let mut known: Option<f64> = None;
+        Momenta::new(x, |time| {
+            // Newton's steps from the place before.
+            let near = known.and_then(|mut d| {
+                for _ in 0..20 {
+                    let at = self.time(d, values);
+                    let step = (time - at.value) / at.by_wavelength;
+                    d *= 1.0 + step;
+                    if !(d > 0.0 && step.abs() < 0.5) {
+                        return None;
+                    }
+                    if step.abs() < 1.0e-14 {
+                        break;
+                    }
+                }
+                Some(d)
+            });
+            let d = near.map_or_else(|| self.arriving(time, values), Ok)?;
+            known = Some(d);
+            let q = 2.0 * PI / d;
+            let at = self.time(d, values);
+            let by = at.by_parameters.iter().map(|by| q * by / at.by_wavelength);
+            Ok((q, by.collect()))
+        })
     }
 
     /// Δ2θ = -2 tan θ Δd/d and Δt = difC Δd.
