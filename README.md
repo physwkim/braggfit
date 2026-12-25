@@ -1378,6 +1378,8 @@ another cell. In the window: Tools, Cell from the peaks.
 The special points of the Brillouin zone come first, then its lines, planes and any other vector (`--up-to`), and what is free in k
 is refined on the places, with its esd. `--commensurate` keeps to fractions up to eighths, `--orders 2` counts satellites at 2k too,
 and a fifth of the peaks may belong to something else (`--impurities`). Where one vector leaves peaks over, two are tried.
+With `--points 90` sets of special points, the zone centre included, come first: if one, two or three of them together explain at least
+90 % of the peaks, the smallest such sets are the answer, and lines, planes and general vectors are not tried.
 The rank is the ln of one over the number of vectors that would do as well by chance, so a special vector needs fewer peaks than a
 general one: with six peaks a vector without a special place cannot be told from chance, and a `NOTE` says so below a rank of 3.
 Special places are given with their letter and as an expression, such as `line Λ (0, 0, u)`. The letters are those of Cracknell, Davies,

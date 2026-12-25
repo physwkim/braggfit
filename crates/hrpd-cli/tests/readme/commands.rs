@@ -369,6 +369,7 @@ const OPTIONS: &[(&str, &str)] = &[
     ),
     ("--map observed --out lab6.mem", "hrpd density lab6.h5 @"),
     ("--orders 2", "hrpd propagation cold.toml @"),
+    ("--points 90", "hrpd propagation cold.toml @"),
     ("--supercell 4", "hrpd propagation cold.toml @"),
     ("--supercell 2,2,6", "hrpd propagation cold.toml @"),
     (

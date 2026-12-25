@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::lattice::Space;
 use super::letter::Letters;
 use super::zone::{Stratum, Vector};
-use super::{Indexed, KEPT, Options, Satellite, Solution, Wave};
+use super::{Indexed, KEPT, Options, SET, Satellite, Solution, Wave};
 use crate::merit::Line;
 use crate::solve::{invert, times as product};
 use crate::{IndexError, form, refuse};
@@ -383,6 +383,73 @@ impl<'a> Hunt<'a> {
         0.5 * left as f64 * (squares[1] / squares[0]).ln() > TOLD
     }
 
+    fn satellite(&self, line: &Seen, near: Nearest, wave: usize) -> Satellite {
+        let near = near.filter(|(_, s)| (s - line.s).abs() <= line.within);
+        Satellite {
+            place: line.line.place,
+            of: near.map(|(place, s)| Indexed {
+                wave,
+                order: place.order,
+                hkl: self.space.whole(place.hkl),
+                difference: (line.line.q - s * s) / line.line.slope,
+            }),
+        }
+    }
+
+    /// The sets of points that explain `share` percent of the lines, of the smallest size that has
+    /// any, the best first.
+    pub fn sets(&self, strata: &[Stratum], letters: &Letters, share: f64) -> Vec<Solution> {
+        let points = strata.iter().filter(|own| own.along.is_empty());
+        let points: Vec<_> = points
+            .map(|own| {
+                let near = self.space.near(own.at());
+                let k = near.own;
+                let (nearest, dense) = self.nearest(&self.places(&k.map(f64::abs)), k);
+                let wave = Wave::new(self.space, letters, &near, own, None);
+                (wave, nearest, dense)
+            })
+            .collect();
+        for size in 1..=SET.min(points.len()) {
+            let sets: Vec<usize> = (0..1_usize << points.len())
+                .filter(|set| set.count_ones() as usize == size)
+                .collect();
+            (self.told)(sets.len() as u64);
+            let made = sets.iter().filter_map(|set| {
+                let own = points.iter().enumerate();
+                let own = own.filter(|(i, _)| set >> i & 1 == 1).map(|(_, own)| own);
+                let own: Vec<_> = own.collect();
+                let (nearest, of): (Vec<Nearest>, Vec<usize>) = (self.lines.iter().enumerate())
+                    .map(|(n, line)| {
+                        let off =
+                            |at: &Nearest| at.map_or(f64::INFINITY, |(_, s)| (s - line.s).abs());
+                        let all = own.iter().enumerate().map(|(wave, own)| (own.1[n], wave));
+                        all.min_by(|a, b| off(&a.0).total_cmp(&off(&b.0)))
+                            .unwrap_or((None, 0))
+                    })
+                    .unzip();
+                let dense = own.iter().map(|own| own.2).sum();
+                let (rank, explained) = self.judge(&nearest, dense, 0);
+                let lines = self.lines.iter().zip(nearest).zip(of);
+                (100.0 * explained as f64 >= share * self.lines.len() as f64).then(|| Solution {
+                    waves: own.iter().map(|own| own.0.clone()).collect(),
+                    alike: Vec::new(),
+                    explained,
+                    rank: rank - (sets.len() as f64).ln(),
+                    lines: lines
+                        .map(|((line, near), wave)| self.satellite(line, near, wave))
+                        .collect(),
+                })
+            });
+            let mut made: Vec<Solution> = made.collect();
+            if !made.is_empty() {
+                made.sort_by(|a, b| b.rank.total_cmp(&a.rank));
+                made.truncate(KEPT);
+                return made;
+            }
+        }
+        Vec::new()
+    }
+
     /// The best first, each vector once.
     pub fn solutions(mut self, strata: &[Stratum], letters: &Letters) -> Vec<Solution> {
         let trials = self.trials;
@@ -415,18 +482,8 @@ impl<'a> Hunt<'a> {
             let k = near.own;
             let most = k.map(f64::abs);
             let nearest = self.nearest(&self.places(&most), k).0;
-            let lines = self.lines.iter().zip(nearest).map(|(line, near)| {
-                let near = near.filter(|(_, s)| (s - line.s).abs() <= line.within);
-                Satellite {
-                    place: line.line.place,
-                    of: near.map(|(place, s)| Indexed {
-                        wave: 0,
-                        order: place.order,
-                        hkl: self.space.whole(place.hkl),
-                        difference: (line.line.q - s * s) / line.line.slope,
-                    }),
-                }
-            });
+            let lines = self.lines.iter().zip(nearest);
+            let lines = lines.map(|(line, near)| self.satellite(line, near, 0));
             Solution {
                 waves: vec![Wave::new(self.space, letters, &near, stratum, esd)],
                 alike: Vec::new(),

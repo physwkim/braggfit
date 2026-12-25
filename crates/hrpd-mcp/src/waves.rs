@@ -51,9 +51,13 @@ pub struct PropagationVector {
     pub impurities: Option<usize>,
     /// Whether two vectors together are tried; if left out, where one alone leaves peaks over.
     pub two: Option<bool>,
+    /// If one, two or three special points of the zone together explain at least so many percent of
+    /// the peaks, above 0 and up to 100, the smallest such sets are the answer and nothing else is
+    /// tried. Not looked for if left out.
+    pub points: Option<f64>,
     /// Looks for a multiple of the cell instead of a vector, for lines at fractions of it: the most
-    /// times that a, b and c may be multiplied by, up to 12. `up_to`, `commensurate`, `orders`
-    /// and `two` do not count then.
+    /// times that a, b and c may be multiplied by, up to 12. `up_to`, `commensurate`, `orders`,
+    /// `two` and `points` do not count then.
     pub supercell: Option<[i32; 3]>,
     /// Processors to use, all if left out.
     pub threads: Option<usize>,
@@ -75,6 +79,7 @@ impl From<PropagationVector> for waves::Waves {
                 orders: asked.orders.unwrap_or(usual.orders),
                 impurities: asked.impurities,
                 two: asked.two,
+                points: asked.points,
             },
             supercell: asked.supercell,
             threads: asked.threads.unwrap_or(0),

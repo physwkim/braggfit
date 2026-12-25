@@ -46,6 +46,10 @@ pub struct Args {
     /// Whether two vectors together are tried. Without it, where one alone leaves peaks over.
     #[arg(long)]
     two: Option<bool>,
+    /// Take the smallest sets of one to three special points of the zone, if there are any that
+    /// explain at least so many percent of the peaks.
+    #[arg(long)]
+    points: Option<f64>,
     /// Look for a multiple of the cell instead of a vector, with each edge up to so many times as
     /// long: "4" or "2,2,6".
     #[arg(long, value_delimiter = ',')]
@@ -83,6 +87,7 @@ pub fn run(args: &Args) -> Result<ExitCode, Error> {
             orders: args.orders,
             impurities: args.impurities,
             two: args.two,
+            points: args.points,
         },
         supercell: match args.supercell[..] {
             [] => None,

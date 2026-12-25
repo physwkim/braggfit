@@ -171,6 +171,42 @@ fn two_vectors_are_told_apart() {
 }
 
 #[test]
+fn the_smallest_set_of_points_is_the_answer() {
+    let basic = tetragonal();
+    let points = [[0.5, 0.5, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.5]];
+    let options = Options {
+        points: Some(100.0),
+        ..Options::default()
+    };
+    for count in 1..=3 {
+        let all: Vec<Line> = (points[..count].iter())
+            .flat_map(|k| lines(&basic, *k, 6, 0.005))
+            .collect();
+        let own = found(&basic, &all, &options);
+        let best = &own[0];
+        let letters = best.waves.iter().map(|own| own.letter.as_deref().unwrap());
+        let mut letters: Vec<&str> = letters.collect();
+        letters.sort_unstable();
+        assert_eq!(
+            letters,
+            [&["M"][..], &["M", "X"], &["M", "X", "Z"]][count - 1]
+        );
+        assert!(own.iter().all(|own| own.waves.len() == count));
+        for (n, line) in best.lines.iter().enumerate() {
+            let k = best.waves[line.of.unwrap().wave].k;
+            let right = points[n / 6];
+            let near = |k: [f64; 3]| is_near(k, right, 1.0e-9);
+            assert!(near(k) || near([k[1], k[0], k[2]]), "{line:?} of {k:?}");
+        }
+    }
+
+    // A vector on a line is no set of points: the whole search follows.
+    let line = lines(&basic, [0.0, 0.0, 0.2873], 10, 0.005);
+    let own = found(&basic, &line, &options);
+    assert_eq!(own[0].waves[0].kind, Kind::Line);
+}
+
+#[test]
 fn a_line_of_something_else_does_not_hide_the_vector() {
     let basic = tetragonal();
     let k = [0.0, 0.0, 0.2873];

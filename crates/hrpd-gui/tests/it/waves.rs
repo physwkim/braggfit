@@ -241,6 +241,38 @@ fn a_supercell_is_found_as_a_client_finds_it() {
 }
 
 #[test]
+fn a_set_of_points_is_found_as_a_client_finds_it() {
+    let path = folder("points").join("p.json");
+    let points = [[0.5, 0.5, 0.0], [0.5, 0.0, 0.0], [0.0, 0.0, 0.5]];
+    save(&with_satellites(bare(), &points), &path);
+    let mut screen = Screen::opened("points", &path, SIZES[0]);
+    screen.tool("Propagation vector");
+    screen.settle();
+    screen.typed("vector points from %", "120");
+    screen.click("Look for the vector");
+    screen.settle();
+    screen.until("the reason", |s| s.sees("up to 100 %"));
+    screen.typed("vector points from %", "90");
+    screen.click("Look for the vector");
+    screen.until("vectors", |s| s.session().view().vectors().is_some());
+    screen.settle();
+    assert!(screen.sees("point M (1/2, 1/2, 0)"));
+    screen.picture("k-points");
+    let view = screen.session().view().clone();
+    let own = &view.vectors().unwrap().solutions[0];
+    assert_eq!(own.waves.len(), 3, "{own:?}");
+    let theirs = asked(&path, json!({ "points": 90 }), "solutions");
+    let first = &theirs["solutions"][0];
+    assert_eq!(first["rank"], json!(own.rank));
+    let letters: Vec<_> = own.waves.iter().map(|wave| json!(wave.letter)).collect();
+    let all = first["waves"].as_array().unwrap().iter();
+    assert_eq!(
+        all.map(|wave| wave["letter"].clone()).collect::<Vec<_>>(),
+        letters
+    );
+}
+
+#[test]
 fn a_phase_with_atoms_goes_on_to_its_moments() {
     let folder = folder("waves-atoms");
     let atoms = atoms(&folder);

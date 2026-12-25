@@ -26,6 +26,7 @@ pub struct Vectors {
     orders: String,
     impurities: String,
     two: Option<bool>,
+    points: String,
     minutes: String,
     refused: Option<String>,
     /// Of the job whose vectors are shown.
@@ -53,6 +54,7 @@ impl Default for Vectors {
             orders: "1".into(),
             impurities: String::new(),
             two: None,
+            points: String::new(),
             minutes: String::new(),
             refused: None,
             job: None,
@@ -103,6 +105,7 @@ impl Vectors {
                     left => Some(parse_whole(left)?),
                 },
                 two: self.two,
+                points: parse_optional(&self.points)?,
             },
             supercell,
             threads: 0,
@@ -275,6 +278,15 @@ impl Vectors {
             });
             name(ui.ctx(), list.response.id, "count of vectors");
         });
+        entry(
+            ui,
+            desk,
+            "points from %",
+            "not tried",
+            "If one, two or three special points together explain at least so many percent of the \
+             peaks, the smallest such sets are the answer",
+            &mut self.points,
+        );
         entry(
             ui,
             desk,

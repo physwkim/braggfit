@@ -68,6 +68,17 @@ fn the_vector_of_the_extra_peaks_is_found() {
     assert!(best.contains("point M (1/2, 1/2, 0)"), "{said}");
     assert!(!said.contains("not explained"), "{said}");
 
+    let done = hrpd(&folder, &["propagation", "a.toml", "--points", "100"]);
+    let said = String::from_utf8(done.stdout).unwrap();
+    let sets: Vec<&str> = said
+        .lines()
+        .filter(|line| line.contains("point "))
+        .collect();
+    assert!(
+        sets.len() == 1 && sets[0].contains("point M (1/2, 1/2, 0)"),
+        "{said}"
+    );
+
     let done = hrpd(&folder, &["propagation", "a.toml", "--supercell", "3,3,2"]);
     let said = String::from_utf8(done.stdout).unwrap();
     let best = said.lines().find(|line| line.starts_with("  1 ")).unwrap();
