@@ -1346,6 +1346,13 @@ pub fn magnetic(
         .iter()
         .map(|w| w.k.map(|v| v.item.value.get()))
         .collect();
+    if phase.control.item.jbt.abs() == 10
+        && let Some(zero) = own.iter().find(|w| w.start() == [0.0; 3])
+    {
+        let reason = "a vector 0 0 0 beside nuclei: the program then leaves the moments out; here \
+                      they scatter";
+        log.note(zero.k[0].line, "propagation vector", reason);
+    }
     if vectors.is_empty() {
         vectors.push([0.0; 3]);
     }

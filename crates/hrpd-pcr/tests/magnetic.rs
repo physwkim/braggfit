@@ -1882,3 +1882,25 @@ fn a_width_may_stand_where_only_the_moments_scatter() {
     assert_eq!(single, "[[0, 1, 0]]");
     assert!(made.value("Moments/variance_0_1_0") > 0.0);
 }
+
+#[test]
+fn a_listed_vector_of_zeros_beside_nuclei_is_noted() {
+    let symmetry = "  4 1 1 1\nSYMM x,y,z\nMSYM u,v,w,0.0\nSYMM -x,y+1/2,-z+1/2\n\
+                    MSYM -u,v,-w,0.0\nSYMM -x,-y,-z\nMSYM u,v,w,0.0\n\
+                    SYMM x,-y+1/2,z+1/2\nMSYM -u,v,-w,0.0\n";
+    let text = mixed("", symmetry);
+    assert!(!project(&text).notes.contains("leaves the moments out"));
+    let count = "   0.000   0   7   0\nP 21/c                   <--Space group symbol\n  4 1 1 1";
+    let scale = "Moments\n!Nat";
+    let listed = with(
+        &text,
+        &[
+            (count, &count.replacen("   0   7", "   1   7", 1)),
+            (scale, &format!("{}{scale}", vectors(&[[0.0; 3]]))),
+        ],
+    );
+    let listed = project(&listed);
+    let notes = &listed.notes;
+    assert!(notes.contains("leaves the moments out"), "{notes}");
+    assert_eq!(listed.sites().len(), 1);
+}
