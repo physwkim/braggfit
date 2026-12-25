@@ -1653,9 +1653,14 @@ fn own_shifts(
     };
     let mut taken = vec![];
     if let &[zero, cosine, sine] = &contribution.shifts[..]
-        && [zero, cosine, sine].into_iter().any(is_active)
+        && let Some(first) = [zero, cosine, sine].into_iter().find(|&own| is_active(own))
     {
-        taken.extend([(zero, "zero"), (cosine, across), (sine, "shift_sin_2theta")]);
+        if pattern.flight.is_some() || pattern.energy.is_some() {
+            let reason = "left out: they move no line over times and energies in the program";
+            log.note(first.line, "Zero_ph, SyCos_ph and SySin_ph", reason);
+        } else {
+            taken.extend([(zero, "zero"), (cosine, across), (sine, "shift_sin_2theta")]);
+        }
     }
     taken.extend(of_all.map(|param| (param, "shift_sin_2theta")));
     if taken.is_empty() {

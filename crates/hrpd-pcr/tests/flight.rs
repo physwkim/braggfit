@@ -919,3 +919,21 @@ fn a_file_of_corrections_counts_in_microseconds() {
             .is_none()
     );
 }
+
+#[test]
+fn shifts_of_a_phase_as_a_whole_move_nothing_over_times() {
+    let control = "   0   9   -1      0      0\n     0.000  0.000  1.000  1.000    0.000    \
+                   0.000    0.000\n";
+    let old = format!("!Irf Npr Jtyp  Nsp_Ref Ph_Shift for Pattern#  1\n{control}");
+    let new = old.replacen("0      0\n", "0      1\n", 1);
+    let codes = "        0.00        0.00        0.00        0.00      101.00        0.00        0.00        0.00\n";
+    let text = with(
+        &with(BANKS, &old, &new),
+        codes,
+        &format!("{codes} 12 3 4\n 0 0 0\n"),
+    );
+    let p = project(&text);
+    let notes = p.notes();
+    assert!(notes.contains("they move no line over times"), "{notes}");
+    assert_eq!(p.toml, project(BANKS).toml);
+}

@@ -2028,11 +2028,7 @@ fn contribution(
     )?;
     let shape = join(values, codes, lines);
     let axial = count == 8;
-    let shifts = if control.item.ph_shift == 1 {
-        coded(lines, "shifts", &["Zero_ph", "SyCos_ph", "SySin_ph"])?
-    } else {
-        Vec::new()
-    };
+    let shifts = own_shifts(lines, &control.item)?;
     let poles = poles(lines, pattern.control.item.nor)?;
     let second = if pattern.optics.item.ratio.get() < 0.0 {
         coded(lines, "second widths", &["U2", "V2", "W2"])?
@@ -2293,6 +2289,7 @@ fn flight_contribution(
     } else {
         Vec::new()
     };
+    let shifts = own_shifts(lines, &control.item)?;
     let poles = poles(lines, nor)?;
     let absorption = pairs(lines, "absorption", &own[19..21])?;
     let mut anisotropic = Vec::new();
@@ -2319,7 +2316,7 @@ fn flight_contribution(
         right: Vec::new(),
         cell: Cell::find(lookup(Cell::LABELS, cell)),
         shape,
-        shifts: Vec::new(),
+        shifts,
         poles,
         flight: Some(FlightProfile::find(lookup(own, profile))),
         axial: false,
@@ -2385,6 +2382,13 @@ fn conditions(lines: &mut Lines, what: &str, model: i32, blocks: &mut Vec<Block>
         blocks.push(Block::Plain(read));
     }
     Ok(())
+}
+
+fn own_shifts(lines: &mut Lines, control: &ContributionControl) -> Result<Vec<Param>> {
+    if control.ph_shift != 1 {
+        return Ok(Vec::new());
+    }
+    coded(lines, "shifts", &["Zero_ph", "SyCos_ph", "SySin_ph"])
 }
 
 fn shift_blocks(lines: &mut Lines, blocks: &mut Vec<Block>) -> Result<()> {
