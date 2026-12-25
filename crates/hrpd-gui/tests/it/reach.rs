@@ -750,7 +750,11 @@ fn every_correction_shape_and_background_has_a_widget() {
             let of_crystal = example["extinction"]["model"] == "anisotropic";
             if matches!(
                 kind,
-                "time_of_flight" | "energy_dispersive" | "pair_distribution"
+                "time_of_flight"
+                    | "energy_dispersive"
+                    | "pair_distribution"
+                    | "debye_over_time"
+                    | "debye_over_energy"
             ) || of_crystal
             {
                 continue;
@@ -821,6 +825,7 @@ fn every_correction_shape_and_background_has_a_widget() {
     screen.enter("angle of the bank", "90");
     screen.enter("difC of the bank", "5000");
     loads(&mut screen, "Choose the times…", &file);
+    chooses(&mut screen, "Add part", "debye over time");
     note(&screen);
     let mut screen = Screen::opened("kinds", &path, SIZES[0]);
     screen.click("1 Data");
@@ -828,6 +833,7 @@ fn every_correction_shape_and_background_has_a_widget() {
     let file = folder.join("energies.xy");
     std::fs::write(&file, lines.collect::<String>()).unwrap();
     load_energies(&mut screen, &file);
+    chooses(&mut screen, "Add part", "debye over energy");
     note(&screen);
     let mut screen = Screen::opened("kinds", &path, SIZES[0]);
     screen.click("1 Data");

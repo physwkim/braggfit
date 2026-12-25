@@ -935,6 +935,7 @@ impl Terms {
                     .into(),
             ));
         }
+        crate::background::Debye::check(setup)?;
         if let Some(own) = PairDistribution::of(setup) {
             own.check(setup)?;
             let paired = Arc::new(Paired::new(&own, &setup.phases)?);

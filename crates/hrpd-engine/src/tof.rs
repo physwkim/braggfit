@@ -18,7 +18,7 @@ use crate::terms::{
     Condition, Effect, FixedAngle, Parameter, Peaks, Profile, PseudoVoigt, Ray, RayKind, Shape,
     Tails, Term, TermSpec, Widths,
 };
-use crate::{BackgroundSpec, EngineError, HklShift, upstream};
+use crate::{EngineError, HklShift, upstream};
 
 /// Of difC in the parameters of a [`Bank`].
 pub(crate) const DIF_C: &str = "pattern/difC";
@@ -183,7 +183,6 @@ pub(crate) fn for_angles(setup: &Setup) -> Option<&'static str> {
             .then_some("shifts in degrees"),
         _ => None,
     };
-    let mut parts = setup.background_parts.iter().filter_map(|part| part.spec());
     let shapes = setup.phases.iter().any(|phase| phase.shape.is_some());
     let refused = [
         (setup.lines.len() != 1, "several emission lines"),
@@ -191,10 +190,6 @@ pub(crate) fn for_angles(setup: &Setup) -> Option<&'static str> {
         (setup.shape.is_some() || shapes, "a peak shape in degrees"),
         (setup.radius_mm.is_some(), "a specimen displacement"),
         (banks.count() > 1, "a second bank"),
-        (
-            parts.any(|p| matches!(p, BackgroundSpec::Debye { .. })),
-            "a Debye background",
-        ),
     ];
     let first = refused.iter().find(|(is, _)| *is).map(|(_, what)| *what);
     first.or_else(|| specs.iter().find_map(unfit))

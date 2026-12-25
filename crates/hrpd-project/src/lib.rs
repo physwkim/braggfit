@@ -1763,12 +1763,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             }
             let setup = &mut member(&mut next, pattern)?.setup;
             setup.lines.clone_from(lines);
-            let reference = setup.wavelength();
-            for part in &mut setup.background_parts {
-                if let Some(BackgroundSpec::Debye { distances, .. }) = part.spec() {
-                    *part = Arc::new(Debye::new(reference, &distances)?);
-                }
-            }
+            Debye::renew(setup)?;
             let own = match &*next.experiment.patterns {
                 [_] => "pattern",
                 _ => pattern.as_str(),
@@ -2424,7 +2419,11 @@ fn set_terms(
         spec.is_some_and(|spec| stays(&spec)) && (has_axis || !needs_axis)
     });
     let common = Arc::clone(&next.experiment);
-    member(next, pattern)?.setup.terms = wanted;
+    let setup = &mut member(next, pattern)?.setup;
+    setup.terms = wanted;
+    if is_of_bank(setup) {
+        Debye::renew(setup)?;
+    }
     renew(next, current, &common)?;
     mirror::take(next, current);
     Ok(())

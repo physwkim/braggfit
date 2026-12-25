@@ -1,8 +1,8 @@
 //! Parts of the model as JSON, and the commands that put changed ones in their place.
 
 use hrpd_engine::{
-    Body, Found, Held, Line, ListKind, Member, Overlap, PeakShape, Quantity, State, Symmetric,
-    TermSpec, Tie, Tls, Weighting,
+    Body, Debye, Found, Held, Line, ListKind, Member, Overlap, PeakShape, Quantity, State,
+    Symmetric, TermSpec, Tie, Tls, Weighting,
 };
 use hrpd_mcp::view::{self, Axis, Centre, Form, Gathered};
 use hrpd_project::{Command, Snapshot};
@@ -285,6 +285,14 @@ pub fn fitted(example: &Value, snapshot: &Snapshot, member: &Member) -> Value {
     {
         *at = json!(range[0]);
     }
+    for debye in ["debye", "debye_over_time", "debye_over_energy"] {
+        if let Some(distances) = example.get(debye).map(|own| own["distances"].clone())
+            && let Ok(distances) = serde_json::from_value::<Vec<f64>>(distances)
+            && let Ok(own) = Debye::of(&member.setup, &distances)
+        {
+            example = json!(hrpd_engine::Background::spec(&own));
+        }
+    }
     if let Some(peaks) = example.get_mut("peaks")
         && let Some(peak) = hrpd_project::background::some_peak(member)
     {
@@ -397,6 +405,8 @@ pub fn offered(example: &Value, member: &Member) -> bool {
         // What the data are is said when they are loaded.
         "time_of_flight" | "energy_dispersive" | "intensities" | "pair_distribution" => false,
         "debye" => axis == Axis::Angle,
+        "debye_over_time" => axis == Axis::Time,
+        "debye_over_energy" => axis == Axis::Energy,
         // Of which only some have none.
         "hkl_shifts" => axis.has_places(),
         // It needs single reflections.

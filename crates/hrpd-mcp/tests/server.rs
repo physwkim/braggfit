@@ -3769,13 +3769,21 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
     }
 
     let mut taken = BTreeSet::new();
-    for example in list("background_parts") {
+    let of_axis = [
+        ["time_of_flight", "debye_over_time"],
+        ["energy_dispersive", "debye_over_energy"],
+    ];
+    let (debyes, parts): (Vec<Value>, _) = list("background_parts")
+        .into_iter()
+        .partition(|part| of_axis.iter().any(|[_, debye]| kind(part) == *debye));
+    for example in parts {
         set(json!({ "background": { "terms": 1, "parts": [example] } }));
         taken.insert(kind(&example));
     }
     let shown = set(json!({ "background_file": "made.xy" }));
     let parts = shown["in_use"][0]["background_parts"].clone();
     taken.insert(kind(parts.as_array().unwrap().last().unwrap()));
+    taken.extend(debyes.iter().map(kind));
     assert_eq!(taken, variants::<BackgroundSpec>(json!("no such")));
 
     set(json!({
@@ -3807,6 +3815,11 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
         let shown = set(json!({ "corrections": [example] }));
         assert_eq!(shown["in_use"][0]["corrections"], json!([example]));
         corrections.insert(kind(&example));
+        for [_, debye] in of_axis.iter().filter(|[detector, _]| kind_of == *detector) {
+            let part = debyes.iter().find(|part| kind(part) == *debye).unwrap();
+            let shown = set(json!({ "background": { "terms": 1, "parts": [part] } }));
+            assert_eq!(shown["in_use"][0]["background_parts"], json!([part]));
+        }
     }
     let revision = shared.snapshot().revision;
     let back = json!({ "base_revision": revision, "revision": 0 });

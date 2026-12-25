@@ -7,9 +7,11 @@ use std::sync::Arc;
 use hrpd_io::Pattern;
 use serde::{Deserialize, Serialize};
 
-use crate::EngineError;
+use crate::anomalous::HC;
+use crate::energy::EnergyDispersive;
 use crate::shapes::split;
 use crate::terms::{Parameter, UNLIMITED};
+use crate::{EngineError, Setup, TimeOfFlight};
 
 /// A background and its derivatives.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +35,10 @@ pub enum BackgroundSpec {
         wavelength: f64,
         distances: Vec<f64>,
     },
+    /// [`Debye::over_times`]
+    DebyeOverTime { dif_c: f64, distances: Vec<f64> },
+    /// [`Debye::over_energies`]
+    DebyeOverEnergy { two_theta: f64, distances: Vec<f64> },
     /// [`Measured::new`]
     Measured {
         two_theta: Vec<f64>,
@@ -55,6 +61,13 @@ impl BackgroundSpec {
                 wavelength,
                 distances,
             } => Arc::new(Debye::new(*wavelength, distances)?),
+            Self::DebyeOverTime { dif_c, distances } => {
+                Arc::new(Debye::over_times(*dif_c, distances)?)
+            }
+            Self::DebyeOverEnergy {
+                two_theta,
+                distances,
+            } => Arc::new(Debye::over_energies(*two_theta, distances)?),
             Self::Measured {
                 two_theta,
                 intensity,
@@ -242,25 +255,132 @@ impl Background for Points {
 }
 
 /// Scattering of an amorphous part with a few well-defined distances r between atoms,
-/// Σ A sin(Qr) / (Qr) with Q = 4π sin θ / λ: Debye, Ann. Physik 351 (1915) 809.
+/// Σ A sin(Qr) / (Qr) with Q = 4π sin θ / λ = 2π/d: Debye, Ann. Physik 351 (1915) 809.
 /// `pattern/background/debye1` and `…/distance1` (Å), … are A and r.
 #[derive(Clone, Debug)]
 pub struct Debye {
-    wavelength: f64,
+    axis: Momentum,
     distances: Vec<f64>,
+}
+
+/// What makes Q of a place on the axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Momentum {
+    /// The wavelength (Å).
+    Angle(f64),
+    /// difC (µs/Å).
+    Time(f64),
+    /// The angle 2θ of the detector.
+    Energy(f64),
+}
+
+impl Momentum {
+    fn of(setup: &Setup) -> Self {
+        match (TimeOfFlight::of(setup), EnergyDispersive::of(setup)) {
+            (Some(bank), _) => Self::Time(bank.dif_c),
+            (None, Some(detector)) => Self::Energy(detector.two_theta),
+            (None, None) => Self::Angle(setup.wavelength()),
+        }
+    }
+
+    /// With the distances of a Debye part.
+    fn in_part(part: &BackgroundSpec) -> Option<(Self, &[f64])> {
+        match part {
+            BackgroundSpec::Debye {
+                wavelength,
+                distances,
+            } => Some((Self::Angle(*wavelength), distances)),
+            BackgroundSpec::DebyeOverTime { dif_c, distances } => {
+                Some((Self::Time(*dif_c), distances))
+            }
+            BackgroundSpec::DebyeOverEnergy {
+                two_theta,
+                distances,
+            } => Some((Self::Energy(*two_theta), distances)),
+            _ => None,
+        }
+    }
+
+    fn at(self, x: f64) -> f64 {
+        match self {
+            Self::Angle(wavelength) => 4.0 * PI * (0.5 * x).to_radians().sin() / wavelength,
+            Self::Time(dif_c) => 2.0 * PI * dif_c / x,
+            Self::Energy(two_theta) => {
+                4.0 * PI * (0.5 * two_theta).to_radians().sin() * x / (1.0e-3 * HC)
+            }
+        }
+    }
 }
 
 impl Debye {
     /// Starts from these distances with no amplitude. `wavelength` is that of the reference line.
     pub fn new(wavelength: f64, distances: &[f64]) -> Result<Self, EngineError> {
+        Self::over(Momentum::Angle(wavelength), distances)
+    }
+
+    /// Q of a time of flight t is 2π difC/t: that of the elastic line without zero and difA.
+    pub fn over_times(dif_c: f64, distances: &[f64]) -> Result<Self, EngineError> {
+        Self::over(Momentum::Time(dif_c), distances)
+    }
+
+    /// For a detector at the angle `two_theta`.
+    pub fn over_energies(two_theta: f64, distances: &[f64]) -> Result<Self, EngineError> {
+        Self::over(Momentum::Energy(two_theta), distances)
+    }
+
+    /// For the axis that the data of `setup` have.
+    pub fn of(setup: &Setup, distances: &[f64]) -> Result<Self, EngineError> {
+        Self::over(Momentum::of(setup), distances)
+    }
+
+    fn over(axis: Momentum, distances: &[f64]) -> Result<Self, EngineError> {
         let positive = |x: &f64| *x > 0.0 && x.is_finite();
-        if !positive(&wavelength) || !distances.iter().all(positive) {
-            return Err(refuse("needs a wavelength and distances above 0"));
+        let (scale, what) = match axis {
+            Momentum::Angle(wavelength) => (wavelength, "a wavelength"),
+            Momentum::Time(dif_c) => (dif_c, "a difC"),
+            Momentum::Energy(two_theta) if two_theta > 180.0 => (f64::NAN, "an angle up to 180°"),
+            Momentum::Energy(two_theta) => (two_theta, "an angle"),
+        };
+        if !positive(&scale) || !distances.iter().all(positive) {
+            return Err(refuse(&format!("needs {what} and distances above 0")));
         }
         Ok(Self {
-            wavelength,
+            axis,
             distances: distances.to_vec(),
         })
+    }
+
+    /// The parts of the background with what the axis of `setup` says now.
+    pub fn renew(setup: &mut Setup) -> Result<(), EngineError> {
+        let mut parts = setup.background_parts.clone();
+        for part in &mut parts {
+            if let Some((_, distances)) = part.spec().as_ref().and_then(Momentum::in_part) {
+                *part = Arc::new(Self::of(setup, distances)?);
+            }
+        }
+        setup.background_parts = parts;
+        Ok(())
+    }
+
+    /// Whether a part of the background is over another axis than the data.
+    pub(crate) fn check(setup: &Setup) -> Result<(), EngineError> {
+        let own = Momentum::of(setup);
+        for spec in setup.background_parts.iter().filter_map(|part| part.spec()) {
+            let Some((axis, _)) = Momentum::in_part(&spec) else {
+                continue;
+            };
+            if std::mem::discriminant(&axis) != std::mem::discriminant(&own) {
+                let [has, needs] = [axis, own].map(|axis| match axis {
+                    Momentum::Angle(_) => "angles",
+                    Momentum::Time(_) => "times of flight",
+                    Momentum::Energy(_) => "energies",
+                });
+                return Err(EngineError::Unsupported(format!(
+                    "a Debye background over {has} in a pattern over {needs}"
+                )));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -279,9 +399,17 @@ fn sinc(x: f64) -> (f64, f64) {
 
 impl Background for Debye {
     fn spec(&self) -> Option<BackgroundSpec> {
-        Some(BackgroundSpec::Debye {
-            wavelength: self.wavelength,
-            distances: self.distances.clone(),
+        let distances = self.distances.clone();
+        Some(match self.axis {
+            Momentum::Angle(wavelength) => BackgroundSpec::Debye {
+                wavelength,
+                distances,
+            },
+            Momentum::Time(dif_c) => BackgroundSpec::DebyeOverTime { dif_c, distances },
+            Momentum::Energy(two_theta) => BackgroundSpec::DebyeOverEnergy {
+                two_theta,
+                distances,
+            },
         })
     }
 
@@ -306,7 +434,7 @@ impl Background for Debye {
             let mut by_amplitude = Vec::with_capacity(two_theta.len());
             let mut by_distance = Vec::with_capacity(two_theta.len());
             for (total, x) in value.iter_mut().zip(two_theta) {
-                let q = 4.0 * PI * (0.5 * x).to_radians().sin() / self.wavelength;
+                let q = self.axis.at(*x);
                 let (wave, slope) = sinc(q * r);
                 *total += amplitude * wave;
                 by_amplitude.push(wave);
@@ -674,6 +802,27 @@ mod tests {
         }
     }
 
+    /// One spacing d, met at an angle, a time and an energy.
+    #[test]
+    fn a_debye_background_is_the_same_over_every_axis() {
+        let (d, two_theta) = (1.3, 24.0_f64);
+        let sin = (0.5 * two_theta).to_radians().sin();
+        let wavelength = 2.0 * d * sin;
+        let ways = [
+            (Debye::new(wavelength, &[1.6]), two_theta),
+            (Debye::over_times(7000.0, &[1.6]), 7000.0 * d),
+            (
+                Debye::over_energies(two_theta, &[1.6]),
+                12.398_419_843 / wavelength,
+            ),
+        ];
+        let x = 2.0 * PI * 1.6 / d;
+        for (debye, at) in ways {
+            let height = debye.unwrap().evaluate(&[at], &[50.0, 1.6]).value[0];
+            assert!((height - 50.0 * x.sin() / x).abs() < 1.0e-6, "{height}");
+        }
+    }
+
     #[test]
     fn backgrounds_match_finite_differences() {
         for interpolation in [Interpolation::Linear, Interpolation::Spline] {
@@ -681,6 +830,10 @@ mod tests {
             compare(&points, &defaults(&points));
         }
         let debye = Debye::new(1.54, &[1.6, 4.2]).unwrap();
+        compare(&debye, &[30.0, 1.6, -12.0, 4.2]);
+        let debye = Debye::over_times(20.0, &[1.6, 4.2]).unwrap();
+        compare(&debye, &[30.0, 1.6, -12.0, 4.2]);
+        let debye = Debye::over_energies(10.0, &[1.6, 4.2]).unwrap();
         compare(&debye, &[30.0, 1.6, -12.0, 4.2]);
         compare(&Inverse::new(8.0, 3).unwrap(), &[3.0, -2.0, 5.0]);
         // Smooth enough between its points for a step of 10⁻⁴ in the stretch.

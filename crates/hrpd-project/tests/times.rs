@@ -5,8 +5,8 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use hrpd_engine::{
-    Experiment, Formula, Line, Member, PulseShape, Radiation, Sampling, State, TermSpec,
-    TextureAxis, TimeOfFlight,
+    BackgroundSpec, Experiment, Formula, Line, Member, PulseShape, Radiation, Sampling, State,
+    TermSpec, TextureAxis, TimeOfFlight,
 };
 use hrpd_project::calibration::offered;
 use hrpd_project::groups::{Group, group};
@@ -512,11 +512,35 @@ fn a_bank_at_another_angle_keeps_its_values_and_its_file() {
         })
         .unwrap();
     set(&project, "pattern/zero", 7.0);
+    let background = |part| Command::SetBackground {
+        pattern: "pattern".into(),
+        terms: 1,
+        parts: vec![part],
+        filter: None,
+        least: None,
+    };
+    let distances = vec![1.6];
+    let over_angles = BackgroundSpec::Debye {
+        wavelength: 1.5,
+        distances: distances.clone(),
+    };
+    let error = project.execute(background(over_angles)).unwrap_err();
+    let error = error.to_string();
+    assert!(
+        error.contains("a Debye background over angles in a pattern over times of flight"),
+        "{error}"
+    );
+    let over_times = |dif_c| BackgroundSpec::DebyeOverTime {
+        dif_c,
+        distances: distances.clone(),
+    };
+    project.execute(background(over_times(5000.0))).unwrap();
+    set(&project, "pattern/background/debye1", 3.0);
     let terms = &project.snapshot().experiment.patterns[0].setup.terms;
     let mut terms: Vec<_> = terms.iter().map(|term| term.spec().unwrap()).collect();
     for term in &mut terms {
         if let TermSpec::TimeOfFlight(bank) = term {
-            bank.two_theta = 120.0;
+            (bank.two_theta, bank.dif_c) = (120.0, 5100.0);
         }
     }
     project
@@ -525,5 +549,10 @@ fn a_bank_at_another_angle_keeps_its_values_and_its_file() {
             terms,
         })
         .unwrap();
-    assert_eq!(project.snapshot().params["pattern/zero"].value, 7.0);
+    let now = project.snapshot();
+    assert_eq!(now.params["pattern/zero"].value, 7.0);
+    let dif_c = now.params["pattern/difC"].value;
+    let parts = &now.experiment.patterns[0].setup.background_parts;
+    assert_eq!(parts[0].spec(), Some(over_times(dif_c)));
+    assert_eq!(now.params["pattern/background/debye1"].value, 3.0);
 }

@@ -310,6 +310,14 @@ fn a_background_gives_back_what_it_was_made_from() {
             wavelength: 1.0,
             distances: vec![1.6, 2.6],
         },
+        BackgroundSpec::DebyeOverTime {
+            dif_c: 7000.0,
+            distances: vec![1.6],
+        },
+        BackgroundSpec::DebyeOverEnergy {
+            two_theta: 10.0,
+            distances: vec![1.6],
+        },
         BackgroundSpec::Measured {
             two_theta: vec![10.0, 20.0],
             intensity: vec![1.0, 2.0],

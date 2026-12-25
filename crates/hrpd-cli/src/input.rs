@@ -844,7 +844,7 @@ struct InverseEntry {
 }
 
 impl BackgroundEntry {
-    fn parts(&self, wavelength: f64, directory: &Path) -> Result<Vec<Arc<dyn Background>>, Error> {
+    fn parts(&self, setup: &Setup, directory: &Path) -> Result<Vec<Arc<dyn Background>>, Error> {
         let mut parts: Vec<Arc<dyn Background>> = Vec::new();
         match (&self.points, self.interpolation) {
             (Some(points), given) => {
@@ -857,7 +857,7 @@ impl BackgroundEntry {
             (None, None) => {}
         }
         if let Some(distances) = &self.distances {
-            parts.push(Arc::new(Debye::new(wavelength, distances)?));
+            parts.push(Arc::new(Debye::of(setup, distances)?));
         }
         if let Some(file) = &self.file {
             parts.push(Arc::new(Measured::new(Pattern::read(
@@ -2192,10 +2192,7 @@ impl Input {
         if ignored && data.sigma.is_some() {
             return Err("the data carry their own uncertainties".into());
         }
-        let parts = own
-            .background
-            .map(|b| b.parts(lines[0].wavelength, directory));
-        Ok(Setup {
+        let mut setup = Setup {
             data: Arc::new(data),
             sampling: own.data.sampling()?,
             weighting,
@@ -2209,12 +2206,16 @@ impl Input {
                 true => own.background_terms,
                 false => 0,
             },
-            background_parts: parts.transpose()?.unwrap_or_default(),
+            background_parts: Vec::new(),
             background_least: own.background.as_ref().and_then(|b| b.least),
             background_filter: own.background.and_then(|b| b.filter),
             max_iterations: self.model.max_iterations,
             terms,
-        })
+        };
+        if let Some(background) = own.background {
+            setup.background_parts = background.parts(&setup, directory)?;
+        }
+        Ok(setup)
     }
 
     /// Whether an entry places atoms of a rigid body that the file of the phase has.
@@ -3799,6 +3800,19 @@ mod tests {
             let text = text.replace("wavelength = 1.2\npolarization = 0.5", instrument);
             toml::from_str::<Input>(&text).unwrap().project(&directory)
         };
+        let axis = "[instrument.time_of_flight]\ntwo_theta = 90\ndif_c = 20\n\
+                    pulse = \"symmetric\"\n[background]\ndistances = [1.6]";
+        let project = read(&format!("radiation = \"neutron\"\n{axis}")).unwrap();
+        let part = &project.snapshot().experiment.patterns[0]
+            .setup
+            .background_parts[0];
+        assert_eq!(
+            part.spec(),
+            Some(hrpd_engine::BackgroundSpec::DebyeOverTime {
+                dif_c: 20.0,
+                distances: vec![1.6],
+            })
+        );
         let file = "resolution = { file = \"flight.irf\", res = 5 }\n";
         let bank = "[instrument.time_of_flight]\ntwo_theta = 90\ndif_c = 20\n\
                     pulse = \"back_to_back\"";
