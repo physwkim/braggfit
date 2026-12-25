@@ -1997,6 +1997,18 @@ impl Server {
         Ok(done.unwrap_or_else(|reason| CallToolResult::error(vec![ContentBlock::text(reason)])))
     }
 
+    fn valences(&self, asked: AskedValences) -> Result<Valences, String> {
+        let mut pairs = valence::pairs(&asked.pairs.join(";"))?;
+        if let Some(table) = &asked.table {
+            pairs.extend(valence::read(&self.folders.input(table))?.pairs);
+        }
+        Ok(Valences {
+            charges: asked.charges,
+            pairs,
+            reach: asked.reach.unwrap_or(Valences::default().reach),
+        })
+    }
+
     fn with_table(&self, asked: landscape::Asked) -> landscape::Asked {
         landscape::Asked {
             table: asked.table.map(|table| self.folders.input(&table)),
@@ -3778,18 +3790,30 @@ impl Server {
         Parameters(asked): Parameters<AskedValences>,
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
-            let mut pairs = valence::pairs(&asked.pairs.join(";"))?;
-            if let Some(table) = &asked.table {
-                pairs.extend(valence::read(&server.folders.input(table))?.pairs);
-            }
-            let wanted = Valences {
-                charges: asked.charges,
-                pairs,
-                reach: asked.reach.unwrap_or(Valences::default().reach),
-            };
+            let phase = asked.phase.clone();
+            let revision = asked.revision;
+            let wanted = server.valences(asked)?;
             let project = server.project()?;
-            let found =
-                valence::valences(&project, asked.revision, asked.phase.as_deref(), wanted)?;
+            let found = valence::valences(&project, revision, phase.as_deref(), wanted)?;
+            answer(&found.shown())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The charges of the atoms of a phase, for bond_valences and valence_map: common ones of the elements that make the cell neutral, the sign of S, N, P, C and the like by the atoms bonded to them; with a guess of the ion that may move. With pairs or a table the choice of the least instability index comes first. Each atom has one whole charge, so mixed valence on one site is not found; where nothing is neutral the net charge says by how much. Say to the person that it is a guess.",
+        annotations(read_only_hint = true)
+    )]
+    async fn charges(
+        &self,
+        Parameters(asked): Parameters<AskedValences>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let phase = asked.phase.clone();
+            let revision = asked.revision;
+            let wanted = server.valences(asked)?;
+            let project = server.project()?;
+            let found = valence::find_charges(&project, revision, phase.as_deref(), wanted)?;
             answer(&found.shown())
         })
         .await

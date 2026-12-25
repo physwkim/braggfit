@@ -122,6 +122,13 @@ pub enum Action {
         pairs: String,
         table: Option<PathBuf>,
     },
+    /// Finds them; `charges` has those that are known, the rest as for [`Self::Valences`].
+    Charges {
+        phase: Option<String>,
+        charges: String,
+        pairs: String,
+        table: Option<PathBuf>,
+    },
     ValenceMap(Box<landscape::Asked>),
     /// The map of a phase in a pattern.
     Density {
@@ -466,6 +473,7 @@ pub struct Place {
     pub geometry: Option<Arc<Geometry>>,
     pub polyhedra: Option<Arc<polyhedra::Shown>>,
     pub valences: Option<Arc<valence::Summed>>,
+    pub charges: Option<Arc<valence::Charged>>,
     pub landscape: Option<Arc<landscape::Mapped>>,
     pub density: Option<Arc<Drawn>>,
     pub section: Option<Arc<Cut>>,
@@ -814,6 +822,18 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.close();
     }
+}
+
+fn parameters(charges: &str, pairs: &str, table: Option<&Path>) -> Result<Valences, String> {
+    let mut pairs = valence::pairs(pairs)?;
+    if let Some(table) = table {
+        pairs.extend(valence::read(table)?.pairs);
+    }
+    Ok(Valences {
+        charges: valence::charges(charges)?,
+        pairs,
+        ..Valences::default()
+    })
 }
 
 fn forget(place: &mut Arc<Place>) {
@@ -1296,17 +1316,19 @@ impl Worker {
                 pairs,
                 table,
             } => {
-                let mut pairs = valence::pairs(&pairs)?;
-                if let Some(table) = table {
-                    pairs.extend(valence::read(&table)?.pairs);
-                }
-                let asked = Valences {
-                    charges: valence::charges(&charges)?,
-                    pairs,
-                    ..Valences::default()
-                };
+                let asked = parameters(&charges, &pairs, table.as_deref())?;
                 let found = valence::valences(&self.project, None, phase.as_deref(), asked)?;
                 self.place(|place| place.valences = Some(Arc::new(found)));
+            }
+            Action::Charges {
+                phase,
+                charges,
+                pairs,
+                table,
+            } => {
+                let asked = parameters(&charges, &pairs, table.as_deref())?;
+                let found = valence::find_charges(&self.project, None, phase.as_deref(), asked)?;
+                self.place(|place| place.charges = Some(Arc::new(found)));
             }
             Action::ValenceMap(asked) => {
                 let found = landscape::landscape(&self.project, &asked)?;
@@ -1487,6 +1509,7 @@ impl Worker {
             place.geometry = None;
             place.polyhedra = None;
             place.valences = None;
+            place.charges = None;
             place.landscape = None;
             place.density = None;
             place.section = None;

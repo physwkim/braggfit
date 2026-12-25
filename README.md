@@ -940,6 +940,12 @@ bonds, as in `Li+ 0.1 0.59 4` and `O2- 0.2 1.4`, and lines such as `Na+ O2- 1.7 
 pairs b follows from the difference of the softnesses by the polynomials of softBV (Chen and Adams, 2017) and r0 from the sum of the radii, a bond of
 that length having its share of the charge. The polynomials were fitted to cations of the main groups, and a pair whose softnesses differ by
 less than −0.05 or more than 0.3 gets no parameters. Over MCP it is `bond_valences`, in the window "Distances, angles and bond valences" of the model.
+`hrpd charges pbso4.h5` finds what `--charges` needs: of the common charges of the elements those that make the cell neutral, where the sign of
+S, N, P, C, H and the like follows from the atoms bonded to them, so that S has 6+ in a sulphate, 2− in a sulphide and 1− in the pairs of pyrite. The
+likeliest come first, and with `--pair` or `--table` the one with the least instability index; `--charges Fe=3` fixes what you know, and the charges of the
+CIF are kept. Every atom gets one whole charge, so mixed valence on one site is not found; where nothing is neutral, as with atoms left out of the CIF, the line
+says what remains. The last line guesses which ion may move, by its element alone. Over MCP it is `charges`, in the window "Find the charges", where "Take" fills
+in the charges and the ion of the map.
 `hrpd valence-map li2o.h5 --ion Li+ --charges Li=1,O=-2 --pair "Li+ O2- 1.17 0.52"` takes the atoms of that ion out and gives |sum − charge| for one
 ion at every place of the cell: the share of the cell near the minimum, and how far above the minimum a way without end first
 opens along a, b and c and in one, two and three directions (percolation). With `--well "O2- 2.07"`, the distance of the lowest energy,

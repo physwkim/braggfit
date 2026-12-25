@@ -157,6 +157,7 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         "hrpd twins --cell \"3.84 3.89 11.7 90 90 90\" --group \"P m m m\"",
         &[],
     ),
+    ("hrpd charges pbso4.h5", &[]),
     (
         "hrpd valence-map li2o.h5 --ion Li+ --charges Li=1,O=-2 --pair \"Li+ O2- 1.17 0.52\"",
         &[],
@@ -277,6 +278,7 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--out map.txt", LEVELS),
     ("--out merged.int", "hrpd reflections list.toml @"),
     ("--out peaks.txt", "hrpd density lab6.h5 @"),
+    ("--charges Fe=3", "hrpd charges pbso4.h5 --charges S=6"),
     ("--out plane.png", SECTION),
     ("--out plane.txt", SECTION),
     (

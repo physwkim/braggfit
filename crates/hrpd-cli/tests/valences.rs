@@ -49,6 +49,17 @@ fn a_pair_by_hand_goes_before_the_table() {
 }
 
 #[test]
+fn charges_are_found_as_valences_takes_them() {
+    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tiny.toml");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hrpd"));
+    let done = command.arg("charges").arg(input).output().unwrap();
+    let text = String::from_utf8(done.stdout).unwrap();
+    // No oxygen is near the sulphur of this made-up crystal.
+    assert!(text.contains("O=-2, Pb=4, S=-2  # neutral"), "{text}");
+    assert!(text.contains("a guess: O2-"), "{text}");
+}
+
+#[test]
 fn what_is_missing_is_named() {
     let (done, said) = valences(&["--charges", "Pb=2"]);
     assert!(

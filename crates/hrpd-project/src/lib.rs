@@ -57,7 +57,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{
-    Amount, Anomalous, Background, BackgroundSpec, Body, BondValences, Calculation, Cloud,
+    Amount, Anomalous, Background, BackgroundSpec, Body, BondValences, Calculation, Charges, Cloud,
     Contrast, Coordination, Covariance, Debye, Density, EnergyDispersive, EngineError, Experiment,
     Extracted, Extraction, FormFactor, Found, Fraction, IntensityList, Landscape, Line, ListFile,
     Listing, Magnetic, Measured, Member, Modulated, Outcome, PairDistribution, Param, Params,
@@ -740,6 +740,13 @@ pub enum Command {
         phase: String,
         asked: Box<Valences>,
     },
+    /// The charges of the atoms of a phase from common ones and neutrality. `asked` has those that
+    /// are known, and pairs if the sums are to choose between neutral ones.
+    Charges {
+        revision: Option<u64>,
+        phase: String,
+        asked: Box<Valences>,
+    },
     /// What an ion meets at every place of the cell of a phase, by bond valences.
     ValenceMap {
         revision: Option<u64>,
@@ -839,6 +846,10 @@ pub enum Reply {
     Valences {
         snapshot: Arc<Snapshot>,
         found: BondValences,
+    },
+    Charges {
+        snapshot: Arc<Snapshot>,
+        found: Charges,
     },
     ValenceMap {
         snapshot: Arc<Snapshot>,
@@ -1468,6 +1479,16 @@ impl Project {
                     &asked,
                 )?;
                 Ok(Reply::Valences { snapshot, found })
+            }
+            Command::Charges {
+                revision,
+                phase,
+                asked,
+            } => {
+                let snapshot = self.owned().at(revision)?;
+                let (experiment, params) = (&*snapshot.experiment, &snapshot.params);
+                let found = hrpd_engine::charges(experiment, params, &phase, &asked)?;
+                Ok(Reply::Charges { snapshot, found })
             }
             Command::ValenceMap {
                 revision,

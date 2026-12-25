@@ -601,6 +601,16 @@ fn every_command_has_a_widget() {
         screen.reach(field);
         screen.typed(field, text);
     }
+    screen.reach("Find the charges");
+    screen.click("Find the charges");
+    screen.until("charges", |s| s.session().place().charges.is_some());
+    reached.insert("charges".into());
+    screen.settle();
+    screen.reach("take charges 1");
+    screen.picture("charges");
+    screen.click("take charges 1");
+    screen.settle();
+    assert!(screen.sees("O=-2, Pb=2, S=6"));
     screen.reach("Calculate bond valence sums");
     screen.click("Calculate bond valence sums");
     screen.until("sums", |s| s.session().place().valences.is_some());

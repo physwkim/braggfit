@@ -319,6 +319,18 @@ impl Atoms {
             let shown = chosen.map_or("none".into(), |name| name.to_string_lossy());
             ui.label(colored(shown, desk.colors.muted));
         });
+        if ui.button("Find the charges").clicked() {
+            let action = Action::Charges {
+                phase: filled(&self.phase),
+                charges: self.charges.clone(),
+                pairs: self.pairs.clone(),
+                table: self.table.clone(),
+            };
+            desk.session.send(action, now, Subject::Window);
+        }
+        if let Some(found) = &desk.session.place().charges {
+            self.found_charges(ui, desk, found);
+        }
         if ui.button("Calculate bond valence sums").clicked() {
             let action = Action::Valences {
                 phase: filled(&self.phase),
@@ -332,6 +344,28 @@ impl Atoms {
         if let Some(summed) = &place.valences {
             sums(ui, desk, summed);
         }
+    }
+
+    fn found_charges(&mut self, ui: &mut Ui, desk: &Desk<'_>, found: &valence::Charged) {
+        let words = format!("of {} in snapshot {}", found.found.phase, found.revision);
+        ui.label(colored(words, desk.colors.muted));
+        is_of(ui, desk, found.revision);
+        for (i, (choice, words)) in found.choices().enumerate() {
+            let line = valence::line(choice);
+            ui.horizontal(|ui| {
+                let response = ui.button("Take");
+                name(ui.ctx(), response.id, &format!("take charges {}", i + 1));
+                if response.clicked() {
+                    self.charges.clone_from(&line);
+                    if let Some(ion) = (found.found.mobile.as_ref()).filter(|_| i == 0) {
+                        self.ion = ion.to_string();
+                    }
+                }
+                ui.label(line);
+                ui.label(colored(words, desk.colors.muted));
+            });
+        }
+        ui.label(colored(found.mobile(), desk.colors.muted));
     }
 
     fn valence_map(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {

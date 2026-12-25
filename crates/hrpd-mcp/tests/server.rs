@@ -319,6 +319,7 @@ fn the_tools_are_those_of_the_design() {
             "calculator",
             "cancel",
             "change_axes",
+            "charges",
             "combine_patterns",
             "compare",
             "compare_cells",
@@ -2817,6 +2818,13 @@ fn a_valence_map_and_its_files_are_those_of_the_project() {
 
     let sums = json!({ "charges": asked["charges"], "pairs": ["Pb2+ O2- 2.112", "S6+ O2- 1.624"] });
     let sums = client.call("bond_valences", sums).unwrap();
+    let choices = json!({ "charges": { "S": 6 } });
+    let choices = client.call("charges", choices).unwrap();
+    assert_eq!(
+        choices["choices"][0]["charges"],
+        json!({ "O": -2, "Pb": 2, "S": 6 })
+    );
+    assert_eq!(choices["neutral"], json!(false));
     let lead = &sums["atoms"][0];
     assert_eq!(lead["atom"], "Pb1");
     let miss = (lead["sum"].as_f64().unwrap() - 2.0).abs();
@@ -6011,6 +6019,7 @@ fn every_command_has_a_tool() {
             "bond_valences",
             json!({ "charges": { "Pb": 2, "S": 6, "O": -2 }, "pairs": ["Pb2+ O2- 2.112", "S6+ O2- 1.624"] }),
         ),
+        ("charges", "charges", json!({})),
         ("polyhedra", "polyhedra", json!({ "centre": "Pb" })),
         (
             "valence_map",
@@ -6261,6 +6270,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
     let reading = [
         "bond_valences",
         "calculator",
+        "charges",
         "compare",
         "conventional_cell",
         "correlations",

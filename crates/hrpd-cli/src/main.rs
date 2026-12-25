@@ -324,6 +324,27 @@ enum Action {
         #[arg(long, default_value_t = Valences::default().reach)]
         reach: f64,
     },
+    /// Find the charges of the atoms from common ones and neutrality, and the ion that may move.
+    Charges {
+        input: PathBuf,
+        /// Not needed when there is only one
+        #[arg(long)]
+        phase: Option<String>,
+        /// Those that are known, as for valences; the CIF's are kept too
+        #[arg(
+            long,
+            default_value = "",
+            hide_default_value = true,
+            allow_hyphen_values = true
+        )]
+        charges: String,
+        /// As for valences; with parameters the least instability index chooses between neutral ones
+        #[arg(long)]
+        pair: Vec<Pair>,
+        /// As for valences
+        #[arg(long)]
+        table: Option<PathBuf>,
+    },
     /// Map what an ion meets in the crystal by bond valences, and how far it has to rise to go through.
     ValenceMap {
         input: PathBuf,
@@ -1621,6 +1642,26 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             };
             let project = open(input)?.1;
             let found = valence::valences(&project, None, phase.as_deref(), asked)?;
+            print!("{}", found.text());
+        }
+        Action::Charges {
+            input,
+            phase,
+            charges,
+            pair,
+            table,
+        } => {
+            let mut pairs = pair.clone();
+            if let Some(table) = table {
+                pairs.extend(valence::read(table)?.pairs);
+            }
+            let asked = Valences {
+                charges: valence::charges(charges)?,
+                pairs,
+                ..Valences::default()
+            };
+            let project = open(input)?.1;
+            let found = valence::find_charges(&project, None, phase.as_deref(), asked)?;
             print!("{}", found.text());
         }
         Action::ValenceMap {

@@ -6,7 +6,9 @@ use std::path::Path;
 use std::str::FromStr;
 
 pub use hrpd_engine::Bond;
-use hrpd_engine::{BondValences, Instability, Pair, Species, ValenceTable, Valences};
+use hrpd_engine::{
+    BondValences, Charges, Choice, Instability, Pair, Species, ValenceTable, Valences,
+};
 use hrpd_project::{Command, Project, Reply};
 use serde_json::{Value, json};
 
@@ -76,6 +78,91 @@ pub fn valences(
         revision: snapshot.revision,
         found,
     })
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Charged {
+    pub revision: u64,
+    pub found: Charges,
+}
+
+/// `asked` has the charges that are known, and the pairs if the sums are to choose.
+pub fn find_charges(
+    project: &Project,
+    revision: Option<u64>,
+    phase: Option<&str>,
+    asked: Valences,
+) -> Result<Charged, String> {
+    let snapshot = crate::view::shown(project, revision)?;
+    let request = Command::Charges {
+        revision: Some(snapshot.revision),
+        phase: phase_of(&snapshot, phase)?.name,
+        asked: Box::new(asked),
+    };
+    let Reply::Charges { snapshot, found } = project.execute(request).map_err(words)? else {
+        unreachable!("the reply to this request");
+    };
+    Ok(Charged {
+        revision: snapshot.revision,
+        found,
+    })
+}
+
+/// As [`charges`] reads them.
+pub fn line(choice: &Choice) -> String {
+    let parts: Vec<String> = (choice.named.iter())
+        .map(|(name, charge)| format!("{name}={charge}"))
+        .collect();
+    parts.join(", ")
+}
+
+impl Charged {
+    /// Each choice with what speaks for it.
+    pub fn choices(&self) -> impl Iterator<Item = (&Choice, String)> {
+        self.found.choices.iter().map(|own| {
+            let mut words = match self.found.neutral {
+                true => "neutral".to_owned(),
+                false => format!("not neutral, {:+.2} in the cell", own.net),
+            };
+            if let Some(index) = own.instability {
+                let _ = write!(words, ", instability index {index:.4}");
+            }
+            (own, words)
+        })
+    }
+
+    pub fn mobile(&self) -> String {
+        match &self.found.mobile {
+            Some(ion) => format!("the ion that may move, a guess: {ion}"),
+            None => "no ion is likely to move".to_owned(),
+        }
+    }
+
+    pub fn text(&self) -> String {
+        let mut text = format!("# charges of {}, the likeliest first\n", self.found.phase);
+        for (own, words) in self.choices() {
+            let _ = writeln!(text, "{}  # {words}", line(own));
+        }
+        let _ = writeln!(text, "# {}", self.mobile());
+        text
+    }
+
+    pub fn shown(&self) -> Value {
+        let choices = self.found.choices.iter().map(|own| {
+            json!({
+                "charges": own.named,
+                "net_charge_of_the_cell": (own.net * 1.0e4).round() / 1.0e4,
+                "global_instability_index": own.instability,
+            })
+        });
+        json!({
+            "revision": self.revision,
+            "phase": self.found.phase,
+            "neutral": self.found.neutral,
+            "choices": choices.collect::<Vec<_>>(),
+            "mobile_ion": self.found.mobile.as_ref().map(ToString::to_string),
+        })
+    }
 }
 
 pub fn source(pair: &Pair) -> String {

@@ -1,5 +1,6 @@
 //! Bond valence sums.
 
+pub(crate) mod charges;
 pub(crate) mod ions;
 pub(crate) mod landscape;
 
@@ -7,6 +8,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
+use phasesmith_io::CifAtomSite;
 use serde::{Deserialize, Serialize};
 
 use self::landscape::{Energies, Well};
@@ -303,6 +305,19 @@ fn no_parameters(lacking: &[String]) -> EngineError {
     ))
 }
 
+/// How much of each atom of the list is in the cell.
+fn amounts(phase: &Phase, params: &Params) -> Result<Vec<f64>, EngineError> {
+    let one = |site: &CifAtomSite| {
+        let label = site.site_id.replace('/', "_");
+        let cell = (phase.structure.space_group)
+            .expand_sites(&[site.fractional_xyz], 1.0e-4)
+            .map_err(upstream)?;
+        let occupancy = value(params, &format!("{}/{label}/occ", phase.name))?;
+        Ok(occupancy * cell.fractional_xyz.len() as f64)
+    };
+    phase.structure.sites.iter().map(one).collect()
+}
+
 impl Valences {
     fn charge(&self, label: &str, element: &str, of_cif: Option<i32>) -> Option<i32> {
         let given = self
@@ -326,8 +341,7 @@ impl Valences {
         })
     }
 
-    /// Of each atom of the list.
-    pub fn species(&self, phase: &Phase) -> Result<Vec<Species>, EngineError> {
+    fn check_names(&self, phase: &Phase) -> Result<(), EngineError> {
         let sites = &phase.structure.sites;
         let known = |name: &String| {
             (sites.iter()).any(|site| [&site.site_id, &site.element_symbol].contains(&name))
@@ -335,6 +349,13 @@ impl Valences {
         if let Some(name) = self.charges.keys().find(|name| !known(name)) {
             return Err(unsupported(format!("{} has no atom {name}", phase.name)));
         }
+        Ok(())
+    }
+
+    /// Of each atom of the list.
+    pub fn species(&self, phase: &Phase) -> Result<Vec<Species>, EngineError> {
+        self.check_names(phase)?;
+        let sites = &phase.structure.sites;
         let mut species = Vec::new();
         let mut unknown = Vec::new();
         for site in sites {
@@ -480,13 +501,7 @@ impl Valences {
                 phase.name
             )));
         }
-        let mut weights = vec![0.0; sites.len()];
-        for (i, site) in sites.iter().enumerate() {
-            let cell = (phase.structure.space_group)
-                .expand_sites(&[site.fractional_xyz], 1.0e-4)
-                .map_err(upstream)?;
-            weights[i] = occupancies[i].0 * cell.fractional_xyz.len() as f64;
-        }
+        let weights = amounts(phase, params)?;
         let mean = |weight: &dyn Fn(&ValenceSum) -> f64, of: &dyn Fn(f64, f64) -> f64| {
             let (mut sum, mut count) = (0.0, 0.0);
             for atom in &atoms {
