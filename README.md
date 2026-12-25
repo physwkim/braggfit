@@ -982,7 +982,10 @@ diameters = { NaCl = 50 }          # Å: phases that are spheres, `<phase>/diame
 
 The radiation gives the weights of the pairs; there is neither a wavelength, a polarization nor a background. The peaks are
 as wide as the displacement parameters of the two atoms, narrowed by `<phase>/delta1` and `/delta2` for near pairs that move
-together; `pattern/qdamp` and `pattern/qbroad` are the resolution of the instrument. The points of a G(r) are not
+together; `pattern/qdamp` and `pattern/qbroad` are the resolution of the instrument. As is usual, a peak is a Gaussian at the
+mean distance, as wide as the motion along the pair. Motion across it, which moves and skews the true peak, counts only
+as if it were the same as along it, so strongly anisotropic atoms bias the cell: by up to 0.00004 Å for a perovskite, by
+0.0006 Å in c of 4.6 Å for layers whose U33 is four times U11 (exact G(r), 1.5 to 20 Å). The points of a G(r) are not
 independent, so its esds are too small when it is finer than π/Qmax. Neutron weights are the scattering lengths and X-ray
 weights the form factors at Q = 0 without f′. Refused with it are corrections, magnetic and modulated structures, spread
 atoms, faults, electrons, bins, Le Bail and density maps; its scales give no weight fractions.
