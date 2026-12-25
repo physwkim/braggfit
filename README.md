@@ -401,7 +401,9 @@ the Debye scattering of an amorphous part, `file` for a measured one, and `filte
 fit leaves all waves longer than that many points. `peaks = [{ position = 40, area = 500, fwhm = 8, eta = 0.5 }]` adds broad
 pseudo-Voigt peaks, with `[low, high]` for a FWHM or η that differs between the sides; their parameters are
 `pattern/background/position1`, `area1`, `fwhm1` and `eta1` (`fwhm_left1`, `fwhm_right1`, …), and so on for each peak.
-`least = 0` keeps the background of a fit at this value or above at every point, whatever its parts; a warning says where it
+`inverse = { at = 10, terms = 3 }` adds b₁ (10/2θ) + b₂ (10/2θ)² + b₃ (10/2θ)³ for a background that rises towards the beam;
+`pattern/background/inverse1`, … are the heights of the terms at 2θ = `at`, and 1 there gives the B₁ to B₃ of FullProf's
+background −3. `least = 0` keeps the background of a fit at this value or above at every point, whatever its parts; a warning says where it
 rests there. It does not go with `filter`.
 
 `own_widths = true` under `[[phase]]` adds `<phase>/U` to `<phase>/Y` to the widths of the pattern, for phases that

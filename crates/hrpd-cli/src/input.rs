@@ -10,16 +10,16 @@ use hrpd_engine::{
     EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel, ExtraSize, Extraction,
     Film, FilmLayer, FixedIncidence, FormFactor, Formula, Harmonics, Held, HklFactor, HklFactors,
     HklShift, HklShifts, Hump, Humps, Image, IncidentSpectrum, IntensityCurve, IntensityList,
-    Internal, Interpolation, Line, LineAbsorption, LineRatio, LineThickness, LineWavelength,
-    LineWidths, Link, ListFile, ListKind, Listing, Lorentz, LorentzLaw, Magnetic, MagneticLines,
-    March, Measured, Member, Modulated, Offset, Oriented, OverallDisplacement, Overflow, Overlap,
-    PairDistribution, Part, PeakShape, Phase, PhaseLineWidths, PhaseShift, Pitschke, Plate, Points,
-    PoleDensity, PoleShare, Poles, PulseShape, Quantity, Radiation, ResolutionFile, Restraint,
-    Roughness, Sampling, SatelliteSize, ScatteringLength, Setup, Single, Size, SizeShape,
-    SmallestMagneticSpacing, SmallestSpacing, SpecimenShape, SpectrumCurve, Sphere, Spherical,
-    SphericalAxes, Stacked, State, Strain, StrainComponent, Term, TermSpec, TextureAxis,
-    TextureMixture, TimeOfFlight, Tls, Transmission, Turbostratic, VariableSlit, Wavelength,
-    Weighting,
+    Internal, Interpolation, Inverse, Line, LineAbsorption, LineRatio, LineThickness,
+    LineWavelength, LineWidths, Link, ListFile, ListKind, Listing, Lorentz, LorentzLaw, Magnetic,
+    MagneticLines, March, Measured, Member, Modulated, Offset, Oriented, OverallDisplacement,
+    Overflow, Overlap, PairDistribution, Part, PeakShape, Phase, PhaseLineWidths, PhaseShift,
+    Pitschke, Plate, Points, PoleDensity, PoleShare, Poles, PulseShape, Quantity, Radiation,
+    ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize, ScatteringLength, Setup, Single,
+    Size, SizeShape, SmallestMagneticSpacing, SmallestSpacing, SpecimenShape, SpectrumCurve,
+    Sphere, Spherical, SphericalAxes, Stacked, State, Strain, StrainComponent, Term, TermSpec,
+    TextureAxis, TextureMixture, TimeOfFlight, Tls, Transmission, Turbostratic, VariableSlit,
+    Wavelength, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_pcr::Structure;
@@ -827,10 +827,20 @@ struct BackgroundEntry {
     file: Option<PathBuf>,
     /// Broad ones; adds `pattern/background/position1`, `…/area1`, `…/fwhm1`, `…/eta1`, …
     peaks: Option<Vec<Hump>>,
+    /// Powers of 1/2θ; adds `pattern/background/inverse1`, …
+    inverse: Option<InverseEntry>,
     /// Shortest wave, in points, that a Fourier filter takes from what the fit leaves.
     filter: Option<usize>,
     /// The background of a fit is nowhere below it.
     least: Option<f64>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InverseEntry {
+    /// Where each parameter is the height of its term.
+    at: f64,
+    terms: usize,
 }
 
 impl BackgroundEntry {
@@ -856,6 +866,9 @@ impl BackgroundEntry {
         }
         if let Some(peaks) = &self.peaks {
             parts.push(Arc::new(Humps::new(peaks)?));
+        }
+        if let Some(InverseEntry { at, terms }) = self.inverse {
+            parts.push(Arc::new(Inverse::new(at, terms)?));
         }
         Ok(parts)
     }
@@ -3686,7 +3699,8 @@ mod tests {
         let (found, filter) = names(
             "points = [[10, 5], [90, 6]]\ninterpolation = \"spline\"\ndistances = [1.6]\n\
              file = \"tiny.xye\"\nfilter = 80\n\
-             peaks = [{ position = 40, area = 9, fwhm = [5, 8], eta = 0.5 }]",
+             peaks = [{ position = 40, area = 9, fwhm = [5, 8], eta = 0.5 }]\n\
+             inverse = { at = 10, terms = 2 }",
         )
         .unwrap();
         let expected = [
@@ -3700,6 +3714,8 @@ mod tests {
             "file_stretch",
             "fwhm_left1",
             "fwhm_right1",
+            "inverse1",
+            "inverse2",
             "point1",
             "point2",
             "position1",

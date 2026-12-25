@@ -314,6 +314,7 @@ fn a_background_gives_back_what_it_was_made_from() {
             fwhm: Sides::Each([4.0, 6.0]),
             eta: Sides::Both(0.5),
         }]),
+        BackgroundSpec::Inverse { at: 10.0, terms: 3 },
     ] {
         assert_eq!(spec.build().unwrap().spec(), Some(spec));
     }

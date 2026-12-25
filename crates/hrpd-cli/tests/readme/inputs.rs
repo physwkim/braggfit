@@ -442,6 +442,7 @@ const PIECES: &[Entry] = &[
         &[],
         BACKGROUND,
     ),
+    ("inverse = { at = 10, terms = 3 }", &[], BACKGROUND),
     (
         "own_line_widths = [2]",
         &[],

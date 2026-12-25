@@ -64,8 +64,8 @@ mod valence;
 pub use absorption::{Capillary, LineAbsorption};
 pub use anomalous::{Anomalous, anomalous_factors, atomic_mass};
 pub use background::{
-    Background, BackgroundSpec, Curve, Debye, Hump, Humps, Interpolation, Measured, Points, Sides,
-    fourier_filter,
+    Background, BackgroundSpec, Curve, Debye, Hump, Humps, Interpolation, Inverse, Measured,
+    Points, Sides, fourier_filter,
 };
 pub use bragg::{
     Observed, PhaseFit, Reflection, density, effective_reflections, observed_intensities,

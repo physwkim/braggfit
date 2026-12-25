@@ -199,6 +199,7 @@ fn everything() -> Project {
             fwhm: Sides::Each([4.0, 6.0]),
             eta: Sides::Both(0.5),
         }]),
+        BackgroundSpec::Inverse { at: 15.0, terms: 3 },
     ];
     first.background_parts = parts.iter().map(|spec| spec.build().unwrap()).collect();
     first.background_filter = Some(400);

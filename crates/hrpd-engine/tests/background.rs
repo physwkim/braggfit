@@ -2,8 +2,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Background, Control, Debye, Hump, Humps, Interpolation, Line, Measured, Params, Phase, Points,
-    Radiation, Sampling, Setup, Sides, State, Status, calculate, initial_parameters, rietveld,
+    Background, Control, Debye, Hump, Humps, Interpolation, Inverse, Line, Measured, Params, Phase,
+    Points, Radiation, Sampling, Setup, Sides, State, Status, calculate, initial_parameters,
+    rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -103,6 +104,38 @@ fn every_part_of_a_background_is_found_again() {
         println!("{name}: {found} for {}", param.value);
         assert!((found - param.value).abs() <= near);
     }
+}
+
+#[test]
+fn a_rise_towards_the_beam_is_found_again() {
+    let mut setup = setup(vec![Arc::new(Inverse::new(8.0, 3).unwrap())], None);
+    let mut truth = initial_parameters(&setup).unwrap();
+    for (name, value) in [
+        ("g/scale", SCALE),
+        ("pattern/background/0", 100.0),
+        ("pattern/background/inverse1", 50.0),
+        ("pattern/background/inverse2", -80.0),
+        ("pattern/background/inverse3", 400.0),
+    ] {
+        truth.get_mut(name).unwrap().value = value;
+    }
+    measure(&mut setup, &truth);
+    let mut start = initial_parameters(&setup).unwrap();
+    let own = |name: &str| name.starts_with("pattern/background/") || name == "g/scale";
+    for (_, param) in start.iter_mut().filter(|(name, _)| own(name)) {
+        param.state = FREE;
+    }
+    let outcome = rietveld(&setup, &start, &Control::default()).unwrap();
+    assert_eq!(outcome.status, Status::Converged);
+    for (name, param) in truth.iter().filter(|(name, _)| own(name)) {
+        let found = outcome.params[name].value;
+        assert!(
+            (found / param.value - 1.0).abs() < 1.0e-4,
+            "{name}: {found}"
+        );
+    }
+    Arc::make_mut(&mut setup.data).two_theta[0] = 0.0;
+    assert!(initial_parameters(&setup).is_err());
 }
 
 #[test]

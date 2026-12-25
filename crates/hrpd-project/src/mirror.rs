@@ -116,7 +116,7 @@ fn of_background(part: &mut BackgroundSpec) -> Vec<Slot<'_>> {
         BackgroundSpec::Debye { distances, .. } => (distances.iter_mut().enumerate())
             .map(|(index, distance)| numbered("distance", index, distance))
             .collect(),
-        BackgroundSpec::Measured { .. } => Vec::new(),
+        BackgroundSpec::Measured { .. } | BackgroundSpec::Inverse { .. } => Vec::new(),
         BackgroundSpec::Peaks(peaks) => {
             let mut all = Vec::new();
             for (index, own) in peaks.iter_mut().enumerate() {

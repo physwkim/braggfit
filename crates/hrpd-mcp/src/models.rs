@@ -152,6 +152,7 @@ pub fn background_parts() -> Vec<Value> {
         } }),
         json!({ "debye": { "wavelength": 1.54, "distances": [1.6, 2.6] } }),
         json!({ "peaks": [{ "position": 40.0, "area": 500.0, "fwhm": [8.0, 12.0], "eta": 0.5 }] }),
+        json!({ "inverse": { "at": 10.0, "terms": 3 } }),
     ]
 }
 

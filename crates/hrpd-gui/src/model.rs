@@ -280,6 +280,11 @@ pub fn fitted(example: &Value, snapshot: &Snapshot, member: &Member) -> Value {
             }
         }
     }
+    if range[0] > 0.0
+        && let Some(at) = example.pointer_mut("/inverse/at")
+    {
+        *at = json!(range[0]);
+    }
     if let Some(peaks) = example.get_mut("peaks")
         && let Some(peak) = hrpd_project::background::some_peak(member)
     {

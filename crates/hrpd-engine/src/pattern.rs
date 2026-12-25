@@ -35,7 +35,7 @@ use phasesmith_execution::ExecutionContext;
 use phasesmith_workflows::SiteCoordinateModel;
 
 use crate::anomalous::Dispersion;
-use crate::background::{Curve, fourier_filter};
+use crate::background::{BackgroundSpec, Curve, fourier_filter};
 use crate::displacement::{self, COMPONENTS, Displacement, INDICES};
 use crate::energy::Plain;
 use crate::fixed::FixedIntensities;
@@ -1307,6 +1307,13 @@ impl<'a> Model<'a> {
         let of_shapes: Vec<_> = of_shapes.into_iter().map(|(_, places)| places).collect();
         for i in 0..setup.background_terms {
             add(format!("pattern/background/{i}"), Slot::Background(i), 0.0);
+        }
+        let has_inverse = (setup.background_parts.iter())
+            .any(|part| matches!(part.spec(), Some(BackgroundSpec::Inverse { .. })));
+        if has_inverse && setup.data.two_theta.iter().any(|&x| x <= 0.0) {
+            return Err(EngineError::Unsupported(
+                "a background in inverse powers needs data above 0 only".into(),
+            ));
         }
         for (k, part) in setup.background_parts.iter().enumerate() {
             for (i, parameter) in part.parameters().into_iter().enumerate() {
