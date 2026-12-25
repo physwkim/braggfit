@@ -211,6 +211,9 @@ fn small_calculations_are_printed() {
         said.contains("determinant 4") && said.contains("inverse"),
         "{said}"
     );
+    let ub = ["--multiplied-by", "0.5", "0 -0.1 0; 0.1 0 0; 0 0 0.05"];
+    let said = run(&["orientation"], &[], &ub);
+    assert!(said.contains("5.00000 5.00000 10.00000"), "{said}");
     let more = ["--units", "4", "--wavelength", "1.5406"];
     let said = run(
         &["matter", "CeO2"],

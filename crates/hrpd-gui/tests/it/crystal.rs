@@ -91,6 +91,13 @@ fn small_calculations_are_made_beside_the_pattern() {
     screen.settle();
     screen.click("Calculate");
     screen.until("the product", |s| s.sees("determinant 4"));
+    screen.click("kind of calculation");
+    screen.take("cell from a UB matrix");
+    screen.typed("UB of the calculation", "0 -0.2 0; 0.2 0 0; 0 0 0.1");
+    screen.settle();
+    screen.click("Calculate");
+    screen.until("the cell", |s| s.sees("volume 250.0000"));
+    screen.picture("orientation");
     let files = folder("calculator-file");
     let molecules = files.join("two.xyz");
     let water = "3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n";

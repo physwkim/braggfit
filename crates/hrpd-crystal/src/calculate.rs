@@ -15,6 +15,7 @@ use crate::matter::{self, Matter, Properties};
 use crate::molecule::{self, AskMolecule, Molecules};
 use crate::positions::{self, AskPositions, Positions};
 use crate::symmetry::{self, AskSymmetry, SymmetryOf};
+use crate::ub::{self, AskOrientation, Orientation};
 use crate::{CrystalError, Matrix, Vector};
 
 /// The words that stand for a choice at the command line and in the window.
@@ -143,6 +144,8 @@ pub enum Calculate {
     Displacements(AskDisplacements),
     /// The product of matrices of three rows, with its determinant, inverse and eigenvectors.
     Matrices(AskMatrices),
+    /// The cell and its axes from the orientation matrix UB of a diffractometer.
+    Orientation(AskOrientation),
     /// Density, F(000), absorption and scattering length density.
     Matter(Matter),
     /// Operations, Wyckoff positions, sites and maximal subgroups of a space group.
@@ -180,6 +183,7 @@ pub enum Calculated {
     Positions(Positions),
     Displacements(Displacements),
     Matrices(Matrices),
+    Orientation(Orientation),
     Matter(Properties),
     Factors(Factors),
     Symmetry(Box<SymmetryOf>),
@@ -282,6 +286,7 @@ pub fn calculate(
             Calculated::Displacements(displacement::displacements(asked)?)
         }
         Calculate::Matrices(asked) => Calculated::Matrices(matrices::matrices(asked)?),
+        Calculate::Orientation(asked) => Calculated::Orientation(ub::orientation(asked)?),
         Calculate::Molecule(asked) => Calculated::Molecule(molecule::molecules(asked)?),
         Calculate::Matter(asked) => Calculated::Matter(matter::properties(asked)?),
         Calculate::Factors {
@@ -333,6 +338,7 @@ impl Calculated {
             Self::Positions(own) => own.write(&mut text),
             Self::Displacements(own) => own.write(&mut text),
             Self::Matrices(own) => own.write(&mut text),
+            Self::Orientation(own) => own.write(&mut text),
             Self::Matter(own) => own.write(&mut text),
             Self::Factors(own) => own.write(&mut text),
             Self::Symmetry(own) => own.write(&mut text),

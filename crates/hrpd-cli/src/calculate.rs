@@ -5,8 +5,9 @@ use std::path::PathBuf;
 use hrpd_cli::input::Error;
 use hrpd_cli::print;
 use hrpd_crystal::{
-    AskBody, AskDisplacements, AskMatrices, AskMolecule, AskPositions, AskSymmetry, Calculate,
-    Displacement, Frame, Matrix, Matter, Named, Radiation, Unit, Vector, calculate, input,
+    AskBody, AskDisplacements, AskMatrices, AskMolecule, AskOrientation, AskPositions, AskSymmetry,
+    Calculate, Displacement, Frame, Matrix, Matter, Named, Radiation, Unit, Vector, calculate,
+    input,
 };
 
 #[derive(Clone, clap::Subcommand)]
@@ -126,6 +127,18 @@ pub enum Calculator {
         /// R_obv R_rev as "P F"; the first stands on the left
         #[arg(required = true, allow_hyphen_values = true)]
         matrices: Vec<String>,
+    },
+    /// The cell and its axes from the orientation matrix UB of a diffractometer
+    Orientation {
+        /// "11 12 13; 21 22 23; 31 32 33", with a*, b* and c* as its columns
+        #[arg(value_parser = input::matrix, allow_hyphen_values = true)]
+        ub: Matrix,
+        /// a*, b* and c* are the rows
+        #[arg(long)]
+        transposed: bool,
+        /// What lengths in it are multiplied by: the wavelength in Å, or 6.28319 for 2π
+        #[arg(long)]
+        multiplied_by: Option<f64>,
     },
     /// Density, F(000), absorption and scattering length density
     Matter {
@@ -329,6 +342,15 @@ pub fn calculator(asked: &Calculator) -> Result<(), Error> {
             })
         }
         Calculator::Matrices { matrices } => Calculate::Matrices(AskMatrices { matrices }),
+        Calculator::Orientation {
+            ub,
+            transposed,
+            multiplied_by,
+        } => Calculate::Orientation(AskOrientation {
+            ub,
+            transposed,
+            multiplied_by,
+        }),
         Calculator::Matter {
             formula,
             units,

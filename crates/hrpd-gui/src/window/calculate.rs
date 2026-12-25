@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use egui::{ComboBox, TextEdit, Ui};
 use hrpd_crystal::{
-    AskBody, AskDisplacements, AskMatrices, AskMolecule, AskPositions, AskSymmetry, Calculate,
-    Calculated, Displacement, Frame, Matter, Named, Radiation, Unit, calculate, input,
+    AskBody, AskDisplacements, AskMatrices, AskMolecule, AskOrientation, AskPositions, AskSymmetry,
+    Calculate, Calculated, Displacement, Frame, Matter, Named, Radiation, Unit, calculate, input,
 };
 use hrpd_mcp::view;
 
@@ -29,6 +29,7 @@ enum Kind {
     Positions,
     Displacements,
     Matrices,
+    Orientation,
     Matter,
     Factors,
     Symmetry,
@@ -80,12 +81,14 @@ const IF_SIX: Field = ("cell", "a b c α β γ, for six values");
 
 const MATRICES: Field = ("matrices", "0 1 0; 1 0 0; 0 0 -1 or b a -c or P F");
 
+const UB: Field = ("UB", "11 12 13; 21 22 23; 31 32 33");
+const TIMES: Field = ("multiplied by", "1; 6.28319 for 2π; or λ in Å");
 const LISTS: [Field; 7] = [
     HKL, POINTS, OF_ANGLES, DIRECTIONS, PLACES, DISPLACED, MATRICES,
 ];
 
 impl Kind {
-    const ALL: [(Self, &'static str, &'static [Field]); 12] = [
+    const ALL: [(Self, &'static str, &'static [Field]); 13] = [
         (
             Self::Planes,
             "d, Q and 2θ of reflections",
@@ -122,6 +125,7 @@ impl Kind {
             &[IF_SIX, DISPLACED],
         ),
         (Self::Matrices, "products of matrices", &[MATRICES]),
+        (Self::Orientation, "cell from a UB matrix", &[UB, TIMES]),
         (
             Self::Matter,
             "density and absorption",
@@ -157,6 +161,7 @@ pub struct Calculator {
     cartesian: bool,
     displacement: Displacement,
     shelx: bool,
+    reciprocal_rows: bool,
     /// Instead of a phase.
     pub cif: Option<PathBuf>,
     /// Its pattern and its name.
@@ -178,6 +183,7 @@ impl Default for Calculator {
             cartesian: false,
             displacement: Displacement::default(),
             shelx: false,
+            reciprocal_rows: false,
             cif: None,
             phase: None,
             molecule: None,
@@ -278,6 +284,11 @@ impl Calculator {
             }),
             Kind::Matrices => Calculate::Matrices(AskMatrices {
                 matrices: self.list(MATRICES, |own| Ok::<_, String>(own.to_owned()))?,
+            }),
+            Kind::Orientation => Calculate::Orientation(AskOrientation {
+                ub: input::matrix(self.text(UB))?,
+                transposed: self.reciprocal_rows,
+                multiplied_by: self.number(TIMES)?,
             }),
             Kind::Matter => Calculate::Matter(Matter {
                 formula: self.text(FORMULA).trim().to_owned(),
@@ -404,6 +415,9 @@ impl Calculator {
             Kind::Displacements => {
                 choice(ui, desk, "the values are", &mut self.displacement);
                 ui.checkbox(&mut self.shelx, "six in the order 11 22 33 23 13 12");
+            }
+            Kind::Orientation => {
+                ui.checkbox(&mut self.reciprocal_rows, "a*, b*, c* are the rows");
             }
             Kind::Molecule => {
                 ui.horizontal(|ui| {
