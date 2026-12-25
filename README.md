@@ -506,7 +506,8 @@ magnetic reflection, else the calculation is refused. The field "ion" of the win
 `Mn3+: table 0 1, 0.05 0.99, …`.
 
 The CIF of a phase can be a magnetic one (`.mcif`, with a magnetic space group): cell, atoms, operations and moments come with it, in its
-own cell and so with k = 0. It names no form factors: give them by atom, else they are 1 at every angle.
+own cell and so with k = 0. It names no form factors: give them by atom, else they are 1 at every angle, which every
+front end warns of when the file is read.
 
 ```toml
 [[phase]]
@@ -694,7 +695,9 @@ A pattern takes `shelx` too, without `c` and `e`.
 
 Without `weighting` the weights are 1/σ²; `"common"` gives all the mean of the σ². `"chi2"` multiplies the σ² by the
 reduced χ² of the list itself, fit after fit until it settles (`Rmuc` in FullProf): of several lists and patterns, one that
-the model fits badly counts less. For a list alone this changes the esds only. The result says by how much. `shelx` also takes `c`, `d`, `e`
+the model fits badly counts less. For a list alone this changes the esds only. The result says by how much.
+FullProf takes each list's own χ² as well, but that of the cycle before, already weighted: its weights need not settle, and its
+values can differ from these and with the start. `shelx` also takes `c`, `d`, `e`
 and `f` of WGHT. A σ of 0 is none: a list without any takes `weighting = "unit"`, and where others have one the
 reflection is left out. `columns` may have the number of the domain after σ, or those of the phase and the domain. μR and the
 polarization of a FullProf powder list are used, and are not to be given a second time. The output has R(F²), wR(F²) and
@@ -809,9 +812,20 @@ faults = { layers = [{ name = "A", atoms = ["C1"] }], transitions = [
 
 The layers lie in the plane of a and b, the cell is that of one layer spacing, and the transition without a `probability`
 takes the rest. `count` is `{ mean = n }`, `"infinite"` or `{ exactly = n }`; an exact number of more than about a hundred
-layers is slow, and one that would take minutes is refused. `<phase>/stacking_2_probability`, `…_x`, `…_y`, `…_z`,
+layers is slow, and one that would take minutes is refused. `{ layers = ["A", "B", "A"] }` is a single stack in this order, whatever
+the probabilities; where more than one transition leads from a layer to the next, `{ transitions = [1, 1, 2] }` gives their
+numbers instead. `<phase>/stacking_2_probability`, `…_x`, `…_y`, `…_z`,
 `…_spread`, `…_spread_normal` and `<phase>/layers`, the mean, can be refined. Such a phase has a curve and no
 reflections, so what acts by reflection (texture, extinction, size or strain by direction, extraction) is refused beside it.
+
+`hrpd layers draw faulted.toml --layers 60 --seed 2 --hold "11-20: A"` draws an order with these probabilities, the same for the same
+seed, and prints the `count` that puts it into the input; a held piece keeps its order, and the layers around it follow the
+probabilities given that. `hrpd layers rod faulted.toml 1 0 --from 0 --to 3 --out rod.txt` writes |F|² per layer along h k l with l of any
+value, and `hrpd layers image faulted.toml --plane h0l --to 3 --out plane.png` a plane of reciprocal space (`h0l`, `0kl`, `hhl`, `h-hl`)
+as electron diffraction shows it: the spots have the width `--width` (FWHM, Å⁻¹), and `--brightness` and `--decades` set the grey,
+0 decades for a linear scale. The picture has the scattering factors of the pattern, one scattering and a flat Ewald sphere, so the places and shapes of spots
+and streaks can be compared with a measured one and their strengths cannot. An infinite stack is calculated there as stacks of 100 layers
+on average (`--layers`). The window has all three under the layers of the phase, an AI client the tool `layers`.
 
 A rigid body takes atoms of a phase and gives their coordinates; they stay fixed and are reported with the errors the body
 gives them:
@@ -1324,8 +1338,8 @@ With `profile = true` a structure is compared with every point of the pattern in
 background, the peak shapes and the other phases stay as the Le Bail fit left them. That is slower, but nothing is grouped or
 left out where reflections overlap. The misfit is then χ² of the profile over that without the phase.
 
-A pattern that is a list of a crystal needs no Le Bail fit: its intensities are taken as they are, with twins and λ/2
-but without extinction. One of a powder is not taken, and a pattern beside a list cannot be fitted by Le Bail; both need
+A pattern that is a list of a crystal needs no Le Bail fit: its intensities are taken as they are, with twins, λ/2 and
+the `transmission` of a white beam but without extinction. One of a powder is not taken, and a pattern beside a list cannot be fitted by Le Bail; both need
 `intensities`.
 
 With several phases or patterns, `phase` and `pattern` name the one meant. The file `intensities` has a title, the

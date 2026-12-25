@@ -183,6 +183,28 @@ fn atoms(folder: &Path) -> Command {
 }
 
 #[test]
+fn a_magnetic_cif_without_form_factors_is_warned_of() {
+    let folder = folder("waves-magnetic-cif");
+    let path = folder.join("p.json");
+    save(&measured(atoms(&folder)), &path);
+    let (head, atom) = CIF
+        .split_once("_space_group_name_H-M_alt 'P 4/m m m'")
+        .unwrap();
+    let magnetic = format!(
+        "{head}loop_\n_space_group_symop_magn_operation.id\n\
+         _space_group_symop_magn_operation.xyz\n1 x,y,z,+1\n{atom}loop_\n\
+         _atom_site_moment.label\n_atom_site_moment.crystalaxis_x\n\
+         _atom_site_moment.crystalaxis_y\n_atom_site_moment.crystalaxis_z\nMn1 0 0 3\n"
+    );
+    std::fs::write(folder.join("b.mcif"), magnetic).unwrap();
+    let mut screen = Screen::opened("waves-magnetic-cif", &path, SIZES[0]);
+    screen.pick(&folder.join("b.mcif"));
+    screen.click("Import");
+    screen.click("CIF as a phase…");
+    screen.until("note", |s| s.sees("no form factor given for "));
+}
+
+#[test]
 fn a_phase_with_atoms_goes_on_to_its_moments() {
     let folder = folder("waves-atoms");
     let atoms = atoms(&folder);

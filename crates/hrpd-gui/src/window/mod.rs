@@ -14,6 +14,7 @@ pub mod history;
 pub mod index;
 mod instrument;
 mod lattice;
+mod layers;
 mod magnetic;
 pub mod model;
 mod modulated;
@@ -573,7 +574,7 @@ impl App {
             drawer_open: false,
             edits: Edits::default(),
             parameters: parameters::Parameters::default(),
-            model: model::Model::default(),
+            model: model::Model::new(render),
             history: history::History::default(),
             sequence: sequence::Sequence::new(render),
             maps: density::Maps::default(),
@@ -2584,6 +2585,14 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::Export(Export::Picture(_)) => Question {
             kinds: vec![("PNG picture", &["png"])],
             ..ask("Save the picture", new("-structure.png"))
+        },
+        Purpose::Export(Export::Rod(_)) => Question {
+            kinds: vec![("text", &["txt"]), ("table", &["csv"])],
+            ..ask("Write the rod", new("-rod.txt"))
+        },
+        Purpose::Export(Export::Layers(_)) => Question {
+            kinds: vec![("PNG picture", &["png"]), ("intensities", &["txt"])],
+            ..ask("Write the picture", new("-plane.png"))
         },
         Purpose::Export(Export::Resolution(_)) => Question {
             kinds: vec![("resolution file", &["irf"]), ("instrument", &["json"])],
