@@ -961,7 +961,7 @@ impl Model {
             f: 1.0 / 3.0,
         };
         let choices: &[Weighting] = match (axis, setup.data.sigma.is_some()) {
-            (Axis::Number, true) => &[Weighting::Common, shelx],
+            (Axis::Number, true) => &[Weighting::Common, Weighting::Chi2, shelx],
             (Axis::Number, false) => &[Weighting::Sqrt, Weighting::Unit],
             (Axis::Distance, _) => &[Weighting::Unit],
             _ => &[Weighting::Sqrt, Weighting::Unit, Weighting::Likelihood],

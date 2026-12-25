@@ -331,6 +331,7 @@ pub fn weighting(weighting: Weighting) -> &'static str {
         Weighting::Likelihood => "likelihood of counts",
         Weighting::Shelx { .. } => "SHELX",
         Weighting::Common => "equal, from the mean σ²",
+        Weighting::Chi2 => "1/(σ²χ²) of the list",
     }
 }
 

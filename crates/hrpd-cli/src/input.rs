@@ -459,7 +459,7 @@ struct Data {
     /// By phase: what the intensities of single reflections are multiplied with.
     #[serde(default)]
     reflection_factors: BTreeMap<String, FactorsEntry>,
-    /// `"sqrt"`, `"unit"`, `"likelihood"` or `{ shelx = { a = …, b = …, f = … } }`.
+    /// `"sqrt"`, `"unit"`, `"likelihood"`, `"common"`, `"chi2"` or `{ shelx = { a = …, b = …, f = … } }`.
     weighting: Option<Weighting>,
     /// See [`Input::without_data`].
     #[serde(skip)]

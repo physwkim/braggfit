@@ -1123,6 +1123,9 @@ enum WeightingName {
     Likelihood,
     /// For a list of intensities: the mean of the σ² of all for each.
     Common,
+    /// For a list of intensities: its σ² times the reduced χ² that its own intensities have in the
+    /// result.
+    Chi2,
     /// For a list of intensities, the scheme WGHT of SHELXL:
     /// 1/w = (σ² + (aP)² + bP + d + e sin θ/λ) / q, P = f max(I, 0) + (1 - f) I_calc; q is 1, or
     /// exp(c s²) for c > 0 and 1 - exp(c s²) for c < 0, with s = sin θ/λ.
@@ -2644,6 +2647,7 @@ impl Server {
                         WeightingName::Unit => Weighting::Unit,
                         WeightingName::Likelihood => Weighting::Likelihood,
                         WeightingName::Common => Weighting::Common,
+                        WeightingName::Chi2 => Weighting::Chi2,
                         WeightingName::Shelx { a, b, c, d, e, f } => Weighting::Shelx {
                             a,
                             b,

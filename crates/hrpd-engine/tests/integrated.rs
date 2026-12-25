@@ -732,7 +732,8 @@ fn shelx_weights_of_the_result(c: f64, d: f64, e: f64) {
             ((sigma * sigma + a * a * p * p + b * p + d + e * s) / share).sqrt()
         })
         .collect::<Vec<f64>>();
-    let told = sigma_of(&experiment.patterns[0].setup, calculated).unwrap();
+    let free = followed.patterns[0].factors.free;
+    let told = sigma_of(&experiment.patterns[0].setup, calculated, free).unwrap();
     for (told, sigma) in told.unwrap().iter().zip(&sigma) {
         assert!((told / sigma - 1.0).abs() < 1.0e-9, "{told} {sigma}");
     }
@@ -744,6 +745,68 @@ fn shelx_weights_of_the_result(c: f64, d: f64, e: f64) {
         assert!((own.value - value.value).abs() < 1.0e-3 * esd, "{value:?}");
         assert!((own.esd.unwrap() / esd - 1.0).abs() < 1.0e-3, "{value:?}");
     }
+}
+
+/// The result is that of σ multiplied beforehand by the √χ² that the list has in it.
+#[test]
+fn weights_that_follow_chi2_let_the_worse_list_count_less() {
+    let (mut experiment, params, _) = prepared(beside_a_pattern());
+    let crystal = |experiment: &mut Experiment, change: &dyn Fn(&mut Setup)| {
+        change(&mut experiment.patterns[1].setup);
+    };
+    crystal(&mut experiment, &|setup| {
+        let mut normal = normals(81);
+        let data = Arc::make_mut(&mut setup.data);
+        for (y, sigma) in data.intensity.iter_mut().zip(data.sigma.as_ref().unwrap()) {
+            *y += 3.0 * sigma * normal();
+        }
+    });
+    let plain = rietveld(&experiment, &params, &Control::default()).unwrap();
+    crystal(&mut experiment, &|setup| {
+        setup.weighting = Some(Weighting::Chi2)
+    });
+    let followed = rietveld(&experiment, &params, &Control::default()).unwrap();
+    assert_eq!(followed.status, Status::Converged);
+    let left = followed.patterns[1].factors.chi2;
+    assert!((left - 1.0).abs() < 1.0e-3, "{left}");
+
+    let setup = &experiment.patterns[1].setup;
+    let own = &followed.patterns[1];
+    let sigma = setup.data.sigma.clone().unwrap();
+    let points = setup.data.intensity.iter().zip(&own.calculated).zip(&sigma);
+    let misfit: f64 = points.map(|((y, c), s)| ((y - c) / s).powi(2)).sum();
+    let chi2 = misfit / (sigma.len() - own.factors.free) as f64;
+    assert!((chi2 - 9.0).abs() < 3.0, "{chi2}");
+    let told = format!("crystal: the σ of the list are {:.3} times", chi2.sqrt());
+    assert!(followed.warnings.iter().any(|w| w.starts_with(&told)));
+
+    let mut fixed = experiment.clone();
+    crystal(&mut fixed, &|setup| {
+        setup.weighting = None;
+        let own = sigma.iter().map(|s| s * chi2.sqrt()).collect();
+        Arc::make_mut(&mut setup.data).sigma = Some(own);
+    });
+    let again = rietveld(&fixed, &params, &Control::default()).unwrap();
+    for value in &again.values {
+        let own = fitted(&followed, &value.name);
+        let esd = value.esd.unwrap();
+        assert!((own.value - value.value).abs() < 1.0e-3 * esd, "{value:?}");
+        assert!((own.esd.unwrap() / esd - 1.0).abs() < 1.0e-3, "{value:?}");
+    }
+    let x = |outcome: &Outcome| fitted(outcome, "g/Pb1/x").esd.unwrap();
+    assert!(x(&followed) > 1.05 * x(&plain));
+}
+
+#[test]
+fn weights_that_follow_chi2_need_a_misfit() {
+    let (mut experiment, params, _) = prepared(Experiment::from(twinned()));
+    experiment.patterns[0].setup.weighting = Some(Weighting::Chi2);
+    let said = reason(rietveld(&experiment, &params, &Control::default()));
+    assert!(said.contains("need a misfit"), "{said}");
+    let mut pattern = setup("general.cif", vec![10.0, 10.1]);
+    pattern.weighting = Some(Weighting::Chi2);
+    let said = reason(initial_parameters(&pattern));
+    assert!(said.contains("follow χ² are for a list"), "{said}");
 }
 
 /// The σ of the data are only the start: a fit that does not converge with them goes on.
