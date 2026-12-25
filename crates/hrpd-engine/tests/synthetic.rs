@@ -621,6 +621,34 @@ const OWN_WIDTHS_OVER_ENERGIES: Case = Case {
     ..RIETVELD
 };
 
+const OWN_DIVERGENCE: Case = Case {
+    prepare: |setup| {
+        setup.axial = Some([0.02, 0.02]);
+        let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/LaB6.cif");
+        let mut second = Phase::from_cif("h", &cif).unwrap();
+        second.shape = Some(PeakShape::Diverging(
+            Symmetric::ThompsonCoxHastings,
+            None,
+            Some([0.01, 0.0]),
+        ));
+        setup.phases.push(second);
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("h/scale", 1.0e-3),
+        ("h/a", 4.1569),
+        ("h/S_L", 0.05),
+        ("pattern/S_L", 0.03),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
 const SPLIT_OVER_ENERGIES: Case = Case {
     prepare: |setup| {
         (ENERGIES.prepare)(setup);
@@ -1849,6 +1877,11 @@ fn energies_recover_the_truth() {
 fn peak_shapes_over_times_and_energies_recover_the_truth() {
     recovers_the_truth(&SHAPES_OF_TIMES);
     recovers_the_truth(&SPLIT_OVER_ENERGIES);
+}
+
+#[test]
+fn a_divergence_of_a_phase_recovers_the_truth() {
+    recovers_the_truth(&OWN_DIVERGENCE);
 }
 
 #[test]

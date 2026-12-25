@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    BackgroundSpec, BeamAbsorption, Body, Experiment, ExtinctionModel, Folded, Internal, Line,
-    Link, PeakShape, Phase, SizeShape, SpecimenShape, State, Symmetric, TermSpec,
+    Asymmetry, BackgroundSpec, BeamAbsorption, Body, Experiment, ExtinctionModel, Folded, Internal,
+    Line, Link, PeakShape, Phase, SizeShape, SpecimenShape, State, Symmetric, TermSpec,
 };
 
 use crate::Snapshot;
@@ -53,20 +53,32 @@ fn slots<'a>(
         .collect()
 }
 
+fn of_symmetric<'a>(
+    owner: &str,
+    symmetric: &'a mut Symmetric,
+    asymmetry: &'a mut Option<Asymmetry>,
+) -> Vec<Slot<'a>> {
+    let mut all = match symmetric {
+        Symmetric::PseudoVoigt { eta } => slots(owner, ["eta", "eta_slope"].into_iter().zip(eta)),
+        Symmetric::PearsonVii { m } => slots(owner, ["m", "m_1", "m_2"].into_iter().zip(m)),
+        _ => Vec::new(),
+    };
+    if let Some(asymmetry) = asymmetry {
+        let names = ["asymmetry_1", "asymmetry_2", "asymmetry_3", "asymmetry_4"];
+        all.extend(slots(owner, names.into_iter().zip(&mut asymmetry.p)));
+    }
+    all
+}
+
 fn of_shape<'a>(owner: &str, shape: &'a mut PeakShape) -> Vec<Slot<'a>> {
     match shape {
-        PeakShape::Symmetric(symmetric, asymmetry) | PeakShape::Diverging(symmetric, asymmetry) => {
-            let mut all = match symmetric {
-                Symmetric::PseudoVoigt { eta } => {
-                    slots(owner, ["eta", "eta_slope"].into_iter().zip(eta))
-                }
-                Symmetric::PearsonVii { m } => slots(owner, ["m", "m_1", "m_2"].into_iter().zip(m)),
-                _ => Vec::new(),
-            };
-            if let Some(asymmetry) = asymmetry {
-                let names = ["asymmetry_1", "asymmetry_2", "asymmetry_3", "asymmetry_4"];
-                all.extend(slots(owner, names.into_iter().zip(&mut asymmetry.p)));
-            }
+        PeakShape::Symmetric(symmetric, asymmetry)
+        | PeakShape::Diverging(symmetric, asymmetry, None) => {
+            of_symmetric(owner, symmetric, asymmetry)
+        }
+        PeakShape::Diverging(symmetric, asymmetry, Some(axial)) => {
+            let mut all = of_symmetric(owner, symmetric, asymmetry);
+            all.extend(of_axial(owner, axial));
             all
         }
         PeakShape::Split(split) | PeakShape::Folded(Folded::Split(split, _)) => {
@@ -100,8 +112,8 @@ fn of_shape<'a>(owner: &str, shape: &'a mut PeakShape) -> Vec<Slot<'a>> {
     }
 }
 
-fn of_axial(axial: &mut [f64; 2]) -> Vec<Slot<'_>> {
-    slots("pattern", ["S_L", "H_L"].into_iter().zip(axial))
+fn of_axial<'a>(owner: &str, axial: &'a mut [f64; 2]) -> Vec<Slot<'a>> {
+    slots(owner, ["S_L", "H_L"].into_iter().zip(axial))
 }
 
 fn of_background(part: &mut BackgroundSpec) -> Vec<Slot<'_>> {
@@ -388,7 +400,7 @@ macro_rules! form {
 }
 
 form!(PeakShape, |own| of_shape("", own));
-form!([f64; 2], of_axial);
+form!([f64; 2], |own| of_axial("", own));
 form!(BackgroundSpec, of_background);
 form!(TermSpec, |own| of_term(own, &[]));
 form!(Body, of_body);
@@ -422,7 +434,7 @@ fn each(experiment: &mut Experiment, see: &mut dyn FnMut(&str, &mut f64, Unit)) 
             see_all(pattern, of_shape("pattern", shape));
         }
         if let Some(axial) = &mut setup.axial {
-            see_all(pattern, of_axial(axial));
+            see_all(pattern, of_axial("pattern", axial));
         }
         for phase in &mut setup.phases {
             if let Some(shape) = &mut phase.shape {

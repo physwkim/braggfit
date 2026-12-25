@@ -319,6 +319,11 @@ const PIECES: &[Entry] = &[
         &[],
         "[instrument]\naxial = [0.02, 0.02]\n[[phase]]\nshape = { name = \"pseudo_voigt\", @ }",
     ),
+    (
+        "axial = [0.02, 0.01]",
+        &[],
+        "[[phase]]\nshape = { name = \"pseudo_voigt\", @ }",
+    ),
     ("march = { direction = [0, 0, 1], r = 0.8 }", &[], PLATE),
     (
         "axis = \"scattering_vector\"",

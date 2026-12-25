@@ -407,7 +407,8 @@ fn by_definition(shape: &Analytic, position: f64, x: f64) -> f64 {
             };
             parts.into_iter().map(one).sum()
         }
-        PeakShape::Symmetric(symmetric, asymmetry) | PeakShape::Diverging(symmetric, asymmetry) => {
+        PeakShape::Symmetric(symmetric, asymmetry)
+        | PeakShape::Diverging(symmetric, asymmetry, _) => {
             let seven = |m: f64, x: f64| scaled(&power(m), bell(&power(m)), single(v), x);
             let (h, value) = match symmetric {
                 Symmetric::Gaussian => (single(v), mixed(single(v), 0.0, x)),
@@ -662,6 +663,13 @@ fn thompson_cox_hastings_is_the_shape_of_the_engine() {
     );
 }
 
+fn of_pattern(start: [f64; 2]) -> crate::terms::Divergence {
+    crate::terms::Divergence {
+        owner: "pattern".into(),
+        start,
+    }
+}
+
 /// Without the divergence that of `Analytic`, with it the product with the skewed factor, and above
 /// `below` nothing.
 #[test]
@@ -706,8 +714,12 @@ fn the_asymmetry_multiplies_the_axial_profile() {
             );
         };
         near(&found, &expected);
-        let (axial, x) = of(&engine(Some(heights), None), position, &heights);
-        let (found, _) = of(&engine(Some(heights), Some(skewed)), position, &all);
+        let (axial, x) = of(&engine(Some(of_pattern(heights)), None), position, &heights);
+        let (found, _) = of(
+            &engine(Some(of_pattern(heights)), Some(skewed)),
+            position,
+            &all,
+        );
         let w = widths(position, BROADENING);
         let fwhm = analytic.fwhm(position, &w, &skewed.p).unwrap()[0];
         let [tan, tan2] = [0.5, 1.0].map(|k| (k * position).to_radians().tan());
@@ -740,7 +752,7 @@ fn the_divergence_spreads_any_pseudo_voigt_function() {
         };
         let shape = PseudoVoigt {
             form,
-            axial: Some(heights),
+            axial: Some(of_pattern(heights)),
         };
         let peaks = Peaks {
             intensity: &[1.0],

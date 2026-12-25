@@ -176,7 +176,7 @@ fn of_phase(name: &str, axis: Axis) -> Option<&'static str> {
     let digits = |start: &str, count: usize| numbered(name, start) && name.len() == count + 1;
     let Some((_, of_atom)) = name.rsplit_once('/') else {
         return Some(match name {
-            "scale" | "mu_t" | "kx" | "ky" | "kz" => "",
+            "scale" | "mu_t" | "S_L" | "H_L" | "kx" | "ky" | "kz" => "",
             "a" | "b" | "c" => "angstrom",
             "delta1" | "diameter" if axis == Axis::Distance => "angstrom",
             "delta2" if axis == Axis::Distance => ANGSTROM2,

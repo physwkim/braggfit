@@ -54,9 +54,9 @@ use crate::shell::ShellModel;
 use crate::stacked::Stacked;
 use crate::tails::Pulse;
 use crate::terms::{
-    AXIAL, Broadening, Condition, Effect, FixedAngle, Parameter, Peaks as ShapePeaks, Profile,
-    PseudoVoigt, Ray, RayKind, Shape, SmallestMagneticSpacing, SmallestSpacing, Tails, Term,
-    TermSpec, Terms, Widths, beyond,
+    AXIAL, Broadening, Condition, Divergence, Effect, FixedAngle, Parameter, Peaks as ShapePeaks,
+    Profile, PseudoVoigt, Ray, RayKind, Shape, SmallestMagneticSpacing, SmallestSpacing, Tails,
+    Term, TermSpec, Terms, Widths, beyond,
 };
 use crate::tof::{FALL, Pulsed};
 use crate::{
@@ -582,7 +582,7 @@ fn shapes(setup: &Setup, floor: f64) -> Result<Shapes, EngineError> {
         (setup.shape.clone()).unwrap_or(PeakShape::Symmetric(Symmetric::ThompsonCoxHastings, None));
     let diverging = |shape: &PeakShape| matches!(shape, PeakShape::Diverging(..));
     let mut own = setup.phases.iter().filter_map(|phase| phase.shape.as_ref());
-    let own = own.any(diverging);
+    let own = own.any(|shape| matches!(shape, PeakShape::Diverging(_, _, None)));
     let refused = |reason: &str| Err(EngineError::Unsupported(reason.into()));
     let given = setup.phases.iter().filter_map(|phase| phase.shape.as_ref());
     let unfit = |shape| along.refuses(shape);
@@ -602,6 +602,11 @@ fn shapes(setup: &Setup, floor: f64) -> Result<Shapes, EngineError> {
              the pattern, or to one of a phase with axial, and no phase of this one has it",
         );
     }
+    let divergence = |start, owner: &str| Divergence {
+        owner: owner.to_owned(),
+        start,
+    };
+    let of_pattern = || setup.axial.map(|start| divergence(start, "pattern"));
     let mut shapes: Vec<Box<dyn Shape>> = Vec::new();
     if shared && setup.shape.is_none() && along != Along::Angle {
         shapes.push(Box::new(Plain { floor }));
@@ -611,7 +616,7 @@ fn shapes(setup: &Setup, floor: f64) -> Result<Shapes, EngineError> {
             match spread && (setup.axial.is_some() || setup.shape.is_none()) {
                 true => Box::new(PseudoVoigt {
                     form,
-                    axial: setup.axial,
+                    axial: of_pattern(),
                 }),
                 false => Box::new(form),
             },
@@ -623,12 +628,13 @@ fn shapes(setup: &Setup, floor: f64) -> Result<Shapes, EngineError> {
             None => 0,
             Some(shape) => {
                 let form = analytic(shape, &phase.name);
-                shapes.push(match diverging(shape) {
-                    true => Box::new(PseudoVoigt {
+                shapes.push(match shape {
+                    PeakShape::Diverging(_, _, own) => Box::new(PseudoVoigt {
                         form,
-                        axial: setup.axial,
+                        axial: own
+                            .map_or_else(of_pattern, |start| Some(divergence(start, &phase.name))),
                     }),
-                    false => Box::new(form),
+                    _ => Box::new(form),
                 });
                 shapes.len() - 1
             }
@@ -1303,7 +1309,7 @@ impl<'a> Model<'a> {
         let mut of_shapes: Vec<(String, Vec<(usize, usize)>)> = Vec::new();
         for (k, shape) in shapes.iter().enumerate() {
             for (i, parameter) in shape.parameters().into_iter().enumerate() {
-                // The divergence is one for all shapes that have it.
+                // That of the pattern is one for all shapes that have it.
                 let known = of_shapes
                     .iter_mut()
                     .find(|(name, _)| *name == parameter.name && AXIAL.contains(&name.as_str()));
@@ -6260,8 +6266,8 @@ mod tests {
         };
         let axial = Some([0.02, 0.03]);
         let y = |setup: &Setup| calculate(setup, &started(setup)).unwrap().calculated;
-        let [mild, heavy] = forms.map(|form| PeakShape::Diverging(form, None));
-        let skewed = PeakShape::Diverging(Symmetric::ThompsonCoxHastings, SKEWED);
+        let [mild, heavy] = forms.map(|form| PeakShape::Diverging(form, None, None));
+        let skewed = PeakShape::Diverging(Symmetric::ThompsonCoxHastings, SKEWED, None);
         let alone =
             forms.map(|form| y(&of(Some(PeakShape::Symmetric(form, None)), &[None], axial)));
         let both = of(
@@ -6291,6 +6297,41 @@ mod tests {
         let error = Model::new(&of(Some(mild), &[None], axial)).err().unwrap();
         assert!(
             error.to_string().contains("belongs to that of a phase"),
+            "{error}"
+        );
+    }
+
+    /// Two divergences in one pattern: the sum of the phases alone, with all slopes.
+    #[test]
+    fn a_phase_has_a_divergence_of_its_own() {
+        let [narrow, wide] = [[0.02, 0.03], [0.04, 0.01]];
+        let tch = Symmetric::ThompsonCoxHastings;
+        let of = |own: &[Option<PeakShape>], axial| {
+            let mut setup = shaped(Sampling::Point, None, own);
+            setup.axial = axial;
+            setup
+        };
+        let own = |axial| Some(PeakShape::Diverging(tch, None, Some(axial)));
+        let y = |setup: &Setup| calculate(setup, &started(setup)).unwrap().calculated;
+        let alone = [narrow, wide].map(|axial| y(&of(&[None], Some(axial))));
+        let sum: Vec<f64> = alone[0].iter().zip(&alone[1]).map(|(a, b)| a + b).collect();
+        let top = sum.iter().copied().fold(0.0, f64::max);
+        let shared = Some(PeakShape::Diverging(tch, None, None));
+        for both in [
+            of(&[None, own(wide)], Some(narrow)),
+            of(&[shared, own(wide)], Some(narrow)),
+            of(&[own(narrow), own(wide)], None),
+        ] {
+            let both_y = y(&both);
+            let apart = both_y.iter().zip(&sum).map(|(a, b)| (a - b).abs());
+            let worst = apart.fold(0.0, f64::max) / top;
+            // As in the test above.
+            assert!(worst < 4.0e-6, "{worst:.1e}");
+            check_setup(&both, &Intensities::Structure, true);
+        }
+        let error = Model::new(&of(&[own(wide)], Some(narrow))).err().unwrap();
+        assert!(
+            error.to_string().contains("no phase of this one has it"),
             "{error}"
         );
     }

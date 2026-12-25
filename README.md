@@ -291,7 +291,8 @@ All but the split, the triple and the numerical one take `asymmetry = [-0.05, 0,
 `asymmetry_4` (Bérar and Baldinozzi 1993; the first is negative for a tail towards low angles), which act below
 `asymmetry_below` (degrees 2θ, 180 without it). `axial` goes with `thompson_cox_hastings` and `pseudo_voigt` (FullProf's
 peak shapes 7 and 12), with or without `asymmetry`, or with no `shape`, and acts on the phases that have none of their own and on those whose own `thompson_cox_hastings` or `pseudo_voigt`
-has `axial = true`, so that phases with one divergence may differ in η; it is an error if no phase takes it. With both, the asymmetry multiplies the axial profile, whose area then is not
+has `axial = true`, so that phases with one divergence may differ in η; it is an error if no phase takes it. A phase whose shape has `axial = [0.02, 0.01]` has a divergence of its own, S/L and
+H/L in the parameters `<phase>/S_L` and `<phase>/H_L`, with or without one of the pattern. With an asymmetry too, the asymmetry multiplies the axial profile, whose area then is not
 exactly 1: `axial` and `asymmetry_1` describe nearly the same tail, so refine both only with sharp low-angle peaks.
 
 `march = { direction = [0, 0, 1], r = 0.8 }` under `[[phase]]` adds March-Dollase preferred orientation as

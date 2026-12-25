@@ -346,11 +346,14 @@ impl Together {
     }
 }
 
-/// The peak shapes that only a phase takes: with the axial divergence of the pattern.
+/// The peak shapes that only a phase takes: with the axial divergence of the pattern, or with S/L
+/// and H/L of its own.
 pub fn diverging_shapes() -> Vec<Value> {
     vec![
         json!({ "name": "thompson_cox_hastings", "axial": true }),
         json!({ "name": "pseudo_voigt", "eta": [0.5, 0.0], "axial": true }),
+        json!({ "name": "thompson_cox_hastings", "axial": [0.01, 0.01] }),
+        json!({ "name": "pseudo_voigt", "eta": [0.5, 0.0], "axial": [0.01, 0.01] }),
     ]
 }
 

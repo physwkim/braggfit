@@ -493,7 +493,8 @@ struct SetModel {
     /// pattern, that of the pattern for a phase. `asymmetry` and `asymmetry_below` (degrees 2θ)
     /// go with every shape but the split, the triple and the numerical one. `axial` true lays the
     /// axial divergence of the pattern over a pseudo_voigt or thompson_cox_hastings of a phase,
-    /// which has none otherwise. `instrument` folds the sample with fixed widths: U, V, W, X and Y
+    /// which has none otherwise; `axial` [S/L, H/L] gives the phase a divergence of its own, <phase>/S_L
+    /// and <phase>/H_L. `instrument` folds the sample with fixed widths: U, V, W, X and Y
     /// for a split_pseudo_voigt, left and right for thompson_cox_hastings. Over times of flight (only
     /// with the pulse symmetric) and energies the rules go by d (Å) and E (keV): `wider` and U, V, W
     /// with d⁴, d², 1 or E², E, 1, and the instrument of a split one is sigma0 to gamma2.

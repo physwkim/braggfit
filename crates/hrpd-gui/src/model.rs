@@ -157,11 +157,11 @@ pub fn narrow_sample(snapshot: &Snapshot, member: &Member) -> Vec<Command> {
 pub fn shape_name(shape: &Value) -> String {
     let name = shape["name"].as_str().unwrap_or_default().replace('_', " ");
     let asymmetric = shape.get("asymmetry").is_some_and(|own| !own.is_null());
-    let axial = shape["axial"] == true;
     let folded = shape.get("instrument").is_some_and(|own| !own.is_null());
     let more = [
         (asymmetric, ", asymmetric"),
-        (axial, ", axial"),
+        (shape["axial"] == true, ", axial"),
+        (shape["axial"].is_array(), ", axial of its own"),
         (folded, ", with an instrument"),
     ];
     let more = more

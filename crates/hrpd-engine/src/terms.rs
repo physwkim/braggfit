@@ -2181,8 +2181,13 @@ pub(crate) struct PseudoVoigt {
     /// [`takes_axial`](crate::shapes::takes_axial). Its asymmetry multiplies the profile that the
     /// divergence gives, at the distance from the peak's position.
     pub form: Analytic,
-    /// Starting values of S/L and H/L.
-    pub axial: Option<[f64; 2]>,
+    pub axial: Option<Divergence>,
+}
+
+/// S/L and H/L, `<owner>/S_L` and `<owner>/H_L`.
+pub(crate) struct Divergence {
+    pub owner: String,
+    pub start: [f64; 2],
 }
 
 /// The Thompson-Cox-Hastings width polynomial has a term linear in the Gaussian FWHM, so that its
@@ -2225,14 +2230,19 @@ impl PseudoVoigt {
 
 impl Shape for PseudoVoigt {
     fn parameters(&self) -> Vec<Parameter> {
-        let pair = |axial: [f64; 2]| {
-            AXIAL.iter().zip(axial).map(|(name, default)| Parameter {
-                limits: [0.0, f64::INFINITY],
-                ..Parameter::new(name, default)
-            })
+        let pair = |axial: &Divergence| {
+            ["S_L", "H_L"]
+                .map(|name| format!("{}/{name}", axial.owner))
+                .into_iter()
+                .zip(axial.start)
+                .map(|(name, default)| Parameter {
+                    limits: [0.0, f64::INFINITY],
+                    ..Parameter::new(&name, default)
+                })
+                .collect::<Vec<_>>()
         };
         let own = self.form.parameters();
-        self.axial.into_iter().flat_map(pair).chain(own).collect()
+        self.axial.iter().flat_map(pair).chain(own).collect()
     }
 
     fn hold_beyond(&mut self, ends: [f64; 2]) {
@@ -2276,7 +2286,7 @@ impl Shape for PseudoVoigt {
 
     fn profile(&self, x: &[f64], peaks: &Peaks, values: &[f64]) -> Result<Profile, EngineError> {
         match self.form.shape {
-            PeakShape::Symmetric(_, None) | PeakShape::Diverging(_, None) => {
+            PeakShape::Symmetric(_, None) | PeakShape::Diverging(_, None, _) => {
                 self.profile_by::<6>(x, peaks, values)
             }
             _ => self.profile_by::<8>(x, peaks, values),
@@ -2287,7 +2297,7 @@ impl Shape for PseudoVoigt {
 impl PseudoVoigt {
     /// S/L and H/L, and the parameters of the function.
     fn split<'a>(&self, values: &'a [f64]) -> ([f64; 2], &'a [f64]) {
-        match (self.axial, values) {
+        match (&self.axial, values) {
             (Some(_), &[sample, detector, ref p @ ..]) => ([sample, detector], p),
             _ => ([0.0; 2], values),
         }
