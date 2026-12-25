@@ -1638,7 +1638,8 @@ impl AskedSimulation {
 enum Kind {
     /// The structure of a phase, with standard uncertainties after a refinement; of a modulated
     /// phase the average structure, without the waves. A `path` in .mcif: magnetic CIF, with the
-    /// moments and the operations that keep them, in the cell after which they repeat.
+    /// moments and the operations that keep them, in the cell after which they repeat. In .ace for
+    /// CaRIne, .cel for PowderCell or .stin for STRUCTURE TIDY: cell, group and atoms alone.
     Cif,
     /// The observed data: 2θ (`two_theta`), time of flight in µs (`time_us`) energy in keV (`energy_kev`) or number of the reflection in a list (`number`), intensity, standard uncertainty.
     Xye,
@@ -2425,7 +2426,14 @@ impl Server {
             | Kind::Shape
             | Kind::Picture
             | Kind::Series => unreachable!("handled above"),
-            Kind::Cif => structure_file(&snapshot, pattern, asked.phase.as_deref(), &asked.path)?,
+            Kind::Cif => {
+                let phase = asked.phase.as_deref();
+                let file = structure_file(&snapshot, pattern, phase, &asked.path)?;
+                let (path, ()) = self.folders.write(&asked.path, |path| {
+                    std::fs::write(path, &file).map_err(|e| format!("{}: {e}", path.display()))
+                })?;
+                return answer(&json!({ "path": path, "revision": snapshot.revision }));
+            }
             Kind::Xye => data_text(&snapshot, pattern)?,
             Kind::Curves => curves_text(&project, &snapshot, pattern, &asked.path)?,
             Kind::Cycles => match (asked.job, asked.file) {

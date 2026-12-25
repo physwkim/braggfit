@@ -11,6 +11,7 @@ mod peaks;
 mod search;
 mod waves;
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -223,7 +224,7 @@ enum Action {
         #[arg(long)]
         phase: Option<String>,
         /// Write a file instead; magnetic CIF, with the moments and their symmetry, if it ends in
-        /// .mcif
+        /// .mcif, for CaRIne in .ace, for PowderCell in .cel, for STRUCTURE TIDY in .stin
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -1516,10 +1517,10 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             let snapshot = open(input)?.1.snapshot();
             let (pattern, phase) = (pattern.as_deref(), phase.as_deref());
             let path = out.as_deref().unwrap_or(Path::new(""));
-            let text = hrpd_mcp::view::structure_file(&snapshot, pattern, phase, path)?;
+            let file = hrpd_mcp::view::structure_file(&snapshot, pattern, phase, path)?;
             match out {
-                Some(path) => std::fs::write(path, text)?,
-                None => print!("{text}"),
+                Some(path) => std::fs::write(path, file)?,
+                None => std::io::stdout().write_all(&file)?,
             }
         }
         Action::Draw {

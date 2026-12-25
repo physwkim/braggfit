@@ -3,7 +3,7 @@ use std::process::Command;
 
 use hrpd_engine::Coordination;
 use hrpd_mcp::drawing::{Look, drawing};
-use hrpd_mcp::view::structure;
+use hrpd_mcp::view::{structure, structure_file};
 
 #[test]
 fn the_structure_is_that_of_the_project() {
@@ -28,6 +28,30 @@ fn the_structure_is_that_of_the_project() {
     let done = run(&["--phase", "other"]);
     let said = String::from_utf8_lossy(&done.stderr);
     assert!(!done.status.success() && said.contains("other"), "{said}");
+}
+
+#[test]
+fn the_ending_chooses_the_program_that_reads_the_structure() {
+    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tiny.toml");
+    let snapshot = hrpd_cli::open(&input).unwrap().1.snapshot();
+    for (ending, begin) in [
+        ("ace", "CaRIne Crystallography 3.0\r\n"),
+        ("cel", "CELL "),
+        ("stin", "P "),
+    ] {
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("structure.{ending}"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hrpd"));
+        let done = (command.arg("cif").arg(&input).arg("--out").arg(&path)).output();
+        let done = done.unwrap();
+        let said = String::from_utf8_lossy(&done.stderr);
+        assert!(done.status.success(), "{said}");
+        let written = std::fs::read(&path).unwrap();
+        assert!(written.starts_with(begin.as_bytes()), "{ending}");
+        assert_eq!(
+            written,
+            structure_file(&snapshot, None, None, &path).unwrap()
+        );
+    }
 }
 
 #[test]

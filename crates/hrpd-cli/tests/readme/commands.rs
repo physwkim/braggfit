@@ -314,6 +314,7 @@ const OPTIONS: &[(&str, &str)] = &[
         "--origin \"0 0 0.25\"",
         "hrpd axes pbso4.h5 PbSO4 \"1 0 0; 0 1 0; 0 0 1\" --save moved.h5 @",
     ),
+    ("--out a.ace", "hrpd cif model.h5 @"),
     ("--out a.mcif", "hrpd cif model.h5 @"),
     ("--out calc.itx", "hrpd calc lab6.h5 @"),
     ("--out calc.tsv", "hrpd calc lab6.h5 @"),

@@ -957,6 +957,11 @@ group is given by its operations, not by its number or symbol. Moments have esds
 repeat within 12 cells, and a modulated phase, are refused; `hrpd draw` writes some of their cells. The operations and moments are tested
 against structures worked out by hand, and the file read back gives the same pattern. VESTA 3.5.8 read one of nine cells with its atoms
 and moments.
+With `--out a.ace` the structure goes to CaRIne, with `.cel` to PowderCell and with `.stin` to STRUCTURE TIDY, over MCP and in the window
+by the same endings. These hold the cell, the group and the atoms, no moments and no tensors, and a modulated phase is refused. CaRIne
+gets every atom of the cell with the charge its CIF gives and the covalent radius. PowderCell gets the number of the group where this
+says all; another setting, or a group with two origins, goes out as `RGNR 1` with every atom of the cell. TIDY needs a setting of the
+tables, a monoclinic one with the axis b, and others are refused. The layouts of CaRIne and PowderCell follow files and pages shown in public; neither program was run.
 `hrpd draw lab6.h5 --out lab6.vesta --reach 3.1 --centre La --corners B` writes a phase for a program that draws it, with the moments as
 arrows, bonds, and polyhedra around the centre: `.vesta`, `.fst` for FullProf Studio or `.mcif`, by the ending. The first and the last hold as many
 cells as the waves need to repeat (`--cells 1 1 4` for others), the second holds the waves. `--arrows displacements` shows what the waves

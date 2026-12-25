@@ -36,6 +36,7 @@ mod pcr;
 pub mod peaks;
 pub mod plot;
 pub mod polyhedra;
+mod programs;
 pub mod reflections;
 pub mod resolution;
 pub mod restraints;

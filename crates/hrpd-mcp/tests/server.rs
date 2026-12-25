@@ -7240,6 +7240,23 @@ fn a_phase_is_added_with_what_its_file_has_wrong() {
 }
 
 #[test]
+fn a_powder_cell_file_goes_out_and_comes_in() {
+    let shared = project(300, 5);
+    let place = Place::new("powder-cell", Some(shared.clone()));
+    let client = place.client();
+    for path in ["a.cel", "a.ace", "a.stin"] {
+        let asked = json!({ "kind": "cif", "path": path });
+        client.call("export", asked).unwrap();
+    }
+    let base = shared.snapshot().revision;
+    let asked = json!({ "base_revision": base, "path": "a.cel", "name": "again" });
+    client.call("import_model", asked).unwrap();
+    let snapshot = shared.snapshot();
+    let cell = |name: &str| snapshot.params[name].value;
+    assert!((cell("again/a") - cell("g/a")).abs() < 1.0e-4);
+}
+
+#[test]
 fn a_magnetic_cif_goes_out_and_comes_in_with_its_moments() {
     let shared = project(300, 5);
     let place = Place::new("magnetic-cif", Some(shared.clone()));

@@ -2608,7 +2608,13 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ..ask("Export polyhedra for SHAPE", new("-shape.dat"))
         },
         Purpose::Export(Export::Structure { phase, .. }) => Question {
-            kinds: vec![("CIF", &["cif"]), ("magnetic CIF", &["mcif"])],
+            kinds: vec![
+                ("CIF", &["cif"]),
+                ("magnetic CIF", &["mcif"]),
+                ("CaRIne", &["ace"]),
+                ("PowderCell", &["cel"]),
+                ("STRUCTURE TIDY", &["stin"]),
+            ],
             ..ask("Export the structure", new(&format!("-{phase}.cif")))
         },
         Purpose::Export(Export::Plot(_)) => Question {
