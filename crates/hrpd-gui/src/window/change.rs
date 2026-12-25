@@ -147,7 +147,7 @@ impl Changing {
             efficiency: None,
             asked: None,
             answer: Answer::default(),
-            plot: plot::new_plot(render, 10),
+            plot: plot::new_plot(render, 11),
             drawn: None,
         }
     }
