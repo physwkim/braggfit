@@ -37,7 +37,7 @@ use phasesmith_execution::ExecutionContext;
 use phasesmith_workflows::SiteCoordinateModel;
 
 use crate::anomalous::Dispersion;
-use crate::background::{BackgroundSpec, Curve, fourier_filter};
+use crate::background::{BackgroundSpec, Curve, Debye, fourier_filter};
 use crate::displacement::{self, COMPONENTS, Displacement, INDICES};
 use crate::energy::Plain;
 use crate::fixed::FixedIntensities;
@@ -300,9 +300,8 @@ type ByName = Vec<(String, Vec<f64>)>;
 
 struct BackgroundParts {
     curves: Vec<Curve>,
-    /// Slopes of their sum by the parameters of the bank, by the index of these among those of
-    /// the terms.
-    by_bank: Vec<(usize, Vec<f64>)>,
+    /// Slopes of their sum by the parameters that place the lines on the axis.
+    by_place: ByName,
 }
 
 /// What keeps the background of a fit at [`Setup::background_least`] or above.
@@ -4180,7 +4179,7 @@ impl<'a> Model<'a> {
     }
 
     fn background_parts(&self, params: &Params) -> Result<BackgroundParts, EngineError> {
-        let BackgroundParts { curves, by_bank } =
+        let BackgroundParts { curves, by_place } =
             self.background_parts_at(&self.nodes.x, params)?;
         let mean = |fine: Curve| Curve {
             value: self.nodes.mean(fine.value),
@@ -4190,8 +4189,8 @@ impl<'a> Model<'a> {
         };
         Ok(BackgroundParts {
             curves: curves.into_iter().map(mean).collect(),
-            by_bank: (by_bank.into_iter())
-                .map(|(i, row)| (i, self.nodes.mean(row)))
+            by_place: (by_place.into_iter())
+                .map(|(name, row)| (name, self.nodes.mean(row)))
                 .collect(),
         })
     }
@@ -4202,7 +4201,13 @@ impl<'a> Model<'a> {
         params: &Params,
     ) -> Result<BackgroundParts, EngineError> {
         let parts = &self.setup.background_parts;
-        let momenta = match self.terms.bank() {
+        let bank = match self.terms.bank() {
+        let [zero, wavelength] = Debye::PLACES;
+        let given = |name: &str| {
+            let is_there = self.entries.contains_key(name);
+            is_there.then(|| value(params, name)).transpose()
+        };
+        let (zero, wavelength) = (given(zero)?.unwrap_or(0.0), given(wavelength)?);
             Some(bank) if parts.iter().any(|part| part.debye().is_some()) => {
                 let values = self.values(params)?;
                 Some(bank.momenta(x, self.terms.of_bank(&values.terms))?)
@@ -4210,18 +4215,35 @@ impl<'a> Model<'a> {
             _ => None,
         };
         let first = self.terms.place_of_bank().start;
-        let mut by_bank: Vec<_> = (momenta.iter().flat_map(|own| &own.slopes))
-            .map(|(i, _)| (first + i, vec![0.0; x.len()]))
-            .collect();
+        let name_of = |i: usize| match bank {
+            Some(_) => self.terms.parameters[first + i].name.clone(),
+            None => Debye::PLACES[i].to_owned(),
+        };
+        let mut by_place: Vec<(String, Vec<f64>)> = Vec::new();
         let curves = parts.iter().map(|part| {
+            let angles;
+            let momenta = match &bank {
+                Some(own) => own,
+                None => {
+                    angles = debye.momenta(x, zero, wavelength)?;
+                    &angles
+                }
+            };
             let values = (part.parameters().iter())
                 .map(|parameter| value(params, &parameter.name))
                 .collect::<Result<Vec<_>, _>>()?;
-            let (Some(debye), Some(momenta)) = (part.debye(), &momenta) else {
+            let Some(debye) = part.debye() else {
                 return Ok(part.evaluate(x, &values));
             };
             let (curve, by_momentum) = debye.at(&momenta.q, &values);
-            for ((_, sum), (_, slopes)) in by_bank.iter_mut().zip(&momenta.slopes) {
+            for (i, slopes) in &momenta.slopes {
+                let name = name_of(*i);
+                let known = by_place.iter().position(|(other, _)| *other == name);
+                let known = known.unwrap_or_else(|| {
+                    by_place.push((name, vec![0.0; x.len()]));
+                    by_place.len() - 1
+                });
+                let sum = &mut by_place[known].1;
                 for ((sum, by), slope) in sum.iter_mut().zip(&by_momentum).zip(slopes) {
                     *sum += by * slope;
                 }
@@ -4229,7 +4251,7 @@ impl<'a> Model<'a> {
             Ok(curve)
         });
         let curves = curves.collect::<Result<_, EngineError>>()?;
-        Ok(BackgroundParts { curves, by_bank })
+        Ok(BackgroundParts { curves, by_place })
     }
 
     /// The background at each point of the data, and its slopes by its parameters.
@@ -4242,9 +4264,8 @@ impl<'a> Model<'a> {
             let coefficient = value(params, name)?;
             (whole.iter_mut().zip(column)).for_each(|(b, t)| *b += coefficient * t);
         }
-        let BackgroundParts { curves, by_bank } = self.background_parts(params)?;
-        let by_bank = by_bank.into_iter();
-        slopes.extend(by_bank.map(|(i, by)| (self.terms.parameters[i].name.clone(), by)));
+        let BackgroundParts { curves, by_place } = self.background_parts(params)?;
+        slopes.extend(by_place);
         for (part, curve) in self.setup.background_parts.iter().zip(curves) {
             whole
                 .iter_mut()
@@ -4801,11 +4822,8 @@ impl<'a> Model<'a> {
                 }
                 _ => widen(&mut values, w),
             }
-            if let Slot::Term(i) = slot {
-                let own = parts.by_bank.iter().filter(|(other, _)| *other == i);
-                for (_, slopes) in own {
-                    (values.iter_mut().zip(slopes)).for_each(|(sum, by)| *sum += by);
-                }
+            for (_, slopes) in (parts.by_place.iter()).filter(|(name, _)| *name == wanted[w]) {
+                (values.iter_mut().zip(slopes)).for_each(|(sum, by)| *sum += by);
             }
             Column { start: 0, values }
         });
