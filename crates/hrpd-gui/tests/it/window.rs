@@ -12,7 +12,7 @@ use hrpd_engine::{BackgroundSpec, Sides};
 use hrpd_gui::session::{Action, Session, Subject};
 use hrpd_mcp::stack::Look;
 use hrpd_project::background;
-use hrpd_project::combine::{Combination, How};
+use hrpd_project::combine::{Combination, How, Scaling};
 use hrpd_project::stack::Stack;
 use hrpd_project::{Author, Command, End, Origin, Project};
 use serde_json::json;
@@ -2362,9 +2362,23 @@ fn two_files_are_put_together_as_new_data() {
         files,
         frames: None,
         how: How::Difference,
-        factors: vec![1.0, 0.5],
+        scaling: Scaling::Factors(vec![1.0, 0.5]),
     };
     let made = asked.run().unwrap();
+    assert_eq!(std::fs::read_to_string(&new).unwrap(), made.text());
+
+    screen.click("by monitor");
+    screen.typed("monitor counts of the patterns", "1000 2000");
+    screen.typed("common monitor count", "500");
+    screen.picture("series-monitor");
+    screen.picks.lock().unwrap().push(vec![new.clone()]);
+    screen.click("Write data…");
+    screen.until("the scaled file", |s| s.sees("monitor count of 500"));
+    let scaling = Scaling::Monitors {
+        counts: vec![1000.0, 2000.0],
+        to: Some(500.0),
+    };
+    let made = Combination { scaling, ..asked }.run().unwrap();
     assert_eq!(std::fs::read_to_string(&new).unwrap(), made.text());
 }
 

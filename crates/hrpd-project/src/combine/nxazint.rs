@@ -48,7 +48,12 @@ fn same((low, high): (f64, f64)) -> bool {
 
 impl Kept {
     /// `None`: all are text files. What the patterns do not agree on goes to `notes`.
-    pub(super) fn of(stack: &Stack, how: How, notes: &mut Vec<String>) -> Option<Self> {
+    pub(super) fn of(
+        stack: &Stack,
+        how: How,
+        by_monitor: bool,
+        notes: &mut Vec<String>,
+    ) -> Option<Self> {
         let sources: Vec<&Azint> = stack
             .layers
             .iter()
@@ -82,7 +87,7 @@ impl Kept {
         };
         let solid_angle_applied = applied("solid angle", |own| own.solid_angle_applied);
         let polarization_applied = applied("polarization", |own| own.polarization_applied);
-        if sources.iter().any(|own| own.monitor_applied == Some(false)) {
+        if !by_monitor && sources.iter().any(|own| own.monitor_applied == Some(false)) {
             notes.push(
                 "the files have a beam monitor, but the intensities are not divided by it".into(),
             );

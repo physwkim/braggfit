@@ -7,6 +7,7 @@ use hrpd_io::Pattern;
 use serde::{Deserialize, Serialize};
 
 use crate::azint::Frames;
+use crate::numbers::number;
 use crate::stack::{Errors, Layer, Stack};
 
 pub(crate) mod nxazint;
@@ -34,8 +35,50 @@ pub struct Combination {
     pub files: Vec<PathBuf>,
     pub frames: Option<Frames>,
     pub how: How,
-    /// What each pattern is multiplied by before; none for 1.
-    pub factors: Vec<f64>,
+    pub scaling: Scaling,
+}
+
+/// What each pattern is multiplied by before.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Scaling {
+    /// None for 1.
+    Factors(Vec<f64>),
+    /// Each to the same count of the beam monitor, `to` or else the mean of all.
+    Monitors { counts: Vec<f64>, to: Option<f64> },
+}
+
+impl Scaling {
+    fn monitor(counts: &[f64], to: Option<f64>) -> f64 {
+        to.unwrap_or_else(|| counts.iter().sum::<f64>() / counts.len() as f64)
+    }
+
+    fn factors(&self, patterns: usize) -> Result<Vec<f64>, String> {
+        match self {
+            Self::Factors(own) if own.is_empty() => Ok(vec![1.0; patterns]),
+            Self::Factors(own) if own.len() != patterns => {
+                let own = own.len();
+                Err(format!("there are {own} factors for {patterns} patterns"))
+            }
+            Self::Factors(own) if own.iter().any(|own| !own.is_finite()) => {
+                Err("a factor is a number".into())
+            }
+            Self::Factors(own) => Ok(own.clone()),
+            Self::Monitors { counts, .. } if counts.len() != patterns => {
+                let own = counts.len();
+                Err(format!(
+                    "there are {own} monitor counts for {patterns} patterns"
+                ))
+            }
+            Self::Monitors { counts, to } => {
+                let wrong = |own: &f64| !(own.is_finite() && *own > 0.0);
+                if counts.iter().chain(to).any(wrong) {
+                    return Err("a monitor count is a number above 0".into());
+                }
+                let to = Self::monitor(counts, *to);
+                Ok(counts.iter().map(|own| to / own).collect())
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -55,19 +98,23 @@ impl Combination {
         if self.how == How::Difference && count != 2 {
             return Err(format!("a difference is of two patterns, not of {count}"));
         }
-        if !self.factors.is_empty() && self.factors.len() != count {
-            let own = self.factors.len();
-            return Err(format!("there are {own} factors for {count} patterns"));
+        let factors = self.scaling.factors(count)?;
+        let by_monitor = matches!(self.scaling, Scaling::Monitors { .. });
+        let divided = |layer: &&Layer| {
+            let own = layer.azint.as_ref();
+            own.is_some_and(|own| own.monitor_applied == Some(true))
+        };
+        if by_monitor && let Some(layer) = stack.layers.iter().find(divided) {
+            return Err(format!(
+                "{} is already divided by its beam monitor",
+                layer.item
+            ));
         }
-        if self.factors.iter().any(|own| !own.is_finite()) {
-            return Err("a factor is a number".into());
-        }
-        let factor = |index: usize| self.factors.get(index).copied().unwrap_or(1.0);
         let share = |index: usize| match self.how {
-            How::Sum => factor(index),
-            How::Mean => factor(index) / count as f64,
-            How::Difference if index == 0 => factor(0),
-            How::Difference => -factor(index),
+            How::Sum => factors[index],
+            How::Mean => factors[index] / count as f64,
+            How::Difference if index == 0 => factors[0],
+            How::Difference => -factors[index],
         };
         let points = stack.two_theta.len();
         let mut intensity = vec![0.0; points];
@@ -105,7 +152,7 @@ impl Combination {
         let mut notes = notes(&stack, left_out);
         Ok(Combined {
             title: self.title(&stack.layers),
-            kept: nxazint::Kept::of(&stack, self.how, &mut notes),
+            kept: nxazint::Kept::of(&stack, self.how, by_monitor, &mut notes),
             notes,
             pattern,
         })
@@ -123,12 +170,21 @@ impl Combination {
         };
         let named = layers.iter().enumerate().map(|(index, layer)| {
             let name = layer.item.short();
-            match self.factors.get(index) {
-                Some(factor) if *factor != 1.0 => format!("{name} × {factor}"),
+            match &self.scaling {
+                Scaling::Factors(own) if own.get(index).is_some_and(|own| *own != 1.0) => {
+                    format!("{name} × {}", own[index])
+                }
                 _ => name,
             }
         });
-        format!("{word}{}", named.collect::<Vec<_>>().join(between))
+        let named = named.collect::<Vec<_>>().join(between);
+        match &self.scaling {
+            Scaling::Factors(_) => format!("{word}{named}"),
+            Scaling::Monitors { counts, to } => {
+                let to = number(Scaling::monitor(counts, *to));
+                format!("{word}{named}, scaled to a monitor count of {to}")
+            }
+        }
     }
 }
 

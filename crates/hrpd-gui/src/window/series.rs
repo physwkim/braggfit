@@ -9,7 +9,7 @@ use hrpd_mcp::plot::Shape;
 use hrpd_mcp::stack::{Form, Look, Paper, ends, plane, shapes, under, words};
 use hrpd_mcp::view::parse_list;
 use hrpd_project::axis::Axis;
-use hrpd_project::combine::{Combination, How};
+use hrpd_project::combine::{Combination, How, Scaling};
 use hrpd_project::stack::Stack;
 use hrpd_project::{Frames, XAxis};
 
@@ -39,7 +39,11 @@ pub struct Series {
     stack: Answer<Arc<Stack>>,
     drawn: Option<(Key, Result<Vec<Shape>, String>)>,
     how: How,
+    by_monitor: bool,
     factors: String,
+    monitors: String,
+    /// The monitor count that all are scaled to.
+    monitor: String,
     /// Where a range that is being dragged began.
     from: Option<f64>,
 }
@@ -112,24 +116,62 @@ impl Series {
                 self.how = how;
             }
         }
-        ui.label("times");
-        let edit = egui::TextEdit::singleline(&mut self.factors).hint_text("1");
-        let response = ui.add(edit.desired_width(120.0)).on_hover_text(
-            "What each pattern is multiplied by first, in their order: \"1 0.5\", such as the \
-             ratio of the counting times",
-        );
-        name(ui.ctx(), response.id, "factors of the patterns");
+        ui.selectable_value(&mut self.by_monitor, false, "times");
+        ui.selectable_value(&mut self.by_monitor, true, "by monitor");
+        let mut field = |text: &mut String, hint: &str, width: f32, of: &str, told: &str| {
+            let edit = egui::TextEdit::singleline(text).hint_text(hint);
+            let response = ui.add(edit.desired_width(width)).on_hover_text(told);
+            name(ui.ctx(), response.id, of);
+        };
+        if self.by_monitor {
+            let told =
+                "The counts of the beam monitor, in the order of the patterns: \"1000 1200\"";
+            let of = "monitor counts of the patterns";
+            field(&mut self.monitors, "counts", 120.0, of, told);
+            let told = "The monitor count that all are scaled to; the mean of all if left empty";
+            field(
+                &mut self.monitor,
+                "to mean",
+                70.0,
+                "common monitor count",
+                told,
+            );
+        } else {
+            let told = "What each pattern is multiplied by first, in their order: \"1 0.5\", such \
+                        as the ratio of the counting times";
+            field(
+                &mut self.factors,
+                "1",
+                120.0,
+                "factors of the patterns",
+                told,
+            );
+        }
         if ui.button("Write data…").clicked() {
-            requests.push(match parse_list(&self.factors) {
-                Ok(factors) => Request::Files(Purpose::Combine(Combination {
+            requests.push(match self.scaling() {
+                Ok(scaling) => Request::Files(Purpose::Combine(Combination {
                     files: files.clone(),
                     frames: *frames,
                     how: self.how,
-                    factors,
+                    scaling,
                 })),
-                Err(reason) => Request::Refuse(format!("Factors of the patterns: {reason}")),
+                Err(reason) => Request::Refuse(reason),
             });
         }
+    }
+
+    fn scaling(&self) -> Result<Scaling, String> {
+        if !self.by_monitor {
+            let factors = parse_list(&self.factors);
+            let wrong = |reason| format!("Factors of the patterns: {reason}");
+            return factors.map(Scaling::Factors).map_err(wrong);
+        }
+        let wrong = |reason| format!("Monitor counts of the patterns: {reason}");
+        let to = (!self.monitor.trim().is_empty()).then(|| cells::parse_value(&self.monitor));
+        Ok(Scaling::Monitors {
+            counts: parse_list(&self.monitors).map_err(wrong)?,
+            to: to.transpose().map_err(wrong)?,
+        })
     }
 
     pub(super) fn show(

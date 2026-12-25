@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use hrpd_io::{Loaded, Pattern};
-use hrpd_project::combine::{Combination, Combined, How};
+use hrpd_project::combine::{Combination, Combined, How, Scaling};
 
 #[path = "../../hrpd-io/tests/support/nxazint.rs"]
 mod nxazint;
@@ -15,13 +15,45 @@ fn file(name: &str, text: &str) -> PathBuf {
 }
 
 fn run(files: &[PathBuf], how: How, factors: &[f64]) -> Result<Combined, String> {
+    scaled(files, how, Scaling::Factors(factors.to_vec()))
+}
+
+fn scaled(files: &[PathBuf], how: How, scaling: Scaling) -> Result<Combined, String> {
     let combination = Combination {
         files: files.to_vec(),
         frames: None,
         how,
-        factors: factors.to_vec(),
+        scaling,
     };
     combination.run()
+}
+
+#[test]
+fn patterns_are_scaled_to_the_same_monitor_count() {
+    let a = file("monitor-a.xye", "10 100 10\n11 200 20\n");
+    let b = file("monitor-b.xye", "10 300 30\n11 600 60\n");
+    let both = [a, b];
+    let of = |counts: &[f64], to| {
+        let counts = counts.to_vec();
+        scaled(&both, How::Difference, Scaling::Monitors { counts, to })
+    };
+    let less = of(&[1000.0, 3000.0], None).unwrap();
+    assert_eq!(less.pattern.intensity, [0.0, 0.0]);
+    let sigma = less.pattern.sigma.unwrap();
+    assert!((sigma[0] - 20.0 * 2f64.sqrt()).abs() < 1e-9, "{sigma:?}");
+    let named = "monitor-a.xye less monitor-b.xye, scaled to a monitor count of ";
+    assert_eq!(less.title, format!("{named}2000"));
+    let less = of(&[1000.0, 1000.0], Some(500.0)).unwrap();
+    assert_eq!(less.pattern.intensity, [-100.0, -200.0]);
+    assert_eq!(less.title, format!("{named}500"));
+    for (counts, to, reason) in [
+        (&[1000.0][..], None, "1 monitor counts for 2 patterns"),
+        (&[1000.0, 0.0], None, "above 0"),
+        (&[1000.0, 900.0], Some(-1.0), "above 0"),
+    ] {
+        let told = of(counts, to).unwrap_err();
+        assert!(told.contains(reason), "{told}");
+    }
 }
 
 #[test]

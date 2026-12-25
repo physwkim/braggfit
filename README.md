@@ -1164,7 +1164,9 @@ picture alone. An AI client has `plot_series`, which also writes PNG and SVG.
 
 "Combine" below it writes the sum, the mean or the difference (the first less the second) of these patterns as a new data file,
 each multiplied by a factor first if you give them. `hrpd combine difference sample.xye can.xye --factors 1,0.8 --out less.xye`
-and the tool `combine_patterns` do the same. Uncertainties are carried along; a file without them is taken as counts. A new file
+and the tool `combine_patterns` do the same. Instead of factors you can give the counts of the beam monitor, "by monitor" or
+`--monitors 1000,1200`: all patterns are then scaled to the mean of these counts, or to the one of `--monitor-to 1000`. The monitor
+counts are taken as exact. Uncertainties are carried along; a file without them is taken as counts. A new file
 named `.h5` is an NXazint1d file: it keeps the wavelength, the corrections and values such as the temperature that the NXazint1d
 files have (of a sum or mean the mean value, of a difference that of the first), and leaves out what they do not agree on, with a
 note. Any other name gives text (`.xye`), which holds the points alone. Combine only

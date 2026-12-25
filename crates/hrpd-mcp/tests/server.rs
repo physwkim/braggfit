@@ -5051,6 +5051,25 @@ fn frames_of_an_area_detector_are_loaded_started_and_refined_in_turn() {
     assert!(told.contains("of two patterns, not of 3"), "{told}");
     let told = combine("sum", json!([1, 2])).unwrap_err();
     assert!(told.contains("2 factors for 3"), "{told}");
+    let by_monitor = |own: Value| {
+        let mut asked = json!({ "files": ["frames.h5"], "how": "sum", "path": "scaled.xye" });
+        let own = own.as_object().unwrap().clone();
+        asked.as_object_mut().unwrap().extend(own);
+        client.call("combine_patterns", asked)
+    };
+    let sum = by_monitor(json!({ "monitors": [100, 200, 300] })).unwrap();
+    let made_of = sum["made_of"].as_str().unwrap();
+    assert!(made_of.ends_with("monitor count of 200"), "{made_of}");
+    for (own, reason) in [
+        (json!({ "monitor_to": 5 }), "needs the monitors"),
+        (
+            json!({ "monitors": [1, 2, 3], "factors": [1, 2, 3] }),
+            "not both",
+        ),
+    ] {
+        let told = by_monitor(own).unwrap_err();
+        assert!(told.contains(reason), "{told}");
+    }
 
     let sequence = |frames: &str| {
         let asked = json!({
