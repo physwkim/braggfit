@@ -35,3 +35,21 @@ fn a_difference_of_two_files_is_written_as_data() {
     let refused = hrpd(&["combine", "difference", "less.xye", "--out", "a.xye"]);
     assert!(!refused.status.success());
 }
+
+#[test]
+fn what_was_read_in_another_way_is_said_of_each_file() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("combine-remarks");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("old.dat"),
+        "Quartz at noon\n10 100 3\n11 200 6\n",
+    )
+    .unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hrpd"));
+    command.args(["combine", "sum", "old.dat", "old.dat", "--out", "both.xye"]);
+    let done = command.current_dir(&folder).output().unwrap();
+    assert!(done.status.success(), "{done:?}");
+    let said = String::from_utf8(done.stdout).unwrap();
+    let remark = "note: old.dat: lines of titles before the numbers: 1\n";
+    assert_eq!(said.matches(remark).count(), 2, "{said}");
+}

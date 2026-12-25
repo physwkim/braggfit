@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use hrpd_io::Uxd;
+use hrpd_io::{Measurement, Unreadable, Uxd};
 
 use crate::model::{Pattern, Pcr};
 use crate::text::Issue;
@@ -65,15 +65,14 @@ pub(crate) fn numbers(text: &str) -> Vec<f64> {
         .collect()
 }
 
-fn uxd(text: &str) -> Result<Data, Issue> {
-    let Uxd { pattern, remark } =
-        Uxd::parse(text).map_err(|error| Issue::new(error.line, error.item, error.reason))?;
+fn of_a_laboratory(read: Result<Measurement, Unreadable>) -> Result<Data, Issue> {
+    let read = read.map_err(|error| Issue::new(error.line, error.item, error.reason))?;
     Ok(Data {
-        two_theta: pattern.two_theta,
-        intensity: pattern.intensity,
-        sigma: pattern.sigma,
-        remarks: remark.into_iter().collect(),
-        ..Data::default()
+        two_theta: read.pattern.two_theta,
+        intensity: read.pattern.intensity,
+        sigma: read.pattern.sigma,
+        temperature: None,
+        remarks: read.remarks,
     })
 }
 
@@ -107,12 +106,12 @@ impl Data {
             6 => detectors(&lines),
             7 => triples(&lines),
             8 => apart(&lines),
-            9 => uxd(text),
+            9 => of_a_laboratory(Uxd::parse(text).map(Measurement::from)),
             10 => headed_columns(&lines),
             11 => timed(&lines),
             // The program goes to the next bank with times only.
             12 => gsas(&lines, if by_time { index } else { 0 }, by_time),
-            13 => crate::panalytical::parse(text),
+            13 => of_a_laboratory(hrpd_io::panalytical::parse(text)),
             14 => bank(&lines, index),
             _ => Err(Issue::new(
                 1,

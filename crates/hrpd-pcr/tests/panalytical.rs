@@ -38,7 +38,11 @@ fn the_scans_of_a_measurement_are_added_up() {
     assert_eq!(data.remarks, ["the sum of 2 scans"]);
 
     for other in [scan(10.5, 11.5, "1 2 3"), scan(10.0, 11.0, "1 2")] {
-        let reason = refused(&file(&[one.clone(), other]));
+        let text = file(&[one.clone(), other]);
+        let data = Data::parse(&text, 13).unwrap();
+        assert!(data.remarks[0].contains("mean counting time"));
+        let time = "<commonCountingTime unit=\"seconds\">2</commonCountingTime>";
+        let reason = refused(&text.replace(time, ""));
         assert!(reason.contains("other angles"), "{reason}");
     }
 }

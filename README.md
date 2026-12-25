@@ -96,6 +96,11 @@ every file" in Series, or give `run_sequence` `cycles`, to export those of a fil
 such as mythen-reduce writes, and the model is averaged over each bin.
 
 `file` may also be data of GSAS with constant steps of 2θ (`.fxye`, `.gsa`, `.raw`), whose angles are hundredths of a degree.
+It may be as a diffractometer or a program left it, which is told by what stands in it: `.xrdml`, `.udf` and `.csv` of PANalytical,
+`.uxd` of Bruker, `.ras` of Rigaku, `.cpi` of Sietronics, `.chi` of Fit2D, the `GENERAL` and `IGOR` files of RIETAN, first angle, step and
+last angle with the counts after them, the profile in a powder CIF, and two or three columns under lines of titles. Scans of
+one file over different angles are put together by their counting times. What was put together, multiplied in or left out is said
+under the pattern.
 `file` may be an HDF5 file with an NXazint1d entry, as MAX IV's azint writes it, on its own or beside the 2D data.
 `frame = 3` picks one of several. The axis may be 2θ or q. The wavelength is taken from the monochromator and can be left out
 under `[instrument]`; the rounded energy is not used. Bins without a value are left out. Without `I_errors` the
