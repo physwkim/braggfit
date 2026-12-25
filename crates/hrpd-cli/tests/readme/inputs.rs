@@ -398,6 +398,20 @@ const PIECES: &[Entry] = &[
         INSTRUMENT,
     ),
     (
+        "res = 5",
+        &[],
+        "[data]\nfile = \"bank.dat\"\nsampling = { bin_width = 5.0 }\n[instrument]\nradiation = \"neutron\"\n\
+         resolution = { file = \"flight.irf\", @ }\n[instrument.time_of_flight]\ntwo_theta = 152.9\n\
+         dif_c = 20752.1\npulse = \"back_to_back\"",
+    ),
+    (
+        "res = 6",
+        &[],
+        "[data]\nfile = \"bank.dat\"\nsampling = { bin_width = 5.0 }\n[instrument]\nradiation = \"neutron\"\n\
+         resolution = { file = \"crossed.irf\", @ }\n[instrument.time_of_flight]\ntwo_theta = 152.9\n\
+         dif_c = 20752.1\npulse = \"crossover\"",
+    ),
+    (
         "wavelengths = [λ1, λ2]",
         &[("λ1, λ2", "1.2, 1.21")],
         "[[instrument.line]]\nwavelength = 1.2\nweight = 1\n[[instrument.line]]\nwavelength = 1.21\nweight = 0.5\n\
@@ -832,6 +846,9 @@ pub fn fill(folder: &Path) {
     assert_eq!(failure(&shell(folder, made)), None);
     let resolution = root().join("crates/hrpd-cli/tests/data/tiny.irf");
     std::fs::copy(resolution, folder.join("instrument.irf")).unwrap();
+    let widths = "made up\nSIGMA 0 400 0\nGAMMA 0 0 0\nALFBE 0 0.05 1 0\n";
+    write("flight.irf", widths);
+    write("crossed.irf", &format!("{widths}ALFBT 5 60 1 5\n"));
 }
 
 /// Puts what `input` leaves out into it.

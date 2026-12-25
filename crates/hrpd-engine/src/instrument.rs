@@ -246,7 +246,12 @@ mod tests {
 
     #[test]
     fn other_files_are_refused() {
-        for (text, res, bank) in [(TWO, 9, 0), (TWO, 5, 0), (TWO, 1, 1), ("", 1, 0)] {
+        for (text, res, bank) in [
+            (TWO, 9, 0),
+            ("Made up\nEND\n", 5, 0),
+            (TWO, 1, 1),
+            ("", 1, 0),
+        ] {
             let made = ResolutionFile::new(text, res, bank, Some([1.0, 2.0]));
             assert!(made.is_err(), "{res} {bank}");
         }
