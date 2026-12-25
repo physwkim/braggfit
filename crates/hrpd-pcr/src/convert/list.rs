@@ -106,6 +106,8 @@ pub fn weight(setting: &Setting) -> f64 {
 }
 
 const UNUSED_FOR_POWDER: &str = "the program has no use for it in a list of powder lines";
+const UNUSED_FOR_RATIOS: &str = "the program has no use for it in a list of flipping ratios; the key \
+                                 half_wavelength of data.intensities takes it up";
 
 /// `[data]` and `[instrument]`. With them comes by how much the program's intensities exceed ours
 /// at the same scale.
@@ -190,7 +192,7 @@ pub fn tables(
         .phases
         .iter()
         .filter_map(|m| m.contribution.list.as_ref());
-    if scales.any(|scale| has_half(scale, is_powder || is_flipping || setting.is_white())) {
+    if scales.any(|scale| has_half(scale, is_powder || is_flipping)) {
         toml.push_str("half_wavelength = true\n");
     }
     let least = member.contribution.orientation.item.rmu_b;
@@ -771,14 +773,10 @@ pub fn scale(
             log.drop(own.domains.first().line, "x-Lambda/2", reason);
         }
     } else if let Some(half) = half.filter(|p| is_active(*p)) {
-        if setting.is_white() {
-            let reason = "half the wavelength where each reflection has its own";
-            log.drop(half.line, "x-Lambda/2", reason);
-        } else if given.is_powder {
+        if given.is_powder {
             log.note(half.line, "x-Lambda/2", UNUSED_FOR_POWDER);
         } else if given.is_flipping {
-            let reason = "half the wavelength in a list of flipping ratios";
-            log.drop(half.line, "x-Lambda/2", reason);
+            log.note(half.line, "x-Lambda/2", UNUSED_FOR_RATIOS);
         } else {
             let name = "pattern/half_wavelength";
             links.set(name, value(half));

@@ -589,9 +589,12 @@ fn each_phase_in_a_white_beam_has_a_list_of_its_own() {
 }
 
 #[test]
-fn half_a_wavelength_is_not_taken_beside_a_wavelength_for_each_reflection() {
-    let reasons = refusal(&of_job(-1), WHITE);
-    assert!(reasons.contains("x-Lambda/2"), "{reasons}");
+fn half_of_the_wavelength_of_each_reflection_has_a_share() {
+    let p = project(&of_job(-1), WHITE);
+    let given = &p["data"]["intensities"];
+    assert_eq!(given["half_wavelength"].as_bool(), Some(true));
+    near(value(&p, "pattern/half_wavelength"), 0.002);
+    assert!(is_free(&p, "pattern/half_wavelength"));
 }
 
 #[test]

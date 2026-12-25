@@ -170,6 +170,19 @@ fn a_list_of_ratios_gives_the_field_and_the_beam() {
 }
 
 #[test]
+fn half_the_wavelength_is_not_taken_over_to_ratios() {
+    let text = crystal("P 1", "MULT", MULTIPOLES);
+    let shared = text.replace(
+        "90 90 90\n 0 0 0 0 0 0\n 0 0",
+        "90 90 90\n 0 0 0 0 0 0\n 0.05 0",
+    );
+    assert_ne!(shared, text);
+    let (p, notes) = converted(&shared, &ratios(across_c));
+    assert_eq!(p, converted(&text, &ratios(across_c)).0);
+    assert!(notes.contains("half_wavelength"), "{notes}");
+}
+
+#[test]
 fn one_angle_that_contradicts_the_others_is_told() {
     let text = crystal("P 1", "MULT", MULTIPOLES);
     let odd = |hkl| {
