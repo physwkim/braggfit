@@ -10,17 +10,17 @@ use hrpd_engine::{
     EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel, ExtraSize, Extraction,
     Film, FilmLayer, FixedIncidence, FormFactor, Formula, HarmonicStrain, Harmonics, Held,
     HklFactor, HklFactors, HklShift, HklShifts, Hump, Humps, Image, IncidentSpectrum,
-    IntensityCurve, IntensityList, Internal, Interpolation, Inverse, Line, LineAbsorption,
-    LineRatio, LineThickness, LineWavelength, LineWidths, Link, ListFile, ListKind, Listing,
-    Lorentz, LorentzLaw, Magnetic, MagneticDomain, MagneticDomains, MagneticLines, March, Measured,
-    Member, ModeAmplitudes, Modulated, Offset, Oriented, OverallDisplacement, Overflow, Overlap,
-    PairDistribution, Part, PeakShape, Phase, PhaseLineWidths, PhaseShift, PhaseZero, Pitschke,
-    Plate, PlateLine, Points, PoleDensity, PoleShare, Poles, PulseShape, Quantity, Radiation,
-    ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize, ScatteringLength, Setup, Single,
-    Size, SizeShape, SmallestMagneticSpacing, SmallestSpacing, SpecimenShape, SpectrumCurve,
-    Sphere, Spherical, SphericalAxes, Stacked, State, Strain, StrainComponent, Term, TermSpec,
-    TextureAxis, TextureMixture, TimeOfFlight, Tls, Transmission, Turbostratic, VariableSlit,
-    Wavelength, Weighting,
+    IntensityCurve, IntensityList, Internal, Interpolation, Inverse, LeastMeasured, Line,
+    LineAbsorption, LineRatio, LineThickness, LineWavelength, LineWidths, Link, ListFile, ListKind,
+    Listing, Lorentz, LorentzLaw, Magnetic, MagneticDomain, MagneticDomains, MagneticLines, March,
+    Measured, Member, ModeAmplitudes, Modulated, Offset, Oriented, OverallDisplacement, Overflow,
+    Overlap, PairDistribution, Part, PeakShape, Phase, PhaseLineWidths, PhaseShift, PhaseZero,
+    Pitschke, Plate, PlateLine, Points, PoleDensity, PoleShare, Poles, PulseShape, Quantity,
+    Radiation, ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize, ScatteringLength,
+    Setup, Single, Size, SizeShape, SmallestMagneticSpacing, SmallestSpacing, SpecimenShape,
+    SpectrumCurve, Sphere, Spherical, SphericalAxes, Stacked, State, Strain, StrainComponent, Term,
+    TermSpec, TextureAxis, TextureMixture, TimeOfFlight, Tls, Transmission, Turbostratic,
+    VariableSlit, Wavelength, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_pcr::Structure;
@@ -483,6 +483,9 @@ struct Data {
     smallest_d: Option<SmallestD>,
     /// The same for what the moments scatter, while the nuclei keep all of their reflections.
     smallest_magnetic_d: Option<SmallestD>,
+    /// Of its profile on measured points, 0 to 1, for a reflection to be in the R values of the
+    /// phases and in the lists of reflections.
+    least_measured: Option<f64>,
     /// By phase: what the intensities of single reflections are multiplied with.
     #[serde(default)]
     reflection_factors: BTreeMap<String, FactorsEntry>,
@@ -1845,6 +1848,7 @@ impl Input {
             weighting: Some(Weighting::Unit),
             smallest_d: None,
             smallest_magnetic_d: None,
+            least_measured: None,
             reflection_factors: BTreeMap::new(),
             absent: true,
         });
@@ -2163,6 +2167,12 @@ impl Input {
             if let Some(d) = least {
                 terms.push(Arc::new(SmallestMagneticSpacing::new(index, phase, d)?));
             }
+        }
+        if let Some(share) = own.data.least_measured {
+            if !has_peaks {
+                return Err("least_measured is for a pattern with peaks".into());
+            }
+            terms.push(Arc::new(LeastMeasured::new(share)?));
         }
         for (field, given) in [
             ("smallest_d", &own.data.smallest_d),

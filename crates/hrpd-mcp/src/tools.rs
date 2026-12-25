@@ -575,7 +575,9 @@ struct SetModel {
     /// such steps, 2 for FullProf's.
     /// `smallest_spacing` leaves the reflections of a phase
     /// with a spacing below `d` (Å) out of this pattern, and `smallest_magnetic_spacing` only what
-    /// its moments scatter there. `single` with `of_axis` true has its shift and
+    /// its moments scatter there. `least_measured` leaves the reflections with less than a `share` of
+    /// their profile on measured points, beside an excluded region or an end of the data, out of the
+    /// R values of the phases and the list of reflections, not out of the fit. `single` with `of_axis` true has its shift and
     /// widths in µs or keV, for a time-of-flight or an energy-dispersive pattern; without, in
     /// degrees 2θ. With `pulse` true too, in a time-of-flight pattern, it has `rise_h_k_l` and
     /// `fall_h_k_l` (1/µs), which add to the rates of the pulse. A `form` of `correlated_strain`

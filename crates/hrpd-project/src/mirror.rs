@@ -306,6 +306,7 @@ fn of_term<'a>(term: &'a mut TermSpec, phases: &[String]) -> Vec<Slot<'a>> {
         | TermSpec::VariableSlit
         | TermSpec::Overflow { .. }
         | TermSpec::Lorentz { .. }
+        | TermSpec::LeastMeasured { .. }
         | TermSpec::IntensityCurve { .. }
         | TermSpec::PhaseShift { .. }
         | TermSpec::PhaseZero { .. }

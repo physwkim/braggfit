@@ -217,6 +217,7 @@ const PIECES: &[Entry] = &[
     ("frame = 3", &[], ""),
     ("excluded = [[20.0, 21.5], [35.2, 35.6]]", &[], DATA),
     ("smallest_d = 1.5", &[], DATA),
+    ("least_measured = 0.95", &[], DATA),
     (
         "smallest_d = { name = 2.14 }",
         &[],

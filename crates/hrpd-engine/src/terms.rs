@@ -282,6 +282,10 @@ pub enum TermSpec {
         phase: usize,
         d: f64,
     },
+    /// [`LeastMeasured::new`]
+    LeastMeasured {
+        share: f64,
+    },
     /// [`SmallestMagneticSpacing::new`]
     SmallestMagneticSpacing {
         phase: usize,
@@ -486,6 +490,7 @@ impl TermSpec {
             Self::SmallestSpacing { phase: index, d } => {
                 Arc::new(SmallestSpacing::new(index, phase(index)?, d)?)
             }
+            Self::LeastMeasured { share } => Arc::new(LeastMeasured::new(share)?),
             Self::SmallestMagneticSpacing { phase: index, d } => {
                 Arc::new(SmallestMagneticSpacing::new(index, phase(index)?, d)?)
             }
@@ -1823,6 +1828,46 @@ impl Term for SmallestSpacing {
             phase: self.phase,
             d: self.d,
         })
+    }
+}
+
+/// Leaves the reflections with less than a share of their profile on measured points, beside an
+/// excluded region or an end of the data, out of the R values of the phases and out of
+/// [`observed_intensities`](crate::observed_intensities). The fit has them as before.
+#[derive(Debug)]
+pub struct LeastMeasured {
+    share: f64,
+}
+
+impl LeastMeasured {
+    pub fn new(share: f64) -> Result<Self, EngineError> {
+        if !(share > 0.0 && share <= 1.0) {
+            return Err(EngineError::Unsupported(format!(
+                "the least share of a profile on measured points is above 0 and up to 1, not {share}"
+            )));
+        }
+        Ok(Self { share })
+    }
+
+    /// What `setup` has, or 0.
+    #[must_use]
+    pub fn of(setup: &Setup) -> f64 {
+        let specs = setup.terms.iter().filter_map(|term| term.spec());
+        let own = specs.filter_map(|spec| match spec {
+            TermSpec::LeastMeasured { share } => Some(share),
+            _ => None,
+        });
+        own.fold(0.0, f64::max)
+    }
+}
+
+impl Term for LeastMeasured {
+    fn parameters(&self) -> Vec<Parameter> {
+        Vec::new()
+    }
+
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::LeastMeasured { share: self.share })
     }
 }
 

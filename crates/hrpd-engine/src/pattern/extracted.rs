@@ -14,7 +14,7 @@ use crate::extraction::{Held, Overlap, Part, Tie, equivalents, is_same};
 use crate::fit::Fit;
 use crate::model::{Params, Setup};
 use crate::modulated::Waves;
-use crate::terms::{Effect, Ray, Widths};
+use crate::terms::{Effect, LeastMeasured, Ray, Widths};
 use crate::{EngineError, unsupported};
 
 /// Correlations below this are left out of [`Extracted::covariances`].
@@ -300,6 +300,7 @@ impl Model<'_> {
             let part: f64 = column.values.iter().zip(widths).map(|(v, w)| v * w).sum();
             (part / all).clamp(0.0, 1.0)
         };
+        let least = LeastMeasured::of(self.setup);
         let (mut first, mut taken, mut everything) = (0, 0, 0.0);
         for (p, phase) in self.phases.iter().enumerate() {
             let shapes = &shapes.reflections[first..];
@@ -335,6 +336,7 @@ impl Model<'_> {
             let strengths = &structures[phase.set[0]].intensity;
             let factors = self.factors(p, &d, params)?;
             let [mut bragg, mut amplitudes, mut magnetic] = [Misfit::default(); 3];
+            let mut total = 0.0;
             for (r, (&hkl, d)) in indices.iter().zip(d).enumerate() {
                 let kind = self.kind(p, r);
                 let ray = self.ray(p, (hkl, kind), cell, (0, lines[0]), d);
@@ -354,7 +356,9 @@ impl Model<'_> {
                 let column = &shapes[r];
                 let measured = on_points(column);
                 let observed = Self::share(column, &net, &calculated).map(|share| area * share);
-                if let Some(observed) = observed {
+                total += observed.map_or(0.0, |observed| measured * observed);
+                let counts = measured >= least;
+                if let Some(observed) = observed.filter(|_| counts) {
                     bragg.add(measured, observed, area);
                     if kind.magnetic {
                         magnetic.add(measured, observed, area);
@@ -386,18 +390,18 @@ impl Model<'_> {
                         .map(|esd| area * esd),
                     measured,
                 };
-                if let (Some(o), Some(c)) = (one.squared_observed(), one.squared) {
+                if let (true, Some(o), Some(c)) = (counts, one.squared_observed(), one.squared) {
                     amplitudes.add(measured, o.max(0.0).sqrt(), c.max(0.0).sqrt());
                 }
                 found.reflections.push(one);
             }
-            everything += bragg.total;
+            everything += total;
             found.phases.push(PhaseFit {
                 phase: name.clone(),
                 bragg: bragg.ratio(),
                 structure_factor: amplitudes.ratio(),
                 magnetic: magnetic.ratio(),
-                share: (bragg.total > 0.0).then_some(bragg.total),
+                share: (total > 0.0).then_some(total),
             });
         }
         for own in &mut found.phases {
