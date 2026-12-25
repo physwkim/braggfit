@@ -94,6 +94,7 @@ fn setup(flipping: Flipping) -> Setup {
     let list = TermSpec::Intensities(IntensityList {
         kind: ListKind::Crystal,
         half_wavelength: false,
+        domain_scales: false,
         flipping: Some(flipping),
         observations: Arc::new(
             (hkls.into_iter())
@@ -403,6 +404,86 @@ fn a_fit_finds_the_density_in_the_atoms() {
     }
 }
 
+fn halved(mut setup: Setup) -> Setup {
+    let mut list = IntensityList::of(&setup).unwrap();
+    list.half_wavelength = true;
+    let list = TermSpec::Intensities(list).build(&setup.phases).unwrap();
+    setup.terms[0] = list;
+    setup
+}
+
+const HALF: &str = "pattern/half_wavelength";
+
+#[test]
+fn half_the_wavelength_adds_to_both_intensities_of_a_ratio() {
+    const X: f64 = 5.0;
+    const SHARE: f64 = 0.03;
+    let (polarization, flipper) = (0.93, 0.96);
+    let mut setup = halved(setup(beam(polarization, flipper)));
+    let term = Extinction::new(0, &setup.phases[0], ExtinctionModel::Empirical, X);
+    setup.terms.push(Arc::new(term));
+    let mut params = started(&setup);
+    params.get_mut(HALF).unwrap().value = SHARE;
+    let found = calculate(&setup, &params).unwrap().calculated;
+    params.get_mut(HALF).unwrap().value = 0.0;
+    let without = calculate(&setup, &params).unwrap().calculated;
+    let of = |hkl: [i32; 3], wavelength: f64, p: f64| {
+        let sin = 0.5 * wavelength * inverse_spacing(hkl);
+        let sin_two = 2.0 * sin * (1.0 - sin * sin).sqrt();
+        intensity(hkl, p, |square| {
+            let x = 1.0e-3 * X * square * wavelength.powi(3) / sin_two;
+            (1.0 + x).sqrt().recip()
+        })
+    };
+    let wavelength = setup.lines[0].wavelength;
+    let mut change = 0.0_f64;
+    for ((hkl, found), without) in hkls().into_iter().zip(found).zip(without) {
+        let [up, down] = [polarization, -polarization * flipper]
+            .map(|p| of(hkl, wavelength, p) + SHARE * of(hkl.map(|i| 2 * i), 0.5 * wavelength, p));
+        let truth = up / down;
+        assert!(
+            (found / truth - 1.0).abs() < 1.0e-7,
+            "{hkl:?}: {found} for {truth}"
+        );
+        change = change.max((found / without - 1.0).abs());
+    }
+    assert!(change > 0.02, "{change}");
+}
+
+#[test]
+fn a_fit_of_ratios_finds_the_share_of_half_the_wavelength() {
+    let mut setup = halved(setup(beam(0.93, 0.96)));
+    let mut truth = started(&setup);
+    truth.get_mut(HALF).unwrap().value = 0.03;
+    let ratios = calculate(&setup, &truth).unwrap().calculated;
+    setup.data = Arc::new(Pattern {
+        two_theta: setup.data.two_theta.clone(),
+        sigma: Some(ratios.iter().map(|r| 0.01 * r).collect()),
+        intensity: ratios,
+    });
+    let mut params = truth.clone();
+    let mut freed = vec![(HALF.to_owned(), -0.03)];
+    for label in LABELS {
+        let parts = ["mx", "my", "mz"].into_iter();
+        freed.extend(parts.map(|part| (format!("g/m{label}/{part}"), 0.2)));
+    }
+    for (name, off) in &freed {
+        let param = params.get_mut(name).unwrap();
+        param.value += off;
+        param.state = State::Free {
+            min: Some(-20.0),
+            max: Some(20.0),
+        };
+    }
+    let fitted = rietveld(&setup, &params, &Control::default()).unwrap();
+    assert_eq!(fitted.status, Status::Converged);
+    for (name, _) in freed {
+        let found = fitted.values.iter().find(|v| v.name == name).unwrap();
+        let off = (found.value - truth[&name].value) / found.esd.unwrap();
+        assert!(off.abs() < 1.0e-3, "{name}: {off} esd");
+    }
+}
+
 /// The mean over a beam comes after the extinction, and is not the extinction of a mean.
 #[test]
 fn every_state_of_the_spin_has_its_own_extinction() {
@@ -456,9 +537,8 @@ fn a_ratio_that_makes_no_sense_is_refused() {
         change(list.flipping.as_mut().unwrap());
     };
     type Change<'a> = &'a dyn Fn(&mut Setup, &mut IntensityList);
-    let cases: [(Change, &str); 7] = [
+    let cases: [(Change, &str); 6] = [
         (&|_, list| list.kind = ListKind::Powder, "not of a powder"),
-        (&|_, list| list.half_wavelength = true, "no share of λ/2"),
         (
             &|setup, _| setup.radiation = Radiation::XRay { polarization: 0.5 },
             "are of neutrons",

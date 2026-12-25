@@ -295,6 +295,10 @@ struct ListName {
     /// Adds what half the wavelength gives at 2h, 2k, 2l, times `pattern/half_wavelength`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     half_wavelength: bool,
+    /// Gives every domain but the first a scale of its own, `PHASE/scale2` and so on, instead of
+    /// a share: to hold, refine or tie them one by one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    domain_scales: bool,
     /// The values are flipping ratios of polarized neutrons, spins along the field over spins
     /// against it: `{"field": [0, 0, 1], "polarization": 0.95, "flipper": 0.98}`, the field along
     /// a, b, c of the crystal, both shares 1 without them.
@@ -535,7 +539,7 @@ struct SetModel {
     /// `pattern/wavelength` moves the others, and `line_ratio` its intensity over that of the first
     /// line, `pattern/ratio2`, in place of the ratio of their weights, and `line_absorption` its own μR
     /// in the `capillary`, `pattern/muR2`, or `line_thickness` its own μt in the `transmission`,
-    /// `pattern/mu_t2`. `line_widths` adds `pattern/U2`, `pattern/V2` and `pattern/W2`
+    /// `pattern/mu_t2`; in the `plate`, `lines` give further lines a μ of their own, `pattern/mu2`. `line_widths` adds `pattern/U2`, `pattern/V2` and `pattern/W2`
     /// to U, V and W for that line, and `phase_line_widths` `<phase>/U2` … for one phase alone. Of `capillary`, `plate`, `fixed_incidence` (an opaque plate, the
     /// beam `incidence` degrees to its surface), `transmission` (`mu_t` attenuation lengths thick,
     /// `incidence` null where the scattering vector stays in the plate) and `film` (layers of
@@ -1140,6 +1144,9 @@ enum WeightingName {
     Likelihood,
     /// For a list of intensities: the mean of the σ² of all for each.
     Common,
+    /// For a list of intensities: its σ² times the reduced χ² that its own intensities have in the
+    /// result.
+    Chi2,
     /// The scheme WGHT of SHELXL, of which only a list of intensities has c and e:
     /// 1/w = (σ² + (aP)² + bP + d + e sin θ/λ) / q, P = f max(I, 0) + (1 - f) I_calc; q is 1, or
     /// exp(c s²) for c > 0 and 1 - exp(c s²) for c < 0, with s = sin θ/λ.
@@ -2666,6 +2673,7 @@ impl Server {
                         WeightingName::Unit => Weighting::Unit,
                         WeightingName::Likelihood => Weighting::Likelihood,
                         WeightingName::Common => Weighting::Common,
+                        WeightingName::Chi2 => Weighting::Chi2,
                         WeightingName::Shelx { a, b, c, d, e, f } => Weighting::Shelx {
                             a,
                             b,

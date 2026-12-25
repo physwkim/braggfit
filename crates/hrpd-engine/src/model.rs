@@ -375,6 +375,9 @@ pub enum Weighting {
     },
     /// The mean of the σ² of a list for each of its intensities.
     Common,
+    /// σ²χ² for a list of intensities that carries σ, with the reduced χ² that its own intensities
+    /// have in the result. Among several patterns, one that its model fits badly then counts less.
+    Chi2,
 }
 
 pub(crate) fn is_zero(value: &f64) -> bool {
@@ -389,7 +392,7 @@ impl Weighting {
     /// Whether the weights follow the calculated values.
     #[must_use]
     pub fn follows(self) -> bool {
-        matches!(self, Self::Likelihood | Self::Shelx { .. })
+        matches!(self, Self::Likelihood | Self::Shelx { .. } | Self::Chi2)
     }
 
     /// Whether it goes with the σ of the data, and does not stand in for them.
@@ -403,14 +406,14 @@ impl Weighting {
     pub fn is_of_list(self) -> bool {
         match self {
             Self::Shelx { c, e, .. } => c != 0.0 || e != 0.0,
-            _ => self == Self::Common,
+            _ => matches!(self, Self::Common | Self::Chi2),
         }
     }
 
     /// Whether a list of intensities can have it, given σ.
     #[must_use]
     pub fn suits_list(self) -> bool {
-        matches!(self, Self::Shelx { .. } | Self::Common)
+        matches!(self, Self::Shelx { .. } | Self::Common | Self::Chi2)
     }
 
     pub(crate) fn check(self, setup: &Setup) -> Result<(), EngineError> {
@@ -428,8 +431,8 @@ impl Weighting {
         let is_list = crate::IntensityList::of(setup).is_some();
         let wrong = if !is_list && self.is_of_list() {
             match self {
-                Self::Common => "are for a list of intensities",
-                _ => "with c or e are for a list of intensities",
+                Self::Shelx { .. } => "with c or e are for a list of intensities",
+                _ => "are for a list of intensities",
             }
         } else if is_list && setup.data.sigma.is_none() {
             "need σ in the data"
@@ -440,6 +443,7 @@ impl Weighting {
         };
         let name = match self {
             Self::Common => "equal weights from the mean σ²",
+            Self::Chi2 => "weights that follow χ²",
             _ => "SHELX weights",
         };
         Err(EngineError::Unsupported(format!("{name} {wrong}")))
@@ -568,7 +572,7 @@ impl Setup {
                 Some(y.iter().map(|value| value.max(1.0).sqrt()).collect())
             }
             Weighting::Unit => Some(vec![1.0; y.len()]),
-            Weighting::Common => None,
+            Weighting::Common | Weighting::Chi2 => None,
         }
     }
 }

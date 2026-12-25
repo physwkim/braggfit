@@ -14,7 +14,7 @@ use hrpd_engine::{
     LineRatio, LineThickness, LineWavelength, LineWidths, Link, ListFile, ListKind, Listing,
     Lorentz, LorentzLaw, Magnetic, MagneticLines, March, Measured, Member, Modulated, Offset,
     Oriented, OverallDisplacement, Overflow, Overlap, PairDistribution, Part, PeakShape, Phase,
-    PhaseLineWidths, PhaseShift, Pitschke, Plate, Points, PoleDensity, PoleShare, Poles,
+    PhaseLineWidths, PhaseShift, Pitschke, Plate, PlateLine, Points, PoleDensity, PoleShare, Poles,
     PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize,
     ScatteringLength, Setup, Single, Size, SizeShape, SmallestMagneticSpacing, SmallestSpacing,
     SpecimenShape, SpectrumCurve, Sphere, Spherical, SphericalAxes, Stacked, State, Strain,
@@ -477,7 +477,7 @@ struct Data {
     /// By phase: what the intensities of single reflections are multiplied with.
     #[serde(default)]
     reflection_factors: BTreeMap<String, FactorsEntry>,
-    /// `"sqrt"`, `"unit"`, `"likelihood"` or `{ shelx = { a = …, b = …, f = … } }`.
+    /// `"sqrt"`, `"unit"`, `"likelihood"`, `"common"`, `"chi2"` or `{ shelx = { a = …, b = …, f = … } }`.
     weighting: Option<Weighting>,
     /// See [`Input::without_data`].
     #[serde(skip)]
@@ -951,7 +951,13 @@ impl Specimen {
         }
     }
 
-    fn terms(&self, radius_mm: Option<f64>, phases: &[Phase]) -> Result<Vec<Arc<dyn Term>>, Error> {
+    /// `lines` are those with a `mu_per_cm` of their own.
+    fn terms(
+        &self,
+        radius_mm: Option<f64>,
+        lines: Vec<PlateLine>,
+        phases: &[Phase],
+    ) -> Result<Vec<Arc<dyn Term>>, Error> {
         let mut terms: Vec<Arc<dyn Term>> = Vec::new();
         if let Self::Capillary { offset: true, .. }
         | Self::FixedIncidence { offset: true, .. }
@@ -994,7 +1000,12 @@ impl Specimen {
             } => {
                 match (mu_per_cm, thickness_mm) {
                     (Some(mu), _) => {
-                        terms.push(Arc::new(Plate::new(mu, thickness_mm, radius_mm)?));
+                        terms.push(Arc::new(Plate::by_line(
+                            mu,
+                            thickness_mm,
+                            radius_mm,
+                            lines,
+                        )?));
                     }
                     (None, Some(_)) => {
                         return Err("the thickness of the plate needs its mu_per_cm".into());
@@ -1062,6 +1073,8 @@ struct LineEntry {
     mu_r: Option<f64>,
     /// That of the plate in transmission for this line, as `pattern/mu_t2` for the second, and so on.
     mu_t: Option<f64>,
+    /// That of the plate in reflection for this line, as `pattern/mu2` for the second, and so on.
+    mu_per_cm: Option<f64>,
 }
 
 impl Instrument {
@@ -1888,8 +1901,26 @@ impl Input {
         let (entries, mut phases): (Vec<_>, Vec<_>) = (self.phases.iter().zip(phases.to_vec()))
             .filter(|(entry, phase)| seen(entry, phase))
             .unzip();
+        let of_plate = instrument.lines.iter().enumerate();
+        let of_plate: Vec<PlateLine> = of_plate
+            .filter_map(|(line, entry)| {
+                let mu_per_cm = entry.mu_per_cm?;
+                Some(PlateLine { line, mu_per_cm })
+            })
+            .collect();
+        let absorbs = matches!(
+            own.specimen,
+            Some(Specimen::Plate {
+                mu_per_cm: Some(_),
+                ..
+            })
+        );
+        if !of_plate.is_empty() && !absorbs {
+            return Err("mu_per_cm of an emission line needs that of [specimen.plate]".into());
+        }
         if let Some(specimen) = own.specimen {
-            terms.splice(0..0, specimen.terms(instrument.radius_mm, &phases)?);
+            let of_specimen = specimen.terms(instrument.radius_mm, of_plate, &phases)?;
+            terms.splice(0..0, of_specimen);
         }
         let list = own.data.intensities.as_ref().map(|given| {
             let file = Intensities::read(&directory.join(&own.data.file), given.format)?;
@@ -3466,6 +3497,20 @@ mod tests {
             ["pattern/mu_t", "pattern/mu_t2", "pattern/mu_t3"],
         );
         assert_eq!(thick, [Some(0.2), Some(0.4), None]);
+        let opaque = own(
+            "mu_per_cm = 80\n[specimen.plate]\nmu_per_cm = 50\nthickness_mm = 0.2",
+            ["pattern/mu", "pattern/mu2", "pattern/mu3"],
+        );
+        assert_eq!(opaque, [Some(50.0), Some(80.0), None]);
+        for specimen in ["[specimen.plate]", "[specimen.capillary]\nmu_r = 1"] {
+            let first = "[[instrument.line]]\nwavelength = 1.2\nweight = 1\nmu_per_cm = 80";
+            let put = |text: String| {
+                let text = text.replace("wavelength = 1.2\n", "");
+                format!("{text}\n{first}\n{specimen}\n")
+            };
+            let refused = project_with("", put).map(|_| ()).unwrap_err().to_string();
+            assert!(refused.contains("[specimen.plate]"), "{refused}");
+        }
         for none in ["[1]", "[3]"] {
             let error = of_phase(none).unwrap_err().to_string();
             assert!(error.contains("no such line"), "{error}");

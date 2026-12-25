@@ -265,6 +265,11 @@ const PIECES: &[Entry] = &[
         "[instrument]\nintensity_curve = { @ }",
     ),
     (
+        "mu_per_cm = 80.0",
+        &[],
+        "[specimen.plate]\nmu_per_cm = 50.0\nthickness_mm = 0.2\n[[instrument.line]]\nwavelength = 1.2\nweight = 1\n[[instrument.line]]\nwavelength = 1.21\nweight = 0.5\n@",
+    ),
+    (
         "mu_r = 0.4",
         &[],
         "[specimen.capillary]\nmu_r = 0.3\n[[instrument.line]]\nwavelength = 1.2\nweight = 1\n[[instrument.line]]\nwavelength = 1.21\nweight = 0.5\n@",
@@ -631,6 +636,13 @@ const PIECES: &[Entry] = &[
          [[restraint]]\ndistance = [\"S\", \"O3\"]\ntarget = 1.473\nsigma = 0.01\n@",
     ),
     ("particle_um = 28.0", &[], PHASE),
+    (
+        "\"g/scale3\" = { tie = \"2 * {g/scale2}\" }",
+        &[],
+        "[data]\nfile = \"columns.hkl\"\n[data.intensities]\nformat = \"columns\"\ndomain_scales = true\n\
+         twins = [[[0, 1, 0], [1, 0, 0], [0, 0, -1]], [[-1, 0, 0], [0, -1, 0], [0, 0, 1]]]\n\
+         [[phase]]\nname = \"g\"\n[parameters]\n@",
+    ),
     (
         "moment = \"Fe1\"",
         &[("Fe1", "Mn")],

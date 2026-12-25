@@ -1,10 +1,23 @@
 //! A flat plate in symmetric reflection.
 
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
 use crate::EngineError;
 use crate::terms::{Depth, Effect, PER_DEGREE, Parameter, Ray, Term, TermSpec};
 
 /// Attenuation lengths beyond which nothing is left.
 const OPAQUE: f64 = 700.0;
+
+/// The absorption coefficient of a [`Plate`] for an emission line of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlateLine {
+    /// Position in [`crate::Setup::lines`], from 1: the first has that of the plate.
+    pub line: usize,
+    pub mu_per_cm: f64,
+}
 
 /// A plate that holds the whole beam at every angle. `pattern/mu` is the absorption coefficient of
 /// the packed powder (cm⁻¹), `pattern/thickness` its thickness (mm) if it is not opaque.
@@ -12,11 +25,15 @@ const OPAQUE: f64 = 700.0;
 /// A layer at depth z has the weight exp(-2μz / sin θ) of the paths in and out, and diffracts where
 /// a specimen displaced by z does, at -2 z cos θ / R: Cline et al., J. Res. NIST 120 (2015) 173,
 /// Table 1. The integrated intensity is then 1 - exp(-2μt / sin θ), relative to an opaque plate.
+///
+/// An opaque plate diffracts as 1/μ. A line of μ₂ of its own, `pattern/mu2` and so on, has
+/// μ/μ₂ (1 - exp(-2μ₂t / sin θ)), so that its weight stays that in the beam.
 #[derive(Debug)]
 pub struct Plate {
     mu_per_cm: f64,
     thickness_mm: Option<f64>,
     radius_mm: Option<f64>,
+    lines: Vec<PlateLine>,
 }
 
 impl Plate {
@@ -26,7 +43,17 @@ impl Plate {
         thickness_mm: Option<f64>,
         radius_mm: Option<f64>,
     ) -> Result<Self, EngineError> {
-        if thickness_mm.is_none() && radius_mm.is_none() {
+        Self::by_line(mu_per_cm, thickness_mm, radius_mm, Vec::new())
+    }
+
+    /// [`Self::new`] where each of `lines` has an absorption coefficient of its own.
+    pub fn by_line(
+        mu_per_cm: f64,
+        thickness_mm: Option<f64>,
+        radius_mm: Option<f64>,
+        lines: Vec<PlateLine>,
+    ) -> Result<Self, EngineError> {
+        if thickness_mm.is_none() && radius_mm.is_none() && lines.is_empty() {
             return Err(EngineError::Unsupported(
                 "the absorption coefficient of a plate changes nothing without its thickness or \
                  the goniometer radius"
@@ -37,37 +64,50 @@ impl Plate {
             mu_per_cm,
             thickness_mm,
             radius_mm,
+            lines,
         })
+    }
+
+    /// The lines that have a coefficient of their own.
+    pub(crate) fn lines_of(terms: &[Arc<dyn Term>]) -> Vec<usize> {
+        let specs = terms.iter().filter_map(|term| term.spec());
+        specs
+            .filter_map(|spec| match spec {
+                TermSpec::Plate { lines, .. } => Some(lines),
+                _ => None,
+            })
+            .flatten()
+            .map(|own| own.line)
+            .collect()
+    }
+
+    /// Position of the coefficient of the line of `ray` among the values.
+    fn coefficient(&self, ray: &Ray) -> usize {
+        let own = self.lines.iter().position(|own| own.line == ray.source);
+        own.map_or(0, |i| 1 + usize::from(self.thickness_mm.is_some()) + i)
     }
 
     /// 2μt / sin θ
     fn lengths(&self, ray: &Ray, values: &[f64]) -> Effect {
         let (sin, cos) = (0.5 * ray.two_theta).to_radians().sin_cos();
-        let Some(thickness) = values.get(1) else {
-            return Effect {
-                value: OPAQUE,
-                by_two_theta: 0.0,
-                by_wavelength: 0.0,
-                by_cell: [0.0; 6],
-                by_parameters: vec![0.0],
-            };
-        };
-        let value = 0.2 * values[0] * thickness / sin;
-        if value > OPAQUE {
-            return Effect {
-                value: OPAQUE,
-                by_two_theta: 0.0,
-                by_wavelength: 0.0,
-                by_cell: [0.0; 6],
-                by_parameters: vec![0.0; 2],
-            };
+        let opaque = Effect::constant(OPAQUE, values.len());
+        if self.thickness_mm.is_none() {
+            return opaque;
         }
+        let mu = self.coefficient(ray);
+        let value = 0.2 * values[mu] * values[1] / sin;
+        if value > OPAQUE {
+            return opaque;
+        }
+        let mut by_parameters = vec![0.0; values.len()];
+        by_parameters[mu] = value / values[mu];
+        by_parameters[1] = value / values[1];
         Effect {
             value,
             by_two_theta: -value * cos / sin * PER_DEGREE,
             by_wavelength: 0.0,
             by_cell: [0.0; 6],
-            by_parameters: vec![value / values[0], value / thickness],
+            by_parameters,
         }
     }
 }
@@ -78,6 +118,7 @@ impl Term for Plate {
             mu_per_cm: self.mu_per_cm,
             thickness_mm: self.thickness_mm,
             radius_mm: self.radius_mm,
+            lines: self.lines.clone(),
         })
     }
 
@@ -108,25 +149,52 @@ impl Term for Plate {
             ),
             ..Parameter::new("pattern/thickness", thickness)
         });
-        std::iter::once(mu).chain(thickness).collect()
+        let of_line = self.lines.iter().map(|own| {
+            let name = format!("pattern/mu{}", own.line + 1);
+            Parameter {
+                limits: [1.0e-3, f64::INFINITY],
+                intensity_only: self.radius_mm.is_none(),
+                caution: caution(
+                    &name,
+                    "pattern/mu and the ratio of the line to the first one",
+                ),
+                ..Parameter::new(&name, own.mu_per_cm)
+            }
+        });
+        std::iter::once(mu)
+            .chain(thickness)
+            .chain(of_line)
+            .collect()
     }
 
     fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
-        self.thickness_mm?;
+        let mu = self.coefficient(ray);
+        if self.thickness_mm.is_none() && mu == 0 {
+            return None;
+        }
         let mut effect = self.lengths(ray, values);
         let slope = (-effect.value).exp();
         effect.value = -(-effect.value).exp_m1();
         effect.by_two_theta *= slope;
         effect.by_parameters.iter_mut().for_each(|v| *v *= slope);
+        if mu > 0 {
+            let weaker = values[0] / values[mu];
+            effect.value *= weaker;
+            effect.by_two_theta *= weaker;
+            effect.by_parameters.iter_mut().for_each(|v| *v *= weaker);
+            effect.by_parameters[0] += effect.value / values[0];
+            effect.by_parameters[mu] -= effect.value / values[mu];
+        }
         Some(effect)
     }
 
     fn depth(&self, ray: &Ray, values: &[f64]) -> Option<Depth> {
-        let unit = (-10.0 / self.radius_mm?).to_degrees() / values[0];
+        let mu = self.coefficient(ray);
+        let unit = (-10.0 / self.radius_mm?).to_degrees() / values[mu];
         let two_theta = ray.two_theta.to_radians();
         let value = 0.5 * unit * two_theta.sin();
         let mut by_parameters = vec![0.0; values.len()];
-        by_parameters[0] = -value / values[0];
+        by_parameters[mu] = -value / values[mu];
         Some(Depth {
             shift: Effect {
                 value,
@@ -267,6 +335,63 @@ mod tests {
                     layers(&plate, two_theta, values)[i].shift.clone()
                 });
             }
+        }
+    }
+
+    #[test]
+    fn a_line_of_its_own_matches_finite_differences() {
+        let line = PlateLine {
+            line: 1,
+            mu_per_cm: 5.0,
+        };
+        let second = |two_theta| Ray {
+            two_theta,
+            source: 1,
+            ..RAY
+        };
+        for (thickness, values) in [
+            (Some(0.1), vec![2.0, 0.1, 5.0]),
+            (Some(1.0), vec![2.0, 1.0, 0.7]),
+            (None, vec![2.0, 5.0]),
+        ] {
+            let plate = Plate::by_line(2.0, thickness, Some(200.0), vec![line]).unwrap();
+            check("intensity", &values, &|two_theta, values| {
+                plate.intensity(&second(two_theta), values).unwrap()
+            });
+            check("shift", &values, &|two_theta, values| {
+                plate.depth(&second(two_theta), values).unwrap().shift
+            });
+            check("lengths", &values, &|two_theta, values| {
+                plate.depth(&second(two_theta), values).unwrap().lengths
+            });
+        }
+    }
+
+    /// ∫ exp(-2μz / sin θ) dz over the plate, by the midpoint rule, line over line.
+    #[test]
+    fn lines_diffract_as_the_depth_they_reach() {
+        let line = PlateLine {
+            line: 1,
+            mu_per_cm: 90.0,
+        };
+        let plate = Plate::by_line(30.0, Some(0.2), None, vec![line]).unwrap();
+        let values = [30.0, 0.2, 90.0];
+        for two_theta in [20.0_f64, 100.0] {
+            let sin = (0.5 * two_theta).to_radians().sin();
+            let reached = |mu: f64| -> f64 {
+                let depths = (0..20000).map(|i| 0.02 * (f64::from(i) + 0.5) / 20000.0);
+                depths.map(|z| (-2.0 * mu * z / sin).exp()).sum()
+            };
+            let of = |source| {
+                let ray = Ray {
+                    two_theta,
+                    source,
+                    ..RAY
+                };
+                plate.intensity(&ray, &values).unwrap().value
+            };
+            let (own, expected) = (of(1) / of(0), reached(90.0) / reached(30.0));
+            assert!((own / expected - 1.0).abs() < 1.0e-6, "{own} {expected}");
         }
     }
 

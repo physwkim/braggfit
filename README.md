@@ -238,6 +238,10 @@ keeps the illuminated length (sin θ), `overflow_below = 20` for a plate shorter
 1/sin 2θ, and `intensity_curve = { points = [[10, 1], [90, 0.9]] }`, a factor over 2θ, or with `polynomial = [c₁, c₂, …]`
 or `maxwellian = [c₁, c₂, c₃, …]`, c₁ + c₂ exp(−c₃/x²)/x⁵ + c₄ exp(−c₅x²) + …. `mu_r = 0.4` under the second
 `[[instrument.line]]` or a later one gives that line its own absorption in the capillary, as `pattern/muR2` and so on, and `mu_t` in the same place that in a plate in transmission, as `pattern/mu_t2`.
+`mu_per_cm = 80.0` there gives it its own μ₂ in `[specimen.plate]`, as `pattern/mu2`: its transparency, and its intensity
+times μ/μ₂ (1 − exp(−2μ₂t/sin θ)), t the thickness, for a line taken up more strongly comes from less powder. The `weight` of the
+line is then that in the beam. Only the transparency and the
+thickness of a thin plate set `pattern/mu2` apart from `pattern/ratio2`; fix one of them where neither shows.
 
 The peak shape is that of Thompson, Cox and Hastings, with the axial divergence of `axial`. Under `[instrument]`,
 `shape = { name = "pearson_vii", m = [2.0, 0, 0] }` takes another one; under `[[phase]]` it is that of one phase,
@@ -635,7 +639,8 @@ format = "hklf4"                     # "hklf3", "hklf5", "fullprof", "white", or
 twins = [[[0, 1, 0], [1, 0, 0], [0, 0, -1]]]    # turns h k l into those of domain 2, 3, …
 # kind = "powder"                    # with the multiplicity and Lorentz factor of a powder; "crystal" without it
 # phase = "PbSO4"                    # needed with several phases
-# half_wavelength = true             # adds pattern/half_wavelength, the share of λ/2
+# half_wavelength = true             # adds pattern/half_wavelength, the share of λ/2; for a crystal, white beams and ratios too
+# domain_scales = true               # a scale for each domain, <phase>/scale2, …3, instead of shares
 # flipping = { field = [0, 0, 1], polarization = 0.95, flipper = 0.98 }   # the values are flipping ratios
 # min_over_sigma = 3                 # leaves out what is below 3 σ
 # partial = 1                        # adds the partial structure factors of a FullProf file, times this
@@ -648,7 +653,9 @@ is named with its values in every result.
 
 A pattern takes `shelx` too, without `c` and `e`.
 
-Without `weighting` the weights are 1/σ²; `"common"` gives all the mean of the σ², and `shelx` also takes `c`, `d`, `e`
+Without `weighting` the weights are 1/σ²; `"common"` gives all the mean of the σ². `"chi2"` multiplies the σ² by the
+reduced χ² of the list itself, fit after fit until it settles (`Rmuc` in FullProf): of several lists and patterns, one that
+the model fits badly counts less. For a list alone this changes the esds only. The result says by how much. `shelx` also takes `c`, `d`, `e`
 and `f` of WGHT. A σ of 0 is none: a list without any takes `weighting = "unit"`, and where others have one the
 reflection is left out. `columns` may have the number of the domain after σ, or those of the phase and the domain. μR and the
 polarization of a FullProf powder list are used, and are not to be given a second time. The output has R(F²), wR(F²) and
@@ -656,10 +663,16 @@ R(F) of each list. The wavelength is that of the file unless `[instrument]` has 
 X-ray intensities of a crystal are taken as corrected for polarization. A twin adds `<phase>/twin2`, `…3`, the shares of
 the domains, the first being the rest; `hklf5` brings the domains itself, and FullProf's list of several phases
 (`dim 3` on its second line) with `format = "fullprof"` the phases, in the order of the project, and their domains.
+With `domain_scales` every domain but the first has instead a scale of its own, `<phase>/scale2`, `…3`, and `<phase>/scale` is
+that of the first alone. Each is free, fixed or tied by itself, as `"g/scale3" = { tie = "2 * {g/scale2}" }`: for a domain
+whose scale is known, or crystals measured one after the other in one list.
 `white` is FullProf's file of a crystal in a white beam (Laue or time of flight): each reflection has its own wavelength,
 which its extinction follows, and the number of its scale becomes the domain. It names no phases: with several, give each its own
 list in its own `[[pattern]]`, with `phase` in `[pattern.data.intensities]` and `patterns` under the `[[phase]]`. Its equivalents are not averaged, and it is
 refused for electrons and for X-rays with f′ and f″ from the table.
+With `half_wavelength`, |F|² of 2h 2k 2l times the share is added to that of h k l, with its own extinction at half of the
+wavelength of the reflection; the absorption column of a `white` file then counts for both. Flipping ratios add it to
+both of their intensities, for neutrons of λ/2 that are as polarized as those of λ.
 Equivalent reflections stay apart in the refinement; `hrpd reflections` writes their means.
 `extinction` can then also be `model = "anisotropic"`, with `<phase>/extinction11` to `extinction23`. Beside patterns, a
 phase's extinction acts on the lists only, its widths, strain, size and line shifts on the patterns only, and its texture
@@ -958,7 +971,8 @@ absorption = { cylinder = { mu_r = 0.0, per_angstrom = 0.16 } }   # or plate, ex
 
 `absorption` is also `{ exponential = { coefficient } }` for exp(−Aλ²), `{ exponential_linear = { coefficient } }` for
 exp(−Aλ), A being `pattern/absorption`, and `{ annulus = { mu_r, per_angstrom, inner } }` for a hollow cylinder whose inner
-radius is `inner` times the outer one R of μR.
+radius is `inner` times the outer one R of μR. `pattern/inner` can be refined where the drawing of the holder is not to be
+trusted; the absorption and the displacement parameters imitate it, so fix those first.
 
 The time is zero + difC d + difA d² + difB/d, the Gaussian variance sigma0 + sigma1 d² + sigma2 d⁴ +
 sigma_over_d2/d² + sigma_times_d d and the Lorentzian FWHM gamma0 + gamma1 d + gamma2 d², all under `pattern/`. The sigmaQ of files

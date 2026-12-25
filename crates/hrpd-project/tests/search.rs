@@ -530,8 +530,15 @@ fn what_cannot_be_searched_or_taken_is_refused() {
 
 /// Loads a list of a twinned crystal into the pattern, with the intensities of the true structure
 /// and `half` of λ/2, and puts the atoms elsewhere. `own` is before the names of the pattern.
-fn list_of_a_crystal(project: &Project, pattern: &str, own: &str, half: f64) -> usize {
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("search-{pattern}-{half}.hkl"));
+fn list_of_a_crystal(
+    project: &Project,
+    pattern: &str,
+    own: &str,
+    half: f64,
+    scales: bool,
+) -> usize {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("search-{pattern}-{half}-{scales}.hkl"));
     let load = |text: String| {
         std::fs::write(&path, text).unwrap();
         let list = Command::LoadIntensityList {
@@ -540,13 +547,21 @@ fn list_of_a_crystal(project: &Project, pattern: &str, own: &str, half: f64) -> 
             list: ListFile {
                 twins: vec![[[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]]],
                 half_wavelength: half > 0.0,
+                domain_scales: scales,
                 flipping: None,
                 ..ListFile::new(IntensityFormat::Columns)
             },
             wavelength: None,
         };
         project.execute(list).unwrap();
-        set(project, &format!("{own}g/twin2"), 0.2);
+        match scales {
+            true => {
+                // Loading a list fits the first.
+                let first = project.snapshot().params[&format!("{own}g/scale")].value;
+                set(project, &format!("{own}g/scale2"), 3.0 * first);
+            }
+            false => set(project, &format!("{own}g/twin2"), 0.2),
+        }
         if half > 0.0 {
             let own = if own.is_empty() { "pattern/" } else { own };
             set(project, &format!("{own}half_wavelength"), half);
@@ -587,15 +602,17 @@ fn explained(project: &Project, search: Search, count: usize) -> Arc<Found> {
 
 #[test]
 fn a_project_with_a_list_of_a_crystal_is_searched_from_it() {
-    let project = project(50);
-    let count = list_of_a_crystal(&project, "pattern", "", 0.3);
-    let needs = Search::default().needs_fit(&project.snapshot()).unwrap();
-    assert!(!needs);
-    let found = explained(&project, Search::default(), count);
-    let solved = found.candidates[0].solved.clone();
-    project.execute(Command::TakeSolution(solved)).unwrap();
-    let left = unexplained(&project);
-    assert!(left < 1.0e-3, "{left}");
+    for (half, scales) in [(0.3, false), (0.0, true)] {
+        let project = project(50);
+        let count = list_of_a_crystal(&project, "pattern", "", half, scales);
+        let needs = Search::default().needs_fit(&project.snapshot()).unwrap();
+        assert!(!needs);
+        let found = explained(&project, Search::default(), count);
+        let solved = found.candidates[0].solved.clone();
+        project.execute(Command::TakeSolution(solved)).unwrap();
+        let left = unexplained(&project);
+        assert!(left < 1.0e-3, "{left}");
+    }
 }
 
 #[test]
@@ -611,7 +628,7 @@ fn a_list_beside_a_pattern_is_searched_and_the_pattern_is_not() {
         bodies: Vec::new(),
     })
     .unwrap();
-    let count = list_of_a_crystal(&project, "crystal", "crystal/", 0.0);
+    let count = list_of_a_crystal(&project, "crystal", "crystal/", 0.0, false);
     let of = |pattern: &str| Search {
         pattern: Some(pattern.into()),
         ..Search::default()

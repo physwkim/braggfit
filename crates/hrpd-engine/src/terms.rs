@@ -25,9 +25,10 @@ use crate::{
     ExtraSize, Film, FilmLayer, FixedIncidence, HarmonicStrain, Harmonics, HklFactor, HklFactors,
     HklShift, HklShifts, Integrated, IntensityCurve, IntensityList, LineAbsorption, LineThickness,
     Lorentz, LorentzLaw, MagneticLines, March, Offset, Oriented, OverallDisplacement, Overflow,
-    PairDistribution, PhaseShift, Pitschke, Plate, PoleDensity, PoleShare, Poles, Radiation,
-    ResolutionFile, Roughness, SatelliteSize, Single, Size, SizeShape, Strain, StrainComponent,
-    TextureAxis, TextureMixture, TimeOfFlight, Transmission, Turbostratic, VariableSlit, upstream,
+    PairDistribution, PhaseShift, Pitschke, Plate, PlateLine, PoleDensity, PoleShare, Poles,
+    Radiation, ResolutionFile, Roughness, SatelliteSize, Single, Size, SizeShape, Strain,
+    StrainComponent, TextureAxis, TextureMixture, TimeOfFlight, Transmission, Turbostratic,
+    VariableSlit, upstream,
 };
 
 /// Largest axial span, in FWHM, that [`Axial`] integrates to 0.1 % of the height.
@@ -190,6 +191,8 @@ pub enum TermSpec {
         mu_per_cm: f64,
         thickness_mm: Option<f64>,
         radius_mm: Option<f64>,
+        #[serde(default)]
+        lines: Vec<PlateLine>,
     },
     /// [`FixedIncidence::new`]
     FixedIncidence {
@@ -433,7 +436,13 @@ impl TermSpec {
                 mu_per_cm,
                 thickness_mm,
                 radius_mm,
-            } => Arc::new(Plate::new(mu_per_cm, thickness_mm, radius_mm)?),
+                ref lines,
+            } => Arc::new(Plate::by_line(
+                mu_per_cm,
+                thickness_mm,
+                radius_mm,
+                lines.clone(),
+            )?),
             Self::Roughness { p, q } => Arc::new(Roughness { p, q }),
             Self::Pitschke { c, tau } => Arc::new(Pitschke { c, tau }),
             Self::Wavelength => Arc::new(Wavelength),
@@ -1061,6 +1070,11 @@ impl Terms {
 
     pub fn list(&self) -> Option<&IntensityList> {
         self.list.as_ref().map(|own| own.list())
+    }
+
+    /// Whether [`Self::shared`] has the scale of the component in it.
+    pub fn is_apart(&self, component: &Component) -> bool {
+        (self.list.as_ref()).is_some_and(|own| own.is_apart(component))
     }
 
     /// Of a component of the list, `factor` times the fraction of its domain, and times the share of

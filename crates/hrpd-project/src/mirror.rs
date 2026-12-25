@@ -157,10 +157,16 @@ fn of_term<'a>(term: &'a mut TermSpec, phases: &[String]) -> Vec<Slot<'a>> {
         TermSpec::Plate {
             mu_per_cm,
             thickness_mm,
+            lines,
             ..
         } => {
             let thickness = thickness_mm.iter_mut().map(|own| ("thickness", own));
-            slots(pattern, [("mu", mu_per_cm)].into_iter().chain(thickness))
+            let mut all = slots(pattern, [("mu", mu_per_cm)].into_iter().chain(thickness));
+            all.extend(lines.iter_mut().map(|own| {
+                let name = format!("{pattern}/mu{}", own.line + 1);
+                Slot(name, &mut own.mu_per_cm, Unit::Times(1.0))
+            }));
+            all
         }
         TermSpec::Roughness { p, q } => slots(pattern, [("roughness_p", p), ("roughness_q", q)]),
         TermSpec::Pitschke { c, tau } => {
@@ -240,13 +246,15 @@ fn of_term<'a>(term: &'a mut TermSpec, phases: &[String]) -> Vec<Slot<'a>> {
         }
         TermSpec::TimeOfFlight(bank) => {
             let absorption = match &mut bank.absorption {
-                Some(
-                    BeamAbsorption::Cylinder { mu_r, per_angstrom }
-                    | BeamAbsorption::Annulus {
-                        mu_r, per_angstrom, ..
-                    },
-                ) => {
+                Some(BeamAbsorption::Cylinder { mu_r, per_angstrom }) => {
                     vec![("muR", mu_r), ("muR_per_A", per_angstrom)]
+                }
+                Some(BeamAbsorption::Annulus {
+                    mu_r,
+                    per_angstrom,
+                    inner,
+                }) => {
+                    vec![("muR", mu_r), ("muR_per_A", per_angstrom), ("inner", inner)]
                 }
                 Some(BeamAbsorption::Plate { mu_t, per_angstrom }) => {
                     vec![("muT", mu_t), ("muT_per_A", per_angstrom)]

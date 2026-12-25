@@ -230,9 +230,24 @@ fn listed(
         1 => (name.to_owned(), "pattern"),
         _ => (format!("{pattern}/{name}"), pattern.as_str()),
     };
-    let twins: Vec<f64> = (2..)
-        .map_while(|n| value(format!("{of_phase}/twin{n}")))
-        .collect();
+    // Times one scale, which is the search's to find.
+    let numbered = |last: &str| -> Vec<f64> {
+        let own = (2..).map_while(|n| value(format!("{of_phase}/{last}{n}")));
+        own.collect()
+    };
+    let shares: Vec<f64> = if list.domain_scales {
+        let mut all = vec![value(format!("{of_phase}/scale")).unwrap_or(1.0)];
+        all.extend(numbered("scale"));
+        let largest = all.iter().copied().fold(0.0, f64::max);
+        if largest <= 0.0 {
+            return refuse(format!("the scales of the domains of {name} are zero"));
+        }
+        all.into_iter().map(|own| own / largest).collect()
+    } else {
+        let twins = numbered("twin");
+        let first = 1.0 - twins.iter().sum::<f64>();
+        [first].into_iter().chain(twins).collect()
+    };
     let half = match list.half_wavelength {
         true => value(format!("{of_pattern}/half_wavelength")),
         false => None,
@@ -255,11 +270,7 @@ fn listed(
             );
         }
         let reflections = components.iter().flat_map(|own| {
-            let share = match own.domain {
-                0 => 1.0 - twins.iter().sum::<f64>(),
-                domain => twins[domain - 1],
-            };
-            let factor = share * f64::from(own.multiplicity.unwrap_or(1));
+            let factor = shares[own.domain] * f64::from(own.multiplicity.unwrap_or(1));
             let of = |hkl, factor| Reflection { hkl, factor };
             let second = half.map(|half| of(own.hkl.map(|h| 2 * h), half * factor));
             [Some(of(own.hkl, factor)), second].into_iter().flatten()

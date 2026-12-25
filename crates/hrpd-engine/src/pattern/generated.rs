@@ -224,6 +224,7 @@ fn listed(
     let list = TermSpec::Intensities(IntensityList {
         kind: ListKind::Crystal,
         half_wavelength: false,
+        domain_scales: false,
         flipping,
         observations: Arc::new(observations),
     });

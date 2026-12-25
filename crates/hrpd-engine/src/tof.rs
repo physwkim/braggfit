@@ -2,7 +2,7 @@
 //! every reflection has its own wavelength λ = 2 d sin θ.
 
 use std::f64::consts::PI;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use hrpd_io::{Form, Resolution};
 use phasesmith_core::{GridView, TofIncidentSpectrum};
@@ -308,43 +308,78 @@ pub(crate) fn through_plate(mu_t: f64, two_theta: f64) -> [f64; 2] {
 #[derive(Debug)]
 pub(crate) struct Cylinder {
     two_theta: f64,
-    /// Radius of the hollow, that of the cylinder being 1.
+    /// For the last radius of the hollow asked for.
+    table: Mutex<Option<Arc<Hollow>>>,
+}
+
+#[derive(Debug)]
+struct Hollow {
+    /// Its radius, that of the cylinder being 1.
     inner: f64,
-    /// ln A and its slope at even steps of μR.
-    table: OnceLock<Vec<[f64; 2]>>,
+    /// ln A and its slope by `inner`, each with its slope by μR at even steps of that.
+    knots: Vec<[[f64; 2]; 2]>,
 }
 
 impl Cylinder {
-    pub fn new(two_theta: f64, inner: f64) -> Self {
+    const STEPS: u32 = 200;
+    const STEP: f64 = 0.1;
+
+    pub fn new(two_theta: f64) -> Self {
         Self {
             two_theta: two_theta.to_radians(),
-            inner,
-            table: OnceLock::new(),
+            table: Mutex::new(None),
         }
     }
 
-    /// With its slope by μR, from cubic pieces of the logarithm.
-    pub fn transmission(&self, mu_r: f64) -> [f64; 2] {
-        const STEPS: u32 = 200;
-        const STEP: f64 = 0.1;
-        let exact = |mu_r| match self.inner > 0.0 {
-            true => hollow_transmission(mu_r, self.two_theta, self.inner, 24, 32),
-            false => transmission(mu_r, self.two_theta, 24, 32),
-        };
-        let place = mu_r / STEP;
-        if !(0.0..f64::from(STEPS)).contains(&place) {
-            return exact(mu_r);
+    fn exact(&self, mu_r: f64, inner: f64) -> [f64; 4] {
+        if inner > 0.0 {
+            return hollow_transmission(mu_r, self.two_theta, inner, 24, 32);
         }
-        let table = self.table.get_or_init(|| {
-            let knots = (0..=STEPS).map(|i| exact(STEP * f64::from(i)));
-            knots.map(|[a, slope]| [a.ln(), STEP * slope / a]).collect()
+        let [a, slope] = transmission(mu_r, self.two_theta, 24, 32);
+        [a, slope, 0.0, 0.0]
+    }
+
+    fn table(&self, inner: f64) -> Arc<Hollow> {
+        // Replaced as a whole, so a panic of another thread leaves it valid.
+        let mut table = self.table.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(known) = &*table
+            && known.inner.to_bits() == inner.to_bits()
+        {
+            return known.clone();
+        }
+        let knots = (0..=Self::STEPS).map(|i| {
+            let [a, by_mu, by_inner, mixed] = self.exact(Self::STEP * f64::from(i), inner);
+            let (slope, wider) = (by_mu / a, by_inner / a);
+            [
+                [a.ln(), Self::STEP * slope],
+                [wider, Self::STEP * (mixed / a - wider * slope)],
+            ]
         });
-        let k = place as usize;
-        let ([a, m], [b, n], t) = (table[k], table[k + 1], place.fract());
-        let (second, third) = (3.0 * (b - a) - 2.0 * m - n, m + n - 2.0 * (b - a));
-        let value = (a + t * (m + t * (second + t * third))).exp();
-        let slope = m + t * (2.0 * second + 3.0 * t * third);
-        [value, value * slope / STEP]
+        let knots = knots.collect();
+        table.insert(Arc::new(Hollow { inner, knots })).clone()
+    }
+
+    /// With its slopes by μR and by the radius `inner` of the hollow, from cubic pieces of the
+    /// logarithm.
+    pub fn transmission(&self, mu_r: f64, inner: f64) -> [f64; 3] {
+        let place = mu_r / Self::STEP;
+        if !(0.0..f64::from(Self::STEPS)).contains(&place) {
+            let [a, by_mu, by_inner, _] = self.exact(mu_r, inner);
+            return [a, by_mu, by_inner];
+        }
+        let table = self.table(inner);
+        let (k, t) = (place as usize, place.fract());
+        let piece = |of: usize| {
+            let ([a, m], [b, n]) = (table.knots[k][of], table.knots[k + 1][of]);
+            let (second, third) = (3.0 * (b - a) - 2.0 * m - n, m + n - 2.0 * (b - a));
+            [
+                a + t * (m + t * (second + t * third)),
+                m + t * (2.0 * second + 3.0 * t * third),
+            ]
+        };
+        let ([log, slope], [by_inner, _]) = (piece(0), piece(1));
+        let value = log.exp();
+        [value, value * slope / Self::STEP, value * by_inner]
     }
 }
 
@@ -363,7 +398,7 @@ pub struct Bank {
     /// The parameters of the pattern, before those of the phases.
     of_pattern: Vec<Parameter>,
     /// Positions of the widths, the pulse and the absorption among the parameters of the pattern:
-    /// all but what gives the time.
+    /// all but what gives the time and the ratio of the radii.
     shared: Vec<usize>,
     first_of_absorption: usize,
     given: Given,
@@ -461,6 +496,8 @@ const RISE_TIME: usize = PULSE + 4;
 const FALL_TIME: usize = PULSE + 8;
 /// Of beta0 and kappa in the pulse of Ikeda and Carpenter.
 const LEAST: f64 = 1.0e-3;
+/// Of the inner radius of an annulus over the outer one.
+const WIDEST: f64 = 0.999;
 
 impl Bank {
     /// # Errors
@@ -470,13 +507,13 @@ impl Bank {
         let positive = |x: f64| x > 0.0 && x.is_finite();
         let plate = matches!(spec.absorption, Some(BeamAbsorption::Plate { .. }));
         let inner = match spec.absorption {
-            Some(BeamAbsorption::Annulus { inner, .. }) => inner,
-            _ => 0.0,
+            Some(BeamAbsorption::Annulus { inner, .. }) => Some(inner),
+            _ => None,
         };
         let refused = [
             (
-                !(0.0..1.0).contains(&inner),
-                "an inner radius from 0 to below 1, that of the specimen",
+                inner.is_some_and(|inner| !(0.0..=WIDEST).contains(&inner)),
+                "an inner radius from 0 to 0.999 of that of the specimen",
             ),
             (
                 !(spec.two_theta > 0.0 && spec.two_theta < 180.0),
@@ -503,7 +540,9 @@ impl Bank {
                 PULSE..PULSE
             }
         };
-        let shared = (SIGMA..of_pattern.len()).filter(|i| !of_time.contains(i));
+        // The hollow is one of the specimen, not of a phase.
+        let last = of_pattern.len() - usize::from(inner.is_some());
+        let shared = (SIGMA..last).filter(|i| !of_time.contains(i));
         Ok(Self {
             shared: shared.collect(),
             of_pattern,
@@ -513,7 +552,7 @@ impl Bank {
             range: None,
             phases: Vec::new(),
             alone: true,
-            cylinder: Cylinder::new(spec.two_theta, inner),
+            cylinder: Cylinder::new(spec.two_theta),
             given: Given::default(),
         })
     }
@@ -847,7 +886,16 @@ impl Bank {
         let own = &values[first..];
         let [value, slope] = match kind {
             BeamAbsorption::Cylinder { .. } | BeamAbsorption::Annulus { .. } => {
-                self.cylinder.transmission(own[0] + own[1] * wavelength)
+                let inner = own
+                    .get(2)
+                    .filter(|_| matches!(kind, BeamAbsorption::Annulus { .. }));
+                let mu_r = own[0] + own[1] * wavelength;
+                let inside = inner.copied().unwrap_or_default();
+                let [value, slope, by_inner] = self.cylinder.transmission(mu_r, inside);
+                if inner.is_some() {
+                    effect.by_parameters[first + 2] = by_inner;
+                }
+                [value, slope]
             }
             BeamAbsorption::Plate { .. } => {
                 through_plate(own[0] + own[1] * wavelength, self.spec.two_theta)
@@ -1024,6 +1072,19 @@ fn of_pattern(spec: &TimeOfFlight) -> Vec<Parameter> {
         ) => {
             absorbing("muR", mu_r);
             absorbing("muR_per_A", per_angstrom);
+            if let Some(BeamAbsorption::Annulus { inner, .. }) = spec.absorption {
+                all.push(Parameter {
+                    limits: [0.0, WIDEST],
+                    intensity_only: true,
+                    caution: Some(
+                        "pattern/inner is refined: it is a measure of the sample holder, and the \
+                         absorption coefficient and the displacement parameters imitate it; \
+                         better fix it at the measured value"
+                            .to_owned(),
+                    ),
+                    ..Parameter::new("pattern/inner", inner)
+                });
+            }
         }
         Some(BeamAbsorption::Plate { mu_t, per_angstrom }) => {
             absorbing("muT", mu_t);

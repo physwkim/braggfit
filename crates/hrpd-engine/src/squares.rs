@@ -51,7 +51,7 @@ pub fn area_squares<'a>(
         }
     }
 
-    let roots = match sigma_of(part.setup, &fitted.calculated)? {
+    let roots = match sigma_of(part.setup, &fitted.calculated, fitted.factors.free)? {
         Some(sigma) => sigma.iter().map(|sigma| sigma.recip()).collect(),
         None => vec![1.0; fitted.calculated.len()],
     };

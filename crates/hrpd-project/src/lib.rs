@@ -61,7 +61,7 @@ use hrpd_engine::{
     Listing, Magnetic, Measured, Member, Modulated, Outcome, PairDistribution, Param, Params,
     PeakShape, Phase, Polyhedra, Probe, RFactors, Radiation, Restrained, Restraint, Sampling,
     ScatteringLength, Setup, Soft, Stacked, State, Status, Synthesis, TermSpec, Texture,
-    TimeOfFlight, Valences, Value, Weighting,
+    TimeOfFlight, Valences, Value, Weighting, is_scale,
 };
 use hrpd_io::{Distances, Intensities, Loaded, Pattern, PatternError};
 use serde::{Deserialize, Serialize};
@@ -2280,8 +2280,26 @@ fn rescale(next: &mut Snapshot, phase: &str) -> Result<(), EngineError> {
         if matches!(own.state, State::Tied(_)) {
             continue;
         }
-        let mut with = |value| {
+        // Those of further domains keep their ratio to it.
+        let start = name.trim_end_matches("scale");
+        let domains = (next.params.iter()).filter(|(other, param)| {
+            **other != name
+                && own.value > 0.0
+                && !matches!(param.state, State::Tied(_))
+                && other.strip_prefix(start).is_some_and(is_scale)
+        });
+        let ratios: Vec<(String, f64)> = domains
+            .map(|(other, param)| (other.clone(), param.value / own.value))
+            .collect();
+        let set = |next: &mut Snapshot, value: f64| {
             parameter(next, &name)?.value = value;
+            for (other, ratio) in &ratios {
+                parameter(next, other)?.value = ratio * value;
+            }
+            Ok::<_, EngineError>(())
+        };
+        let mut with = |value| {
+            set(next, value)?;
             let mut all = hrpd_engine::calculate_all(&*experiment, &next.params)?;
             Ok::<_, EngineError>(all.swap_remove(i).calculated)
         };
@@ -2295,7 +2313,7 @@ fn rescale(next: &mut Snapshot, phase: &str) -> Result<(), EngineError> {
         }
         let best = both / square;
         let found = best.is_finite() && best > 0.0;
-        parameter(next, &name)?.value = if found { best } else { own.value };
+        set(next, if found { best } else { own.value })?;
     }
     Ok(())
 }
@@ -2461,11 +2479,13 @@ fn with_free_scales(experiment: &Experiment, mut params: Params) -> Params {
     for member in &experiment.patterns {
         let phases = member.setup.phases.iter();
         for phase in phases.filter(|phase| !phase.lebail) {
-            let name = match alone {
-                true => format!("{}/scale", phase.name),
-                false => format!("{}/{}/scale", member.name, phase.name),
+            let start = match alone {
+                true => format!("{}/", phase.name),
+                false => format!("{}/{}/", member.name, phase.name),
             };
-            if let Some(scale) = params.get_mut(&name) {
+            let scales = (params.iter_mut())
+                .filter(|(name, _)| name.strip_prefix(&start).is_some_and(is_scale));
+            for (_, scale) in scales {
                 scale.state = State::Free {
                     min: None,
                     max: None,
@@ -2553,7 +2573,8 @@ fn set_bank(
         if let Some(shared) = hrpd_engine::shared(experiment, name)? {
             return Ok(wanted.contains_key(&shared));
         }
-        let anew = name.split('/').next() == Some(own) || (alone && name.ends_with("/scale"));
+        let anew = name.split('/').next() == Some(own)
+            || (alone && name.rsplit('/').next().is_some_and(is_scale));
         Ok(wanted.contains_key(name) && !anew)
     };
     let mut params = Params::new();

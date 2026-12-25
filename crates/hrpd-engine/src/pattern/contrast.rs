@@ -205,7 +205,7 @@ pub fn contrast<'a>(
                 .map(|((y, back), factor)| (y - back) / factor)
                 .collect()
         };
-        let sigma = sigma_of(part.setup, &done.calculated)?;
+        let sigma = sigma_of(part.setup, &done.calculated, 0)?;
         Ok(Reduced {
             inverse_spacing,
             observed: over(&part.setup.data.intensity),
@@ -269,7 +269,7 @@ pub fn contrast<'a>(
     Ok(Contrast {
         two_theta: part.setup.data.two_theta.clone(),
         observed: part.setup.data.intensity.clone(),
-        sigma: sigma_of(part.setup, &done.calculated)?,
+        sigma: sigma_of(part.setup, &done.calculated, 0)?,
         // A filtered background follows the model, and is the one of the pattern in both.
         without: (bare.zip(&done.background))
             .map(|((y, back), own)| y - back + own)

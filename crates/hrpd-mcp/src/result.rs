@@ -163,7 +163,7 @@ fn relative_weights(experiment: &Experiment) -> bool {
         member.weight != 1.0
             || match setup.weighting {
                 Some(Weighting::Unit) => setup.data.sigma.is_none(),
-                Some(Weighting::Shelx { .. }) => true,
+                Some(Weighting::Shelx { .. } | Weighting::Chi2) => true,
                 _ => false,
             }
     })

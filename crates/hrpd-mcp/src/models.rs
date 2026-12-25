@@ -13,7 +13,13 @@ use crate::restraints;
 pub fn corrections() -> Vec<Value> {
     vec![
         json!({ "capillary": { "mu_r": 0.5 } }),
-        json!({ "plate": { "mu_per_cm": 100.0, "thickness_mm": 0.5, "radius_mm": null } }),
+        json!({ "plate": {
+            "mu_per_cm": 100.0, "thickness_mm": 0.5, "radius_mm": null, "lines": [],
+        } }),
+        json!({ "plate": {
+            "mu_per_cm": 100.0, "thickness_mm": 0.5, "radius_mm": null,
+            "lines": [{ "line": 1, "mu_per_cm": 80.0 }],
+        } }),
         json!({ "line_absorption": { "line": 1, "mu_r": 0.5 } }),
         json!({ "line_thickness": { "line": 1, "mu_t": 0.5 } }),
         json!({ "fixed_incidence": { "incidence": 5.0 } }),

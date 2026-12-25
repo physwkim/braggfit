@@ -309,6 +309,7 @@ struct ListForm {
     twins: String,
     flipping: String,
     half_wavelength: bool,
+    domain_scales: bool,
     transmission: bool,
 }
 
@@ -353,6 +354,7 @@ impl ListForm {
                 kind: KINDS[self.kind].0,
                 twins: matrices.map(matrix).collect::<Result<_, _>>()?,
                 half_wavelength: self.half_wavelength,
+                domain_scales: self.domain_scales,
                 flipping,
                 min_over_sigma: number(&self.weakest, "weakest I/σ")?,
                 partial: number(&self.partial, "partial F")?,
@@ -432,6 +434,10 @@ impl ListForm {
         ui.horizontal(|ui| {
             super::desk::caption(ui, desk.colors, "");
             ui.checkbox(&mut self.half_wavelength, "λ/2 in the beam");
+        });
+        ui.horizontal(|ui| {
+            super::desk::caption(ui, desk.colors, "");
+            ui.checkbox(&mut self.domain_scales, "a scale for each domain");
         });
         ui.horizontal(|ui| {
             super::desk::caption(ui, desk.colors, "");
@@ -962,7 +968,7 @@ impl Model {
             f: 1.0 / 3.0,
         };
         let choices: &[Weighting] = match (axis, setup.data.sigma.is_some()) {
-            (Axis::Number, true) => &[Weighting::Common, shelx],
+            (Axis::Number, true) => &[Weighting::Common, Weighting::Chi2, shelx],
             (Axis::Number, false) => &[Weighting::Sqrt, Weighting::Unit],
             (Axis::Distance, _) => &[Weighting::Unit],
             _ => &[

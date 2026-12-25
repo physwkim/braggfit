@@ -71,6 +71,7 @@ fn crystal(
     let list = IntensityList {
         kind: ListKind::Crystal,
         half_wavelength: false,
+        domain_scales: false,
         flipping: None,
         observations: Arc::new(observations),
     };

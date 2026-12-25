@@ -109,7 +109,7 @@ fn intensities_match_finite_differences() {
                 per_angstrom: 0.3,
                 inner: 0.7,
             }),
-            vec![0.2, 0.3],
+            vec![0.2, 0.3, 0.7],
         ),
     ];
     let table = (0..40).map(|i| {
@@ -156,7 +156,7 @@ fn the_cubic_pieces_follow_the_transmission_of_a_cylinder() {
         .unwrap();
         for mu_r in [0.0, 0.03, 0.17, 0.55, 1.23, 4.04, 12.36] {
             let exact = transmission(mu_r, two_theta.to_radians(), 24, 32)[0];
-            let own = bank.cylinder.transmission(mu_r)[0];
+            let own = bank.cylinder.transmission(mu_r, 0.0)[0];
             assert!((own / exact - 1.0).abs() < 1.0e-5, "{two_theta} {mu_r}");
         }
     }

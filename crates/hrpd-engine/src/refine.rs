@@ -1,5 +1,6 @@
 //! Rietveld and Le Bail refinement: one least-squares problem over all patterns.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -78,6 +79,14 @@ pub fn initial_parameters<'a>(patterns: impl Into<Patterns<'a>>) -> Result<Param
     Ok(params)
 }
 
+/// Whether a parameter of a phase is its scale or that of one of its domains
+/// ([`crate::IntensityList::domain_scales`]).
+#[must_use]
+pub fn is_scale(name: &str) -> bool {
+    name.strip_prefix("scale")
+        .is_some_and(|number| number.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// One common phase scale from linear least squares against the starting background. A pattern
 /// with a phase without atoms has none: it serves a Le Bail fit alone. Nor has one that waits for
 /// scattering lengths.
@@ -104,9 +113,10 @@ fn estimate_scales(setup: &Setup, params: &mut Params) -> Result<(), EngineError
     let factor = top / bottom;
     if factor.is_finite() && factor > 0.0 {
         for phase in setup.phases.iter().filter(|phase| !phase.lebail) {
-            if let Some(param) = params.get_mut(&format!("{}/scale", phase.name)) {
-                param.value *= factor;
-            }
+            let start = format!("{}/", phase.name);
+            let own = (params.iter_mut())
+                .filter(|(name, _)| name.strip_prefix(&start).is_some_and(is_scale));
+            own.for_each(|(_, param)| param.value *= factor);
         }
     }
     Ok(())
@@ -228,7 +238,14 @@ enum Weigher<'a> {
         place: Vec<f64>,
         weighting: Weighting,
     },
+    Chi2 {
+        intensity: &'a [f64],
+        sigma: &'a [f64],
+    },
 }
+
+/// Share of Σ (I/σ)² under which a misfit is rounding, and no χ² to weigh by.
+const EXACT: f64 = 1.0e-14;
 
 impl<'a> Weigher<'a> {
     /// `place` is asked for where the weights go by it.
@@ -255,13 +272,22 @@ impl<'a> Weigher<'a> {
                     })
                 })
                 .transpose()?,
+            (Some(Weighting::Chi2), Some(sigma)) => Some(Self::Chi2 {
+                intensity: &data.intensity,
+                sigma,
+            }),
             _ => None,
         })
     }
 
-    fn sigma(&self, calculated: &[f64]) -> Result<Vec<f64>, EngineError> {
+    /// `free` parameters have a say in the pattern.
+    fn sigma(&self, calculated: &[f64], free: usize) -> Result<Vec<f64>, EngineError> {
         let (intensity, sigma, place, weighting) = match self {
             Self::Counts(counts) => return counts.sigma(calculated),
+            Self::Chi2 { intensity, sigma } => {
+                let root = chi2(intensity, sigma, calculated, free)?.sqrt();
+                return Ok(sigma.iter().map(|sigma| root * sigma).collect());
+            }
             Self::Shelx {
                 intensity,
                 sigma,
@@ -295,16 +321,41 @@ impl<'a> Weigher<'a> {
     }
 }
 
-/// The σ that a fit with this calculated pattern was weighted by: those that
+/// The reduced χ² of a list with the σ it carries.
+fn chi2(
+    intensity: &[f64],
+    sigma: &[f64],
+    calculated: &[f64],
+    free: usize,
+) -> Result<f64, EngineError> {
+    let sum = |of: &dyn Fn(usize) -> f64| -> f64 {
+        (0..sigma.len()).map(|i| (of(i) / sigma[i]).powi(2)).sum()
+    };
+    let misfit = sum(&|i| intensity[i] - calculated[i]);
+    if free < sigma.len() && misfit > EXACT * sum(&|i| intensity[i]) {
+        return Ok(misfit / (sigma.len() - free) as f64);
+    }
+    Err(EngineError::Unsupported(format!(
+        "weights that follow χ² need a misfit: {free} parameters reproduce the {} intensities of \
+         the list",
+        sigma.len()
+    )))
+}
+
+/// The σ that a fit of `free` parameters with this calculated pattern was weighted by: those that
 /// [follow](Weighting::follows) it, or [`Setup::sigma`].
-pub fn sigma_of(setup: &Setup, calculated: &[f64]) -> Result<Option<Vec<f64>>, EngineError> {
+pub fn sigma_of(
+    setup: &Setup,
+    calculated: &[f64],
+    free: usize,
+) -> Result<Option<Vec<f64>>, EngineError> {
     let place = || {
         let params = Resolved::new(&initial_parameters(setup)?)?.params;
         let model = Model::new(setup)?.with_reflections(&params)?;
         model.sines_over_lambda(&params)
     };
     match Weigher::new(setup, place)? {
-        Some(weigher) => weigher.sigma(calculated).map(Some),
+        Some(weigher) => weigher.sigma(calculated, free).map(Some),
         None => Ok(setup.sigma()),
     }
 }
@@ -356,8 +407,11 @@ fn weighted(
     let mut control = control.clone();
     let mut of_data = true;
     let mut unfinished = None;
+    let free = RefCell::new(vec![0; chosen.len()]);
     let weigh = |calculated: &[f64]| {
-        let own = parts().map(|((_, weigher), own)| weigher.sigma(&calculated[own.clone()]));
+        let free = free.borrow();
+        let own = (parts().zip(&*free))
+            .map(|(((_, weigher), own), free)| weigher.sigma(&calculated[own.clone()], *free));
         Ok(own.collect::<Result<Vec<_>, _>>()?.concat())
     };
     let found = following(&start, weigh, |sigma| {
@@ -380,6 +434,9 @@ fn weighted(
             }
         }
         params.clone_from(&outcome.params);
+        *free.borrow_mut() = (chosen.iter())
+            .map(|(i, _)| outcome.patterns[*i].factors.free)
+            .collect();
         let calculated = (chosen.iter()).map(|(i, _)| &outcome.patterns[*i].calculated[..]);
         let calculated = calculated.collect::<Vec<_>>().concat();
         Ok((outcome, calculated))
@@ -390,11 +447,31 @@ fn weighted(
     let found = found?;
     let deviances = parts().filter_map(|((_, weigher), own)| match weigher {
         Weigher::Counts(counts) => Some(counts.deviance(&found.calculated[own.clone()])),
-        Weigher::Shelx { .. } => None,
+        Weigher::Shelx { .. } | Weigher::Chi2 { .. } => None,
     });
     let deviance = deviances.reduce(|sum, own| sum + own);
     let mut outcome = found.fit;
     outcome.deviance = deviance;
+    for ((i, weigher), own) in parts() {
+        if let Weigher::Chi2 { intensity, sigma } = weigher {
+            let Fitted { name, factors, .. } = &outcome.patterns[*i];
+            let chi2 = chi2(
+                intensity,
+                sigma,
+                &found.calculated[own.clone()],
+                factors.free,
+            )?;
+            let of = match given.len() {
+                1 => String::new(),
+                _ => format!("{name}: "),
+            };
+            outcome.warnings.push(format!(
+                "{of}the σ of the list are {:.3} times those of the data, whose reduced χ² is \
+                 {chi2:.3}",
+                chi2.sqrt()
+            ));
+        }
+    }
     if !found.settled {
         let reason = "the weights from the calculated pattern do not settle";
         outcome.status = Status::NotConverged(reason.into());

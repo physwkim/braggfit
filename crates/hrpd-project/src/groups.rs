@@ -1,6 +1,6 @@
 //! The parameters by the steps in which a refinement is usually built up.
 
-use hrpd_engine::{Body, Experiment, Params, State};
+use hrpd_engine::{Body, Experiment, Params, State, is_scale};
 use serde::Serialize;
 
 use crate::axis::Axis;
@@ -125,7 +125,7 @@ fn of_pattern(name: &str) -> Group {
 
 fn of_phase(name: &str) -> Group {
     match name {
-        "scale" => Group::Scale,
+        _ if is_scale(name) => Group::Scale,
         "a" | "b" | "c" | "alpha" | "beta" | "gamma" => Group::Cell,
         "b_overall" => Group::Atoms,
         "magnetic_shift" => Group::Zero,

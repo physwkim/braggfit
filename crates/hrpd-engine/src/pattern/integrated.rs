@@ -13,14 +13,14 @@ use crate::{EngineError, Period, unsupported};
 /// A [`Component`], with what the phase has for it.
 #[derive(Clone, Debug)]
 pub(super) struct Part {
-    component: Component,
+    pub(super) component: Component,
     /// Of the nuclear or main reflection, and of the satellites that come with it.
-    rows: Vec<usize>,
+    pub(super) rows: Vec<usize>,
     /// The nuclear reflection of the ray, where only a magnetic one at its place is listed: it
     /// has no part in the sum, but the ray is weakened by both.
     beside: Option<usize>,
     /// At the place of `component`, by λ/2.
-    is_half: bool,
+    pub(super) is_half: bool,
 }
 
 /// The indices, the wave, the order, how often it counts and the bits of [`Component::partial`].
@@ -441,13 +441,13 @@ impl Model<'_> {
                     let (hkl, spacing) = (indices[p][r], d[p][r]);
                     let kind = self.kind(p, r);
                     let mut line = line;
-                    if part.is_half {
-                        line.wavelength *= 0.5;
-                    }
                     let mut transmission = 1.0;
                     if let Some(own) = part.component.beam {
                         line.wavelength = own.wavelength;
                         transmission = own.transmission;
+                    }
+                    if part.is_half {
+                        line.wavelength *= 0.5;
                     }
                     let ray = self.ray(p, (hkl, kind), cells[p], (0, line), spacing);
                     let Some(ray) = ray else {
@@ -472,9 +472,6 @@ impl Model<'_> {
                             .scaled(share * transmission);
                         let tan = (0.5 * ray.two_theta).to_radians().tan();
                         peaks.point.push(state * count + point);
-                        peaks
-                            .intensity
-                            .push(peaks.scale[p] * factor.value * intensity[r]);
                         peaks.strength.push(intensity[r]);
                         peaks.gain.push(gain);
                         peaks.others.push(others);
@@ -491,7 +488,11 @@ impl Model<'_> {
                             lorentzian: nothing(),
                         });
                         peaks.ray.push(ray.clone());
+                        let whole = factor.value * intensity[r];
                         peaks.factor.push(factor);
+                        peaks.is_apart.push(self.terms.is_apart(&part.component));
+                        let scale = peaks.scale_of(peaks.is_apart.len() - 1);
+                        peaks.intensity.push(scale * whole);
                     }
                 }
             }
@@ -549,6 +550,7 @@ pub(super) mod tests {
             TermSpec::Intensities(IntensityList {
                 kind,
                 half_wavelength: false,
+                domain_scales: false,
                 flipping: None,
                 observations: Arc::new(observations),
             })
@@ -629,6 +631,23 @@ pub(super) mod tests {
                     &[("g/twin2", 0.3), ("g/extinction", 0.02)],
                 );
             }
+        }
+    }
+
+    #[test]
+    fn derivatives_by_the_scales_of_the_domains_match_finite_differences() {
+        for half_wavelength in [false, true] {
+            let own = of("general.cif", Radiation::Neutron);
+            let mut setup = list(own, ListKind::Crystal, twinned(some(&[0])));
+            let own = IntensityList {
+                half_wavelength,
+                domain_scales: true,
+                ..IntensityList::of(&setup).unwrap()
+            };
+            setup.terms = vec![TermSpec::Intensities(own).build(&setup.phases).unwrap()];
+            let mut set = vec![("g/scale2", 0.4), ("g/extinction", 0.02)];
+            set.extend(half_wavelength.then_some((HALF, 0.05)));
+            check(&with_extinction(setup, 0.02), &set);
         }
     }
 
@@ -749,6 +768,10 @@ pub(super) mod tests {
             let twin = [("g/twin2", 0.3), ("g/extinction", 0.02)];
             check(&with_extinction(own, 0.02), &twin);
         }
+        let own = of("oblique.cif", Radiation::Neutron);
+        let own = list(own, ListKind::Crystal, white(twinned(some(&[0]))));
+        let twin = [("g/twin2", 0.3), ("g/extinction", 0.02), (HALF, 0.05)];
+        check(&with_extinction(with_half_wavelength(own), 0.02), &twin);
         let own = directional(&[[0.13, 0.21, 0.0]], true);
         let all = white(twinned(some(&[0, 1])));
         check(&list(own, ListKind::Crystal, all), &[("g/twin2", 0.3)]);
@@ -833,6 +856,18 @@ pub(super) mod tests {
             assert!(second.iter().any(|value| *value > 1.0));
             same(&calculated(&with_half_wavelength(main)), &sum);
         }
+        // In a white beam it is half of the wavelength of each reflection.
+        let own = white(some(&[0]).into_iter().map(|c| vec![c]).collect());
+        let mut twice = own.clone();
+        for component in twice.iter_mut().flatten() {
+            component.hkl = component.hkl.map(|i| 2 * i);
+            component.beam.as_mut().unwrap().wavelength *= 0.5;
+        }
+        let (main, second) = (crystal(own, None), crystal(twice, None));
+        let sum: Vec<f64> = (calculated(&main).iter().zip(&calculated(&second)))
+            .map(|(a, b)| a + 0.05 * b)
+            .collect();
+        same(&calculated(&with_half_wavelength(main)), &sum);
         // Without a place in the phase there is nothing to add.
         let alone = crystal(
             some(&[1]).into_iter().map(|c| vec![c]).collect(),
