@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::experiment::{Patterns, Reflections, Stack, add};
 use crate::extraction::Tie;
-use crate::fit::{Constraint, End, Hold, Point, Problem, Unknown, nearest};
+use crate::fit::{Constraint, End, Hold, Loose, Point, Problem, Unknown, nearest};
 use crate::known::resolve;
 use crate::likelihood::{Counts, following};
 use crate::model::{
@@ -344,7 +344,7 @@ fn weighted(
         .flat_map(|(i, _)| given[*i].sigma().expect("a weighting is chosen"))
         .collect();
     let mut params = params.clone();
-    let mut iterations = 0;
+    let mut control = control.clone();
     let mut of_data = true;
     let mut unfinished = None;
     let weigh = |calculated: &[f64]| {
@@ -357,9 +357,8 @@ fn weighted(
         }
         unfinished = None;
         let start = std::mem::take(&mut of_data);
-        let control = control.following(iterations);
         let outcome = fit(&patterns.with_setups(&setups), &params, &control)?;
-        iterations = outcome.iterations;
+        control = control.following(&outcome);
         if outcome.status != Status::Converged {
             let last = !start || outcome.status == Status::Cancelled;
             let mut kept = outcome.clone();
@@ -453,7 +452,7 @@ fn settle<'a>(
     if model.same_reflections(&again) && model.nodes_serve(&outcome.params)? {
         return Ok(outcome);
     }
-    let control = control.following(outcome.iterations);
+    let control = control.following(&outcome);
     fit(&again, &outcome.params, &control)
 }
 
@@ -570,7 +569,7 @@ fn refine(stack: &Stack, params: &Params, control: &Control) -> Result<Outcome, 
     if within.status != Status::Converged || !at_the_edge {
         return Ok(within);
     }
-    let control = control.following(within.iterations);
+    let control = control.following(&within);
     refine_with(stack, &within.params, &control, &[])
 }
 
@@ -978,7 +977,14 @@ fn refine_with(
         control,
         model: &|values| watched(values).ok(),
     };
-    let mut fit = problem.minimize(&unknowns, evaluate)?;
+    let numbered = |name: &String| free.iter().position(|own| own == name);
+    let loose = control.undetermined().iter().filter_map(|(name, others)| {
+        Some(Loose {
+            unknown: numbered(name)?,
+            apart_from: others.iter().filter_map(numbered).collect(),
+        })
+    });
+    let mut fit = problem.minimize(&unknowns, loose.collect(), evaluate)?;
     if stack.parts.iter().any(|part| part.weight != 1.0) && !fit.covariance.is_empty() {
         let parts = stack.parts.iter();
         let scale: Vec<f64> = parts
@@ -1248,6 +1254,14 @@ fn refine_with(
         factors,
         values,
         unresolved,
+        undetermined: (fit.loose.iter())
+            .filter(|own| own.unknown < named)
+            .map(|own| {
+                let others = named_of(&own.apart_from).into_iter();
+                let others = others.map(str::to_owned).collect();
+                (free[own.unknown].clone(), others)
+            })
+            .collect(),
         warnings,
         restraints: (restrained.into_iter())
             .map(|(restrained, _)| restrained)

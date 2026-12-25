@@ -342,7 +342,8 @@ fit, one of them is held at its last sound value and the others converge. The re
 it cannot be told apart from: `PbSO4/b_overall is held at 0.3, without an esd: the data do not determine it apart from …`.
 Fix it, tie it or give it a restraint. The refinement ends as not converged only if nothing determined is left. Before it
 ends as converged, the held parameters are tried once more together with the others: one with which the sum of the
-weighted squares would fall by more than the reduced χ² (at least 1), the square of one esd, is refined again.
+weighted squares would fall by more than the reduced χ² (at least 1), the square of one esd, is refined again. One at a limit
+or far from its start is held too, and named, if the fit hardly changes on the way back.
 
 `mixing` is the Lorentzian share, `start` the strain Δd/d (rms) in every direction to start from. The variance of the
 strain must not be negative in any direction, unless `<phase>/strain_mixing` is fixed at 0: then it adds to U, V and W

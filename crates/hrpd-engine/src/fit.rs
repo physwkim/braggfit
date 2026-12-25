@@ -615,10 +615,11 @@ impl Problem<'_> {
     /// Levenberg-Marquardt with the damping controlled by the ratio of the actual to the predicted
     /// decrease of χ²: Nielsen, report IMM-REP-1999-05, Technical University of Denmark (1999).
     /// Every step is the minimum of the damped quadratic form within the limits and constraints.
-    /// The start must be within the limits.
+    /// The start must be within the limits. `loose` are those that a fit before this one held.
     pub fn minimize<T: Sync>(
         &self,
         unknowns: &[Unknown],
+        mut loose: Vec<Loose>,
         mut evaluate: impl FnMut(&[f64]) -> Result<Point<T>, EngineError>,
     ) -> Result<Fit<T>, EngineError> {
         let mut values: Vec<f64> = unknowns.iter().map(|u| u.value).collect();
@@ -632,12 +633,13 @@ impl Problem<'_> {
         let mut refused: VecDeque<(f64, Bend)> = VecDeque::new();
         let mut stiff = Stiff::none(unknowns.len());
         let mut shorter = false;
-        let mut loose: Vec<Loose> = Vec::new();
         let mut passed: VecDeque<Passed> = VecDeque::new();
         let mut began: Option<Passed> = None;
         // χ² where the stationary unknowns were last tried beside their values.
         let mut tried = f64::INFINITY;
         let mut normal = self.normal(&point);
+        let slope = |i: usize| normal.matrix[i * unknowns.len() + i];
+        loose.retain(|own| !self.is_flat(slope(own.unknown), values[own.unknown], total));
         let report = |iterations, chi2: f64, values: &[f64]| {
             let step = Step {
                 iteration: self.control.total(iterations),
@@ -898,36 +900,69 @@ impl Problem<'_> {
                 }
                 next => next,
             };
-            if matches!(next, Err(End::Converged))
+            let settled = match &next {
+                Err(End::Converged) => true,
+                Err(End::Stalled(far)) => *far <= BLURRED,
+                _ => false,
+            };
+            if settled
                 && iterations < self.max_iterations
                 && let Some(began) = &began
             {
-                let far = |&i: &usize| {
+                // Held by a limit or a condition, whatever the slope there.
+                let rests = |i: usize| {
+                    let (Some(a), Some(minimum)) = (order.iter().position(|&k| k == i), newton)
+                    else {
+                        return false;
+                    };
+                    let mut rows = minimum.binding.iter().map(|&k| &quadratic.rows[k]);
+                    minimum.places[a] != Place::Free || rows.any(|row| row.coefficients[a] != 0.0)
+                };
+                let far = |i: usize| {
                     let moved = (values[i] - began.values[i]).abs();
                     let esds = |curvature: f64| moved * (curvature / worth).sqrt();
                     // Only where χ² is flat by now is a calculation needed to know what it cost.
-                    !unknowns[i].degenerate
-                        && esds(began.curvature[i]) > LOST
-                        && esds(diagonal(i)) <= LOST
+                    esds(began.curvature[i]) > LOST && esds(diagonal(i)) <= LOST
                 };
-                let mut back = None;
-                for unknown in order.iter().copied().filter(far) {
+                let mut costs_nothing = |unknown: usize, value: f64| {
+                    let [low, high] = unknowns[unknown].limits;
                     let mut trial = values.clone();
-                    trial[unknown] = began.values[unknown];
-                    if constraints.iter().all(|k| k.slack(&trial) >= 0.0)
-                        && let Ok(there) = evaluate(&trial)
-                        && self.chi2(&there.y) - normal.chi2 < worth
-                    {
-                        back = Some((unknown, trial, there));
+                    trial[unknown] = value;
+                    let allowed = (low..=high).contains(&value)
+                        && constraints.iter().all(|k| k.slack(&trial) >= 0.0);
+                    let there = allowed.then(|| evaluate(&trial).ok()).flatten()?;
+                    (self.chi2(&there.y) - normal.chi2 < worth).then_some((trial, there))
+                };
+                let mut undetermined = None;
+                for unknown in order.iter().copied().filter(|&i| !unknowns[i].degenerate) {
+                    let (here, before) = (values[unknown], began.values[unknown]);
+                    let (rests, far) = (rests(unknown), far(unknown));
+                    // Where a minimum, or a limit short of one, would cost LOST² or more.
+                    let curvature = diagonal(unknown).min(began.curvature[unknown]);
+                    let away = LOST * (worth / curvature).sqrt();
+                    let ways = match (rests, far) {
+                        (true, _) => &[-away, away][..],
+                        (false, true) => &[away.copysign(here - before)],
+                        (false, false) => continue,
+                    };
+                    let back = (far || here != before)
+                        .then(|| costs_nothing(unknown, before))
+                        .flatten();
+                    let flat = |by: &f64| costs_nothing(unknown, here + by).is_some();
+                    if far && back.is_some() || ways.iter().any(flat) {
+                        undetermined = Some((unknown, back));
                         break;
                     }
                 }
-                if let Some((unknown, trial, there)) = back {
-                    (values, point) = (trial, there);
+                if let Some((unknown, start)) = undetermined {
                     loose.push(Loose {
                         unknown,
                         apart_from: Vec::new(),
                     });
+                    let Some(start) = start else {
+                        continue;
+                    };
+                    (values, point) = start;
                     (bends, refused) = Default::default();
                     damping = Damping::first();
                     shorter = false;
@@ -938,11 +973,6 @@ impl Problem<'_> {
                     continue;
                 }
             }
-            let settled = match &next {
-                Err(End::Converged) => true,
-                Err(End::Stalled(far)) => *far <= BLURRED,
-                _ => false,
-            };
             // The others have moved since an unknown was held: together with them it may have come
             // to lower χ² by what counts.
             if settled
@@ -1872,7 +1902,7 @@ mod tests {
                 model: &|_| None,
             };
             let fit = problem
-                .minimize(&unknowns, |x| {
+                .minimize(&unknowns, Vec::new(), |x| {
                     let columns = design
                         .iter()
                         .map(|values| Column {
@@ -1945,7 +1975,7 @@ mod tests {
         };
         let unknowns = [unknown(start, f64::INFINITY), unknown(0.5, limit)];
         problem
-            .minimize(&unknowns[..n], |x| {
+            .minimize(&unknowns[..n], Vec::new(), |x| {
                 let mut y = vec![x[0], x[0] * x[0]];
                 let mut columns = vec![vec![1.0, 2.0 * x[0]]];
                 if let Some([by_p, by_q]) = third {
@@ -2026,7 +2056,7 @@ mod tests {
                 degenerate: false,
             };
             let fit = problem
-                .minimize(&[unknown(start), unknown(0.0)], |x| {
+                .minimize(&[unknown(start), unknown(0.0)], Vec::new(), |x| {
                     let column = |values: [f64; 3]| Column {
                         start: 0,
                         values: values.to_vec(),
@@ -2065,7 +2095,7 @@ mod tests {
             limits: [f64::NEG_INFINITY, f64::INFINITY],
             degenerate: false,
         });
-        let fit = problem.minimize(&unknowns, |x| {
+        let fit = problem.minimize(&unknowns, Vec::new(), |x| {
             let [p, q, r] = [x[0], x[1], x[2]];
             let column = |values: Vec<f64>| Column { start: 0, values };
             Ok(Point {
@@ -2101,7 +2131,7 @@ mod tests {
             degenerate: false,
         });
         let mut nearest = 1.0 - 6.5 * sum;
-        let fit = problem.minimize(&unknowns, |x| {
+        let fit = problem.minimize(&unknowns, Vec::new(), |x| {
             let y = vec![10.0 * (x[0] - x[1]), sum * (x[0] + x[1])];
             let misfit = (1.0 - y[1]).abs();
             if nearest - misfit > sum * reach {
@@ -2202,7 +2232,7 @@ mod tests {
                 limits: [f64::NEG_INFINITY, f64::INFINITY],
                 degenerate: false,
             });
-            let fit = problem.minimize(&unknowns, |x| {
+            let fit = problem.minimize(&unknowns, Vec::new(), |x| {
                 let line = height * (2.0 - x[0]).exp();
                 Ok(Point {
                     y: vec![line, x[1]],
@@ -2228,9 +2258,120 @@ mod tests {
         assert_eq!(held.loose.len(), 1);
         assert_eq!((held.loose[0].unknown, held.values[0]), (0, 2.0));
         assert!((held.values[1] - 1.0).abs() < 1.0e-3);
-        let told = fit(3.0);
-        assert_eq!((told.end, told.loose), (End::Converged, Vec::new()));
-        assert!(told.values[0] > 8.0);
+        // That it is wide the data say, but not how wide.
+        let wide = fit(3.0);
+        assert_eq!((wide.end, wide.loose.len()), (End::Converged, 1));
+        assert!(wide.values[0] > 8.0);
+    }
+
+    /// The first unknown lowers χ² by `gain` in all, in part close to its lower end, where the
+    /// slope is steep: a limit of its own or a condition.
+    #[test]
+    fn an_unknown_that_rests_where_it_gained_nothing_goes_back_to_its_start() {
+        let fit = |start: f64, gain: f64, own: bool| {
+            let problem = Problem {
+                observed: &[0.0, 1.0, 0.0],
+                sigma: &[1.0; 3],
+                relative: false,
+                max_iterations: 50,
+                control: &Control::default(),
+                model: &|_| None,
+            };
+            let unknowns = [(start, if own { 0.0 } else { -9.0 }), (0.0, -9.0)];
+            let unknowns = unknowns.map(|(value, low)| Unknown {
+                value,
+                limits: [low, f64::INFINITY],
+                degenerate: false,
+            });
+            let fit = problem.minimize(&unknowns, Vec::new(), |x| {
+                // Half of the gain close to the lower end, the other half on the way.
+                let drop = (-1.0e3 * x[0]).exp();
+                let first = 1.0 + gain / 4.0 * (x[0] - drop);
+                let slope = gain / 4.0 * (1.0 + 1.0e3 * drop);
+                // Steep at the start only.
+                let off = (x[0] - 1.0) / 0.02;
+                let bump = 4.0 * (-off * off).exp();
+                let column = |values| Column { start: 0, values };
+                Ok(Point {
+                    y: vec![first, x[1], bump * (x[0] - 1.0)],
+                    columns: vec![
+                        column(vec![slope, 0.0, bump * (1.0 - 2.0 * off * off)]),
+                        column(vec![0.0, 1.0, 0.0]),
+                    ],
+                    detail: (),
+                    constraints: match own {
+                        true => Vec::new(),
+                        false => vec![Constraint {
+                            offset: 0.0,
+                            terms: vec![(0, 1.0)],
+                            held: vec![0],
+                            broken: String::new(),
+                        }],
+                    },
+                    idle: Vec::new(),
+                })
+            });
+            fit.unwrap()
+        };
+        for own in [true, false] {
+            let held = fit(1.0, 0.8, own);
+            assert_eq!((held.end, held.loose.len()), (End::Converged, 1), "{own}");
+            assert_eq!(held.values[0], 1.0);
+            let there = fit(0.0, 0.8, own);
+            assert_eq!((there.end, there.loose.len()), (End::Converged, 1), "{own}");
+            assert_eq!(there.values[0], 0.0);
+            let told = fit(1.0, 3.0, own);
+            assert_eq!((told.end, told.loose), (End::Converged, Vec::new()));
+            assert!(told.values[0] < 1.0e-12 && told.held.len() == 1);
+        }
+    }
+
+    /// The first unknown takes a line of `height` away, and there is none beyond. Past the value
+    /// at which the line is first below `least` χ² is higher at once, so that the fit stalls there.
+    #[test]
+    fn what_ran_off_for_nothing_is_held_also_where_the_fit_stalls() {
+        let free = |value: f64| Unknown {
+            value,
+            limits: [f64::NEG_INFINITY, f64::INFINITY],
+            degenerate: false,
+        };
+        for (height, least) in [(9.0, 0.0), (0.9, 0.0), (0.9, 0.04)] {
+            let problem = Problem {
+                observed: &[0.0, 1.0, 0.0],
+                sigma: &[1.0; 3],
+                relative: false,
+                max_iterations: 200,
+                control: &Control::default(),
+                model: &|_| None,
+            };
+            let mut last = f64::INFINITY;
+            let mut fit = |start: [f64; 2], loose| {
+                let fit = problem.minimize(&start.map(free), loose, |x| {
+                    let line = height * (2.0 - x[0]).exp();
+                    if line < least {
+                        last = last.min(x[0]);
+                    }
+                    let beyond = if x[0] > last { 2.0 } else { 0.0 };
+                    let column = |values| Column { start: 0, values };
+                    Ok(Point {
+                        y: vec![line, x[1], beyond],
+                        columns: vec![column(vec![-line, 0.0, 0.0]), column(vec![0.0, 1.0, 0.0])],
+                        detail: (),
+                        constraints: Vec::new(),
+                        idle: Vec::new(),
+                    })
+                });
+                fit.unwrap()
+            };
+            let first = fit([2.0, 0.0], Vec::new());
+            assert_eq!(first.end, End::Converged, "{height} {least}");
+            assert_eq!(first.loose.len(), 1, "{height} {least}");
+            assert_eq!(first.values[0] == 2.0, height < 1.0, "{height} {least}");
+            // One that starts where this one ended cannot tell how far it went.
+            let next = fit([first.values[0], first.values[1]], first.loose.clone());
+            assert_eq!(next.loose, first.loose, "{height} {least}");
+            assert_eq!(next.values[0], first.values[0], "{height} {least}");
+        }
     }
 
     /// The first unknown runs off past a line that is not there yet, and is put back when the
@@ -2251,7 +2392,7 @@ mod tests {
             limits: [0.0, f64::INFINITY],
             degenerate: false,
         });
-        let fit = problem.minimize(&unknowns, |x| {
+        let fit = problem.minimize(&unknowns, Vec::new(), |x| {
             let fading = 0.5 / (1.0 + x[0]);
             let rise = (60.0 * (x[1] - 0.5)).exp();
             let there = 1.0 / (1.0 + rise);
@@ -2467,7 +2608,7 @@ mod tests {
                 degenerate: false,
             };
             let mut asked = Vec::new();
-            let _ = problem.minimize(&[start], |x| {
+            let _ = problem.minimize(&[start], Vec::new(), |x| {
                 asked.push(x[0]);
                 let step = 1.0 - x[0];
                 let predicted = step * (2.0 - step);

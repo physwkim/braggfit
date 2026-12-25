@@ -606,6 +606,8 @@ pub struct Control {
     watched: Arc<AtomicBool>,
     /// Iterations of the fits before the present one.
     before: usize,
+    /// Of the fit before the present one.
+    undetermined: BTreeMap<String, Vec<String>>,
 }
 
 impl Control {
@@ -640,10 +642,11 @@ impl Control {
         Some((latest.step, Arc::clone(latest.model.as_ref()?)))
     }
 
-    /// For a fit that follows others with that many iterations in all.
-    pub(crate) fn following(&self, before: usize) -> Self {
+    /// For a fit that starts where another ended.
+    pub(crate) fn following(&self, before: &Outcome) -> Self {
         Self {
-            before,
+            before: before.iterations,
+            undetermined: before.undetermined.clone(),
             ..self.clone()
         }
     }
@@ -651,6 +654,11 @@ impl Control {
     /// With the `iterations` of the present fit.
     pub(crate) fn total(&self, iterations: usize) -> usize {
         self.before + iterations
+    }
+
+    /// Held where the fit before this one ended.
+    pub(crate) fn undetermined(&self) -> &BTreeMap<String, Vec<String>> {
+        &self.undetermined
     }
 
     pub(crate) fn report(&self, step: Step, model: impl FnOnce() -> Option<Watched>) {
@@ -726,6 +734,9 @@ pub struct Outcome {
     pub values: Vec<Value>,
     /// Pairs of parameters the engine could not separate.
     pub unresolved: Vec<(String, String)>,
+    /// Parameters held where the data say nothing more of them, with those that can make up for
+    /// each.
+    pub undetermined: BTreeMap<String, Vec<String>>,
     /// Reasons the values can be further off than their esds say.
     pub warnings: Vec<String>,
     /// Beside the patterns, whose factors leave them out.
