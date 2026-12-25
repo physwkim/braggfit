@@ -1169,7 +1169,7 @@ impl App {
                     {
                         self.ask(&ctx, Purpose::Export(Export::Plot(seen)));
                     }
-                    for member in patterns {
+                    for (index, member) in patterns.iter().enumerate() {
                         let pattern = &member.name;
                         ui.separator();
                         let curves = Export::Curves {
@@ -1217,6 +1217,20 @@ impl App {
                             }
                             for phase in &member.setup.phases {
                                 let name = &phase.name;
+                                let own = view.snapshot.extracted().get(index);
+                                if own.is_some_and(|own| own.iter().any(|r| r.phase == *name)) {
+                                    let text =
+                                        format!("Overlapping intensities: {name} in {pattern}…");
+                                    let about = "The intensities of the Le Bail fit, summed where \
+                                                 reflections overlap: a list for a search";
+                                    if ui.button(text).on_hover_text(about).clicked() {
+                                        let overlapping = Export::Overlapping {
+                                            pattern: pattern.clone(),
+                                            phase: name.clone(),
+                                        };
+                                        self.ask(&ctx, Purpose::Export(overlapping));
+                                    }
+                                }
                                 let text = format!("Structure solution: {name} in {pattern}…");
                                 let about = "The observed F² of this phase as input of Superflip, with \
                                              what EDMA needs to find the atoms in its result, or \
@@ -2423,6 +2437,13 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ..ask(
                 "Export to solve the structure",
                 new(&format!("-{phase}.inflip")),
+            )
+        },
+        Purpose::Export(Export::Overlapping { phase, .. }) => Question {
+            kinds: vec![("intensities", &["int"])],
+            ..ask(
+                "Export the overlapping intensities",
+                new(&format!("-{phase}-overlapping.int")),
             )
         },
         Purpose::Export(Export::Merged { phase, .. }) => Question {

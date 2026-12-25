@@ -8,6 +8,7 @@ use hrpd_engine::{
     Sphere, StackCount, StackLayer, StackTransition, Stacked, Tie, TimeOfFlight, Weighting,
 };
 use hrpd_mcp::view::{self, Axis};
+use hrpd_project::create::Monochromator;
 use hrpd_project::groups::Group;
 use hrpd_project::{Command, Snapshot, calibration, mirror};
 use serde_json::{Value, json};
@@ -935,6 +936,27 @@ impl Model {
                 })
             });
         }
+        if polarization.is_some() && axis == Axis::Angle {
+            let caption = "monochromator 2θ (°)";
+            desk.line(ui, &key("monochromator"), caption, "", |text| {
+                let mut words = text.split_whitespace();
+                let monochromator = cells::parse_value(words.next().unwrap_or_default())?;
+                let mosaic = (words.next()).map_or(Ok(Monochromator::whole()), cells::parse_value);
+                if words.next().is_some() {
+                    return Err("give the angle and, if you like, the mosaic share".into());
+                }
+                let own = Monochromator {
+                    monochromator,
+                    mosaic: mosaic?,
+                };
+                radiation(Radiation::XRay {
+                    polarization: own.fraction()?,
+                })
+            });
+            let hint = "sets the polarization for a crystal in the beam of an unpolarized tube; \
+                        a second number is its mosaic share, 1 without";
+            ui.label(colored(hint, desk.colors.muted));
+        }
         if axis == Axis::Angle {
             let shown = setup.radius_mm.map_or_else(String::new, cells::number);
             desk.line(ui, &key("radius"), "radius (mm)", &shown, |text| {
@@ -999,7 +1021,11 @@ impl Model {
             }])
         });
         if let Some(Weighting::Shelx { a, b, c, d, e, f }) = setup.weighting {
-            let form = json!({ "shelx": { "a": a, "b": b, "c": c, "d": d, "e": e, "f": f } });
+            let form = match axis {
+                Axis::Number => json!({ "a": a, "b": b, "c": c, "d": d, "e": e, "f": f }),
+                _ => json!({ "a": a, "b": b, "d": d, "f": f }),
+            };
+            let form = json!({ "shelx": form });
             desk.form(ui, &key("weights"), &form, &[], |form| {
                 let weighting = serde_json::from_value(form).map_err(|error| error.to_string())?;
                 Ok(vec![Command::SetWeighting {
@@ -1007,8 +1033,16 @@ impl Model {
                     weighting,
                 }])
             });
-            let hint = "1/w = σ² + (aP)² + bP + d + e sin θ/λ, P = f max(I, 0) + (1 - f) I calc; \
-                        c as in WGHT of SHELXL; with a and b at 0 the σ of the data. A pattern has neither c nor e";
+            let hint = match axis {
+                Axis::Number => {
+                    "1/w = σ² + (aP)² + bP + d + e sin θ/λ, P = f max(I, 0) + (1 - f) I calc; \
+                     c as in WGHT of SHELXL; with a and b at 0 the σ of the data"
+                }
+                _ => {
+                    "1/w = σ² + (aP)² + bP + d, P = f max(I, 0) + (1 - f) I calc; \
+                     with a and b at 0 the σ of the data"
+                }
+            };
             ui.label(colored(hint, desk.colors.muted));
         }
         if desk.view.snapshot.experiment.patterns.len() > 1 {

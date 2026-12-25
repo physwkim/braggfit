@@ -60,8 +60,8 @@ use hrpd_engine::{
     Extracted, Extraction, FormFactor, Found, Fraction, IntensityList, Landscape, Line, ListFile,
     Listing, Magnetic, Measured, Member, Modulated, Outcome, PairDistribution, Param, Params,
     PeakShape, Phase, Polyhedra, Probe, PulseShape, RFactors, Radiation, Restrained, Restraint,
-    Sampling, ScatteringLength, Setup, Soft, Stacked, State, Status, Synthesis, TermSpec, Texture,
-    TimeOfFlight, Valences, Value, Weighting, is_scale,
+    Sampling, ScatteringLength, Setup, Soft, SpectrumCurve, Stacked, State, Status, Synthesis,
+    TermSpec, Texture, TimeOfFlight, Valences, Value, Weighting, is_scale,
 };
 use hrpd_io::{Distances, Intensities, Loaded, Pattern, PatternError};
 use serde::{Deserialize, Serialize};
@@ -261,6 +261,18 @@ pub struct Fit {
     /// without their covariances. Since version 29.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extracted: Vec<Vec<Extracted>>,
+    /// Of `extracted`, the sums over reflections that overlap, by pattern. Since version 55.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overlapped: Vec<Vec<Joint>>,
+}
+
+/// Reflections that overlap, by their places in the list of their pattern.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Joint {
+    pub members: Vec<usize>,
+    /// Of the sum of their areas. It is far below what their own esds give, as the pattern does
+    /// not say which has how much of it. `None` as [`hrpd_engine::esd_of_sum`].
+    pub esd: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2329,6 +2341,7 @@ fn refined(from: &Snapshot, method: Method, outcome: &Outcome) -> Snapshot {
         restraints: outcome.restraints.clone(),
         covariance: outcome.covariance.clone(),
         extracted: bragg::extracted(outcome),
+        overlapped: bragg::overlapped(outcome),
     }));
     let members = &mut Arc::make_mut(&mut next.experiment).patterns;
     for (member, fitted) in members.iter_mut().zip(&outcome.patterns) {
@@ -2419,27 +2432,35 @@ fn set_terms(
     }
     let wanted = terms.iter().map(|spec| spec.build(&setup.phases));
     let wanted = wanted.collect::<Result<Vec<_>, _>>()?;
-    // At another angle a bank has the same parameters.
-    let form = |spec: &TermSpec| {
-        let mut form = spec.form();
-        if let TermSpec::TimeOfFlight(bank) = &mut form {
-            bank.two_theta = 0.0;
-        }
-        form
+    let bank = |terms: &[TermSpec]| {
+        terms
+            .iter()
+            .find(|spec| kind_of_data(spec).is_some())
+            .cloned()
     };
-    let forms: Vec<_> = terms.iter().map(form).collect();
-    let stays = |spec: &TermSpec| forms.contains(&form(spec));
-    let bank = own.iter().find(|spec| kind_of_data(spec).is_some());
-    let has_axis = bank.is_none_or(stays);
-    setup.terms.retain(|term| {
-        let spec = term.spec();
-        let needs_axis = match spec {
-            Some(TermSpec::Single { of_axis, .. }) => of_axis,
-            Some(TermSpec::ResolutionFile { res, .. }) => hrpd_engine::is_of_times(res),
-            _ => false,
-        };
-        spec.is_some_and(|spec| stays(&spec)) && (has_axis || !needs_axis)
-    });
+    let banks = bank(&own).zip(bank(terms));
+    // Such a term has the rise and the fall of the pulse.
+    let has_pulse = |spec: &TermSpec| match spec {
+        TermSpec::Single { of_axis, .. } => *of_axis,
+        TermSpec::ResolutionFile { res, .. } => hrpd_engine::is_of_times(*res),
+        _ => false,
+    };
+    let pulse = |spec: &TermSpec| match spec {
+        TermSpec::TimeOfFlight(bank) => Some(bank.pulse),
+        _ => None,
+    };
+    let is_same_pulse = (banks.as_ref()).is_none_or(|(own, wanted)| pulse(own) == pulse(wanted));
+    let forms: Vec<_> = terms.iter().map(Form::form).collect();
+    let stays = |spec: &TermSpec| {
+        let is_of_bank = kind_of_data(spec).is_some();
+        !is_of_bank && forms.contains(&spec.form()) && (is_same_pulse || !has_pulse(spec))
+    };
+    setup
+        .terms
+        .retain(|term| term.spec().is_some_and(|spec| stays(&spec)));
+    let bank = banks.map(|(own, wanted)| common_to(&own, &wanted).build(&setup.phases));
+    let bank = bank.transpose()?;
+    setup.terms.extend(bank);
     let common = Arc::clone(&next.experiment);
     let setup = &mut member(next, pattern)?.setup;
     setup.terms = wanted;
@@ -2462,6 +2483,57 @@ fn kind_of_data(term: &TermSpec) -> Option<&'static str> {
         TermSpec::PairDistribution(_) => Some("G(r)"),
         _ => None,
     }
+}
+
+/// `wanted` with those of its parameters alone that mean the same in `own`, of the same [`kind_of_data`].
+fn common_to(own: &TermSpec, wanted: &TermSpec) -> TermSpec {
+    let mut common = wanted.clone();
+    let (mut form, own) = (wanted.form(), own.form());
+    match (&mut common, &mut form, own) {
+        (
+            TermSpec::TimeOfFlight(common),
+            TermSpec::TimeOfFlight(wanted),
+            TermSpec::TimeOfFlight(own),
+        ) => {
+            if wanted.pulse != own.pulse {
+                common.pulse = PulseShape::Symmetric;
+            }
+            if wanted.absorption != own.absorption {
+                common.absorption = None;
+            }
+        }
+        (
+            TermSpec::EnergyDispersive(common),
+            TermSpec::EnergyDispersive(wanted),
+            TermSpec::EnergyDispersive(own),
+        ) => {
+            if wanted.absorption != own.absorption {
+                common.absorption = None;
+            }
+            let alike = wanted.spectrum == own.spectrum;
+            let curves = common.curve.zip(own.curve).filter(|_| alike);
+            common.curve =
+                curves
+                    .filter(|(curve, own)| curve.range == own.range)
+                    .map(|(curve, own)| SpectrumCurve {
+                        terms: curve.terms.min(own.terms),
+                        ..curve
+                    });
+        }
+        (
+            TermSpec::PairDistribution(common),
+            TermSpec::PairDistribution(_),
+            TermSpec::PairDistribution(own),
+        ) => {
+            let has = |phase| own.spheres.iter().any(|sphere| sphere.phase == phase);
+            common.spheres.retain(|sphere| has(sphere.phase));
+            if own.within == 0.0 {
+                common.within = 0.0;
+            }
+        }
+        _ => {}
+    }
+    common
 }
 
 /// Whether the lines of the pattern are no wavelengths.

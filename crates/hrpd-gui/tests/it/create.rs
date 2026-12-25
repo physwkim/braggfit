@@ -140,8 +140,9 @@ fn a_model_without_data_is_made_and_simulated() {
     });
     screen.typed("Wavelength", "1.2");
     screen.click("X-rays");
-    screen.click("Fraction");
-    screen.typed("Polarized fraction", "0.5");
+    screen.click("Monochromator");
+    screen.typed("Monochromator 2θ (°)", "26.6");
+    screen.typed("Mosaic share", "0.8");
     screen.until("nothing needed", |s| !s.sees("Missing:"));
     screen.picture("new-bare");
     no_clash(&screen);
@@ -165,7 +166,8 @@ fn a_model_without_data_is_made_and_simulated() {
     screen.until("simulated data", |s| s.sees("made.xye"));
 
     let bare = there.join("bare.toml");
-    let text = "[instrument]\nwavelength = 1.2\npolarization = 0.5\n\
+    let text = "[instrument]\nwavelength = 1.2\n\
+                polarization = { monochromator = 26.6, mosaic = 0.8 }\n\
                 [[phase]]\nname = \"g\"\ncif = \"g.cif\"\n";
     std::fs::write(&bare, text).unwrap();
     let project = hrpd_cli::read(hrpd_mcp::Source::File(&bare))

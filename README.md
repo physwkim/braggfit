@@ -110,7 +110,8 @@ The axis of a pattern of times of flight is the time in µs everywhere: excluded
 background, plots and exports. A pattern of angles becomes one of times in one step, with the file and its detector bank:
 "Load times of flight…" in the step Data, or `load_data` with `time_of_flight` by MCP. The phases with their parameters stay
 except their scales; the radiation, instrument, background and excluded regions start anew. The bank is then the correction
-`time_of_flight`, which also holds the shape of the peaks.
+`time_of_flight`, which also holds the shape of the peaks. Another `two_theta` in it leaves the calibration and the other
+values of the bank as they are.
 
 A pattern of an energy-dispersive X-ray detector is made the same way and has its axis in keV: "Load energies…", or `load_data`
 with `energy_dispersive`, which needs only the angle of the detector. The spectrum of the beam and the absorption of the
@@ -924,6 +925,11 @@ as a list to load again: by the magnetic group for satellites and wherever momen
 Mates h k l and −h −k −l are merged for satellites, and for main reflections where the group has the inversion. What the model forbids is left out
 and counted, with its mean I/σ. Reflections of a modulated phase, sums of reflections and flipping ratios are not merged.
 In the window it is Export ▸ Merged reflections.
+Of a phase of a Le Bail fit `--out lab6.int` writes a list of the powder: reflections nearer to the next one than 0.7 of their
+mean width in one sum, with the esd that the fit gives the sum, from the lowest angle up. It is the
+`_cltr.int` of FullProf (Jvi = 11), which its annealing and `intensities` of `[search]` read. Sums that another phase shares are left out, and
+satellites are refused. Patterns by time of flight or energy get a wavelength that puts the last reflection at 60°. In the
+window it is Export ▸ Overlapping intensities.
 `--out lab6.inflip` writes the observed |F|² instead as an input of Superflip, which finds a density by charge flipping and needs
 no phases, so it suits a Le Bail fit; `--out lab6.edma` one of EDMA, which looks for the atoms in the result. The atoms of
 the phase, where it has any, give the composition. `--phase` chooses among several, and moments are left out. Both follow the
@@ -1165,7 +1171,13 @@ weighting = "sqrt"       # only without a column of uncertainties
 [instrument]
 wavelength = 0.8265      # Å
 polarization = 0.95      # 0.5 for an unpolarized tube without monochromator
+# polarization = { monochromator = 26.6, mosaic = 1.0 }   # a crystal at that 2θ in the beam of such a tube
 ```
+
+With a crystal monochromator at 2θ_M, before or behind the specimen, a tube's light has p = m/(1 + cos²2θ_M) +
+(1 − m)/(1 + |cos 2θ_M|), with m the share that reflects as a mosaic crystal (1 if not given, 0 for a perfect one). The
+window has the same under New… and as "monochromator 2θ" of a pattern, and `set_model` takes it as the
+polarization of `x_ray`.
 
 In the window, Tools, Instrument widths fits all peaks in use of the list together with one law of their widths: U, V, W, X, Y
 and, if the pattern has it, the axial divergence. The place and the area of each peak are free, so neither a cell nor a structure is
@@ -1254,14 +1266,23 @@ alone.
 
 `hrpd search` looks for the positions of the atoms of one phase by simulated annealing. It knows the cell, the space
 group and what the CIF says about element, occupancy and displacement of every site; coordinates in the CIF do not
-count, except that an atom on a special position stays on it. The stages of the input come first, as Le Bail fits, and
+count, except that an atom on a special position stays on it, and with `around`. That searches near a start that is known in
+part: atoms and centres of bodies, their angles and torsions as far as it says, and a length or a bond angle within a body, if it is
+free in the project, by a quarter of the distance or 10°. The stages of the input come first, as Le Bail fits, and
 the intensities of the last one are what the structure has to explain. Rigid bodies move as a whole, and a distance or
-angle inside one is searched only if it has limits.
+angle inside one is searched only if it has limits. A position tied in `[parameters]`, `set_parameters` or the table of
+parameters to others, as `"A/Si2/x" = { tie = "2 * {A/Si1/x} - {A/O1/z}" }`, is no variable of its own: it follows them.
+
+If the crystals are oriented, refine r of `march` or the harmonics with a phase of known structure in the same specimen, or take
+it from another measurement, and leave it at this value: the intensities are divided by it, with `profile` too. A Le Bail fit
+cannot tell it from the structure and holds it fixed.
 
 ```toml
 [search]
 fixed = ["A/Pb/y"]                            # stay where they are
-limits = { "A/so4/theta" = [0, 90] }
+limits = { "A/so4/theta" = [0, 90], "A/so4/chi" = [0, 120] }
+# around = { distance = 0.4, angle = 30 }     # Å and degrees on either side of the present values, where there are no limits
+periodic = ["A/so4/chi"]                      # its two limits are one place; at other limits a move turns back
 options = { runs = 10, seed = 1, cycles = 400 }   # also threads, cooling, temperatures, first_temperature, contact_weight, weights, same_within
 overlap = { within = 0.7, error = 0.03 }      # widths below which reflections count as one; relative error added
 intensities = "list.int"                      # in place of those of the pattern

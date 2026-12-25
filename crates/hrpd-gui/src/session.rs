@@ -186,6 +186,11 @@ pub enum Export {
         pattern: String,
         phase: Option<String>,
     },
+    /// Those of a Le Bail fit, summed where they overlap.
+    Overlapping {
+        pattern: String,
+        phase: String,
+    },
     /// The map in [`Place::density`], or its peaks, by the name of the file.
     Density,
     /// The map in [`Place::landscape`], or its minima, by the name of the file.
@@ -1529,6 +1534,7 @@ impl Worker {
             }
             Export::Report => view::report_text(&self.project, None),
             Export::Correlations => Correlations::of(&snapshot).map(|found| found.text()),
+            Export::Overlapping { pattern, phase } => snapshot.overlap_list(pattern, phase),
             Export::Merged { pattern, phase } => {
                 reflections(&self.project, None, Some(pattern), Some(phase))
                     .and_then(|found| file_text(&self.project, None, &found, path))
