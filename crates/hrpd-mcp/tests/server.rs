@@ -7152,6 +7152,9 @@ fn structure_factors_are_those_of_the_list_of_reflections() {
     assert_eq!(found["arms"].as_array().unwrap().len(), 3);
     let found = factors(json!({ "what": "ions", "ions": ["Fe3+"] })).unwrap();
     assert_eq!(found["ions"][0]["term"]["symbol"], "6S5/2");
+    std::fs::write(place.root.join("project/radii.txt"), "O2- VI 1.5\n").unwrap();
+    let found = factors(json!({ "what": "radii", "file": "radii.txt", "ions": ["O2-"] }));
+    assert_eq!(found.unwrap()["radii"][0]["coordination"], "6");
     let asked =
         json!({ "what": "symmetry", "group": "P m -3 m", "point": [0.5, 0, 0], "subgroups": 2 });
     let found = factors(asked).unwrap();

@@ -16,6 +16,7 @@ mod matter;
 mod molecule;
 mod obverse;
 mod positions;
+mod radii;
 mod reduce;
 mod settings;
 mod star;
@@ -38,6 +39,7 @@ pub use molecule::{
 };
 pub use obverse::{Kind as RhombohedralKind, Rhombohedral, Second};
 pub use positions::{AskPositions, At, Between, Frame, Positions};
+pub use radii::{AskRadii, Radii, Radius, Sum};
 pub use reduce::{
     Absent, Class, Condition, Disagreeing, Forbidding, Friedel, MeanIntensity, Place, Reduce,
     Reduced, Shell, reduce,

@@ -6,8 +6,8 @@ use hrpd_cli::input::Error;
 use hrpd_cli::print;
 use hrpd_crystal::{
     AskBody, AskDisplacements, AskIons, AskMatrices, AskMolecule, AskOrientation, AskPositions,
-    AskStar, AskSymmetry, Calculate, Displacement, Frame, Matrix, Matter, Named, Radiation, Unit,
-    Vector, calculate, input,
+    AskRadii, AskStar, AskSymmetry, Calculate, Displacement, Frame, Matrix, Matter, Named,
+    Radiation, Unit, Vector, calculate, input,
 };
 
 #[derive(Clone, clap::Subcommand)]
@@ -157,6 +157,15 @@ pub enum Calculator {
     /// Electrons of atoms and ions, their ground state and its magnetic moments
     Ions {
         /// Fe3+, Fe+3, O2- or Fe, one or more
+        #[arg(required = true)]
+        ions: Vec<String>,
+    },
+    /// Radii of ions, and the sums for two of them, from a table of your own
+    Radii {
+        /// Lines as "Fe3+ VI HS 0.65 0.79": ion, coordination, spin state if any, radius in Å, and a
+        /// second one if known
+        file: PathBuf,
+        /// Fe3+, "Fe3+ 6 HS", or Fe for all its charges
         #[arg(required = true)]
         ions: Vec<String>,
     },
@@ -383,6 +392,7 @@ pub fn calculator(asked: &Calculator) -> Result<(), Error> {
             wavelength,
         }),
         Calculator::Ions { ions } => Calculate::Ions(AskIons { ions }),
+        Calculator::Radii { file, ions } => Calculate::Radii(AskRadii { file, ions }),
         Calculator::Matter {
             formula,
             units,

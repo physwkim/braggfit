@@ -218,6 +218,11 @@ fn small_calculations_are_printed() {
     assert!(said.contains("3 arms") && said.contains("d 10.0"), "{said}");
     let said = run(&["ions", "Fe3+", "O2-"], &[], &[]);
     assert!(said.contains("3d5") && said.contains("6S5/2"), "{said}");
+    let table = std::env::temp_dir().join(format!("hrpd-cli-radii-{}", std::process::id()));
+    std::fs::write(&table, "Fe3+ VI 0.7\nO2- VI 1.5\n").unwrap();
+    let said = run(&["radii", table.to_str().unwrap(), "Fe", "O"], &[], &[]);
+    std::fs::remove_file(&table).unwrap();
+    assert!(said.contains("2.200"), "{said}");
     let more = ["--units", "4", "--wavelength", "1.5406"];
     let said = run(
         &["matter", "CeO2"],

@@ -7,8 +7,8 @@ use std::sync::Arc;
 use egui::{ComboBox, TextEdit, Ui};
 use hrpd_crystal::{
     AskBody, AskDisplacements, AskIons, AskMatrices, AskMolecule, AskOrientation, AskPositions,
-    AskStar, AskSymmetry, Calculate, Calculated, Displacement, Frame, Matter, Named, Radiation,
-    Unit, calculate, input,
+    AskRadii, AskStar, AskSymmetry, Calculate, Calculated, Displacement, Frame, Matter, Named,
+    Radiation, Unit, calculate, input,
 };
 use hrpd_mcp::view;
 
@@ -33,6 +33,7 @@ enum Kind {
     Orientation,
     Star,
     Ions,
+    Radii,
     Matter,
     Factors,
     Symmetry,
@@ -89,12 +90,13 @@ const TIMES: Field = ("multiplied by", "1; 6.28319 for 2π; or λ in Å");
 const K: Field = ("k", "0 0 1/2");
 const FOR_LENGTHS: Field = ("cell", "a b c α β γ, for lengths");
 const IONS: Field = ("ions", "Fe3+, one in a line");
-const LISTS: [Field; 8] = [
-    HKL, POINTS, OF_ANGLES, DIRECTIONS, PLACES, DISPLACED, MATRICES, IONS,
+const SOME_IONS: Field = ("radii of", "Fe3+ or Fe3+ 6 HS, one in a line");
+const LISTS: [Field; 9] = [
+    HKL, POINTS, OF_ANGLES, DIRECTIONS, PLACES, DISPLACED, MATRICES, IONS, SOME_IONS,
 ];
 
 impl Kind {
-    const ALL: [(Self, &'static str, &'static [Field]); 15] = [
+    const ALL: [(Self, &'static str, &'static [Field]); 16] = [
         (
             Self::Planes,
             "d, Q and 2θ of reflections",
@@ -138,6 +140,7 @@ impl Kind {
             &[ANY_GROUP, K, FOR_LENGTHS, WAVELENGTH],
         ),
         (Self::Ions, "electrons and moments of ions", &[IONS]),
+        (Self::Radii, "radii of ions", &[SOME_IONS]),
         (
             Self::Matter,
             "density and absorption",
@@ -181,6 +184,8 @@ pub struct Calculator {
     /// File of a molecule.
     pub molecule: Option<PathBuf>,
     without_hydrogens: bool,
+    /// Of the chosen kind of calculation.
+    pub file: Option<PathBuf>,
     answer: Answer<Calculated>,
 }
 
@@ -200,6 +205,7 @@ impl Default for Calculator {
             phase: None,
             molecule: None,
             without_hydrogens: false,
+            file: None,
             answer: Answer::default(),
         }
     }
@@ -311,6 +317,10 @@ impl Calculator {
             Kind::Ions => Calculate::Ions(AskIons {
                 ions: self.list(IONS, |own| Ok::<_, String>(own.to_owned()))?,
             }),
+            Kind::Radii => Calculate::Radii(AskRadii {
+                file: self.file.clone().ok_or("choose the file of the radii")?,
+                ions: self.list(SOME_IONS, |own| Ok::<_, String>(own.to_owned()))?,
+            }),
             Kind::Matter => Calculate::Matter(Matter {
                 formula: self.text(FORMULA).trim().to_owned(),
                 units: self.number(UNITS)?,
@@ -421,6 +431,7 @@ impl Calculator {
         name(ui.ctx(), combo.response.id, id);
         if self.kind != before {
             self.answer = Answer::default();
+            self.file = None;
         }
         match before {
             Kind::Convert => choice(ui, desk, "the value is", &mut self.unit),
@@ -439,6 +450,16 @@ impl Calculator {
             }
             Kind::Orientation => {
                 ui.checkbox(&mut self.reciprocal_rows, "a*, b*, c* are the rows");
+            }
+            Kind::Radii => {
+                ui.horizontal(|ui| {
+                    if ui.button("Choose the table of radii…").clicked() {
+                        requests.push(Request::Files(Purpose::CalculatorFile));
+                    }
+                    if let Some(file) = self.file.as_deref().and_then(Path::file_name) {
+                        ui.label(file.to_string_lossy());
+                    }
+                });
             }
             Kind::Molecule => {
                 ui.horizontal(|ui| {

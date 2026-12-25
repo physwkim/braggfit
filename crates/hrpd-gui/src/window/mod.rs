@@ -124,6 +124,8 @@ pub enum Purpose {
     /// Of the map of a phase.
     Coefficients,
     CalculatorMolecule,
+    /// Of whatever the calculator calculates.
+    CalculatorFile,
     /// The pattern to make other data of.
     ChangeData,
     /// Of the detector, to divide that pattern by.
@@ -795,6 +797,10 @@ impl App {
             }
             Purpose::Coefficients => {
                 self.maps.read(path);
+                return;
+            }
+            Purpose::CalculatorFile => {
+                self.calculator.file = Some(path);
                 return;
             }
             Purpose::CalculatorMolecule => {
@@ -2710,6 +2716,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::CalculatorCif => Question {
             kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
             ..ask("Choose the structure", None)
+        },
+        Purpose::CalculatorFile => Question {
+            kinds: vec![("any file", &["*"])],
+            ..ask("Choose the file", None)
         },
         Purpose::CalculatorMolecule => Question {
             kinds: vec![

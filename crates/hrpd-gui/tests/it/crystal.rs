@@ -114,6 +114,18 @@ fn small_calculations_are_made_beside_the_pattern() {
     screen.until("the ground state", |s| s.sees("6H15/2"));
     screen.picture("ions");
     let files = folder("calculator-file");
+    let table = files.join("radii.txt");
+    std::fs::write(&table, "Fe3+ VI HS 0.7 0.8\nO2- VI 1.5\n").unwrap();
+    screen.click("kind of calculation");
+    screen.take("radii of ions");
+    screen.pick(&table);
+    screen.click("Choose the table of radii…");
+    screen.until("the table", |s| s.sees("radii.txt"));
+    screen.typed("radii of of the calculation", "Fe3+\nO2-");
+    screen.settle();
+    screen.click("Calculate");
+    screen.until("the sum", |s| s.sees("2.200"));
+    screen.picture("radii");
     let molecules = files.join("two.xyz");
     let water = "3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n";
     let peroxide = "4\nperoxide\nO 0 0 0\nO 1.46 0 0\nH 0 0.95 0\nH 1.46 0 0.95\n";

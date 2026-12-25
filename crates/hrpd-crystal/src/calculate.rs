@@ -15,6 +15,7 @@ use crate::matrices::{self, AskMatrices, Matrices};
 use crate::matter::{self, Matter, Properties};
 use crate::molecule::{self, AskMolecule, Molecules};
 use crate::positions::{self, AskPositions, Positions};
+use crate::radii::{self, AskRadii, Radii};
 use crate::star::{self, AskStar, StarOf};
 use crate::symmetry::{self, AskSymmetry, SymmetryOf};
 use crate::ub::{self, AskOrientation, Orientation};
@@ -152,6 +153,8 @@ pub enum Calculate {
     Star(AskStar),
     /// Electrons of atoms and ions, their ground state by Hund's rules and its moments.
     Ions(AskIons),
+    /// Radii of ions, and their sums, from a file that the user has.
+    Radii(AskRadii),
     /// Density, F(000), absorption and scattering length density.
     Matter(Matter),
     /// Operations, Wyckoff positions, sites and maximal subgroups of a space group.
@@ -192,6 +195,7 @@ pub enum Calculated {
     Orientation(Orientation),
     Star(StarOf),
     Ions(Ions),
+    Radii(Radii),
     Matter(Properties),
     Factors(Factors),
     Symmetry(Box<SymmetryOf>),
@@ -297,6 +301,7 @@ pub fn calculate(
         Calculate::Orientation(asked) => Calculated::Orientation(ub::orientation(asked)?),
         Calculate::Star(asked) => Calculated::Star(star::star(asked)?),
         Calculate::Ions(asked) => Calculated::Ions(ion::ions(asked)?),
+        Calculate::Radii(asked) => Calculated::Radii(radii::radii(asked)?),
         Calculate::Molecule(asked) => Calculated::Molecule(molecule::molecules(asked)?),
         Calculate::Matter(asked) => Calculated::Matter(matter::properties(asked)?),
         Calculate::Factors {
@@ -351,6 +356,7 @@ impl Calculated {
             Self::Orientation(own) => own.write(&mut text),
             Self::Star(own) => own.write(&mut text),
             Self::Ions(own) => own.write(&mut text),
+            Self::Radii(own) => own.write(&mut text),
             Self::Matter(own) => own.write(&mut text),
             Self::Factors(own) => own.write(&mut text),
             Self::Symmetry(own) => own.write(&mut text),
@@ -377,6 +383,7 @@ impl Calculated {
         crate::shorten(&mut shown, "/positions", 100);
         crate::shorten(&mut shown, "/subgroups", 60);
         crate::shorten(&mut shown, "/molecules", 100);
+        crate::shorten(&mut shown, "/sums", 100);
         shown
     }
 }
