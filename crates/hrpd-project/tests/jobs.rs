@@ -3,9 +3,9 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hrpd_engine::{Param, State, Status, Weighting};
+use hrpd_engine::{Experiment, Line, Member, Param, State, Status, Weighting};
 use hrpd_project::{
-    Command, End, FileEnd, FileFit, JobStatus, Method, NUMBER, Opened, Origin, Project,
+    Command, End, FileEnd, FileFit, FilesOf, JobStatus, Method, NUMBER, Opened, Origin, Project,
     ProjectError, RWP, RWP_FACTOR, Reply, Sequence, Start, XAxis,
 };
 
@@ -52,6 +52,7 @@ fn sequence(files: &[PathBuf], start: Start) -> Sequence {
         method: Method::Rietveld,
         pattern: None,
         files: files.to_vec(),
+        others: Vec::new(),
         frames: None,
         start,
         rwp_factor: RWP_FACTOR,
@@ -1051,4 +1052,134 @@ fn a_running_sequence_gives_the_file_that_it_is_at_with_its_data() {
     }
     assert!(seen.len() > 1, "{seen:?}");
     assert!(job.reached().is_none());
+}
+
+#[test]
+fn several_patterns_take_their_files_together() {
+    let mut patterns = Vec::new();
+    for (name, wavelength) in [("a", 1.0), ("b", 1.4), ("fixed", 1.0)] {
+        let mut setup = common::setup(50);
+        setup.lines = vec![Line::sharp(wavelength)];
+        setup.weighting = Some(Weighting::Sqrt);
+        patterns.push(Member {
+            name: name.into(),
+            weight: 1.0,
+            setup,
+        });
+    }
+    let mut experiment = Experiment {
+        patterns,
+        restraints: Vec::new(),
+        bodies: Vec::new(),
+    };
+    let mut truth = hrpd_engine::initial_parameters(&experiment).unwrap();
+    for name in ["a", "b", "fixed"] {
+        truth.get_mut(&format!("{name}/g/scale")).unwrap().value = 2.0;
+        truth
+            .get_mut(&format!("{name}/background/0"))
+            .unwrap()
+            .value = 50.0;
+    }
+    let curves = hrpd_engine::calculate_all(&experiment, &truth).unwrap();
+    for (member, curve) in experiment.patterns.iter_mut().zip(curves) {
+        Arc::make_mut(&mut member.setup.data).intensity = curve.calculated;
+    }
+    let project = Project::new(experiment).unwrap();
+    for name in ["a", "b", "fixed"] {
+        for (name, value) in [
+            (format!("{name}/g/scale"), 2.0),
+            (format!("{name}/background/0"), 50.0),
+        ] {
+            project
+                .execute(Command::Set {
+                    name: name.clone(),
+                    value,
+                })
+                .unwrap();
+            let state = State::Free {
+                min: None,
+                max: None,
+            };
+            project.execute(Command::SetState { name, state }).unwrap();
+        }
+    }
+    let directory = directory("together");
+    let file = |pattern: usize, step: usize, factor: f64| {
+        let path = directory.join(format!("{pattern}-{step}.xy"));
+        let snapshot = project.snapshot();
+        let data = &snapshot.experiment.patterns[pattern].setup.data;
+        let points = data.two_theta.iter().zip(&data.intensity);
+        let lines = points.map(|(x, y)| format!("{x} {}\n", factor * y));
+        std::fs::write(&path, lines.collect::<String>()).unwrap();
+        path
+    };
+    let factors = [(1.0, 3.0), (1.5, 2.0), (2.0, 0.5)];
+    let own = |pattern: usize, of: fn(&(f64, f64)) -> f64| -> Vec<PathBuf> {
+        let factors = factors.iter().map(of).enumerate();
+        factors
+            .map(|(step, factor)| file(pattern, step, factor))
+            .collect()
+    };
+    let others = vec![FilesOf {
+        pattern: "b".into(),
+        files: own(1, |both| both.1),
+    }];
+    let table = directory.join("run.csv");
+    let asked = Sequence {
+        pattern: Some("a".into()),
+        others: others.clone(),
+        table: Some(table.clone()),
+        ..sequence(&own(0, |both| both.0), Start::Last)
+    };
+    let refused = |bad: Sequence| match project.execute(Command::Sequence(bad)) {
+        Err(ProjectError::Refused(reason)) => reason,
+        other => panic!("{other:?}"),
+    };
+    let mut short = asked.clone();
+    short.others[0].files.pop();
+    let reason = refused(short);
+    assert!(reason.contains("b has 2 files or frames for 3"), "{reason}");
+    let twice = Sequence {
+        pattern: Some("b".into()),
+        ..asked.clone()
+    };
+    assert_eq!(refused(twice), "b has its files twice");
+    let overwritten = Sequence {
+        table: Some(others[0].files[0].clone()),
+        ..asked.clone()
+    };
+    assert!(refused(overwritten).contains("one of the files to refine"));
+
+    let reply = project.execute(Command::Sequence(asked)).unwrap();
+    let job = reply.job().unwrap();
+    let status = job.wait();
+    for (index, both) in factors.iter().enumerate() {
+        let params = accepted(&status, index).params();
+        for (name, factor) in [("a", both.0), ("b", both.1), ("fixed", 1.0)] {
+            let scale = params[&format!("{name}/g/scale")].value;
+            assert!((scale - 2.0 * factor).abs() < 1.0e-5, "{name} {scale}");
+        }
+        assert_eq!(status.files[index].others[0].path, others[0].files[index]);
+    }
+    let opened = job.open(2).unwrap();
+    assert_eq!(&opened.outcome.params, accepted(&status, 1).params());
+    let text = std::fs::read_to_string(&table).unwrap();
+    // Without the commas inside quotes.
+    let cells = |line: &str| -> Vec<String> {
+        let plain: String = line.split('"').step_by(2).collect();
+        plain.split(',').map(str::to_owned).collect()
+    };
+    let mut lines = text.lines().map(cells);
+    let head = lines.next().unwrap();
+    let column = head.iter().position(|name| *name == "file of b").unwrap();
+    let named: Vec<_> = lines.map(|line| line[column].clone()).collect();
+    let files = others[0]
+        .files
+        .iter()
+        .map(|file| file.display().to_string());
+    assert_eq!(named, files.collect::<Vec<_>>());
+
+    std::fs::copy(&others[0].files[0], &others[0].files[1]).unwrap();
+    let error = job.open(2).unwrap_err().to_string();
+    assert!(error.contains("was changed since"), "{error}");
 }

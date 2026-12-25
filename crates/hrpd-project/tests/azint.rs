@@ -124,6 +124,7 @@ fn frames_are_a_sequence() {
         method: Method::Rietveld,
         pattern: None,
         files: vec![path.clone(), place("missing.h5"), pairs.clone()],
+        others: Vec::new(),
         frames: frames.map(|text| text.parse().unwrap()),
         start: Start::Last,
         rwp_factor: RWP_FACTOR,

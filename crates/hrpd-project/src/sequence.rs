@@ -40,6 +40,10 @@ pub struct Sequence {
     pub pattern: Option<String>,
     /// Each is cut to the range of the data it replaces.
     pub files: Vec<PathBuf>,
+    /// Of further patterns, whose data change together with those of `pattern`. A pattern that is
+    /// not named keeps its data.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub others: Vec<FilesOf>,
     /// Of files with more than one frame, each frame being a pattern as if it had its own file;
     /// `None`: all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -55,6 +59,18 @@ pub struct Sequence {
     /// goes into an HDF5 file at [`Sequence::beside`].
     pub table: Option<PathBuf>,
 }
+
+/// The files of one more pattern of a sequence, as many as [`Sequence::files`] has.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FilesOf {
+    pub pattern: String,
+    pub files: Vec<PathBuf>,
+}
+
+/// The file, or frame of one, of each pattern that changes: that of [`Sequence::files`], then in
+/// the order of [`Sequence::others`].
+pub(crate) type Together = Vec<Item>;
 
 /// A quantity of which someone gives the value for every pattern of a sequence, such as the
 /// temperature.
@@ -100,8 +116,8 @@ impl XAxis {
         Ok(())
     }
 
-    fn check(&self, items: &[Item], files: &[PathBuf]) -> Result<(), String> {
-        self.counted(items.len())?;
+    fn check(&self, count: usize, files: &[PathBuf]) -> Result<(), String> {
+        self.counted(count)?;
         let own = self.quantity().to_string();
         let of_files = files
             .iter()
@@ -129,6 +145,8 @@ pub enum Start {
 #[derive(Clone, Debug)]
 pub struct FileResult {
     pub item: Item,
+    /// Those of [`Sequence::others`] refined together with it.
+    pub others: Vec<Item>,
     /// Position of the pattern whose result it started from; `None`: the snapshot.
     pub start: Option<usize>,
     pub end: FileEnd,
@@ -263,13 +281,24 @@ impl FileFit {
         &self.outcome.params
     }
 
-    fn open(&self, item: &Item, sequence: &Sequence, about: &Snapshot) -> Result<Opened, String> {
-        let member = sequence.member(&about.experiment);
-        let member = member.map_err(|error| error.to_string())?;
-        let read = Loaded::read(&item.path, item.frame).map_err(|error| error.to_string())?;
-        let (from, _) = with_data(about, about, member, read)?;
-        if of_data(&from, member) != self.data {
-            return Err(format!("{item} was changed since it was refined"));
+    fn open(
+        &self,
+        file: &FileResult,
+        sequence: &Sequence,
+        about: &Snapshot,
+    ) -> Result<Opened, String> {
+        let members = sequence.members(&about.experiment);
+        let members = members.map_err(|error| error.to_string())?;
+        let items = std::iter::once(&file.item).chain(&file.others);
+        let mut from = about.clone();
+        for (&member, item) in members.iter().zip(items.clone()) {
+            let read = Loaded::read(&item.path, item.frame).map_err(|error| error.to_string())?;
+            from = with_data(&from, about, member, read)?.0;
+        }
+        if of_data(&from, &members) != self.data {
+            let names: Vec<String> = items.map(Item::to_string).collect();
+            let names = names.join(" or ");
+            return Err(format!("{names} was changed since it was refined"));
         }
         let mut outcome = Outcome::clone(&self.outcome);
         let snapshot = refined(&from, sequence.method, &outcome);
@@ -289,13 +318,15 @@ impl FileFit {
 }
 
 /// Tells whether data are the same.
-fn of_data(snapshot: &Snapshot, member: usize) -> u64 {
-    let data = &snapshot.experiment.patterns[member].setup.data;
+fn of_data(snapshot: &Snapshot, members: &[usize]) -> u64 {
     let mut hasher = DefaultHasher::new();
-    let sigma = data.sigma.as_deref().unwrap_or_default();
-    for values in [&data.two_theta, &data.intensity, sigma] {
-        values.len().hash(&mut hasher);
-        values.iter().for_each(|v| v.to_bits().hash(&mut hasher));
+    for &member in members {
+        let data = &snapshot.experiment.patterns[member].setup.data;
+        let sigma = data.sigma.as_deref().unwrap_or_default();
+        for values in [&data.two_theta, &data.intensity, sigma] {
+            values.len().hash(&mut hasher);
+            values.iter().for_each(|v| v.to_bits().hash(&mut hasher));
+        }
     }
     hasher.finish()
 }
@@ -308,21 +339,65 @@ impl Sequence {
         table.with_file_name(format!("{stem}-sequence.h5"))
     }
 
-    /// The position of the pattern that takes the files.
-    fn member(&self, experiment: &Experiment) -> Result<usize, ProjectError> {
-        let refuse = |reason: String| Err(ProjectError::Refused(reason));
-        match (&self.pattern, &experiment.patterns[..]) {
-            (None, [_]) => Ok(0),
-            (None, _) => refuse("name the pattern that the files belong to".into()),
-            (Some(name), patterns) => match patterns.iter().position(|m| m.name == *name) {
-                Some(position) => Ok(position),
-                None => refuse(format!("no pattern is named {name}")),
-            },
+    /// Looks into the files.
+    pub(crate) fn steps(&self) -> Result<Vec<Together>, ProjectError> {
+        let own = azint::items(&self.files, self.frames).into_iter();
+        let mut steps: Vec<Together> = own.map(|item| vec![item]).collect();
+        for other in &self.others {
+            let items = azint::items(&other.files, self.frames);
+            if items.len() != steps.len() {
+                let reason = format!(
+                    "{} has {} files or frames for {}: they are refined together",
+                    other.pattern,
+                    items.len(),
+                    steps.len()
+                );
+                return Err(ProjectError::Refused(reason));
+            }
+            for (step, item) in steps.iter_mut().zip(items) {
+                step.push(item);
+            }
         }
+        Ok(steps)
     }
 
-    pub(crate) fn check(&self, items: &[Item], snapshot: &Snapshot) -> Result<(), ProjectError> {
-        self.member(&snapshot.experiment)?;
+    /// The positions of the patterns that take the files, in the order of a [`Together`].
+    fn members(&self, experiment: &Experiment) -> Result<Vec<usize>, ProjectError> {
+        let patterns = &experiment.patterns;
+        let named = |name: &String| match patterns.iter().position(|m| m.name == *name) {
+            Some(position) => Ok(position),
+            None => Err(ProjectError::Refused(format!("no pattern is named {name}"))),
+        };
+        let mut members = vec![match &self.pattern {
+            None if patterns.len() == 1 => 0,
+            None => {
+                let reason = "name the pattern that the files belong to";
+                return Err(ProjectError::Refused(reason.into()));
+            }
+            Some(name) => named(name)?,
+        }];
+        for other in &self.others {
+            let member = named(&other.pattern)?;
+            if members.contains(&member) {
+                let reason = format!("{} has its files twice", other.pattern);
+                return Err(ProjectError::Refused(reason));
+            }
+            members.push(member);
+        }
+        Ok(members)
+    }
+
+    fn every_file(&self) -> impl Iterator<Item = &PathBuf> {
+        let others = self.others.iter().flat_map(|other| &other.files);
+        self.files.iter().chain(others)
+    }
+
+    pub(crate) fn check(
+        &self,
+        steps: &[Together],
+        snapshot: &Snapshot,
+    ) -> Result<(), ProjectError> {
+        self.members(&snapshot.experiment)?;
         if !(self.rwp_factor.is_finite() && self.rwp_factor >= 1.0) {
             let reason = format!(
                 "the factor of Rwp for a warning is 1 or more, not {}",
@@ -333,12 +408,12 @@ impl Sequence {
         if self.files.is_empty() {
             return Err(ProjectError::Refused("a sequence needs files".into()));
         }
-        if items.is_empty() {
+        if steps.is_empty() {
             let reason = "the files have none of the chosen frames";
             return Err(ProjectError::Refused(reason.into()));
         }
         if let Some(x_axis) = &self.x_axis {
-            let checked = x_axis.check(items, &self.files);
+            let checked = x_axis.check(steps.len(), &self.files);
             checked.map_err(ProjectError::Refused)?;
         }
         self.table
@@ -355,7 +430,7 @@ impl Sequence {
         let beside = Self::beside(table);
         for made in [table, &beside] {
             let own = real(made);
-            if own.is_some() && self.files.iter().any(|file| real(file) == own) {
+            if own.is_some() && self.every_file().any(|file| real(file) == own) {
                 return refuse(made, "is one of the files to refine");
             }
         }
@@ -371,14 +446,14 @@ impl Sequence {
     pub(crate) fn write_table(
         &self,
         path: &Path,
-        items: &[Item],
+        steps: &[Together],
         done: &[Arc<FileResult>],
         about: &Snapshot,
     ) -> Result<(), ProjectError> {
         self.check_table(path)?;
-        let mut table = Table::new(path, self, items.len(), about)?;
+        let mut table = Table::new(path, self, steps.len(), about)?;
         for result in done {
-            table.add(result, items);
+            table.add(result, steps);
         }
         let failed = table.finish(about);
         failed.map_or(Ok(()), |reason| Err(ProjectError::Refused(reason)))
@@ -398,7 +473,7 @@ impl Sequence {
         })?;
         match &file.end {
             FileEnd::Accepted(fit) | FileEnd::Rejected(fit) => {
-                guarded(|| fit.open(&file.item, self, about))
+                guarded(|| fit.open(file, self, about))
             }
             FileEnd::Failed(reason) => Err(format!("file {number} failed: {reason}")),
         }
@@ -406,26 +481,26 @@ impl Sequence {
 
     pub(crate) fn run(
         &self,
-        items: &[Item],
+        steps: &[Together],
         snapshot: &Snapshot,
         control: &Control,
         fit: impl Fn(usize, &Snapshot) -> Result<Outcome, EngineError>,
         report: impl Fn(Arc<FileResult>),
     ) -> End {
-        let member = match self.member(&snapshot.experiment) {
-            Ok(member) => member,
+        let members = match self.members(&snapshot.experiment) {
+            Ok(members) => members,
             Err(error) => return End::Failed(error.to_string()),
         };
         let mut table = None;
         if let Some(path) = &self.table {
-            match Table::new(path, self, items.len(), snapshot) {
+            match Table::new(path, self, steps.len(), snapshot) {
                 Ok(new) => table = Some(new),
                 Err(error) => return End::Failed(error.to_string()),
             }
         }
-        let cancelled = self.each(items, snapshot, member, control, fit, |result| {
+        let cancelled = self.each(steps, snapshot, &members, control, fit, |result| {
             if let Some(table) = &mut table {
-                table.add(&result, items);
+                table.add(&result, steps);
             }
             report(result);
         });
@@ -438,9 +513,9 @@ impl Sequence {
     /// Whether it was cancelled.
     fn each(
         &self,
-        items: &[Item],
+        steps: &[Together],
         snapshot: &Snapshot,
-        member: usize,
+        members: &[usize],
         control: &Control,
         fit: impl Fn(usize, &Snapshot) -> Result<Outcome, EngineError>,
         mut report: impl FnMut(Arc<FileResult>),
@@ -449,7 +524,7 @@ impl Sequence {
         let mut said = BTreeSet::new();
         let mut lowest: Option<(usize, f64)> = None;
         let mut risen = false;
-        for (index, item) in items.iter().enumerate() {
+        for (index, step) in steps.iter().enumerate() {
             if control.is_cancelled() {
                 return true;
             }
@@ -460,10 +535,16 @@ impl Sequence {
             let mut notes = Vec::new();
             let mut values = Vec::new();
             let result = guarded::<_, String>(|| {
-                let read = Loaded::read(&item.path, item.frame).map_err(|e| e.to_string())?;
-                values = (read.azint.as_ref()).map_or_else(Vec::new, |azint| azint.values.clone());
-                let (from, own) = with_data(from, snapshot, member, read)?;
-                notes = own;
+                let mut from = from.clone();
+                for (at, (&member, item)) in members.iter().zip(step).enumerate() {
+                    let read = Loaded::read(&item.path, item.frame).map_err(|e| e.to_string())?;
+                    if let (0, Some(azint)) = (at, &read.azint) {
+                        values = azint.values.clone();
+                    }
+                    let (next, own) = with_data(&from, snapshot, member, read)?;
+                    from = next;
+                    notes.extend(own);
+                }
                 let outcome = fit(index + 1, &from).map_err(|error| error.to_string())?;
                 notes.extend(sorted(&outcome.warnings, &from.experiment).1);
                 let (model, covariance) = (&*from.experiment, outcome.covariance.as_ref());
@@ -481,7 +562,7 @@ impl Sequence {
                     if accepted {
                         last = Some((index, refined(&from, self.method, &outcome)));
                     }
-                    let fitted = FileFit::new(outcome, volumes, of_data(&from, member));
+                    let fitted = FileFit::new(outcome, volumes, of_data(&from, members));
                     match accepted {
                         true => FileEnd::Accepted(fitted),
                         false => FileEnd::Rejected(fitted),
@@ -508,7 +589,8 @@ impl Sequence {
             };
             notes.retain(|note| said.insert(note.clone()));
             let result = FileResult {
-                item: item.clone(),
+                item: step[0].clone(),
+                others: step[1..].to_vec(),
                 start,
                 end,
                 values,
@@ -568,6 +650,11 @@ const COLUMNS: [&str; 11] = [
 /// The last column.
 const MESSAGE: &str = "message";
 
+/// The column with the files of one of [`Sequence::others`].
+fn of_other(pattern: &str) -> String {
+    format!("file of {pattern}")
+}
+
 /// The entry of the HDF5 file.
 const ENTRY: &str = "sequence";
 
@@ -581,6 +668,8 @@ struct Table {
     /// [`Sequence::x_axis`] and then what the files say of each pattern.
     given: Vec<Quantity>,
     has_x_axis: bool,
+    /// The patterns of [`Sequence::others`].
+    others: Vec<String>,
     values: Vec<String>,
     /// Pattern and phase.
     fractions: Vec<(String, String)>,
@@ -601,6 +690,8 @@ struct Row {
     frame: Option<usize>,
     result: &'static str,
     started_from: String,
+    /// In the order of [`Table::others`].
+    others: Vec<String>,
     /// The number of iterations and the R values.
     fit: Option<(usize, RFactors)>,
     /// In the order of [`Table::columns`], none without a fit.
@@ -653,6 +744,11 @@ impl Table {
             method,
             given,
             has_x_axis: sequence.x_axis.is_some(),
+            others: sequence
+                .others
+                .iter()
+                .map(|own| own.pattern.clone())
+                .collect(),
             values,
             fractions,
             cells: cells.into_iter().map(|cell| cell.phase).collect(),
@@ -664,6 +760,7 @@ impl Table {
             broken: None,
         };
         names.extend(table.given.iter().map(Quantity::to_string));
+        names.extend(table.others.iter().map(|pattern| of_other(pattern)));
         for name in table.columns() {
             names.extend([name.clone(), format!("{name} esd")]);
         }
@@ -695,8 +792,8 @@ impl Table {
         written.map_err(ProjectError::io(&self.path))
     }
 
-    fn add(&mut self, result: &Arc<FileResult>, items: &[Item]) {
-        let row = self.row(result, items);
+    fn add(&mut self, result: &Arc<FileResult>, steps: &[Together]) {
+        let row = self.row(result, steps);
         if self.broken.is_none() {
             let written = self.line(&row.fields());
             self.broken = written.err().map(|error| error.to_string());
@@ -706,7 +803,7 @@ impl Table {
         self.results.push(Arc::clone(result));
     }
 
-    fn row(&self, result: &FileResult, items: &[Item]) -> Row {
+    fn row(&self, result: &FileResult, steps: &[Together]) -> Row {
         let (kind, fit, message) = match &result.end {
             FileEnd::Accepted(fit) => ("accepted", Some(fit), String::new()),
             FileEnd::Rejected(fit) => {
@@ -741,7 +838,8 @@ impl Table {
             result: kind,
             started_from: result
                 .start
-                .map_or_else(|| "snapshot".into(), |i| items[i].to_string()),
+                .map_or_else(|| "snapshot".into(), |i| steps[i][0].to_string()),
+            others: result.others.iter().map(Item::to_string).collect(),
             fit: report.map(|report| (report.iterations, report.factors)),
             values: values.chain(fractions).chain(volumes).collect(),
             given: (self.given.iter())
@@ -851,6 +949,11 @@ impl Table {
             numbers(&|row| Some(row.frame? as f64)),
             vec![("description", about)],
         );
+        for (index, pattern) in self.others.iter().enumerate() {
+            let own = self.done.iter().map(|row| row.others[index].clone());
+            let name = files.free_name(&of_other(pattern));
+            files.field(&name, Data::Texts(own.collect()));
+        }
         files.field("result", texts(|row| row.result));
         files.field("started_from", texts(|row| &row.started_from));
         files.field("message", texts(|row| &row.message));
@@ -912,6 +1015,7 @@ impl Row {
         fields.push(text(self.rise.map(|rise| rise.ratio())));
         fields.push(self.warnings.clone());
         fields.extend(self.given.iter().copied().map(text));
+        fields.extend(self.others.iter().cloned());
         for value in &self.values {
             fields.extend([text(value.map(|v| v.0)), text(value.and_then(|v| v.1))]);
         }
@@ -939,6 +1043,7 @@ mod tests {
             method: Method::Rietveld,
             pattern: Some(snapshot.experiment.patterns[0].name.clone()),
             files: vec![file.clone(); 2],
+            others: Vec::new(),
             frames: None,
             start: Start::Last,
             rwp_factor: RWP_FACTOR,
@@ -947,7 +1052,7 @@ mod tests {
         };
         let messages = RefCell::new(Vec::new());
         let end = sequence.run(
-            &azint::items(&sequence.files, None),
+            &sequence.steps().unwrap(),
             &snapshot,
             &Control::default(),
             |_, _| match messages.borrow().len() {

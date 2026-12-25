@@ -86,7 +86,7 @@ pub use placed::structures;
 use reflections::Reflections;
 pub use search::{Search, Solved};
 pub use sequence::{
-    FileEnd, FileFit, FileResult, Opened, RWP_FACTOR, Rise, Sequence, Start, XAxis,
+    FileEnd, FileFit, FileResult, FilesOf, Opened, RWP_FACTOR, Rise, Sequence, Start, XAxis,
 };
 pub use simulate::{Simulation, Steps};
 pub use summary::{Extreme, NUMBER, RWP, Summary, Summed, Trend};
@@ -1480,7 +1480,7 @@ impl Project {
                 Ok(Reply::Polyhedra { snapshot, found })
             }
             Command::Refine { method } => self.start(caller, job::Task::Refine(method)),
-            Command::Sequence(sequence) => self.start(caller, job::Task::sequence(sequence)),
+            Command::Sequence(sequence) => self.start(caller, job::Task::sequence(sequence)?),
             Command::Search(search) => self.start(caller, job::Task::Search(search)),
             Command::Index(index) => self.start(caller, job::Task::Index(index)),
             Command::Waves(waves) => self.start(caller, job::Task::Waves(waves)),
@@ -1607,9 +1607,9 @@ impl Project {
         }
         match &task {
             job::Task::Refine(_) => owned.current().need_counts()?,
-            job::Task::Sequence(sequence, items) => {
+            job::Task::Sequence(sequence, steps) => {
                 owned.current().need_data("a sequence")?;
-                sequence.check(items, owned.current())?;
+                sequence.check(steps, owned.current())?;
             }
             job::Task::Search(search) => search.check(owned.current())?,
             job::Task::Index(index) => index.check(owned.current())?,

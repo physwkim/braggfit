@@ -8,21 +8,20 @@ use hrpd_engine::{
 };
 use hrpd_search::Run;
 
-use crate::azint::{self, Item};
 use crate::bragg::{as_fitted, held};
 use crate::compare::{Compare, Compared, Trial};
 use crate::guard::guarded;
 use crate::index::{self, Index, Stage};
 use crate::notes::not_refined;
 use crate::search::{Found, Search};
-use crate::sequence::{FileResult, Opened, Sequence};
+use crate::sequence::{FileResult, Opened, Sequence, Together};
 use crate::waves::{self, Waves};
 use crate::{Author, Method, Project, ProjectError, Reply, Snapshot, Tally, refined};
 
 #[derive(Clone, Debug)]
 pub(crate) enum Task {
     Refine(Method),
-    Sequence(Box<Sequence>, Vec<Item>),
+    Sequence(Box<Sequence>, Vec<Together>),
     Search(Box<Search>),
     Index(Box<Index>),
     Waves(Box<Waves>),
@@ -31,9 +30,9 @@ pub(crate) enum Task {
 
 impl Task {
     /// Looks into the files.
-    pub fn sequence(sequence: Sequence) -> Self {
-        let items = azint::items(&sequence.files, sequence.frames);
-        Self::Sequence(Box::new(sequence), items)
+    pub fn sequence(sequence: Sequence) -> Result<Self, ProjectError> {
+        let steps = sequence.steps()?;
+        Ok(Self::Sequence(Box::new(sequence), steps))
     }
 }
 
@@ -261,8 +260,8 @@ impl Job {
                 };
                 return (end, next);
             }
-            Task::Sequence(sequence, items) => sequence.run(
-                items,
+            Task::Sequence(sequence, steps) => sequence.run(
+                steps,
                 &self.snapshot,
                 &self.control,
                 |file, start| {
@@ -494,7 +493,7 @@ impl Job {
             let text = format!("job {}: {reason}", self.id);
             Err(ProjectError::Refused(text))
         };
-        let Task::Sequence(sequence, items) = &self.task else {
+        let Task::Sequence(sequence, steps) = &self.task else {
             return refuse("it is not a sequence");
         };
         let done = {
@@ -504,7 +503,7 @@ impl Job {
             }
             done.files.clone()
         };
-        sequence.write_table(path, items, &done, &self.snapshot)
+        sequence.write_table(path, steps, &done, &self.snapshot)
     }
 
     /// Returns when more than `seen` files, runs, stages or cells are there or the job has ended.
@@ -537,7 +536,7 @@ impl Job {
             step: self.control.step(),
             files: done.files.clone(),
             file_count: match &self.task {
-                Task::Sequence(_, items) => items.len(),
+                Task::Sequence(_, steps) => steps.len(),
                 Task::Refine(_)
                 | Task::Search(_)
                 | Task::Index(_)

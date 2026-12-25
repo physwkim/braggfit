@@ -33,9 +33,9 @@ use hrpd_project::moments::problems_of;
 use hrpd_project::notes::sorted;
 use hrpd_project::resolution::file_of_pattern;
 use hrpd_project::{
-    Command as Request, CrystalSimulation, End, FieldAt, FileEnd, Frames, JobStatus, Method,
-    Polarized, Project, RWP_FACTOR, Reply, Sequence, Simulation, Start, Steps, UNEXPLAINED, XAxis,
-    is_project,
+    Command as Request, CrystalSimulation, End, FieldAt, FileEnd, FilesOf, Frames, JobStatus,
+    Method, Polarized, Project, RWP_FACTOR, Reply, Sequence, Simulation, Start, Steps, UNEXPLAINED,
+    XAxis, is_project,
 };
 
 use hrpd_cli::input::{self, Error, Input};
@@ -514,9 +514,12 @@ struct Files {
     /// "1 to 500 by 10".
     #[arg(long)]
     frames: Option<Frames>,
-    /// Name of the pattern whose data the files replace, if there are several.
+    /// Name of the pattern whose data the files replace, if there are several. Given more than
+    /// once, the files are all those of the first pattern, then as many of the second and so on:
+    /// "b1_*.xye b2_*.xye --pattern b1 --pattern b2" refines the first of each together, then the
+    /// second of each.
     #[arg(long)]
-    pattern: Option<String>,
+    pattern: Vec<String>,
     #[arg(long, value_enum, default_value_t = Begin::Last)]
     start: Begin,
     /// Le Bail extraction instead of Rietveld refinement.
@@ -1002,10 +1005,23 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
     if staged.is_some() && !stages(staged, &project, method, |_| Ok(()))? {
         return Ok(ExitCode::from(2));
     }
+    let count = args.pattern.len().max(1);
+    let each = args.files.len() / count;
+    if each * count != args.files.len() {
+        let files = args.files.len();
+        return Err(format!("{files} files are not as many for each of {count} patterns").into());
+    }
+    let others = args.pattern.iter().zip(args.files.chunks(each)).skip(1);
+    let others = others.map(|(pattern, files)| FilesOf {
+        pattern: pattern.clone(),
+        files: files.to_vec(),
+    });
+    let others = others.collect();
     let request = Request::Sequence(Sequence {
         method,
-        pattern: args.pattern.clone(),
-        files: args.files.clone(),
+        pattern: args.pattern.first().cloned(),
+        files: args.files[..each].to_vec(),
+        others,
         frames: args.frames,
         start: match args.start {
             Begin::Last => Start::Last,
@@ -1020,7 +1036,10 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
         for note in &result.notes {
             println!("note: {}: {note}", result.item);
         }
-        print!("{} of {}  {}: ", index + 1, status.file_count, result.item);
+        let others = result.others.iter().map(|item| format!(", {item}"));
+        let others: String = others.collect();
+        let item = &result.item;
+        print!("{} of {}  {item}{others}: ", index + 1, status.file_count);
         match &result.end {
             FileEnd::Accepted(fit) => {
                 print!("accepted  ");

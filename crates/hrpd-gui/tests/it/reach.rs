@@ -350,6 +350,15 @@ fn every_command_has_a_widget() {
     screen.picks.lock().unwrap().push(vec![series; 500]);
     screen.click("Choose files…");
     screen.until("files", |s| s.sees("500 chosen"));
+    let further = folder.join("further.xye");
+    std::fs::copy(&data, &further).unwrap();
+    screen
+        .picks
+        .lock()
+        .unwrap()
+        .push(vec![further.clone(); 500]);
+    screen.click("files of second");
+    screen.until("more files", |s| s.sees("keeps its data").eq(&false));
     screen.click("Refine all files");
     screen.until("progress", |s| {
         let job = s.session().view().job.clone();
@@ -369,6 +378,8 @@ fn every_command_has_a_widget() {
             )
         })
     });
+    let job = screen.session().view().job.clone().unwrap();
+    assert_eq!(job.files[0].others[0].path, further);
     reached.insert("cancel".into());
     let first = screen.harness.query_all_by_label("series.xye").next();
     first.unwrap().click();

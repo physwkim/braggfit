@@ -17,9 +17,9 @@ use hrpd_project::instrument::{Choice, Given, Second};
 use hrpd_project::resolution::file_of_pattern;
 use hrpd_project::units::NOTE;
 use hrpd_project::{
-    Author, Caller, Command, CrystalSimulation, FieldAt, Frames, Method, Polarized, Project,
-    ProjectError, RWP_FACTOR, Reply, Sequence, Simulation, Snapshot, Start, Steps, XAxis, azint,
-    forms, guarded,
+    Author, Caller, Command, CrystalSimulation, FieldAt, FilesOf, Frames, Method, Polarized,
+    Project, ProjectError, RWP_FACTOR, Reply, Sequence, Simulation, Snapshot, Start, Steps, XAxis,
+    azint, forms, guarded,
 };
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
@@ -1288,6 +1288,11 @@ struct RunSequence {
     frames: Option<String>,
     /// The pattern whose data they replace; not needed when there is only one.
     pattern: Option<String>,
+    /// Files of further patterns, as many for each: the first ones are refined together, then the
+    /// second ones, and so on, each pattern with its own instrument and corrections. A pattern
+    /// that is not named keeps its data.
+    #[serde(default)]
+    others: Vec<FilesOfPattern>,
     /// Where each file starts: at the result of the last accepted one, or at the current values.
     #[serde(default)]
     start: StartName,
@@ -1300,6 +1305,14 @@ struct RunSequence {
     /// Also write a CSV file with a line for each file. At the end the same values go into an
     /// HDF5 (NeXus) file beside it, whose name is in the answer.
     table: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct FilesOfPattern {
+    pattern: String,
+    /// In order.
+    files: Vec<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
@@ -3537,12 +3550,19 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let files = asked.files.iter().map(|path| server.folders.input(path));
+            let others = asked.others.iter().map(|other| FilesOf {
+                pattern: other.pattern.clone(),
+                files: (other.files.iter())
+                    .map(|path| server.folders.input(path))
+                    .collect(),
+            });
             let frames: Option<Frames> = asked.frames.as_deref().map(str::parse).transpose()?;
             let sequence = |table: Option<PathBuf>| {
                 Command::Sequence(Sequence {
                     method: asked.method.into(),
                     pattern: asked.pattern.clone(),
                     files: files.clone().collect(),
+                    others: others.clone().collect(),
                     frames,
                     start: match asked.start {
                         StartName::Last => Start::Last,

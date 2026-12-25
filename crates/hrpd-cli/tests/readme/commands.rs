@@ -217,6 +217,10 @@ const OPTIONS: &[(&str, &str)] = &[
     ),
     ("--plane 1,-1,0 --height 0.5", "hrpd density lab6.h5 @"),
     (
+        "--pattern edge --pattern far",
+        "hrpd sequence joint.h5 edge.xye edge.xye far.xye far.xye @",
+    ),
+    (
         "--point \"0.02 1/4 0.99\"",
         "hrpd calculator symmetry \"P n m a\" @",
     ),

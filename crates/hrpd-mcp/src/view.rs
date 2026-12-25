@@ -955,6 +955,10 @@ pub fn progress(status: &JobStatus, first: Option<usize>) -> Value {
                 json!({ "file": file.item.path, "end": end, "problems": [{ "text": reason }] })
             }
         };
+        if !file.others.is_empty() {
+            let others = file.others.iter().map(ToString::to_string);
+            own["with"] = others.collect();
+        }
         if let Some(frame) = file.item.frame {
             own["frame"] = json!(frame);
         }

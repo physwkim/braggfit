@@ -1356,6 +1356,7 @@ fn a_command_with_a_calculation_does_not_hold_the_window() {
         method: hrpd_project::Method::Rietveld,
         pattern: None,
         files: vec![file],
+        others: Vec::new(),
         frames: None,
         start: hrpd_project::Start::Last,
         rwp_factor: 1.5,

@@ -101,6 +101,10 @@ pub enum Purpose {
     PcrData,
     PcrIons,
     SequenceFiles,
+    /// Of a further pattern.
+    SequenceFilesOf {
+        pattern: String,
+    },
     SequenceTable,
     /// After its end.
     TableOf {
@@ -738,6 +742,10 @@ impl App {
             }
             Purpose::SequenceFiles => {
                 self.sequence.set_files(paths);
+                return;
+            }
+            Purpose::SequenceFilesOf { pattern } => {
+                self.sequence.set_files_of(pattern, paths);
                 return;
             }
             Purpose::SequenceTable => {
@@ -2498,7 +2506,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ..ask("Add a phase", None)
         },
         Purpose::PcrData | Purpose::Data { .. } => ask("Choose the data", None),
-        Purpose::SequenceFiles => Question {
+        Purpose::SequenceFiles | Purpose::SequenceFilesOf { .. } => Question {
             many: true,
             ..ask("Choose the files of the series", None)
         },

@@ -1060,7 +1060,10 @@ atoms, faults, electrons, bins, Le Bail and density maps; its scales give no wei
 `hrpd sequence` refines the stages of the input first, then each file from the last accepted result, or from the
 input with `--start initial`. A file is accepted if its fit converged on a solution; one that is not, or cannot be
 read, is recorded and the next one starts from the one before. Every frame of an NXazint1d file counts as a file;
-`--frames 3`, `--frames "2 to 9"` or `--frames "1 to 500 by 10"` picks some. The files are cut to the range of the input's
+`--frames 3`, `--frames "2 to 9"` or `--frames "1 to 500 by 10"` picks some. Of a joint refinement several patterns can
+change together, each with its own instrument and corrections: with `--pattern edge --pattern far` the first half of the files
+belongs to `edge` and the second, in the same order, to `far`; a pattern that is not named keeps its data. Series has a
+button for the files of each further pattern, and `run_sequence` takes them in `others`. The files are cut to the range of the input's
 data. The table is CSV and is written file by file. What an NXazint1d file says of each frame, such as `sample/temperature (K)`,
 is a column of it, and Series in the window can plot against it.
 
