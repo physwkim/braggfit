@@ -11,8 +11,8 @@ use phasesmith_io::{space_group_by_hall_symbol, space_group_by_number};
 
 use super::{Block, Item, Statement, parse, statements, symmetry, value};
 use crate::convert::{
-    BackgroundPeak, Folded, asked_for, average, constants, listed_image, members, quartic_terms,
-    space_group, standard,
+    BackgroundPeak, Crystal, Folded, asked_for, average, constants, listed_image, members,
+    quartic_terms, space_group, standard,
 };
 use crate::model::{Coded, Param, Pcr, Superspace};
 use crate::text::{At, Issue, Number};
@@ -40,6 +40,8 @@ pub struct Rewritten {
     pub background_peaks: Vec<Vec<BackgroundPeak>>,
     /// Shape that the instrument alone gives the peaks of each pattern.
     pub folded: Vec<Option<Folded>>,
+    /// Whether the ratio of the two wavelengths of each pattern is refined.
+    pub refined_ratios: Vec<bool>,
     pub notes: Vec<Issue>,
     /// What has no counterpart.
     pub unsupported: Vec<Issue>,
@@ -68,12 +70,13 @@ const WIDTHS: [&str; 6] = ["U", "V", "W", "X", "Y", "G"];
 const ASYMMETRY: [&str; 4] = ["ASYM1", "ASYM2", "ASYM3", "ASYM4"];
 const LEFT: [&str; 5] = ["SPVL_U", "SPVL_V", "SPVL_W", "SPVL_ETA0", "SPVL_ETAX"];
 const RIGHT: [&str; 5] = ["SPVR_U", "SPVR_V", "SPVR_W", "SPVR_ETA0", "SPVR_ETAX"];
-const SIGMAS: [&str; 4] = ["SIG2", "SIG1", "SIG0", "SIGQ"];
+const SIGMAS: [&str; 3] = ["SIG2", "SIG1", "SIG0"];
 const GAMMAS: [&str; 3] = ["GAM2", "GAM1", "GAM0"];
-const RISES: [&str; 3] = ["ALPHA0", "ALPHA1", "ALPHAQ"];
-const FALLS: [&str; 3] = ["BETA0", "BETA1", "BETAQ"];
+const RISES: [&str; 2] = ["ALPHA0", "ALPHA1"];
+const FALLS: [&str; 2] = ["BETA0", "BETA1"];
 const SHIFTS: [&str; 3] = ["ZERO", "SYCOS", "SYSIN"];
 const TIMES: [&str; 4] = ["ZERO", "DTT1", "DTT2", "DTT_1OVERD"];
+const RATIO: &str = "RATIO";
 const OWN_SHIFTS: [&str; 3] = ["PHZERO", "PHSYCOS", "PHSYSIN"];
 const PEAK: [&str; 3] = ["BCKPV_X", "BCKPV_FWHM", "BCKPV_ETA"];
 const SPLIT_PEAK: [&str; 5] = [
@@ -217,8 +220,8 @@ enum Shape {
     Needle([f64; 3]),
     /// n₁h + n₂k + n₃l = n₄n + n₅, one size for each.
     Rules(Vec<[f64; 5]>),
-    /// Of a cubic crystal.
-    Harmonics,
+    /// By the size model of the control file.
+    Harmonics(i32),
 }
 
 #[derive(Clone)]
@@ -239,7 +242,7 @@ impl Size {
             Shape::Platelet(_) => 1,
             Shape::Needle(_) => -1,
             Shape::Rules(rules) => -(rules.len() as i32),
-            Shape::Harmonics => 17,
+            Shape::Harmonics(model) => *model,
         }
     }
 }
@@ -298,6 +301,11 @@ impl Phase<'_> {
             (true, true) => 2,
             (true, false) => -1,
         }
+    }
+
+    fn has_gaussian_form(&self, p: usize) -> bool {
+        self.sizes.get(&p).is_some_and(|size| size.gaussian != 0.0)
+            || (self.strains.get(&p)).is_some_and(|strain| strain.lorentzian != 1.0)
     }
 
     /// With `Str` for one pattern, every other has the lines too.
@@ -462,6 +470,12 @@ impl<'a> Maker<'a> {
                 "D2TOF" => &TIMES,
                 "LAMBDA" => {
                     wavelength = line.number(0, "the wavelength")?;
+                    if line.words.len() > 2 {
+                        let [_, second, ratio] = line.numbers::<3>(0, "the wavelengths")?;
+                        if ratio > 0.0 && second != wavelength {
+                            (self.model.values).insert((place, RATIO.to_owned()), ratio);
+                        }
+                    }
                     continue;
                 }
                 "PATT_FILE" => {
@@ -748,7 +762,12 @@ impl<'a> Maker<'a> {
                 None if !alone[0].is_empty() => &alone,
                 None => continue,
             };
-            let values = every(line, 0)?;
+            let mut values = every(line, 0)?;
+            let has_one_more = matches!(line.keyword.as_str(), "SIGMA" | "ALPHA" | "BETA");
+            if has_one_more && values.len() == names.len() + 1 {
+                self.note(line, "the program has no use for the last number");
+                values.pop();
+            }
             for (i, value) in values.into_iter().enumerate() {
                 let key = names.get(i).map(|name| (place, (*name).to_owned()));
                 let own = key.and_then(|key| self.model.values.get_mut(&key));
@@ -825,7 +844,8 @@ impl<'a> Maker<'a> {
             ) {
                 self.note(line, "without effect with this profile");
             } else {
-                let (size, values) = directed(line, &phase.symbol)?;
+                let crystal = Crystal::new(&phase.group, phase.cell);
+                let (size, values) = directed(line, &crystal)?;
                 for (i, value) in values.into_iter().enumerate() {
                     let key = (place, format!("SIZ{}", i + 1));
                     self.model.values.insert(key, value);
@@ -889,10 +909,20 @@ impl<'a> Maker<'a> {
             }
             let at = from.unwrap_or(line.line);
             let own = every(line, 3)?;
-            let has_widths = matches!(kind, Profile::Thompson { .. });
+            let has_widths = matches!(
+                kind,
+                Profile::Thompson { .. } | Profile::Pulse { lorentzian: true }
+            );
             if !has_widths && own.iter().skip(1).any(|v| *v != 0.0) {
-                let reason = "with this profile only the shift of a reflection is converted";
-                (self.made.unsupported).push(Issue::new(at, "Special_Reflections", reason));
+                let is_unused = matches!(kind, Profile::Pulse { .. });
+                let (told, reason) = if is_unused {
+                    let reason = "the program has no use for the widths with this profile";
+                    (&mut self.made.notes, reason)
+                } else {
+                    let reason = "with this profile only the shift of a reflection is converted";
+                    (&mut self.made.unsupported, reason)
+                };
+                told.push(Issue::new(at, "Special_Reflections", reason));
             }
             let names = ["SPOS", "SGAU", "SLOR"];
             let names = if has_widths { &names[..] } else { &names[..1] };
@@ -1209,8 +1239,12 @@ const SETS: [(&str, [f64; 5]); 3] = [
     ("00L", [1.0, 100.0, 0.0, 0.0, 0.0]),
 ];
 
+const ACROSS: &str = "the program measures these harmonics from an axis across that of the \
+                      crystal, so that reflections alike by symmetry differ; only the first is \
+                      converted";
+
 /// `model [Axis a b c] [Gauss_Fract x] p1 p2 …`
-fn directed(line: &Statement, symbol: &str) -> Result<(Size, Vec<f64>), Issue> {
+fn directed(line: &Statement, crystal: &Crystal) -> Result<(Size, Vec<f64>), Issue> {
     let kind = line.word(0, "the model")?.to_uppercase();
     let mut axis = None;
     let mut gaussian = 0.0;
@@ -1269,19 +1303,32 @@ fn directed(line: &Statement, symbol: &str) -> Result<(Size, Vec<f64>), Issue> {
             (Shape::Rules(rules), 9)
         }
         "SPHERICAL_HARMONICS" => {
-            let is_cubic = space_group(symbol).is_some_and(|group| group.number >= 195);
-            if !is_cubic || values.len() > 3 {
-                let reason =
-                    "of the harmonics only the first three of a cubic crystal are converted";
-                return Err(line.refuse(reason));
+            let mut own = [15, 17, 18, 22].into_iter();
+            let model = own.find(|model| crystal.is_of(*model));
+            match model {
+                Some(15) => (Shape::Harmonics(15), 9),
+                Some(17) => (Shape::Harmonics(17), 3),
+                Some(model) => (Shape::Harmonics(model), 6),
+                None => (Shape::Harmonics(22), 1),
             }
-            (Shape::Harmonics, 3)
         }
         _ => return Err(line.refuse(format!("{kind}: this model is not converted"))),
     };
     if values.len() > count {
+        if matches!(shape, Shape::Harmonics(22)) && count == 1 {
+            return Err(line.refuse(ACROSS));
+        }
         return Err(line.refuse(format!("more than the {count} sizes of the model")));
     }
+    let all = match (&shape, count) {
+        (Shape::Quadratic, _) => 6,
+        // The fourth is not converted, but `ANIS_SIZE` frees it too.
+        (Shape::Harmonics(17), _) => 4,
+        (Shape::Harmonics(_), 1) => 2,
+        (Shape::Harmonics(_), _) => count,
+        _ => values.len(),
+    };
+    values.resize(all, 0.0);
     let size = Size {
         line: line.line,
         shape,
@@ -1346,6 +1393,7 @@ fn quartic(line: &Statement, symbol: &str) -> Result<(Strain, Vec<f64>), Issue> 
             "more than the {count} coefficients of its Laue class"
         )));
     }
+    values.resize(count, 0.0);
     let strain = Strain {
         line: line.line,
         model,
@@ -1371,10 +1419,10 @@ fn single_names(name: &str, is_timed: bool) -> Vec<String> {
         "ASYM" | "B_ASYMM" => list(&ASYMMETRY),
         "SPVL" => list(&LEFT),
         "SPVR" => list(&RIGHT),
-        "SIG" => list(&SIGMAS[..3]),
+        "SIG" => list(&SIGMAS),
         "GAM" => list(&GAMMAS),
-        "ALPHA" if is_timed => list(&RISES[..2]),
-        "BETA" if is_timed => list(&FALLS[..2]),
+        "ALPHA" if is_timed => list(&RISES),
+        "BETA" if is_timed => list(&FALLS),
         "PH_ZERO" => list(&["PHZERO"]),
         "PH_SYCOS" => list(&["PHSYCOS"]),
         "PH_SYSIN" => list(&["PHSYSIN"]),
@@ -1506,7 +1554,7 @@ impl<'a> Maker<'a> {
         let words: Vec<String> = line.words.iter().map(|word| word.to_uppercase()).collect();
         let is_left = |name: &str| {
             let foreign = ["GAUSS_", "LORENTZ_", "SGAUR", "SLORR"];
-            foreign.iter().any(|stem| name.starts_with(stem)) || name == "RATIO"
+            foreign.iter().any(|stem| name.starts_with(stem))
         };
         match line.keyword.as_str() {
             "VARY" | "FIX" => {
@@ -1748,6 +1796,82 @@ impl Maker<'_> {
         row
     }
 
+    /// The program counts directions from c and a*, the control file from others by the model.
+    fn harmonics(&mut self) -> Result<(), Issue> {
+        for index in 0..self.phases.len() {
+            for (p, size) in self.phases[index].sizes.clone() {
+                let Shape::Harmonics(model) = size.shape else {
+                    continue;
+                };
+                let place = Place::Both(index, p);
+                let refuse = |reason: &str| Err(Issue::new(size.line, "Aniso_SIZE", reason));
+                let is_free = |maker: &Self, i: usize| maker.code(place, &format!("SIZ{i}")) != 0.0;
+                let crystal = Crystal::new(&self.phases[index].group, self.phases[index].cell);
+                if model == 17 && is_free(self, 4) {
+                    return refuse(
+                        "the fourth is not a harmonic of a cubic crystal; refine the others by name",
+                    );
+                }
+                if !crystal.is_of(model) {
+                    if (2..=15).any(|i| is_free(self, i)) {
+                        return refuse(ACROSS);
+                    }
+                    continue;
+                }
+                for (places, by) in crystal.counted_from_c(model) {
+                    let names: Vec<String> = places.iter().map(|i| format!("SIZ{i}")).collect();
+                    let codes = names.iter().map(|name| self.model.code(place, name));
+                    let codes: Vec<Option<Code>> = codes.collect();
+                    if codes.iter().any(Option::is_some) {
+                        let is_own = |name: &String| {
+                            let is_limited = |limit: &(usize, Key, [f64; 2])| {
+                                limit.1.0 == place && limit.1.1 == *name
+                            };
+                            self.users(place, name) == 1
+                                && !self.model.limits.iter().any(is_limited)
+                        };
+                        if !(codes.iter().all(Option::is_some) && names.iter().all(is_own)) {
+                            let all = names.join(", ");
+                            return refuse(&format!(
+                                "{all} become sums of each other; refine all or none of them, \
+                                 without ties or limits"
+                            ));
+                        }
+                    }
+                    let values = names.iter().map(|name| self.model.value(place, name));
+                    let values: Vec<f64> = values.collect();
+                    for (j, name) in names.into_iter().enumerate() {
+                        let sum = values.iter().zip(&by).map(|(value, row)| value * row[j]);
+                        self.model.values.insert((place, name.clone()), sum.sum());
+                        if let Some(code) = self.model.codes.get_mut(&(place, name)) {
+                            code.1 = 1.0;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The control file has no code for the ratio.
+    fn refined_ratio(&mut self, p: usize) -> bool {
+        let place = Place::Pattern(p);
+        let is_alone = self.users(place, RATIO) == 1;
+        let key = (place, RATIO.to_owned());
+        let Some((_, factor)) = self.model.codes.remove(&key) else {
+            return false;
+        };
+        let is_limited = self.model.limits.iter().any(|limit| limit.1 == key);
+        let has_counterpart = is_alone && factor == 1.0 && !is_limited;
+        if !has_counterpart && let Some(line) = self.patterns[p].block.line("LAMBDA") {
+            self.unsupported(
+                line,
+                "a refined ratio with a tie or limits has no counterpart",
+            );
+        }
+        has_counterpart
+    }
+
     /// The program shares the area of a background peak that is alike on both sides between its two
     /// shapes, a project the height, as the program does with the others.
     fn shares_of_height(&mut self) {
@@ -1909,12 +2033,16 @@ impl Maker<'_> {
 
     fn write(&mut self, cycles: usize) -> Result<(), Issue> {
         self.isotropic();
+        self.harmonics()?;
         self.shares_of_height();
         if !self.is_background_fixed {
             let all = self.model.values.keys();
             let areas = all.filter(|key| key.1.starts_with(PEAK_AREA)).cloned();
             self.model.free(&areas.collect::<Vec<_>>(), false);
         }
+        self.made.refined_ratios = (0..self.patterns.len())
+            .map(|p| self.refined_ratio(p))
+            .collect();
         self.numbered();
         self.made.background_peaks = (self.patterns.iter().enumerate())
             .map(|(p, pattern)| self.broad(Place::Pattern(p), &pattern.peaks))
@@ -2141,7 +2269,7 @@ impl Maker<'_> {
             );
             self.push(line, Row::joined(&scale.codes));
             let mut widths = self.row(place, &SIGMAS);
-            widths.fixed(&[0.0; 3]);
+            widths.fixed(&[0.0; 4]);
             if is_axial {
                 widths.values[6] = self.model.value(place, "SIZ1");
                 widths.codes[6] = self.code(place, "SIZ1");
@@ -2157,10 +2285,7 @@ impl Maker<'_> {
             self.rows(line, &cell);
             let mut tails = Row::default();
             tails.fixed(&[1.0, 0.0]);
-            let own = self.row(
-                place,
-                &["ALPHA0", "BETA0", "ALPHA1", "BETA1", "ALPHAQ", "BETAQ"],
-            );
+            let own = self.row(place, &["ALPHA0", "BETA0", "ALPHA1", "BETA1", "", ""]);
             for (value, code) in own.values.iter().zip(&own.codes) {
                 tails.add(*value, *code);
             }
@@ -2232,6 +2357,13 @@ impl Maker<'_> {
             let gaussian = self.model.value(place, &own("SGAU"));
             let mut row = Row::default();
             row.add(self.widened(index, p, [h, k, l], gaussian), 0.0);
+            if gaussian != 0.0 && self.phases[index].has_gaussian_form(p) {
+                let reason = "a Gaussian width of a reflection beside a size or strain by \
+                              direction that has a Gaussian part has no counterpart";
+                self.made
+                    .unsupported
+                    .push(Issue::new(line, "Special_Reflections", reason));
+            }
             if self.code(place, &own("SGAU")) != 0.0 {
                 let reason = "a refined Gaussian width added to that of a reflection has no \
                               counterpart";
@@ -2279,7 +2411,14 @@ impl Maker<'_> {
                     self.push(line, format!("{rule} {}", size.pairs()));
                 }
             }
-            Some((line, Shape::Harmonics)) => coded(self, line, "SIZ", &[5]),
+            Some((line, Shape::Harmonics(model))) => {
+                let counts: &[usize] = match model {
+                    15 => &[6, 3],
+                    17 => &[5],
+                    _ => &[6],
+                };
+                coded(self, line, "SIZ", counts);
+            }
             Some((_, Shape::Quadratic)) | None => {}
         }
         if has_form {
@@ -2309,19 +2448,31 @@ impl Maker<'_> {
         }
     }
 
-    /// What the square of the Gaussian width of a reflection gains by `more` degrees.
+    /// What the square of the Gaussian width of a reflection gains by `more` on the width: degrees²,
+    /// or over times the variance in µs².
     fn widened(&self, index: usize, p: usize, hkl: [i32; 3], more: f64) -> f64 {
+        if more == 0.0 {
+            return 0.0;
+        }
         let place = Place::Both(index, p);
         let cell = &self.phases[index].cell;
+        let gained = |square: f64, more: f64| {
+            let width = (square.max(0.0).sqrt() + more).max(0.0);
+            width * width - square.max(0.0)
+        };
+        if let Profile::Pulse { .. } = self.patterns[p].profile {
+            let square = reciprocal(cell, hkl).powi(-2);
+            let [two, one, zero] = SIGMAS.map(|name| self.model.value(place, name));
+            return gained((two * square + one) * square + zero, more / FWHM);
+        }
         let sine = self.patterns[p].wavelength * reciprocal(cell, hkl) / 2.0;
-        if more == 0.0 || sine >= 1.0 {
+        if sine >= 1.0 {
             return 0.0;
         }
         let tangent = sine / (1.0 - sine * sine).sqrt();
         let [u, v, w, g] = ["U", "V", "W", "G"].map(|name| self.model.value(place, name));
         let square = (u * tangent + v) * tangent + w + g / (1.0 - sine * sine);
-        let width = (square.max(0.0).sqrt() + more).max(0.0);
-        width * width - square.max(0.0)
+        gained(square, more)
     }
 
     fn head(&mut self, p: usize) -> Result<Head, Issue> {

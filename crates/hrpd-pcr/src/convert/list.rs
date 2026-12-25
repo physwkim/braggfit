@@ -6,7 +6,7 @@ use hrpd_io::{Indexed, Intensities, IntensityFormat};
 
 use super::flipping::Flipping;
 use super::links::{Links, Unit};
-use super::{Input, Log, Member, Setting, is_active, is_white};
+use super::{Input, Log, Member, Setting, holds_restraints, is_active};
 use crate::model::{DomainScales, List, ListScale, Param, Pcr, Phase};
 use crate::text::At;
 
@@ -29,7 +29,7 @@ pub struct Given {
 const NO_LIST_OF_PHASE: &str = "the list of this phase is missing: the name of the control file \
                                 with the number of the phase, and .int";
 
-/// The control file with each phase of a crystal in a white beam in a pattern of its own.
+/// The control file with each phase that has a list to itself in a pattern of its own.
 pub struct Parted {
     pub pcr: Pcr,
     /// By index, the patterns to convert.
@@ -39,8 +39,8 @@ pub struct Parted {
     pub inputs: Vec<Input>,
 }
 
-/// In a white beam the program reads one list per phase, as no list has both the phase and the
-/// wavelength of a reflection.
+/// Without a list that names the phases the program reads one for each of them, which has its own
+/// kind, wavelength, weight and limit.
 pub fn parted(pcr: &Pcr, chosen: &[usize], inputs: &[Input], log: &mut Log) -> Option<Parted> {
     let mut all = Parted {
         pcr: pcr.clone(),
@@ -56,7 +56,7 @@ pub fn parted(pcr: &Pcr, chosen: &[usize], inputs: &[Input], log: &mut Log) -> O
             .filter(|&i| is_in(&pcr.phases[i]))
             .collect();
         let is_one = members.len() < 2 || input.list.as_deref().is_some_and(is_mixed);
-        if is_one || !is_white(pattern) {
+        if is_one || pattern.list.is_none() {
             all.chosen.push(origin);
             all.origins.push(origin);
             all.inputs.push(input);
@@ -94,6 +94,20 @@ pub fn parted(pcr: &Pcr, chosen: &[usize], inputs: &[Input], log: &mut Log) -> O
     Some(all)
 }
 
+/// RMua, for which zero stands for 1.
+fn weight_of(member: &Member) -> f64 {
+    match member.contribution.orientation.item.rmu_a.get() {
+        0.0 => 1.0,
+        weight => weight,
+    }
+}
+
+pub fn weight(setting: &Setting) -> f64 {
+    setting.phases.first().map_or(1.0, weight_of)
+}
+
+const UNUSED_FOR_POWDER: &str = "the program has no use for it in a list of powder lines";
+
 /// `[data]` and `[instrument]`. With them comes by how much the program's intensities exceed ours
 /// at the same scale.
 pub fn tables(
@@ -120,10 +134,6 @@ pub fn tables(
             return None;
         }
         Some(text) if is_mixed(text) => mixed_read(setting, text, log)?,
-        _ if setting.phases.len() > 1 => {
-            let text = joined(setting, log)?;
-            mixed_read(setting, &text, log)?
-        }
         None => {
             log.fatal(control.line, "data", "the list of intensities is missing");
             return None;
@@ -158,7 +168,7 @@ pub fn tables(
     if setting.scope.is_some() && !is_mixed(&text) {
         writeln!(toml, "phase = \"{}\"", member.name).ok()?;
     }
-    if kind.item.irf < 0 {
+    if kind.item.irf < 0 && !is_flipping {
         let unit = if setting.is_neutron() { 10.0 } else { 1.0 };
         writeln!(toml, "partial = {unit:?}").ok()?;
     }
@@ -173,14 +183,14 @@ pub fn tables(
     if least.get() != 0.0 {
         writeln!(toml, "min_over_sigma = {:?}", least.get()).ok()?;
     }
-    for own in setting.phases.iter().map(|m| m.contribution.orientation) {
+    for other in &setting.phases {
+        let own = other.contribution.orientation;
         if own.item.rmu_b != least {
             let reason = "another limit of the intensities than that of the first phase";
             log.drop(own.line, "RMub", reason);
         }
-        let weight = own.item.rmu_a.get();
-        if weight != 0.0 && weight != 1.0 {
-            let reason = format!("{weight}: a weight of this phase alone");
+        if weight_of(other) != weight(setting) {
+            let reason = "another weight than that of the first phase";
             log.drop(own.line, "RMua", reason);
         }
         if own.item.rmu_c.get() > 0.9 {
@@ -191,8 +201,20 @@ pub fn tables(
             }
         }
     }
+    if setting.scope.is_none() && weight(setting) != 1.0 {
+        let line = member.contribution.orientation.line;
+        if holds_restraints(setting) {
+            log.drop(line, "RMua", "a weight of the only list against restraints");
+        } else {
+            log.note(
+                line,
+                "RMua",
+                "the weight of the only list; it moves no value",
+            );
+        }
+    }
     if setting.pattern.control.item.ste > 1 {
-        log.drop(control.line, "Ste", "only some of the list");
+        log.note(control.line, "Ste", "the program reads all of a list");
     }
     write!(toml, "\n[{}]\n", setting.table("instrument")).ok()?;
     if is_flipping {
@@ -301,66 +323,6 @@ fn mixed_read(setting: &Setting, text: &str, log: &mut Log) -> Option<Read> {
     })
 }
 
-/// The lists of the phases, each in its own file, as one that names the phases.
-fn joined(setting: &Setting, log: &mut Log) -> Option<String> {
-    let line = setting.pattern.control.line;
-    let mut wavelength = None;
-    let mut body = String::new();
-    for member in &setting.phases {
-        let kind = member.contribution.control;
-        let mut fatal = |item: &str, reason: String| {
-            log.fatal(kind.line, item, reason);
-            None
-        };
-        if kind.item.irf != 4 {
-            let reason = "one of several phases, each with a list of its own, needs 4";
-            return fatal("Irf", format!("{}: {reason}", kind.item.irf));
-        }
-        let Some(text) = setting.input.intensities.get(&member.number) else {
-            return fatal("data", NO_LIST_OF_PHASE.into());
-        };
-        let text = match with_uncertainties(text, places) {
-            Some((text, _)) => text,
-            None => text.clone(),
-        };
-        let read = match Intensities::parse(&text, IntensityFormat::Fullprof) {
-            Ok(read) => read,
-            Err(error) => return fatal("data", format!("its list: {error}")),
-        };
-        if read.powder == Some(true) || Flipping::read(&text).is_some() {
-            let reason = "a list of powder lines or flipping ratios next to one of another phase";
-            return fatal("data", reason.into());
-        }
-        if *wavelength.get_or_insert(read.wavelength) != read.wavelength {
-            return fatal("data", "another wavelength than in the first list".into());
-        }
-        for own in &read.observations {
-            let last = own.reflections.len() - 1;
-            for (i, reflection) in own.reflections.iter().enumerate() {
-                if reflection.wave.is_some() {
-                    let reason = "propagation vectors in one of several lists";
-                    return fatal("data", reason.into());
-                }
-                let [h, k, l] = reflection.hkl;
-                let value = if i == last { own.value } else { -1.0 };
-                let (phase, domain) = (member.number, reflection.domain + 1);
-                writeln!(
-                    body,
-                    "{h:5}{k:5}{l:5}{value:16.6}{:16.6}{phase:4}{domain:4}",
-                    own.sigma
-                )
-                .ok()?;
-            }
-        }
-    }
-    let Some(wavelength) = wavelength.flatten() else {
-        log.fatal(line, "data", "the lists have no wavelength");
-        return None;
-    };
-    let head = "Lists of several phases\ndim 3\n(3i5,2f16.6,2i4)\nlambda";
-    Some(format!("{head} {wavelength:?}\n{body}"))
-}
-
 fn ratios_read(
     setting: &Setting,
     member: &Member,
@@ -374,14 +336,6 @@ fn ratios_read(
     };
     if !setting.is_neutron() {
         return fatal(control.line, "Job", "flipping ratios of X-rays");
-    }
-    if member.contribution.control.item.irf < 0 {
-        let line = member.contribution.control.line;
-        return fatal(
-            line,
-            "Irf",
-            "-4: partial structure factors with flipping ratios",
-        );
     }
     let mut atoms = member.phase.atoms.iter();
     if let Some(atom) =
@@ -407,6 +361,10 @@ fn ratios_read(
             return None;
         }
     };
+    if member.contribution.control.item.irf < 0 {
+        let reason = "-4: the program reads no partial structure factors beside flipping ratios";
+        log.note(member.contribution.control.line, "Irf", reason);
+    }
     let reason = "the field is taken from the list, by its components along a, b and c";
     log.note(control.line, "data", reason);
     if missed > 0 {
@@ -479,7 +437,8 @@ fn intensities_read(setting: &Setting, member: &Member, text: &str, log: &mut Lo
 fn white_read(setting: &Setting, member: &Member, text: &str, log: &mut Log) -> Option<Read> {
     let control = &setting.pattern.control;
     if member.contribution.control.item.irf < 0 {
-        let reason = "-4: partial structure factors with a wavelength for each reflection";
+        let reason = "-4: the program takes the wavelength and the angle of each reflection of a \
+                      white beam for its partial structure factor";
         log.fatal(member.contribution.control.line, "Irf", reason);
         return None;
     }
@@ -498,11 +457,15 @@ fn white_read(setting: &Setting, member: &Member, text: &str, log: &mut Log) -> 
     let domains = 1 + all().map(|own| own.domain).max().unwrap_or(0);
     let has_absorption = |own: &Indexed| own.beam.is_some_and(|beam| beam.absorption.is_some());
     let absorbed = all().filter(|own| has_absorption(own)).count();
-    if absorbed != 0 && absorbed != all().count() {
-        let reason = "an absorption for some of the reflections only";
-        log.fatal(control.line, "data", reason);
-        return None;
-    }
+    let without = all().count() - absorbed;
+    let text = if absorbed != 0 && without != 0 {
+        let reason =
+            format!("{without} without an absorption above zero, which the program leaves out");
+        log.note(control.line, "data", reason);
+        with_transmissions(&text)?
+    } else {
+        text
+    };
     let transmission = if absorbed > 0 {
         "transmission = true\n"
     } else {
@@ -653,8 +616,28 @@ fn with_uncertainties(text: &str, places: Places) -> Option<(String, usize)> {
     Some((lines.join("\n") + "\n", count))
 }
 
-/// Where the value and its σ stand.
-fn reals(format: &str) -> Option<[(usize, usize); 2]> {
+/// A white list with 1 for each absorption that is not above zero.
+fn with_transmissions(text: &str) -> Option<String> {
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let [format, start] = white_places(&lines)?;
+    let [value, .., (from, width)] = reals::<5>(lines.get(format)?)?;
+    let body = start + vectors(lines.get(start)?)?;
+    for line in lines.get_mut(body..)? {
+        let read = |(from, width): (usize, usize)| {
+            let part = line.get(from..(from + width).min(line.len()))?.trim();
+            part.replace(['d', 'D'], "e").parse::<f64>().ok()
+        };
+        if read(value).is_some() && read((from, width)).is_none_or(|v| v <= 0.0) {
+            let end = (from + width).min(line.len());
+            let start = from.min(end);
+            line.replace_range(start..end, &format!("{:>1$}", "1.0", from + width - start));
+        }
+    }
+    Some(lines.join("\n") + "\n")
+}
+
+/// Where the first real numbers stand: the value, its σ, and what follows them.
+fn reals<const N: usize>(format: &str) -> Option<[(usize, usize); N]> {
     let inner = format.trim_start().strip_prefix('(')?;
     let mut from = 0;
     let mut found = Vec::new();
@@ -674,8 +657,8 @@ fn reals(format: &str) -> Option<[(usize, usize); 2]> {
             if item[letter..].starts_with(['f', 'e', 'g']) {
                 found.push((from, width));
             }
-            if let [value, sigma] = found[..] {
-                return Some([value, sigma]);
+            if let Ok(found) = <[_; N]>::try_from(&found[..]) {
+                return Some(found);
             }
             from += width;
         }
@@ -773,8 +756,10 @@ pub fn scale(
         if setting.is_white() {
             let reason = "half the wavelength where each reflection has its own";
             log.drop(half.line, "x-Lambda/2", reason);
-        } else if given.is_powder || given.is_flipping {
-            let reason = "half the wavelength in a list of powder lines or flipping ratios";
+        } else if given.is_powder {
+            log.note(half.line, "x-Lambda/2", UNUSED_FOR_POWDER);
+        } else if given.is_flipping {
+            let reason = "half the wavelength in a list of flipping ratios";
             log.drop(half.line, "x-Lambda/2", reason);
         } else {
             let name = "pattern/half_wavelength";
@@ -792,7 +777,7 @@ pub fn scale(
     let values = own.extinction.values();
     let first = values.iter().copied().find(|p| is_active(*p))?;
     if given.is_powder {
-        log.drop(first.line, "Ext1", "extinction in a list of powder lines");
+        log.note(first.line, "Ext1", UNUSED_FOR_POWDER);
         return None;
     }
     let (model, labels, unit): (_, &[&str], _) = match own.model.item {

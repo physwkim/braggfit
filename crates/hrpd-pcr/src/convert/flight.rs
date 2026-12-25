@@ -3,7 +3,7 @@
 use std::fmt::Write;
 
 use super::links::{Links, Unit};
-use super::{Log, Member, Setting, is_active, is_shared};
+use super::{Log, Member, RESOLUTION, Setting, is_active, is_shared};
 use crate::model::{Contribution, Flight, FlightProfile, Param};
 use crate::read::{IABSCOR, IKEDA_CARPENTER, TWO_SPECTRA};
 
@@ -182,9 +182,6 @@ pub fn optics(
     log: &mut Log,
 ) -> Option<f64> {
     let control = setting.pattern.control;
-    if control.item.res != 0 {
-        log.fatal(control.line, "Res", "an instrument file of time of flight");
-    }
     let two_theta = flight.two_theta.item.get();
     if !(two_theta > 0.0 && two_theta <= 180.0) {
         let reason = format!("{two_theta} is not between 0 and 180°");
@@ -197,6 +194,14 @@ pub fn optics(
         return None;
     }
     toml.push_str("radiation = \"neutron\"\n");
+    if let Some((bank, _)) = &setting.bank {
+        let (file, res) = (setting.file(RESOLUTION), control.item.res);
+        writeln!(
+            toml,
+            "resolution = {{ file = {file:?}, res = {res}, bank = {bank} }}"
+        )
+        .ok()?;
+    }
     let table = setting.table("instrument.time_of_flight");
     writeln!(toml, "\n[{table}]\ntwo_theta = {two_theta:?}").ok()?;
     writeln!(toml, "dif_c = {:?}", value(law.dtt1)).ok()?;

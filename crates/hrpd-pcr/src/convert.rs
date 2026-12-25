@@ -5,6 +5,7 @@ mod background;
 mod bns;
 mod commands;
 mod cone;
+mod correction;
 mod density;
 mod energy;
 mod flight;
@@ -47,8 +48,8 @@ use crate::model::{
     Pattern, Pcr, Phase, Point, Symmetry, WHITE,
 };
 use crate::text::{At, Issue, Number};
-use anisotropy::{Axis, Crystal, anisotropy};
-pub(crate) use anisotropy::{listed_image, quartic_terms};
+use anisotropy::{Axis, anisotropy};
+pub(crate) use anisotropy::{Crystal, listed_image, quartic_terms};
 use links::{Links, Move, Unit};
 use magnetic::{element, is_magnetic, is_nuclear, magnetic, satellites};
 use objects::Shell;
@@ -92,6 +93,9 @@ pub struct Input {
     pub list: Option<String>,
     /// Text of the resolution file, whose name [`Pattern::resolution`] holds.
     pub resolution: Option<String>,
+    /// Text of the file with corrections of the intensities, for `Cor`: the name of the control file,
+    /// or `cor`, with `.cor`; of several patterns with `_` and the number of the pattern before that.
+    pub correction: Option<String>,
     /// The measured background, which has the name of the control file or the data, with `.bac`.
     pub background: Option<Data>,
     /// Text of the intensities of a phase, by its number from 1: the file has the name of the
@@ -120,6 +124,8 @@ pub struct Input {
     pub background_peaks: Vec<BackgroundPeak>,
     /// Folded with the peaks of all phases, for a program that has it.
     pub folded: Option<Folded>,
+    /// The ratio of the two wavelengths is refined, whatever the control file says.
+    pub refines_ratio: bool,
 }
 
 /// What the instrument alone gives a peak, by the shape of the sample with which it is folded, as
@@ -264,6 +270,8 @@ struct Setting<'a> {
     /// Of the pattern in the control file, from 1.
     number: usize,
     input: &'a Input,
+    /// Of the resolution file over times of flight, with its place in the file.
+    bank: Option<(usize, hrpd_io::Bank)>,
     /// The phases in the pattern.
     phases: Vec<Member<'a>>,
     /// Name of the pattern in the project, when it has several.
@@ -542,6 +550,8 @@ fn files(
             pattern: &pcr.patterns[index],
             number: origin + 1,
             input: inputs.get(place).unwrap_or(&none),
+            bank: resolution::bank(as_given, origin, inputs.get(place).unwrap_or(&none))
+                .and_then(Result::ok),
             phases,
             scope: scopes.get(place).cloned(),
             shifts_about_an_axis: is_about_an_axis(&as_given.patterns[origin])
@@ -881,6 +891,8 @@ fn pattern_tables(
         .weight
         .as_ref()
         .map_or(1.0, |w| w.item.get());
+    let of_list = setting.pattern.list.as_ref();
+    let weight = of_list.map_or(1.0, |_| list::weight(setting)) * weight;
     let terms = terms.map_or(String::new(), |terms| {
         format!("background_terms = {terms}\n")
     });
@@ -960,6 +972,7 @@ fn curve(
                 .copied()
                 .collect();
             peaks::cut(setting, &ends, log);
+            correction::curve(setting, angles, &mut tables, log)?;
             optics(setting, options, &mut tables, links, log)?
         }
     };
@@ -1029,8 +1042,8 @@ fn check_pattern(setting: &Setting, links: &Links, log: &mut Log) {
             format!("the resolution file {name:?} is missing"),
         );
     }
-    if control.cor != 0 {
-        log.drop(line, "Cor", "a file with intensity corrections");
+    if let Some(Err(reason)) = correction::read(setting) {
+        log.drop(line, "Cor", reason);
     }
     if !pattern.active.item {
         log.note(
@@ -1135,6 +1148,21 @@ fn observed(setting: &Setting, data: Option<&Data>, log: &mut Log) -> Option<Obs
     if setting.pattern.output.item.ins == 6 && is_given {
         let reason = "the last line of points is left out, as the program does with this format";
         log.note(setting.pattern.output.line, "Ins", reason);
+    }
+    let limits = setting.bank.as_ref().and_then(|(_, bank)| bank.range);
+    let mut data = match limits {
+        Some([first, _, last]) if first < last => {
+            let reason = format!(
+                "TOFRG of the resolution file limits the data to {first} to {last}, as the \
+                 program does"
+            );
+            log.note(setting.pattern.control.line, "Res", reason);
+            data.only(|_, x| (first..=last).contains(&x))
+        }
+        _ => data,
+    };
+    if is_given {
+        correction::divide(setting, &mut data, log)?;
     }
     let every = setting.pattern.control.item.ste.max(1) as usize;
     let scan = data.only(|i, _| i % every == 0);
@@ -1242,12 +1270,6 @@ fn optics(
     if links.is_coded(lambda) && lambda.item.value.get() > 0.0 {
         first = lambda.item.value.get();
     }
-    let res = pattern.control.item.res;
-    if setting.has_second_widths() && res != 0 {
-        let reason = "a second wavelength with widths of its own besides a resolution file";
-        log.fatal(line, "Ratio", reason);
-        return None;
-    }
     if first <= 0.0 || (ratio != 0.0 && second <= 0.0) {
         log.fatal(line, "Lambda1 Lambda2", "the wavelengths must be positive");
         return None;
@@ -1285,6 +1307,7 @@ fn optics(
             log.note(pattern.range.line, "Sent0", reason);
         }
     }
+    let res = pattern.control.item.res;
     if res != 0 {
         let file = setting.file(RESOLUTION);
         write!(toml, "resolution = {{ file = \"{file}\", res = {res}").ok()?;
@@ -1427,7 +1450,10 @@ fn optics(
             toml.push_str("own_wavelength = true\n");
             links.set("pattern/wavelength2", second);
         }
-        if links.refines(pattern.ratio) {
+        if setting.input.refines_ratio {
+            toml.push_str("own_ratio = true\n");
+            links.free("pattern/ratio2".to_owned(), second_weight);
+        } else if links.refines(pattern.ratio) {
             toml.push_str("own_ratio = true\n");
             links.set("pattern/ratio2", second_weight);
             let unit = Unit::scale(ratio.signum() * thicker);
@@ -2532,10 +2558,6 @@ fn structure(
     }
     if let Some(amount) = listed(phase) {
         let line = phase.control.line;
-        if setting.pattern.flight.is_some() {
-            let reason = "constant relative intensities with time of flight";
-            log.fatal(line, "Jbt", reason);
-        }
         if contribution.control.item.irf != 2 {
             log.fatal(
                 line,
@@ -3247,11 +3269,13 @@ fn atoms(
     // On rhombohedral axes the program's |F|² is that of the hexagonal cell.
     let points = if rhombohedral { 3.0 } else { 1.0 };
     let (mut magnetic, sizes) = moments.map_or_else(Default::default, |m| (m.toml, m.sizes));
+    let mut repeats = 1.0;
     if let Some(modulated) = modulated {
         magnetic = modulated.toml();
+        repeats = modulated.repeats();
     }
     Some(Sites {
-        intensity: (unit * points * centre).powi(2),
+        intensity: (unit * points * centre * repeats).powi(2),
         labels,
         tables,
         magnetic,

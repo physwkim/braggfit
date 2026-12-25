@@ -175,9 +175,19 @@ fn the_share_of_the_last_domain_is_the_rest() {
 
 #[test]
 fn powder_lines_have_half_the_factor_and_no_extinction() {
-    let refused = refusal(CRYSTAL, POWDER);
-    assert!(refused.contains("Ext1"), "{refused}");
-    assert!(refused.contains("x-Lambda/2"), "{refused}");
+    let row = "   1   0   1   0   0   0   0   0   3   0   0   0   0 ";
+    let thinned = with(
+        CRYSTAL,
+        row,
+        &row.replace("   0   0   0   0 ", "   0   0   0   3 "),
+    );
+    let made = convert(&thinned, Some(POWDER), false).unwrap_or_else(|r| panic!("{r}"));
+    for item in ["Ste", "x-Lambda/2", "Ext1"] {
+        assert!(made.notes.iter().any(|n| n.item == item), "{item}");
+    }
+    let p: toml::Table = made.files[0].1.parse().unwrap();
+    assert!(p["parameters"].get("pattern/half_wavelength").is_none());
+    assert!(p["parameters"].get("Oxide/extinction").is_none());
     let plain = with(CRYSTAL, "  0.500      0.000", "  0.000      0.000");
     let plain = with(&plain, "      51.00       0.00", "       0.00       0.00");
     let plain = with(&plain, "     0.00200 ", "     0.00000 ");
@@ -227,7 +237,6 @@ fn what_a_list_cannot_say_is_refused_by_name() {
             "Ext-Model",
         ),
         ("  3.0000  0.0000    1 ", "  3.0000  1.0000    1 ", ""),
-        ("  1.0000  3.0000", "  2.0000  3.0000", "RMua"),
         ("  3.0000  0.0000    1 ", "  3.0000  0.0000    2 ", "Jtyp"),
     ] {
         let text = with(CRYSTAL, old, new);
@@ -236,6 +245,9 @@ fn what_a_list_cannot_say_is_refused_by_name() {
             Ok(done) => assert!(item.is_empty() && done.notes.iter().any(|n| n.item == "RMuc")),
         }
     }
+    let heavier = with(CRYSTAL, "  1.0000  3.0000", "  2.0000  3.0000");
+    let done = convert(&heavier, Some(TWINNED), false).unwrap();
+    assert!(done.notes.iter().any(|n| n.item == "RMua"));
 }
 
 #[test]
@@ -372,7 +384,8 @@ fn a_mixed_list_is_refused_where_it_does_not_fit() {
     let other_half = |phase: &str| with(phase, "     0.00200", "     0.00300");
     let reason = refusal(&two_phases(0, other_half), MIXED);
     assert!(reason.contains("x-Lambda/2"), "{reason}");
-    let reason = refusal(&two_phases(4, str::to_owned), TWINNED);
+    let missing = convert(&two_phases(4, str::to_owned), None, false);
+    let reason = missing.err().unwrap();
     assert!(
         reason.contains("the list of this phase is missing"),
         "{reason}"
@@ -380,42 +393,52 @@ fn a_mixed_list_is_refused_where_it_does_not_fit() {
 }
 
 #[test]
-fn the_lists_of_two_phases_become_one() {
-    let pcr = Pcr::parse(&two_phases(4, str::to_owned)).unwrap().pcr;
-    let single = "Made up\n(3i4,2f8.1,i4)\n 1.5000 0 1\n   \
-                  1   0   1    70.0     2.0   1\n   \
-                  1   1   0    60.0     2.0   1\n";
+fn a_list_of_one_phase_has_a_pattern_of_its_own() {
+    let own = |phase: &str| with(phase, "  1.0000  3.0000", "  4.0000  2.0000");
+    let own = |phase: &str| with(&own(phase), "0.00200", "0.00000").replace("61.00", " 0.00");
+    let own = |phase: &str| {
+        with(
+            &own(phase),
+            "       1\n      51.00",
+            "       0\n       0.00",
+        )
+        .replace("0.500 ", "0.000 ")
+    };
+    let pcr = Pcr::parse(&two_phases(4, own)).unwrap().pcr;
     let attempt = |second: &str| {
         let input = Input {
             list: Some(TWINNED.into()),
             intensities: [(1, TWINNED.into()), (2, second.into())].into(),
             ..Input::default()
         };
-        convert_with(&pcr, &[input], &Options::default())
+        let made = convert_with(&pcr, &[input], &Options::default());
+        made.unwrap_or_else(|issues| panic!("{issues:?}"))
     };
-    let conversion = attempt(single).unwrap();
+    let conversion = attempt(&with(TWINNED, "1.5000", "1.6000"));
     let p: toml::Table = conversion.files[0].1.parse().unwrap();
-    near(value(&p, "Oxide/twin2"), 0.25);
-    assert!(p["parameters"].get("Film/twin2").is_none());
-    let (_, text) = conversion.files.iter().find(|f| f.0 == "list.int").unwrap();
-    let read = hrpd_io::Intensities::parse(text, hrpd_io::IntensityFormat::Fullprof).unwrap();
-    assert_eq!(read.wavelength, Some(1.5));
-    let seen: Vec<_> = (read.observations.iter())
-        .map(|own| {
-            let domains = own.reflections.iter().map(|r| (r.phase, r.domain));
-            (own.value, own.sigma, domains.collect::<Vec<_>>())
-        })
-        .collect();
-    let expected = [
-        (90.0, 3.0, vec![(Some(0), 0), (Some(0), 1)]),
-        (120.0, 4.0, vec![(Some(0), 0)]),
-        (70.0, 2.0, vec![(Some(1), 0)]),
-        (60.0, 2.0, vec![(Some(1), 0)]),
-    ];
-    assert_eq!(seen, expected);
-    let other = with(single, "1.5000", "1.6000");
-    let issues = attempt(&other).err().unwrap();
-    assert!(issues.iter().any(|i| i.to_string().contains("wavelength")));
+    let patterns = p["pattern"].as_array().unwrap();
+    let expected = [("Oxide", 1.0, 3.0, 1.5), ("Film", 4.0, 2.0, 1.6)];
+    assert_eq!(patterns.len(), 2);
+    for (pattern, (phase, weight, least, wavelength)) in patterns.iter().zip(expected) {
+        let given = &pattern["data"]["intensities"];
+        assert_eq!(given["phase"].as_str(), Some(phase));
+        near(pattern["weight"].as_float().unwrap(), weight);
+        near(given["min_over_sigma"].as_float().unwrap(), least);
+        assert_eq!(given.get("half_wavelength").is_some(), phase == "Oxide");
+        let name = pattern["data"]["file"].as_str().unwrap();
+        let (_, list) = conversion.files.iter().find(|f| f.0 == name).unwrap();
+        let read = Intensities::parse(list, IntensityFormat::Fullprof).unwrap();
+        assert_eq!(read.wavelength, Some(wavelength));
+    }
+    near(value(&p, "p1/Oxide/twin2"), 0.25);
+    near(value(&p, "p2/Film/twin2"), 0.25);
+
+    let conversion = attempt(POWDER);
+    let powder = conversion
+        .files
+        .iter()
+        .filter(|f| f.1.contains("1.5000 0 2"));
+    assert_eq!(powder.count(), 1);
 }
 
 const SINGLE: &str = "Made up\n(3i4,2f8.1,i4)\n 0.0251 0 0\n   \
@@ -493,7 +516,12 @@ fn a_crystal_in_a_white_beam_has_a_wavelength_for_each_reflection() {
     assert_eq!(read.observations[1].sigma, 2.0);
 
     let bare = WHITE.replace("0.9000  0.1", "0.0000  0.1");
-    assert!(refusal(&text, &bare).contains("some of the reflections only"));
+    let conversion = convert(&text, Some(&bare), false).unwrap();
+    let lists = conversion.files.iter().skip(1);
+    let mut lists = lists.filter_map(|f| Intensities::parse(&f.1, IntensityFormat::White).ok());
+    let read = lists.next().unwrap();
+    let absorption = |n: usize| read.observations[n].reflections[0].beam.unwrap().absorption;
+    assert_eq!([absorption(0), absorption(1)], [Some(1.0), Some(0.8)]);
     let bare = bare.replace("0.8000  0.1", "0.0000  0.1");
     let p = project(&text, &bare);
     assert!(p["data"]["intensities"].get("transmission").is_none());

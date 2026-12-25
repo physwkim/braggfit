@@ -7,6 +7,7 @@ use phasesmith_crystallography::SpaceGroup;
 
 use super::links::{Links, Unit};
 use super::magnetic::is_magnetic;
+use super::rigid::cross;
 use super::{Log, Member, VARIANCE, is_active};
 use crate::model::{Block, Coded, Param};
 use crate::text::{At, Number};
@@ -218,6 +219,9 @@ fn harmonics(model: i32) -> Option<(usize, &'static [&'static str])> {
     })
 }
 
+/// Of a triclinic crystal, in the order of the engine and then of the program.
+const SECOND: [&str; 5] = ["2_0", "2_1+", "2_1-", "2_2+", "2_2-"];
+
 /// A harmonic of the program is 1 at its highest, one of the engine has the mean square 1.
 fn highest(model: i32, name: &str) -> Option<f64> {
     let value = match (model, name) {
@@ -226,7 +230,7 @@ fn highest(model: i32, name: &str) -> Option<f64> {
         (17, "6_0") => 0.441_261_304,
         (17, "6_2+") => 0.479_760_180,
         (17, "8_0") => 0.337_763_681,
-        // The program multiplies these by another function of the azimuth than the manual says.
+        // The program has 6·x·y in these where cos 4φ has 6·x²·y².
         (21, "4_4+" | "6_4+") => return None,
         // Its azimuth goes the other way round.
         (15, "2_2+" | "2_2-") => -0.516_397_779,
@@ -244,6 +248,28 @@ fn highest(model: i32, name: &str) -> Option<f64> {
         _ => return None,
     };
     Some(value)
+}
+
+/// The harmonics of the second degree of [`SECOND`], each 1 at its highest, as sums of those of
+/// other axes, which are given in the axes of the first.
+fn seconds(axes: [[f64; 3]; 3]) -> [[f64; 5]; 5] {
+    const FORMS: [[[f64; 3]; 3]; 5] = [
+        [[-0.5, 0.0, 0.0], [0.0, -0.5, 0.0], [0.0, 0.0, 1.0]],
+        [[0.0, 0.0, 1.0], [0.0; 3], [1.0, 0.0, 0.0]],
+        [[0.0; 3], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]],
+        [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0; 3]],
+        [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0; 3]],
+    ];
+    FORMS.map(|form| {
+        let of = |i: usize, j: usize| dot(axes[i], form.map(|row| dot(row, axes[j])));
+        [
+            of(2, 2),
+            of(0, 2),
+            of(1, 2),
+            0.5 * (of(0, 0) - of(1, 1)),
+            of(0, 1),
+        ]
+    })
 }
 
 /// Which reflections a rule chooses: n₁h + n₂k + n₃l = n₄n + n₅.
@@ -432,8 +458,7 @@ pub struct Crystal {
     rotations: Vec<Rotation>,
     /// Reciprocal metric up to a factor.
     metric: [[f64; 3]; 3],
-    lengths: [f64; 3],
-    gamma: f64,
+    cell: [f64; 6],
 }
 
 /// A form that counts by the product of some parameters of the program.
@@ -462,7 +487,7 @@ struct Covariance {
 /// takes as indices of a reflection.
 fn covariance(model: i32, crystal: &Crystal, axis: [f64; 3]) -> Option<Covariance> {
     use By::{Number, Param};
-    let [a, b, c] = crystal.lengths;
+    let [a, b, c, ..] = crystal.cell;
     let form =
         |parts: &[(&str, f64)]| -> Form { parts.iter().map(|&(p, x)| (powers(p), x)).collect() };
     let relative = [("200", a), ("020", b), ("002", c)].map(|(p, x)| form(&[(p, 2.0 / (x * x))]));
@@ -474,7 +499,7 @@ fn covariance(model: i32, crystal: &Crystal, axis: [f64; 3]) -> Option<Covarianc
         }
         2 => (relative[..1].to_vec(), vec![]),
         3 | 4 => {
-            let half = crystal.gamma.to_radians() / 2.0;
+            let half = crystal.cell[5].to_radians() / 2.0;
             let diagonal = |sign: f64, length: f64| {
                 let x = 0.5 / length.powi(2);
                 form(&[("200", x), ("110", sign * 2.0 * x), ("020", x)])
@@ -574,8 +599,7 @@ impl Crystal {
         let (ab, ac, bc) = (ab * c * c, ac * b * b, bc * a * a);
         Self {
             rotations,
-            lengths: [a, b, c],
-            gamma: cell[5],
+            cell,
             metric: [
                 [(b * c).powi(2) * (1.0 - ca * ca), ab, ac],
                 [ab, (a * c).powi(2) * (1.0 - cb * cb), bc],
@@ -621,7 +645,7 @@ impl Crystal {
     }
 
     /// Whether the harmonics of a size model are those of the Laue class in these axes.
-    fn is_of(&self, model: i32) -> bool {
+    pub fn is_of(&self, model: i32) -> bool {
         let two = |axis: usize| {
             self.has(std::array::from_fn(|i| {
                 std::array::from_fn(|j| match (i == j, i == axis) {
@@ -642,7 +666,72 @@ impl Crystal {
             19 => three && two(2),
             20 => count == 6 && three,
             21 => four && count <= 16,
+            22 => count == 2,
             _ => true,
+        }
+    }
+
+    /// The edge c of a crystal with x along a and z along c*.
+    fn edge(&self) -> [f64; 3] {
+        let [_, _, _, alpha, beta, gamma] = self.cell.map(f64::to_radians);
+        let [x, y] = [
+            beta.cos(),
+            (alpha.cos() - beta.cos() * gamma.cos()) / gamma.sin(),
+        ];
+        [x, y, (1.0 - x * x - y * y).sqrt()]
+    }
+
+    /// The harmonics of the second degree of the program, which has x along a and z along c*, in
+    /// those of the engine, which has z along c and x in the plane of both.
+    fn second(&self) -> [[f64; 5]; 5] {
+        let two = 2.0 / 15.0_f64.sqrt();
+        let c = self.edge();
+        let across = (1.0 - c[0] * c[0]).sqrt();
+        let axes = [
+            [across, -c[0] * c[1] / across, -c[0] * c[2] / across],
+            [0.0, c[2] / across, -c[1] / across],
+            c,
+        ];
+        let units = [1.0 / 5.0_f64.sqrt(), two, two, two, two];
+        seconds(axes).map(|row| std::array::from_fn(|j| units[j] * row[j]))
+    }
+
+    /// Harmonics counted from c towards a* about the axis across both, as those of a size model:
+    /// the places of those that mix, from 1, and each in turn as a sum of the model's.
+    pub fn counted_from_c(&self, model: i32) -> Vec<(Vec<usize>, Vec<Vec<f64>>)> {
+        match model {
+            // The model counts from c* towards a about b.
+            15 => {
+                let angle = (90.0 - self.cell[4]).to_radians();
+                let pair = |first: usize, m: f64| {
+                    let (sin, cos) = (m * angle).sin_cos();
+                    let by = vec![vec![cos, sin], vec![-sin, cos]];
+                    (vec![first, first + 1], by)
+                };
+                vec![pair(3, 2.0), pair(6, 2.0), pair(8, 4.0)]
+            }
+            // The model counts from a towards b about c.
+            18 => vec![
+                (vec![2, 3], vec![vec![-0.5, -0.75], vec![1.0, -0.5]]),
+                (
+                    vec![4, 5, 6],
+                    vec![
+                        vec![3.0 / 8.0, 45.0 / 112.0, 35.0 / 64.0],
+                        vec![-7.0 / 9.0, -0.5, 49.0 / 72.0],
+                        vec![1.0, -9.0 / 14.0, 0.125],
+                    ],
+                ),
+            ],
+            22 => {
+                let c = self.edge();
+                let [alpha, gamma] = [self.cell[3], self.cell[5]].map(f64::to_radians);
+                let b = [gamma.cos(), gamma.sin(), 0.0];
+                let star = cross(b, c).map(|x| x / alpha.sin());
+                let across = cross(c, star);
+                let axes = std::array::from_fn(|i| [c[i], star[i], across[i]]);
+                vec![((2..=6).collect(), seconds(axes).map(Vec::from).to_vec())]
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -1069,8 +1158,34 @@ fn size(
             });
             active(&params)?;
             let turned = crystal.has([[0, 1, 0], [1, 0, 0], [0, 0, -1]]);
-            if !crystal.is_of(model) {
+            let is_mean = params[1..].iter().all(|param| !is_active(*param));
+            if !crystal.is_of(model) && !(model == 22 && is_mean) {
                 return refuse(line, "the model of another Laue class or setting", log);
+            }
+            if model == 22 {
+                let name = |label: &str| format!("{owner}/size_{label}");
+                links.set(name("0_0"), gain * value(params[0]));
+                links.refine(name("0_0"), params[0], Unit::scale(gain), log);
+                if !is_mean {
+                    let by = crystal.second();
+                    let of = |j: usize| -> f64 {
+                        let terms = params[1..].iter().zip(&by);
+                        terms
+                            .map(|(param, row)| gain * row[j] * value(*param))
+                            .sum()
+                    };
+                    for (j, label) in SECOND.iter().enumerate() {
+                        links.set(name(label), of(j));
+                    }
+                    for (param, row) in params[1..].iter().zip(&by) {
+                        let ours = SECOND.iter().enumerate().map(|(j, label)| {
+                            let unit = Unit::meeting(gain * row[j], value(*param), of(j));
+                            (name(label), unit)
+                        });
+                        links.refine_together(ours.collect(), *param, log);
+                    }
+                }
+                return entry(&format!(", shape = {{ harmonics = {order} }}"), "", links);
             }
             let mut parts = Vec::new();
             for (i, param) in params.iter().enumerate().filter(|(_, p)| is_active(**p)) {
@@ -1083,7 +1198,10 @@ fn size(
                     _ => true,
                 };
                 let Some((label, factor)) = factor.filter(|_| known) else {
-                    let reason = format!("harmonic {} of model {model}", i + 1);
+                    let mut reason = format!("harmonic {} of model {model}", i + 1);
+                    if model == 21 && matches!(i, 3 | 6) {
+                        reason += ", which in the program lacks the fourfold axis";
+                    }
                     return refuse(param.line, &reason, log);
                 };
                 parts.push((format!("{owner}/size_{label}"), gain * factor, *param));
@@ -1095,7 +1213,7 @@ fn size(
             }
             entry(&format!(", shape = {{ harmonics = {order} }}"), "", links)
         }
-        8 if member.phase.superspace.is_some() && flight.is_none() => {
+        8 if member.phase.superspace.is_some() => {
             let superspace = member.phase.superspace.as_ref()?;
             let own = superspace.harmonics.iter();
             let widths =

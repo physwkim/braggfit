@@ -1059,6 +1059,113 @@ fn a_resolution_file_goes_along() {
     assert_eq!(Some(p.file(file)), input.resolution.as_deref());
 }
 
+#[test]
+fn widths_of_a_second_wavelength_add_to_those_of_a_resolution_file() {
+    let widths = "  0.014 -0.011 0.010\n  0.0 0.0 0.0\n";
+    let text = with(SINGLE, "1.544400  0.50000", "1.544400 -0.50000");
+    let text = with(&text, "\nHexagonal\n", &format!("\n{widths}Hexagonal\n"));
+    let text = with(&text, "! Limits", &format!("{widths}! Limits"));
+    let text = with(
+        &text,
+        "   0   7   2   4   1   1   1   0   0   0   0   0",
+        "   0   7   2   4   1   1   1   0   0   0   0   1",
+    );
+    let text = with(&text, "!Ipr", "instrument.irf\n!Ipr");
+    let input = Input {
+        resolution: Some("own\n!\n!\n 0.1 -0.1 0.1 0 0 0\n 0.2 -0.1 0.1 0 0 0\n".into()),
+        ..Input::default()
+    };
+    let p = supplied(&text, &input, &Options::default()).ok().unwrap();
+    let lines = p.toml["instrument"]["line"].as_array().unwrap();
+    assert_eq!(lines[1]["own_widths"].as_bool(), Some(true));
+    near(p.value("pattern/U2"), 0.002 * VARIANCE);
+}
+
+fn measured() -> Input {
+    let two_theta: Vec<f64> = (0..=2800).map(|i| 20.0 + 0.05 * f64::from(i)).collect();
+    Input {
+        data: Some(Data {
+            intensity: two_theta.iter().map(|x| 1000.0 + x).collect(),
+            sigma: Some(two_theta.iter().map(|x| 30.0 + 0.1 * x).collect()),
+            two_theta,
+            ..Data::default()
+        }),
+        ..Input::default()
+    }
+}
+
+fn corrected(cor: i32, file: &str) -> Result<Project, String> {
+    let old = "   0   7   2   4   1   1   1   0   0   0   0   0   0   1   0   0   0";
+    let new = format!("   0   7   2   4   1   1   1   0   0   0   0   0   0   1   0   0   {cor}");
+    let input = Input {
+        correction: Some(file.into()),
+        ..measured()
+    };
+    supplied(&with(SINGLE, old, &new), &input, &Options::default())
+}
+
+#[test]
+fn a_file_of_corrections_multiplies_the_integrated_intensities() {
+    let curve = |cor, file: &str| {
+        let p = corrected(cor, file).ok().unwrap();
+        p.toml["instrument"]["intensity_curve"].clone()
+    };
+    let points = curve(1, "own\n 10 1.5\n 60 1.0\n 170 0.5\n");
+    assert_eq!(points["points"].as_array().unwrap().len(), 3);
+    let points = curve(1, "own\n 30 1.4\n 60 1.1\n 170 0.5\n");
+    let first = &points["points"][0];
+    near(number(&first[0]), 20.0);
+    near(number(&first[1]), 1.5);
+    // One coefficient after the other, on one line or on several.
+    for file in [
+        "own\n1 1 3\n1.5 -0.01 2e-5\n",
+        "own\n1 1 3\n1.5\n-0.01\n2e-5\n",
+    ] {
+        let c = curve(2, file);
+        let c = c["polynomial"].as_array().unwrap();
+        assert_eq!(c[1].as_float(), Some(-0.01));
+    }
+    for (cor, file, reason) in [
+        (1, "own\n 60 1.5\n 10 1.0\n", "growing angles"),
+        (2, "own\n1 1 3\n1.5 -0.01\n", "has not 3 coefficients"),
+        (2, "own\n1 2 3\n1.5 1 1\n", "function 2"),
+        (2, "own\n3 1 1\n1.5\n", "kind 3"),
+    ] {
+        let refused = corrected(cor, file).err().unwrap();
+        assert!(refused.contains(reason), "{refused}");
+    }
+}
+
+#[test]
+fn a_file_of_corrections_divides_the_measured_points() {
+    let before = supplied(SINGLE, &measured(), &Options::default())
+        .ok()
+        .unwrap();
+    let after = corrected(2, "own\n2 1 2\n1.5 0.1\n0.01 0.001\n")
+        .ok()
+        .unwrap();
+    assert!(after.toml["instrument"].get("intensity_curve").is_none());
+    let numbers = |p: &Project| -> Vec<[f64; 3]> {
+        let text = p.file(p.toml["data"]["file"].as_str().unwrap());
+        let lines = text.lines().map(|line| {
+            let words = line.split_whitespace().map_while(|word| word.parse().ok());
+            words.collect::<Vec<f64>>()
+        });
+        lines
+            .filter_map(|line| line.first_chunk().copied())
+            .collect()
+    };
+    let (before, after) = (numbers(&before), numbers(&after));
+    assert!(before.len() > 2 && before.len() == after.len());
+    for (one, other) in before.iter().zip(&after) {
+        let factor = 1.5 + 0.01 * one[0];
+        near(other[1], one[1] / factor);
+        near(other[2], one[2] / factor);
+    }
+    let refused = corrected(2, "own\n2 1 1\n-1 0.1\n").err().unwrap();
+    assert!(refused.contains("not above 0"), "{refused}");
+}
+
 fn resolved(head: &str, change: impl Fn(&str) -> String) -> Result<Project, String> {
     let old = "   0   7   2   4   1   1   1   0   0   0   0   0";
     let new = "   0   7   2   4   1   1   1   0   0   0   0   1";
@@ -1272,11 +1379,10 @@ fn what_cannot_be_held_is_refused_or_left_out() {
         "  1.00000  0.00000  0.00000  0.00000  0.00000  0.00000  0.02000",
         "  1.00000  0.00000  0.10000  0.00000  0.00000  0.00000  0.02000",
     );
-    let refused = refusal(&both);
-    assert!(refused.contains("Asy1 to Asy4: differ"), "{refused}");
-    let p = dropping(&both);
+    let p = project(&both);
     near(p.value("pattern/asymmetry_1"), -0.1);
-    assert!(p.notes().contains("Asy1 to Asy4: left out"));
+    assert_eq!(shape(&p, 1)["axial"].as_bool(), Some(true));
+    assert!(!shape(&p, 1).contains_key("asymmetry"));
 
     // Each phase has one more line with this function.
     let codes = "     0.00     0.00     0.00     0.00     0.00     0.00     0.00     0.00\n";
@@ -1782,7 +1888,7 @@ fn a_pseudo_voigt_function_takes_the_divergence_of_the_source() {
         }
         made
     };
-    let p = dropping(&own(["0.03 911.0"; 2]));
+    let p = project(&own(["0.03 911.0"; 2]));
     assert_eq!(
         p.toml["instrument"]["shape"]["name"].as_str(),
         Some("pseudo_voigt")
@@ -1793,11 +1899,27 @@ fn a_pseudo_voigt_function_takes_the_divergence_of_the_source() {
     near(p.value("pattern/eta_slope"), 0.05);
     assert!(p.notes().contains("SHP2: not used"));
     // The second phase has its own share, which the shape of the pattern has not.
-    assert!(p.notes().contains("differ in Npr or in Shape1 and X"));
+    assert_eq!(shape(&p, 1)["name"].as_str(), Some("pseudo_voigt"));
+    assert_eq!(shape(&p, 1)["axial"].as_bool(), Some(true));
+    assert!(p.has("Hexagonal/eta"));
 
     let p = project(&own(["0.03 0.0", "0.0 0.0"]));
     assert_eq!(shape(&p, 1)["name"].as_str(), Some("pseudo_voigt"));
     assert!(p.has("Hexagonal/eta"));
+
+    let text = with(
+        &own(["0.03 911.0"; 2]),
+        "   0   12   2   4   1   1   1   0   0   0   0   0",
+        "   0   12   2   4   1   1   1   0   0   0   0   1",
+    );
+    let text = with(&text, "!Ipr", "instrument.irf\n!Ipr");
+    let input = Input {
+        resolution: Some("own\n!\n!\n 0.1 -0.1 0.1 0 0 0\n".into()),
+        ..Input::default()
+    };
+    let p = supplied(&text, &input, &Options::default()).unwrap_or_else(|e| panic!("{e}"));
+    near(p.value("pattern/S_L"), 0.015);
+    assert!(p.is_free("pattern/S_L"));
 }
 
 /// The fixture with another function for both phases.

@@ -628,6 +628,15 @@ impl Modulated {
         format!("{}{none}{}", self.head, self.atoms)
     }
 
+    /// How often the program adds up every atom: once for each operation that moves the wave alone.
+    pub fn repeats(&self) -> f64 {
+        let stays = |o: &&Operation| {
+            o.rotation == [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+                && o.translation.iter().all(|t| is_whole(*t))
+        };
+        self.members.iter().filter(stays).count() as f64
+    }
+
     /// Adds an atom, if it has waves or a moment.
     pub fn add(&mut self, atom: &Atom, site: &Site, links: &mut Links, log: &mut Log) {
         let keys = match &atom.modulation {

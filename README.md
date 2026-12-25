@@ -185,11 +185,12 @@ One with the patterns and phases of a Pawley refinement (`PATTERN_`, `PHASE_`, `
 `hrpd lebail` in the same ways, with the data file that it names beside it: angles and times of flight, several patterns
 and phases, profiles, at constant wavelength also folded with that of the instrument (`IRF_`), backgrounds of Chebyshev
 terms, a refined polynomial or points, with broad peaks, isotropic size and strain and the quartic one, sizes that
-depend on the direction (quadratic, platelet, needle, by rules, harmonics of a cubic crystal), satellites of
+depend on the direction (quadratic, platelet, needle, by rules, harmonics), satellites of
 one wave with the operators of a superspace group, single reflections, `Pawley_Region`, `Fixed_Intensities`, the restraint
-of overlapping reflections, and `VARY`, `FIX`, `TIE`, `CONSTRAIN` and `LIMITS`. Other harmonics of a size, a shape
-of the instrument over times of flight and a least background are not converted; what is only left out needs
-`--drop-unsupported`.
+of overlapping reflections, and `VARY`, `FIX`, `TIE`, `CONSTRAIN` and `LIMITS`. Of the harmonics
+of a size those of triclinic, monoclinic (unique axis b) and orthorhombic crystals are converted, turned at the starting
+cell, and the first three of cubic ones; elsewhere only the constant. A shape of the instrument over times of flight and
+a least background are not converted; what is only left out needs `--drop-unsupported`.
 
 `[specimen.capillary]` with `mu_r = 0.7` (radius times the packed powder's absorption coefficient, 0 to 20)
 corrects the absorption in a capillary; every emission line gets the same value. It appears as `pattern/muR`,

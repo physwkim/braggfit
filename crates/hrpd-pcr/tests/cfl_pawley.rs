@@ -65,6 +65,7 @@ fn converted(made: &Rewritten) -> Conversion {
             .collect(),
         background_peaks: made.background_peaks[0].clone(),
         folded: made.folded[0],
+        refines_ratio: made.refined_ratios[0],
         ..Input::default()
     };
     convert_with(&pcr.pcr, &[input], &Options::default())
@@ -330,13 +331,89 @@ fn harmonics_of_a_size_are_those_of_a_cubic_crystal() {
     };
     let project = Project::of(&file("Aniso_SIZE Spherical_Harmonics 8.0 2.0"));
     project.is("Salt/size_0_0", 8.0);
+    let told = rewritten(&file("Aniso_SIZE Spherical_Harmonics 8.0 0 0 2.0")).err();
+    assert!(told.unwrap().contains("more than the 3 sizes"));
+}
+
+#[test]
+fn harmonics_of_a_size_turn_from_c_and_a_to_the_axes_of_the_crystal() {
+    // The square roots of the mean squares of (3z² − 1) / 2 and x² − y².
+    let (along, across) = (5.0_f64.sqrt().recip(), 2.0 / 15.0_f64.sqrt());
+    let of = |cell: &str, group: &str, sizes: &str, commands: &str| {
+        let text = with(FILE, "5.6 5.6 5.6 90 90 90", cell);
+        let line = format!("  Spgr {group}\n  Aniso_SIZE Spherical_Harmonics {sizes}\n");
+        ordered(&with(&text, "  Spgr F m -3 m\n", &line), "", commands)
+    };
+    let rhombic = |sizes: &str| of("5.0 5.5 6.0 90 90 90", "P m m m", sizes, "");
+
+    // (3y² − 1) / 2 = −(3z² − 1) / 4 − 3 (x² − y²) / 4
+    let project = Project::of(&rhombic("8.0 2.0"));
+    project.is("Salt/size_0_0", 8.0);
+    project.is("Salt/size_2_0", -along);
+    project.is("Salt/size_2_2+", -1.5 * across);
+    // Along c only 4_0 is not 0, and there it is 3.
+    for (sizes, along_c) in [
+        ("8 0 0 9", 27.0 / 8.0),
+        ("8 0 0 0 9", -7.0),
+        ("8 0 0 0 0 9", 9.0),
+    ] {
+        Project::of(&rhombic(sizes)).is("Salt/size_4_0", along_c / 3.0);
+    }
+
+    let monoclinic = |sizes: &str| of("5.0 5.5 6.0 90 105 90", "P 1 2/m 1", sizes, "");
+    let project = Project::of(&monoclinic("8.0 2.0 3.0"));
+    project.is("Salt/size_2_0", 2.0 * along);
+    let (sin, cos) = 210.0_f64.to_radians().sin_cos();
+    project.is("Salt/size_2_2+", 3.0 * cos * across);
+    project.is("Salt/size_2_2-", -3.0 * sin * across);
+
+    let triclinic = |sizes: &str| of("5.0 5.5 6.0 90 105 90", "P -1", sizes, "");
+    let project = Project::of(&triclinic("8.0 2.0"));
+    project.is("Salt/size_2_0", -along);
+    project.is("Salt/size_2_2+", -1.5 * across);
+    let project = Project::of(&triclinic("8.0 0 0 0 2.0"));
+    project.is("Salt/size_2_0", 2.0 * along);
+    project.is("Salt/size_2_2+", -across);
+
+    let cell = "5.0 5.5 6.0 90 90 90";
+    let all = Project::of(&of(cell, "P m m m", "8.0 2.0", "VARY ANIS_SIZE"));
+    assert!(all.is_free("Salt/size_2_0") && all.is_free("Salt/size_4_4+"));
+    let told = rewritten(&of(cell, "P m m m", "8.0 2.0", "VARY SIZ2"));
+    assert!(told.err().unwrap().contains("refine all or none"));
+
+    let tetragonal =
+        |sizes: &str, commands: &str| of("5.0 5.0 6.0 90 90 90", "P 4/m m m", sizes, commands);
+    let project = Project::of(&tetragonal("8.0", "VARY SIZ1"));
+    project.is("Salt/size_0_0", 8.0);
+    assert!(project.is_free("Salt/size_0_0"));
     for text in [
-        file("Aniso_SIZE Spherical_Harmonics 8.0 0 0 2.0"),
-        sized("Aniso_SIZE Spherical_Harmonics 8.0 2.0"),
+        tetragonal("8.0 2.0", ""),
+        tetragonal("8.0", "VARY ANIS_SIZE"),
     ] {
         let told = rewritten(&text).err().unwrap();
-        assert!(told.contains("cubic"), "{told}");
+        assert!(told.contains("across that of the crystal"), "{told}");
     }
+}
+
+#[test]
+fn coefficients_that_a_line_leaves_out_are_refined_with_the_others() {
+    let strained = ordered(
+        &sized("Aniso_STRAIN Quartic_Form 1.0"),
+        "",
+        "VARY ANIS_STRAIN",
+    );
+    let project = Project::of(&strained);
+    project.is("Salt/s022", 0.0);
+    assert!(project.is_free("Salt/s400") && project.is_free("Salt/s022"));
+    let cubic = with(
+        FILE,
+        "  Spgr F m -3 m\n",
+        "  Spgr F m -3 m\n  Aniso_SIZE Spherical_Harmonics 8.0 2.0\n",
+    );
+    let named = Project::of(&ordered(&cubic, "", "VARY SIZ1 SIZ2 SIZ3"));
+    assert!(named.is_free("Salt/size_6_0"));
+    let told = rewritten(&ordered(&cubic, "", "VARY ANIS_SIZE")).err();
+    assert!(told.unwrap().contains("the fourth"));
 }
 
 #[test]
@@ -621,6 +698,81 @@ fn sizes_and_strains_by_direction_are_taken_over_times() {
     let two = "Aniso_SIZE Quadratic_Form 0.05 0.05 0.05\n  Aniso_STRAIN Quartic_Form 2.0 1.0";
     let told = &rewritten(&timed(two)).unwrap().unsupported;
     assert_eq!(told.len(), 1, "{told:?}");
+}
+
+#[test]
+fn a_reflection_over_times_has_a_shift_and_widths_of_its_own() {
+    let own = "SPECIAL_REFLECTIONS\n  2 0 0 3.0 10.0 6.0\n  END_SPECIAL_REFLECTIONS";
+    let text = timed(own);
+    let project = Project::of(&text);
+    let square = 2.8f64.powi(2);
+    let before = (40.0 * square + 60.0) * square + 20.0;
+    let more = variance(((before / variance(1.0)).sqrt() + 10.0).powi(2)) - before;
+    project.is("Salt/variance_2_0_0", more);
+    project.is("Salt/lorentzian_2_0_0", 6.0);
+    project.is("Salt/shift_2_0_0", 3.0);
+
+    let plain = with(&text, "Jorgensen_VonDreele", "Jorgensen");
+    let plain = with(&plain, "  GAMMA 1 4 0\n", "");
+    let made = rewritten(&plain).unwrap();
+    assert!(made.unsupported.is_empty(), "{:?}", made.unsupported);
+    let is_told = |note: &hrpd_pcr::Issue| note.to_string().contains("no use for the widths");
+    assert!(made.notes.iter().any(is_told), "{:?}", made.notes);
+    Project::of(&plain).is("Salt/shift_2_0_0", 3.0);
+}
+
+#[test]
+fn a_gaussian_width_of_a_reflection_asks_for_a_lorentzian_sample() {
+    let own = |sample: &str, width: &str| {
+        let text = format!(
+            "{sample}\n  SPECIAL_REFLECTIONS\n  2 0 0 0.0 {width} 6.0\n  END_SPECIAL_REFLECTIONS"
+        );
+        rewritten(&timed(&text)).unwrap().unsupported.len()
+    };
+    let of_strain =
+        |share: &str| format!("Aniso_STRAIN Quartic_Form Lorentz_Fract {share} 2.0 1.0");
+    let of_size = |share: &str| format!("Aniso_SIZE Platelet Gauss_Fract {share} Axis 0 0 1 8.0");
+    assert_eq!(own(&of_strain("0.4"), "10.0"), 1);
+    assert_eq!(own(&of_strain("0.4"), "0.0"), 0);
+    assert_eq!(own(&of_strain("1.0"), "10.0"), 0);
+    assert_eq!(own(&of_size("0.4"), "10.0"), 1);
+    assert_eq!(own(&of_size("0.0"), "10.0"), 0);
+}
+
+#[test]
+fn the_ratio_of_two_wavelengths_is_refined() {
+    let two = with(FILE, "LAMBDA 1.5 1.5 0.0", "LAMBDA 1.5 1.504 0.5");
+    assert!(
+        Project::of(&two).0["parameters"]
+            .get("pattern/ratio2")
+            .is_none()
+    );
+    let project = Project::of(&ordered(&two, "VARY RATIO ZERO", ""));
+    project.is("pattern/ratio2", 0.5);
+    for name in ["pattern/ratio2", "pattern/zero"] {
+        assert_eq!(
+            project.entry(name).get("refine"),
+            Some(&true.into()),
+            "{name}"
+        );
+    }
+
+    let limited = ordered(&two, "VARY RATIO\nLIMITS RATIO 0.4 0.6", "");
+    assert_eq!(rewritten(&limited).unwrap().unsupported.len(), 1);
+    let told = rewritten(&ordered(FILE, "VARY RATIO", "")).unwrap_err();
+    assert!(told.contains("no such parameter"), "{told}");
+}
+
+#[test]
+fn a_last_number_without_use_is_left_out_over_times() {
+    let text = with(&timed(""), "ALPHA 0 1.0", "ALPHA 0 1.0 0.5");
+    let text = with(&text, "BETA 0.03 0.02", "BETA 0.03 0.02 0.1");
+    let text = with(&text, "SIGMA 40 60 20", "SIGMA 40 60 20 90");
+    let project = Project::of(&text);
+    for name in ["sigma_times_d", "alphaQ", "betaQ"] {
+        project.is(&format!("pattern/{name}"), 0.0);
+    }
+    assert_eq!(rewritten(&text).unwrap().notes.len(), 3);
 }
 
 #[test]
