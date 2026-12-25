@@ -147,7 +147,7 @@ fn times_of_flight_are_loaded_with_their_bank_in_one_step() {
         screen.reach(list);
         screen.click(list);
         screen.click("cylinder");
-        let field = "per angstrom \
+        let field = "and per Å \
                      pattern: correction 1/time_of_flight/absorption/cylinder/per_angstrom";
         screen.until("absorption", |s| s.sees(field));
         screen.settle();

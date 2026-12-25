@@ -7,6 +7,7 @@ use hrpd_project::beside::Target;
 use hrpd_project::units::unit;
 use serde_json::Value;
 
+use crate::corrections;
 use crate::edits::{Edit, Edits};
 use crate::forms;
 use crate::model::{self, Commands};
@@ -162,8 +163,20 @@ impl Desk<'_> {
         shown: &str,
         read: impl FnOnce(&str) -> Commands,
     ) {
+        self.explained_line(ui, key, [label, ""], shown, read);
+    }
+
+    /// [`Self::line`] with more about the name under the pointer.
+    fn explained_line(
+        &mut self,
+        ui: &mut Ui,
+        key: &str,
+        [label, hint]: [&str; 2],
+        shown: &str,
+        read: impl FnOnce(&str) -> Commands,
+    ) {
         ui.horizontal(|ui| {
-            caption(ui, self.colors, label);
+            explained(ui, self.colors, label, hint);
             let wide = ui.available_width().min(220.0);
             self.edit(ui, key, &format!("{label} {key}"), shown, wide, read);
         });
@@ -180,9 +193,21 @@ impl Desk<'_> {
         options: &[String],
         read: impl FnOnce(usize) -> Commands,
     ) {
+        self.explained_choice(ui, key, [label, ""], now, options, read);
+    }
+
+    fn explained_choice(
+        &mut self,
+        ui: &mut Ui,
+        key: &str,
+        [label, hint]: [&str; 2],
+        now: &str,
+        options: &[String],
+        read: impl FnOnce(usize) -> Commands,
+    ) {
         let mut chosen = None;
         ui.horizontal(|ui| {
-            caption(ui, self.colors, label);
+            explained(ui, self.colors, label, hint);
             let shown = self.edits.text(key).unwrap_or(now).to_owned();
             let combo = egui::ComboBox::from_id_salt(("choice", key));
             let combo = combo.selected_text(shown).width(200.0).height(400.0);
@@ -239,6 +264,8 @@ impl Desk<'_> {
                 "line" => "line, from 0",
                 label => label,
             };
+            let named = corrections::field(forms::kind(spec), &leaf.pointer);
+            let named = named.map_or([label, ""], |named| [named.title, named.hint]);
             let with = |value: Value| read(forms::with(spec, &leaf.pointer, value));
             let words = forms::choices(last);
             if last == "phase" {
@@ -248,12 +275,12 @@ impl Desk<'_> {
             } else if !words.is_empty() {
                 let words: Vec<String> = words.iter().map(|w| w.replace('_', " ")).collect();
                 let now = forms::show(&leaf.value).replace('_', " ");
-                self.choice(ui, &field, label, &now, &words, |index| {
+                self.explained_choice(ui, &field, named, &now, &words, |index| {
                     with(words[index].replace(' ', "_").into())
                 });
             } else {
                 let shown = forms::show_at(&leaf.pointer, &leaf.value);
-                self.line(ui, &field, label, &shown, |text| {
+                self.explained_line(ui, &field, named, &shown, |text| {
                     with(forms::read_at(&leaf.pointer, text, &leaf.value)?)
                 });
             }
@@ -282,11 +309,19 @@ impl Desk<'_> {
 const CAPTION: f32 = 130.0;
 
 pub fn caption(ui: &mut Ui, colors: &Colors, text: &str) {
+    explained(ui, colors, text, "");
+}
+
+fn explained(ui: &mut Ui, colors: &Colors, text: &str, hint: &str) {
     let size = egui::vec2(CAPTION, ui.spacing().interact_size.y);
     let layout = egui::Layout::left_to_right(egui::Align::Center);
     ui.allocate_ui_with_layout(size, layout, |ui| {
         ui.set_min_width(CAPTION);
-        ui.add(egui::Label::new(RichText::new(text).color(colors.muted)).truncate());
+        let label = egui::Label::new(RichText::new(text).color(colors.muted)).truncate();
+        let label = ui.add(label);
+        if !hint.is_empty() {
+            label.on_hover_text(hint);
+        }
     });
 }
 
@@ -298,9 +333,9 @@ pub fn fact(ui: &mut Ui, colors: &Colors, label: &str, value: &str) {
     });
 }
 
-pub fn heading(ui: &mut Ui, text: &str) {
+pub fn heading(ui: &mut Ui, text: &str) -> Response {
     ui.add_space(6.0);
-    ui.label(RichText::new(text).strong());
+    ui.label(RichText::new(text).strong())
 }
 
 /// What stands under the pointer at the name of a parameter: its name in hrpd, what it is, and the

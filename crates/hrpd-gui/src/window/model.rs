@@ -1704,18 +1704,24 @@ fn list(
 ) {
     for (index, spec) in all.iter().enumerate() {
         let key = format!("{key} {}", index + 1);
-        let kind = crate::forms::kind(spec).replace('_', " ");
+        let kind = crate::forms::kind(spec);
+        let named = crate::corrections::named(spec);
+        let title = match named {
+            Some(named) => named.title.to_owned(),
+            None => kind.replace('_', " "),
+        };
         ui.horizontal(|ui| {
-            heading(ui, &kind);
+            let heading = heading(ui, &title);
+            if let Some(named) = named {
+                let words = format!("{}\n{kind} in a project file", named.hint);
+                heading.on_hover_text(words);
+            }
             // These go with their data.
-            if matches!(
-                &*kind,
-                "time of flight" | "energy dispersive" | "intensities"
-            ) {
+            if matches!(kind, "time_of_flight" | "energy_dispersive" | "intensities") {
                 return;
             }
             let remove = ui.button("Remove");
-            name(ui.ctx(), remove.id, &format!("Remove {kind}"));
+            name(ui.ctx(), remove.id, &format!("Remove {title}"));
             if remove.clicked() {
                 match set(model::without(all, index)) {
                     Ok(commands) => desk.change(commands),
@@ -1756,7 +1762,7 @@ fn list(
             });
         }
         // What a file holds is not shown, so it cannot be typed either.
-        if !matches!(&*kind, "resolution file" | "measured" | "intensities") {
+        if !matches!(kind, "resolution file" | "measured" | "intensities") {
             desk.json(ui, &key, spec, changed);
         }
     }
@@ -1777,11 +1783,20 @@ fn add(
         egui::ScrollArea::vertical()
             .max_height(room)
             .show(ui, |ui| {
-                for example in examples {
-                    if ui.button(model::example_name(example)).clicked()
-                        && let Ok(commands) = set(model::added(all, &fitted(example)))
-                    {
-                        desk.change(commands);
+                for (heading, examples) in crate::corrections::grouped(examples) {
+                    if let Some(heading) = heading {
+                        ui.label(colored(heading, desk.colors.muted));
+                    }
+                    for example in examples {
+                        let mut button = ui.button(model::example_name(example));
+                        if let Some(named) = crate::corrections::named(example) {
+                            button = button.on_hover_text(named.hint);
+                        }
+                        if button.clicked()
+                            && let Ok(commands) = set(model::added(all, &fitted(example)))
+                        {
+                            desk.change(commands);
+                        }
                     }
                 }
             });

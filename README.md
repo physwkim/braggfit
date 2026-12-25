@@ -35,7 +35,9 @@ it on localhost with the token in `HRPD_MCP_TOKEN`, or a random one printed on s
 project in the window, and shows the address and the token. The steps of a refinement are on the left (Ctrl+1 to Ctrl+7), the
 parameters of the chosen one on the right, and Result, History and Series open below the plot (Ctrl+J). The box of a step
 refines those of its parameters that a first refinement takes, or fixes them; every parameter is in exactly one step, and the
-MCP tools list and free them by the same steps (`group`).
+MCP tools list and free them by the same steps (`group`). "Add correction" lists the corrections by what they are for; the
+pointer over one, or over the name of a field, shows what it does, and over its title the name that `set_model` and a project
+file have for it.
 If the window ends without being closed, by a fault of its own or because the display is gone, it leaves what was not saved
 in `recovered/` of its settings folder (`~/.config/hrpd`), and the next window offers to open it. A process that is killed
 cannot do that.
