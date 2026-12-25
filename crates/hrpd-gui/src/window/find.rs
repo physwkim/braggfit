@@ -147,6 +147,13 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
                 "lattice symmetry",
                 "get_conv_cell",
             ],
+            Side::Fragment => &[
+                "molecule",
+                "z-matrix",
+                "torsion",
+                "rigid body",
+                "chosen atoms",
+            ],
             Side::Trial => &[
                 "lattice constants",
                 "sliders",

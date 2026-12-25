@@ -12,6 +12,7 @@ pub mod density;
 pub mod desk;
 pub mod find;
 mod form_factor;
+pub mod fragment;
 mod groups;
 pub mod history;
 pub mod index;
@@ -199,6 +200,8 @@ pub enum Side {
     Waves,
     Lattice,
     Trial,
+    /// Atoms of a phase as a Z-matrix.
+    Fragment,
     Resolution,
     WilliamsonHall,
     Change,
@@ -262,6 +265,11 @@ fn tools() -> impl Iterator<Item = (Side, &'static str, &'static str)> {
             "Propagation vector from the extra peaks",
         ),
         (Side::Lattice, "Conventional cell", "Conventional cell"),
+        (
+            Side::Fragment,
+            "Fragment of a structure",
+            "Fragment of a structure",
+        ),
         (Side::Trial, "Trial cell", "Reflections of a trial cell"),
         (
             Side::Resolution,
@@ -516,6 +524,7 @@ pub struct App {
     reduction: crystal::Reduction,
     lattice: lattice::Conversion,
     trial: trial::Trying,
+    pub fragment: fragment::Fragmenting,
     resolution: resolution::Resolving,
     breadths: williamson_hall::Breadths,
     change: change::Changing,
@@ -633,6 +642,7 @@ impl App {
             reduction: crystal::Reduction::default(),
             lattice: lattice::Conversion::default(),
             trial: trial::Trying::default(),
+            fragment: fragment::Fragmenting::default(),
             resolution: resolution::Resolving::new(render),
             breadths: williamson_hall::Breadths::new(render),
             change: change::Changing::new(render),
@@ -1768,8 +1778,12 @@ impl App {
                     self.save_picture(ui.ctx());
                 }
             });
-            self.solid
-                .show(ui, colors, &self.session, view.snapshot.revision);
+            let revision = view.snapshot.revision;
+            let (session, fragment) = (&self.session, &mut self.fragment);
+            if (self.solid).show(ui, colors, session, revision, fragment) {
+                self.side = Side::Fragment;
+                self.folded = false;
+            }
             return;
         }
         if self.middle == Middle::Zone {
@@ -2148,6 +2162,7 @@ impl App {
             | Side::Waves
             | Side::Lattice
             | Side::Trial
+            | Side::Fragment
             | Side::Resolution
             | Side::WilliamsonHall
             | Side::Change
@@ -2240,6 +2255,9 @@ impl App {
                 let seen = (self.plot.pattern, self.plot.range());
                 whole(ui, |ui| self.change.show(ui, &desk, seen, &mut requests));
             }
+            Side::Fragment => whole(ui, |ui| {
+                self.fragment.show(ui, &desk, self.solid.choice());
+            }),
             Side::Trial => whole(ui, |ui| self.trial.show(ui, &desk, self.plot.pattern)),
             Side::Groups => {
                 let pattern = self.plot.pattern;
