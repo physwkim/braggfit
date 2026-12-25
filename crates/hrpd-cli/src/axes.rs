@@ -14,7 +14,8 @@ pub struct Args {
     /// Input or project
     input: PathBuf,
     phase: String,
-    /// The new axes in the old ones, by rows: "1 0 1; 0 1 0; -1 0 0", as `hrpd cell` prints them
+    /// The new axes in the old ones, by rows: "1 0 1; 0 1 0; -1 0 0", as `hrpd cell` prints them.
+    /// Or standard, for the standard setting of the space group in the tables
     #[arg(allow_hyphen_values = true)]
     axes: String,
     /// The new origin in the old axes: "0 0 0.25"
@@ -41,7 +42,8 @@ pub struct Lower {
 
 pub fn run(args: &Args) -> Result<(), Error> {
     let (_, project) = open(&args.input)?;
-    let change = axes_for(&args.phase, &args.axes, args.origin)?;
+    let snapshot = project.snapshot();
+    let change = axes_for(&snapshot, &args.phase, &args.axes, args.origin)?;
     project.execute(Command::ChangeAxes(Box::new(change)))?;
     for (pattern, phase) in of_name(&project, &args.phase)? {
         let [a, b, c, alpha, beta, gamma] = constants(&phase.cell());

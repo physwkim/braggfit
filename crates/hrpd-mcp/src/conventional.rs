@@ -38,7 +38,8 @@ pub struct ChangeAxes {
     pub base_revision: u64,
     pub phase: String,
     /// The new axes in the old ones, by rows, as `axes` of conventional_cell gives them:
-    /// "1 0 1; 0 1 0; -1 0 0".
+    /// "1 0 1; 0 1 0; -1 0 0". Or "standard", for the standard setting of the space group in the
+    /// tables, with its origin.
     pub axes: String,
     /// The new origin in the old axes, 0 0 0 if left out.
     pub origin: Option<[f64; 3]>,
@@ -65,13 +66,45 @@ impl From<LowerSymmetry> for Lowering {
     }
 }
 
-/// The axes by rows.
-pub fn axes_for(phase: &str, axes: &str, origin: Option<[f64; 3]>) -> Result<Changing, String> {
-    Ok(Changing {
-        phase: phase.to_owned(),
-        axes: matrix(axes)?,
-        origin: origin.unwrap_or_default(),
-    })
+/// The axes by rows, or the word standard.
+pub fn axes_for(
+    snapshot: &Snapshot,
+    phase: &str,
+    axes: &str,
+    origin: Option<[f64; 3]>,
+) -> Result<Changing, String> {
+    if axes.trim() != "standard" {
+        return Ok(Changing {
+            phase: phase.to_owned(),
+            axes: matrix(axes)?,
+            origin: origin.unwrap_or_default(),
+        });
+    }
+    if origin.is_some() {
+        return Err("the standard setting has its own origin".into());
+    }
+    let mut all = structures(snapshot)?.into_iter().flat_map(|(_, own)| own);
+    let own = all.find(|own| own.name == phase);
+    standard(&own.ok_or_else(|| format!("no phase is named {phase}"))?)
+}
+
+/// To the standard setting of the tables.
+pub fn standard(phase: &Phase) -> Result<Changing, String> {
+    let found = hrpd_crystal::standard(phase.space_group(), phase.cell());
+    let found = found.map_err(|error| error.to_string())?;
+    let is_there = found.axes == [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        && found.origin == [0.0; 3];
+    match is_there {
+        true => Err(format!(
+            "{} is in the standard setting already, {}",
+            phase.name, found.symbol
+        )),
+        false => Ok(Changing {
+            phase: phase.name.clone(),
+            axes: found.axes,
+            origin: found.origin,
+        }),
+    }
 }
 
 pub struct Cells {

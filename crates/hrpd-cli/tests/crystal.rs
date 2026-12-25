@@ -185,6 +185,11 @@ fn a_phase_is_saved_on_other_axes() {
     let (done, refused) = turn(&kept, "1 0 0; 0 1 0; 0 0 0.5", "none.json");
     assert!(!done && refused.contains("lattice"), "{refused}");
     assert!(!folder.join("none.json").exists());
+    let (done, again) = turn(&folder.join("turned.json"), "standard", "none.json");
+    assert!(
+        !done && again.contains("standard setting already"),
+        "{again}"
+    );
 }
 
 #[test]

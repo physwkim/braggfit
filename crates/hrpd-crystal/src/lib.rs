@@ -32,6 +32,7 @@ pub use reduce::{
     Absent, Class, Condition, Disagreeing, Forbidding, Friedel, MeanIntensity, Natures, Place,
     Reduce, Reduced, Shell, reduce,
 };
+pub use settings::{Standard, standard};
 pub use symmetry::{
     AskSymmetry, Cosets, Domain, DomainKind, Keeps, Operator, Site, Split, Subgroup, SymmetryOf,
     Wyckoff,

@@ -7,7 +7,7 @@ use egui_extras::{Column, TableBuilder};
 use hrpd_crystal::input::{cell as read_cell, rows};
 use hrpd_mcp::cells::LatticeName;
 use hrpd_mcp::conventional::{
-    Cells, ConventionalCell, WITHIN, constants, conventional_cell, coordinates, kind,
+    Cells, ConventionalCell, WITHIN, axes_for, constants, conventional_cell, coordinates, kind,
 };
 use hrpd_project::compare::Trial;
 use hrpd_project::index::{Conventional, Lattice};
@@ -157,6 +157,17 @@ impl Conversion {
                     self.ask(ui, desk, asked);
                 }
                 Err(reason) => requests.push(Request::Refuse(reason)),
+            }
+        }
+        if let Some([_, phase]) = &self.phase {
+            let button = ui.button(format!("{phase} to its standard setting"));
+            let about = "The axes and the origin that the tables have for the space group. The \
+                         atoms go along and the calculated pattern stays as it is";
+            if button.on_hover_text(about).clicked() {
+                match axes_for(&desk.view.snapshot, phase, "standard", None) {
+                    Ok(change) => desk.change(vec![Command::ChangeAxes(Box::new(change))]),
+                    Err(reason) => requests.push(Request::Refuse(reason)),
+                }
             }
         }
         // The axes start from those of the phase, which may have changed since.

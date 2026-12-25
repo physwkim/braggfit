@@ -3908,14 +3908,15 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let base = asked.base_revision;
-            let change = axes_for(&asked.phase, &asked.axes, asked.origin)?;
+            let snapshot = server.project()?.snapshot();
+            let change = axes_for(&snapshot, &asked.phase, &asked.axes, asked.origin)?;
             server.change(base, Command::ChangeAxes(Box::new(change)))
         })
         .await
     }
 
     #[tool(
-        description = "Write a phase, in every pattern, in a subgroup of its symmetry that keeps the cell. The crystal stays the same and so does the calculated pattern: atoms that are no longer equivalent become atoms of their own, Fe into Fe_1, Fe_2 and so on, each with its moment in a magnetic phase, and what the lower symmetry leaves free can then be refined. A number that depended on a refined one is refined, one that depended on a tie is tied, and those that the symmetry held are fixed and named in the notes. Occupancies and isotropic displacements of the parts follow the first one. For a subgroup that loses translations of the lattice, change_axes to the larger cell comes first. magnetic_subgroups lists the subgroups. Refused by name: modulated phases, layer faults, rigid bodies, moments with another wave vector than 0. One step of the history."
+        description = "Write a phase, in every pattern, in a subgroup of its symmetry that keeps the cell. The crystal stays the same and so does the calculated pattern: atoms that are no longer equivalent become atoms of their own, Fe into Fe_1, Fe_2 and so on, each with its moment in a magnetic phase, and what the lower symmetry leaves free can then be refined. A number that depended on a refined one is refined, one that depended on a tie is tied, and those that the symmetry held are fixed and named in the notes. Occupancies and isotropic displacements of the parts follow the first one. For a subgroup that loses translations of the lattice, change_axes to the larger cell comes first. magnetic_subgroups lists the subgroups; change_axes to \"standard\" gives the usual setting afterwards. Refused by name: modulated phases, layer faults, rigid bodies, moments with another wave vector than 0. One step of the history."
     )]
     async fn lower_symmetry(
         &self,

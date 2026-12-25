@@ -6863,6 +6863,32 @@ fn a_phase_goes_to_the_axes_that_conventional_cell_gives() {
     }
     let refused = change("1 0 0; 0 1 0; 0 0 0.5").unwrap_err();
     assert!(refused.contains("lattice"), "{refused}");
+    let base = shared.snapshot().revision;
+    let same = "1 0 0; 0 1 0; 0 0 1";
+    let moved =
+        json!({ "base_revision": base, "phase": "g", "axes": same, "origin": [0.125, 0.25, 0.0] });
+    client.call("change_axes", moved).unwrap();
+    let texts = || -> BTreeSet<String> {
+        let snapshot = shared.snapshot();
+        let phase = &snapshot.experiment.patterns[0].setup.phases[0];
+        let all = phase.space_group().operations();
+        all.iter().map(|own| view::operation_text(*own)).collect()
+    };
+    let usual = [
+        "x,y,z",
+        "-x+1/2,-y,z+1/2",
+        "-x,y+1/2,-z+1/2",
+        "x+1/2,-y+1/2,-z",
+    ];
+    let usual = BTreeSet::from(usual.map(str::to_owned));
+    assert_ne!(texts(), usual);
+    change("standard").unwrap();
+    assert_eq!(texts(), usual);
+    let refused = change("standard").unwrap_err();
+    assert!(
+        refused.contains("standard setting already, P 21 21 21"),
+        "{refused}"
+    );
 }
 
 #[test]

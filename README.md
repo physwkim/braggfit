@@ -1293,7 +1293,9 @@ special positions, ties, limits, restraints, texture, rigid bodies, and strain, 
 and the calculated pattern is compared: if it moves by more than a millionth of its highest point, nothing is changed. A phase by Le
 Bail has no such check. No symmetry is added. Limits that have no meaning on the new axes are dropped with a note. Layers with faults
 and layers without order go along while the axis of their stacking stays. Modulated phases and a strain whose law of h, k, l is another
-one there are refused by name. Over MCP this is `change_axes`.
+one there are refused by name. Over MCP this is `change_axes`. The word `standard` in place of the axes takes the phase to the standard
+setting of its space group in the tables, with the origin there: `hrpd axes new.json phase standard --save usual.json`, in the window the
+button in Tools, Conventional cell. A monoclinic cell gets the shortest axes that leave the symbol as it is.
 
 `hrpd lower project.json phase "-x,-y,-z; -x+1/2,-y,z+1/2" --save new.json` writes a phase in the subgroup that these operations make, for
 a structure that turned out to have less symmetry. The crystal and its calculated pattern stay the same: `Fe` becomes `Fe_1`, `Fe_2` and

@@ -481,6 +481,9 @@ fn every_command_has_a_widget() {
     let other = found.monoclinic.iter().find(other).unwrap();
     screen.click(&constants(&other.cell).join(" "));
     screen.settle();
+    screen.click("g to its standard setting");
+    screen.until("the refusal", |s| s.sees("standard setting already"));
+    screen.picture("lattice-standard");
     changes(&mut screen, "axes", |s| s.click("Move the phase"));
     changes(&mut screen, "undo", |s| s.click("Undo"));
     reached.insert("change_axes".into());
