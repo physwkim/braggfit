@@ -693,3 +693,19 @@ fn words_that_free_waves() {
     let own = sorted(varied("", block, GENERAL));
     assert_eq!(own, "x_c1 x_s1 y_c1 y_s1 z_c1 z_s1");
 }
+
+#[test]
+fn an_operation_that_moves_the_wave_alone_repeats_every_atom() {
+    let scale = |generators| {
+        let project = Phase {
+            generators,
+            atoms: atom([0.0; 3], "0.0 0.0", &[TURNING[0]]),
+            ..Phase::default()
+        }
+        .project();
+        (project["parameters"]["Moments/scale"]["value"].as_float()).unwrap()
+    };
+    let once = scale(THREEFOLD);
+    let twice = scale("generators -y,x-y,z,t+1/3,+1;  x,y,z,t+1/2,-1\n");
+    assert!((twice / once - 4.0).abs() < 1.0e-9, "{twice} for {once}");
+}

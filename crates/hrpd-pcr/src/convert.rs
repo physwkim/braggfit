@@ -3271,11 +3271,13 @@ fn atoms(
     // On rhombohedral axes the program's |F|² is that of the hexagonal cell.
     let points = if rhombohedral { 3.0 } else { 1.0 };
     let (mut magnetic, sizes) = moments.map_or_else(Default::default, |m| (m.toml, m.sizes));
+    let mut repeats = 1.0;
     if let Some(modulated) = modulated {
         magnetic = modulated.toml();
+        repeats = modulated.repeats();
     }
     Some(Sites {
-        intensity: (unit * points * centre).powi(2),
+        intensity: (unit * points * centre * repeats).powi(2),
         labels,
         tables,
         magnetic,
