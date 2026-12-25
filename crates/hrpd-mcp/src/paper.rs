@@ -65,14 +65,21 @@ pub fn file(
         }
         parts.push(Part::Heading(plain(&own.names[0])));
         block(&mut parts, own, &items);
-        if let (Kind::Html, Some(pattern)) = (kind, &own.pattern) {
+        if let Some(pattern) = &own.pattern {
             let asked = Plot {
                 pattern: Some(pattern.clone()),
                 revision,
                 ..Plot::default()
             };
-            match picture(project, &asked, plot::Format::Svg) {
-                Ok(drawn) => parts.push(Part::Figure(embedded("image/svg+xml", &drawn.file))),
+            let format = match kind {
+                Kind::Html => plot::Format::Svg,
+                Kind::Latex => plot::Format::Tikz,
+            };
+            match picture(project, &asked, format) {
+                Ok(drawn) => parts.push(match kind {
+                    Kind::Html => Part::Figure(embedded("image/svg+xml", &drawn.file)),
+                    Kind::Latex => Part::Drawn(String::from_utf8_lossy(&drawn.file).into_owned()),
+                }),
                 Err(why) => parts.push(Part::Text(plain(&format!("No picture of the fit: {why}")))),
             }
         }
@@ -162,6 +169,8 @@ enum Part {
         lines: Vec<Vec<Rich>>,
     },
     Figure(String),
+    /// In the language of the report.
+    Drawn(String),
 }
 
 fn plain(text: &str) -> Rich {
@@ -696,6 +705,7 @@ fn html(title: &Rich, authors: &[Rich], parts: &[Part]) -> String {
         let _ = match part {
             Part::Heading(own) => writeln!(out, "<h2>{}</h2>", text(own)),
             Part::Text(own) => writeln!(out, "<p>{}</p>", text(own)),
+            Part::Drawn(own) => writeln!(out, "{own}"),
             Part::Figure(own) => writeln!(out, "<p><img src=\"{own}\" alt=\"\"></p>"),
             Part::Pairs(title, pairs) => {
                 let lines = pairs.iter().map(|(name, value)| {
@@ -767,7 +777,7 @@ fn latex(title: &Rich, authors: &[Rich], parts: &[Part]) -> String {
         "\\documentclass[a4paper]{{article}}\n\\usepackage[T1]{{fontenc}}\n\
          \\usepackage[utf8]{{inputenc}}\n\
          \\IfFileExists{{lmodern.sty}}{{\\usepackage{{lmodern}}}}{{}}\n\\usepackage[margin=2cm]{{geometry}}\n\
-         \\usepackage{{longtable}}\n\\usepackage{{graphicx}}\n\
+         \\usepackage{{longtable}}\n\\usepackage{{graphicx}}\n\\usepackage{{tikz}}\n\
          \\title{{{}}}\n\\author{{{}}}\n\\date{{}}\n\\begin{{document}}\n\\maketitle\n",
         text(title),
         authors.join(" \\\\ ")
@@ -776,6 +786,10 @@ fn latex(title: &Rich, authors: &[Rich], parts: &[Part]) -> String {
         let _ = match part {
             Part::Heading(own) => writeln!(out, "\\section*{{{}}}", text(own)),
             Part::Text(own) => writeln!(out, "\n{}\n", text(own)),
+            Part::Drawn(own) => writeln!(
+                out,
+                "\\begin{{center}}\n\\resizebox{{\\linewidth}}{{!}}{{%\n{own}}}\n\\end{{center}}"
+            ),
             Part::Figure(own) => writeln!(
                 out,
                 "\\begin{{center}}\n\\includegraphics[width=0.7\\linewidth]{{{own}}}\n\
@@ -817,7 +831,7 @@ fn latex(title: &Rich, authors: &[Rich], parts: &[Part]) -> String {
     out + "\\end{document}\n"
 }
 
-fn in_latex(text: &str) -> String {
+pub(crate) fn in_latex(text: &str) -> String {
     let mut out = String::new();
     let mut letters = text.chars().peekable();
     while let Some(letter) = letters.next() {

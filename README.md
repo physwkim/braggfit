@@ -1049,7 +1049,7 @@ for which these dictionaries have no names. Over MCP it is `export` of `archive`
 `hrpd archive lab6.h5 --out lab6-report.html --with items.cif --picture lab6.svg` writes the same as a structure report for people:
 tables of the crystal, the measurement, the refinement, the atoms, the distances and the angles, with the plot of each fit and the
 number of points and reflections in place of their lists. The file stands alone, a picture given is put into it. An ending `.tex` gives
-the report for LaTeX: it has no plots of its own, and it names the picture (PNG, JPEG or PDF), which stays beside it. The title and the
+the report for LaTeX: the plots are drawn in it with TikZ, and it names the picture (PNG, JPEG or PDF), which stays beside it. The title and the
 authors are those of `--with`. Over MCP the picture is `picture`, in the window it is chosen together with the CIF.
 `hrpd draw lab6.h5 --out lab6.vesta --reach 3.1 --centre La --corners B` writes a phase for a program that draws it, with the moments as
 arrows, bonds, and polyhedra around the centre: `.vesta`, `.fst` for FullProf Studio or `.mcif`, by the ending. The first and the last hold as many
