@@ -26,6 +26,7 @@ mod folders;
 pub mod groups;
 mod http;
 pub mod landscape;
+pub mod layers;
 pub mod magnetic;
 mod magnetic_cif;
 mod models;

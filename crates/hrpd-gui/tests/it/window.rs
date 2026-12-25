@@ -1226,7 +1226,7 @@ fn a_pcr_file_of_a_list_is_imported_with_it() {
     screen.click("Import file");
     screen.until("import", |s| !s.session().view().rows.is_empty());
     let snapshot = &screen.session().view().snapshot;
-    assert!(snapshot.params.contains_key("Oxide/twin2"));
+    assert!(snapshot.params.contains_key("Oxide/scale2"));
 }
 
 #[test]

@@ -45,6 +45,7 @@ use crate::drawing::{self, Arrows, Look};
 use crate::groups::placed::places;
 use crate::groups::{AskMagneticGroup, FindGroups, find_groups, magnetic_group};
 use crate::landscape;
+use crate::layers;
 use crate::magnetic;
 use crate::modulated;
 use crate::peaks::{self, EditPeaks, FindPeaks};
@@ -904,6 +905,30 @@ struct Geometry {
     sigma_distances: Option<f64>,
     /// Degrees, the same for the angles.
     sigma_angles: Option<f64>,
+}
+
+/// One of `draw`, `rod` and `image`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedLayers {
+    /// The current snapshot if left out.
+    revision: Option<u64>,
+    /// Not needed when there is only one.
+    phase: Option<String>,
+    /// The pattern whose radiation and values count; the first that has the phase if left out.
+    pattern: Option<String>,
+    /// An order of layers with the probabilities of the transitions.
+    draw: Option<layers::Draw>,
+    /// With `draw`: the revision of the current snapshot, to give the phase this order in place of
+    /// its number of layers. One step of the history.
+    base_revision: Option<u64>,
+    /// The intensity along h k l.
+    rod: Option<layers::Rod>,
+    /// A plane of reciprocal space.
+    image: Option<layers::Image>,
+    /// Writes the rod (.txt, .csv) or the picture (.png, or its numbers as .txt) to a new file in
+    /// the project folder or the export folder.
+    path: Option<PathBuf>,
 }
 
 /// Where a map has one value; of the difference map of the phase if no map is named.
@@ -3552,6 +3577,77 @@ impl Server {
         self.run(move |server| {
             let asked = server.with_table(asked);
             answer(&landscape::landscape(&server.project()?, &asked)?.shown())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The layers of a phase with faults (set_model `faults`) apart from its pattern. `draw` gives an order of layers at random with the probabilities, the same for the same seed, with pieces held if wanted, and `base_revision` makes it the order of the phase. `rod` gives |F|² per layer along h k l for any l, `image` a plane of reciprocal space as electron diffraction shows it (one scattering, a flat Ewald sphere), in arbitrary units.",
+        annotations(destructive_hint = false)
+    )]
+    async fn layers(
+        &self,
+        Parameters(asked): Parameters<AskedLayers>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let project = server.project()?;
+            let snapshot = shown(&project, asked.revision)?;
+            let of = layers::Of {
+                phase: asked.phase,
+                pattern: asked.pattern,
+            };
+            if asked.base_revision.is_some() && (asked.draw.is_none() || asked.revision.is_some()) {
+                return Err("`base_revision` goes with `draw` and the current snapshot".into());
+            }
+            if asked.path.is_some() {
+                project.may_change(ANY).map_err(words)?;
+            }
+            let write = |file: &[u8]| -> Result<Option<PathBuf>, String> {
+                let Some(path) = &asked.path else {
+                    return Ok(None);
+                };
+                let (path, ()) = server.folders.write(path, |path| {
+                    std::fs::write(path, file).map_err(|e| format!("{}: {e}", path.display()))
+                })?;
+                Ok(Some(path))
+            };
+            match (&asked.draw, &asked.rod, &asked.image) {
+                (Some(draw), None, None) => {
+                    if asked.path.is_some() {
+                        return Err("`path` is for a rod or an image".into());
+                    }
+                    let found = layers::draw(&snapshot, &of, draw)?;
+                    if let Some(base) = asked.base_revision {
+                        let command = vec![found.command()];
+                        project.change(caller(base), command).map_err(words)?;
+                    }
+                    answer(&found.shown())
+                }
+                (None, Some(rod), None) => {
+                    let found = layers::rod(&snapshot, &of, rod)?;
+                    let path = asked.path.as_deref();
+                    let file = path.map(|path| found.file(path)).unwrap_or_default();
+                    let mut shown = found.shown(1000);
+                    if let Some(path) = write(file.as_bytes())? {
+                        shown["path"] = json!(path);
+                    }
+                    answer(&shown)
+                }
+                (None, None, Some(own)) => {
+                    let found = layers::image(&snapshot, &of, own)?;
+                    let path = asked.path.as_deref().unwrap_or(Path::new("image.png"));
+                    let file = found.file(path)?;
+                    let mut shown = found.shown();
+                    if let Some(path) = write(&file)? {
+                        shown["path"] = json!(path);
+                        return answer(&shown);
+                    }
+                    let mut told = answer(&shown)?;
+                    told.content.push(image(&file));
+                    Ok(told)
+                }
+                _ => Err("ask for one of `draw`, `rod` and `image`".into()),
+            }
         })
         .await
     }

@@ -6,6 +6,7 @@ mod crystal;
 mod groups;
 mod index;
 mod lattice;
+mod layers;
 mod peaks;
 mod search;
 mod waves;
@@ -31,7 +32,7 @@ use hrpd_mcp::simulate::{simulated, simulated_crystal};
 use hrpd_mcp::view::{REACH, carriers, of_fit, parse_list, pattern_name};
 use hrpd_mcp::{Folders, Http, Server};
 use hrpd_mcp::{landscape, polyhedra, restraints, valence};
-use hrpd_project::moments::problems_of;
+use hrpd_project::moments::{problems_of, without_form_factors};
 use hrpd_project::notes::sorted;
 use hrpd_project::resolution::file_of_pattern;
 use hrpd_project::{
@@ -470,6 +471,10 @@ enum Action {
     Reduce(crystal::Reduction),
     /// Look for the laws by which a crystal may twin, from its cell and space group.
     Twins(crystal::Twins),
+    /// The layers of a phase with faults: an order drawn at random, the intensity along a rod, a
+    /// plane of reciprocal space as a picture.
+    #[command(subcommand)]
+    Layers(layers::Layers),
     /// Small calculations with a cell, a formula or a structure.
     #[command(subcommand)]
     Calculator(calculate::Calculator),
@@ -924,8 +929,11 @@ fn note_files(input: Option<&Input>, path: &Path, project: &Project) {
     }
 }
 
-fn note_missing_anomalous(project: &Project) {
+fn note_missing_factors(project: &Project) {
     let snapshot = project.snapshot();
+    for note in without_form_factors(&snapshot.experiment) {
+        println!("warning: {note}");
+    }
     let mut noted = Vec::new();
     for setup in snapshot.experiment.patterns.iter().map(|m| &m.setup) {
         if !setup.radiation.is_x_ray() {
@@ -1010,7 +1018,7 @@ fn refine(method: Method, args: &Refine) -> Result<ExitCode, Error> {
     note_files(input.as_ref(), &args.input, &project);
     note_no_phase(&project, "only the background is fitted");
     if method == Method::Rietveld {
-        note_missing_anomalous(&project);
+        note_missing_factors(&project);
     }
     let cycles = args.cycles.as_deref();
     let solved = stages(input.as_ref(), &project, method, cycles, |outcome| {
@@ -1050,7 +1058,7 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
     let method = if args.lebail {
         Method::LeBail
     } else {
-        note_missing_anomalous(&project);
+        note_missing_factors(&project);
         Method::Rietveld
     };
     let staged = input.as_ref().filter(|input| !input.stages.is_empty());
@@ -1171,12 +1179,13 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Params { input } => {
             let (read, project) = open(input)?;
             note_files(read.as_ref(), input, &project);
+            note_missing_factors(&project);
             parameters(&project);
         }
         Action::Calc { input, out, data } => {
             let (read, project) = open(input)?;
             note_files(read.as_ref(), input, &project);
-            note_missing_anomalous(&project);
+            note_missing_factors(&project);
             let request = Request::Calculate { revision: None };
             let Reply::Calculated {
                 snapshot,
@@ -1214,7 +1223,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 }
                 _ => open(input)?.1,
             };
-            note_missing_anomalous(&project);
+            note_missing_factors(&project);
             let simulation = Simulation {
                 seed: *seed,
                 counts: *counts,
@@ -1265,7 +1274,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 true => open(input)?.1,
                 false => Input::read(input)?.without_data().project(folder(input))?,
             };
-            note_missing_anomalous(&project);
+            note_missing_factors(&project);
             let field = match orientation {
                 Some(Matrix(rows)) => Some(FieldAt::Orientation(*rows)),
                 None => field.map(FieldAt::Along),
@@ -1294,7 +1303,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             out,
         } => {
             let project = open(input)?.1;
-            note_missing_anomalous(&project);
+            note_missing_factors(&project);
             let text = contrast(&project, None, pattern, reference)?.text();
             match out {
                 Some(path) => std::fs::write(path, text)?,
@@ -1543,6 +1552,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::MagneticGroup(args) => groups::magnetic(args)?,
         Action::Reduce(args) => crystal::reduction(args)?,
         Action::Twins(args) => crystal::twins(args)?,
+        Action::Layers(asked) => layers::run(asked)?,
         Action::Calculator(asked) => calculate::calculator(asked)?,
         Action::Mcp(args) => return serve(args),
     }

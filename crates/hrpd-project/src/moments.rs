@@ -5,9 +5,9 @@ use std::f64::consts::TAU;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Covariance, EngineError, FourierMoment, Harmonic, Line, Magnetic, MagneticFormFactor,
-    Modulated, ModulatedMoment, Moments, Outcome, Params, Period, Phase, Radiation, Sampling,
-    Setup, Value, Weighting, parameters, phases_at,
+    Covariance, EngineError, Experiment, FourierMoment, Harmonic, Line, Magnetic,
+    MagneticFormFactor, Modulated, ModulatedMoment, Moments, Outcome, Params, Period, Phase,
+    Radiation, Sampling, Setup, Value, Weighting, parameters, phases_at,
 };
 use hrpd_io::Pattern;
 use hrpd_magnetic::Operation;
@@ -68,13 +68,7 @@ fn check(
             if phase.modulated.is_some() && !entry.numbers.iter().any(seen) {
                 continue;
             }
-            if *entry.form_factor == constant() {
-                found.push(format!(
-                    "no form factor given for {}/{}: it is 1 at every angle, which falsifies the \
-                     moment",
-                    phase.name, entry.site
-                ));
-            }
+            found.extend(entry.without_form_factor(phase));
             let esd = |last: &String| esds.get(full(last).as_str()).copied();
             names.extend(entry.numbers.iter().map(full));
             let known = |last| Some((params.get(&full(last))?.value, esd(last)));
@@ -141,6 +135,38 @@ pub(crate) struct Entry<'a> {
     pub numbers: Vec<String>,
     /// Of every three of the numbers, one is a size and two are angles.
     spherical: bool,
+}
+
+impl Entry<'_> {
+    fn without_form_factor(&self, phase: &Phase) -> Option<String> {
+        (*self.form_factor == constant()).then(|| {
+            format!(
+                "no form factor given for {}/{}: it is 1 at every angle, which falsifies the \
+                 moment",
+                phase.name, self.site
+            )
+        })
+    }
+}
+
+/// The moments that neutrons see without a form factor, as after a magnetic CIF, a line for each
+/// site.
+#[must_use]
+pub fn without_form_factors(experiment: &Experiment) -> Vec<String> {
+    let mut found = Vec::new();
+    let setups = experiment.patterns.iter().map(|member| &member.setup);
+    let phases = setups
+        .filter(|setup| setup.radiation == Radiation::Neutron)
+        .flat_map(|setup| &setup.phases)
+        .filter(|phase| !phase.lebail);
+    for phase in phases {
+        for one in (entries(phase).iter()).filter_map(|entry| entry.without_form_factor(phase)) {
+            if !found.contains(&one) {
+                found.push(one);
+            }
+        }
+    }
+    found
 }
 
 pub(crate) fn entries(phase: &Phase) -> Vec<Entry<'_>> {
