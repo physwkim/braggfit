@@ -889,6 +889,8 @@ fn pattern_tables(
         .weight
         .as_ref()
         .map_or(1.0, |w| w.item.get());
+    let of_list = setting.pattern.list.as_ref();
+    let weight = of_list.map_or(1.0, |_| list::weight(setting)) * weight;
     let terms = terms.map_or(String::new(), |terms| {
         format!("background_terms = {terms}\n")
     });
