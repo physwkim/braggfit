@@ -1035,6 +1035,8 @@ fn files_come_in_and_go_out() {
         ("Density: difference map of g in pattern…", "density.txt"),
         ("Density: difference map of g in pattern…", "density.mem"),
         ("Density: difference map of g in pattern…", "density.prf"),
+        ("Density: difference map of g in pattern…", "density.inp"),
+        ("Density: difference map of g in pattern…", "density.fou"),
         ("Charge flipping: g in pattern…", "flipping.inflip"),
         ("Charge flipping: g in pattern…", "flipping.edma"),
         ("Density: plane (0 0 1) at 0…", "plane.png"),

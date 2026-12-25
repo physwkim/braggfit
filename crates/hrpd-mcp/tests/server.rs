@@ -4,6 +4,7 @@ mod list;
 mod setup;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::TAU;
 use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -1561,6 +1562,39 @@ fn files_for_other_ways_to_a_density_hold_the_observed_amplitudes() {
         ("prior", "0"),
     ] {
         assert_eq!(settings[question], answer, "{question}");
+    }
+    let map = json!({ "kind": "observed" });
+    let input = write("density", "pb.inp", map.clone()).unwrap();
+    let said = |word: &str| -> Vec<&str> {
+        let lines = input.lines().filter_map(|line| line.split_once(' '));
+        (lines.filter(|(own, _)| *own == word).map(|(_, rest)| rest)).collect()
+    };
+    for (word, value) in [
+        ("SPGR", "P 1"),
+        ("FILE", "fou pb.fou"),
+        ("FORMAT", "h k l A B"),
+        ("FOURIER", "AABB"),
+    ] {
+        assert_eq!(said(word), [value]);
+    }
+    let edges = numbers(said("CELL")[0]);
+    let volume: f64 = edges[..3].iter().product();
+    let sum = write("density", "pb.fou", map.clone()).unwrap();
+    let sum: Vec<_> = sum.lines().map(numbers).collect();
+    let told = client.call("density", json!({ "map": map })).unwrap();
+    let [half, scale] = numbers(said("F000")[0])[..] else {
+        panic!("{input}")
+    };
+    assert_eq!(scale, 2.0);
+    for peak in told["peaks"].as_array().unwrap() {
+        let at: Vec<f64> = serde_json::from_value(peak["xyz"].clone()).unwrap();
+        let terms = sum.iter().map(|own| {
+            let turn: f64 = TAU * (0..3).map(|i| own[i] * at[i]).sum::<f64>();
+            own[3] * turn.cos() + own[4] * turn.sin()
+        });
+        let height = scale * (half + terms.sum::<f64>()) / volume;
+        let away = height - peak["height"].as_f64().unwrap();
+        assert!(away.abs() < 0.01 * height.abs(), "{height} {peak}");
     }
     let refused = write("density", "no.mem", json!({ "kind": "calculated" }));
     assert!(refused.unwrap_err().contains("observed or a difference"));

@@ -2370,6 +2370,8 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
                 ("peaks", &["txt"]),
                 ("Dysnomia, structure factors", &["mem"]),
                 ("Dysnomia, settings", &["prf"]),
+                ("GFourier, input", &["inp"]),
+                ("GFourier, coefficients", &["fou"]),
             ],
             ..ask("Export the density", new("-density.ccp4"))
         },

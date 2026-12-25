@@ -1517,7 +1517,8 @@ enum Kind {
     /// The Fourier map that `map` describes, over one cell; the path ends in .ccp4, .map or .mrc,
     /// in .grd for VESTA, or in .txt for its peaks. For a density of maximum entropy, .mem has the structure factors of
     /// an observed or a difference map for Dysnomia, on a grid of `step` (0.1 Å if left out), and
-    /// .prf of the same name its settings. With `section` it is a plane of the map: .png or .svg for its
+    /// .prf of the same name its settings. For GFourier, .fou has the coefficients of any map and
+    /// .inp of the same name the input. With `section` it is a plane of the map: .png or .svg for its
     /// contour lines, .txt for its values.
     Density,
     /// The map that `valence_map` describes, over one cell; the path ends in .ccp4, .map or .mrc, in

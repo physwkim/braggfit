@@ -916,6 +916,8 @@ window "of the moment along" under Density.
 `--map observed --out lab6.mem` writes the observed structure factors, with their esds, for a density of maximum entropy
 by Dysnomia, and `--out lab6.prf` the settings for it; `--map difference` those of the difference. All of the cell is
 written, in P1. The data need σ. Both follow the manual of Dysnomia and are read back by it in the tests; neither was opened in it.
+`--out lab6.fou` writes the coefficients of any of the maps, that of a moment too, and `--out lab6.inp` the input with which GFourier
+and Fourier of the FullProf suite draw it, also in P1. These programs count h and −h as one term, so the input asks for half of F(000) and twice the sum.
 `--plane 1,-1,0 --height 0.5` cuts the map along a lattice plane, there where hx + ky + lz = 0.5 (0 without `--height`), and
 `--out plane.png` or `.svg` draws one cell of it with contour lines, `--contour` rms apart, and the atoms within 0.5 Å;
 `--out plane.txt` writes the values at its points. Over MCP it is `density` and `export` with `section`, in the window
