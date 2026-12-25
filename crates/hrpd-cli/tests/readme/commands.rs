@@ -59,6 +59,7 @@ const MOLECULE: &str = "peroxide\n\n\n  4  3  0  0  0  0            999 V2000\n 
 
 /// Commands in the prose, and what stands in place of signs that are no values.
 const COMMANDS: &[(&str, &[(&str, &str)])] = &[
+    ("hrpd zone cold.toml", &[]),
     (
         "hrpd layers draw faulted.toml --layers 60 --seed 2 --hold \"11-20: A\"",
         &[],
@@ -108,6 +109,10 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
     (
         "hrpd calculator faces --cell \"5 5 8 90 90 90\" --group \"P 4/m m m\" \"1 0 0 0.05\" \"0 0 1 0.02\"",
         &[],
+    ),
+    (
+        "hrpd absences fit.hrpd --to 40",
+        &[("fit.hrpd", "profile.hkl --system tetragonal")],
     ),
     (
         "hrpd axes project.json phase \"1 0 1; 0 1 0; -1 0 0\" --save new.json",
@@ -394,6 +399,20 @@ const OPTIONS: &[(&str, &str)] = &[
         "hrpd reciprocal-plane 0 0 1 --in lab6.h5 --d-min 1 @",
     ),
     ("--sigmas 3", "hrpd density lab6.h5 @"),
+    ("--longest 12 --beta 90,125", "hrpd index data.toml @"),
+    ("--methods zones", "hrpd index data.toml @"),
+    (
+        "--zone \"4.157 2.94 90\"",
+        "hrpd index data.toml --methods zones @",
+    ),
+    (
+        "--span \"11.41 16.16\"",
+        "hrpd index data.toml --methods zones @",
+    ),
+    (
+        "--try \"4.16 4.16 4.16 90 90 90\"",
+        "hrpd index data.toml @",
+    ),
     ("--map difference", "hrpd density lab6.h5 @ --out lab6.mem"),
     (
         "--map lab6.grd",
@@ -409,6 +428,10 @@ const OPTIONS: &[(&str, &str)] = &[
         "hrpd combine sum sample.xye can.xye @ --out sum.xye",
     ),
     ("--orders 2", "hrpd propagation cold.toml @"),
+    ("--points 90", "hrpd propagation cold.toml @"),
+    ("--vector \"0.5 0 0.5\"", "hrpd zone cold.toml @"),
+    ("--supercell 4", "hrpd propagation cold.toml @"),
+    ("--supercell 2,2,6", "hrpd propagation cold.toml @"),
     (
         "--origin \"0 0 0.25\"",
         "hrpd axes pbso4.h5 PbSO4 \"1 0 0; 0 1 0; 0 0 1\" --save moved.h5 @",
@@ -508,6 +531,8 @@ const OPTIONS: &[(&str, &str)] = &[
         "--step 0.05",
         "hrpd polyhedra pbso4.h5 --centre S --corners O --reach 2.2 @",
     ),
+    ("--weight 203.8 --density 4.71", "hrpd index data.toml @"),
+    ("--within 3=0.02", "hrpd peaks data.toml @"),
     ("--start initial", "hrpd sequence lab6.h5 run/*.xye @"),
     (
         "--subgroup 3",
@@ -663,6 +688,10 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
     write(
         "a.hkl",
         "0 0 2 10 0.1\n1 0 1 20 0.1\n1 1 0 30 0.1\n0 1 1 15 0.1\n",
+    );
+    write(
+        "profile.hkl",
+        "h k l\n1 0 1 8 20 0.1 15 0.1\n1 1 0 4 30 0.1 20 0.1\n0 0 2 2 10 0.1 25 0.1\n",
     );
     // The model has the nuclear reflections of the cold one, and satellites besides.
     run("cp model.xye cold.xye && cp A.cif Mn1.cif");

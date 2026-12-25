@@ -259,6 +259,31 @@ impl Peaks {
         }
         let used = peaks.iter().filter(|own| own.used).count();
         ui.label(format!("{} peaks, {used} used", peaks.len()));
+        let chosen = peaks.iter().position(|own| self.is_chosen(&pattern, own));
+        if let Some(index) = chosen {
+            let (own, n) = (&peaks[index], index + 1);
+            ui.horizontal(|ui| {
+                let about = "How far a cell may place its reflection from it";
+                ui.label(format!("Peak {n} within ±")).on_hover_text(about);
+                let shown = digits(own.tolerance(hrpd_mcp::view::Axis::of(&member.setup)), 3);
+                let key = format!("error of {n} of {pattern}");
+                let label = format!("Error of peak {n}");
+                desk.edit(ui, &key, &label, &shown, 74.0, |text| {
+                    Ok(vec![Command::EditPeaks {
+                        pattern: pattern.clone(),
+                        edit: PeakEdit::Within {
+                            peaks: vec![n],
+                            within: parse_optional(text)?,
+                        },
+                    }])
+                });
+                let from = match own.within {
+                    Some(_) => "typed; nothing for that of the fit",
+                    None => "from the fit",
+                };
+                ui.label(colored(from, colors.muted));
+            });
+        }
         let spacings = spacings(snapshot, &pattern);
         self.table(ui, desk, &pattern, &peaks, &spacings);
     }

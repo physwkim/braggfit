@@ -63,11 +63,11 @@ pub struct Near {
     shift: Vector,
 }
 
-fn over(m: &[Vector; 3], v: Vector) -> Vector {
+pub fn over(m: &[Vector; 3], v: Vector) -> Vector {
     m.map(|row| (0..3).map(|i| row[i] * v[i]).sum())
 }
 
-fn inverted(m: &[[f64; 3]; 3]) -> Option<[Vector; 3]> {
+pub fn inverted(m: &[[f64; 3]; 3]) -> Option<[Vector; 3]> {
     let minor = |i: usize, j: usize| {
         let [a, b] = [(i + 1) % 3, (i + 2) % 3];
         let [c, d] = [(j + 1) % 3, (j + 2) % 3];
@@ -152,6 +152,18 @@ impl Space {
         over(&self.out, hkl).map(|x| x.round() as i32)
     }
 
+    /// a, b, c of the cell in the axes of the primitive one.
+    pub fn given(&self) -> [[i32; 3]; 3] {
+        self.out.map(|row| row.map(|x| x.round() as i32))
+    }
+
+    /// Å of a vector of the lattice in the primitive axes.
+    pub fn across(&self, x: [i32; 3]) -> f64 {
+        let own = inverted(&self.axes).unwrap_or([[0.0; 3]; 3]);
+        let along = |j: usize| (0..3).map(|i| f64::from(x[i]) * own[i][j]).sum::<f64>();
+        (0..3).map(|j| along(j).powi(2)).sum::<f64>().sqrt()
+    }
+
     /// In Å⁻¹ at right angles.
     pub fn straight(&self, k: Vector) -> Vector {
         over(&self.axes, k)
@@ -162,35 +174,53 @@ impl Space {
     }
 
     pub fn near(&self, k: Vector) -> Near {
-        let mut best = None;
-        for by in &self.operations {
+        self.best(k, |near| {
+            let down = near.k.iter().filter(|x| **x < -1.0e-9).count();
+            (down, near.k.map(|x| -millionths(x)))
+        })
+    }
+
+    /// As [`Space::near`], but of the shortest ones the farthest toward a place at right angles.
+    pub fn toward(&self, k: Vector, to: Vector) -> Near {
+        self.best(k, |near| {
+            let at = self.straight(near.own);
+            -millionths((0..3).map(|i| at[i] * to[i]).sum())
+        })
+    }
+
+    fn best<O: Ord>(&self, k: Vector, order: impl Fn(&Near) -> O) -> Near {
+        let all = self.operations.iter().flat_map(|by| {
             let turned = times(by, k);
-            for n in 0..27 {
-                let step = [n / 9, n / 3 % 3, n % 3].map(|x| f64::from(x - 1));
-                let shift: Vector = std::array::from_fn(|i| step[i] - turned[i].round());
-                let own: Vector = std::array::from_fn(|i| turned[i] + shift[i]);
-                let k = over(&self.out, own);
-                let whole = |x: f64| (x * 1.0e6).round() as i64;
-                let order = (
-                    whole(self.length(own)),
-                    k.iter().filter(|x| **x < -1.0e-9).count(),
-                    k.map(|x| -whole(x)),
-                );
-                if best
-                    .as_ref()
-                    .is_none_or(|(known, _): &(_, Near)| order < *known)
-                {
-                    let near = Near {
-                        k,
-                        own,
-                        by: *by,
-                        shift,
-                    };
-                    best = Some((order, near));
-                }
+            steps(turned).map(move |shift| (by, turned, shift))
+        });
+        let made = all.map(|(by, turned, shift)| {
+            let own: Vector = std::array::from_fn(|i| turned[i] + shift[i]);
+            Near {
+                // Without a −0.
+                k: over(&self.out, own).map(|x| x + 0.0),
+                own,
+                by: *by,
+                shift,
             }
-        }
-        best.expect("a group has the identity").1
+        });
+        let best = made.min_by_key(|near| (millionths(self.length(near.own)), order(near)));
+        best.expect("a group has the identity")
+    }
+
+    /// Where the operation of `near` takes another vector, in a*, b*, c* of the cell.
+    pub fn moved(&self, near: &Near, k: Vector) -> Vector {
+        let turned = times(&near.by, k);
+        over(
+            &self.out,
+            std::array::from_fn(|i| turned[i] + near.shift[i]),
+        )
+    }
+
+    /// The vector of the reciprocal lattice that is nearest to k.
+    pub fn nearest(&self, k: Vector) -> Vector {
+        let far = |shift: &Vector| self.length(std::array::from_fn(|i| k[i] + shift[i]));
+        let best = steps(k).min_by(|a, b| far(a).total_cmp(&far(b)));
+        best.expect("there are 27").map(|x| -x)
     }
 
     /// In Å⁻¹, between the nearest of the vectors that a powder has the same satellites of.
@@ -285,6 +315,18 @@ impl Space {
         });
         format!("({})", parts.join(", "))
     }
+}
+
+fn millionths(x: f64) -> i64 {
+    (x * 1.0e6).round() as i64
+}
+
+/// The vectors of the lattice that bring k near to the origin.
+fn steps(k: Vector) -> impl Iterator<Item = Vector> {
+    (0..27).map(move |n| {
+        let step = [n / 9, n / 3 % 3, n % 3].map(|x| f64::from(x - 1));
+        std::array::from_fn(|i| step[i] - k[i].round())
+    })
 }
 
 fn fraction(x: f64) -> String {

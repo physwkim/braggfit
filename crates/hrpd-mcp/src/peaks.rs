@@ -119,6 +119,12 @@ pub enum PeakChange {
         peak: usize,
         at: f64,
     },
+    /// How far a cell may place their reflections from them, for index and propagation_vector.
+    Within {
+        peaks: Vec<usize>,
+        /// In the unit of the places; from the fit if left out.
+        within: Option<f64>,
+    },
     /// Fits every peak again from where it is, also those placed by hand.
     Fit,
     /// Empties the list.
@@ -135,6 +141,7 @@ impl PeakChange {
                 cell: whose.cell(project)?,
             },
             Self::Place { peak, at } => PeakEdit::Place { peak, at },
+            Self::Within { peaks, within } => PeakEdit::Within { peaks, within },
             Self::Fit => PeakEdit::Fit,
             Self::Clear => PeakEdit::Clear,
         })
@@ -150,7 +157,8 @@ fn axis(snapshot: &Snapshot, pattern: &str) -> Axis {
 /// The list of a pattern, as the window shows it.
 pub fn list(snapshot: &Snapshot, asked: Option<&str>) -> Result<Value, String> {
     let pattern = pattern_name(snapshot, asked)?;
-    let column = axis(snapshot, &pattern).column();
+    let axis = axis(snapshot, &pattern);
+    let column = axis.column();
     let known = |value: f64| value.is_finite().then_some(value);
     let peaks = snapshot.peaks(&pattern).iter();
     let shown = peaks.zip(peaks::spacings(snapshot, &pattern)).enumerate();
@@ -168,6 +176,8 @@ pub fn list(snapshot: &Snapshot, asked: Option<&str>) -> Result<Value, String> {
             "area": peak.area,
             "used": own.used,
             "by_hand": own.by_hand,
+            "within": own.tolerance(axis),
+            "within_given": own.within.is_some(),
         })
     });
     Ok(json!({
@@ -216,10 +226,12 @@ pub fn text(snapshot: &Snapshot, asked: Option<&str>) -> Result<String, String> 
     }
     let spacings = peaks::spacings(snapshot, &pattern);
     let d: Vec<f64> = spacings.iter().map(|d| d.unwrap_or(f64::NAN)).collect();
+    let axis = axis(snapshot, &pattern);
+    let within: Vec<f64> = peaks.iter().map(|own| own.tolerance(axis)).collect();
     let column = |of: fn(&peaks::Listed) -> f64| peaks.iter().map(of).collect::<Vec<f64>>();
     Ok(hrpd_io::table(
         &[
-            axis(snapshot, &pattern).column(),
+            axis.column(),
             "esd",
             "d",
             "fwhm",
@@ -228,6 +240,7 @@ pub fn text(snapshot: &Snapshot, asked: Option<&str>) -> Result<String, String> 
             "height_esd",
             "area",
             "used",
+            "within",
         ],
         &[
             &column(|own| own.peak.at),
@@ -239,6 +252,7 @@ pub fn text(snapshot: &Snapshot, asked: Option<&str>) -> Result<String, String> 
             &column(|own| own.peak.height_esd),
             &column(|own| own.peak.area),
             &column(|own| f64::from(u8::from(own.used))),
+            &within,
         ],
     ))
 }

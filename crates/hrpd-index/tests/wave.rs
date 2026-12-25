@@ -76,6 +76,7 @@ fn a_special_point_is_found_and_the_first() {
     );
     assert_eq!((best.waves[0].kind, best.explained), (Kind::Point, 8));
     assert_eq!(best.waves[0].form, "(1/2, 1/2, 0)");
+    assert_eq!(best.waves[0].letter.as_deref(), Some("M"));
     assert!(best.waves[0].esd.is_none() && best.rank > 5.0, "{best:?}");
     assert!(
         best.lines
@@ -94,6 +95,7 @@ fn a_vector_on_a_line_is_refined() {
     assert!(is_near(best.k, k, 4.0 * esd[2]), "{:?}", own[0]);
     assert!(esd[0] == 0.0 && esd[2] > 0.0 && esd[2] < 2.0e-3, "{esd:?}");
     assert_eq!((best.kind, best.form.as_str()), (Kind::Line, "(0, 0, u)"));
+    assert_eq!(best.letter.as_deref(), Some("Λ"));
     assert!(own.get(1).is_none_or(|next| next.rank < own[0].rank - 2.0));
 }
 
@@ -142,6 +144,7 @@ fn a_centred_lattice_and_a_cubic_one_have_their_own_zones() {
     let best = &own[0].waves[0];
     assert!(is_near(best.k, k, 0.003), "{:?}", own[0]);
     assert_eq!((best.kind, best.form.as_str()), (Kind::Line, "(u, u, u)"));
+    assert_eq!(best.letter.as_deref(), Some("Λ"));
 }
 
 #[test]
@@ -165,6 +168,42 @@ fn two_vectors_are_told_apart() {
         "{best:?}"
     );
     assert!(best.explained >= all.len() - 1);
+}
+
+#[test]
+fn the_smallest_set_of_points_is_the_answer() {
+    let basic = tetragonal();
+    let points = [[0.5, 0.5, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.5]];
+    let options = Options {
+        points: Some(100.0),
+        ..Options::default()
+    };
+    for count in 1..=3 {
+        let all: Vec<Line> = (points[..count].iter())
+            .flat_map(|k| lines(&basic, *k, 6, 0.005))
+            .collect();
+        let own = found(&basic, &all, &options);
+        let best = &own[0];
+        let letters = best.waves.iter().map(|own| own.letter.as_deref().unwrap());
+        let mut letters: Vec<&str> = letters.collect();
+        letters.sort_unstable();
+        assert_eq!(
+            letters,
+            [&["M"][..], &["M", "X"], &["M", "X", "Z"]][count - 1]
+        );
+        assert!(own.iter().all(|own| own.waves.len() == count));
+        for (n, line) in best.lines.iter().enumerate() {
+            let k = best.waves[line.of.unwrap().wave].k;
+            let right = points[n / 6];
+            let near = |k: [f64; 3]| is_near(k, right, 1.0e-9);
+            assert!(near(k) || near([k[1], k[0], k[2]]), "{line:?} of {k:?}");
+        }
+    }
+
+    // A vector on a line is no set of points: the whole search follows.
+    let line = lines(&basic, [0.0, 0.0, 0.2873], 10, 0.005);
+    let own = found(&basic, &line, &options);
+    assert_eq!(own[0].waves[0].kind, Kind::Line);
 }
 
 #[test]

@@ -84,10 +84,32 @@ fn the_size_of_a_moment_is_restrained() {
 }
 
 #[test]
+fn the_menu_of_corrections_is_sorted_and_explained() {
+    let mut screen = opened("settings-corrections");
+    screen.reach("Add correction");
+    screen.click("Add correction");
+    for heading in ["Specimen and beam", "Preferred orientation"] {
+        screen.until(heading, |s| s.sees(heading));
+    }
+    assert!(!screen.sees("march"));
+    screen.node("March-Dollase").scroll_to_me();
+    screen.harness.run_steps(20);
+    screen.node("March-Dollase").hover();
+    screen.until("explanation", |s| s.sees("platelets or needles"));
+    screen.picture("corrections");
+    screen.take("March-Dollase");
+    screen.until("texture", |s| s.sees("Remove March-Dollase"));
+    screen.reach("March-Dollase");
+    screen.node("March-Dollase").hover();
+    screen.until("name in a file", |s| s.sees("march in a project file"));
+    pictured(&mut screen, "Remove March-Dollase", "correction-named");
+}
+
+#[test]
 fn a_strain_is_given_as_harmonics() {
     let mut screen = opened("settings-strain");
-    chooses(&mut screen, "Add correction", "harmonic strain");
-    let field = "order first: correction 1/harmonic_strain/order";
+    chooses(&mut screen, "Add correction", "Strain, spherical harmonics");
+    let field = "highest order first: correction 1/harmonic_strain/order";
     enters(&mut screen, field, "2");
     let terms = setup(&screen).terms;
     let Some(TermSpec::HarmonicStrain { order, .. }) = terms[0].spec() else {
@@ -174,7 +196,7 @@ fn a_bank_has_symmetric_peaks_and_keeps_its_values_at_another_angle() {
     screen.click("1 Data");
     enters(
         &mut screen,
-        "two theta pattern: correction 1/time_of_flight/two_theta",
+        "detector angle (deg) pattern: correction 1/time_of_flight/two_theta",
         "120",
     );
     assert_eq!((bank(&screen).two_theta, zero(&screen)), (120.0, 7.0));

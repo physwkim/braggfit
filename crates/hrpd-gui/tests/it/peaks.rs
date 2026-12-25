@@ -183,5 +183,11 @@ fn the_other_lines_of_a_chosen_peak_are_in_the_curves() {
         .map(|line| line.name.clone())
         .collect();
     assert_eq!(names, ["Cu Kα2", "Cu Kβ", "W Lα", "0.77 Å"]);
+    screen.enter("Error of peak 1", "0.2");
+    screen.until("an error", |s| listed(s)[0].within == Some(0.2));
+    screen.settle();
+    assert!(screen.sees("typed; nothing for that of the fit"));
     screen.picture("other-lines");
+    screen.enter("Error of peak 1", "");
+    screen.until("no error", |s| listed(s)[0].within.is_none());
 }

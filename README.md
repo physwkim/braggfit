@@ -35,7 +35,9 @@ it on localhost with the token in `HRPD_MCP_TOKEN`, or a random one printed on s
 project in the window, and shows the address and the token. The steps of a refinement are on the left (Ctrl+1 to Ctrl+7), the
 parameters of the chosen one on the right, and Result, History and Series open below the plot (Ctrl+J). The box of a step
 refines those of its parameters that a first refinement takes, or fixes them; every parameter is in exactly one step, and the
-MCP tools list and free them by the same steps (`group`).
+MCP tools list and free them by the same steps (`group`). "Add correction" lists the corrections by what they are for; the
+pointer over one, or over the name of a field, shows what it does, and over its title the name that `set_model` and a project
+file have for it.
 If the window ends without being closed, by a fault of its own or because the display is gone, it leaves what was not saved
 in `recovered/` of its settings folder (`~/.config/hrpd`), and the next window offers to open it. A process that is killed
 cannot do that.
@@ -563,7 +565,8 @@ are lattice vectors along z and towards x. `radial` is `{ table = "…", ion = "
 ζ = Z/(n a₀), or `{ slater = { power, zeta } }`, R going as rⁿ exp(−ζr). `s = { radial = …, real = 0.2 }` mixes an s orbital
 in. The first coefficient sets the scale; the others are the parameters `orbital_<m>`, `orbital_i_<m>` (only with
 `imaginary`), `orbital_s`, `orbital_i_s`, `zeta` and `zeta_s`. The mean over the orientations that the symmetry of the site
-makes of them counts. The windows take both fields in the form of a project file, in braces.
+makes of them counts. The window has fields for all of this below the ion of a moment: "density" for the function or the
+orbitals, typed by their names (`z² 1, xz 0.5 0.1`), and "add function" for more in `multipoles`.
 
 The moment in the cell at R is real · cos(2π k·R) + imaginary · sin(2π k·R), without a conjugate added or a factor of 2,
 with components along unit vectors parallel to a, b and c. With `real = { size = 3.8, theta = 90, phi = 30 }`, or with
@@ -1360,7 +1363,8 @@ listed if it stands out by `--significance` of its standard deviations, 5 unless
 get them from their scatter. A top
 broader than the others is listed as two lines where these fit it better than one. A peak
 only about one data point wide is not told from scatter. The list belongs to the project: `--save` keeps it, `--add`,
-`--remove` and `--unused` change it, and over MCP `find_peaks`, `edit_peaks` and `list_peaks` do the same as the window's
+`--remove` and `--unused` change it, `--within 3=0.02` says how far a cell may place the reflection of peak 3 from it (without this it
+comes from the fit: 3 esd, at least a third of the width or 0.03°), and over MCP `find_peaks`, `edit_peaks` and `list_peaks` do the same as the window's
 Tools, Peaks of the pattern. `--smooth polynomial:7` (a parabola fitted around each point) or `--smooth fourier:6` (no period
 shorter than 6 points is left) looks for the peaks in smoothed counts. The window draws the smoothed curve while Peaks of the
 pattern is open, and `find_peaks` and `plot` take `smoothing`. It is for looking and searching only: peaks and model are always
@@ -1417,8 +1421,18 @@ place in it, nor have other pulses than `back_to_back`. In the window it is "Wid
 `hrpd index` looks for the cell from the first 20 of these peaks (`--lines`), in all crystal systems or in those of `--systems`.
 Up to five of them may belong to another phase (`--impurities`, up to all but five), and the places may have a zero shift. Two methods look for
 themselves, trial of small indices and dichotomy of the cell edges; the second then only confirms a good cell of the first.
+A third one, `--methods zones`, looks for planes of the reciprocal lattice among the lines and puts them together to orthorhombic,
+monoclinic and triclinic cells. High indices do not trouble it, as they come where one axis is short; when no cell is sure and the first six peaks
+lie in one zone, a note says so. Where one zone holds nearly all of the 20 lines, this method takes further ones, up to 60, until some
+lie beside it: only those give the third axis. A zone that is known is given by the d of two reflections and the angle between their vectors
+(`--zone "4.157 2.94 90"`) or by the places of two peaks (`--span "11.41 16.16"`), and none is looked for then.
 The largest volume (`--volume`) comes from the stretch where the lines are densest, with at least 40 % of the places seen there in
 the triclinic and monoclinic systems, 33 % in the orthorhombic and 20 % in the others; give it where more are missing.
+What is known of the cell shortens the search: the longest edges and the angle (`--longest 12 --beta 90,125`), the smallest volume
+(`--least-volume`), and the weight of a formula unit with the density (`--weight 203.8 --density 4.71`), of which the cell then holds a whole
+number within a tenth of the density (`--density-error`). The edges and β are those of the setting that is told.
+`--try "4.16 4.16 4.16 90 90 90"` looks for nothing: this cell, and others given the same way, is refined on the peaks and judged, with the
+indices of every line.
 A peak that is wider than its neighbours counts as several merged ones, and its place as less sure.
 The cells are ranked by the ln of the odds against so good an agreement by chance, for as many cells and choices of left-over lines
 as were possible, and told with de Wolff's M(N), F of Smith and Snyder and the indices of every line. With many lines left over cells of
@@ -1443,15 +1457,27 @@ another cell. In the window: Tools, Cell from the peaks.
 The special points of the Brillouin zone come first, then its lines, planes and any other vector (`--up-to`), and what is free in k
 is refined on the places, with its esd. `--commensurate` keeps to fractions up to eighths, `--orders 2` counts satellites at 2k too,
 and a fifth of the peaks may belong to something else (`--impurities`). Where one vector leaves peaks over, two are tried.
+With `--points 90` sets of special points, the zone centre included, come first: if one, two or three of them together explain at least
+90 % of the peaks, the smallest such sets are the answer, and lines, planes and general vectors are not tried.
 The rank is the ln of one over the number of vectors that would do as well by chance, so a special vector needs fewer peaks than a
 general one: with six peaks a vector without a special place cannot be told from chance, and a `NOTE` says so below a rank of 3.
-Special places are given as expressions such as (0, 0, u), without the letters of the published tables.
+Special places are given with their letter and as an expression, such as `line Λ (0, 0, u)`. The letters are those of Cracknell, Davies,
+Miller and Love for the standard axes of the lattice, from the tables of Y. Hinuma et al., Comput. Mater. Sci. 128, 140 (2017); planes
+and general vectors have none there.
+With `--supercell 4`, or `--supercell 2,2,6` for each edge, it looks for a multiple of the cell instead: each is judged by R, the sum
+over the peaks of the distance in 1/d to the nearest reflection as a part of 1/d, and by the figure of merit 100/(R · reflections). Only how
+far the first is ahead of the second says something. If no multiple explains the peaks, the vector is no simple fraction.
 Over MCP this is `propagation_vector`, followed by `set_magnetic`. In the window: Tools, Propagation vector; from there the vector goes to
 the phase, as satellites of a Le Bail fit or on to the moments of its atoms; two vectors that belong together go on together.
 
+`hrpd zone cold.toml` gives the first Brillouin zone of a phase: its faces, and the special points and lines with their letters in one part of
+it that the symmetry repeats. The propagation vectors of the phase, and each `--vector "0.5 0 0.5"`, are moved into this part and named. In the
+window Tools, Brillouin zone draws it in 3D, points as balls, lines in blue, vectors in orange; a button beside a vector that was found leads there too.
+Over MCP it is `brillouin_zone`, and `export` of `picture` with `zone` writes the picture.
+
 `hrpd cell "a b c α β γ"` takes any cell of a lattice, with its centring (`--lattice`), and lists the reduced cell of Niggli and the
-usual cell of each symmetry that the lattice has, the highest first, then one for each two-fold axis; rhombohedral cells are on
-hexagonal axes and monoclinic ones are P or C. `off` is the largest angle by which an axis misses its direction, and `--within` (1°)
+usual cell of each symmetry that the lattice has, the highest first, then for each two-fold axis one that is P or C, and
+after a C one the I-centred one of the same axis; rhombohedral cells are on hexagonal axes. `off` is the largest angle by which an axis misses its direction, and `--within` (1°)
 how much is let pass: 0 is exact, more may be chance or a small distortion, which the splitting of peaks decides. The new axes stand
 in the old ones by rows. The lattice may have more symmetry than the crystal. An AI client has `conventional_cell`, for a phase of the
 project as well, and so has the window: Tools, Conventional cell. From there a Le Bail fit adds a phase in the new cell, without
@@ -1497,6 +1523,12 @@ finds the group that they make, its BNS and OG numbers, its magnetic point group
 their own. A magnetic Hall symbol after González-Platas, Katcho and Rodríguez-Carvajal (J. Appl. Cryst. 54, 338, 2021) does as
 well, with a change of axes and origin after a colon: `hrpd magnetic-group "-P 4n' 1'u : -a/4-b/4,a/4-b/4,c;-1/8,-1/8,0"`. One that
 could also be a BNS symbol needs the word before it, as `Hall P 4 2`.
+
+`hrpd absences fit.hrpd --to 40` tells which space groups go with the intensities of a Le Bail or Pawley fit: those that forbid no
+reflection that is seen, the ones with the fewest reflections first, then those with a single place against them, which is named.
+Fit with a group without glide planes and screw axes first. Reflections nearer than `--apart` widths count as one, and what is seen
+is above `--seen` percent of the strongest and above 3σ. It takes an .hkl file of FullProf from profile matching too, with
+`--system`. An AI client has `groups_from_reflections`, and the window Tools, Space groups, From reflections.
 
 `hrpd magnetic-group "P_c4/mcc" --in project.hrpd --phase name --wave 0,0,0.5` finds where the group can lie in the axes of a phase:
 for each place that is not a domain of another one the axes and the origin, the operations for the phase, and the moment that each

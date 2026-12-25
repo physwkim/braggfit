@@ -181,7 +181,7 @@ fn energies_are_loaded_with_their_detector_in_one_step() {
         let found = absorption(&screen).unwrap();
         let ends = [0, found.coefficients.len() - 1].map(|i| found.coefficients[i][0]);
         assert_eq!(ends, [25.0, 69.97]);
-        let field = format!("size mm {part}absorption/size_mm");
+        let field = format!("size (mm) {part}absorption/size_mm");
         screen.reach(&field);
         screen.enter(&field, "0.8");
         screen.until("0.8", |s| absorption(s).unwrap().size_mm == 0.8);

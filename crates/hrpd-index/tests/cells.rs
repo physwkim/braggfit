@@ -3,7 +3,10 @@
 #[path = "support/q.rs"]
 mod q;
 
-use hrpd_index::{IndexError, Lattice, Line, Method, Options, System, index, same_lattice};
+use hrpd_index::{
+    Cell as Told, Content, IndexError, Known, Lattice, Limits, Line, Method, Options, System,
+    index, refined, same_lattice, zones,
+};
 use q::q;
 
 const WAVELENGTH: f64 = 1.5406;
@@ -176,7 +179,7 @@ macro_rules! systems {
 
             #[test]
             fn is_found_by_both_methods() {
-                first(System::$system, &Method::ALL, 2, Some(0.1));
+                first(System::$system, &[Method::Trial, Method::Dichotomy], 2, Some(0.1));
             }
 
             #[test]
@@ -240,6 +243,184 @@ fn the_largest_volume_holds_where_most_of_the_later_lines_are_missing() {
     }
 }
 
+fn limited(limits: Limits) -> Options {
+    Options {
+        limits,
+        ..Options::default()
+    }
+}
+
+#[test]
+fn only_cells_within_the_limits_are_told() {
+    let known = cells(System::Orthorhombic)[0];
+    let lines_of = lines(known, 0.0, 0, 20, |_| 0.1);
+    // 4 units of 249.5 g/mol in 318.7 Å³ are 5.2 g/cm³.
+    let content = |density| {
+        Some(Content {
+            weight: 249.5,
+            density,
+            within: Some(0.05),
+        })
+    };
+    let around = Limits {
+        volume: Some(300.0),
+        longest: Some([5.5, 7.1, 8.6]),
+        beta: None,
+        content: content(5.2),
+    };
+    let short = Limits {
+        longest: Some([5.5, 6.8, 8.6]),
+        ..Limits::default()
+    };
+    let dense = Limits {
+        content: content(5.4),
+        ..Limits::default()
+    };
+    for method in Method::ALL {
+        let found = |limits: &Limits| {
+            let options = Options {
+                methods: vec![method],
+                systems: vec![System::Orthorhombic],
+                ..limited(limits.clone())
+            };
+            index(&lines_of, &options, 2, &mut |_| {}, &|| false).unwrap()
+        };
+        let best = &found(&around)[0];
+        assert!(same_lattice((best.cell, best.lattice), known, 3.0e-3));
+        for cell in found(&short) {
+            assert!(cell.cell[1] <= 6.8, "{method:?} {:?}", cell.cell);
+        }
+        for cell in found(&dense) {
+            let units = cell.volume * 5.4 / (1.660_539 * 249.5);
+            let off = (units - units.round()).abs() / units.round();
+            assert!(off <= 0.05 / 5.4 + 1.0e-6, "{method:?} {units}");
+        }
+    }
+}
+
+#[test]
+fn a_given_cell_is_refined_and_one_that_is_wrong_is_judged() {
+    for system in System::ALL {
+        for (n, known) in cells(system).into_iter().enumerate() {
+            let lines = lines(known, 0.05, 2, 30 + n as u64, |_| 0.1);
+            let mut near = known.0;
+            let edges = if system == System::Cubic {
+                1.003
+            } else {
+                1.002
+            };
+            near[..3].iter_mut().for_each(|edge| *edge *= edges);
+            let wrong = [5.0, 5.0, 5.0, 90.0, 90.0, 90.0];
+            let both = refined(&lines, &[near, wrong], &Options::default()).unwrap();
+            let own = both[0].as_ref().unwrap();
+            assert!(
+                same_lattice((own.cell, own.lattice), known, 3.0e-3),
+                "{known:?} {:?} {:?}",
+                own.cell,
+                own.lattice
+            );
+            assert!(own.explained >= 18 && own.methods.is_empty(), "{known:?}");
+            assert!((own.zero - 0.05).abs() < 0.02, "{}", own.zero);
+            let other = both[1].as_ref();
+            assert!(other.is_none_or(|cell| cell.rank < own.rank), "{known:?}");
+        }
+    }
+    let lines = lines(cells(System::Cubic)[0], 0.0, 0, 1, |_| 0.1);
+    let flat = [5.0, 5.0, 5.0, 30.0, 30.0, 90.0];
+    assert!(refined(&lines, &[flat], &Options::default()).is_err());
+}
+
+#[test]
+fn zones_find_the_cell() {
+    for system in [System::Orthorhombic, System::Monoclinic, System::Triclinic] {
+        for (n, known) in cells(system).into_iter().enumerate() {
+            let lines = lines(known, 0.0, 2, 50 + n as u64, |_| 0.1);
+            let options = Options {
+                methods: vec![Method::Zones],
+                systems: vec![system],
+                impurities: 3,
+                ..Options::default()
+            };
+            let found = index(&lines, &options, 4, &mut |_| {}, &|| false).unwrap();
+            let own = |cell: &Told| same_lattice((cell.cell, cell.lattice), known, 3.0e-3);
+            assert!(
+                found.first().is_some_and(own),
+                "{known:?} {:?}",
+                found.first()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_short_axis_puts_the_first_lines_in_one_zone() {
+    let known = ([14.2, 5.2, 17.3, 90.0, 101.0, 90.0], Lattice::P);
+    let all = lines(known, 0.0, 0, 3, |_| 0.0);
+    let found = zones(&all, &Options::default(), 2).unwrap();
+    let first = found.iter().find(|zone| zone.holds_the_first()).unwrap();
+    let [one, two, angle] = first.mesh();
+    let beta = 101.0f64.to_radians().sin();
+    assert!((one - 17.3 * beta).abs() < 0.02 && (two - 14.2 * beta).abs() < 0.02);
+    assert!((angle - 79.0).abs() < 0.2, "{angle}");
+    let options = |own: Known| Options {
+        methods: vec![Method::Zones],
+        systems: vec![System::Monoclinic],
+        zones: own,
+        ..Options::default()
+    };
+    let search = |own| index(&all, &options(own), 4, &mut |_| {}, &|| false);
+    let is = |cell: &Told| same_lattice((cell.cell, cell.lattice), known, 3.0e-3);
+    let place = |hkl: [i32; 3]| {
+        let own = q(known.0, hkl);
+        let off = |line: &&Line| (line.q - own).abs();
+        let near = all.iter().min_by(|a, b| off(a).total_cmp(&off(b)));
+        near.unwrap().place
+    };
+    for own in [
+        Known::default(),
+        Known {
+            zones: vec![[one, two, angle]],
+            pairs: Vec::new(),
+        },
+        Known {
+            zones: Vec::new(),
+            pairs: vec![[place([1, 0, 0]), place([0, 0, 1])]],
+        },
+    ] {
+        assert!(is(&search(own.clone()).unwrap()[0]), "{own:?}");
+    }
+    let flat = Known {
+        zones: vec![[5.0, 6.0, 180.0]],
+        pairs: Vec::new(),
+    };
+    assert!(search(flat).is_err());
+}
+
+#[test]
+fn the_angle_of_a_monoclinic_cell_is_limited() {
+    let known = cells(System::Monoclinic)[0];
+    let lines = lines(known, 0.0, 0, 20, |_| 0.1);
+    for (beta, holds) in [([100.0, 105.0], true), ([90.0, 100.0], false)] {
+        let options = Options {
+            systems: vec![System::Monoclinic],
+            methods: vec![Method::Trial],
+            ..limited(Limits {
+                beta: Some(beta),
+                ..Limits::default()
+            })
+        };
+        let found = index(&lines, &options, 2, &mut |_| {}, &|| false).unwrap();
+        let known =
+            |cell: &hrpd_index::Cell| same_lattice((cell.cell, cell.lattice), known, 3.0e-3);
+        assert_eq!(found.iter().any(known), holds);
+        assert!(
+            found
+                .iter()
+                .all(|c| (beta[0]..=beta[1]).contains(&c.cell[4]))
+        );
+    }
+}
+
 #[test]
 fn a_search_is_told_of_and_stops() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -282,6 +463,11 @@ fn what_makes_no_sense_is_refused_in_words() {
             ..usual()
         },
         Options {
+            methods: vec![Method::Zones],
+            systems: vec![System::Cubic, System::Hexagonal],
+            ..usual()
+        },
+        Options {
             lines: 3,
             ..usual()
         },
@@ -300,6 +486,33 @@ fn what_makes_no_sense_is_refused_in_words() {
         Options {
             merit: f64::NAN,
             ..usual()
+        },
+        limited(Limits {
+            volume: Some(f64::NAN),
+            ..Limits::default()
+        }),
+        limited(Limits {
+            longest: Some([10.0, 0.0, 10.0]),
+            ..Limits::default()
+        }),
+        limited(Limits {
+            beta: Some([80.0, 100.0]),
+            ..Limits::default()
+        }),
+        limited(Limits {
+            content: Some(Content {
+                weight: 100.0,
+                density: 0.0,
+                within: None,
+            }),
+            ..Limits::default()
+        }),
+        Options {
+            volume: Some(400.0),
+            ..limited(Limits {
+                volume: Some(500.0),
+                ..Limits::default()
+            })
         },
     ] {
         assert!(refused(&lines, options).len() > 20);

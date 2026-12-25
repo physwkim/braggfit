@@ -37,6 +37,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::absences::{self, GroupsFromReflections};
 use crate::cells::{self, AddCell, CompareCells, Index};
 use crate::change::{ChangePattern, IntegratePattern};
 use crate::contrast::contrast;
@@ -67,7 +68,7 @@ use crate::search::{self, Search};
 use crate::simulate::{simulated, simulated_crystal};
 use crate::site_waves::{AskModulatedSite, modulated_sites};
 use crate::stack::{self, CombinePatterns, PlotSeries, ValuesOfFiles};
-use crate::structure::{self, Along, Eye, Part, Sight, Volume};
+use crate::structure::{self, Along, Eye, Part, Shown as Drawn, Sight, Volume};
 use crate::survey;
 use crate::trial::{TrialCell, trial_cell};
 use crate::valence;
@@ -81,6 +82,7 @@ use crate::view::{
 };
 use crate::waves::{self, PropagationVector};
 use crate::williamson_hall::{self, AskWilliamsonHall};
+use crate::zone::{self, BrillouinZone};
 use crate::{Created, Opened, Server, Source, create, read_pcr};
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1098,22 +1100,32 @@ impl AskedStructure {
     }
 
     fn sight(&self) -> Result<Sight, String> {
-        let size = [self.width.unwrap_or(900), self.height.unwrap_or(700)];
-        if size.iter().any(|side| !(200..=2000).contains(side)) {
-            return Err("a picture has 200 to 2000 pixels a side".into());
-        }
-        let eyes = [
-            self.along.map(Eye::Axis),
-            self.direction.map(Eye::Direction),
-            self.plane.map(Eye::Plane),
-        ];
-        let mut eyes = eyes.into_iter().flatten();
-        let eye = eyes.next().map(Eye::check).transpose()?;
-        if eyes.next().is_some() {
-            return Err("give one of along, direction and plane".into());
-        }
-        Ok(Sight { eye, size })
+        sight(
+            [self.width, self.height],
+            (self.along, self.direction, self.plane),
+        )
     }
+}
+
+pub fn sight(
+    [width, height]: [Option<u32>; 2],
+    (along, direction, plane): (Option<Along>, Option<[f64; 3]>, Option<[f64; 3]>),
+) -> Result<Sight, String> {
+    let size = [width.unwrap_or(900), height.unwrap_or(700)];
+    if size.iter().any(|side| !(200..=2000).contains(side)) {
+        return Err("a picture has 200 to 2000 pixels a side".into());
+    }
+    let eyes = [
+        along.map(Eye::Axis),
+        direction.map(Eye::Direction),
+        plane.map(Eye::Plane),
+    ];
+    let mut eyes = eyes.into_iter().flatten();
+    let eye = eyes.next().map(Eye::check).transpose()?;
+    if eyes.next().is_some() {
+        return Err("give one of along, direction and plane".into());
+    }
+    Ok(Sight { eye, size })
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1561,6 +1573,8 @@ struct Export {
     polyhedra: Option<AskedBonds>,
     /// For picture: what is in it, as for the tool structure.
     structure: Option<AskedStructure>,
+    /// For picture: a Brillouin zone in the place of the structure, as for the tool brillouin_zone.
+    zone: Option<BrillouinZone>,
     /// For simulated; with the seed 1 and the points of the data if left out.
     simulation: Option<AskedSimulation>,
     /// For simulated_crystal, which needs it. `phase` may be left out when there is only one.
@@ -1780,8 +1794,8 @@ enum Kind {
     /// Coordination polyhedra as input of the program SHAPE, which measures how far they are from
     /// ideal ones; the path ends in .dat. `polyhedra` says which.
     Shape,
-    /// The picture that the tool structure shows, as .png; `structure` says what is in it. It
-    /// needs the window.
+    /// The picture that the tool structure shows, as .png; `structure` says what is in it, or
+    /// `zone` for that of brillouin_zone. It needs the window.
     Picture,
     /// The results of a sequence that has ended, in a table (CSV) with a line for each file, and
     /// with the summary in NAME-sequence.h5 beside it.
@@ -2140,6 +2154,13 @@ impl Server {
         density::given(project, revision, pattern, phase, &given, wanted)
     }
 
+    fn painted(&self, drawn: Drawn<'_>, sight: Sight) -> Result<ContentBlock, String> {
+        Ok(match &self.painter {
+            Some(paint) => image(&paint(drawn, sight)?),
+            None => ContentBlock::text("There is no picture: this server runs without the window."),
+        })
+    }
+
     /// The structure as it is asked for, with the snapshot it is of.
     fn drawn(
         &self,
@@ -2375,8 +2396,11 @@ impl Server {
                     .into(),
             );
         }
-        if asked.structure.is_some() && asked.kind != Kind::Picture {
-            return Err("`structure` is for the kind picture".into());
+        if (asked.structure.is_some() || asked.zone.is_some()) && asked.kind != Kind::Picture {
+            return Err("`structure` and `zone` are for the kind picture".into());
+        }
+        if asked.structure.is_some() && asked.zone.is_some() {
+            return Err("a picture shows `structure` or `zone`, not both".into());
         }
         if asked.drawing.is_some() && asked.kind != Kind::Drawing {
             return Err("`drawing` is for the kind drawing".into());
@@ -2467,13 +2491,24 @@ impl Server {
         }
         if asked.kind == Kind::Picture {
             if asked.pattern.is_some() || asked.phase.is_some() || asked.revision.is_some() {
-                return Err("say what is in a picture in `structure`".into());
+                return Err("say what is in a picture in `structure` or `zone`".into());
             }
             if !(asked.path.extension()).is_some_and(|end| end.eq_ignore_ascii_case("png")) {
-                return Err("a picture of the structure is written as .png".into());
+                return Err("a picture in 3D is written as .png".into());
             }
             let paint = self.painter.as_ref();
             let paint = paint.ok_or("there is no picture: this server runs without the window")?;
+            let write = |file: &[u8]| {
+                self.folders.write(&asked.path, |path| {
+                    std::fs::write(path, file).map_err(|e| format!("{}: {e}", path.display()))
+                })
+            };
+            if let Some(own) = &asked.zone {
+                let (snapshot, zone) = zone::zone(&project, own)?;
+                let (path, ()) = write(&paint(Drawn::Zone(&zone), own.sight()?)?)?;
+                let (shows, revision) = (json!({ "phase": zone.phase }), snapshot.revision);
+                return answer(&json!({ "path": path, "shows": shows, "revision": revision }));
+            }
             let own = asked.structure.clone().unwrap_or_default();
             let (sight, (revision, found, choice)) = (own.sight()?, self.drawn(&own)?);
             let told = serde_json::to_value(found.told(&choice, own.around.as_deref())?);
@@ -2483,10 +2518,7 @@ impl Server {
                 .map(|(own, value)| (own.to_owned(), value))
                 .into_iter()
                 .collect();
-            let file = paint(&found, sight)?;
-            let (path, ()) = self.folders.write(&asked.path, |path| {
-                std::fs::write(path, &file).map_err(|e| format!("{}: {e}", path.display()))
-            })?;
+            let (path, ()) = write(&paint(Drawn::Structure(&found), sight)?)?;
             return answer(&json!({ "path": path, "shows": shows, "revision": revision }));
         }
         if asked.kind == Kind::Plot {
@@ -4031,13 +4063,27 @@ impl Server {
             let sight = asked.sight()?;
             let (_, found, choice) = server.drawn(&asked)?;
             let mut told = answer(&found.told(&choice, asked.around.as_deref())?)?;
-            match &server.painter {
-                Some(paint) => told.content.push(image(&paint(&found, sight)?)),
-                None => {
-                    let text = "There is no picture: this server runs without the window.";
-                    told.content.push(ContentBlock::text(text));
-                }
-            }
+            told.content
+                .push(server.painted(Drawn::Structure(&found), sight)?);
+            Ok(told)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The first Brillouin zone of a phase: its corners and faces, and the special points and lines, with their letters, in one part of it that the symmetry repeats. The propagation vectors of the phase and those in `vectors` are moved into this part and marked. All in a*, b* and c* of the phase, without 2π; `axes` has these at right angles in Å⁻¹. The picture is drawn by the window; without one the answer has only the numbers.",
+        annotations(read_only_hint = true)
+    )]
+    async fn brillouin_zone(
+        &self,
+        Parameters(asked): Parameters<BrillouinZone>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let sight = asked.sight()?;
+            let (_, found) = zone::zone(&server.project()?, &asked)?;
+            let mut told = answer(&zone::told(&found))?;
+            told.content
+                .push(server.painted(Drawn::Zone(&found), sight)?);
             Ok(told)
         })
         .await
@@ -4327,6 +4373,23 @@ impl Server {
     }
 
     #[tool(
+        description = "The space groups that go with the intensities of a Le Bail or Pawley fit, or with an .hkl file of FullProf from profile matching: those that forbid no reflection that is seen, the ones with the fewest reflections first, then those with a single place against them, in every setting of the crystal system. Reflections that overlap within `apart` widths count as one, so that only what stands alone refutes a group. Fit with a primitive group without glide planes and screw axes first, for only listed reflections are judged, and leave out with `to` where everything overlaps. `compare_cells` instead fits the pattern anew for each cell. An absence never tells an inversion: say which groups share a set.",
+        annotations(read_only_hint = true)
+    )]
+    async fn groups_from_reflections(
+        &self,
+        Parameters(asked): Parameters<GroupsFromReflections>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let path = asked.path.as_ref().map(|own| server.folders.input(own));
+            let asked = GroupsFromReflections { path, ..asked };
+            let found = absences::from_reflections(&asked, || server.project())?;
+            answer(&absences::shown(&found, asked.most))
+        })
+        .await
+    }
+
+    #[tool(
         description = "Laws by which a crystal may twin, from its cell and space group, without a project: every rotation that brings the lattice, or one in `largest_index` of its points, nearly onto itself (merohedral, pseudo-merohedral, reticular), once for all that the symmetry of the crystal makes equal, the lowest index first. Each has its axis, angle, obliquity, misfit and the matrix that turns h k l into the indices in the twin, as `twins` of load_data and reduce_crystal_data take it. The metric makes a law possible, no more: ask for the data that show it.",
         annotations(read_only_hint = true)
     )]
@@ -4387,7 +4450,7 @@ impl Server {
     }
 
     #[tool(
-        description = "The conventional cells of a lattice that is given by any of its cells, or by a phase of the project as it is now. First Niggli's reduced cell, then in `cells` one for each symmetry that the lattice has within the tolerance, the highest first, and in `monoclinic` one for each two-fold axis. `off` is the largest angle in degrees by which an axis misses its direction: 0 is exact, a larger one may be chance or a small distortion, which the splitting of peaks decides and not this. `measured` has the edges and angles as they come out, `constants` with those that the system asks for. `axes` are the new axes in the old ones by rows, as `transform` of calculator takes them; `coordinates` turns old x y z into new ones, by rows. The lattice may have more symmetry than the crystal. system, lattice and constants of a cell can go to add_cell as `given`. `axes` can go to change_axes, which takes a phase of the project there with its atoms.",
+        description = "The conventional cells of a lattice that is given by any of its cells, or by a phase of the project as it is now. First Niggli's reduced cell, then in `cells` one for each symmetry that the lattice has within the tolerance, the highest first, and in `monoclinic` for each two-fold axis one that is P or C, and after a C one the I-centred one of the same axis. `off` is the largest angle in degrees by which an axis misses its direction: 0 is exact, a larger one may be chance or a small distortion, which the splitting of peaks decides and not this. `measured` has the edges and angles as they come out, `constants` with those that the system asks for. `axes` are the new axes in the old ones by rows, as `transform` of calculator takes them; `coordinates` turns old x y z into new ones, by rows. The lattice may have more symmetry than the crystal. system, lattice and constants of a cell can go to add_cell as `given`. `axes` can go to change_axes, which takes a phase of the project there with its atoms.",
         annotations(read_only_hint = true)
     )]
     async fn conventional_cell(

@@ -9,6 +9,7 @@ use hrpd_project::Project;
 use rmcp::ServiceExt as _;
 use serde_json::Value;
 
+pub mod absences;
 mod bodies;
 pub mod cells;
 mod change;
@@ -54,6 +55,7 @@ pub mod valence;
 pub mod view;
 pub mod waves;
 pub mod williamson_hall;
+pub mod zone;
 
 pub use create::{Created, create};
 pub use folders::Folders;

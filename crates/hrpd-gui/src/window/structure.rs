@@ -185,8 +185,32 @@ fn again(before: &Structure, ball: usize, now: &Structure) -> Option<usize> {
     nearest.map(|(number, _)| number)
 }
 
+/// A choice where there are several; whether it is another one now.
+pub fn phase_of(ui: &mut Ui, snapshot: &Snapshot, own: &mut String, label: &str) -> bool {
+    let patterns = snapshot.experiment.patterns.iter();
+    let phases = patterns.flat_map(|member| &member.setup.phases);
+    let phases: BTreeSet<&str> = phases.map(|phase| phase.name.as_str()).collect();
+    let mut changed = false;
+    if !phases.contains(own.as_str())
+        && let Some(first) = phases.first()
+    {
+        (*first).clone_into(own);
+        changed = true;
+    }
+    if phases.len() > 1 {
+        let combo = egui::ComboBox::from_id_salt(label).width(80.0);
+        let response = combo.selected_text(own.as_str()).show_ui(ui, |ui| {
+            for phase in phases {
+                changed |= ui.selectable_value(own, phase.to_owned(), phase).changed();
+            }
+        });
+        name(ui.ctx(), response.response.id, label);
+    }
+    changed
+}
+
 /// The view that was asked for: `Some(None)` is the one of the start.
-fn views(ui: &mut Ui, typed: &mut String) -> Option<Option<Eye>> {
+pub fn views(ui: &mut Ui, typed: &mut String) -> Option<Option<Eye>> {
     let mut look = None;
     ui.label("Look along");
     egui::Grid::new("views in 3D")
@@ -564,7 +588,10 @@ impl Solid {
         let Some((_, Ok(built))) = &self.made else {
             return Err("there is no structure in 3D yet".into());
         };
-        self.scene.picture(&built.structure, &built.shells)
+        let Built {
+            structure, shells, ..
+        } = built;
+        (self.scene).picture(|scene| scene.fill(structure, shells, None, false))
     }
 
     /// The map that was calculated last for this phase.
@@ -661,26 +688,8 @@ impl Solid {
 
     /// The part of the bar that belongs to the structure.
     pub fn bar(&mut self, ui: &mut Ui, view: &View, shown: &Shown, session: &Session) {
-        let patterns = shown.values.experiment.patterns.iter();
-        let phases = patterns.flat_map(|member| &member.setup.phases);
-        let phases: BTreeSet<&str> = phases.map(|phase| phase.name.as_str()).collect();
-        if !phases.contains(self.phase.as_str())
-            && let Some(first) = phases.first()
-        {
-            self.phase = (*first).to_owned();
+        if phase_of(ui, &shown.values, &mut self.phase, "phase in 3D") {
             self.choice.part = None;
-        }
-        if phases.len() > 1 {
-            let combo = egui::ComboBox::from_id_salt("phase in 3D").width(80.0);
-            let response = combo.selected_text(&self.phase).show_ui(ui, |ui| {
-                for phase in phases {
-                    let other = ui.selectable_value(&mut self.phase, phase.to_owned(), phase);
-                    if other.changed() {
-                        self.choice.part = None;
-                    }
-                }
-            });
-            name(ui.ctx(), response.response.id, "phase in 3D");
         }
         let reached = reached(view);
         if reached.is_some() {
@@ -778,7 +787,7 @@ impl Solid {
                 });
         });
         if let Some(eye) = look {
-            self.scene.look(structure, eye);
+            self.scene.look(&structure.axes, eye);
         }
         let mut clicked = None;
         let frame = egui::CentralPanel::default().frame(egui::Frame::NONE);

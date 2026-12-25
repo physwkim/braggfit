@@ -2,6 +2,7 @@
 //! which [`Project::execute`] carries out; each change adds an immutable [`Snapshot`] to the
 //! history.
 
+pub mod absences;
 pub mod area;
 pub mod arrows;
 mod axes;
@@ -54,6 +55,7 @@ pub mod trial;
 pub mod units;
 pub mod waves;
 pub mod williamson_hall;
+pub mod zone;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -64,10 +66,11 @@ use hrpd_engine::{
     Amount, Anomalous, Background, BackgroundSpec, Body, BondValences, Calculation, Charges, Cloud,
     Contrast, Coordination, Covariance, Debye, Density, EnergyDispersive, EngineError, Experiment,
     Extracted, Extraction, FormFactor, Found, Fraction, IntensityList, Landscape, Line, ListFile,
-    Listing, Magnetic, Measured, Member, Modulated, Outcome, PairDistribution, Param, Params,
-    PeakShape, Phase, Polyhedra, Probe, PulseShape, RFactors, Radiation, Restrained, Restraint,
-    Sampling, ScatteringLength, Setup, Soft, SpectrumCurve, Stacked, State, Status, Synthesis,
-    TermSpec, Texture, TimeOfFlight, Valences, Value, Weighting, is_scale,
+    Listing, Magnetic, MagneticCurve, Measured, Member, Modulated, Moments, Multipole, Outcome,
+    PairDistribution, Param, Params, PeakShape, Phase, Polyhedra, Probe, PulseShape, RFactors,
+    Radiation, Restrained, Restraint, Sampling, ScatteringLength, Setup, Soft, SpectrumCurve,
+    Stacked, State, Status, Synthesis, TermSpec, Texture, TimeOfFlight, Valences, Value, Weighting,
+    is_scale,
 };
 use hrpd_io::{Distances, Intensities, Loaded, Pattern, PatternError};
 use serde::{Deserialize, Serialize};
@@ -2799,10 +2802,70 @@ fn set_magnetic(
         }
     }
     renew(next, current, &common)?;
-    if magnetic.is_some() {
+    if let Some(magnetic) = magnetic {
+        keep_densities(next, current, name, magnetic);
         keep_states(next, current);
     }
     Ok(())
+}
+
+/// The coefficients and exponents of densities that stay are not in the structure itself.
+fn keep_densities(next: &mut Snapshot, current: &Snapshot, phase: &str, magnetic: &Magnetic) {
+    fn densities(magnetic: &Magnetic) -> Vec<(&str, &MagneticCurve, &[Multipole])> {
+        match &magnetic.moments {
+            Moments::Atoms(atoms) => (atoms.iter())
+                .map(|own| (&*own.name, &own.form_factor.curve, &*own.multipoles))
+                .collect(),
+            Moments::Modes(sites) => (sites.iter())
+                .map(|own| (&*own.name, &own.form_factor.curve, &*own.multipoles))
+                .collect(),
+        }
+    }
+    let phases = (current.experiment.patterns.iter()).flat_map(|member| &member.setup.phases);
+    let mut phases = phases.filter(|own| own.name == phase);
+    let Some(before) = phases.find_map(|own| own.magnetic.as_ref()) else {
+        return;
+    };
+    let before = densities(before);
+    for (name, curve, multipoles) in densities(magnetic) {
+        let Some((_, old, known)) = before.iter().find(|own| own.0 == name) else {
+            continue;
+        };
+        let mut kept = Vec::new();
+        if curve == *old {
+            kept.extend(["zeta".to_owned(), "orbital_".to_owned()]);
+        }
+        for own in multipoles {
+            let (kind, l) = match own {
+                Multipole::Integral(term) => ("multipole", term.order),
+                Multipole::Isotropic { isotropic } => ("isotropic", isotropic.order),
+                Multipole::Slater { slater } => ("multipole", slater.order),
+            };
+            let same = |other: &&Multipole| match (own, other) {
+                (Multipole::Slater { slater: a }, Multipole::Slater { slater: b }) => {
+                    (a.order, a.power) == (b.order, b.power)
+                }
+                (own, other) => own == *other,
+            };
+            if known.iter().any(|other| same(&other)) {
+                kept.push(format!("{kind}_{l}"));
+            }
+            if known.contains(own) {
+                kept.push(format!("multipole_zeta_{l}"));
+            }
+        }
+        for (param, was) in &current.params {
+            let own = param.strip_prefix(phase).and_then(|rest| {
+                let rest = rest.strip_prefix('/')?;
+                rest.strip_prefix(name)?.strip_prefix('/')
+            });
+            if own.is_some_and(|own| kept.iter().any(|kept| own.starts_with(&**kept)))
+                && let Some(param) = next.params.get_mut(param)
+            {
+                param.value = was.value;
+            }
+        }
+    }
 }
 
 fn set_modulated(

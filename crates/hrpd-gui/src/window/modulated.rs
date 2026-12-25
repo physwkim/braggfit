@@ -10,6 +10,7 @@ use hrpd_project::Snapshot;
 
 use super::Request;
 use super::desk::{Desk, caption, colored, fact, heading, name};
+use super::form_factor::Whose;
 use super::magnetic::{allowed, ion, kept, kept_number, numbers, pick, table_choice};
 use crate::cells;
 use crate::magnetic as typed;
@@ -388,7 +389,13 @@ fn atom(
         title(ui, desk, &words, Of::Moment, n == moment.waves.len());
         both(ui, desk, Of::Moment, n, wave);
     }
-    ion(ui, desk, phase, site, &moment.form_factor, table, |ion| {
+    let of = Whose {
+        phase,
+        atom: site,
+        form_factor: &moment.form_factor,
+        table: table.map(|(_, text)| &**text),
+    };
+    ion(ui, desk, of, |ion| {
         let mut changed = now.clone();
         if let Some(moment) = &mut changed.atoms[index].moment {
             moment.form_factor = ion;

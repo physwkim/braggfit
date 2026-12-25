@@ -13,6 +13,7 @@ use hrpd_crystal::ReciprocalPlane;
 use hrpd_engine::{
     Coordination, Experiment, Found, Member, Params, Soft, StackOrder, State, Synthesis, Valences,
 };
+use hrpd_mcp::absences::{GroupsFromReflections, from_reflections};
 use hrpd_mcp::contrast::contrast;
 use hrpd_mcp::correlation::Correlations;
 use hrpd_mcp::density::{AskedSection, Cut, Drawn, density, given as given_density};
@@ -25,6 +26,7 @@ use hrpd_mcp::structure::Painter;
 use hrpd_mcp::view::{self, Judged};
 use hrpd_mcp::{Created, Folders, Http, Opened, Reader, Server, Source as From};
 use hrpd_mcp::{landscape, layers, polyhedra, restraints, survey, valence};
+use hrpd_project::absences::Absences;
 use hrpd_project::beside::{self, Seen};
 use hrpd_project::change::Changed;
 use hrpd_project::combine::Combination;
@@ -134,6 +136,8 @@ pub enum Action {
         table: Option<PathBuf>,
     },
     ValenceMap(Box<landscape::Asked>),
+    /// The space groups that go with extracted intensities.
+    Absences(Box<GroupsFromReflections>),
     /// The map of a phase in a pattern.
     Density {
         pattern: String,
@@ -499,6 +503,8 @@ pub struct Place {
     pub server: Option<Serving>,
     pub geometry: Option<Arc<Geometry>>,
     pub polyhedra: Option<Arc<polyhedra::Shown>>,
+    /// With the snapshot that it was found in.
+    pub absences: Option<(u64, Arc<Absences>)>,
     pub valences: Option<Arc<valence::Summed>>,
     pub charges: Option<Arc<valence::Charged>>,
     pub landscape: Option<Arc<landscape::Mapped>>,
@@ -1363,6 +1369,11 @@ impl Worker {
                 let found = valence::find_charges(&self.project, None, phase.as_deref(), asked)?;
                 self.place(|place| place.charges = Some(Arc::new(found)));
             }
+            Action::Absences(asked) => {
+                let of = self.project.snapshot().revision;
+                let found = from_reflections(&asked, || Ok(self.project.clone()))?;
+                self.place(|place| place.absences = Some((of, Arc::new(found))));
+            }
             Action::ValenceMap(asked) => {
                 let found = landscape::landscape(&self.project, &asked)?;
                 self.place(|place| place.landscape = Some(Arc::new(found)));
@@ -1542,6 +1553,7 @@ impl Worker {
             place.opened = revision;
             place.geometry = None;
             place.polyhedra = None;
+            place.absences = None;
             place.valences = None;
             place.charges = None;
             place.landscape = None;

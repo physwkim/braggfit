@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use egui_kittest::kittest::Queryable as _;
 use hrpd_engine::{BackgroundSpec, PeakShape, Radiation, Sampling, TermSpec};
+use hrpd_gui::corrections;
 use hrpd_gui::forms::kind;
 use hrpd_gui::model::{example_name, shape_name};
 use hrpd_gui::session::Session;
@@ -835,8 +836,12 @@ fn every_correction_shape_and_background_has_a_widget() {
             all.extend(now);
         }
     };
+    let title = |kind: &str| match corrections::named(&json!({ kind: {} })) {
+        Some(named) => named.title.to_owned(),
+        None => kind.replace('_', " "),
+    };
     let removes = |screen: &mut Screen, kind: &str| {
-        let label = format!("Remove {}", kind.replace('_', " "));
+        let label = format!("Remove {}", title(kind));
         changes(screen, "removal", |s| {
             s.reach(&label);
             s.click(&label);
@@ -878,7 +883,7 @@ fn every_correction_shape_and_background_has_a_widget() {
             chooses(&mut screen, button, &example_name(&example));
             note(&screen);
             if matches!(kind, "single" | "march" | "line_widths") {
-                screen.reach(&format!("Remove {}", kind.replace('_', " ")));
+                screen.reach(&format!("Remove {}", title(kind)));
                 screen.settle();
                 screen.picture(&format!("correction-{kind}"));
             }
@@ -930,7 +935,7 @@ fn every_correction_shape_and_background_has_a_widget() {
     screen.enter("difC of the bank", "5000");
     loads(&mut screen, "Choose the times…", &file);
     chooses(&mut screen, "Add part", "debye over time");
-    chooses(&mut screen, "Add correction", "phase zero");
+    chooses(&mut screen, "Add correction", "Shift of one phase");
     note(&screen);
     let mut screen = Screen::opened("kinds", &path, SIZES[0]);
     screen.click("1 Data");
@@ -959,7 +964,7 @@ fn every_correction_shape_and_background_has_a_widget() {
     chooses(&mut screen, "radiation first: radiation", "neutrons");
     magnetic(&mut screen);
     load_list(&mut screen, "columns h k l F² σ", None, &file);
-    chooses(&mut screen, "Add correction", "magnetic domains");
+    chooses(&mut screen, "Add correction", "Magnetic domains");
     note(&screen);
     assert_eq!(
         reached,

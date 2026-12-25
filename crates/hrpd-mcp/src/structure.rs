@@ -7,6 +7,7 @@ use hrpd_engine::Phase;
 use hrpd_pcr::{atomic_number, covalent_radius};
 use hrpd_project::arrows::{self, Arrow};
 use hrpd_project::numbers::number;
+use hrpd_project::zone::Zone;
 use hrpd_project::{JobStatus, Snapshot};
 use hrpd_search::Run;
 use rmcp::schemars::{self, JsonSchema};
@@ -326,7 +327,7 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a.iter().zip(b).map(|(a, b)| a * b).sum()
 }
 
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -351,7 +352,7 @@ pub(crate) fn axes([a, b, c, alpha, beta, gamma]: [f64; 6]) -> [[f64; 3]; 3] {
     ]
 }
 
-pub(crate) fn place(axes: &[[f64; 3]; 3], position: [f64; 3]) -> [f64; 3] {
+pub fn place(axes: &[[f64; 3]; 3], position: [f64; 3]) -> [f64; 3] {
     [0, 1, 2].map(|i| (0..3).map(|axis| position[axis] * axes[axis][i]).sum())
 }
 
@@ -863,28 +864,10 @@ impl Structure {
         found
     }
 
-    /// From the cell to the eye, and what is up. With c up, a comes towards the eye when b goes
-    /// to the right.
+    /// As [`seen`].
     #[must_use]
     pub fn eye(&self, eye: Eye) -> ([f64; 3], [f64; 3]) {
-        let [a, b, c] = self.axes;
-        let stars = [cross(b, c), cross(c, a), cross(a, b)];
-        let sum = |parts: [f64; 3], axes: &[[f64; 3]; 3]| {
-            let eye = place(axes, parts);
-            // c is up, but where the eye looks along it.
-            let beside = length(cross(eye, c)) / (length(eye) * length(c));
-            (eye, if beside > 0.05 { c } else { b })
-        };
-        match eye {
-            Eye::Axis(Along::A) => (a, c),
-            Eye::Axis(Along::B) => (b, a),
-            Eye::Axis(Along::C) => (c, b),
-            Eye::Axis(Along::AStar) => (stars[0], c),
-            Eye::Axis(Along::BStar) => (stars[1], a),
-            Eye::Axis(Along::CStar) => (stars[2], b),
-            Eye::Direction(parts) => sum(parts, &self.axes),
-            Eye::Plane(parts) => sum(parts, &stars),
-        }
+        seen(&self.axes, eye)
     }
 
     /// How many cells are drawn; `None` when it is not whole ones from the origin.
@@ -893,6 +876,30 @@ impl Structure {
         let whole = |[from, to]: [f64; 2]| from == 0.0 && to.fract() == 0.0;
         let cells = self.range.map(|own| own[1] as usize);
         self.range.into_iter().all(whole).then_some(cells)
+    }
+}
+
+/// From the cell with these axes to the eye, and what is up. With c up, a comes towards the eye
+/// when b goes to the right.
+#[must_use]
+pub fn seen(axes: &[[f64; 3]; 3], eye: Eye) -> ([f64; 3], [f64; 3]) {
+    let [a, b, c] = *axes;
+    let stars = [cross(b, c), cross(c, a), cross(a, b)];
+    let sum = |parts: [f64; 3], axes: &[[f64; 3]; 3]| {
+        let eye = place(axes, parts);
+        // c is up, but where the eye looks along it.
+        let beside = length(cross(eye, c)) / (length(eye) * length(c));
+        (eye, if beside > 0.05 { c } else { b })
+    };
+    match eye {
+        Eye::Axis(Along::A) => (a, c),
+        Eye::Axis(Along::B) => (b, a),
+        Eye::Axis(Along::C) => (c, b),
+        Eye::Axis(Along::AStar) => (stars[0], c),
+        Eye::Axis(Along::BStar) => (stars[1], a),
+        Eye::Axis(Along::CStar) => (stars[2], b),
+        Eye::Direction(parts) => sum(parts, axes),
+        Eye::Plane(parts) => sum(parts, &stars),
     }
 }
 
@@ -918,9 +925,15 @@ pub struct Sight {
     pub size: [u32; 2],
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum Shown<'a> {
+    Structure(&'a Structure),
+    Zone(&'a Zone),
+}
+
 /// Makes a PNG. Only who has a graphics card can.
 pub type Painter =
-    std::sync::Arc<dyn Fn(&Structure, Sight) -> Result<Vec<u8>, String> + Send + Sync>;
+    std::sync::Arc<dyn Fn(Shown<'_>, Sight) -> Result<Vec<u8>, String> + Send + Sync>;
 
 #[derive(Debug, Serialize)]
 struct Atom<'a> {

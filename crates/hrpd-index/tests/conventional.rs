@@ -135,10 +135,34 @@ fn a_distorted_cube_goes_down_step_by_step() {
     let mean = ((5.40f64.powi(2) + 5.41f64.powi(2) + 5.46f64.powi(2)) / 3.0).sqrt();
     near(cube.cell, [mean, mean, mean, 90.0, 90.0, 90.0], 1.0e-9);
     // A cube has nine two-fold axes, three along its edges and six along diagonals of its faces.
-    assert_eq!(found.monoclinic.len(), 9);
+    let of = |lattice| {
+        found
+            .monoclinic
+            .iter()
+            .filter(move |own| own.lattice == lattice)
+    };
+    assert_eq!((of(Lattice::P).count(), of(Lattice::C).count()), (3, 6));
+    assert_eq!(of(Lattice::I).count(), 6);
     let strict = conventional(given, Lattice::P, 0.1).unwrap();
     assert_eq!(strict.cells[0].system, System::Monoclinic);
     near(strict.cells[0].cell, given, 1.0e-6);
+}
+
+#[test]
+fn a_centred_monoclinic_cell_is_given_with_i_too() {
+    let given = [11.3, 5.2, 6.8, 90.0, 128.0, 90.0];
+    let found = conventional(given, Lattice::C, 0.1).unwrap();
+    let [c, i] = found.monoclinic.as_slice() else {
+        panic!("{:?}", found.monoclinic)
+    };
+    assert_eq!((c.lattice, i.lattice), (Lattice::C, Lattice::I));
+    assert_eq!(found.cells[0], *c);
+    follows(given, i);
+    // Both have the two shortest edges that their letter allows; the volume is the same.
+    let volume = |[a, b, c, _, beta, _]: [f64; 6]| a * b * c * beta.to_radians().sin();
+    assert!((volume(c.cell) - volume(i.cell)).abs() < 1.0e-6);
+    assert!((c.cell[1] - i.cell[1]).abs() < 1.0e-9);
+    assert!(i.cell[4] >= 90.0);
 }
 
 #[test]

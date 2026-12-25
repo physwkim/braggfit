@@ -1,0 +1,479 @@
+//! What the corrections of a pattern are called in the window, and what they do.
+
+use serde_json::Value;
+
+use crate::forms::kind;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Named {
+    pub title: &'static str,
+    pub hint: &'static str,
+}
+
+/// A heading, then the name in a project file, the title and the hint of each.
+type Group = (
+    &'static str,
+    &'static [(&'static str, &'static str, &'static str)],
+);
+
+/// By the headings of the menu, in its order.
+const GROUPS: [Group; 8] = [
+    (
+        "Specimen and beam",
+        &[
+            (
+                "capillary",
+                "Absorption in a capillary",
+                "By μR, the absorption coefficient times the radius",
+            ),
+            (
+                "line_absorption",
+                "Capillary: μR of another line",
+                "A μR of its own for the second or a later emission line. It needs the absorption in \
+                 a capillary",
+            ),
+            (
+                "plate",
+                "Plate in reflection",
+                "Loss of intensity where a plate is not opaque, and with a radius of the goniometer \
+                 the shift and width that the depth gives the lines",
+            ),
+            (
+                "fixed_incidence",
+                "Plate under a fixed beam",
+                "An opaque plate in reflection with the beam at a fixed angle to its surface",
+            ),
+            (
+                "transmission",
+                "Plate that the beam passes",
+                "By μt, the absorption coefficient times the thickness",
+            ),
+            (
+                "line_thickness",
+                "Plate that the beam passes: μt of another line",
+                "A μt of its own for the second or a later emission line. It needs the plate that \
+                 the beam passes",
+            ),
+            (
+                "film",
+                "Layers of single phases",
+                "A stack of layers on a support, each of one phase, from the surface down",
+            ),
+            (
+                "variable_slit",
+                "Slit that keeps the illuminated length",
+                "The intensity grows as sin θ, as the slit opens",
+            ),
+            (
+                "overflow",
+                "Beam wider than the plate",
+                "Below an angle the beam passes beside the plate, and the intensity falls as sin θ",
+            ),
+            (
+                "roughness",
+                "Rough surface, Suortti",
+                "Loss of intensity at low angles",
+            ),
+            (
+                "pitschke",
+                "Rough surface, Pitschke",
+                "Loss of intensity at low angles",
+            ),
+        ],
+    ),
+    (
+        "Intensities",
+        &[
+            (
+                "lorentz",
+                "Lorentz factor",
+                "Another than that of a powder: none for data corrected before, or 1/sin 2θ for \
+                 planes that all stand in the plane of the detector",
+            ),
+            (
+                "intensity_curve",
+                "Curve over the pattern",
+                "A factor of all intensities along the axis, by points, a polynomial or a \
+                 Maxwellian",
+            ),
+            (
+                "hkl_factors",
+                "Factors of single reflections",
+                "Given numbers that multiply the intensities of listed reflections and their \
+                 equivalents, as from a texture measured on its own",
+            ),
+            (
+                "overall_displacement",
+                "Overall B of a phase",
+                "On top of the displacements of the atoms. It cannot be told from the uiso of all \
+                 atoms refined together",
+            ),
+            (
+                "extinction",
+                "Extinction",
+                "Loss of the strongest reflections in crystals that are large or perfect",
+            ),
+        ],
+    ),
+    (
+        "Preferred orientation",
+        &[
+            (
+                "march",
+                "March-Dollase",
+                "Crystallites as platelets or needles lie along one direction. r = 1 is none",
+            ),
+            (
+                "texture_mixture",
+                "Several directions",
+                "Shares of the crystallites along different directions",
+            ),
+            (
+                "harmonics",
+                "Spherical harmonics",
+                "Any texture about an axis, with more parameters the higher the order",
+            ),
+            (
+                "oriented",
+                "Only the planes of one direction",
+                "A phase whose crystallites all lie flat, as a film: other reflections are left out",
+            ),
+        ],
+    ),
+    (
+        "Strain and size",
+        &[
+            (
+                "strain",
+                "Strain, Stephens",
+                "Widths that depend on the direction, with the coefficients S that the symmetry \
+                 leaves free",
+            ),
+            (
+                "harmonic_strain",
+                "Strain, spherical harmonics",
+                "The mean Δd/d and how it changes with the direction",
+            ),
+            (
+                "directed_strain",
+                "Strain along given directions",
+                "Shares of Δd/d that follow the angle to a direction or a rule of the indices",
+            ),
+            (
+                "correlated_strain",
+                "Strain, correlated cells",
+                "Spread of the cell edges and angles with their correlations",
+            ),
+            (
+                "size",
+                "Size of the crystallites",
+                "Widths from the size by direction, with a part for platelets, needles or \
+                 reflections of a rule",
+            ),
+            (
+                "turbostratic",
+                "Layers turned at random",
+                "Layers that lie on each other without order, as in clays and carbons",
+            ),
+        ],
+    ),
+    (
+        "Places of the lines",
+        &[
+            (
+                "phase_shift",
+                "Shift of one phase",
+                "The lines of one phase move by a constant and by cos θ and sin 2θ",
+            ),
+            (
+                "phase_zero",
+                "Shift of one phase",
+                "The lines of one phase move by a constant",
+            ),
+            (
+                "offset",
+                "Specimen off the axis",
+                "Shifts from a specimen that is not at the centre of the goniometer",
+            ),
+            (
+                "hkl_shifts",
+                "Shifts by direction or rule",
+                "For stacking faults and stress: by the angle to a direction, by a rule of the \
+                 indices or by a form of them",
+            ),
+            (
+                "single",
+                "Single reflections on their own",
+                "Listed reflections get a shift and widths of their own",
+            ),
+        ],
+    ),
+    (
+        "Wavelengths",
+        &[
+            (
+                "wavelength",
+                "Refine the wavelength",
+                "Only with the cell held: the two cannot be told apart in one pattern",
+            ),
+            (
+                "line_wavelength",
+                "Wavelength of another line",
+                "The second or a later emission line, such as λ/2 or Kα2, by itself",
+            ),
+            (
+                "line_ratio",
+                "Intensity of another line",
+                "Over that of the first, in place of the weight that was given",
+            ),
+            (
+                "line_widths",
+                "Widths of another line",
+                "What the second or a later emission line has beyond U, V and W",
+            ),
+            (
+                "phase_line_widths",
+                "Widths of another line in one phase",
+                "The same for the lines of one phase alone",
+            ),
+        ],
+    ),
+    (
+        "Magnetism and modes",
+        &[
+            (
+                "magnetic_lines",
+                "Widths and shift of magnetic lines",
+                "As from magnetic domains smaller than the crystallites",
+            ),
+            (
+                "satellite_size",
+                "Range of the order in satellites",
+                "A modulation or magnetic order that keeps its phase over a shorter distance than \
+                 the crystallites",
+            ),
+            (
+                "magnetic_domains",
+                "Magnetic domains",
+                "Domains with their shares, for a list of a crystal",
+            ),
+            (
+                "mode_amplitudes",
+                "Amplitudes of modes",
+                "Unknowns of your own, to which positions, occupancies, displacements or moments \
+                 are tied",
+            ),
+        ],
+    ),
+    (
+        "Reflections and steps of the fit",
+        &[
+            (
+                "smallest_spacing",
+                "Leave out small d of a phase",
+                "Reflections with a spacing below d are not calculated",
+            ),
+            (
+                "smallest_magnetic_spacing",
+                "Leave out small d of the moments",
+                "Only what the moments scatter there; the nuclei scatter as before",
+            ),
+            (
+                "least_measured",
+                "Leave out reflections measured in part",
+                "Those beside an excluded region or an end of the data do not count in the R values \
+                 and lists of the phases. The fit stays the same",
+            ),
+            (
+                "held_background",
+                "Hold the background at first",
+                "It joins the fit after a number of iterations, or when the others have converged",
+            ),
+        ],
+    ),
+];
+
+/// None for what comes with its data, such as times of flight, and for parts of a background.
+pub fn named(spec: &Value) -> Option<Named> {
+    let kind = kind(spec);
+    let mut all = GROUPS.iter().flat_map(|(_, members)| *members);
+    let &(_, title, hint) = all.find(|(name, ..)| *name == kind)?;
+    Some(Named { title, hint })
+}
+
+/// The heading of the menu under which a correction stands.
+pub fn group(spec: &Value) -> Option<&'static str> {
+    let kind = kind(spec);
+    let holds = |members: &[(&str, &str, &str)]| members.iter().any(|(name, ..)| *name == kind);
+    let group = GROUPS.iter().find(|(_, members)| holds(members));
+    group.map(|(heading, _)| *heading)
+}
+
+/// `examples` under their headings, in the order of the menu.
+pub fn grouped(examples: &[Value]) -> Vec<(Option<&'static str>, Vec<&Value>)> {
+    let headings = GROUPS.iter().map(|(heading, _)| Some(*heading));
+    let all = headings.chain([None]).map(|heading| {
+        let mut own: Vec<&Value> = examples
+            .iter()
+            .filter(|one| group(one) == heading)
+            .collect();
+        let place = |spec: &Value| {
+            let mut kinds = GROUPS.iter().flat_map(|(_, members)| *members);
+            kinds.position(|(name, ..)| *name == kind(spec))
+        };
+        own.sort_by_key(|spec| place(spec));
+        (heading, own)
+    });
+    all.filter(|(_, own)| !own.is_empty()).collect()
+}
+
+/// The words for a field of a correction or a shape with its unit, and what it is. Empty where the name
+/// in a project file says it.
+pub fn field(kind: &str, pointer: &str) -> Option<Named> {
+    let last = pointer.rsplit('/').next()?;
+    let (title, hint) = match (kind, last) {
+        (_, "mu_r") => ("μR", "Absorption coefficient times the radius"),
+        (_, "mu_t") => ("μt", "Absorption coefficient times the thickness"),
+        (_, "mu_per_cm") => ("μ (1/cm)", "Absorption coefficient of the packed powder"),
+        ("plate", "thickness_mm") => ("thickness (mm)", "Empty for a plate that is opaque"),
+        ("plate", "radius_mm") => (
+            "goniometer (mm)",
+            "Its radius, with which the depth shifts and widens the lines; empty without",
+        ),
+        ("offset", "radius_mm") => ("goniometer (mm)", "Its radius"),
+        ("transmission", "incidence") => (
+            "incidence (°)",
+            "Of the beam to the surface; empty where the plate turns by θ",
+        ),
+        (_, "incidence") => ("incidence (°)", "Of the beam to the surface"),
+        ("overflow", "two_theta") => ("below 2θ (°)", "Where the beam begins to miss the plate"),
+        ("time_of_flight" | "energy_dispersive", "two_theta") => {
+            ("detector angle (deg)", "2θ of the detector")
+        }
+        (_, "dif_c") => (
+            "DIFC (µs/Å)",
+            "Time of flight by spacing, from which pattern/difC starts",
+        ),
+        (_, "relative_bins") => (
+            "bins, Δt/t",
+            "Where the bins grow with the time and the data are means over them; empty without",
+        ),
+        ("time_of_flight", "table") => (
+            "time, intensity",
+            "Pairs with a semicolon between them, or two columns pasted",
+        ),
+        ("energy_dispersive", "spectrum") => (
+            "keV, photons",
+            "Pairs of energy and photons per keV with a semicolon between them, or two columns pasted",
+        ),
+        (_, "size_mm") => ("size (mm)", "Radius of a cylinder or thickness of a plate"),
+        ("energy_dispersive", "coefficients") => (
+            "keV, μ (1/mm)",
+            "Pairs with a semicolon between them, or two columns pasted; an edge is the same energy twice",
+        ),
+        (_, "per_angstrom") => ("and per Å", "What it gains with each Å of wavelength"),
+        ("roughness", "p") => ("p", "1 is a smooth surface"),
+        ("roughness", "q") => ("q", "0 is a smooth surface"),
+        ("pitschke", "c") => ("c", "0 is a smooth surface"),
+        ("pitschke", "tau") => ("τ", "0 is a smooth surface"),
+        ("lorentz", "factor") => (
+            "factor",
+            "corrected: the data have none; in plane: 1/sin 2θ",
+        ),
+        ("intensity_curve", "points") => (
+            "place, factor",
+            "Pairs with a semicolon between them, or two columns pasted",
+        ),
+        (_, "direction") => ("direction hkl", "Normal of the planes that gather"),
+        ("march", "r") => (
+            "r",
+            "Below 1 the normals gather at the axis: platelets on a plate. Above 1 they lie across \
+             it",
+        ),
+        (_, "axis") => (
+            "texture about",
+            "scattering vector: a plate in reflection; spindle: a turning capillary; beam: a cell \
+             pressed along the beam",
+        ),
+        (_, "order") => ("highest order", "Even; more parameters the higher it is"),
+        ("strain" | "harmonic_strain", "strain") => ("starts at Δd/d", "In all directions"),
+        (_, "mixing") => (
+            "Lorentzian share",
+            "Of the width: 0 is Gaussian, 1 Lorentzian",
+        ),
+        ("size", "diameter") => ("starts at (Å)", "The same in all directions"),
+        ("phase_shift", "cos_2theta") => ("also by cos 2θ", "true or false"),
+        ("overall_displacement", "b") => ("starts at B (Å²)", ""),
+        ("smallest_spacing" | "smallest_magnetic_spacing", "d") => ("least d (Å)", ""),
+        ("held_background", "iterations") => ("iterations", "With the background held"),
+        ("least_measured", "share") => (
+            "least share",
+            "Of the profile that lies on measured points, from 0 to 1",
+        ),
+        ("extinction", "start") => ("starts at", "0 is none"),
+        ("turbostratic", "stacking") => ("stacked along", ""),
+        ("turbostratic", "layers") => (
+            "spacings in the cell",
+            "The cell is that many layer spacings long and holds one layer",
+        ),
+        ("turbostratic", "broadening") => (
+            "broadening (steps)",
+            "Gaussian width in steps between the reflections of a rod; 0 without",
+        ),
+        ("mode_amplitudes", "names") => (
+            "names",
+            "With spaces between them; Q1 becomes <phase>/amplitude_Q1",
+        ),
+        ("single", "reflections") => (
+            "h k l",
+            "Several with a semicolon between them, or two columns pasted",
+        ),
+        ("single", "of_axis") => (
+            "in µs or keV",
+            "true for shifts and widths in the unit of the axis, false for degrees 2θ",
+        ),
+        ("single", "pulse") => ("rise and fall too", "true or false, over times of flight"),
+        (_, "only_listed") => (
+            "only these",
+            "true leaves the other reflections out of the pattern",
+        ),
+        _ => return None,
+    };
+    Some(Named { title, hint })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use hrpd_mcp::view;
+
+    use super::*;
+
+    #[test]
+    fn every_correction_that_is_offered_has_a_title_and_an_explanation() {
+        let with_data = [
+            "time_of_flight",
+            "energy_dispersive",
+            "pair_distribution",
+            "intensities",
+        ];
+        for example in view::corrections() {
+            if with_data.contains(&kind(&example)) {
+                continue;
+            }
+            let named = named(&example).unwrap_or_else(|| panic!("{example}"));
+            assert!(!named.hint.is_empty(), "{example}");
+        }
+    }
+
+    #[test]
+    fn a_menu_holds_every_example_once() {
+        let examples = view::corrections();
+        let shown = grouped(&examples);
+        let count: usize = shown.iter().map(|(_, own)| own.len()).sum();
+        assert_eq!(count, examples.len());
+        let headings: BTreeSet<_> = shown.iter().map(|(heading, _)| heading).collect();
+        assert_eq!(headings.len(), shown.len());
+    }
+}

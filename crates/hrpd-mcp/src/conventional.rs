@@ -263,7 +263,7 @@ impl Cells {
             |own: &Conventional| line(&kind(own), &own.cell, &format!("{:.3}", own.off), &own.axes);
         text.extend(self.found.cells.iter().map(own));
         if self.found.monoclinic.len() > 1 {
-            text += "one for each two-fold axis:\n";
+            text += "for each two-fold axis, P or C and I:\n";
             text.extend(self.found.monoclinic.iter().map(own));
         }
         text

@@ -170,7 +170,7 @@ fn phases(ui: &mut Ui, desk: &Desk<'_>, pattern: &PatternResult, several: bool) 
     match several {
         true => heading(ui, &format!("Phases of {}", pattern.name)),
         false => heading(ui, "Phases"),
-    }
+    };
     let mut names: Vec<&str> = r.iter().map(|own| &*own.phase).collect();
     for part in fractions {
         if !names.contains(&&*part.phase) {

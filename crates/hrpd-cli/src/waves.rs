@@ -5,9 +5,9 @@ use std::process::ExitCode;
 
 use hrpd_cli::input::Error;
 use hrpd_cli::{open, println};
-use hrpd_mcp::waves::{satellite, special, vectors};
+use hrpd_mcp::waves::{place, satellite, special, vectors};
 use hrpd_project::peaks::Search;
-use hrpd_project::waves::{Kind, Options};
+use hrpd_project::waves::{Found, Kind, Options, Supercell, multiples};
 use hrpd_project::{Command as Request, End, Reply, Waves};
 
 use crate::index::named;
@@ -46,6 +46,14 @@ pub struct Args {
     /// Whether two vectors together are tried. Without it, where one alone leaves peaks over.
     #[arg(long)]
     two: Option<bool>,
+    /// Take the smallest sets of one to three special points of the zone, if there are any that
+    /// explain at least so many percent of the peaks.
+    #[arg(long)]
+    points: Option<f64>,
+    /// Look for a multiple of the cell instead of a vector, with each edge up to so many times as
+    /// long: "4" or "2,2,6".
+    #[arg(long, value_delimiter = ',')]
+    supercell: Vec<i32>,
     /// Number of the solution whose satellites are shown.
     #[arg(long, default_value_t = 1)]
     solution: usize,
@@ -79,6 +87,13 @@ pub fn run(args: &Args) -> Result<ExitCode, Error> {
             orders: args.orders,
             impurities: args.impurities,
             two: args.two,
+            points: args.points,
+        },
+        supercell: match args.supercell[..] {
+            [] => None,
+            [all] => Some([all; 3]),
+            [a, b, c] => Some([a, b, c]),
+            _ => return Err("--supercell takes one number or one for each edge".into()),
         },
         threads: args.threads,
         minutes: Some(args.minutes),
@@ -92,16 +107,23 @@ pub fn run(args: &Args) -> Result<ExitCode, Error> {
         _ => unreachable!("the end of a search for a vector"),
     };
     println!(
-        "{} peaks at reflections of the phases, {} extra ones for a vector of {}",
+        "{} peaks at reflections of the phases, {} extra ones for a {} of {}",
         found.known,
         found.extra.len(),
+        match found.supercells {
+            None => "vector",
+            Some(_) => "supercell",
+        },
         found.phase
     );
+    if let Some(cells) = &found.supercells {
+        return supercells(&found, cells, args.solution);
+    }
     if !found.solutions.is_empty() {
         println!("  n   rank  peaks  k in a*, b*, c*");
     }
     for (index, own) in found.solutions.iter().enumerate() {
-        let forms: Vec<String> = own.waves.iter().map(form).collect();
+        let forms: Vec<String> = own.waves.iter().map(place).collect();
         println!(
             "{:>3} {:>6.1} {:>6}  {}  {}",
             index + 1,
@@ -134,9 +156,38 @@ pub fn run(args: &Args) -> Result<ExitCode, Error> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn form(wave: &hrpd_project::waves::Wave) -> String {
-    match wave.kind {
-        Kind::General => "any place in the zone".into(),
-        kind => format!("{} {}", special(kind), wave.form),
+fn supercells(found: &Found, cells: &[Supercell], shown: usize) -> Result<ExitCode, Error> {
+    println!("  n   F.O.M.      R  peaks  possible  cell");
+    for (index, own) in cells.iter().enumerate() {
+        println!(
+            "{:>3} {:>8.3} {:>6.4} {:>6}  {:>8}  {}",
+            index + 1,
+            own.merit,
+            own.misfit,
+            format!("{}/{}", own.explained, found.extra.len()),
+            own.possible,
+            multiples(&own.times),
+        );
     }
+    for doubt in found.doubts() {
+        println!("NOTE: {doubt}");
+    }
+    let own = (shown.checked_sub(1)).and_then(|index| cells.get(index));
+    let own = own.ok_or_else(|| format!("there is no solution {shown}"))?;
+    println!("== nearest reflections of solution {shown}");
+    println!("       place  h k l             difference");
+    for (place, near) in found.extra.iter().zip(&own.lines) {
+        let [h, k, l] = near.hkl;
+        let note = if near.explained {
+            ""
+        } else {
+            "  not explained"
+        };
+        println!(
+            "{place:>12.5}  {:<16}  {:>10.5}{note}",
+            format!("{h} {k} {l}"),
+            near.difference
+        );
+    }
+    Ok(ExitCode::SUCCESS)
 }

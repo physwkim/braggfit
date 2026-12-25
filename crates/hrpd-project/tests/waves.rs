@@ -11,6 +11,7 @@ use hrpd_project::compare::Trial;
 use hrpd_project::index::{Lattice, System};
 use hrpd_project::peaks::Search;
 use hrpd_project::waves::{Found, Kind as Vector};
+use hrpd_project::zone::Zone;
 use hrpd_project::{AddCell, Command, End, Kind, Project, Reply, Waves};
 
 const CELL: [f64; 6] = [5.6, 5.6, 7.4, 90.0, 90.0, 90.0];
@@ -126,6 +127,32 @@ fn the_peaks_that_no_phase_explains_give_the_vector() {
 }
 
 #[test]
+fn peaks_at_fractions_give_the_supercell() {
+    let places = satellites([0.5, 0.0, 0.25]);
+    let project = measured(&places, true);
+    let up_to = |most| Waves {
+        supercell: Some(most),
+        ..two_threads()
+    };
+    let found = found(&project, up_to([4, 4, 4]));
+    let best = &found.supercells.as_ref().unwrap()[0];
+    let mut both = vec![best.times];
+    both.extend(&best.alike);
+    both.sort_unstable();
+    // a and b cannot be told apart in a tetragonal cell.
+    assert_eq!(both, [[1, 2, 4], [2, 1, 4]], "{found:?}");
+    assert_eq!(best.explained, found.extra.len());
+    assert!((best.cell[2] - 4.0 * CELL[2]).abs() < 1.0e-9);
+    let told = found.doubts();
+    assert!(
+        told.len() == 1 && told[0].contains("do not tell"),
+        "{told:?}"
+    );
+    let all = refused(&project, up_to([4, 13, 4]));
+    assert!(all.contains("1 to 12"), "{all}");
+}
+
+#[test]
 fn a_value_that_was_set_moves_the_cell_of_the_search() {
     let project = measured(&satellites([0.0, 0.0, 0.2873]), true);
     let known = found(&project, two_threads()).known;
@@ -165,4 +192,25 @@ fn a_few_peaks_leave_a_doubt() {
     let project = measured(&places[..3], true);
     let found = found(&project, two_threads());
     assert!(!found.doubts().is_empty(), "{found:?}");
+}
+
+#[test]
+fn the_zone_marks_the_vectors_of_the_phase_and_others_once() {
+    let project = measured(&[], true);
+    let snapshot = project.snapshot();
+    let name = &snapshot.experiment.patterns[0].setup.phases[0].name;
+    let zone = Zone::of(&snapshot, None, &[]).unwrap();
+    assert_eq!(&zone.phase, name);
+    assert!(zone.marks.is_empty());
+    let half = [0.0, 0.0, 0.5];
+    let given = Zone::of(&snapshot, Some(name), &[half, half, [0.5, 0.0, 0.0]]).unwrap();
+    assert_eq!(given.marks.len(), 2);
+    assert_eq!(given.shape, zone.shape);
+    for line in &given.shape.lines {
+        assert_eq!(given.ends(line).len(), 2);
+    }
+    let refused = Zone::of(&snapshot, Some("other"), &[]).unwrap_err();
+    assert!(refused.contains("no phase other"), "{refused}");
+    let refused = Zone::of(&snapshot, None, &[[f64::NAN, 0.0, 0.0]]).unwrap_err();
+    assert!(refused.contains("three numbers"), "{refused}");
 }

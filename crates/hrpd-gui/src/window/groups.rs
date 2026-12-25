@@ -37,6 +37,9 @@ enum Chosen {
 
 #[derive(Default)]
 pub struct Browser {
+    pub reflections: super::absences::Form,
+    /// Groups by the reflections, not from the tables.
+    by_reflections: bool,
     asked: FindGroups,
     text: String,
     listed: Option<(FindGroups, Groups)>,
@@ -83,12 +86,20 @@ fn choose<T: Copy + PartialEq>(
 }
 
 impl Browser {
-    fn filter(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
+    fn views(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             for (magnetic, text) in [(false, "Space groups"), (true, "Magnetic groups")] {
-                ui.selectable_value(&mut self.asked.magnetic, magnetic, text);
+                let now = !self.by_reflections && self.asked.magnetic == magnetic;
+                if ui.selectable_label(now, text).clicked() {
+                    self.asked.magnetic = magnetic;
+                    self.by_reflections = false;
+                }
             }
+            ui.selectable_value(&mut self.by_reflections, true, "From reflections");
         });
+    }
+
+    fn filter(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
         let hint = if self.asked.magnetic {
             "62.448, n'ma' or 62"
         } else {
@@ -170,6 +181,19 @@ impl Browser {
                 self.waves = None;
             } else {
                 answer.show(ui, desk.colors, "waves", ModulatedSites::text);
+            }
+            return;
+        }
+        self.views(ui);
+        if self.by_reflections {
+            if let Some(own) = self.reflections.show(ui, desk, pattern, requests) {
+                self.by_reflections = false;
+                self.text.clone_from(&own.symbol);
+                self.asked = FindGroups {
+                    settings: !own.standard,
+                    ..FindGroups::default()
+                };
+                self.choose(ui.ctx(), Chosen::Space(own));
             }
             return;
         }

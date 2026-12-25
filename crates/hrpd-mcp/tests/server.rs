@@ -317,6 +317,7 @@ fn the_tools_are_those_of_the_design() {
         [
             "add_cell",
             "bond_valences",
+            "brillouin_zone",
             "calculator",
             "cancel",
             "change_axes",
@@ -336,6 +337,7 @@ fn the_tools_are_those_of_the_design() {
             "fit_resolution",
             "geometry",
             "get_result",
+            "groups_from_reflections",
             "import_model",
             "index",
             "integrate_pattern",
@@ -6401,6 +6403,11 @@ fn every_command_has_a_tool() {
     let vector = json!({ "base_revision": base, "pattern": "first", "all_peaks": true });
     asked("waves", "propagation_vector", vector);
     let _ = shared.job().unwrap().wait();
+    let supercell = json!({
+        "base_revision": base, "pattern": "first", "all_peaks": true, "supercell": [2, 2, 1],
+    });
+    asked("waves", "propagation_vector", supercell);
+    let _ = shared.job().unwrap().wait();
     let given = json!([{ "constants": [5.0, 5.0, 5.0, 90.0, 90.0, 90.0], "system": "cubic", "lattice": "P" }]);
     let compare = json!({ "base_revision": base, "pattern": "first", "cells": given.clone() });
     asked("compare", "compare_cells", compare);
@@ -6697,6 +6704,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
     }
     let reading = [
         "bond_valences",
+        "brillouin_zone",
         "calculator",
         "charges",
         "compare",
@@ -6707,6 +6715,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         "geometry",
         "get_result",
         "integrate_pattern",
+        "groups_from_reflections",
         "job_status",
         "list_models",
         "list_parameters",
@@ -7119,6 +7128,38 @@ fn a_cell_is_found_from_the_peaks() {
     let asked = json!({ "base_revision": base, "smoothing": by });
     let found = client.call("find_peaks", asked);
     let base = found.unwrap()["revision"].as_u64().unwrap();
+    let limited = json!({
+        "base_revision": base, "threads": 2, "systems": ["tetragonal"], "least_volume": 50.0,
+        "longest": [6.0, 6.0, 9.0], "content": { "weight": 100.0, "density": 4.0, "within": 1.0 },
+    });
+    let job = client.call("index", limited).unwrap()["job"].clone();
+    let _ = own.job().unwrap().wait();
+    let status = client.call("job_status", json!({ "job": job })).unwrap();
+    for cell in status["cells"].as_array().unwrap() {
+        assert!(cell["constants"][0].as_f64().unwrap() <= 6.0, "{status}");
+    }
+    let given = json!({
+        "base_revision": base,
+        "cells": [[6.61, 6.61, 5.97, 90.0, 90.0, 90.0], [31.0, 3.0, 3.0, 90.0, 90.0, 90.0]],
+    });
+    let job = client.call("index", given).unwrap()["job"].clone();
+    let _ = own.job().unwrap().wait();
+    let status = client.call("job_status", json!({ "job": job })).unwrap();
+    assert_eq!(status["cells"][0]["given"], json!(true), "{status}");
+    assert_eq!(status["cells"][0]["lattice"], json!("I"), "{status}");
+    let zones = json!({
+        "base_revision": base,
+        "methods": ["zones"],
+        "systems": ["orthorhombic"],
+    });
+    let job = client.call("index", zones).unwrap()["job"].clone();
+    let _ = own.job().unwrap().wait();
+    let status = client.call("job_status", json!({ "job": job })).unwrap();
+    assert_eq!(status["cells"][0]["found_by"], json!(["zones"]), "{status}");
+    assert!(
+        status["zones"][0]["explained"].as_u64() > Some(4),
+        "{status}"
+    );
     let job = index(base).unwrap()["job"].clone();
     let _ = own.job().unwrap().wait();
     let status = client.call("job_status", json!({ "job": job })).unwrap();
@@ -7197,6 +7238,13 @@ fn the_peaks_of_a_pattern_are_found_changed_and_written() {
     assert_eq!(old.unwrap(), first);
 
     let base = second["revision"].as_u64().unwrap();
+    let within = json!({ "within": { "peaks": [1], "within": 0.004 } });
+    let asked = json!({ "base_revision": base, "change": within });
+    let third = client.call("edit_peaks", asked).unwrap();
+    assert_eq!(third["peaks"][0]["within"], json!(0.004));
+    assert_eq!(third["peaks"][1]["within_given"], json!(false));
+
+    let base = third["revision"].as_u64().unwrap();
     let asked = json!({ "base_revision": base, "change": { "remove": { "peaks": [900] } } });
     let refused = client.call("edit_peaks", asked).unwrap_err();
     assert!(refused.contains("there is no peak 900"), "{refused}");
@@ -7360,6 +7408,54 @@ fn the_conventional_cell_is_of_a_cell_or_of_the_present_phase() {
         (json!({ "cell": cube, "within": 30 }), "10"),
     ] {
         let refused = ask(asked).unwrap_err();
+        assert!(refused.contains(why), "{refused}");
+    }
+}
+
+#[test]
+fn the_brillouin_zone_marks_the_vectors_that_are_asked_about() {
+    let shared = project(500, 20);
+    let place = Place::new("zone", Some(shared.clone()));
+    let client = place.client();
+    let asked = json!({ "vectors": [[0.0, 0.0, 0.5], [1.0, 0.0, 0.1]] });
+    let asked = json!({ "name": "brillouin_zone", "arguments": asked });
+    let told = &client.message("tools/call", asked)["result"]["content"];
+    let missing = told[1]["text"].as_str().unwrap();
+    assert!(missing.contains("without the window"), "{missing}");
+    let zone: Value = serde_json::from_str(told[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(zone["phase"], "g");
+    let cell = ["g/a", "g/b", "g/c"].map(|name| shared.snapshot().params[name].value);
+    let volume = zone["volume"].as_f64().unwrap() * cell.iter().product::<f64>();
+    assert!((volume - 1.0).abs() < 1.0e-9, "{volume}");
+    assert_eq!(zone["faces"].as_array().unwrap().len(), 6);
+    assert_eq!(zone["corners"].as_array().unwrap().len(), 8);
+    let marks = &zone["vectors"];
+    assert_eq!(marks[0]["stands"], "point Z");
+    assert_eq!(marks[1]["stands"], "line Λ");
+    assert_eq!(marks[1]["at"], json!([0.0, 0.0, 0.1]));
+    for (asked, why) in [
+        (json!({ "phase": "x" }), "no phase x"),
+        (json!({ "along": "a", "plane": [1, 0, 0] }), "one of along"),
+        (json!({ "width": 50 }), "200 to 2000"),
+    ] {
+        let refused = client.call("brillouin_zone", asked).unwrap_err();
+        assert!(refused.contains(why), "{refused}");
+    }
+    for (own, why) in [
+        (
+            json!({ "kind": "cif", "path": "z.cif", "zone": {} }),
+            "kind picture",
+        ),
+        (
+            json!({ "kind": "picture", "path": "z.png", "zone": {} }),
+            "without the window",
+        ),
+        (
+            json!({ "kind": "picture", "path": "z.png", "zone": {}, "structure": {} }),
+            "not both",
+        ),
+    ] {
+        let refused = client.call("export", own).unwrap_err();
         assert!(refused.contains(why), "{refused}");
     }
 }

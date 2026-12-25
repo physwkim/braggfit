@@ -1,8 +1,9 @@
 //! Changes of the magnetic structure of a phase, as they are typed.
 
 use hrpd_engine::{
-    FourierMoment, Magnetic, MagneticCurve, MagneticFormFactor, Moments, Multipole, OrbitalRadial,
-    Params, RadialTerm,
+    FourierMoment, Magnetic, MagneticCurve, MagneticFormFactor, Moments, Multipole,
+    OrbitalCoefficient, OrbitalRadial, Orbitals, Params, RadialTerm, SOrbital, SlaterDensity,
+    SlaterMultipole,
 };
 use hrpd_project::Command;
 use hrpd_project::magnetic as shared;
@@ -132,6 +133,221 @@ pub fn ion(text: &str, table: Option<&str>) -> Result<MagneticFormFactor, String
     MagneticFormFactor::from_table(table, ion.trim(), c2).map_err(|error| error.to_string())
 }
 
+/// What a form factor may be instead of the table of an ion.
+pub const DENSITIES: [&str; 4] = [
+    "density rⁿ exp(−ζr)",
+    "p orbitals",
+    "d orbitals",
+    "f orbitals",
+];
+
+/// Which of [`DENSITIES`] it is.
+pub fn density(of: &MagneticCurve) -> Option<usize> {
+    match of {
+        MagneticCurve::Slater(_) => Some(0),
+        MagneticCurve::Orbitals(own) => Some(own.degree.into()),
+        _ => None,
+    }
+}
+
+/// One of [`DENSITIES`] to start from, with the shell of 2p, 3d or 4f.
+pub fn begun(index: usize, ion: Option<String>) -> MagneticFormFactor {
+    let zeta = 8.0;
+    let degree = index as u8;
+    let curve = match degree {
+        0 => MagneticCurve::Slater(SlaterDensity { power: 4, zeta }),
+        degree => MagneticCurve::Orbitals(Box::new(Orbitals {
+            degree,
+            radial: OrbitalRadial::Hydrogen {
+                shell: degree + 1,
+                zeta,
+            },
+            coefficients: vec![OrbitalCoefficient {
+                m: 0,
+                real: 1.0,
+                imaginary: None,
+            }],
+            s: None,
+            axes: None,
+        })),
+    };
+    MagneticFormFactor { curve, ion }
+}
+
+/// The curve with the present values of its parameters, which are named after `prefix`.
+pub fn present(of: &MagneticFormFactor, params: &Params, prefix: &str) -> MagneticFormFactor {
+    let now = |name: &str, value: &mut f64| {
+        if let Some(param) = params.get(&format!("{prefix}/{name}")) {
+            *value = param.value;
+        }
+    };
+    let radial = |name: &str, of: &mut OrbitalRadial| match of {
+        OrbitalRadial::Hydrogen { zeta, .. } | OrbitalRadial::Slater { zeta, .. } => {
+            now(name, zeta);
+        }
+        OrbitalRadial::Integrals(_) => {}
+    };
+    let mut of = of.clone();
+    match &mut of.curve {
+        MagneticCurve::Slater(own) => now("zeta", &mut own.zeta),
+        MagneticCurve::Orbitals(own) => {
+            radial("zeta", &mut own.radial);
+            for own in own.coefficients.iter_mut().skip(1) {
+                let m = harmonic(own.m);
+                now(&format!("orbital_{m}"), &mut own.real);
+                if let Some(imaginary) = &mut own.imaginary {
+                    now(&format!("orbital_i_{m}"), imaginary);
+                }
+            }
+            if let Some(s) = &mut own.s {
+                radial("zeta_s", &mut s.radial);
+                now("orbital_s", &mut s.real);
+                if let Some(imaginary) = &mut s.imaginary {
+                    now("orbital_i_s", imaginary);
+                }
+            }
+        }
+        MagneticCurve::Integrals(_) | MagneticCurve::Table(_) => {}
+    }
+    of
+}
+
+/// As in the names of the parameters: 0, 1+, 1-.
+fn harmonic(m: i8) -> String {
+    match m {
+        0 => "0".into(),
+        m => format!("{}{}", m.unsigned_abs(), if m > 0 { "+" } else { "-" }),
+    }
+}
+
+/// The names of the real orbitals of degree 1, 2 and 3 with their m.
+pub fn orbital_names(degree: u8) -> &'static [(i8, &'static str)] {
+    match degree {
+        1 => &[(0, "z"), (1, "x"), (-1, "y")],
+        2 => &[(0, "z²"), (1, "xz"), (-1, "yz"), (2, "x²−y²"), (-2, "xy")],
+        _ => &[
+            (0, "z³"),
+            (1, "xz²"),
+            (-1, "yz²"),
+            (2, "z(x²−y²)"),
+            (-2, "xyz"),
+            (3, "x(x²−3y²)"),
+            (-3, "y(3x²−y²)"),
+        ],
+    }
+}
+
+/// `z² 1, xz 0.5 0.1`, the second number for an imaginary part.
+pub fn combination(of: &Orbitals) -> String {
+    let one = |own: &OrbitalCoefficient| {
+        let mut names = orbital_names(of.degree).iter();
+        let name = names.find(|(m, _)| *m == own.m);
+        let name = name.map_or_else(|| own.m.to_string(), |(_, name)| (*name).to_owned());
+        format!("{name} {}", complex(own.real, own.imaginary))
+    };
+    of.coefficients
+        .iter()
+        .map(one)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn complex(real: f64, imaginary: Option<f64>) -> String {
+    let parts = std::iter::once(real).chain(imaginary);
+    parts.map(cells::number).collect::<Vec<_>>().join(" ")
+}
+
+/// As [`combination`] writes it, with 2 and - for ² and − as well.
+pub fn read_combination(text: &str, degree: u8) -> Result<Vec<OrbitalCoefficient>, String> {
+    let plain = |text: &str| text.replace('²', "2").replace('³', "3").replace('−', "-");
+    let names = orbital_names(degree);
+    let one = |text: &str| {
+        let (name, rest) = text.trim().split_once(' ').unwrap_or((text.trim(), "1"));
+        let mut known = names.iter();
+        let Some((m, _)) = known.find(|(_, known)| plain(known) == plain(name)) else {
+            let known: Vec<_> = names.iter().map(|(_, name)| *name).collect();
+            return Err(format!("“{name}” is none of {}", known.join(", ")));
+        };
+        let (real, imaginary) = read_complex(rest)?;
+        Ok(OrbitalCoefficient {
+            m: *m,
+            real,
+            imaginary,
+        })
+    };
+    text.split(',').map(one).collect()
+}
+
+fn read_complex(text: &str) -> Result<(f64, Option<f64>), String> {
+    match numbers(text)?[..] {
+        [real] => Ok((real, None)),
+        [real, imaginary] => Ok((real, Some(imaginary))),
+        _ => Err(format!("“{text}” is not one number or two")),
+    }
+}
+
+/// How much of an s orbital is mixed in, empty for none.
+pub fn mixed(of: &Orbitals) -> String {
+    let own = |s: &SOrbital| complex(s.real, s.imaginary);
+    of.s.as_ref().map_or(String::new(), own)
+}
+
+/// As [`mixed`] writes it. A new one has the shell above, with the exponent of the other orbitals.
+pub fn read_mixed(text: &str, of: &Orbitals) -> Result<Option<SOrbital>, String> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let (real, imaginary) = read_complex(text)?;
+    let radial = match (&of.s, &of.radial) {
+        (Some(s), _) => s.radial.clone(),
+        (None, OrbitalRadial::Hydrogen { shell, zeta }) => OrbitalRadial::Hydrogen {
+            shell: shell + 1,
+            zeta: *zeta,
+        },
+        (None, OrbitalRadial::Slater { power, zeta }) => OrbitalRadial::Slater {
+            power: *power,
+            zeta: *zeta,
+        },
+        (None, OrbitalRadial::Integrals(_)) => {
+            return Err("an s orbital needs a radial function with ζ for the others too".into());
+        }
+    };
+    Ok(Some(SOrbital {
+        radial,
+        real,
+        imaginary,
+    }))
+}
+
+/// `0 0 1, 1 0 0`: along z and towards x; empty where the site decides.
+pub fn read_axes(text: &str) -> Result<Option<[[f64; 3]; 2]>, String> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    match text.split(',').collect::<Vec<_>>()[..] {
+        [z, x] => Ok(Some([vector(z)?, vector(x)?])),
+        _ => Err(format!(
+            "“{text}” is not two directions, such as 0 0 1, 1 0 0"
+        )),
+    }
+}
+
+/// The ⟨j_l⟩ of the orbitals of an ion.
+pub fn integrals(
+    of: &MagneticFormFactor,
+    degree: u8,
+    table: Option<&str>,
+) -> Result<OrbitalRadial, String> {
+    let ion = of
+        .ion
+        .as_deref()
+        .ok_or("choose “of an ion” and give it first")?;
+    let table = table.ok_or("choose the table of form factors first")?;
+    let orders: Vec<u8> = (0..=degree).map(|half| 2 * half).collect();
+    let terms = RadialTerm::from_table(table, ion, &orders).map_err(|error| error.to_string())?;
+    Ok(OrbitalRadial::Integrals(terms))
+}
+
 fn as_stored(text: &str) -> Result<serde_json::Value, String> {
     serde_json::from_str(text).map_err(|error| error.to_string())
 }
@@ -145,9 +361,11 @@ fn chosen(table: Option<&str>) -> impl Fn(&str) -> Result<String, String> {
 }
 
 /// The orders of multipoles, as 2, 4, with the functions of the ion of the form factor; none for a
-/// density that is the same in all directions. In brackets or braces as a project file has them.
+/// density that is the same in all directions. Functions without a table stay as they are in
+/// `before`. In brackets or braces as a project file has them, for all of them.
 pub fn multipoles(
     text: &str,
+    before: &[Multipole],
     of: &MagneticFormFactor,
     table: Option<&str>,
 ) -> Result<Vec<Multipole>, String> {
@@ -157,26 +375,60 @@ pub fn multipoles(
     let orders = text.split([',', ' ']).filter(|part| !part.is_empty());
     let orders: Result<Vec<u8>, _> = orders.map(str::parse).collect();
     let orders = orders.map_err(|_| format!("“{text}” is not a list of orders, such as 2, 4"))?;
+    let others = before.iter().copied();
+    let others = others.filter(|own| !matches!(own, Multipole::Integral(_)));
     if orders.is_empty() {
-        return Ok(Vec::new());
+        return Ok(others.collect());
     }
     let ion = of.ion.as_deref().ok_or("give the ion first")?;
     let table = table.ok_or("choose the table of form factors first")?;
     let terms = RadialTerm::from_table(table, ion, &orders).map_err(|error| error.to_string())?;
-    Ok(terms.into_iter().map(Multipole::Integral).collect())
+    let terms = terms.into_iter().map(Multipole::Integral);
+    Ok(terms.chain(others).collect())
 }
 
-/// As [`multipoles`] reads them.
+/// With ⟨j2⟩ of the ion in all directions alike, as an orbital part of the moment adds.
+pub fn with_isotropic(
+    before: &[Multipole],
+    of: &MagneticFormFactor,
+    table: Option<&str>,
+) -> Result<Vec<Multipole>, String> {
+    let ion = of.ion.as_deref().ok_or("give the ion first")?;
+    let table = table.ok_or("choose the table of form factors first")?;
+    let terms = RadialTerm::from_table(table, ion, &[2]).map_err(|error| error.to_string())?;
+    let new = terms
+        .into_iter()
+        .map(|isotropic| Multipole::Isotropic { isotropic });
+    Ok(before.iter().copied().chain(new).collect())
+}
+
+/// With one of the first order that has none yet, 0 being that of the form factor.
+pub fn with_slater(before: &[Multipole]) -> Vec<Multipole> {
+    let taken = |l: &u8| {
+        before.iter().any(|own| match own {
+            Multipole::Integral(term) => term.order == *l,
+            Multipole::Isotropic { .. } => false,
+            Multipole::Slater { slater } => slater.order == *l,
+        })
+    };
+    let order = [2, 4, 6, 3, 1, 5, 0].into_iter().find(|l| !taken(l));
+    let slater = SlaterMultipole {
+        order: order.unwrap_or(2),
+        power: 4,
+        zeta: 8.0,
+    };
+    let new = Multipole::Slater { slater };
+    before.iter().copied().chain([new]).collect()
+}
+
+/// Of the functions of the table, as [`multipoles`] reads them.
 pub fn orders(of: &[Multipole]) -> String {
     let order = |one: &Multipole| match one {
         Multipole::Integral(term) => Some(term.order.to_string()),
         _ => None,
     };
-    let orders: Option<Vec<String>> = of.iter().map(order).collect();
-    orders.map_or_else(
-        || serde_json::json!(of).to_string(),
-        |orders| orders.join(", "),
-    )
+    let orders: Vec<String> = of.iter().filter_map(order).collect();
+    orders.join(", ")
 }
 
 fn radial(of: &OrbitalRadial) -> String {
@@ -286,8 +538,52 @@ mod tests {
         let slater = ion("{\"slater\": {\"power\": 4, \"zeta\": 8}}", None).unwrap();
         assert_eq!(form_factor(&slater), "density r^4 exp(−ζr), ζ from 8 Å⁻¹");
         let text = "[{\"slater\":{\"order\":3,\"power\":4,\"zeta\":8.0}}]";
-        assert_eq!(orders(&multipoles(text, &slater, None).unwrap()), text);
+        let own = multipoles(text, &[], &slater, None).unwrap();
+        assert_eq!(
+            (orders(&own), serde_json::json!(own).to_string()),
+            (String::new(), text.into())
+        );
+        assert_eq!(multipoles("", &own, &slater, None).unwrap(), own);
         assert!(ion("table 0 1, 0.5", None).unwrap_err().contains("pairs"));
         assert!(ion("Mn3+", None).unwrap_err().contains("choose the table"));
+    }
+
+    #[test]
+    fn orbitals_are_typed_by_name() {
+        let MagneticCurve::Orbitals(mut own) = begun(2, None).curve else {
+            unreachable!()
+        };
+        own.coefficients = read_combination("z2, x2-y2 0.3 0.1,xy -1", 2).unwrap();
+        assert_eq!(combination(&own), "z² 1, x²−y² 0.3 0.1, xy -1");
+        assert_eq!(
+            own.coefficients.iter().map(|c| c.m).collect::<Vec<_>>(),
+            [0, 2, -2]
+        );
+        assert!(
+            read_combination("xz 1", 1)
+                .unwrap_err()
+                .contains("none of z, x, y")
+        );
+        for degree in 1..=3 {
+            let names = orbital_names(degree);
+            assert_eq!(names.len(), 2 * usize::from(degree) + 1);
+            for (m, name) in names {
+                assert_eq!(read_combination(name, degree).unwrap()[0].m, *m);
+            }
+        }
+        own.s = read_mixed("0.2", &own).unwrap();
+        assert_eq!(mixed(&own), "0.2");
+        assert_eq!(
+            own.s.unwrap().radial,
+            OrbitalRadial::Hydrogen {
+                shell: 4,
+                zeta: 8.0
+            }
+        );
+        assert_eq!(read_axes("").unwrap(), None);
+        assert_eq!(
+            read_axes("0 0 1, 1 0 0").unwrap(),
+            Some([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]])
+        );
     }
 }

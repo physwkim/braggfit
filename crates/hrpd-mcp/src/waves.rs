@@ -51,6 +51,14 @@ pub struct PropagationVector {
     pub impurities: Option<usize>,
     /// Whether two vectors together are tried; if left out, where one alone leaves peaks over.
     pub two: Option<bool>,
+    /// If one, two or three special points of the zone together explain at least so many percent of
+    /// the peaks, above 0 and up to 100, the smallest such sets are the answer and nothing else is
+    /// tried. Not looked for if left out.
+    pub points: Option<f64>,
+    /// Looks for a multiple of the cell instead of a vector, for lines at fractions of it: the most
+    /// times that a, b and c may be multiplied by, up to 12. `up_to`, `commensurate`, `orders`,
+    /// `two` and `points` do not count then.
+    pub supercell: Option<[i32; 3]>,
     /// Processors to use, all if left out.
     pub threads: Option<usize>,
     /// After how many minutes the search ends with what it has, 5 if left out; 0 for no limit.
@@ -71,7 +79,9 @@ impl From<PropagationVector> for waves::Waves {
                 orders: asked.orders.unwrap_or(usual.orders),
                 impurities: asked.impurities,
                 two: asked.two,
+                points: asked.points,
             },
+            supercell: asked.supercell,
             threads: asked.threads.unwrap_or(0),
             minutes: asked.minutes,
         }
@@ -101,6 +111,16 @@ pub fn vector(wave: &Wave) -> String {
     format!("({}, {}, {})", part(0), part(1), part(2))
 }
 
+/// Where in the zone a vector is: `line Λ (0, 0, u)`.
+#[must_use]
+pub fn place(wave: &Wave) -> String {
+    match (wave.kind, &wave.letter) {
+        (Special::General, _) => "any place in the zone".into(),
+        (kind, Some(letter)) => format!("{} {letter} {}", special(kind), wave.form),
+        (kind, None) => format!("{} {}", special(kind), wave.form),
+    }
+}
+
 /// The vectors of a solution: `(0, 0, 0.2873(2)) and (1/2, 0, 0)`.
 #[must_use]
 pub fn vectors(solution: &Solution) -> String {
@@ -125,9 +145,15 @@ pub fn satellite(line: &Satellite, count: usize) -> Option<String> {
 }
 
 fn of_solution((index, own): (usize, &Solution)) -> Value {
-    let waves = own.waves.iter().map(
-        |wave| json!({ "k": wave.k, "esd": wave.esd, "kind": special(wave.kind), "of": wave.form }),
-    );
+    let waves = own.waves.iter().map(|wave| {
+        json!({
+            "k": wave.k,
+            "esd": wave.esd,
+            "kind": special(wave.kind),
+            "of": wave.form,
+            "letter": wave.letter,
+        })
+    });
     json!({
         "solution": index + 1,
         "waves": waves.collect::<Vec<_>>(),
@@ -140,6 +166,20 @@ fn of_solution((index, own): (usize, &Solution)) -> Value {
 /// Which satellite each peak is with solution `number`, from 1.
 pub fn assigned(found: &Found, number: usize) -> Result<Value, String> {
     let index = number.checked_sub(1);
+    if let Some(cells) = &found.supercells {
+        let own = index.and_then(|index| cells.get(index));
+        let own = own.ok_or_else(|| format!("there is no solution {number}"))?;
+        let lines = found.extra.iter().zip(&own.lines);
+        let lines = lines.map(|(place, near)| {
+            json!({
+                "place": place,
+                "hkl": near.hkl,
+                "difference": near.difference,
+                "explained": near.explained,
+            })
+        });
+        return Ok(json!({ "solution": number, "lines": lines.collect::<Vec<_>>() }));
+    }
     let own = index.and_then(|index| found.solutions.get(index));
     let own = own.ok_or_else(|| format!("there is no solution {number}"))?;
     let lines = own.lines.iter().map(|line| {
@@ -170,6 +210,21 @@ pub fn progress(status: &JobStatus, value: &mut Value) {
     value["peaks_at_reflections"] = json!(found.known);
     let solutions = found.solutions.iter().enumerate().map(of_solution);
     value["solutions"] = solutions.collect();
+    if let Some(cells) = &found.supercells {
+        let cells = cells.iter().enumerate().map(|(index, own)| {
+            json!({
+                "solution": index + 1,
+                "times": own.times,
+                "cell": own.cell,
+                "merit": own.merit,
+                "misfit": own.misfit,
+                "explained": own.explained,
+                "possible": own.possible,
+                "same_places": own.alike,
+            })
+        });
+        value["supercells"] = cells.collect();
+    }
     if let Ok(best) = assigned(found, 1) {
         value["indexed"] = best;
     }
