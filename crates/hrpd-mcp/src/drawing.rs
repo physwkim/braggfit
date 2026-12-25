@@ -738,6 +738,25 @@ pub fn drawing(
     look: &Look,
     path: &Path,
 ) -> Result<Drawing, String> {
+    let snapshot = shown(project, revision)?;
+    let phase = magnetic::phase(&snapshot, phase)?;
+    let (text, about) = drawn(&phase, look, path, |asked| {
+        polyhedra::polyhedra(project, revision, Some(&phase.name), asked)
+    })?;
+    Ok(Drawing {
+        revision: snapshot.revision,
+        text,
+        about,
+    })
+}
+
+/// The text of the file, and what it shows. `coordination` finds the bonds that are asked for.
+pub(crate) fn drawn(
+    phase: &Phase,
+    look: &Look,
+    path: &Path,
+    coordination: impl Fn(Coordination) -> Result<polyhedra::Shown, String>,
+) -> Result<(String, String), String> {
     let kind = Kind::of(path)?;
     if look.cells.is_some_and(|cells| cells.contains(&0)) {
         return Err("at least one cell along each axis".into());
@@ -748,10 +767,8 @@ pub fn drawing(
     {
         return Err("the length of the arrows must be above 0".into());
     }
-    let snapshot = shown(project, revision)?;
-    let phase = magnetic::phase(&snapshot, phase)?;
-    let moments = arrows::moments(&phase)?;
-    let shifts = arrows::displacements(&phase)?;
+    let moments = arrows::moments(phase)?;
+    let shifts = arrows::displacements(phase)?;
     let wanted = match look.arrows {
         Some(_) if !kind.has_arrows() => {
             return Err("a drawing for SCHAKAL or STRUPLO has no arrows".into());
@@ -769,7 +786,7 @@ pub fn drawing(
         }
         given => given,
     };
-    let atoms = atoms(&phase, &moments, &shifts);
+    let atoms = atoms(phase, &moments, &shifts);
     if atoms.is_empty() {
         return Err(format!("{} has no atoms to draw", phase.name));
     }
@@ -786,7 +803,7 @@ pub fn drawing(
         return Err(format!("more than {MOST_ATOMS} atoms: ask for fewer cells"));
     }
     let mut scene = Scene {
-        phase: &phase,
+        phase,
         atoms,
         cells,
         arrows: wanted,
@@ -817,7 +834,7 @@ pub fn drawing(
         if kind == Kind::Struplo && !polyhedral {
             return Err("STRUPLO draws polyhedra and no bonds: name their centre".into());
         }
-        let made = polyhedra::polyhedra(project, revision, Some(&phase.name), asked.clone())?;
+        let made = coordination(asked.clone())?;
         scene.bonds = (made.found.contacts.iter())
             .map(|own| Bond {
                 from: element(&own.from),
@@ -860,9 +877,5 @@ pub fn drawing(
         Kind::Schakal => scene.schakal(),
         Kind::Struplo => scene.struplo(),
     };
-    Ok(Drawing {
-        revision: snapshot.revision,
-        text,
-        about,
-    })
+    Ok((text, about))
 }

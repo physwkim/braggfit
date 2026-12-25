@@ -904,7 +904,7 @@ struct Geometry {
     sigma_angles: Option<f64>,
 }
 
-/// One of `draw`, `rod` and `image`.
+/// One of `draw`, `rod`, `image` and `structure`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct AskedLayers {
@@ -923,8 +923,11 @@ struct AskedLayers {
     rod: Option<layers::Rod>,
     /// A plane of reciprocal space.
     image: Option<layers::Image>,
-    /// Writes the rod (.txt, .csv) or the picture (.png, or its numbers as .txt) to a new file in
-    /// the project folder or the export folder.
+    /// The atoms of one stack as a structure without symmetry; needs `path`.
+    structure: Option<layers::Structure>,
+    /// Writes the rod (.txt, .csv), the picture (.png, or its numbers as .txt) or the structure
+    /// (.cif, .vesta, or .fst for FullProf Studio) to a new file in the project folder or the
+    /// export folder.
     path: Option<PathBuf>,
 }
 
@@ -3496,7 +3499,7 @@ impl Server {
     }
 
     #[tool(
-        description = "The layers of a phase with faults (set_model `faults`) apart from its pattern. `draw` gives an order of layers at random with the probabilities, the same for the same seed, with pieces held if wanted, and `base_revision` makes it the order of the phase. `rod` gives |F|² per layer along h k l for any l, `image` a plane of reciprocal space as electron diffraction shows it (one scattering, a flat Ewald sphere), in arbitrary units.",
+        description = "The layers of a phase with faults (set_model `faults`) apart from its pattern. `draw` gives an order of layers at random with the probabilities, the same for the same seed, with pieces held if wanted, and `base_revision` makes it the order of the phase. `rod` gives |F|² per layer along h k l for any l, `image` a plane of reciprocal space as electron diffraction shows it (one scattering, a flat Ewald sphere), in arbitrary units. `structure` writes a stack, or transitions that repeat, as a CIF or a drawing.",
         annotations(destructive_hint = false)
     )]
     async fn layers(
@@ -3525,10 +3528,10 @@ impl Server {
                 })?;
                 Ok(Some(path))
             };
-            match (&asked.draw, &asked.rod, &asked.image) {
-                (Some(draw), None, None) => {
+            match (&asked.draw, &asked.rod, &asked.image, &asked.structure) {
+                (Some(draw), None, None, None) => {
                     if asked.path.is_some() {
-                        return Err("`path` is for a rod or an image".into());
+                        return Err("`path` is for a rod, an image or a structure".into());
                     }
                     let found = layers::draw(&snapshot, &of, draw)?;
                     if let Some(base) = asked.base_revision {
@@ -3537,7 +3540,15 @@ impl Server {
                     }
                     answer(&found.shown())
                 }
-                (None, Some(rod), None) => {
+                (None, None, None, Some(own)) => {
+                    let path = asked.path.as_deref();
+                    let path = path.ok_or("a structure needs the `path` of its file")?;
+                    let order = own.order(&snapshot, &of)?;
+                    let made = layers::structure(&snapshot, &of, &order, own.cells, path)?;
+                    let path = write(made.text.as_bytes())?;
+                    answer(&json!({ "revision": made.revision, "path": path, "about": made.about }))
+                }
+                (None, Some(rod), None, None) => {
                     let found = layers::rod(&snapshot, &of, rod)?;
                     let path = asked.path.as_deref();
                     let file = path.map(|path| found.file(path)).unwrap_or_default();
@@ -3547,7 +3558,7 @@ impl Server {
                     }
                     answer(&shown)
                 }
-                (None, None, Some(own)) => {
+                (None, None, Some(own), None) => {
                     let found = layers::image(&snapshot, &of, own)?;
                     let path = asked.path.as_deref().unwrap_or(Path::new("image.png"));
                     let file = found.file(path)?;
@@ -3560,7 +3571,7 @@ impl Server {
                     told.content.push(image(&file));
                     Ok(told)
                 }
-                _ => Err("ask for one of `draw`, `rod` and `image`".into()),
+                _ => Err("ask for one of `draw`, `rod`, `image` and `structure`".into()),
             }
         })
         .await

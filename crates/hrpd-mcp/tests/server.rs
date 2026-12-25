@@ -2728,8 +2728,25 @@ fn layers_are_drawn_set_and_pictured() {
     let drawn = client.call("layers", asked).unwrap();
     assert_eq!(drawn["layers"].as_array().unwrap().len(), 30);
     let now = view::phase_of(&view::shown(&shared, None).unwrap(), None).unwrap();
+    let now_atoms = now.sites().len();
     let count = json!(now.faults.unwrap().count);
     assert_eq!(count, json!({ "transitions": drawn["transitions"] }));
+
+    let refused = client.call("layers", json!({ "structure": {} }));
+    assert!(refused.unwrap_err().contains("`path`"));
+    let asked = json!({ "structure": { "cycle": [1, 2] }, "path": "cycle.cif" });
+    let made = client.call("layers", asked).unwrap();
+    let text = std::fs::read_to_string(made["path"].as_str().unwrap()).unwrap();
+    let cycle = hrpd_engine::Phase::from_cif_text("s", text.into()).unwrap();
+    assert_eq!(cycle.sites().len(), 2 * now_atoms);
+    let asked = json!({ "structure": {}, "path": "stack.vesta" });
+    let made = client.call("layers", asked).unwrap();
+    assert!(
+        made["about"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("{} atoms", 30 * now_atoms))
+    );
 
     let rod = json!({ "rod": { "hk": [1, 0], "from": 0.0, "to": 2.0 }, "path": "rod.txt" });
     let rod = client.call("layers", rod).unwrap();

@@ -150,7 +150,8 @@ pub use size::{ExtraSize, HklRule, HklShift, HklShifts, SatelliteSize, Size, Siz
 pub use solid::Solid;
 pub use squares::{AreaSquares, area_squares};
 pub use stacked::{
-    StackCount, StackLayer, StackPiece, StackTransition, Stacked, stack_at, stack_intensities,
+    StackCount, StackLayer, StackOrder, StackPiece, StackTransition, Stacked, stack_at,
+    stack_intensities, stack_structure,
 };
 pub use stats::{ProfileR, RFactors, SerialCorrelation, Statistics};
 pub use strain::{

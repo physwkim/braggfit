@@ -57,6 +57,10 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[],
     ),
     (
+        "hrpd layers structure faulted.toml --layers 60 --seed 2 --out stack.cif",
+        &[],
+    ),
+    (
         "hrpd anomalous-difference joint.h5 --pattern edge --reference far --out difference.txt",
         &[],
     ),
@@ -189,6 +193,14 @@ const OPTIONS: &[(&str, &str)] = &[
         "hrpd calculator symmetry \"P n m a\" @",
     ),
     ("--cells 1 1 4", "hrpd draw model.h5 --out model.vesta @"),
+    (
+        "--cells 3 3 2",
+        "hrpd layers structure faulted.toml --cycle 1,2 --out stack.vesta @",
+    ),
+    (
+        "--cycle 1,2",
+        "hrpd layers structure faulted.toml --out stack.cif @",
+    ),
     (
         "--counts 10000",
         "hrpd simulate-crystal model.toml --out made.hkl --from 5 --to 60 @",

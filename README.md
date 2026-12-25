@@ -815,7 +815,16 @@ value, and `hrpd layers image faulted.toml --plane h0l --to 3 --out plane.png` a
 as electron diffraction shows it: the spots have the width `--width` (FWHM, Å⁻¹), and `--brightness` and `--decades` set the grey,
 0 decades for a linear scale. The picture has the scattering factors of the pattern, one scattering and a flat Ewald sphere, so the places and shapes of spots
 and streaks can be compared with a measured one and their strengths cannot. An infinite stack is calculated there as stacks of 100 layers
-on average (`--layers`). The window has all three under the layers of the phase, an AI client the tool `layers`.
+on average (`--layers`).
+
+`hrpd layers structure faulted.toml --layers 60 --seed 2 --out stack.cif` writes a stack as a crystal of symmetry P 1 with
+every atom of its layers, for a program that takes structures; `--cycle 1,2` writes the crystal of transitions that repeat for
+ever instead (here ABAB…), in its smallest cell. With `.vesta` or `.fst` at the end of the name it is a drawing, of `--cells 3 3 2`
+cells. A single stack is repeated with its whole length as the third axis, so the reflections of that crystal are points of the
+rods of the stack.
+A structure has at most 20 000 atoms.
+
+The window has all of these under the layers of the phase, an AI client the tool `layers`.
 
 A rigid body takes atoms of a phase and gives their coordinates; they stay fixed and are reported with the errors the body
 gives them:

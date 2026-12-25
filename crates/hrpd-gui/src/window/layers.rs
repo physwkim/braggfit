@@ -1,10 +1,10 @@
 //! What the layers of a phase with faults give apart from its pattern: an order drawn at random, the
-//! intensity along a rod, and a plane of reciprocal space as a picture.
+//! intensity along a rod, a plane of reciprocal space as a picture, and the structure of one stack.
 
 use std::sync::Arc;
 
 use egui::{ColorImage, TextureHandle, TextureOptions, Ui, vec2};
-use hrpd_engine::Phase;
+use hrpd_engine::{Phase, StackOrder};
 use hrpd_mcp::layers::{self, Along, Draw, Image, Net, Of, Order, Picture, Rod};
 use rsplot::{CurveSpec, Plot1D, YAxis};
 
@@ -21,6 +21,7 @@ const TALLEST: f32 = 420.0;
 pub struct Stacking {
     of: String,
     order: [String; 3],
+    cycle: [String; 1],
     rod: [String; 2],
     plane: Net,
     image: [String; 4],
@@ -73,6 +74,7 @@ impl Stacking {
         Self {
             of: String::new(),
             order: Default::default(),
+            cycle: Default::default(),
             rod: Default::default(),
             plane: Net::default(),
             image: Default::default(),
@@ -143,6 +145,7 @@ impl Stacking {
             pattern: Some(pattern.to_owned()),
         };
         self.order(ui, desk, &of);
+        self.structure(ui, desk, &of, requests);
         self.along(ui, desk, &of, requests);
         self.plane(ui, desk, &of, requests);
     }
@@ -182,6 +185,37 @@ impl Stacking {
                 ui.label(colored(reason, desk.colors.critical));
             }
             None => {}
+        }
+    }
+
+    fn asked(&self) -> Result<StackOrder, String> {
+        let [cycle] = &self.cycle;
+        let form = |_| "transitions that repeat are numbers such as 1 2";
+        let numbers = cycle.split([' ', ',']).filter(|own| !own.is_empty());
+        let numbers: Vec<usize> =
+            (numbers.map(str::parse).collect::<Result<_, _>>()).map_err(form)?;
+        Ok(match &self.drawn {
+            _ if !numbers.is_empty() => StackOrder::Repeated(numbers),
+            Some(Ok(own)) => StackOrder::Once(own.transitions.clone()),
+            _ => StackOrder::OfThePhase,
+        })
+    }
+
+    fn structure(&mut self, ui: &mut Ui, desk: &Desk<'_>, of: &Of, requests: &mut Vec<Request>) {
+        let words = [("1 2", "100", "transitions that repeat, by number from 1")];
+        row(ui, desk, "repeating", &mut self.cycle, &words);
+        let write = ui.button("Write the structure…").on_hover_text(
+            "The atoms of one stack without symmetry: of the transitions that repeat, else in the \
+             order drawn above, else in that of the phase",
+        );
+        if write.clicked() {
+            requests.push(match self.asked() {
+                Ok(order) => {
+                    let of = of.clone();
+                    Request::Files(Purpose::Export(Export::Stack { of, order }))
+                }
+                Err(reason) => Request::Refuse(reason),
+            });
         }
     }
 

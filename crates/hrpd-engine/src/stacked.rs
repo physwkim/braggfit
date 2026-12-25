@@ -12,6 +12,9 @@ use crate::pattern::Model;
 use crate::terms::Condition;
 use crate::{EngineError, Params, Phase, unsupported};
 
+mod structure;
+pub use structure::StackOrder;
+
 /// Fractional, between two images of one atom.
 const APART: f64 = 1.0e-4;
 const MOST_DRAWN: usize = 5000;
@@ -466,6 +469,18 @@ pub fn stack_intensities<'a>(
 ) -> Result<Vec<f64>, EngineError> {
     in_pattern(patterns.into(), params, pattern, |model, local| {
         model.stack_intensities(phase, local, count, points)
+    })
+}
+
+/// The layers in this order as a phase without symmetry, with the values of `params`.
+pub fn stack_structure<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+    [pattern, phase]: [&str; 2],
+    order: &StackOrder,
+) -> Result<Phase, EngineError> {
+    in_pattern(patterns.into(), params, pattern, |model, local| {
+        model.stack_structure(phase, local, order)
     })
 }
 

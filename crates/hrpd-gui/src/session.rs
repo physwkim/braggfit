@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use hrpd_engine::{
-    Coordination, Experiment, Found, Member, Params, Soft, State, Synthesis, Valences,
+    Coordination, Experiment, Found, Member, Params, Soft, StackOrder, State, Synthesis, Valences,
 };
 use hrpd_mcp::contrast::contrast;
 use hrpd_mcp::correlation::Correlations;
@@ -240,6 +240,11 @@ pub enum Export {
     Resolution(Arc<Resolution>),
     /// The intensity along a rod of layers.
     Rod(Arc<layers::Along>),
+    /// One stack of layers, .cif or a drawing by the name of the file.
+    Stack {
+        of: layers::Of,
+        order: StackOrder,
+    },
     /// A plane of reciprocal space of layers.
     Layers(Arc<layers::Picture>),
     /// The structure in 3D as the window showed it, a PNG.
@@ -1514,73 +1519,78 @@ impl Worker {
         words: &mut String,
     ) -> Result<Vec<u8>, String> {
         let snapshot = self.project.snapshot();
-        let text = match export {
-            Export::Plot(plot) => {
-                let picture = picture(&self.project, plot, Format::of(path)?)?;
-                return Ok(picture.file);
-            }
-            Export::CrystalList(text) => return Ok(text.clone().into_bytes()),
-            Export::Picture(file) => return Ok(file.clone()),
-            Export::Rod(found) => return Ok(found.file(path).into_bytes()),
-            Export::Layers(found) => return found.file(path),
-            Export::Resolution(found) => return Ok(found.file(path)?.into_bytes()),
-            Export::Density => {
-                let drawn = locked(&self.shared.place).density.clone();
-                return drawn.ok_or(NO_MAP)?.file(path);
-            }
-            Export::ValenceMap => {
-                let found = locked(&self.shared.place).landscape.clone();
-                return found
-                    .ok_or("no bond valence map was calculated yet")?
-                    .file(path);
-            }
-            Export::Section => {
-                let cut = locked(&self.shared.place).section.clone();
-                return cut.ok_or("no plane was drawn yet")?.file(path);
-            }
-            Export::Report => view::report_text(&self.project, None),
-            Export::Correlations => Correlations::of(&snapshot).map(|found| found.text()),
-            Export::Overlapping { pattern, phase } => snapshot.overlap_list(pattern, phase),
-            Export::Merged { pattern, phase } => {
-                reflections(&self.project, None, Some(pattern), Some(phase))
-                    .and_then(|found| file_text(&self.project, None, &found, path))
-            }
-            Export::Reflections { pattern, phase } => {
-                let project = &self.project;
-                reflections(project, None, Some(pattern), phase.as_deref())
-                    .and_then(|found| file_text(project, None, &found, path))
-            }
-            Export::Curves { pattern } => {
-                view::curves_text(&self.project, &snapshot, Some(pattern), path)
-            }
-            Export::Cycles { pattern } => view::cycles_text(&self.project, None, Some(pattern)),
-            Export::Data { pattern } => view::data_text(&snapshot, Some(pattern)),
-            Export::Simulated {
-                pattern,
-                simulation,
-            } => {
-                simulated(&self.project, None, Some(pattern), *simulation).map(|found| found.text())
-            }
-            Export::SimulatedCrystal {
-                pattern,
-                simulation,
-            } => simulated_crystal(&self.project, None, Some(pattern), simulation.clone())
-                .and_then(|found| found.text()),
-            Export::AnomalousDifference { pattern, reference } => {
-                contrast(&self.project, None, pattern, reference).map(|found| found.text())
-            }
-            Export::Peaks { pattern } => hrpd_mcp::peaks::text(&snapshot, Some(pattern)),
-            Export::Widths { pattern } => file_of_pattern(&snapshot, pattern),
-            Export::Drawing { phase, look } => {
-                drawing(&self.project, None, phase.as_deref(), look, path).map(|made| {
-                    *words = format!("{words}: {}", made.about);
-                    made.text
-                })
-            }
-            Export::Structure { pattern, phase } => {
-                view::structure_file(&snapshot, Some(pattern), Some(phase), path)
-            }
-        };
+        let text =
+            match export {
+                Export::Plot(plot) => {
+                    let picture = picture(&self.project, plot, Format::of(path)?)?;
+                    return Ok(picture.file);
+                }
+                Export::CrystalList(text) => return Ok(text.clone().into_bytes()),
+                Export::Picture(file) => return Ok(file.clone()),
+                Export::Rod(found) => return Ok(found.file(path).into_bytes()),
+                Export::Layers(found) => return found.file(path),
+                Export::Resolution(found) => return Ok(found.file(path)?.into_bytes()),
+                Export::Density => {
+                    let drawn = locked(&self.shared.place).density.clone();
+                    return drawn.ok_or(NO_MAP)?.file(path);
+                }
+                Export::ValenceMap => {
+                    let found = locked(&self.shared.place).landscape.clone();
+                    return found
+                        .ok_or("no bond valence map was calculated yet")?
+                        .file(path);
+                }
+                Export::Section => {
+                    let cut = locked(&self.shared.place).section.clone();
+                    return cut.ok_or("no plane was drawn yet")?.file(path);
+                }
+                Export::Report => view::report_text(&self.project, None),
+                Export::Correlations => Correlations::of(&snapshot).map(|found| found.text()),
+                Export::Overlapping { pattern, phase } => snapshot.overlap_list(pattern, phase),
+                Export::Merged { pattern, phase } => {
+                    reflections(&self.project, None, Some(pattern), Some(phase))
+                        .and_then(|found| file_text(&self.project, None, &found, path))
+                }
+                Export::Reflections { pattern, phase } => {
+                    let project = &self.project;
+                    reflections(project, None, Some(pattern), phase.as_deref())
+                        .and_then(|found| file_text(project, None, &found, path))
+                }
+                Export::Curves { pattern } => {
+                    view::curves_text(&self.project, &snapshot, Some(pattern), path)
+                }
+                Export::Cycles { pattern } => view::cycles_text(&self.project, None, Some(pattern)),
+                Export::Data { pattern } => view::data_text(&snapshot, Some(pattern)),
+                Export::Simulated {
+                    pattern,
+                    simulation,
+                } => simulated(&self.project, None, Some(pattern), *simulation)
+                    .map(|found| found.text()),
+                Export::SimulatedCrystal {
+                    pattern,
+                    simulation,
+                } => simulated_crystal(&self.project, None, Some(pattern), simulation.clone())
+                    .and_then(|found| found.text()),
+                Export::AnomalousDifference { pattern, reference } => {
+                    contrast(&self.project, None, pattern, reference).map(|found| found.text())
+                }
+                Export::Peaks { pattern } => hrpd_mcp::peaks::text(&snapshot, Some(pattern)),
+                Export::Widths { pattern } => file_of_pattern(&snapshot, pattern),
+                Export::Drawing { phase, look } => {
+                    drawing(&self.project, None, phase.as_deref(), look, path).map(|made| {
+                        *words = format!("{words}: {}", made.about);
+                        made.text
+                    })
+                }
+                Export::Stack { of, order } => layers::structure(&snapshot, of, order, None, path)
+                    .map(|made| {
+                        *words = format!("{words}: {}", made.about);
+                        made.text
+                    }),
+                Export::Structure { pattern, phase } => {
+                    view::structure_file(&snapshot, Some(pattern), Some(phase), path)
+                }
+            };
         text.map(String::into_bytes)
     }
 

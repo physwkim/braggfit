@@ -163,3 +163,60 @@ fn the_spots_of_a_picture_lie_on_the_reciprocal_lattice() {
     assert_eq!(png[16..24], [0, 0, 0, 200, 0, 0, 0, 200]);
     assert!(ask("plane.jpg").unwrap_err().contains(".png"));
 }
+
+#[test]
+fn a_stack_is_written_as_a_structure() {
+    let folder = folder("structure", [90.0, 120.0], CLOSE);
+    let ask = |args: &[&str]| run(&folder, &[&["structure", "in.toml"], args].concat());
+    let read = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap();
+    let told = ask(&["--cycle", "1,2", "--out", "close.cif"]).unwrap();
+    assert!(told.contains("2 atoms, c = 4.0000 Å"), "{told}");
+    let made = hrpd_engine::Phase::from_cif_text("s", read("close.cif").into()).unwrap();
+    let near = |found: &[f64], truth: &[f64]| {
+        let close = found.iter().zip(truth).all(|(a, b)| (a - b).abs() < 1.0e-5);
+        assert!(close, "{found:?} for {truth:?}");
+    };
+    near(&made.cell(), &[2.5, 2.5, 4.0, 90.0, 90.0, 120.0]);
+    near(&made.sites()[0].xyz, &[0.0, 0.0, 0.0]);
+    near(&made.sites()[1].xyz, &[1.0 / 3.0, 2.0 / 3.0, 0.5]);
+
+    let drawn = run(
+        &folder,
+        &["draw", "in.toml", "--layers", "12", "--seed", "5"],
+    )
+    .unwrap();
+    let names: Vec<&str> = drawn
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .skip(1)
+        .collect();
+    ask(&["--layers", "12", "--seed", "5", "--out", "drawn.cif"]).unwrap();
+    let made = hrpd_engine::Phase::from_cif_text("s", read("drawn.cif").into()).unwrap();
+    near(&made.cell(), &[2.5, 2.5, 24.0, 90.0, 90.0, 120.0]);
+    for (n, (site, name)) in made.sites().iter().zip(&names).enumerate() {
+        let x = if *name == "B" { 1.0 / 3.0 } else { 0.0 };
+        near(&site.xyz, &[x, 2.0 * x, (n as f64 + 0.5) / 12.0]);
+    }
+    ask(&[
+        "--cycle",
+        "1,2",
+        "--cells",
+        "3",
+        "3",
+        "2",
+        "--out",
+        "close.vesta",
+    ])
+    .unwrap();
+    assert!(read("close.vesta").starts_with("#VESTA"));
+    ask(&["--cycle", "1,2", "--out", "close.fst"]).unwrap();
+    assert!(read("close.fst").contains("CELL"));
+
+    let refused = ask(&["--cycle", "1", "--out", "no.cif"]).unwrap_err();
+    assert!(refused.contains("ends where it began"), "{refused}");
+    let refused = ask(&["--out", "no.cif"]).unwrap_err();
+    assert!(refused.contains("no given order"), "{refused}");
+    assert!(!folder.join("no.cif").exists());
+}

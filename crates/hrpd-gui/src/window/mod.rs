@@ -2581,6 +2581,14 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             kinds: vec![("PNG picture", &["png"])],
             ..ask("Save the picture", new("-structure.png"))
         },
+        Purpose::Export(Export::Stack { .. }) => Question {
+            kinds: vec![
+                ("CIF", &["cif"]),
+                ("VESTA", &["vesta"]),
+                ("FullProf Studio", &["fst"]),
+            ],
+            ..ask("Write the structure", new("-stack.cif"))
+        },
         Purpose::Export(Export::Rod(_)) => Question {
             kinds: vec![("text", &["txt"]), ("table", &["csv"])],
             ..ask("Write the rod", new("-rod.txt"))

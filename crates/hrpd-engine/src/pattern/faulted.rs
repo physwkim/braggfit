@@ -171,18 +171,20 @@ impl StackedModel {
     }
 }
 
+/// Label and element of the atoms of each content.
+pub(crate) type Labels = Vec<Vec<[String; 2]>>;
+
 impl Model<'_> {
-    fn stack_of(
+    pub(crate) fn stack_of(
         &self,
         phase: &str,
         params: &Params,
-    ) -> Result<(usize, Stacked, &StackedModel), EngineError> {
+    ) -> Result<(usize, Stacked), EngineError> {
         let p = self.setup.phases.iter().position(|own| own.name == phase);
         let p = p.ok_or_else(|| unsupported(format!("no phase {phase}")))?;
-        match (self.stacked(p, params)?, &self.phases[p].stack) {
-            (Some(own), Some(stack)) => Ok((p, own, stack)),
-            _ => Err(unsupported(format!("{phase} has no layers with faults"))),
-        }
+        let own = self.stacked(p, params)?;
+        let own = own.ok_or_else(|| unsupported(format!("{phase} has no layers with faults")))?;
+        Ok((p, own))
     }
 
     /// With the values of `params`, and the cell.
@@ -191,7 +193,7 @@ impl Model<'_> {
         phase: &str,
         params: &Params,
     ) -> Result<(Stacked, [f64; 6]), EngineError> {
-        let (p, own, _) = self.stack_of(phase, params)?;
+        let (p, own) = self.stack_of(phase, params)?;
         Ok((own, self.cell(p, params)?))
     }
 
@@ -202,13 +204,12 @@ impl Model<'_> {
         count: Option<&StackCount>,
         points: &[[f64; 3]],
     ) -> Result<Vec<f64>, EngineError> {
-        let (p, mut own, stack) = self.stack_of(phase, params)?;
+        let (p, mut own) = self.stack_of(phase, params)?;
         if let Some(count) = count {
             own.count = count.clone();
         }
         // The strongest line stands for all.
-        let (stacking, factors) =
-            self.scattering(p, (&own, stack), params, &self.phases[p].anomalous[0])?;
+        let (stacking, factors) = self.scattering(p, &own, params, &self.phases[p].anomalous[0])?;
         let refuse = |why: String| unsupported(format!("{phase}: {why}"));
         let geometry = unit_cell(stacking.cell).geometry().map_err(upstream)?;
         let lengths = crate::displacement::reciprocal_lengths(&geometry);
@@ -370,22 +371,54 @@ impl Model<'_> {
         )))
     }
 
-    /// The layers as they are now, and the scattering factors of their atoms.
-    fn scattering<'m>(
-        &'m self,
+    /// The layers as they are now.
+    pub(crate) fn stack_content(
+        &self,
         p: usize,
-        (own, stack): (&Stacked, &StackedModel),
+        own: &Stacked,
         params: &Params,
-        anomalous: &'m [[f64; 2]],
-    ) -> Result<(Stacking, impl FactorsAt + use<'m>), EngineError> {
-        let phase = &self.phases[p];
+    ) -> Result<(Stacking, Labels), EngineError> {
+        let (stacking, sites) = self.stacking(p, own, params)?;
+        let atoms = self.setup.phases[p].atoms();
+        let label = |site: &usize| {
+            let own = &atoms[*site];
+            [own.site_id.clone(), own.element_symbol.clone()]
+        };
+        let labels = sites.iter().map(|own| own.iter().map(label).collect());
+        Ok((stacking, labels.collect()))
+    }
+
+    /// The layers as they are now, and by content the sites of their atoms.
+    fn stacking(
+        &self,
+        p: usize,
+        own: &Stacked,
+        params: &Params,
+    ) -> Result<(Stacking, Vec<Vec<usize>>), EngineError> {
+        let stack = &self.phases[p].stack;
+        let stack = stack
+            .as_ref()
+            .ok_or_else(|| unsupported("no layers".into()))?;
         let sites = Sites {
             xyz: &self.coordinates(p, params)?,
             occupancy: &self.site_values(p, params, "occ")?,
             displacements: &self.displacements(p, params)?,
         };
         let stacking = stack.model.stacking(own, self.cell(p, params)?, &sites);
-        let of_atoms: Vec<usize> = stack.model.sites().concat();
+        Ok((stacking, stack.model.sites()))
+    }
+
+    /// The layers as they are now, and the scattering factors of their atoms.
+    fn scattering<'m>(
+        &'m self,
+        p: usize,
+        own: &Stacked,
+        params: &Params,
+        anomalous: &'m [[f64; 2]],
+    ) -> Result<(Stacking, impl FactorsAt + use<'m>), EngineError> {
+        let phase = &self.phases[p];
+        let (stacking, of_atoms) = self.stacking(p, own, params)?;
+        let of_atoms: Vec<usize> = of_atoms.concat();
         let factors = move |s: &[f64]| -> Result<Factors, String> {
             let s: Vec<f64> = s.iter().map(|s| s.max(LEAST_S)).collect();
             let all = (phase.amplitudes(&s, anomalous)).map_err(|error| error.to_string())?;
@@ -447,7 +480,7 @@ impl Model<'_> {
                 }
             }
         }
-        let (stacking, factors) = self.scattering(p, (own, stack), params, anomalous)?;
+        let (stacking, factors) = self.scattering(p, own, params, anomalous)?;
         let wanted = stack.model.wanted(own, &columns);
         let which: Vec<Which> = wanted.iter().map(|(which, _)| *which).collect();
         // Points between those that are kept are calculated too.
@@ -521,12 +554,14 @@ impl Model<'_> {
 mod tests {
     use std::sync::Arc;
 
+    use phasesmith_io::{CifAnisotropicDisplacement, DisplacementConvention};
+
     use super::super::tests::check_params;
     use super::*;
     use crate::{
         Control, Experiment, ExtinctionModel, Line, March, PulseShape, Sampling, StackCount,
-        StackLayer, StackTransition, State, Status, TextureAxis, TimeOfFlight, Weighting,
-        calculate, initial_parameters, rietveld,
+        StackLayer, StackOrder, StackTransition, State, Status, TextureAxis, TimeOfFlight,
+        Weighting, calculate, initial_parameters, rietveld,
     };
 
     fn phase(cell: [f64; 6], group: &str, sites: &[(&str, &str, [f64; 3], f64)]) -> Phase {
@@ -770,6 +805,135 @@ mod tests {
             near(single[i], one);
             near(many[i], one * (re * re + im * im) / 5.0);
         }
+    }
+
+    #[test]
+    fn a_stack_written_as_a_structure_scatters_as_the_stack() {
+        let cell = [4.0, 5.0, 6.0, 80.0, 95.0, 105.0];
+        let atoms = [
+            ("Co1", "Co", [0.1, 0.2, 0.05], 0.4),
+            ("Ni1", "Ni", [0.6, 0.3, 0.45], 0.9),
+        ];
+        let mut own = setup(phase(cell, "P 1", &atoms));
+        own.radiation = Radiation::Neutron;
+        own.phases[0].structure.sites[1].occupancy = 0.7;
+        own.phases[0].structure.sites[0].anisotropic_displacement =
+            Some(CifAnisotropicDisplacement {
+                u_cif_angstrom2: [0.02, 0.03, 0.05, 0.01, -0.006, 0.004],
+                source_convention: DisplacementConvention::CifU,
+                standard_uncertainty: [None; 6],
+            });
+        own.phases[0].faults = Some(Stacked {
+            layers: vec![layer("A", &["Co1", "Ni1"]), layer("B", &["Ni1"])],
+            transitions: vec![
+                next("A", "A", Some(0.1), [0.8, 0.1, 1.0]),
+                next("A", "B", None, [0.3, 0.6, 1.1]),
+                next("B", "A", None, [0.2, -0.4, 0.9]),
+            ],
+            count: StackCount::Infinite,
+        });
+        let params = start(&own, 1.0);
+        let name = own.phases[0].name.clone();
+        let of = ["pattern", name.as_str()];
+        let steps = vec![1, 2, 3];
+        for order in [StackOrder::Once(steps.clone()), StackOrder::Repeated(steps)] {
+            let made = crate::stack_structure(&own, &params, of, &order).unwrap();
+            let whole = made.cell();
+            let [layers, atoms] = match order {
+                StackOrder::Repeated(_) => [3, 5],
+                _ => [4, 7],
+            };
+            assert_eq!(made.sites().len(), atoms);
+            let axis = match order {
+                StackOrder::Repeated(_) => {
+                    let (cell, axis) = (own.phases[0].faults.as_ref().unwrap())
+                        .repeated(cell, &[1, 2, 3])
+                        .unwrap();
+                    assert!((cell.iter().zip(whole)).all(|(one, two)| (one - two).abs() < 1.0e-9));
+                    assert!((axis[0] - 0.3).abs() + (axis[1] - 0.3).abs() < 1.0e-9);
+                    axis
+                }
+                _ => {
+                    assert!((whole[3] - 90.0).abs() + (whole[4] - 90.0).abs() < 1.0e-6);
+                    let metric = unit_cell(cell).geometry().unwrap().reciprocal_metric[2];
+                    let edge = whole[2] * metric[2].sqrt();
+                    metric.map(|own| edge * own / metric[2])
+                }
+            };
+            let points = [[0, 0, 1], [1, 0, 2], [-1, 2, 5], [2, -1, -7]];
+            let points = points.map(|own| own.map(f64::from));
+            // The phase h r of a point of a layer is that of its place in the new cell.
+            let layered = points.map(|[h, k, l]| [h, k, (l - h * axis[0] - k * axis[1]) / axis[2]]);
+            let count = StackCount::Layers(
+                ["A", "A", "B", "A"][..layers]
+                    .iter()
+                    .map(|&own| own.into())
+                    .collect(),
+            );
+            let truth =
+                crate::stack_intensities(&own, &params, of, Some(&count), &layered).unwrap();
+            let mut single = own.clone();
+            single.phases[0] = made;
+            let all: Vec<String> = single.phases[0]
+                .sites()
+                .into_iter()
+                .map(|own| own.label)
+                .collect();
+            let all: Vec<&str> = all.iter().map(String::as_str).collect();
+            single.phases[0].faults = Some(Stacked {
+                layers: vec![layer("S", &all)],
+                transitions: vec![next("S", "S", None, [0.0, 0.0, 1.0])],
+                count: StackCount::Exactly(1),
+            });
+            let params = start(&single, 1.0);
+            let found = crate::stack_intensities(&single, &params, of, None, &points).unwrap();
+            for (found, truth) in found.iter().zip(&truth) {
+                let truth = truth * layers as f64;
+                assert!(
+                    (found - truth).abs() < 1.0e-5 * truth.max(1.0),
+                    "{found} for {truth}"
+                );
+            }
+        }
+        let refused = crate::stack_structure(&own, &params, of, &StackOrder::Repeated(vec![1, 2]));
+        assert!(
+            refused
+                .unwrap_err()
+                .to_string()
+                .contains("ends where it began")
+        );
+        let refused = crate::stack_structure(&own, &params, of, &StackOrder::OfThePhase);
+        assert!(refused.unwrap_err().to_string().contains("no given order"));
+    }
+
+    #[test]
+    fn the_cell_of_a_cycle_is_that_of_the_close_packing() {
+        let cell = [2.5, 2.5, 2.05, 90.0, 90.0, 120.0];
+        let own = Stacked {
+            layers: vec![layer("A", &[]), layer("B", &[])],
+            transitions: vec![
+                next("A", "A", None, [1.0 / 3.0, 2.0 / 3.0, 1.0]),
+                next("A", "B", None, [1.0 / 3.0, 2.0 / 3.0, 1.0]),
+                next("B", "A", None, [-1.0 / 3.0, -2.0 / 3.0, 1.0]),
+            ],
+            count: StackCount::Infinite,
+        };
+        let near = |steps: &[usize], truth: [f64; 6]| {
+            let found = own.repeated(cell, steps).unwrap().0;
+            assert!(
+                found
+                    .iter()
+                    .zip(truth)
+                    .all(|(one, two)| (one - two).abs() < 1.0e-9),
+                "{found:?}"
+            );
+        };
+        near(&[2, 3], [2.5, 2.5, 4.1, 90.0, 90.0, 120.0]);
+        near(&[1, 1, 1], [2.5, 2.5, 6.15, 90.0, 90.0, 120.0]);
+        // a/3 - b/3 is a/√3 long, at 30° to a and at 150° to b.
+        let edge = (2.5_f64.powi(2) / 3.0 + 2.05_f64.powi(2)).sqrt();
+        let side = (0.5 * 2.5 / edge).acos().to_degrees();
+        near(&[1], [2.5, 2.5, edge, 180.0 - side, side, 120.0]);
     }
 
     fn bank(setup: &mut Setup) {
