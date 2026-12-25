@@ -670,7 +670,9 @@ A pattern takes `shelx` too, without `c` and `e`.
 
 Without `weighting` the weights are 1/σ²; `"common"` gives all the mean of the σ². `"chi2"` multiplies the σ² by the
 reduced χ² of the list itself, fit after fit until it settles (`Rmuc` in FullProf): of several lists and patterns, one that
-the model fits badly counts less. For a list alone this changes the esds only. The result says by how much. `shelx` also takes `c`, `d`, `e`
+the model fits badly counts less. For a list alone this changes the esds only. The result says by how much.
+FullProf takes each list's own χ² as well, but that of the cycle before, already weighted: its weights need not settle, and its
+values can differ from these and with the start. `shelx` also takes `c`, `d`, `e`
 and `f` of WGHT. A σ of 0 is none: a list without any takes `weighting = "unit"`, and where others have one the
 reflection is left out. `columns` may have the number of the domain after σ, or those of the phase and the domain. μR and the
 polarization of a FullProf powder list are used, and are not to be given a second time. The output has R(F²), wR(F²) and
