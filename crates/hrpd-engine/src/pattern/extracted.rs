@@ -623,23 +623,35 @@ impl Model<'_> {
                 .filter(|(number, _, one, _)| division.held[*number].is_none() && one.factor > 0.0)
                 .collect();
             open.sort_by(|a, b| a.2.position.total_cmp(&b.2.position));
-            for two in open.windows(2) {
-                let [(i, _, a, first), (j, _, b, second)] = [two[0], two[1]];
-                let both = match tie {
-                    Tie::Spread(_) => a.width + b.width,
-                    Tie::Weight(_) => first + second,
+            let widths = open.iter().map(|(_, _, one, of_pattern)| match tie {
+                Tie::Spread(_) => one.width,
+                Tie::Weight(_) => *of_pattern,
+            });
+            let widths: Vec<f64> = widths.collect();
+            let farthest = within * widths.iter().copied().fold(0.0, f64::max);
+            for (k, (i, _, a, _)) in open.iter().enumerate() {
+                let others = match tie {
+                    Tie::Spread(_) => 1,
+                    Tie::Weight(_) => usize::MAX,
                 };
-                let (distance, reach) = (b.position - a.position, within * 0.5 * both);
-                if distance < reach {
-                    division.pairs.push(Pair {
-                        members: [(*i, a.factor), (*j, b.factor)],
-                        tie: match tie {
-                            Tie::Spread(_) => tie,
-                            Tie::Weight(weight) => {
-                                Tie::Weight(weight * (1.0 - distance / reach).powi(2))
-                            }
-                        },
-                    });
+                let following = open.iter().zip(&widths).skip(k + 1).take(others);
+                for ((j, _, b, _), width) in following {
+                    let distance = b.position - a.position;
+                    if distance >= farthest {
+                        break;
+                    }
+                    let reach = within * 0.5 * (widths[k] + width);
+                    if distance < reach {
+                        division.pairs.push(Pair {
+                            members: [(*i, a.factor), (*j, b.factor)],
+                            tie: match tie {
+                                Tie::Spread(_) => tie,
+                                Tie::Weight(weight) => {
+                                    Tie::Weight(weight * (1.0 - distance / reach).powi(2))
+                                }
+                            },
+                        });
+                    }
                 }
             }
         }

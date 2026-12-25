@@ -696,7 +696,7 @@ fn above(floor: &Floor, now: &Resolved, free: &[String]) -> Vec<Constraint> {
         .collect()
 }
 
-/// That two neighbours have about the same |F|²: a row of the fit.
+/// That two reflections have about the same |F|²: a row of the fit.
 struct Alike {
     terms: [(usize, f64); 2],
     sigma: f64,
