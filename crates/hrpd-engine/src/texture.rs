@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::harmonics::Metric;
 use crate::model::Phase;
 use crate::sampling::gauss_legendre;
-use crate::terms::{Effect, PER_DEGREE, Parameter, Ray, Term, TermSpec};
+use crate::terms::{Condition, Effect, PER_DEGREE, Parameter, Ray, Term, TermSpec};
 use crate::{EngineError, upstream};
 
 /// What the poles of the preferred planes are distributed about.
@@ -198,6 +198,9 @@ pub struct PoleShare {
     pub share: f64,
 }
 
+/// How far rounded shares may add up to more than 1.
+const ABOVE_ONE: f64 = 1.0e-6;
+
 /// Several preferred orientations side by side. `<phase>/pole1` is the coefficient of the first
 /// part and `<phase>/pole_share1` its share. The crystallites that the shares leave belong to
 /// `rest`, whose coefficient has the number after the last part, and without it lie at random.
@@ -230,7 +233,7 @@ impl TextureMixture {
             return refuse("are missing");
         }
         let shares: f64 = parts.iter().map(|part| part.share).sum();
-        if !(parts.iter().all(|part| part.share >= 0.0) && shares <= 1.0 + 1.0e-6) {
+        if !(parts.iter().all(|part| part.share >= 0.0) && shares <= 1.0 + ABOVE_ONE) {
             return refuse("need shares from 0 that add up to 1 at most");
         }
         let all = parts.iter().map(|part| part.poles).chain(rest);
@@ -280,6 +283,15 @@ impl Term for TextureMixture {
 
     fn parameters(&self) -> Vec<Parameter> {
         self.parameters.clone()
+    }
+
+    fn conditions(&self, _: &[f64]) -> Vec<Condition> {
+        let shares = &self.parameters[self.parameters.len() - self.parts.len()..];
+        let names: Vec<String> = shares.iter().map(|own| own.name.clone()).collect();
+        vec![Condition {
+            slack: ABOVE_ONE,
+            ..Condition::of_shares(&names)
+        }]
     }
 
     fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
