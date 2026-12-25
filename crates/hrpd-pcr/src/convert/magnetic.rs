@@ -11,6 +11,7 @@ use phasesmith_crystallography::{SpaceGroup, SymmetryOperation};
 
 use super::cone::cones;
 use super::density;
+use super::domains::{self, Domain, domains, functions};
 use super::links::{Links, Unit};
 use super::order::{numbered, numbered_about_a_centre_elsewhere, product};
 use super::symmetry::shub;
@@ -22,15 +23,16 @@ pub const TABLE: &str = "magnetic_form_factors.json";
 const SCRIPT: &str = "scripts/fetch-magnetic-form-factors.sh";
 
 pub type Rotation = [[i32; 3]; 3];
-type Vector = [Complex64; 3];
+pub type Vector = [Complex64; 3];
 
 /// A symmetry operator with the translation as it is written, and what it makes of each part a
 /// moment can have: the unit vectors along the axes, for each of the magnetic matrices, or the
 /// basis functions.
+#[derive(Clone)]
 pub struct Move {
     rotation: Rotation,
     translation: [f64; 3],
-    parts: Vec<Vec<Vector>>,
+    pub parts: Vec<Vec<Vector>>,
     /// Of the operators that `Cen` 2 adds, which give a wave the opposite phase.
     is_conjugate: bool,
 }
@@ -108,16 +110,20 @@ struct Plan {
     weights: Vec<Complex64>,
     c: Value,
     s: Value,
+    /// What the conjugate of the moment keeps of `c` and of `i s`: factors from `MagPh`.
+    turns: [Complex64; 2],
 }
 
 impl Plan {
     /// The same with real coefficients only, which stay the same in the conjugate.
     fn split(self) -> [Self; 2] {
         let turned = self.weights.iter().map(|w| w * Complex64::I).collect();
-        [(self.weights, self.c), (turned, self.s)].map(|(weights, c)| Self {
+        let [c, s] = self.turns;
+        [(self.weights, self.c, c), (turned, self.s, s)].map(|(weights, c, turn)| Self {
             weights,
             c,
             s: Value::ZERO,
+            turns: [turn, Complex64::ONE],
         })
     }
 }
@@ -125,11 +131,19 @@ impl Plan {
 struct Mode {
     wave: usize,
     amplitudes: Vec<Vector>,
+    /// The amplitudes in the further domains.
+    domains: Vec<Vec<Vector>>,
     c: Value,
     s: Value,
 }
 
 impl Mode {
+    /// The components in all domains.
+    fn all(&self) -> impl Iterator<Item = &Complex64> {
+        let further = self.domains.iter().flatten();
+        self.amplitudes.iter().chain(further).flatten()
+    }
+
     fn coefficient(&self) -> Complex64 {
         Complex64::new(self.c.value, self.s.value)
     }
@@ -150,6 +164,8 @@ pub struct Magnetic {
     pub sizes: Vec<Result<f64, &'static str>>,
     /// The table `[phase.magnetic]`.
     pub toml: String,
+    /// `magnetic_domains` of the phase, if it has some.
+    pub domains: String,
     /// By atom: occupancy per unit of Occ, where the operators need not be the group.
     pub per_occ: Vec<Option<f64>>,
     /// Atoms that say for −k what another says for k.
@@ -265,7 +281,7 @@ pub fn position(text: &str) -> Option<(Rotation, [f64; 3])> {
 }
 
 /// `u,v,w,phase`, or nine numbers and the phase.
-fn matrix(text: &str) -> Option<Vec<Vector>> {
+pub fn matrix(text: &str) -> Option<Vec<Vector>> {
     if let Some(n) = numbers(text).filter(|n| n.len() == 10) {
         let matrix = std::array::from_fn(|i| std::array::from_fn(|j| n[3 * i + j]));
         return Some(columns(matrix, n[9]));
@@ -784,22 +800,29 @@ fn by_angles(
 }
 
 /// The moment of an atom as a sum of the parts, with the phase in the weights, or in the
-/// coefficients if it is refined. Angles that move free the components if `is_free`.
+/// coefficients if it is refined. Angles that move free the components if `is_free`; if
+/// `is_conjugated` some domain has the conjugate of the moment.
 fn plans(
     label: &str,
     moment: &Moment,
     count: usize,
-    (axes, is_free): (&SphericalAxes, bool),
+    (axes, is_free, is_conjugated): (&SphericalAxes, bool, bool),
     links: &Links,
     log: &mut Log,
 ) -> Vec<Plan> {
+    const OF_PHASE: [Complex64; 2] = [Complex64::ONE, Complex64::I];
     let (phase, values) = moment
         .values
         .split_last()
         .expect("the phase is always there");
     let line = moment.numbers.line;
     let mut plans = Vec::new();
-    let coefficient = |weights: Vec<Complex64>, c: Value, s: Value| Plan { weights, c, s };
+    let coefficient = |weights: Vec<Complex64>, c: Value, s: Value| Plan {
+        weights,
+        c,
+        s,
+        turns: [Complex64::ONE; 2],
+    };
     if moment.spherical {
         let mut cartesian: [[Value; 2]; 3] = [[Value::ZERO; 2]; 3];
         for (part, given) in values.as_chunks::<3>().0.iter().enumerate() {
@@ -851,8 +874,9 @@ fn plans(
 
     let turn = cis(-phase.item.value.get());
     if !links.can_move(*phase) {
-        for weight in plans.iter_mut().flat_map(|plan| &mut plan.weights) {
-            *weight *= turn;
+        for plan in &mut plans {
+            plan.weights.iter_mut().for_each(|weight| *weight *= turn);
+            plan.turns = [turn; 2];
         }
         return plans;
     }
@@ -898,10 +922,21 @@ fn plans(
                 }
             }
             let (c, s) = free(size * turn);
-            return vec![coefficient(weights, c, s)];
+            return vec![Plan {
+                turns: OF_PHASE,
+                ..coefficient(weights, c, s)
+            }];
         }
     }
+    if is_conjugated && plans.iter().any(|plan| !plan.s.is_idle(links)) {
+        let reason = format!(
+            "{label}: refined for a moment with real and imaginary components beside domains \
+             of its conjugate, whose phase then turns the other way"
+        );
+        log.fatal(phase.line, "MagPh", reason);
+    }
     for plan in &mut plans {
+        plan.turns = OF_PHASE;
         (plan.c, plan.s) = free(Complex64::new(plan.c.value, plan.s.value) * turn);
     }
     plans
@@ -951,8 +986,7 @@ fn size_per_coefficients(
 }
 
 fn overlap(a: &Mode, b: &Mode) -> Complex64 {
-    let pairs = (a.amplitudes.iter().flatten()).zip(b.amplitudes.iter().flatten());
-    pairs.map(|(a, b)| a.conj() * b).sum()
+    a.all().zip(b.all()).map(|(a, b)| a.conj() * b).sum()
 }
 
 /// Modes that the project can tell from each other, of one wave.
@@ -1323,7 +1357,7 @@ pub fn magnetic(
     let of_doubled;
     let phase = if is_doubled {
         if let Some(symmetry) = &phase.symmetry
-            && matches!(symmetry.moments, Some(MomentSymmetry::Basis { .. }))
+            && functions(phase).is_some()
         {
             let reason = "a centre of symmetry together with a propagation vector and basis \
                           functions; write its operators";
@@ -1349,6 +1383,8 @@ pub fn magnetic(
         return cones(setting, member, labels, &axes, links, log);
     }
 
+    let of_functions = functions(phase);
+    let domains = domains(setting, member, phase, links, log)?;
     let mut per_occ = vec![None; phase.atoms.len()];
     let mut mates = vec![false; phase.atoms.len()];
     let mut sizes = vec![Err("has no moment"); phase.atoms.len()];
@@ -1372,12 +1408,8 @@ pub fn magnetic(
             continue;
         }
         let sets = moves[0].parts.len();
-        let of_functions = matches!(
-            phase.symmetry.as_ref().and_then(|s| s.moments.as_ref()),
-            Some(MomentSymmetry::Basis { .. })
-        );
         let set = usize::try_from(mag.max(1)).unwrap_or(1) - 1;
-        let set = if of_functions { 0 } else { set };
+        let set = if of_functions.is_some() { 0 } else { set };
         if set >= sets {
             let reason = format!("there is no magnetic matrix {mag} among {sets}");
             log.fatal(line, "Mag", reason);
@@ -1388,7 +1420,7 @@ pub fn magnetic(
             label,
             moment,
             count,
-            (&axes, false),
+            (&axes, false, false),
             links,
             &mut Log::default(),
         )
@@ -1452,6 +1484,7 @@ pub fn magnetic(
             angles,
         });
     }
+    let has_amplitudes = domains.iter().any(Domain::has_amplitudes);
     let moves_angle = |of: &Found| {
         let given = of.moment.values.as_chunks::<3>().0.iter();
         let mut angles = given.flat_map(|given| &given[1..]);
@@ -1460,8 +1493,15 @@ pub fn magnetic(
             && (angles.any(|angle| links.can_move(*angle))
                 || links.can_move(phase) && helix(of.moment, links).is_some())
     };
-    let is_by_angles = found.iter().any(moves_angle) && found.iter().all(|of| of.angles.is_some());
+    let is_by_angles = !has_amplitudes
+        && found.iter().any(moves_angle)
+        && found.iter().all(|of| of.angles.is_some());
 
+    // The amplitudes a mode has: its own, and one entry for each domain that needs them.
+    let in_domains: Vec<&Domain> = (domains.iter().enumerate())
+        .filter(|(i, domain)| has_amplitudes && (*i == 0 || domain.has_amplitudes()))
+        .map(|(_, domain)| domain)
+        .collect();
     let nvk = phase.control.item.nvk;
     let mut sites: Vec<Site> = Vec::new();
     for of in found {
@@ -1481,7 +1521,9 @@ pub fn magnetic(
             line,
             item: [_, vek],
         } = moment.numbers;
-        let mut plans = plans(label, moment, count, (&axes, !is_by_angles), links, log);
+        let is_conjugated = of_functions.is_none() && domains.iter().any(|domain| domain.conjugate);
+        let given = (&axes, !is_by_angles, is_conjugated);
+        let mut plans = plans(label, moment, count, given, links, log);
         sizes[index] = match vectors[..] {
             [k] if is_self_opposite(k) => {
                 let given = |plan: &Plan| images.amplitudes(&moves, set, 0, &plan.weights)[0];
@@ -1492,15 +1534,28 @@ pub fn magnetic(
             }
             _ => Err("has a moment whose size changes from cell to cell"),
         };
-        if is_doubled {
+        if is_doubled || has_amplitudes {
             plans = plans.into_iter().flat_map(Plan::split).collect();
         }
         let mut modes = Vec::new();
+        // In the first domain and in the further ones.
+        let in_all = |images: &Images, wave: usize, plan: &Plan| {
+            let mut all = in_domains.iter().map(|domain| {
+                let (moves, weights) =
+                    domain.apply(&moves, &plan.weights, plan.turns[0], of_functions);
+                images.amplitudes(&moves, set, wave, &weights)
+            });
+            let first = all.next();
+            let as_given = || images.amplitudes(&moves, set, wave, &plan.weights);
+            (first.unwrap_or_else(as_given), all.collect::<Vec<_>>())
+        };
         for of in there.iter().filter(|b| !b.is_opposite || vek > 0) {
             for plan in &plans {
+                let (amplitudes, domains) = in_all(&images, of.wave, plan);
                 modes.push(Mode {
                     wave: of.wave,
-                    amplitudes: images.amplitudes(&moves, set, of.wave, &plan.weights),
+                    amplitudes,
+                    domains,
                     c: plan.c,
                     s: plan.s,
                 });
@@ -1510,12 +1565,17 @@ pub fn magnetic(
             // As the wave of the project sees it.
             let wave = there[0].wave;
             let opposite = images.opposite();
-            let mut sum = vec![[Complex64::ZERO; 3]; images.texts.len()];
+            let zero = vec![[Complex64::ZERO; 3]; images.texts.len()];
+            let mut sum = zero.clone();
+            let mut domains = vec![zero; in_domains.len().saturating_sub(1)];
             for plan in &plans {
                 let of = Complex64::new(plan.c.value, plan.s.value);
-                let amplitudes = opposite.amplitudes(&moves, set, wave, &plan.weights);
-                for (sum, v) in sum.iter_mut().flatten().zip(amplitudes.iter().flatten()) {
-                    *sum += (of * v).conj();
+                let (amplitudes, further) = in_all(&opposite, wave, plan);
+                let all = std::iter::once((&mut sum, &amplitudes));
+                for (sum, own) in all.chain(domains.iter_mut().zip(&further)) {
+                    for (sum, v) in sum.iter_mut().flatten().zip(own.iter().flatten()) {
+                        *sum += (of * v).conj();
+                    }
                 }
             }
             let one = Value {
@@ -1525,6 +1585,7 @@ pub fn magnetic(
             modes = vec![Mode {
                 wave,
                 amplitudes: sum,
+                domains,
                 c: one,
                 s: Value::ZERO,
             }];
@@ -1650,24 +1711,30 @@ pub fn magnetic(
              images = {images:?}\nform_factor = {form}\nmodes = [\n"
         )
         .ok()?;
-        for (i, mode) in site.modes.iter().enumerate() {
-            let rows = mode.amplitudes.iter().map(|vector| {
+        let table = |amplitudes: &Vec<Vector>| {
+            let rows = amplitudes.iter().map(|vector| {
                 let parts = vector.map(|v| format!("[{:?}, {:?}]", v.re, v.im));
                 format!("[{}]", parts.join(", "))
             });
-            let amplitudes = rows.collect::<Vec<_>>().join(", ");
+            format!("[{}]", rows.collect::<Vec<_>>().join(", "))
+        };
+        for (i, mode) in site.modes.iter().enumerate() {
+            let amplitudes = table(&mode.amplitudes);
+            let domains = match mode.domains.iter().map(table).collect::<Vec<_>>() {
+                further if further.is_empty() => String::new(),
+                further => format!("domains = [{}], ", further.join(", ")),
+            };
             let wave = mode.wave;
             // Of a wave that is its own opposite only the real part of S counts.
             let counts = |part: fn(&Complex64) -> f64| {
-                !is_self_opposite(vectors[wave])
-                    || mode.amplitudes.iter().flatten().any(|v| part(v) != 0.0)
+                !is_self_opposite(vectors[wave]) || mode.all().any(|v| part(v) != 0.0)
             };
             let counted = [counts(|v| v.re), counts(|v| v.im)];
             let [c, s] = [(mode.c, counted[0]), (mode.s, counted[1])]
                 .map(|(size, is_counted)| if is_counted { size.value } else { 0.0 });
             writeln!(
                 toml,
-                "  {{ wave = {wave}, amplitudes = [{amplitudes}], real = {c:?}, imaginary = {s:?} }},"
+                "  {{ wave = {wave}, amplitudes = {amplitudes}, {domains}real = {c:?}, imaginary = {s:?} }},"
             )
             .ok()?;
             for (letter, value, is_counted) in
@@ -1719,6 +1786,7 @@ pub fn magnetic(
         }
         return Some(Magnetic {
             toml: String::new(),
+            domains: String::new(),
             per_occ,
             mates,
             sizes,
@@ -1733,6 +1801,7 @@ pub fn magnetic(
     );
     Some(Magnetic {
         toml: head + &toml,
+        domains: domains::entry(&domains).unwrap_or_default(),
         per_occ,
         mates,
         sizes,

@@ -698,6 +698,17 @@ fn reals<const N: usize>(format: &str) -> Option<[(usize, usize); N]> {
 /// reflections.
 type Places = fn(&[String]) -> Option<[usize; 2]>;
 
+/// Whether the intensities are of a crystal, and no flipping ratios.
+pub fn is_of_crystal(setting: &Setting) -> bool {
+    let is_powder = |text: &String| {
+        let third = text.lines().nth(2);
+        third.and_then(|line| line.split_whitespace().nth(2)) == Some("2")
+    };
+    let list = setting.input.list.as_ref();
+    setting.pattern.is_list
+        && list.is_some_and(|text| Flipping::read(text).is_none() && !is_powder(text))
+}
+
 fn places(lines: &[String]) -> Option<[usize; 2]> {
     let words = |line: &String| line.split_whitespace().count();
     let is_powder = lines.get(2)?.split_whitespace().nth(2) == Some("2");

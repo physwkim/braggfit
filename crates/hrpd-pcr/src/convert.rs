@@ -7,6 +7,7 @@ mod commands;
 mod cone;
 mod correction;
 mod density;
+mod domains;
 mod energy;
 mod flight;
 mod flipping;
@@ -2243,6 +2244,10 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
         if layers::is_layer(&command.item) && !is_extracted(phase) {
             continue;
         }
+        // Of cones, of a superspace and beside extracted intensities there are none.
+        if domains::is_domain(&command.item) && matches!(phase.control.item.jbt.abs(), 1 | 10) {
+            continue;
+        }
         log.drop(command.line, "command", reason);
     }
 }
@@ -3391,7 +3396,10 @@ fn atoms(
     }
     // On rhombohedral axes the program's |F|² is that of the hexagonal cell.
     let points = if rhombohedral { 3.0 } else { 1.0 };
-    let (mut magnetic, sizes) = moments.map_or_else(Default::default, |m| (m.toml, m.sizes));
+    let (mut magnetic, sizes) = moments.map_or_else(Default::default, |m| {
+        toml.push_str(&m.domains);
+        (m.toml, m.sizes)
+    });
     let mut repeats = 1.0;
     if let Some(modulated) = modulated {
         magnetic = modulated.toml();
