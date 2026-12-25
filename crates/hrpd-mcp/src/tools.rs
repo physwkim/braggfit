@@ -1163,7 +1163,7 @@ struct Representations {
     #[serde(default)]
     displacements: bool,
     /// Irreducible representations of a table of one's own in place of those of this program: a
-    /// JSON file in the folder, or its content. They are numbered as they stand there.
+    /// JSON file or an input file of BasIreps (.smb) in the folder, or the JSON. They are numbered as they stand there.
     irreps: Option<irreps::Source>,
     /// Positions of the atom and its equivalents, in the order and the cells wanted. Those left
     /// out come after them.

@@ -607,7 +607,8 @@ The numbers and phases follow a paper if you give what it has. A table of irredu
 `{ "operations": ["x,y,z", "-x,-y,-z"], "representations": [[[[1]], [[-1]]]] }`: the operations that keep k, and for each
 representation a unitary matrix by rows for each of them, with `[real, imaginary]` for a complex number. The matrices have
 to multiply as the operations do, with exp(2πi k·t) for a lattice translation t; those of a table with the other sign are
-the complex conjugates. The positions of the atom and its equivalents, in the order and the cells wanted, number the
+the complex conjugates. An input file of BasIreps (`.smb`) with a block `LITTLE_GROUP` does as well in its place; the
+positions of its `SUBL` are given as below. The positions of the atom and its equivalents, in the order and the cells wanted, number the
 sublattices; those left out come after them. The window has both above the list, MCP takes `irreps` (the file or its
 content) and `sublattices` in `representations` and beside the `number` that `set_model` takes, and the command line
 `--irreps own.json` and `--sublattices "0.9 0.8 0.7; 0.1 0.2 0.3"`.

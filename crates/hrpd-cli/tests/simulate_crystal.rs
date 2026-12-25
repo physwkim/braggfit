@@ -190,6 +190,16 @@ fn the_representations_of_shifts_and_of_moments_are_listed() {
     write("x+1,y,z");
     let refused = ask(&["--wave", "0.1,0.23,0.37", "--irreps", "own.json"]).unwrap_err();
     assert!(refused.contains("lattice translation"), "{refused}");
+
+    let table = "TITLE none\nSPGR P 1\n! by hand\nLITTLE_GROUP  1  1  -1\nGK_SYMM1  x+1,y,z\n\
+                 IRREPR#1  1\nIRREPI#1  0.1\nKVEC 0.1 0.23 0.37 GP\n";
+    let list = |table: &str| {
+        std::fs::write(place.0.join("own.smb"), table).unwrap();
+        ask(&["--wave", "0.1,0.23,0.37", "--irreps", "own.smb"])
+    };
+    assert_eq!(list(table).unwrap(), only);
+    let refused = list(&table.replace("  0.1\n", "  -0.1\n")).unwrap_err();
+    assert!(refused.contains("lattice translation"), "{refused}");
 }
 
 /// FullProf's file of a white beam names no phases, so each has its own.

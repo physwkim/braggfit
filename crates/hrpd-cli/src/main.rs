@@ -149,7 +149,8 @@ enum Action {
         /// Of shifts of the atoms, polar vectors, in place of moments
         #[arg(long)]
         displacements: bool,
-        /// Irreducible representations of your own in place of those worked out, as JSON
+        /// Irreducible representations of your own in place of those worked out, as JSON or in
+        /// an input file of BasIreps
         #[arg(long, value_name = "FILE")]
         irreps: Option<PathBuf>,
         /// The atom and its equivalents in the order and the cells wanted, such as
