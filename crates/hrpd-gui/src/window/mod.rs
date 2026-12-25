@@ -10,6 +10,7 @@ mod crystal;
 pub mod density;
 pub mod desk;
 pub mod find;
+mod form_factor;
 mod groups;
 pub mod history;
 pub mod index;

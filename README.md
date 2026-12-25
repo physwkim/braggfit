@@ -560,7 +560,8 @@ are lattice vectors along z and towards x. `radial` is `{ table = "…", ion = "
 ζ = Z/(n a₀), or `{ slater = { power, zeta } }`, R going as rⁿ exp(−ζr). `s = { radial = …, real = 0.2 }` mixes an s orbital
 in. The first coefficient sets the scale; the others are the parameters `orbital_<m>`, `orbital_i_<m>` (only with
 `imaginary`), `orbital_s`, `orbital_i_s`, `zeta` and `zeta_s`. The mean over the orientations that the symmetry of the site
-makes of them counts. The windows take both fields in the form of a project file, in braces.
+makes of them counts. The window has fields for all of this below the ion of a moment: "density" for the function or the
+orbitals, typed by their names (`z² 1, xz 0.5 0.1`), and "add function" for more in `multipoles`.
 
 The moment in the cell at R is real · cos(2π k·R) + imaginary · sin(2π k·R), without a conjugate added or a factor of 2,
 with components along unit vectors parallel to a, b and c. With `real = { size = 3.8, theta = 90, phi = 30 }`, or with

@@ -2152,6 +2152,65 @@ fn a_representation_becomes_the_moments_of_a_phase() {
         screen.picture("multipoles");
         takes(&mut screen, |s| s.enter(&multipoles, ""));
         assert!(!has(&screen));
+
+        // A density of its own, by fields.
+        let field = |label: &str, what: &str| format!("{label} g/{site}: {what}");
+        let value = |s: &Screen, name: &str| {
+            s.session().view().snapshot.params[&format!("g/{site}/{name}")].value
+        };
+        let picks = |screen: &mut Screen, list: &str, item: &str| {
+            screen.settle();
+            screen.reach(list);
+            screen.click(list);
+            takes(screen, |s| s.click(item));
+        };
+        let types = |screen: &mut Screen, line: &str, text: &str| {
+            screen.settle();
+            screen.reach(line);
+            takes(screen, |s| s.enter(line, text));
+        };
+        picks(
+            &mut screen,
+            &field("density", "density"),
+            "density rⁿ exp(−ζr)",
+        );
+        types(&mut screen, &field("ζ (Å⁻¹)", "zeta"), "7.5");
+        assert_eq!(value(&screen, "zeta"), 7.5);
+        types(&mut screen, &field("power n", "power"), "5");
+        assert_eq!(value(&screen, "zeta"), 7.5);
+        picks(
+            &mut screen,
+            &field("add function", "add function"),
+            "rⁿ exp(−ζr)",
+        );
+        types(&mut screen, &field("order l", "function 1 order"), "4");
+        types(&mut screen, &field("ζ (Å⁻¹)", "function 1 zeta"), "6");
+        assert_eq!(value(&screen, "multipole_zeta_4"), 6.0);
+        screen.reach(&field("add function", "add function"));
+        screen.picture("density-function");
+        picks(&mut screen, &field("density", "density"), "d orbitals");
+        types(
+            &mut screen,
+            &field("orbitals", "orbitals"),
+            "z2 1, xz 0.5 0.1",
+        );
+        assert_eq!(value(&screen, "orbital_i_1+"), 0.1);
+        types(&mut screen, &field("s mixed in", "s"), "0.2");
+        assert_eq!(value(&screen, "orbital_s"), 0.2);
+        screen.settle();
+        screen.picture("density-orbitals");
+        picks(&mut screen, &field("density", "density"), "p orbitals");
+        let radial = field("radial part", "radial part");
+        picks(&mut screen, &radial, "⟨j⟩ of the ion");
+        assert!(screen.sees("the ⟨j⟩ of a table"));
+        picks(
+            &mut screen,
+            &field("density", "density"),
+            "of an ion or a table",
+        );
+        assert!(screen.sees("⟨j0⟩"));
+        let zeta = format!("g/{site}/zeta");
+        assert!(!screen.session().view().snapshot.params.contains_key(&zeta));
         // The number that a field changed stays when the structure is given anew.
         let kept = screen.session().view().snapshot.params[&format!("g/{site}/c1")].value;
         assert_eq!(kept, 3.0);
