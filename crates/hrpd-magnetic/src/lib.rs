@@ -112,6 +112,8 @@ pub enum Error {
         rotation: [[i32; 3]; 3],
         translation: [f64; 3],
     },
+    #[error("there is no atom of the site at {0:?}, or it is there twice")]
+    Sublattice([f64; 3]),
     #[error("{0:?} is not a direction")]
     Direction([f64; 3]),
     #[error("the symmetry of its site does not allow the moment of atom {atom} in wave {wave}")]
