@@ -192,6 +192,7 @@ const BLOCKS: &[Entry] = &[
 ];
 
 const PIECES: &[Entry] = &[
+    ("least = 0", &[], "[background]\n@"),
     ("{ bin_width = 0.010 }", &[], "[data]\nsampling = @"),
     ("frame = 3", &[], ""),
     ("excluded = [[20.0, 21.5], [35.2, 35.6]]", &[], DATA),

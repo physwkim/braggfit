@@ -12,7 +12,7 @@ use crate::likelihood::{Counts, following};
 use crate::model::{
     Control, Fitted, Outcome, Param, Params, Setup, State, Status, Texture, Value, Watched,
 };
-use crate::pattern::{Areas, Column, Extracted, Intensities, Model, Pair, excess};
+use crate::pattern::{Areas, Column, Extracted, Floor, Intensities, Model, Pair, excess};
 use crate::quantity::Quantities;
 use crate::restraints::Covariance;
 use crate::terms::{Condition, beyond};
@@ -558,6 +558,7 @@ fn partition(
 /// The minimum with the shares of every mixture between 0 and 1, and from there the one without
 /// that condition: beyond, χ² has minima of its own, where the peaks are no longer like the data.
 fn refine(stack: &Stack, params: &Params, control: &Control) -> Result<Outcome, EngineError> {
+    let params = &stack.raised(params)?;
     let Some((start, shares)) = within_shares(stack, params)? else {
         return refine_with(stack, params, control, &[]);
     };
@@ -655,6 +656,35 @@ fn linear(condition: &Condition, now: &Resolved, free: &[String]) -> Option<Cons
         terms,
         broken: condition.broken.clone(),
     })
+}
+
+/// That the background stays above its floor, at every point that a `free` parameter moves. It
+/// holds combinations of them, and none by itself.
+fn above(floor: &Floor, now: &Resolved, free: &[String]) -> Vec<Constraint> {
+    let mut columns: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
+    for (name, by_name) in &floor.slopes {
+        let slopes = now.slopes(name).into_iter().enumerate();
+        for (i, slope) in slopes.filter(|(_, slope)| *slope != 0.0) {
+            let own = columns.entry(i);
+            let own = own.or_insert_with(|| vec![0.0; by_name.len()]);
+            (own.iter_mut().zip(by_name)).for_each(|(sum, by)| *sum += slope * by);
+        }
+    }
+    let at = |i: usize| now.params[&free[i]].value;
+    let points = floor.above.iter().enumerate();
+    points
+        .map(|(point, above)| {
+            let own = columns.iter().map(|(&i, column)| (i, column[point]));
+            let terms: Vec<(usize, f64)> = own.filter(|(_, c)| *c != 0.0).collect();
+            Constraint {
+                offset: above - terms.iter().map(|&(i, c)| c * at(i)).sum::<f64>(),
+                terms,
+                held: Vec::new(),
+                broken: String::new(),
+            }
+        })
+        .filter(|constraint| !constraint.terms.is_empty())
+        .collect()
 }
 
 /// That two neighbours have about the same |F|²: a row of the fit.
@@ -885,8 +915,11 @@ fn refine_with(
         let conditions = stack.conditions(&now.params)?;
         let constraints = (conditions.iter().chain(&tied_conditions))
             .chain(shares)
-            .filter_map(|condition| linear(condition, now, &free))
-            .collect();
+            .filter_map(|condition| linear(condition, now, &free));
+        let mut constraints: Vec<Constraint> = constraints.collect();
+        for floor in stack.floors(&now.params)? {
+            constraints.extend(above(&floor, now, &free));
+        }
         Ok(constraints)
     };
     // The unknowns that move such parameters alone, with the first of these.
@@ -1108,6 +1141,7 @@ fn refine_with(
         let mut found: Vec<String> = model.shape_warning(&local)?.into_iter().collect();
         found.extend(model.cautions(&local));
         found.extend(model.range_warnings());
+        found.extend(model.floor_warning(&local)?);
         found.extend(model.share_warnings(&local)?);
         found.extend(model.lifted_warnings(&local)?);
         found.extend(model.left_out(&local)?);

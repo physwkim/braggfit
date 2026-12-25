@@ -63,7 +63,8 @@ impl PairDistribution {
             (
                 setup.background_terms > 0
                     || !setup.background_parts.is_empty()
-                    || setup.background_filter.is_some(),
+                    || setup.background_filter.is_some()
+                    || setup.background_least.is_some(),
                 "a background",
             ),
             (setup.sampling != Sampling::Point, "bins"),

@@ -53,6 +53,7 @@ fn project(points: usize, max_iterations: usize) -> Project {
         background_terms: 2,
         background_parts: Vec::new(),
         background_filter: None,
+        background_least: None,
         max_iterations,
         terms: Vec::new(),
     };
@@ -758,6 +759,10 @@ fn corrections_and_backgrounds_are_those_of_the_project() {
     let parts = model["background_parts"].clone();
     assert_eq!(parts.as_array().unwrap().len(), 2);
     ask(json!({ "corrections": kept, "background": { "terms": 2, "parts": parts } }));
+    let model = ask(json!({ "background": { "terms": 2, "parts": parts, "least": 0.5 } }));
+    assert_eq!(model["background_least"], 0.5);
+    let model = ask(json!({ "background": { "terms": 2, "parts": parts } }));
+    assert_eq!(model["background_least"], json!(null));
     let list = client
         .call("list_snapshots", json!({}))
         .unwrap()
@@ -802,6 +807,7 @@ fn corrections_and_backgrounds_are_those_of_the_project() {
             terms: 1,
             parts: vec![points.clone()],
             filter: Some(300),
+            least: None,
         },
         Command::LoadBackground {
             pattern: pattern(),
@@ -814,8 +820,23 @@ fn corrections_and_backgrounds_are_those_of_the_project() {
         Command::SetBackground {
             pattern: pattern(),
             terms: 2,
+            parts: vec![points.clone(), measured.clone()],
+            filter: None,
+            least: None,
+        },
+        Command::SetBackground {
+            pattern: pattern(),
+            terms: 2,
+            parts: vec![points.clone(), measured.clone()],
+            filter: None,
+            least: Some(0.5),
+        },
+        Command::SetBackground {
+            pattern: pattern(),
+            terms: 2,
             parts: vec![points, measured],
             filter: None,
+            least: None,
         },
     ] {
         direct.execute(command).unwrap();
@@ -5290,7 +5311,7 @@ fn every_command_has_a_tool() {
             "lines": [{ "wavelength": 1.1 }],
             "corrections": [],
             "resolution": { "path": "made.irf", "res": 1 },
-            "background": { "terms": 1 },
+            "background": { "terms": 1, "least": 0.0 },
             "background_file": "data.xye",
             "form_factors": { "O1": curve_of_one() },
             "anomalous": { "table": true, "sites": { "Pb1": [[-4.0, 8.5]] } },

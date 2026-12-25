@@ -1163,6 +1163,18 @@ impl Model {
                 })
             },
         );
+        let shown = now.least.map(|least| least.to_string());
+        let shown = shown.unwrap_or_default();
+        desk.line(ui, &format!("{key} least"), "least value", &shown, |text| {
+            let least = match text.trim() {
+                "" => None,
+                text => Some(cells::parse_value(text)?),
+            };
+            set(Background {
+                least,
+                ..now.clone()
+            })
+        });
         let snapshot = &desk.view.snapshot;
         let fitted = |example: &Value| model::fitted(example, snapshot, member);
         let parts = |parts| {

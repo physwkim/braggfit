@@ -34,6 +34,7 @@ fn setup(parts: Vec<Arc<dyn Background>>, filter: Option<usize>) -> Setup {
         background_terms: 1,
         background_parts: parts,
         background_filter: filter,
+        background_least: None,
         max_iterations: 50,
         terms: Vec::new(),
     }
@@ -207,4 +208,161 @@ fn a_part_that_ends_within_the_data_is_reported() {
         let warnings = calculate(&setup, &params).unwrap().warnings;
         assert_eq!(warnings.len(), count, "{warnings:?}");
     }
+}
+
+/// Without a phase in the way: the scale is 0 and fixed.
+fn bare(terms: usize, least: Option<f64>, truth: impl Fn(f64) -> f64) -> (Setup, Params) {
+    let mut setup = setup(Vec::new(), None);
+    setup.background_terms = terms;
+    setup.background_least = least;
+    let [low, high] = [setup.data.two_theta[0], setup.data.two_theta[3999]];
+    let t = |x: f64| (2.0 * x - low - high) / (high - low);
+    let noise = |i: usize| 3.0 * (1.7 * i as f64).sin();
+    let own = setup.data.two_theta.iter().enumerate();
+    let intensity = own.map(|(i, x)| truth(t(*x)) + noise(i)).collect();
+    Arc::make_mut(&mut setup.data).intensity = intensity;
+    let mut params = initial_parameters(&setup).unwrap();
+    params.get_mut("g/scale").unwrap().value = 0.0;
+    for i in 0..terms {
+        params
+            .get_mut(&format!("pattern/background/{i}"))
+            .unwrap()
+            .state = FREE;
+    }
+    (setup, params)
+}
+
+fn lowest(values: &[f64]) -> f64 {
+    values.iter().copied().fold(f64::INFINITY, f64::min)
+}
+
+#[test]
+fn a_line_stops_at_the_least_value_where_least_squares_put_it() {
+    let line = |t: f64| 40.0 - 60.0 * t;
+    let (setup, params) = bare(2, Some(5.0), line);
+    let outcome = rietveld(&setup, &params, &Control::default()).unwrap();
+    assert_eq!(outcome.status, Status::Converged);
+    // All that is left free is a in 5 + a (1 - t).
+    let points = setup.data.intensity.iter().enumerate();
+    let [mut above, mut below] = [0.0; 2];
+    for (i, y) in points {
+        let u = 1.0 - (2.0 * i as f64 / 3999.0 - 1.0);
+        above += u * (y - 5.0);
+        below += u * u;
+    }
+    let a = above / below;
+    for (i, wanted) in [5.0 + a, -a].into_iter().enumerate() {
+        let own = &outcome.values[i];
+        assert!((own.value - wanted).abs() < 1.0e-5, "{own:?} for {wanted}");
+        // The esd of a, for the two move together.
+        assert!((own.esd.unwrap() * below.sqrt() - 1.0).abs() < 1.0e-6);
+        assert!(!own.at_bound);
+    }
+    let rests = |warning: &&String| warning.contains("rests on its least value 5 at 47.99");
+    assert_eq!(outcome.warnings.iter().filter(rests).count(), 1);
+}
+
+#[test]
+fn a_least_value_that_is_not_reached_changes_nothing() {
+    let curve = |t: f64| 60.0 + 30.0 * t - 25.0 * (3.0 * t).cos();
+    let fit = |least| {
+        let (setup, params) = bare(8, least, curve);
+        rietveld(&setup, &params, &Control::default()).unwrap()
+    };
+    let (free, kept) = (fit(None), fit(Some(1.0)));
+    for (a, b) in free.values.iter().zip(&kept.values) {
+        assert!((a.value - b.value).abs() < 1.0e-6 * a.esd.unwrap());
+        assert_eq!(a.esd.map(f32_of), b.esd.map(f32_of));
+    }
+    assert_eq!(free.warnings, kept.warnings);
+}
+
+fn f32_of(value: f64) -> f32 {
+    value as f32
+}
+
+/// The sum is convex in the coefficients, so what no small step betters is the minimum.
+#[test]
+fn a_curve_that_dips_twice_keeps_above_the_least_value_everywhere() {
+    let curve = |t: f64| 20.0 + 60.0 * (7.0 * t).cos() + 15.0 * t;
+    let (setup, params) = bare(12, Some(0.0), curve);
+    let outcome = rietveld(&setup, &params, &Control::default()).unwrap();
+    assert_eq!(outcome.status, Status::Converged);
+    let at = |params: &Params| {
+        let background = calculate(&setup, params).unwrap().background;
+        let of = setup.data.intensity.iter().zip(&background);
+        let chi2: f64 = of.map(|(y, b)| (y - b).powi(2)).sum();
+        (chi2, lowest(&background))
+    };
+    let (best, low) = at(&outcome.params);
+    assert!((-1.0e-3..1.0e-2).contains(&low), "{low}");
+    let mut tried = 0;
+    for seed in 0..400u32 {
+        let mut other = outcome.params.clone();
+        for i in 0..12 {
+            let random = (f64::from(seed * 12 + i + 1) * 12.9898).sin() * 43758.5453;
+            let param = other.get_mut(&format!("pattern/background/{i}")).unwrap();
+            param.value += 0.02 * (random.fract().abs() - 0.5);
+        }
+        // Raised to where it is allowed.
+        let short = (-at(&other).1).max(0.0);
+        other.get_mut("pattern/background/0").unwrap().value += short;
+        let (chi2, low) = at(&other);
+        assert!(low > -1.0e-3);
+        assert!(chi2 > best - 1.0e-6 * best, "{chi2} against {best}");
+        tried += 1;
+    }
+    assert_eq!(tried, 400);
+    let mut far = params;
+    far.get_mut("pattern/background/0").unwrap().value = -300.0;
+    far.get_mut("pattern/background/5").unwrap().value = 80.0;
+    let other = rietveld(&setup, &far, &Control::default()).unwrap();
+    assert_eq!(other.status, Status::Converged);
+    assert!((at(&other.params).0 / best - 1.0).abs() < 1.0e-6);
+}
+
+#[test]
+fn the_least_value_holds_for_parts_that_are_not_linear() {
+    let mut setup = setup(vec![Arc::new(Debye::new(0.62, &[2.0]).unwrap())], None);
+    let mut truth = initial_parameters(&setup).unwrap();
+    for (name, value) in [
+        ("g/scale", SCALE),
+        ("pattern/background/0", 20.0),
+        ("pattern/background/debye1", 200.0),
+        ("pattern/background/distance1", 2.1),
+    ] {
+        truth.get_mut(name).unwrap().value = value;
+    }
+    measure(&mut setup, &truth);
+    setup.background_least = Some(0.0);
+    let mut params = truth;
+    for name in [
+        "g/scale",
+        "pattern/background/0",
+        "pattern/background/debye1",
+        "pattern/background/distance1",
+    ] {
+        params.get_mut(name).unwrap().state = FREE;
+    }
+    params
+        .get_mut("pattern/background/distance1")
+        .unwrap()
+        .value = 2.0;
+    let outcome = rietveld(&setup, &params, &Control::default()).unwrap();
+    assert_eq!(outcome.status, Status::Converged);
+    let low = lowest(&calculate(&setup, &outcome.params).unwrap().background);
+    assert!((-1.0e-3..1.0e-2).contains(&low), "{low}");
+}
+
+#[test]
+fn a_least_value_needs_a_background_that_can_reach_it() {
+    let (setup, mut params) = bare(2, Some(5.0), |_| 40.0);
+    let constant = params.get_mut("pattern/background/0").unwrap();
+    (constant.value, constant.state) = (0.0, State::Fixed);
+    let error = rietveld(&setup, &params, &Control::default()).unwrap_err();
+    assert!(error.to_string().contains("is below 5, its least value"));
+    let mut both = setup;
+    both.background_filter = Some(400);
+    let error = initial_parameters(&both).unwrap_err();
+    assert!(error.to_string().contains("takes no least value"));
 }

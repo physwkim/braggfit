@@ -522,6 +522,8 @@ pub struct Setup {
     /// Shortest wave of the background, in points, that [`crate::fourier_filter`] takes from what
     /// the fit leaves. The data have to be evenly spaced.
     pub background_filter: Option<usize>,
+    /// The background of a fit is nowhere below it.
+    pub background_least: Option<f64>,
     /// Of one fit; see [`Outcome::iterations`].
     pub max_iterations: usize,
     /// Effects on the peaks besides those the fields above describe.

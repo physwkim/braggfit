@@ -87,6 +87,7 @@ fn submit(project: &Project) {
                 terms: setup.background_terms,
                 parts: parts.collect(),
                 filter: setup.background_filter,
+                least: None,
             },
         );
         let lines = mirror::lines(&snapshot, &member.name);
@@ -154,6 +155,7 @@ fn background(points: BackgroundSpec) -> Command {
         terms: 0,
         parts: vec![points],
         filter: None,
+        least: None,
     }
 }
 

@@ -86,6 +86,7 @@ fn heights(titanium: &str, oxygen: &str, radiation: Radiation) -> ([f64; 2], Vec
         background_terms: 1,
         background_parts: Vec::new(),
         background_filter: None,
+        background_least: None,
         max_iterations: 1,
         terms: Vec::new(),
     };
@@ -172,6 +173,7 @@ fn a_given_form_factor_takes_the_place_of_the_table() {
             background_terms: 1,
             background_parts: Vec::new(),
             background_filter: None,
+            background_least: None,
             max_iterations: 1,
             terms: Vec::new(),
         }

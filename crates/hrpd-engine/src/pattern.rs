@@ -286,6 +286,17 @@ pub(crate) enum Intensities<'a> {
     All(&'a [f64]),
 }
 
+/// Derivatives at each point of the data.
+type ByName = Vec<(String, Vec<f64>)>;
+
+/// What keeps the background of a fit at [`Setup::background_least`] or above.
+pub(crate) struct Floor {
+    /// At each point of the data.
+    pub above: Vec<f64>,
+    /// By the parameters of the background.
+    pub slopes: ByName,
+}
+
 pub(crate) struct Evaluation {
     pub y: Vec<f64>,
     pub background: Vec<f64>,
@@ -1305,6 +1316,19 @@ impl<'a> Model<'a> {
         }
         if let Some(window) = setup.background_filter {
             evenly_spaced(&setup.data.two_theta, window)?;
+        }
+        if let Some(least) = setup.background_least {
+            if !least.is_finite() {
+                return Err(EngineError::Unsupported(
+                    "the least value of the background is not a number".into(),
+                ));
+            }
+            if setup.background_filter.is_some() {
+                return Err(EngineError::Unsupported(
+                    "the background of a Fourier filter follows the data and takes no least value"
+                        .into(),
+                ));
+            }
         }
         let refinable = |term: &Shared<dyn Term>| term.spec() == Some(TermSpec::Wavelength);
         if setup.terms.iter().any(refinable) {
@@ -4052,6 +4076,89 @@ impl<'a> Model<'a> {
         parts.collect()
     }
 
+    /// The background at each point of the data, and its slopes by its parameters.
+    fn background(&self, params: &Params) -> Result<(Vec<f64>, ByName), EngineError> {
+        let mut slopes: Vec<(String, Vec<f64>)> = (0..self.setup.background_terms)
+            .map(|i| (format!("pattern/background/{i}"), self.chebyshev(i)))
+            .collect();
+        let mut whole = vec![0.0; self.setup.data.two_theta.len()];
+        for (name, column) in &slopes {
+            let coefficient = value(params, name)?;
+            (whole.iter_mut().zip(column)).for_each(|(b, t)| *b += coefficient * t);
+        }
+        let parts = self.setup.background_parts.iter();
+        for (part, curve) in parts.zip(self.background_parts(params)?) {
+            whole
+                .iter_mut()
+                .zip(&curve.value)
+                .for_each(|(b, v)| *b += v);
+            let names = part.parameters().into_iter().map(|own| own.name);
+            slopes.extend(names.zip(curve.by_parameters));
+        }
+        Ok((whole, slopes))
+    }
+
+    /// How far the background is below [`Setup::background_least`] where it is lowest against it.
+    pub fn shortfall(&self, params: &Params) -> Result<f64, EngineError> {
+        let Some(least) = self.setup.background_least else {
+            return Ok(0.0);
+        };
+        let (background, _) = self.background(params)?;
+        Ok(background.iter().fold(0.0, |most, b| (least - b).max(most)))
+    }
+
+    /// The background above [`Setup::background_least`] at each point; refused where it is below.
+    pub fn floor(&self, params: &Params) -> Result<Option<Floor>, EngineError> {
+        let Some(least) = self.setup.background_least else {
+            return Ok(None);
+        };
+        let (mut above, slopes) = self.background(params)?;
+        // Of the size of the background: a step ends at a condition within 10⁻⁶ of an uncertainty.
+        let slack = 1.0e-6 * above.iter().fold(least.abs(), |most, b| b.abs().max(most));
+        for (b, x) in above.iter_mut().zip(&self.setup.data.two_theta) {
+            if *b < least - slack {
+                return Err(EngineError::Unsupported(format!(
+                    "the background at {x:.4} is below {least}, its least value: it is {b:.6}"
+                )));
+            }
+            *b -= least;
+        }
+        Ok(Some(Floor { above, slopes }))
+    }
+
+    /// Where the background rests on its least value.
+    pub fn floor_warning(&self, params: &Params) -> Result<Option<String>, EngineError> {
+        const NEAR: f64 = 1.0e-5;
+        let Some(least) = self.setup.background_least else {
+            return Ok(None);
+        };
+        let (background, _) = self.background(params)?;
+        let size = background
+            .iter()
+            .fold(least.abs(), |most, b| b.abs().max(most));
+        let rests: Vec<bool> = (background.iter())
+            .map(|b| b - least <= NEAR * size)
+            .collect();
+        let runs = rests.chunk_by(|a, b| a == b);
+        let mut first = 0;
+        let mut at = Vec::new();
+        for run in runs {
+            if run[0] {
+                at.push(self.setup.data.two_theta[first + run.len() / 2]);
+            }
+            first += run.len();
+        }
+        let shown: Vec<String> = at.iter().take(5).map(|x| format!("{x:.2}")).collect();
+        let more = if at.len() > shown.len() { ", …" } else { "" };
+        Ok((!at.is_empty()).then(|| {
+            format!(
+                "the background rests on its least value {least} at {}{more}: the data ask for \
+                 less there",
+                shown.join(", ")
+            )
+        }))
+    }
+
     /// The data without the parts of the background that are not the polynomial.
     pub fn above_parts(&self, params: &Params) -> Result<Vec<f64>, EngineError> {
         let mut rest = self.setup.data.intensity.clone();
@@ -4685,6 +4792,7 @@ mod tests {
             background_terms: 3,
             background_parts: Vec::new(),
             background_filter: None,
+            background_least: None,
             max_iterations: 1,
             terms: vec![Arc::new(Made)],
         }

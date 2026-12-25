@@ -183,7 +183,7 @@ pub fn makes_parameters_anew(command: &Command) -> bool {
 pub fn model(snapshot: &Snapshot) -> Value {
     /// What a pattern of times of flight or energies does not have or use.
     const OF_ANGLES: [&str; 4] = ["lines", "shape", "axial", "radius_mm"];
-    const OF_PEAKS: [&str; 8] = [
+    const OF_PEAKS: [&str; 9] = [
         "lines",
         "shape",
         "axial",
@@ -192,6 +192,7 @@ pub fn model(snapshot: &Snapshot) -> Value {
         "background_terms",
         "background_parts",
         "background_filter",
+        "background_least",
     ];
 
     const OF_DATA: [&str; 7] = [
@@ -291,6 +292,7 @@ pub fn model(snapshot: &Snapshot) -> Value {
             "background_parts":
                 setup.background_parts.iter().map(|part| brief(&part.spec())).collect::<Vec<_>>(),
             "background_filter": setup.background_filter,
+            "background_least": setup.background_least,
             "corrections": setup.terms.iter().map(|term| brief(&term.spec())).collect::<Vec<_>>(),
             "max_iterations": setup.max_iterations,
             "phases": phases.collect::<Vec<_>>(),

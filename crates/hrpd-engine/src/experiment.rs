@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::energy::GAIN;
 use crate::known::Known;
 use crate::model::{Param, Params, Phase, Setup, State};
-use crate::pattern::{Column, Evaluation, Intensities, Model};
+use crate::pattern::{Column, Evaluation, Floor, Intensities, Model};
 use crate::restraints::Restraint;
 use crate::rigid::Body;
 use crate::terms::Condition;
@@ -497,6 +497,51 @@ impl<'a> Stack<'a> {
             found.extend(part.outside(conditions));
         }
         Ok(found)
+    }
+
+    /// See [`Model::floor`]; by the names that all patterns together have.
+    pub fn floors(&self, params: &Params) -> Result<Vec<Floor>, EngineError> {
+        let mut found = Vec::new();
+        for part in &self.parts {
+            if part.setup.background_least.is_none() {
+                continue;
+            }
+            let floor = part.model.floor(&part.local(params)?);
+            let floor = floor.map_err(|error| part.explain(error))?;
+            found.extend(floor.map(|mut floor| {
+                for (name, _) in &mut floor.slopes {
+                    let own = part.names.iter().find(|(local, _)| local == name);
+                    name.clone_from(&own.expect("a name of the model").1);
+                }
+                floor
+            }));
+        }
+        Ok(found)
+    }
+
+    /// With the constant term of each background, where it is free, raised to where the background
+    /// is nowhere below its least value.
+    pub fn raised(&self, params: &Params) -> Result<Params, EngineError> {
+        let mut raised = params.clone();
+        for part in &self.parts {
+            if part.setup.background_least.is_none() {
+                continue;
+            }
+            let now = self.known.resolve(&raised)?.params;
+            let short = part.model.shortfall(&part.local(&now)?)?;
+            let constant = part
+                .names
+                .iter()
+                .find(|(l, _)| *l == "pattern/background/0");
+            if let Some((_, name)) = constant
+                && short > 0.0
+                && let Some(param) = raised.get_mut(name)
+                && let State::Free { max, .. } = param.state
+            {
+                param.value = (param.value + short).min(max.unwrap_or(f64::INFINITY));
+            }
+        }
+        Ok(raised)
     }
 
     /// See [`Model::mixtures`].

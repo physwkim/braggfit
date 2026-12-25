@@ -31,6 +31,7 @@ fn pattern(span: f64, axial: Option<[f64; 2]>) -> (Setup, Params) {
         background_terms: 1,
         background_parts: Vec::new(),
         background_filter: None,
+        background_least: None,
         max_iterations: 50,
         terms: Vec::new(),
     };

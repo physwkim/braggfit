@@ -998,6 +998,7 @@ fn files_give_a_resolution_and_a_background() {
         terms: 1,
         parts: vec![points],
         filter: Some(300),
+        least: None,
     };
     project.execute(set).unwrap();
     let names = values(&project, "pattern/background/");

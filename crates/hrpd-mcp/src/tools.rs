@@ -1057,6 +1057,8 @@ struct BackgroundName {
     /// Shortest wave, in points, that a Fourier filter takes from what the fit leaves; it has to
     /// be much longer than a peak is wide.
     filter: Option<usize>,
+    /// A fit keeps the background from going below this value anywhere; not with a filter.
+    least: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
@@ -2799,6 +2801,7 @@ impl Server {
                     terms: asked.terms,
                     parts: parts(asked.parts, loaded.collect())?,
                     filter: asked.filter,
+                    least: asked.least,
                 });
             }
             if let Some(path) = &asked.background_file {

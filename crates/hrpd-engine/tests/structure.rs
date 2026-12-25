@@ -24,6 +24,7 @@ fn setup(file: &str) -> Setup {
         background_terms: 1,
         background_parts: Vec::new(),
         background_filter: None,
+        background_least: None,
         max_iterations: 50,
         terms: Vec::new(),
     }

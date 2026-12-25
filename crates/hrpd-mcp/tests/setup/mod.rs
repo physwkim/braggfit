@@ -33,6 +33,7 @@ fn fields(setup: &Setup) -> Vec<(String, String)> {
         background_terms,
         background_parts,
         background_filter,
+        background_least,
         max_iterations,
         terms,
     } = setup;
@@ -49,6 +50,7 @@ fn fields(setup: &Setup) -> Vec<(String, String)> {
         ("background_terms", format!("{background_terms:?}")),
         ("background_parts", format!("{background_parts:?}")),
         ("background_filter", format!("{background_filter:?}")),
+        ("background_least", format!("{background_least:?}")),
         ("max_iterations", format!("{max_iterations:?}")),
         ("terms", format!("{terms:?}")),
     ];

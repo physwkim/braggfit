@@ -151,6 +151,7 @@ fn setup_of(phase: &Phase, radiation: Radiation) -> Setup {
         background_terms: 1,
         background_parts: Vec::new(),
         background_filter: None,
+        background_least: None,
         max_iterations: 1,
         terms: Vec::new(),
     }

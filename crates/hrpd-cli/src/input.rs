@@ -808,6 +808,8 @@ struct BackgroundEntry {
     peaks: Option<Vec<Hump>>,
     /// Shortest wave, in points, that a Fourier filter takes from what the fit leaves.
     filter: Option<usize>,
+    /// The background of a fit is nowhere below it.
+    least: Option<f64>,
 }
 
 impl BackgroundEntry {
@@ -2152,6 +2154,7 @@ impl Input {
                 false => 0,
             },
             background_parts: parts.transpose()?.unwrap_or_default(),
+            background_least: own.background.as_ref().and_then(|b| b.least),
             background_filter: own.background.and_then(|b| b.filter),
             max_iterations: self.model.max_iterations,
             terms,
@@ -3645,6 +3648,16 @@ mod tests {
         );
         assert!(names("interpolation = \"linear\"").is_err());
         assert!(names("file = \"none.xye\"").is_err());
+    }
+
+    #[test]
+    fn a_background_has_a_least_value() {
+        let least = |entry: &str| {
+            let snapshot = project(&format!("[background]\n{entry}"))?.snapshot();
+            Ok::<_, Error>(snapshot.experiment.patterns[0].setup.background_least)
+        };
+        assert_eq!(least("least = 0").unwrap(), Some(0.0));
+        assert_eq!(least("distances = [1.6]").unwrap(), None);
     }
 
     #[test]

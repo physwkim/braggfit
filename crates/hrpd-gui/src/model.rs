@@ -30,6 +30,7 @@ pub struct Background {
     pub terms: usize,
     pub parts: Vec<Value>,
     pub filter: Option<usize>,
+    pub least: Option<f64>,
 }
 
 pub fn background(member: &Member) -> Background {
@@ -39,6 +40,7 @@ pub fn background(member: &Member) -> Background {
         terms: member.setup.background_terms,
         parts: parts.map(|spec| view::brief(&spec)).collect(),
         filter: member.setup.background_filter,
+        least: member.setup.background_least,
     }
 }
 
@@ -50,6 +52,7 @@ pub fn set_background(member: &Member, asked: Background) -> Commands {
         terms: asked.terms,
         parts: view::parts(asked.parts, loaded.collect())?,
         filter: asked.filter,
+        least: asked.least,
     }])
 }
 

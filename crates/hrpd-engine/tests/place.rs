@@ -31,6 +31,7 @@ fn setup(cif: &str, x: impl Iterator<Item = f64>) -> Setup {
         background_terms: 1,
         background_parts: Vec::new(),
         background_filter: None,
+        background_least: None,
         max_iterations: 200,
         terms: Vec::new(),
     }

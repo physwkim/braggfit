@@ -118,6 +118,7 @@ fn a_point_is_placed_on_top_of_the_other_parts() {
         terms: 1,
         parts: vec![debye.clone()],
         filter: None,
+        least: None,
     };
     project.execute(set).unwrap();
     let name = "pattern/background/debye1".to_owned();
@@ -193,6 +194,7 @@ fn what_would_not_be_where_it_is_placed_is_refused() {
         terms,
         parts: vec![part.clone().unwrap()],
         filter,
+        least: None,
     };
     project.execute(set(2, None)).unwrap();
     refused(Pick::Add(vec![[30.0, 1.0]]), "polynomial of 2 terms");

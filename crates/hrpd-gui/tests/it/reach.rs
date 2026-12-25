@@ -397,6 +397,7 @@ fn every_command_has_a_widget() {
     let filter = "Fourier filter first: background filter";
     enters(&mut screen, filter, "100");
     enters(&mut screen, filter, "");
+    enters(&mut screen, "least value first: background least", "0");
     enters(&mut screen, "exclude first: excluded", "20 to 21");
     enters(&mut screen, "another line first: line", "1.0025, 0.5");
     chooses(

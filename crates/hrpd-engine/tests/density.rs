@@ -73,6 +73,7 @@ fn made(phase: Phase, wavelength: f64) -> (Setup, Params) {
         background_terms: 1,
         background_parts: Vec::new(),
         background_filter: None,
+        background_least: None,
         max_iterations: 10,
         terms: Vec::new(),
     };

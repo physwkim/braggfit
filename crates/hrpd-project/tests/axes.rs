@@ -106,6 +106,7 @@ fn setup(phase: Phase, radiation: Radiation, points: u32) -> Setup {
         background_terms: 2,
         background_parts: Vec::new(),
         background_filter: None,
+        background_least: None,
         max_iterations: 20,
         terms: Vec::new(),
     }

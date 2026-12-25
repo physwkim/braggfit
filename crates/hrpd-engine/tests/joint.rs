@@ -39,6 +39,7 @@ fn member(name: &str, wavelength: f64, radiation: Radiation) -> Member {
             background_terms: 2,
             background_parts: Vec::new(),
             background_filter: None,
+            background_least: None,
             max_iterations: 100,
             terms: Vec::new(),
         },

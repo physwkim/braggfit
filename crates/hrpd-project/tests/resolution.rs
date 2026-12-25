@@ -34,6 +34,7 @@ fn level(data: Pattern) -> Project {
         background_terms: 2,
         background_parts: Vec::new(),
         background_filter: None,
+        background_least: None,
         max_iterations: 5,
         terms: Vec::new(),
     })

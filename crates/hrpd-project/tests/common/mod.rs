@@ -34,6 +34,7 @@ pub fn setup(max_iterations: usize) -> Setup {
         background_terms: 2,
         background_parts: Vec::new(),
         background_filter: None,
+        background_least: None,
         max_iterations,
         terms: Vec::new(),
     };

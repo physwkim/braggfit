@@ -447,6 +447,9 @@ pub enum Command {
         #[serde(default)]
         parts: Vec<BackgroundSpec>,
         filter: Option<usize>,
+        /// See [`hrpd_engine::Setup::background_least`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        least: Option<f64>,
     },
     /// Adds a measured background to that of a pattern, in place of another measured one.
     LoadBackground {
@@ -1864,10 +1867,18 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             terms,
             parts,
             filter,
+            least,
         } => {
             let built = parts.iter().map(BackgroundSpec::build);
             let built = built.collect::<Result<_, _>>()?;
-            set_background(&mut next, current, pattern, *terms, built, *filter)?;
+            set_background(
+                &mut next,
+                current,
+                pattern,
+                *terms,
+                built,
+                (*filter, *least),
+            )?;
         }
         Command::LoadBackground { pattern, .. } => {
             let Content::Data { data, .. } = &change.content else {
@@ -1875,13 +1886,14 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             };
             let setup = &member(&mut next, pattern)?.setup;
             let (terms, filter) = (setup.background_terms, setup.background_filter);
+            let least = setup.background_least;
             let measured = |part: &Arc<dyn Background>| {
                 matches!(part.spec(), Some(BackgroundSpec::Measured { .. }))
             };
             let mut parts = setup.background_parts.clone();
             parts.retain(|part| !measured(part));
             parts.push(Arc::new(Measured::new((**data).clone())?));
-            set_background(&mut next, current, pattern, terms, parts, filter)?;
+            set_background(&mut next, current, pattern, terms, parts, (filter, least))?;
         }
         Command::LoadData {
             pattern,
@@ -2458,7 +2470,7 @@ fn set_bank(
     (setup.shape, setup.axial, setup.radius_mm) = (None, None, None);
     setup.sampling = Sampling::Point;
     setup.background_parts.clear();
-    setup.background_filter = None;
+    (setup.background_filter, setup.background_least) = (None, None);
     let is_list = matches!(bank, TermSpec::Intensities(_));
     let has_peaks = !is_list && !matches!(bank, TermSpec::PairDistribution(_));
     if !has_peaks {
@@ -2718,11 +2730,11 @@ fn set_background(
     pattern: &str,
     terms: usize,
     parts: Vec<Arc<dyn Background>>,
-    filter: Option<usize>,
+    (filter, least): (Option<usize>, Option<f64>),
 ) -> Result<(), EngineError> {
     let setup = &mut member(next, pattern)?.setup;
     setup.background_terms = setup.background_terms.min(terms);
-    setup.background_filter = None;
+    (setup.background_filter, setup.background_least) = (None, None);
     let form = |part: &Arc<dyn Background>| part.spec().map(|spec| spec.form());
     let wanted: Vec<_> = parts.iter().map(form).collect();
     (setup.background_parts).retain(|part| wanted.contains(&form(part)));
@@ -2730,7 +2742,7 @@ fn set_background(
     let setup = &mut member(next, pattern)?.setup;
     setup.background_terms = terms;
     setup.background_parts = parts;
-    setup.background_filter = filter;
+    (setup.background_filter, setup.background_least) = (filter, least);
     next.cuts.allow_filter(&next.experiment, pattern)?;
     renew(next, current, &common)?;
     mirror::take(next, current);
