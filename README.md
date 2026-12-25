@@ -103,7 +103,8 @@ The axis of a pattern of times of flight is the time in µs everywhere: excluded
 background, plots and exports. A pattern of angles becomes one of times in one step, with the file and its detector bank:
 "Load times of flight…" in the step Data, or `load_data` with `time_of_flight` by MCP. The phases with their parameters stay
 except their scales; the radiation, instrument, background and excluded regions start anew. The bank is then the correction
-`time_of_flight`, which also holds the shape of the peaks.
+`time_of_flight`, which also holds the shape of the peaks. Another `two_theta` in it leaves the calibration and the other
+values of the bank as they are.
 
 A pattern of an energy-dispersive X-ray detector is made the same way and has its axis in keV: "Load energies…", or `load_data`
 with `energy_dispersive`, which needs only the angle of the detector. The spectrum of the beam and the absorption of the
