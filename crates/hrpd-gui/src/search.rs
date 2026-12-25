@@ -411,8 +411,7 @@ pub struct Form {
     pub periodic: BTreeSet<String>,
     pub fixed: BTreeSet<String>,
     pub contacts: Vec<Near>,
-    /// Looks for the magnetic moments in place of the positions.
-    pub moments: bool,
+    pub sought: Sought,
     /// μB, for a moment parameter without limits.
     pub largest: String,
     pub scale: Option<Scale>,
@@ -436,6 +435,25 @@ pub fn parts<'a>(names: impl Iterator<Item = &'a String> + Clone) -> Vec<[String
         (names.clone().any(|own| *own == other)).then(|| [name.clone(), other])
     };
     names.clone().filter_map(other).collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sought {
+    Atoms,
+    /// While the atoms stay.
+    Moments,
+    /// And the extinction of a crystal, where it has a range.
+    Both,
+}
+
+impl Sought {
+    pub fn atoms(self) -> bool {
+        self != Self::Moments
+    }
+
+    pub fn moments(self) -> bool {
+        self != Self::Atoms
+    }
 }
 
 impl Default for Form {
@@ -467,7 +485,7 @@ impl Default for Form {
             periodic: BTreeSet::new(),
             fixed: BTreeSet::new(),
             contacts: Vec::new(),
-            moments: false,
+            sought: Sought::Atoms,
             largest: SearchMoments::default().largest.to_string(),
             scale: None,
             either: Vec::new(),
@@ -480,7 +498,11 @@ impl Form {
     pub fn of(search: Search, snapshot: &Snapshot) -> (Self, Vec<String>) {
         let experiment = &snapshot.experiment;
         let (options, overlap) = (search.options, search.overlap);
-        let sought = search.moments.is_some();
+        let sought = match &search.moments {
+            None => Sought::Atoms,
+            Some(own) if own.atoms => Sought::Both,
+            Some(_) => Sought::Moments,
+        };
         let moments = search.moments.unwrap_or_default();
         let has = |member: &&Member| {
             let mut phases = member.setup.phases.iter();
@@ -517,7 +539,7 @@ impl Form {
             periodic: search.periodic.into_iter().collect(),
             fixed: search.fixed.into_iter().collect(),
             contacts: search.contacts.into_iter().map(Near::from).collect(),
-            moments: sought,
+            sought,
             largest: moments.largest.to_string(),
             scale: moments.scale,
             either: moments.either,
@@ -538,9 +560,10 @@ impl Form {
             Ok(known) => notes.extend(
                 (form.limits.keys().chain(&form.periodic).chain(&form.fixed))
                     .filter(|name| !known.contains_key(*name))
-                    .map(|name| match form.moments {
-                        true => format!("[search]: {name} is not a moment of the phase"),
-                        false => format!("[search]: {name} is not a position of the phase"),
+                    .map(|name| match form.sought {
+                        Sought::Atoms => format!("[search]: {name} is not a position of the phase"),
+                        Sought::Moments => format!("[search]: {name} is not a moment of the phase"),
+                        Sought::Both => format!("[search]: {name} is not searched"),
                     }),
             ),
         }
@@ -579,7 +602,7 @@ impl Form {
     /// Whether there is a list whose reflections the points of a profile can be of.
     #[must_use]
     pub fn has_list(&self, experiment: &Experiment) -> bool {
-        match self.moments {
+        match self.sought.moments() {
             true => self.of_list(experiment),
             false => self.list.is_some(),
         }
@@ -604,14 +627,14 @@ impl Form {
             pattern: Some(self.pattern.clone()),
             bodies: self.changed_bodies(&snapshot.experiment),
             around: self.near()?,
-            moments: self.sought(Vec::new())?,
+            moments: self.asked(Vec::new())?,
             ..Search::default()
         };
         guarded(|| search.variables(snapshot))
     }
 
-    fn sought(&self, either: Vec<[String; 2]>) -> Result<Option<SearchMoments>, String> {
-        if !self.moments {
+    fn asked(&self, either: Vec<[String; 2]>) -> Result<Option<SearchMoments>, String> {
+        if !self.sought.moments() {
             return Ok(None);
         }
         let largest = match parse_value(&self.largest) {
@@ -622,6 +645,7 @@ impl Form {
             }
         };
         Ok(Some(SearchMoments {
+            atoms: self.sought.atoms(),
             largest,
             scale: self.scale,
             either,
@@ -629,7 +653,7 @@ impl Form {
     }
 
     fn changed_bodies(&self, experiment: &Experiment) -> Option<Vec<Body>> {
-        if self.moments {
+        if !self.sought.atoms() {
             return None;
         }
         let bodies = self.bodies(experiment);
@@ -638,7 +662,7 @@ impl Form {
 
     fn near(&self) -> Result<Option<Around>, String> {
         let [distance, angle] = &self.around;
-        if self.moments || distance.trim().is_empty() {
+        if !self.sought.atoms() || distance.trim().is_empty() {
             return Ok(None);
         }
         let above = |text: &str| match parse_value(text) {
@@ -728,7 +752,7 @@ impl Form {
         Ok(Search {
             phase: Some(self.phase.clone()),
             pattern: Some(self.pattern.clone()),
-            intensities: self.list.clone().filter(|_| !self.moments),
+            intensities: self.list.clone().filter(|_| !self.sought.moments()),
             points: self.points.clone().filter(|_| self.has_list(experiment)),
             bodies: self.changed_bodies(experiment),
             limits: limits.collect::<Result<_, String>>()?,
@@ -742,7 +766,7 @@ impl Form {
                 .cloned()
                 .collect(),
             fixed: self.fixed.iter().filter(|n| known(n)).cloned().collect(),
-            contacts: (self.contacts.iter().filter(|_| !self.moments))
+            contacts: (self.contacts.iter().filter(|_| self.sought.atoms()))
                 .map(|near| near.read(phase))
                 .collect::<Result<_, _>>()?,
             overlap: match self.profile {
@@ -754,12 +778,12 @@ impl Form {
                 },
             },
             profile: self.profile,
-            moments: self.sought(self.either.clone())?,
+            moments: self.asked(self.either.clone())?,
             options: Options {
                 seed: whole("random numbers", &self.seed, 0)? as u64,
                 runs: whole("runs", &self.runs, 1)?,
                 threads: whole("threads", &self.threads, 0)?,
-                cycles: whole("moves", &self.cycles, 1)?,
+                cycles: whole("cycles", &self.cycles, 1)?,
                 cooling: number("cooling", &self.cooling)?,
                 temperatures: whole("temperatures", &self.temperatures, 1)?,
                 contact_weight: number("weight of geometry", &self.contact_weight)?,
@@ -1176,6 +1200,7 @@ mod tests {
             fixed: vec![y.clone()],
             profile: true,
             moments: Some(SearchMoments {
+                atoms: false,
                 largest: 4.0,
                 scale: Some(Scale::Kept),
                 either: vec![["A/one/my".into(), "A/one/iy".into()]],
@@ -1198,6 +1223,16 @@ mod tests {
                 ..search
             }
         );
+        let near = form.contacts.remove(0);
+        form.sought = Sought::Both;
+        let asked = form.read(&snapshot).unwrap();
+        assert!(asked.moments.is_some_and(|own| own.atoms));
+        assert_eq!(asked.around.map(|own| own.distance), Some(0.4));
+        assert_eq!(asked.intensities, None);
+        let known = form.positions(&snapshot).unwrap();
+        assert!(known.contains_key(&x) && known.keys().any(|name| name.ends_with("/x")));
+        form.contacts.push(near);
+        assert!(form.read(&snapshot).is_err());
         form.largest = "0".into();
         let refused = form.read(&snapshot).unwrap_err();
         assert!(refused.contains("the largest moment “0”"), "{refused}");

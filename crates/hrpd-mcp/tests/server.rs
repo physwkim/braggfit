@@ -5924,6 +5924,19 @@ fn the_moments_of_the_example_are_searched_and_taken() {
     assert_eq!(fitted["state"], "converged", "{fitted}");
     base = client.call("list_snapshots", json!({})).unwrap()["current"].clone();
     search["base_revision"] = base.clone();
+    let mut both = search.clone();
+    both["moments"]["atoms"] = json!(true);
+    both["around"] = json!({ "distance": 0.1 });
+    both["contacts"] = json!([{ "apart": { "atoms": ["Mn1", "O1"], "least": 1, "sigma": 0.1 } }]);
+    both["fixed"] = json!(["A/O1/x", "A/O1/y", "A/O1/z"]);
+    both["runs"] = json!(3);
+    let status = ended("search", both);
+    let best = &status["solutions"][0];
+    assert!(best["spread_angstrom"].is_number(), "{status}");
+    let labels: Vec<&String> = best["atoms"].as_object().unwrap().keys().collect();
+    assert_eq!(labels, ["Mn1", "O1"]);
+    assert_eq!(best["moments"].as_array().unwrap().len(), 2, "{best}");
+
     let status = ended("search", search);
     let best = &status["solutions"][0];
     let names = |own: &Value| own["name"].as_str().unwrap().to_owned();

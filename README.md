@@ -1712,8 +1712,19 @@ Intensities of moments alone tell their size only with a known scale, so refine 
 `scale` it is fitted if some of the intensities are of nuclei, and kept if not. `either` is for coefficients that are purely real or
 purely imaginary. A powder pattern leaves much open, such as moments all turned about together: solutions that explain it equally
 well are named. The moments are searched by their components along the axes; one given by size and angles gets its size and
-angles back, but none of these can be tied. `[[search.contacts]]`, `around`, `[[search.bodies]]` and a file of `intensities`
-are for atoms only, extinction is left out, and flipping ratios are refused.
+angles back, but none of these can be tied. A file of `intensities` is for atoms only, and flipping ratios are refused.
+
+`atoms = true` in it moves the atoms in the same runs, for a structure of which neither the positions nor the moments are known:
+
+```toml
+[search]
+limits = { "A/Mn1/z" = [0, 0.5], "A/Mn/mz" = [0, 5] }
+moments = { atoms = true }
+```
+
+Then `[[search.contacts]]`, `around` and `[[search.bodies]]` count too, `same_within` is in Å again, and what is known already
+is held by `fixed`. The extinction of a single crystal is searched as well where `limits` or the project give it two limits, and stays at its value
+if not; that of Sabine is left out with a warning. Without `atoms` none of these has a use.
 
 Runs that end at the same structure, whatever its origin or hand, are one solution. A solution that several runs find is
 one to believe; if only one run found the best, the exit code is 2. `--save` takes the best over, or `--take N` the N-th,

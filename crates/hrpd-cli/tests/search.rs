@@ -243,3 +243,21 @@ fn the_moments_of_the_example_are_found_and_refined() {
     let chi2 = said.split_once("chi2 ").unwrap().1.split(' ').next();
     assert!(chi2.unwrap().parse::<f64>().unwrap() < 1.1, "{said}");
 }
+
+#[test]
+fn the_atoms_and_the_moments_of_the_example_are_found_together() {
+    let folder = folder("search_joint");
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    for name in ["moments.xy", "moments.cif"] {
+        std::fs::copy(examples.join(name), folder.join(name)).unwrap();
+    }
+    let input = std::fs::read_to_string(examples.join("moments.toml")).unwrap();
+    let both = input.replace("[search.moments]", "[search.moments]\natoms = true");
+    let path = folder.join("both.toml");
+    std::fs::write(&path, both).unwrap();
+    let (code, said) = hrpd(&["search".as_ref(), &path]);
+    assert!(code == 0 || code == 2, "{said}");
+    let (_, best) = said.split_once("== solution 1: ").unwrap();
+    assert!(best.lines().next().unwrap().ends_with(" Å"), "{said}");
+    assert!(best.contains("Mn1") && best.contains("largest "), "{said}");
+}
