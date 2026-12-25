@@ -144,17 +144,10 @@ struct Images {
     fold: f64,
 }
 
-/// The size of a moment as a multiple of one parameter.
-pub struct Length {
-    pub factor: f64,
-    pub parameter: String,
-}
-
 /// What the atoms of a phase need to know of its moments.
 pub struct Magnetic {
-    /// By atom, of moments without propagation vector that keep to one direction or are given by
-    /// size and angles.
-    pub sizes: Vec<Option<Length>>,
+    /// By atom, its moment over the size that the program restrains, or why there is none.
+    pub sizes: Vec<Result<f64, &'static str>>,
     /// The table `[phase.magnetic]`.
     pub toml: String,
     /// By atom: occupancy per unit of Occ, where the operators need not be the group.
@@ -914,6 +907,49 @@ fn plans(
     plans
 }
 
+/// Size of a moment over that of its coefficients, taken as components along the axes: the program
+/// restrains the latter. None if it depends on the direction.
+fn size_per_coefficients(
+    plans: &[Plan],
+    moment: impl Fn(&Plan) -> Vector,
+    cell: [f64; 6],
+    links: &Links,
+) -> Option<f64> {
+    let cosines = [3, 4, 5].map(|i: usize| cell[i].to_radians().cos());
+    let product = |a: &Vector, b: &Vector| {
+        let along = |i: usize| {
+            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+            b[i] + b[j] * cosines[k] + b[k] * cosines[j]
+        };
+        (0..3).map(|i| (a[i].conj() * along(i)).re).sum::<f64>()
+    };
+    let mut parts: Vec<[Vector; 2]> = Vec::new();
+    for plan in plans {
+        let mut weights = plan.weights.clone();
+        if weights.len() > 3 {
+            return None;
+        }
+        weights.resize(3, Complex64::ZERO);
+        let given = [weights[0], weights[1], weights[2]];
+        let moment = moment(plan);
+        for (value, unit) in [(plan.c, Complex64::ONE), (plan.s, Complex64::I)] {
+            // Of a wave that is its own opposite only the real part counts.
+            let real = moment.map(|v| Complex64::from((unit * v).re));
+            if !value.is_idle(links) {
+                parts.push([given.map(|v| unit * v), real]);
+            }
+        }
+    }
+    let [given, moment] = parts.first()?;
+    let ratio = product(moment, moment) / product(given, given);
+    let is_same = |a: &[Vector; 2], b: &[Vector; 2]| {
+        let [given, moment] = [0, 1].map(|i| product(&a[i], &b[i]));
+        (moment - ratio * given).abs() < 1.0e-4 * ratio
+    };
+    (ratio > 0.0 && parts.iter().all(|a| parts.iter().all(|b| is_same(a, b))))
+        .then(|| tidy(ratio.sqrt()))
+}
+
 fn overlap(a: &Mode, b: &Mode) -> Complex64 {
     let pairs = (a.amplitudes.iter().flatten()).zip(b.amplitudes.iter().flatten());
     pairs.map(|(a, b)| a.conj() * b).sum()
@@ -1097,29 +1133,6 @@ struct Site<'a> {
     images: Images,
     modes: Vec<Mode>,
     angles: Option<ByAngles>,
-}
-
-impl Site<'_> {
-    /// Of the first image without propagation vector.
-    fn length(&self, phase: &str, axes: &SphericalAxes) -> Option<Length> {
-        let sign = |value: f64| if value < 0.0 { -1.0 } else { 1.0 };
-        let label = self.label;
-        if let Some(angles) = &self.angles {
-            let (size, unit) = angles[0][0][0].as_ref()?.size;
-            return Some(Length {
-                factor: sign(unit.gain * size.item.value.get()),
-                parameter: format!("{phase}/{label}/size"),
-            });
-        }
-        let [mode] = self.modes.as_slice() else {
-            return None;
-        };
-        let length = tidy(axes.spherical(mode.amplitudes[0].map(|v| v.re)).size);
-        (length > 0.0).then(|| Length {
-            factor: length * sign(mode.c.value),
-            parameter: format!("{phase}/{label}/c1"),
-        })
-    }
 }
 
 /// The points of the lattice the symbol names.
@@ -1338,6 +1351,7 @@ pub fn magnetic(
 
     let mut per_occ = vec![None; phase.atoms.len()];
     let mut mates = vec![false; phase.atoms.len()];
+    let mut sizes = vec![Err("has no moment"); phase.atoms.len()];
     let mut found: Vec<Found> = Vec::new();
     for (index, atom) in phase.atoms.iter().enumerate() {
         let (label, x) = (labels[index].as_str(), positions[index]);
@@ -1468,6 +1482,16 @@ pub fn magnetic(
             item: [_, vek],
         } = moment.numbers;
         let mut plans = plans(label, moment, count, (&axes, !is_by_angles), links, log);
+        sizes[index] = match vectors[..] {
+            [k] if is_self_opposite(k) => {
+                let given = |plan: &Plan| images.amplitudes(&moves, set, 0, &plan.weights)[0];
+                size_per_coefficients(&plans, given, values, links).ok_or(
+                    "has coefficients whose size, which the program restrains, is not in \
+                     proportion to that of the moment",
+                )
+            }
+            _ => Err("has a moment whose size changes from cell to cell"),
+        };
         if is_doubled {
             plans = plans.into_iter().flat_map(Plan::split).collect();
         }
@@ -1570,8 +1594,6 @@ pub fn magnetic(
         mates[a.index] = is_opposite;
     }
 
-    let mut sizes: Vec<Option<Length>> = phase.atoms.iter().map(|_| None).collect();
-    let is_periodic = vectors.iter().all(|k| *k == [0.0; 3]);
     let mut toml = String::new();
     let mut names = BTreeSet::new();
     let mut count = 0;
@@ -1584,9 +1606,6 @@ pub fn magnetic(
             continue;
         };
         let label = site.label;
-        if is_periodic {
-            sizes[site.index] = site.length(name, &axes);
-        }
         let images = &site.images.texts;
         if let Some(angles) = &site.angles {
             for (i, (image, waves)) in images.iter().zip(angles).enumerate() {

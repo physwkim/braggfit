@@ -2457,7 +2457,7 @@ struct Structure {
     known: Option<Known>,
     /// `[phase.magnetic]`, or empty.
     magnetic: String,
-    sizes: Vec<Option<magnetic::Length>>,
+    sizes: Vec<Result<f64, &'static str>>,
 }
 
 fn structure(
@@ -2730,7 +2730,7 @@ fn structure(
         }
         let own = restraints(phase, name, group, &structure, log);
         structure.tables.extend(own);
-        let own = restraints_of_moments(phase, name, &structure.sizes, log);
+        let own = restraints_of_moments(phase, name, &structure, log);
         structure.tables.extend(own);
     }
     Some(structure)
@@ -2949,7 +2949,7 @@ struct Sites {
     tables: Vec<String>,
     /// `[phase.magnetic]`, or empty.
     magnetic: String,
-    sizes: Vec<Option<magnetic::Length>>,
+    sizes: Vec<Result<f64, &'static str>>,
 }
 
 /// The sites, into the CIF and as parameters.
