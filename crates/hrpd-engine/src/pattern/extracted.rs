@@ -531,7 +531,7 @@ impl Model<'_> {
         }
     }
 
-    /// The width that [`Tie::Weight`] counts in; 0 where the phase makes all of it.
+    /// The width that [`Tie::Weight`] counts in; next to 0 where the phase makes all of it.
     fn width_of_pattern(&self, ray: &Ray, at: &Values) -> f64 {
         let k = self.shape_of[ray.phase];
         let [variance, lorentzian, rise, fall] = self.terms.without_phase(ray, &at.terms);
@@ -702,7 +702,17 @@ impl Model<'_> {
                 Tie::Weight(_) => *of_pattern,
             });
             let widths: Vec<f64> = widths.collect();
-            let farthest = within * widths.iter().copied().fold(0.0, f64::max);
+            let widest = widths.iter().copied().fold(0.0, f64::max);
+            let farthest = within * widest;
+            // What every line has at least, for the sake of the sampling alone.
+            let least = (8.0 * LN_2 * super::variance_floor(self.setup)).sqrt();
+            if matches!(tie, Tie::Weight(_)) && widths.len() > 1 && widest < 1.001 * least {
+                division.warnings.push(format!(
+                    "the pattern has no width without {}, in which a weight for overlaps counts: \
+                     only reflections at one place are tied",
+                    phase.name
+                ));
+            }
             for (k, (i, _, a, _)) in open.iter().enumerate() {
                 let others = match tie {
                     Tie::Spread(_) => 1,
