@@ -7010,6 +7010,12 @@ fn structure_factors_are_those_of_the_list_of_reflections() {
         (found["d"].as_f64().unwrap() - 1.5).abs() < 1.0e-12,
         "{found}"
     );
+    let atoms = factors(json!({ "what": "positions" })).unwrap();
+    let atoms = atoms["positions"].as_array().unwrap();
+    let pair = [&atoms[0]["name"], &atoms[1]["name"]];
+    let found = factors(json!({ "what": "positions", "of": pair, "along": 1.0 })).unwrap();
+    assert_eq!(found["positions"], json!([atoms[0], atoms[1]]));
+    assert!(found["between"]["distance"].as_f64().unwrap() > 1.0);
     let asked =
         json!({ "what": "symmetry", "group": "P m -3 m", "point": [0.5, 0, 0], "subgroups": 2 });
     let found = factors(asked).unwrap();

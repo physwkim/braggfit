@@ -4083,7 +4083,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Small calculations that need no project, one by `what`: `planes` gives d, Q, 2θ, multiplicity and absence of reflections, by a list or down to d_min; `convert` one of d, 2θ, Q and sin θ/λ to the others, also to another wavelength; `angles` those between planes (h k l) and directions [u v w]; `transform` cell, indices and coordinates with other axes; `points` a distance, an angle or a torsion, and the shortest distance between equivalents; `matter` density, F(000), X-ray absorption, μR and neutron scattering length density of a formula; `factors` the structure factors of a CIF or of a phase of the project in its present state; `symmetry` the operations, Wyckoff positions and maximal subgroups of a space group, also with other axes, the site of a point with what it leaves free, and the cosets of a subgroup; `molecule` the Z-matrix of a molecule of an xyz, mol, sdf, pdb or cif file with the torsions about its bonds, or the list of molecules where a file has several, and with `body` the molecule as a rigid body for set_model (name its `phase`), where it stands in its CIF or in a new `cell` and `group` with the CIF of that crystal. The tables have no neutron absorption: say so and do not supply it from memory.",
+        description = "Small calculations that need no project, one by `what`: `planes` gives d, Q, 2θ, multiplicity and absence of reflections, by a list or down to d_min; `convert` one of d, 2θ, Q and sin θ/λ to the others, also to another wavelength; `angles` those between planes (h k l) and directions [u v w]; `transform` cell, indices and coordinates with other axes; `points` a distance, an angle or a torsion, and the shortest distance between equivalents; `positions` those in Å in axes at right angles, of x y z or of the atoms of a CIF or a phase, with their centroid and, with `along`, the place at that distance from the first towards the second, as a hydrogen between its donor and acceptor; `matter` density, F(000), X-ray absorption, μR and neutron scattering length density of a formula; `factors` the structure factors of a CIF or of a phase of the project in its present state; `symmetry` the operations, Wyckoff positions and maximal subgroups of a space group, also with other axes, the site of a point with what it leaves free, and the cosets of a subgroup; `molecule` the Z-matrix of a molecule of an xyz, mol, sdf, pdb or cif file with the torsions about its bonds, or the list of molecules where a file has several, and with `body` the molecule as a rigid body for set_model (name its `phase`), where it stands in its CIF or in a new `cell` and `group` with the CIF of that crystal. The tables have no neutron absorption: say so and do not supply it from memory.",
         annotations(read_only_hint = true)
     )]
     async fn calculator(
@@ -4094,6 +4094,10 @@ impl Server {
             let mut calculation = asked.calculation;
             match &mut calculation {
                 hrpd_crystal::Calculate::Factors { cif: Some(own), .. }
+                | hrpd_crystal::Calculate::Positions(hrpd_crystal::AskPositions {
+                    cif: Some(own),
+                    ..
+                })
                 | hrpd_crystal::Calculate::Molecule(hrpd_crystal::AskMolecule {
                     file: own, ..
                 }) => *own = server.folders.input(own),

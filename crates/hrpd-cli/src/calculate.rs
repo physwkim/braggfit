@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use hrpd_cli::input::Error;
 use hrpd_cli::print;
 use hrpd_crystal::{
-    AskBody, AskMolecule, AskSymmetry, Calculate, Matrix, Matter, Named, Radiation, Unit, Vector,
-    calculate, input,
+    AskBody, AskMolecule, AskPositions, AskSymmetry, Calculate, Frame, Matrix, Matter, Named,
+    Radiation, Unit, Vector, calculate, input,
 };
 
 #[derive(Clone, clap::Subcommand)]
@@ -83,6 +83,27 @@ pub enum Calculator {
         /// "x y z"
         #[arg(value_parser = input::vector, allow_hyphen_values = true, num_args = 2..=4)]
         points: Vec<Vector>,
+    },
+    /// Positions in the cell and in Å in axes at right angles, and their centroid
+    Positions {
+        /// "a b c α β γ" in Å and degrees, instead of a CIF
+        #[arg(long, value_parser = input::cell, required_unless_present = "cif")]
+        cell: Option<[f64; 6]>,
+        /// Atoms of this structure may be named
+        #[arg(long, conflicts_with = "cell")]
+        cif: Option<PathBuf>,
+        /// "x y z" or the label of an atom of the CIF [default: all its atoms]
+        #[arg(allow_hyphen_values = true)]
+        of: Vec<String>,
+        /// "a" for X along a and Z along c*, "c" for X along a* and Z along c
+        #[arg(long, default_value = "a", value_parser = Frame::from_word)]
+        frame: Frame,
+        /// The numbers are Å in the axes at right angles
+        #[arg(long)]
+        cartesian: bool,
+        /// Å from the first towards the second of two, for the hydrogen of a donor and its acceptor
+        #[arg(long)]
+        along: Option<f64>,
     },
     /// Density, F(000), absorption and scattering length density
     Matter {
@@ -255,6 +276,22 @@ pub fn calculator(asked: &Calculator) -> Result<(), Error> {
             group,
             points,
         },
+        Calculator::Positions {
+            cell,
+            cif,
+            of,
+            frame,
+            cartesian,
+            along,
+        } => Calculate::Positions(AskPositions {
+            cell,
+            cif,
+            phase: None,
+            of,
+            frame,
+            cartesian,
+            along,
+        }),
         Calculator::Matter {
             formula,
             units,

@@ -69,6 +69,15 @@ fn small_calculations_are_made_beside_the_pattern() {
     screen.click("Calculate");
     screen.until("the group", |s| s.sees("No. 62") && s.sees("4c"));
     screen.picture("symmetry");
+    screen.click("kind of calculation");
+    screen.take("positions in Å, centroid");
+    screen.typed("cell of the calculation", "5 5 5 90 90 90");
+    screen.typed("positions of the calculation", "0 0 0\n0 0 0.5");
+    screen.typed("on the way of the calculation", "0.9");
+    screen.settle();
+    screen.click("Calculate");
+    screen.until("the place on the way", |s| s.sees("0.18000"));
+    screen.picture("positions");
     let files = folder("calculator-file");
     let molecules = files.join("two.xyz");
     let water = "3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n";

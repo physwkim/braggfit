@@ -11,6 +11,7 @@ pub mod input;
 mod lattice;
 mod matter;
 mod molecule;
+mod positions;
 mod reduce;
 mod settings;
 mod subgroups;
@@ -23,6 +24,7 @@ pub use geometry::{Angle, Angles, Nearest, Plane, Planes, Points, Position, Tran
 pub use lattice::{Hkl, Matrix, Rotation, Vector};
 pub use matter::{Absorption, Matter, Properties};
 pub use molecule::{AsBody, AskBody, AskMolecule, Listed, Molecule, Molecules, Torsion};
+pub use positions::{AskPositions, At, Between, Frame, Positions};
 pub use reduce::{
     Absent, Class, Condition, Disagreeing, Forbidding, Friedel, MeanIntensity, Place, Reduce,
     Reduced, Shell, reduce,

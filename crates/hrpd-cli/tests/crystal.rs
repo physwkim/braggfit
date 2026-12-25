@@ -195,6 +195,12 @@ fn small_calculations_are_printed() {
     assert!(said.contains("1 1 1  →  -1 2 1") && said.contains("left-handed"));
     let said = run(&["points"], &cubic, &["0 0 0", "-1/2 0 0"]);
     assert!(said.contains("2.50000 Å"), "{said}");
+    let more = ["--along", "0.9", "0 0 0", "0 0 0.5"];
+    let said = run(&["positions"], &cubic, &more);
+    assert!(
+        said.contains("0.18000") && said.contains("1 to 2: 2.50000 Å"),
+        "{said}"
+    );
     let more = ["--units", "4", "--wavelength", "1.5406"];
     let said = run(
         &["matter", "CeO2"],

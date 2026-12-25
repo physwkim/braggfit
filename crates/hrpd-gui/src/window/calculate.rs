@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use egui::{ComboBox, TextEdit, Ui};
 use hrpd_crystal::{
-    AskBody, AskMolecule, AskSymmetry, Calculate, Calculated, Matter, Named, Radiation, Unit,
-    calculate, input,
+    AskBody, AskMolecule, AskPositions, AskSymmetry, Calculate, Calculated, Frame, Matter, Named,
+    Radiation, Unit, calculate, input,
 };
 use hrpd_mcp::view;
 
@@ -26,6 +26,7 @@ enum Kind {
     Angles,
     Transform,
     Points,
+    Positions,
     Matter,
     Factors,
     Symmetry,
@@ -68,10 +69,14 @@ const ONLY: Field = ("only the atoms", "S1, O1, O2 of a CIF");
 const REACH: Field = ("bonds reach", "0.45 Å beyond the radii");
 const BODY: Field = ("rigid body", "a name, for the input of one");
 
-const LISTS: [Field; 4] = [HKL, POINTS, OF_ANGLES, DIRECTIONS];
+const PLACES: Field = ("positions", "0 1/2 0.25 or O1, one in a line");
+const OWN_CELL: Field = ("cell", "a b c α β γ, or a structure");
+const ALONG: Field = ("on the way", "Å from the first of two");
+
+const LISTS: [Field; 5] = [HKL, POINTS, OF_ANGLES, DIRECTIONS, PLACES];
 
 impl Kind {
-    const ALL: [(Self, &'static str, &'static [Field]); 9] = [
+    const ALL: [(Self, &'static str, &'static [Field]); 10] = [
         (
             Self::Planes,
             "d, Q and 2θ of reflections",
@@ -96,6 +101,11 @@ impl Kind {
             Self::Points,
             "distance, angle or torsion",
             &[CELL, GROUP, POINTS],
+        ),
+        (
+            Self::Positions,
+            "positions in Å, centroid",
+            &[OWN_CELL, PLACES, ALONG],
         ),
         (
             Self::Matter,
@@ -128,6 +138,8 @@ pub struct Calculator {
     texts: BTreeMap<&'static str, String>,
     unit: Unit,
     radiation: Radiation,
+    frame: Frame,
+    cartesian: bool,
     /// Instead of a phase.
     pub cif: Option<PathBuf>,
     /// Its pattern and its name.
@@ -145,6 +157,8 @@ impl Default for Calculator {
             texts: BTreeMap::new(),
             unit: Unit::default(),
             radiation: Radiation::default(),
+            frame: Frame::default(),
+            cartesian: false,
             cif: None,
             phase: None,
             molecule: None,
@@ -228,6 +242,15 @@ impl Calculator {
                 group,
                 points: self.list(POINTS, input::vector)?,
             },
+            Kind::Positions => Calculate::Positions(AskPositions {
+                cell: given(self.text(OWN_CELL)).map(input::cell).transpose()?,
+                cif: self.cif.clone(),
+                phase: self.phase.as_ref().map(|[_, phase]| phase.clone()),
+                of: self.list(PLACES, |own| Ok(own.to_owned()))?,
+                frame: self.frame,
+                cartesian: self.cartesian,
+                along: self.number(ALONG)?,
+            }),
             Kind::Matter => Calculate::Matter(Matter {
                 formula: self.text(FORMULA).trim().to_owned(),
                 units: self.number(UNITS)?,
@@ -344,6 +367,11 @@ impl Calculator {
             Kind::Factors => {
                 self.structure(ui, desk, requests);
                 choice(ui, desk, "radiation", &mut self.radiation);
+            }
+            Kind::Positions => {
+                self.structure(ui, desk, requests);
+                choice(ui, desk, "X along", &mut self.frame);
+                ui.checkbox(&mut self.cartesian, "the numbers are Å in these axes");
             }
             Kind::Molecule => {
                 ui.horizontal(|ui| {

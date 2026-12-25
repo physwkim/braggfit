@@ -86,6 +86,10 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("hrpd calculator symmetry \"P n m a\"", &[]),
     (
+        "hrpd calculator positions --cif sulfate.cif --along 0.9 O1 O2",
+        &[],
+    ),
+    (
         "hrpd axes project.json phase \"1 0 1; 0 1 0; -1 0 0\" --save new.json",
         &[("project.json phase", "pbso4.h5 PbSO4")],
     ),
@@ -250,6 +254,7 @@ const OPTIONS: &[(&str, &str)] = &[
         "--frames \"2 to 9\"",
         "hrpd sequence frames.toml frames.h5 @",
     ),
+    ("--frame c", "hrpd calculator positions --cif sulfate.cif @"),
     ("--frames 3", "hrpd sequence frames.toml frames.h5 @"),
     ("--http PORT", ""),
     ("--lebail fit.json", "hrpd index data.toml @"),

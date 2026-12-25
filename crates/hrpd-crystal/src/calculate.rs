@@ -11,6 +11,7 @@ use crate::factors::{self, Factors};
 use crate::geometry::{self, Angles, Planes, Points, Position, Transformed};
 use crate::matter::{self, Matter, Properties};
 use crate::molecule::{self, AskMolecule, Molecules};
+use crate::positions::{self, AskPositions, Positions};
 use crate::symmetry::{self, AskSymmetry, SymmetryOf};
 use crate::{CrystalError, Matrix, Vector};
 
@@ -133,6 +134,9 @@ pub enum Calculate {
         /// x y z
         points: Vec<Vector>,
     },
+    /// Positions in the cell and in Å in axes at right angles, their centroid, and one at a distance
+    /// from the first towards the second, as the hydrogen of a donor and its acceptor.
+    Positions(AskPositions),
     /// Density, F(000), absorption and scattering length density.
     Matter(Matter),
     /// Operations, Wyckoff positions, sites and maximal subgroups of a space group.
@@ -167,6 +171,7 @@ pub enum Calculated {
     Angles(Angles),
     Transform(Transformed),
     Points(Points),
+    Positions(Positions),
     Matter(Properties),
     Factors(Factors),
     Symmetry(Box<SymmetryOf>),
@@ -188,6 +193,25 @@ impl Calculate {
             _ => Ok(()),
         }
     }
+}
+
+fn named(cif: &Option<PathBuf>, reason: String) -> CrystalError {
+    CrystalError::Refused(match cif {
+        Some(path) => format!("{}: {reason}", path.display()),
+        None => reason,
+    })
+}
+
+fn structure(
+    cif: &Option<PathBuf>,
+    phase: Option<&str>,
+    phase_cif: impl FnOnce(Option<&str>) -> Result<String, String>,
+) -> Result<String, CrystalError> {
+    let text = match cif {
+        Some(path) => hrpd_io::text(path).map_err(|error| error.to_string()),
+        None => phase_cif(phase),
+    };
+    text.map_err(|reason| named(cif, reason))
 }
 
 /// `phase_cif` gives the CIF of a phase of the project.
@@ -238,6 +262,13 @@ pub fn calculate(
             group,
             points,
         } => Calculated::Points(geometry::points(*cell, group.as_deref(), points)?),
+        Calculate::Positions(asked) => {
+            let text = match asked.cell {
+                Some(_) => None,
+                None => Some(structure(&asked.cif, asked.phase.as_deref(), phase_cif)?),
+            };
+            Calculated::Positions(positions::positions(asked, text.as_deref())?)
+        }
         Calculate::Symmetry(asked) => Calculated::Symmetry(symmetry::symmetry(asked)?.into()),
         Calculate::Molecule(asked) => Calculated::Molecule(molecule::molecules(asked)?),
         Calculate::Matter(asked) => Calculated::Matter(matter::properties(asked)?),
@@ -249,17 +280,7 @@ pub fn calculate(
             hkl,
             d_min,
         } => {
-            let named = |reason: String| {
-                CrystalError::Refused(match cif {
-                    Some(path) => format!("{}: {reason}", path.display()),
-                    None => reason,
-                })
-            };
-            let text = match cif {
-                Some(path) => hrpd_io::text(path).map_err(|error| error.to_string()),
-                None => phase_cif(phase.as_deref()),
-            };
-            let text = text.map_err(named)?;
+            let text = structure(cif, phase.as_deref(), phase_cif)?;
             let whole = |own: &Vector| {
                 let refusal =
                     || geometry::refused(format!("{} is no reflection of a crystal", plain(*own)));
@@ -267,7 +288,7 @@ pub fn calculate(
             };
             let hkl: Result<Vec<_>, _> = hkl.iter().map(whole).collect();
             let found = factors::factors(&text, *radiation, *wavelength, &hkl?, *d_min);
-            Calculated::Factors(found.map_err(|error| named(error.to_string()))?)
+            Calculated::Factors(found.map_err(|error| named(cif, error.to_string()))?)
         }
     })
 }
@@ -297,6 +318,7 @@ impl Calculated {
             Self::Angles(own) => own.write(&mut text),
             Self::Transform(own) => own.write(&mut text),
             Self::Points(own) => own.write(&mut text),
+            Self::Positions(own) => own.write(&mut text),
             Self::Matter(own) => own.write(&mut text),
             Self::Factors(own) => own.write(&mut text),
             Self::Symmetry(own) => own.write(&mut text),
@@ -320,6 +342,7 @@ impl Calculated {
     pub fn shown(&self) -> Value {
         let mut shown = serde_json::json!(self);
         crate::shorten(&mut shown, "/reflections", 100);
+        crate::shorten(&mut shown, "/positions", 100);
         crate::shorten(&mut shown, "/subgroups", 60);
         crate::shorten(&mut shown, "/molecules", 100);
         shown
