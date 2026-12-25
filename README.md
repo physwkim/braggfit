@@ -752,7 +752,9 @@ R_meas and R_sigma in shells of d, the reflection conditions that hold with the 
 what disagrees with its equivalents. Without `--group` it takes the highest Laue class in which equivalents agree.
 `--friedel-apart` keeps h k l from -h -k -l, `--transform` changes the axes, `--wave "0 0 0.31"` takes indices that are
 not whole for satellites, `--twin` gives the law of a further domain, and `--reject 5` leaves out what is 5 σ or more from
-its equivalents. The formats are those above, `sxd`, `cif` (`_refln_` or `_diffrn_refln_`) and any Fortran format of h k
+its equivalents. For a rhombohedral lattice on hexagonal axes it counts what follows the obverse condition, the reverse one,
+both and neither, and gives the share of a domain in the reverse setting for each of the two twin laws, with the χ² that
+tells which one holds. The formats are those above, `sxd`, `cif` (`_refln_` or `_diffrn_refln_`) and any Fortran format of h k
 l, the intensity and σ, `"(6x,3f7.3,2f10.2)"`; `--amplitudes` is for F. The merged list is read back as `columns`. An AI
 client has `reduce_crystal_data`, and the window has Tools > Single-crystal data.
 

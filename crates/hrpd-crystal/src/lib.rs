@@ -13,6 +13,7 @@ mod lattice;
 mod matrices;
 mod matter;
 mod molecule;
+mod obverse;
 mod positions;
 mod reduce;
 mod settings;
@@ -33,6 +34,7 @@ pub use molecule::{
     AsBody, AskBody, AskFragment, AskMolecule, Fragment, Given, Listed, Molecule, Molecules,
     Torsion, fragment,
 };
+pub use obverse::{Kind as RhombohedralKind, Rhombohedral, Second};
 pub use positions::{AskPositions, At, Between, Frame, Positions};
 pub use reduce::{
     Absent, Class, Condition, Disagreeing, Forbidding, Friedel, MeanIntensity, Place, Reduce,
