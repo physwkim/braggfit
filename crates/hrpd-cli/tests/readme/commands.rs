@@ -245,6 +245,14 @@ const OPTIONS: &[(&str, &str)] = &[
         "--settings FILE",
         "hrpd search solve.h5 --settings settings.toml",
     ),
+    (
+        "--irreps own.json",
+        "hrpd representations own.toml --atom Mn1 --wave 0,0,0.5 @",
+    ),
+    (
+        "--sublattices \"0.9 0.8 0.7; 0.1 0.2 0.3\"",
+        "hrpd representations own.toml --atom Mn1 --wave 0,0,0.5 @",
+    ),
     ("--smooth fourier:6", "hrpd peaks data.toml @"),
     ("--smooth polynomial:7", "hrpd peaks data.toml @"),
     ("--start initial", "hrpd sequence lab6.h5 run/*.xye @"),
@@ -300,6 +308,20 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
         std::fs::copy(file.path(), folder.join("examples").join(file.file_name())).unwrap();
     }
     inputs::fill(&folder);
+    write("own.json", tools::IRREPS);
+    write(
+        "own.cif",
+        &cif(
+            [4.0, 5.0, 6.0, 90.0, 90.0, 90.0],
+            "P -1",
+            "Mn1 Mn 0.1 0.2 0.3 1 0.01\n",
+        ),
+    );
+    write(
+        "own.toml",
+        "[instrument]\nwavelength = 1.5\nradiation = \"neutron\"\n\
+         [[phase]]\nname = \"A\"\ncif = \"own.cif\"\n",
+    );
     write(
         "Li2O.cif",
         &cif(

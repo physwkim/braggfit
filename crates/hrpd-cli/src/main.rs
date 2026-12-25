@@ -145,6 +145,13 @@ enum Action {
         /// Of shifts of the atoms, polar vectors, in place of moments
         #[arg(long)]
         displacements: bool,
+        /// Irreducible representations of your own in place of those worked out, as JSON
+        #[arg(long, value_name = "FILE")]
+        irreps: Option<PathBuf>,
+        /// The atom and its equivalents in the order and the cells wanted, such as
+        /// "0 0 1/2; 1/4 3/4 3/4"; those left out come after them
+        #[arg(long, value_name = "POSITIONS", allow_hyphen_values = true)]
+        sublattices: Option<String>,
     },
     /// Write every reflection that a single crystal of a phase has between two angles, satellites
     /// included, as a list that [data.intensities] reads: h, k, l, F² and σ, or flipping ratios.
@@ -1228,6 +1235,8 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             wave,
             phase,
             displacements,
+            irreps,
+            sublattices,
         } => {
             let project = match is_project(input) {
                 true => open(input)?.1,
@@ -1239,7 +1248,17 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 true => Quantity::Displacement,
                 false => Quantity::Moment,
             };
-            let found = magnetic::choices(&phase, position, *wave, quantity)?;
+            let irreps = irreps.as_deref().map(|path| {
+                let text = hrpd_io::text(path).map_err(|error| error.to_string());
+                let read = text.and_then(|text| magnetic::Irreps::parse(&text));
+                read.map_err(|error| format!("{}: {error}", path.display()))
+            });
+            let sublattices = sublattices.as_deref().unwrap_or_default();
+            let own = magnetic::Own {
+                irreps: irreps.transpose()?,
+                sublattices: magnetic::parse_positions(sublattices)?,
+            };
+            let found = magnetic::choices(&phase, position, *wave, quantity, &own)?;
             print!("{}", magnetic::listed(&found));
         }
         Action::SimulateCrystal {

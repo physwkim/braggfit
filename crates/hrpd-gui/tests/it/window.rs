@@ -1468,6 +1468,26 @@ fn the_representations_of_a_wave_vector_are_listed() {
         screen.reach(vector);
         screen.click(vector);
         assert!(screen.sees("3 of 3") && !screen.sees("of 12"));
+        let order = "order of the atoms g";
+        screen.reach(order);
+        let own = path.with_file_name("own.json");
+        let words = r#"{ "operations": ["x,y,z", "-x,-y,-z"],
+            "representations": [[[[1]], [[-1]]]] }"#;
+        std::fs::write(&own, words).unwrap();
+        let file = "representations from a file g";
+        screen.reach(file);
+        screen.pick(&own);
+        screen.click(file);
+        screen.until("file", |s| s.sees("own.json"));
+        screen.picture("representations-own");
+        screen.click("representations of this program g");
+        assert!(screen.sees("of this program"));
+        screen.reach(order);
+        screen.typed(order, "0 0");
+        assert!(screen.sees("is not a position"));
+        screen.typed(order, "1.15 0.22 0.31");
+        screen.reach(vector);
+        assert!(screen.sees("1.15 0.22 0.31"));
         let shifts = "displacements in place of moments g";
         screen.reach(shifts);
         assert!(screen.sees("Use this representation"));

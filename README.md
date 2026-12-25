@@ -593,6 +593,15 @@ moment is measured against it. No table of magnetic form factors is shipped, bec
   changes the atoms that are tied to it in the same way, with their ties. Then `set_parameters` with
   `"refine": true`, `refine` and `get_result`.
 
+The numbers and phases follow a paper if you give what it has. A table of irreducible representations is a JSON file
+`{ "operations": ["x,y,z", "-x,-y,-z"], "representations": [[[[1]], [[-1]]]] }`: the operations that keep k, and for each
+representation a unitary matrix by rows for each of them, with `[real, imaginary]` for a complex number. The matrices have
+to multiply as the operations do, with exp(2πi k·t) for a lattice translation t; those of a table with the other sign are
+the complex conjugates. The positions of the atom and its equivalents, in the order and the cells wanted, number the
+sublattices; those left out come after them. The window has both above the list, MCP takes `irreps` (the file or its
+content) and `sublattices` in `representations` and beside the `number` that `set_model` takes, and the command line
+`--irreps own.json` and `--sublattices "0.9 0.8 0.7; 0.1 0.2 0.3"`.
+
 `hrpd representations model.toml --atom Mn1 --wave 0,0,0.5` prints the same list. With `--displacements`, `"displacements":
 true` over MCP or the box in the window it has the basis vectors of shifts of the atoms, which are polar vectors, as for a
 phonon or a structure that a wave of shifts distorts. Nothing is refined along them directly: MCP adds each as the

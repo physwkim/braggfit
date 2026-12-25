@@ -41,6 +41,7 @@ use crate::density::{self, AskedSection};
 use crate::drawing::{self, Arrows, Look};
 use crate::groups::placed::places;
 use crate::groups::{AskMagneticGroup, FindGroups, find_groups, magnetic_group};
+use crate::irreps;
 use crate::landscape;
 use crate::magnetic;
 use crate::modulated;
@@ -697,7 +698,8 @@ struct SetModel {
     /// The magnetic structure of the phase in every neutron pattern, as list_models shows it, or
     /// "none". Moments (μ_B) are given in one of three ways: by atom ("atoms"), as coefficients of
     /// basis vectors ("modes"), or with those of a representation as the tool representations
-    /// numbers them ("representations", `vectors` left out for a first choice of them). The moment
+    /// numbers them ("representations", `vectors` left out for a first choice of them, with
+    /// `irreps` and `sublattices` if that tool was given them). The moment
     /// in the cell at R is real·cos(2πk·R) + imaginary·sin(2πk·R), along unit vectors parallel to
     /// a, b and c. An atom with `spherical` true has a size and angles in degrees as parameters in
     /// place of components (x along a, y in the plane of a and b, z across it; theta from z, phi
@@ -1083,6 +1085,13 @@ struct Representations {
     /// vector is then the same as a wave of `position` in `modulated`, of a shift of 1 Å.
     #[serde(default)]
     displacements: bool,
+    /// Irreducible representations of a table of one's own in place of those of this program: a
+    /// JSON file in the folder, or its content. They are numbered as they stand there.
+    irreps: Option<irreps::Source>,
+    /// Positions of the atom and its equivalents, in the order and the cells wanted. Those left
+    /// out come after them.
+    #[serde(default)]
+    sublattices: Vec<[f64; 3]>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1655,6 +1664,11 @@ fn with_units<T: Serialize>(value: &T) -> Answer {
 }
 
 /// A table of magnetic form factors.
+fn text(server: &Server, path: &str) -> Result<String, String> {
+    let path = server.folders.input(Path::new(path));
+    hrpd_io::text(&path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
 fn table(server: &Server, path: &str) -> Result<String, String> {
     hrpd_project::magnetic::ion_table(&server.folders.input(Path::new(path)))
 }
@@ -2824,7 +2838,9 @@ impl Server {
             let has_magnetic = asked.magnetic.is_some();
             if let (Some(given), Some(phase)) = (asked.magnetic, &phase) {
                 let own = magnetic::phase(&snapshot, Some(phase))?;
-                let wanted = magnetic::read(given, &own, |path| table(server, path))?;
+                let wanted = magnetic::read(given, &own, |path| table(server, path), |path| {
+                    text(server, path)
+                })?;
                 match wanted {
                     None => {
                         without = Some(Command::SetMagnetic {
@@ -3556,7 +3572,14 @@ impl Server {
                 true => magnetic::Quantity::Displacement,
                 false => magnetic::Quantity::Moment,
             };
-            let choices = magnetic::choices(&phase, site.xyz, asked.k, quantity)?;
+            let irreps = asked
+                .irreps
+                .map(|source| source.read(|path| text(server, path)));
+            let own = magnetic::Own {
+                irreps: irreps.transpose()?,
+                sublattices: asked.sublattices,
+            };
+            let choices = magnetic::choices(&phase, site.xyz, asked.k, quantity, &own)?;
             answer(&magnetic::shown(&choices))
         })
         .await

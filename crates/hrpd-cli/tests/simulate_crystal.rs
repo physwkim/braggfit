@@ -168,6 +168,28 @@ fn the_representations_of_shifts_and_of_moments_are_listed() {
     };
     let (moments, shifts) = (listed(&[]), listed(&["--displacements"]));
     assert_ne!(found(&moments), found(&shifts), "{moments}");
+
+    let heading = |text: &str| text.lines().filter(|l| l.starts_with("==")).count();
+    let write = |operation: &str| {
+        let own = format!(r#"{{"operations": ["{operation}"], "representations": [[[[1]]]]}}"#);
+        std::fs::write(place.0.join("own.json"), own).unwrap();
+    };
+    write("x,y,z");
+    let ask = |more: &[&str]| {
+        let asked = ["representations", "general.toml", "--atom", "Pb1"];
+        place.run(&[&asked[..], more].concat())
+    };
+    let text = std::fs::read_to_string(place.0.join("model.toml")).unwrap();
+    let text = text.replace("oxide.cif", "general.cif");
+    std::fs::write(place.0.join("general.toml"), text).unwrap();
+    let refused = ask(&["--wave", "0,0,0", "--irreps", "own.json"]).unwrap_err();
+    assert!(refused.contains("no matrix for the operation"), "{refused}");
+    let only = ask(&["--wave", "0.1,0.23,0.37", "--irreps", "own.json"]).unwrap();
+    assert_eq!(heading(&only), 1);
+    // One cell further its phase is not 0.
+    write("x+1,y,z");
+    let refused = ask(&["--wave", "0.1,0.23,0.37", "--irreps", "own.json"]).unwrap_err();
+    assert!(refused.contains("lattice translation"), "{refused}");
 }
 
 /// FullProf's file of a white beam names no phases, so each has its own.

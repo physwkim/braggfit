@@ -3775,6 +3775,34 @@ fn a_representation_becomes_the_magnetic_structure_of_a_phase() {
     let wave = &shifts["representations"][0]["vectors"][0]["position"][0];
     let _: hrpd_engine::Harmonic = serde_json::from_value(wave.clone()).unwrap();
 
+    // The two representations of a table the other way round, and an atom in another cell first.
+    let operations = found["operations"].clone();
+    let table: Vec<Value> = (all.iter().rev())
+        .map(|one| {
+            let characters = one["characters"].as_array().unwrap().iter();
+            characters.map(|c| json!([[c]])).collect()
+        })
+        .collect();
+    let irreps = json!({ "operations": operations, "representations": table });
+    std::fs::write(place.root.join("project/own.json"), irreps.to_string()).unwrap();
+    let mut first = found["atoms"][0][1].clone();
+    first[0] = json!(first[0].as_f64().unwrap() + 1.0);
+    let own = json!({ "irreps": irreps, "sublattices": [first] });
+    let asked = |irreps: &Value| {
+        let sublattices = &own["sublattices"];
+        json!({ "atom": "Pb1", "k": k, "irreps": irreps, "sublattices": sublattices })
+    };
+    let turned = client.call("representations", asked(&irreps)).unwrap();
+    for (one, other) in [(0, 1), (1, 0)] {
+        let told = &turned["representations"][one]["characters"];
+        assert_eq!(told, &all[other]["characters"]);
+    }
+    assert_eq!(turned["atoms"][0][0], first);
+    let of_file = client.call("representations", asked(&json!("own.json")));
+    assert_eq!(of_file.unwrap(), turned);
+    let refused = client.call("representations", asked(&json!("none.json")));
+    assert!(refused.unwrap_err().contains("none.json"));
+
     let ion = json!({ "table": "ions.txt", "ion": "MX2" });
     let chosen = |given: Value| {
         let mut entry = json!({ "site": "Pb1", "number": 2, "form_factor": ion, "start": 2.0,
@@ -3783,7 +3811,16 @@ fn a_representation_becomes_the_magnetic_structure_of_a_phase() {
         fields.extend(given.as_object().unwrap().clone());
         json!({ "waves": [k], "moments": { "representations": [entry] } })
     };
+    let by_own = set(&chosen(json!({ "number": 1, "irreps": "own.json",
+        "sublattices": [first] })));
+    let by_own = by_own.unwrap()["model"][0]["phases"][0]["magnetic"].clone();
+    let site = &by_own["moments"]["modes"][0];
+    assert_eq!(site["modes"].as_array().unwrap().len(), count);
+    let image = site["images"][0].as_str().unwrap().to_owned();
+    set(&json!("none")).unwrap();
     let shown = set(&chosen(json!({}))).unwrap();
+    let plain = &shown["model"][0]["phases"][0]["magnetic"]["moments"]["modes"][0];
+    assert_ne!(plain["images"][0], json!(image));
     let mut own = shown["model"][0]["phases"][0]["magnetic"].clone();
     let modes = &own["moments"]["modes"][0]["modes"];
     assert_eq!(modes.as_array().unwrap().len(), count);

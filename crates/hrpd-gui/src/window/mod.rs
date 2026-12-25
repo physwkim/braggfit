@@ -45,6 +45,7 @@ use hrpd_engine::{
     TimeOfFlight,
 };
 use hrpd_mcp::Reader;
+use hrpd_mcp::magnetic::Irreps;
 use hrpd_mcp::view::{Axis, Grade, counted};
 use hrpd_project::background;
 use hrpd_project::beside::{Pointed, Seen, Target};
@@ -143,6 +144,10 @@ pub enum Purpose {
     },
     /// The table of magnetic form factors.
     Ions,
+    /// Irreducible representations of the user's own.
+    Irreps {
+        phase: String,
+    },
     /// The table of bond valence parameters.
     ValenceTable,
 }
@@ -851,6 +856,19 @@ impl App {
                 path,
                 amount,
             }),
+            Purpose::Irreps { phase } => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let read = hrpd_io::text(&path).map_err(|error| error.to_string());
+                match read.and_then(|text| Irreps::parse(&text)) {
+                    Ok(irreps) => {
+                        let irreps = Some((name.into_owned(), irreps));
+                        self.model.magnetic.set_irreps(&phase, irreps);
+                        self.notice = None;
+                    }
+                    Err(error) => self.notice = Some((true, format!("{name}: {error}"))),
+                }
+                return;
+            }
             Purpose::Ions => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 match hrpd_project::magnetic::ion_table(&path) {
@@ -2610,6 +2628,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
             ..ask("Choose the table of bond valence parameters", None)
         },
+        Purpose::Irreps { .. } => ask("Choose the representations", None),
         Purpose::Ions | Purpose::PcrIons => ask("Choose the table of magnetic form factors", None),
     }
 }
