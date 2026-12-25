@@ -359,3 +359,42 @@ fn a_bank_takes_a_resolution_file_over_times() {
     project.execute(save).unwrap();
     assert_eq!(highest(&Project::open(&file).unwrap()), broad);
 }
+
+#[test]
+fn a_bank_at_another_angle_keeps_its_values_and_its_file() {
+    let project = project(50);
+    let path = write("turned", 10.0);
+    project
+        .execute(load("pattern", &path, Some(bank(5000.0))))
+        .unwrap();
+    let file = path.with_file_name("times-turned.irf");
+    std::fs::write(
+        &file,
+        "Made up\nSIGMA 0 4 0\nGAMMA 0 0 0\nALFBE 0 0.05 1 0\n",
+    )
+    .unwrap();
+    project
+        .execute(Command::LoadResolution {
+            pattern: "pattern".into(),
+            path: file,
+            res: 5,
+            bank: 0,
+            wavelengths: None,
+        })
+        .unwrap();
+    set(&project, "pattern/zero", 7.0);
+    let terms = &project.snapshot().experiment.patterns[0].setup.terms;
+    let mut terms: Vec<_> = terms.iter().map(|term| term.spec().unwrap()).collect();
+    for term in &mut terms {
+        if let TermSpec::TimeOfFlight(bank) = term {
+            bank.two_theta = 120.0;
+        }
+    }
+    project
+        .execute(Command::SetTerms {
+            pattern: "pattern".into(),
+            terms,
+        })
+        .unwrap();
+    assert_eq!(project.snapshot().params["pattern/zero"].value, 7.0);
+}

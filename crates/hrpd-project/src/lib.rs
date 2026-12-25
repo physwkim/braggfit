@@ -2387,13 +2387,25 @@ fn set_terms(
     }
     let wanted = terms.iter().map(|spec| spec.build(&setup.phases));
     let wanted = wanted.collect::<Result<Vec<_>, _>>()?;
-    let forms: Vec<_> = terms.iter().map(Form::form).collect();
-    let stays = |spec: &TermSpec| forms.contains(&spec.form());
+    // At another angle a bank has the same parameters.
+    let form = |spec: &TermSpec| {
+        let mut form = spec.form();
+        if let TermSpec::TimeOfFlight(bank) = &mut form {
+            bank.two_theta = 0.0;
+        }
+        form
+    };
+    let forms: Vec<_> = terms.iter().map(form).collect();
+    let stays = |spec: &TermSpec| forms.contains(&form(spec));
     let bank = own.iter().find(|spec| kind_of_data(spec).is_some());
     let has_axis = bank.is_none_or(stays);
     setup.terms.retain(|term| {
         let spec = term.spec();
-        let needs_axis = matches!(spec, Some(TermSpec::Single { of_axis: true, .. }));
+        let needs_axis = match spec {
+            Some(TermSpec::Single { of_axis, .. }) => of_axis,
+            Some(TermSpec::ResolutionFile { res, .. }) => hrpd_engine::is_of_times(res),
+            _ => false,
+        };
         spec.is_some_and(|spec| stays(&spec)) && (has_axis || !needs_axis)
     });
     let common = Arc::clone(&next.experiment);
