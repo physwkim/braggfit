@@ -1461,14 +1461,25 @@ fn optics(
         mu_r = 0.0;
     }
     // The program takes the first one for a second one that is not positive.
-    let is_crossed = matches!(specimen, Specimen::Transmission(_)) && optics.mu_r.get() > 0.0;
+    let is_through_plate = matches!(specimen, Specimen::Transmission(_));
+    let is_crossed = is_through_plate && optics.mu_r.get() > 0.0;
     let of_first = if is_crossed { optics.mu_r.get() } else { mu_r };
     let other = Some(optics.second_mu_r.get());
     let other = other.filter(|&own| split && own > 0.0 && own != of_first);
     let second_mu_t = other.filter(|_| is_crossed);
     let second_mu_r = other.filter(|_| round && specimen::has_mu_r(pattern));
-    if other.is_some() && second_mu_r.is_none() && second_mu_t.is_none() {
-        let reason = "an absorption of its own for the second wavelength in a plate";
+    if other.is_some() && !is_through_plate && !specimen::has_mu_r(pattern) {
+        let reason = format!("has no effect in the program with Ilo = {ilo}");
+        log.note(line, "2nd-muR", reason);
+    } else if other.is_some() && second_mu_r.is_none() && second_mu_t.is_none() {
+        let reason = match is_through_plate {
+            true => {
+                "absorption of the second wavelength in a plate that takes up none of the first"
+            }
+            false => {
+                "this is the absorption of a capillary, but the specimen was given as a flat plate"
+            }
+        };
         log.drop(line, "2nd-muR", reason);
     }
     let is_shifted = is_active(shifts.sycos) || is_active(shifts.sysin);

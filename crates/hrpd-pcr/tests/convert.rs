@@ -1581,6 +1581,12 @@ fn a_plate_in_transmission_absorbs_each_wavelength_by_itself() {
     assert!(own("2", "0.5", "0.5").is_none());
     let alone = lit("2", ["0.0", "0.8"], ["0.0", "0.0"]);
     assert!(refusal(&alone).contains("2nd-muR"));
+    for (ilo, psd) in [("-1", "0.0"), ("1", "8.0")] {
+        let without = project(&lit(ilo, ["0.0", "0.0"], [psd, "0.0"]));
+        let p = project(&lit(ilo, ["0.0", "0.8"], [psd, "0.0"]));
+        assert_eq!(p.toml, without.toml);
+        assert!(p.notes().contains("2nd-muR"));
+    }
 }
 
 /// Off the axis a plate that the beam passes moves the lines by the rule of the program.
