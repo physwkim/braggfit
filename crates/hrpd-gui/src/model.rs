@@ -414,6 +414,9 @@ pub fn example_name(example: &Value) -> String {
     if example["extinction"]["model"] == "anisotropic" {
         return format!("{kind}, anisotropic");
     }
+    if (example["plate"]["lines"].as_array()).is_some_and(|lines| !lines.is_empty()) {
+        return format!("{kind}, by line");
+    }
     if let Some(curve) = example["intensity_curve"].get("curve") {
         return format!("{kind}, {}", crate::forms::kind(curve));
     }

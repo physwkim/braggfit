@@ -152,6 +152,7 @@ fn of_pattern(name: &str, axis: Axis) -> Option<&'static str> {
         (Axis::Angle, "displacement" | "offset_across" | "offset_along" | "radius") => "mm",
         (Axis::Angle, "thickness") => "mm",
         (Axis::Angle, "mu") => "1/cm",
+        (Axis::Angle, _) if numbered(name, "mu") => "1/cm",
         (Axis::Angle, "eta_slope") => "1/degree",
         (Axis::Time, "zero") => "us",
         (Axis::Time, "difC") => "us/angstrom",

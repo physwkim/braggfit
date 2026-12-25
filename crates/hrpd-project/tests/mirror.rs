@@ -7,9 +7,9 @@ use std::sync::Arc;
 use common::{project, refine, setup, sqrt};
 use hrpd_engine::{
     Asymmetry, BackgroundSpec, BeamAbsorption, Body, Experiment, ExtinctionModel, FilmLayer,
-    Formula, Internal, Interpolation, Line, Member, PeakShape, Phase, PoleDensity, PoleShare,
-    Poles, PulseShape, Radiation, Setup, SizeShape, Split, State, StrainComponent, Symmetric,
-    TermSpec, TextureAxis, TimeOfFlight, Triple,
+    Formula, Internal, Interpolation, Line, Member, PeakShape, Phase, PlateLine, PoleDensity,
+    PoleShare, Poles, PulseShape, Radiation, Setup, SizeShape, Split, State, StrainComponent,
+    Symmetric, TermSpec, TextureAxis, TimeOfFlight, Triple,
 };
 use hrpd_project::{Command, Method, Project, Snapshot, mirror};
 
@@ -315,6 +315,7 @@ fn shapes_corrections_and_bodies_show_their_parameters() {
         mu_per_cm: 3.0,
         thickness_mm: Some(0.5),
         radius_mm: None,
+        lines: Vec::new(),
     };
     let march = TermSpec::March {
         phase: 0,
@@ -409,6 +410,23 @@ fn shapes_corrections_and_bodies_show_their_parameters() {
         .into();
     });
     owned(&two, &["/mu_t"]);
+    let two = with(&|setup| {
+        setup.lines.push(Line {
+            weight: 0.5,
+            ..Line::sharp(1.01)
+        });
+        let plate = TermSpec::Plate {
+            mu_per_cm: 3.0,
+            thickness_mm: Some(0.5),
+            radius_mm: None,
+            lines: vec![PlateLine {
+                line: 1,
+                mu_per_cm: 4.0,
+            }],
+        };
+        setup.terms = vec![plate.build(&setup.phases).unwrap()];
+    });
+    owned(&two, &["/mu", "/thickness"]);
 
     let debye = BackgroundSpec::Debye {
         wavelength: 1.0,

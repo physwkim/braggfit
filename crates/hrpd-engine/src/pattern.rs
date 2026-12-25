@@ -1254,6 +1254,10 @@ impl<'a> Model<'a> {
                 "an absorption of its own is",
             ),
             (
+                crate::Plate::lines_of(&setup.terms),
+                "an absorption of its own is",
+            ),
+            (
                 crate::LineThickness::of(&setup.terms),
                 "a thickness of its own is",
             ),

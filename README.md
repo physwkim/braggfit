@@ -237,6 +237,10 @@ keeps the illuminated length (sin θ), `overflow_below = 20` for a plate shorter
 1/sin 2θ, and `intensity_curve = { points = [[10, 1], [90, 0.9]] }`, a factor over 2θ, or with `polynomial = [c₁, c₂, …]`
 or `maxwellian = [c₁, c₂, c₃, …]`, c₁ + c₂ exp(−c₃/x²)/x⁵ + c₄ exp(−c₅x²) + …. `mu_r = 0.4` under the second
 `[[instrument.line]]` or a later one gives that line its own absorption in the capillary, as `pattern/muR2` and so on, and `mu_t` in the same place that in a plate in transmission, as `pattern/mu_t2`.
+`mu_per_cm = 80.0` there gives it its own μ₂ in `[specimen.plate]`, as `pattern/mu2`: its transparency, and its intensity
+times μ/μ₂ (1 − exp(−2μ₂t/sin θ)), t the thickness, for a line taken up more strongly comes from less powder. The `weight` of the
+line is then that in the beam. Only the transparency and the
+thickness of a thin plate set `pattern/mu2` apart from `pattern/ratio2`; fix one of them where neither shows.
 
 The peak shape is that of Thompson, Cox and Hastings, with the axial divergence of `axial`. Under `[instrument]`,
 `shape = { name = "pearson_vii", m = [2.0, 0, 0] }` takes another one; under `[[phase]]` it is that of one phase,

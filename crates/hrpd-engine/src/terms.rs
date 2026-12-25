@@ -25,9 +25,9 @@ use crate::{
     ExtraSize, Film, FilmLayer, FixedIncidence, Harmonics, HklFactor, HklFactors, HklShift,
     HklShifts, Integrated, IntensityCurve, IntensityList, LineAbsorption, LineThickness, Lorentz,
     LorentzLaw, MagneticLines, March, Offset, Oriented, OverallDisplacement, Overflow,
-    PairDistribution, PhaseShift, Pitschke, Plate, PoleDensity, PoleShare, Poles, PulseShape,
-    Radiation, ResolutionFile, Roughness, SatelliteSize, Single, Size, SizeShape, Strain,
-    StrainComponent, TextureAxis, TextureMixture, TimeOfFlight, Transmission, Turbostratic,
+    PairDistribution, PhaseShift, Pitschke, Plate, PlateLine, PoleDensity, PoleShare, Poles,
+    PulseShape, Radiation, ResolutionFile, Roughness, SatelliteSize, Single, Size, SizeShape,
+    Strain, StrainComponent, TextureAxis, TextureMixture, TimeOfFlight, Transmission, Turbostratic,
     VariableSlit, upstream,
 };
 
@@ -191,6 +191,8 @@ pub enum TermSpec {
         mu_per_cm: f64,
         thickness_mm: Option<f64>,
         radius_mm: Option<f64>,
+        #[serde(default)]
+        lines: Vec<PlateLine>,
     },
     /// [`FixedIncidence::new`]
     FixedIncidence {
@@ -426,7 +428,13 @@ impl TermSpec {
                 mu_per_cm,
                 thickness_mm,
                 radius_mm,
-            } => Arc::new(Plate::new(mu_per_cm, thickness_mm, radius_mm)?),
+                ref lines,
+            } => Arc::new(Plate::by_line(
+                mu_per_cm,
+                thickness_mm,
+                radius_mm,
+                lines.clone(),
+            )?),
             Self::Roughness { p, q } => Arc::new(Roughness { p, q }),
             Self::Pitschke { c, tau } => Arc::new(Pitschke { c, tau }),
             Self::Wavelength => Arc::new(Wavelength),

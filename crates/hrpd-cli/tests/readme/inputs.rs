@@ -264,6 +264,11 @@ const PIECES: &[Entry] = &[
         "[instrument]\nintensity_curve = { @ }",
     ),
     (
+        "mu_per_cm = 80.0",
+        &[],
+        "[specimen.plate]\nmu_per_cm = 50.0\nthickness_mm = 0.2\n[[instrument.line]]\nwavelength = 1.2\nweight = 1\n[[instrument.line]]\nwavelength = 1.21\nweight = 0.5\n@",
+    ),
+    (
         "mu_r = 0.4",
         &[],
         "[specimen.capillary]\nmu_r = 0.3\n[[instrument.line]]\nwavelength = 1.2\nweight = 1\n[[instrument.line]]\nwavelength = 1.21\nweight = 0.5\n@",
