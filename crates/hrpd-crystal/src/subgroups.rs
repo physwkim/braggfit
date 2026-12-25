@@ -11,7 +11,8 @@ use phasesmith_crystallography::{Rational, SpaceGroup, SymmetryOperation};
 
 use crate::affine::{Affine, kind, within};
 use crate::lattice::{
-    Matrix, Rotation, Vector, any_metric, determinant, inverse, primitive, product, real, times,
+    Matrix, Rotation, Vector, any_metric, determinant, inverse, laue, primitive, product, real,
+    times,
 };
 use crate::settings::{Known, identify};
 use crate::{CrystalError, geometry::refused, refuse};
@@ -54,7 +55,7 @@ fn turned(r: &Rotation, v: Whole) -> Whole {
 
 impl Primitive {
     fn new(group: &SpaceGroup) -> Self {
-        let basis = primitive(group, &any_metric(group));
+        let basis = primitive(group, &any_metric(&laue(group)));
         let to = inverse(&basis);
         let mut operations: Vec<(Rotation, Vector)> = Vec::new();
         for own in group.operations() {

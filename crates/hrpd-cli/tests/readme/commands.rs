@@ -269,6 +269,25 @@ const OPTIONS: &[(&str, &str)] = &[
         "--point \"0.02 1/4 0.99\"",
         "hrpd calculator symmetry \"P n m a\" @",
     ),
+    (
+        "--group \"x,-y,z,-1; x+1/2,y+1/2,z,1; x,y,z+1/2,-1\"",
+        REDUCE_BY,
+    ),
+    (
+        "--group \"-x1,x2,x3,x4+1/2; -x1,-x2,-x3,-x4\"",
+        "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" --wave \"0 0 0.31\" @ \
+         --out merged.txt",
+    ),
+    (
+        "--order \"2\"",
+        "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" --wave \"0 0 0.31\" \
+         --group \"-x1,x2,x3,x4+1/2\" @ --out merged.txt",
+    ),
+    (
+        "--order \"1 -1\"",
+        "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" --wave \"0 0 0.31\" \
+         --wave \"0 0.23 0\" --group \"-x1,x2,x3,x4,x5\" @ --out merged.txt",
+    ),
     ("--reject 5", REDUCE),
     (
         "--settings FILE",
@@ -297,6 +316,8 @@ const OPTIONS: &[(&str, &str)] = &[
         "hrpd sequence lab6.h5 run/*.xye @",
     ),
 ];
+const REDUCE_BY: &str =
+    "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" @ --out merged.txt";
 const REDUCE: &str = "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" --group mmm @ --out merged.txt";
 
 fn wing(name: &str, wavelength: f64) -> String {

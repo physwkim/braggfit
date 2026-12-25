@@ -194,16 +194,20 @@ pub fn primitive(group: &SpaceGroup, metric: &Matrix) -> Matrix {
 
 /// With the inversion.
 pub fn laue(group: &SpaceGroup) -> BTreeSet<Rotation> {
-    let rotations = group.rotations().iter();
+    with_inversion(group.rotations().iter().copied())
+}
+
+pub fn with_inversion(rotations: impl IntoIterator<Item = Rotation>) -> BTreeSet<Rotation> {
+    let rotations = rotations.into_iter();
     rotations
-        .flat_map(|own| [*own, own.map(|row| row.map(|v| -v))])
+        .flat_map(|own| [own, own.map(|row| row.map(|v| -v))])
         .collect()
 }
 
 /// A cell for the rotations of a group whose own is not known.
-pub fn any_metric(group: &SpaceGroup) -> Matrix {
+pub fn any_metric(rotations: &BTreeSet<Rotation>) -> Matrix {
     let skew = [[49.0, 3.0, 4.0], [3.0, 73.0, 5.0], [4.0, 5.0, 103.0]];
-    averaged(&skew, laue(group).iter())
+    averaged(&skew, rotations.iter())
 }
 
 /// From a Hermann-Mauguin symbol of a space group or, primitive then, of a point group, or from a

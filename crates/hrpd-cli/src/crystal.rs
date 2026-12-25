@@ -7,6 +7,9 @@ use hrpd_cli::{print, println};
 use hrpd_crystal::{FindTwins, Matrix, Reduce, Vector, find_twins, input, reduce};
 use hrpd_io::{CrystalData, CrystalFile};
 
+/// Under a name, for clap takes a list of lists for one value.
+type Orders = Vec<i32>;
+
 #[derive(clap::Args)]
 pub struct Reduction {
     /// Measured intensities of a single crystal
@@ -27,8 +30,9 @@ pub struct Reduction {
     /// "a b c α β γ" in Å and degrees, of the axes after --transform [default: that of a CIF]
     #[arg(long, value_parser = input::cell, allow_hyphen_values = true)]
     cell: Option<[f64; 6]>,
-    /// A space group or a point group to merge by [default: the highest Laue class of the cell in
-    /// which equivalents agree]
+    /// A space group or a point group to merge by, or operations of a magnetic group or of one of
+    /// superspace: "x,-y,z,-1; x,y,z+1/2,-1", "x1,-x2,x3,x4+1/2" [default: the highest Laue class
+    /// of the cell in which equivalents agree]
     #[arg(long, allow_hyphen_values = true)]
     group: Option<String>,
     /// Keep h k l and -h -k -l apart where the group has no inversion
@@ -43,6 +47,10 @@ pub struct Reduction {
     /// Propagation vector of satellites, "0 0 0.31"; once for each [default: those of the file]
     #[arg(long = "wave", value_parser = input::vector, allow_hyphen_values = true)]
     waves: Vec<Vector>,
+    /// Order of satellites in a group of superspace, one number for each wave; once for each order
+    /// [default: the first of each wave]
+    #[arg(long = "order", value_parser = input::orders, allow_hyphen_values = true, requires = "group")]
+    orders: Vec<Orders>,
     /// Merge the satellites of equivalent arms, as of domains in equal amounts
     #[arg(long, requires = "group")]
     average_arms: bool,
@@ -71,6 +79,7 @@ pub fn reduction(args: &Reduction) -> Result<(), Error> {
         transform: args.transform,
         tolerance: args.tolerance,
         waves: args.waves.clone(),
+        orders: args.orders.clone(),
         average_arms: args.average_arms,
         twins: args.twins.clone(),
         reject: args.reject,

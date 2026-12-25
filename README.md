@@ -737,6 +737,15 @@ its equivalents. The formats are those above, `sxd`, `cif` (`_refln_` or `_diffr
 l, the intensity and σ, `"(6x,3f7.3,2f10.2)"`; `--amplitudes` is for F. The merged list is read back as `columns`. An AI
 client has `reduce_crystal_data`, and the window has Tools > Single-crystal data.
 
+`--group` also takes the operations that generate a magnetic group or one of superspace, with semicolons between them.
+`--group "x,-y,z,-1; x+1/2,y+1/2,z,1; x,y,z+1/2,-1"` has 1 or -1 for the time as the last item: only what neither the nuclei
+nor the moments may give is absent, and the list tells what comes from the nuclei alone, the moments alone and both, with
+the mean I/σ of each. `--group "-x1,x2,x3,x4+1/2; -x1,-x2,-x3,-x4"` with `--wave "0 0 0.31"` has one more coordinate for each
+wave: satellites are merged with their own conditions. `--order "2"` takes the satellites of that order and with them
+those of other orders that the group turns into them; with two waves an order is two numbers, `--order "1 -1"`. Both kinds of
+operations go together, the time last. The waves must be ones that the operations take to themselves, their opposites or each
+other.
+
 `hrpd twins --cell "3.84 3.89 11.7 90 90 90" --group "P m m m"` looks for the laws by which a crystal may twin: rotations
 that bring its lattice, or one in `--index` (5) of its points, onto itself with a·a, a·b and so on within `--tolerance` (0.03)
 of the lengths of both axes. It prints each law once for all that the symmetry of the crystal makes equal, with the axis and

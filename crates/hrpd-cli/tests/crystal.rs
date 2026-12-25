@@ -55,6 +55,56 @@ fn intensities_of_a_crystal_are_merged() {
 }
 
 #[test]
+fn a_crystal_is_merged_by_operations() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("crystal-operations-cli");
+    std::fs::create_dir_all(&folder).unwrap();
+    let run = |list: &str, more: &[&str]| {
+        std::fs::write(folder.join("a.dat"), list).unwrap();
+        let args = [
+            "reduce",
+            "a.dat",
+            "--format",
+            "columns",
+            "--cell",
+            "5 6 7 90 90 90",
+        ];
+        let done = hrpd(&folder, &[&args, more].concat());
+        let error = String::from_utf8(done.stderr).unwrap();
+        assert!(done.status.success(), "{error}");
+        String::from_utf8(done.stdout).unwrap()
+    };
+    // C_c: 1 1 1 is of the moments, 1 1 2 of the nuclei, and 1 0 0 of neither.
+    let list = "1 1 1 10 1\n1 -1 1 10 1\n1 1 2 40 1\n1 0 0 0 1\n";
+    let group = "x,-y,z,-1; x+1/2,y+1/2,z,1; x,y,z+1/2,-1";
+    let said = run(list, &["--group", group]);
+    assert!(
+        said.contains("1 reflections of the moments alone, mean I/σ 14.1"),
+        "{said}"
+    );
+    assert!(
+        said.contains("1 reflections of the nuclei alone, mean I/σ 40.0"),
+        "{said}"
+    );
+
+    // The mirror takes a satellite to one of the same order.
+    let list = "1 2 3.62 10 1\n-1 2 3.62 10 1\n1 2 3.31 20 1\n";
+    let said = run(
+        list,
+        &[
+            "--group",
+            "-x1,x2,x3,x4+1/2",
+            "--wave",
+            "0 0 0.31",
+            "--order",
+            "2",
+            "--order",
+            "-1",
+        ],
+    );
+    assert!(said.contains("3 observations, 3 used, 2 unique"), "{said}");
+}
+
+#[test]
 fn the_usual_cell_of_a_primitive_one_is_printed() {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
     let done = hrpd(folder, &["cell", "3.98808 3.98808 3.98808 60 60 60"]);

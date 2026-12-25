@@ -3843,7 +3843,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Merge the measured intensities of a single crystal, which needs no project: one mean for each reflection with its esd, R_int and R_sigma, in shells of d too; the Laue classes that the cell allows with the R_int of each; the reflection conditions that hold and the space groups that forbid the same, with how many of the forbidden reflections are seen; what disagrees with its equivalents. It takes satellites and twins, and `out` writes a list for load_data. Without `group` it merges by the highest Laue class in which equivalents agree. A group is a proposal: say which others forbid the same, and that absences never tell an inversion."
+        description = "Merge the measured intensities of a single crystal, which needs no project: one mean for each reflection with its esd, R_int and R_sigma, in shells of d too; the Laue classes that the cell allows with the R_int of each; the reflection conditions that hold and the space groups that forbid the same, with how many of the forbidden reflections are seen; what disagrees with its equivalents. `group` may also be operations that generate a magnetic group or one of superspace; `natures` then tells what the nuclei and what the moments give. It takes satellites and twins, and `out` writes a list for load_data. Without `group` it merges by the highest Laue class in which equivalents agree. A group is a proposal: say which others forbid the same, and that absences never tell an inversion."
     )]
     async fn reduce_crystal_data(
         &self,

@@ -109,14 +109,19 @@ pub fn within(v: f64) -> f64 {
     if whole(own) { 0.0 } else { own }
 }
 
-/// Three sums such as `2x-y/3+1/2`: the factors of the letters and the rest.
+/// Three sums such as `2x-y/3+1/2`.
 fn terms(text: &str, letters: [char; 3]) -> Option<[([f64; 3], f64); 3]> {
+    sums(text, letters)?.try_into().ok()
+}
+
+/// Of each part between commas the factors of the letters and the rest.
+pub fn sums<const N: usize>(text: &str, letters: [char; N]) -> Option<Vec<([f64; N], f64)>> {
     let compact: String = text.to_lowercase().split_whitespace().collect();
-    let parts: Vec<_> = compact
+    compact
         .split(',')
         .map(|own| {
             let signed = own.replace('-', "+-");
-            let mut factors = [0.0; 3];
+            let mut factors = [0.0; N];
             let mut rest = 0.0;
             for term in signed.strip_prefix('+').unwrap_or(&signed).split('+') {
                 let bare = term.replace(letters, "");
@@ -140,8 +145,7 @@ fn terms(text: &str, letters: [char; 3]) -> Option<[([f64; 3], f64); 3]> {
             }
             Some((factors, rest))
         })
-        .collect::<Option<_>>()?;
-    parts.try_into().ok()
+        .collect()
 }
 
 /// `2x-y/3+1/2`

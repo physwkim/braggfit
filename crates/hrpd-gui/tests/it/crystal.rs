@@ -23,6 +23,10 @@ fn intensities_of_a_crystal_are_merged() {
     screen.pick(&merged);
     screen.click("Write the merged list…");
     screen.until("the list", |_| merged.exists());
+    screen.typed("group of the crystal data", "x,y,-z,-1; -x,-y,-z,1");
+    screen.settle();
+    screen.click("Merge");
+    screen.until("the natures", |s| s.sees("reflections of both"));
 }
 
 #[test]

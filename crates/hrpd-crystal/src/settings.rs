@@ -12,7 +12,7 @@ use phasesmith_crystallography::{SpaceGroup, SymmetryOperation};
 use phasesmith_io::{SpaceGroupInfo, space_group_by_hall_symbol};
 
 use crate::affine::{Affine, TINY, whole};
-use crate::lattice::{self, Matrix, Vector, any_metric, inverse, primitive, product, times};
+use crate::lattice::{self, Matrix, Vector, any_metric, inverse, laue, primitive, product, times};
 use crate::{CrystalError, refuse};
 
 /// A setting of the tables.
@@ -165,7 +165,7 @@ pub fn of_table(group: &SpaceGroup) -> Option<Known> {
 
 /// With the axes and origin of the standard setting of the tables.
 pub fn identify(group: &SpaceGroup) -> Result<Known, CrystalError> {
-    let metric = any_metric(group);
+    let metric = any_metric(&laue(group));
     let basis = primitive(group, &metric);
     let mut first: Vec<SymmetryOperation> = Vec::new();
     for own in group.operations() {

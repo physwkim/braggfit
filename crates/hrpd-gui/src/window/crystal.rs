@@ -125,6 +125,7 @@ pub struct Reduction {
     group: String,
     transform: String,
     waves: String,
+    orders: String,
     twins: String,
     reject: String,
     friedel_apart: bool,
@@ -145,6 +146,7 @@ impl Default for Reduction {
             group: String::new(),
             transform: String::new(),
             waves: String::new(),
+            orders: String::new(),
             twins: String::new(),
             reject: String::new(),
             friedel_apart: false,
@@ -184,6 +186,7 @@ impl Reduction {
             group,
             transform: given(&self.transform).map(input::matrix).transpose()?,
             waves: each(&self.waves, input::vector)?,
+            orders: each(&self.orders, input::orders)?,
             twins: each(&self.twins, input::matrix)?,
             reject: parse_optional(&self.reject)?,
             ..Reduce::default()
@@ -227,7 +230,11 @@ impl Reduction {
         }
         for (label, hint, text) in [
             ("cell", "a b c α β γ", &mut self.cell),
-            ("group", "found if left out", &mut self.group),
+            (
+                "group",
+                "found if left out; or x,-y,z,-1; …",
+                &mut self.group,
+            ),
             ("new axes", "0 1 0; 1 0 0; 0 0 -1", &mut self.transform),
             ("leave out beyond", "σ from the mean", &mut self.reject),
         ] {
@@ -235,6 +242,11 @@ impl Reduction {
         }
         for (label, hint, text) in [
             ("waves", "0 0 0.31, one in a line", &mut self.waves),
+            (
+                "orders",
+                "of satellites, 1 or 1 0 in a line",
+                &mut self.orders,
+            ),
             ("twins", "h k l to those of domain 2, 3, …", &mut self.twins),
         ] {
             ui.horizontal(|ui| {
