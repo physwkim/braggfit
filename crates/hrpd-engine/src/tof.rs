@@ -18,7 +18,7 @@ use crate::terms::{
     Condition, Effect, FixedAngle, Parameter, Peaks, Profile, PseudoVoigt, Ray, RayKind, Shape,
     Tails, Term, TermSpec, Widths,
 };
-use crate::{EngineError, HklShift, upstream};
+use crate::{EngineError, upstream};
 
 /// Of difC in the parameters of a [`Bank`].
 pub(crate) const DIF_C: &str = "pattern/difC";
@@ -165,7 +165,9 @@ pub(crate) fn for_angles(setup: &Setup) -> Option<&'static str> {
         TermSpec::LineAbsorption { .. } => Some("an absorption of an emission line"),
         TermSpec::VariableSlit => Some("a slit that follows the angle"),
         TermSpec::Lorentz { .. } => Some("a Lorentz factor of an axis of angles"),
-        TermSpec::PhaseShift { .. } => Some("shifts of a phase in degrees"),
+        TermSpec::PhaseShift { .. } => {
+            Some("shifts of a phase in degrees (PhaseZero is in the unit of the axis)")
+        }
         TermSpec::Roughness { .. } | TermSpec::Pitschke { .. } => Some("surface roughness"),
         TermSpec::Wavelength => Some("a refined wavelength: refine the calibration of the bank"),
         TermSpec::LineWavelength { .. } => Some("a wavelength of an emission line"),
@@ -177,10 +179,6 @@ pub(crate) fn for_angles(setup: &Setup) -> Option<&'static str> {
             Some("widths of an emission line")
         }
         TermSpec::Offset { .. } => Some("an offset capillary"),
-        TermSpec::HklShifts { shifts, .. } => shifts
-            .iter()
-            .any(|s| matches!(s, HklShift::Cosine(_) | HklShift::Sine(_)))
-            .then_some("shifts in degrees"),
         _ => None,
     };
     let shapes = setup.phases.iter().any(|phase| phase.shape.is_some());

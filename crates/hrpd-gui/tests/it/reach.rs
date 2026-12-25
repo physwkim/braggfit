@@ -753,6 +753,7 @@ fn every_correction_shape_and_background_has_a_widget() {
                 "time_of_flight"
                     | "energy_dispersive"
                     | "pair_distribution"
+                    | "phase_zero"
                     | "debye_over_time"
                     | "debye_over_energy"
             ) || of_crystal
@@ -826,6 +827,7 @@ fn every_correction_shape_and_background_has_a_widget() {
     screen.enter("difC of the bank", "5000");
     loads(&mut screen, "Choose the times…", &file);
     chooses(&mut screen, "Add part", "debye over time");
+    chooses(&mut screen, "Add correction", "phase zero");
     note(&screen);
     let mut screen = Screen::opened("kinds", &path, SIZES[0]);
     screen.click("1 Data");

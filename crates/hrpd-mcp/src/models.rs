@@ -26,6 +26,7 @@ pub fn corrections() -> Vec<Value> {
         json!({ "intensity_curve": { "curve": { "polynomial": [1.0, 0.0] } } }),
         json!({ "intensity_curve": { "curve": { "maxwellian": [1.0, 0.0, 1.0] } } }),
         json!({ "phase_shift": { "phase": 0 } }),
+        json!({ "phase_zero": { "phase": 0 } }),
         json!({ "roughness": { "p": 0.1, "q": 0.1 } }),
         json!({ "pitschke": { "c": 0.5, "tau": 0.02 } }),
         json!({ "offset": { "radius_mm": 200.0 } }),

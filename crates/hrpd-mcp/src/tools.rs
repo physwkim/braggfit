@@ -544,7 +544,9 @@ struct SetModel {
     /// beam, `lorentz` is `corrected` for data without Lorentz and polarization factors or `in_plane`
     /// for 1/sin 2θ, and `intensity_curve` a factor over 2θ, times or energies. `phase_shift` moves the lines of one
     /// phase by `<phase>/zero` + `shift_cos_theta` cos θ + `shift_sin_2theta` sin 2θ, in degrees,
-    /// and with `cos_2theta` true also `shift_cos_2theta` cos 2θ.
+    /// and with `cos_2theta` true also `shift_cos_2theta` cos 2θ; over times (µs) or energies (keV)
+    /// `phase_zero` moves them by `<phase>/zero` alone. The `cosine` and `sine` of `hkl_shifts` are
+    /// in the unit of the axis too.
     /// `texture_mixture` has several directions of preferred orientation side by side, with a
     /// `density` that is `march` (`coefficient` r) or `exponential` (exp(G α²), G < 0 for platelets
     /// on a plate): `<phase>/pole1`, …, and the shares `<phase>/pole_share1`, …; what the shares leave

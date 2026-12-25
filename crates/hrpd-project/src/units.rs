@@ -194,6 +194,9 @@ fn of_phase(name: &str, axis: Axis) -> Option<&'static str> {
             {
                 DEGREE
             }
+            "zero" | "shift_cos" | "shift_sin" if matches!(axis, Axis::Time | Axis::Energy) => {
+                return of_pattern("zero", axis);
+            }
             _ if name.ends_with("_mixing") => "",
             _ if digits("s", 3) => "1e-8/angstrom^4",
             _ if name.starts_with("size_") || name.starts_with("satellite_size") => "1e-3/angstrom",

@@ -331,7 +331,8 @@ shifts = [{ cosine = [0, 0, 1] }, { form = 2 }]
 texture_order = 6                            # spherical harmonics, PbSO4/texture_…; needs [specimen.…]
 extinction = { model = "empirical", start = 0.01 }   # PbSO4/extinction
 b_overall = 0.0                              # Å², exp(−2B sin²θ/λ²): PbSO4/b_overall
-own_shifts = true                            # PbSO4/zero + shift_cos_theta cos θ + shift_sin_2theta sin 2θ, degrees
+own_shifts = true                            # PbSO4/zero + shift_cos_theta cos θ + shift_sin_2theta sin 2θ, degrees;
+                                             # over times of flight or energies PbSO4/zero alone, µs or keV
 own_shift_cos_2theta = true                  # the same + shift_cos_2theta cos 2θ
 ```
 
@@ -351,8 +352,8 @@ or far from its start is held too, and named, if the fit hardly changes on the w
 strain must not be negative in any direction, unless `<phase>/strain_mixing` is fixed at 0: then it adds to U, V and W
 like any Gaussian width, only the total has to be positive at each reflection, and the result warns. `size` takes `shape = { harmonics = 4 }`
 or `"quadratic"` for a size that depends on the direction, and `extra`, a list of `{ platelet = [0, 0, 1] }`,
-`{ needle = [0, 0, 1] }` and `{ rule = { coefficients = [1, -1, 0], modulus = 3, remainder = 1 } }`. Shifts in 2θ are
-`cosine` and `sine` (of the angle to a lattice vector), `rule` like the one of `extra`, or `form = 2` or 4, a
+`{ needle = [0, 0, 1] }` and `{ rule = { coefficients = [1, -1, 0], modulus = 3, remainder = 1 } }`. Shifts are
+`cosine` and `sine` (of the angle to a lattice vector, in degrees 2θ, µs or keV), `rule` like the one of `extra`, or `form = 2` or 4, a
 form of that degree in h k l. A fit with `texture_order` prints the texture index and the lowest density of the
 distribution, with a warning if that is negative. Terms that act alike must not be free together: `strain` and Y,
 `size` and X or an isotropic P.

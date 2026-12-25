@@ -74,6 +74,7 @@ fn by_reflection(term: &TermSpec) -> Option<(usize, &'static str)> {
         | TermSpec::Lorentz { .. }
         | TermSpec::IntensityCurve { .. }
         | TermSpec::PhaseShift { .. }
+        | TermSpec::PhaseZero { .. }
         | TermSpec::Roughness { .. }
         | TermSpec::Pitschke { .. }
         | TermSpec::Wavelength

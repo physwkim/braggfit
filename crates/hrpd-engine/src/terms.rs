@@ -25,9 +25,10 @@ use crate::{
     ExtraSize, Film, FilmLayer, FixedIncidence, HarmonicStrain, Harmonics, HklFactor, HklFactors,
     HklShift, HklShifts, Integrated, IntensityCurve, IntensityList, LineAbsorption, LineThickness,
     Lorentz, LorentzLaw, MagneticLines, March, Offset, Oriented, OverallDisplacement, Overflow,
-    PairDistribution, PhaseShift, Pitschke, Plate, PoleDensity, PoleShare, Poles, Radiation,
-    ResolutionFile, Roughness, SatelliteSize, Single, Size, SizeShape, Strain, StrainComponent,
-    TextureAxis, TextureMixture, TimeOfFlight, Transmission, Turbostratic, VariableSlit, upstream,
+    PairDistribution, PhaseShift, PhaseZero, Pitschke, Plate, PoleDensity, PoleShare, Poles,
+    Radiation, ResolutionFile, Roughness, SatelliteSize, Single, Size, SizeShape, Strain,
+    StrainComponent, TextureAxis, TextureMixture, TimeOfFlight, Transmission, Turbostratic,
+    VariableSlit, upstream,
 };
 
 /// Largest axial span, in FWHM, that [`Axial`] integrates to 0.1 % of the height.
@@ -225,6 +226,10 @@ pub enum TermSpec {
         /// [`PhaseShift::with_cos_2theta`]
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         cos_2theta: bool,
+    },
+    /// [`PhaseZero::new`]
+    PhaseZero {
+        phase: usize,
     },
     Roughness {
         p: f64,
@@ -429,6 +434,7 @@ impl TermSpec {
                     false => shift,
                 })
             }
+            Self::PhaseZero { phase: index } => Arc::new(PhaseZero::new(index, phase(index)?)),
             Self::Plate {
                 mu_per_cm,
                 thickness_mm,
@@ -659,6 +665,12 @@ pub trait Term: Debug + Send + Sync {
 
     /// Added to 2θ (degrees).
     fn shift(&self, _ray: &Ray, _values: &[f64]) -> Option<Effect> {
+        None
+    }
+
+    /// Added to the place of the line in the unit of the axis, whatever that is, besides
+    /// [`Self::shift`].
+    fn shift_on_axis(&self, _ray: &Ray, _values: &[f64]) -> Option<Effect> {
         None
     }
 
@@ -961,7 +973,7 @@ impl Terms {
         }
         if setup.terms.iter().any(|term| term.is_of_axis()) {
             return Err(EngineError::Unsupported(
-                "values of a single reflection in µs or keV need a time-of-flight or an \
+                "shifts and widths in µs or keV need a time-of-flight or an \
                  energy-dispersive pattern"
                     .into(),
             ));
@@ -1299,6 +1311,9 @@ impl Terms {
                     && !term.is_of_axis();
                 let shift = if later { shift.scaled(-1.0) } else { shift };
                 self.gather(&mut total, shift, place, 1, (ray, values));
+            }
+            if let Some(shift) = term.shift_on_axis(ray, &values[own.clone()]) {
+                total.add(&shift, own);
             }
         }
         self.settled(total)

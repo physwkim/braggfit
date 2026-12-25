@@ -5029,8 +5029,13 @@ mod tests {
             },
             TermSpec::HklShifts {
                 phase,
-                shifts: vec![crate::HklShift::Form(2)],
+                shifts: vec![
+                    crate::HklShift::Form(2),
+                    crate::HklShift::Cosine([1, 0, 2]),
+                    crate::HklShift::Sine([0, 1, 0]),
+                ],
             },
+            TermSpec::PhaseZero { phase },
             TermSpec::Extinction {
                 phase,
                 model: ExtinctionModel::Sabine,

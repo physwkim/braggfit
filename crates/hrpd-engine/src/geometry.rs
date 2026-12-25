@@ -655,6 +655,47 @@ impl Term for PhaseShift {
     }
 }
 
+/// A shift of the lines of one phase alone over times of flight (µs) or energies (keV),
+/// `<phase>/zero`. One that grows with the spacing, or with the energy, would be a change of its
+/// cell.
+#[derive(Debug)]
+pub struct PhaseZero {
+    phase: usize,
+    name: String,
+}
+
+impl PhaseZero {
+    /// `index` is the position of `phase` in [`crate::Setup::phases`].
+    #[must_use]
+    pub fn new(index: usize, phase: &Phase) -> Self {
+        Self {
+            phase: index,
+            name: format!("{}/zero", phase.name),
+        }
+    }
+}
+
+impl Term for PhaseZero {
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::PhaseZero { phase: self.phase })
+    }
+
+    fn parameters(&self) -> Vec<Parameter> {
+        vec![Parameter::new(&self.name, 0.0)]
+    }
+
+    fn is_of_axis(&self) -> bool {
+        true
+    }
+
+    fn shift(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
+        (ray.phase == self.phase).then(|| Effect {
+            by_parameters: vec![1.0],
+            ..Effect::constant(values[0], 1)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

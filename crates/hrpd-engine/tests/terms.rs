@@ -157,6 +157,7 @@ fn a_term_gives_back_what_it_was_made_from() {
         TermSpec::Pitschke { c: 0.8, tau: 0.02 },
         TermSpec::Wavelength,
         TermSpec::LineWavelength { line: 1 },
+        TermSpec::PhaseZero { phase: 0 },
         TermSpec::SmallestSpacing { phase: 0, d: 1.5 },
         TermSpec::LineWidths { line: 1 },
         TermSpec::PhaseLineWidths { phase: 0, line: 1 },

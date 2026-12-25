@@ -3736,6 +3736,8 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
     };
     let (detectors, corrections): (Vec<Value>, _) =
         list("corrections").into_iter().partition(of_detector);
+    let is_zero = |example: &Value| example.get("phase_zero").is_some();
+    let (zero, corrections): (Vec<Value>, _) = corrections.into_iter().partition(is_zero);
     let of_crystal = |example: &Value| example["extinction"]["model"] == "anisotropic";
     let (of_crystal, corrections): (Vec<Value>, _) = corrections.into_iter().partition(of_crystal);
     for example in corrections {
@@ -3819,6 +3821,9 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
             let part = debyes.iter().find(|part| kind(part) == *debye).unwrap();
             let shown = set(json!({ "background": { "terms": 1, "parts": [part] } }));
             assert_eq!(shown["in_use"][0]["background_parts"], json!([part]));
+            let shown = set(json!({ "corrections": [example, zero[0]] }));
+            assert_eq!(shown["in_use"][0]["corrections"], json!([example, zero[0]]));
+            corrections.insert(kind(&zero[0]));
         }
     }
     let revision = shared.snapshot().revision;

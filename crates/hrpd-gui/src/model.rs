@@ -298,11 +298,6 @@ pub fn fitted(example: &Value, snapshot: &Snapshot, member: &Member) -> Value {
     {
         *peaks = json!([peak]);
     }
-    if axis != Axis::Angle
-        && let Some(Value::Array(shifts)) = example.pointer_mut("/hkl_shifts/shifts")
-    {
-        shifts.retain(|shift| shift.get("cosine").is_none() && shift.get("sine").is_none());
-    }
     for covered in [
         "/time_of_flight/spectrum/coefficients/range",
         "/energy_dispersive/curve/range",
@@ -407,8 +402,6 @@ pub fn offered(example: &Value, member: &Member) -> bool {
         "debye" => axis == Axis::Angle,
         "debye_over_time" => axis == Axis::Time,
         "debye_over_energy" => axis == Axis::Energy,
-        // Of which only some have none.
-        "hkl_shifts" => axis.has_places(),
         // It needs single reflections.
         "extinction" if example["extinction"]["model"] == "anisotropic" => {
             let mut specs = member.setup.terms.iter().filter_map(|term| term.spec());

@@ -14,7 +14,7 @@ use hrpd_engine::{
     LineRatio, LineThickness, LineWavelength, LineWidths, Link, ListFile, ListKind, Listing,
     Lorentz, LorentzLaw, Magnetic, MagneticLines, March, Measured, Member, Modulated, Offset,
     Oriented, OverallDisplacement, Overflow, Overlap, PairDistribution, Part, PeakShape, Phase,
-    PhaseLineWidths, PhaseShift, Pitschke, Plate, Points, PoleDensity, PoleShare, Poles,
+    PhaseLineWidths, PhaseShift, PhaseZero, Pitschke, Plate, Points, PoleDensity, PoleShare, Poles,
     PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize,
     ScatteringLength, Setup, Single, Size, SizeShape, SmallestMagneticSpacing, SmallestSpacing,
     SpecimenShape, SpectrumCurve, Sphere, Spherical, SphericalAxes, Stacked, State, Strain,
@@ -1204,7 +1204,7 @@ struct PhaseFile {
     /// Displacement of the whole phase (Å²) to start from, one parameter for each pattern.
     b_overall: Option<f64>,
     /// Adds shifts of the lines of this phase alone: `<phase>/zero`, `<phase>/shift_cos_theta` and
-    /// `<phase>/shift_sin_2theta`.
+    /// `<phase>/shift_sin_2theta`; over times of flight and energies `<phase>/zero` alone.
     #[serde(default)]
     own_shifts: bool,
     /// The same with `<phase>/shift_cos_2theta` besides.
@@ -1996,7 +1996,9 @@ impl Input {
                     terms.push(Arc::new(PhaseLineWidths { phase: index, line }));
                 }
             }
-            if has_lines && entry.own_shift_cos_2theta {
+            if instrument.is_bank() && entry.own_shifts && !entry.own_shift_cos_2theta {
+                terms.push(Arc::new(PhaseZero::new(index, phase)));
+            } else if has_lines && entry.own_shift_cos_2theta {
                 terms.push(Arc::new(PhaseShift::new(index, phase).with_cos_2theta()));
             } else if has_lines && entry.own_shifts {
                 terms.push(Arc::new(PhaseShift::new(index, phase)));
@@ -3204,6 +3206,14 @@ mod tests {
                 ..EnergyDispersive::new(40.0)
             })
         );
+        let shifted = text
+            .replace("wavelength = 1.2\npolarization = 0.5", detector)
+            .replace("[[phase]]", "[[phase]]\nown_shifts = true");
+        let shifted = toml::from_str::<Input>(&shifted).unwrap();
+        let shifted = shifted.project(&directory).unwrap();
+        let setup = &shifted.snapshot().experiment.patterns[0].setup;
+        let mut specs = setup.terms.iter().filter_map(|term| term.spec());
+        assert!(specs.any(|spec| spec == TermSpec::PhaseZero { phase: 0 }));
         for (before, message) in [
             (
                 "wavelength = 1.2\n",

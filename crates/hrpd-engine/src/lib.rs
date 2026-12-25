@@ -87,7 +87,7 @@ pub use fixed::{Amount, FixedIntensities, Listed, Listing, read_intensities};
 pub use form_factors::{FormFactor, form_factor};
 pub use geometry::{
     AngleCurve, Film, FilmLayer, FixedIncidence, IntensityCurve, LineThickness, Lorentz,
-    LorentzLaw, Overflow, PhaseShift, Transmission, VariableSlit,
+    LorentzLaw, Overflow, PhaseShift, PhaseZero, Transmission, VariableSlit,
 };
 pub use harmonics::{Distribution, Harmonics};
 pub use hrpd_io::IntensityFormat;
