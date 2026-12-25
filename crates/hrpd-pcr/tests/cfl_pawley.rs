@@ -63,6 +63,9 @@ fn converted(made: &Rewritten) -> Conversion {
         size_shares: (made.sizes.iter())
             .map(|((phase, _), share)| (*phase, *share))
             .collect(),
+        sample_widths: (made.sample_widths.iter())
+            .map(|((phase, _), own)| (*phase, *own))
+            .collect(),
         background_peaks: made.background_peaks[0].clone(),
         folded: made.folded[0],
         refines_ratio: made.refined_ratios[0],
@@ -217,19 +220,59 @@ fn sides_of_a_split_profile_keep_their_place() {
 }
 
 #[test]
-fn a_size_and_a_strain_become_widths() {
+fn a_size_and_a_strain_become_widths_of_the_phase() {
     let own = "  ISO_SIZE 500\n  ISO_STRAIN 10 LORENTZ_FRACT 1.0\nEND_PHASE_Salt";
     let text = with(FILE, "END_PHASE_Salt", own);
     let project = Project::of(&ordered(&text, "", "VARY ISO_SIZE"));
     let degree = 180.0 / std::f64::consts::PI;
-    project.is("pattern/X", 0.05 + degree * 1.5 / 500.0);
-    project.is(
-        "pattern/Y",
-        0.03 + degree * 1.0e-3 * (8.0 * 2.0_f64.ln()).sqrt(),
-    );
-    assert!(project.is_free("pattern/X") && !project.is_free("pattern/Y"));
+    project.is("pattern/X", 0.05);
+    project.is("pattern/Y", 0.03);
+    project.is("Salt/X", degree * 1.5 / 500.0);
+    project.is("Salt/Y", degree * 1.0e-3 * (8.0 * 2.0_f64.ln()).sqrt());
+    assert!(project.is_free("Salt/X") && !project.is_free("Salt/Y"));
+    assert!(!project.is_free("pattern/X"));
     let twice = rewritten(&ordered(&text, "VARY Y", "VARY ISO_SIZE")).unwrap();
     assert_eq!(twice.unsupported.len(), 1);
+}
+
+#[test]
+fn a_gaussian_size_is_two_variances_that_move_together() {
+    let own = "  ISO_SIZE 500 GAUSS_FRACT 1.0\n  ISO_STRAIN 10\nEND_PHASE_Salt";
+    let text = with(FILE, "END_PHASE_Salt", own);
+    let fwhm = (8.0 * 2.0_f64.ln()).sqrt();
+    let degree = 180.0 / std::f64::consts::PI;
+    let size = (degree * 1.5 / 500.0 / fwhm).powi(2);
+    let strain = (degree * 1.0e-3).powi(2);
+
+    let project = Project::of(&ordered(&text, "", "VARY ISO_SIZE"));
+    project.is("Salt/W", size);
+    project.is("Salt/U", size + strain);
+    assert!(project.is_free("Salt/W"));
+    let tied = project.entry("Salt/U");
+    assert_eq!(tied["tie"].as_str(), Some("{Salt/W}"));
+    assert!((tied["offset"].as_float().unwrap() - strain).abs() < 1.0e-9);
+
+    let project = Project::of(&ordered(&text, "", "VARY ISO_SIZE ISO_STRAIN"));
+    assert!(project.is_free("Salt/W") && project.is_free("Salt/U"));
+
+    let limited = "VARY ISO_SIZE ISO_STRAIN\nLIMITS ISO_STRAIN 5 20";
+    let made = rewritten(&ordered(&text, "", limited)).unwrap();
+    let [issue] = made.unsupported.as_slice() else {
+        panic!("{:?}", made.unsupported);
+    };
+    assert!(issue.to_string().contains("limits"), "{issue}");
+}
+
+#[test]
+fn a_size_of_one_phase_is_refined_beside_the_width_of_all() {
+    let start = FILE.find("PHASE_Salt").unwrap();
+    let end = FILE.find("END_PHASE_Salt").unwrap() + "END_PHASE_Salt".len();
+    let other = FILE[start..end].replace("Salt", "Other");
+    let own = format!("  ISO_SIZE 500\nEND_PHASE_Salt\n{other}");
+    let text = with(FILE, "END_PHASE_Salt", &own);
+    let project = Project::of(&ordered(&text, "VARY Y", "VARY ISO_SIZE"));
+    assert!(project.is_free("pattern/X") && project.is_free("Salt/X"));
+    project.is("pattern/X", 0.05);
 }
 
 #[test]
@@ -243,20 +286,18 @@ fn limits_of_a_size_or_strain_are_of_the_width_that_it_makes() {
     };
     let near = |found: [f64; 2], expected: [f64; 2]| {
         for (a, b) in found.into_iter().zip(expected) {
-            assert!((a - b).abs() < 1.0e-6 * b.abs(), "{a} for {b}");
+            assert!((a - b).abs() <= 1.0e-6 * b.abs(), "{a} for {b}");
         }
     };
     let size = "VARY ISO_SIZE\nLIMITS ISO_SIZE 300 1000";
     let width = |size: f64| degree * 1.5 / size;
-    let linear = [1000.0, 300.0].map(|size| 0.05 + width(size));
-    near(ends("ISO_SIZE 500", size, "pattern/X"), linear);
+    let linear = [1000.0, 300.0].map(width);
+    near(ends("ISO_SIZE 500", size, "Salt/X"), linear);
 
     let strain = "VARY ISO_STRAIN\nLIMITS ISO_STRAIN 0 20";
-    let fwhm = (8.0 * 2.0_f64.ln()).sqrt();
     // A variance: the square of the width over that of a deviation of 1.
-    let square =
-        [0.0, 20.0].map(|strain| (0.2 + (degree * 1.0e-4 * fwhm * strain).powi(2)) / fwhm.powi(2));
-    near(ends("ISO_STRAIN 10", strain, "pattern/U"), square);
+    let square = [0.0, 20.0].map(|strain| (degree * 1.0e-4 * strain).powi(2));
+    near(ends("ISO_STRAIN 10", strain, "Salt/U"), square);
 }
 
 #[test]
@@ -789,19 +830,19 @@ fn a_size_or_strain_over_times_is_a_width_in_microseconds() {
     let of_strain = 5000.0 * 1.0e-4 * (2.0 * 2.0_f64.ln()).sqrt();
     let both = "ISO_SIZE 500 GAUSS_FRACT 0.25\n  ISO_STRAIN 20 LORENTZ_FRACT 0.4";
     let project = Project::of(&timed(both));
-    project.is("pattern/gamma2", 1.0 + 0.75 * of_size / 500.0);
+    project.is("Salt/gamma2", 0.75 * of_size / 500.0);
     let square = (0.25 * of_size / 500.0).powi(2);
-    project.is("pattern/sigma2", 40.0 + variance(square));
-    project.is("pattern/gamma1", 4.0 + 0.4 * of_strain * 20.0);
+    project.is("Salt/sigma2", variance(square));
+    project.is("Salt/gamma1", 0.4 * of_strain * 20.0);
     let square = (0.6 * of_strain * 20.0).powi(2);
-    project.is("pattern/sigma1", 60.0 + variance(square));
+    project.is("Salt/sigma1", variance(square));
 
     let commands = "VARY ISO_SIZE\nLIMITS ISO_SIZE 0 1000";
     let project = Project::of(&ordered(&timed("ISO_SIZE 500"), "", commands));
-    let entry = project.entry("pattern/gamma2");
-    assert!(project.is_free("pattern/gamma2"));
+    let entry = project.entry("Salt/gamma2");
+    assert!(project.is_free("Salt/gamma2"));
     for (end, size) in [("min", 1000.0), ("max", 1.0)] {
         let own = entry[end].as_float().unwrap();
-        assert!((own - 1.0 - of_size / size).abs() < 1.0e-6 * own, "{own}");
+        assert!((own - of_size / size).abs() < 1.0e-6 * own, "{own}");
     }
 }

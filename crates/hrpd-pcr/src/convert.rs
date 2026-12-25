@@ -120,12 +120,35 @@ pub struct Input {
     /// Gaussian share of the size that depends on the direction, by the number of the phase from 1,
     /// for a program that has one. The size then acts beside a strain, too.
     pub size_shares: BTreeMap<usize, f64>,
+    /// Widths of the peaks of a phase, by its number from 1, that add to those of the control file,
+    /// for a program that tells the crystallites from the instrument.
+    pub sample_widths: BTreeMap<usize, SampleWidths>,
     /// Added to the background, for a program that has them.
     pub background_peaks: Vec<BackgroundPeak>,
     /// Folded with the peaks of all phases, for a program that has it.
     pub folded: Option<Folded>,
     /// The ratio of the two wavelengths is refined, whatever the control file says.
     pub refines_ratio: bool,
+}
+
+/// What crystallites alike in all directions add to the widths of a phase.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SampleWidths {
+    pub size: SampleWidth,
+    pub strain: SampleWidth,
+}
+
+/// A width as the control file writes those of a pattern, for a peak of d = 1 Å over times and for
+/// 1/cos θ or tan θ = 1 by angle.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SampleWidth {
+    pub fwhm: f64,
+    /// Gaussian share of `fwhm`.
+    pub gaussian: f64,
+    /// Only a width of one shape can be refined.
+    pub is_refined: bool,
+    /// Of a refined `fwhm`.
+    pub limits: Option<[f64; 2]>,
 }
 
 /// What the instrument alone gives a peak, by the shape of the sample with which it is folded, as
@@ -290,6 +313,8 @@ struct Member<'a> {
     name: String,
     /// Of [`Input::size_shares`].
     size_share: Option<f64>,
+    /// Of [`Input::sample_widths`].
+    sample_widths: Option<SampleWidths>,
 }
 
 impl Setting<'_> {
@@ -541,6 +566,10 @@ fn files(
                     .size_shares
                     .get(&(i + 1))
                     .copied(),
+                sample_widths: inputs
+                    .get(place)
+                    .and_then(|input| input.sample_widths.get(&(i + 1)))
+                    .copied(),
             })
         });
         let phases: Vec<Member> = phases.collect();
@@ -564,6 +593,8 @@ fn files(
         settings.push(setting);
     }
     let own_widths = settings.iter().any(peaks::own_widths);
+    let mut members = settings.iter().flat_map(|setting| &setting.phases);
+    let has_sample_widths = members.any(|member| member.sample_widths.is_some());
 
     let mut links = Links::new(pcr.control.item.aut != 0, pcr.refined.item)
         .with_amplitudes(amplitudes.unwrap_or_default())
@@ -621,7 +652,7 @@ fn files(
         for key in keys {
             writeln!(toml, "{key}").ok()?;
         }
-        if own_widths {
+        if own_widths || has_sample_widths {
             toml.push_str("own_widths = true\n");
         }
         toml.push_str(&magnetic);
@@ -786,6 +817,9 @@ fn pattern_tables(
         };
         if own_widths && list.is_none() && setting.pattern.flight.is_none() {
             peaks::widths(setting, name, contribution, links, log);
+        }
+        if let Some(own) = &member.sample_widths {
+            peaks::sample_widths(setting, name, own, links);
         }
         let mut keys: Vec<String> = converted.toml.lines().map(str::to_owned).collect();
         if peaks::own_line_widths(setting) {
