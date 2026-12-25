@@ -176,6 +176,7 @@ pub use tof::{
 pub use valence::charges::{Charges, Choice};
 pub use valence::ions::{Ion, ValenceTable};
 pub use valence::landscape::{Basin, Energies, Landscape, Probe, Well};
+pub use valence::survey::{Answer, Inquiry, Passage, Passing};
 pub use valence::{Bond, BondValences, Instability, Pair, Species, ValenceSum, Valences};
 
 #[derive(Debug, thiserror::Error)]

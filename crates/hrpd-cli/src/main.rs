@@ -8,6 +8,7 @@ mod lattice;
 mod layers;
 mod peaks;
 mod search;
+mod survey;
 mod waves;
 
 use std::path::{Path, PathBuf};
@@ -394,6 +395,8 @@ enum Action {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Compare the structures of many CIFs by bond valences: charges, instability, ways of an ion.
+    Survey(Box<survey::Survey>),
     /// List the strong correlations of the fit that a saved project ends in.
     Correlations {
         input: PathBuf,
@@ -1701,6 +1704,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 None => print!("{}", found.text()),
             }
         }
+        Action::Survey(args) => return survey::run(args),
         Action::Rietveld(args) => return refine(Method::Rietveld, args),
         Action::Lebail(args) => return refine(Method::LeBail, args),
         Action::Sequence(args) => return sequence(args),

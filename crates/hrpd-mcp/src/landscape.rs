@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use hrpd_engine::{Energies, Landscape, Probe, ValenceTable, Valences, Well};
+use hrpd_engine::{Energies, Landscape, Pair, Passing, Probe, ValenceTable, Valences, Well};
 use hrpd_project::numbers::number;
 use hrpd_project::{Command, Project, Reply};
 use rmcp::schemars::{self, JsonSchema};
@@ -98,6 +98,25 @@ fn well(text: &str) -> Result<Well, String> {
 impl Asked {
     /// With the pairs of the table in it; its ions are for [`ValenceTable::complete`].
     pub fn probe(&self) -> Result<(Probe, ValenceTable), String> {
+        let (map, pairs, table) = self.passing()?;
+        let probe = Probe {
+            ion: map
+                .ion
+                .ok_or("name the ion that goes through, such as Li+")?,
+            valences: Valences {
+                charges: self.charges.clone(),
+                pairs,
+                reach: map.reach,
+            },
+            energies: map.energies,
+            step: map.step,
+            above: map.above,
+        };
+        Ok((probe, table))
+    }
+
+    /// The map, for whatever structure, with the pairs given and those of the table.
+    pub(crate) fn passing(&self) -> Result<(Passing, Vec<Pair>, ValenceTable), String> {
         let mut pairs = valence::pairs(&self.pairs.join(";"))?;
         let table = self.table.as_deref().map(valence::read).transpose()?;
         let table = table.unwrap_or_default();
@@ -129,21 +148,18 @@ impl Asked {
             false => (Valences::default().reach, 0.2),
         };
         let ion = self.ion.trim();
-        let ion = ion
-            .parse()
-            .map_err(|error| format!("the ion “{ion}”: {error}"))?;
-        let probe = Probe {
-            ion,
-            valences: Valences {
-                charges: self.charges.clone(),
-                pairs,
-                reach: self.reach.unwrap_or(usual.0),
-            },
+        let ion = (!ion.is_empty()).then(|| {
+            let read = ion.parse();
+            read.map_err(|error| format!("the ion “{ion}”: {error}"))
+        });
+        let map = Passing {
+            ion: ion.transpose()?,
             energies: energies.transpose()?,
+            reach: self.reach.unwrap_or(usual.0),
             step: self.step.unwrap_or(STEP),
             above: self.above.unwrap_or(usual.1),
         };
-        Ok((probe, table))
+        Ok((map, pairs, table))
     }
 }
 

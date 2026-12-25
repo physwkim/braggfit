@@ -158,6 +158,7 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[],
     ),
     ("hrpd charges pbso4.h5", &[]),
+    ("hrpd survey PbSO4.cif Li2O.cif --table bvparm.cif", &[]),
     (
         "hrpd valence-map li2o.h5 --ion Li+ --charges Li=1,O=-2 --pair \"Li+ O2- 1.17 0.52\"",
         &[],
@@ -279,6 +280,11 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--out merged.int", "hrpd reflections list.toml @"),
     ("--out peaks.txt", "hrpd density lab6.h5 @"),
     ("--charges Fe=3", "hrpd charges pbso4.h5 --charges S=6"),
+    (
+        "--ion Li+",
+        "hrpd survey Li2O.cif --pair \"Li+ O2- 1.17 0.52\" --map @",
+    ),
+    ("--out survey.csv", "hrpd survey Li2O.cif PbSO4.cif @"),
     ("--out plane.png", SECTION),
     ("--out plane.txt", SECTION),
     (

@@ -46,6 +46,7 @@ mod simulate;
 pub mod stack;
 pub mod steps;
 mod summary;
+mod survey;
 mod tally;
 pub mod trial;
 pub mod units;
@@ -92,6 +93,7 @@ pub use sequence::{
 };
 pub use simulate::{Simulation, Steps};
 pub use summary::{Extreme, NUMBER, RWP, Summary, Summed, Trend};
+pub use survey::{Survey, Surveyed};
 pub use tally::Tally;
 pub use waves::Waves;
 
@@ -777,6 +779,9 @@ pub enum Command {
     /// Starts a job that leaves the project as it is: it compares cells and the space groups that
     /// each may have by the whole pattern.
     Compare(Box<Compare>),
+    /// Starts a job that leaves the project as it is: it asks the structures of many files about
+    /// their bond valences. The project may be empty.
+    Survey(Box<Survey>),
     Job {
         id: u64,
     },
@@ -1524,6 +1529,7 @@ impl Project {
             Command::Index(index) => self.start(caller, job::Task::Index(index)),
             Command::Waves(waves) => self.start(caller, job::Task::Waves(waves)),
             Command::Compare(compare) => self.start(caller, job::Task::Compare(compare)),
+            Command::Survey(survey) => self.start(caller, job::Task::Survey(survey)),
             Command::Job { id } => Ok(Reply::Job(self.owned().job(id)?.status())),
             Command::Cancel { id } => {
                 let job = Arc::clone(self.owned_by(caller)?.job(id)?);
@@ -1640,7 +1646,8 @@ impl Project {
 
     fn start(&self, caller: Caller, task: job::Task) -> Result<Reply, ProjectError> {
         let mut owned = self.owned_by(caller)?;
-        if owned.current().experiment.patterns.is_empty() {
+        let of_files = matches!(task, job::Task::Survey(_));
+        if !of_files && owned.current().experiment.patterns.is_empty() {
             let reason = "the project is empty: there is nothing to refine";
             return Err(ProjectError::Refused(reason.into()));
         }
@@ -1654,6 +1661,7 @@ impl Project {
             job::Task::Index(index) => index.check(owned.current())?,
             job::Task::Waves(waves) => waves.check(owned.current())?,
             job::Task::Compare(compare) => compare.check(owned.current())?,
+            job::Task::Survey(survey) => survey.check().map_err(ProjectError::Refused)?,
         }
         if let Some(job) = owned.jobs.last().filter(|job| job.running()) {
             return Err(ProjectError::Busy(job.id()));

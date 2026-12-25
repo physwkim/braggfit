@@ -72,3 +72,40 @@ fn what_is_missing_is_named() {
         "{said}"
     );
 }
+
+#[test]
+fn many_structures_stand_side_by_side() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data");
+    let made = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let broken = made.join("broken.cif");
+    std::fs::write(&broken, "data_broken\n").unwrap();
+    let survey = |options: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hrpd"));
+        command.arg("survey").arg(data.join("fluorite.cif"));
+        command.arg(data.join("zincite.cif")).arg(&broken);
+        command.args(options).output().unwrap()
+    };
+    let pairs = ["--pair", "Ca2+ F- 1.842"];
+    let done = survey(&[&pairs[..], &["--map", "--step", "0.5"]].concat());
+    assert!(done.status.success(), "{done:?}");
+    let text = String::from_utf8(done.stdout).unwrap();
+    let line = |file: &str| {
+        let found = text.lines().filter(|line| line.contains(file));
+        found.map(str::to_owned).collect::<Vec<_>>()
+    };
+    assert!(line("fluorite.cif")[0].contains("Ca=2, F=-1"), "{text}");
+    assert!(line("zincite.cif")[1].contains("Zn2+ O2-"), "{text}");
+    assert!(line("broken.cif").len() == 2, "{text}");
+    assert!(text.contains("# 2 of 3 structures"), "{text}");
+
+    let table = made.join("survey.csv");
+    let done = survey(&["--out", table.to_str().unwrap()]);
+    assert!(done.status.success() && done.stdout.is_empty(), "{done:?}");
+    let table = std::fs::read_to_string(table).unwrap();
+    assert_eq!(table.lines().count(), 4, "{table}");
+    let widths = table.lines().next().unwrap().split(',').count();
+    assert_eq!(widths, 15);
+
+    // The ion is for a map.
+    assert!(!survey(&["--ion", "F-"]).status.success());
+}

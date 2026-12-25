@@ -7,8 +7,8 @@ use egui::{TextEdit, Ui};
 use hrpd_engine::{Anomalous, Body, Coordination, Member, Phase, Radiation, Soft};
 use hrpd_mcp::drawing::Look;
 use hrpd_mcp::view::{self, Form};
-use hrpd_mcp::{landscape, polyhedra, restraints, valence};
-use hrpd_project::Command;
+use hrpd_mcp::{landscape, polyhedra, restraints, survey, valence};
+use hrpd_project::{Command, End, JobStatus, Survey};
 use serde_json::{Value, json};
 
 use super::desk::{Desk, caption, colored, fact, heading, name};
@@ -44,6 +44,9 @@ pub struct Atoms {
     screening: String,
     /// What the map lacks for an energy is taken from the table.
     energy: bool,
+    /// Files of structures to be compared.
+    pub surveyed: Vec<PathBuf>,
+    with_maps: bool,
 }
 
 impl Default for Atoms {
@@ -65,6 +68,8 @@ impl Default for Atoms {
             radii: String::new(),
             screening: String::new(),
             energy: false,
+            surveyed: Vec::new(),
+            with_maps: false,
         }
     }
 }
@@ -181,6 +186,7 @@ impl Atoms {
         self.polyhedra(ui, desk, requests);
         self.valences(ui, desk, requests);
         self.valence_map(ui, desk, requests);
+        self.survey(ui, desk, requests);
     }
 
     fn polyhedra(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
@@ -389,26 +395,10 @@ impl Atoms {
                      above; the last three are for a map of energy: counterion, distance (Å) and \
                      depth (eV), radii of like charges, and over how much of their sum they repel";
         ui.label(colored(words, desk.colors.muted));
-        let asked = || {
-            Ok::<_, String>(landscape::Asked {
-                phase: filled(&self.phase),
-                ion: self.ion.clone(),
-                charges: valence::charges(&self.charges)?,
-                pairs: vec![self.pairs.clone()],
-                table: self.table.clone(),
-                wells: landscape::wells(&self.wells),
-                energy: self.energy,
-                radii: landscape::radii(&self.radii)?,
-                screening: filled(&self.screening)
-                    .map(|text| cells::parse_value(&text))
-                    .transpose()?,
-                ..landscape::Asked::default()
-            })
-        };
         let place = desk.session.place();
         ui.horizontal(|ui| {
             if ui.button("Calculate valence map").clicked() {
-                match asked() {
+                match self.asked_map() {
                     Ok(asked) => {
                         let now = desk.view.snapshot.revision;
                         let action = Action::ValenceMap(Box::new(asked));
@@ -425,6 +415,145 @@ impl Atoms {
         if let Some(found) = &place.landscape {
             ways(ui, desk, found);
         }
+    }
+
+    fn asked_map(&self) -> Result<landscape::Asked, String> {
+        Ok(landscape::Asked {
+            phase: filled(&self.phase),
+            ion: self.ion.clone(),
+            charges: valence::charges(&self.charges)?,
+            pairs: vec![self.pairs.clone()],
+            table: self.table.clone(),
+            wells: landscape::wells(&self.wells),
+            energy: self.energy,
+            radii: landscape::radii(&self.radii)?,
+            screening: filled(&self.screening)
+                .map(|text| cells::parse_value(&text))
+                .transpose()?,
+            ..landscape::Asked::default()
+        })
+    }
+
+    fn asked_survey(&self) -> Result<Survey, String> {
+        let asked = match self.with_maps {
+            true => self.asked_map()?,
+            false => landscape::Asked {
+                charges: valence::charges(&self.charges)?,
+                pairs: vec![self.pairs.clone()],
+                table: self.table.clone(),
+                ..landscape::Asked::default()
+            },
+        };
+        survey::survey(self.surveyed.clone(), &asked, self.with_maps)
+    }
+
+    fn survey(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
+        heading(ui, "Many structures");
+        let words = "bond valences of the structures in other files, side by side, with the charges, \
+                     pairs and table above; the project stays as it is";
+        ui.label(colored(words, desk.colors.muted));
+        ui.horizontal(|ui| {
+            if ui.button("Structures to look at…").clicked() {
+                requests.push(Request::Files(Purpose::SurveyFiles));
+            }
+            let shown = match self.surveyed.len() {
+                0 => "none".to_owned(),
+                1 => "1 file".to_owned(),
+                count => format!("{count} files"),
+            };
+            ui.label(colored(shown, desk.colors.muted));
+        });
+        let label = "with a map of each, of the ion above or the one that may move";
+        ui.checkbox(&mut self.with_maps, label);
+        let ready = desk.view.running().is_none() && !self.surveyed.is_empty();
+        ui.horizontal(|ui| {
+            let button = egui::Button::new("Look at the structures");
+            if ui.add_enabled(ready, button).clicked() {
+                match self.asked_survey() {
+                    Ok(survey) => {
+                        let now = desk.view.snapshot.revision;
+                        let action = Action::Survey(Box::new(survey));
+                        desk.session.send(action, now, Subject::Window);
+                    }
+                    Err(reason) => requests.push(Request::Refuse(reason)),
+                }
+            }
+            let ended = desk
+                .view
+                .survey
+                .as_ref()
+                .is_some_and(|job| job.end.is_some());
+            let button = egui::Button::new("Export the survey…");
+            if ui.add_enabled(ended, button).clicked() {
+                requests.push(Request::Files(Purpose::Export(Export::Survey)));
+            }
+        });
+        if let Some(job) = &desk.view.survey {
+            structures(ui, desk, job);
+        }
+    }
+}
+
+fn structures(ui: &mut Ui, desk: &Desk<'_>, job: &JobStatus) {
+    let colors = desk.colors;
+    match &job.end {
+        None => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                let (done, count) = (job.surveyed.len(), job.survey_count);
+                ui.label(format!("{done} of {count} structures done"));
+                if ui.button("Stop looking").clicked() {
+                    desk.session.cancel();
+                }
+            });
+        }
+        Some(End::Failed(reason)) => {
+            ui.label(colored(format!("⚠ {reason}"), colors.critical));
+        }
+        Some(End::Survey { unused, .. }) => {
+            for line in survey::summary(&job.surveyed, job.survey_count, unused) {
+                ui.label(line);
+            }
+        }
+        Some(_) => {}
+    }
+    let rows: Vec<_> = job.surveyed.iter().map(|row| survey::cells(row)).collect();
+    if rows.is_empty() {
+        return;
+    }
+    let columns = survey::columns(&rows);
+    let grid = egui::Grid::new("survey of structures").striped(true);
+    egui::ScrollArea::horizontal()
+        .id_salt("survey of structures")
+        .show(ui, |ui| {
+            grid.show(ui, |ui| {
+                for &i in &columns {
+                    ui.label(colored(survey::HEADS[i], colors.muted));
+                }
+                ui.end_row();
+                for (row, cells) in job.surveyed.iter().zip(&rows) {
+                    for &i in &columns {
+                        match (i, row.file.file_name()) {
+                            (0, Some(file)) => {
+                                let label = ui.label(file.to_string_lossy());
+                                label.on_hover_text(&cells[0]);
+                            }
+                            _ => {
+                                ui.label(&cells[i]);
+                            }
+                        }
+                    }
+                    let troubles = survey::troubles(row);
+                    if !troubles.is_empty() {
+                        let words = format!("⚠ {}", troubles.join("; "));
+                        ui.label(colored(words, colors.warning));
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+    for line in survey::legend(&job.surveyed) {
+        ui.label(colored(line, colors.muted));
     }
 }
 

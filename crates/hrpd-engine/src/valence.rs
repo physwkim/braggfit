@@ -3,6 +3,7 @@
 pub(crate) mod charges;
 pub(crate) mod ions;
 pub(crate) mod landscape;
+pub(crate) mod survey;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -11,7 +12,8 @@ use std::str::FromStr;
 use phasesmith_io::CifAtomSite;
 use serde::{Deserialize, Serialize};
 
-use self::landscape::{Energies, Well};
+use self::ions::{Ion, ValenceTable};
+use self::landscape::{Energies, Probe, Well};
 use crate::model::{Params, Phase};
 use crate::restraints::{Estimate, Image, bonds, value};
 use crate::{EngineError, unsupported, upstream};

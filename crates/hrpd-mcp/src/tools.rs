@@ -58,6 +58,7 @@ use crate::search::{self, Search};
 use crate::simulate::{simulated, simulated_crystal};
 use crate::stack::{self, CombinePatterns, PlotSeries, ValuesOfFiles};
 use crate::structure::{self, Along, Eye, Part, Sight, Volume};
+use crate::survey;
 use crate::trial::{TrialCell, trial_cell};
 use crate::valence;
 use crate::view::{
@@ -1142,6 +1143,40 @@ struct AskedValences {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct AskedSurvey {
+    base_revision: u64,
+    /// CIFs; one that cannot be read does not stop the others.
+    files: Vec<PathBuf>,
+    /// As for bond_valences, for all files; atoms that a structure does not have do no harm.
+    #[serde(default)]
+    charges: BTreeMap<String, i32>,
+    /// As for bond_valences. Without these and `table` only charges and the ion that may move are
+    /// found.
+    #[serde(default)]
+    pairs: Vec<String>,
+    /// As for bond_valences.
+    table: Option<PathBuf>,
+    /// Make the map of valence_map for each, which takes seconds or minutes per structure.
+    #[serde(default)]
+    map: bool,
+    /// The ion of the maps, such as "Li+"; in each the one that may move if left out.
+    #[serde(default)]
+    ion: String,
+    /// As for valence_map, like the following ones.
+    #[serde(default)]
+    wells: Vec<String>,
+    #[serde(default)]
+    energy: bool,
+    #[serde(default)]
+    radii: BTreeMap<String, f64>,
+    screening: Option<f64>,
+    reach: Option<f64>,
+    step: Option<f64>,
+    above: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct PlaceMagneticGroup {
     /// BNS number, OG number or BNS symbol, as in magnetic_group.
     group: String,
@@ -1336,7 +1371,7 @@ struct JobId {
 #[serde(deny_unknown_fields)]
 struct Progress {
     job: u64,
-    /// Number of the first file of a sequence to show, from 1.
+    /// Number of the first file of a sequence or of survey_structures to show, from 1.
     first_file: Option<usize>,
     /// Number of a cell that index found, from 1: then the peaks come with the indices that this
     /// one gives them, instead of those of the best. Of propagation_vector, number of a solution.
@@ -3252,7 +3287,7 @@ impl Server {
     }
 
     #[tool(
-        description = "How far a job is and how it ended: iteration, chi2, the files of a sequence, the solutions of a search, the cells that index found, and the candidates of compare_cells: `behind` is ln of the odds of the first one against each, and below 5 nothing is decided. Of a sequence at most 20 files come at once, the last ones without `first_file`; `verdict` is the whole in one sentence, to be passed on as it is; `not_accepted`, `warned` and `rwp_risen` have numbers of files. Accepted means only that the fit converged on a solution: one with `warnings` may have a model that no longer fits. `from_file` is what the data file says of the pattern, such as its temperature, and `x_axis` the value that was given with run_sequence. get_result and plot open one file with `file`. A note on the data comes only with the first file it is true of, so look at file 1 too. `summary` has each refined quantity, share and cell volume over all accepted files: extremes, weighted mean, and slope; a `chi2` near 1 means that the values scatter as their esds say, as a constant or, in `trend`, as a straight line.",
+        description = "How far a job is and how it ended: iteration, chi2, the files of a sequence, the solutions of a search, the cells that index found, and the candidates of compare_cells, and the structures of survey_structures, 50 at once: `behind` is ln of the odds of the first one against each, and below 5 nothing is decided. Of a sequence at most 20 files come at once, the last ones without `first_file`; `verdict` is the whole in one sentence, to be passed on as it is; `not_accepted`, `warned` and `rwp_risen` have numbers of files. Accepted means only that the fit converged on a solution: one with `warnings` may have a model that no longer fits. `from_file` is what the data file says of the pattern, such as its temperature, and `x_axis` the value that was given with run_sequence. get_result and plot open one file with `file`. A note on the data comes only with the first file it is true of, so look at file 1 too. `summary` has each refined quantity, share and cell volume over all accepted files: extremes, weighted mean, and slope; a `chi2` near 1 means that the values scatter as their esds say, as a constant or, in `trend`, as a straight line.",
         annotations(read_only_hint = true)
     )]
     async fn job_status(
@@ -3660,6 +3695,36 @@ impl Server {
         self.run(move |server| {
             let asked = server.with_table(asked);
             answer(&landscape::landscape(&server.project()?, &asked)?.shown())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Bond valences of many structures in one run, each as its CIF has it: the charges as charges finds them, the instability indices, and with `map` how far the ion that may move has to rise to go through, as in valence_map. Returns the job number at once; job_status has the structures and a summary. The project may be empty and stays as it is. Charges and the ion are guesses, and the parameters are for the person to give, as for bond_valences."
+    )]
+    async fn survey_structures(
+        &self,
+        Parameters(asked): Parameters<AskedSurvey>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let files = asked.files.iter().map(|file| server.folders.input(file));
+            let files = files.collect();
+            let wanted = server.with_table(landscape::Asked {
+                ion: asked.ion,
+                charges: asked.charges,
+                pairs: asked.pairs,
+                table: asked.table,
+                wells: asked.wells,
+                energy: asked.energy,
+                radii: asked.radii,
+                screening: asked.screening,
+                reach: asked.reach,
+                step: asked.step,
+                above: asked.above,
+                ..landscape::Asked::default()
+            });
+            let survey = survey::survey(files, &wanted, asked.map)?;
+            answer(&server.start(asked.base_revision, Command::Survey(Box::new(survey)))?)
         })
         .await
     }

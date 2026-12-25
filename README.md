@@ -953,6 +953,12 @@ it is an energy in eV instead, with a list of its minima: Morse potentials of th
 `--screening` (Adams and Rao, 2011). `--energy` takes distances and radii that you do not give from the ions of such a table. `--out map.ccp4` writes the map, `--out map.grd` the same for VESTA, `--out map.txt` the list. The crystal is rigid in it, so
 the heights serve to compare structures and are no measured activation energies. No parameters come with the program. Over MCP it is
 `valence_map`, in the window below the sums.
+`hrpd survey PbSO4.cif Li2O.cif --table bvparm.cif` puts many structures side by side, each as its CIF has it and without a project: the charges
+as `charges` finds them, what they leave in the cell, the instability index in three forms, and with `--map` the same map for each, of the ion that
+may move or of the one that `--ion Li+` names, with the share and the volume of the cell that is open to it and how far it has to rise along a, b and c and
+in all directions. A summary follows with the least index and the lowest ways; a file that cannot be used, a pair without parameters or a charge
+that remains is said by name and does not stop the rest. `--out survey.csv` writes a table for a spreadsheet. The options for charges, pairs and energies
+are those above and hold for every file. Over MCP it is `survey_structures`, a job, in the window "Many structures" below the map.
 `hrpd correlations lab6.h5 --above 0.5` lists the pairs of refined parameters that go together, `--matrix` the whole matrix;
 over MCP it is `correlations`, in the window "Correlations" of the Result and Export.
 `hrpd reflections lab6.h5 --out lab6.cif` lists the reflections of every phase in the range of the data with d, position, width, |F|² observed and

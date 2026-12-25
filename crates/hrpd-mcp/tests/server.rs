@@ -364,6 +364,7 @@ fn the_tools_are_those_of_the_design() {
             "set_model",
             "set_parameters",
             "structure",
+            "survey_structures",
             "take_solution",
             "trial_cell",
             "twin_laws",
@@ -2853,6 +2854,54 @@ fn a_valence_map_and_its_files_are_those_of_the_project() {
     }
     let refused = client.call("export", json!({ "kind": "valence_map", "path": "m.ccp4" }));
     assert!(refused.unwrap_err().contains("needs `valence_map`"));
+}
+
+#[test]
+fn structures_are_surveyed_without_a_project_of_their_own() {
+    let empty = Project::new(Experiment {
+        patterns: Vec::new(),
+        restraints: Vec::new(),
+        bodies: Vec::new(),
+    });
+    let shared = empty.unwrap();
+    let place = Place::new("survey", Some(shared.clone()));
+    let folder = place.root.join("project");
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data");
+    std::fs::copy(data.join("fluorite.cif"), folder.join("fluorite.cif")).unwrap();
+    std::fs::write(folder.join("broken.cif"), "data_broken\n").unwrap();
+    let client = place.client();
+    let asked = json!({
+        "base_revision": 0,
+        "files": ["broken.cif", "fluorite.cif"],
+        "charges": { "Zr": 4 },
+        "pairs": ["Ca2+ F- 1.842"],
+        "map": true,
+        "step": 0.5,
+    });
+    let job = client.call("survey_structures", asked).unwrap()["job"].clone();
+    let _ = shared.job().unwrap().wait();
+    let status = client.call("job_status", json!({ "job": job })).unwrap();
+    assert_eq!(status["state"], "done", "{status}");
+    assert_eq!(status["files_done"], 2);
+    let [broken, fluorite] = &status["structures"].as_array().unwrap()[..] else {
+        panic!("{status}");
+    };
+    assert_eq!(broken["problems"].as_array().unwrap().len(), 1);
+    assert_eq!(fluorite["charges"], json!({ "Ca": 2, "F": -1 }));
+    assert_eq!(fluorite["problems"], json!([]));
+    assert_eq!(fluorite["map"]["ion"], "F-");
+    let summary = status["summary"].to_string();
+    assert!(summary.contains("1 of 2 structures"), "{summary}");
+    assert!(summary.contains("no structure has Zr"), "{summary}");
+    assert_eq!(shared.snapshot().revision, 0);
+    let later = client.call("job_status", json!({ "job": job, "first_file": 2 }));
+    assert_eq!(later.unwrap()["structures"][0], *fluorite);
+
+    let idle = json!({ "base_revision": 0, "files": ["fluorite.cif"], "ion": "F-" });
+    let refused = client.call("survey_structures", idle).unwrap_err();
+    assert!(refused.contains("ask for one"), "{refused}");
+    let none = json!({ "base_revision": 0, "files": [] });
+    assert!(client.call("survey_structures", none).is_err());
 }
 
 #[test]
@@ -5999,6 +6048,9 @@ fn every_command_has_a_tool() {
     let compare = json!({ "base_revision": base, "pattern": "first", "cells": given.clone() });
     asked("compare", "compare_cells", compare);
     let _ = shared.job().unwrap().wait();
+    let survey = json!({ "base_revision": base, "files": ["none.cif"] });
+    asked("survey", "survey_structures", survey);
+    let _ = shared.job().unwrap().wait();
     let add = json!({
         "base_revision": base, "pattern": "first", "name": "added", "given": given[0].clone(),
     });
@@ -6233,6 +6285,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         ("index", json!({})),
         ("propagation_vector", json!({})),
         ("compare_cells", json!({})),
+        ("survey_structures", json!({ "files": ["none.cif"] })),
         ("add_cell", json!({ "name": "added" })),
         ("layers", json!({ "draw": {} })),
         (

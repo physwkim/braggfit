@@ -629,6 +629,27 @@ fn every_command_has_a_widget() {
     screen.reach("Export valence map…");
     screen.picture("valence-map");
     reached.insert("valence_map".into());
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data");
+    screen.pick_all(&[&data.join("fluorite.cif"), &data.join("zincite.cif")]);
+    screen.reach("Structures to look at…");
+    screen.click("Structures to look at…");
+    screen.settle();
+    screen.reach("Look at the structures");
+    screen.click("Look at the structures");
+    screen.until("survey", |s| {
+        let survey = &s.session().view().survey;
+        survey.as_ref().is_some_and(|job| job.end.is_some())
+    });
+    reached.insert("survey".into());
+    screen.settle();
+    let table = folder.join("survey.csv");
+    screen.pick(&table);
+    screen.reach("Export the survey…");
+    screen.picture("survey");
+    screen.click("Export the survey…");
+    screen.until("table", |_| table.exists());
+    let text = std::fs::read_to_string(&table).unwrap();
+    assert_eq!(text.lines().count(), 3, "{text}");
     // Made up.
     let ions = "Pb2+ 0.13 1.2 9\nS6+ 0.1 0.3 4\nO2- 0.2 1.4\n";
     let ions = write("ions.txt", ions);

@@ -32,6 +32,7 @@ pub use crate::result::{
     number, parse_list, parse_value, problems, state,
 };
 use crate::search;
+use crate::survey;
 use crate::waves;
 pub use hrpd_project::axis::{Axis, Places};
 pub use hrpd_project::structures;
@@ -617,6 +618,9 @@ pub fn of_job(status: &JobStatus) -> Result<Found, String> {
         Some(End::Compare { .. }) => {
             Err(format!("job {id} is a comparison of cells: see job_status"))
         }
+        Some(End::Survey { .. }) => Err(format!(
+            "job {id} looked at the structures of files: see job_status"
+        )),
         Some(End::Refined { outcome, committed }) => {
             let (mut judged, curves) = of_fit(&status.snapshot.experiment, status.method, outcome);
             judged.job = Some(id);
@@ -975,10 +979,10 @@ fn written(
 /// The most files of a sequence in one answer.
 const FILES: usize = 20;
 
-/// Of a sequence at most [`FILES`] files in full, from the one numbered `first`, else the last ones.
-pub fn progress(status: &JobStatus, first: Option<usize>) -> Value {
+/// Of a sequence at most [`FILES`] files in full, from the one numbered `asked`, else the last ones.
+pub fn progress(status: &JobStatus, asked: Option<usize>) -> Value {
     let done = status.files.len();
-    let first = first.unwrap_or((done + 1).saturating_sub(FILES)).max(1);
+    let first = asked.unwrap_or((done + 1).saturating_sub(FILES)).max(1);
     let files = status.files.iter().skip(first - 1).take(FILES).map(|file| {
         let (end, fit) = match &file.end {
             FileEnd::Accepted(fit) => ("accepted", Ok(fit)),
@@ -1043,7 +1047,8 @@ pub fn progress(status: &JobStatus, first: Option<usize>) -> Value {
             End::Search { cancelled, .. }
             | End::Index { cancelled, .. }
             | End::Waves { cancelled, .. }
-            | End::Compare { cancelled, .. },
+            | End::Compare { cancelled, .. }
+            | End::Survey { cancelled, .. },
         ) => (if *cancelled { "cancelled" } else { "done" }, Value::Null),
         Some(End::Sequence { cancelled, table }) => (
             if *cancelled { "cancelled" } else { "done" },
@@ -1078,6 +1083,7 @@ pub fn progress(status: &JobStatus, first: Option<usize>) -> Value {
         Kind::Index => cells::progress(status, &mut value),
         Kind::Waves => waves::progress(status, &mut value),
         Kind::Compare => cells::comparison(status, &mut value),
+        Kind::Survey => survey::progress(status, asked, &mut value),
         Kind::Refinement | Kind::Sequence => {}
     }
     value

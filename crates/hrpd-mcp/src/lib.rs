@@ -44,6 +44,7 @@ mod shelxs;
 pub mod simulate;
 pub mod stack;
 pub mod structure;
+pub mod survey;
 mod tools;
 pub mod trial;
 pub mod valence;

@@ -22,7 +22,7 @@ use hrpd_mcp::simulate::{simulated, simulated_crystal};
 use hrpd_mcp::structure::Painter;
 use hrpd_mcp::view::{self, Judged};
 use hrpd_mcp::{Created, Folders, Http, Opened, Reader, Server, Source as From};
-use hrpd_mcp::{landscape, layers, polyhedra, restraints, valence};
+use hrpd_mcp::{landscape, layers, polyhedra, restraints, survey, valence};
 use hrpd_project::beside::{self, Seen};
 use hrpd_project::combine::Combination;
 use hrpd_project::control::{self, Beside, Options};
@@ -35,8 +35,8 @@ use hrpd_project::resolution::{Resolution, file_of_pattern};
 use hrpd_project::steps::{Steps, steps};
 use hrpd_project::{
     Author, Caller, Command, Compare, CrystalSimulation, End, Index, Job, JobStatus, Kind, Method,
-    Project, ProjectError, Reached, Reply, Search, Sequence, Simulation, Snapshot, Waves, azint,
-    guarded, index, waves,
+    Project, ProjectError, Reached, Reply, Search, Sequence, Simulation, Snapshot, Survey, Waves,
+    azint, guarded, index, waves,
 };
 use serde_json::Value;
 
@@ -156,6 +156,7 @@ pub enum Action {
     Index(Box<Index>),
     Waves(Box<Waves>),
     Compare(Box<Compare>),
+    Survey(Box<Survey>),
     Open(PathBuf),
     /// A file of [`Session::rescue`], which goes once its project is saved or given up.
     Recover(PathBuf),
@@ -212,6 +213,8 @@ pub enum Export {
     Density,
     /// The map in [`Place::landscape`], or its minima, by the name of the file.
     ValenceMap,
+    /// Of the last survey of structures.
+    Survey,
     /// The plane in [`Place::section`]: its picture, or its values, by the name of the file.
     Section,
     Curves {
@@ -320,6 +323,7 @@ pub struct View {
     pub waves: Option<JobStatus>,
     /// The last comparison of cells.
     pub compare: Option<JobStatus>,
+    pub survey: Option<JobStatus>,
     pub unsaved: bool,
     pub beside: beside::Beside,
     /// `None` if a person had the last word.
@@ -879,6 +883,7 @@ fn look(project: &Project, before: Option<&View>) -> View {
         index: last(Kind::Index),
         waves: last(Kind::Waves),
         compare: last(Kind::Compare),
+        survey: last(Kind::Survey),
         unsaved,
         beside,
         theirs,
@@ -1376,6 +1381,7 @@ impl Worker {
             Action::Index(index) => return self.start(Command::Index(index), base),
             Action::Waves(waves) => return self.start(Command::Waves(waves), base),
             Action::Compare(compare) => return self.start(Command::Compare(compare), base),
+            Action::Survey(survey) => return self.start(Command::Survey(survey), base),
             Action::Open(path) => return self.open(&path, base),
             Action::Recover(path) => {
                 let opened = (self.reader)(From::File(&path))?;
@@ -1583,6 +1589,13 @@ impl Worker {
             Export::Density => {
                 let drawn = locked(&self.shared.place).density.clone();
                 return drawn.ok_or(NO_MAP)?.file(path);
+            }
+            Export::Survey => {
+                let job = self.project.last(Kind::Survey).map(|job| job.status());
+                let job = job.filter(|job| job.end.is_some());
+                Ok(survey::table(
+                    &job.ok_or("no survey of structures has ended yet")?,
+                ))
             }
             Export::ValenceMap => {
                 let found = locked(&self.shared.place).landscape.clone();
