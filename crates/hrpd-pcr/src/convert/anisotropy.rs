@@ -338,6 +338,33 @@ impl Rule {
         }
     }
 
+    /// The reflections of the rule that the program does not shift, though it widens them: those
+    /// whose sum of indices is 0.
+    fn without_a_sum(&self, rotations: &[Rotation]) -> Result<Option<Self>, &'static str> {
+        let still = Self {
+            modulus: 0,
+            remainder: 0,
+            ..*self
+        };
+        if self
+            .remainder
+            .checked_rem(self.modulus)
+            .unwrap_or(self.remainder)
+            != 0
+        {
+            return Ok(None);
+        }
+        let of_all = |hkl| rotations.iter().all(|r| still.holds(image(hkl, r)));
+        let still_ones = || reflections().filter(|&hkl| still.holds(hkl));
+        if still_ones().all(of_all) {
+            return Ok(Some(still));
+        }
+        match still_ones().all(|hkl| is_listed(hkl, rotations) == Some(false)) {
+            true => Ok(None),
+            false => Err("a rule whose sum of indices is 0 for some of the equivalent reflections"),
+        }
+    }
+
     fn toml(&self) -> String {
         format!(
             "rule = {{ coefficients = {:?}, modulus = {}, remainder = {} }}",
@@ -1121,15 +1148,26 @@ fn shifts(
                               behind one whose sum of indices is below its n5";
                 log.note(line, "hkl-dependent shifts", reason);
             }
-            for (i, rule) in rules.iter().enumerate() {
-                let name = format!("{owner}/shift_rule{}", i + 1);
-                links.set(&name, value(rule.size) * gain);
-                links.refine(&name, rule.size, Unit::scale(gain), log);
-            }
-            let rules: Vec<String> = (rules.iter())
+            let mut written: Vec<String> = (rules.iter())
                 .map(|rule| format!("{{ {} }}", rule.toml()))
                 .collect();
-            Some(format!("shifts = [{}]", rules.join(", ")))
+            for (i, rule) in rules.iter().enumerate() {
+                let mut names = vec![(format!("{owner}/shift_rule{}", i + 1), Unit::scale(gain))];
+                match rule.without_a_sum(&crystal.rotations) {
+                    Ok(None) => {}
+                    Ok(Some(still)) => {
+                        written.push(format!("{{ {} }}", still.toml()));
+                        let name = format!("{owner}/shift_rule{}", written.len());
+                        names.push((name, Unit::scale(-gain)));
+                    }
+                    Err(reason) => return refuse(reason, log),
+                }
+                for ((name, _), gain) in names.iter().zip([gain, -gain]) {
+                    links.set(name, value(rule.size) * gain);
+                }
+                links.refine_together(names, rule.size, log);
+            }
+            Some(format!("shifts = [{}]", written.join(", ")))
         }
         _ => {
             let class = model.signum() * (model.abs() - 100);
