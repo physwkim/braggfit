@@ -378,6 +378,7 @@ fn rewritten(
         least_background: made.least_background,
         folded: made.folded[index],
         ratio: made.ratios[index],
+        magnetic_operations: made.magnetic_operations.clone(),
         ..Input::default()
     })
 }

@@ -497,7 +497,7 @@ fn fraction(value: f64) -> String {
     }
 }
 
-fn written(rotation: &Rotation, translation: [f64; 3]) -> String {
+pub fn triplet(rotation: &Rotation, translation: [f64; 3]) -> String {
     let rows = (0..3).map(|i| {
         let mut row = String::new();
         for (axis, v) in ["x", "y", "z"].iter().zip(rotation[i]) {
@@ -525,7 +525,7 @@ fn images(moves: &[Move], lattice: &[[f64; 3]], waves: &[[f64; 3]], x: [f64; 3])
                 std::array::from_fn(|i| translation[i] + dot(own.rotation[i].map(f64::from), x));
             let same = |p: &[f64; 3]| (0..3).all(|i| is_whole(at[i] - p[i], 1.0e-3));
             let image = positions.iter().position(same).unwrap_or_else(|| {
-                texts.push(written(&own.rotation, translation));
+                texts.push(triplet(&own.rotation, translation));
                 positions.push(at);
                 positions.len() - 1
             });
@@ -1174,6 +1174,9 @@ pub fn satellites(
     log: &mut Log,
 ) -> Option<String> {
     let Member { phase, name, .. } = member;
+    if let Some(own) = setting.input.magnetic_operations.get(&member.number) {
+        return Some(own.section());
+    }
     if phase.waves.is_empty() {
         return Some(String::new());
     }

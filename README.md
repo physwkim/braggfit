@@ -186,7 +186,8 @@ One with the patterns and phases of a Pawley refinement (`PATTERN_`, `PHASE_`, `
 and phases, profiles, at constant wavelength also folded with that of the instrument (`IRF_`), backgrounds of Chebyshev
 terms, a refined polynomial or points, with broad peaks, isotropic size and strain and the quartic one, sizes that
 depend on the direction (quadratic, platelet, needle, by rules, harmonics), satellites of
-one wave with the operators of a superspace group, single reflections, `Pawley_Region`, `Fixed_Intensities`, the restraint
+one wave with the operators of a superspace group, magnetic space groups (`SHUB` with a symbol of Belov, Neronova and
+Smirnova, or operators) and which of their reflections there are, single reflections, `Pawley_Region`, `Fixed_Intensities`, the restraint
 of overlapping reflections, and `VARY`, `FIX`, `TIE`, `CONSTRAIN` and `LIMITS`. Of the harmonics
 of a size those of triclinic, monoclinic (unique axis b) and orthorhombic crystals are converted, turned at the starting
 cell, and the first three of cubic ones; elsewhere only the constant. `BCK_MIN` and `BCK_POSITIVE` become `least` of the

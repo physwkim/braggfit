@@ -4,15 +4,17 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use hrpd_engine::{Extraction, Held, Overlap, Part, Tie};
+use hrpd_engine::{Cause, Extraction, Held, Overlap, Part, Tie};
 use hrpd_magnetic::Operation;
-use phasesmith_crystallography::{SpaceGroup, UnitCell};
+use phasesmith_crystallography::{SpaceGroup, SymmetryOperation, UnitCell};
 use phasesmith_io::{space_group_by_hall_symbol, space_group_by_number};
 
 use super::{Block, Item, Statement, parse, statements, symmetry, value};
+use crate::convert::bns::{self, Element, Kind};
 use crate::convert::{
-    BackgroundPeak, Crystal, Folded, Ratio, SampleWidth, SampleWidths, asked_for, average,
-    constants, listed_image, members, quartic_terms, space_group, standard,
+    BackgroundPeak, Crystal, Folded, MagneticOperations, Ratio, SampleWidth, SampleWidths,
+    asked_for, average, constants, in_space, listed_image, members, quartic_terms, space_group,
+    standard,
 };
 use crate::model::{Coded, Param, Pcr, Superspace};
 use crate::text::{At, Issue, Number};
@@ -46,6 +48,8 @@ pub struct Rewritten {
     pub folded: Vec<Option<Folded>>,
     /// Whether the ratio of the two wavelengths of each pattern is refined.
     pub ratios: Vec<Ratio>,
+    /// By the number of the phase, from 1.
+    pub magnetic_operations: BTreeMap<usize, MagneticOperations>,
     pub notes: Vec<Issue>,
     /// What has no counterpart.
     pub unsupported: Vec<Issue>,
@@ -633,12 +637,14 @@ impl<'a> Maker<'a> {
             .line("CELL")
             .ok_or_else(|| Issue::new(block.head.line, "Cell", "missing"))?;
         let [a, b, c, alpha, beta, gamma]: [f64; 6] = line.numbers(0, "a b c alpha beta gamma")?;
-        let (group, symbol, wave) = match superspace(block)? {
-            Some((group, symbol, wave)) => (group, symbol, wave),
-            None => {
-                let (group, symbol) = named_group(block)?;
-                (group, symbol, None)
-            }
+        let (group, symbol, wave) = if let Some((group, symbol, own)) = magnetic(block)? {
+            self.made.magnetic_operations.insert(index + 1, own);
+            (group, symbol, None)
+        } else if let Some(modulated) = superspace(block)? {
+            modulated
+        } else {
+            let (group, symbol) = named_group(block)?;
+            (group, symbol, None)
         };
         let given = UnitCell {
             a_angstrom: a,
@@ -694,6 +700,7 @@ impl<'a> Maker<'a> {
             match line.keyword.as_str() {
                 "CELL"
                 | "SPGR"
+                | "SHUB"
                 | "SPACEG"
                 | "HALL"
                 | "CONTRIBUTES_TO_PATTERNS"
@@ -707,9 +714,20 @@ impl<'a> Maker<'a> {
                 | "FIXED_INTENSITIES" => {}
                 "REFLECTIONS" => {
                     let kind = line.word(0, "which reflections")?.to_uppercase();
-                    if kind == "MAGNETIC" {
-                        let reason = "magnetic reflections alone are not converted";
-                        return Err(line.refuse(reason));
+                    let has_wave = phase.wave.is_some();
+                    match self.made.magnetic_operations.get(&(index + 1)) {
+                        None if kind == "MAGNETIC" && has_wave => {
+                            let reason = "magnetic reflections alone are not converted";
+                            return Err(line.refuse(reason));
+                        }
+                        Some(own) if own.cause == Cause::Magnetic => {
+                            let is_neutron = |p: &usize| self.patterns[*p].is_neutron;
+                            if !phase.patterns.iter().all(is_neutron) {
+                                let reason = "magnetic reflections alone are for neutrons";
+                                return Err(line.refuse(reason));
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 // Next to the symbol of a space group the program does without them.
@@ -998,6 +1016,8 @@ impl<'a> Maker<'a> {
             let block = phase.block;
             let at = Place::Cell(index);
             let wave = (phase.wave.as_ref()).map(|_| WAVE.map(|name| self.model.value(at, name)));
+            let cause = (self.made.magnetic_operations.get(&(index + 1)))
+                .map_or(Cause::Nuclear, |own| own.cause);
             let is_mixed =
                 phase.patterns.iter().any(of_times) && !phase.patterns.iter().all(of_times);
             for line in block.lines() {
@@ -1010,7 +1030,14 @@ impl<'a> Maker<'a> {
                     "PAWLEY_ONLY" => {
                         let kind = line.word(0, "which reflections")?.to_uppercase();
                         match (kind.as_str(), wave) {
-                            ("NUCLEAR", None) => {}
+                            ("NUCLEAR", None) if cause == Cause::Nuclear => {}
+                            ("MAGNETIC", None) if cause == Cause::Magnetic => {}
+                            ("NUCLEAR", None) if cause == Cause::Both => {
+                                own.only = Some(Part::Main);
+                            }
+                            ("MAGNETIC", None) if cause == Cause::Both => {
+                                own.only = Some(Part::Magnetic);
+                            }
                             ("SATELLITES", Some(_)) => own.only = Some(Part::Satellites),
                             ("NUCLEAR", Some(_)) => {
                                 let reason = "which of the satellites are nuclear is not known";
@@ -1061,6 +1088,116 @@ impl<'a> Maker<'a> {
     }
 }
 
+/// The group with its symbol and operators, of a phase with a magnetic space group or one that has
+/// the magnetic reflections of an ordinary group.
+fn magnetic(block: &Block) -> Result<Option<(SpaceGroup, String, MagneticOperations)>, Issue> {
+    let wanted = match block.line("REFLECTIONS") {
+        Some(line) => line.word(0, "which reflections")?.to_uppercase(),
+        None => "AUTO".to_owned(),
+    };
+    let waves = block
+        .line("NKVECT")
+        .map(|line| line.number(0, "their number"));
+    let has_wave = waves.transpose()?.is_some_and(|count| count != 0.0);
+    let is_symbol = |line: &&Statement| matches!(line.keyword.as_str(), "SPGR" | "SPACEG" | "HALL");
+    let (line, given) = if let Some(line) = block.line("SHUB") {
+        (line.line, named_operators(line)?)
+    } else if block.lines().any(|line| is_symbol(&line)) {
+        let has_moments = matches!(wanted.as_str(), "ALL" | "MAGNETIC");
+        if !has_moments || has_wave {
+            return Ok(None);
+        }
+        let own = named_group(block)?.0.operations().to_vec();
+        let shift = |o: &SymmetryOperation| {
+            (o.translation()).map(|t| t.numerator() as f64 / t.denominator() as f64)
+        };
+        let line = block
+            .lines()
+            .find(is_symbol)
+            .map_or(block.head.line, |line| line.line);
+        (
+            line,
+            own.iter().map(|o| (o.rotation(), shift(o), 1)).collect(),
+        )
+    } else {
+        if has_wave {
+            return Ok(None);
+        }
+        if operators(block).iter().any(|own| own.item.contains('t')) {
+            return Ok(None);
+        }
+        let mut given = Vec::new();
+        for own in operators(block) {
+            let refuse = || Issue::new(own.line, "operators", "not x,y,z and 1 or -1");
+            given.push(bns::read(&own.item).ok_or_else(refuse)?);
+        }
+        match operators(block).first() {
+            Some(own) => (own.line, given),
+            None => return Ok(None),
+        }
+    };
+    let refuse = |reason: &str| Issue::new(line, "magnetic group", reason);
+    let all = bns::closure(&given).ok_or_else(|| refuse("the operators make no group"))?;
+    let kind = bns::kind(&all);
+    let cause = match (wanted.as_str(), kind) {
+        ("AUTO", Kind::BlackAndWhite) => Cause::Both,
+        ("ALL", Kind::BlackAndWhite | Kind::Colourless) => Cause::Both,
+        ("MAGNETIC", Kind::BlackAndWhite | Kind::Colourless) => Cause::Magnetic,
+        ("MAGNETIC", Kind::Grey) => {
+            return Err(refuse(
+                "with time reversal itself there are no magnetic reflections",
+            ));
+        }
+        ("AUTO" | "ALL" | "NUCLEAR", _) => Cause::Nuclear,
+        _ => return Err(refuse("Reflections is Auto, All, Nuclear or Magnetic")),
+    };
+    let operators: Vec<String> = all.iter().map(bns::text).collect();
+    let place = |item: &String| At {
+        line,
+        item: item.clone(),
+    };
+    let places: Vec<_> = operators.iter().map(place).collect();
+    let (info, own) = in_space(&places, "the operators")?;
+    let made = MagneticOperations { operators, cause };
+    Ok(Some((own.group, info.hm_symbol, made)))
+}
+
+/// `SHUB P2_1'/c :: -a-c,a,-b;3/4,0,0`, the axes of the file by the standard ones.
+fn named_operators(line: &Statement) -> Result<Vec<Element>, Issue> {
+    let text = line.words.join(" ");
+    let (symbol, setting) = match text.split_once("::") {
+        Some((symbol, setting)) => (symbol.trim(), Some(setting.trim())),
+        None => (text.trim(), None),
+    };
+    let standard = bns::elements(symbol).ok_or_else(|| {
+        line.refuse(format!(
+            "{symbol} is not a symbol of Belov, Neronova and Smirnova in the standard setting; \
+             write the operators of the group in lines Genr"
+        ))
+    })?;
+    let Some(setting) = setting else {
+        return Ok(standard);
+    };
+    let own = bns::Setting::parse_reversed(setting)
+        .ok_or_else(|| line.refuse(format!("{setting:?} is not axes and an origin")))?;
+    own.of(&standard).map_err(|reason| line.refuse(reason))
+}
+
+fn operators(block: &Block) -> Vec<At<String>> {
+    let mut all = Vec::new();
+    for line in block.lines() {
+        if matches!(line.keyword.as_str(), "GEN" | "GENR" | "SYMM" | "GENLIST") {
+            let text = line.words.concat().to_lowercase();
+            let own = text.split(';').filter(|text| !text.is_empty());
+            all.extend(own.map(|text| At {
+                line: line.line,
+                item: text.to_owned(),
+            }));
+        }
+    }
+    all
+}
+
 type Modulated = (SpaceGroup, String, Option<(Wave, [f64; 3])>);
 
 /// The average group with its symbol, and the wave unless its satellites are left out, of a group
@@ -1070,17 +1207,7 @@ fn superspace(block: &Block) -> Result<Option<Modulated>, Issue> {
     if block.lines().any(is_symbol) {
         return Ok(None);
     }
-    let mut generators = Vec::new();
-    for line in block.lines() {
-        if matches!(line.keyword.as_str(), "GEN" | "GENR" | "SYMM" | "GENLIST") {
-            let text = line.words.concat().to_lowercase();
-            let own = text.split(';').filter(|text| !text.is_empty());
-            generators.extend(own.map(|text| At {
-                line: line.line,
-                item: text.to_owned(),
-            }));
-        }
-    }
+    let generators = operators(block);
     let Some(first) = generators.first().map(|own| own.line) else {
         return Ok(None);
     };

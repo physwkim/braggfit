@@ -70,6 +70,7 @@ fn converted(made: &Rewritten) -> Conversion {
         folded: made.folded[0],
         least_background: made.least_background,
         ratio: made.ratios[0],
+        magnetic_operations: made.magnetic_operations.clone(),
         ..Input::default()
     };
     convert_with(&pcr.pcr, &[input], &Options::default())
@@ -868,4 +869,109 @@ fn a_size_or_strain_over_times_is_a_width_in_microseconds() {
         let own = entry[end].as_float().unwrap();
         assert!((own - of_size / size).abs() < 1.0e-6 * own, "{own}");
     }
+}
+
+const CELL: &str = "  Cell 5.6 5.6 5.6 90 90 90\n  Spgr F m -3 m\n";
+
+/// A phase with this group.
+fn magnetic(group: &str) -> String {
+    with(FILE, CELL, &format!("  Cell 5 6 7 90 97 90\n{group}\n"))
+}
+
+fn operations(text: &str) -> Vec<String> {
+    let project = Project::of(text);
+    let own = project.phase()["magnetic"]["operations"].as_array();
+    let texts = own.unwrap().iter().filter_map(|own| own.as_str());
+    let mut texts: Vec<String> = texts.map(str::to_owned).collect();
+    texts.sort();
+    texts
+}
+
+#[test]
+fn a_magnetic_group_is_read_by_its_symbol_or_its_operators() {
+    let own = [
+        "-x,-y,-z,-1",
+        "-x,y+1/2,-z+1/2,-1",
+        "x,-y+1/2,z+1/2,1",
+        "x,y,z,1",
+    ];
+    for group in [
+        "SHUB P2_1'/c",
+        "GENLIST -x,y+1/2,-z+1/2,-1;-x,-y,-z,-1",
+        "GENR -x,y+1/2,-z+1/2,-1\nGENR -x,-y,-z,-1",
+        "NKVECT 0\nSYMM -x,y+1/2,-z+1/2,-1\nSYMM x,-y+1/2,z+1/2",
+    ] {
+        let file = magnetic(group);
+        assert_eq!(operations(&file), own, "{group}");
+        let project = Project::of(&file);
+        let phase = project.phase();
+        assert_eq!(phase["magnetic"]["nuclear"].as_bool(), Some(true));
+        assert_eq!(phase["symmetry"].as_array().unwrap().len(), 4);
+    }
+}
+
+/// `a` of the file along the standard `c`, `b` along `a` and `c` along `b`.
+#[test]
+fn the_axes_of_a_magnetic_group_are_those_of_the_file_by_the_standard_ones() {
+    let file = "SHUB P2_1'/c :: c,a,b;0,0,0";
+    let own = operations(&magnetic(file));
+    assert!(own.contains(&"-x+1/2,-y,z+1/2,-1".to_owned()), "{own:?}");
+    // The centre of the standard cell is a quarter of its a, the b of the file, away.
+    let moved = operations(&magnetic("SHUB P2_1'/c :: c,a,b;1/4,0,0"));
+    assert!(moved.contains(&"-x,-y+1/2,-z,-1".to_owned()), "{moved:?}");
+}
+
+#[test]
+fn the_reflections_of_a_group_are_nuclear_or_magnetic_or_both() {
+    let nuclear = |lines: &str| {
+        let project = Project::of(&magnetic(lines));
+        let own = project.phase().get("magnetic");
+        own.map(|own| own["nuclear"].as_bool().unwrap())
+    };
+    let kinds = ["Auto", "All", "Nuclear", "Magnetic"];
+    for (group, given) in [
+        ("SHUB P2_1'/c", [Some(true), Some(true), None, Some(false)]),
+        ("SHUB P_a2_1/c", [Some(true), Some(true), None, Some(false)]),
+        ("SHUB P2_1/c", [None, Some(true), None, Some(false)]),
+        ("Spgr P 21/c", [None, Some(true), None, Some(false)]),
+    ] {
+        for (kind, own) in kinds.iter().zip(given) {
+            let lines = format!("{group}\nReflections {kind}");
+            assert_eq!(nuclear(&lines), own, "{lines}");
+        }
+        assert_eq!(nuclear(group), given[0], "{group}");
+    }
+    for kind in ["Auto", "All", "Nuclear"] {
+        let lines = format!("SHUB P2_1/c1'\nReflections {kind}");
+        assert_eq!(nuclear(&lines), None, "{lines}");
+    }
+}
+
+#[test]
+fn either_part_of_a_magnetic_group_can_be_extracted_alone() {
+    for (kind, part) in [("Magnetic", "magnetic"), ("Nuclear", "main")] {
+        let file = magnetic(&format!("SHUB P_a2_1/c\nPawley_Only {kind}"));
+        let project = Project::of(&file);
+        let own = &project.phase()["extraction"]["only"];
+        assert_eq!(own.as_str(), Some(part));
+    }
+}
+
+#[test]
+fn a_magnetic_group_that_cannot_be_converted_is_refused() {
+    for (group, word) in [
+        ("SHUB P_2s2_1/c", "Genr"),
+        ("SHUB P2_1'/c :: a,b", "axes and an origin"),
+        ("SHUB P2_1/c1'\nReflections Magnetic", "time reversal"),
+        ("SHUB P2_1'/c\nReflections Some", "Auto, All"),
+        ("GENR x,y+1/3,-z,-1,1", "x,y,z and 1 or -1"),
+        ("SHUB P2_1/c\nPawley_Only Magnetic", "none of them"),
+    ] {
+        let issue = rewritten(&magnetic(group)).unwrap_err();
+        assert!(issue.contains(word), "{group}: {issue}");
+    }
+    let file = magnetic("SHUB P2_1'/c\nReflections Magnetic");
+    let rays = with(&file, "Patt_Type Neutrons", "Patt_Type X-rays");
+    let issue = rewritten(&rays).unwrap_err();
+    assert!(issue.contains("for neutrons"), "{issue}");
 }

@@ -2,7 +2,7 @@
 
 mod anisotropy;
 mod background;
-mod bns;
+pub(crate) mod bns;
 mod commands;
 mod cone;
 mod correction;
@@ -36,7 +36,7 @@ use std::f64::consts::{LN_2, PI};
 use std::fmt::Write;
 
 use hrpd_engine::{
-    Extraction, Held, Lattice, Overlap, Part, TabulatedLength, Tie, centring_vectors,
+    Cause, Extraction, Held, Lattice, Overlap, Part, TabulatedLength, Tie, centring_vectors,
     tabulated_length,
 };
 use phasesmith_crystallography::{SpaceGroup, UnitCell, xray_species_metadata};
@@ -63,7 +63,7 @@ pub(crate) use rigid::{
 use specimen::Specimen;
 use spline::{Corners, Spline};
 use superspace::{Site, superspace};
-pub(crate) use superspace::{average, members, standard};
+pub(crate) use superspace::{average, in_space, members, standard};
 pub(crate) use symmetry::written;
 use symmetry::{centred_triclinic, closure, own_group};
 
@@ -132,6 +132,31 @@ pub struct Input {
     pub folded: Option<Folded>,
     /// Of the two wavelengths, in place of what the control file says of it.
     pub ratio: Ratio,
+    /// The magnetic group of a phase whose intensities are extracted, by its number from 1, for a
+    /// program that takes one there.
+    pub magnetic_operations: BTreeMap<usize, MagneticOperations>,
+}
+
+/// Operators `x,y,z,-1`, with −1 for time reversal.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MagneticOperations {
+    pub operators: Vec<String>,
+    /// Which reflections of the group there are.
+    pub cause: Cause,
+}
+
+impl MagneticOperations {
+    fn section(&self) -> String {
+        if self.cause == Cause::Nuclear {
+            return String::new();
+        }
+        format!(
+            "\n[phase.magnetic]\nnuclear = {}\nwaves = [[0.0, 0.0, 0.0]]\noperations = {:?}\n\
+             moments = {{ atoms = [] }}\n",
+            self.cause == Cause::Both,
+            self.operators
+        )
+    }
 }
 
 /// Whether the control file decides on the refinement of the ratio of two wavelengths.
@@ -2479,6 +2504,17 @@ fn structure(
         None => None,
     };
     let known = match average {
+        None if let Some(own) = setting.input.magnetic_operations.get(&member.number) => {
+            let place = |text: &String| symbol.at(text.clone());
+            let places: Vec<_> = own.operators.iter().map(place).collect();
+            match superspace::in_space(&places, &symbol.item) {
+                Ok((info, own)) => Some((info, Some(own))),
+                Err(issue) => {
+                    log.fatal(issue.line, &issue.item, issue.reason);
+                    return None;
+                }
+            }
+        }
         // Which reflections are extracted as one follows from the symbol of the group.
         Some((_, own)) if lebail => {
             let Some(info) = superspace::standard(&own.group) else {
