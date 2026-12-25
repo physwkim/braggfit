@@ -5,6 +5,7 @@ mod anneal;
 mod contacts;
 mod data;
 mod geometry;
+mod knobs;
 mod moments;
 mod problem;
 mod random;
