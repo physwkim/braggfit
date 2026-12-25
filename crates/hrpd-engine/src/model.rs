@@ -127,7 +127,7 @@ impl Phase {
     }
 
     pub fn from_cif(name: &str, path: &Path) -> Result<Self, EngineError> {
-        let text = std::fs::read_to_string(path)
+        let text = hrpd_io::text(path)
             .map_err(|error| EngineError::Unsupported(format!("{}: {error}", path.display())))?;
         Self::from_cif_text(name, text.into())
     }
