@@ -236,6 +236,7 @@ pub enum Export {
     },
     /// Merged intensities, which are not of the project.
     CrystalList(String),
+    PowderList(String),
     /// Widths of an instrument, .irf or .json by the name of the file.
     Resolution(Arc<Resolution>),
     /// The intensity along a rod of layers.
@@ -1525,7 +1526,9 @@ impl Worker {
                     let picture = picture(&self.project, plot, Format::of(path)?)?;
                     return Ok(picture.file);
                 }
-                Export::CrystalList(text) => return Ok(text.clone().into_bytes()),
+                Export::CrystalList(text) | Export::PowderList(text) => {
+                    return Ok(text.clone().into_bytes());
+                }
                 Export::Picture(file) => return Ok(file.clone()),
                 Export::Rod(found) => return Ok(found.file(path).into_bytes()),
                 Export::Layers(found) => return found.file(path),

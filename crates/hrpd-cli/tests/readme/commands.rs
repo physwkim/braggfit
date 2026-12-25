@@ -299,6 +299,10 @@ const OPTIONS: &[(&str, &str)] = &[
     ),
     ("--reject 5", REDUCE),
     (
+        "--powder powder.int",
+        "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" --group mmm @",
+    ),
+    (
         "--overlap 0.5",
         "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" --group mmm \
          --twin \"-1 0 0; 0 1 0; 0 0 1\" @ --out merged.txt",

@@ -3857,6 +3857,10 @@ impl Server {
                 let text = found.list_text().map_err(|error| error.to_string())?;
                 shown["path"] = json!(server.folders.write_text(out, &text)?);
             }
+            if let Some(out) = &asked.powder {
+                let text = found.powder_text().map_err(|error| error.to_string())?;
+                shown["powder_path"] = json!(server.folders.write_text(out, &text)?);
+            }
             answer(&shown)
         })
         .await

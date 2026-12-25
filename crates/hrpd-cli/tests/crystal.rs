@@ -32,12 +32,21 @@ fn intensities_of_a_crystal_are_merged() {
         "1000 0 0; 0 1000 0; 0 0 1000",
         "--out",
         "merged.txt",
+        "--powder",
+        "powder.int",
     ];
     let done = hrpd(&folder, &args);
     let said = String::from_utf8(done.stdout).unwrap();
     let error = String::from_utf8(done.stderr).unwrap();
     assert!(done.status.success(), "{error}");
     assert!(said.contains("merged by P m m m\n"), "{said}");
+    let powder = std::fs::read_to_string(folder.join("powder.int")).unwrap();
+    let powder = hrpd_engine::read_intensities(&powder).unwrap();
+    let own = powder.iter().find(|own| own.hkl == [1, 2, 3]).unwrap();
+    assert!(
+        own.multiplicity == 8 && (own.value - 816.0).abs() < 1.0e-2,
+        "{own:?}"
+    );
     assert!(said.contains("3 observations, 3 used, 2 unique"), "{said}");
     let merged = std::fs::read_to_string(folder.join("merged.txt")).unwrap();
     let line = (merged.lines())

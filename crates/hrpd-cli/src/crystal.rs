@@ -72,6 +72,10 @@ pub struct Reduction {
     /// Write the merged list, which a refinement takes as intensities in the format "columns"
     #[arg(long)]
     out: Option<PathBuf>,
+    /// Write multiplicity × F² of every line of a powder, which a phase takes as `intensities`
+    /// with the amount "strength"
+    #[arg(long)]
+    powder: Option<PathBuf>,
 }
 
 pub fn reduction(args: &Reduction) -> Result<(), Error> {
@@ -97,9 +101,11 @@ pub fn reduction(args: &Reduction) -> Result<(), Error> {
     };
     let found = reduce(&CrystalData::read(&args.file, &file)?, &asked)?;
     print!("{}", found.text());
-    if let Some(path) = &args.out {
-        std::fs::write(path, found.list_text()?)
-            .map_err(|error| format!("{}: {error}", path.display()))?;
+    let list = (args.out.as_ref()).map(|path| Ok::<_, Error>((path, found.list_text()?)));
+    let powder = (args.powder.as_ref()).map(|path| Ok::<_, Error>((path, found.powder_text()?)));
+    let written = [list, powder].into_iter().flatten();
+    for (path, text) in written.collect::<Result<Vec<_>, _>>()? {
+        std::fs::write(path, text).map_err(|error| format!("{}: {error}", path.display()))?;
         println!("\nwrote {}", path.display());
     }
     Ok(())

@@ -262,6 +262,8 @@ pub struct Reduced {
     pub waves: Vec<Vector>,
     pub wavelength: Option<f64>,
     pub list: Vec<MeanIntensity>,
+    #[serde(skip)]
+    laue: Vec<Rotation>,
 }
 
 struct Seen {
@@ -1240,6 +1242,7 @@ pub fn reduce(data: &CrystalData, asked: &Reduce) -> Result<Reduced, CrystalErro
         waves,
         wavelength: data.wavelength,
         list,
+        laue: class.into_iter().collect(),
     })
 }
 
@@ -1293,6 +1296,37 @@ impl Reduced {
             if self.waves.is_empty() { "" } else { " wave" },
         );
         self.intensities().to_columns(&title)
+    }
+
+    /// h k l, multiplicity and multiplicity × F² of every line of a powder, Friedel mates as one:
+    /// the `strength` that a phase of a powder pattern takes in the place of its atoms.
+    pub fn powder_text(&self) -> Result<String, CrystalError> {
+        let is_plain = |own: &MeanIntensity| own.places.len() == 1 && own.places[0].domain == 1;
+        if !self.waves.is_empty() || !self.list.iter().all(is_plain) {
+            return refuse("a powder list has neither satellites nor twins");
+        }
+        let mut families: BTreeMap<Reverse<Hkl>, (usize, Vec<f64>)> = BTreeMap::new();
+        for own in &self.list {
+            let hkl = own.places[0].hkl;
+            let all: BTreeSet<Hkl> = self.laue.iter().map(|r| turned(hkl, r)).collect();
+            let first = all.last().copied().unwrap_or(hkl);
+            let family = families.entry(Reverse(first)).or_default();
+            family.0 = all.len();
+            family.1.push(own.intensity);
+        }
+        let mut below = 0;
+        let mut lines = String::new();
+        for (Reverse([h, k, l]), (multiplicity, values)) in &families {
+            let strength = mean(values.iter().copied()) * *multiplicity as f64;
+            below += usize::from(strength < 0.0);
+            let strength = strength.max(0.0);
+            let _ = writeln!(lines, "{h} {k} {l} {multiplicity} {strength:.6e}");
+        }
+        Ok(format!(
+            "{} observations merged by {}, {below} below 0 written as 0\n\
+             h k l multiplicity multiplicity*F2\n{lines}",
+            self.used, self.group
+        ))
     }
 
     /// Everything but the list, with the first of what there may be thousands of.
@@ -1992,6 +2026,31 @@ mod tests {
         assert!(refused(&|own| own.orders = vec![vec![1, 0]]).contains("one for each wave"));
         assert!(refused(&|own| own.waves.clear()).contains("need 1 waves"));
         assert!(refused(&|own| own.waves = vec![[0.29, 0.0, 0.0]]).contains("does not take"));
+    }
+
+    #[test]
+    fn a_powder_list_has_the_whole_family_on_a_line() {
+        let how = |friedel_apart| Reduce {
+            group: Some("P 2 2 2".into()),
+            friedel_apart,
+            ..Reduce::default()
+        };
+        // h k l and its Friedel mate are 10 and 14, 0 0 2 has two equivalents, 0 2 1 four.
+        let text = "1 2 3 10 1\n-1 -2 -3 14 1\n0 0 2 5 1\n0 2 1 -3 1\n";
+        let wanted = "h k l multiplicity multiplicity*F2\n1 2 3 8 9.600000e1\n\
+                      0 2 1 4 0.000000e0\n0 0 2 2 1.000000e1\n";
+        for apart in [false, true] {
+            let own = reduce(&data(text), &how(apart)).unwrap();
+            let written = own.powder_text().unwrap();
+            assert!(written.ends_with(wanted), "{written}");
+            assert!(written.contains("1 below 0"), "{written}");
+        }
+        let twins = Reduce {
+            twins: vec![[[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]],
+            ..how(false)
+        };
+        let own = reduce(&data(text), &twins).unwrap();
+        assert!(own.powder_text().is_err());
     }
 
     #[test]

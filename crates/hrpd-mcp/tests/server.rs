@@ -6788,6 +6788,7 @@ fn intensities_of_a_crystal_are_merged_without_a_project() {
         "file": { "format": "columns" },
         "how": { "group": "mmm" },
         "out": "merged.txt",
+        "powder": "powder.int",
     });
     let found = client.call("reduce_crystal_data", asked).unwrap();
     assert_eq!(found["group"], "P m m m", "{found}");
@@ -6797,6 +6798,8 @@ fn intensities_of_a_crystal_are_merged_without_a_project() {
     assert!((r - 10.0 / 210.0).abs() < 1.0e-12);
     let written = std::fs::read_to_string(place.root.join("project/merged.txt")).unwrap();
     assert!(written.lines().count() >= 2, "{written}");
+    let powder = std::fs::read_to_string(place.root.join("project/powder.int")).unwrap();
+    assert!(powder.contains("\n1 0 0 2 1.0"), "{powder}");
 }
 
 #[test]

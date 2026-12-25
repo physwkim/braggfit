@@ -303,6 +303,14 @@ impl Reduction {
                     Err(reason) => Request::Refuse(reason.to_string()),
                 });
             }
+            if let Some(Ok(found)) = &self.answer.found
+                && ui.button("Write as a powder…").clicked()
+            {
+                requests.push(match found.powder_text() {
+                    Ok(text) => Request::Files(Purpose::Export(Export::PowderList(text))),
+                    Err(reason) => Request::Refuse(reason.to_string()),
+                });
+            }
         });
         (self.answer).show(ui, desk.colors, "merged crystal data", Reduced::text);
     }

@@ -17,6 +17,9 @@ pub struct AskedReduction {
     pub how: Reduce,
     /// Writes the merged list here, which load_data takes as intensities in the format columns.
     pub out: Option<PathBuf>,
+    /// Writes multiplicity × F² of every line of a powder here, which a phase takes in the place of
+    /// its atoms, `intensities` with the amount `strength`. Not of satellites or twins.
+    pub powder: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]

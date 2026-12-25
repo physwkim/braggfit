@@ -738,7 +738,9 @@ ILL), `d3` and any Fortran format of h k l, the intensity and σ, `"(6x,3f7.3,2f
 `--indices 4` `columns` and a Fortran format have h k l m, as Jana writes them, with m the order of the satellite of `--wave`;
 for up to three waves there are as many orders. `d3` has the flipping ratios of D3 (.fli, .bpbres), of one temperature and
 field in a file: merge them by a point group that leaves the field as it is, such as `2/m`, and give the merged list with
-`flipping` to a refinement. The merged list is read back as `columns`. An AI
+`flipping` to a refinement. The merged list is read back as `columns`. `--powder powder.int` writes multiplicity × F² of every line of a powder, which a
+phase takes in the place of its atoms: `intensities = { path = "powder.int", amount = "strength" }`. Name the space group for it with
+`--group`, and look at the shells for reflections that were not measured, for the pattern lacks them. An AI
 client has `reduce_crystal_data`, and the window has Tools > Single-crystal data.
 
 `--group` also takes the operations that generate a magnetic group or one of superspace, with semicolons between them.

@@ -2615,6 +2615,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             }
         }
         Purpose::Export(Export::CrystalList(_)) => ask("Write the merged list", new("-merged.txt")),
+        Purpose::Export(Export::PowderList(_)) => ask("Write as a powder", new("-powder.int")),
         Purpose::Intensities { .. } | Purpose::SearchList | Purpose::CrystalData => {
             ask("Choose the list of intensities", None)
         }
