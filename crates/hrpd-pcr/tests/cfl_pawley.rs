@@ -700,6 +700,27 @@ fn sizes_and_strains_by_direction_are_taken_over_times() {
 }
 
 #[test]
+fn a_reflection_over_times_has_a_shift_and_widths_of_its_own() {
+    let own = "SPECIAL_REFLECTIONS\n  2 0 0 3.0 10.0 6.0\n  END_SPECIAL_REFLECTIONS";
+    let text = timed(own);
+    let project = Project::of(&text);
+    let square = 2.8f64.powi(2);
+    let before = (40.0 * square + 60.0) * square + 20.0;
+    let more = variance(((before / variance(1.0)).sqrt() + 10.0).powi(2)) - before;
+    project.is("Salt/variance_2_0_0", more);
+    project.is("Salt/lorentzian_2_0_0", 6.0);
+    project.is("Salt/shift_2_0_0", 3.0);
+
+    let plain = with(&text, "Jorgensen_VonDreele", "Jorgensen");
+    let plain = with(&plain, "  GAMMA 1 4 0\n", "");
+    let made = rewritten(&plain).unwrap();
+    assert!(made.unsupported.is_empty(), "{:?}", made.unsupported);
+    let is_told = |note: &hrpd_pcr::Issue| note.to_string().contains("no use for the widths");
+    assert!(made.notes.iter().any(is_told), "{:?}", made.notes);
+    Project::of(&plain).is("Salt/shift_2_0_0", 3.0);
+}
+
+#[test]
 fn a_last_number_without_use_is_left_out_over_times() {
     let text = with(&timed(""), "ALPHA 0 1.0", "ALPHA 0 1.0 0.5");
     let text = with(&text, "BETA 0.03 0.02", "BETA 0.03 0.02 0.1");

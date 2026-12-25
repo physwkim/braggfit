@@ -895,10 +895,20 @@ impl<'a> Maker<'a> {
             }
             let at = from.unwrap_or(line.line);
             let own = every(line, 3)?;
-            let has_widths = matches!(kind, Profile::Thompson { .. });
+            let has_widths = matches!(
+                kind,
+                Profile::Thompson { .. } | Profile::Pulse { lorentzian: true }
+            );
             if !has_widths && own.iter().skip(1).any(|v| *v != 0.0) {
-                let reason = "with this profile only the shift of a reflection is converted";
-                (self.made.unsupported).push(Issue::new(at, "Special_Reflections", reason));
+                let is_unused = matches!(kind, Profile::Pulse { .. });
+                let (told, reason) = if is_unused {
+                    let reason = "the program has no use for the widths with this profile";
+                    (&mut self.made.notes, reason)
+                } else {
+                    let reason = "with this profile only the shift of a reflection is converted";
+                    (&mut self.made.unsupported, reason)
+                };
+                told.push(Issue::new(at, "Special_Reflections", reason));
             }
             let names = ["SPOS", "SGAU", "SLOR"];
             let names = if has_widths { &names[..] } else { &names[..1] };
@@ -2395,19 +2405,31 @@ impl Maker<'_> {
         }
     }
 
-    /// What the square of the Gaussian width of a reflection gains by `more` degrees.
+    /// What the square of the Gaussian width of a reflection gains by `more` on the width: degrees²,
+    /// or over times the variance in µs².
     fn widened(&self, index: usize, p: usize, hkl: [i32; 3], more: f64) -> f64 {
+        if more == 0.0 {
+            return 0.0;
+        }
         let place = Place::Both(index, p);
         let cell = &self.phases[index].cell;
+        let gained = |square: f64, more: f64| {
+            let width = (square.max(0.0).sqrt() + more).max(0.0);
+            width * width - square.max(0.0)
+        };
+        if let Profile::Pulse { .. } = self.patterns[p].profile {
+            let square = reciprocal(cell, hkl).powi(-2);
+            let [two, one, zero] = SIGMAS.map(|name| self.model.value(place, name));
+            return gained((two * square + one) * square + zero, more / FWHM);
+        }
         let sine = self.patterns[p].wavelength * reciprocal(cell, hkl) / 2.0;
-        if more == 0.0 || sine >= 1.0 {
+        if sine >= 1.0 {
             return 0.0;
         }
         let tangent = sine / (1.0 - sine * sine).sqrt();
         let [u, v, w, g] = ["U", "V", "W", "G"].map(|name| self.model.value(place, name));
         let square = (u * tangent + v) * tangent + w + g / (1.0 - sine * sine);
-        let width = (square.max(0.0).sqrt() + more).max(0.0);
-        width * width - square.max(0.0)
+        gained(square, more)
     }
 
     fn head(&mut self, p: usize) -> Result<Head, Issue> {
