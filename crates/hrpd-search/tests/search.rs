@@ -889,9 +889,22 @@ fn a_list_of_intensities_is_read() {
     let expected = 4.0 / (2.0 * theta.sin().powi(2) * theta.cos());
     assert!((list[1].reflections[0].factor / expected - 1.0).abs() < 1.0e-9);
 
-    let crystal = "made up\n(3i4,2f10.2)\n 1.5000 1 0\n   1   0   0     12.00      0.50\n";
+    // cos² of the monochromator, and half of the beam in either plane.
+    let polarized = powder.replace("1.5000 0 2\n", "1.5000 0 2\n 0.8 0.0\n");
+    let list = read_intensities(&polarized, &phase).unwrap();
+    let by = (1.0 + 0.8 * (2.0 * theta).cos().powi(2)) / 1.8;
+    assert!((list[1].reflections[0].factor / (by * expected) - 1.0).abs() < 1.0e-9);
+    let absorbed = powder.replace("1.5000 0 2", "1.5000 0 2 0.4");
+    let refused = read_intensities(&absorbed, &phase).unwrap_err();
+    assert!(
+        refused.to_string().contains("line 3 gives a μR"),
+        "{refused}"
+    );
+
+    let crystal = "made up\n(3i4,2f10.2)\n 1.5000 1 0\n   1   0   0     12.00      0.50\n   \
+                   1   1   0      3.00      0.20\n";
     let list = read_intensities(crystal, &phase).unwrap();
-    assert_eq!((list[0].value, list[0].sigma), (144.0, 12.0));
+    assert!(list[0].value == 144.0 && (list[0].sigma - 12.0).abs() < 0.01);
     assert_eq!(list[0].reflections[0].factor, 1.0);
     let open = powder.replace("30.00", "-1.00");
     assert!(read_intensities(&open, &phase).is_err());
@@ -900,6 +913,9 @@ fn a_list_of_intensities_is_read() {
     let list = read_intensities(&sums, &phase).unwrap();
     assert_eq!((list[1].value, list[1].sum), (30.0, Sum::Amplitudes));
     assert_eq!(list[1].reflections[0].factor, 1.0);
+    let roots = sums.replace("1.5000 0 1", "1.5000 1 1");
+    let list = read_intensities(&roots, &phase).unwrap();
+    assert!((list[1].value - 30.0).abs() < 1.0e-9 && (list[1].sigma - 0.6).abs() < 1.0e-9);
 }
 
 #[test]
@@ -942,8 +958,9 @@ fn a_list_of_sums_is_read_as_it_was_written() {
         assert!((read.value / truth.value - 1.0).abs() < 0.01, "{read:?}");
         assert!((read.sigma / truth.sigma - 1.0).abs() < 0.01, "{read:?}");
     }
-    let without = write_intensities("made up", &[sum(&far, 1.0)], &phase, None).unwrap();
-    assert_eq!(read_intensities(&without, &phase).unwrap().len(), 1);
+    let without =
+        write_intensities("made up", &[sum(&far, 1.0), sum(&near, 1.0)], &phase, None).unwrap();
+    assert_eq!(read_intensities(&without, &phase).unwrap().len(), 2);
     let short = write_intensities("made up", &[sum(&far, 1.0)], &phase, Some(30.0));
     assert!(short.unwrap_err().to_string().contains("out of reach"));
 }

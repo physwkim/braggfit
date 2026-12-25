@@ -1631,7 +1631,8 @@ the `transmission` of a white beam but without extinction. One of a powder is no
 
 With several phases or patterns, `phase` and `pattern` name the one meant. The file `intensities` has a title, the
 Fortran format of h, k, l, value and σ, and a line with the wavelength, 0 for |F|² or 1 for |F|, and 0 for a crystal or 2
-for a powder; 1 there means that the values of overlapping reflections are sums of |F|. `points` is the `.spr` file that
+for a powder; 1 there means that the values of overlapping reflections are sums of |F|. The line of a monochromator that a
+powder list may have after it is used; a μR is refused. `points` is the `.spr` file that
 FullProf writes with such a list: every point of the profile as a sum over the reflections of the list. An input with
 such a file needs no `[data]`, but then there is nothing to save, fit or plot. A saved project has no `[search]`;
 `--settings FILE` gives its fields.

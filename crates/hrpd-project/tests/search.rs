@@ -647,7 +647,8 @@ fn a_list_of_intensities_takes_the_place_of_the_fit() {
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("search.int");
     std::fs::write(
         &path,
-        "made up\n(3i4,2f12.3)\n1.0 0 0\n   0   2   0      10.0  1.0\n",
+        "made up\n(3i4,2f12.3)\n1.0 0 0\n   0   2   0      10.0  1.0\n   \
+         0   4   0       5.0  1.0\n",
     )
     .unwrap();
     let search = |path: &Path| Search {
@@ -656,7 +657,7 @@ fn a_list_of_intensities_takes_the_place_of_the_fit() {
         ..Search::default()
     };
     let few = found(&project, search(&path));
-    assert_eq!((few.observed, few.factors.is_none()), (1, true));
+    assert_eq!((few.observed, few.factors.is_none()), (2, true));
     let missing = start(&project, search(Path::new("/nowhere/a.int"))).unwrap();
     let end = missing.wait().end;
     assert!(
