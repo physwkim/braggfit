@@ -185,6 +185,10 @@ distance, as the order of the operations differs between versions of those progr
 the file do not settle one. `BVPARM` and `BVEL` come back as the options of `hrpd valences` and `hrpd valence-map`
 that ask for the same.
 
+A file of PowderCell (`.cel`) starts a phase with its cell, space group and atoms, each with its atomic number or its ion,
+occupancy and B. Only the first setting of a group is read, as PowderCell counts the others in its own way; where a group
+has two origins, the first is taken and named.
+
 One that also says how `GLOpSAnn` is to look for its structure (`HKL-OBS`, `OPTIMIZE`, `VARY`, ...) becomes a project for
 `hrpd search` by `hrpd-pcr convert one.cfl --out FOLDER`, by the import of a PCR file in the window or by `import_model`: list,
 points of a profile (`PROFILE-OBS`), what moves within which limits, ties, `DFIX`, `AFIX`, `Damin`, `Coordination` and bond

@@ -391,7 +391,7 @@ enum KindName {
 #[serde(deny_unknown_fields)]
 struct ImportModel {
     /// A CIF, also a magnetic one (.mcif), whose moments come with it, a structure file of SHELX (.ins, .res) or a crystal file of the programs around
-    /// FullProf (.cfl), whose structure is added as a phase; a control file of FullProf (.pcr) or a
+    /// FullProf (.cfl) or a file of PowderCell (.cel), whose structure is added as a phase; a control file of FullProf (.pcr) or a
     /// crystal file that says how to search for its structure (GLOpSAnn) or holds the patterns of a
     /// Pawley refinement or a measured G(r) (MolPDF), which replace the whole model and the data; or instrument parameters of GSAS-II (.instprm) or a
     /// resolution file of FullProf (.irf), whose wavelength, polarization, zero, widths and axial
@@ -2683,7 +2683,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Add the structure of a CIF or magnetic CIF (.mcif) or of a SHELX file (.ins, .res) or a crystal file (.cfl) as a phase, bring in the model of a FullProf control file (PCR) or the search, the Pawley refinement or the refinement against G(r) that a crystal file (.cfl) asks for, or the values of an instrument from GSAS-II (.instprm) or FullProf (.irf). Read the notes: they name what was changed or left out."
+        description = "Add the structure of a CIF or magnetic CIF (.mcif) or of a SHELX file (.ins, .res) or a crystal file (.cfl) or a PowderCell file (.cel) as a phase, bring in the model of a FullProf control file (PCR) or the search, the Pawley refinement or the refinement against G(r) that a crystal file (.cfl) asks for, or the values of an instrument from GSAS-II (.instprm) or FullProf (.irf). Read the notes: they name what was changed or left out."
     )]
     async fn import_model(
         &self,
@@ -2708,13 +2708,13 @@ impl Server {
             ];
             let is_instrument = is("instprm") || is("instparm") || is("irf");
             if !is_instrument {
-                if !["cif", "mcif", "ins", "res", "cfl"]
+                if !["cif", "mcif", "ins", "res", "cfl", "cel"]
                     .iter()
                     .any(|end| is(end))
                 {
                     let path = path.display();
                     return Err(format!(
-                        "{path}: neither .cif, .mcif, .ins, .res, .cfl, .pcr, .instprm nor .irf"
+                        "{path}: neither .cif, .mcif, .ins, .res, .cfl, .cel, .pcr, .instprm nor .irf"
                     ));
                 }
                 if for_instrument.contains(&true) {

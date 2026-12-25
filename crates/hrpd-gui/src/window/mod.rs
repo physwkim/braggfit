@@ -286,7 +286,7 @@ const KEYS: [Key; 7] = [
 /// The curves keep at least this much where the window allows it.
 /// The endings that `hrpd_pcr::phase` reads.
 const STRUCTURES: &[&str] = &[
-    "cif", "CIF", "mcif", "MCIF", "ins", "INS", "res", "RES", "cfl", "CFL",
+    "cif", "CIF", "mcif", "MCIF", "ins", "INS", "res", "RES", "cfl", "CFL", "cel", "CEL",
 ];
 /// What is done sooner needs no word.
 const AT_ONCE: Duration = Duration::from_millis(400);
