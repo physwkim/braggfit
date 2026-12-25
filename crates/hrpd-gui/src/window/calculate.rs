@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use egui::{ComboBox, TextEdit, Ui};
 use hrpd_crystal::{
-    AskMolecule, AskSymmetry, Calculate, Calculated, Matter, Named, Radiation, Unit, calculate,
-    input,
+    AskBody, AskMolecule, AskSymmetry, Calculate, Calculated, Matter, Named, Radiation, Unit,
+    calculate, input,
 };
 use hrpd_mcp::view;
 
@@ -15,6 +15,7 @@ use super::crystal::{Answer, each, field, given};
 use super::desk::{Desk, caption, name};
 use super::{Purpose, Request};
 use crate::cells::{parse_optional, parse_value};
+use crate::session::Export;
 
 const OF: &str = "the calculation";
 
@@ -65,6 +66,7 @@ const WHICH: Field = ("molecule", "its number, name or formula");
 const FIRST: Field = ("first atom", "C1");
 const ONLY: Field = ("only the atoms", "S1, O1, O2 of a CIF");
 const REACH: Field = ("bonds reach", "0.45 Å beyond the radii");
+const BODY: Field = ("rigid body", "a name, for the input of one");
 
 const LISTS: [Field; 4] = [HKL, POINTS, OF_ANGLES, DIRECTIONS];
 
@@ -116,7 +118,7 @@ impl Kind {
         (
             Self::Molecule,
             "Z-matrix of a molecule",
-            &[WHICH, FIRST, ONLY, REACH],
+            &[WHICH, FIRST, ONLY, REACH, BODY, CELL, GROUP],
         ),
     ];
 }
@@ -258,6 +260,15 @@ impl Calculator {
                 first: given(self.text(FIRST)).map(str::to_owned),
                 without_hydrogens: self.without_hydrogens,
                 reach: self.number(REACH)?,
+                body: match given(self.text(BODY)) {
+                    Some(name) => Some(AskBody {
+                        name: name.to_owned(),
+                        phase: None,
+                        cell: given(self.text(CELL)).map(input::cell).transpose()?,
+                        group: given(self.text(GROUP)).map(str::to_owned),
+                    }),
+                    None => None,
+                },
             }),
             Kind::Factors => Calculate::Factors {
                 cif: self.cif.clone(),
@@ -374,6 +385,12 @@ impl Calculator {
                 }
                 Err(reason) => requests.push(Request::Refuse(reason)),
             }
+        }
+        if let Some(text) = self.answer.get().and_then(Calculated::cif)
+            && ui.button("Save the CIF of the body…").clicked()
+        {
+            let cif = Export::Cif(text.to_owned());
+            requests.push(Request::Files(Purpose::Export(cif)));
         }
         (self.answer).show(ui, desk.colors, "calculated", Calculated::text);
     }

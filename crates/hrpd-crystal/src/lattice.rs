@@ -155,6 +155,16 @@ pub fn symmetry(metric: &Matrix, tolerance: f64) -> Vec<Rotation> {
     }
 }
 
+/// Whether the group leaves the lengths of the cell and its angles as they are.
+pub fn fits(metric: &Matrix, group: &SpaceGroup) -> bool {
+    let mean = averaged(metric, group.rotations().iter());
+    (0..9).all(|own| {
+        let (i, j) = (own / 3, own % 3);
+        let size = (metric[i][i] * metric[j][j]).sqrt();
+        (mean[i][j] - metric[i][j]).abs() < 1.0e-3 * size
+    })
+}
+
 /// Every setting of the tables whose rotations the metric has.
 pub fn settings(metric: &Matrix) -> Result<Vec<SpaceGroupInfo>, CrystalError> {
     let cell = cell(metric);

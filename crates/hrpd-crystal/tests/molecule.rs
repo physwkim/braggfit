@@ -2,8 +2,10 @@
 
 use std::path::PathBuf;
 
-use hrpd_crystal::{AskMolecule, Calculate, Calculated, Molecule, Molecules, calculate};
-use hrpd_engine::{Internal, Link};
+use hrpd_crystal::{
+    AsBody, AskBody, AskMolecule, Calculate, Calculated, Molecule, Molecules, calculate,
+};
+use hrpd_engine::{Body, Internal, Link};
 
 fn write(name: &str, text: &str) -> PathBuf {
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("molecules");
@@ -356,4 +358,119 @@ fn what_is_no_molecule_in_space_is_refused() {
         let error = all(name, text).unwrap_err();
         assert!(error.contains(reason), "{name}: {error}");
     }
+}
+
+/// The columns are the axes of the cell in Å, a along x.
+fn axes([a, b, c, _, beta, _]: [f64; 6]) -> [[f64; 3]; 3] {
+    // With α = γ = 90°: z is along c*.
+    let (sine, cosine) = beta.to_radians().sin_cos();
+    [[a, 0.0, 0.0], [0.0, b, 0.0], [c * cosine, 0.0, c * sine]]
+}
+
+/// Where the atoms of the body are, in Å.
+fn stands(body: &Body, cell: [f64; 6]) -> Vec<[f64; 3]> {
+    let axes = axes(cell);
+    let centre = [0, 1, 2].map(|i| (0..3).map(|j| axes[j][i] * body.centre[j]).sum::<f64>());
+    let [theta, phi, chi] = body.angles.map(|own| own.to_radians().sin_cos());
+    let about_z = |(s, c): (f64, f64), [x, y, z]: [f64; 3]| [c * x - s * y, s * x + c * y, z];
+    let about_y = |(s, c): (f64, f64), [x, y, z]: [f64; 3]| [c * x + s * z, y, c * z - s * x];
+    let made = body.internal.cartesian().unwrap().into_iter();
+    made.map(|own| about_z(phi, about_y(theta, about_z(chi, own))))
+        .map(|own| [0, 1, 2].map(|i| centre[i] + own[i]))
+        .collect()
+}
+
+const SKEW: [f64; 6] = [6.0, 7.0, 8.0, 90.0, 105.0, 90.0];
+
+fn body_of(name: &str, text: &str, body: AskBody) -> Result<(Molecules, AsBody), String> {
+    let mut found = asked(AskMolecule {
+        file: write(name, text),
+        body: Some(body),
+        ..AskMolecule::default()
+    })?;
+    let body = found.body.take().unwrap();
+    Ok((found, *body))
+}
+
+fn named(name: &str) -> AskBody {
+    AskBody {
+        name: name.to_owned(),
+        ..AskBody::default()
+    }
+}
+
+#[test]
+fn a_body_stands_where_the_molecule_of_a_crystal_is() {
+    let head = "data_a\n_cell_length_a 6\n_cell_length_b 7\n_cell_length_c 8\n\
+                _cell_angle_alpha 90\n_cell_angle_beta 105\n_cell_angle_gamma 90\n\
+                loop_\n_space_group_symop_operation_xyz\nx,y,z\n-x,-y,-z\n\
+                loop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n\
+                _atom_site_fract_y\n_atom_site_fract_z\n";
+    // Hydrogen peroxide, a pair of atoms and three on a line.
+    let peroxide = [
+        ("O1", [0.21, 0.22, 0.23]),
+        ("O2", [0.42, 0.26, 0.31]),
+        ("H1", [0.13, 0.31, 0.28]),
+        ("H2", [0.50, 0.15, 0.35]),
+    ];
+    let pair = [("O1", [0.21, 0.22, 0.23]), ("O2", [0.21, 0.42, 0.23])];
+    let line = [
+        ("C1", [0.2, 0.2, 0.2]),
+        ("O1", [0.2, 0.2, 0.34]),
+        ("O2", [0.2, 0.2, 0.06]),
+    ];
+    for atoms in [&peroxide[..], &pair, &line] {
+        let rows = (atoms.iter())
+            .map(|(label, [x, y, z])| format!("{label} {} {x} {y} {z}\n", &label[..1]))
+            .collect::<String>();
+        let name = format!("stands{}.cif", atoms.len());
+        let (_, made) = body_of(&name, &format!("{head}{rows}"), named("own")).unwrap();
+        assert!(made.cif.is_none());
+        let places = stands(&made.body, SKEW);
+        let axes = axes(SKEW);
+        for (label, x) in atoms {
+            let row = (made.body.atoms.iter()).position(|own| own.as_deref() == Some(*label));
+            let own = [0, 1, 2].map(|i| (0..3).map(|j| axes[j][i] * x[j]).sum::<f64>());
+            let away = apart(places[row.unwrap()], own);
+            assert!(away < 1.0e-9, "{label}: {away}");
+        }
+    }
+    let half = "C1 C 0.5 0.61 0\nO1 O 0.69 0.69 0.02\n";
+    let (found, made) = body_of("image.cif", &format!("{head}{half}"), named("own")).unwrap();
+    assert_eq!(made.body.atoms.iter().flatten().count(), 2);
+    assert_eq!(made.body.atoms.len(), 4);
+    assert!(found.warnings.iter().any(|own| own.contains("C1_2")));
+}
+
+#[test]
+fn a_body_goes_into_a_cell_with_a_cif_of_its_atoms() {
+    let water = "3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n";
+    let new = |cell, group: &str| AskBody {
+        phase: Some("ice".into()),
+        cell,
+        group: Some(group.into()),
+        ..named("water")
+    };
+    let (_, made) = body_of("ice.xyz", water, new(Some(SKEW), "P 21/c")).unwrap();
+    assert!(made.input.contains("phase = \"ice\""), "{}", made.input);
+    let cif = made.cif.unwrap();
+    assert!(cif.contains("'-x,y+1/2,-z+1/2'"), "{cif}");
+    let axes = axes(SKEW);
+    let places = stands(&made.body, SKEW);
+    let rows = cif.lines().filter(|own| own.starts_with('"'));
+    assert_eq!(rows.clone().count(), 3);
+    for (row, place) in rows.zip(places) {
+        let x: Vec<f64> = (row.split(' ').skip(2).take(3))
+            .map(|own| own.parse().unwrap())
+            .collect();
+        let own = [0, 1, 2].map(|i| (0..3).map(|j| axes[j][i] * x[j]).sum::<f64>());
+        assert!(apart(place, own) < 1.0e-4, "{row}");
+    }
+    let refused = |own| body_of("ice.xyz", water, own).unwrap_err();
+    assert!(refused(new(Some(SKEW), "P 4")).contains("symmetry of the group"));
+    assert!(refused(new(None, "P 4")).contains("needs the cell"));
+    assert!(refused(named("a/b")).contains("name"));
+    let two = format!("{water}{water}");
+    let two = body_of("two-ice.xyz", &two, named("a")).unwrap_err();
+    assert!(two.contains("which"), "{two}");
 }

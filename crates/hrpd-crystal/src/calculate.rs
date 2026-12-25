@@ -306,6 +306,15 @@ impl Calculated {
         text
     }
 
+    /// The structure that was made for a molecule.
+    #[must_use]
+    pub fn cif(&self) -> Option<&str> {
+        match self {
+            Self::Molecule(own) => own.body.as_ref()?.cif.as_deref(),
+            _ => None,
+        }
+    }
+
     /// For an AI client: without the end of a long list.
     #[must_use]
     pub fn shown(&self) -> Value {

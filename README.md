@@ -770,6 +770,9 @@ molecules of a CIF are completed by its symmetry; `--atoms S1,O1,O2,O3,O4` takes
 those of the .mol or .sdf file, otherwise all distances up to 0.45 Å (`--reach`) above the sum of the covalent radii.
 Atoms whose bonds go on without end through a crystal are no molecule and are left out.
 `--first` sets the first atom, `--without-hydrogens` leaves the hydrogen out.
+`hrpd calculator molecule molecule.sdf --body own --cell "6 7 8 90 105 90" --group "P 21/c" --cif own.cif` also prints the
+molecule as a `[[body]]` of an input and writes the CIF of a crystal that holds it, with its first atom at a general place; for a
+molecule of a CIF, `--body` without `--cell` gives the body where it stands in that structure.
 
 `columns` may begin with the lines `wavelength 0.8` and, for each propagation vector, `wave 0 0 0.31`; the fourth column
 is then the number of the wave, 0 for a main reflection. A negative domain says that its spot overlaps the

@@ -63,6 +63,10 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[],
     ),
     ("hrpd calculator molecule molecule.sdf", &[]),
+    (
+        "hrpd calculator molecule molecule.sdf --body own --cell \"6 7 8 90 105 90\" --group \"P 21/c\" --cif own.cif",
+        &[],
+    ),
     ("hrpd calculator symmetry \"P n m a\"", &[]),
     (
         "hrpd axes project.json phase \"1 0 1; 0 1 0; -1 0 0\" --save new.json",

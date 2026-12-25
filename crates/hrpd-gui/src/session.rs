@@ -240,6 +240,8 @@ pub enum Export {
     Resolution(Arc<Resolution>),
     /// The structure in 3D as the window showed it, a PNG.
     Picture(Vec<u8>),
+    /// Made by a small calculation.
+    Cif(String),
     /// For a program that draws structures, by the name of the file.
     Drawing {
         phase: Option<String>,
@@ -1517,6 +1519,7 @@ impl Worker {
             }
             Export::CrystalList(text) => return Ok(text.clone().into_bytes()),
             Export::Picture(file) => return Ok(file.clone()),
+            Export::Cif(text) => return Ok(text.clone().into_bytes()),
             Export::Resolution(found) => return Ok(found.file(path)?.into_bytes()),
             Export::Density => {
                 let drawn = locked(&self.shared.place).density.clone();

@@ -6893,6 +6893,12 @@ fn structure_factors_are_those_of_the_list_of_reflections() {
     let found = factors(json!({ "what": "molecule", "file": "peroxide.xyz" })).unwrap();
     let torsion = &found["molecule"]["torsions"][0];
     assert!((torsion["value"].as_f64().unwrap().abs() - 90.0).abs() < 1.0e-6);
+    let body = json!({ "name": "own", "phase": "ice", "cell": [6, 7, 8, 90, 105, 90] });
+    let asked = json!({ "what": "molecule", "file": "peroxide.xyz", "body": body });
+    let found = factors(asked).unwrap();
+    let body: hrpd_engine::Body = serde_json::from_value(found["body"]["body"].clone()).unwrap();
+    assert_eq!((&*body.phase, body.atoms.len()), ("ice", 4));
+    assert!(found["body"]["cif"].is_string());
     let cell = [5.0, 5.0, 5.0, 90.0, 90.0, 90.0];
     for asked in [
         json!({ "what": "factors", "radiation": "xray" }),

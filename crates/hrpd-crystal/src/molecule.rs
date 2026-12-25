@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{CrystalError, refuse};
 
+mod body;
 mod read;
+
+pub use body::{AsBody, AskBody};
 
 use read::{Atom, Bond, Entry, Wanted, is_hydrogen};
 
@@ -44,6 +47,9 @@ pub struct AskMolecule {
     /// file has its own bonds.
     #[serde(default)]
     pub reach: Option<f64>,
+    /// Gives the molecule as a rigid body too.
+    #[serde(default)]
+    pub body: Option<AskBody>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -52,6 +58,7 @@ pub struct Molecules {
     pub molecules: Vec<Listed>,
     /// If there is only one.
     pub molecule: Option<Molecule>,
+    pub body: Option<Box<AsBody>>,
     pub warnings: Vec<String>,
 }
 
@@ -269,7 +276,7 @@ pub fn molecules(asked: &AskMolecule) -> Result<Molecules, CrystalError> {
         formula: written(&formulas[*own]),
         atoms: all[*own].atoms.len(),
     });
-    let molecule = match chosen.as_slice() {
+    let found = match chosen.as_slice() {
         [only] => {
             let own = &all[*only];
             if let Some([a, b]) = too_close(own) {
@@ -279,9 +286,24 @@ pub fn molecules(asked: &AskMolecule) -> Result<Molecules, CrystalError> {
         }
         _ => None,
     };
+    let mut body = None;
+    if let Some(wanted) = &asked.body {
+        let Some((molecule, places)) = &found else {
+            return refuse("a body is one molecule: say which of them");
+        };
+        let axes = cell.map(read::axes).transpose()?;
+        body = Some(Box::new(body::placed(molecule, places, axes, wanted)?));
+        if axes.is_some() && wanted.cell.is_none() && !molecule.images.is_empty() {
+            warnings.push(format!(
+                "{} are images by symmetry: in the body they are points without an atom",
+                molecule.images.join(", ")
+            ));
+        }
+    }
     Ok(Molecules {
         molecules: molecules.collect(),
-        molecule,
+        molecule: found.map(|own| own.0),
+        body,
         warnings,
     })
 }
@@ -528,7 +550,10 @@ fn tree<'a>(piece: &'a Piece, first: Option<&str>) -> Result<Tree<'a>, CrystalEr
     Ok(tree)
 }
 
-fn built(piece: &Piece, first: Option<&str>) -> Result<Molecule, CrystalError> {
+fn built(
+    piece: &Piece,
+    first: Option<&str>,
+) -> Result<(Molecule, Vec<Vector3<f64>>), CrystalError> {
     let tree = tree(piece, first)?;
     let z_matrix = tree.links();
     let torsions = torsions(&tree, &z_matrix);
@@ -543,7 +568,7 @@ fn built(piece: &Piece, first: Option<&str>) -> Result<Molecule, CrystalError> {
             .map(|atom| atom.map_or(String::new(), |atom| own(atom).clone()))
             .collect()
     };
-    Ok(Molecule {
+    let molecule = Molecule {
         labels: text(|own| &own.label),
         elements: text(|own| &own.element),
         images: (atoms().flatten())
@@ -552,7 +577,8 @@ fn built(piece: &Piece, first: Option<&str>) -> Result<Molecule, CrystalError> {
             .collect(),
         z_matrix,
         torsions,
-    })
+    };
+    Ok((molecule, tree.places))
 }
 
 /// The matrix has to give back the distances between all atoms and their handedness.
@@ -666,6 +692,9 @@ impl Molecules {
         }
         if let Some(own) = &self.molecule {
             own.write(text)?;
+        }
+        if let Some(own) = &self.body {
+            write!(text, "\n{}", own.input)?;
         }
         Ok(())
     }

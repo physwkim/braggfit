@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use hrpd_cli::input::Error;
 use hrpd_cli::print;
 use hrpd_crystal::{
-    AskMolecule, AskSymmetry, Calculate, Matrix, Matter, Named, Radiation, Unit, Vector, calculate,
-    input,
+    AskBody, AskMolecule, AskSymmetry, Calculate, Matrix, Matter, Named, Radiation, Unit, Vector,
+    calculate, input,
 };
 
 #[derive(Clone, clap::Subcommand)]
@@ -155,6 +155,22 @@ pub enum Calculator {
         /// Of a CIF: the labels of the only atoms to take, "S1,O1,O2"
         #[arg(long, value_delimiter = ',')]
         atoms: Vec<String>,
+        /// Prints it as a rigid body of this name too, as an input has it
+        #[arg(long, value_name = "NAME")]
+        body: Option<String>,
+        /// The phase of the body, where the input has more than one
+        #[arg(long, requires = "body")]
+        phase: Option<String>,
+        /// "a b c alpha beta gamma" of the crystal that the body goes into; without it a molecule
+        /// of a CIF stays where it is
+        #[arg(long, value_parser = input::cell, requires = "body")]
+        cell: Option<[f64; 6]>,
+        /// Space group of that crystal [default: P 1]
+        #[arg(long, requires = "cell")]
+        group: Option<String>,
+        /// Writes a CIF of that crystal with the atoms of the body
+        #[arg(long, value_name = "FILE", requires = "cell")]
+        cif: Option<PathBuf>,
     },
     /// Structure factors of a CIF
     Factors {
@@ -175,6 +191,7 @@ pub enum Calculator {
 }
 
 pub fn calculator(asked: &Calculator) -> Result<(), Error> {
+    let mut structure = None;
     let asked = match asked.clone() {
         Calculator::Symmetry {
             group,
@@ -268,14 +285,28 @@ pub fn calculator(asked: &Calculator) -> Result<(), Error> {
             without_hydrogens,
             reach,
             atoms,
-        } => Calculate::Molecule(AskMolecule {
-            file,
-            which,
-            atoms,
-            first,
-            without_hydrogens,
-            reach,
-        }),
+            body,
+            phase,
+            cell,
+            group,
+            cif,
+        } => {
+            structure = cif;
+            Calculate::Molecule(AskMolecule {
+                file,
+                which,
+                atoms,
+                first,
+                without_hydrogens,
+                reach,
+                body: body.map(|name| AskBody {
+                    name,
+                    phase,
+                    cell,
+                    group,
+                }),
+            })
+        }
         Calculator::Factors {
             cif,
             radiation,
@@ -292,6 +323,9 @@ pub fn calculator(asked: &Calculator) -> Result<(), Error> {
         },
     };
     let found = calculate(&asked, |_| Err("there is no project".into()))?;
+    if let (Some(path), Some(text)) = (structure, found.cif()) {
+        std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))?;
+    }
     print!("{}", found.text());
     Ok(())
 }

@@ -253,3 +253,66 @@ fn small_calculations_are_printed() {
     let refused = hrpd(folder, &["calculator", "symmetry", "62", "--subgroup", "1"]);
     assert!(!refused.status.success());
 }
+
+#[test]
+fn a_molecule_becomes_a_rigid_body_of_an_input() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("molecule-body");
+    std::fs::create_dir_all(&folder).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(folder.join(name), text).unwrap();
+    let grid = (0..400).map(|i| format!("{:.2} 1\n", 10.0 + 0.1 * f64::from(i)));
+    write("grid.xy", &grid.collect::<String>());
+    // The intensities, of an input with the structure and more lines.
+    let curve = |cif: &str, more: &str| -> Vec<f64> {
+        let input = format!(
+            "[data]\nfile = \"grid.xy\"\nsampling = \"point\"\n[instrument]\n\
+             wavelength = 1.0\npolarization = 0.95\n[[phase]]\nname = \"k\"\n\
+             cif = \"{cif}\"\n{more}\n[parameters]\n\"k/scale\" = {{ value = 1e-3 }}\n"
+        );
+        write("model.toml", &input);
+        let done = hrpd(&folder, &["calc", "model.toml", "--out", "out.xy"]);
+        let words = String::from_utf8_lossy(&done.stderr);
+        assert!(done.status.success(), "{words}\n{input}");
+        let table = std::fs::read_to_string(folder.join("out.xy")).unwrap();
+        // Above the background.
+        (table.lines().skip(1))
+            .map(|line| line.split(' ').nth(2).unwrap().parse::<f64>().unwrap() - 1.0)
+            .collect()
+    };
+    let block = |file: &str, more: &[&str]| {
+        let asked = ["calculator", "molecule", file, "--body", "own"];
+        let done = hrpd(&folder, &[&asked[..], more].concat());
+        let words = String::from_utf8_lossy(&done.stderr);
+        assert!(done.status.success(), "{words}");
+        let said = String::from_utf8(done.stdout).unwrap();
+        said[said.find("[[body]]").unwrap()..].to_owned()
+    };
+    let same = |cif: &str, body: &str| {
+        let [without, with] = ["", body].map(|more| curve(cif, more));
+        let highest = without.iter().copied().fold(0.0, f64::max);
+        assert!(without.len() == 400 && highest > 0.0);
+        for (own, wanted) in with.iter().zip(&without) {
+            assert!((own - wanted).abs() < 1.0e-3 * highest, "{own} {wanted}");
+        }
+    };
+    write(
+        "peroxide.xyz",
+        "4\nperoxide\nO 0 0 0\nO 1.46 0 0\nH 0 0.95 0\nH 1.46 0 0.95\n",
+    );
+    let new = ["--cell", "6 7 8 90 105 90", "--group", "P 21/c"];
+    let made = [&new[..], &["--cif", "new.cif"]].concat();
+    let body = block("peroxide.xyz", &made);
+    same("new.cif", &body);
+
+    // In place, without the image that the inversion makes of half a molecule.
+    let head = "data_a\n_cell_length_a 6\n_cell_length_b 7\n_cell_length_c 8\n\
+                _cell_angle_alpha 90\n_cell_angle_beta 105\n_cell_angle_gamma 90\n\
+                loop_\n_space_group_symop_operation_xyz\nx,y,z\n-x,-y,-z\n\
+                loop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n\
+                _atom_site_fract_y\n_atom_site_fract_z\n_atom_site_U_iso_or_equiv\n";
+    let half = "C1 C 0.5 0.61 0 0.02\nO1 O 0.69 0.69 0.02 0.02\n";
+    write("half.cif", &format!("{head}{half}"));
+    same("half.cif", &block("half.cif", &[]));
+
+    let alone = ["calculator", "molecule", "peroxide.xyz", "--cif", "x.cif"];
+    assert!(!hrpd(&folder, &alone).status.success());
+}

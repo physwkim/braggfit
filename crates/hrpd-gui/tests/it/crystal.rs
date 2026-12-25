@@ -88,6 +88,17 @@ fn small_calculations_are_made_beside_the_pattern() {
     screen.click("Calculate");
     screen.until("the torsion", |s| s.sees("torsions about bonds"));
     screen.picture("molecule");
+    screen.typed("rigid body of the calculation", "peroxide");
+    screen.typed("cell of the calculation", "6 7 8 90 105 90");
+    screen.typed("group of the calculation", "P 21/c");
+    screen.settle();
+    screen.click("Calculate");
+    screen.until("the body", |s| s.sees("[[body]]"));
+    let structure = files.join("peroxide.cif");
+    screen.pick(&structure);
+    screen.click("Save the CIF of the body…");
+    screen.until("the structure", |_| structure.exists());
+    screen.picture("molecule-body");
     let wrong = files.join("data.xye");
     std::fs::write(&wrong, "10 1 1\n11 1 1\n").unwrap();
     screen.click("kind of calculation");

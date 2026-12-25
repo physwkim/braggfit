@@ -2585,6 +2585,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             kinds: vec![("PNG picture", &["png"])],
             ..ask("Save the picture", new("-structure.png"))
         },
+        Purpose::Export(Export::Cif(_)) => ask("Write the structure", new("-molecule.cif")),
         Purpose::Export(Export::Resolution(_)) => Question {
             kinds: vec![("resolution file", &["irf"]), ("instrument", &["json"])],
             ..ask("Write the widths", new("-resolution.irf"))
