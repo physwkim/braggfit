@@ -334,9 +334,12 @@ fn absorption(
                 log.drop(constants[0].line, "ABS2", reason);
                 return Some(());
             }
+            links.set("pattern/inner", inner);
             if let Some(ratio) = constants.iter().find(|c| links.can_move(**c)) {
-                let reason = "the ratio of the radii of an annulus is held";
+                let reason = "the ratio of the radii of an annulus is refined here, which the \
+                              program cannot do; better fix it at the measured value";
                 log.note(ratio.line, "ABS2", reason);
+                links.refine("pattern/inner", *ratio, Unit::scale(1.0), log);
             }
             links.set("pattern/muR", 0.0);
             let start = term("muR_per_A", ABS1).place(setting, links, log);

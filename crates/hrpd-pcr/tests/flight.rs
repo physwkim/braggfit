@@ -200,6 +200,10 @@ fn a_bank_has_the_absorption_of_its_kind() {
     assert_eq!(annulus["annulus"]["inner"].as_float(), Some(0.02));
     assert!(p.is_free("p1/muR_per_A"));
     let text = with(BANKS, "40.00     1\n", "40.00     5\n");
+    assert!(!p.is_free("p1/inner"));
+    let refined = project(&with(&text, "0.02000    0.00", "0.02000   51.00"));
+    refined.is("p1/inner", 0.02);
+    assert!(refined.is_free("p1/inner") && refined.notes().contains("the program cannot do"));
     let text = with(&text, "0.02000    0.00", "1.20000    0.00");
     assert!(refusal(&text).contains("ratio of the radii"));
 }
