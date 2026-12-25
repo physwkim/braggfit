@@ -109,3 +109,43 @@ fn a_file_is_put_over_another_axis() {
         "{written}"
     );
 }
+
+#[test]
+fn a_file_is_divided_by_the_efficiency_made_of_another() {
+    let folder = folder("efficiency-files");
+    let [file, own, even] = ["hill.xye", "own.xye", "even.xye"].map(|name| folder.join(name));
+    std::fs::write(&file, hill()).unwrap();
+    let mut screen = Screen::sized("efficiency", None, SIZES[0]);
+    screen.tool("Pattern operations");
+    screen.settle();
+    let write = |screen: &mut Screen, path: &std::path::Path| {
+        screen.settle();
+        screen.picks.lock().unwrap().push(vec![path.to_owned()]);
+        screen.reach("Write data…");
+        screen.click("Write data…");
+        until("the file", || {
+            screen.settle();
+            let text = std::fs::read_to_string(path).ok();
+            text.filter(|text| !text.is_empty())
+        })
+    };
+    screen.picks.lock().unwrap().push(vec![file.clone()]);
+    screen.click("a file…");
+    screen.click("Detector efficiency");
+    screen.click("Make it from these points");
+    screen.until("the points", |s| s.sees("not of the smoothed curve"));
+    let made = write(&mut screen, &own);
+    assert!(made.contains("# x efficiency sigma"), "{made}");
+    screen.picks.lock().unwrap().push(vec![own.clone()]);
+    screen.click("an efficiency file…");
+    screen.until("the new points", |s| {
+        s.sees("own.xye") && !s.sees("not of the smoothed curve")
+    });
+    no_clash(&screen);
+    screen.picture("change-efficiency");
+    let made = write(&mut screen, &even);
+    assert!(
+        made.contains("# hill.xye by the efficiency of own.xye"),
+        "{made}"
+    );
+}

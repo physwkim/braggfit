@@ -122,6 +122,8 @@ pub enum Purpose {
     CalculatorMolecule,
     /// The pattern to make other data of.
     ChangeData,
+    /// Of the detector, to divide that pattern by.
+    Efficiency,
     Data {
         pattern: String,
         frame: Option<usize>,
@@ -781,6 +783,10 @@ impl App {
             }
             Purpose::ChangeData => {
                 self.change.file = Some(path);
+                return;
+            }
+            Purpose::Efficiency => {
+                self.change.efficiency = Some(path);
                 return;
             }
             Purpose::SearchList => {
@@ -2591,6 +2597,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::PcrData | Purpose::Data { .. } | Purpose::ChangeData => {
             ask("Choose the data", None)
         }
+        Purpose::Efficiency => ask("Choose the efficiencies", None),
         Purpose::SequenceFiles | Purpose::SequenceFilesOf { .. } => Question {
             many: true,
             ..ask("Choose the files of the series", None)

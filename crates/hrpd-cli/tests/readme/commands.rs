@@ -123,6 +123,14 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[],
     ),
     (
+        "hrpd pattern efficiency flat.xye --smooth polynomial:101 --out efficiency.xye",
+        &[],
+    ),
+    (
+        "hrpd pattern correct sample.xye --efficiency efficiency.xye --out corrected.xye",
+        &[],
+    ),
+    (
         "hrpd pattern integrate sample.xye --from 20 --to 24 --ends 5",
         &[],
     ),
@@ -446,6 +454,8 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
 fn frames(folder: &Path) {
     let data = hrpd_io::Pattern::read(&folder.join("pbso4.xye")).unwrap();
     let errors = data.sigma.clone().unwrap();
+    let flat = data.two_theta.iter().map(|x| format!("{x} 1000 32\n"));
+    std::fs::write(folder.join("flat.xye"), flat.collect::<String>()).unwrap();
     let file = Azint {
         wavelength: Some(1.54),
         errors: Some(vec![errors; 9]),

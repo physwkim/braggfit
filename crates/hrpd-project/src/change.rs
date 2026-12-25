@@ -1,11 +1,12 @@
 //! One pattern made into other data. The pattern itself stays as it is.
 
+mod efficiency;
 mod scale;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hrpd_index::smooth::runs;
+use hrpd_index::smooth::{Smoothing, runs};
 use hrpd_io::{Loaded, Pattern, PatternError};
 
 use crate::axis::Places;
@@ -100,12 +101,17 @@ impl Source {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Change {
     /// The slope of the parabola that is fitted to so many points around each one.
     Derivative { points: usize },
     /// The same points on another axis; `from` is only for data that do not say what theirs is.
     Convert { from: Option<Scale>, to: Scale },
+    /// The points by their smoothed values: what the detector counts at each place, if the
+    /// source is of something that scatters evenly.
+    Efficiency { smoothing: Smoothing },
+    /// The points divided by the efficiencies of a data file.
+    Correct { by: PathBuf },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -123,6 +129,8 @@ impl Change {
     pub fn run(&self, source: &Source) -> Result<Changed, String> {
         match self {
             Self::Derivative { points } => derivative(source, *points),
+            Self::Efficiency { smoothing } => efficiency::efficiency(source, *smoothing),
+            Self::Correct { by } => efficiency::correct(source, by),
             Self::Convert { from, to } => scale::convert(source, *from, *to),
         }
     }

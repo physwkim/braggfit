@@ -3306,7 +3306,7 @@ impl Server {
     }
 
     #[tool(
-        description = "One pattern made into other data, written as text (xye) to a new file in the project folder or the export folder, for new_project or load_data. derivative: the slope at every point, from the parabola fitted to the points around it, not over gaps. convert: the same points over 2θ at another wavelength, time of flight, energy, d, Q, 1/d or sin θ/λ. The pattern is that of a data file, or a measured one of the project. Uncertainties are carried along; data without them are taken as counts. The source is not changed.",
+        description = "One pattern made into other data, written as text (xye) to a new file in the project folder or the export folder, for new_project or load_data. derivative: the slope at every point, from the parabola fitted to the points around it, not over gaps. convert: the same points over 2θ at another wavelength, time of flight, energy, d, Q, 1/d or sin θ/λ. efficiency and correct: how much the detector counts at each point, from a sample that scatters evenly, and a pattern divided by it. The pattern is that of a data file, or a measured one of the project. Uncertainties are carried along; data without them are taken as counts. The source is not changed.",
         annotations(destructive_hint = false)
     )]
     async fn change_pattern(
@@ -3316,7 +3316,10 @@ impl Server {
         self.run(move |server| {
             let source =
                 server.source(asked.file.as_deref(), asked.frame, asked.pattern.as_deref())?;
-            let made = asked.change.of()?.run(&source)?;
+            let made = asked
+                .change
+                .of(|file| server.folders.input(file))?
+                .run(&source)?;
             let write = |path: &Path| made.write(path);
             let (path, ()) = server.folders.write(&asked.path, write)?;
             let places = &made.pattern.two_theta;

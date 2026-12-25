@@ -1175,6 +1175,9 @@ written; the AI client has `change_pattern`. The slope at each point is that of 
 more, and is not taken over a gap: `hrpd pattern derivative sample.xye --points 7 --out slope.xye`.
 The same points over 2θ at another wavelength, times of flight, energies, d, Q, 1/d or sin θ/λ:
 `hrpd pattern convert sample.xye --from angle:1.5406 --to Q --out q.xye`; a project knows its own axis, with its zero shift.
+The efficiency of a detector comes from a sample that scatters evenly, each point by the smoothed curve:
+`hrpd pattern efficiency flat.xye --smooth polynomial:101 --out efficiency.xye`. Any text file of places and efficiencies then
+corrects a pattern: `hrpd pattern correct sample.xye --efficiency efficiency.xye --out corrected.xye`.
 The area between two places is given with and without a straight background, through the means of a few points at each limit, and with
 the height, the centroid and the width of what stands above it: `hrpd pattern integrate sample.xye --from 20 --to 24 --ends 5`, or
 `integrate_pattern`.

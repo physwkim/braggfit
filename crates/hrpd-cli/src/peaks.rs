@@ -52,7 +52,7 @@ pub struct Args {
     save: Option<PathBuf>,
 }
 
-fn smoothing(text: &str) -> Result<Smoothing, String> {
+pub fn smoothing(text: &str) -> Result<Smoothing, String> {
     let wrong = || format!("{text}: polynomial or fourier, a colon and a number of points");
     let (name, points) = text.split_once(':').ok_or_else(wrong)?;
     let by = Filter::ALL.into_iter().find(|by| by.name() == name);

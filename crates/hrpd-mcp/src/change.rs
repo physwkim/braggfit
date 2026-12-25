@@ -1,10 +1,12 @@
 //! One pattern made into other data.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use hrpd_project::change::{Change, Scale};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
+
+use crate::peaks::Smooth;
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -36,13 +38,31 @@ pub enum AskedChange {
         from: Option<String>,
         to: String,
     },
+    /// The efficiency of the detector at each point: the value by the smoothed one, of a sample
+    /// that scatters evenly.
+    Efficiency {
+        /// Over more points than what is to stay in the efficiency, such as 101.
+        smoothing: Smooth,
+    },
+    /// The points divided by efficiencies.
+    Correct {
+        /// A data file with the same x axis whose values are efficiencies.
+        efficiency: PathBuf,
+    },
 }
 
 impl AskedChange {
-    pub fn of(&self) -> Result<Change, String> {
+    /// `input`: where a file that is named is.
+    pub fn of(&self, input: impl Fn(&Path) -> PathBuf) -> Result<Change, String> {
         Ok(match self {
             Self::Derivative { points } => Change::Derivative {
                 points: points.unwrap_or(3),
+            },
+            Self::Efficiency { smoothing } => Change::Efficiency {
+                smoothing: (*smoothing).into(),
+            },
+            Self::Correct { efficiency } => Change::Correct {
+                by: input(efficiency),
             },
             Self::Convert { from, to } => Change::Convert {
                 from: from.as_deref().map(str::parse::<Scale>).transpose()?,

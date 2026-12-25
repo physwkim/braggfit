@@ -7,6 +7,7 @@ use hrpd_cli::{open, println};
 use hrpd_project::area::{Area, Limits};
 use hrpd_project::change::{Change, Scale, Source};
 use hrpd_project::is_project;
+use hrpd_project::peaks::Smoothing;
 
 #[derive(clap::Subcommand)]
 pub enum Asked {
@@ -33,6 +34,28 @@ pub enum Asked {
         from: Option<Scale>,
         #[arg(long = "to", value_name = "AXIS")]
         scale: Scale,
+        #[command(flatten)]
+        to: To,
+    },
+    /// The efficiency of the detector at every point, from a measurement that ought to be smooth:
+    /// each value by the smoothed one
+    Efficiency {
+        #[command(flatten)]
+        of: Of,
+        /// polynomial or fourier, with a number of points that is wider than what is to stay
+        #[arg(long, value_parser = crate::peaks::smoothing, default_value = "polynomial:101")]
+        smooth: Smoothing,
+        #[command(flatten)]
+        to: To,
+    },
+    /// The points divided by the efficiency of the detector
+    Correct {
+        #[command(flatten)]
+        of: Of,
+        /// A data file with the same x axis, whose values are efficiencies; between its points
+        /// they lie on lines
+        #[arg(long)]
+        efficiency: PathBuf,
         #[command(flatten)]
         to: To,
     },
@@ -97,6 +120,14 @@ pub fn run(asked: &Asked) -> Result<(), Error> {
         } => {
             let (from, scale) = (*from, *scale);
             (Change::Convert { from, to: scale }, of, to)
+        }
+        Asked::Efficiency { of, smooth, to } => {
+            let smoothing = *smooth;
+            (Change::Efficiency { smoothing }, of, to)
+        }
+        Asked::Correct { of, efficiency, to } => {
+            let by = efficiency.clone();
+            (Change::Correct { by }, of, to)
         }
         Asked::Integrate { of, from, to, ends } => {
             let (from, to, ends) = (*from, *to, *ends);

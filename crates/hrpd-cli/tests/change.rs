@@ -115,3 +115,29 @@ fn a_pattern_goes_from_angles_to_spacings() {
             .contains("one of angle, time")
     );
 }
+
+#[test]
+fn a_pattern_is_divided_by_the_efficiency_of_a_file() {
+    let folder = Folder::new("change-efficiency");
+    folder.file("share.xy", "10 0.5\n11 0.8\n12 1\n");
+    folder.file("raw.xye", "10 50 5\n11 80 8\n12 100 10\n");
+    let asked = [
+        "pattern",
+        "correct",
+        "raw.xye",
+        "--efficiency",
+        "share.xy",
+        "--out",
+        "even.xye",
+    ];
+    let said = folder.said(&asked);
+    assert!(
+        said.contains("raw.xye by the efficiency of share.xy"),
+        "{said}"
+    );
+    let text = folder.read("even.xye");
+    assert!(
+        text.ends_with("10 100 10\n11 100 10\n12 100 10\n"),
+        "{text}"
+    );
+}

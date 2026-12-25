@@ -1,6 +1,7 @@
 //! One pattern made into other data, which are drawn and written to a file, or integrated.
 
-use std::path::PathBuf;
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use egui::{DragValue, Ui, vec2};
@@ -8,6 +9,7 @@ use hrpd_io::Pattern;
 use hrpd_project::Axis;
 use hrpd_project::area::{Area, Limits};
 use hrpd_project::change::{Change, Changed, Scale, Source};
+use hrpd_project::peaks::{Filter, Smoothing};
 use rsplot::{CurveSpec, Plot1D, YAxis};
 
 use super::crystal::{Answer, field};
@@ -40,6 +42,7 @@ impl PartialEq for Of {
 enum Kind {
     Slope,
     Axis,
+    Efficiency,
     Area,
 }
 
@@ -99,6 +102,12 @@ impl OnAxis {
 /// Those of [`Scale::WORDS`].
 const TITLES: [&str; 7] = ["2θ", "time", "energy", "d", "Q", "1/d", "sin θ/λ"];
 
+fn file_name(file: &Path) -> Cow<'_, str> {
+    file.file_name()
+        .unwrap_or(file.as_os_str())
+        .to_string_lossy()
+}
+
 fn limit(text: &str) -> Result<Option<f64>, String> {
     let text = text.trim();
     let place = text.parse().map_err(|_| format!("{text} is no place"));
@@ -115,6 +124,9 @@ pub struct Changing {
     ends: usize,
     /// Of the source, if it does not say its axis, and of the result: one of [`Scale::WORDS`].
     axes: [OnAxis; 2],
+    /// How the efficiency is made of the source; `None`: the source is divided by one of a file.
+    smooth: Option<Smoothing>,
+    pub efficiency: Option<PathBuf>,
     asked: Option<(Of, Asked)>,
     answer: Answer<Arc<Drawn>>,
     plot: Plot1D,
@@ -131,6 +143,8 @@ impl Changing {
             limits: Default::default(),
             ends: 3,
             axes: [OnAxis::new(0), OnAxis::new(3)],
+            smooth: None,
+            efficiency: None,
             asked: None,
             answer: Answer::default(),
             plot: plot::new_plot(render, 10),
@@ -146,10 +160,7 @@ impl Changing {
                 self.file = None;
             }
             let word = match &self.file {
-                Some(file) => file
-                    .file_name()
-                    .unwrap_or(file.as_os_str())
-                    .to_string_lossy(),
+                Some(file) => file_name(file),
                 None => "a file…".into(),
             };
             if ui.selectable_label(self.file.is_some(), word).clicked() {
@@ -193,6 +204,48 @@ impl Changing {
         }))
     }
 
+    fn efficiency(&mut self, ui: &mut Ui, requests: &mut Vec<Request>) -> Option<Asked> {
+        ui.horizontal_wrapped(|ui| {
+            let divide = ui.selectable_label(self.smooth.is_none(), "Divide by that of");
+            if divide.clicked() {
+                self.smooth = None;
+            }
+            let file = self.efficiency.as_ref().map(|own| file_name(own));
+            let file = file.unwrap_or("an efficiency file…".into());
+            if ui.button(file).clicked() {
+                self.smooth = None;
+                requests.push(Request::Files(Purpose::Efficiency));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            let make = ui.selectable_label(self.smooth.is_some(), "Make it from these points");
+            if make.clicked() {
+                self.smooth = Some(Smoothing {
+                    by: Filter::Polynomial,
+                    points: 101,
+                });
+            }
+            if let Some(smooth) = &mut self.smooth {
+                ui.label("by a smooth curve over");
+                let field = DragValue::new(&mut smooth.points).range(5..=501);
+                let field = ui.add(field.custom_parser(|text| {
+                    let points: usize = text.trim().parse().ok()?;
+                    Some((points | 1) as f64)
+                }));
+                name(ui.ctx(), field.id, "points of the smooth curve");
+                smooth.points |= 1;
+                ui.label("points");
+            }
+        });
+        let change = match self.smooth {
+            Some(smoothing) => Change::Efficiency { smoothing },
+            None => Change::Correct {
+                by: self.efficiency.clone()?,
+            },
+        };
+        Some(Asked::Change(change))
+    }
+
     fn area(&mut self, ui: &mut Ui, desk: &Desk<'_>, seen: (f64, f64)) -> Result<Asked, String> {
         let hints = ["the first point", "the last point"];
         for ((label, hint), text) in ["from", "to"].into_iter().zip(hints).zip(&mut self.limits) {
@@ -228,6 +281,7 @@ impl Changing {
             for (kind, word) in [
                 (Kind::Slope, "Slope"),
                 (Kind::Axis, "Another axis"),
+                (Kind::Efficiency, "Detector efficiency"),
                 (Kind::Area, "Area between limits"),
             ] {
                 ui.selectable_value(&mut self.kind, kind, word);
@@ -239,6 +293,10 @@ impl Changing {
                 let hdf5 = |file: &PathBuf| hrpd_io::is_hdf5(file).unwrap_or(false);
                 self.axis(ui, desk, self.file.as_ref().is_none_or(hdf5))
             }
+            Kind::Efficiency => match self.efficiency(ui, requests) {
+                Some(task) => Ok(task),
+                None => return,
+            },
             Kind::Area => self.area(ui, desk, seen),
         };
         let task = match task {

@@ -5026,6 +5026,17 @@ fn frames_of_an_area_detector_are_loaded_started_and_refined_in_turn() {
     assert_eq!(moved["points"], made["points"]);
     let told = over(Value::Null, "Q").unwrap_err();
     assert!(told.contains("does not say what its x axis is"), "{told}");
+    let own = json!({ "efficiency": { "smoothing": { "by": "polynomial", "points": 5 } } });
+    let asked = json!({ "file": "frames.h5", "frame": 2, "change": own, "path": "share.xye" });
+    let share = client.call("change_pattern", asked).unwrap();
+    let own = json!({ "correct": { "efficiency": share["path"] } });
+    let asked = json!({ "file": "frames.h5", "frame": 2, "change": own, "path": "even.xye" });
+    let even = client.call("change_pattern", asked).unwrap();
+    assert_eq!(
+        even["made_of"],
+        "frames.h5, frame 2 by the efficiency of share.xye"
+    );
+    assert_eq!(even["points"], share["points"]);
     let area = json!({ "file": "frames.h5", "frame": 2, "ends": 0 });
     let area = client.call("integrate_pattern", area).unwrap();
     assert_eq!(area["points"], made["points"]);

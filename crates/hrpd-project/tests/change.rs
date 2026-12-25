@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use hrpd_io::Pattern;
 use hrpd_project::change::{Change, Changed, Scale, Source};
+use hrpd_project::peaks::{Filter, Smoothing};
 
 fn source(name: &str, text: &str) -> Source {
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("change");
@@ -168,4 +169,56 @@ fn points_without_a_place_are_left_out_and_unknown_axes_refused() {
     ] {
         assert!(wrong.parse::<Scale>().is_err(), "{wrong}");
     }
+}
+
+#[test]
+fn the_efficiency_of_a_flat_sample_corrects_what_the_same_detector_counts() {
+    // Every fifth place counts a tenth less.
+    let share = |x: f64| {
+        if x.round() as i32 % 5 == 0 {
+            0.9
+        } else {
+            1.025
+        }
+    };
+    let places = || (0..60).map(f64::from);
+    let flat = source("flat.xye", &points(places(), |x| 1000.0 * share(x)));
+    let smoothing = Smoothing {
+        by: Filter::Fourier,
+        points: 10,
+    };
+    let made = Change::Efficiency { smoothing }.run(&flat).unwrap();
+    let middle = made.pattern.intensity[30];
+    assert!((middle - 0.9).abs() < 1.0e-3, "{middle}");
+    assert_eq!(made.column, "efficiency");
+
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("change");
+    let by = folder.join("share.xy");
+    let text = places()
+        .filter(|x| *x != 59.0)
+        .map(|x| format!("{x} {}\n", share(x)));
+    std::fs::write(&by, text.collect::<String>()).unwrap();
+    let measured = source("measured.xye", &points(places(), |x| (50.0 + x) * share(x)));
+    let made = Change::Correct { by: by.clone() }.run(&measured).unwrap();
+    assert_eq!(made.pattern.two_theta.len(), 59);
+    assert!(
+        made.notes
+            .iter()
+            .any(|own| own.starts_with("1 points were left out"))
+    );
+    for (x, y) in made.pattern.two_theta.iter().zip(&made.pattern.intensity) {
+        assert!((y - (50.0 + x)).abs() < 1.0e-9);
+    }
+    let sigma = made.pattern.sigma.unwrap();
+    assert!((sigma[5] - 2.0 / 0.9).abs() < 1.0e-12);
+
+    // On a line between two places, with the errors of both, not over a gap, and none below 0.
+    std::fs::write(&by, "0 1 0.1\n1 2 0.2\n2 2 0.2\n10 2 0.2\n11 -1 0.2\n").unwrap();
+    let measured = source("few.xye", "0.5 30 3\n5 30 3\n10 30 3\n11 30 3\n12 30 3\n");
+    let made = Change::Correct { by }.run(&measured).unwrap();
+    assert_eq!(made.pattern.two_theta, [0.5, 10.0]);
+    assert_eq!(made.pattern.intensity, [20.0, 15.0]);
+    let own = 0.05_f64.hypot(0.1);
+    let expected = 2.0_f64.hypot(20.0 * own / 1.5);
+    assert!((made.pattern.sigma.unwrap()[0] - expected).abs() < 1.0e-12);
 }
