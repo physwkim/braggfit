@@ -1224,6 +1224,10 @@ free in the project, by a quarter of the distance or 10°. The stages of the inp
 the intensities of the last one are what the structure has to explain. Rigid bodies move as a whole, and a distance or
 angle inside one is searched only if it has limits.
 
+If the crystals are oriented, refine r of `march` or the harmonics with a phase of known structure in the same specimen, or take
+it from another measurement, and leave it at this value: the intensities are divided by it, with `profile` too. A Le Bail fit
+cannot tell it from the structure and holds it fixed.
+
 ```toml
 [search]
 fixed = ["A/Pb/y"]                            # stay where they are
