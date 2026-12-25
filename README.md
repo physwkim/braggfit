@@ -104,7 +104,7 @@ included. They stay in the project, count nowhere, and come back when the region
 none comes or goes while the cell is refined. In the project it is the correction `smallest_spacing`.
 A reflection beside an excluded region or an end of the data counts in the R values of its phase by the share of its profile
 that was measured; `least_measured = 0.95` in `[data]` leaves those with a smaller share out of them and out of the lists of
-reflections, while the fit keeps them. Reflections of a Le Bail fit all stay in the lists.
+reflections, those of a Le Bail fit included, while the fit keeps them.
 
 The axis of a pattern of times of flight is the time in µs everywhere: excluded regions, bin width, nodes of the
 background, plots and exports. A pattern of angles becomes one of times in one step, with the file and its detector bank:

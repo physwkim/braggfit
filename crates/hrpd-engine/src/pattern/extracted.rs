@@ -8,7 +8,9 @@ use phasesmith_crystallography::ScatteringBatch;
 use serde::{Deserialize, Serialize};
 
 use super::shelled::Sums;
-use super::{Atoms, Column, Intensities, Model, PhaseModel, Values, listed, spacing, value};
+use super::{
+    Atoms, Column, Evaluation, Intensities, Model, PhaseModel, Values, listed, spacing, value,
+};
 use crate::bragg::{Misfit, Observed, PhaseFit, Reflection};
 use crate::extraction::{Held, Overlap, Part, Tie, equivalents, is_same};
 use crate::fit::Fit;
@@ -271,6 +273,51 @@ impl Model<'_> {
         (area > 0.0).then(|| variance.sqrt() / area)
     }
 
+    /// The profile of every reflection at an area of one, and how much of one lies on the points.
+    fn on_points(
+        &self,
+        params: &Params,
+    ) -> Result<(Evaluation, impl Fn(&Column) -> f64 + use<>), EngineError> {
+        let unit = vec![1.0; self.reflection_count()];
+        let shapes = self.evaluate(params, &Intensities::All(&unit), &[])?;
+        let steps: Vec<f64> = steps(&self.setup.data.two_theta).collect();
+        let all: f64 = self.shares(params)?.iter().sum();
+        let on_points = move |column: &Column| {
+            let widths = steps.iter().skip(column.start);
+            let part: f64 = column.values.iter().zip(widths).map(|(v, w)| v * w).sum();
+            (part / all).clamp(0.0, 1.0)
+        };
+        Ok((shapes, on_points))
+    }
+
+    /// How much of the profile of each of `found` lies on the points, 0 to 1. `None` for one that
+    /// the pattern does not have.
+    pub(crate) fn measured(
+        &self,
+        params: &Params,
+        found: &[Extracted],
+    ) -> Result<Vec<Option<f64>>, EngineError> {
+        if found.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (shapes, on_points) = self.on_points(params)?;
+        let mut measured = HashMap::new();
+        let mut first = 0;
+        for (p, phase) in self.phases.iter().enumerate() {
+            let own = &shapes.reflections[first..];
+            first += phase.count();
+            if !phase.extracted {
+                continue;
+            }
+            let name = self.setup.phases[p].name.as_str();
+            for (hkl, column) in self.indices(p, params)?.into_iter().zip(own) {
+                measured.insert((name, key(hkl)), on_points(column));
+            }
+        }
+        let of = |own: &Extracted| measured.get(&(own.phase.as_str(), key(own.hkl))).copied();
+        Ok(found.iter().map(of).collect())
+    }
+
     /// `areas` are those of the extracted phases, which are not in the answer.
     pub(crate) fn observed(&self, params: &Params, areas: &[f64]) -> Result<Observed, EngineError> {
         if !self.terms.has_peaks() {
@@ -289,20 +336,12 @@ impl Model<'_> {
         let data = &self.setup.data;
         let (net, calculated) = (above(&data.intensity), above(&whole.y));
         let sigma = self.known_sigma();
-        let unit = vec![1.0; self.reflection_count()];
-        let shapes = self.evaluate(params, &Intensities::All(&unit), &[])?;
-        let steps: Vec<f64> = steps(&data.two_theta).collect();
+        let (shapes, on_points) = self.on_points(params)?;
         let at = self.values(params)?;
         let lines = self.lines(params)?;
-        let all: f64 = self.shares(params)?.iter().sum();
         let mut found = Observed {
             reflections: Vec::new(),
             phases: Vec::new(),
-        };
-        let on_points = |column: &Column| {
-            let widths = steps.iter().skip(column.start);
-            let part: f64 = column.values.iter().zip(widths).map(|(v, w)| v * w).sum();
-            (part / all).clamp(0.0, 1.0)
         };
         let least = LeastMeasured::of(self.setup);
         let (mut first, mut taken, mut everything) = (0, 0, 0.0);

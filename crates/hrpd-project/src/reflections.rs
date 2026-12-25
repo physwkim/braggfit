@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Cause, Contrast, Density, Experiment, Extracted, IntensityList, MagneticFactor, Merged,
-    Synthesis, Voigt,
+    Cause, Contrast, Density, Experiment, Extracted, IntensityList, LeastMeasured, MagneticFactor,
+    Merged, Synthesis, Voigt,
 };
 
 use crate::axis::Axis;
@@ -58,7 +58,7 @@ pub struct Listed {
     pub size: Option<f64>,
     /// [`hrpd_engine::Reflection::strain`]
     pub strain: Option<f64>,
-    /// How much of its profile lies on measured points, 0 to 1. Not known of an extracted one.
+    /// How much of its profile lies on measured points, 0 to 1.
     pub measured: Option<f64>,
 }
 
@@ -88,7 +88,7 @@ impl Listed {
         }
     }
 
-    fn extracted(own: &Extracted, cell: [f64; 6]) -> Self {
+    fn extracted(own: &Extracted, cell: [f64; 6], measured: Option<f64>) -> Self {
         Self {
             phase: own.phase.clone(),
             hkl: own.hkl,
@@ -109,7 +109,7 @@ impl Listed {
             moments: Vec::new(),
             size: None,
             strain: None,
-            measured: None,
+            measured,
         }
     }
 }
@@ -160,6 +160,15 @@ pub(crate) fn listed(snapshot: &Snapshot) -> Result<Vec<Reflections>, ProjectErr
     let mut modelled = partition(&experiment, &snapshot.params, Method::Rietveld, extracted)
         .map_err(ProjectError::Refused)?
         .into_iter();
+    let shares = if extracted.iter().all(Vec::is_empty) {
+        Vec::new()
+    } else {
+        guarded(|| {
+            hrpd_engine::measured_shares(&*experiment, &snapshot.params, extracted)
+                .map_err(|error| error.to_string())
+        })
+        .map_err(ProjectError::Refused)?
+    };
     let lists: Vec<_> = (experiment.patterns.iter())
         .map(|member| IntensityList::of(&member.setup))
         .collect();
@@ -176,10 +185,15 @@ pub(crate) fn listed(snapshot: &Snapshot) -> Result<Vec<Reflections>, ProjectErr
     let patterns = patterns.map(|(index, member)| {
         let own = modelled.next().map_or(Vec::new(), |own| own.reflections);
         let mut list: Vec<Listed> = own.into_iter().map(Listed::modelled).collect();
-        for own in extracted.get(index).into_iter().flatten() {
+        let taken = extracted.iter().zip(&shares).nth(index);
+        let taken = taken
+            .into_iter()
+            .flat_map(|(own, shares)| own.iter().zip(shares));
+        let least = LeastMeasured::of(&member.setup);
+        for (own, share) in taken.filter(|(_, share)| share.is_none_or(|share| share >= least)) {
             let mut phases = member.setup.phases.iter();
             if let Some(phase) = phases.find(|phase| phase.name == own.phase) {
-                list.push(Listed::extracted(own, phase.cell()));
+                list.push(Listed::extracted(own, phase.cell(), *share));
             }
         }
         let x = &member.setup.data.two_theta;

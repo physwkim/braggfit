@@ -177,6 +177,25 @@ pub fn observed_intensities<'a>(
         .collect()
 }
 
+/// How much of the profile of each of the `extracted` intensities lies on measured points, 0 to 1, as
+/// [`Reflection::measured`] of a modelled one. `None` for one that the pattern does not have.
+pub fn measured_shares<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+    extracted: &[Vec<Extracted>],
+) -> Result<Vec<Vec<Option<f64>>>, EngineError> {
+    let patterns = patterns.into();
+    let params = resolve(patterns.clone(), params)?;
+    let stack = Stack::new(&patterns, &Reflections::Calculated(&params))?;
+    let parts = stack.parts.iter().zip(extracted);
+    parts
+        .map(|(part, own)| {
+            let found = part.model.measured(&part.local(&params)?, own);
+            found.map_err(|error| part.explain(error))
+        })
+        .collect()
+}
+
 fn observed(part: &Part, local: &Params, own: &[Extracted]) -> Result<Observed, EngineError> {
     if own.is_empty() && part.model.extracted_count() > 0 {
         let names: Vec<_> = part.model.extracted_phases().collect();
