@@ -4146,8 +4146,12 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
     std::fs::write(folder.join("energy_dispersive.xy"), energies()).unwrap();
     std::fs::write(folder.join("pair_distribution.xy"), distances()).unwrap();
     let neutrons = shared.snapshot().revision;
-    for example in detectors {
+    for mut example in detectors {
         let kind_of = kind(&example);
+        if let Some(atoms) = example.pointer_mut("/pair_distribution/molecules/0/atoms") {
+            assert_eq!(*atoms, json!(["C1", "O1 -x,-y,z"]));
+            *atoms = json!(["S1", "O1 -x,-y,z"]);
+        }
         let revision = shared.snapshot().revision;
         // The first is with X-rays and without a magnetic structure.
         let before = if kind_of == "time_of_flight" {
@@ -6268,6 +6272,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         "list_snapshots",
         "magnetic_group",
         "other_lines",
+        "pairs",
         "place_magnetic_group",
         "plot",
         "point_at",
