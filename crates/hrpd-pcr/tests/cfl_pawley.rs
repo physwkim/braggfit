@@ -70,6 +70,7 @@ fn converted(made: &Rewritten) -> Conversion {
         folded: made.folded[0],
         split_over_times: made.split_over_times[0],
         least_background: made.least_background,
+        held_background: made.held_background,
         ratio: made.ratios[0],
         magnetic_operations: made.magnetic_operations.clone(),
         ..Input::default()
@@ -553,6 +554,18 @@ fn a_least_background_is_kept_from_the_first_cycle() {
     assert_eq!(least("  Bck_Positive T\n"), Some(0.0));
     assert_eq!(least("  Bck_Positive F\n"), None);
     assert_eq!(least("  Bck_Positive T\n  Bck_Min 5\n"), Some(5.0));
+}
+
+#[test]
+fn a_background_is_held_for_the_first_cycles() {
+    let project = |lines: &str| Project::of(&with(FILE, "  Ncycles 12\n", lines));
+    let held = |project: &Project| project.0["background"].get("held").cloned();
+    let own = project("  Bck_Fixed 3\n");
+    assert_eq!(held(&own), Some(toml::Value::Integer(3)));
+    let free = project("  Bck_Fixed F\n");
+    assert_eq!(held(&free), None);
+    assert_eq!(own.0["parameters"], free.0["parameters"]);
+    assert_eq!(held(&project("  Bck_Fixed 0\n")), None);
 }
 
 /// `FILE` in an orthorhombic cell with satellites along c.

@@ -44,6 +44,8 @@ pub struct Rewritten {
     pub background_peaks: Vec<Vec<BackgroundPeak>>,
     /// Below which no background may fall.
     pub least_background: Option<f64>,
+    /// For how many iterations the background stays as it is.
+    pub held_background: usize,
     /// Shape that the instrument alone gives the peaks of each pattern.
     pub folded: Vec<Option<Folded>>,
     /// Whether the peaks of each pattern have two sides over times of flight.
@@ -988,9 +990,8 @@ impl<'a> Maker<'a> {
                 "BCK_FIXED" => {
                     let word = line.word(0, "T, F or a number of cycles")?;
                     self.is_background_fixed = is_true(word);
-                    if value(word).is_some_and(|cycles| cycles != 0.0) {
-                        self.note(line, "the background is free from the first cycle on");
-                    }
+                    self.made.held_background =
+                        value(word).map_or(0, |cycles| cycles.max(0.0) as usize);
                 }
                 "BCK_MIN" => {
                     let v = line.number(0, "the least background")?;

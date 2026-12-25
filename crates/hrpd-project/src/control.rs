@@ -376,6 +376,7 @@ fn rewritten(
             .collect(),
         background_peaks: made.background_peaks[index].clone(),
         least_background: made.least_background,
+        held_background: made.held_background,
         folded: made.folded[index],
         split_over_times: made.split_over_times[index],
         ratio: made.ratios[index],

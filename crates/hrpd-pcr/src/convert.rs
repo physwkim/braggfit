@@ -129,6 +129,8 @@ pub struct Input {
     pub background_peaks: Vec<BackgroundPeak>,
     /// The background is kept at this height or above, for a program that has that.
     pub least_background: Option<f64>,
+    /// For how many iterations the background stays as it is, for a program that has that.
+    pub held_background: usize,
     /// Folded with the peaks of all phases, for a program that has it.
     pub folded: Option<Folded>,
     /// Peaks with two sides over times of flight, for a program that has them. The control file has
@@ -1019,8 +1021,6 @@ fn curve(
             writeln!(tables, "{key} = {{ {} }}", least.join(", ")).ok()?;
         }
     }
-    let control = &setting.pattern.control;
-    if control.item.iwg == 1 && data.kept.intensity.iter().any(|y| *y < 0.0) {
     if setting.pcr.control.item.dum == 3 {
         let limit = setting.pattern.optics.item.wdt.get();
         let share = peaks::least_measured(limit);
@@ -1032,6 +1032,8 @@ fn curve(
         );
         log.note(setting.pcr.control.line, "Dum", reason);
     }
+    let control = &setting.pattern.control;
+    if control.item.iwg == 1 && data.kept.intensity.iter().any(|y| *y < 0.0) {
         let reason = "negative intensities have no likelihood; the weights are those of the data";
         log.note(control.line, "Iwg", reason);
     }
@@ -1083,6 +1085,9 @@ fn curve(
         } else {
             writeln!(parts, "least = {least:?}").ok()?;
         }
+    }
+    if setting.input.held_background > 0 {
+        writeln!(parts, "held = {}", setting.input.held_background).ok()?;
     }
     if setting.scope.is_none() {
         writeln!(tables, "\n[model]\nbackground_terms = {terms}").ok()?;
