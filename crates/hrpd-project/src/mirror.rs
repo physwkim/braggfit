@@ -209,6 +209,20 @@ fn of_term<'a>(term: &'a mut TermSpec, phases: &[String]) -> Vec<Slot<'a>> {
         TermSpec::DirectedStrain { phase, mixing, .. } => {
             slots(owner(*phase), [("strain_mixing", mixing)])
         }
+        TermSpec::HarmonicStrain {
+            phase,
+            strain,
+            order,
+            mixing,
+        } => {
+            let owner = owner(*phase);
+            let mut all = slots(owner, [("strain_mixing", mixing)]);
+            if *order == 0 {
+                let name = format!("{owner}/strain_0_0");
+                all.push(Slot(name, strain, Unit::Times(1.0e4)));
+            }
+            all
+        }
         TermSpec::Size {
             phase,
             diameter,

@@ -55,9 +55,9 @@ fn by_reflection(term: &TermSpec) -> Option<(usize, &'static str)> {
             Some((*phase, "a smallest spacing of its own"))
         }
         TermSpec::SatelliteSize { phase } => Some((*phase, "a size of satellites")),
-        TermSpec::CorrelatedStrain { phase, .. } | TermSpec::DirectedStrain { phase, .. } => {
-            Some((*phase, "a strain by direction"))
-        }
+        TermSpec::CorrelatedStrain { phase, .. }
+        | TermSpec::DirectedStrain { phase, .. }
+        | TermSpec::HarmonicStrain { phase, .. } => Some((*phase, "a strain by direction")),
         TermSpec::OverallDisplacement { phase, .. } => {
             Some((*phase, "an overall displacement parameter"))
         }

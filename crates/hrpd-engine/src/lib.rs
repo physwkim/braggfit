@@ -146,7 +146,8 @@ pub use squares::{AreaSquares, area_squares};
 pub use stacked::{StackCount, StackLayer, StackTransition, Stacked};
 pub use stats::{ProfileR, RFactors, SerialCorrelation, Statistics};
 pub use strain::{
-    CorrelatedStrain, DirectedPart, DirectedStrain, Strain, StrainComponent, StrainLaw,
+    CorrelatedStrain, DirectedPart, DirectedStrain, HarmonicStrain, Strain, StrainComponent,
+    StrainLaw,
 };
 pub use symmetry::{
     centring, centring_vectors, identity_first, inversion, inversion_centre, laue_class, operation,

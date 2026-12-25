@@ -691,6 +691,21 @@ fn a_size_and_a_texture_by_direction_go_along() {
 }
 
 #[test]
+fn a_strain_in_harmonics_goes_along() {
+    let strain = TermSpec::HarmonicStrain {
+        phase: 0,
+        strain: 0.004,
+        order: 4,
+        mixing: 0.4,
+    };
+    let project = with_terms(MONOCLINIC, vec![strain]);
+    set(&project, "g/strain_2_2+", 5.0);
+    set(&project, "g/strain_4_2-", -3.0);
+    returned(&project, TO_C);
+    change(&project, TO_C, [0.0; 3]);
+}
+
+#[test]
 fn a_strain_by_a_law_goes_where_the_law_is_the_same() {
     let by = |law| TermSpec::DirectedStrain {
         phase: 0,

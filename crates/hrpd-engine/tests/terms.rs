@@ -217,6 +217,12 @@ fn a_term_gives_back_what_it_was_made_from() {
             }],
             mixing: 0.25,
         },
+        TermSpec::HarmonicStrain {
+            phase: 0,
+            strain: 1.0e-3,
+            order: 4,
+            mixing: 0.25,
+        },
         TermSpec::DirectedStrain {
             phase: 0,
             parts: vec![

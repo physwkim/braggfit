@@ -9,7 +9,7 @@ use super::{Linear, Turn, inverse_of, inverted, refuse, tidy};
 
 /// Whether this is a factor of an invariant or a harmonic, which are others on other axes.
 pub fn is_component(last: &str) -> bool {
-    let mut labels = (["s", "shift_", "size_", "texture_"].iter())
+    let mut labels = (["s", "shift_", "size_", "strain_", "texture_"].iter())
         .filter_map(|start| last.strip_prefix(start)?.chars().next());
     labels.any(|first| first.is_ascii_digit())
 }
@@ -18,6 +18,7 @@ fn is_of(spec: &TermSpec, index: usize) -> bool {
     matches!(spec, TermSpec::Strain { phase, .. }
         | TermSpec::CorrelatedStrain { phase, .. }
         | TermSpec::DirectedStrain { phase, .. }
+        | TermSpec::HarmonicStrain { phase, .. }
         | TermSpec::Size { phase, .. }
         | TermSpec::HklShifts { phase, .. }
         | TermSpec::Harmonics { phase, .. } if *phase == index)

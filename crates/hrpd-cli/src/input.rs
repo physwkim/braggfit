@@ -8,18 +8,18 @@ use hrpd_engine::{
     Amount, AngleCurve, Anomalous, Background, Bank, BeamAbsorption, Body, Capillary, CellAxis,
     Cloud, CorrelatedStrain, Debye, DirectedPart, DirectedStrain, EnergyAbsorption,
     EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel, ExtraSize, Extraction,
-    Film, FilmLayer, FixedIncidence, FormFactor, Formula, Harmonics, Held, HklFactor, HklFactors,
-    HklShift, HklShifts, Hump, Humps, Image, IncidentSpectrum, IntensityCurve, IntensityList,
-    Internal, Interpolation, Inverse, Line, LineAbsorption, LineRatio, LineThickness,
-    LineWavelength, LineWidths, Link, ListFile, ListKind, Listing, Lorentz, LorentzLaw, Magnetic,
-    MagneticLines, March, Measured, Member, Modulated, Offset, Oriented, OverallDisplacement,
-    Overflow, Overlap, PairDistribution, Part, PeakShape, Phase, PhaseLineWidths, PhaseShift,
-    Pitschke, Plate, Points, PoleDensity, PoleShare, Poles, PulseShape, Quantity, Radiation,
-    ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize, ScatteringLength, Setup, Single,
-    Size, SizeShape, SmallestMagneticSpacing, SmallestSpacing, SpecimenShape, SpectrumCurve,
-    Sphere, Spherical, SphericalAxes, Stacked, State, Strain, StrainComponent, Term, TermSpec,
-    TextureAxis, TextureMixture, TimeOfFlight, Tls, Transmission, Turbostratic, VariableSlit,
-    Wavelength, Weighting,
+    Film, FilmLayer, FixedIncidence, FormFactor, Formula, HarmonicStrain, Harmonics, Held,
+    HklFactor, HklFactors, HklShift, HklShifts, Hump, Humps, Image, IncidentSpectrum,
+    IntensityCurve, IntensityList, Internal, Interpolation, Inverse, Line, LineAbsorption,
+    LineRatio, LineThickness, LineWavelength, LineWidths, Link, ListFile, ListKind, Listing,
+    Lorentz, LorentzLaw, Magnetic, MagneticLines, March, Measured, Member, Modulated, Offset,
+    Oriented, OverallDisplacement, Overflow, Overlap, PairDistribution, Part, PeakShape, Phase,
+    PhaseLineWidths, PhaseShift, Pitschke, Plate, Points, PoleDensity, PoleShare, Poles,
+    PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize,
+    ScatteringLength, Setup, Single, Size, SizeShape, SmallestMagneticSpacing, SmallestSpacing,
+    SpecimenShape, SpectrumCurve, Sphere, Spherical, SphericalAxes, Stacked, State, Strain,
+    StrainComponent, Term, TermSpec, TextureAxis, TextureMixture, TimeOfFlight, Tls, Transmission,
+    Turbostratic, VariableSlit, Wavelength, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_pcr::Structure;
@@ -1192,6 +1192,7 @@ struct PhaseFile {
     strain: Option<StrainEntry>,
     correlated_strain: Option<CorrelatedStrainEntry>,
     directed_strain: Option<DirectedStrainEntry>,
+    harmonic_strain: Option<HarmonicStrainEntry>,
     size: Option<SizeEntry>,
     /// Shifts by reflection indices.
     #[serde(default)]
@@ -1360,6 +1361,17 @@ struct CorrelatedStrainEntry {
 #[serde(deny_unknown_fields)]
 struct DirectedStrainEntry {
     parts: Vec<DirectedPart>,
+    /// Lorentzian share.
+    mixing: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HarmonicStrainEntry {
+    /// Δd/d (rms) in every direction, to start from.
+    start: f64,
+    /// Even degree of the harmonics.
+    order: usize,
     /// Lorentzian share.
     mixing: f64,
 }
@@ -1935,6 +1947,16 @@ impl Input {
             let strain = entry.directed_strain.as_ref().filter(|_| has_lines);
             if let Some(DirectedStrainEntry { parts, mixing }) = strain {
                 terms.push(Arc::new(DirectedStrain::new(index, phase, parts, *mixing)?));
+            }
+            let strain = entry.harmonic_strain.as_ref().filter(|_| has_lines);
+            if let Some(&HarmonicStrainEntry {
+                start,
+                order,
+                mixing,
+            }) = strain
+            {
+                let strain = HarmonicStrain::new(index, phase, start, order, mixing)?;
+                terms.push(Arc::new(strain));
             }
             if let Some(size) = entry.size.as_ref().filter(|_| has_lines) {
                 let SizeEntry {
@@ -3632,6 +3654,14 @@ mod tests {
             "directed_strain = { parts = [{ law = { stretch = [1, 1, 0] }, start = 1e-3 }, \
              { law = \"l4\", start = 0 }], mixing = 0 }",
         );
+        let harmonic = of("harmonic_strain = { start = 1e-3, order = 4, mixing = 0.5 }");
+        let expected = TermSpec::HarmonicStrain {
+            phase: 0,
+            strain: 1.0e-3,
+            order: 4,
+            mixing: 0.5,
+        };
+        assert_eq!(harmonic.unwrap(), [expected]);
         let part = |law, start| DirectedPart { law, start };
         let expected = TermSpec::DirectedStrain {
             phase: 0,

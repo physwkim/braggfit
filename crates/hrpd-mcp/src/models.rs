@@ -65,6 +65,9 @@ pub fn corrections() -> Vec<Value> {
             "phase": 0, "mixing": 0.5,
             "components": [{ "form": [1.0, 0.0, 0.0, 0.0, 0.0, 0.0], "start": 0.0001 }],
         } }),
+        json!({ "harmonic_strain": {
+            "phase": 0, "strain": 0.001, "order": 4, "mixing": 0.5,
+        } }),
         json!({ "directed_strain": {
             "phase": 0, "mixing": 0.0, "parts": [
                 { "law": { "stretch": [1, 1, 0] }, "start": 0.001 },

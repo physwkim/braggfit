@@ -22,9 +22,9 @@ use crate::tof::{Bank, is_of_times};
 use crate::{
     AngleCurve, Capillary, CellAxis, Component, CorrelatedStrain, DirectedPart, DirectedStrain,
     Distribution, EnergyDispersive, EngineError, Extinction, ExtinctionModel, Extinguished,
-    ExtraSize, Film, FilmLayer, FixedIncidence, Harmonics, HklFactor, HklFactors, HklShift,
-    HklShifts, Integrated, IntensityCurve, IntensityList, LineAbsorption, LineThickness, Lorentz,
-    LorentzLaw, MagneticLines, March, Offset, Oriented, OverallDisplacement, Overflow,
+    ExtraSize, Film, FilmLayer, FixedIncidence, HarmonicStrain, Harmonics, HklFactor, HklFactors,
+    HklShift, HklShifts, Integrated, IntensityCurve, IntensityList, LineAbsorption, LineThickness,
+    Lorentz, LorentzLaw, MagneticLines, March, Offset, Oriented, OverallDisplacement, Overflow,
     PairDistribution, PhaseShift, Pitschke, Plate, PoleDensity, PoleShare, Poles, PulseShape,
     Radiation, ResolutionFile, Roughness, SatelliteSize, Single, Size, SizeShape, Strain,
     StrainComponent, TextureAxis, TextureMixture, TimeOfFlight, Transmission, Turbostratic,
@@ -332,6 +332,14 @@ pub enum TermSpec {
         parts: Vec<DirectedPart>,
         mixing: f64,
     },
+    /// [`HarmonicStrain::new`]
+    HarmonicStrain {
+        phase: usize,
+        /// Δd/d
+        strain: f64,
+        order: usize,
+        mixing: f64,
+    },
     /// [`Size::new`]
     Size {
         phase: usize,
@@ -512,6 +520,15 @@ impl TermSpec {
                 ref parts,
                 mixing,
             } => Arc::new(DirectedStrain::new(index, phase(index)?, parts, mixing)?),
+            Self::HarmonicStrain {
+                phase: index,
+                strain,
+                order,
+                mixing,
+            } => {
+                let strain = HarmonicStrain::new(index, phase(index)?, strain, order, mixing)?;
+                Arc::new(strain)
+            }
             Self::Size {
                 phase: index,
                 diameter,

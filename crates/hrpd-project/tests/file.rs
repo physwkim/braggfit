@@ -1386,6 +1386,37 @@ fn a_correlated_strain_survives() {
 }
 
 #[test]
+fn a_harmonic_strain_survives() {
+    let path = directory("harmonic").join("p.json");
+    let project = project(50);
+    let strain = TermSpec::HarmonicStrain {
+        phase: 0,
+        strain: 1.0e-3 / 3.0,
+        order: 4,
+        mixing: 0.25,
+    };
+    project
+        .execute(Command::SetTerms {
+            pattern: "pattern".into(),
+            terms: vec![strain.clone()],
+        })
+        .unwrap();
+    project
+        .execute(Command::Set {
+            name: "g/strain_2_0".into(),
+            value: -0.7,
+        })
+        .unwrap();
+    save(&project, &path).unwrap();
+    survives_hdf5(&path);
+    let opened = Project::open(&path).unwrap().snapshot();
+    let terms = &opened.experiment.patterns[0].setup.terms;
+    assert_eq!(terms[0].spec(), Some(strain));
+    assert_eq!(project.snapshot().params, opened.params);
+    assert_eq!(opened.params["g/strain_2_0"].value, -0.7);
+}
+
+#[test]
 fn a_project_that_waits_for_a_scattering_length_opens_and_takes_one() {
     let directory = directory("resonant");
     let [cif, path] = ["sm.cif", "p.json"].map(|name| directory.join(name));
