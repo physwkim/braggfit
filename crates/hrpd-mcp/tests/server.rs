@@ -7574,6 +7574,13 @@ fn atoms_that_are_picked_become_a_z_matrix_and_a_rigid_body() {
     let across = ask(across).unwrap();
     let told = across["warnings"].to_string();
     assert!(!told.contains("only an image of C1"), "{told}");
+    let without = json!({ "atoms": ["C1"], "whole": true, "without_bonds": [["O", "C"]] });
+    let found = ask(without).unwrap();
+    let atoms = found["atoms"].as_array().unwrap();
+    assert!(
+        !atoms.is_empty() && atoms.iter().all(|own| own["element"] != "O"),
+        "{found}"
+    );
     let endless = json!({ "atoms": ["C1"], "whole": true, "longest_bond": 8.5 });
     for (asked, why) in [
         (endless, "without an end"),
