@@ -70,13 +70,12 @@ fn has_shape_of_pattern(setting: &Setting, contribution: &Contribution) -> bool 
         let (number, shape) = (function(setting, c), c.shape);
         let share = (number == CONVOLUTED).then_some((c.sample.shape1, c.widths.x));
         let asymmetry = [shape.asy1, shape.asy2, shape.asy3, shape.asy4].map(|p| p.item);
-        (number, share, asymmetry)
+        (number, share, asymmetry, divergence(setting, c))
     };
     is_axial(setting, contribution) && form(contribution) == form(first)
 }
 
-/// The `axial` of the pattern, which acts on the phases without a shape of their own and on those
-/// whose shape asks for it.
+/// The `axial` of the pattern, that of the first phase with a divergence.
 pub fn axial(setting: &Setting, toml: &mut String, links: &mut Links, log: &mut Log) {
     let members = setting.phases.iter().map(|m| m.contribution);
     let all: Vec<(&Contribution, [Param; 2])> = members
@@ -85,44 +84,9 @@ pub fn axial(setting: &Setting, toml: &mut String, links: &mut Links, log: &mut 
     let Some(&(first, pair)) = all.first() else {
         return;
     };
-    if let Some((_, [other, _])) = all.iter().find(|(_, own)| *own != pair) {
-        let reason = "differ between phases in value or codeword; a project has one pair, that of \
-                      the first";
-        log.drop(other.line, "S_L D_L", reason);
-    }
     let number = function(setting, first);
-    let [s, h] = pair;
-    // With one of the two at zero the program weights the heights as a triangle, which is what
-    // two equal halves give.
-    let halves = match pair.map(|p| value(p) > ZERO) {
-        [true, false] => Some((s, h)),
-        [false, true] => Some((h, s)),
-        _ => None,
-    };
-    let names = ["pattern/S_L", "pattern/H_L"];
-    let one = Unit::scale(1.0);
-    if let Some((given, none)) = halves {
-        let half = Unit::scale(0.5);
-        let axial = half.of(value(given));
-        writeln!(toml, "axial = [{axial:?}, {axial:?}]").expect("a String takes all");
-        for name in names {
-            links.set(name, axial);
-        }
-        links.refine_together(names.map(|n| (n.into(), half)).into(), given, log);
-        if links.is_coded(none) {
-            let reason = "refined from zero, where the program's profile is another; stays half \
-                          of the sum";
-            log.drop(none.line, "S_L D_L", reason);
-        }
-    } else {
-        let [s, h] = pair.map(|p| value(p).max(0.0));
-        writeln!(toml, "axial = [{s:?}, {h:?}]").expect("a String takes all");
-        for ((name, param), label) in names.into_iter().zip(pair).zip(["S_L", "D_L"]) {
-            let param = nonnegative(param, label, links, log);
-            links.set(name, value(param));
-            links.refine(name, param, one, log);
-        }
-    }
+    let own = halves(pair, "pattern", links, log);
+    writeln!(toml, "axial = {own}").expect("a String takes all");
     for (c, _) in &all {
         if function(setting, c) != CONVOLUTED {
             continue;
@@ -150,11 +114,47 @@ pub fn axial(setting: &Setting, toml: &mut String, links: &mut Links, log: &mut 
     let reason = "the program integrates this asymmetry coarsely, which moves narrow peaks at low \
                   angles by up to 0.01° and those above 100° by up to 0.07°; refine the zero and \
                   these again";
-    log.note(s.line, "S_L D_L", reason);
+    log.note(pair[0].line, "S_L D_L", reason);
     let limit = setting.pattern.optics.item.asy_lim.get();
     let reason =
         format!("the program has asymmetric peaks only below {limit}°, a project everywhere");
     log.note(setting.pattern.optics.line, "AsyLim", reason);
+}
+
+/// S/L and H/L of `owner` as a project has them.
+fn halves(pair: [Param; 2], owner: &str, links: &mut Links, log: &mut Log) -> String {
+    let [s, h] = pair;
+    // With one of the two at zero the program weights the heights as a triangle, which is what
+    // two equal halves give.
+    let single = match pair.map(|p| value(p) > ZERO) {
+        [true, false] => Some((s, h)),
+        [false, true] => Some((h, s)),
+        _ => None,
+    };
+    let names = ["S_L", "H_L"].map(|label| format!("{owner}/{label}"));
+    let one = Unit::scale(1.0);
+    if let Some((given, none)) = single {
+        let half = Unit::scale(0.5);
+        let axial = half.of(value(given));
+        for name in &names {
+            links.set(name, axial);
+        }
+        links.refine_together(names.map(|n| (n, half)).into(), given, log);
+        if links.is_coded(none) {
+            let reason = "refined from zero, where the program's profile is another; stays half \
+                          of the sum";
+            log.drop(none.line, "S_L D_L", reason);
+        }
+        format!("[{axial:?}, {axial:?}]")
+    } else {
+        for ((name, param), label) in names.into_iter().zip(pair).zip(["S_L", "D_L"]) {
+            let param = nonnegative(param, label, links, log);
+            links.set(&name, value(param));
+            links.refine(name, param, one, log);
+        }
+        let [s, h] = pair.map(|p| value(p).max(0.0));
+        format!("[{s:?}, {h:?}]")
+    }
 }
 
 /// The Lorentzian share of `owner`, η = `eta` + `eta_slope`·2θ.
@@ -194,7 +194,6 @@ pub fn shape(
     if has_shape_of_pattern(setting, contribution) {
         return None;
     }
-    let is_axial = is_axial(setting, contribution);
     let one = Unit::scale(1.0);
     let mut free = |label: &str, param: Param, unit: Unit, log: &mut Log| {
         let name = format!("{name}/{label}");
@@ -284,8 +283,14 @@ pub fn shape(
         }
     };
     text = format!("name = \"{text}\"");
-    if is_axial {
-        text.push_str(", axial = true");
+    let mut pairs = setting.phases.iter().map(|m| m.contribution);
+    let of_pattern = pairs.find_map(|c| divergence(setting, c));
+    let axial = divergence(setting, contribution).map(|own| match of_pattern {
+        Some(pair) if pair == own => "true".into(),
+        _ => halves(own, name, links, log),
+    });
+    if let Some(axial) = axial {
+        write!(text, ", axial = {axial}").expect("a String takes all");
     }
     if ![PSEUDO_VOIGT, CONVOLUTED, PEARSON_VII].contains(&number) && is_active(sample.shape1) {
         let reason = format!("has no effect with Npr = {number} and is left out");

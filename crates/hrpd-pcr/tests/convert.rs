@@ -2019,6 +2019,27 @@ fn a_phase_without_axial_divergence_beside_one_with() {
 }
 
 #[test]
+fn a_phase_has_an_axial_divergence_of_its_own() {
+    let row = "0.90000  0.00000  0.00000  0.00000  0.00000  0.00000  ";
+    let given = format!("{row}0.02000  0.03000");
+    let p = project(&with(SINGLE, &given, &format!("{row}0.01000  0.05000")));
+    let numbers = |table: &toml::Table| -> Vec<f64> {
+        let axial = table["axial"].as_array().unwrap();
+        axial.iter().map(|v| v.as_float().unwrap()).collect()
+    };
+    assert_eq!(
+        numbers(p.toml["instrument"].as_table().unwrap()),
+        [0.02, 0.03]
+    );
+    assert_eq!(numbers(shape(&p, 1)), [0.01, 0.05]);
+    near(p.value("Hexagonal/S_L"), 0.01);
+    near(p.value("Hexagonal/H_L"), 0.05);
+
+    let p = project(&with(SINGLE, &given, &format!("{row}0.00000  0.05000")));
+    assert_eq!(numbers(shape(&p, 1)), [0.025, 0.025]);
+}
+
+#[test]
 fn parameters_of_the_users_own_are_for_rigid_bodies() {
     let row = "2   0   0 0.0 0.0 1.0   0   0   0   0   0        0.000   0   7   0\nP 63 m c";
     let own = row.replace("0   0        0.000", "0   2        0.000");
