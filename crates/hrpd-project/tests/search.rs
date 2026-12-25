@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Body, Experiment, Formula, Image, IntensityFormat, ListFile, ListKind, Member, Quantity,
-    Restraint, State,
+    Restraint, State, TermSpec, TextureAxis,
 };
 use hrpd_project::search::Found;
 use hrpd_project::{
@@ -234,6 +234,57 @@ fn every_pattern_gets_its_scale_but_for_a_tied_one() {
     assert!(matches!(state, State::Tied(_)));
     for (taken, truth) in scales().into_iter().zip(truth) {
         assert!((taken / truth - 1.0).abs() < 1.0e-6, "{taken} {truth}");
+    }
+}
+
+/// The pattern of the structure with its crystals along \[001\], and a phase of `r` without the
+/// positions.
+fn oriented(r: f64) -> Project {
+    let march = |r: f64| TermSpec::March {
+        phase: 0,
+        direction: [0, 0, 1],
+        axis: TextureAxis::ScatteringVector,
+        r,
+    };
+    let mut setup = setup(20);
+    setup.terms = vec![march(0.66).build(&setup.phases).unwrap()];
+    let mut truth = hrpd_engine::initial_parameters(&setup).unwrap();
+    truth.get_mut("g/scale").unwrap().value = 2.0;
+    truth.get_mut("pattern/background/0").unwrap().value = 50.0;
+    let calculated = hrpd_engine::calculate(&setup, &truth).unwrap().calculated;
+    Arc::make_mut(&mut setup.data).intensity = calculated;
+    setup.terms = vec![march(r).build(&setup.phases).unwrap()];
+    let project = Project::new(setup).unwrap();
+    project.execute(sqrt()).unwrap();
+    for (label, _) in TRUTH {
+        for (axis, value) in [("x", 0.02), ("y", 0.03), ("z", 0.04)] {
+            set(&project, &format!("g/{label}/{axis}"), value);
+        }
+    }
+    set(&project, "g/scale", 2.0);
+    set(&project, "pattern/background/0", 50.0);
+    free(&project, "g/scale");
+    project
+}
+
+#[test]
+fn oriented_crystals_are_searched_with_their_known_share() {
+    let left = |r: f64, profile: bool| {
+        let project = oriented(r);
+        let search = Search {
+            options: options(6),
+            profile,
+            ..Search::default()
+        };
+        let solved = found(&project, search).candidates[0].solved.clone();
+        project.execute(Command::TakeSolution(solved)).unwrap();
+        assert_eq!(project.snapshot().params["g/march"].value, r);
+        unexplained(&project)
+    };
+    for profile in [false, true] {
+        let (known, none) = (left(0.66, profile), left(1.0, profile));
+        assert!(known < 0.01, "{profile}: {known}");
+        assert!(none > 0.05, "{profile}: {none}");
     }
 }
 
