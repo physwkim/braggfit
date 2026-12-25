@@ -1213,7 +1213,7 @@ fn size(
             }
             entry(&format!(", shape = {{ harmonics = {order} }}"), "", links)
         }
-        8 if member.phase.superspace.is_some() && flight.is_none() => {
+        8 if member.phase.superspace.is_some() => {
             let superspace = member.phase.superspace.as_ref()?;
             let own = superspace.harmonics.iter();
             let widths =

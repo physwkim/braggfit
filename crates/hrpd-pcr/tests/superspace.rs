@@ -709,3 +709,34 @@ fn an_operation_that_moves_the_wave_alone_repeats_every_atom() {
     let twice = scale("generators -y,x-y,z,t+1/3,+1;  x,y,z,t+1/2,-1\n");
     assert!((twice / once - 4.0).abs() < 1.0e-9, "{twice} for {once}");
 }
+
+#[test]
+fn a_width_of_satellites_over_times() {
+    let banks = include_str!("data/flight.pcr");
+    let phase = banks.find("Cubic in the second").unwrap();
+    let head = banks[..phase].to_owned();
+    let profile = &banks[banks[phase..].find("   10.000 ").unwrap() + phase..];
+    let profile = profile.replacen(
+        "0.0000        0.0000    0\n",
+        "0.0000        1.5000    8\n",
+        1,
+    );
+    let text = format!(
+        "{head}Moments\n 1 0 0 7 2 0 0 0.000 1 0\n 0 1\n 0 9 -1 0 0\n\
+         0.0 0.0 1.0 1.0 0.0 0.0 0.0\nP3(0,0,g)t <--group\n{THREEFOLD}N_qc 1\nQ_coeff\n 1\n{}{profile}\
+         0.0 0.0 0.31 1 1.0 <-- vector\n 0.0 0.0 0.0\n",
+        atom([0.0; 3], "1.5 0.0", &[])
+    );
+    let pcr = Pcr::parse(&text).unwrap_or_else(|e| panic!("{e}")).pcr;
+    let input = || Input {
+        magnetic_form_factors: Some(TABLE.to_owned()),
+        ..Input::default()
+    };
+    let made = convert_with(&pcr, &[input(), input()], &Options::default());
+    let made = made.unwrap_or_else(|issues| panic!("{issues:?}"));
+    let project: toml::Table = made.files[0].1.parse().unwrap();
+    let phase = &project["phase"].as_array().unwrap()[1];
+    assert_eq!(phase["satellite_widths"].as_bool(), Some(true));
+    let width = &project["parameters"]["p2/Moments/satellite_size1"];
+    assert_eq!(width["value"].as_float(), Some(1.5));
+}
