@@ -29,7 +29,7 @@ pub fn file(
 ) -> Result<String, String> {
     let unread = |path: &Path, e| format!("{}: {e}", path.display());
     let items = (further.items)
-        .map(|path| std::fs::read_to_string(path).map_err(|e| unread(path, e)))
+        .map(|path| hrpd_io::text(path).map_err(|e| unread(path, e)))
         .transpose()?;
     let ending = path.extension().and_then(OsStr::to_str).unwrap_or_default();
     let kind = match ending.to_ascii_lowercase().as_str() {

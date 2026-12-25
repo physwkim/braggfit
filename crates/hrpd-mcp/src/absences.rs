@@ -57,7 +57,7 @@ pub fn from_reflections(
             return Err("either a file or a phase of the project, not both".into());
         }
         Some(path) => {
-            let text = std::fs::read_to_string(path);
+            let text = hrpd_io::text(path);
             let text = text.map_err(|error| format!("{}: {error}", path.display()))?;
             let list = parse(&text).map_err(|error| format!("{}: {error}", path.display()))?;
             (system.ok_or("a file needs the crystal system")?, list)

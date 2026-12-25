@@ -85,11 +85,11 @@ pub struct CrystalData {
 
 impl CrystalData {
     pub fn read(path: &Path, file: &CrystalFile) -> Result<Self, PatternError> {
-        let bytes = std::fs::read(path).map_err(|source| PatternError::Read {
+        let text = crate::text(path).map_err(|source| PatternError::Read {
             path: path.display().to_string(),
             source,
         })?;
-        Self::parse(&String::from_utf8_lossy(&bytes), file)
+        Self::parse(&text, file)
     }
 
     pub fn parse(text: &str, file: &CrystalFile) -> Result<Self, PatternError> {
