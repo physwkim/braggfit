@@ -171,7 +171,7 @@ const SPHERE: &str = "atom on a sphere or in a body first/g: sphere";
 const LENGTH: &str = "scattering length first/g: length";
 
 /// A moment on one atom of the phase g, which has neutrons.
-fn magnetic(screen: &mut Screen) {
+pub fn magnetic(screen: &mut Screen) {
     screen.settle();
     screen.reach("Magnetic structure of g");
     screen.click("Magnetic structure of g");

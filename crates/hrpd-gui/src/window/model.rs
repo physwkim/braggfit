@@ -993,7 +993,11 @@ impl Model {
             }])
         });
         if let Some(Weighting::Shelx { a, b, c, d, e, f }) = setup.weighting {
-            let form = json!({ "shelx": { "a": a, "b": b, "c": c, "d": d, "e": e, "f": f } });
+            let form = match axis {
+                Axis::Number => json!({ "a": a, "b": b, "c": c, "d": d, "e": e, "f": f }),
+                _ => json!({ "a": a, "b": b, "d": d, "f": f }),
+            };
+            let form = json!({ "shelx": form });
             desk.form(ui, &key("weights"), &form, &[], |form| {
                 let weighting = serde_json::from_value(form).map_err(|error| error.to_string())?;
                 Ok(vec![Command::SetWeighting {
@@ -1001,8 +1005,16 @@ impl Model {
                     weighting,
                 }])
             });
-            let hint = "1/w = σ² + (aP)² + bP + d + e sin θ/λ, P = f max(I, 0) + (1 - f) I calc; \
-                        c as in WGHT of SHELXL; with a and b at 0 the σ of the data. A pattern has neither c nor e";
+            let hint = match axis {
+                Axis::Number => {
+                    "1/w = σ² + (aP)² + bP + d + e sin θ/λ, P = f max(I, 0) + (1 - f) I calc; \
+                     c as in WGHT of SHELXL; with a and b at 0 the σ of the data"
+                }
+                _ => {
+                    "1/w = σ² + (aP)² + bP + d, P = f max(I, 0) + (1 - f) I calc; \
+                     with a and b at 0 the σ of the data"
+                }
+            };
             ui.label(colored(hint, desk.colors.muted));
         }
         if desk.view.snapshot.experiment.patterns.len() > 1 {
