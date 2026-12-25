@@ -26,6 +26,14 @@ const NONE: Terms = Terms {
 
 /// The phase in the project, the parameters and what was left out.
 fn converted(terms: &Terms) -> (toml::Table, toml::Table, String) {
+    converted_with(terms, str::to_owned)
+}
+
+/// The same with the lines of the phase changed at the end.
+fn converted_with(
+    terms: &Terms,
+    change: impl Fn(&str) -> String,
+) -> (toml::Table, toml::Table, String) {
     let (strain, size) = (terms.strain, terms.size);
     let line = "0.0 0.0 1.0   0   0   0   0   0        0.000   0   7   0\nP 63";
     let kind = format!("0.0 0.0 1.0 0 0 0 {} 0 0.000 0 7 0\nP 63", terms.str);
@@ -43,7 +51,7 @@ fn converted(terms: &Terms) -> (toml::Table, toml::Table, String) {
         &format!("0 {} {}\n", size.0, size.1),
     );
     let own = with(&own, LAST, &format!("{LAST}{}", terms.lines));
-    let pcr = Pcr::parse(&format!("{cubic}{own}")).unwrap();
+    let pcr = Pcr::parse(&format!("{cubic}{}", change(&own))).unwrap();
     let options = Options {
         drop_unsupported: true,
         ..Options::default()
@@ -203,6 +211,51 @@ fn harmonics_are_one_at_their_highest() {
     let (phase, _, dropped) = harmonics(18, "60 10 0 0 0 0\n0 0 0 0 0 0\n");
     assert!(!phase.contains_key("size"));
     assert!(dropped.contains("another Laue class"), "{dropped}");
+}
+
+#[test]
+fn harmonics_of_a_triclinic_crystal_turn_from_its_a_and_reciprocal_c_to_its_c() {
+    let triclinic = |lines| {
+        let terms = Terms {
+            size: ("0", 22),
+            lines,
+            ..NONE
+        };
+        converted_with(&terms, |own| {
+            let own = with(own, "P 63 m c", "P -1");
+            let cell = "3.250000   3.250000   5.207000  90.000000  90.000000 120.000000";
+            let own = with(&own, cell, "3.25 3.5 5.2 90 105 90");
+            let codes = "141.00000  141.00000  151.00000    0.00000    0.00000  141.00000";
+            with(&own, codes, "0 0 0 0 0 0")
+        })
+    };
+    let (sin, cos) = 15.0_f64.to_radians().sin_cos();
+    let (five, fifteen) = (5.0_f64.sqrt(), 15.0_f64.sqrt());
+    let (phase, p, dropped) = triclinic("60 10 0 0 0 0\n0 251 0 0 0 0\n");
+    assert_eq!(dropped, "");
+    assert_eq!(phase["size"]["shape"]["harmonics"].as_integer(), Some(2));
+    // (3 (z cos δ + x sin δ)² − 1) / 2, δ from c* to c.
+    check(&p, "size_0_0", 60.0);
+    check(&p, "size_2_0", 10.0 * (1.5 * cos * cos - 0.5) / five);
+    check(&p, "size_2_1+", 10.0 * 3.0 * sin * cos / fifteen);
+    check(&p, "size_2_1-", 0.0);
+    check(&p, "size_2_2+", 10.0 * 1.5 * sin * sin / fifteen);
+    check(&p, "size_2_2-", 0.0);
+    let tied = |name: &str| p[&format!("Hexagonal/{name}")].get("tie").is_some();
+    assert!(!tied("size_2_0") && tied("size_2_1+") && tied("size_2_2+"));
+
+    let (_, p, dropped) = triclinic("60 1 2 3 4 5\n0 251 261 271 281 291\n");
+    assert_eq!(dropped, "");
+    for name in ["2_0", "2_1+", "2_1-", "2_2+", "2_2-"] {
+        let state = &p[&format!("Hexagonal/size_{name}")];
+        assert_eq!(state["refine"].as_bool(), Some(true), "{name}");
+    }
+    let hexagonal = Terms {
+        size: ("0", 22),
+        lines: "60 0 0 0 1 0\n0 0 0 0 0 0\n",
+        ..NONE
+    };
+    assert!(converted(&hexagonal).2.contains("another Laue class"));
 }
 
 #[test]
