@@ -272,6 +272,11 @@ left  = { U = 1e-3, V = -1e-3, W = 2e-3, eta = 0.6, eta_slope = 0 }
 right = { U = 1e-3, V = -1e-3, W = 1e-3, eta = 0.2, eta_slope = 0 }
 ```
 
+On a bank whose `pulse` is `symmetric` and over energies the same names go with d (Å) or E (keV) in place of 2θ:
+`eta_slope`, `m_1`, `m_2` and `angles`; and `wider_U`, `wider_V`, `wider_W`, and U, V, W of a side, with d⁴, d², 1 or E², E, 1.
+The `instrument` of a split shape is there given by `sigma0` to `gamma2`, with the units of the widths of the pattern. Asymmetry, axial divergence and the triple shape are for angles only. Beside the rise and decay of a pulse a
+shape is refused.
+
 The numbers have the units of `pattern/U` to `pattern/Y`: U, V and W give a variance (deg²), not the square of a FWHM.
 Every key but `W`, and `eta` of a side, may be left out. Each side is taken apart into its Gaussian and its Lorentzian width (Thompson, Cox
 and Hastings 1987), of which the squares and the widths themselves add up. That is within 1 % of the peak height of a

@@ -5,7 +5,8 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use hrpd_engine::{
-    EnergyDispersive, PulseShape, Radiation, Sampling, State, TermSpec, TimeOfFlight,
+    EnergyDispersive, PeakShape, PulseShape, Radiation, Sampling, State, Symmetric, TermSpec,
+    TimeOfFlight,
 };
 use hrpd_project::{Command, Method, Project};
 
@@ -128,6 +129,56 @@ fn a_pattern_becomes_one_of_energies_and_back_one_of_times() {
     let setup = &now.experiment.patterns[0].setup;
     assert_eq!(TimeOfFlight::of(setup), None);
     assert!(matches!(setup.radiation, Radiation::XRay { .. }));
+}
+
+#[test]
+fn a_peak_shape_stays_with_data_of_the_same_axis() {
+    let project = project(50);
+    let shape = |phase: Option<&str>| Command::SetShape {
+        pattern: "pattern".into(),
+        phase: phase.map(str::to_owned),
+        shape: Some(PeakShape::Symmetric(
+            Symmetric::PseudoVoigt { eta: [0.5, 0.0] },
+            None,
+        )),
+    };
+    let shaped = || {
+        calculates(&project);
+        let now = project.snapshot();
+        let setup = &now.experiment.patterns[0].setup;
+        [setup.shape.is_some(), setup.phases[0].shape.is_some()]
+    };
+    let give = || {
+        project.execute(shape(None)).unwrap();
+        project.execute(shape(Some("g"))).unwrap();
+        assert_eq!(shaped(), [true, true]);
+    };
+    let path = write("shaped", 12.0);
+    let times = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/times.xy");
+    let bank = |pulse| Some(TimeOfFlight::new(90.0, 5000.0, pulse));
+    give();
+    project
+        .execute(energies(&path, &EnergyDispersive::new(14.0)))
+        .unwrap();
+    assert_eq!(shaped(), [false, false]);
+    give();
+    project
+        .execute(energies(&path, &EnergyDispersive::new(14.5)))
+        .unwrap();
+    assert_eq!(shaped(), [true, true]);
+    project
+        .execute(data(&times, bank(PulseShape::Symmetric)))
+        .unwrap();
+    assert_eq!(shaped(), [false, false]);
+    give();
+    project
+        .execute(data(&times, bank(PulseShape::Symmetric)))
+        .unwrap();
+    assert_eq!(shaped(), [true, true]);
+    project
+        .execute(data(&times, bank(PulseShape::BackToBack)))
+        .unwrap();
+    assert_eq!(shaped(), [false, false]);
 }
 
 #[test]

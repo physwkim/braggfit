@@ -3,18 +3,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Amount, Anomalous, Asymmetry, BasisVector, Body, Capillary, Control, CorrelatedStrain, Crenel,
-    DirectedPart, DirectedStrain, DisplacementWave, EnergyAbsorption, EnergyDispersive,
-    EngineError, Experiment, Extinction, ExtinctionModel, Folded, FormFactor, Formula,
-    FourierMoment, HalfWidths, Harmonic, HarmonicStrain, Image, Internal, Line, LineAbsorption,
-    LineRatio, LineThickness, LineWavelength, LineWidths, Link, Listed, Listing, Magnetic,
-    MagneticAtom, MagneticCurve, MagneticFormFactor, MagneticLines, MagneticSite, March, Modulated,
-    ModulatedAtom, ModulatedMoment, Moments, Multipole, Numerical, Offset, OrbitalCoefficient,
-    OrbitalRadial, Orbitals, Outcome, Params, PeakShape, Period, Phase, PhaseLineWidths, Pitschke,
-    Plate, PoleDensity, PoleShare, Poles, PulseShape, Quantity, RadialTerm, Radiation, Restraint,
-    Roughness, Sampling, SatelliteSize, Setup, Single, SpecimenShape, SpectrumCurve, Split, State,
-    Status, StrainComponent, StrainLaw, Symmetric, Term, TermSpec, TextureAxis, TimeOfFlight, Tls,
-    Transmission, Triple, VoigtWidths, Wavelength, Weighting, initial_parameters, lebail, rietveld,
+    Amount, Anomalous, Asymmetry, AxisWidths, BasisVector, Body, Capillary, Control,
+    CorrelatedStrain, Crenel, DirectedPart, DirectedStrain, DisplacementWave, EnergyAbsorption,
+    EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel, Folded, FormFactor,
+    Formula, FourierMoment, HalfWidths, Harmonic, HarmonicStrain, Image, InstrumentWidths,
+    Internal, Line, LineAbsorption, LineRatio, LineThickness, LineWavelength, LineWidths, Link,
+    Listed, Listing, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor, MagneticLines,
+    MagneticSite, March, Modulated, ModulatedAtom, ModulatedMoment, Moments, Multipole, Numerical,
+    Offset, OrbitalCoefficient, OrbitalRadial, Orbitals, Outcome, Params, PeakShape, Period, Phase,
+    PhaseLineWidths, Pitschke, Plate, PoleDensity, PoleShare, Poles, PulseShape, Quantity,
+    RadialTerm, Radiation, Restraint, Roughness, Sampling, SatelliteSize, Setup, Single,
+    SpecimenShape, SpectrumCurve, Split, State, Status, StrainComponent, StrainLaw, Symmetric,
+    Term, TermSpec, TextureAxis, TimeOfFlight, Tls, Transmission, Triple, VoigtWidths, Wavelength,
+    Weighting, initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -549,6 +550,73 @@ const SYMMETRIC: Case = Case {
         ("g/Pb1/uiso", 0.012),
         ("pattern/sigma1", 30.0),
         ("pattern/gamma1", 4.0),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+/// The instrument is known under g, and h has a shape of its own.
+const SHAPES_OF_TIMES: Case = Case {
+    prepare: |setup| {
+        bank(setup, PulseShape::Symmetric, Some(6.0e-4));
+        let split = Split {
+            eta: [0.3, 0.0],
+            eta_right: [0.3, 0.0],
+            wider: [0.0; 3],
+        };
+        let instrument = InstrumentWidths::Axis(AxisWidths {
+            sigma1: 25.0,
+            sigma2: 1.0,
+            gamma1: 2.0,
+            ..AxisWidths::default()
+        });
+        let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/LaB6.cif");
+        let mut second = Phase::from_cif("h", &cif).unwrap();
+        let eta = [0.2, 0.0];
+        second.shape = Some(PeakShape::Symmetric(Symmetric::PseudoVoigt { eta }, None));
+        setup.phases.push(second);
+        setup.shape = Some(PeakShape::Folded(Folded::Split(split, instrument)));
+    },
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("h/scale", 1.0e-1),
+        ("h/a", 4.1569),
+        ("pattern/sigma1", 30.0),
+        ("pattern/eta", 0.2),
+        ("pattern/eta_slope", 0.1),
+        ("pattern/eta_right", 0.6),
+        ("pattern/wider_V", 20.0),
+        ("h/eta", 0.5),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+const SPLIT_OVER_ENERGIES: Case = Case {
+    prepare: |setup| {
+        (ENERGIES.prepare)(setup);
+        setup.shape = Some(PeakShape::Split(Split {
+            eta: [0.3, 0.0],
+            eta_right: [0.3, 0.0],
+            wider: [0.0; 3],
+        }));
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/uiso", 0.012),
+        ("pattern/sigma1", 5.0e-4),
+        ("pattern/eta", 0.7),
+        ("pattern/eta_slope", -0.01),
+        ("pattern/eta_right", 0.1),
+        ("pattern/wider_V", 3.0e-4),
         ("pattern/background/0", 80.0),
         ("pattern/background/1", -15.0),
     ],
@@ -1290,7 +1358,10 @@ const FOLDED: Case = Case {
             x: 0.01,
             y: 0.0,
         };
-        second.shape = Some(PeakShape::Folded(Folded::Split(split, voigt)));
+        second.shape = Some(PeakShape::Folded(Folded::Split(
+            split,
+            InstrumentWidths::Angles(voigt),
+        )));
         setup.phases.push(second);
         let half = |w, eta| HalfWidths {
             u: 1.0e-3,
@@ -1748,6 +1819,58 @@ fn a_bank_recovers_the_truth() {
 fn energies_recover_the_truth() {
     recovers_the_truth(&ENERGIES);
     recovers_the_truth(&SPECTRUM_CURVE);
+}
+
+#[test]
+fn peak_shapes_over_times_and_energies_recover_the_truth() {
+    recovers_the_truth(&SHAPES_OF_TIMES);
+    recovers_the_truth(&SPLIT_OVER_ENERGIES);
+}
+
+#[test]
+fn a_peak_shape_of_another_axis_is_refused() {
+    let split = Split {
+        eta: [0.3, 0.0],
+        eta_right: [0.3, 0.0],
+        wider: [0.0; 3],
+    };
+    let folded = |widths| PeakShape::Folded(Folded::Split(split, widths));
+    let refused = |case: &Case, shape: PeakShape, what: &str| {
+        for of_phase in [false, true] {
+            let mut setup = blank_setup(case.cif);
+            (case.prepare)(&mut setup);
+            match of_phase {
+                true => setup.phases[0].shape = Some(shape.clone()),
+                false => setup.shape = Some(shape.clone()),
+            }
+            let error = initial_parameters(&setup).unwrap_err().to_string();
+            assert!(error.contains(what), "{error}");
+        }
+    };
+    refused(&BACK_TO_BACK, PeakShape::Split(split), "the rise and decay");
+    let degrees = folded(InstrumentWidths::Angles(VoigtWidths {
+        u: 0.0,
+        v: 0.0,
+        w: 1.0e-3,
+        x: 0.0,
+        y: 0.0,
+    }));
+    let by_d = folded(InstrumentWidths::Axis(AxisWidths {
+        sigma0: 1.0,
+        sigma_times_d: 1.0,
+        ..AxisWidths::default()
+    }));
+    let skewed = Asymmetry {
+        p: [0.01, 0.0, 0.0, 0.0],
+        below: 60.0,
+    };
+    for case in [&SYMMETRIC, &ENERGIES] {
+        refused(case, degrees.clone(), "widths in degrees");
+        let gaussian = PeakShape::Symmetric(Symmetric::Gaussian, Some(skewed));
+        refused(case, gaussian, "an asymmetry");
+    }
+    refused(&ENERGIES, by_d.clone(), "widths by d");
+    refused(&RIETVELD, by_d, "with sigma and gamma");
 }
 
 #[test]
@@ -3361,6 +3484,7 @@ fn a_share_folded_with_an_instrument_stays_within_a_mixture() {
         x: 0.0,
         y: 0.0,
     };
+    let voigt = InstrumentWidths::Angles(voigt);
     setup.shape = Some(PeakShape::Folded(Folded::Split(split, voigt)));
     let outcome = rietveld(&experiment, &start, &Control::default()).unwrap();
     let eta = fitted(&outcome, "pattern/eta");

@@ -467,7 +467,7 @@ impl Model<'_> {
             variance: Effect::constant(variance, 0),
             lorentzian: Effect::constant(lorentzian, 0),
         };
-        let fwhm = self.shapes[k].fwhm(ray.two_theta, &widths, &at.shapes[k]);
+        let fwhm = self.shapes[k].fwhm(self.along(ray), &widths, &at.shapes[k]);
         let own = fwhm.map_or(0.0, |[low, high]| 0.5 * (low + high));
         let has_pulse = rise > 0.0 && fall > 0.0;
         own + if has_pulse {

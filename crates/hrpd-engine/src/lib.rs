@@ -136,7 +136,8 @@ pub use restraints::polyhedra::{
 pub use restraints::{Covariance, Estimate, Image, Quantity, Restrained, Restraint, Soft};
 pub use rigid::{Body, Internal, Link, Placed, Tls};
 pub use shapes::{
-    Asymmetry, Folded, HalfWidths, Numerical, PeakShape, Split, Symmetric, Triple, VoigtWidths,
+    Asymmetry, AxisWidths, Folded, HalfWidths, InstrumentWidths, Numerical, PeakShape, Split,
+    Symmetric, Triple, VoigtWidths,
 };
 pub use shell::{Cloud, Shell};
 pub use single::{MagneticLines, Single};

@@ -3959,16 +3959,17 @@ fn a_pattern_of_energies_is_one_everywhere() {
     assert_eq!(now["energy_kev"], json!([20.0, 70.0]));
     assert_eq!(now["excluded"], json!([[40.0, 41.5]]));
     assert_eq!(now["radiation"], "x_ray");
-    for name in [
-        "two_theta",
-        "time_us",
-        "lines",
-        "shape",
-        "axial",
-        "radius_mm",
-    ] {
+    for name in ["two_theta", "time_us", "lines", "axial", "radius_mm"] {
         assert!(now.get(name).is_none(), "{name}");
     }
+    assert_eq!(now["shape"], "default");
+    let offered = client.call("list_models", json!({})).unwrap()["shapes_over_energies"].clone();
+    for shape in offered.as_array().unwrap() {
+        call("set_model", json!({ "shape": shape })).unwrap();
+        let now = client.call("list_models", json!({})).unwrap()["in_use"][0].clone();
+        assert_eq!(now["shape"]["name"], shape["name"]);
+    }
+    call("set_model", json!({ "shape": "default" })).unwrap();
     let shown = client.raw("plot", json!({ "min": 30, "max": 60 })).unwrap();
     assert!(shown.contains("energy 30 to 60 keV"), "{shown}");
     let refused = client.raw("plot", json!({ "min": 90 })).unwrap_err();
@@ -4073,9 +4074,12 @@ fn a_pattern_of_times_of_flight_is_one_everywhere() {
     assert_eq!(now["phases"][0]["own_widths"], true);
     assert_eq!(now["excluded"], json!([[15000.0, 15200.0]]));
     assert_eq!(now["sampling"], json!({ "bins": { "width": 5.0 } }));
-    for name in ["two_theta", "lines", "shape", "axial", "radius_mm"] {
+    for name in ["two_theta", "lines", "axial", "radius_mm"] {
         assert!(now.get(name).is_none(), "{name}");
     }
+    let shapes = client.call("list_models", json!({})).unwrap()["shapes_over_times"].clone();
+    let refused = call("set_model", json!({ "shape": shapes[0] })).unwrap_err();
+    assert!(refused.contains("symmetric"), "{refused}");
     let flight = "Made up\nZD2TOF 1.5 5000 -3\nTWOTH 91\nSIGMA 0 4 0\nGAMMA 0 0 0\n\
                   ALFBE 0 0.05 1 0\n";
     std::fs::write(folder.join("flight.irf"), flight).unwrap();

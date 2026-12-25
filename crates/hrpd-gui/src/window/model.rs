@@ -622,9 +622,12 @@ impl Model {
     ) {
         let axis = Axis::of(&member.setup);
         let phases = &member.setup.phases;
+        let takes_shape = takes_shape(member);
         let none = match (part, axis) {
-            (Part::Shape, Axis::Time) => "that of the pulse, under Corrections of the step Data",
-            (Part::Shape, Axis::Energy) => "that of the detector: sigma0 to gamma1 above",
+            (Part::Shape, Axis::Time) if !takes_shape => {
+                "that of the pulse, under Corrections of the step Data. Others go with the pulse \
+                 symmetric"
+            }
             (Part::Shape, Axis::Number) => {
                 "none: the reflections of a list have an intensity and no width"
             }
@@ -650,6 +653,9 @@ impl Model {
             Part::OtherData => self.other_data(ui, desk, member, requests),
             Part::Shape => {
                 self.shape(ui, desk, member, None);
+                if axis == Axis::Energy {
+                    return;
+                }
                 self.resolution(ui, desk, member, requests);
             }
             Part::Background => self.background(ui, desk, member, requests),
@@ -1029,8 +1035,9 @@ impl Model {
             None => format!("{}: shape", member.name),
         };
         let set = |shape| model::set_shape(member, phase.map(|p| p.name.as_str()), shape);
-        let mut examples = view::shapes();
-        if phase.is_some() {
+        let axis = Axis::of(&member.setup);
+        let mut examples = view::shapes_by(axis);
+        if phase.is_some() && axis == Axis::Angle {
             examples.extend(view::diverging_shapes());
         }
         let absent = match phase {
@@ -1064,23 +1071,27 @@ impl Model {
         });
         if own.is_some() {
             if folded(&shape) {
+                let widths = match axis {
+                    Axis::Angle => "U to Y",
+                    _ => "sigma and gamma",
+                };
                 let words = match (phase, json!(member.setup.shape)["instrument"].is_object()) {
-                    (Some(_), false) => {
+                    (Some(_), false) => format!(
                         "The instrument below is folded in for this phase alone, and the parameters \
-                         U to Y of the pattern count as its sample. Give the pattern the same \
+                         {widths} of the pattern count as its sample. Give the pattern the same \
                          instrument if other phases are in it"
-                    }
-                    _ => {
-                        "The instrument below stays as it is. The parameters U to Y of the pattern \
-                         are the widths of the sample alone"
-                    }
+                    ),
+                    _ => format!(
+                        "The instrument below stays as it is. The parameters {widths} of the \
+                         pattern are the widths of the sample alone"
+                    ),
                 };
                 ui.label(colored(words, desk.colors.muted));
             }
             desk.form(ui, &key, &shape, &[], set);
             desk.json(ui, &key, &shape, set);
         }
-        if phase.is_none() {
+        if phase.is_none() && axis == Axis::Angle {
             let axial = member
                 .setup
                 .axial
@@ -1293,7 +1304,7 @@ impl Model {
         for (index, phase) in member.setup.phases.iter().enumerate() {
             heading(ui, &phase.name);
             let axis = Axis::of(&member.setup);
-            if axis == Axis::Angle {
+            if takes_shape(member) {
                 self.shape(ui, desk, member, Some(index));
             }
             let shown = phase.symmetry().join("; ");
@@ -1827,6 +1838,17 @@ fn extraction(ui: &mut Ui, desk: &mut Desk<'_>, pattern: &str, phase: &Phase) {
                  FWHM have |F|² that differ by about 1.4 times their mean. 0.3 weight 1: the \
                  closer they are the more alike, against what the data say of each";
     ui.label(colored(words, desk.colors.muted));
+}
+
+/// Whether peak shapes with rules of their own go with the data.
+fn takes_shape(member: &Member) -> bool {
+    match Axis::of(&member.setup) {
+        Axis::Angle | Axis::Energy => true,
+        Axis::Time => {
+            TimeOfFlight::of(&member.setup).is_some_and(|bank| bank.pulse == PulseShape::Symmetric)
+        }
+        Axis::Number | Axis::Distance => false,
+    }
 }
 
 #[cfg(test)]

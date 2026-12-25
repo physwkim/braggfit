@@ -251,6 +251,19 @@ impl EnergyDetector {
         1.0e-3 * HC / ray.line.wavelength
     }
 
+    /// The energy of a line at this place of the axis.
+    fn arriving(channel: f64, values: &[f64]) -> Result<f64, EngineError> {
+        let [zero, gain, bend] = [values[0], values[1], values[2]];
+        let (height, root) = (channel - zero, gain * gain + 4.0 * bend * (channel - zero));
+        let energy = 2.0 * height / (gain + root.max(0.0).sqrt());
+        if !(gain > 0.0 && root > 0.0 && energy > 0.0) {
+            return Err(EngineError::Unsupported(format!(
+                "the calibration (zero, gain, gain2) has no energy for {channel} keV"
+            )));
+        }
+        Ok(energy)
+    }
+
     fn position(energy: f64, values: &[f64]) -> Effect {
         let mut position = Effect::constant(0.0, values.len());
         let square = energy * energy;
@@ -320,16 +333,20 @@ impl FixedAngle for EnergyDetector {
         margin: f64,
         values: &[f64],
     ) -> Result<f64, EngineError> {
-        let channel = last + margin;
-        let [zero, gain, bend] = [values[0], values[1], values[2]];
-        let (height, root) = (channel - zero, gain * gain + 4.0 * bend * (channel - zero));
-        let energy = 2.0 * height / (gain + root.max(0.0).sqrt());
-        if !(gain > 0.0 && root > 0.0 && energy > 0.0) {
-            return Err(EngineError::Unsupported(format!(
-                "the calibration (zero, gain, gain2) has no energy for {channel} keV"
-            )));
-        }
+        let energy = Self::arriving(last + margin, values)?;
         Ok(1.0e-3 * HC / energy / self.wavelength(1.0))
+    }
+
+    fn place(&self, ray: &Ray) -> [f64; 2] {
+        let energy = self.energy(ray);
+        let spacing = ray.line.wavelength / self.wavelength(1.0);
+        [energy, -energy / spacing]
+    }
+
+    fn places(&self, [first, last]: [f64; 2], values: &[f64]) -> Result<[f64; 2], EngineError> {
+        // A detector may begin below the zero of its calibration.
+        let low = Self::arriving(first, values).unwrap_or(0.0);
+        Ok([low, Self::arriving(last, values)?])
     }
 
     /// ΔE per degree of Δ2θ that a term about the specimen gives at the angle of the detector, for

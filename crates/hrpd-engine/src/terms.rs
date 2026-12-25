@@ -15,7 +15,7 @@ use crate::list::ListKind;
 use crate::model::{Line, Phase, Setup};
 use crate::paired::Paired;
 use crate::shapes::{
-    Accumulation, Analytic, Drawn, LOCAL, PeakShape, Symmetric, accumulate, asymmetry_factor,
+    Accumulation, Along, Analytic, Drawn, LOCAL, PeakShape, Symmetric, accumulate, asymmetry_factor,
 };
 use crate::tails::{Pulse, scaled_erfc};
 use crate::tof::{Bank, is_of_times};
@@ -901,6 +901,12 @@ pub(crate) trait FixedAngle: Term {
 
     /// The shortest d-spacing within `margin` of data between `ends`.
     fn shortest(&self, ends: [f64; 2], margin: f64, values: &[f64]) -> Result<f64, EngineError>;
+
+    /// What the rules of a peak shape go by for a line, and the slope by d.
+    fn place(&self, ray: &Ray) -> [f64; 2];
+
+    /// Its values at the `ends` of the data, the lower one first.
+    fn places(&self, ends: [f64; 2], values: &[f64]) -> Result<[f64; 2], EngineError>;
 
     /// How far along the axis, away from 0 or towards it, a line goes per degree of Δ2θ that a term
     /// about the specimen gives.
@@ -2097,7 +2103,7 @@ pub(crate) type Broadening = [f64; 5];
 pub(crate) struct Peaks<'a> {
     /// Where the peaks lie on the axis, with the zero and the displacements.
     pub position: &'a [f64],
-    /// Their Bragg angles, which fix the shape.
+    /// What fixes the shape: their Bragg angles, or what [`Along`] says of another axis.
     pub angle: &'a [f64],
     pub intensity: &'a [f64],
     pub widths: &'a [Widths],
@@ -2125,7 +2131,7 @@ pub(crate) struct Profile {
 pub(crate) trait Shape: Send + Sync {
     fn parameters(&self) -> Vec<Parameter>;
 
-    /// Rules in 2θ keep their value at the `ends` of the data for the lines outside them.
+    /// Rules in 2θ, d or E keep their value at the `ends` of the data for the lines outside them.
     fn hold_beyond(&mut self, _ends: [f64; 2]) {}
 
     /// What keeps the shares of a mixture between 0 and 1 inside the data. A fit can end beyond, so
@@ -2205,6 +2211,7 @@ impl PseudoVoigt {
         let shape = PeakShape::Symmetric(Symmetric::ThompsonCoxHastings, None);
         Self {
             form: Analytic {
+                along: Along::Angle,
                 shape,
                 floor,
                 span: [0.0, 180.0],

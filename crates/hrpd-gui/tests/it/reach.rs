@@ -9,7 +9,7 @@ use hrpd_gui::forms::kind;
 use hrpd_gui::model::{example_name, shape_name};
 use hrpd_gui::session::Session;
 use hrpd_mcp::conventional::{ConventionalCell, constants, conventional_cell};
-use hrpd_mcp::view;
+use hrpd_mcp::view::{self, Axis};
 use hrpd_project::index::{Conventional, System};
 use hrpd_project::{Command, End, Origin};
 use serde::de::DeserializeOwned;
@@ -837,6 +837,11 @@ fn every_correction_shape_and_background_has_a_widget() {
     load_energies(&mut screen, &file);
     chooses(&mut screen, "Add part", "debye over energy");
     note(&screen);
+    for shape in view::shapes_by(Axis::Energy) {
+        chooses(&mut screen, "shape first: shape", &shape_name(&shape));
+        let own = &screen.session().view().snapshot.experiment.patterns[0].setup;
+        assert_eq!(json!(own.shape)["name"], shape["name"]);
+    }
     let mut screen = Screen::opened("kinds", &path, SIZES[0]);
     screen.click("1 Data");
     let lines = (0..600).map(|i| format!("{:.2} 0.1\n", 1.0 + 0.02 * f64::from(i)));

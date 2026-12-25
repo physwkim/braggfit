@@ -49,7 +49,7 @@ use crate::model::{
 use crate::modulated::{ModulatedModel, Satellite, Waves};
 use crate::reflections::{reflections, smallest_spacing};
 use crate::sampling::{self, Bins, Nodes};
-use crate::shapes::{Analytic, LOCAL, PeakShape, Symmetric, takes_axial};
+use crate::shapes::{Along, Analytic, LOCAL, PeakShape, Symmetric, takes_axial};
 use crate::shell::ShellModel;
 use crate::stacked::Stacked;
 use crate::tails::Pulse;
@@ -560,17 +560,18 @@ fn data_ends(setup: &Setup) -> [f64; 2] {
 type Shapes = (Vec<Box<dyn Shape>>, Vec<usize>);
 
 fn shapes(setup: &Setup, floor: f64) -> Result<Shapes, EngineError> {
-    if let Some(TimeOfFlight { pulse: shape, .. }) = TimeOfFlight::of(setup) {
-        let own: Box<dyn Shape> = match shape.exponentials() {
-            Some(pulse) => Box::new(Pulsed { floor, pulse }),
-            None => Box::new(Plain { floor }),
-        };
+    let bank = TimeOfFlight::of(setup);
+    let along = match bank {
+        Some(_) => Along::Spacing,
+        None if EnergyDispersive::of(setup).is_some() => Along::Energy,
+        None => Along::Angle,
+    };
+    if let Some(pulse) = bank.and_then(|bank| bank.pulse.exponentials()) {
+        let own = Box::new(Pulsed { floor, pulse });
         return Ok((vec![own], vec![0; setup.phases.len()]));
     }
-    if EnergyDispersive::of(setup).is_some() {
-        return Ok((vec![Box::new(Plain { floor })], vec![0; setup.phases.len()]));
-    }
     let analytic = |shape: &PeakShape, owner: &str| Analytic {
+        along,
         shape: shape.clone(),
         floor,
         span: data_ends(setup),
@@ -583,6 +584,11 @@ fn shapes(setup: &Setup, floor: f64) -> Result<Shapes, EngineError> {
     let mut own = setup.phases.iter().filter_map(|phase| phase.shape.as_ref());
     let own = own.any(diverging);
     let refused = |reason: &str| Err(EngineError::Unsupported(reason.into()));
+    let given = setup.phases.iter().filter_map(|phase| phase.shape.as_ref());
+    let unfit = |shape| along.refuses(shape);
+    if let Some(what) = setup.shape.iter().chain(given).find_map(unfit) {
+        return refused(&format!("this axis cannot have {what}"));
+    }
     if setup.shape.as_ref().is_some_and(diverging) {
         return refused(
             "axial in a shape belongs to that of a phase; that of the pattern has the divergence \
@@ -597,7 +603,9 @@ fn shapes(setup: &Setup, floor: f64) -> Result<Shapes, EngineError> {
         );
     }
     let mut shapes: Vec<Box<dyn Shape>> = Vec::new();
-    if shared {
+    if shared && setup.shape.is_none() && along != Along::Angle {
+        shapes.push(Box::new(Plain { floor }));
+    } else if shared {
         let form = analytic(&common, "pattern");
         shapes.push(
             match spread && (setup.axial.is_some() || setup.shape.is_none()) {
@@ -2103,8 +2111,34 @@ impl<'a> Model<'a> {
         self.with_reflections(params)
     }
 
+    /// Tells the peak shapes where the data end.
+    fn hold_shapes(&mut self, params: &Params) -> Result<(), EngineError> {
+        if self.shapes.is_empty() {
+            return Ok(());
+        }
+        let ends = match self.terms.bank() {
+            None => {
+                let zero = value(params, "pattern/zero")?;
+                self.ends = data_ends(self.setup).map(|end| end - zero);
+                self.ends
+            }
+            Some(_) if !self.has_shape() => return Ok(()),
+            Some(bank) => {
+                let values = self.values(params)?;
+                let own = self.terms.of_bank(&values.terms);
+                bank.places(data_ends(self.setup), own)?
+            }
+        };
+        for shape in &mut self.shapes {
+            shape.hold_beyond(ends);
+        }
+        Ok(())
+    }
+
     /// `limit` is what [`TAIL`] is.
     fn with_tails_to(mut self, limit: f64, params: &Params) -> Result<Self, EngineError> {
+        // The rules are checked at the ends.
+        self.hold_shapes(params)?;
         self.check_conditions(params)?;
         let structural = self.phases.iter().any(|phase| !phase.extracted);
         if self.terms.list().is_some() {
@@ -2139,12 +2173,6 @@ impl<'a> Model<'a> {
         if self.terms.bank().is_some() {
             let (lines, angle) = self.edge(params, 0.0)?;
             self.farthest = ((0.5 * angle).to_radians().sin() / lines[0].wavelength).powi(2);
-        } else if self.terms.list().is_none() {
-            let zero = value(params, "pattern/zero")?;
-            self.ends = data_ends(self.setup).map(|end| end - zero);
-            for shape in &mut self.shapes {
-                shape.hold_beyond(self.ends);
-            }
         }
         for p in 0..self.phases.len() {
             self.phases[p].growth = self.growth(p, params)?;
@@ -2695,6 +2723,19 @@ impl<'a> Model<'a> {
         }
     }
 
+    /// Whether a peak shape is given, which has rules along the axis.
+    fn has_shape(&self) -> bool {
+        self.setup.shape.is_some() || self.setup.phases.iter().any(|phase| phase.shape.is_some())
+    }
+
+    /// What the rules of the peak shapes go by.
+    fn along(&self, ray: &Ray) -> f64 {
+        match self.terms.bank() {
+            None => ray.two_theta,
+            Some(bank) => bank.place(ray)[0],
+        }
+    }
+
     /// First and last time of the pulse around a line's position.
     fn pulse_span(&self, pulse: Pulse, ray: &Ray, values: &Values) -> Option<[f64; 2]> {
         pulse.span(&self.terms.tails(ray, &values.terms)?)
@@ -2780,7 +2821,7 @@ impl<'a> Model<'a> {
             (_, fwhm) if fwhm < 0.0 => refuse("Lorentzian width", fwhm),
             _ if self.is_beside(ray, values) => {
                 let k = self.shape_of[ray.phase];
-                let fwhm = self.shapes[k].fwhm(ray.two_theta, &widths, &values.shapes[k]);
+                let fwhm = self.shapes[k].fwhm(self.along(ray), &widths, &values.shapes[k]);
                 Ok(fwhm.is_ok().then_some(widths))
             }
             _ => Ok(Some(widths)),
@@ -2791,7 +2832,7 @@ impl<'a> Model<'a> {
     fn excess(&self, ray: &Ray, distance: f64, values: &Values) -> Result<f64, EngineError> {
         let k = self.shape_of[ray.phase];
         let widths = self.summed(ray, values);
-        self.shapes[k].excess(distance, ray.two_theta, &widths, &values.shapes[k])
+        self.shapes[k].excess(distance, self.along(ray), &widths, &values.shapes[k])
     }
 
     /// `None` as in [`Self::widths`].
@@ -2807,7 +2848,7 @@ impl<'a> Model<'a> {
         let Some(widths) = self.widths(&ray, values)? else {
             return Ok(None);
         };
-        let fwhm = self.shapes[k].fwhm(ray.two_theta, &widths, &values.shapes[k])?;
+        let fwhm = self.shapes[k].fwhm(self.along(&ray), &widths, &values.shapes[k])?;
         let narrow = fwhm[0].min(fwhm[1]);
         Ok(Some(Arc {
             position,
@@ -4441,6 +4482,14 @@ impl<'a> Model<'a> {
                 .filter(|(_, by)| *by != [0.0; LOCAL])
                 .collect::<Vec<_>>()
         };
+        // Of what the rules of the shapes go by.
+        let by_spacing: Vec<f64> = match self.terms.bank() {
+            None => peaks.d_bragg_d_spacing.clone(),
+            Some(bank) if self.has_shape() => {
+                peaks.ray.iter().map(|ray| bank.place(ray)[1]).collect()
+            }
+            Some(_) => vec![0.0; peaks.ray.len()],
+        };
         let by_lines = execution().map_ordered(entries.len(), 2, |w| {
             let slot = entries[w];
             match slot {
@@ -4503,7 +4552,7 @@ impl<'a> Model<'a> {
                             d_bragg * (1.0 + shift.by_two_theta)
                                 + shift.by_wavelength * d_wave
                                 + by_lattice(&shift.by_cell, p, j),
-                            d_bragg,
+                            by_spacing[peak] * d_spacing,
                         ]
                     })
                 }
@@ -4523,7 +4572,7 @@ impl<'a> Model<'a> {
                         d_bragg * (1.0 + shift.by_two_theta)
                             + shift.by_wavelength * d_wave
                             + turn.shift,
-                        d_bragg,
+                        by_spacing[peak] * turn.d_spacing,
                     ]
                 }),
                 Slot::Coordinate(p, ..)
@@ -4545,7 +4594,7 @@ impl<'a> Model<'a> {
             any(2),
         ];
         let values = self.values(params)?;
-        let angles: Vec<f64> = peaks.ray.iter().map(|ray| ray.two_theta).collect();
+        let angles: Vec<f64> = peaks.ray.iter().map(|ray| self.along(ray)).collect();
         let mut profiles = Vec::new();
         let mut start = 0;
         for ((shape, values), &end) in self.shapes.iter().zip(&values.shapes).zip(&peaks.ends) {

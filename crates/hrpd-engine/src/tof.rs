@@ -12,7 +12,7 @@ use crate::absorption::{hollow_transmission, transmission};
 use crate::background::{curvature, spline};
 use crate::instrument::ResolutionFile;
 use crate::model::{Line, Params, Phase, Radiation, Sampling, Setup, State};
-use crate::shapes::{Drawn, accumulate, thompson_cox_hastings};
+use crate::shapes::{Along, Drawn, accumulate, thompson_cox_hastings};
 use crate::tails::{Pulse, erfc, pulse};
 use crate::terms::{
     Condition, Effect, FixedAngle, Parameter, Peaks, Profile, PseudoVoigt, Ray, RayKind, Shape,
@@ -181,11 +181,21 @@ pub(crate) fn for_angles(setup: &Setup) -> Option<&'static str> {
         TermSpec::Offset { .. } => Some("an offset capillary"),
         _ => None,
     };
-    let shapes = setup.phases.iter().any(|phase| phase.shape.is_some());
+    let own = setup.phases.iter().filter_map(|phase| phase.shape.as_ref());
+    let mut shapes = setup.shape.iter().chain(own);
+    let is_drawn_out = TimeOfFlight::of(setup).is_some_and(|b| b.pulse.exponentials().is_some());
+    let shape = match (TimeOfFlight::of(setup), shapes.clone().next()) {
+        (_, None) => None,
+        (Some(_), Some(_)) if is_drawn_out => {
+            Some("a peak shape beside the rise and decay of its pulse: give it the pulse symmetric")
+        }
+        (Some(_), _) => shapes.find_map(|shape| Along::Spacing.refuses(shape)),
+        (None, _) => shapes.find_map(|shape| Along::Energy.refuses(shape)),
+    };
     let refused = [
         (setup.lines.len() != 1, "several emission lines"),
         (setup.axial.is_some(), "axial divergence"),
-        (setup.shape.is_some() || shapes, "a peak shape in degrees"),
+        (shape.is_some(), shape.unwrap_or_default()),
         (setup.radius_mm.is_some(), "a specimen displacement"),
         (banks.count() > 1, "a second bank"),
     ];
@@ -1128,6 +1138,14 @@ impl FixedAngle for Bank {
         values: &[f64],
     ) -> Result<f64, EngineError> {
         self.arriving(first - margin, values)
+    }
+
+    fn place(&self, ray: &Ray) -> [f64; 2] {
+        [self.spacing(ray), 1.0]
+    }
+
+    fn places(&self, [first, last]: [f64; 2], values: &[f64]) -> Result<[f64; 2], EngineError> {
+        Ok([self.arriving(first, values)?, self.arriving(last, values)?])
     }
 
     /// Δ2θ = -2 tan θ Δd/d and Δt = difC Δd.

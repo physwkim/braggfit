@@ -61,7 +61,7 @@ use crate::view::{
     diverging_shapes, example_bodies, example_faults, example_form_factors, example_restraints,
     example_scattering_lengths, example_shells, found, geometry, history, job_status,
     makes_parameters_anew, matches, model, one, parts, pattern_name, progress, reached,
-    report_text, shapes, shown, structure, terms, words,
+    report_text, shapes, shapes_by, shown, structure, terms, words,
 };
 use crate::waves::{self, PropagationVector};
 use crate::{Created, Opened, Server, Source, create, read_pcr};
@@ -494,7 +494,9 @@ struct SetModel {
     /// go with every shape but the split, the triple and the numerical one. `axial` true lays the
     /// axial divergence of the pattern over a pseudo_voigt or thompson_cox_hastings of a phase,
     /// which has none otherwise. `instrument` folds the sample with fixed widths: U, V, W, X and Y
-    /// for a split_pseudo_voigt, left and right for thompson_cox_hastings.
+    /// for a split_pseudo_voigt, left and right for thompson_cox_hastings. Over times of flight (only
+    /// with the pulse symmetric) and energies the rules go by d (Å) and E (keV): `wider` and U, V, W
+    /// with d⁴, d², 1 or E², E, 1, and the instrument of a split one is sigma0 to gamma2.
     shape: Option<Value>,
     /// Axial divergence of a pattern: "none", or {"start": [S/L, H/L]}, half the height of the
     /// sample and of the receiving slit over the radius, from which pattern/S_L and pattern/H_L
@@ -2560,6 +2562,8 @@ impl Server {
                 "together": Together::of(&snapshot),
                 "shapes": shapes(),
                 "shapes_of_a_phase": diverging_shapes(),
+                "shapes_over_times": shapes_by(Axis::Time),
+                "shapes_over_energies": shapes_by(Axis::Energy),
                 "axial": ["none", { "start": [0.01, 0.01] }],
                 "radius": ["none", { "mm": 217.5 }],
                 "sampling": ["point", { "bins": { "width": 0.01 } }],

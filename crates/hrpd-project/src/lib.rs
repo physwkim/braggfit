@@ -59,8 +59,8 @@ use hrpd_engine::{
     Contrast, Coordination, Covariance, Debye, Density, EnergyDispersive, EngineError, Experiment,
     Extracted, Extraction, FormFactor, Found, Fraction, IntensityList, Landscape, Line, ListFile,
     Listing, Magnetic, Measured, Member, Modulated, Outcome, PairDistribution, Param, Params,
-    PeakShape, Phase, Polyhedra, Probe, RFactors, Radiation, Restrained, Restraint, Sampling,
-    ScatteringLength, Setup, Soft, Stacked, State, Status, Synthesis, TermSpec, Texture,
+    PeakShape, Phase, Polyhedra, Probe, PulseShape, RFactors, Radiation, Restrained, Restraint,
+    Sampling, ScatteringLength, Setup, Soft, Stacked, State, Status, Synthesis, TermSpec, Texture,
     TimeOfFlight, Valences, Value, Weighting,
 };
 use hrpd_io::{Distances, Intensities, Loaded, Pattern, PatternError};
@@ -2485,6 +2485,12 @@ fn set_bank(
     let setup = &mut member(next, pattern)?.setup;
     let stays_in_times =
         TimeOfFlight::of(setup).is_some() && matches!(bank, TermSpec::TimeOfFlight(_));
+    // The rules of a peak shape go by d or by E, and none goes with a pulse of its own.
+    let keeps_shape = match bank {
+        TermSpec::TimeOfFlight(bank) => stays_in_times && bank.pulse == PulseShape::Symmetric,
+        TermSpec::EnergyDispersive(_) => EnergyDispersive::of(setup).is_some(),
+        _ => false,
+    };
     let before = std::mem::take(&mut setup.terms);
     setup.radiation = match (bank, setup.radiation) {
         (TermSpec::Intensities(_) | TermSpec::PairDistribution(_), own) => own,
@@ -2493,7 +2499,8 @@ fn set_bank(
         _ => Radiation::XRay { polarization: 1.0 },
     };
     setup.lines = vec![Line::sharp(1.0)];
-    (setup.shape, setup.axial, setup.radius_mm) = (None, None, None);
+    (setup.axial, setup.radius_mm) = (None, None);
+    setup.shape = setup.shape.take().filter(|_| keeps_shape);
     setup.sampling = Sampling::Point;
     setup.background_parts.clear();
     (setup.background_filter, setup.background_least) = (None, None);
@@ -2514,7 +2521,7 @@ fn set_bank(
         setup.weighting = own.or(setup.weighting.filter(|own| !own.follows()));
     }
     for phase in &mut setup.phases {
-        phase.shape = None;
+        phase.shape = phase.shape.take().filter(|_| keeps_shape);
         phase.own_widths &= stays_in_times;
         phase.lebail = phase.lebail && has_peaks;
         phase.extraction.region = phase.extraction.region.filter(|_| stays_in_times);
