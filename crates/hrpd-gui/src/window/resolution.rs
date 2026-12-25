@@ -111,6 +111,16 @@ impl Resolving {
         let used = listed.iter().filter(|own| own.used).count();
         ui.label(format!("{used} peaks in use"));
         Self::constants(ui, desk, asked);
+        ui.horizontal(|ui| {
+            let field = DragValue::new(&mut asked.place_error).speed(0.01);
+            let field = ui.add(field.range(0.0..=10.0).max_decimals(3));
+            name(ui.ctx(), field.id, "error of the places");
+            ui.label("steps, the error of the places").on_hover_text(
+                "Above 0 the distance of every point to the curve is made least along both axes \
+                 (orthogonal distance regression): for sharp peaks on few points, or an axis that \
+                 is not exact",
+            );
+        });
         let ready = used > 0 && !self.answer.waits();
         let fit = ui.add_enabled(ready, egui::Button::new("Fit the widths"));
         let fit = fit.on_disabled_hover_text("Find the peaks first, with the tool Peaks");

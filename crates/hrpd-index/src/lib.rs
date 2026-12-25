@@ -13,6 +13,7 @@ mod reduce;
 pub mod resolution;
 pub mod smooth;
 mod solve;
+mod together;
 mod trial;
 pub mod wave;
 pub mod whole;

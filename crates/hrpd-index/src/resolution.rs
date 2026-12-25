@@ -4,9 +4,10 @@
 //! J. Appl. Cryst. 27 (1994) 892, have it.
 
 use std::f64::consts::{LN_2, PI};
-use std::ops::Range;
 
 use crate::solve::{invert, times};
+pub use crate::together::Fitted;
+use crate::together::{Depth, Shared, fit};
 use crate::{Data, IndexError, Peak, Wavelengths, refuse};
 
 /// U, V, W, X, Y and S/L + H/L.
@@ -29,16 +30,9 @@ pub struct Start {
     pub law: Law,
     /// By [`NAMES`]. S/L and H/L keep their ratio.
     pub free: [bool; CONSTANTS],
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Fitted {
-    pub at: f64,
-    pub at_esd: f64,
-    pub area: f64,
-    pub area_esd: f64,
-    /// By the law.
-    pub fwhm: f64,
+    /// Of the place of a point, in steps to the next; above 0 the distance to the curve is made
+    /// least along both axes.
+    pub place_error: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -57,16 +51,11 @@ pub struct Found {
 }
 
 const TO_FWHM: f64 = 8.0 * LN_2;
-/// How far a peak is followed, in widths.
-const TAIL: f64 = 12.0;
-/// Widths from one knot of the background to the next.
-const KNOTS: f64 = 15.0;
 /// S/L + H/L from which a free one starts, as its slope is zero at zero.
 const DIVERGENCE: f64 = 0.02;
-const ROUNDS: usize = 100;
 
 impl Law {
-    fn of(p: &[f64; CONSTANTS], share: f64) -> Self {
+    fn of(p: &[f64], share: f64) -> Self {
         Self {
             widths: [p[0], p[1], p[2], p[3], p[4]],
             axial: [share * p[AXIAL], (1.0 - share) * p[AXIAL]],
@@ -92,7 +81,7 @@ impl Law {
 }
 
 /// FWHM and Lorentzian share of both parts together.
-fn voigt(variance: f64, lorentz: f64) -> [f64; 2] {
+pub(crate) fn voigt(variance: f64, lorentz: f64) -> [f64; 2] {
     let g = (TO_FWHM * variance).sqrt();
     let l = lorentz;
     let sum = g.powi(5)
@@ -196,302 +185,105 @@ impl Shape {
     }
 }
 
-/// Peaks with the points around them. Its own parameters are the heights of the background at its
-/// knots, then the place and the area of every peak.
-struct Group {
-    points: Range<usize>,
-    peaks: Range<usize>,
-    knots: Vec<f64>,
-}
-
-impl Group {
-    fn len(&self) -> usize {
-        self.knots.len() + 2 * self.peaks.len()
-    }
-
-    fn background(&self, x: f64) -> (usize, f64) {
-        let i = (self.knots.partition_point(|k| *k <= x)).clamp(1, self.knots.len() - 1) - 1;
-        let [a, b] = [self.knots[i], self.knots[i + 1]];
-        (i, (x - a) / (b - a))
-    }
-}
-
-/// The normal equations of a group: its own, those with the constants, and those of the constants.
-#[derive(Clone)]
-struct Normal {
-    own: Vec<f64>,
-    right: Vec<f64>,
-    /// By own parameter, then constant.
-    mixed: Vec<f64>,
-    common: Vec<f64>,
-    common_right: [f64; CONSTANTS],
-}
-
-struct Problem<'a> {
-    data: &'a Data<'a>,
-    errors: Vec<f64>,
+/// The law over a scan of angles, with S/L and H/L at this ratio.
+struct Angles<'a> {
     wavelengths: &'a Wavelengths,
-    groups: Vec<Group>,
-    usual: Vec<f64>,
-    starts: Vec<f64>,
     rule: Vec<[f64; 2]>,
     share: f64,
     /// Least Gaussian variance.
     floor: f64,
 }
 
-#[derive(Clone)]
-struct State {
-    common: [f64; CONSTANTS],
-    own: Vec<Vec<f64>>,
+impl Angles<'_> {
+    fn law(&self, constants: &[f64]) -> Law {
+        Law::of(constants, self.share)
+    }
 }
 
-impl Problem<'_> {
-    fn parts(&self, law: &Law, at: f64) -> [f64; 2] {
+impl Shared for Angles<'_> {
+    fn len(&self) -> usize {
+        CONSTANTS
+    }
+
+    fn bounds(&self, constant: usize) -> [f64; 2] {
+        match constant {
+            0..3 => [f64::NEG_INFINITY, f64::INFINITY],
+            AXIAL => [0.0, 0.5],
+            _ => [0.0, f64::INFINITY],
+        }
+    }
+
+    fn lines(&self, at: f64) -> Vec<[f64; 3]> {
+        self.wavelengths.lines(at).collect()
+    }
+
+    fn draw(&self, constants: &[f64], at: f64, x: &[f64], depth: Depth) -> Vec<f64> {
+        let law = self.law(constants);
         let [variance, lorentz] = law.parts(at);
-        [variance.max(self.floor), lorentz.max(0.0)]
-    }
-
-    /// χ² of a group, with the normal equations if they are wanted.
-    fn normal(
-        &self,
-        group: &Group,
-        common: &[f64; CONSTANTS],
-        own: &[f64],
-        full: bool,
-    ) -> (f64, Option<Normal>) {
-        let law = Law::of(common, self.share);
-        let n = group.len();
-        let x = &self.data.places[group.points.clone()];
-        let y = &self.data.counts[group.points.clone()];
-        let errors = &self.errors[group.points.clone()];
-        let m = x.len();
-        let mut sums = vec![0.0; m];
-        // By point: own parameters, then the constants.
-        let width = n + CONSTANTS;
-        let mut rows = vec![0.0; if full { m * width } else { 0 }];
-        for (i, &x) in x.iter().enumerate() {
-            let (knot, part) = group.background(x);
-            sums[i] = own[knot] * (1.0 - part) + own[knot + 1] * part;
-            if full {
-                rows[i * width + knot] = 1.0 - part;
-                rows[i * width + knot + 1] = part;
-            }
-        }
+        let parts = [variance.max(self.floor), lorentz.max(0.0)];
+        let [variance, lorentz] = parts;
         let shape = |at: f64, parts, axial| Shape::new(at, parts, axial, &self.rule);
-        for k in 0..group.peaks.len() {
-            let place = group.knots.len() + 2 * k;
-            let [first, area] = [own[place], own[place + 1]];
-            for [at, strength, slope] in self.wavelengths.lines(first) {
-                let parts = self.parts(&law, at);
-                let base = shape(at, parts, law.axial);
-                for (i, &x) in x.iter().enumerate() {
-                    let value = strength * base.at(x);
-                    sums[i] += area * value;
-                    if full {
-                        rows[i * width + place + 1] += value;
-                    }
-                }
-                if !full {
-                    continue;
-                }
-                let step = 1.0e-3 * base.fwhm;
-                let mut slopes = |by: f64, low: Shape, high: Shape, to: &[(usize, f64)]| {
-                    for (i, &x) in x.iter().enumerate() {
-                        let change = strength * area * (high.at(x) - low.at(x)) / by;
-                        for &(column, factor) in to {
-                            rows[i * width + column] += factor * change;
-                        }
-                    }
-                };
-                slopes(
-                    2.0 * step,
-                    shape(at - step, parts, law.axial),
-                    shape(at + step, parts, law.axial),
-                    &[(place, slope)],
-                );
-                let theta = (0.5 * at).to_radians();
-                let tan = theta.tan();
-                let [variance, lorentz] = parts;
-                let by = 1.0e-3 * (variance + base.fwhm.powi(2) / TO_FWHM);
-                let low = (variance - by).max(0.0);
-                slopes(
-                    variance + by - low,
-                    shape(at, [low, lorentz], law.axial),
-                    shape(at, [variance + by, lorentz], law.axial),
-                    &[(n, tan * tan), (n + 1, tan), (n + 2, 1.0)],
-                );
-                let low = (lorentz - step).max(0.0);
-                slopes(
-                    lorentz + step - low,
-                    shape(at, [variance, low], law.axial),
-                    shape(at, [variance, lorentz + step], law.axial),
-                    &[(n + 3, 1.0 / theta.cos()), (n + 4, tan)],
-                );
-                let sum = common[AXIAL];
-                if sum > 0.0 {
-                    let by = 1.0e-3 * sum;
-                    let with = |sum: f64| [self.share * sum, (1.0 - self.share) * sum];
-                    slopes(
-                        2.0 * by,
-                        shape(at, parts, with(sum - by)),
-                        shape(at, parts, with(sum + by)),
-                        &[(n + AXIAL, 1.0)],
-                    );
+        let base = shape(at, parts, law.axial);
+        let columns = depth.columns(CONSTANTS);
+        let mut drawn = vec![0.0; columns * x.len()];
+        for (row, &x) in drawn.chunks_exact_mut(columns).zip(x) {
+            row[0] = base.at(x);
+        }
+        let mut slopes = |by: f64, low: Shape, high: Shape, to: &[(usize, f64)]| {
+            for (row, &x) in drawn.chunks_exact_mut(columns).zip(x) {
+                let change = (high.at(x) - low.at(x)) / by;
+                for &(column, factor) in to {
+                    row[column] = factor * change;
                 }
             }
-        }
-        let chi2 = (y.iter().zip(&sums).zip(errors))
-            .map(|((y, sum), error)| ((y - sum) / error).powi(2))
-            .sum();
-        if !full {
-            return (chi2, None);
-        }
-        let mut whole = vec![0.0; width * width];
-        let mut right = vec![0.0; width];
-        for (i, row) in rows.chunks_exact(width).enumerate() {
-            let weight = errors[i].powi(-2);
-            for a in 0..width {
-                if row[a] == 0.0 {
-                    continue;
-                }
-                let value = weight * row[a];
-                right[a] += value * (y[i] - sums[i]);
-                for (to, b) in whole[a * width..].iter_mut().zip(row) {
-                    *to += value * b;
-                }
-            }
-        }
-        let part = |rows: Range<usize>, columns: Range<usize>| -> Vec<f64> {
-            rows.flat_map(|a| whole[a * width + columns.start..a * width + columns.end].to_vec())
-                .collect()
         };
-        let normal = Normal {
-            own: part(0..n, 0..n),
-            mixed: part(0..n, n..width),
-            common: part(n..width, n..width),
-            common_right: std::array::from_fn(|i| right[n + i]),
-            right: right[..n].to_vec(),
-        };
-        (chi2, Some(normal))
+        if depth == Depth::Value {
+            return drawn;
+        }
+        let step = 1.0e-3 * base.fwhm;
+        slopes(
+            2.0 * step,
+            shape(at - step, parts, law.axial),
+            shape(at + step, parts, law.axial),
+            &[(1, 1.0)],
+        );
+        if depth == Depth::Slope {
+            return drawn;
+        }
+        let theta = (0.5 * at).to_radians();
+        let tan = theta.tan();
+        let by = 1.0e-3 * (variance + base.fwhm.powi(2) / TO_FWHM);
+        let low = (variance - by).max(0.0);
+        slopes(
+            variance + by - low,
+            shape(at, [low, lorentz], law.axial),
+            shape(at, [variance + by, lorentz], law.axial),
+            &[(2, tan * tan), (3, tan), (4, 1.0)],
+        );
+        let low = (lorentz - step).max(0.0);
+        slopes(
+            lorentz + step - low,
+            shape(at, [variance, low], law.axial),
+            shape(at, [variance, lorentz + step], law.axial),
+            &[(5, 1.0 / theta.cos()), (6, tan)],
+        );
+        let sum = constants[AXIAL];
+        if sum > 0.0 {
+            let by = 1.0e-3 * sum;
+            let with = |sum: f64| [self.share * sum, (1.0 - self.share) * sum];
+            slopes(
+                2.0 * by,
+                shape(at, parts, with(sum - by)),
+                shape(at, parts, with(sum + by)),
+                &[(2 + AXIAL, 1.0)],
+            );
+        }
+        drawn
     }
 
-    fn all(&self, state: &State, full: bool) -> (f64, Vec<Normal>) {
-        let of = |(group, own): (&Group, &Vec<f64>)| self.normal(group, &state.common, own, full);
-        let (chi2, normals): (Vec<f64>, Vec<_>) =
-            self.groups.iter().zip(&state.own).map(of).unzip();
-        (chi2.iter().sum(), normals.into_iter().flatten().collect())
+    fn fwhm(&self, constants: &[f64], at: f64) -> f64 {
+        self.law(constants).fwhm(at).unwrap_or(0.0)
     }
-
-    /// The step of every parameter, with the variances of the constants among `free` and those of
-    /// the own ones.
-    fn solve(&self, normals: &[Normal], free: &[usize], damping: f64) -> Option<Solved> {
-        let k = free.len();
-        let mut matrix = vec![0.0; k * k];
-        let mut right = vec![0.0; k];
-        let mut inverses = Vec::with_capacity(normals.len());
-        for normal in normals {
-            let n = normal.right.len();
-            let mut own = normal.own.clone();
-            for i in 0..n {
-                own[i * n + i] = own[i * n + i] * (1.0 + damping) + 1.0e-30;
-            }
-            let inverse = invert(&own, n)?;
-            let mixed: Vec<f64> = (0..n)
-                .flat_map(|i| free.iter().map(move |c| normal.mixed[i * CONSTANTS + c]))
-                .collect();
-            // Own parameters by constants, taken out of the equations of these.
-            let mut taken = vec![0.0; n * k];
-            for i in 0..n {
-                for j in 0..n {
-                    let value = inverse[i * n + j];
-                    for c in 0..k {
-                        taken[i * k + c] += value * mixed[j * k + c];
-                    }
-                }
-            }
-            for (a, &from) in free.iter().enumerate() {
-                right[a] += normal.common_right[from];
-                for i in 0..n {
-                    right[a] -= taken[i * k + a] * normal.right[i];
-                }
-                for (b, &to) in free.iter().enumerate() {
-                    let mut value = normal.common[from * CONSTANTS + to];
-                    if a == b {
-                        value *= 1.0 + damping;
-                    }
-                    for i in 0..n {
-                        value -= taken[i * k + a] * mixed[i * k + b];
-                    }
-                    matrix[a * k + b] += value;
-                }
-            }
-            inverses.push((inverse, taken));
-        }
-        let covariance = if k == 0 {
-            Vec::new()
-        } else {
-            invert(&matrix, k)?
-        };
-        let step = if k == 0 {
-            Vec::new()
-        } else {
-            times(&covariance, &right)
-        };
-        let mut own = Vec::with_capacity(normals.len());
-        let mut variances = Vec::with_capacity(normals.len());
-        for (normal, (inverse, taken)) in normals.iter().zip(&inverses) {
-            let n = normal.right.len();
-            let mut steps = times(inverse, &normal.right);
-            let mut variance: Vec<f64> = (0..n).map(|i| inverse[i * n + i]).collect();
-            for i in 0..n {
-                let row = &taken[i * k..(i + 1) * k];
-                for a in 0..k {
-                    steps[i] -= row[a] * step[a];
-                    for b in 0..k {
-                        variance[i] += row[a] * covariance[a * k + b] * row[b];
-                    }
-                }
-            }
-            own.push(steps);
-            variances.push(variance);
-        }
-        Some(Solved {
-            common: step,
-            own,
-            common_variances: (0..k).map(|i| covariance[i * k + i]).collect(),
-            variances,
-        })
-    }
-
-    fn moved(&self, state: &State, free: &[usize], by: &Solved) -> State {
-        let mut next = state.clone();
-        for (&i, step) in free.iter().zip(&by.common) {
-            next.common[i] += step;
-        }
-        for value in &mut next.common[3..] {
-            *value = value.max(0.0);
-        }
-        next.common[AXIAL] = next.common[AXIAL].min(0.5);
-        for ((group, own), steps) in self.groups.iter().zip(&mut next.own).zip(&by.own) {
-            for (value, step) in own.iter_mut().zip(steps) {
-                *value += step;
-            }
-            for (k, peak) in group.peaks.clone().enumerate() {
-                let place = &mut own[group.knots.len() + 2 * k];
-                let [start, usual] = [self.starts[peak], self.usual[peak]];
-                *place = place.clamp(start - usual, start + usual);
-            }
-        }
-        next
-    }
-}
-
-struct Solved {
-    common: Vec<f64>,
-    own: Vec<Vec<f64>>,
-    common_variances: Vec<f64>,
-    variances: Vec<Vec<f64>>,
 }
 
 /// The straight line, or curve, of these terms through the values, by least squares.
@@ -544,42 +336,6 @@ fn start(peaks: &[Peak], start: &Start) -> [f64; CONSTANTS] {
     p
 }
 
-fn grouped(places: &[f64], peaks: &[Peak], wavelengths: &Wavelengths) -> Vec<Group> {
-    let mut groups: Vec<([f64; 2], Range<usize>, f64)> = Vec::new();
-    for (i, peak) in peaks.iter().enumerate() {
-        let last = wavelengths.lines(peak.at).map(|line| line[0]);
-        let last = last.fold(peak.at, f64::max);
-        let range = [peak.at - TAIL * peak.fwhm, last + TAIL * peak.fwhm];
-        match groups.last_mut() {
-            Some((own, members, fwhm)) if range[0] <= own[1] => {
-                own[1] = own[1].max(range[1]);
-                own[0] = own[0].min(range[0]);
-                members.end = i + 1;
-                *fwhm = fwhm.max(peak.fwhm);
-            }
-            _ => groups.push((range, i..i + 1, peak.fwhm)),
-        }
-    }
-    let group = |([from, to], peaks, fwhm): ([f64; 2], Range<usize>, f64)| {
-        let points = places.partition_point(|x| *x < from)..places.partition_point(|x| *x <= to);
-        let inside = &places[points.clone()];
-        let (from, to) = match inside {
-            [] => (from, to),
-            _ => (inside[0], inside[inside.len() - 1]),
-        };
-        let pieces = ((to - from) / (KNOTS * fwhm)).round().max(1.0);
-        let knots = (0..=pieces as usize)
-            .map(|i| from + (to - from) * i as f64 / pieces)
-            .collect();
-        Group {
-            points,
-            peaks,
-            knots,
-        }
-    };
-    groups.into_iter().map(group).collect()
-}
-
 /// Fits the constants that are free with the places and areas of these peaks, which are angles 2θ
 /// in degrees, by rising place.
 pub fn law(
@@ -608,119 +364,32 @@ pub fn law(
         return refuse("the peaks have to be by rising place, no two at one");
     }
     let [s, h] = from.law.axial;
-    let errors = match data.errors {
-        Some(errors) => errors.to_vec(),
-        None => data.counts.iter().map(|y| y.max(1.0).sqrt()).collect(),
-    };
     let narrowest = peaks.iter().map(|p| p.fwhm).fold(f64::INFINITY, f64::min);
-    let groups = grouped(data.places, peaks, wavelengths);
-    let points: usize = groups.iter().map(|group| group.points.len()).sum();
     let free: Vec<usize> = (0..CONSTANTS).filter(|i| from.free[*i]).collect();
-    let parameters = free.len() + groups.iter().map(Group::len).sum::<usize>();
-    if points <= parameters || groups.iter().any(|group| group.points.len() <= group.len()) {
-        return refuse("there are too few points around the peaks");
-    }
-    let problem = Problem {
-        data,
-        errors,
+    let shared = Angles {
         wavelengths,
-        groups,
-        usual: peaks.iter().map(|p| p.fwhm).collect(),
-        starts: peaks.iter().map(|p| p.at).collect(),
         rule: rule(12),
         share: if s + h > 0.0 { s / (s + h) } else { 0.5 },
         floor: 1.0e-4 * narrowest * narrowest / TO_FWHM,
     };
-    let own = |group: &Group| {
-        let y = &data.counts[group.points.clone()];
-        let mut low = y.to_vec();
-        low.sort_by(f64::total_cmp);
-        let level = low[low.len() / 10];
-        let mut own = vec![level; group.knots.len()];
-        for peak in &peaks[group.peaks.clone()] {
-            own.extend([peak.at, peak.area]);
-        }
-        own
-    };
-    let mut state = State {
-        common: start(peaks, from),
-        own: problem.groups.iter().map(own).collect(),
-    };
-    let mut damping = 1.0e-2;
-    let (mut chi2, mut normals) = problem.all(&state, true);
-    // Those at their bound that the counts would take below it stay there.
-    let moving = |state: &State, normals: &[Normal]| -> Vec<usize> {
-        let pushed = |i: usize| normals.iter().map(|n| n.common_right[i]).sum::<f64>();
-        let stays = |i: usize| i >= 3 && state.common[i] <= 0.0 && pushed(i) <= 0.0;
-        free.iter().copied().filter(|i| !stays(*i)).collect()
-    };
-    for _ in 0..ROUNDS {
-        let moving = moving(&state, &normals);
-        let next = (problem.solve(&normals, &moving, damping))
-            .map(|by| problem.moved(&state, &moving, &by));
-        let next = next.map(|next| (problem.all(&next, false).0, next));
-        match next {
-            Some((better, next)) if better < chi2 => {
-                let done = chi2 - better < 1.0e-5 * (chi2 / points as f64).max(1.0);
-                state = next;
-                (chi2, normals) = problem.all(&state, true);
-                damping = (0.2 * damping).max(1.0e-9);
-                if done {
-                    break;
-                }
-            }
-            _ => {
-                damping *= 8.0;
-                if damping > 1.0e8 {
-                    break;
-                }
-            }
-        }
-    }
-    let law = Law::of(&state.common, problem.share);
-    let below = |peak: &&Peak| law.parts(peak.at)[0] <= problem.floor;
+    let start = start(peaks, from).to_vec();
+    let fit = fit(data, &shared, peaks, &[start], &free, from.place_error)?;
+    let law = shared.law(&fit.constants);
+    let below = |peak: &&Peak| law.parts(peak.at)[0] <= shared.floor;
     if let Some(peak) = peaks.iter().find(below) {
         return refuse(format!(
             "the peaks leave no Gaussian width at {:.3}: hold U and V, or X and Y",
             peak.at
         ));
     }
-    let moving = moving(&state, &normals);
-    let solved = problem.solve(&normals, &moving, 1.0e-9);
-    let reduced = chi2 / (points - parameters) as f64;
-    let esd = |variance: f64| (variance * reduced.max(1.0)).sqrt();
-    let mut esds = [0.0; CONSTANTS];
-    for (n, &i) in moving.iter().enumerate() {
-        esds[i] = (solved.as_ref()).map_or(f64::INFINITY, |s| esd(s.common_variances[n]));
-    }
-    let mut found = Vec::with_capacity(peaks.len());
-    let mut total = 0.0;
-    for (g, group) in problem.groups.iter().enumerate() {
-        for i in group.points.clone() {
-            total += (data.counts[i] / problem.errors[i]).powi(2);
-        }
-        for k in 0..group.peaks.len() {
-            let place = group.knots.len() + 2 * k;
-            let esd =
-                |i: usize| (solved.as_ref()).map_or(f64::INFINITY, |s| esd(s.variances[g][i]));
-            let at = state.own[g][place];
-            found.push(Fitted {
-                at,
-                at_esd: esd(place),
-                area: state.own[g][place + 1],
-                area_esd: esd(place + 1),
-                fwhm: law.fwhm(at).unwrap_or(0.0),
-            });
-        }
-    }
     Ok(Found {
         law,
-        esds,
-        at_zero: std::array::from_fn(|i| from.free[i] && !moving.contains(&i)),
-        peaks: found,
-        rwp: (chi2 / total).sqrt(),
-        chi2: reduced,
-        points,
+        esds: std::array::from_fn(|i| fit.esds[i]),
+        at_zero: std::array::from_fn(|i| fit.at_bound[i]),
+        rwp: fit.rwp(),
+        chi2: fit.reduced(),
+        points: fit.points,
+        peaks: fit.peaks,
     })
 }
 
@@ -786,6 +455,7 @@ mod tests {
         let all = Start {
             law: Law::default(),
             free: [true; CONSTANTS],
+            place_error: 0.0,
         };
         for lines in [Wavelengths::default(), copper] {
             let found = fitted(&lines, &all);
@@ -813,6 +483,86 @@ mod tests {
         }
     }
 
+    /// The points of a pattern whose places are off by about two fifths of a step.
+    #[test]
+    fn places_that_scatter_are_met_along_both_axes() {
+        let step = 0.02;
+        let mut seed = 11u64;
+        let mut normal = || {
+            let mut even = || {
+                seed = seed
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695);
+                (seed >> 11) as f64 / (1u64 << 53) as f64
+            };
+            let far = (-2.0 * (1.0 - even()).ln()).sqrt();
+            far * (2.0 * PI * even()).cos()
+        };
+        let rule = rule(40);
+        let law_of = Law {
+            axial: [0.0; 2],
+            ..TRUE
+        };
+        let shapes = (0..20)
+            .map(|n| Shape::new(true_place(n), law_of.parts(true_place(n)), [0.0; 2], &rule));
+        let shapes: Vec<Shape> = shapes.collect();
+        let places: Vec<f64> = (0..5_500).map(|i| 12.0 + step * f64::from(i)).collect();
+        let count = |x: &f64| {
+            let true_x = x + 0.4 * step * normal();
+            let peaks: f64 = shapes.iter().map(|own| own.at(true_x)).sum();
+            let own = 200.0 + 3000.0 * peaks;
+            own + own.sqrt() * normal()
+        };
+        let counts: Vec<f64> = places.iter().map(count).collect();
+        let data = Data {
+            places: &places,
+            counts: &counts,
+            errors: None,
+        };
+        let peaks: Vec<Peak> = (0..20)
+            .map(|n| Peak {
+                at: true_place(n) + 0.004,
+                fwhm: law_of.fwhm(true_place(n)).unwrap(),
+                area: 2800.0,
+                ..Peak::default()
+            })
+            .collect();
+        let run = |place_error: f64| {
+            let mut free = [true; CONSTANTS];
+            free[5] = false;
+            let start = Start {
+                law: Law::default(),
+                free,
+                place_error,
+            };
+            law(&data, &Wavelengths::default(), &peaks, &start).unwrap()
+        };
+        let [plain, both] = [0.0, 0.4].map(run);
+        assert!(plain.chi2 > 3.0, "{}", plain.chi2);
+        assert!((0.85..1.15).contains(&both.chi2), "{}", both.chi2);
+        let miss = |found: &Found| -> f64 {
+            let at = found.peaks.iter().enumerate();
+            at.map(|(n, own)| (own.at - true_place(n as i32)).powi(2))
+                .sum()
+        };
+        assert!(
+            miss(&both) < miss(&plain),
+            "{} {}",
+            miss(&both),
+            miss(&plain)
+        );
+        for (n, own) in both.peaks.iter().enumerate() {
+            assert!(
+                (own.at - true_place(n as i32)).abs() < 4.5 * own.at_esd,
+                "{own:?}"
+            );
+        }
+        for (i, letter) in NAMES.iter().enumerate().take(5) {
+            let off = (both.law.widths[i] - TRUE.widths[i]).abs();
+            assert!(off < 4.0 * both.esds[i], "{letter} {:?}", both.law);
+        }
+    }
+
     #[test]
     fn what_is_held_stays() {
         let mut law = TRUE;
@@ -823,6 +573,7 @@ mod tests {
             &Start {
                 law,
                 free: [false, false, true, false, true, false],
+                place_error: 0.0,
             },
         );
         assert_eq!(found.law.widths[..2], TRUE.widths[..2]);
@@ -850,6 +601,7 @@ mod tests {
         let start = Start {
             law: Law::default(),
             free: [true; CONSTANTS],
+            place_error: 0.0,
         };
         let refused = law(&data, &Wavelengths::default(), &[], &start).unwrap_err();
         assert!(refused.to_string().contains("as many peaks"), "{refused}");

@@ -26,6 +26,9 @@ pub struct Asked {
     pub pattern: String,
     /// By [`LETTERS`]; the last is S/L + H/L.
     pub constants: [Constant; CONSTANTS],
+    /// Of the places of the points, in steps to the next. Above 0 the distance to the curve is made
+    /// least along both axes.
+    pub place_error: f64,
 }
 
 /// A fitted law with the pattern it is from.
@@ -53,6 +56,7 @@ impl Asked {
         Self {
             pattern: pattern.into(),
             constants,
+            place_error: 0.0,
         }
     }
 
@@ -92,6 +96,7 @@ impl Asked {
                 axial: [share * sum, (1.0 - share) * sum],
             },
             free,
+            place_error: self.place_error,
         })
     }
 

@@ -48,7 +48,7 @@ fn measured() -> Project {
     project
 }
 
-fn by_client(path: &Path) -> Value {
+fn by_client(path: &Path, place_error: f64) -> Value {
     let folder = path.parent().unwrap().to_owned();
     let session = Session::start(folder, Arc::new(hrpd_cli::read), None, || {}).unwrap();
     session.send(Action::Serve(0), 0, Subject::Window);
@@ -57,7 +57,10 @@ fn by_client(path: &Path) -> Value {
     opened.unwrap();
     let hold = json!({ "X": 0.0, "Y": 0.0 });
     client
-        .call("fit_resolution", json!({ "hold": hold }))
+        .call(
+            "fit_resolution",
+            json!({ "hold": hold, "place_error": place_error }),
+        )
         .unwrap()
 }
 
@@ -79,7 +82,7 @@ fn the_widths_of_the_list_go_to_a_file_and_to_the_pattern() {
     screen.click("Fit the widths");
     screen.until("the fit", |s| s.sees("Rwp"));
     screen.settle();
-    let theirs = by_client(&path);
+    let theirs = by_client(&path, 0.0);
     let (rwp, chi2) = (&theirs["rwp"], &theirs["chi2"]);
     let told = format!(
         "Rwp {:.2} %, chi² {:.2}",
@@ -89,6 +92,14 @@ fn the_widths_of_the_list_go_to_a_file_and_to_the_pattern() {
     assert!(screen.sees(&told), "{told}: {}", screen.names());
     assert!(screen.sees("broader than the law: 49.8"));
     screen.picture("resolution");
+
+    screen.enter("error of the places", "0.3");
+    screen.click("Fit the widths");
+    let theirs = by_client(&path, 0.3);
+    let told = format!("chi² {:.2}", theirs["chi2"].as_f64().unwrap());
+    screen.until("the fit along both axes", |s| s.sees(&told));
+    screen.settle();
+    screen.picture("resolution-places");
 
     let file = path.with_file_name("widths.irf");
     screen.picks.lock().unwrap().push(vec![file.clone()]);

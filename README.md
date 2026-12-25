@@ -1252,7 +1252,9 @@ In the window, Tools, Instrument widths fits all peaks in use of the list togeth
 and, if the pattern has it, the axial divergence. The place and the area of each peak are free, so neither a cell nor a structure is
 needed; the pattern should be that of a standard whose grains are large and free of strain. A constant can be held at a value. The picture
 has the width of each peak by itself beside the law; a peak far above it is of something else or is two, and is better taken out of the
-list. The result goes to the pattern, to a resolution file of FullProf (`.irf`, read with Res = 1) or to the values of an
+list. With an "error of the places" above 0, in steps from one point to the next, the distance of every point to the curve is made
+least along both axes (orthogonal distance regression), for sharp peaks on few points or an axis that is not exact; `place_error`
+over MCP. The result goes to the pattern, to a resolution file of FullProf (`.irf`, read with Res = 1) or to the values of an
 instrument (`.json`) for new projects. An AI client has `fit_resolution`.
 
 `hrpd resolution lab6.h5 --out lab6.irf` writes the widths that a refined pattern has as such a file, to be read for other

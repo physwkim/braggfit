@@ -24,6 +24,10 @@ pub struct FitResolution {
     /// stays as the pattern has it. U V W are in deg² of variance, X Y in deg, axial is S/L + H/L.
     #[serde(default)]
     pub hold: Map<String, Value>,
+    /// The error of the measured places, in steps to the next point. Above 0 the fit is one of
+    /// orthogonal distances: for sharp peaks on few points, or an axis that is not exact.
+    #[serde(default)]
+    pub place_error: f64,
     /// Writes the widths to this new file: a FullProf resolution file (.irf, read with Res = 1) or
     /// values of an instrument (.json).
     pub path: Option<PathBuf>,
@@ -36,6 +40,7 @@ impl FitResolution {
     pub fn asked(&self, snapshot: &Snapshot) -> Result<Asked, String> {
         let pattern = pattern_name(snapshot, self.pattern.as_deref())?;
         let mut asked = Asked::of(snapshot, &pattern);
+        asked.place_error = self.place_error;
         let index = |name: &str| {
             let found = LETTERS.iter().position(|own| *own == name);
             found.ok_or_else(|| format!("{name} is none of {}", LETTERS.join(", ")))
