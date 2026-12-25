@@ -1270,12 +1270,6 @@ fn optics(
     if links.is_coded(lambda) && lambda.item.value.get() > 0.0 {
         first = lambda.item.value.get();
     }
-    let res = pattern.control.item.res;
-    if setting.has_second_widths() && res != 0 {
-        let reason = "a second wavelength with widths of its own besides a resolution file";
-        log.fatal(line, "Ratio", reason);
-        return None;
-    }
     if first <= 0.0 || (ratio != 0.0 && second <= 0.0) {
         log.fatal(line, "Lambda1 Lambda2", "the wavelengths must be positive");
         return None;
@@ -1313,6 +1307,7 @@ fn optics(
             log.note(pattern.range.line, "Sent0", reason);
         }
     }
+    let res = pattern.control.item.res;
     if res != 0 {
         let file = setting.file(RESOLUTION);
         write!(toml, "resolution = {{ file = \"{file}\", res = {res}").ok()?;

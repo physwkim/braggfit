@@ -1059,6 +1059,28 @@ fn a_resolution_file_goes_along() {
     assert_eq!(Some(p.file(file)), input.resolution.as_deref());
 }
 
+#[test]
+fn widths_of_a_second_wavelength_add_to_those_of_a_resolution_file() {
+    let widths = "  0.014 -0.011 0.010\n  0.0 0.0 0.0\n";
+    let text = with(SINGLE, "1.544400  0.50000", "1.544400 -0.50000");
+    let text = with(&text, "\nHexagonal\n", &format!("\n{widths}Hexagonal\n"));
+    let text = with(&text, "! Limits", &format!("{widths}! Limits"));
+    let text = with(
+        &text,
+        "   0   7   2   4   1   1   1   0   0   0   0   0",
+        "   0   7   2   4   1   1   1   0   0   0   0   1",
+    );
+    let text = with(&text, "!Ipr", "instrument.irf\n!Ipr");
+    let input = Input {
+        resolution: Some("own\n!\n!\n 0.1 -0.1 0.1 0 0 0\n 0.2 -0.1 0.1 0 0 0\n".into()),
+        ..Input::default()
+    };
+    let p = supplied(&text, &input, &Options::default()).ok().unwrap();
+    let lines = p.toml["instrument"]["line"].as_array().unwrap();
+    assert_eq!(lines[1]["own_widths"].as_bool(), Some(true));
+    near(p.value("pattern/U2"), 0.002 * VARIANCE);
+}
+
 fn measured() -> Input {
     let two_theta: Vec<f64> = (0..=2800).map(|i| 20.0 + 0.05 * f64::from(i)).collect();
     Input {
