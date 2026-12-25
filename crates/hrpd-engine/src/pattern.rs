@@ -5685,6 +5685,7 @@ mod tests {
         let mut angles = setup.clone();
         let single = crate::Single::new(0, &setup.phases[0], &[[1, 1, 0]]).unwrap();
         angles.terms = vec![Arc::new(single.of_axis())];
+        angles.background_parts.clear();
         let error = Model::new(&angles).err().unwrap().to_string();
         assert!(error.contains("µs or keV need"), "{error}");
         check_single(
