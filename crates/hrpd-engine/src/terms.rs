@@ -672,6 +672,12 @@ pub trait Term: Debug + Send + Sync {
         false
     }
 
+    /// Whether the widths and rates are those of single reflections, and not of a phase or the
+    /// instrument.
+    fn is_of_reflections(&self) -> bool {
+        false
+    }
+
     /// What of [`Self::widths`] the crystallites make. `is_resolved` says that the pattern has the
     /// widths of the instrument from elsewhere.
     fn sample(&self, _ray: &Ray, _values: &[f64], _is_resolved: bool) -> Option<Sample> {
@@ -1313,6 +1319,34 @@ impl Terms {
             variance: self.settled(total.variance),
             lorentzian: self.settled(total.lorentzian),
         }
+    }
+
+    /// Variance, Lorentzian width and the rates of rise and fall without what the phase as a whole
+    /// adds to them.
+    pub fn without_phase(&self, ray: &Ray, values: &[f64]) -> [f64; 4] {
+        let of_none = Ray {
+            phase: usize::MAX,
+            ..ray.clone()
+        };
+        let mut total = [(); 4].map(|()| self.none());
+        for (place, (term, own)) in self.terms.iter().enumerate() {
+            let ray = if term.is_of_reflections() {
+                ray
+            } else {
+                &of_none
+            };
+            let [variance, lorentzian, rise, fall] = &mut total;
+            if let Some(widths) = term.widths(ray, &values[own.clone()]) {
+                let at = (ray, values);
+                self.gather(variance, widths.variance, place, 2, at);
+                self.gather(lorentzian, widths.lorentzian, place, 1, at);
+            }
+            if let Some(tails) = term.tails(ray, &values[own.clone()]) {
+                rise.add(&tails.rise, own);
+                fall.add(&tails.fall, own);
+            }
+        }
+        total.map(|effect| effect.value)
     }
 
     /// See [`Term::may_narrow`].

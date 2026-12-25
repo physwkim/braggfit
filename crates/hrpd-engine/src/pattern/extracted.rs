@@ -2,17 +2,19 @@
 //! intensities a Le Bail fit leaves.
 
 use std::collections::HashMap;
+use std::f64::consts::LN_2;
 
 use phasesmith_crystallography::ScatteringBatch;
 use serde::{Deserialize, Serialize};
 
 use super::shelled::Sums;
-use super::{Atoms, Column, Intensities, Model, PhaseModel, listed, spacing, value};
+use super::{Atoms, Column, Intensities, Model, PhaseModel, Values, listed, spacing, value};
 use crate::bragg::{Misfit, Observed, PhaseFit, Reflection};
 use crate::extraction::{Held, Overlap, Part, Tie, equivalents, is_same};
 use crate::fit::Fit;
 use crate::model::{Params, Setup};
 use crate::modulated::Waves;
+use crate::terms::{Effect, Ray, Widths};
 use crate::{EngineError, unsupported};
 
 /// Correlations below this are left out of [`Extracted::covariances`].
@@ -40,6 +42,9 @@ impl Cause {
         *self == Self::Nuclear
     }
 }
+
+/// Number in [`Model::extracted_count`], phase, number in the phase.
+type Numbers = [usize; 3];
 
 /// A reflection of a Le Bail fit, as its reference line shows it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -454,9 +459,27 @@ impl Model<'_> {
         }
     }
 
-    /// The reflections of the extracted phases that have a place, without their areas: number in
-    /// [`Model::extracted_count`], phase, number in the phase.
-    fn outlines(&self, params: &Params) -> Result<Vec<([usize; 3], Extracted)>, EngineError> {
+    /// The width that [`Tie::Weight`] counts in; 0 where the phase makes all of it.
+    fn width_of_pattern(&self, ray: &Ray, at: &Values) -> f64 {
+        let k = self.shape_of[ray.phase];
+        let [variance, lorentzian, rise, fall] = self.terms.without_phase(ray, &at.terms);
+        let widths = Widths {
+            variance: Effect::constant(variance, 0),
+            lorentzian: Effect::constant(lorentzian, 0),
+        };
+        let fwhm = self.shapes[k].fwhm(ray.two_theta, &widths, &at.shapes[k]);
+        let own = fwhm.map_or(0.0, |[low, high]| 0.5 * (low + high));
+        let has_pulse = rise > 0.0 && fall > 0.0;
+        own + if has_pulse {
+            LN_2 * (rise.recip() + fall.recip())
+        } else {
+            0.0
+        }
+    }
+
+    /// The reflections of the extracted phases that have a place, without their areas, and their
+    /// [`Self::width_of_pattern`].
+    fn outlines(&self, params: &Params) -> Result<Vec<(Numbers, Extracted, f64)>, EngineError> {
         let at = self.values(params)?;
         let reference = self.lines(params)?[0];
         let mut found = Vec::new();
@@ -476,6 +499,7 @@ impl Model<'_> {
                     continue;
                 };
                 let intensity = self.terms.beside_strength(&placed.ray, &at.terms).value;
+                let of_pattern = self.width_of_pattern(&placed.ray, &at);
                 let Some(arc) = self.arc(placed, &at)? else {
                     continue;
                 };
@@ -492,7 +516,7 @@ impl Model<'_> {
                     factor: phase.multiplicity[r] as f64 * intensity,
                     covariances: Vec::new(),
                 };
-                found.push(([number, p, r], one));
+                found.push(([number, p, r], one, of_pattern));
             }
         }
         Ok(found)
@@ -509,9 +533,9 @@ impl Model<'_> {
         if !self.phases.iter().any(|own| own.extracted) {
             return Ok(division);
         }
-        let mut placed: Vec<Vec<(usize, usize, Extracted)>> = vec![Vec::new(); self.phases.len()];
-        for ([number, p, r], one) in self.outlines(params)? {
-            placed[p].push((number, r, one));
+        let mut placed = vec![Vec::new(); self.phases.len()];
+        for ([number, p, r], one, of_pattern) in self.outlines(params)? {
+            placed[p].push((number, r, one, of_pattern));
         }
         let mut first = 0;
         for (p, (own, phase)) in phases.enumerate().filter(|(_, (own, _))| own.extracted) {
@@ -521,7 +545,7 @@ impl Model<'_> {
             let placed = &placed[p];
             let mut inside = vec![asked.region.is_none(); own.count()];
             if let Some([low, high]) = asked.region {
-                for (_, r, one) in placed {
+                for (_, r, one, _) in placed {
                     inside[*r] = (low..=high).contains(&one.position);
                 }
             }
@@ -571,7 +595,7 @@ impl Model<'_> {
                 }
             }
             // Nothing of these is in the pattern, whatever area they have.
-            for (number, _, one) in placed {
+            for (number, _, one, _) in placed {
                 if one.factor < NO_FACTOR {
                     division.held[*number] = Some(0.0);
                 }
@@ -596,18 +620,24 @@ impl Model<'_> {
                 continue;
             };
             let mut open: Vec<_> = (placed.iter())
-                .filter(|(number, _, one)| division.held[*number].is_none() && one.factor > 0.0)
+                .filter(|(number, _, one, _)| division.held[*number].is_none() && one.factor > 0.0)
                 .collect();
             open.sort_by(|a, b| a.2.position.total_cmp(&b.2.position));
             for two in open.windows(2) {
-                let [(i, _, a), (j, _, b)] = [two[0], two[1]];
-                let apart = (b.position - a.position) / (within * 0.5 * (a.width + b.width));
-                if apart < 1.0 {
+                let [(i, _, a, first), (j, _, b, second)] = [two[0], two[1]];
+                let both = match tie {
+                    Tie::Spread(_) => a.width + b.width,
+                    Tie::Weight(_) => first + second,
+                };
+                let (distance, reach) = (b.position - a.position, within * 0.5 * both);
+                if distance < reach {
                     division.pairs.push(Pair {
                         members: [(*i, a.factor), (*j, b.factor)],
                         tie: match tie {
                             Tie::Spread(_) => tie,
-                            Tie::Weight(weight) => Tie::Weight(weight * (1.0 - apart).powi(2)),
+                            Tie::Weight(weight) => {
+                                Tie::Weight(weight * (1.0 - distance / reach).powi(2))
+                            }
                         },
                     });
                 }
@@ -655,7 +685,7 @@ impl Model<'_> {
         held: impl Fn(usize) -> bool,
     ) -> Result<Vec<(usize, Extracted)>, EngineError> {
         let outlines = self.outlines(params)?.into_iter();
-        let whole = outlines.map(|([number, ..], one)| {
+        let whole = outlines.map(|([number, ..], one, _)| {
             let whole = Extracted {
                 area: areas[number],
                 held: held(number),

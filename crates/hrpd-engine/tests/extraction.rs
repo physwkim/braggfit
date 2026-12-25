@@ -411,6 +411,54 @@ fn a_weighted_restraint_counts_against_what_the_data_say_of_a_pair() {
 }
 
 #[test]
+fn a_weighted_restraint_reaches_as_far_as_the_width_without_the_phase() {
+    let (mut setup, _, _) = made(0.2, false);
+    setup.phases[0].own_widths = true;
+    let mut start = initial_parameters(&setup).unwrap();
+    for (name, value) in [
+        ("pattern/W", 0.01),
+        ("o/W", 0.03),
+        ("pattern/background/0", 200.0),
+    ] {
+        start.get_mut(name).unwrap().value = value;
+    }
+    for name in ["pattern/X", "pattern/Y", "o/X", "o/Y"] {
+        start.get_mut(name).unwrap().value = 0.0;
+    }
+    let mut truth = fit(&setup, &start).patterns.remove(0).extracted;
+    let is = |one: &Extracted, hkl: [f64; 3]| one.hkl.map(f64::abs) == hkl;
+    let pair = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    for one in &mut truth {
+        one.area = if is(one, pair[0]) { 4000.0 } else { 1000.0 };
+    }
+    let y = calculate_extracted(&setup, &start, &[truth.clone()]).unwrap();
+    Arc::make_mut(&mut setup.data).intensity = y.into_iter().next().unwrap().calculated;
+    let [a, b] = pair.map(|hkl| truth.iter().find(|one| is(one, hkl)).unwrap());
+    // Four times the variance, so twice the width.
+    let of_pattern = 0.25 * (a.width + b.width);
+    let distance = (a.position - b.position).abs();
+    let ratio = |fraction: f64, tie: Tie| {
+        let within = distance / (fraction * of_pattern);
+        let overlap = Some(Overlap { within, tie });
+        let extraction = Extraction {
+            overlap,
+            ..Extraction::default()
+        };
+        let found = fit(&with(&setup, extraction), &start).patterns.remove(0);
+        let [a, b] = pair.map(|hkl| {
+            let one = found.extracted.iter().find(|one| is(one, hkl)).unwrap();
+            one.area / one.factor
+        });
+        a / b
+    };
+    let stiff = Tie::Weight(1.0e8);
+    assert!((ratio(0.9, stiff) - 1.0).abs() < 1.0e-3);
+    let free = ratio(1.1, stiff);
+    assert!(free > 3.0, "{free}");
+    assert!((ratio(1.9, Tie::Spread(1.0e-4)) - 1.0).abs() < 0.01);
+}
+
+#[test]
 fn what_cannot_be_held_is_refused() {
     let (setup, start, _) = made(0.8, false);
     let refused = |extraction: Extraction| {

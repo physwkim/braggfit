@@ -67,7 +67,9 @@ pub enum Tie {
     Spread(f64),
     /// Of (1 − D/(`within` × FWHM))² √(K₁K₂) for two at a distance D, where K is the curvature of
     /// χ² by the |F|² of each: the closer they are, the stiffer, and the same for data of any
-    /// scale and precision. The Pawley program of FullProf has `Restraint_Weight` so.
+    /// scale and precision. The FWHM is that without what the phase adds to it (size, strain and
+    /// widths of its own) but with the widths of single reflections, and over times of flight with
+    /// ln 2 (1/rise + 1/fall) of the pulse. The Pawley program of FullProf has `Restraint_Weight` so.
     Weight(f64),
 }
 
