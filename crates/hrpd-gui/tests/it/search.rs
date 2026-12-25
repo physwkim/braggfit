@@ -153,6 +153,18 @@ fn the_example_is_solved_and_refined_in_the_window() {
             s.click_part(&format!("{step}: "));
         });
     }
+    let snapshot = screen.session().view().snapshot.clone();
+    let member = &snapshot.experiment.patterns[0];
+    let (pattern, phase) = (&member.name, &member.setup.phases[0].name);
+    let list = folder("search-overlapping").join("list.int");
+    screen.pick(&list);
+    screen.click("Export");
+    screen.settle();
+    screen.picture("search-export");
+    screen.click(&format!("Overlapping intensities: {phase} in {pattern}…"));
+    screen.until("the list", |_| list.exists());
+    let written = std::fs::read_to_string(&list).unwrap();
+    assert_eq!(written, snapshot.overlap_list(pattern, phase).unwrap());
     screen.tool("Search for a structure");
     screen.harness.run_steps(3);
     pictures(&mut screen, "search-form");
@@ -310,6 +322,55 @@ fn an_input_without_data_is_searched_in_the_window() {
         click(&mut screen, "Take over solution 1");
         assert!(!screen.session().view().snapshot.has_data());
     }
+}
+
+#[test]
+fn a_range_whose_ends_join_is_set_and_searched() {
+    let mut screen = Screen::opened("", &asking("search-joined", ""), SIZES[0]);
+    screen.tool("Search for a structure");
+    screen.harness.run_steps(3);
+    screen.click("More about the search");
+    screen.harness.run_steps(20);
+    let tick = "join the limits of sulfate/so4/chi";
+    assert!(!screen.sees(tick));
+    let range = "range of sulfate/so4/chi";
+    screen.reach(range);
+    screen.typed(range, "0 to 120");
+    screen.harness.run_steps(3);
+    screen.reach(tick);
+    screen.click(tick);
+    pictures(&mut screen, "search-joined");
+    let job = search(&mut screen);
+    let Some(End::Search { found, .. }) = &job.end else {
+        panic!("{:?}", job.end);
+    };
+    let chi = found.runs[0].values["sulfate/so4/chi"];
+    assert!((0.0..=120.0).contains(&chi), "{chi}");
+}
+
+#[test]
+fn a_search_near_the_start_shows_and_keeps_its_ranges() {
+    let mut screen = Screen::opened("", &asking("search-near", ""), SIZES[0]);
+    screen.tool("Search for a structure");
+    screen.harness.run_steps(3);
+    screen.click("More about the search");
+    screen.harness.run_steps(20);
+    screen.reach("distance from the start");
+    screen.typed("distance from the start", "0.4");
+    screen.typed("angle from the start", "20");
+    screen.harness.run_steps(3);
+    pictures(&mut screen, "search-near");
+    let start = screen.session().view().snapshot.params.clone();
+    let job = search(&mut screen);
+    let Some(End::Search { found, .. }) = &job.end else {
+        panic!("{:?}", job.end);
+    };
+    let values = &found.runs[0].values;
+    let off = |name: &str| (values[name] - start[name].value).abs();
+    for name in ["theta", "phi", "chi"].map(|name| format!("sulfate/so4/{name}")) {
+        assert!(off(&name) <= 20.0 + 1.0e-9, "{name}: {}", off(&name));
+    }
+    assert!(off("sulfate/Pb/x") < 0.1);
 }
 
 #[test]

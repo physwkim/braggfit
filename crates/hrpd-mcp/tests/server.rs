@@ -1254,6 +1254,11 @@ fn intensities_of_a_le_bail_fit_have_a_patterson_map() {
             );
         }
     }
+    let asked = json!({ "kind": "reflections", "path": "g.int", "pattern": "pattern" });
+    let told = client.call("export", asked).unwrap();
+    let written = std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap();
+    let kept = shared.snapshot().overlap_list("pattern", "g").unwrap();
+    assert_eq!(written, kept);
     // The atoms of the phase give the phases and the scale.
     let observed = vectors("observed").unwrap();
     assert_eq!(observed["unit"], "e/Å³");
@@ -2078,6 +2083,18 @@ fn the_iteration_limit_and_the_radiation_are_set() {
     assert_eq!(model["max_iterations"], 7);
     assert_eq!(model["radiation"], radiation);
     assert_eq!(model["weighting"], "likelihood");
+    let crystal = |mosaic: f64| {
+        let polarization = json!({ "monochromator": 60.0, "mosaic": mosaic });
+        ask(json!({ "radiation": { "x_ray": { "polarization": polarization } } }))
+    };
+    for (mosaic, fraction) in [(1.0, 0.8), (0.0, 2.0 / 3.0)] {
+        let model = crystal(mosaic).unwrap()["model"][0].clone();
+        let own = model["radiation"]["x_ray"]["polarization"]
+            .as_f64()
+            .unwrap();
+        assert!((own - fraction).abs() < 1e-12, "{own}");
+    }
+    assert!(crystal(1.5).is_err());
     let model = ask(json!({ "radiation": "neutron" })).unwrap()["model"][0].clone();
     assert_eq!(model["radiation"], "neutron");
     let model = ask(json!({ "radiation": "electron" })).unwrap()["model"][0].clone();
@@ -2906,6 +2923,55 @@ fn satellites_of_x_rays_are_extracted_in_one_call() {
     let snapshot = served.snapshot();
     let phase = &snapshot.experiment.patterns[0].setup.phases[0];
     assert!(phase.lebail && phase.magnetic.is_some());
+}
+
+#[test]
+fn magnetic_reflections_moments_strains_and_weights_are_set() {
+    let served = project(300, 5);
+    let place = Place::new("settings", Some(served.clone()));
+    std::fs::copy(ions(), place.root.join("project/ions.txt")).unwrap();
+    let client = place.client();
+    let ask = |mut arguments: Value| {
+        arguments["base_revision"] = json!(served.snapshot().revision);
+        client.call("set_model", arguments)
+    };
+    ask(json!({
+        "phase": "g",
+        "radiation": "neutron",
+        "magnetic": { "waves": [[0, 0, 0]], "moments": { "atoms": [
+            { "name": "Pb", "site": "Pb1", "moments": [{ "real": [0, 0, 3] }],
+              "form_factor": { "table": "ions.txt", "ion": "MX2" } },
+        ] } },
+    }))
+    .unwrap();
+    let restraint = "g: moment Pb = 4 ± 0.1";
+    let answer = ask(json!({ "restraints": [restraint] })).unwrap();
+    assert_eq!(answer["restraints"], json!([restraint]));
+
+    let extraction = json!({ "only": "magnetic" });
+    let answer = ask(json!({ "phase": "g", "lebail": true, "extraction": extraction })).unwrap();
+    let phase = &answer["model"][0]["phases"][0];
+    assert_eq!(phase["extraction"]["only"], "magnetic", "{phase}");
+
+    let strain = json!({ "harmonic_strain": {
+        "phase": 0, "strain": 0.001, "order": 2, "mixing": 0.5,
+    } });
+    let inverse = json!({ "inverse": { "at": 12.0, "terms": 2 } });
+    let answer = ask(json!({
+        "corrections": [strain],
+        "background": { "terms": 2, "parts": [inverse] },
+        "weighting": { "shelx": { "a": 0.05, "d": 1.0 } },
+    }))
+    .unwrap();
+    let model = &answer["model"][0];
+    assert_eq!(model["corrections"][0], strain);
+    assert_eq!(model["background_parts"], json!([inverse]));
+    assert_eq!(model["weighting"]["shelx"]["a"], 0.05, "{model}");
+    let snapshot = served.snapshot();
+    let names = ["pattern/background/inverse2", "g/strain_2_0"];
+    assert!(names.iter().all(|name| snapshot.params.contains_key(*name)));
+    let refused = ask(json!({ "weighting": { "shelx": { "c": 0.1 } } }));
+    assert!(refused.is_err(), "{refused:?}");
 }
 
 #[test]
@@ -4305,6 +4371,17 @@ fn a_pattern_of_times_of_flight_is_one_everywhere() {
     let highest = points.max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;
     let nearest = (rows[0].marks.iter()).map(|mark| (mark.two_theta - highest).abs());
     assert!(nearest.fold(f64::MAX, f64::min) < 60.0);
+
+    let mut correction = json!({ "time_of_flight": bank });
+    correction["time_of_flight"]["two_theta"] = json!(120.0);
+    correction["time_of_flight"]["pulse"] = json!("symmetric");
+    let turned = json!({ "corrections": [correction] });
+    let turned = call("set_model", turned).unwrap()["model"][0]["corrections"][0].clone();
+    assert_eq!(turned["time_of_flight"]["two_theta"], 120.0);
+    assert_eq!(turned["time_of_flight"]["pulse"], "symmetric");
+    let params = shared.snapshot().params.clone();
+    let values = ["difA", "difB"].map(|name| params[&format!("pattern/{name}")].value);
+    assert_eq!(values, [-3.0, 5.0]);
 }
 
 #[test]
@@ -4530,7 +4607,9 @@ fn the_search_of_an_input_is_given_to_the_tool() {
     let input = folder.join("search.toml");
     let text = std::fs::read_to_string(&input).unwrap();
     let asked = "intensities = \"few.int\"\nfixed = [\"sulfate/Pb/x\"]\n\
-                 limits = { \"sulfate/Pb/z\" = [0.1, 0.6] }\noverlap = { error = 0.05 }\n\
+                 limits = { \"sulfate/Pb/z\" = [0.1, 0.6] }\nperiodic = [\"sulfate/Pb/z\"]\n\
+                 around = { distance = 0.5 }\n\
+                 overlap = { error = 0.05 }\n\
                  options = { runs = 1, cycles = 1, temperatures = 2, seed = 4 }\n\
                  [[search.bodies]]\nname = \"own\"\nphase = \"sulfate\"\natoms = [\"S\", \"O1\"]\n\
                  internal = { cartesian = [[0, 0, 0], [0, 0, 1.48]] }\ncentre = [0.1, 0.2, 0.3]\n\
@@ -4543,6 +4622,8 @@ fn the_search_of_an_input_is_given_to_the_tool() {
     for (name, value) in [
         ("fixed", json!(["sulfate/Pb/x"])),
         ("limits", json!({ "sulfate/Pb/z": [0.1, 0.6] })),
+        ("periodic", json!(["sulfate/Pb/z"])),
+        ("around", json!({ "distance": 0.5, "angle": 30.0 })),
         ("overlap_error", json!(0.05)),
         ("seed", json!(4)),
     ] {

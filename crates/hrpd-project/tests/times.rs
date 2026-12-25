@@ -556,3 +556,32 @@ fn a_bank_at_another_angle_keeps_its_values_and_its_file() {
     assert_eq!(parts[0].spec(), Some(over_times(dif_c)));
     assert_eq!(now.params["pattern/background/debye1"].value, 3.0);
 }
+
+#[test]
+fn a_bank_with_another_pulse_keeps_its_calibration() {
+    let project = project(50);
+    let path = write("pulse", 10.0);
+    project
+        .execute(load("pattern", &path, Some(bank(5000.0))))
+        .unwrap();
+    for (name, value) in [("difA", -3.0), ("sigma1", 40.0), ("alpha1", 0.5)] {
+        set(&project, &format!("pattern/{name}"), value);
+    }
+    let pulses = |pulse| {
+        let mut changed = bank(5000.0);
+        changed.pulse = pulse;
+        let terms = vec![TermSpec::TimeOfFlight(changed)];
+        let pattern = "pattern".into();
+        project
+            .execute(Command::SetTerms { pattern, terms })
+            .unwrap();
+        project.snapshot().params.clone()
+    };
+    for pulse in [PulseShape::Symmetric, PulseShape::IkedaCarpenter] {
+        let params = pulses(pulse);
+        assert_eq!(params["pattern/difA"].value, -3.0);
+        assert_eq!(params["pattern/sigma1"].value, 40.0);
+        // One name, another meaning.
+        assert!(params.get("pattern/alpha1").is_none_or(|p| p.value != 0.5));
+    }
+}

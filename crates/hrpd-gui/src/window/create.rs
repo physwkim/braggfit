@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use egui::{Button, ComboBox, Grid, ScrollArea, Ui};
 use hrpd_engine::Weighting;
 use hrpd_project::create::{
-    Beam, Data, Geometry, Instrument, New, Polarization, Resolution, Sampling, Structure, Told,
-    Widths, look, read_structure,
+    Beam, Data, Geometry, Instrument, Monochromator, New, Polarization, Resolution, Sampling,
+    Structure, Told, Widths, look, read_structure,
 };
 use hrpd_project::instrument::{Given, Second};
 
@@ -27,6 +27,7 @@ enum Polarized {
     #[default]
     Unknown,
     Fraction,
+    Monochromator,
     Corrected,
 }
 
@@ -45,6 +46,8 @@ struct Fields {
     geometry: Option<Geometry>,
     polarized: Polarized,
     polarization: String,
+    /// 2θ and the mosaic share.
+    monochromator: [String; 2],
     points: Points,
     bin_width: String,
     axial: [String; 2],
@@ -61,7 +64,12 @@ impl Fields {
         let (polarized, polarization) = match instrument.polarization {
             None => (Polarized::Unknown, None),
             Some(Polarization::Fraction(p)) => (Polarized::Fraction, Some(p)),
+            Some(Polarization::Monochromator(_)) => (Polarized::Monochromator, None),
             Some(Polarization::Applied(_)) => (Polarized::Corrected, None),
+        };
+        let crystal = match instrument.polarization {
+            Some(Polarization::Monochromator(own)) => [Some(own.monochromator), Some(own.mosaic)],
+            _ => [None; 2],
         };
         let (points, width) = match instrument.sampling {
             None => (Points::Unknown, None),
@@ -74,6 +82,7 @@ impl Fields {
             geometry: instrument.geometry,
             polarized,
             polarization: text(polarization),
+            monochromator: crystal.map(text),
             points,
             bin_width: text(width),
             axial: [axial(0), axial(1)],
@@ -137,6 +146,18 @@ impl Fields {
                 Polarized::Corrected => Some(Polarization::CORRECTED),
                 Polarized::Fraction => {
                     number("Polarization", &self.polarization)?.map(Polarization::Fraction)
+                }
+                Polarized::Monochromator => {
+                    let [angle, mosaic] = &self.monochromator;
+                    let mosaic = number("Mosaic share", mosaic)?;
+                    let crystal = number("Monochromator", angle)?.map(|angle| Monochromator {
+                        monochromator: angle,
+                        mosaic: mosaic.unwrap_or(Monochromator::whole()),
+                    });
+                    if let Some(own) = crystal {
+                        own.fraction()?;
+                    }
+                    crystal.map(Polarization::Monochromator)
                 }
                 Polarized::Unknown => None,
             }
@@ -876,6 +897,19 @@ impl Form {
                 ui.radio_value(&mut fields.polarized, Polarized::Fraction, "Fraction");
                 if fields.polarized == Polarized::Fraction {
                     field(ui, "Polarized fraction", UNKNOWN, &mut fields.polarization);
+                }
+                ui.radio_value(
+                    &mut fields.polarized,
+                    Polarized::Monochromator,
+                    "Monochromator",
+                )
+                .on_hover_text("A crystal in the beam of an unpolarized tube");
+                if fields.polarized == Polarized::Monochromator {
+                    let [angle, mosaic] = &mut fields.monochromator;
+                    ui.label("2θ");
+                    field(ui, "Monochromator 2θ (°)", "degrees", angle);
+                    ui.label("mosaic");
+                    field(ui, "Mosaic share", "share, 1", mosaic);
                 }
                 let text = "Data are corrected";
                 ui.radio_value(&mut fields.polarized, Polarized::Corrected, text);

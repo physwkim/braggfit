@@ -5,10 +5,13 @@ use hrpd_engine::{
     Species, State, Valences, read_pairs,
 };
 use phasesmith_workflows::SiteCoordinateModel;
+use serde::{Deserialize, Serialize};
 
 use crate::contacts::{Partner, REACH, Rule};
 use crate::data::{cell, of_areas};
-use crate::geometry::{Cell, Matrix, Operation, Turn, Vector, angles, euler, matrix, plus, times};
+use crate::geometry::{
+    Cell, Matrix, Operation, Turn, Vector, angles, euler, length, matrix, plus, times,
+};
 use crate::random::Random;
 use crate::same::Same;
 use crate::scattering::{Complex, Scattering};
@@ -27,10 +30,82 @@ enum Role {
         direction: Vector,
     },
     Turning,
-    /// Of an atom within a body. A torsion and an azimuth repeat after 360°.
-    Internal {
-        repeats: bool,
-    },
+    /// Of an atom within a body.
+    Internal(Inside),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Inside {
+    Length,
+    Angle,
+    /// A torsion or an azimuth, which repeats after 360°.
+    Turn,
+}
+
+impl Inside {
+    /// By the end of the name of its parameter.
+    fn of(name: &str) -> Self {
+        match name.rsplit('/').next() {
+            Some("angle" | "theta") => Self::Angle,
+            Some("torsion" | "phi") => Self::Turn,
+            _ => Self::Length,
+        }
+    }
+}
+
+/// How far from their values the positions are searched.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Around {
+    /// Å, of an atom or the centre of a body along each of its directions. A free length within a
+    /// body has a quarter of it.
+    pub distance: f64,
+    /// Degrees, of each angle of the orientation of a body and of a free torsion within it.
+    #[serde(default = "Around::usual_angle")]
+    pub angle: f64,
+}
+
+impl Around {
+    /// Degrees that a free bond angle may change.
+    const BEND: f64 = 10.0;
+
+    #[must_use]
+    pub fn usual_angle() -> f64 {
+        30.0
+    }
+
+    /// Gives the free ones of `params` the limits that they lack.
+    pub fn limit(
+        &self,
+        phase: &Phase,
+        bodies: &[Body],
+        params: &mut Params,
+    ) -> Result<(), SearchError> {
+        let above = |v: f64| v > 0.0 && v.is_finite();
+        if !(above(self.distance) && above(self.angle)) {
+            return Err(input(
+                "a search around the values needs an Å and an angle above 0",
+            ));
+        }
+        let axes = cell(phase)?.direct_basis;
+        for own in units(phase, bodies)?.1 {
+            let Some(param) = params.get_mut(&own.name) else {
+                continue;
+            };
+            let State::Free { min, max } = &mut param.state else {
+                continue;
+            };
+            let by = match own.role {
+                Role::Shift { direction, .. } => self.distance / length(times(&axes, direction)),
+                Role::Turning | Role::Internal(Inside::Turn) => self.angle,
+                Role::Internal(Inside::Length) => 0.25 * self.distance,
+                Role::Internal(Inside::Angle) => Self::BEND,
+            };
+            min.get_or_insert(param.value - by);
+            max.get_or_insert(param.value + by);
+        }
+        Ok(())
+    }
 }
 
 /// A free parameter with its limits.
@@ -181,7 +256,7 @@ pub fn positions(phase: &Phase, bodies: &[Body]) -> Result<Params, SearchError> 
     Ok((positions.into_iter())
         .map(|own| {
             let state = match own.role {
-                Role::Internal { repeats: false } => State::Fixed,
+                Role::Internal(Inside::Length | Inside::Angle) => State::Fixed,
                 _ => State::Free {
                     min: None,
                     max: None,
@@ -267,11 +342,7 @@ fn units(phase: &Phase, bodies: &[Body]) -> Result<(Vec<Unit>, Vec<Position>), S
                     }
                 }
                 Some(0..3) => Role::Turning,
-                Some(_) => Role::Internal {
-                    repeats: ["/torsion", "/phi"]
-                        .iter()
-                        .any(|end| parameter.name.ends_with(end)),
-                },
+                Some(_) => Role::Internal(Inside::of(&parameter.name)),
             };
             list.push(place(parameter.name, role, parameter.default));
         }
@@ -341,8 +412,8 @@ fn period(slopes: &[(Role, f64)]) -> Option<f64> {
         Role::Shift { direction, .. } => (1..=24)
             .map(f64::from)
             .find(|n| direction.iter().all(|d| whole(n * d))),
-        Role::Turning | Role::Internal { repeats: true } => Some(360.0),
-        Role::Internal { repeats: false } => None,
+        Role::Turning | Role::Internal(Inside::Turn) => Some(360.0),
+        Role::Internal(Inside::Length | Inside::Angle) => None,
     };
     let each: Vec<(f64, f64)> = (slopes.iter())
         .map(|&(role, slope)| own(role).map(|period| (period, slope)))
@@ -397,6 +468,25 @@ impl Problem {
         let target = Target::of_profile(squares)?;
         let observed = (&*single, &*unresolved);
         Self::with(setup, phase, bodies, params, observed, target, contacts)
+    }
+
+    /// With the two limits of these parameters as one place: a move beyond the one goes on from the
+    /// other, in place of turning back.
+    pub fn joined(mut self, names: &[String]) -> Result<Self, SearchError> {
+        for name in names {
+            let found = self
+                .variables
+                .iter_mut()
+                .find_map(|moving| match &mut moving.variable {
+                    Variable::Scalar { at, repeats, .. } if self.scalars[*at] == *name => {
+                        Some(repeats)
+                    }
+                    _ => None,
+                });
+            *found.ok_or_else(|| input(format!("{name} has no limits that could join")))? = true;
+        }
+        self.exchanges = exchanges(&self.units, &self.positions, &self.variables);
+        Ok(self)
     }
 
     /// `observed` are the values that `target` is for, and the sums of those that nothing tells

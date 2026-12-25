@@ -10,8 +10,8 @@ use hrpd_engine::{
 };
 use hrpd_io::Pattern;
 use hrpd_search::{
-    Contact, Observed, Options, Overlap, Problem, Reflection, Report, SearchError, Sum, Weights,
-    group, positions, read_intensities, read_points, search,
+    Around, Contact, Observed, Options, Overlap, Problem, Reflection, Report, SearchError, Sum,
+    Weights, group, positions, read_intensities, read_points, search, write_intensities,
 };
 
 type Values = BTreeMap<String, f64>;
@@ -603,6 +603,123 @@ fn tied_atoms_move_together() {
 }
 
 #[test]
+fn a_body_with_an_axis_is_found_within_limits_that_join() {
+    let lengths = [("S", 2.847), ("O", 5.803)];
+    let flat = |angles| Body {
+        name: "so3".into(),
+        phase: "A".into(),
+        atoms: ["S1", "O1", "O2", "O3"]
+            .map(|label| Some(label.into()))
+            .into(),
+        internal: Internal::Spherical(vec![
+            [0.0; 3],
+            [1.5, 110.0, 0.0],
+            [1.5, 110.0, 120.0],
+            [1.5, 110.0, 240.0],
+        ]),
+        centre: [0.23, 0.41, 0.17],
+        angles,
+        tls: None,
+    };
+    let start = ["S1", "O1", "O2", "O3"].map(|label| (label, [0.11, 0.12, 0.13], 1.0));
+    let phase = with_lengths(phase(SALT, "P 1 21/c 1", &start), &lengths);
+    let bodies = [flat([63.0, 128.0, 41.0])];
+    let mut params = positions(&phase, &bodies).unwrap();
+    let chi = "A/so3/chi".to_owned();
+    // The true angle is at an end of the range.
+    params.get_mut(&chi).unwrap().state = State::Free {
+        min: Some(41.0),
+        max: Some(161.0),
+    };
+    let truth = values(&params);
+    let make = |observed: &[Observed]| {
+        let made = problem_of(&phase, &bodies, &params, Radiation::Neutron, observed, &[]);
+        made.unwrap()
+    };
+    let any = simulated(&phase, &atoms(&phase), 3.0);
+    let places = make(&any).atoms(&truth).unwrap();
+    let observed = simulated(&phase, &places, 1.5);
+    let joined = std::slice::from_ref(&chi);
+    let problem = make(&observed).joined(joined).unwrap();
+    let options = Options {
+        cycles: 100,
+        ..Options::default()
+    };
+    let report = run(&problem, &options);
+    let best = report.best().unwrap();
+    assert!((41.0..=161.0).contains(&best.values[&chi]));
+    let off = problem.difference(&best.values, &truth, 0.1).unwrap();
+    assert!(off.is_some(), "{best:?}");
+
+    for name in ["A/so3/O1/distance", "A/none/x"] {
+        let refused = make(&observed).joined(&[name.into()]).err().unwrap();
+        assert!(refused.to_string().contains(name), "{refused}");
+    }
+}
+
+#[test]
+fn limits_around_the_values_fill_in_what_has_none() {
+    let phase = salt();
+    let own = chain([0.1, 0.2, 0.3], [40.0, 50.0, 60.0], [70.0, 80.0]);
+    let atoms = ["N1", "C1", "C2", "O1", "Cl1"].map(|label| (label, [0.11, 0.12, 0.13], 1.0));
+    let of_body = self::phase(SALT, "P 1 21/c 1", &atoms);
+    let limits = |params: &Params, name: &str| match params[name].state {
+        State::Free {
+            min: Some(min),
+            max: Some(max),
+        } => [min, max],
+        ref other => panic!("{name}: {other:?}"),
+    };
+    let around = Around {
+        distance: 0.4,
+        angle: 25.0,
+    };
+    let near = |a: [f64; 2], b: [f64; 2]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1.0e-9);
+
+    let mut params = positions(&phase, &[]).unwrap();
+    params.get_mut("A/P1/x").unwrap().value = 0.7;
+    params.get_mut("A/O1/x").unwrap().state = State::Fixed;
+    let half = State::Free {
+        min: Some(0.4),
+        max: None,
+    };
+    params.get_mut("A/O2/x").unwrap().state = half;
+    around.limit(&phase, &[], &mut params).unwrap();
+    let by = 0.4 / SALT[0];
+    assert!(near(limits(&params, "A/P1/x"), [0.7 - by, 0.7 + by]));
+    assert!(near(limits(&params, "A/O2/x"), [0.4, 0.488 + by]));
+    assert_eq!(params["A/O1/x"].state, State::Fixed);
+
+    let bodies = [own];
+    let mut params = positions(&of_body, &bodies).unwrap();
+    for name in ["A/chain/O1/distance", "A/chain/O1/angle"] {
+        params.get_mut(name).unwrap().state = State::Free {
+            min: None,
+            max: None,
+        };
+    }
+    around.limit(&of_body, &bodies, &mut params).unwrap();
+    let of = |name: &str| (limits(&params, name), params[name].value);
+    for (name, by) in [
+        ("A/chain/z", 0.4 / SALT[2]),
+        ("A/chain/phi", 25.0),
+        ("A/chain/O1/torsion", 25.0),
+        ("A/chain/O1/distance", 0.1),
+        ("A/chain/O1/angle", 10.0),
+    ] {
+        let (limits, value) = of(name);
+        assert!(near(limits, [value - by, value + by]), "{name}: {limits:?}");
+    }
+    assert_eq!(params["A/chain/C1/distance"].state, State::Fixed);
+
+    let none = Around {
+        distance: 0.0,
+        ..around
+    };
+    assert!(none.limit(&phase, &[], &mut params).is_err());
+}
+
+#[test]
 fn an_atom_that_would_leave_its_special_position_is_refused() {
     let half = [
         ("Sr1", [0.2, 0.25, 0.3], 1.0),
@@ -781,6 +898,52 @@ fn a_list_of_intensities_is_read() {
     let list = read_intensities(&sums, &phase).unwrap();
     assert_eq!((list[1].value, list[1].sum), (30.0, Sum::Amplitudes));
     assert_eq!(list[1].reflections[0].factor, 1.0);
+}
+
+#[test]
+fn a_list_of_sums_is_read_as_it_was_written() {
+    let phase = salt();
+    let known = |hkl: [i32; 3], squared: f64| {
+        let theta = (0.75 / d_spacing(&phase, hkl)).asin();
+        let family = phase.space_group().reflection_family(hkl, true).unwrap();
+        let factor = family.multiplicity as f64 / (2.0 * theta.sin().powi(2) * theta.cos());
+        (Reflection { hkl, factor }, factor * squared)
+    };
+    // The areas of another radiation, where the corrections are others.
+    let sum = |list: &[([i32; 3], f64)], by: f64| {
+        let known: Vec<_> = list.iter().map(|&(hkl, f)| known(hkl, f)).collect();
+        let value: f64 = known.iter().map(|own| own.1).sum();
+        let of = |(own, _): &(Reflection, f64)| Reflection {
+            factor: by * own.factor,
+            ..*own
+        };
+        Observed {
+            reflections: known.iter().map(of).collect(),
+            sum: Sum::Intensities,
+            value: by * value,
+            sigma: by * 0.01 * value,
+        }
+    };
+    let far = [([0, 1, 1], 20.0), ([1, 1, 0], 7.0)];
+    let near = [([1, 0, 0], 31.0)];
+    let text = write_intensities(
+        "made up",
+        &[sum(&far, 5.0), sum(&near, 3.0)],
+        &phase,
+        Some(1.5),
+    );
+    let read = read_intensities(&text.unwrap(), &phase).unwrap();
+    assert_eq!(read.len(), 2);
+    for (read, truth) in read.iter().zip([sum(&near, 1.0), sum(&far, 1.0)]) {
+        let hkl = |own: &Observed| own.reflections.iter().map(|r| r.hkl).collect::<Vec<_>>();
+        assert_eq!(hkl(read), hkl(&truth));
+        assert!((read.value / truth.value - 1.0).abs() < 0.01, "{read:?}");
+        assert!((read.sigma / truth.sigma - 1.0).abs() < 0.01, "{read:?}");
+    }
+    let without = write_intensities("made up", &[sum(&far, 1.0)], &phase, None).unwrap();
+    assert_eq!(read_intensities(&without, &phase).unwrap().len(), 1);
+    let short = write_intensities("made up", &[sum(&far, 1.0)], &phase, Some(30.0));
+    assert!(short.unwrap_err().to_string().contains("out of reach"));
 }
 
 #[test]

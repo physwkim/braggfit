@@ -224,8 +224,11 @@ fn energies_and_their_detector_come_together() {
         spectrum: Some(vec![[10.0, 1.0], [40.0, 2.0]]),
         ..EnergyDispersive::new(14.5)
     };
+    let (name, value) = ("pattern/gain".into(), 1.01);
+    project.execute(Command::Set { name, value }).unwrap();
     let spec = TermSpec::EnergyDispersive(other.clone());
     project.execute(terms(vec![spec])).unwrap();
+    assert_eq!(project.snapshot().params["pattern/gain"].value, 1.01);
     assert_eq!(detector_of(&project), Some(other));
     calculates(&project);
 }

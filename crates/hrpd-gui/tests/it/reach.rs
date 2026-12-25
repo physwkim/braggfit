@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use egui_kittest::kittest::Queryable as _;
-use hrpd_engine::{BackgroundSpec, PeakShape, Sampling, TermSpec};
+use hrpd_engine::{BackgroundSpec, PeakShape, Radiation, Sampling, TermSpec};
 use hrpd_gui::forms::kind;
 use hrpd_gui::model::{example_name, shape_name};
 use hrpd_gui::session::Session;
@@ -171,7 +171,7 @@ const SPHERE: &str = "atom on a sphere or in a body first/g: sphere";
 const LENGTH: &str = "scattering length first/g: length";
 
 /// A moment on one atom of the phase g, which has neutrons.
-fn magnetic(screen: &mut Screen) {
+pub fn magnetic(screen: &mut Screen) {
     screen.settle();
     screen.reach("Magnetic structure of g");
     screen.click("Magnetic structure of g");
@@ -404,6 +404,16 @@ fn every_command_has_a_widget() {
     enters(&mut screen, "weight first: weight", "2");
     enters(&mut screen, "most iterations first: iterations", "3");
     enters(&mut screen, "polarization first: polarization", "0.9");
+    let monochromator = "monochromator 2θ (°) first: monochromator";
+    enters(&mut screen, monochromator, "26.6 0.8");
+    let radiation = screen.session().view().snapshot.experiment.patterns[0]
+        .setup
+        .radiation;
+    let Radiation::XRay { polarization } = radiation else {
+        panic!("{radiation:?}")
+    };
+    assert!((polarization - 0.550_153).abs() < 1e-6, "{polarization}");
+    screen.picture("reach-monochromator");
     // Off again before the excluded region, which it refuses.
     let filter = "Fourier filter first: background filter";
     enters(&mut screen, filter, "100");

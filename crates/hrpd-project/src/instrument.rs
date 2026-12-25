@@ -310,10 +310,9 @@ impl Given {
         let radiation = match (own.radiation, own.polarization) {
             (Some(Beam::Neutron), _) => Some(Radiation::Neutron),
             (Some(Beam::Electron), _) => Some(Radiation::Electron),
-            (_, Some(Polarization::Fraction(polarization))) => {
-                Some(Radiation::XRay { polarization })
-            }
-            (_, Some(Polarization::Applied(_))) => Some(Radiation::XRay { polarization: 1.0 }),
+            (_, Some(polarization)) => Some(Radiation::XRay {
+                polarization: polarization.fraction()?,
+            }),
             (Some(Beam::Xray), None) => match member.setup.radiation {
                 Radiation::XRay { .. } => None,
                 Radiation::Neutron | Radiation::Electron => {
