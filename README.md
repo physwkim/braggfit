@@ -1260,5 +1260,8 @@ Known limits:
   to 0.5 esd; a refinement with intensities held at zero prints a warning. A reflection centred up to one of its widths outside the data takes part, with a pulse one width beyond where 1 % of its
   decay is left; those further out are
   left out with their tails, so end the data between lines.
+- Where the data begin or end within a line, its Le Bail intensity comes from the part inside alone. A peak shape that does
+  not describe the line then gives another intensity than the whole line would, by more than the esd says: on neutron
+  times of flight with χ² = 2.2, up to 4 % of the highest peak at the first points, and 0.03 % once the shape is right.
 
 MIT OR Apache-2.0.
