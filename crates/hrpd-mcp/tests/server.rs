@@ -6824,7 +6824,11 @@ fn a_magnetic_cif_goes_out_and_comes_in_with_its_moments() {
     let base = shared.snapshot().revision;
     let asked = json!({ "base_revision": base, "path": "a.mcif", "name": "again" });
     let answer = client.call("import_model", asked).unwrap();
-    assert!(answer.to_string().contains("form factors"), "{answer}");
+    let notes = answer["notes"].to_string();
+    assert!(
+        notes.contains("no form factor given for again/"),
+        "{answer}"
+    );
     let shown = client.call("list_models", json!({})).unwrap();
     let phases = shown["in_use"][0]["phases"].as_array().unwrap();
     let again = phases.iter().find(|own| own["name"] == "again").unwrap();

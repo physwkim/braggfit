@@ -2056,7 +2056,11 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
                 let experiment = Arc::make_mut(&mut next.experiment);
                 experiment.restraints.extend_from_slice(&read.restraints);
             }
-            next.notes = read.notes.clone().into();
+            let before = moments::without_form_factors(&current.experiment);
+            let mut notes = read.notes.clone();
+            let without = moments::without_form_factors(&next.experiment);
+            notes.extend(without.into_iter().filter(|one| !before.contains(one)));
+            next.notes = notes.into();
         }
         Command::AddCell(add) => add.apply(&mut next, current)?,
         Command::ChangeAxes(change) => change.apply(&mut next, current)?,

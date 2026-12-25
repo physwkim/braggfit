@@ -228,18 +228,9 @@ pub(crate) fn read(phase: &str, text: &str) -> Result<Structure, Refusal> {
     }
     let (mut made, moments) = structure(phase, block)?;
     notes.extend_from_slice(made.cif_notes());
-    match &moments[..] {
-        [] => notes.push("every moment is zero: there is no magnetic structure".to_owned()),
-        atoms => {
-            let names: Vec<_> = atoms.iter().map(|atom| atom.name.as_str()).collect();
-            notes.push(format!(
-                "a magnetic CIF names no form factors: give those of {}, which are 1 at every \
-                 angle until then",
-                names.join(", ")
-            ));
-        }
-    }
-    if !moments.is_empty() {
+    if moments.is_empty() {
+        notes.push("every moment is zero: there is no magnetic structure".to_owned());
+    } else {
         made.magnetic = Some(Magnetic {
             nuclear: true,
             waves: vec![[0.0; 3]],
@@ -431,12 +422,6 @@ F1 0 0 0 .
         assert_eq!(atoms.len(), 1);
         assert_eq!((&*atoms[0].name, &*atoms[0].site), ("Mn1", "Mn1"));
         assert_eq!(atoms[0].moments[0].real, [0.0, 0.0, 4.6]);
-        assert!(
-            found
-                .notes
-                .iter()
-                .any(|note| note.contains("give those of Mn1"))
-        );
     }
 
     #[test]

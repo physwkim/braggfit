@@ -6,6 +6,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use hrpd_mcp::{Opened, Source};
+use hrpd_project::moments::without_form_factors;
 use hrpd_project::{Command, Origin, Project, Reply, Search, is_project};
 
 use crate::input::{Error, Input};
@@ -137,6 +138,7 @@ pub fn read(source: Source<'_>) -> Result<Opened, String> {
                 }
             }
         }
+        notes.extend(without_form_factors(&project.snapshot().experiment));
         Ok(Opened {
             project,
             stages,

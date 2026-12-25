@@ -29,7 +29,7 @@ use hrpd_mcp::simulate::{simulated, simulated_crystal};
 use hrpd_mcp::view::{REACH, carriers, of_fit, parse_list, pattern_name};
 use hrpd_mcp::{Folders, Http, Server};
 use hrpd_mcp::{landscape, polyhedra, restraints, valence};
-use hrpd_project::moments::problems_of;
+use hrpd_project::moments::{problems_of, without_form_factors};
 use hrpd_project::notes::sorted;
 use hrpd_project::resolution::file_of_pattern;
 use hrpd_project::{
@@ -884,8 +884,11 @@ fn note_files(input: Option<&Input>, path: &Path, project: &Project) {
     }
 }
 
-fn note_missing_anomalous(project: &Project) {
+fn note_missing_factors(project: &Project) {
     let snapshot = project.snapshot();
+    for note in without_form_factors(&snapshot.experiment) {
+        println!("warning: {note}");
+    }
     let mut noted = Vec::new();
     for setup in snapshot.experiment.patterns.iter().map(|m| &m.setup) {
         if !setup.radiation.is_x_ray() {
@@ -960,7 +963,7 @@ fn refine(method: Method, args: &Refine) -> Result<ExitCode, Error> {
     note_files(input.as_ref(), &args.input, &project);
     note_no_phase(&project, "only the background is fitted");
     if method == Method::Rietveld {
-        note_missing_anomalous(&project);
+        note_missing_factors(&project);
     }
     let solved = stages(input.as_ref(), &project, method, |outcome| {
         structures(outcome);
@@ -999,7 +1002,7 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
     let method = if args.lebail {
         Method::LeBail
     } else {
-        note_missing_anomalous(&project);
+        note_missing_factors(&project);
         Method::Rietveld
     };
     let staged = input.as_ref().filter(|input| !input.stages.is_empty());
@@ -1104,12 +1107,13 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Params { input } => {
             let (read, project) = open(input)?;
             note_files(read.as_ref(), input, &project);
+            note_missing_factors(&project);
             parameters(&project);
         }
         Action::Calc { input, out, data } => {
             let (read, project) = open(input)?;
             note_files(read.as_ref(), input, &project);
-            note_missing_anomalous(&project);
+            note_missing_factors(&project);
             let request = Request::Calculate { revision: None };
             let Reply::Calculated {
                 snapshot,
@@ -1147,7 +1151,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 }
                 _ => open(input)?.1,
             };
-            note_missing_anomalous(&project);
+            note_missing_factors(&project);
             let simulation = Simulation {
                 seed: *seed,
                 counts: *counts,
@@ -1198,7 +1202,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 true => open(input)?.1,
                 false => Input::read(input)?.without_data().project(folder(input))?,
             };
-            note_missing_anomalous(&project);
+            note_missing_factors(&project);
             let field = match orientation {
                 Some(Matrix(rows)) => Some(FieldAt::Orientation(*rows)),
                 None => field.map(FieldAt::Along),
@@ -1227,7 +1231,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             out,
         } => {
             let project = open(input)?.1;
-            note_missing_anomalous(&project);
+            note_missing_factors(&project);
             let text = contrast(&project, None, pattern, reference)?.text();
             match out {
                 Some(path) => std::fs::write(path, text)?,
