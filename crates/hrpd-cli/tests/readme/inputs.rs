@@ -687,6 +687,12 @@ const PIECES: &[Entry] = &[
     ("{ mean = n }", &[("n }", "40 }")], "FAULTS @ }"),
     ("{ exactly = n }", &[("n }", "20 }")], "FAULTS @ }"),
     (
+        "{ layers = [\"A\", \"B\", \"A\"] }",
+        &[("\"B\"", "\"A\"")],
+        "FAULTS @ }",
+    ),
+    ("{ transitions = [1, 1, 2] }", &[("2]", "1]")], "FAULTS @ }"),
+    (
         "z_matrix = [{}, { distance = 1.5 }, { distance = 1.5, angle = 109, to = [0] }, { distance = 1.5, angle = 109, torsion = 120, to = [0, 1, 2] }]",
         &[],
         "[[body]]\nname = \"so4\"\natoms = [\"S\", \"O1\", \"O2\", \"O3\"]\ncentre = \"S\"\n@",

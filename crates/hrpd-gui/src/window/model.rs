@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use super::atoms::{Atoms, scattering};
 use super::desk::{Desk, colored, fact, heading, name};
+use super::layers::Stacking;
 use super::magnetic::Structures;
 use super::modulated::Waves;
 use super::{Other, Purpose, Request};
@@ -38,6 +39,7 @@ pub struct Model {
     pub magnetic: Structures,
     waves: Waves,
     structures: Now,
+    layers: Stacking,
 }
 
 type Phases = Result<Vec<view::PhaseNow>, String>;
@@ -568,8 +570,8 @@ impl Part {
     }
 }
 
-impl Default for Model {
-    fn default() -> Self {
+impl Model {
+    pub fn new(render: &egui_wgpu::RenderState) -> Self {
         Self {
             range: String::new(),
             frame: String::new(),
@@ -592,6 +594,7 @@ impl Default for Model {
             magnetic: Structures::default(),
             waves: Waves::default(),
             structures: Now::default(),
+            layers: Stacking::new(render),
         }
     }
 }
@@ -1387,6 +1390,9 @@ impl Model {
             if axis != Axis::Distance {
                 self.intensities(ui, desk, member, index, requests);
                 faults(ui, desk, phase);
+                if phase.faults.is_some() {
+                    (self.layers).show(ui, desk, &member.name, phase, requests);
+                }
             }
         }
         let phases = &member.setup.phases;

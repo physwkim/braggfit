@@ -5,8 +5,10 @@ use phasesmith_crystallography::SpaceGroup;
 use serde::{Deserialize, Serialize};
 
 use crate::displacement::{Displacement, INDICES, matrix};
+use crate::experiment::{Patterns, Reflections, Stack};
 use crate::faults::{Atom, Count, Stacking, Thermal, Transition, Which};
 use crate::magnetic::AXES;
+use crate::pattern::Model;
 use crate::terms::Condition;
 use crate::{EngineError, Params, Phase, unsupported};
 
@@ -440,6 +442,44 @@ impl Stacked {
         }
         steps.swap_remove(0)
     }
+}
+
+/// The stack of a phase with the values of `params`, and the cell of a layer.
+pub fn stack_at<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+    [pattern, phase]: [&str; 2],
+) -> Result<(Stacked, [f64; 6]), EngineError> {
+    in_pattern(patterns.into(), params, pattern, |model, local| {
+        model.stack_at(phase, local)
+    })
+}
+
+/// |F|² per layer of a phase with faults, for the content of a cell of one layer, at points of
+/// reciprocal space whose l need not be whole. `count` stands for the number of layers of the phase.
+pub fn stack_intensities<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+    [pattern, phase]: [&str; 2],
+    count: Option<&StackCount>,
+    points: &[[f64; 3]],
+) -> Result<Vec<f64>, EngineError> {
+    in_pattern(patterns.into(), params, pattern, |model, local| {
+        model.stack_intensities(phase, local, count, points)
+    })
+}
+
+fn in_pattern<T>(
+    patterns: Patterns,
+    params: &Params,
+    pattern: &str,
+    of: impl Fn(&Model, &Params) -> Result<T, EngineError>,
+) -> Result<T, EngineError> {
+    let stack = Stack::new(&patterns, &Reflections::None)?;
+    let params = stack.known.resolve(params)?.params;
+    let part = stack.parts.iter().find(|part| part.name == pattern);
+    let part = part.ok_or_else(|| unsupported(format!("no pattern is named {pattern}")))?;
+    of(&part.model, &part.local(&params)?).map_err(|error| part.explain(error))
 }
 
 /// SplitMix64: Steele, Lea & Flood, OOPSLA (2014) 453, so that a seed gives the same stack

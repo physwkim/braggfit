@@ -808,6 +808,15 @@ numbers instead. `<phase>/stacking_2_probability`, `…_x`, `…_y`, `…_z`,
 `…_spread`, `…_spread_normal` and `<phase>/layers`, the mean, can be refined. Such a phase has a curve and no
 reflections, so what acts by reflection (texture, extinction, size or strain by direction, extraction) is refused beside it.
 
+`hrpd layers draw faulted.toml --layers 60 --seed 2 --hold "11-20: A"` draws an order with these probabilities, the same for the same
+seed, and prints the `count` that puts it into the input; a held piece keeps its order, and the layers around it follow the
+probabilities given that. `hrpd layers rod faulted.toml 1 0 --from 0 --to 3 --out rod.txt` writes |F|² per layer along h k l with l of any
+value, and `hrpd layers image faulted.toml --plane h0l --to 3 --out plane.png` a plane of reciprocal space (`h0l`, `0kl`, `hhl`, `h-hl`)
+as electron diffraction shows it: the spots have the width `--width` (FWHM, Å⁻¹), and `--brightness` and `--decades` set the grey,
+0 decades for a linear scale. The picture has the scattering factors of the pattern, one scattering and a flat Ewald sphere, so the places and shapes of spots
+and streaks can be compared with a measured one and their strengths cannot. An infinite stack is calculated there as stacks of 100 layers
+on average (`--layers`). The window has all three under the layers of the phase, an AI client the tool `layers`.
+
 A rigid body takes atoms of a phase and gives their coordinates; they stay fixed and are reported with the errors the body
 gives them:
 

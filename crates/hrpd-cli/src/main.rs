@@ -5,6 +5,7 @@ mod crystal;
 mod groups;
 mod index;
 mod lattice;
+mod layers;
 mod peaks;
 mod search;
 mod waves;
@@ -466,6 +467,10 @@ enum Action {
     Reduce(crystal::Reduction),
     /// Look for the laws by which a crystal may twin, from its cell and space group.
     Twins(crystal::Twins),
+    /// The layers of a phase with faults: an order drawn at random, the intensity along a rod, a
+    /// plane of reciprocal space as a picture.
+    #[command(subcommand)]
+    Layers(layers::Layers),
     /// Small calculations with a cell, a formula or a structure.
     #[command(subcommand)]
     Calculator(calculate::Calculator),
@@ -1542,6 +1547,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::MagneticGroup(args) => groups::magnetic(args)?,
         Action::Reduce(args) => crystal::reduction(args)?,
         Action::Twins(args) => crystal::twins(args)?,
+        Action::Layers(asked) => layers::run(asked)?,
         Action::Calculator(asked) => calculate::calculator(asked)?,
         Action::Mcp(args) => return serve(args),
     }
