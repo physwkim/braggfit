@@ -105,7 +105,6 @@ impl Flipping {
         let several = setup.phases.iter().filter(|phase| phase.magnetic.is_some());
         let refused = [
             (list.kind == ListKind::Powder, "are not of a powder"),
-            (list.half_wavelength, "have no share of λ/2"),
             (setup.radiation != Radiation::Neutron, "are of neutrons"),
             (
                 field == [0.0; 3] || field.iter().any(|c| !c.is_finite()),
@@ -141,9 +140,15 @@ impl Flipping {
 pub struct IntensityList {
     pub kind: ListKind,
     /// For a crystal, that the light has a share of λ/2 in it: `pattern/half_wavelength` × |F|² of
-    /// twice the indices is added to every reflection, with the extinction it has at λ/2.
+    /// twice the indices is added to every reflection, with the extinction it has at λ/2: half its
+    /// own wavelength where it has one. In a flipping ratio both intensities get theirs, from
+    /// neutrons as polarized as those of λ.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub half_wavelength: bool,
+    /// Every domain but the first has a scale of its own, `<phase>/scale2` and so on, in place of a
+    /// share of the scale of the phase, which is then that of the first alone.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub domain_scales: bool,
     /// For a crystal of which the values are flipping ratios.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flipping: Option<Flipping>,
@@ -219,8 +224,8 @@ impl IntensityList {
         let is_white = (self.observations.iter().flatten()).any(|own| own.beam.is_some());
         let refused = [
             (
-                is_white && (powder || self.half_wavelength),
-                "a wavelength for each reflection when it is of a powder or has a share of λ/2",
+                is_white && powder,
+                "a wavelength for each reflection when it is of a powder",
             ),
             (
                 is_white && setup.radiation == Radiation::Electron,
@@ -299,8 +304,8 @@ impl IntensityList {
 
 const HALF: &str = "pattern/half_wavelength";
 
-/// The fractions of the domains, `<phase>/twin2` and so on; the first has the rest. After them the
-/// share of λ/2, where the list has one.
+/// The fractions of the domains, `<phase>/twin2` and so on, the first having the rest, or their
+/// scales, `<phase>/scale2` and so on. After them the share of λ/2, where the list has one.
 #[derive(Clone, Debug)]
 pub struct Integrated {
     list: IntensityList,
@@ -366,10 +371,14 @@ impl Integrated {
                 *domains = (*domains).max(component.domain + 1);
             }
         }
+        let last = match list.domain_scales {
+            true => "scale",
+            false => "twin",
+        };
         let (mut names, mut own) = (Vec::new(), Vec::new());
         for (phase, domains) in phases.iter().zip(domains) {
             own.push((names.len(), domains - 1));
-            names.extend((2..=domains).map(|n| format!("{}/twin{n}", phase.name)));
+            names.extend((2..=domains).map(|n| format!("{}/{last}{n}", phase.name)));
         }
         Ok(Self {
             list: list.clone(),
@@ -382,12 +391,18 @@ impl Integrated {
         &self.list
     }
 
-    /// Of a domain in its phase.
+    /// Whether [`Self::share`] is a scale by itself, without that of the phase.
+    pub(crate) fn is_apart(&self, component: &Component) -> bool {
+        self.list.domain_scales && component.domain > 0
+    }
+
+    /// Of a domain in its phase, or the scale of the domain.
     pub(crate) fn share(&self, component: &Component, values: &[f64]) -> Effect {
         let (first, others) = self.own[component.phase];
         let others = first..first + others;
         let mut share = Effect::constant(0.0, values.len());
         match component.domain {
+            0 if self.list.domain_scales => share.value = 1.0,
             0 => {
                 share.value = 1.0 - values[others.clone()].iter().sum::<f64>();
                 share.by_parameters[others].fill(-1.0);
@@ -416,16 +431,21 @@ impl Integrated {
 
 impl Term for Integrated {
     fn parameters(&self) -> Vec<Parameter> {
-        let shares = (self.own.iter())
-            .flat_map(|&(_, others)| std::iter::repeat_n(1.0 / (1 + others) as f64, others));
+        let shares = self.own.iter().flat_map(|&(_, others)| {
+            let own = match self.list.domain_scales {
+                true => (1.0, f64::INFINITY),
+                false => (1.0 / (1 + others) as f64, 1.0),
+            };
+            std::iter::repeat_n(own, others)
+        });
         let named = self.names.iter().map(String::as_str).zip(shares);
-        let half = self.list.half_wavelength.then_some((HALF, 0.0));
+        let half = self.list.half_wavelength.then_some((HALF, (0.0, 1.0)));
         named
             .chain(half)
-            .map(|(name, share)| Parameter {
-                limits: [0.0, 1.0],
+            .map(|(name, (start, most))| Parameter {
+                limits: [0.0, most],
                 intensity_only: true,
-                ..Parameter::new(name, share)
+                ..Parameter::new(name, start)
             })
             .collect()
     }
@@ -435,7 +455,8 @@ impl Term for Integrated {
     }
 
     fn conditions(&self, _: &[f64]) -> Vec<Condition> {
-        let several = self.own.iter().filter(|(_, others)| *others > 0);
+        let is_share = |own: &&(usize, usize)| own.1 > 0 && !self.list.domain_scales;
+        let several = self.own.iter().filter(is_share);
         several
             .map(|&(first, others)| {
                 let names = &self.names[first..first + others];

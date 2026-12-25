@@ -8,7 +8,7 @@ use hrpd_engine::{
     Anomalous, Component, Control, EngineError, Experiment, Extinction, ExtinctionModel, Formula,
     IntensityFormat, IntensityList, Line, ListFile, ListKind, Member, Outcome, OwnBeam, Param,
     Params, Phase, Radiation, Sampling, Setup, Shell, State, Status, TermSpec, Weighting,
-    calculate_all, initial_parameters, lebail, rietveld, sigma_of,
+    calculate, calculate_all, initial_parameters, lebail, rietveld, sigma_of,
 };
 use hrpd_io::{Intensities, Pattern};
 
@@ -64,6 +64,7 @@ fn list(kind: ListKind, observations: Vec<Vec<Component>>) -> Setup {
     let list = TermSpec::Intensities(IntensityList {
         kind,
         half_wavelength: false,
+        domain_scales: false,
         flipping: None,
         observations: Arc::new(observations),
     });
@@ -244,6 +245,68 @@ fn a_twinned_crystal_recovers_the_truth() {
     recovers_the_truth(Experiment::from(twinned()), 15);
 }
 
+/// The first two domains of the same setup with a scale each, and the second reflections of the
+/// second one once more as those of a third.
+fn with_domain_scales() -> Setup {
+    let mut setup = twinned();
+    let mut own = IntensityList::of(&setup).unwrap();
+    own.domain_scales = true;
+    let all = Arc::make_mut(&mut own.observations);
+    for (_, components) in all.iter_mut().enumerate().filter(|(i, _)| i % 6 == 1) {
+        components[0].domain = 2;
+    }
+    setup.terms[0] = TermSpec::Intensities(own).build(&setup.phases).unwrap();
+    setup
+}
+
+#[test]
+fn a_scale_for_each_domain_is_free_or_fixed_or_tied() {
+    let mut setup = with_domain_scales();
+    let names = [("g/scale", 1.7), ("g/scale2", 0.6), ("g/scale3", 1.2)];
+    let mut params = initial_parameters(&setup).unwrap();
+    assert!(names.iter().all(|(name, _)| params.contains_key(*name)));
+    assert!(!params.keys().any(|name| name.contains("twin")));
+    for (name, value) in names {
+        params.get_mut(name).unwrap().value = value;
+    }
+    let one = twinned();
+    let mut shared = initial_parameters(&one).unwrap();
+    (shared.get_mut("g/scale").unwrap()).value = 2.3;
+    (shared.get_mut("g/twin2").unwrap()).value = 0.6 / 2.3;
+    let truth = calculate(&setup, &params).unwrap().calculated;
+    // Scales of 1.7 and 0.6 are a scale of 2.3 and a share; the third domain has twice the second.
+    let of_shares = calculate(&one, &shared).unwrap().calculated;
+    for (i, (own, other)) in truth.iter().zip(&of_shares).enumerate() {
+        let times = if i % 6 == 1 { 2.0 } else { 1.0 };
+        assert!((own - times * other).abs() <= 1.0e-9 * own.abs(), "{i}");
+    }
+
+    let data = Arc::make_mut(&mut setup.data);
+    data.sigma = Some(truth.iter().map(|y| 0.01 * y + 0.1).collect());
+    data.intensity = truth;
+    let tied = State::Tied(Formula::parse("2 * {g/scale2}").unwrap());
+    for states in [
+        [FREE, FREE, FREE],
+        [FREE, State::Fixed, FREE],
+        [FREE, FREE, tied],
+    ] {
+        let mut start = params.clone();
+        for ((name, _), state) in names.iter().zip(states) {
+            let own = start.get_mut(*name).unwrap();
+            if matches!(state, State::Free { .. }) {
+                own.value *= 1.4;
+            }
+            own.state = state;
+        }
+        let outcome = rietveld(&setup, &start, &Control::default()).unwrap();
+        assert_eq!(outcome.status, Status::Converged);
+        for (name, value) in names {
+            let found = outcome.params[name].value;
+            assert!((found / value - 1.0).abs() < 1.0e-6, "{name}: {found}");
+        }
+    }
+}
+
 #[test]
 fn a_crystal_in_a_white_beam_recovers_the_truth() {
     recovers_the_truth(Experiment::from(in_a_white_beam()), 15);
@@ -252,6 +315,11 @@ fn a_crystal_in_a_white_beam_recovers_the_truth() {
 #[test]
 fn a_share_of_half_the_wavelength_is_recovered() {
     recovers_the_truth(Experiment::from(with_half_wavelength()), 16);
+}
+
+#[test]
+fn a_share_of_half_the_wavelength_in_a_white_beam_is_recovered() {
+    recovers_the_truth(Experiment::from(halved(&in_a_white_beam())), 16);
 }
 
 #[test]
@@ -355,6 +423,7 @@ fn a_mixed_list_recovers_both_phases_and_their_domains() {
     let list = IntensityList {
         kind: ListKind::Crystal,
         half_wavelength: false,
+        domain_scales: false,
         flipping: None,
         observations: Arc::new(observations),
     };
@@ -647,8 +716,6 @@ fn a_list_that_makes_no_sense_is_refused() {
         own.phases[0].anomalous.table = true;
     });
     assert!(x_rays.contains("f′ and f″ from the table"), "{x_rays}");
-    let halves = white(|own| *own = halved(own));
-    assert!(halves.contains("a share of λ/2"), "{halves}");
     let satellite = Component {
         satellite: 1,
         ..single([1, 1, 1])
@@ -733,7 +800,8 @@ fn shelx_weights_of_the_result(c: f64, d: f64, e: f64) {
             ((sigma * sigma + a * a * p * p + b * p + d + e * s) / share).sqrt()
         })
         .collect::<Vec<f64>>();
-    let told = sigma_of(&experiment.patterns[0].setup, calculated).unwrap();
+    let free = followed.patterns[0].factors.free;
+    let told = sigma_of(&experiment.patterns[0].setup, calculated, free).unwrap();
     for (told, sigma) in told.unwrap().iter().zip(&sigma) {
         assert!((told / sigma - 1.0).abs() < 1.0e-9, "{told} {sigma}");
     }
@@ -745,6 +813,68 @@ fn shelx_weights_of_the_result(c: f64, d: f64, e: f64) {
         assert!((own.value - value.value).abs() < 1.0e-3 * esd, "{value:?}");
         assert!((own.esd.unwrap() / esd - 1.0).abs() < 1.0e-3, "{value:?}");
     }
+}
+
+/// The result is that of σ multiplied beforehand by the √χ² that the list has in it.
+#[test]
+fn weights_that_follow_chi2_let_the_worse_list_count_less() {
+    let (mut experiment, params, _) = prepared(beside_a_pattern());
+    let crystal = |experiment: &mut Experiment, change: &dyn Fn(&mut Setup)| {
+        change(&mut experiment.patterns[1].setup);
+    };
+    crystal(&mut experiment, &|setup| {
+        let mut normal = normals(81);
+        let data = Arc::make_mut(&mut setup.data);
+        for (y, sigma) in data.intensity.iter_mut().zip(data.sigma.as_ref().unwrap()) {
+            *y += 3.0 * sigma * normal();
+        }
+    });
+    let plain = rietveld(&experiment, &params, &Control::default()).unwrap();
+    crystal(&mut experiment, &|setup| {
+        setup.weighting = Some(Weighting::Chi2)
+    });
+    let followed = rietveld(&experiment, &params, &Control::default()).unwrap();
+    assert_eq!(followed.status, Status::Converged);
+    let left = followed.patterns[1].factors.chi2;
+    assert!((left - 1.0).abs() < 1.0e-3, "{left}");
+
+    let setup = &experiment.patterns[1].setup;
+    let own = &followed.patterns[1];
+    let sigma = setup.data.sigma.clone().unwrap();
+    let points = setup.data.intensity.iter().zip(&own.calculated).zip(&sigma);
+    let misfit: f64 = points.map(|((y, c), s)| ((y - c) / s).powi(2)).sum();
+    let chi2 = misfit / (sigma.len() - own.factors.free) as f64;
+    assert!((chi2 - 9.0).abs() < 3.0, "{chi2}");
+    let told = format!("crystal: the σ of the list are {:.3} times", chi2.sqrt());
+    assert!(followed.warnings.iter().any(|w| w.starts_with(&told)));
+
+    let mut fixed = experiment.clone();
+    crystal(&mut fixed, &|setup| {
+        setup.weighting = None;
+        let own = sigma.iter().map(|s| s * chi2.sqrt()).collect();
+        Arc::make_mut(&mut setup.data).sigma = Some(own);
+    });
+    let again = rietveld(&fixed, &params, &Control::default()).unwrap();
+    for value in &again.values {
+        let own = fitted(&followed, &value.name);
+        let esd = value.esd.unwrap();
+        assert!((own.value - value.value).abs() < 1.0e-3 * esd, "{value:?}");
+        assert!((own.esd.unwrap() / esd - 1.0).abs() < 1.0e-3, "{value:?}");
+    }
+    let x = |outcome: &Outcome| fitted(outcome, "g/Pb1/x").esd.unwrap();
+    assert!(x(&followed) > 1.05 * x(&plain));
+}
+
+#[test]
+fn weights_that_follow_chi2_need_a_misfit() {
+    let (mut experiment, params, _) = prepared(Experiment::from(twinned()));
+    experiment.patterns[0].setup.weighting = Some(Weighting::Chi2);
+    let said = reason(rietveld(&experiment, &params, &Control::default()));
+    assert!(said.contains("need a misfit"), "{said}");
+    let mut pattern = setup("general.cif", vec![10.0, 10.1]);
+    pattern.weighting = Some(Weighting::Chi2);
+    let said = reason(initial_parameters(&pattern));
+    assert!(said.contains("follow χ² are for a list"), "{said}");
 }
 
 /// The σ of the data are only the start: a fit that does not converge with them goes on.

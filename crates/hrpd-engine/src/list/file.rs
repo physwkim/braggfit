@@ -37,6 +37,9 @@ pub struct ListFile {
     /// [`IntensityList::half_wavelength`]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub half_wavelength: bool,
+    /// [`IntensityList::domain_scales`]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub domain_scales: bool,
     /// [`IntensityList::flipping`]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flipping: Option<Flipping>,
@@ -62,6 +65,7 @@ impl ListFile {
             kind: None,
             twins: Vec::new(),
             half_wavelength: false,
+            domain_scales: false,
             flipping: None,
             min_over_sigma: None,
             partial: None,
@@ -237,9 +241,19 @@ impl ListFile {
                 domain + 2
             )));
         }
+        let domains = observations
+            .iter()
+            .flatten()
+            .map(|own: &Component| own.domain);
+        if self.domain_scales && domains.max().unwrap_or(0) == 0 {
+            return Err(unsupported(
+                "domain_scales needs a list with reflections of more than one domain".into(),
+            ));
+        }
         let list = IntensityList {
             kind,
             half_wavelength: self.half_wavelength,
+            domain_scales: self.domain_scales,
             flipping: self.flipping,
             observations: Arc::new(observations),
         };

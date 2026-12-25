@@ -1,6 +1,6 @@
 //! The units of the parameters, by their names.
 
-use hrpd_engine::{Experiment, ExtinctionModel, Member, TermSpec};
+use hrpd_engine::{Experiment, ExtinctionModel, Member, TermSpec, is_scale};
 
 use crate::axis::Axis;
 
@@ -152,8 +152,10 @@ fn of_pattern(name: &str, axis: Axis) -> Option<&'static str> {
         (Axis::Angle, "displacement" | "offset_across" | "offset_along" | "radius") => "mm",
         (Axis::Angle, "thickness") => "mm",
         (Axis::Angle, "mu") => "1/cm",
+        (Axis::Angle, _) if numbered(name, "mu") => "1/cm",
         (Axis::Angle, "eta_slope") => "1/degree",
         (Axis::Time, "zero") => "us",
+        (Axis::Time, "inner") => "",
         (Axis::Time, "difC") => "us/angstrom",
         (Axis::Time, "difA") => "us/angstrom^2",
         (Axis::Time, "difB") => "us angstrom",
@@ -176,7 +178,8 @@ fn of_phase(name: &str, axis: Axis) -> Option<&'static str> {
     let digits = |start: &str, count: usize| numbered(name, start) && name.len() == count + 1;
     let Some((_, of_atom)) = name.rsplit_once('/') else {
         return Some(match name {
-            "scale" | "mu_t" | "S_L" | "H_L" | "kx" | "ky" | "kz" => "",
+            _ if is_scale(name) => "",
+            "mu_t" | "S_L" | "H_L" | "kx" | "ky" | "kz" => "",
             "a" | "b" | "c" => "angstrom",
             "delta1" | "diameter" if axis == Axis::Distance => "angstrom",
             "delta2" if axis == Axis::Distance => ANGSTROM2,

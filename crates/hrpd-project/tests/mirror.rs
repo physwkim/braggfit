@@ -7,9 +7,9 @@ use std::sync::Arc;
 use common::{project, refine, setup, sqrt};
 use hrpd_engine::{
     Asymmetry, BackgroundSpec, BeamAbsorption, Body, Experiment, ExtinctionModel, FilmLayer,
-    Formula, Internal, Interpolation, Line, Member, PeakShape, Phase, PoleDensity, PoleShare,
-    Poles, PulseShape, Radiation, Setup, SizeShape, Split, State, StrainComponent, Symmetric,
-    TermSpec, TextureAxis, TimeOfFlight, Triple,
+    Formula, Internal, Interpolation, Line, Member, PeakShape, Phase, PlateLine, PoleDensity,
+    PoleShare, Poles, PulseShape, Radiation, Setup, SizeShape, Split, State, StrainComponent,
+    Symmetric, TermSpec, TextureAxis, TimeOfFlight, Triple,
 };
 use hrpd_project::{Command, Method, Project, Snapshot, mirror};
 
@@ -322,6 +322,7 @@ fn shapes_corrections_and_bodies_show_their_parameters() {
         mu_per_cm: 3.0,
         thickness_mm: Some(0.5),
         radius_mm: None,
+        lines: Vec::new(),
     };
     let march = TermSpec::March {
         phase: 0,
@@ -416,6 +417,23 @@ fn shapes_corrections_and_bodies_show_their_parameters() {
         .into();
     });
     owned(&two, &["/mu_t"]);
+    let two = with(&|setup| {
+        setup.lines.push(Line {
+            weight: 0.5,
+            ..Line::sharp(1.01)
+        });
+        let plate = TermSpec::Plate {
+            mu_per_cm: 3.0,
+            thickness_mm: Some(0.5),
+            radius_mm: None,
+            lines: vec![PlateLine {
+                line: 1,
+                mu_per_cm: 4.0,
+            }],
+        };
+        setup.terms = vec![plate.build(&setup.phases).unwrap()];
+    });
+    owned(&two, &["/mu", "/thickness"]);
 
     let debye = BackgroundSpec::Debye {
         wavelength: 1.0,
@@ -431,15 +449,26 @@ fn a_bank_and_bodies_show_their_parameters() {
     let data = Arc::make_mut(&mut own.data);
     data.two_theta.iter_mut().for_each(|at| *at *= 400.0);
     own.radiation = Radiation::Neutron;
-    let bank = TermSpec::TimeOfFlight(TimeOfFlight {
-        absorption: Some(BeamAbsorption::Cylinder {
-            mu_r: 0.2,
-            per_angstrom: 0.3,
-        }),
-        ..TimeOfFlight::new(90.0, 5000.0, PulseShape::BackToBack)
-    });
-    own.terms = vec![bank.build(&own.phases).unwrap()];
-    owned(&Project::new(own).unwrap(), &["difC", "muR"]);
+    let (mu_r, per_angstrom) = (0.2, 0.3);
+    let annulus = BeamAbsorption::Annulus {
+        mu_r,
+        per_angstrom,
+        inner: 0.5,
+    };
+    for (absorption, names) in [
+        (
+            BeamAbsorption::Cylinder { mu_r, per_angstrom },
+            &["difC", "muR"][..],
+        ),
+        (annulus, &["difC", "muR", "inner"]),
+    ] {
+        let bank = TermSpec::TimeOfFlight(TimeOfFlight {
+            absorption: Some(absorption),
+            ..TimeOfFlight::new(90.0, 5000.0, PulseShape::BackToBack)
+        });
+        own.terms = vec![bank.build(&own.phases).unwrap()];
+        owned(&Project::new(own.clone()).unwrap(), names);
+    }
 
     let project = project(5);
     let phase = &project.snapshot().experiment.patterns[0].setup.phases[0];

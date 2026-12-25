@@ -34,9 +34,15 @@ pub struct Curves {
 }
 
 impl Curves {
-    pub fn new(pattern: &str, setup: &Setup, calculated: &[f64], background: &[f64]) -> Self {
+    pub fn new(
+        pattern: &str,
+        setup: &Setup,
+        calculated: &[f64],
+        background: &[f64],
+        free: usize,
+    ) -> Self {
         let sigma = setup.sigma();
-        let followed = sigma_of(setup, calculated).ok().flatten();
+        let followed = sigma_of(setup, calculated, free).ok().flatten();
         Self {
             pattern: pattern.to_owned(),
             axis: Axis::of(setup),
@@ -112,6 +118,7 @@ pub fn of_outcome(experiment: &Experiment, outcome: &Outcome) -> Vec<Curves> {
                 &member.setup,
                 &fitted.calculated,
                 &fitted.background,
+                fitted.factors.free,
             )
         })
         .collect()

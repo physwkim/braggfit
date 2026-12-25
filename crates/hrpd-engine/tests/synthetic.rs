@@ -3,19 +3,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Amount, Anomalous, Asymmetry, AxisWidths, BasisVector, Body, Capillary, Control,
-    CorrelatedStrain, Crenel, DirectedPart, DirectedStrain, DisplacementWave, EnergyAbsorption,
-    EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel, Folded, FormFactor,
-    Formula, FourierMoment, HalfWidths, Harmonic, HarmonicStrain, Image, InstrumentWidths,
-    Internal, Line, LineAbsorption, LineRatio, LineThickness, LineWavelength, LineWidths, Link,
-    Listed, Listing, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor, MagneticLines,
-    MagneticSite, March, Modulated, ModulatedAtom, ModulatedMoment, Moments, Multipole, Numerical,
-    Offset, OrbitalCoefficient, OrbitalRadial, Orbitals, Outcome, Params, PeakShape, Period, Phase,
-    PhaseLineWidths, Pitschke, Plate, PoleDensity, PoleShare, Poles, PulseShape, Quantity,
-    RadialTerm, Radiation, Restraint, Roughness, Sampling, SatelliteSize, Setup, Single,
-    SpecimenShape, SpectrumCurve, Split, State, Status, StrainComponent, StrainLaw, Symmetric,
-    Term, TermSpec, TextureAxis, TimeOfFlight, Tls, Transmission, Triple, VoigtWidths, Wavelength,
-    Weighting, initial_parameters, lebail, rietveld,
+    Amount, Anomalous, Asymmetry, AxisWidths, BasisVector, BeamAbsorption, Body, Capillary,
+    Control, CorrelatedStrain, Crenel, DirectedPart, DirectedStrain, DisplacementWave,
+    EnergyAbsorption, EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel,
+    Folded, FormFactor, Formula, FourierMoment, HalfWidths, Harmonic, HarmonicStrain, Image,
+    InstrumentWidths, Internal, Line, LineAbsorption, LineRatio, LineThickness, LineWavelength,
+    LineWidths, Link, Listed, Listing, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor,
+    MagneticLines, MagneticSite, March, Modulated, ModulatedAtom, ModulatedMoment, Moments,
+    Multipole, Numerical, Offset, OrbitalCoefficient, OrbitalRadial, Orbitals, Outcome, Params,
+    PeakShape, Period, Phase, PhaseLineWidths, Pitschke, Plate, PlateLine, PoleDensity, PoleShare,
+    Poles, PulseShape, Quantity, RadialTerm, Radiation, Restraint, Roughness, Sampling,
+    SatelliteSize, Setup, Single, SpecimenShape, SpectrumCurve, Split, State, Status,
+    StrainComponent, StrainLaw, Symmetric, Term, TermSpec, TextureAxis, TimeOfFlight, Tls,
+    Transmission, Triple, VoigtWidths, Wavelength, Weighting, initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -75,6 +75,7 @@ fn start_offset(name: &str, truth: f64) -> f64 {
         "g/extinction" => 0.5 * truth,
         "pattern/muR" | "pattern/muR2" | "pattern/mu_t" => 0.3,
         "pattern/mu" => 5.0,
+        "pattern/inner" => 0.1,
         "pattern/zero" => -0.02,
         "pattern/offset_across" | "pattern/offset_along" => 0.1,
         "pattern/background/0" => 10.0,
@@ -428,6 +429,35 @@ const BACK_TO_BACK: Case = Case {
         ("g/b", 6.9987),
         ("g/c", 8.0013),
         ("g/Pb1/uiso", 0.012),
+        ("pattern/sigma1", 30.0),
+        ("pattern/alpha1", 0.2),
+        ("pattern/beta0", 0.05),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+/// In a holder of two walls, the radius of the inner one refined at a known absorption.
+const HOLLOW: Case = Case {
+    prepare: |setup| {
+        bank(setup, PulseShape::BackToBack, Some(6.0e-4));
+        let bank = TimeOfFlight {
+            relative_bins: Some(6.0e-4),
+            absorption: Some(BeamAbsorption::Annulus {
+                mu_r: 0.0,
+                per_angstrom: 0.5,
+                inner: 0.5,
+            }),
+            ..TimeOfFlight::new(90.0, 5000.0, PulseShape::BackToBack)
+        };
+        setup.terms = vec![TermSpec::TimeOfFlight(bank).build(&setup.phases).unwrap()];
+    },
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 6.0021),
+        ("g/Pb1/uiso", 0.012),
+        ("pattern/inner", 0.5),
         ("pattern/sigma1", 30.0),
         ("pattern/alpha1", 0.2),
         ("pattern/beta0", 0.05),
@@ -948,6 +978,30 @@ const TWO_THICKNESSES: Case = Case {
         ("g/Pb1/x", 0.15),
         ("pattern/mu_t", 0.4),
         ("pattern/mu_t2", 1.0),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+/// The second line, taken up more strongly, comes from less of the plate and from nearer its surface.
+const TWO_ATTENUATIONS: Case = Case {
+    prepare: |setup| {
+        (TWO_ABSORPTIONS.prepare)(setup);
+        let second = PlateLine {
+            line: 1,
+            mu_per_cm: 60.0,
+        };
+        let plate = Plate::by_line(20.0, Some(0.2), Some(200.0), vec![second]);
+        setup.terms = vec![Arc::new(plate.unwrap())];
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/Pb1/x", 0.15),
+        ("pattern/mu", 20.0),
+        ("pattern/mu2", 60.0),
         ("pattern/W", 0.003),
         ("pattern/background/0", 80.0),
         ("pattern/background/1", -15.0),
@@ -1859,6 +1913,11 @@ fn extinction_pulls_are_standard_normal() {
 }
 
 #[test]
+fn the_ratio_of_the_radii_of_a_hollow_specimen_recovers_the_truth() {
+    recovers_the_truth(&HOLLOW);
+}
+
+#[test]
 fn a_bank_recovers_the_truth() {
     recovers_the_truth(&BACK_TO_BACK);
     recovers_the_truth(&IKEDA_CARPENTER);
@@ -2134,6 +2193,28 @@ fn thickness_by_line_recovers_the_truth() {
         param.value = params[name].value;
     }
     assert_eq!(own, (TWO_THICKNESSES.pattern)(&experiment, &one));
+}
+
+#[test]
+fn attenuation_by_line_recovers_the_truth() {
+    recovers_the_truth(&TWO_ATTENUATIONS);
+    // Taken up as the first line, the second needs no coefficient of its own.
+    let (mut experiment, mut params) = at_the_truth(&TWO_ATTENUATIONS);
+    let mu = params["pattern/mu"].value;
+    params.get_mut("pattern/mu2").unwrap().value = mu;
+    let own = (TWO_ATTENUATIONS.pattern)(&experiment, &params);
+    let plate = Plate::new(mu, Some(0.2), Some(200.0)).unwrap();
+    experiment.patterns[0].setup.terms = vec![Arc::new(plate)];
+    let mut one = initial_parameters(&experiment).unwrap();
+    for (name, param) in one.iter_mut() {
+        param.value = params[name].value;
+    }
+    assert_eq!(own, (TWO_ATTENUATIONS.pattern)(&experiment, &one));
+}
+
+#[test]
+fn attenuation_by_line_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&TWO_ATTENUATIONS, [0.432, 0.705, 1.316]);
 }
 
 #[test]

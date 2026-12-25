@@ -97,11 +97,16 @@ fn a_term_gives_back_what_it_was_made_from() {
             mu_per_cm: 12.0,
             thickness_mm: Some(0.5),
             radius_mm: Some(200.0),
+            lines: Vec::new(),
         },
         TermSpec::Plate {
             mu_per_cm: 12.0,
             thickness_mm: Some(0.5),
             radius_mm: None,
+            lines: vec![PlateLine {
+                line: 1,
+                mu_per_cm: 30.0,
+            }],
         },
         TermSpec::LineAbsorption { line: 1, mu_r: 0.4 },
         TermSpec::LineThickness { line: 1, mu_t: 0.4 },

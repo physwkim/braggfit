@@ -213,14 +213,14 @@ pub(crate) fn transmission(mu_r: f64, two_theta: f64, angles: usize, radii: usiz
 }
 
 /// As [`transmission`] for a hollow cylinder of outer radius 1, averaged over its material; what
-/// is within `inner` absorbs nothing.
+/// is within `inner` absorbs nothing. A, ∂A/∂μR, ∂A/∂inner and ∂²A/∂inner∂μR.
 pub(crate) fn hollow_transmission(
     mu_r: f64,
     two_theta: f64,
     inner: f64,
     angles: usize,
     radii: usize,
-) -> [f64; 2] {
+) -> [f64; 4] {
     let (u, w) = gauss_legendre(angles);
     let (v, q) = gauss_legendre(radii);
     let nodes = |u: &[f64], w: &[f64]| -> Vec<[f64; 2]> {
@@ -230,14 +230,14 @@ pub(crate) fn hollow_transmission(
             .collect()
     };
     let (turns, rings) = (nodes(u, w), nodes(v, q));
-    let area = PI * (1.0 - inner * inner);
-    let (mut total, mut slope) = (0.0, 0.0);
-    for [s, q] in rings {
-        let r = inner + (1.0 - inner) * s;
-        let ring = q * (1.0 - inner) * r / area;
+    // Weight, path and -∂path/∂inner about the circle of radius r.
+    let about = |r: f64, add: &mut dyn FnMut(f64, f64, f64)| {
         // A way through the hollow has |sin| < inner/r; at its edges and where the way out of a
         // point near the surface grazes it the path has a kink.
-        let shade = (inner / r).asin();
+        let shade = match inner > 0.0 {
+            true => (inner / r).asin(),
+            false => 0.0,
+        };
         let mut ends = [
             -shade,
             shade,
@@ -255,26 +255,52 @@ pub(crate) fn hollow_transmission(
             let high = ends.get(i + 1).map_or(ends[0] + TAU, |end| *end);
             for [s, w] in &turns {
                 let phi = low + (high - low) * s;
-                let weight = ring * (high - low) * w;
                 let way = |cos: f64, sin: f64| {
                     let across = (r * sin).powi(2);
                     let whole = r * cos + (1.0 - across).sqrt();
-                    let hollow = match cos > 0.0 {
-                        true => 2.0 * (inner * inner - across).max(0.0).sqrt(),
-                        false => 0.0,
-                    };
-                    whole - hollow
+                    let half = (inner * inner - across).max(0.0).sqrt();
+                    match cos > 0.0 && half > 0.0 {
+                        true => [whole - 2.0 * half, 2.0 * inner / half],
+                        false => [whole, 0.0],
+                    }
                 };
                 let (sin_in, cos_in) = phi.sin_cos();
                 let (sin_out, cos_out) = (phi - two_theta).sin_cos();
-                let path = way(cos_in, sin_in) + way(-cos_out, sin_out);
-                let part = weight * (-mu_r * path).exp();
-                total += part;
-                slope -= path * part;
+                let ([a, b], [c, d]) = (way(cos_in, sin_in), way(-cos_out, sin_out));
+                add((high - low) * w, a + c, b + d);
             }
         }
+    };
+    let area = PI * (1.0 - inner * inner);
+    let (mut total, mut slope, mut by_inner, mut mixed) = (0.0, 0.0, 0.0, 0.0);
+    // Where the shadows of the hollow for the two ways, or one and a grazing way, begin to overlap.
+    let overlaps = [0.5 * (PI - two_theta), (two_theta - FRAC_PI_2).abs()];
+    let mut edges = overlaps.map(|shade| (inner / shade.sin()).clamp(inner, 1.0));
+    edges.sort_by(f64::total_cmp);
+    for (low, high) in [(inner, edges[0]), (edges[0], edges[1]), (edges[1], 1.0)] {
+        if high <= low {
+            continue;
+        }
+        for [s, q] in &rings {
+            let r = low + (high - low) * s;
+            let ring = q * (high - low) * r / area;
+            about(r, &mut |weight, path, opened| {
+                let part = ring * weight * (-mu_r * path).exp();
+                total += part;
+                slope -= path * part;
+                by_inner += mu_r * opened * part;
+                mixed += (1.0 - mu_r * path) * opened * part;
+            });
+        }
     }
-    [total, slope]
+    // A wider hollow takes the material at its edge away, and the mean is over less.
+    about(inner, &mut |weight, path, _| {
+        let part = inner / area * weight * (-mu_r * path).exp();
+        by_inner -= part;
+        mixed += path * part;
+    });
+    let less = 2.0 * inner / (1.0 - inner * inner);
+    [total, slope, by_inner + less * total, mixed + less * slope]
 }
 
 #[cfg(test)]
@@ -355,18 +381,40 @@ mod tests {
         for two_theta in [0.4, 1.6, 2.8_f64] {
             for mu_r in [0.0, 0.7, 5.0, 19.0] {
                 let [full, _] = transmission(mu_r, two_theta, 24, 32);
-                let [none, _] = hollow_transmission(mu_r, two_theta, 0.0, 24, 32);
+                let [none, ..] = hollow_transmission(mu_r, two_theta, 0.0, 24, 32);
                 assert!((none / full - 1.0).abs() < 1.0e-5, "{none} {full}");
                 for inner in [0.02, 0.6, 0.95] {
-                    let [own, _] = hollow_transmission(mu_r, two_theta, inner, 24, 32);
-                    let [finer, _] = hollow_transmission(mu_r, two_theta, inner, 90, 90);
+                    let [own, ..] = hollow_transmission(mu_r, two_theta, inner, 24, 32);
+                    let [finer, ..] = hollow_transmission(mu_r, two_theta, inner, 90, 90);
                     assert!((own / finer - 1.0).abs() < 1.0e-4, "{own} {finer} {inner}");
                 }
             }
             for (mu_r, inner) in [(0.7, 0.6), (3.0, 0.4)] {
-                let [own, _] = hollow_transmission(mu_r, two_theta, inner, 24, 32);
+                let [own, ..] = hollow_transmission(mu_r, two_theta, inner, 24, 32);
                 let other = counted(mu_r, two_theta, inner);
                 assert!((own / other - 1.0).abs() < 1.0e-2, "{own} {other}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_hollow_cylinder_matches_finite_differences() {
+        const STEP: f64 = 1.0e-3;
+        for two_theta in [0.4, 1.6, 2.8_f64] {
+            for (mu_r, inner) in [(0.1, 0.02), (0.7, 0.6), (3.0, 0.3), (8.0, 0.95)] {
+                let at = |mu_r, inner| hollow_transmission(mu_r, two_theta, inner, 90, 90);
+                let own = hollow_transmission(mu_r, two_theta, inner, 24, 32);
+                let wider = at(mu_r, inner + STEP);
+                let closer = at(mu_r, inner - STEP);
+                for (place, of) in [(2, 0), (3, 1)] {
+                    let slope = (wider[of] - closer[of]) / (2.0 * STEP);
+                    let least = 1.0e-3 * slope.abs().max(0.1 * own[of].abs());
+                    assert!(
+                        (own[place] - slope).abs() < least,
+                        "{two_theta} {mu_r} {inner}: {} {slope}",
+                        own[place]
+                    );
+                }
             }
         }
     }

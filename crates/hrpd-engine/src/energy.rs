@@ -203,7 +203,7 @@ impl EnergyDetector {
         let spectrum = spec.spectrum.clone().map(IncidentSpectrum::Table);
         let absorption = spec.absorption.as_ref().map(|absorption| {
             let attenuation = Attenuation::new(&absorption.coefficients)?;
-            let cylinder = Cylinder::new(spec.two_theta, 0.0);
+            let cylinder = Cylinder::new(spec.two_theta);
             Ok::<_, EngineError>((attenuation, absorption.shape, cylinder))
         });
         Ok(Self {
@@ -323,7 +323,10 @@ impl EnergyDetector {
         let [mu, by_energy] = attenuation.at(energy);
         let size = values[SIZE];
         let [value, slope] = match shape {
-            SpecimenShape::Cylinder => cylinder.transmission(mu * size),
+            SpecimenShape::Cylinder => {
+                let [value, slope, _] = cylinder.transmission(mu * size, 0.0);
+                [value, slope]
+            }
             SpecimenShape::Plate => through_plate(mu * size, self.spec.two_theta),
         };
         let mut effect = Effect::constant(value, values.len());

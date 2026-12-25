@@ -379,6 +379,7 @@ pub fn weighting(weighting: Weighting) -> &'static str {
         Weighting::Likelihood => "likelihood of counts",
         Weighting::Shelx { .. } => "SHELX",
         Weighting::Common => "equal, from the mean σ²",
+        Weighting::Chi2 => "1/(σ²χ²) of the list",
     }
 }
 
@@ -406,6 +407,7 @@ pub fn fillable(spec: &Value) -> Value {
     if let Some(list) = shown.get_mut("intensities").and_then(Value::as_object_mut) {
         list.remove("observations");
         list.entry("half_wavelength").or_insert(json!(false));
+        list.entry("domain_scales").or_insert(json!(false));
     }
     if let Some(detector) = shown
         .get_mut("energy_dispersive")
@@ -459,6 +461,9 @@ pub fn example_name(example: &Value) -> String {
     }
     if example["extinction"]["model"] == "anisotropic" {
         return format!("{kind}, anisotropic");
+    }
+    if (example["plate"]["lines"].as_array()).is_some_and(|lines| !lines.is_empty()) {
+        return format!("{kind}, by line");
     }
     if let Some(curve) = example["intensity_curve"].get("curve") {
         return format!("{kind}, {}", crate::forms::kind(curve));

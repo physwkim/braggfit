@@ -10,7 +10,8 @@ use hrpd_engine::{
     Capillary, EnergyDispersive, Extinction, ExtinctionModel, IntensityFormat, IntensityList,
     ListFile, ListKind, Radiation, Setup, State, Status, Term, TermSpec, Weighting,
 };
-use hrpd_project::{Command, End, Method, Project, ProjectError};
+use hrpd_project::groups::{Group, group};
+use hrpd_project::{ChangeAxes, Command, End, Method, Project, ProjectError};
 
 use common::{project, refine, sqrt};
 
@@ -283,4 +284,54 @@ fn a_white_beam_is_saved_and_opened() {
     let opened = Project::open(&path);
     std::fs::remove_file(&path).unwrap();
     assert_eq!(IntensityList::of(&own(&opened.unwrap())), Some(given));
+}
+
+#[test]
+fn a_scale_for_each_domain_is_a_scale_of_the_phase_and_follows_its_axes() {
+    let project = project(50);
+    let path = write("scales", &columns());
+    let mut given = load(&path, IntensityFormat::Columns);
+    let Command::LoadIntensityList { list, .. } = &mut given else {
+        unreachable!();
+    };
+    list.domain_scales = true;
+    project.execute(given).unwrap();
+    let set = |name: &str, value| {
+        let name = name.into();
+        project.execute(Command::Set { name, value }).unwrap();
+    };
+    set("g/scale", 1.5);
+    set("g/scale2", 0.4);
+    let calculated = || {
+        let now = project.snapshot();
+        let own = hrpd_engine::calculate_all(&*now.experiment, &now.params).unwrap();
+        own[0].calculated.clone()
+    };
+    let before = calculated();
+    let now = project.snapshot();
+    assert!(!now.params.contains_key("g/twin2"));
+    assert_eq!(group(&now.experiment, "g/scale2"), Group::Scale);
+
+    let twice = ChangeAxes {
+        phase: "g".into(),
+        axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 2.0]],
+        origin: [0.0; 3],
+    };
+    project
+        .execute(Command::ChangeAxes(Box::new(twice)))
+        .unwrap();
+    let now = project.snapshot();
+    assert!((now.params["g/scale2"].value - 0.1).abs() < 1.0e-9);
+    for (own, other) in before.iter().zip(calculated()) {
+        assert!((own - other).abs() < 1.0e-8 * own.max(1.0), "{own} {other}");
+    }
+
+    let one = columns();
+    let mut alone = load(&write("alone", &one), IntensityFormat::Columns);
+    let Command::LoadIntensityList { list, .. } = &mut alone else {
+        unreachable!();
+    };
+    (list.domain_scales, list.twins) = (true, Vec::new());
+    let said = reason(project.execute(alone));
+    assert!(said.contains("more than one domain"), "{said}");
 }
