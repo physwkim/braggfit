@@ -63,8 +63,14 @@ pub struct AskPlane {
     #[serde(default)]
     pub wavelength: Option<f64>,
     /// Settings of the diffractometer to show: ω, χ, φ in degrees with 2θ = 2ω, or 2θ, ω, χ, φ.
+    /// With `distance` the place on the detector stands before them.
     #[serde(default)]
     pub angles: Vec<Vec<f64>>,
+    /// From the sample to a flat detector that faces it at 2θ, mm. Each of `angles` then begins
+    /// with where the reflection is on it: mm from its centre towards larger 2θ, and mm up along
+    /// the axis of ω.
+    #[serde(default)]
+    pub distance: Option<f64>,
     /// How far a setting may be from the plane, in steps from one plane to the next.
     #[serde(default = "within")]
     pub within: f64,
@@ -86,6 +92,7 @@ impl Default for AskPlane {
             waves: Vec::new(),
             wavelength: None,
             angles: Vec::new(),
+            distance: None,
             within: within(),
             as_measured: false,
         }
@@ -169,25 +176,58 @@ fn standing(reciprocal: &Matrix) -> Matrix {
 }
 
 /// The scattering vector in 1/Å in the frame of [`AskPlane::ub`].
-fn scattering(angles: &[f64], wavelength: f64) -> Result<Vector, CrystalError> {
+fn scattering(
+    setting: &[f64],
+    wavelength: f64,
+    distance: Option<f64>,
+) -> Result<Vector, CrystalError> {
+    if !setting.iter().all(|own| own.is_finite()) {
+        return refuse("a setting needs numbers");
+    }
+    // The place on the detector, as parts of its distance.
+    let (right, up, angles) = match (distance, setting) {
+        (None, angles) => (0.0, 0.0, angles),
+        (Some(away), [x, y, angles @ ..]) if angles.len() > 2 => (x / away, y / away, angles),
+        _ => {
+            return refuse(
+                "with a distance a setting has the place on the detector first: x y ω χ φ or \
+                 x y 2θ ω χ φ",
+            );
+        }
+    };
     let [two_theta, omega, chi, phi] = match *angles {
         [omega, chi, phi] => [2.0 * omega, omega, chi, phi],
         [two_theta, omega, chi, phi] => [two_theta, omega, chi, phi],
-        _ => return refuse("a setting is ω χ φ or 2θ ω χ φ"),
+        _ => {
+            return refuse(
+                "a setting is ω χ φ or 2θ ω χ φ, and x y before them on a detector whose distance \
+                 is given",
+            );
+        }
     };
-    if !angles.iter().all(|own| own.is_finite()) {
-        return refuse("a setting needs numbers");
-    }
-    let theta = 0.5 * two_theta.to_radians();
-    let (sin_omega, cos_omega) = (omega.to_radians() - theta).sin_cos();
-    let (sin_chi, cos_chi) = chi.to_radians().sin_cos();
-    let (sin_phi, cos_phi) = phi.to_radians().sin_cos();
-    let along = [
-        cos_omega * cos_chi * cos_phi - sin_omega * sin_phi,
-        cos_omega * cos_chi * sin_phi + sin_omega * cos_phi,
-        cos_omega * sin_chi,
+    // The beam goes along y, and 2θ from there to x.
+    let (sine, cosine) = two_theta.to_radians().sin_cos();
+    let out = unit([sine + right * cosine, cosine - right * sine, up]);
+    let q = [out[0], out[1] - 1.0, out[2]].map(|part| part / wavelength);
+
+    let (sine, cosine) = omega.to_radians().sin_cos();
+    let q = [
+        cosine * q[0] - sine * q[1],
+        sine * q[0] + cosine * q[1],
+        q[2],
     ];
-    Ok(along.map(|part| 2.0 * theta.sin() / wavelength * part))
+    let (sine, cosine) = chi.to_radians().sin_cos();
+    let q = [
+        cosine * q[0] - sine * q[2],
+        q[1],
+        sine * q[0] + cosine * q[2],
+    ];
+    let (sine, cosine) = phi.to_radians().sin_cos();
+    Ok([
+        cosine * q[0] - sine * q[1],
+        sine * q[0] + cosine * q[1],
+        q[2],
+    ])
 }
 
 fn divisor(own: [i32; 3]) -> i32 {
@@ -396,6 +436,9 @@ fn settings(
     let Some(wavelength) = asked.wavelength.filter(|own| *own > 0.0 && own.is_finite()) else {
         return refuse("the angles need a wavelength");
     };
+    if (asked.distance).is_some_and(|own| !(own > 0.0 && own.is_finite())) {
+        return refuse("the distance of the detector is above 0 mm");
+    }
     let ub = asked.ub.unwrap_or_else(|| {
         remarks.push(
             "without an orientation matrix the settings are shown with a* along x and b* in the \
@@ -406,7 +449,7 @@ fn settings(
     });
     let back = inverse(&ub);
     let each = asked.angles.iter().enumerate().map(|(i, own)| {
-        let q = scattering(own, wavelength)
+        let q = scattering(own, wavelength, asked.distance)
             .map_err(|error| CrystalError::Refused(format!("setting {}: {error}", i + 1)))?;
         Ok(times(&back, q))
     });
@@ -743,6 +786,49 @@ mod tests {
             ..cubic("P m -3 m", [0, 0, 1], 7.9)
         };
         assert_eq!(reciprocal_plane(&half, &[]).unwrap().nodes.len(), 1);
+    }
+
+    #[test]
+    fn a_place_on_the_detector_is_a_direction() {
+        // The beam goes along y and the detector stands at 2θ = 90°, facing it along x: 30 mm
+        // on towards larger 2θ are -y, 40 mm up are z.
+        let long = 12500.0f64.sqrt();
+        let lab = [100.0 / long, -30.0 / long - 1.0, 40.0 / long].map(|own| own / 1.5);
+        let asked = |angles: Vec<f64>| AskPlane {
+            ub: Some([[0.25, 0.0, 0.0], [0.0, 0.25, 0.0], [0.0, 0.0, 0.25]]),
+            wavelength: Some(1.5),
+            all_levels: true,
+            distance: Some(100.0),
+            angles: vec![angles],
+            ..AskPlane::default()
+        };
+        let hkl = |own: &AskPlane| reciprocal_plane(own, &[]).unwrap().settings[0].hkl;
+        let still = hkl(&asked(vec![30.0, 40.0, 90.0, 0.0, 0.0, 0.0]));
+        assert!(near(still, lab.map(|own| 4.0 * own)), "{still:?}");
+        // φ turns the crystal about z, from x to -y.
+        let turned = hkl(&asked(vec![30.0, 40.0, 90.0, 0.0, 0.0, 90.0]));
+        assert!(near(turned, [-still[1], still[0], still[2]]), "{turned:?}");
+
+        // On the level line x is an angle more of 2θ, and the centre is none.
+        let more = 0.3f64.atan().to_degrees();
+        let plain = |angles| AskPlane {
+            distance: None,
+            ..asked(angles)
+        };
+        let off = hkl(&asked(vec![30.0, 0.0, 40.0, 25.0, 50.0, 70.0]));
+        let straight = hkl(&plain(vec![40.0 + more, 25.0, 50.0, 70.0]));
+        assert!(near(off, straight), "{off:?} {straight:?}");
+        let centre = hkl(&asked(vec![0.0, 0.0, 25.0, 50.0, 70.0]));
+        assert!(near(centre, hkl(&plain(vec![25.0, 50.0, 70.0]))));
+
+        let said = |own: AskPlane| reciprocal_plane(&own, &[]).unwrap_err().to_string();
+        assert!(said(asked(vec![25.0, 50.0, 70.0])).contains("place on the detector"));
+        assert!(said(plain(vec![0.0, 0.0, 25.0, 50.0, 70.0])).contains("distance"));
+        let none = AskPlane {
+            distance: Some(0.0),
+            ..asked(vec![0.0, 0.0, 25.0, 50.0, 70.0])
+        };
+        assert!(said(none).contains("above 0"));
     }
 
     #[test]

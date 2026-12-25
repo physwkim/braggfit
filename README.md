@@ -793,7 +793,8 @@ from `--turn` and `--tilt`, and `--wave "0 0 0.31"` adds satellites. `--out` wri
 `--file crystal.hkl --format hklf4` has the measured intensities of a crystal. Equivalents of the group get the same disc, unless `--as-measured` is
 given. To index a crystal, `--angles settings.txt --wavelength 1.5406` shows reflections as rings at the place their settings give, one in each line: ω χ φ with 2θ = 2ω,
 or 2θ ω χ φ. With `--ub "0.2 0 0; 0 0.2 0; 0 0 0.1"`, the orientation matrix in 1/Å, the lattice is turned as the crystal is and each setting gets its h k l; without it
-the rings are in the frame of the diffractometer. An AI client has `reciprocal_plane`, and the window has Tools > Reciprocal planes, where the body turns
+the rings are in the frame of the diffractometer. `--distance 150` tells how many mm a flat detector stands from the sample, facing it at 2θ: each line then begins
+with the place of the reflection on it, x y ω χ φ or x y 2θ ω χ φ, in mm from its centre towards larger 2θ and up along the axis of ω. An AI client has `reciprocal_plane`, and the window has Tools > Reciprocal planes, where the body turns
 with the mouse and the pointer reads the indices.
 
 `hrpd twins --cell "3.84 3.89 11.7 90 90 90" --group "P m m m"` looks for the laws by which a crystal may twin: rotations

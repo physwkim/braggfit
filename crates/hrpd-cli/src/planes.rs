@@ -69,6 +69,10 @@ pub struct Plane {
     /// A file with settings of the diffractometer: ω χ φ or 2θ ω χ φ in each line
     #[arg(long, requires = "wavelength")]
     angles: Option<PathBuf>,
+    /// Millimetres to a flat detector that faces the sample at 2θ: each line of --angles then
+    /// begins with the place on it, mm from its centre towards larger 2θ and mm up
+    #[arg(long, requires = "angles")]
+    distance: Option<f64>,
     /// Å, for --angles
     #[arg(long)]
     wavelength: Option<f64>,
@@ -117,6 +121,7 @@ pub fn plane(args: &Plane) -> Result<(), Error> {
             waves: args.waves.clone(),
             wavelength: args.wavelength,
             angles: Vec::new(),
+            distance: args.distance,
             within: args.within,
             as_measured: args.as_measured,
         },

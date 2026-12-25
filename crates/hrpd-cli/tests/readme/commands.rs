@@ -264,6 +264,10 @@ const OPTIONS: &[(&str, &str)] = &[
         "hrpd reciprocal-plane 0 0 1 --cell \"5 6 7 90 90 90\" --d-min 1 @",
     ),
     (
+        "--distance 150",
+        "hrpd reciprocal-plane 0 0 1 --cell \"5 6 7 90 90 90\" --angles places.txt --wavelength 1 @",
+    ),
+    (
         "--ub \"0.2 0 0; 0 0.2 0; 0 0 0.1\"",
         "hrpd reciprocal-plane 0 0 1 --d-min 1 @",
     ),
@@ -456,13 +460,13 @@ const OPTIONS: &[(&str, &str)] = &[
          --twin \"-1 0 0; 0 1 0; 0 0 1\" @ --out merged.txt",
     ),
     (
-        "--settings FILE",
-        "hrpd search solve.h5 --settings settings.toml",
-    ),
-    (
         "--domain-group \"R -3 m\"",
         "hrpd reduce crystal.hkl --format hklf4 --cell \"5 5 7 90 90 120\" --group -1 \
          --twin \"-1 0 0; 0 -1 0; 0 0 1\" @ --out merged.txt",
+    ),
+    (
+        "--settings FILE",
+        "hrpd search solve.h5 --settings settings.toml",
     ),
     (
         "--irreps own.json",
@@ -542,6 +546,7 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
     write("own.json", tools::IRREPS);
     write("own.txt", "1 0 0 12.5 0\n1 1 0 30 0\n");
     write("settings.txt", "8.9 90 0\n8.9 0 0\n");
+    write("places.txt", "3 -2 8.9 90 0\n0 5 8.9 0 0\n");
     std::fs::write(folder.join("entropy.pgrid"), cubic_map()).unwrap();
     write(
         "amplitudes.txt",
