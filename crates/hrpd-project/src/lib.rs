@@ -50,6 +50,7 @@ mod tally;
 pub mod trial;
 pub mod units;
 pub mod waves;
+pub mod williamson_hall;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

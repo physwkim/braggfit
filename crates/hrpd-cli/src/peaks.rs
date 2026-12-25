@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use hrpd_cli::input::Error;
 use hrpd_cli::{open, println};
 use hrpd_project::Command as Request;
+use hrpd_project::numbers::with_esd;
 use hrpd_project::peaks::{Filter, PeakEdit, Search, Smoothing, spacings};
+use hrpd_project::williamson_hall::{Kind, WilliamsonHall};
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -47,6 +49,14 @@ pub struct Args {
     /// Write the list here, with a line for each peak.
     #[arg(long)]
     table: Option<PathBuf>,
+    /// Size and strain from the breadths of the peaks that are used, with the points in this file of
+    /// WinPLOTR: 1/d and 1000 β* (.whp), or β* d² and (β* d)² (.ass).
+    #[arg(long, value_name = "FILE")]
+    williamson_hall: Option<PathBuf>,
+    /// Take off the widths that the pattern has, with its resolution file: they have to be those of
+    /// the instrument.
+    #[arg(long, requires = "williamson_hall")]
+    without_instrument: bool,
     /// Save the project with the list (.h5 or .json).
     #[arg(long)]
     save: Option<PathBuf>,
@@ -62,6 +72,29 @@ pub fn smoothing(text: &str) -> Result<Smoothing, String> {
     };
     smoothing.check().map_err(|error| error.to_string())?;
     Ok(smoothing)
+}
+
+fn print_specimen(found: &WilliamsonHall) {
+    for kind in Kind::ALL {
+        let own = found.specimen(kind);
+        let shown = |value: Option<[f64; 2]>| {
+            value.map_or("none above 0".into(), |[value, esd]| {
+                with_esd(value, Some(esd))
+            })
+        };
+        println!(
+            "{}: size {} Å, strain {}",
+            match kind {
+                Kind::WilliamsonHall => "Williamson-Hall",
+                Kind::Average => "average of size and strain",
+            },
+            shown(own.size),
+            shown(own.strain)
+        );
+    }
+    for note in &found.notes {
+        println!("{note}");
+    }
 }
 
 pub fn run(args: &Args) -> Result<(), Error> {
@@ -120,6 +153,13 @@ pub fn run(args: &Args) -> Result<(), Error> {
         let text = hrpd_mcp::peaks::text(&snapshot, Some(&pattern))?;
         let failed = |error| format!("{}: {error}", path.display());
         std::fs::write(path, text).map_err(failed)?;
+    }
+    if let Some(path) = &args.williamson_hall {
+        let found = WilliamsonHall::of(&snapshot, &pattern, args.without_instrument)?;
+        let text = found.file(path)?;
+        let failed = |error| format!("{}: {error}", path.display());
+        std::fs::write(path, text).map_err(failed)?;
+        print_specimen(&found);
     }
     if let Some(path) = args.save.clone() {
         project.execute(Request::Save { path })?;

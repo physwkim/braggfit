@@ -335,6 +335,7 @@ AI가 정련을 직접 진행하거나 사람의 정련을 돕게 한다. `rmcp`
 | `run_sequence` | 여러 데이터 파일, 또는 NXazint1d 파일의 여러 프레임 순차 정련 |
 | `find_peaks`, `edit_peaks`, `list_peaks` | 피크 찾기, 목록 고치기, 조회 |
 | `fit_resolution` | 표준 시료의 피크 목록을 한꺼번에 맞추어 기기 폭 U V W X Y와 축 발산을 구함. 구조도 격자도 필요 없음. .irf(Res = 1)나 기기 값(.json)으로 쓰거나 패턴에 넣음 |
+| `williamson_hall` | 쓰는 피크의 적분폭에서 결정립 크기와 변형을 구함: Williamson-Hall 직선과 크기·변형 평균 직선. 기기 폭을 빼거나 그대로 둠. WinPLOTR 파일(.whp, .ass)로 씀 |
 | `other_lines` | 한 피크를 낸 면이 관의 다른 선(Kα2, Kβ, 텅스텐 Lα)이나 준 파장을 어디에 반사하는지. 시료의 것이 아닌 피크를 가려냄 |
 | `index` | 피크에서 격자 찾기(진행과 결과는 `job_status`) |
 | `propagation_vector` | 남는 피크에서 전파 벡터 찾기(진행과 결과는 `job_status`) |

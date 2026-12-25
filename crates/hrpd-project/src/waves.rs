@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use hrpd_engine::{Control, Phase};
-use hrpd_index::form::{System, at, reach};
+use hrpd_index::form::{Hkl, System, at, reach};
 use hrpd_index::wave::{Basic, search};
 pub use hrpd_index::wave::{Indexed, Kind, Options, Satellite, Solution, Wave};
 use hrpd_index::{Line, inverse};
@@ -80,7 +80,7 @@ const CHANCE: f64 = 3.0;
 /// A second vector this near to the first in rank may as well be the right one.
 const RIVAL: f64 = 3.0;
 /// A peak within so many widths of a reflection is that reflection.
-const APART: f64 = 0.5;
+pub(crate) const APART: f64 = 0.5;
 
 impl Found {
     /// What speaks against the best vector.
@@ -152,8 +152,8 @@ pub fn component(x: f64) -> String {
     if text == "-0" { "0" } else { text }.to_owned()
 }
 
-/// 1/d² of the reflections of a phase up to `most`.
-fn reflections(phase: &Phase, most: f64) -> Result<Vec<f64>, String> {
+/// 1/d² and indices of the reflections of a phase up to `most`, with l from 0.
+pub(crate) fn reflections(phase: &Phase, most: f64) -> Result<Vec<(f64, Hkl)>, String> {
     let long = || {
         format!(
             "{}: the cell is too large for the places of the peaks",
@@ -170,7 +170,7 @@ fn reflections(phase: &Phase, most: f64) -> Result<Vec<f64>, String> {
                 let q = at(&System::Triclinic.row([h, k, l]), &own);
                 let seen = group.is_systematically_absent([h, k, l]) != Ok(true);
                 if q > 0.0 && q <= most && seen {
-                    all.push(q);
+                    all.push((q, [h, k, l]));
                 }
             }
         }
@@ -212,7 +212,7 @@ impl Waves {
         let most = used.iter().map(|(own, _)| own.q).fold(0.0, f64::max) * 1.02;
         let mut places = Vec::new();
         for phase in &phases {
-            places.extend(reflections(phase, most)?);
+            places.extend(reflections(phase, most)?.into_iter().map(|(q, _)| q));
         }
         let is_known = |(own, fwhm): &(Line, f64)| {
             let within = own.slope.abs() * own.tolerance.max(APART * fwhm);

@@ -134,6 +134,7 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         "hrpd pattern integrate sample.xye --from 20 --to 24 --ends 5",
         &[],
     ),
+    ("hrpd peaks data.toml --williamson-hall sample.whp", &[]),
     (
         "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" --out merged.txt",
         &[],
@@ -259,7 +260,6 @@ const OPTIONS: &[(&str, &str)] = &[
         "hrpd density lab6.h5 --out lab6.grd && hrpd draw lab6.h5 --out lab6.vesta @",
     ),
     ("--map observed --out lab6.mem", "hrpd density lab6.h5 @"),
-    ("--orders 2", "hrpd propagation cold.toml @"),
     (
         "--monitor-to 1000",
         "hrpd combine sum sample.xye can.xye --monitors 1000,1200 @ --out sum.xye",
@@ -268,6 +268,7 @@ const OPTIONS: &[(&str, &str)] = &[
         "--monitors 1000,1200",
         "hrpd combine sum sample.xye can.xye @ --out sum.xye",
     ),
+    ("--orders 2", "hrpd propagation cold.toml @"),
     (
         "--origin \"0 0 0.25\"",
         "hrpd axes pbso4.h5 PbSO4 \"1 0 0; 0 1 0; 0 0 1\" --save moved.h5 @",

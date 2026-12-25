@@ -370,6 +370,7 @@ fn the_tools_are_those_of_the_design() {
             "undo",
             "valence_map",
             "view_state",
+            "williamson_hall",
         ]
     );
 }
@@ -6163,6 +6164,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
             json!({ "files": ["data.xye", "data.xye"], "path": "series.svg" }),
         ),
         ("fit_resolution", json!({ "path": "widths.irf" })),
+        ("williamson_hall", json!({ "path": "breadths.whp" })),
         ("find_peaks", json!({})),
         ("index", json!({})),
         ("propagation_vector", json!({})),
@@ -6195,6 +6197,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
             "fit_resolution",
             "plot_series",
             "reduce_crystal_data",
+            "williamson_hall",
         ];
         if !own.contains(&name) {
             arguments["base_revision"] = json!(base);
@@ -6573,6 +6576,20 @@ fn the_widths_of_the_instrument_come_from_the_peaks() {
     let written = std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap();
     assert_eq!(json!(written), told["irf"]);
     assert_eq!(own.snapshot().revision, base);
+
+    let breadths = |asked: Value| client.call("williamson_hall", asked);
+    let told = breadths(json!({ "path": "breadths.whp" })).unwrap();
+    assert_eq!(told["points"].as_array().unwrap().len(), 11);
+    for line in ["williamson_hall", "average"] {
+        assert!(told["lines"][line]["slope"]["value"].is_f64(), "{told}");
+    }
+    let written = std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap();
+    assert_eq!(written.lines().count(), 11);
+    assert!(
+        breadths(json!({ "path": "breadths.txt" }))
+            .unwrap_err()
+            .contains(".whp")
+    );
 
     let told = fit(json!({ "hold": hold, "apply_at_revision": base })).unwrap();
     assert_eq!(told["revision"], json!(own.snapshot().revision));

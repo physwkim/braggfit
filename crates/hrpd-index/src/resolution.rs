@@ -87,12 +87,13 @@ impl Law {
     pub fn fwhm(&self, two_theta: f64) -> Option<f64> {
         let [variance, lorentz] = self.parts(two_theta);
         (variance >= 0.0 && lorentz >= 0.0 && variance + lorentz > 0.0)
-            .then(|| voigt(variance, lorentz)[0])
+            .then(|| joined(variance, lorentz)[0])
     }
 }
 
 /// FWHM and Lorentzian share of both parts together.
-fn voigt(variance: f64, lorentz: f64) -> [f64; 2] {
+#[must_use]
+pub fn joined(variance: f64, lorentz: f64) -> [f64; 2] {
     let g = (TO_FWHM * variance).sqrt();
     let l = lorentz;
     let sum = g.powi(5)
@@ -107,10 +108,17 @@ fn voigt(variance: f64, lorentz: f64) -> [f64; 2] {
 }
 
 /// Both parts from the FWHM and the Lorentzian share.
-fn divided(fwhm: f64, eta: f64) -> [f64; 2] {
+#[must_use]
+pub fn divided(fwhm: f64, eta: f64) -> [f64; 2] {
     let gauss = 1.0 - eta * (0.74417 + eta * (0.24781 + eta * 0.00810));
     let lorentz = eta * (0.72928 + eta * (0.19289 + eta * 0.07783));
     [fwhm * fwhm * gauss.max(0.0) / TO_FWHM, fwhm * lorentz]
+}
+
+/// Integral breadth of the pseudo-Voigt function.
+#[must_use]
+pub fn breadth(fwhm: f64, eta: f64) -> f64 {
+    fwhm * (0.5 * PI * eta + (1.0 - eta) * 0.5 * (PI / LN_2).sqrt())
 }
 
 /// Places and weights on (0, 1).
@@ -149,7 +157,7 @@ struct Shape {
 
 impl Shape {
     fn new(at: f64, [variance, lorentz]: [f64; 2], [s, h]: [f64; 2], rule: &[[f64; 2]]) -> Self {
-        let [fwhm, eta] = voigt(variance, lorentz);
+        let [fwhm, eta] = joined(variance, lorentz);
         let cosine = at.to_radians().cos();
         if s + h <= 0.0 || cosine.abs() < 1.0e-6 {
             return Self {
@@ -834,7 +842,7 @@ mod tests {
     #[test]
     fn both_parts_come_back_from_their_sum() {
         let [variance, lorentz] = [2.0e-4, 0.02];
-        let [fwhm, eta] = voigt(variance, lorentz);
+        let [fwhm, eta] = joined(variance, lorentz);
         let [g, l] = divided(fwhm, eta);
         assert!((g / variance - 1.0).abs() < 0.02 && (l / lorentz - 1.0).abs() < 0.02);
     }

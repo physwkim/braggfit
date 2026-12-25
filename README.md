@@ -1229,6 +1229,15 @@ has the width of each peak by itself beside the law; a peak far above it is of s
 list. The result goes to the pattern, to a resolution file of FullProf (`.irf`, read with Res = 1) or to the values of an
 instrument (`.json`) for new projects. An AI client has `fit_resolution`.
 
+`hrpd peaks data.toml --williamson-hall sample.whp` gives the size of the crystallites and the strain in them from the
+breadths of the peaks in use, and Tools, Size and strain draws it. β* is the area of a peak over its height, in 1/d. One line is
+that of Williamson and Hall, β* = 1/D + 2ε/d, which adds the two breadths; the other, the average of size and strain,
+(β* d)² = β* d²/D + (2ε)², is for a Lorentzian of the size and a Gaussian of the strain. D is averaged over the volume, in Å, and
+ε is Δd/d. `--without-instrument` takes off the widths that the pattern has, with its resolution file, its Gaussian and its
+Lorentzian part each by itself, so they have to come from a standard; it is for scans of angles only. Without it the size comes
+out too small. The points go to a file of WinPLOTR with their h k l, 0 0 0 if no phase has a reflection there: 1/d and 1000 β* in
+`.whp`, β* d² and (β* d)² in `.ass`. An AI client has `williamson_hall`.
+
 `hrpd resolution lab6.h5 --out lab6.irf` writes the widths that a refined pattern has as such a file, to be read for other
 samples. The sizes, strains and own widths of the phases belong to the sample and are left out. For times of flight it is a
 file for Res = 5 with the calibration and a list of σ², γ, α and β at 100 d-spacings over the range of the data; `difB` has no

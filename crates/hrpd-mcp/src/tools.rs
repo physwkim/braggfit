@@ -68,6 +68,7 @@ use crate::view::{
     report_text, shapes, shapes_by, shown, structure, structure_file, terms, words,
 };
 use crate::waves::{self, PropagationVector};
+use crate::williamson_hall::{self, AskWilliamsonHall};
 use crate::{Created, Opened, Server, Source, create, read_pcr};
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -4000,6 +4001,26 @@ impl Server {
                 let commands = found.commands(&project.snapshot())?;
                 let changed = project.change(caller(base), commands).map_err(words)?;
                 all["revision"] = json!(changed.revision);
+            }
+            answer(&all)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The size of the crystallites and the strain in them from the breadths of the peaks in use of the list (find_peaks), without a structure: `williamson_hall` is the line β* = 1/D + 2ε/d, `average` the line (β* d)² = β* d²/D + (2ε)² for a Lorentzian of the size and a Gaussian of the strain. The size D is in Å and is averaged over the volume, the strain ε is Δd/d. Read `notes`: unless without_instrument is given, the breadth of the instrument is still in the points, which makes the size too small. Points far off the line by their indices speak for a shape or a strain that depends on the direction. path writes the points as a file of WinPLOTR.",
+        annotations(destructive_hint = false)
+    )]
+    async fn williamson_hall(
+        &self,
+        Parameters(asked): Parameters<AskWilliamsonHall>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let snapshot = shown(&server.project()?, asked.revision)?;
+            let found = asked.run(&snapshot)?;
+            let mut all = williamson_hall::told(&found);
+            if let Some(path) = &asked.path {
+                all["path"] = json!(server.folders.write_text(path, &found.file(path)?)?);
             }
             answer(&all)
         })

@@ -32,6 +32,7 @@ pub mod steps;
 pub mod structure;
 mod trial;
 mod waves;
+mod williamson_hall;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -183,6 +184,7 @@ pub enum Side {
     Lattice,
     Trial,
     Resolution,
+    WilliamsonHall,
     Change,
     Groups,
     Simulate,
@@ -244,6 +246,11 @@ fn tools() -> impl Iterator<Item = (Side, &'static str, &'static str)> {
             Side::Resolution,
             "Instrument widths",
             "Peak widths of the instrument",
+        ),
+        (
+            Side::WilliamsonHall,
+            "Size and strain",
+            "Size and strain from the peaks",
         ),
         (Side::Change, "Pattern operations", "Pattern operations"),
         (Side::Groups, "Space groups", "Space and magnetic groups"),
@@ -483,6 +490,7 @@ pub struct App {
     lattice: lattice::Conversion,
     trial: trial::Trying,
     resolution: resolution::Resolving,
+    breadths: williamson_hall::Breadths,
     change: change::Changing,
     groups: groups::Browser,
     twins: crystal::Twins,
@@ -595,6 +603,7 @@ impl App {
             lattice: lattice::Conversion::default(),
             trial: trial::Trying::default(),
             resolution: resolution::Resolving::new(render),
+            breadths: williamson_hall::Breadths::new(render),
             change: change::Changing::new(render),
             groups: groups::Browser::default(),
             twins: crystal::Twins::default(),
@@ -2015,6 +2024,7 @@ impl App {
             | Side::Lattice
             | Side::Trial
             | Side::Resolution
+            | Side::WilliamsonHall
             | Side::Change
             | Side::Groups
             | Side::Simulate
@@ -2088,6 +2098,12 @@ impl App {
                 let pattern = self.plot.pattern;
                 whole(ui, |ui| {
                     self.resolution.show(ui, &desk, pattern, &mut requests)
+                });
+            }
+            Side::WilliamsonHall => {
+                let pattern = self.plot.pattern;
+                whole(ui, |ui| {
+                    self.breadths.show(ui, &desk, pattern, &mut requests)
                 });
             }
             Side::Change => {
@@ -2623,6 +2639,13 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::Export(Export::Resolution(_)) => Question {
             kinds: vec![("resolution file", &["irf"]), ("instrument", &["json"])],
             ..ask("Write the widths", new("-resolution.irf"))
+        },
+        Purpose::Export(Export::WilliamsonHall(_)) => Question {
+            kinds: vec![
+                ("Williamson-Hall", &["whp"]),
+                ("average of size and strain", &["ass"]),
+            ],
+            ..ask("Write the points", new(".whp"))
         },
         Purpose::Export(Export::Changed(_)) => ask("Write the new data", new("-changed.xye")),
         Purpose::Combine(asked) => {

@@ -32,6 +32,7 @@ use hrpd_project::instrument::Given;
 use hrpd_project::notes::lacks_length;
 use hrpd_project::resolution::{Resolution, file_of_pattern};
 use hrpd_project::steps::{Steps, steps};
+use hrpd_project::williamson_hall::WilliamsonHall;
 use hrpd_project::{
     Author, Caller, Command, Compare, CrystalSimulation, End, Index, Job, JobStatus, Kind, Method,
     Project, ProjectError, Reached, Reply, Search, Sequence, Simulation, Snapshot, Waves, azint,
@@ -239,6 +240,8 @@ pub enum Export {
     CrystalList(String),
     /// Widths of an instrument, .irf or .json by the name of the file.
     Resolution(Arc<Resolution>),
+    /// The breadths of the peaks, .whp or .ass by the name of the file.
+    WilliamsonHall(Arc<WilliamsonHall>),
     /// A pattern made into other data, as text.
     Changed(Arc<Changed>),
     /// The intensity along a rod of layers.
@@ -1530,6 +1533,7 @@ impl Worker {
             Export::Rod(found) => return Ok(found.file(path).into_bytes()),
             Export::Layers(found) => return found.file(path),
             Export::Resolution(found) => return Ok(found.file(path)?.into_bytes()),
+            Export::WilliamsonHall(found) => return Ok(found.file(path)?.into_bytes()),
             Export::Changed(made) => return Ok(made.file(path)?.into_bytes()),
             Export::Density => {
                 let drawn = locked(&self.shared.place).density.clone();

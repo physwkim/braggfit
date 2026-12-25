@@ -34,6 +34,7 @@ mod strip;
 mod structure;
 mod times;
 mod trial;
+mod williamson_hall;
 mod window;
 
 #[path = "../../../hrpd-io/tests/support/nxazint.rs"]
