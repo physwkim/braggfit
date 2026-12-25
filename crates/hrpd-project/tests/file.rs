@@ -1175,6 +1175,7 @@ versions! {
     version_52 52
     version_53 53
     version_54 54
+    version_55 55
 }
 
 #[test]

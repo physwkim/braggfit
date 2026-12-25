@@ -153,6 +153,18 @@ fn the_example_is_solved_and_refined_in_the_window() {
             s.click_part(&format!("{step}: "));
         });
     }
+    let snapshot = screen.session().view().snapshot.clone();
+    let member = &snapshot.experiment.patterns[0];
+    let (pattern, phase) = (&member.name, &member.setup.phases[0].name);
+    let list = folder("search-overlapping").join("list.int");
+    screen.pick(&list);
+    screen.click("Export");
+    screen.settle();
+    screen.picture("search-export");
+    screen.click(&format!("Overlapping intensities: {phase} in {pattern}…"));
+    screen.until("the list", |_| list.exists());
+    let written = std::fs::read_to_string(&list).unwrap();
+    assert_eq!(written, snapshot.overlap_list(pattern, phase).unwrap());
     screen.tool("Search for a structure");
     screen.harness.run_steps(3);
     pictures(&mut screen, "search-form");

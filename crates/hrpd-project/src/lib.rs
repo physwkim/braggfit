@@ -261,6 +261,18 @@ pub struct Fit {
     /// without their covariances. Since version 29.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extracted: Vec<Vec<Extracted>>,
+    /// Of `extracted`, the sums over reflections that overlap, by pattern. Since version 55.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overlapped: Vec<Vec<Joint>>,
+}
+
+/// Reflections that overlap, by their places in the list of their pattern.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Joint {
+    pub members: Vec<usize>,
+    /// Of the sum of their areas. It is far below what their own esds give, as the pattern does
+    /// not say which has how much of it. `None` as [`hrpd_engine::esd_of_sum`].
+    pub esd: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2334,6 +2346,7 @@ fn refined(from: &Snapshot, method: Method, outcome: &Outcome) -> Snapshot {
         restraints: outcome.restraints.clone(),
         covariance: outcome.covariance.clone(),
         extracted: bragg::extracted(outcome),
+        overlapped: bragg::overlapped(outcome),
     }));
     let members = &mut Arc::make_mut(&mut next.experiment).patterns;
     for (member, fitted) in members.iter_mut().zip(&outcome.patterns) {

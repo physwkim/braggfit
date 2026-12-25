@@ -51,9 +51,10 @@ pub fn reflections(
 }
 
 /// Of a list merged intensities, a table or a list to load again (.int). Of a pattern, by the end
-/// of the name, a CIF (.cif), the input of a program that looks for a density without
-/// phases (.inflip) or for the atoms in it (.edma), the magnetic structure factors (.mstf), or
-/// else a table. Of either the crystal and |F|² for SHELXS (.ins, .hkl).
+/// of the name, a CIF (.cif), the sums over reflections that overlap in a Le Bail fit (.int), the
+/// input of a program that looks for a density without phases (.inflip) or for the atoms in it
+/// (.edma), the magnetic structure factors (.mstf), or else a table. Of either the crystal and
+/// |F|² for SHELXS (.ins, .hkl).
 pub fn file_text(
     project: &Project,
     revision: Option<u64>,
@@ -78,10 +79,13 @@ pub fn file_text(
         };
     }
     match end.as_str() {
-        "int" => Err(format!(
-            "{} is no list of intensities, which alone goes out as .int",
-            found.pattern
-        )),
+        "int" => {
+            let phase = &found.list[0].phase;
+            if found.list.iter().any(|own| own.phase != *phase) {
+                return Err("an .int file holds one phase: choose it".into());
+            }
+            view::shown(project, revision)?.overlap_list(&found.pattern, phase)
+        }
         "cif" => cif(&*view::shown(project, revision)?, found),
         "inflip" => charge_flipping::superflip(project, revision, found, path),
         "edma" => charge_flipping::edma(project, revision, found, path),

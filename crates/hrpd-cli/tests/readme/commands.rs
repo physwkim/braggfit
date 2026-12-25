@@ -208,6 +208,10 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--out lab6.inflip", "hrpd reflections lab6.h5 @"),
     ("--out lab6.inp", "hrpd density lab6.h5 @"),
     ("--out lab6.ins", "hrpd reflections lab6.h5 @"),
+    (
+        "--out lab6.int",
+        "hrpd lebail examples/lab6-lebail.toml --save lebail.h5 && hrpd reflections lebail.h5 @",
+    ),
     ("--out lab6.mstf", "hrpd reflections model.h5 @"),
     ("--out lab6.prf", "hrpd density lab6.h5 @"),
     ("--out map.ccp4", LEVELS),

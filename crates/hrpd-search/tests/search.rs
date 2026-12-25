@@ -11,7 +11,7 @@ use hrpd_engine::{
 use hrpd_io::Pattern;
 use hrpd_search::{
     Around, Contact, Observed, Options, Overlap, Problem, Reflection, Report, SearchError, Sum,
-    Weights, group, positions, read_intensities, read_points, search,
+    Weights, group, positions, read_intensities, read_points, search, write_intensities,
 };
 
 type Values = BTreeMap<String, f64>;
@@ -898,6 +898,52 @@ fn a_list_of_intensities_is_read() {
     let list = read_intensities(&sums, &phase).unwrap();
     assert_eq!((list[1].value, list[1].sum), (30.0, Sum::Amplitudes));
     assert_eq!(list[1].reflections[0].factor, 1.0);
+}
+
+#[test]
+fn a_list_of_sums_is_read_as_it_was_written() {
+    let phase = salt();
+    let known = |hkl: [i32; 3], squared: f64| {
+        let theta = (0.75 / d_spacing(&phase, hkl)).asin();
+        let family = phase.space_group().reflection_family(hkl, true).unwrap();
+        let factor = family.multiplicity as f64 / (2.0 * theta.sin().powi(2) * theta.cos());
+        (Reflection { hkl, factor }, factor * squared)
+    };
+    // The areas of another radiation, where the corrections are others.
+    let sum = |list: &[([i32; 3], f64)], by: f64| {
+        let known: Vec<_> = list.iter().map(|&(hkl, f)| known(hkl, f)).collect();
+        let value: f64 = known.iter().map(|own| own.1).sum();
+        let of = |(own, _): &(Reflection, f64)| Reflection {
+            factor: by * own.factor,
+            ..*own
+        };
+        Observed {
+            reflections: known.iter().map(of).collect(),
+            sum: Sum::Intensities,
+            value: by * value,
+            sigma: by * 0.01 * value,
+        }
+    };
+    let far = [([0, 1, 1], 20.0), ([1, 1, 0], 7.0)];
+    let near = [([1, 0, 0], 31.0)];
+    let text = write_intensities(
+        "made up",
+        &[sum(&far, 5.0), sum(&near, 3.0)],
+        &phase,
+        Some(1.5),
+    );
+    let read = read_intensities(&text.unwrap(), &phase).unwrap();
+    assert_eq!(read.len(), 2);
+    for (read, truth) in read.iter().zip([sum(&near, 1.0), sum(&far, 1.0)]) {
+        let hkl = |own: &Observed| own.reflections.iter().map(|r| r.hkl).collect::<Vec<_>>();
+        assert_eq!(hkl(read), hkl(&truth));
+        assert!((read.value / truth.value - 1.0).abs() < 0.01, "{read:?}");
+        assert!((read.sigma / truth.sigma - 1.0).abs() < 0.01, "{read:?}");
+    }
+    let without = write_intensities("made up", &[sum(&far, 1.0)], &phase, None).unwrap();
+    assert_eq!(read_intensities(&without, &phase).unwrap().len(), 1);
+    let short = write_intensities("made up", &[sum(&far, 1.0)], &phase, Some(30.0));
+    assert!(short.unwrap_err().to_string().contains("out of reach"));
 }
 
 #[test]
