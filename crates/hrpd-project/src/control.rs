@@ -377,7 +377,7 @@ fn rewritten(
         background_peaks: made.background_peaks[index].clone(),
         least_background: made.least_background,
         folded: made.folded[index],
-        refines_ratio: made.refined_ratios[index],
+        ratio: made.ratios[index],
         ..Input::default()
     })
 }

@@ -69,7 +69,7 @@ fn converted(made: &Rewritten) -> Conversion {
         background_peaks: made.background_peaks[0].clone(),
         folded: made.folded[0],
         least_background: made.least_background,
-        refines_ratio: made.refined_ratios[0],
+        ratio: made.ratios[0],
         ..Input::default()
     };
     convert_with(&pcr.pcr, &[input], &Options::default())
@@ -813,7 +813,9 @@ fn the_ratio_of_two_wavelengths_is_refined() {
     }
 
     let limited = ordered(&two, "VARY RATIO\nLIMITS RATIO 0.4 0.6", "");
-    assert_eq!(rewritten(&limited).unwrap().unsupported.len(), 1);
+    let entry = Project::of(&limited).entry("pattern/ratio2").clone();
+    assert_eq!(entry.get("min").unwrap().as_float(), Some(0.4));
+    assert_eq!(entry.get("max").unwrap().as_float(), Some(0.6));
     let told = rewritten(&ordered(FILE, "VARY RATIO", "")).unwrap_err();
     assert!(told.contains("no such parameter"), "{told}");
 }

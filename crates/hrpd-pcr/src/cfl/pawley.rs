@@ -11,8 +11,8 @@ use phasesmith_io::{space_group_by_hall_symbol, space_group_by_number};
 
 use super::{Block, Item, Statement, parse, statements, symmetry, value};
 use crate::convert::{
-    BackgroundPeak, Crystal, Folded, SampleWidth, SampleWidths, asked_for, average, constants,
-    listed_image, members, quartic_terms, space_group, standard,
+    BackgroundPeak, Crystal, Folded, Ratio, SampleWidth, SampleWidths, asked_for, average,
+    constants, listed_image, members, quartic_terms, space_group, standard,
 };
 use crate::model::{Coded, Param, Pcr, Superspace};
 use crate::text::{At, Issue, Number};
@@ -45,7 +45,7 @@ pub struct Rewritten {
     /// Shape that the instrument alone gives the peaks of each pattern.
     pub folded: Vec<Option<Folded>>,
     /// Whether the ratio of the two wavelengths of each pattern is refined.
-    pub refined_ratios: Vec<bool>,
+    pub ratios: Vec<Ratio>,
     pub notes: Vec<Issue>,
     /// What has no counterpart.
     pub unsupported: Vec<Issue>,
@@ -1863,22 +1863,26 @@ impl Maker<'_> {
     }
 
     /// The control file has no code for the ratio.
-    fn refined_ratio(&mut self, p: usize) -> bool {
+    fn refined_ratio(&mut self, p: usize) -> Ratio {
         let place = Place::Pattern(p);
         let is_alone = self.users(place, RATIO) == 1;
         let key = (place, RATIO.to_owned());
         let Some((_, factor)) = self.model.codes.remove(&key) else {
-            return false;
+            return Ratio::AsWritten;
         };
-        let is_limited = self.model.limits.iter().any(|limit| limit.1 == key);
-        let has_counterpart = is_alone && factor == 1.0 && !is_limited;
-        if !has_counterpart && let Some(line) = self.patterns[p].block.line("LAMBDA") {
-            self.unsupported(
-                line,
-                "a refined ratio with a tie or limits has no counterpart",
-            );
+        let mut limits = None;
+        self.model.limits.retain(|(_, own, ends)| {
+            if *own == key {
+                limits = Some([ends[0].min(ends[1]), ends[0].max(ends[1])]);
+            }
+            *own != key
+        });
+        if !(is_alone && factor == 1.0)
+            && let Some(line) = self.patterns[p].block.line("LAMBDA")
+        {
+            self.unsupported(line, "a refined ratio with a tie has no counterpart");
         }
-        has_counterpart
+        Ratio::Refined { limits }
     }
 
     /// The program shares the area of a background peak that is alike on both sides between its two
@@ -2074,7 +2078,7 @@ impl Maker<'_> {
             let areas = all.filter(|key| key.1.starts_with(PEAK_AREA)).cloned();
             self.model.free(&areas.collect::<Vec<_>>(), false);
         }
-        self.made.refined_ratios = (0..self.patterns.len())
+        self.made.ratios = (0..self.patterns.len())
             .map(|p| self.refined_ratio(p))
             .collect();
         self.numbered();

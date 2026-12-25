@@ -129,8 +129,18 @@ pub struct Input {
     pub least_background: Option<f64>,
     /// Folded with the peaks of all phases, for a program that has it.
     pub folded: Option<Folded>,
-    /// The ratio of the two wavelengths is refined, whatever the control file says.
-    pub refines_ratio: bool,
+    /// Of the two wavelengths, in place of what the control file says of it.
+    pub ratio: Ratio,
+}
+
+/// Whether the control file decides on the refinement of the ratio of two wavelengths.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Ratio {
+    #[default]
+    AsWritten,
+    Refined {
+        limits: Option<[f64; 2]>,
+    },
 }
 
 /// What crystallites alike in all directions add to the widths of a phase.
@@ -1493,9 +1503,13 @@ fn optics(
             toml.push_str("own_wavelength = true\n");
             links.set("pattern/wavelength2", second);
         }
-        if setting.input.refines_ratio {
+        if let Ratio::Refined { limits } = setting.input.ratio {
             toml.push_str("own_ratio = true\n");
-            links.free("pattern/ratio2".to_owned(), second_weight);
+            let ratio = ("pattern/ratio2".to_owned(), second_weight);
+            links.free_within(
+                vec![ratio],
+                limits.map(|ends| ends.map(|end| end * thicker)),
+            );
         } else if links.refines(pattern.ratio) {
             toml.push_str("own_ratio = true\n");
             links.set("pattern/ratio2", second_weight);
