@@ -1198,9 +1198,10 @@ impl App {
                             }
                             for phase in &member.setup.phases {
                                 let name = &phase.name;
-                                let text = format!("Charge flipping: {name} in {pattern}…");
-                                let about = "The observed F² of this phase as input of Superflip, or \
-                                             what EDMA needs to find the atoms in its result";
+                                let text = format!("Structure solution: {name} in {pattern}…");
+                                let about = "The observed F² of this phase as input of Superflip, with \
+                                             what EDMA needs to find the atoms in its result, or \
+                                             of SHELXS";
                                 if ui.button(text).on_hover_text(about).clicked() {
                                     let reflections = Export::Reflections {
                                         pattern: pattern.clone(),
@@ -2394,14 +2395,24 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::Export(Export::Reflections {
             phase: Some(phase), ..
         }) => Question {
-            kinds: vec![("Superflip", &["inflip"]), ("EDMA", &["edma"])],
+            kinds: vec![
+                ("Superflip", &["inflip"]),
+                ("EDMA", &["edma"]),
+                ("SHELXS, crystal", &["ins"]),
+                ("SHELXS, |F|²", &["hkl"]),
+            ],
             ..ask(
-                "Export for charge flipping",
+                "Export to solve the structure",
                 new(&format!("-{phase}.inflip")),
             )
         },
         Purpose::Export(Export::Merged { phase, .. }) => Question {
-            kinds: vec![("table", &["txt"]), ("intensities", &["int"])],
+            kinds: vec![
+                ("table", &["txt"]),
+                ("intensities", &["int"]),
+                ("SHELXS, crystal", &["ins"]),
+                ("SHELXS, |F|²", &["hkl"]),
+            ],
             ..ask(
                 "Export the merged reflections",
                 new(&format!("-{phase}-merged.txt")),

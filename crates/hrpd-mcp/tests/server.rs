@@ -1644,6 +1644,43 @@ fn files_for_other_ways_to_a_density_hold_the_observed_amplitudes() {
     }
     assert_eq!(atoms["composition"], flip["composition"]);
     assert_eq!(whole(&atoms), GENERAL);
+    let text = write("reflections", "pb.hkl", Value::Null).unwrap();
+    let list = hrpd_io::Intensities::parse(&text, IntensityFormat::Hklf4).unwrap();
+    let told: Vec<_> = (list.observations.iter())
+        .map(|own| {
+            let hkl = own.reflections[0].hkl.map(f64::from);
+            let names = ["f2_observed", "f2_esd"];
+            (
+                own.value,
+                own.sigma,
+                names.map(|name| of(&hkl, name).unwrap()),
+            )
+        })
+        .collect();
+    assert!(told.len() > 50);
+    let sums = told
+        .iter()
+        .fold([0.0; 2], |sums, own| [sums[0] + own.0, sums[1] + own.2[0]]);
+    let scale = sums[0] / sums[1];
+    for (value, sigma, [squared, esd]) in told {
+        assert!((value - scale * squared).abs() < 0.02, "{value} {squared}");
+        assert!((sigma - scale * esd).abs() < 0.02, "{sigma} {esd}");
+    }
+    let text = write("reflections", "pb.ins", Value::Null).unwrap();
+    assert!(
+        text.contains("SFAC Pb\nSFAC S\nSFAC O\nUNIT 4 4 4\nTREF\nHKLF 4\nEND\n"),
+        "{text}"
+    );
+    let whole = text.replace("TREF", "FVAR 1\nPB1 1 0.15 0.22 0.31 11 0.05");
+    let file = place.root.join("whole.ins");
+    std::fs::write(&file, whole).unwrap();
+    let read = hrpd_pcr::structure("g", &file).unwrap().phase;
+    assert!((read.cell()[0] - a * 1.0002).abs() < 1.0e-5);
+    let mut operations: Vec<String> = (read.space_group().operations().iter())
+        .map(|own| view::operation_text(*own).replace(',', " "))
+        .collect();
+    operations.sort();
+    assert_eq!(operations, GENERAL);
     let refused = write("reflections", "p b.inflip", Value::Null).unwrap_err();
     assert!(refused.contains("without spaces"), "{refused}");
 }

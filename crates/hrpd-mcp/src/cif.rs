@@ -316,7 +316,7 @@ fn block(phase: &Phase, crystal: &str, esd: &impl Fn(&str) -> Option<f64>, least
 }
 
 /// How many positions the operations make of each site.
-fn orbits(phase: &Phase) -> Result<Vec<usize>, String> {
+pub(crate) fn orbits(phase: &Phase) -> Result<Vec<usize>, String> {
     let group = phase.space_group();
     (phase.sites().iter())
         .map(|site| {

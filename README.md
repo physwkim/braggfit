@@ -871,6 +871,11 @@ In the window it is Export ▸ Merged reflections.
 no phases, so it suits a Le Bail fit; `--out lab6.edma` one of EDMA, which looks for the atoms in the result. The atoms of
 the phase, where it has any, give the composition. `--phase` chooses among several, and moments are left out. Both follow the
 manuals of the programs and are read back by these in the tests; neither was opened in the programs.
+`--out lab6.hkl` and `--out lab6.ins` write |F|² with its esd (`HKLF 4`, on a scale of its own) and the crystal as SHELXS reads them, with `TREF` for
+direct methods; from a powder pattern without the reflections that have less than half of their profile in the data, or from the merged
+list of a crystal. What is in the cell comes from the atoms, or without any from the formula and Z of the CIF; for neutrons every
+scattering length stands in its own `SFAC`, with an absorption cross-section of 0. A lattice that `LATT` does not have and inversion centres of which none is at the origin
+are refused. SHELXS itself has not read them.
 `hrpd simulate model.toml --out made.xye --seed 1 --counts 10000` writes data as a counter would give them for the model: the
 calculated pattern with Poisson noise, 10000 counts expected at its highest point; without `--counts` the calculated
 intensities are the counts. The data keep the scale of the model, and σ is that of the expected counts, so that a refinement

@@ -80,3 +80,59 @@ moments = [{{ real = [0, 0, 3] }}]
     assert_eq!(observed(&before), [102.0; 4], "{before}");
     assert_eq!(observed(&after), [102.0; 4], "{after}");
 }
+
+#[test]
+fn merged_reflections_of_a_crystal_go_to_shelxs() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("merged-shelxs");
+    std::fs::create_dir_all(&folder).unwrap();
+    let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data/general.cif");
+    let text = format!(
+        "[data]\nfile = \"all.hkl\"\n[data.intensities]\nformat = \"hklf4\"\n[instrument]\n\
+         wavelength = 0.8\nradiation = \"neutron\"\n[model]\nbackground_terms = 0\n[[phase]]\n\
+         name = \"g\"\ncif = \"{}\"\n",
+        cif.display()
+    );
+    std::fs::write(folder.join("all.toml"), text).unwrap();
+    let mut lines = String::new();
+    for ([h, k, l], value) in [([1, 1, 1], 50.0), ([1, 2, 1], 200.0), ([2, 1, 3], 10.0)] {
+        for (sign, change) in [(1, -1.0), (-1, 1.0)] {
+            // The two-fold axis along a.
+            lines += &format!(
+                "{h:4}{:4}{:4}{:8.2}{:8.2}\n",
+                sign * k,
+                sign * l,
+                value + change,
+                2.0
+            );
+        }
+    }
+    std::fs::write(folder.join("all.hkl"), lines).unwrap();
+    let run = |out: &str| {
+        let done = Command::new(env!("CARGO_BIN_EXE_hrpd"))
+            .current_dir(&folder)
+            .args(["reflections", "all.toml", "--out", out])
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&done.stderr);
+        assert!(done.status.success(), "{error}");
+        std::fs::read_to_string(folder.join(out)).unwrap()
+    };
+    let text = run("mean.hkl");
+    let mut values: Vec<f64> = (text.lines().take(3))
+        .map(|line| line[12..20].trim().parse().unwrap())
+        .collect();
+    values.sort_by(f64::total_cmp);
+    assert_eq!(text.lines().count(), 4, "{text}");
+    for (value, share) in values.iter().zip([0.05, 0.25, 1.0]) {
+        assert!((value - 9999.0 * share).abs() < 0.01, "{text}");
+    }
+    let text = run("mean.ins");
+    assert!(
+        text.contains("\nCELL 0.80000 6.00000 7.00000 8.00000 "),
+        "{text}"
+    );
+    assert!(
+        text.contains("\nSFAC Pb 0 0 0 0 0 0 0 0 9.4024 0 0.0000 0 "),
+        "{text}"
+    );
+}

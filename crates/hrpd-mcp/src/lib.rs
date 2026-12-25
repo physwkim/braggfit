@@ -37,6 +37,7 @@ pub mod resolution;
 pub mod restraints;
 mod result;
 pub mod search;
+mod shelxs;
 pub mod simulate;
 pub mod stack;
 pub mod structure;

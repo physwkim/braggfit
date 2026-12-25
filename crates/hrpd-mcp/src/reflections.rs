@@ -12,6 +12,7 @@ use serde_json::{Map, Value, json};
 
 use crate::charge_flipping;
 use crate::cif::{measurement, quoted};
+use crate::shelxs;
 use crate::view::{self, one, words};
 
 /// Those of `pattern`, or of the only one, and of one phase if it is given.
@@ -52,7 +53,7 @@ pub fn reflections(
 /// Of a list merged intensities, a table or a list to load again (.int). Of a pattern, by the end
 /// of the name, a CIF (.cif), the input of a program that looks for a density without
 /// phases (.inflip) or for the atoms in it (.edma), the magnetic structure factors (.mstf), or
-/// else a table.
+/// else a table. Of either the crystal and |F|² for SHELXS (.ins, .hkl).
 pub fn file_text(
     project: &Project,
     revision: Option<u64>,
@@ -61,6 +62,11 @@ pub fn file_text(
 ) -> Result<String, String> {
     let end = path.extension().and_then(|end| end.to_str());
     let end = end.unwrap_or("").to_ascii_lowercase();
+    match end.as_str() {
+        "ins" => return shelxs::ins(&*view::shown(project, revision)?, found),
+        "hkl" => return shelxs::hkl(&*view::shown(project, revision)?, found),
+        _ => {}
+    }
     if let Some(Ok(merged)) = &found.merged {
         return match end.as_str() {
             "cif" | "inflip" | "edma" | "mstf" => Err(format!(

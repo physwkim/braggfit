@@ -415,7 +415,7 @@ enum Action {
         #[arg(long)]
         phase: Option<String>,
         /// Write a file instead, a CIF if its name ends in .cif, the magnetic structure factors
-        /// if in .mstf, the means of a list of intensities as such a list if in .int
+        /// if in .mstf, |F|² and the crystal for SHELXS if in .hkl and .ins, the means of a list of intensities as such a list if in .int
         #[arg(long)]
         out: Option<PathBuf>,
     },

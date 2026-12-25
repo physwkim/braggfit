@@ -820,15 +820,30 @@ pub fn phases(snapshot: &Snapshot) -> Result<Vec<PhaseNow>, String> {
     Ok(all.collect())
 }
 
+/// Of a parameter of a phase, such as `a` or `La/uiso`, whether the patterns share it or not.
+pub(crate) fn esd_of(
+    snapshot: &Snapshot,
+    pattern: &str,
+    phase: &str,
+    parameter: &str,
+) -> Option<f64> {
+    let shared = format!("{phase}/{parameter}");
+    let own = format!("{pattern}/{shared}");
+    let used = match snapshot.params.contains_key(&own) {
+        true => own,
+        false => shared,
+    };
+    let (_, report) = snapshot.refined()?;
+    let value = report.values.iter().find(|value| value.name == used);
+    value.and_then(|value| value.esd)
+}
+
 /// The CIF of a phase, of `pattern` where the patterns do not agree on it.
 pub fn structure(
     snapshot: &Snapshot,
     pattern: Option<&str>,
     phase: Option<&str>,
 ) -> Result<String, String> {
-    let values = snapshot
-        .refined()
-        .map_or(&[][..], |(_, report)| &report.values);
     let covariance = snapshot
         .fit
         .as_ref()
@@ -847,14 +862,7 @@ pub fn structure(
                 .or_else(|| volumes.iter().find(|own| own.phase == phase.name));
             let volume_esd = volume.and_then(|own| own.esd);
             let text = cif::write(phase, volume_esd, |parameter| {
-                let shared = format!("{}/{parameter}", phase.name);
-                let own = format!("{name}/{shared}");
-                let used = match snapshot.params.contains_key(&own) {
-                    true => own,
-                    false => shared,
-                };
-                let value = values.iter().find(|value| value.name == used);
-                value.and_then(|value| value.esd)
+                esd_of(snapshot, &name, &phase.name, parameter)
             })?;
             let text = match &phase.modulated {
                 Some(_) => {
