@@ -213,6 +213,10 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[],
     ),
     (
+        "hrpd fragment pbso4.h5 S --whole --without-bonds Pb-O --body so4 --save with-so4.h5",
+        &[],
+    ),
+    (
         "hrpd twin-domains --ub \"0.2 0 0; 0 0.2 0; 0 0 0.1\" --ub \"0 -0.2 0; 0.2 0 0; 0 0 0.1\"",
         &[],
     ),
