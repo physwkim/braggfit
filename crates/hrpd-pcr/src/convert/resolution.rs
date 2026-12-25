@@ -1,8 +1,13 @@
 //! What the resolution file of an instrument says besides the widths. The meaning of each line is
 //! from calculations with the program.
 
+use std::collections::BTreeSet;
+
+use hrpd_io::{Bank, Form, Irf, Resolution, TimeOfFlight};
+
 use super::{Input, Log};
-use crate::model::{Pattern, Pcr};
+use crate::model::{Param, Pattern, Pcr};
+use crate::read::{IKEDA_CARPENTER, TWO_SPECTRA};
 use crate::text::Number;
 
 /// The lines the program takes notice of, which end where the widths begin.
@@ -18,6 +23,158 @@ fn lines(text: &str) -> impl Iterator<Item = Vec<&str>> {
         .take_while(move |words| words.first().is_some_and(is_head))
 }
 
+/// For a pattern of times of flight, the bank of its resolution file and the place of that bank in
+/// the file: patterns in a row that name one file take its banks in turn.
+pub fn bank(pcr: &Pcr, index: usize, input: &Input) -> Option<Result<(usize, Bank), String>> {
+    let pattern = &pcr.patterns[index];
+    pattern.flight?;
+    let res = pattern.control.item.res;
+    let text = input.resolution.as_ref().filter(|_| res != 0)?;
+    let names = pcr.patterns[..index].iter().rev();
+    let place = names
+        .filter_map(|earlier| earlier.resolution.as_ref())
+        .take_while(|name| Some(*name) == pattern.resolution.as_ref())
+        .count();
+    let read = || {
+        let form = Form::from_res(res).filter(|form| *form == Form::TimeOfFlight);
+        let form = form.ok_or_else(|| format!("{res} is not one of times of flight"))?;
+        let file = Irf::parse(text, form).map_err(|e| e.to_string())?;
+        let count = file.banks.len();
+        let own = file.banks.into_iter().nth(place).ok_or_else(|| {
+            let place = place + 1;
+            format!("the pattern takes bank {place} of a file with {count}")
+        })?;
+        Ok((place, own))
+    };
+    Some(read())
+}
+
+/// Adds what the file has of the calibration, which the program does too; the engine adds the
+/// widths and the pulse itself.
+fn add_bank(pcr: &mut Pcr, index: usize, own: &Bank, text: &str, log: &mut Log) -> Option<()> {
+    let Resolution::TimeOfFlight(file) = &own.resolution else {
+        return None;
+    };
+    let pattern = &mut pcr.patterns[index];
+    let (control, flight) = (pattern.control, pattern.flight.as_mut()?);
+    let line = control.line;
+    let (res, npr) = (control.item.res, control.item.npr);
+    if let Some(reason) = refusal(res, npr, file) {
+        log.fatal(line, "Res", reason);
+        return None;
+    }
+    let keywords: BTreeSet<&str> = text
+        .lines()
+        .skip(1)
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    for keyword in keywords {
+        let reason = match keyword {
+            "LIST_SHIFT" | "LIST_SIG_GAM_ALF_BET" => {
+                "without effect in the program, acts here as its guide says"
+            }
+            "LIST_SIG_GAM_ALF_BET_SHIFT" => {
+                "gives each reflection the shift at its d, where the program gives most of them \
+                 the first of the list"
+            }
+            "D2TOF" if res == 6 => {
+                "without effect in the program, adds to the calibration here as its guide says"
+            }
+            _ => continue,
+        };
+        log.note(
+            line,
+            "Res",
+            format!("{keyword} of the resolution file: {reason}"),
+        );
+    }
+
+    let mut numbers = Vec::new();
+    let mut add = |param: &mut Param, more: f64| {
+        if more != 0.0 {
+            let sum = param.item.value.get() + more;
+            param.item.value = Number::new(sum).unwrap_or_default();
+            numbers.push(param.item.parameter());
+        }
+    };
+    let law = &mut flight.law;
+    let [zero, first, second] = file.time;
+    add(&mut law.zero, zero);
+    add(&mut law.dtt1, first);
+    add(&mut law.dtt2, second);
+    add(&mut law.dtt_1overd, file.over_d);
+    if let (Some(law), Some(more)) = (&mut flight.thermal, file.thermal_time) {
+        let own = [
+            &mut law.zero,
+            &mut law.dtt1,
+            &mut law.dtt2,
+            &mut law.x_cross,
+            &mut law.width,
+        ];
+        for (param, more) in own.into_iter().zip(more) {
+            add(param, more);
+        }
+    }
+    for phase in &mut pcr.phases {
+        if let Some(Some(own)) = phase.contributions.get_mut(index)
+            && let Some(profile) = &mut own.flight
+        {
+            add(&mut profile.sigma_q, file.sigma_q);
+            add(&mut profile.alph_q, file.rise_and_decay_by_q[0]);
+            add(&mut profile.beta_q, file.rise_and_decay_by_q[1]);
+        }
+    }
+    if !numbers.is_empty() {
+        let reason = "the calibration, Sigma-Q, alphQ and betaQ of the resolution file are added \
+                      to those of the control file";
+        log.note(line, "Res", reason);
+    }
+    pcr.limits.retain(|limit| {
+        let number = u32::try_from(limit.item.parameter).unwrap_or(0);
+        let is_moved = number != 0 && numbers.contains(&number);
+        if is_moved {
+            let reason = "of a value to which the resolution file adds";
+            log.drop(limit.line, "limits", reason);
+        }
+        !is_moved
+    });
+    match own.two_theta {
+        Some(two_theta) if two_theta != flight.two_theta.item.get() => {
+            flight.two_theta.item = Number::new(two_theta).unwrap_or_default();
+            let reason = "TWOTH of the resolution file takes the place of 2ThetaBank";
+            log.note(line, "Res", reason);
+        }
+        Some(_) => {}
+        None => {
+            let reason = "the resolution file has no TWOTH, which the program takes for an angle \
+                          of 0; 2ThetaBank holds here";
+            log.note(line, "Res", reason);
+        }
+    }
+    Some(())
+}
+
+/// Why the engine or the program has no such pulse.
+fn refusal(res: i32, npr: i32, file: &TimeOfFlight) -> Option<String> {
+    let by_d = !file.rise_and_decay_by_d.is_empty();
+    if (res == 6) != (npr == TWO_SPECTRA) {
+        return Some(format!(
+            "{res} with Npr {npr}: 5 is for Npr 9 and 13, 6 for Npr 10"
+        ));
+    }
+    if npr == IKEDA_CARPENTER && by_d {
+        let reason = "a list of rates in the resolution file has no known meaning with Npr 13: the \
+                      program neither takes its two columns for two of the pulse's constants nor \
+                      passes them over";
+        return Some(reason.to_owned());
+    }
+    let has_pulse = by_d || file.rise_and_decay != [0.0; 4];
+    if npr == TWO_SPECTRA && has_pulse && file.thermal_rise_and_decay.is_none() {
+        return Some("the resolution file gives ALFBE and not ALFBT".to_owned());
+    }
+    None
+}
+
 /// The control file with the values of the resolution files of the `chosen` patterns, if there are
 /// any.
 pub fn applied(pcr: &Pcr, chosen: &[usize], inputs: &[Input], log: &mut Log) -> Option<Pcr> {
@@ -29,11 +186,19 @@ pub fn applied(pcr: &Pcr, chosen: &[usize], inputs: &[Input], log: &mut Log) -> 
         let Some(text) = &input.resolution else {
             continue;
         };
+        let line = pattern.control.line;
+        match bank(pcr, index, input) {
+            Some(Ok((_, bank))) => {
+                let own = changed.get_or_insert_with(|| pcr.clone());
+                add_bank(own, index, &bank, text, log);
+            }
+            Some(Err(reason)) => log.fatal(line, "Res", format!("the resolution file: {reason}")),
+            None => {}
+        }
         if !is_by_angle || pattern.control.item.res == 0 {
             continue;
         }
         let own = changed.get_or_insert_with(|| pcr.clone());
-        let line = pattern.control.line;
         match replace(&mut own.patterns[index], text, line, log) {
             Ok([s, d]) if s != 0.0 || d != 0.0 => {
                 for phase in &mut own.phases {

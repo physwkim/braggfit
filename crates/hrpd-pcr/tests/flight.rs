@@ -716,3 +716,102 @@ fn directions_of_orientation_stand_before_the_absorption() {
     let own = pcr.phases[0].contributions[0].as_ref().unwrap();
     assert_eq!(own.poles.as_ref().unwrap().parts.len(), 1);
 }
+
+fn with_file(text: &str, file: &str) -> Result<Project, String> {
+    let input = Input {
+        resolution: Some(file.to_owned()),
+        ..Input::default()
+    };
+    let conversion = convert_with(&read(text), &[input.clone(), input], &Options::default())
+        .map_err(|issues| issues.iter().map(|i| format!("{i}\n")).collect::<String>())?;
+    let toml = conversion.files[0].1.parse().unwrap();
+    Ok(Project { conversion, toml })
+}
+
+fn naming(first: &str, second: &str) -> String {
+    let text = with(
+        BANKS,
+        "  -1   9   0   0   0   1   0   0   0",
+        "  -1   9   0   0   0   1   0   0   5",
+    );
+    let text = with(
+        &text,
+        "  -1   9   2   1   0   1   0   0   0",
+        "  -1   9   2   1   0   1   0   0   5",
+    );
+    with(
+        &text,
+        "side.dat\n",
+        &format!("side.dat\n{first}\n{second}\n"),
+    )
+}
+
+const FILE: &str = "Made up\n\
+    D2TOF 100 0.5 0.05 1.5\nTWOTH 151\nSIGMA 1 2 3 4\nALFBE 0.1 0.02 0.03 0.004 0.5 0.25\nEND\n\
+    ZD2TOF 1 50 0\nTWOTH 90\nTOFRG 3000 5 9000\nEND\n";
+
+#[test]
+fn a_resolution_file_adds_to_the_calibration_and_gives_the_angle() {
+    let p = with_file(&naming("one.irf", "one.irf"), FILE).unwrap();
+    p.is("p1/zero", 4.0);
+    p.is("p1/difC", 6100.0);
+    p.is("p1/difA", -1.0);
+    p.is("p1/difB", 0.3);
+    p.is("p2/zero", 0.0);
+    p.is("p2/difC", 4550.0);
+    let patterns = p.toml["pattern"].as_array().unwrap();
+    for (place, two_theta) in [(0, 151.0), (1, 90.0)] {
+        let instrument = &patterns[place]["instrument"];
+        let bank = &instrument["time_of_flight"];
+        assert_eq!(bank["two_theta"].as_float(), Some(two_theta));
+        let file = &instrument["resolution"];
+        assert_eq!(file["res"].as_integer(), Some(5));
+        assert_eq!(file["bank"].as_integer(), Some(place as i64));
+        let name = file["file"].as_str().unwrap();
+        let written = p.conversion.files.iter().find(|f| f.0 == name).unwrap();
+        assert_eq!(written.1, FILE);
+    }
+    let data = patterns[1]["data"]["file"].as_str().unwrap();
+    let data = p.conversion.files.iter().find(|f| f.0 == data).unwrap();
+    let last = data.1.lines().last().unwrap();
+    assert!(last.trim_start().starts_with("9000"), "{last}");
+    let notes = p.notes();
+    assert!(notes.contains("TWOTH of the resolution file"), "{notes}");
+}
+
+#[test]
+fn a_file_of_another_name_starts_with_its_first_bank() {
+    let p = with_file(&naming("one.irf", "two.irf"), FILE).unwrap();
+    let patterns = p.toml["pattern"].as_array().unwrap();
+    let file = &patterns[1]["instrument"]["resolution"];
+    assert_eq!(file["bank"].as_integer(), Some(0));
+    p.is("p2/difC", 4600.0);
+    let single = FILE.split_inclusive("END\n").next().unwrap();
+    let refused = with_file(&naming("one.irf", "one.irf"), single).err();
+    assert!(refused.unwrap().contains("bank 2 of a file with 1"));
+}
+
+#[test]
+fn rates_by_d_of_a_moderator_pulse_are_refused() {
+    let file = "Made up\nTWOTH 150\nLISTALFBET 1\n1 0.2 0.1\nEND\n";
+    let text = naming("one.irf", "two.irf");
+    assert!(with_file(&text, file).is_ok());
+    let text = with(&text, "  -1   9   0   0   0", "  -1  13   0   0   0");
+    let text = text.replacen("   0   9   -1      0", "   0  13   -1      0", 1);
+    let refused = with_file(&text, file).err().unwrap();
+    assert!(refused.contains("a list of rates"), "{refused}");
+    let crossed = with(
+        &naming("one.irf", "two.irf"),
+        "  -1   9   0   0   0   1   0   0   5",
+        "  -1   9   0   0   0   1   0   0   6",
+    );
+    let refused = with_file(&crossed, file).err().unwrap();
+    assert!(refused.contains("6 with Npr 9"), "{refused}");
+}
+
+#[test]
+fn shifts_by_d_are_noted_where_the_program_applies_them_otherwise() {
+    let file = "Made up\nTWOTH 150\nLIST_SHIFT 1\n1 2\nEND\n";
+    let p = with_file(&naming("one.irf", "two.irf"), file).unwrap();
+    assert!(p.notes().contains("LIST_SHIFT of the resolution file"));
+}

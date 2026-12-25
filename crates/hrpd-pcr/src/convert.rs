@@ -264,6 +264,8 @@ struct Setting<'a> {
     /// Of the pattern in the control file, from 1.
     number: usize,
     input: &'a Input,
+    /// Of the resolution file over times of flight, with its place in the file.
+    bank: Option<(usize, hrpd_io::Bank)>,
     /// The phases in the pattern.
     phases: Vec<Member<'a>>,
     /// Name of the pattern in the project, when it has several.
@@ -542,6 +544,8 @@ fn files(
             pattern: &pcr.patterns[index],
             number: origin + 1,
             input: inputs.get(place).unwrap_or(&none),
+            bank: resolution::bank(as_given, origin, inputs.get(place).unwrap_or(&none))
+                .and_then(Result::ok),
             phases,
             scope: scopes.get(place).cloned(),
             shifts_about_an_axis: is_about_an_axis(&as_given.patterns[origin])
@@ -1136,6 +1140,18 @@ fn observed(setting: &Setting, data: Option<&Data>, log: &mut Log) -> Option<Obs
         let reason = "the last line of points is left out, as the program does with this format";
         log.note(setting.pattern.output.line, "Ins", reason);
     }
+    let limits = setting.bank.as_ref().and_then(|(_, bank)| bank.range);
+    let data = match limits {
+        Some([first, _, last]) if first < last => {
+            let reason = format!(
+                "TOFRG of the resolution file limits the data to {first} to {last}, as the \
+                 program does"
+            );
+            log.note(setting.pattern.control.line, "Res", reason);
+            data.only(|_, x| (first..=last).contains(&x))
+        }
+        _ => data,
+    };
     let every = setting.pattern.control.item.ste.max(1) as usize;
     let scan = data.only(|i, _| i % every == 0);
     let ends = |data: &Data| Some([*data.two_theta.first()?, *data.two_theta.last()?]);
