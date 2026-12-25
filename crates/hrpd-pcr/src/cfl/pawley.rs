@@ -46,6 +46,8 @@ pub struct Rewritten {
     pub least_background: Option<f64>,
     /// Shape that the instrument alone gives the peaks of each pattern.
     pub folded: Vec<Option<Folded>>,
+    /// Whether the peaks of each pattern have two sides over times of flight.
+    pub split_over_times: Vec<bool>,
     /// Whether the ratio of the two wavelengths of each pattern is refined.
     pub ratios: Vec<Ratio>,
     /// By the number of the phase, from 1.
@@ -71,6 +73,7 @@ enum Profile {
     PseudoVoigt,
     Thompson { axial: bool },
     Split,
+    SplitOverTimes,
     Pulse { lorentzian: bool },
 }
 
@@ -112,22 +115,27 @@ impl Profile {
                 let ends: &[&str] = if axial { &["SL", "SD"] } else { &[] };
                 [&WIDTHS[..], ends].concat()
             }
-            Self::Split => [LEFT, RIGHT].concat(),
+            Self::Split | Self::SplitOverTimes => [LEFT, RIGHT].concat(),
             Self::Pulse { lorentzian } => {
                 let tails: &[&str] = if lorentzian { &GAMMAS } else { &[] };
                 [&SIGMAS[..], tails, &RISES, &FALLS].concat()
             }
         };
-        if !matches!(self, Self::Pulse { .. }) {
+        if !self.is_timed() {
             names.extend(ASYMMETRY);
         }
         names
     }
 
+    fn is_timed(self) -> bool {
+        matches!(self, Self::SplitOverTimes | Self::Pulse { .. })
+    }
+
     fn number(self) -> i32 {
         match self {
             Self::PseudoVoigt => 5,
-            Self::Thompson { .. } => 7,
+            // Those over times go to the lines of the function that is alike on both sides.
+            Self::Thompson { .. } | Self::SplitOverTimes => 7,
             Self::Split => 11,
             Self::Pulse { .. } => 9,
         }
@@ -410,7 +418,6 @@ fn shape(line: &Statement) -> Option<&'static [&'static str]> {
     })
 }
 
-/// For the split profile of times, the widths have other names than the guide's keywords do.
 fn profile(line: &Statement, is_neutron: bool, is_timed: bool) -> Result<Profile, Issue> {
     let word = line.words.first().map(|word| word.to_uppercase());
     let word = word.unwrap_or_default();
@@ -421,9 +428,7 @@ fn profile(line: &Statement, is_neutron: bool, is_timed: bool) -> Result<Profile
         ("SPLIT_PVOIGT", false) => Profile::Split,
         ("JORGENSEN", true) if is_neutron => Profile::Pulse { lorentzian: false },
         ("JORGENSEN_VONDREELE", true) if is_neutron => Profile::Pulse { lorentzian: true },
-        ("SPLIT_PVOIGT", true) => {
-            return Err(line.refuse("a split pseudo-Voigt over times of flight has no counterpart"));
-        }
+        ("SPLIT_PVOIGT", true) => Profile::SplitOverTimes,
         _ => return Err(line.refuse(format!("{word:?} is no profile of this kind of pattern"))),
     };
     Ok(known)
@@ -491,16 +496,9 @@ impl<'a> Maker<'a> {
                     continue;
                 }
                 "IRF_UVW" | "IRF_XY" | "IRF_SIGMA" | "IRF_GAMMA" | "IRF_SPV_LEFT"
-                | "IRF_SPV_RIGHT" => {
-                    if is_timed {
-                        let reason = "over times of flight a profile folded with that of the \
-                                      instrument has no counterpart";
-                        self.unsupported(line, reason);
-                    }
-                    continue;
-                }
-                "PATT_TYPE" | "PROFILE_FUNCTION" | "FORMAT_FILE" | "GEN_PATT" | "TOF_RANGE"
-                | "NAME_PATT" | "WDT" | "CTHM" | "ASYM_LIMIT" | "LP_GEOMETRY" | "BANK_ANGLE" => {
+                | "IRF_SPV_RIGHT" | "PATT_TYPE" | "PROFILE_FUNCTION" | "FORMAT_FILE"
+                | "GEN_PATT" | "TOF_RANGE" | "NAME_PATT" | "WDT" | "CTHM" | "ASYM_LIMIT"
+                | "LP_GEOMETRY" | "BANK_ANGLE" => {
                     continue;
                 }
                 _ if shape(line).is_some() => continue,
@@ -523,11 +521,7 @@ impl<'a> Maker<'a> {
             ));
         }
         let peaks = self.background_peaks(place, block)?;
-        let folded = if is_timed {
-            None
-        } else {
-            self.folded(block, profile)?
-        };
+        let folded = self.folded(block, profile)?;
         for inner in block.items.iter() {
             if let Item::Block(inner) = inner
                 && !matches!(inner.kind.as_str(), "BACKGD" | "EXCLUDED_REGIONS")
@@ -550,18 +544,28 @@ impl<'a> Maker<'a> {
 
     /// The program takes the side that is not written, or the kind of width, as nothing.
     fn folded(&mut self, block: &Block, profile: Profile) -> Result<Option<Folded>, Issue> {
+        let is_timed = profile.is_timed();
         let mut found = None;
         for line in block.lines() {
             let (of_split, at, count) = match line.keyword.as_str() {
-                "IRF_UVW" => (false, 0, 3),
-                "IRF_XY" => (false, 3, 2),
+                "IRF_UVW" if !is_timed => (false, 0, 3),
+                "IRF_XY" if !is_timed => (false, 3, 2),
+                "IRF_SIGMA" if is_timed => (false, 0, 3),
+                "IRF_GAMMA" if is_timed => (false, 3, 3),
                 "IRF_SPV_LEFT" => (true, 0, 5),
                 "IRF_SPV_RIGHT" => (true, 5, 5),
                 "IRF_SIGMA" | "IRF_GAMMA" => return Err(line.refuse("is for times of flight")),
+                "IRF_UVW" | "IRF_XY" => return Err(line.refuse("is for angles")),
                 _ => continue,
             };
+            if let Profile::Pulse { .. } = profile
+                && !of_split
+            {
+                self.note(line, "without effect with this profile");
+                continue;
+            }
             let does_go = match profile {
-                Profile::Split => !of_split,
+                Profile::Split | Profile::SplitOverTimes => !of_split,
                 Profile::Thompson { axial } => of_split && !axial,
                 _ => false,
             };
@@ -571,6 +575,9 @@ impl<'a> Maker<'a> {
             let values = every(line, 0)?;
             if values.len() < count {
                 return Err(line.refuse(format!("fewer than {count} values")));
+            }
+            if values.len() > count {
+                self.note(line, "the program has no use for the last number");
             }
             if found.is_none() && !of_split {
                 let reason = "the program and a project take the two shapes apart a little \
@@ -582,6 +589,7 @@ impl<'a> Maker<'a> {
         }
         Ok(found.map(|[a, b, c, d, e, right @ ..]| match profile {
             Profile::Split => Folded::Split([a, b, c, d, e]),
+            Profile::SplitOverTimes => Folded::SplitOverTimes([a, b, c, d, e, right[0]]),
             _ => Folded::ThompsonCoxHastings([[a, b, c, d, e], right]),
         }))
     }
@@ -757,7 +765,7 @@ impl<'a> Maker<'a> {
     ) -> Result<(), Issue> {
         let place = Place::Both(index, p);
         let (kind, whole) = (self.patterns[p].profile, self.patterns[p].block);
-        let is_timed = matches!(kind, Profile::Pulse { .. });
+        let is_timed = kind.is_timed();
         for name in kind.names() {
             self.model.values.insert((place, name.to_owned()), 0.0);
         }
@@ -1012,7 +1020,7 @@ impl<'a> Maker<'a> {
                 });
             }
             let phase = &self.phases[index];
-            let of_times = |p: &usize| matches!(self.patterns[*p].profile, Profile::Pulse { .. });
+            let of_times = |p: &usize| self.patterns[*p].profile.is_timed();
             let block = phase.block;
             let at = Place::Cell(index);
             let wave = (phase.wave.as_ref()).map(|_| WAVE.map(|name| self.model.value(at, name)));
@@ -1669,7 +1677,7 @@ impl<'a> Maker<'a> {
 
     fn named(&self, line: &Statement, name: &str, scope: Scope) -> Result<Vec<Vec<Key>>, Issue> {
         let is_timed = match scope {
-            Scope::Pattern(p) => matches!(self.patterns[p].profile, Profile::Pulse { .. }),
+            Scope::Pattern(p) => self.patterns[p].profile.is_timed(),
             Scope::Phase(_) => false,
         };
         let singles = single_names(name, is_timed);
@@ -2083,7 +2091,7 @@ impl Maker<'_> {
             let phases: Vec<usize> = (0..self.phases.len())
                 .filter(|&index| self.phases[index].patterns.contains(&p))
                 .collect();
-            let is_timed = matches!(self.patterns[p].profile, Profile::Pulse { .. });
+            let is_timed = self.patterns[p].profile.is_timed();
             // Of a size of 1 Å, of a strain of 1e-4.
             let (of_size, of_strain) = if is_timed {
                 let per_angstrom = self.model.value(Place::Pattern(p), "DTT1");
@@ -2175,7 +2183,7 @@ impl Maker<'_> {
                 .remove(&(Place::Both(index, p), keyword.to_owned()));
             let own = self.made.sample_widths.entry((index + 1, p)).or_default();
             // The width in tan²θ is then their sum, and moves with the size.
-            let is_timed = matches!(self.patterns[p].profile, Profile::Pulse { .. });
+            let is_timed = self.patterns[p].profile.is_timed();
             let is_sum = !is_timed && own.size.is_refined;
             if is_sum && own.size.gaussian == 1.0 && width.gaussian == 1.0 && width.limits.is_some()
             {
@@ -2213,6 +2221,9 @@ impl Maker<'_> {
             .map(|(p, pattern)| self.broad(Place::Pattern(p), &pattern.peaks))
             .collect();
         self.made.folded = self.patterns.iter().map(|p| p.folded).collect();
+        self.made.split_over_times = (self.patterns.iter())
+            .map(|p| p.profile == Profile::SplitOverTimes)
+            .collect();
         let mut limits = self.limits();
         let count = self.patterns.len();
         self.push(1, format!("NPATT {count}{}", " 1".repeat(count)));
@@ -2259,7 +2270,7 @@ impl Maker<'_> {
         for (p, head) in heads.iter().enumerate() {
             let place = Place::Pattern(p);
             let block = self.patterns[p].block;
-            let is_timed = matches!(self.patterns[p].profile, Profile::Pulse { .. });
+            let is_timed = self.patterns[p].profile.is_timed();
             let own = if is_timed {
                 let angle = block.line("BANK_ANGLE");
                 let angle = angle.map_or(Ok(90.0), |line| line.number(0, "the angle"))?;
@@ -2367,7 +2378,7 @@ impl Maker<'_> {
             let pattern = &self.patterns[p];
             let profile = pattern.profile.number();
             let radiation = match pattern.profile {
-                Profile::Pulse { .. } => -1,
+                kind if kind.is_timed() => -1,
                 _ => i32::from(pattern.is_neutron),
             };
             let place = Place::Both(index, p);
@@ -2429,7 +2440,7 @@ impl Maker<'_> {
         let strain_model = self.phases[index].strain_of(p).map_or(0, |own| own.model);
         let size_model = self.phases[index].sizes.get(&p).map_or(0, Size::model);
         let is_axial = matches!(size_model, 1 | -1);
-        if let Profile::Pulse { .. } = profile {
+        if profile.is_timed() {
             let mut scale = Row::default();
             scale.fixed(&[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
             self.push(
@@ -2437,7 +2448,19 @@ impl Maker<'_> {
                 format!("{} {strain_model}", Row::joined(&scale.values)),
             );
             self.push(line, Row::joined(&scale.codes));
-            let mut widths = self.row(place, &SIGMAS);
+            let is_split = profile == Profile::SplitOverTimes;
+            let (gaussian, others, tail) = if is_split {
+                let [u, v, w, eta, slope] = RIGHT;
+                (
+                    ["SPVL_U", "SPVL_V", "SPVL_W"],
+                    ["SPVL_ETA0", "SPVL_ETAX", ""],
+                    [u, v, w, eta, slope, ""],
+                )
+            } else {
+                let tail = ["ALPHA0", "BETA0", "ALPHA1", "BETA1", "", ""];
+                (SIGMAS, GAMMAS, tail)
+            };
+            let mut widths = self.row(place, &gaussian);
             widths.fixed(&[0.0; 4]);
             if is_axial {
                 widths.values[6] = self.model.value(place, "SIZ1");
@@ -2448,13 +2471,13 @@ impl Maker<'_> {
                 format!("{} {size_model}", Row::joined(&widths.values)),
             );
             self.push(line, Row::joined(&widths.codes));
-            let mut widths = self.row(place, &GAMMAS);
+            let mut widths = self.row(place, &others);
             widths.fixed(&[0.0; 2]);
             self.rows(line, &widths);
             self.rows(line, &cell);
             let mut tails = Row::default();
             tails.fixed(&[1.0, 0.0]);
-            let own = self.row(place, &["ALPHA0", "BETA0", "ALPHA1", "BETA1", "", ""]);
+            let own = self.row(place, &tail);
             for (value, code) in own.values.iter().zip(&own.codes) {
                 tails.add(*value, *code);
             }
@@ -2629,7 +2652,7 @@ impl Maker<'_> {
             let width = (square.max(0.0).sqrt() + more).max(0.0);
             width * width - square.max(0.0)
         };
-        if let Profile::Pulse { .. } = self.patterns[p].profile {
+        if self.patterns[p].profile.is_timed() {
             let square = reciprocal(cell, hkl).powi(-2);
             let [two, one, zero] = SIGMAS.map(|name| self.model.value(place, name));
             return gained((two * square + one) * square + zero, more / FWHM);
@@ -2649,7 +2672,7 @@ impl Maker<'_> {
         let line = block.head.line;
         let (is_neutron, wavelength) = (self.patterns[p].is_neutron, self.patterns[p].wavelength);
         let profile = self.patterns[p].profile;
-        let is_timed = matches!(profile, Profile::Pulse { .. });
+        let is_timed = profile.is_timed();
         let one = |keyword: &str, usual: f64| -> Result<f64, Issue> {
             block
                 .line(keyword)

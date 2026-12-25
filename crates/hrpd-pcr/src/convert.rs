@@ -131,6 +131,11 @@ pub struct Input {
     pub least_background: Option<f64>,
     /// Folded with the peaks of all phases, for a program that has it.
     pub folded: Option<Folded>,
+    /// Peaks with two sides over times of flight, for a program that has them. The control file has
+    /// no function for them, so theirs is that of Thompson, Cox and Hastings: `U V W Shape1 X` of
+    /// the split function are on the left Sigma-2 to Sigma-0, Gamma-2 and Gamma-1, and on the right
+    /// alph0, beta0, alph1, beta1 and alphQ.
+    pub split_over_times: bool,
     /// Of the two wavelengths, in place of what the control file says of it.
     pub ratio: Ratio,
     /// The magnetic group of a phase whose intensities are extracted, by its number from 1, for a
@@ -198,6 +203,8 @@ pub enum Folded {
     Split([f64; 5]),
     /// `U V W Shape1 X` of the split function, on the left and on the right.
     ThompsonCoxHastings([[f64; 5]; 2]),
+    /// `Sigma-2 Sigma-1 Sigma-0 Gamma-2 Gamma-1 Gamma-0` over times of flight.
+    SplitOverTimes([f64; 6]),
 }
 
 /// A broad peak of the background, a pseudo-Voigt.
@@ -855,8 +862,10 @@ fn pattern_tables(
             links.set(&name, unit.of(scale.item.value.get()));
             links.refine(&name, scale, unit, log);
         }
-        let shape = if list.is_some() || setting.pattern.flight.is_some() {
+        let shape = if list.is_some() {
             None
+        } else if setting.pattern.flight.is_some() {
+            flight::shape(setting, member, links, log)
         } else if setting.pattern.energy.is_some() {
             energy::shape(setting, member, links, log)
         } else {

@@ -68,6 +68,7 @@ fn converted(made: &Rewritten) -> Conversion {
             .collect(),
         background_peaks: made.background_peaks[0].clone(),
         folded: made.folded[0],
+        split_over_times: made.split_over_times[0],
         least_background: made.least_background,
         ratio: made.ratios[0],
         magnetic_operations: made.magnetic_operations.clone(),
@@ -739,6 +740,54 @@ fn timed(sample: &str) -> String {
         "END_PHASE_Salt",
         &format!("  {sample}\nEND_PHASE_Salt"),
     )
+}
+
+#[test]
+fn a_peak_over_times_has_two_sides() {
+    let old = "ALPHA 0 1.0\n  BETA 0.03 0.02\n  SIGMA 40 60 20\n  GAMMA 1 4 0";
+    let sides = "SPV_LEFT 40 200 100 0.3 0.1\n  SPV_RIGHT 60 400 300 0.6 -0.05";
+    let text = with(&timed(""), "Jorgensen_VonDreele", "Split_pVoigt");
+    let text = with(&text, old, sides);
+    let commands = "VARY SPVL_W SPVR_W SPVR_ETAX";
+    let project = Project::of(&ordered(&text, commands, ""));
+    let bank = &project.0["instrument"]["time_of_flight"];
+    assert_eq!(bank["pulse"].as_str(), Some("symmetric"));
+    let own = &project.phase()["shape"];
+    assert_eq!(own["name"].as_str(), Some("split_pseudo_voigt"));
+    for (name, value) in [
+        ("pattern/sigma2", variance(40.0)),
+        ("pattern/sigma1", variance(200.0)),
+        ("pattern/sigma0", variance(100.0)),
+        ("Salt/wider_U", variance(20.0)),
+        ("Salt/wider_V", variance(200.0)),
+        ("Salt/wider_W", variance(200.0)),
+        ("Salt/eta", 0.3),
+        ("Salt/eta_slope", 0.1),
+        ("Salt/eta_right", 0.6),
+        ("Salt/eta_right_slope", -0.05),
+    ] {
+        project.is(name, value);
+    }
+    for (name, is_free) in [
+        ("pattern/sigma0", true),
+        ("Salt/wider_W", true),
+        ("Salt/eta_right_slope", true),
+        ("pattern/sigma2", false),
+        ("Salt/eta", false),
+    ] {
+        assert_eq!(project.is_free(name), is_free, "{name}");
+    }
+
+    let of_bank = "  IRF_SIGMA 5 30 15 9\n  IRF_GAMMA 3 2 4\n  BANK_ANGLE 90";
+    let project = Project::of(&with(&text, "  BANK_ANGLE 90", of_bank));
+    let own = &project.phase()["shape"]["instrument"];
+    let of = |key: &str| own[key].as_float();
+    assert_eq!(
+        ["sigma2", "sigma1", "sigma0", "gamma2", "gamma1", "gamma0"].map(of),
+        [5.0, 30.0, 15.0, 3.0, 2.0, 4.0].map(Some)
+    );
+    let angles = with(&text, "  BANK_ANGLE 90", "  IRF_UVW 1 0 1\n  BANK_ANGLE 90");
+    assert!(rewritten(&angles).unwrap_err().contains("for angles"));
 }
 
 #[test]

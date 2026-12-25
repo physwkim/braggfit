@@ -232,7 +232,14 @@ pub fn shape(
             "thompson_cox_hastings".into()
         }
         SPLIT => {
-            split(contribution, name, links, log);
+            let [u, v, w, x] = [widths.u, widths.v, widths.w, widths.x];
+            let left = [u, v, w, sample.shape1, x];
+            let Some(right) = contribution.right.first_chunk::<5>() else {
+                let reason = "the right half of the split function is missing";
+                log.fatal(contribution.control.line, "Ur Vr Wr Eta0r Xr", reason);
+                return None;
+            };
+            split([left, *right], name, links, log);
             if let Some(Folded::Split([u, v, w, x, y])) = setting.input.folded {
                 let [u, v, w] = variances([u, v, w]);
                 return Some(format!(
@@ -438,25 +445,20 @@ fn asymmetry(contribution: &Contribution, name: &str, links: &mut Links, log: &m
 }
 
 /// The right half has widths of its own there, and here what it is wider by.
-fn split(contribution: &Contribution, name: &str, links: &mut Links, log: &mut Log) {
-    let (widths, sample) = (contribution.widths, contribution.sample);
+pub fn split(sides: [[Param; 5]; 2], name: &str, links: &mut Links, log: &mut Log) {
     let one = Unit::scale(1.0);
-    for (label, param) in [("eta", sample.shape1), ("eta_slope", widths.x)] {
+    let [left, right] = sides;
+    for (label, param) in [
+        ("eta", left[3]),
+        ("eta_slope", left[4]),
+        ("eta_right", right[3]),
+        ("eta_right_slope", right[4]),
+    ] {
         let name = format!("{name}/{label}");
         links.set(&name, value(param));
         links.refine(name, param, one, log);
     }
-    let [u, v, w, eta, slope] = contribution.right[..] else {
-        let reason = "the right half of the split function is missing";
-        log.fatal(contribution.control.line, "Ur Vr Wr Eta0r Xr", reason);
-        return;
-    };
-    for (label, param) in [("eta_right", eta), ("eta_right_slope", slope)] {
-        let name = format!("{name}/{label}");
-        links.set(&name, value(param));
-        links.refine(name, param, one, log);
-    }
-    for (label, right, left) in [("U", u, widths.u), ("V", v, widths.v), ("W", w, widths.w)] {
+    for ((label, left), right) in ["U", "V", "W"].into_iter().zip(left).zip(right) {
         let name = format!("{name}/wider_{label}");
         links.set(&name, VARIANCE * (value(right) - value(left)));
         difference(name, [left, right], links, log);
