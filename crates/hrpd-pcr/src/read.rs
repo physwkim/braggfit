@@ -2514,10 +2514,6 @@ fn restrained_sums(
         lines.remarks.push(Issue::new(output.line, "NLI", reason));
         return Ok(Vec::new());
     }
-    if job > 1 {
-        let reason = "linear constraints of a search are not supported";
-        return Err(Issue::new(output.line, "NLI", reason));
-    }
     repeat(count, || restrained_sum(lines))
 }
 
