@@ -683,6 +683,7 @@ mod tests {
             ],
             count: StackCount::Mean(12.0),
             average: None,
+            width: None,
         };
         for transition in &mut faults.transitions {
             transition.spread = [0.02, 0.01];
@@ -703,6 +704,7 @@ mod tests {
                 transitions: vec![next("all", "all", None, [0.0, 0.0, 1.0])],
                 count: StackCount::Infinite,
                 average: None,
+                width: None,
             });
             let off = apart(&curve(&ordinary, 1.0), &curve(&stacked, 1.0));
             assert!(off < 2.0e-3, "{off}");
@@ -728,6 +730,7 @@ mod tests {
             ],
             count: StackCount::Infinite,
             average: None,
+            width: None,
         });
         let off = apart(&curve(&ordinary, 0.25), &curve(&stacked, 1.0));
         assert!(off < 2.0e-3, "{off}");
@@ -739,14 +742,20 @@ mod tests {
             StackCount::Mean(12.0),
             StackCount::Layers(["one", "one", "two", "two", "one"].map(String::from).into()),
         ] {
-            derivatives_match(count);
+            derivatives_match(count, None);
         }
     }
 
-    fn derivatives_match(count: StackCount) {
+    #[test]
+    fn derivatives_of_layers_of_finite_width_match_finite_differences() {
+        derivatives_match(StackCount::Mean(12.0), Some([70.0, 110.0]));
+    }
+
+    fn derivatives_match(count: StackCount, width: Option<[f64; 2]>) {
         let mut own = setup(oblique());
         own.phases[0].faults = Some(Stacked {
             count,
+            width,
             ..oblique_faults()
         });
         let points = 0..400;
@@ -774,6 +783,7 @@ mod tests {
             ],
             count: StackCount::Infinite,
             average: None,
+            width: None,
         });
         let params = start(&own, 1.0);
         let points = [
@@ -838,6 +848,7 @@ mod tests {
             ],
             count: StackCount::Infinite,
             average: None,
+            width: None,
         });
         let params = start(&own, 1.0);
         let name = own.phases[0].name.clone();
@@ -892,6 +903,7 @@ mod tests {
                 transitions: vec![next("S", "S", None, [0.0, 0.0, 1.0])],
                 count: StackCount::Exactly(1),
                 average: None,
+                width: None,
             });
             let params = start(&single, 1.0);
             let found = crate::stack_intensities(&single, &params, of, None, &points).unwrap();
@@ -926,6 +938,7 @@ mod tests {
             ],
             count: StackCount::Infinite,
             average: None,
+            width: None,
         };
         let near = |steps: &[usize], truth: [f64; 6]| {
             let found = own.repeated(cell, steps).unwrap().0;
@@ -985,6 +998,7 @@ mod tests {
             transitions: vec![next("all", "all", None, [0.0, 0.0, 1.0])],
             count: StackCount::Infinite,
             average: None,
+            width: None,
         });
         let own = |setup: &Setup| calculate(setup, &start_of_bank(setup)).unwrap().calculated;
         let off = apart(&own(&ordinary), &own(&stacked));
@@ -1142,6 +1156,7 @@ mod tests {
             transitions: turns.concat(),
             count: StackCount::Layers(order.chars().map(String::from).collect()),
             average: None,
+            width: None,
         });
         let params = start(&stacked, 12.0);
         assert!(!params.contains_key("g/stacking_2_probability"));
@@ -1164,6 +1179,7 @@ mod tests {
             transitions: vec![next("all", "all", None, [0.0, 0.0, 12.0])],
             count: StackCount::Exactly(1),
             average: None,
+            width: None,
         });
         let off = apart(&curve(&stacked, 12.0), &curve(&whole, 1.0));
         assert!(off < 2.0e-3, "{off}");

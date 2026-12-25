@@ -187,6 +187,7 @@ fn of_phase(name: &str, axis: Axis) -> Option<&'static str> {
             "alpha" | "beta" | "gamma" => DEGREE,
             "b_overall" => ANGSTROM2,
             _ if name.starts_with("extinction") || name == "layers" => "",
+            "layer_width_a" | "layer_width_b" => "angstrom",
             _ if name.starts_with("stacking_") => match name.contains("_spread") {
                 true => ANGSTROM2,
                 false => "",

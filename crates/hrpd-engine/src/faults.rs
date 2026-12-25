@@ -5,6 +5,11 @@
 use std::f64::consts::{PI, TAU};
 use std::ops::{Add, AddAssign, Mul, Sub};
 
+#[path = "faults/width.rs"]
+mod width;
+
+use width::Smear;
+
 /// Mean number of layers that stands for infinitely many: peaks have 1e-6 of a layer's l.
 const ENDLESS: f64 = 1.0e6;
 /// Steps of sin θ/λ (Å⁻¹) between which the scattering factors are interpolated.
@@ -72,6 +77,8 @@ pub struct Stacking {
     pub layers: Vec<usize>,
     pub transitions: Vec<Transition>,
     pub count: Count,
+    /// Mean widths of the layers (Å), weighted by volume: along a, and in their plane normal to it.
+    pub width: Option<[f64; 2]>,
 }
 
 /// A parameter: indices in `contents` and its atoms, or in `transitions`.
@@ -87,6 +94,7 @@ pub enum Which {
     Spread(usize, usize),
     /// Of [`Count::Mean`].
     Count,
+    Width(usize),
 }
 
 /// Of 1/d (Å⁻¹).
@@ -267,6 +275,29 @@ impl Matrix {
     }
 }
 
+/// Widths of a rod beyond the end of the grid from which its tail is still taken onto it.
+const TAIL: f64 = 40.0;
+
+/// Where a rod is integrated: points in even steps of 1/d, or of 1/d² for one that is widened.
+#[derive(Clone, Copy, Debug)]
+struct Line {
+    start: f64,
+    step: f64,
+    count: usize,
+    squared: bool,
+}
+
+impl Line {
+    /// The point of a value of 1/d², and its slope by that.
+    fn at(&self, square: f64) -> [f64; 2] {
+        let (value, slope) = match self.squared {
+            true => (square, 1.0),
+            false => (square.sqrt(), 0.5 / square.sqrt()),
+        };
+        [(value - self.start) / self.step, slope / self.step]
+    }
+}
+
 type Tensor = [[f64; 3]; 3];
 
 /// The reciprocal metric and its slopes by the cell.
@@ -382,6 +413,15 @@ struct Sums {
     transfers: Vec<C>,
 }
 
+/// How a rod is widened, and by every wanted parameter the slopes of its distance and width.
+struct Flank {
+    /// From the origin (Å⁻¹).
+    distance: f64,
+    /// Half the width at half the height (Å⁻¹).
+    width: f64,
+    slopes: Vec<[f64; 2]>,
+}
+
 #[derive(Debug)]
 pub struct Rods {
     stacking: Stacking,
@@ -449,7 +489,15 @@ impl Rods {
         for which in wanted {
             check(stacking, which)?;
         }
-        let top = grid.start + grid.step * (grid.count + 2) as f64;
+        if let Some(width) = stacking.width
+            && !width.iter().all(|own| *own > 0.0 && own.is_finite())
+        {
+            return Err(format!(
+                "layers of a width of {} by {} Å",
+                width[0], width[1]
+            ));
+        }
+        let top = top_of(stacking, grid);
         let steps = (0.5 * top / FACTOR_STEP).ceil() as usize + 2;
         let s: Vec<f64> = (0..steps).map(|i| FACTOR_STEP * i as f64).collect();
         let factors = factors(&s)?;
@@ -509,10 +557,33 @@ impl Rods {
             strength: vec![0.0; self.grid.count],
             slopes: vec![vec![0.0; self.grid.count]; self.wanted.len()],
         };
-        let top = self.grid.start + self.grid.step * (self.grid.count + 2) as f64;
+        let top = top_of(&self.stacking, self.grid);
         let Some([mut from, to]) = self.reach(hk, top) else {
             return powder;
         };
+        let flank = self.flank(hk);
+        let mut line = Line {
+            start: self.grid.start,
+            step: self.grid.step,
+            count: self.grid.count,
+            squared: false,
+        };
+        let mut wide = flank.as_ref().map(|flank| {
+            // Half a step of the grid where the rod is nearest to the origin, and less beyond.
+            let nearest = flank.distance.max(self.grid.start);
+            let step = (2.0 * (nearest * self.grid.step).log2()).floor();
+            let step = (0.5 * step).exp2();
+            line = Line {
+                start: self.grid.start.powi(2) - 3.0 * step,
+                step,
+                count: ((top * top - self.grid.start.powi(2)) / step) as usize + 6,
+                squared: true,
+            };
+            Powder {
+                strength: vec![0.0; line.count],
+                slopes: vec![vec![0.0; line.count]; self.wanted.len()],
+            }
+        });
         let length = self.metric.value[2][2].sqrt();
         if hk == [0, 0] {
             let bottom = self.grid.start - 3.0 * self.grid.step;
@@ -546,9 +617,86 @@ impl Rods {
                 open.extend([[start, half], [start + half, half]]);
                 continue;
             }
-            self.deposit(hk, start, width, &mut powder);
+            self.deposit(
+                hk,
+                [start, width],
+                line,
+                wide.as_mut().unwrap_or(&mut powder),
+            );
+        }
+        if let (Some(flank), Some(mut wide)) = (flank, wide) {
+            let smear = Smear::new(flank.distance, flank.width, line.step, line.count);
+            let slopes = wide.slopes.into_iter().zip(flank.slopes);
+            let mut slopes: Vec<_> = slopes.collect();
+            smear.act(&mut wide.strength, &mut slopes);
+            let grid = Line {
+                start: self.grid.start,
+                step: self.grid.step,
+                count: self.grid.count,
+                squared: false,
+            };
+            for (i, strength) in wide.strength.iter().enumerate() {
+                let square = line.start + line.step * i as f64;
+                if square <= 0.0 {
+                    continue;
+                }
+                let [at, _] = grid.at(square);
+                for (point, [share, _]) in shares_of(at, grid.count) {
+                    powder.strength[point] += share * strength;
+                    for (column, (own, _)) in powder.slopes.iter_mut().zip(&slopes) {
+                        column[point] += share * own[i];
+                    }
+                }
+            }
         }
         powder
+    }
+
+    /// `None` for a rod without a width.
+    fn flank(&self, [h, k]: [i32; 2]) -> Option<Flank> {
+        let widths = self.stacking.width?;
+        let hkl = [f64::from(h), f64::from(k), 0.0];
+        let place = self.metric.place(hkl);
+        let distance = (place.square - place.normal).max(0.0).sqrt();
+        let [along, across] = widths.map(|own| (PI * own).recip());
+        let nothing = vec![[0.0; 2]; self.wanted.len()];
+        if [h, k] == [0, 0] {
+            let width = (along * across).sqrt();
+            let slopes = self.wanted.iter().zip(nothing);
+            let slopes = slopes.map(|(which, nothing)| match *which {
+                Which::Width(i) => [0.0, -0.5 * width / widths[i]],
+                _ => nothing,
+            });
+            return Some(Flank {
+                distance: 0.0,
+                width,
+                slopes: slopes.collect(),
+            });
+        }
+        // The share of a in the direction of the rod.
+        let a = self.stacking.cell[0];
+        let share = (hkl[0] / (a * distance)).powi(2);
+        let width = (along * along * share + across * across * (1.0 - share)).sqrt();
+        let by_share = 0.5 * (along * along - across * across) / width;
+        let slopes = self.wanted.iter().zip(nothing);
+        let slopes = slopes.map(|(which, nothing)| match *which {
+            Which::Width(i) => {
+                let [own, share] = [[along, share], [across, 1.0 - share]][i];
+                [0.0, -own * own * share / (width * widths[i])]
+            }
+            Which::Cell(by) => {
+                let moved = self.metric.moved(hkl, by);
+                let moved = 0.5 * (moved.square - moved.normal) / distance;
+                let of_a = if by == 0 { a.recip() } else { 0.0 };
+                [moved, -2.0 * share * by_share * (moved / distance + of_a)]
+            }
+            _ => nothing,
+        });
+        Some(Flank {
+            distance,
+            width,
+            slopes: slopes.collect(),
+        })
     }
 
     /// The intensity has no pole nearer to the middle of a piece than its width: 1 − T(l) stays
@@ -606,7 +754,7 @@ impl Rods {
     }
 
     /// Integrates a piece of a rod onto the grid, from its values at the nodes.
-    fn deposit(&self, [h, k]: [i32; 2], start: f64, width: f64, powder: &mut Powder) {
+    fn deposit(&self, [h, k]: [i32; 2], [start, width]: [f64; 2], line: Line, powder: &mut Powder) {
         let [h, k] = [h, k].map(f64::from);
         let nodes: [f64; NODES] = std::array::from_fn(|i| match i < NODES / 2 {
             true => -GAUSS_8[NODES / 2 - 1 - i][0],
@@ -653,20 +801,12 @@ impl Rods {
                         *sum += weight * share * value;
                     }
                 }
-                let inverse_d = self.metric.place(hkl).square.sqrt();
-                let at = (inverse_d - self.grid.start) / self.grid.step;
-                let below = at.floor();
-                let moved = cells.iter().map(|&(slot, by)| {
-                    let by = self.metric.moved(hkl, by).square / (2.0 * inverse_d);
-                    (slot, by / self.grid.step)
-                });
+                let [at, by_square] = line.at(self.metric.place(hkl).square);
+                let moved = cells
+                    .iter()
+                    .map(|&(slot, by)| (slot, self.metric.moved(hkl, by).square * by_square));
                 let moved: Vec<(usize, f64)> = moved.collect();
-                for (step, [share, slope]) in kernel(at - below).into_iter().enumerate() {
-                    let point = below + step as f64 - 2.0;
-                    if point < 0.0 || point >= self.grid.count as f64 {
-                        continue;
-                    }
-                    let point = point as usize;
+                for (point, [share, slope]) in shares_of(at, line.count) {
                     powder.strength[point] += share * here[0];
                     for (column, value) in powder.slopes.iter_mut().zip(&here[1..]) {
                         column[point] += share * value;
@@ -886,6 +1026,8 @@ impl Rods {
                 let by = [place.square - place.normal, place.normal][i];
                 by_transfer(t, transfers[t] * (-2.0 * PI * PI * by))
             }
+            // It acts on the rod as a whole.
+            Which::Width(_) => 0.0,
             Which::Count => {
                 let sum = (0..transfers.len()).map(|t| by_transfer(t, transfers[t]));
                 sum.sum::<f64>() * (1.0 - on) * (1.0 - on) / on
@@ -929,6 +1071,25 @@ fn turned(own: &Transition, hkl: [f64; 3], place: &Place) -> C {
     let [within, along] = own.spread;
     let exponent = within * (place.square - place.normal).max(0.0) + along * place.normal;
     C::turn(TAU * dot(hkl, own.shift)) * (-2.0 * PI * PI * exponent).exp()
+}
+
+/// The largest 1/d (Å⁻¹) of which something comes onto the grid.
+fn top_of(stacking: &Stacking, grid: Grid) -> f64 {
+    let widths = stacking.width.iter().flatten();
+    let widest = widths.fold(0.0_f64, |most, own| most.max((PI * own).recip()));
+    let top = grid.start + grid.step * (grid.count + 2) as f64;
+    // In steps, so that the rods that count do not change with every small change of a width.
+    let widest = widest.log2().ceil().exp2();
+    top + (TAIL * widest).min(0.5 * top)
+}
+
+/// The points of `count` that share something at `at`, with [`kernel`] of each.
+fn shares_of(at: f64, count: usize) -> impl Iterator<Item = (usize, [f64; 2])> {
+    let below = at.floor();
+    let shares = kernel(at - below).into_iter().enumerate();
+    let shares = shares.map(move |(step, own)| (below + step as f64 - 2.0, own));
+    let shares = shares.filter(move |(point, _)| (0.0..count as f64).contains(point));
+    shares.map(|(point, own)| (point as usize, own))
 }
 
 /// Weights, and their slopes, with which a point `t` of a step beyond the third of six is
@@ -1052,6 +1213,7 @@ fn check(stacking: &Stacking, which: &Which) -> Result<(), String> {
         Which::Shift(t, axis) => transition(t).is_some() && axis < 3,
         Which::Spread(t, i) => transition(t).is_some() && i < 2,
         Which::Count => matches!(stacking.count, Count::Mean(_)),
+        Which::Width(i) => stacking.width.is_some() && i < 2,
     };
     match known {
         true => Ok(()),

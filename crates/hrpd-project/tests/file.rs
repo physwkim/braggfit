@@ -1521,6 +1521,7 @@ fn a_stack_with_faults_survives_with_its_values() {
             cycle: vec![1, 2],
             group: "P 1".into(),
         }),
+        width: Some([150.0, 90.0]),
     };
     let project = Project::new(setup).unwrap();
     let alone = Command::SetSymmetry {

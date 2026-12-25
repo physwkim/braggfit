@@ -11,6 +11,8 @@ mod client;
 mod distances;
 #[path = "mcp/stacks.rs"]
 mod stacks;
+#[path = "mcp/widths.rs"]
+mod widths;
 
 use client::Client;
 
@@ -315,6 +317,58 @@ fn faults_of_random_stacks_are_found_from_a_wrong_start() {
     assert_eq!(by_cli, by_mcp);
     for ((name, true_value, within), found) in truth.into_iter().zip(by_cli) {
         assert!((found - true_value).abs() < within, "{name}: {found}");
+    }
+}
+
+const WIDE: &str = "data_wide\n_cell_length_a 3.206\n_cell_length_b 3.195\n_cell_length_c 4.71\n\
+    _cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 120\n\
+    _symmetry_space_group_name_H-M 'P 1'\nloop_\n_atom_site_label\n_atom_site_type_symbol\n\
+    _atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n_atom_site_U_iso_or_equiv\n\
+    M1 Mo 0 0 0 0.006\n";
+
+/// Noise on a sum over pairs of atoms, fitted from a wrong start.
+#[test]
+fn the_widths_of_layers_are_found_from_a_wrong_start() {
+    let folder = place("widths");
+    let mut random = stacks::Random(3);
+    let data: String = (widths::made().into_iter())
+        .map(|[x, y]| {
+            let mean = 4000.0 * y + 1000.0;
+            let count = (mean + mean.sqrt() * random.normal()).round().max(1.0);
+            format!("{x:.2} {count} {}\n", count.sqrt())
+        })
+        .collect();
+    std::fs::write(folder.join("data.xye"), data).unwrap();
+    std::fs::write(folder.join("wide.cif"), WIDE).unwrap();
+    let truth = [
+        ("s/layer_width_a", widths::WIDTHS[0]),
+        ("s/layer_width_b", widths::WIDTHS[1]),
+        ("s/a", 3.2),
+        ("s/b", 3.2),
+        ("s/c", 4.7),
+    ];
+    let input = "[data]\nfile = \"data.xye\"\nsampling = \"point\"\n\
+        [instrument]\nwavelength = 1.8\nradiation = \"neutron\"\n\
+        [model]\nbackground_terms = 2\n\
+        [[phase]]\nname = \"s\"\ncif = \"wide.cif\"\nsymmetry = [\"x,y,z\"]\n\
+        faults = { layers = [{ name = \"A\", atoms = [\"M1\"] }], transitions = [\
+        { from = \"A\", to = \"A\", shift = [0, 0, 1] }], count = { exactly = 8 }, \
+        width = [60, 60] }\n\
+        [[stage]]\nfree = [\"s/scale\", \"pattern/background/*\"]\n\
+        [[stage]]\nfree = [\"s/layer_width_*\", \"s/a\", \"s/b\", \"s/c\"]\n\
+        [parameters]\n\"pattern/U\" = 0.0\n\"pattern/V\" = 0.0\n\"pattern/W\" = 0.0225\n\
+        \"pattern/X\" = 0.0\n";
+    std::fs::write(folder.join("wide.toml"), input).unwrap();
+    run(&["rietveld", "wide.toml", "--save", "wide.json"], &folder);
+    let mut client = Client::new(&folder, &["wide.json"]);
+    let found = truth.map(|(name, _)| {
+        let listed = client.call("list_parameters", json!({ "name": name }));
+        listed["parameters"][0]["value"].as_f64().unwrap()
+    });
+    client.close();
+    for ((name, truth), found) in truth.into_iter().zip(found) {
+        // The rods smeared one by one leave 2 % to the sum over the pairs.
+        assert!((found / truth - 1.0).abs() < 0.04, "{name}: {found}");
     }
 }
 

@@ -810,6 +810,11 @@ reflections, so what acts by reflection (texture, extinction, size or strain by 
 The marks under the pattern are those of the cell of a layer. `average = { cycle = [1, 1, 1], group = "R -3 m" }` in `faults`
 marks the reflections of the crystal of transitions that repeat for ever, whose cell follows the refined one, and
 `average = { cell = [2.5, 2.5, 6.1, 90, 90, 120], group = "R -3 m" }` those of any other. The intensities do not depend on it.
+`width = [120, 80]` in `faults` gives the layers mean widths (Å, weighted by volume) along a and in their plane normal to it, which
+widens the rods in the plane of the layers; `<phase>/layer_width_a` and `…_b` can be refined. The size along the normal is `count`.
+The correlation falls as exp(−2r/W) with the distance r, and a rod between the two directions has a width between
+theirs. `rod` and `image` of `hrpd layers` leave the widths out. From a pattern made by the sum over the pairs of
+atoms, with widths of 45 and 80 Å, they come back within 2 %.
 
 `hrpd layers draw faulted.toml --layers 60 --seed 2 --hold "11-20: A"` draws an order with these probabilities, the same for the same
 seed, and prints the `count` that puts it into the input; a held piece keeps its order, and the layers around it follow the

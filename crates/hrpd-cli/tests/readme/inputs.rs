@@ -691,6 +691,7 @@ const PIECES: &[Entry] = &[
         &[("\"B\"", "\"A\"")],
         "FAULTS @ }",
     ),
+    ("width = [120, 80]", &[], "FAULTS \"infinite\", @ }"),
     (
         "average = { cycle = [1, 1, 1], group = \"R -3 m\" }",
         &[],

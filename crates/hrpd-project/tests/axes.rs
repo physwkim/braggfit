@@ -828,18 +828,27 @@ fn faults_go_along_while_the_stacking_axis_stays() {
             cycle: vec![2],
             group: "P 1".into(),
         }),
+        width: None,
     };
-    let project = xray(LAYER);
-    project
-        .execute(Command::SetFaults {
-            phase: "g".into(),
-            faults: Some(faults),
-        })
-        .unwrap();
+    let with = |faults: Stacked| {
+        let project = xray(LAYER);
+        let phase = "g".into();
+        let faults = Some(faults);
+        project
+            .execute(Command::SetFaults { phase, faults })
+            .unwrap();
+        project
+    };
+    let wide = with(Stacked {
+        width: Some([80.0, 120.0]),
+        ..faults.clone()
+    });
+    let project = with(faults);
     state(&project, "g/stacking_2_x", FREE);
     let sheared = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 1.0]];
     refused(&project, sheared, "faults along its c axis");
     refused(&project, back(TO_C), "faults along its c axis");
+    refused(&wide, IN_LAYER, "its direction has to stay");
     // The command compares the patterns itself, and these are slow to calculate.
     let turn = |axes| project.execute(asked(axes, [0.0; 3])).unwrap();
     let before = now(&project);

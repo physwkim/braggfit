@@ -1389,6 +1389,13 @@ impl ChangeAxes {
                 self.phase
             ));
         }
+        let keeps_a = self.axes[0][0] > 0.0 && self.axes[0][1].abs() < TINY;
+        if own.faults.as_ref().is_some_and(|own| own.width.is_some()) && !keeps_a {
+            return refuse(format!(
+                "the layers of {} have a width along a: its direction has to stay",
+                self.phase
+            ));
+        }
         Ok(())
     }
 

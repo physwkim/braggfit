@@ -131,6 +131,7 @@ fn of_phase(name: &str) -> Group {
         "magnetic_shift" => Group::Zero,
         "delta1" | "delta2" | "ratio" | "diameter" => Group::Widths,
         _ if name.starts_with("shift_") => Group::Zero,
+        "layer_width_a" | "layer_width_b" => Group::Widths,
         _ if name == "layers" || name.starts_with("stacking_") => Group::Atoms,
         _ if is_width(name) || numbered(name, "s") => Group::Widths,
         _ if starts(

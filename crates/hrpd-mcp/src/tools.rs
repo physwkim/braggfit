@@ -671,6 +671,8 @@ struct SetModel {
     /// and <phase>/layers of a mean, and start with the numbers given. `average`, {"cell": [a, b,
     /// c, α, β, γ], "group": "R -3 m"} or {"cycle": [1, 2], "group": …} with transitions that
     /// repeat, is the crystal whose reflections are marked; it does not change the pattern.
+    /// `width`, [120, 80], gives the layers mean widths (Å) along a and in their plane normal to
+    /// it, <phase>/layer_width_a and _b; pictures and rods of `layers` leave it out.
     faults: Option<Value>,
     /// Replaces f′ and f″ of the phase. Not for neutrons.
     anomalous: Option<AnomalousName>,
