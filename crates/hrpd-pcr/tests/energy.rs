@@ -242,3 +242,32 @@ fn areas_of_a_list_over_energies() {
             .any(|i| i.to_string().contains("no intensities"))
     );
 }
+
+#[test]
+fn a_file_of_corrections_acts_on_measured_points_alone() {
+    let old = "   0   7   2   2   0   0   1   0   0   0   1   0   0   0   0   2   0";
+    let text = with(
+        BEAM,
+        old,
+        "   0   7   2   2   0   0   1   0   0   0   1   0   0   0   0   2   2",
+    );
+    let pcr = Pcr::parse(&text).unwrap().pcr;
+    let made = |file: &str| {
+        let input = Input {
+            correction: Some(file.into()),
+            ..Input::default()
+        };
+        let made = convert_with(&pcr, &[input], &Options::default());
+        let made = made.unwrap_or_else(|issues| panic!("{issues:?}"));
+        let toml: toml::Table = made.files[0].1.parse().unwrap();
+        assert!(toml["instrument"].get("intensity_curve").is_none());
+        made.notes
+            .iter()
+            .map(|n| format!("{n}\n"))
+            .collect::<String>()
+    };
+    let notes = made("own\n1 1 2\n1.5\n0.01\n");
+    assert!(notes.contains("its file changes nothing"), "{notes}");
+    let notes = made("own\n2 1 2\n1.5 0\n0.01 0\n");
+    assert!(!notes.contains("its file changes nothing"), "{notes}");
+}

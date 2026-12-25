@@ -1127,7 +1127,7 @@ fn a_file_of_corrections_multiplies_the_integrated_intensities() {
         assert_eq!(c[1].as_float(), Some(-0.01));
     }
     for (cor, file, reason) in [
-        (1, "own\n 60 1.5\n 10 1.0\n", "growing angles"),
+        (1, "own\n 60 1.5\n 10 1.0\n", "growing places"),
         (2, "own\n1 1 3\n1.5 -0.01\n", "has not 3 coefficients"),
         (2, "own\n1 2 3\n1.5 1 1\n", "function 2"),
         (2, "own\n3 1 1\n1.5\n", "kind 3"),

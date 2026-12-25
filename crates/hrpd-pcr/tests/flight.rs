@@ -894,3 +894,28 @@ fn intensities_of_a_list_over_times() {
         }
     }
 }
+
+#[test]
+fn a_file_of_corrections_counts_in_microseconds() {
+    let old = "  -1   9   0   0   0   1   0   0   0   0   1   0   0   0\n";
+    let text = with(
+        BANKS,
+        old,
+        "  -1   9   0   0   0   1   0   0   0   0   1   1   0   0\n",
+    );
+    let input = Input {
+        correction: Some("own\n 100 1.5\n 90000 0.5\n".into()),
+        ..Input::default()
+    };
+    let inputs = [input, Input::default()];
+    let made = convert_with(&read(&text), &inputs, &Options::default());
+    let made = made.unwrap_or_else(|issues| panic!("{issues:?}"));
+    let toml: toml::Table = made.files[0].1.parse().unwrap();
+    let points = &toml["pattern"][0]["instrument"]["intensity_curve"]["points"];
+    assert_eq!(points[1][0].as_float(), Some(90000.0));
+    assert!(
+        toml["pattern"][1]["instrument"]
+            .get("intensity_curve")
+            .is_none()
+    );
+}

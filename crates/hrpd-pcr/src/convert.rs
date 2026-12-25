@@ -1039,6 +1039,7 @@ fn curve(
         _ => {}
     }
     write!(tables, "\n[{}]\n", setting.table("instrument")).ok()?;
+    correction::curve(setting, &data.kept.two_theta, &mut tables, log)?;
     let law = energy::law(setting, log);
     let intensity = match (&setting.pattern.flight, &setting.pattern.energy) {
         (Some(flight), _) => flight::optics(setting, flight, &mut tables, links, log)?,
@@ -1054,7 +1055,6 @@ fn curve(
                 .copied()
                 .collect();
             peaks::cut(setting, &ends, log);
-            correction::curve(setting, angles, &mut tables, log)?;
             optics(setting, options, &mut tables, links, log)?
         }
     };
