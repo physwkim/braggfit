@@ -68,10 +68,10 @@ const WIDTHS: [&str; 6] = ["U", "V", "W", "X", "Y", "G"];
 const ASYMMETRY: [&str; 4] = ["ASYM1", "ASYM2", "ASYM3", "ASYM4"];
 const LEFT: [&str; 5] = ["SPVL_U", "SPVL_V", "SPVL_W", "SPVL_ETA0", "SPVL_ETAX"];
 const RIGHT: [&str; 5] = ["SPVR_U", "SPVR_V", "SPVR_W", "SPVR_ETA0", "SPVR_ETAX"];
-const SIGMAS: [&str; 4] = ["SIG2", "SIG1", "SIG0", "SIGQ"];
+const SIGMAS: [&str; 3] = ["SIG2", "SIG1", "SIG0"];
 const GAMMAS: [&str; 3] = ["GAM2", "GAM1", "GAM0"];
-const RISES: [&str; 3] = ["ALPHA0", "ALPHA1", "ALPHAQ"];
-const FALLS: [&str; 3] = ["BETA0", "BETA1", "BETAQ"];
+const RISES: [&str; 2] = ["ALPHA0", "ALPHA1"];
+const FALLS: [&str; 2] = ["BETA0", "BETA1"];
 const SHIFTS: [&str; 3] = ["ZERO", "SYCOS", "SYSIN"];
 const TIMES: [&str; 4] = ["ZERO", "DTT1", "DTT2", "DTT_1OVERD"];
 const OWN_SHIFTS: [&str; 3] = ["PHZERO", "PHSYCOS", "PHSYSIN"];
@@ -748,7 +748,12 @@ impl<'a> Maker<'a> {
                 None if !alone[0].is_empty() => &alone,
                 None => continue,
             };
-            let values = every(line, 0)?;
+            let mut values = every(line, 0)?;
+            let has_one_more = matches!(line.keyword.as_str(), "SIGMA" | "ALPHA" | "BETA");
+            if has_one_more && values.len() == names.len() + 1 {
+                self.note(line, "the program has no use for the last number");
+                values.pop();
+            }
             for (i, value) in values.into_iter().enumerate() {
                 let key = names.get(i).map(|name| (place, (*name).to_owned()));
                 let own = key.and_then(|key| self.model.values.get_mut(&key));
@@ -1390,10 +1395,10 @@ fn single_names(name: &str, is_timed: bool) -> Vec<String> {
         "ASYM" | "B_ASYMM" => list(&ASYMMETRY),
         "SPVL" => list(&LEFT),
         "SPVR" => list(&RIGHT),
-        "SIG" => list(&SIGMAS[..3]),
+        "SIG" => list(&SIGMAS),
         "GAM" => list(&GAMMAS),
-        "ALPHA" if is_timed => list(&RISES[..2]),
-        "BETA" if is_timed => list(&FALLS[..2]),
+        "ALPHA" if is_timed => list(&RISES),
+        "BETA" if is_timed => list(&FALLS),
         "PH_ZERO" => list(&["PHZERO"]),
         "PH_SYCOS" => list(&["PHSYCOS"]),
         "PH_SYSIN" => list(&["PHSYSIN"]),
@@ -2218,7 +2223,7 @@ impl Maker<'_> {
             );
             self.push(line, Row::joined(&scale.codes));
             let mut widths = self.row(place, &SIGMAS);
-            widths.fixed(&[0.0; 3]);
+            widths.fixed(&[0.0; 4]);
             if is_axial {
                 widths.values[6] = self.model.value(place, "SIZ1");
                 widths.codes[6] = self.code(place, "SIZ1");
@@ -2234,10 +2239,7 @@ impl Maker<'_> {
             self.rows(line, &cell);
             let mut tails = Row::default();
             tails.fixed(&[1.0, 0.0]);
-            let own = self.row(
-                place,
-                &["ALPHA0", "BETA0", "ALPHA1", "BETA1", "ALPHAQ", "BETAQ"],
-            );
+            let own = self.row(place, &["ALPHA0", "BETA0", "ALPHA1", "BETA1", "", ""]);
             for (value, code) in own.values.iter().zip(&own.codes) {
                 tails.add(*value, *code);
             }

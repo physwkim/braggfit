@@ -700,6 +700,18 @@ fn sizes_and_strains_by_direction_are_taken_over_times() {
 }
 
 #[test]
+fn a_last_number_without_use_is_left_out_over_times() {
+    let text = with(&timed(""), "ALPHA 0 1.0", "ALPHA 0 1.0 0.5");
+    let text = with(&text, "BETA 0.03 0.02", "BETA 0.03 0.02 0.1");
+    let text = with(&text, "SIGMA 40 60 20", "SIGMA 40 60 20 90");
+    let project = Project::of(&text);
+    for name in ["sigma_times_d", "alphaQ", "betaQ"] {
+        project.is(&format!("pattern/{name}"), 0.0);
+    }
+    assert_eq!(rewritten(&text).unwrap().notes.len(), 3);
+}
+
+#[test]
 fn without_a_lorentzian_part_a_size_over_times_does_nothing() {
     let text = with(&timed("ISO_SIZE 500"), "Jorgensen_VonDreele", "Jorgensen");
     let project = Project::of(&with(&text, "  GAMMA 1 4 0\n", ""));
