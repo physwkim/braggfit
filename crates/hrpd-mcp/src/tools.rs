@@ -11,7 +11,7 @@ use hrpd_engine::{
 use hrpd_project::axis::Axis;
 use hrpd_project::beside::Target;
 use hrpd_project::control::{self, Beside, Options, Place};
-use hrpd_project::create::{New, Structure};
+use hrpd_project::create::{Monochromator, New, Polarization, Structure};
 use hrpd_project::groups::{self, Group, group};
 use hrpd_project::instrument::{Choice, Given, Second};
 use hrpd_project::resolution::file_of_pattern;
@@ -134,8 +134,9 @@ struct InstrumentValues {
     /// Needed.
     radiation: Option<BeamName>,
     geometry: Option<GeometryName>,
-    /// Needed for X-rays: the fraction p of p + (1 - p)cos^2(2theta), or "corrected" for data that
-    /// are corrected already.
+    /// Needed for X-rays: the fraction p of p + (1 - p)cos^2(2theta), "corrected" for data that
+    /// are corrected already, or `{"monochromator": 26.6}` for a crystal at that 2theta in the beam
+    /// of an unpolarized tube.
     polarization: Option<PolarizationValue>,
     /// Needed.
     sampling: Option<PointName>,
@@ -178,17 +179,43 @@ enum GeometryName {
     Plate,
 }
 
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(untagged)]
 enum PolarizationValue {
     Fraction(f64),
     Applied(PolarizationName),
+    Monochromator(MonochromatorValue),
 }
 
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+impl PolarizationValue {
+    fn fraction(self) -> Result<f64, String> {
+        match self {
+            Self::Fraction(p) => Polarization::Fraction(p),
+            Self::Applied(PolarizationName::Corrected) => Polarization::CORRECTED,
+            Self::Monochromator(own) => Polarization::Monochromator(Monochromator {
+                monochromator: own.monochromator,
+                mosaic: own.mosaic.unwrap_or(Monochromator::whole()),
+            }),
+        }
+        .fraction()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum PolarizationName {
     Corrected,
+}
+
+/// A crystal in the beam of an unpolarized tube.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MonochromatorValue {
+    /// 2θ of the reflection that it uses, in degrees.
+    monochromator: f64,
+    /// The share that reflects as a mosaic crystal, 1 if not given; 0 for a perfect one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mosaic: Option<f64>,
 }
 
 /// What one point of the data is.
@@ -1130,8 +1157,10 @@ enum RadiationName {
     /// Scattered once, by the electrostatic potential.
     Electron,
     XRay {
-        /// The fraction p of the factor p + (1 - p) cos²2θ; 1 for data that are corrected already.
-        polarization: f64,
+        /// The fraction p of the factor p + (1 - p) cos²2θ; "corrected" for data that are corrected
+        /// already, which is 1; or `{"monochromator": 26.6, "mosaic": 1}` for a crystal at that 2θ
+        /// in the beam of an unpolarized tube, from which p follows.
+        polarization: PolarizationValue,
     },
 }
 
@@ -2725,7 +2754,9 @@ impl Server {
                     radiation: match radiation {
                         RadiationName::Neutron => Radiation::Neutron,
                         RadiationName::Electron => Radiation::Electron,
-                        RadiationName::XRay { polarization } => Radiation::XRay { polarization },
+                        RadiationName::XRay { polarization } => Radiation::XRay {
+                            polarization: polarization.fraction()?,
+                        },
                     },
                 });
             }

@@ -23,7 +23,7 @@ use hrpd_engine::{
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_pcr::Structure;
-use hrpd_project::create::read_structure;
+use hrpd_project::create::{Polarization, read_structure};
 use hrpd_project::magnetic::{form_factor, ion_table, multipoles};
 use hrpd_project::{Axis, Caller, Command, Project, Reply, Search, calibration};
 use serde::de::value::MapAccessDeserializer;
@@ -1036,21 +1036,6 @@ enum RadiationEntry {
     Electron,
 }
 
-/// Either the fraction p of the factor p + (1 − p)cos²2θ, or `"corrected"` for data
-/// whose polarisation was already removed in reduction.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Polarization {
-    Fraction(f64),
-    Applied(Applied),
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Applied {
-    Corrected,
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LineEntry {
@@ -1094,11 +1079,7 @@ impl Instrument {
         }
         match (self.radiation, &self.polarization) {
             (RadiationEntry::Xray, Some(polarization)) => Ok(Radiation::XRay {
-                // p = 1 leaves the Lorentz factor alone.
-                polarization: match *polarization {
-                    Polarization::Fraction(p) => p,
-                    Polarization::Applied(Applied::Corrected) => 1.0,
-                },
+                polarization: polarization.fraction()?,
             }),
             (RadiationEntry::Xray, None) => Err("an X-ray instrument needs a polarization".into()),
             (RadiationEntry::Neutron, None) => Ok(Radiation::Neutron),

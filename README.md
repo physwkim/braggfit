@@ -1134,7 +1134,13 @@ weighting = "sqrt"       # only without a column of uncertainties
 [instrument]
 wavelength = 0.8265      # Å
 polarization = 0.95      # 0.5 for an unpolarized tube without monochromator
+# polarization = { monochromator = 26.6, mosaic = 1.0 }   # a crystal at that 2θ in the beam of such a tube
 ```
+
+With a crystal monochromator at 2θ_M, before or behind the specimen, a tube's light has p = m/(1 + cos²2θ_M) +
+(1 − m)/(1 + |cos 2θ_M|), with m the share that reflects as a mosaic crystal (1 if not given, 0 for a perfect one). The
+window has the same under New… and as "monochromator 2θ" of a pattern, and `set_model` takes it as the
+polarization of `x_ray`.
 
 In the window, Tools, Instrument widths fits all peaks in use of the list together with one law of their widths: U, V, W, X, Y
 and, if the pattern has it, the axial divergence. The place and the area of each peak are free, so neither a cell nor a structure is
