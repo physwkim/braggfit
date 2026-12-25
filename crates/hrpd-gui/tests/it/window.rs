@@ -1041,6 +1041,7 @@ fn files_come_in_and_go_out() {
         ("Density: difference map of g in pattern…", "density.inp"),
         ("Density: difference map of g in pattern…", "density.fou"),
         ("Structure solution: g in pattern…", "flipping.ins"),
+        ("Structure solution: g in pattern…", "flipping.sir"),
         ("Structure solution: g in pattern…", "flipping.hkl"),
         ("Structure solution: g in pattern…", "flipping.inflip"),
         ("Structure solution: g in pattern…", "flipping.edma"),

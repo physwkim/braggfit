@@ -1684,7 +1684,8 @@ enum Kind {
     /// finds the atoms in the result of Superflip, in .int for the intensities of one phase of a
     /// Le Bail fit with those that overlap in one sum, which `search` reads, in .mstf for the
     /// magnetic structure factors and interaction vectors of the reflections from moments, in .hkl
-    /// and .ins for |F|² and the crystal as SHELXS reads them for direct methods, one phase each;
+    /// and .ins for |F|² and the crystal as SHELXS reads them for direct methods, one phase each,
+    /// in .sir for the crystal as SIR97 reads it with the .hkl of the same name;
     /// else it is a table. Those of a list of
     /// intensities are merged, as a table or, in .int, as a list to load again.
     Reflections,

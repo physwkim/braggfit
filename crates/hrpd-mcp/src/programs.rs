@@ -189,26 +189,32 @@ fn powder_cell(phase: &Phase) -> Result<String, String> {
     Ok(text)
 }
 
-fn tidy(phase: &Phase) -> Result<String, String> {
+/// For a `program` that knows a group by its symbol only, as before 1992.
+pub(crate) fn tabulated_symbol(phase: &Phase, program: &str) -> Result<String, String> {
     let info = setting(phase)?.ok_or_else(|| {
         format!(
-            "STRUCTURE TIDY knows a group by its symbol, and that of {} is in no setting of the \
+            "{program} knows a group by its symbol, and that of {} is in no setting of the \
              tables: put it on other axes (hrpd axes)",
             phase.name
         )
     })?;
-    // The symbol does not say which axis is the unique one, and the program then takes b.
+    // The symbol does not say which axis is the unique one, and a program then takes b.
     if (3..=15).contains(&info.number) && !info.setting.contains('b') {
         return Err(format!(
-            "STRUCTURE TIDY takes the axis b of a monoclinic group, and that of {} is another: put \
+            "{program} takes the axis b of a monoclinic group, and that of {} is another: put \
              it on other axes (hrpd axes)",
             phase.name
         ));
     }
+    let symbol = setting_symbol(&info);
+    let symbol = symbol.split(':').next().unwrap_or_default().trim();
+    Ok(named_before_1992(symbol))
+}
+
+fn tidy(phase: &Phase) -> Result<String, String> {
+    let symbol = tabulated_symbol(phase, "STRUCTURE TIDY")?;
     let centre = inversion().map_err(|error| error.to_string())?;
     let centred = phase.space_group().operations().contains(&centre);
-    let symbol = setting_symbol(&info);
-    let symbol = named_before_1992(symbol.split(':').next().unwrap_or_default().trim());
     let mut text = format!("{symbol}\n{}\n", u8::from(centred));
     let cell = phase.cell().map(|value| format!("{value:.4}"));
     let _ = writeln!(text, "{}", cell.join(" "));
@@ -226,7 +232,7 @@ fn tidy(phase: &Phase) -> Result<String, String> {
 }
 
 /// A symbol with the glide `e` in the letters it had before (de Wolff et al., Acta Cryst. A48
-/// (1992) 727; International Tables A, table 1.3.4): the program knows only those.
+/// (1992) 727; International Tables A, table 1.3.4): older programs know only those.
 fn named_before_1992(symbol: &str) -> String {
     let parts: Vec<&str> = symbol.split(' ').collect();
     let letter = match parts[..] {

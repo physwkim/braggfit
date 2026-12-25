@@ -2515,7 +2515,8 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
                 ("Superflip", &["inflip"]),
                 ("EDMA", &["edma"]),
                 ("SHELXS, crystal", &["ins"]),
-                ("SHELXS, |F|²", &["hkl"]),
+                ("SIR97, crystal", &["sir"]),
+                ("SHELXS and SIR97, |F|²", &["hkl"]),
             ],
             ..ask(
                 "Export to solve the structure",
@@ -2534,7 +2535,8 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
                 ("table", &["txt"]),
                 ("intensities", &["int"]),
                 ("SHELXS, crystal", &["ins"]),
-                ("SHELXS, |F|²", &["hkl"]),
+                ("SIR97, crystal", &["sir"]),
+                ("SHELXS and SIR97, |F|²", &["hkl"]),
             ],
             ..ask(
                 "Export the merged reflections",

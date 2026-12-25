@@ -1725,6 +1725,15 @@ fn files_for_other_ways_to_a_density_hold_the_observed_amplitudes() {
         text.contains("SFAC Pb\nSFAC S\nSFAC O\nUNIT 4 4 4\nTREF\nHKLF 4\nEND\n"),
         "{text}"
     );
+    let text = write("reflections", "pb.sir", Value::Null).unwrap();
+    assert!(
+        text.ends_with(
+            "\nspacegroup P 21 21 21\ncont Pb 4 S 4 O 4\nreflections pb.hkl\nformat (3I4,2F8.2)\n\
+             fosquared\n%continue\n"
+        ),
+        "{text}"
+    );
+    let text = write("reflections", "pb.ins", Value::Null).unwrap();
     let whole = text.replace("TREF", "FVAR 1\nPB1 1 0.15 0.22 0.31 11 0.05");
     let file = place.root.join("whole.ins");
     std::fs::write(&file, whole).unwrap();

@@ -54,7 +54,7 @@ pub fn reflections(
 /// of the name, a CIF (.cif), the sums over reflections that overlap in a Le Bail fit (.int), the
 /// input of a program that looks for a density without phases (.inflip) or for the atoms in it
 /// (.edma), the magnetic structure factors (.mstf), or else a table. Of either the crystal and
-/// |F|² for SHELXS (.ins, .hkl).
+/// |F|² for SHELXS (.ins, .hkl) and SIR97 (.sir, .hkl).
 pub fn file_text(
     project: &Project,
     revision: Option<u64>,
@@ -65,6 +65,10 @@ pub fn file_text(
     let end = end.unwrap_or("").to_ascii_lowercase();
     match end.as_str() {
         "ins" => return shelxs::ins(&*view::shown(project, revision)?, found),
+        "sir" => {
+            let stem = charge_flipping::stem(path)?;
+            return shelxs::sir(&*view::shown(project, revision)?, found, &stem);
+        }
         "hkl" => return shelxs::hkl(&*view::shown(project, revision)?, found),
         _ => {}
     }
