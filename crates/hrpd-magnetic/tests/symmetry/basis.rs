@@ -513,11 +513,13 @@ fn sublattices_can_be_listed() {
         }
         for orbit in &orbits {
             for (image, place) in orbit.images.iter().zip(&orbit.positions) {
-                for a in 0..3 {
-                    let turned: f64 = (0..3)
-                        .map(|b| f64::from(image.rotation[a][b]) * position[b])
+                for ((row, shift), at) in image.rotation.iter().zip(image.translation).zip(place) {
+                    let turned: f64 = row
+                        .iter()
+                        .zip(position)
+                        .map(|(&r, x)| f64::from(r) * x)
                         .sum();
-                    assert!((turned + image.translation[a] - place[a]).abs() < 1.0e-9);
+                    assert!((turned + shift - at).abs() < 1.0e-9);
                 }
             }
         }
