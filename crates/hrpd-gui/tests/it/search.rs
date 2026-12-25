@@ -337,6 +337,31 @@ fn a_range_whose_ends_join_is_set_and_searched() {
 }
 
 #[test]
+fn a_search_near_the_start_shows_and_keeps_its_ranges() {
+    let mut screen = Screen::opened("", &asking("search-near", ""), SIZES[0]);
+    screen.tool("Search for a structure");
+    screen.harness.run_steps(3);
+    screen.click("More about the search");
+    screen.harness.run_steps(20);
+    screen.reach("distance from the start");
+    screen.typed("distance from the start", "0.4");
+    screen.typed("angle from the start", "20");
+    screen.harness.run_steps(3);
+    pictures(&mut screen, "search-near");
+    let start = screen.session().view().snapshot.params.clone();
+    let job = search(&mut screen);
+    let Some(End::Search { found, .. }) = &job.end else {
+        panic!("{:?}", job.end);
+    };
+    let values = &found.runs[0].values;
+    let off = |name: &str| (values[name] - start[name].value).abs();
+    for name in ["theta", "phi", "chi"].map(|name| format!("sulfate/so4/{name}")) {
+        assert!(off(&name) <= 20.0 + 1.0e-9, "{name}: {}", off(&name));
+    }
+    assert!(off("sulfate/Pb/x") < 0.1);
+}
+
+#[test]
 fn every_kind_of_known_geometry_is_typed_and_searched_with() {
     let mut screen = Screen::opened("", &example("search"), SIZES[0]);
     screen.tool("Search for a structure");

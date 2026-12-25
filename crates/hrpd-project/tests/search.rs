@@ -12,7 +12,7 @@ use hrpd_project::search::Found;
 use hrpd_project::{
     Caller, Command, End, Job, Kind, Method, Project, ProjectError, Reply, Search, Solved,
 };
-use hrpd_search::{Contact, Options, Overlap};
+use hrpd_search::{Around, Contact, Options, Overlap};
 
 use common::{project, refine, setup, sqrt};
 
@@ -234,6 +234,45 @@ fn every_pattern_gets_its_scale_but_for_a_tied_one() {
     assert!(matches!(state, State::Tied(_)));
     for (taken, truth) in scales().into_iter().zip(truth) {
         assert!((taken / truth - 1.0).abs() < 1.0e-6, "{taken} {truth}");
+    }
+}
+
+#[test]
+fn a_search_around_a_near_start_stays_there() {
+    let project = unsolved();
+    let start = |label: &str, axis: usize| {
+        let (_, xyz) = TRUTH.iter().find(|(own, _)| *own == label).unwrap();
+        xyz[axis] + 0.02
+    };
+    let each = || {
+        TRUTH.iter().flat_map(|(label, _)| {
+            ["x", "y", "z"]
+                .iter()
+                .enumerate()
+                .map(move |(axis, name)| (format!("g/{label}/{name}"), *label, axis))
+        })
+    };
+    for (name, label, axis) in each() {
+        set(&project, &name, start(label, axis));
+    }
+    let search = Search {
+        around: Some(Around {
+            distance: 0.4,
+            angle: 30.0,
+        }),
+        options: options(2),
+        ..Search::default()
+    };
+    let edges = project.snapshot().experiment.patterns[0].setup.phases[0].cell();
+    let found = found(&project, search);
+    for run in &found.runs {
+        for (name, label, axis) in each() {
+            // The true place itself, and none that is as good by symmetry.
+            let off = (run.values[&name] - start(label, axis)) * edges[axis];
+            assert!(off.abs() < 0.4 + 1.0e-9, "{name}: {off}");
+            let off = (run.values[&name] - start(label, axis) + 0.02) * edges[axis];
+            assert!(off.abs() < 0.05, "{name}: {off}");
+        }
     }
 }
 

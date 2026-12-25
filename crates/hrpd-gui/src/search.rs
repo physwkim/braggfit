@@ -4,11 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use hrpd_engine::{Body, Experiment, IntensityList, Member, Params, Phase, State};
-use hrpd_mcp::search::{positions, positions_of};
+use hrpd_mcp::search::positions;
 use hrpd_mcp::valence;
 use hrpd_project::search::Candidate;
-use hrpd_project::{Command, Origin, Search, Snapshot, Solved};
-use hrpd_search::{Contact, Options, Overlap, Weights};
+use hrpd_project::{Command, Origin, Search, Snapshot, Solved, guarded};
+use hrpd_search::{Around, Contact, Options, Overlap, Weights};
 
 use crate::cells::{parse_value, parse_whole};
 use crate::model::region;
@@ -366,6 +366,12 @@ fn first_temperature(options: &Options) -> String {
     own.unwrap_or_default()
 }
 
+fn around(own: Option<Around>) -> [String; 2] {
+    let angle = own.map_or_else(Around::usual_angle, |own| own.angle);
+    let distance = own.map(|own| own.distance.to_string());
+    [distance.unwrap_or_default(), angle.to_string()]
+}
+
 /// The search as it is typed.
 #[derive(Clone, Debug)]
 pub struct Form {
@@ -397,6 +403,8 @@ pub struct Form {
     pub apart: BTreeSet<String>,
     /// Limits by name of a position.
     pub limits: BTreeMap<String, String>,
+    /// Å and degrees around the present values for what has no limits; empty for everywhere.
+    pub around: [String; 2],
     /// Those whose limits are one place.
     pub periodic: BTreeSet<String>,
     pub fixed: BTreeSet<String>,
@@ -427,6 +435,7 @@ impl Default for Form {
             bodies: None,
             apart: BTreeSet::new(),
             limits: BTreeMap::new(),
+            around: around(None),
             periodic: BTreeSet::new(),
             fixed: BTreeSet::new(),
             contacts: Vec::new(),
@@ -469,6 +478,7 @@ impl Form {
             limits: (search.limits.into_iter())
                 .map(|(name, [low, high])| (name, format!("{low} to {high}")))
                 .collect(),
+            around: around(search.around),
             periodic: search.periodic.into_iter().collect(),
             fixed: search.fixed.into_iter().collect(),
             contacts: search.contacts.into_iter().map(Near::from).collect(),
@@ -532,27 +542,39 @@ impl Form {
         experiment.bodies.iter().filter(kept).cloned().collect()
     }
 
-    /// The positions of the phase and what the search does with each if nothing is typed.
+    /// The positions of the phase and what the search does with each if no range is typed.
     pub fn positions(&self, snapshot: &Snapshot) -> Result<Params, String> {
-        let Some(phase) = self.phase(&snapshot.experiment) else {
+        if self.phase(&snapshot.experiment).is_none() {
             return Ok(Params::new());
-        };
-        let bodies = self.bodies(&snapshot.experiment);
-        let mut found = positions_of(phase, &bodies)?;
-        for (name, param) in &mut found {
-            let own = snapshot.params.get(name).map(|own| &own.state);
-            if let Some(
-                state @ (State::Tied(_)
-                | State::Free {
-                    min: Some(_),
-                    max: Some(_),
-                }),
-            ) = own
-            {
-                param.state = state.clone();
-            }
         }
-        Ok(found)
+        let search = Search {
+            phase: Some(self.phase.clone()),
+            pattern: Some(self.pattern.clone()),
+            bodies: self.changed_bodies(&snapshot.experiment),
+            around: self.near()?,
+            ..Search::default()
+        };
+        guarded(|| search.positions(snapshot))
+    }
+
+    fn changed_bodies(&self, experiment: &Experiment) -> Option<Vec<Body>> {
+        let bodies = self.bodies(experiment);
+        (bodies != experiment.bodies).then_some(bodies)
+    }
+
+    fn near(&self) -> Result<Option<Around>, String> {
+        let [distance, angle] = &self.around;
+        if distance.trim().is_empty() {
+            return Ok(None);
+        }
+        let above = |text: &str| match parse_value(text) {
+            Ok(value) if value > 0.0 => Ok(value),
+            _ => Err(format!("near the start: “{text}” is not above 0")),
+        };
+        Ok(Some(Around {
+            distance: above(distance)?,
+            angle: above(angle)?,
+        }))
     }
 
     fn weights(&self) -> Result<Weights, String> {
@@ -629,14 +651,14 @@ impl Form {
                 false => Err(format!("{what}: {text} is below 0")),
             }
         };
-        let bodies = self.bodies(experiment);
         Ok(Search {
             phase: Some(self.phase.clone()),
             pattern: Some(self.pattern.clone()),
             intensities: self.list.clone(),
             points: self.points.clone(),
-            bodies: (bodies != experiment.bodies).then_some(bodies),
+            bodies: self.changed_bodies(experiment),
             limits: limits.collect::<Result<_, String>>()?,
+            around: self.near()?,
             periodic: (self.periodic.iter())
                 .filter(|name| {
                     positions
@@ -975,6 +997,10 @@ mod tests {
                 ..body
             }]),
             limits: [("sulfate/so4/theta".to_owned(), [0.0, 90.5])].into(),
+            around: Some(Around {
+                distance: 0.4,
+                angle: 20.0,
+            }),
             periodic: vec!["sulfate/so4/theta".into()],
             fixed: vec!["sulfate/Pb/x".into()],
             contacts: vec![

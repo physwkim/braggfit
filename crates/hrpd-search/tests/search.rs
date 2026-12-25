@@ -10,8 +10,8 @@ use hrpd_engine::{
 };
 use hrpd_io::Pattern;
 use hrpd_search::{
-    Contact, Observed, Options, Overlap, Problem, Reflection, Report, SearchError, Sum, Weights,
-    group, positions, read_intensities, read_points, search,
+    Around, Contact, Observed, Options, Overlap, Problem, Reflection, Report, SearchError, Sum,
+    Weights, group, positions, read_intensities, read_points, search,
 };
 
 type Values = BTreeMap<String, f64>;
@@ -655,6 +655,68 @@ fn a_body_with_an_axis_is_found_within_limits_that_join() {
         let refused = make(&observed).joined(&[name.into()]).err().unwrap();
         assert!(refused.to_string().contains(name), "{refused}");
     }
+}
+
+#[test]
+fn limits_around_the_values_fill_in_what_has_none() {
+    let phase = salt();
+    let own = chain([0.1, 0.2, 0.3], [40.0, 50.0, 60.0], [70.0, 80.0]);
+    let atoms = ["N1", "C1", "C2", "O1", "Cl1"].map(|label| (label, [0.11, 0.12, 0.13], 1.0));
+    let of_body = self::phase(SALT, "P 1 21/c 1", &atoms);
+    let limits = |params: &Params, name: &str| match params[name].state {
+        State::Free {
+            min: Some(min),
+            max: Some(max),
+        } => [min, max],
+        ref other => panic!("{name}: {other:?}"),
+    };
+    let around = Around {
+        distance: 0.4,
+        angle: 25.0,
+    };
+    let near = |a: [f64; 2], b: [f64; 2]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1.0e-9);
+
+    let mut params = positions(&phase, &[]).unwrap();
+    params.get_mut("A/P1/x").unwrap().value = 0.7;
+    params.get_mut("A/O1/x").unwrap().state = State::Fixed;
+    let half = State::Free {
+        min: Some(0.4),
+        max: None,
+    };
+    params.get_mut("A/O2/x").unwrap().state = half;
+    around.limit(&phase, &[], &mut params).unwrap();
+    let by = 0.4 / SALT[0];
+    assert!(near(limits(&params, "A/P1/x"), [0.7 - by, 0.7 + by]));
+    assert!(near(limits(&params, "A/O2/x"), [0.4, 0.488 + by]));
+    assert_eq!(params["A/O1/x"].state, State::Fixed);
+
+    let bodies = [own];
+    let mut params = positions(&of_body, &bodies).unwrap();
+    for name in ["A/chain/O1/distance", "A/chain/O1/angle"] {
+        params.get_mut(name).unwrap().state = State::Free {
+            min: None,
+            max: None,
+        };
+    }
+    around.limit(&of_body, &bodies, &mut params).unwrap();
+    let of = |name: &str| (limits(&params, name), params[name].value);
+    for (name, by) in [
+        ("A/chain/z", 0.4 / SALT[2]),
+        ("A/chain/phi", 25.0),
+        ("A/chain/O1/torsion", 25.0),
+        ("A/chain/O1/distance", 0.1),
+        ("A/chain/O1/angle", 10.0),
+    ] {
+        let (limits, value) = of(name);
+        assert!(near(limits, [value - by, value + by]), "{name}: {limits:?}");
+    }
+    assert_eq!(params["A/chain/C1/distance"].state, State::Fixed);
+
+    let none = Around {
+        distance: 0.0,
+        ..around
+    };
+    assert!(none.limit(&phase, &[], &mut params).is_err());
 }
 
 #[test]

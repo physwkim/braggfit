@@ -39,6 +39,9 @@ pub struct Search {
     /// an angle within a body is only searched if it has limits here.
     #[serde(default)]
     limits: BTreeMap<String, [f64; 2]>,
+    /// Searches near the present values what has no limits, in place of everywhere: as much on
+    /// either side as this allows.
+    around: Option<Around>,
     /// Names of position parameters whose two limits are one place, so that a move beyond the one
     /// goes on from the other; for the others it turns back there.
     #[serde(default)]
@@ -80,6 +83,17 @@ pub struct Search {
     /// of the Le Bail fit: slower, but nothing is lost where reflections overlap. Not with a list
     /// or an overlap.
     profile: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Around {
+    /// In Å, of an atom or the centre of a body along each of its directions. A length within a
+    /// body that the project refines has a quarter of it, an angle there 10°.
+    distance: f64,
+    /// In degrees, of each angle of the orientation of a body and of the torsions in it; 30 if left
+    /// out.
+    angle: Option<f64>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
@@ -345,6 +359,10 @@ pub fn arguments(search: hrpd_project::Search) -> Value {
         points: search.points,
         bodies: (search.bodies).map(|bodies| bodies.iter().map(|body| json!(body)).collect()),
         limits: search.limits,
+        around: search.around.map(|around| Around {
+            distance: around.distance,
+            angle: Some(around.angle),
+        }),
         periodic: search.periodic,
         fixed: search.fixed,
         contacts: search.contacts.into_iter().map(Near::from).collect(),
@@ -400,6 +418,12 @@ impl Search {
             points: self.points.map(|path| folders.input(&path)),
             bodies: (self.bodies.map(|asked| bodies(snapshot, asked))).transpose()?,
             limits: self.limits,
+            around: self.around.map(|around| hrpd_search::Around {
+                distance: around.distance,
+                angle: around
+                    .angle
+                    .unwrap_or_else(hrpd_search::Around::usual_angle),
+            }),
             periodic: self.periodic,
             fixed: self.fixed,
             contacts: (self.contacts.into_iter())

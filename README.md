@@ -1218,7 +1218,9 @@ alone.
 
 `hrpd search` looks for the positions of the atoms of one phase by simulated annealing. It knows the cell, the space
 group and what the CIF says about element, occupancy and displacement of every site; coordinates in the CIF do not
-count, except that an atom on a special position stays on it. The stages of the input come first, as Le Bail fits, and
+count, except that an atom on a special position stays on it, and with `around`. That searches near a start that is known in
+part: atoms and centres of bodies, their angles and torsions as far as it says, and a length or a bond angle within a body, if it is
+free in the project, by a quarter of the distance or 10°. The stages of the input come first, as Le Bail fits, and
 the intensities of the last one are what the structure has to explain. Rigid bodies move as a whole, and a distance or
 angle inside one is searched only if it has limits.
 
@@ -1226,6 +1228,7 @@ angle inside one is searched only if it has limits.
 [search]
 fixed = ["A/Pb/y"]                            # stay where they are
 limits = { "A/so4/theta" = [0, 90], "A/so4/chi" = [0, 120] }
+# around = { distance = 0.4, angle = 30 }     # Å and degrees on either side of the present values, where there are no limits
 periodic = ["A/so4/chi"]                      # its two limits are one place; at other limits a move turns back
 options = { runs = 10, seed = 1, cycles = 400 }   # also threads, cooling, temperatures, first_temperature, contact_weight, weights, same_within
 overlap = { within = 0.7, error = 0.03 }      # widths below which reflections count as one; relative error added
