@@ -324,6 +324,7 @@ fn overlapping_reflections_count_as_one() {
         d: 1.0,
         position,
         width: Some(0.1),
+        voigt: None,
         calculated,
         squared: None,
         factor: None,

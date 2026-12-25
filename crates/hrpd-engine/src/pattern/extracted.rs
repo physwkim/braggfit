@@ -14,6 +14,7 @@ use crate::extraction::{Held, Overlap, Part, Tie, equivalents, is_same};
 use crate::fit::Fit;
 use crate::model::{Params, Setup};
 use crate::modulated::Waves;
+use crate::shapes::Voigt;
 use crate::terms::{Effect, LeastMeasured, Ray, Widths};
 use crate::{EngineError, unsupported};
 
@@ -58,6 +59,8 @@ pub struct Extracted {
     /// On the axis of the pattern, as the FWHM is.
     pub position: f64,
     pub width: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voigt: Option<Voigt>,
     pub area: f64,
     /// Of one held at zero it is that with everything else fixed; `None` when the fit has no
     /// covariance.
@@ -378,6 +381,7 @@ impl Model<'_> {
                     magnetic: kind.magnetic,
                     d,
                     position,
+                    voigt: self.voigt(&placed.ray, &at)?,
                     width: self.arc(placed, &at)?.map(|arc| arc.mean()),
                     calculated: area,
                     squared: (!phase.has_areas())
@@ -506,6 +510,7 @@ impl Model<'_> {
                 };
                 let intensity = self.terms.beside_strength(&placed.ray, &at.terms).value;
                 let of_pattern = self.width_of_pattern(&placed.ray, &at);
+                let voigt = self.voigt(&placed.ray, &at)?;
                 let Some(arc) = self.arc(placed, &at)? else {
                     continue;
                 };
@@ -516,6 +521,7 @@ impl Model<'_> {
                     cause: self.cause(p, r),
                     position: arc.position,
                     width: arc.mean(),
+                    voigt,
                     area: 0.0,
                     esd: None,
                     held: false,

@@ -547,6 +547,7 @@ mod tests {
             d: 1.0,
             position,
             width: None,
+            voigt: None,
             calculated: 1.0,
             squared: None,
             factor: None,

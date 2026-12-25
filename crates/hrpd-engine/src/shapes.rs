@@ -691,6 +691,15 @@ fn of_height(share: f64) -> [f64; 2] {
     [share / whole, ratio / (whole * whole)]
 }
 
+/// FWHM of the Gaussian and the Lorentzian whose convolution a peak is, of its low and its high
+/// side, on the axis of the pattern: from H and η by the inverse of Thompson, Cox & Hastings,
+/// J. Appl. Cryst. 20 (1987) 79.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Voigt {
+    pub gaussian: [f64; 2],
+    pub lorentzian: [f64; 2],
+}
+
 /// Variance and Lorentzian FWHM of a side of FWHM H and Lorentzian share η of the height, from 0 to
 /// 1, and the slopes of each by H and η.
 fn taken_apart(fwhm: f64, eta: f64) -> ([f64; 2], [[f64; 2]; 2]) {
@@ -1594,6 +1603,49 @@ impl Shape for Analytic {
             | PeakShape::Triple(_)
             | PeakShape::Numerical(_) => [q[0]; 2],
             PeakShape::Split(_) | PeakShape::Folded(_) => [q[0], q[2]],
+        })
+    }
+
+    fn voigt(
+        &self,
+        angle: f64,
+        widths: &Widths,
+        values: &[f64],
+    ) -> Result<Option<Voigt>, EngineError> {
+        let q = self.quantities(angle, widths, values)?.value;
+        let by_height = |fwhm: f64, eta: f64| {
+            (0.0..=1.0).contains(&eta).then(|| {
+                let [variance, lorentzian] = taken_apart(fwhm, eta).0;
+                [(8.0 * LN_2 * variance).sqrt(), lorentzian]
+            })
+        };
+        let by_area = |fwhm: f64, share: f64| by_height(fwhm, of_height(share)[0]);
+        let sides = match &self.shape {
+            PeakShape::Symmetric(symmetric, _) | PeakShape::Diverging(symmetric, ..) => {
+                let one = match symmetric {
+                    Symmetric::ThompsonCoxHastings => {
+                        let gaussian = (8.0 * LN_2 * self.variance(widths)).sqrt();
+                        Some([gaussian, widths.lorentzian.value])
+                    }
+                    Symmetric::PseudoVoigt { .. } => by_area(q[0], q[1]),
+                    Symmetric::Gaussian => Some([q[0], 0.0]),
+                    Symmetric::Lorentzian => Some([0.0, q[0]]),
+                    _ => None,
+                };
+                [one; 2]
+            }
+            PeakShape::Triple(_) => [by_area(q[0], q[1]); 2],
+            PeakShape::Split(_) | PeakShape::Folded(_) => {
+                [by_height(q[0], q[1]), by_height(q[2], q[3])]
+            }
+            PeakShape::Numerical(_) => [None; 2],
+        };
+        Ok(match sides {
+            [Some(low), Some(high)] => Some(Voigt {
+                gaussian: [low[0], high[0]],
+                lorentzian: [low[1], high[1]],
+            }),
+            _ => None,
         })
     }
 

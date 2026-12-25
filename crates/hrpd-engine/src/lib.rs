@@ -142,7 +142,7 @@ pub use restraints::{Covariance, Estimate, Image, Quantity, Restrained, Restrain
 pub use rigid::{Body, Internal, Link, Placed, Tls};
 pub use shapes::{
     Asymmetry, AxisWidths, Folded, HalfWidths, InstrumentWidths, Numerical, PeakShape, Split,
-    Symmetric, Triple, VoigtWidths,
+    Symmetric, Triple, Voigt, VoigtWidths,
 };
 pub use shell::{Cloud, Shell};
 pub use single::{MagneticLines, Single};

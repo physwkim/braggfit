@@ -16,7 +16,8 @@ use crate::list::ListKind;
 use crate::model::{Line, Phase, Setup};
 use crate::paired::Paired;
 use crate::shapes::{
-    Accumulation, Along, Analytic, Drawn, LOCAL, PeakShape, Symmetric, accumulate, asymmetry_factor,
+    Accumulation, Along, Analytic, Drawn, LOCAL, PeakShape, Symmetric, Voigt, accumulate,
+    asymmetry_factor,
 };
 use crate::tails::{Pulse, scaled_erfc};
 use crate::tof::{Bank, is_of_times};
@@ -2352,6 +2353,14 @@ pub(crate) trait Shape: Send + Sync {
     /// FWHM that the low- and the high-angle half would have on both sides.
     fn fwhm(&self, angle: f64, widths: &Widths, values: &[f64]) -> Result<[f64; 2], EngineError>;
 
+    /// `None` for a shape that is no mixture of a Gaussian and a Lorentzian.
+    fn voigt(
+        &self,
+        angle: f64,
+        widths: &Widths,
+        values: &[f64],
+    ) -> Result<Option<Voigt>, EngineError>;
+
     /// Height at `distance` from a peak over that of a Lorentzian of the same area and mean FWHM:
     /// at the centre 1 or the least it can be, elsewhere 1 or the most.
     fn excess(
@@ -2458,6 +2467,15 @@ impl Shape for PseudoVoigt {
 
     fn fwhm(&self, angle: f64, widths: &Widths, values: &[f64]) -> Result<[f64; 2], EngineError> {
         self.form.fwhm(angle, widths, self.split(values).1)
+    }
+
+    fn voigt(
+        &self,
+        angle: f64,
+        widths: &Widths,
+        values: &[f64],
+    ) -> Result<Option<Voigt>, EngineError> {
+        self.form.voigt(angle, widths, self.split(values).1)
     }
 
     fn excess(

@@ -4,6 +4,7 @@ use crate::experiment::{Part, Patterns, Reflections, Stack};
 use crate::known::resolve;
 use crate::model::{Params, Setup};
 use crate::pattern::{Density, Extracted, MagneticFactor, MapKind, Synthesis};
+use crate::shapes::Voigt;
 use crate::{EngineError, LeastMeasured, unsupported};
 
 /// The intensities of one pattern, by its reference line.
@@ -61,6 +62,8 @@ pub struct Reflection {
     pub position: f64,
     /// `None` for one beside the data whose shape has no width there.
     pub width: Option<f64>,
+    /// `None` too for a shape that is no mixture of a Gaussian and a Lorentzian.
+    pub voigt: Option<Voigt>,
     /// The area of the reference line. With several wavelengths the others follow it by their
     /// weights and corrections, not by an anomalous scattering of their own.
     pub calculated: f64,

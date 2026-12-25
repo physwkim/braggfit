@@ -96,7 +96,7 @@ pub fn file_text(
 
 type Column = (&'static str, fn(&Listed) -> Option<f64>);
 
-const COLUMNS: [Column; 14] = [
+const COLUMNS: [Column; 18] = [
     ("fwhm", |r| r.width),
     ("f2_observed", |r| r.squared_observed),
     ("f2_esd", |r| r.squared_esd),
@@ -111,6 +111,10 @@ const COLUMNS: [Column; 14] = [
     ("measured", |r| r.measured),
     ("magnetic", |r| Some(f64::from(u8::from(r.magnetic)))),
     ("joined", |r| Some(f64::from(u8::from(r.joined)))),
+    ("gaussian", |r| r.voigt.map(|own| own.gaussian[0])),
+    ("lorentzian", |r| r.voigt.map(|own| own.lorentzian[0])),
+    ("gaussian_high", |r| r.voigt.map(|own| own.gaussian[1])),
+    ("lorentzian_high", |r| r.voigt.map(|own| own.lorentzian[1])),
 ];
 
 /// Of the columns, in every answer and file.
@@ -119,7 +123,9 @@ pub const ABOUT: &str = "d in Å; fwhm as the position; f2 = |F|² of one cell i
      esd from the σ of the data, the model taken as exact, or those of a Le Bail fit; \
      size = λ/(β cos θ) in Å and strain = β/(4 tan θ) from the integral breadths of the model; \
      measured = share of the profile on measured points; \
-     joined = an extracted sum of a nuclear and a magnetic reflection";
+     joined = an extracted sum of a nuclear and a magnetic reflection; \
+     gaussian and lorentzian = FWHM of the parts of a pseudo-Voigt function, as fwhm, of the low \
+     side, and gaussian_high and lorentzian_high of the high side";
 
 pub const ABOUT_MERGED: &str = "means over the equivalents by the magnetic group of a phase with \
      moments, or else by its space group, weighted by 1/σ²; esd from the σ, or from the scatter \

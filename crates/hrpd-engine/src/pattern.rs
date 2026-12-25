@@ -51,7 +51,7 @@ use crate::model::{
 use crate::modulated::{ModulatedModel, Satellite, Waves};
 use crate::reflections::{reflections, smallest_spacing};
 use crate::sampling::{self, Bins, Nodes};
-use crate::shapes::{Along, Analytic, LOCAL, PeakShape, Symmetric, takes_axial};
+use crate::shapes::{Along, Analytic, LOCAL, PeakShape, Symmetric, Voigt, takes_axial};
 use crate::shell::ShellModel;
 use crate::stacked::Stacked;
 use crate::tails::Pulse;
@@ -2872,6 +2872,15 @@ impl<'a> Model<'a> {
         let k = self.shape_of[ray.phase];
         let widths = self.summed(ray, values);
         self.shapes[k].excess(distance, self.along(ray), &widths, &values.shapes[k])
+    }
+
+    /// `None` also as in [`Self::widths`].
+    fn voigt(&self, ray: &Ray, values: &Values) -> Result<Option<Voigt>, EngineError> {
+        let k = self.shape_of[ray.phase];
+        match self.widths(ray, values)? {
+            Some(widths) => self.shapes[k].voigt(self.along(ray), &widths, &values.shapes[k]),
+            None => Ok(None),
+        }
     }
 
     /// `None` as in [`Self::widths`].

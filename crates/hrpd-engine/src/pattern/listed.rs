@@ -157,6 +157,7 @@ impl Model<'_> {
                     d: spacings[p][r],
                     position,
                     width: None,
+                    voigt: None,
                     calculated,
                     squared: (!phase.has_areas())
                         .then(|| group.iter().map(each).sum::<f64>() / group.len() as f64),

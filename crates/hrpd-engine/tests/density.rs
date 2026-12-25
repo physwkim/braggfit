@@ -394,6 +394,7 @@ fn intensities_of_a_le_bail_fit_give_maps() {
             cause: hrpd_engine::Cause::Nuclear,
             position: r.position,
             width: 0.1,
+            voigt: None,
             area: 3.0 * factor * r.squared.unwrap(),
             esd: None,
             held: false,
@@ -491,6 +492,7 @@ fn extracted_magnetic_intensities_are_not_in_the_map() {
                 cause: hrpd_engine::Cause::Nuclear,
                 position: r.position,
                 width: 0.1,
+                voigt: None,
                 area: match r.magnetic {
                     true => 500.0,
                     false => r.multiplicity as f64 * r.squared.unwrap(),

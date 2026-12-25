@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Cause, Contrast, Density, Experiment, Extracted, IntensityList, MagneticFactor, Merged,
-    Synthesis,
+    Synthesis, Voigt,
 };
 
 use crate::axis::Axis;
@@ -37,6 +37,8 @@ pub struct Listed {
     pub position: f64,
     /// FWHM
     pub width: Option<f64>,
+    /// [`hrpd_engine::Reflection::voigt`]
+    pub voigt: Option<Voigt>,
     /// The areas of the reference line.
     pub observed: Option<f64>,
     /// [`hrpd_engine::Reflection::esd`], or that of the fit for an extracted one, which is scaled
@@ -73,6 +75,7 @@ impl Listed {
             d: own.d,
             position: own.position,
             width: own.width,
+            voigt: own.voigt,
             observed: own.observed,
             esd: own.esd,
             calculated: Some(own.calculated),
@@ -95,6 +98,7 @@ impl Listed {
             d: spacing(cell, own.hkl),
             position: own.position,
             width: Some(own.width),
+            voigt: own.voigt,
             observed: Some(own.area),
             esd: own.esd,
             calculated: None,

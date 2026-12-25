@@ -964,3 +964,42 @@ fn slopes_are_finite_without_a_lorentzian_part() {
         }
     }
 }
+
+/// The parts of a side put together again are that side, whichever share of the shape η is.
+#[test]
+fn the_parts_of_a_width_make_it_again() {
+    let mut without = 0;
+    for shape in every() {
+        for position in ANGLES {
+            let (at, own) = (widths(position, BROADENING), values(&shape));
+            let sides = shape.fwhm(position, &at, &own).unwrap();
+            let Some(parts) = shape.voigt(position, &at, &own).unwrap() else {
+                without += 1;
+                continue;
+            };
+            let q = shape.quantities(position, &at, &own).unwrap().value;
+            for (side, fwhm) in sides.into_iter().enumerate() {
+                let [gaussian, lorentzian] = [parts.gaussian[side], parts.lorentzian[side]];
+                if gaussian == 0.0 {
+                    assert_eq!(lorentzian, fwhm, "{:?}", shape.shape);
+                    continue;
+                }
+                let made = thompson_cox_hastings(gaussian.powi(2) / EIGHT_LN_2, lorentzian);
+                let [[whole, ..], [share, ..]] = made.unwrap();
+                assert!((whole / fwhm - 1.0).abs() < 1.0e-5, "{:?}", shape.shape);
+                let eta = match shape.shape {
+                    PeakShape::Split(_) | PeakShape::Folded(_) => of_area(q[2 * side + 1])[0],
+                    PeakShape::Symmetric(Symmetric::Gaussian, _)
+                    | PeakShape::Diverging(Symmetric::Gaussian, ..) => 0.0,
+                    _ => q[1],
+                };
+                assert!(
+                    (share - eta).abs() < 1.0e-5,
+                    "{:?}: {share} {eta}",
+                    shape.shape
+                );
+            }
+        }
+    }
+    assert!(without > 0);
+}

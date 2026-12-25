@@ -12,7 +12,7 @@ use crate::absorption::{hollow_transmission, transmission};
 use crate::background::{Momenta, curvature, spline};
 use crate::instrument::ResolutionFile;
 use crate::model::{Line, Params, Phase, Radiation, Sampling, Setup, State};
-use crate::shapes::{Along, Drawn, accumulate, thompson_cox_hastings};
+use crate::shapes::{Along, Drawn, Voigt, accumulate, thompson_cox_hastings};
 use crate::tails::{Pulse, erfc, pulse};
 use crate::terms::{
     Condition, Effect, FixedAngle, Parameter, Peaks, Profile, PseudoVoigt, Ray, RayKind, Shape,
@@ -1549,6 +1549,15 @@ impl Shape for Pulsed {
     ) -> Result<[f64; 2], EngineError> {
         let plain = PseudoVoigt::plain(self.floor);
         plain.fwhm(position, widths, values)
+    }
+
+    fn voigt(
+        &self,
+        position: f64,
+        widths: &Widths,
+        values: &[f64],
+    ) -> Result<Option<Voigt>, EngineError> {
+        PseudoVoigt::plain(self.floor).voigt(position, widths, values)
     }
 
     fn warning(&self, _: f64, _: f64) -> Option<String> {
