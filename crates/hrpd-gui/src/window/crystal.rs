@@ -109,8 +109,8 @@ pub(super) fn field(
     });
 }
 
-const FORMATS: [&str; 7] = [
-    "columns", "fullprof", "hklf3", "hklf4", "hklf5", "sxd", "cif",
+const FORMATS: [&str; 8] = [
+    "columns", "fullprof", "hklf3", "hklf4", "hklf5", "sxd", "denzo", "cif",
 ];
 
 pub struct Reduction {
