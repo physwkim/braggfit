@@ -59,6 +59,9 @@ it. The first two take the place of the polynomial. New points are fixed; their 
 "broad peak" beside it adds one where glass or a sample holder scatters: drag from one foot of it to the other. Its position,
 area and widths are then parameters too, and the widths take two numbers, "8 12", where the sides differ.
 Over MCP they are the part `points` of the background in `set_model`.
+"Find points" there replaces them by points found in the data that are shown: the range is divided into 15 parts, or as many as
+the field beside it says, and each gives the mean of its lowest stretch, unless that lies within a peak. `find_background` does
+the same over MCP and `find_points = 15` under `[background]` of an input file.
 
 Export > "Plot image…" writes the pattern, range and scale on the screen as a PNG, or as an SVG made of lines and text if the
 name ends in `.svg`. The tools `plot` and `export` (kind `plot`) draw the same picture from the same numbers.
@@ -447,6 +450,9 @@ pseudo-Voigt peaks, with `[low, high]` for a FWHM or η that differs between the
 `pattern/background/inverse1`, … are the heights of the terms at 2θ = `at`, and 1 there gives the B₁ to B₃ of FullProf's
 background −3. `least = 0` keeps the background of a fit at this value or above at every point, whatever its parts; a warning says where it
 rests there. With `filter` the filtered background is cut off at this value.
+`find_points = 15`, in the place of `points` and with `background_terms` at 0, takes points found in the data, or with
+`find_points = { points = 30, threshold = 0.05 }` those that stand above their neighbours by up to 5 % of the height of the
+pattern instead of 2 %; the more it is, the more of a peak may pass for background.
 `held = 3` leaves the refined parameters of the background where they start for the first three iterations of a fit, or until
 the others have converged, so that a flexible background does not take what belongs to peaks that are not yet in place.
 

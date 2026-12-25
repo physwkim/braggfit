@@ -719,6 +719,21 @@ fn points_of_the_background_are_placed_in_the_curves() {
     let snapshot = &screen.session().view().snapshot;
     assert_eq!(snapshot.experiment.patterns[0].setup.background_terms, 2);
     assert!(points(&screen).is_empty());
+
+    screen.click_button("Find points");
+    screen.until("found points", |s| !points(s).is_empty());
+    screen.settle();
+    let snapshot = &screen.session().view().snapshot;
+    let data = &snapshot.experiment.patterns[0].setup.data;
+    let (from, to) = screen.harness.state().plot.range();
+    let how = background::Find {
+        from: Some(from),
+        to: Some(to),
+        ..Default::default()
+    };
+    let found = background::find(data, &[], how).unwrap();
+    assert_eq!(points(&screen).len(), found.len());
+    screen.picture("background-found");
 }
 
 #[test]

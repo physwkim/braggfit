@@ -23,6 +23,7 @@ use hrpd_io::Pattern;
 use hrpd_mcp::drawing::{Look, drawing};
 use hrpd_mcp::view::{self, Added, Scattering};
 use hrpd_mcp::{Folders, Http, Opened, Server, Source, magnetic};
+use hrpd_project::background;
 use hrpd_project::beside::{Seen, Target};
 use hrpd_project::peaks::PeakEdit;
 use hrpd_project::{
@@ -327,6 +328,7 @@ fn the_tools_are_those_of_the_design() {
             "density",
             "edit_peaks",
             "export",
+            "find_background",
             "find_groups",
             "find_peaks",
             "fit_resolution",
@@ -726,6 +728,33 @@ fn what_list_models_shows_after_a_refinement_can_be_given_back() {
     let given = compared(fitted.revision);
     assert_eq!(given["parameters"], json!([]));
     assert!(given["model"].is_null(), "{given}");
+}
+
+#[test]
+fn points_of_the_background_are_found_as_the_window_finds_them() {
+    let served = project(500, 20);
+    let place = Place::new("background", Some(served.clone()));
+    let client = place.client();
+    let before = served.snapshot();
+    let how = background::Find {
+        points: 6,
+        ..Default::default()
+    };
+    let wanted = background::pick_found(&before, "pattern", how).unwrap();
+    let asked = json!({ "base_revision": before.revision, "points": 6 });
+    let told = client.call("find_background", asked.clone()).unwrap();
+    let points = background::points(&served.snapshot(), "pattern").unwrap();
+    assert_eq!(told["points"], json!(points));
+    let direct = project(500, 20);
+    direct
+        .change(hrpd_project::Caller::default(), wanted)
+        .unwrap();
+    assert_eq!(
+        background::points(&direct.snapshot(), "pattern").unwrap(),
+        points
+    );
+    let old = client.call("find_background", asked).unwrap_err();
+    assert!(old.to_string().contains("changed"), "{old}");
 }
 
 #[test]
@@ -5820,6 +5849,7 @@ fn every_command_has_a_tool() {
         answer.unwrap_or_else(|error| panic!("{tool}: {error}"))
     };
 
+    based("find_background", json!({ "pattern": "first" }));
     based("find_peaks", json!({ "pattern": "first" }));
     let clear = json!({ "pattern": "first", "change": "clear" });
     based("edit_peaks", clear);
@@ -6310,6 +6340,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
             json!({ "files": ["data.xye", "data.xye"], "path": "series.svg" }),
         ),
         ("fit_resolution", json!({ "path": "widths.irf" })),
+        ("find_background", json!({})),
         ("find_peaks", json!({})),
         ("index", json!({})),
         ("propagation_vector", json!({})),

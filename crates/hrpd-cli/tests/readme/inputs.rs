@@ -22,6 +22,7 @@ const PLATE: &str = "[specimen.plate]\nmu_per_cm = 50.0\n[[phase]]\n@";
 const TWO_LINES: &str = "[[instrument.line]]\nwavelength = 1.2\nweight = 1\n\
                          [[instrument.line]]\nwavelength = 1.21\nweight = 0.5\n@";
 const BACKGROUND: &str = "[background]\n@";
+const NO_POLYNOMIAL: &str = "[model]\nbackground_terms = 0\n[background]\n@";
 const EXTRACTION: &str = "[[phase]]\nlebail = true\nextraction = { @ }";
 const SIZE: &str = "[[phase]]\nsize = { diameter = 500, mixing = 1.0, extra = [@] }";
 const DIRECTED: &str =
@@ -537,6 +538,12 @@ const PIECES: &[Entry] = &[
     ),
     ("distances = [1.6]", &[], BACKGROUND),
     ("filter = 400", &[], BACKGROUND),
+    ("find_points = 15", &[], NO_POLYNOMIAL),
+    (
+        "find_points = { points = 30, threshold = 0.05 }",
+        &[],
+        NO_POLYNOMIAL,
+    ),
     (
         "peaks = [{ position = 40, area = 500, fwhm = 8, eta = 0.5 }]",
         &[],

@@ -9,6 +9,7 @@ use hrpd_engine::{
     Weighting,
 };
 use hrpd_project::axis::Axis;
+use hrpd_project::background::{self, Find};
 use hrpd_project::beside::Target;
 use hrpd_project::control::{self, Beside, Options, Place};
 use hrpd_project::create::{Monochromator, New, Polarization, Structure};
@@ -1187,6 +1188,22 @@ struct CalibrationName {
     /// Values that are free or that the last refinement found, too.
     #[serde(default)]
     refined: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct FindBackground {
+    base_revision: u64,
+    /// Not needed when there is only one.
+    pattern: Option<String>,
+    /// The range, in the unit of the axis; the whole pattern if left out.
+    from: Option<f64>,
+    to: Option<f64>,
+    /// At most so many points, from 2 to 100; 15 if left out.
+    points: Option<usize>,
+    /// A part whose lowest data stand above those of its neighbours by more than this share of the
+    /// height of the pattern lies within a peak; 0.02 if left out.
+    threshold: Option<f64>,
 }
 
 /// Replaces the whole background of the pattern.
@@ -3524,6 +3541,34 @@ impl Server {
                 told.content.push(image(&contours(&cut, Format::Png)?));
             }
             Ok(told)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Put points found in the data in the place of the points of the background, or of its polynomial: the range is divided into parts of as many data points each, and each gives the mean of its lowest stretch, unless it lies within a peak. The answer is the snapshot and the points [position, height]. Look at them with plot. They are fixed; set_parameters frees the heights, `pattern/background/point*`. The background must not have a Fourier filter."
+    )]
+    async fn find_background(
+        &self,
+        Parameters(asked): Parameters<FindBackground>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let project = server.project()?;
+            let base = shown(&project, Some(asked.base_revision))?;
+            let pattern = pattern_name(&base, asked.pattern.as_deref())?;
+            let usual = Find::default();
+            let how = Find {
+                from: asked.from,
+                to: asked.to,
+                points: asked.points.unwrap_or(usual.points),
+                threshold: asked.threshold.unwrap_or(usual.threshold),
+            };
+            let commands = background::pick_found(&base, &pattern, how)?;
+            let made = project.change(caller(asked.base_revision), commands);
+            let snapshot = made.map_err(words)?;
+            let mut told = json!(Changed::of(&snapshot));
+            told["points"] = json!(background::points(&snapshot, &pattern)?);
+            answer(&told)
         })
         .await
     }
