@@ -56,7 +56,24 @@ fn has_asymmetry(contribution: &Contribution) -> bool {
     params.into_iter().any(is_active)
 }
 
-/// The `axial` of the pattern, which acts on the phases without a shape of their own.
+/// Whether the shape that [`axial`] gives the pattern, that of the first phase with a divergence, is
+/// also the shape of this one.
+fn has_shape_of_pattern(setting: &Setting, contribution: &Contribution) -> bool {
+    let mut all = setting.phases.iter().map(|m| m.contribution);
+    let Some(first) = all.find(|c| is_axial(setting, c)) else {
+        return false;
+    };
+    let form = |c: &Contribution| {
+        let (number, shape) = (function(setting, c), c.shape);
+        let share = (number == CONVOLUTED).then_some((c.sample.shape1, c.widths.x));
+        let asymmetry = [shape.asy1, shape.asy2, shape.asy3, shape.asy4].map(|p| p.item);
+        (number, share, asymmetry)
+    };
+    is_axial(setting, contribution) && form(contribution) == form(first)
+}
+
+/// The `axial` of the pattern, which acts on the phases without a shape of their own and on those
+/// whose shape asks for it.
 pub fn axial(setting: &Setting, toml: &mut String, links: &mut Links, log: &mut Log) {
     let members = setting.phases.iter().map(|m| m.contribution);
     let all: Vec<(&Contribution, [Param; 2])> = members
@@ -71,16 +88,6 @@ pub fn axial(setting: &Setting, toml: &mut String, links: &mut Links, log: &mut 
         log.drop(other.line, "S_L D_L", reason);
     }
     let number = function(setting, first);
-    let form = |c: &Contribution| (function(setting, c), c.sample.shape1, c.widths.x);
-    let is_alike = |c: &Contribution| match number {
-        CONVOLUTED => form(c) == form(first),
-        _ => function(setting, c) == number,
-    };
-    if let Some((other, _)) = all.iter().find(|(c, _)| !is_alike(c)) {
-        let reason = "the phases with S_L and D_L differ in Npr or in Shape1 and X of Npr 12; a \
-                      project has one shape for them, that of the first";
-        log.drop(other.sample.shape1.line, "Shape1", reason);
-    }
     let [s, h] = pair;
     // With one of the two at zero the program weights the heights as a triangle, which is what
     // two equal halves give.
@@ -113,28 +120,21 @@ pub fn axial(setting: &Setting, toml: &mut String, links: &mut Links, log: &mut 
             links.refine(name, param, one, log);
         }
     }
-    if number == CONVOLUTED {
+    for (c, [source, _]) in &all {
+        if function(setting, c) != CONVOLUTED {
+            continue;
+        }
         if setting.pattern.control.item.res != 0 {
             let reason = "with a resolution file the program lays no divergence over Npr 12";
-            log.drop(s.line, "SHP1", reason);
+            log.drop(source.line, "SHP1", reason);
         }
-        if let Some(unused) = first.shape_more.get(1).filter(|p| is_active(**p)) {
-            log.note(
-                unused.line,
-                "SHP2",
-                "not used, as the program does not with Npr 12",
-            );
+        if let Some(unused) = c.shape_more.get(1).filter(|p| is_active(**p)) {
+            let reason = "not used, as the program does not with Npr 12";
+            log.note(unused.line, "SHP2", reason);
         }
-        share(first, "pattern", links, log);
     }
-    let given = |c: &Contribution| {
-        let shape = c.shape;
-        [shape.asy1, shape.asy2, shape.asy3, shape.asy4].map(|p| p.item)
-    };
-    if let Some((other, _)) = all.iter().find(|(c, _)| given(c) != given(first)) {
-        let reason = "differ in value or codeword between phases with S_L and D_L, which have one \
-                      shape in a project, that of the first";
-        log.drop(other.shape.asy1.line, "Asy1 to Asy4", reason);
+    if number == CONVOLUTED {
+        share(first, "pattern", links, log);
     }
     let mut keys = String::new();
     if has_asymmetry(first) {
@@ -192,9 +192,10 @@ pub fn shape(
     } = member;
     let (widths, sample) = (contribution.widths, contribution.sample);
     let number = function(setting, contribution);
-    if is_axial(setting, contribution) {
+    if has_shape_of_pattern(setting, contribution) {
         return None;
     }
+    let is_axial = is_axial(setting, contribution);
     let one = Unit::scale(1.0);
     let mut free = |label: &str, param: Param, unit: Unit, log: &mut Log| {
         let name = format!("{name}/{label}");
@@ -294,6 +295,9 @@ pub fn shape(
         }
     };
     text = format!("name = \"{text}\"");
+    if is_axial {
+        text.push_str(", axial = true");
+    }
     if ![PSEUDO_VOIGT, CONVOLUTED, PEARSON_VII].contains(&number) && is_active(sample.shape1) {
         let reason = format!("has no effect with Npr = {number} and is left out");
         log.note(sample.shape1.line, "Shape1", reason);
@@ -304,7 +308,7 @@ pub fn shape(
         return Some(format!("{{ {text} }}"));
     }
     let others = setting.phases.iter().map(|m| m.contribution);
-    let is_plain = number == TCH && !others.into_iter().any(|c| is_axial(setting, c));
+    let is_plain = number == TCH && !others.into_iter().any(|c| self::is_axial(setting, c));
     (!is_plain).then(|| format!("{{ {text} }}"))
 }
 

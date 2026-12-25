@@ -1357,11 +1357,10 @@ fn what_cannot_be_held_is_refused_or_left_out() {
         "  1.00000  0.00000  0.00000  0.00000  0.00000  0.00000  0.02000",
         "  1.00000  0.00000  0.10000  0.00000  0.00000  0.00000  0.02000",
     );
-    let refused = refusal(&both);
-    assert!(refused.contains("Asy1 to Asy4: differ"), "{refused}");
-    let p = dropping(&both);
+    let p = project(&both);
     near(p.value("pattern/asymmetry_1"), -0.1);
-    assert!(p.notes().contains("Asy1 to Asy4: left out"));
+    assert_eq!(shape(&p, 1)["axial"].as_bool(), Some(true));
+    assert!(!shape(&p, 1).contains_key("asymmetry"));
 
     // Each phase has one more line with this function.
     let codes = "     0.00     0.00     0.00     0.00     0.00     0.00     0.00     0.00\n";
@@ -1867,7 +1866,7 @@ fn a_pseudo_voigt_function_takes_the_divergence_of_the_source() {
         }
         made
     };
-    let p = dropping(&own(["0.03 911.0"; 2]));
+    let p = project(&own(["0.03 911.0"; 2]));
     assert_eq!(
         p.toml["instrument"]["shape"]["name"].as_str(),
         Some("pseudo_voigt")
@@ -1878,7 +1877,9 @@ fn a_pseudo_voigt_function_takes_the_divergence_of_the_source() {
     near(p.value("pattern/eta_slope"), 0.05);
     assert!(p.notes().contains("SHP2: not used"));
     // The second phase has its own share, which the shape of the pattern has not.
-    assert!(p.notes().contains("differ in Npr or in Shape1 and X"));
+    assert_eq!(shape(&p, 1)["name"].as_str(), Some("pseudo_voigt"));
+    assert_eq!(shape(&p, 1)["axial"].as_bool(), Some(true));
+    assert!(p.has("Hexagonal/eta"));
 
     let p = project(&own(["0.03 0.0", "0.0 0.0"]));
     assert_eq!(shape(&p, 1)["name"].as_str(), Some("pseudo_voigt"));
