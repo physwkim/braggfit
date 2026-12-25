@@ -1,0 +1,189 @@
+//! One pattern made into other data. The pattern itself stays as it is.
+
+use std::path::Path;
+
+use hrpd_index::smooth::runs;
+use hrpd_io::{Loaded, Pattern, PatternError};
+use serde::{Deserialize, Serialize};
+
+use crate::combine::{nxazint::named_hdf5, text};
+use crate::{Axis, ProjectError, Snapshot, file};
+
+/// The points that are changed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Source {
+    pub name: String,
+    /// Not known of a file alone.
+    pub axis: Option<Axis>,
+    pub pattern: Pattern,
+    notes: Vec<String>,
+}
+
+impl Source {
+    /// `frame`: of an NXazint1d file, from 1.
+    pub fn read(path: &Path, frame: Option<usize>) -> Result<Self, String> {
+        let failed = |error| match error {
+            PatternError::Read { .. } => error.to_string(),
+            _ => format!("{}: {error}", path.display()),
+        };
+        let loaded = Loaded::read(path, frame).map_err(failed)?;
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        let mut name = name.to_string_lossy().into_owned();
+        let azint = loaded.azint.as_ref();
+        if let Some(own) = azint.filter(|own| own.frames > 1) {
+            name += &format!(", frame {}", own.frame);
+        }
+        let axis = match (&loaded.azint, &loaded.distances) {
+            (Some(_), _) => Some(Axis::Angle),
+            (None, Some(_)) => Some(Axis::Distance),
+            (None, None) => None,
+        };
+        let counts = azint.is_none_or(|own| !own.normalized);
+        let mut source = Self::new(name, axis, loaded.pattern, counts);
+        source.notes.splice(0..0, loaded.remark);
+        Ok(source)
+    }
+
+    /// All measured points of a pattern of the project, also those that are left out of the fit.
+    pub fn of(snapshot: &Snapshot, pattern: &str) -> Result<Self, String> {
+        let patterns = &snapshot.experiment.patterns;
+        let member = patterns.iter().find(|own| own.name == pattern);
+        let member = member.ok_or_else(|| format!("there is no pattern {pattern}"))?;
+        let axis = Axis::of(&member.setup);
+        if axis == Axis::Number {
+            return Err(format!("{pattern} is a list of intensities, no pattern"));
+        }
+        let data = snapshot.measured(pattern);
+        let data = data.ok_or_else(|| format!("{pattern} has no data"))?;
+        Ok(Self::new(
+            pattern.into(),
+            Some(axis),
+            Pattern::clone(data),
+            axis != Axis::Distance,
+        ))
+    }
+
+    fn new(name: String, axis: Option<Axis>, mut pattern: Pattern, counts: bool) -> Self {
+        let mut notes = Vec::new();
+        if pattern.sigma.is_none() {
+            notes.push(if counts {
+                let roots = pattern.intensity.iter().map(|own| own.max(1.0).sqrt());
+                pattern.sigma = Some(roots.collect());
+                "without uncertainties, so taken as counts, with √N".into()
+            } else {
+                "no uncertainties: the data have none and are no counts either".into()
+            });
+        }
+        Self {
+            name,
+            axis,
+            pattern,
+            notes,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Change {
+    /// The slope of the parabola that is fitted to so many points around each one.
+    Derivative { points: usize },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Changed {
+    pub pattern: Pattern,
+    pub title: String,
+    /// The name of its values in a file.
+    pub column: &'static str,
+    pub notes: Vec<String>,
+}
+
+impl Change {
+    pub fn run(&self, source: &Source) -> Result<Changed, String> {
+        match self {
+            Self::Derivative { points } => derivative(source, *points),
+        }
+    }
+}
+
+impl Changed {
+    /// The content of a file that is to be named `path`.
+    pub fn file(&self, path: &Path) -> Result<String, String> {
+        if named_hdf5(path) {
+            return Err("this is written as text: give a name that ends in .xye".into());
+        }
+        Ok(text(&self.title, &self.notes, self.column, &self.pattern))
+    }
+
+    pub fn write(&self, path: &Path) -> Result<(), String> {
+        let text = self.file(path)?;
+        let write = |place: &Path| std::fs::write(place, &text).map_err(ProjectError::io(path));
+        file::replace(path, write).map_err(|error| error.to_string())
+    }
+}
+
+/// What each value counts in the slope at `at` of the parabola fitted to all of them, from the
+/// polynomials that are orthogonal on `x`. In equal steps these are the weights of Savitzky &
+/// Golay, Anal. Chem. 36 (1964) 1627.
+fn slope(x: &[f64], at: f64) -> Vec<f64> {
+    let count = x.len() as f64;
+    let mean = x.iter().sum::<f64>() / count;
+    let from_mean = || x.iter().map(|own| own - mean);
+    let square = from_mean().map(|t| t * t).sum::<f64>();
+    let skew = from_mean().map(|t| t.powi(3)).sum::<f64>() / square;
+    let second = |t: f64| t * t - skew * t - square / count;
+    let norm = from_mean().map(|t| second(t).powi(2)).sum::<f64>();
+    let bend = (2.0 * (at - mean) - skew) / norm;
+    from_mean().map(|t| t / square + bend * second(t)).collect()
+}
+
+fn derivative(source: &Source, points: usize) -> Result<Changed, String> {
+    if !(3..=501).contains(&points) || points.is_multiple_of(2) {
+        return Err("a parabola goes through an odd number of points, from 3 to 501".into());
+    }
+    let Pattern {
+        two_theta: x,
+        intensity: y,
+        sigma,
+    } = &source.pattern;
+    let mut pattern = Pattern {
+        two_theta: Vec::with_capacity(x.len()),
+        intensity: Vec::with_capacity(x.len()),
+        sigma: sigma.as_ref().map(|_| Vec::with_capacity(x.len())),
+    };
+    for run in runs(x).into_iter().filter(|run| run.len() >= 3) {
+        let wide = points.min(run.len());
+        for i in run.clone() {
+            let first = i.saturating_sub(wide / 2).clamp(run.start, run.end - wide);
+            let near = first..first + wide;
+            let weights = slope(&x[near.clone()], x[i]);
+            let pairs = weights.iter().zip(&y[near.clone()]);
+            pattern.two_theta.push(x[i]);
+            pattern.intensity.push(pairs.map(|(w, y)| w * y).sum());
+            if let Some((all, own)) = pattern.sigma.as_mut().zip(sigma.as_ref()) {
+                let pairs = weights.iter().zip(&own[near]);
+                all.push(pairs.map(|(w, s)| (w * s).powi(2)).sum::<f64>().sqrt());
+            }
+        }
+    }
+    if pattern.two_theta.len() < 2 {
+        return Err("a slope needs three points without a gap between them".into());
+    }
+    let mut notes = source.notes.clone();
+    let left_out = x.len() - pattern.two_theta.len();
+    if left_out > 0 {
+        notes.push(format!(
+            "{left_out} points were left out that stand alone or in twos between gaps"
+        ));
+    }
+    if pattern.sigma.is_some() {
+        notes.push("neighbouring values are not independent: they share points".into());
+    }
+    Ok(Changed {
+        title: format!("slope of {} over {points} points", source.name),
+        column: "slope",
+        notes,
+        pattern,
+    })
+}

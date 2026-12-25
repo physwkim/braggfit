@@ -1,5 +1,6 @@
 mod axes;
 mod calculate;
+mod change;
 mod combine;
 mod crystal;
 mod groups;
@@ -452,6 +453,9 @@ enum Action {
     Propagation(waves::Args),
     /// Write the sum, the mean or the difference of patterns as new data.
     Combine(combine::Args),
+    /// Make one pattern into other data.
+    #[command(subcommand)]
+    Pattern(change::Asked),
     /// List the reduced cell and the conventional cells of a lattice that is given by any of its
     /// cells.
     Cell(lattice::Args),
@@ -1532,6 +1536,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Index(args) => return index::run(args),
         Action::Propagation(args) => return waves::run(args),
         Action::Combine(args) => combine::run(args)?,
+        Action::Pattern(asked) => change::run(asked)?,
         Action::Cell(args) => lattice::run(args)?,
         Action::Axes(args) => axes::run(args)?,
         Action::Groups(args) => groups::find(args)?,

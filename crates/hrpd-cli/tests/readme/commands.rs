@@ -98,6 +98,10 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[],
     ),
     (
+        "hrpd pattern derivative sample.xye --points 7 --out slope.xye",
+        &[],
+    ),
+    (
         "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" --out merged.txt",
         &[],
     ),

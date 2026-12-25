@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::azint::Frames;
 use crate::stack::{Errors, Layer, Stack};
 
-mod nxazint;
+pub(crate) mod nxazint;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -169,21 +169,24 @@ impl Combined {
     /// As a data file, which says what it is made of.
     #[must_use]
     pub fn text(&self) -> String {
-        let mut text = format!("# {}\n", self.title);
-        for note in &self.notes {
-            let _ = writeln!(text, "# {note}");
-        }
-        let Pattern {
-            two_theta,
-            intensity,
-            sigma,
-        } = &self.pattern;
-        text += &match sigma {
-            Some(sigma) => {
-                hrpd_io::table(&["x", "observed", "sigma"], &[two_theta, intensity, sigma])
-            }
-            None => hrpd_io::table(&["x", "observed"], &[two_theta, intensity]),
-        };
-        text
+        text(&self.title, &self.notes, "observed", &self.pattern)
     }
+}
+
+/// A data file with `title` and `notes` above its columns.
+pub(crate) fn text(title: &str, notes: &[String], column: &str, pattern: &Pattern) -> String {
+    let mut text = format!("# {title}\n");
+    for note in notes {
+        let _ = writeln!(text, "# {note}");
+    }
+    let Pattern {
+        two_theta,
+        intensity,
+        sigma,
+    } = pattern;
+    text += &match sigma {
+        Some(sigma) => hrpd_io::table(&["x", column, "sigma"], &[two_theta, intensity, sigma]),
+        None => hrpd_io::table(&["x", column], &[two_theta, intensity]),
+    };
+    text
 }

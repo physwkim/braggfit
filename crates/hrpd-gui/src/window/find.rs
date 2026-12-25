@@ -159,6 +159,7 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
                 "instrument profile",
                 "standard",
             ],
+            Side::Change => &["derivative", "slope of a pattern"],
             Side::Groups => &[
                 "magnetic space group",
                 "shubnikov",

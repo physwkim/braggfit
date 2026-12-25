@@ -1156,6 +1156,10 @@ files have (of a sum or mean the mean value, of a difference that of the first),
 note. Any other name gives text (`.xye`), which holds the points alone. Combine only
 what was measured alike: a measured background is better refined with a factor of its own than taken off.
 
+In the window, Tools, Pattern operations makes other data of one pattern, the one shown or a file, and draws them before they are
+written; the AI client has `change_pattern`. The slope at each point is that of a parabola fitted to the points around it, three or
+more, and is not taken over a gap: `hrpd pattern derivative sample.xye --points 7 --out slope.xye`.
+
 Accepted does not mean that the model still fits: a refinement also converges on a phase that has changed. An accepted file
 gets a warning if its Rwp is more than 1.5 times (`--rwp-factor`) the lowest one so far in the series, and if a parameter is at its bound.
 The table has both, `starts here` marks where the Rwp begins to be too high, and the last line of the output counts the

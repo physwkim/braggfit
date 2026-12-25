@@ -10,6 +10,7 @@ use hrpd_engine::{
 };
 use hrpd_project::axis::Axis;
 use hrpd_project::beside::Target;
+use hrpd_project::change;
 use hrpd_project::control::{self, Beside, Options, Place};
 use hrpd_project::create::{Monochromator, New, Polarization, Structure};
 use hrpd_project::groups::{self, Group, group};
@@ -33,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cells::{self, AddCell, CompareCells, Index};
+use crate::change::ChangePattern;
 use crate::contrast::contrast;
 use crate::conventional::{ChangeAxes, ConventionalCell, conventional_cell};
 use crate::correlation::{self, Correlations};
@@ -1878,6 +1880,24 @@ impl Changed {
 }
 
 impl Server {
+    /// The pattern of a data file, or without one a measured pattern of the project.
+    fn source(
+        &self,
+        file: Option<&Path>,
+        frame: Option<usize>,
+        pattern: Option<&str>,
+    ) -> Result<change::Source, String> {
+        match (file, frame, pattern) {
+            (Some(file), frame, None) => change::Source::read(&self.folders.input(file), frame),
+            (None, None, pattern) => {
+                let snapshot = self.project()?.snapshot();
+                change::Source::of(&snapshot, &pattern_name(&snapshot, pattern)?)
+            }
+            (Some(_), _, Some(_)) => Err("a data file has one pattern, without a name".into()),
+            (None, Some(_), _) => Err("a frame is one of a file: give the file".into()),
+        }
+    }
+
     fn project(&self) -> Result<Project, String> {
         let project = self.slot().clone();
         project.ok_or_else(|| "no project is open: call open_project or new_project first".into())
@@ -3206,6 +3226,33 @@ impl Server {
         self.run(move |server| {
             let files = asked.files.iter().map(|file| server.folders.input(file));
             let made = asked.combination(files.collect())?.run()?;
+            let write = |path: &Path| made.write(path);
+            let (path, ()) = server.folders.write(&asked.path, write)?;
+            let places = &made.pattern.two_theta;
+            answer(&json!({
+                "path": path,
+                "made_of": made.title,
+                "points": places.len(),
+                "range": [places[0], places[places.len() - 1]],
+                "has_uncertainties": made.pattern.sigma.is_some(),
+                "notes": made.notes,
+            }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "One pattern made into other data, written as text (xye) to a new file in the project folder or the export folder, for new_project or load_data. derivative: the slope at every point, from the parabola fitted to the points around it, not over gaps. The pattern is that of a data file, or a measured one of the project. Uncertainties are carried along; data without them are taken as counts. The source is not changed.",
+        annotations(destructive_hint = false)
+    )]
+    async fn change_pattern(
+        &self,
+        Parameters(asked): Parameters<ChangePattern>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let source =
+                server.source(asked.file.as_deref(), asked.frame, asked.pattern.as_deref())?;
+            let made = asked.change.of().run(&source)?;
             let write = |path: &Path| made.write(path);
             let (path, ()) = server.folders.write(&asked.path, write)?;
             let places = &made.pattern.two_theta;

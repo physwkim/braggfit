@@ -24,6 +24,7 @@ use hrpd_mcp::view::{self, Judged};
 use hrpd_mcp::{Created, Folders, Http, Opened, Reader, Server, Source as From};
 use hrpd_mcp::{landscape, polyhedra, restraints, valence};
 use hrpd_project::beside::{self, Seen};
+use hrpd_project::change::Changed;
 use hrpd_project::combine::Combination;
 use hrpd_project::control::{self, Beside, Options};
 use hrpd_project::create::New;
@@ -238,6 +239,8 @@ pub enum Export {
     CrystalList(String),
     /// Widths of an instrument, .irf or .json by the name of the file.
     Resolution(Arc<Resolution>),
+    /// A pattern made into other data, as text.
+    Changed(Arc<Changed>),
     /// The structure in 3D as the window showed it, a PNG.
     Picture(Vec<u8>),
     /// Made by a small calculation.
@@ -1521,6 +1524,7 @@ impl Worker {
             Export::Picture(file) => return Ok(file.clone()),
             Export::Cif(text) => return Ok(text.clone().into_bytes()),
             Export::Resolution(found) => return Ok(found.file(path)?.into_bytes()),
+            Export::Changed(made) => return Ok(made.file(path)?.into_bytes()),
             Export::Density => {
                 let drawn = locked(&self.shared.place).density.clone();
                 return drawn.ok_or(NO_MAP)?.file(path);

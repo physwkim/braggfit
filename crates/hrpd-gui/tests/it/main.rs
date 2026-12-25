@@ -1,6 +1,7 @@
 mod azint;
 #[path = "../../../hrpd-index/tests/support/pattern.rs"]
 mod cell;
+mod change;
 mod common;
 mod create;
 mod crystal;

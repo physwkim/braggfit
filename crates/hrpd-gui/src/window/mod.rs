@@ -4,6 +4,7 @@
 mod atoms;
 mod beside;
 mod calculate;
+mod change;
 mod create;
 mod crystal;
 pub mod density;
@@ -118,6 +119,8 @@ pub enum Purpose {
     CrystalData,
     CalculatorCif,
     CalculatorMolecule,
+    /// The pattern to make other data of.
+    ChangeData,
     Data {
         pattern: String,
         frame: Option<usize>,
@@ -177,6 +180,7 @@ pub enum Side {
     Lattice,
     Trial,
     Resolution,
+    Change,
     Groups,
     Simulate,
     /// The intensities of a single crystal.
@@ -238,6 +242,7 @@ fn tools() -> impl Iterator<Item = (Side, &'static str, &'static str)> {
             "Instrument widths",
             "Peak widths of the instrument",
         ),
+        (Side::Change, "Pattern operations", "Pattern operations"),
         (Side::Groups, "Space groups", "Space and magnetic groups"),
         (Side::Search, "Search for a structure", "Search"),
         (Side::Simulate, "Simulated data", "Simulated data"),
@@ -475,6 +480,7 @@ pub struct App {
     lattice: lattice::Conversion,
     trial: trial::Trying,
     resolution: resolution::Resolving,
+    change: change::Changing,
     groups: groups::Browser,
     twins: crystal::Twins,
     calculator: calculate::Calculator,
@@ -586,6 +592,7 @@ impl App {
             lattice: lattice::Conversion::default(),
             trial: trial::Trying::default(),
             resolution: resolution::Resolving::new(render),
+            change: change::Changing::new(render),
             groups: groups::Browser::default(),
             twins: crystal::Twins::default(),
             calculator: calculate::Calculator::default(),
@@ -769,6 +776,10 @@ impl App {
             }
             Purpose::CalculatorMolecule => {
                 self.calculator.molecule = Some(path);
+                return;
+            }
+            Purpose::ChangeData => {
+                self.change.file = Some(path);
                 return;
             }
             Purpose::SearchList => {
@@ -1997,6 +2008,7 @@ impl App {
             | Side::Lattice
             | Side::Trial
             | Side::Resolution
+            | Side::Change
             | Side::Groups
             | Side::Simulate
             | Side::Crystal
@@ -2070,6 +2082,10 @@ impl App {
                 whole(ui, |ui| {
                     self.resolution.show(ui, &desk, pattern, &mut requests)
                 });
+            }
+            Side::Change => {
+                let pattern = self.plot.pattern;
+                whole(ui, |ui| self.change.show(ui, &desk, pattern, &mut requests));
             }
             Side::Trial => whole(ui, |ui| self.trial.show(ui, &desk, self.plot.pattern)),
             Side::Groups => {
@@ -2571,7 +2587,9 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             kinds: vec![("structure", STRUCTURES), ("any file", &["*"])],
             ..ask("Add a phase", None)
         },
-        Purpose::PcrData | Purpose::Data { .. } => ask("Choose the data", None),
+        Purpose::PcrData | Purpose::Data { .. } | Purpose::ChangeData => {
+            ask("Choose the data", None)
+        }
         Purpose::SequenceFiles | Purpose::SequenceFilesOf { .. } => Question {
             many: true,
             ..ask("Choose the files of the series", None)
@@ -2590,6 +2608,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             kinds: vec![("resolution file", &["irf"]), ("instrument", &["json"])],
             ..ask("Write the widths", new("-resolution.irf"))
         },
+        Purpose::Export(Export::Changed(_)) => ask("Write the new data", new("-changed.xye")),
         Purpose::Combine(asked) => {
             let title = "Write the new data";
             let hdf5 = |file: &PathBuf| hrpd_io::is_hdf5(file).unwrap_or(false);

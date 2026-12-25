@@ -11,6 +11,7 @@ pub mod beside;
 pub mod bragg;
 pub mod calibration;
 mod cell;
+pub mod change;
 pub mod combine;
 pub mod compare;
 mod container;

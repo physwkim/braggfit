@@ -319,6 +319,7 @@ fn the_tools_are_those_of_the_design() {
             "calculator",
             "cancel",
             "change_axes",
+            "change_pattern",
             "combine_patterns",
             "compare",
             "compare_cells",
@@ -4955,6 +4956,21 @@ fn frames_of_an_area_detector_are_loaded_started_and_refined_in_turn() {
     let kept = hrpd_io::Loaded::read(kept, None).unwrap().azint.unwrap();
     assert!(kept.wavelength.is_some());
     assert_eq!(kept.values[0].0.name, "sample/temperature");
+
+    let slope = |mut asked: Value| {
+        asked["change"] = json!({ "derivative": { "points": 5 } });
+        asked["path"] = json!("slope.xye");
+        client.call("change_pattern", asked)
+    };
+    let made = slope(json!({ "file": "frames.h5", "frame": 2 })).unwrap();
+    assert_eq!(made["made_of"], "slope of frames.h5, frame 2 over 5 points");
+    let written = hrpd_io::Pattern::read(Path::new(made["path"].as_str().unwrap())).unwrap();
+    assert_eq!(made["points"], written.two_theta.len());
+    let told = slope(json!({ "file": "frames.h5", "pattern": "p" })).unwrap_err();
+    assert!(told.contains("without a name"), "{told}");
+    let told = slope(json!({ "frame": 2 })).unwrap_err();
+    assert!(told.contains("give the file"), "{told}");
+
     let told = combine("difference", json!([])).unwrap_err();
     assert!(told.contains("of two patterns, not of 3"), "{told}");
     let told = combine("sum", json!([1, 2])).unwrap_err();
@@ -6044,6 +6060,10 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
             json!({ "files": ["data.xye", "data.xye"], "how": "sum", "path": "sum.xye" }),
         ),
         (
+            "change_pattern",
+            json!({ "file": "data.xye", "change": { "derivative": {} }, "path": "slope.xye" }),
+        ),
+        (
             "plot_series",
             json!({ "files": ["data.xye", "data.xye"], "path": "series.svg" }),
         ),
@@ -6073,6 +6093,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         let mut arguments = arguments.clone();
         let own = [
             "cancel",
+            "change_pattern",
             "combine_patterns",
             "export",
             "fit_resolution",

@@ -137,7 +137,7 @@ fn values(stack: &Stack, how: How, notes: &mut Vec<String>) -> Vec<(Quantity, f6
 }
 
 /// Whether the name of `path` is that of an HDF5 file.
-fn named_hdf5(path: &Path) -> bool {
+pub(crate) fn named_hdf5(path: &Path) -> bool {
     let end = path.extension().unwrap_or_default().to_string_lossy();
     ["h5", "hdf5", "nxs"].contains(&end.to_lowercase().as_str())
 }
