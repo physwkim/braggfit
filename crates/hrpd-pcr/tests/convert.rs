@@ -1029,6 +1029,23 @@ fn a_diffuse_background_keeps_its_distances() {
 }
 
 #[test]
+fn a_filtered_background_keeps_its_least_value() {
+    let input = Input {
+        background: Some(Data {
+            two_theta: vec![20.0, 100.0],
+            intensity: vec![5.0, 9.0],
+            ..Data::default()
+        }),
+        least_background: Some(5.0),
+        ..Input::default()
+    };
+    let text = with_background("-2", "    50\n");
+    let p = supplied(&text, &input, &Options::default()).ok().unwrap();
+    assert!(p.toml["background"].get("filter").is_some());
+    near(p.toml["background"]["least"].as_float().unwrap(), 5.0);
+}
+
+#[test]
 fn a_measured_background_needs_its_file() {
     let text = with_background("1", "  1.2 7.0 0.01 0.5\n  271.0 0 0 0\n");
     assert!(refusal(&text).contains("background"));
