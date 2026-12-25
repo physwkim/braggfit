@@ -1884,6 +1884,20 @@ fn a_pseudo_voigt_function_takes_the_divergence_of_the_source() {
     let p = project(&own(["0.03 0.0", "0.0 0.0"]));
     assert_eq!(shape(&p, 1)["name"].as_str(), Some("pseudo_voigt"));
     assert!(p.has("Hexagonal/eta"));
+
+    let text = with(
+        &own(["0.03 911.0"; 2]),
+        "   0   12   2   4   1   1   1   0   0   0   0   0",
+        "   0   12   2   4   1   1   1   0   0   0   0   1",
+    );
+    let text = with(&text, "!Ipr", "instrument.irf\n!Ipr");
+    let input = Input {
+        resolution: Some("own\n!\n!\n 0.1 -0.1 0.1 0 0 0\n".into()),
+        ..Input::default()
+    };
+    let p = supplied(&text, &input, &Options::default()).unwrap_or_else(|e| panic!("{e}"));
+    near(p.value("pattern/S_L"), 0.015);
+    assert!(p.is_free("pattern/S_L"));
 }
 
 /// The fixture with another function for both phases.

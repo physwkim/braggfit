@@ -120,13 +120,9 @@ pub fn axial(setting: &Setting, toml: &mut String, links: &mut Links, log: &mut 
             links.refine(name, param, one, log);
         }
     }
-    for (c, [source, _]) in &all {
+    for (c, _) in &all {
         if function(setting, c) != CONVOLUTED {
             continue;
-        }
-        if setting.pattern.control.item.res != 0 {
-            let reason = "with a resolution file the program lays no divergence over Npr 12";
-            log.drop(source.line, "SHP1", reason);
         }
         if let Some(unused) = c.shape_more.get(1).filter(|p| is_active(**p)) {
             let reason = "not used, as the program does not with Npr 12";
