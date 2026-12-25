@@ -607,7 +607,11 @@ sublattices; those left out come after them. The window has both above the list,
 content) and `sublattices` in `representations` and beside the `number` that `set_model` takes, and the command line
 `--irreps own.json` and `--sublattices "0.9 0.8 0.7; 0.1 0.2 0.3"`.
 
-`hrpd representations model.toml --atom Mn1 --wave 0,0,0.5` prints the same list. With `--displacements`, `"displacements":
+`hrpd representations model.toml --atom Mn1 --wave 0,0,0.5` prints the same list. It starts with a table to print: for each
+operation its symmetry element and the matrix of every representation. A number other than 0, ±1 and ±i has a letter
+there, `a*` is its complex conjugate, and below stand the values, where possible as a formula such as exp(2πi/3) or
+exp(2πi(kz/2)). MCP answers with the same as `elements`, `matrices` and `constants`, and the window has the matrices beside the
+characters and "Copy the table" for all of them. With `--displacements`, `"displacements":
 true` over MCP or the box in the window it has the basis vectors of shifts of the atoms, which are polar vectors, as for a
 phonon or a structure that a wave of shifts distorts. Nothing is refined along them directly: MCP adds each as the
 `position` wave that an atom of `modulated` takes, for a shift of 1 Å.

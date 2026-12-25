@@ -3922,6 +3922,13 @@ fn a_representation_becomes_the_magnetic_structure_of_a_phase() {
     assert_eq!(all.len(), 2);
     let count = all[1]["vectors"].as_array().unwrap().len();
     assert!(all[1]["vectors"][0].get("position").is_none());
+    assert_eq!(found["elements"][0], "1");
+    let matrices = all.iter().map(|one| one["matrices"].clone());
+    assert_eq!(
+        matrices.collect::<Vec<_>>(),
+        [json!(["1", "a"]), json!(["1", "-a"])]
+    );
+    assert_eq!(found["constants"][0]["form"], "exp(2πi(kz/2))");
 
     // A wave of shifts is taken as it is told.
     let asked = json!({ "atom": "Pb1", "k": k, "displacements": true });

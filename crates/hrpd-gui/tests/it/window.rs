@@ -1456,6 +1456,10 @@ fn the_representations_of_a_wave_vector_are_listed() {
         assert!(screen.sees("(0 0 0.31) (0 0 -0.31)"));
         screen.typed(wave, "0 0 1/2");
         assert!(!screen.sees("(0 0 -0.31)") && screen.sees("(0 0 0.5)"));
+        screen.reach("Copy the table");
+        assert!(screen.sees("matrix") && screen.sees("(1 0; 0 1)"));
+        screen.click("Copy the table");
+        screen.picture("representations-table");
         screen.reach(vector);
         assert!(screen.sees("0.15 0.22 0.31"));
         screen.picture("representations");

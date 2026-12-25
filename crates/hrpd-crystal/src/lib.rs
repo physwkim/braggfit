@@ -17,6 +17,7 @@ mod subgroups;
 mod symmetry;
 mod twins;
 
+pub use affine::element;
 pub use calculate::{Calculate, Calculated, Named, Radiation, Unit, calculate};
 pub use factors::{Factor, Factors};
 pub use geometry::{Angle, Angles, Nearest, Plane, Planes, Points, Position, Transformed};

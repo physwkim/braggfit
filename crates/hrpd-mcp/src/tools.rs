@@ -3885,7 +3885,7 @@ impl Server {
     }
 
     #[tool(
-        description = "What a propagation vector allows the magnetic moments of an atom, or with `displacements` its shifts, to do: the star and whether −k is in it, the operations that keep k, and for each irreducible representation its characters and its basis vectors as complex components along a, b and c on every atom. The numbers are those of this program; compare characters with other tables. set_model takes a choice in `magnetic`.",
+        description = "What a propagation vector allows the magnetic moments of an atom, or with `displacements` its shifts, to do: the star and whether −k is in it, the operations that keep k, and for each irreducible representation its characters and its basis vectors as complex components along a, b and c on every atom. The numbers are those of this program; compare characters with other tables. `elements` names the symmetry element of each operation, and `matrices` writes the representation with letters for special numbers, whose values and formulas stand in `constants`: a* is the complex conjugate of a. set_model takes a choice in `magnetic`.",
         annotations(read_only_hint = true)
     )]
     async fn representations(
