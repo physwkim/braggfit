@@ -1188,7 +1188,7 @@ impl App {
                         if !is_list {
                             let text = format!("Reflections of {pattern}…");
                             let about = "Positions, widths, F² observed and calculated, size and strain, \
-                                         as a table or as CIF";
+                                         as a table or as CIF, or the magnetic structure factors";
                             if ui.button(text).on_hover_text(about).clicked() {
                                 let reflections = Export::Reflections {
                                     pattern: pattern.clone(),
@@ -2406,7 +2406,11 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             )
         },
         Purpose::Export(Export::Reflections { pattern, .. }) => Question {
-            kinds: vec![("table", &["txt"]), ("CIF", &["cif"])],
+            kinds: vec![
+                ("table", &["txt"]),
+                ("CIF", &["cif"]),
+                ("magnetic structure factors", &["mstf"]),
+            ],
             ..ask(
                 "Export the reflections",
                 new(&format!("-{pattern}-reflections.txt")),

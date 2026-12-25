@@ -107,6 +107,7 @@ impl Model<'_> {
         for (p, phase) in self.phases.iter().enumerate() {
             let indices = self.indices(p, params)?;
             let factors = self.factors(p, &spacings[p], params)?;
+            let moments = self.magnetic_factors(p, &indices, params)?;
             let strengths = &structures[p][phase.set[0]].intensity;
             for group in self.groups(p, &indices) {
                 let (mut mean, mut intensity) = (Mean::default(), [0.0; 2]);
@@ -139,6 +140,7 @@ impl Model<'_> {
                     squared: (!phase.has_areas())
                         .then(|| group.iter().map(each).sum::<f64>() / group.len() as f64),
                     factor: factors.get(r).copied(),
+                    moment: moments.get(r).copied().flatten(),
                     size: None,
                     strain: None,
                     observed: mean.value().map(|x| calculated * x),

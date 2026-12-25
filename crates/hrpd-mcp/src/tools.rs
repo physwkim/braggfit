@@ -1510,7 +1510,8 @@ enum Kind {
     /// The reflections with d, position, F² observed and calculated, width, apparent size and
     /// strain; the path ends in .cif for a CIF, in .inflip for an input of Superflip (charge
     /// flipping, which needs no phases: right for a Le Bail fit), in .edma for one of EDMA, which
-    /// finds the atoms in the result of Superflip; else it is a table. Those of a list of
+    /// finds the atoms in the result of Superflip, in .mstf for the magnetic structure factors and
+    /// interaction vectors of the reflections from moments; else it is a table. Those of a list of
     /// intensities are merged, as a table or, in .int, as a list to load again.
     Reflections,
     /// The Fourier map that `map` describes, over one cell; the path ends in .ccp4, .map or .mrc,

@@ -201,6 +201,7 @@ const OPTIONS: &[(&str, &str)] = &[
     ),
     ("--out lab6.edma", "hrpd reflections lab6.h5 @"),
     ("--out lab6.inflip", "hrpd reflections lab6.h5 @"),
+    ("--out lab6.mstf", "hrpd reflections lab6.h5 @"),
     ("--out lab6.prf", "hrpd density lab6.h5 @"),
     ("--out map.ccp4", LEVELS),
     ("--out map.ccp4", "hrpd density lab6.h5 @"),

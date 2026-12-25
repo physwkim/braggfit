@@ -3,7 +3,7 @@
 use crate::experiment::{Part, Patterns, Reflections, Stack};
 use crate::known::resolve;
 use crate::model::{Params, Setup};
-use crate::pattern::{Density, Extracted, MapKind, Synthesis};
+use crate::pattern::{Density, Extracted, MagneticFactor, MapKind, Synthesis};
 use crate::{EngineError, unsupported};
 
 /// The intensities of one pattern, by its reference line.
@@ -72,6 +72,8 @@ pub struct Reflection {
     /// absorbing part of the scattering factors adds to `squared` alone. `None` for a satellite and
     /// where `squared` is.
     pub factor: Option<[f64; 2]>,
+    /// `None` but for a reflection from moments alone.
+    pub moment: Option<MagneticFactor>,
     /// The volume-weighted size λ / (β cos θ) in Å along the scattering vector that the integral
     /// breadth β of the size broadening stands for: Scherrer's equation without a shape constant.
     pub size: Option<f64>,

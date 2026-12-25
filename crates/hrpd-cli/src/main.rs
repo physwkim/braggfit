@@ -413,8 +413,8 @@ enum Action {
         pattern: Option<String>,
         #[arg(long)]
         phase: Option<String>,
-        /// Write a file instead, a CIF if its name ends in .cif, the means of a list of
-        /// intensities as such a list if in .int
+        /// Write a file instead, a CIF if its name ends in .cif, the magnetic structure factors
+        /// if in .mstf, the means of a list of intensities as such a list if in .int
         #[arg(long)]
         out: Option<PathBuf>,
     },

@@ -334,6 +334,7 @@ impl Model<'_> {
             let structures = self.structures(p, &d, params, &[])?;
             let strengths = &structures[phase.set[0]].intensity;
             let factors = self.factors(p, &d, params)?;
+            let moments = self.magnetic_factors(p, &indices, params)?;
             let [mut bragg, mut amplitudes, mut magnetic] = [Misfit::default(); 3];
             for (r, (&hkl, d)) in indices.iter().zip(d).enumerate() {
                 let kind = self.kind(p, r);
@@ -378,6 +379,7 @@ impl Model<'_> {
                     squared: (!phase.has_areas())
                         .then(|| strengths[r] / phase.multiplicity[r] as f64),
                     factor: factors.get(r).copied(),
+                    moment: moments.get(r).copied().flatten(),
                     size: size.map(|breadth| wavelength / (breadth * theta.cos())),
                     strain: strain.map(|breadth| breadth / (4.0 * theta.tan())),
                     observed,

@@ -3265,6 +3265,63 @@ fn a_map_of_the_moments_goes_out_as_the_library_has_it() {
 }
 
 #[test]
+fn the_magnetic_structure_factors_go_out_as_a_table() {
+    let mut setup = project(1500, 5).snapshot().experiment.patterns[0]
+        .setup
+        .clone();
+    setup.radiation = Radiation::Neutron;
+    let shared = Project::new(setup).unwrap();
+    let place = Place::new("magnetic-factors", Some(shared.clone()));
+    let client = place.client();
+    let export = || {
+        let asked = json!({ "kind": "reflections", "path": "m.mstf" });
+        let told = client.call("export", asked)?;
+        Ok::<_, String>(std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap())
+    };
+    let refused = export().unwrap_err();
+    assert!(
+        refused.contains("no reflection with a magnetic"),
+        "{refused}"
+    );
+    std::fs::copy(ions(), place.root.join("project/ions.txt")).unwrap();
+    let atom = json!({
+        "name": "Mn", "site": "Pb1",
+        "form_factor": { "table": "ions.txt", "ion": "MX2" },
+        "moments": [{ "real": [0.0, 1.0, 2.0] }],
+    });
+    let magnetic = json!({ "waves": [[0.0, 0.0, 0.5]], "moments": { "atoms": [atom] } });
+    let asked = json!({ "base_revision": 0, "magnetic": magnetic });
+    client.call("set_model", asked).unwrap();
+    let text = export().unwrap();
+    let params = &shared.snapshot().params;
+    let edges = ["a", "b", "c"].map(|axis| params[&format!("g/{axis}")].value);
+    let mut largest = 0.0f64;
+    for line in text.lines().filter(|line| !line.starts_with('#')) {
+        let own = numbers(line);
+        assert_eq!(own.len(), 18, "{line}");
+        let q: Vec<f64> = (0..3).map(|i| own[i] / edges[i]).collect();
+        let square: f64 = q.iter().map(|q| q * q).sum();
+        assert!((square.powf(-0.5) - own[4]).abs() < 1.0e-4, "{line}");
+        let mut scattered = 0.0;
+        for part in 0..2 {
+            let [whole, across] = [6, 12].map(|from| [0, 1, 2].map(|i| own[from + 2 * i + part]));
+            assert!(whole[0] == 0.0 && (whole[2] - 2.0 * whole[1]).abs() < 1.0e-5);
+            let along: f64 = (0..3).map(|i| whole[i] * q[i]).sum();
+            for i in 0..3 {
+                let expected = whole[i] - along * q[i] / square;
+                assert!((across[i] - expected).abs() < 1.0e-5, "{line}");
+                scattered += across[i].powi(2);
+            }
+        }
+        // 2.695 fm for a moment of 1 μB
+        let away = scattered * 2.695f64.powi(2) - own[5];
+        assert!(away.abs() < 1.0e-3 * own[5].max(0.1), "{line}");
+        largest = largest.max(scattered);
+    }
+    assert!(largest > 1.0, "{text}");
+}
+
+#[test]
 fn a_fit_result_names_what_speaks_against_moments_in_waves() {
     let mut waves = waves_of_one();
     waves["period"] = json!({ "incommensurate": { "order": 1 } });
