@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Bank, EnergyDetector, EnergyDispersive, ExtinctionModel, IntensityList, Line, ListKind,
-    PairDistribution, Params, Ray, RayKind, Setup, Term, TermSpec, TimeOfFlight,
+    PairDistribution, Parameter, Params, PulseShape, Ray, RayKind, Setup, Term, TermSpec,
+    TimeOfFlight,
 };
 use serde::{Deserialize, Serialize};
 
@@ -336,6 +337,34 @@ pub enum Places {
 const MARGIN: [f64; 2] = [1.0, 0.01];
 
 impl Places {
+    /// Times of zero + difC d + difA d² + difB / d, from the four in this order.
+    pub fn bank(values: [f64; 4]) -> Result<Self, String> {
+        // The angle of the bank does not enter the places.
+        let spec = TimeOfFlight::new(90.0, values[1], PulseShape::BackToBack);
+        let bank = Bank::new(&spec).map_err(|error| error.to_string())?;
+        let named = ["zero", "difC", "difA", "difB"].map(|name| format!("pattern/{name}"));
+        let own = |name: &str| Some(values[named.iter().position(|own| own == name)?]);
+        let of = |parameter: Parameter| own(&parameter.name).unwrap_or(parameter.default);
+        Ok(Self::Detector {
+            values: bank.parameters().into_iter().map(of).collect(),
+            term: Box::new(bank),
+            two_theta: spec.two_theta,
+            with_spacing: true,
+        })
+    }
+
+    /// Energies in a detector at this angle.
+    pub fn detector(two_theta: f64) -> Result<Self, String> {
+        let term = EnergyDetector::new(&EnergyDispersive::new(two_theta));
+        let term = term.map_err(|error| error.to_string())?;
+        Ok(Self::Detector {
+            values: (term.parameters().iter()).map(|own| own.default).collect(),
+            term: Box::new(term),
+            two_theta,
+            with_spacing: false,
+        })
+    }
+
     /// For the first line of the pattern, or for its detector.
     pub fn of(setup: &Setup, params: &Params, pattern: &str) -> Result<Self, String> {
         let own = |name: &str| Some(params.get(&format!("{pattern}/{name}"))?.value);
@@ -539,27 +568,10 @@ impl Places {
 
 #[cfg(test)]
 mod tests {
-    use hrpd_engine::PulseShape;
-
     use super::*;
 
     fn bank(values: [f64; 4]) -> Places {
-        let spec = TimeOfFlight::new(90.0, 5000.0, PulseShape::BackToBack);
-        let bank = Bank::new(&spec).unwrap();
-        let mut all: Vec<f64> = bank.parameters().iter().map(|p| p.default).collect();
-        for (name, value) in ["zero", "difC", "difA", "difB"].into_iter().zip(values) {
-            let names = bank.parameters();
-            let index = names
-                .iter()
-                .position(|p| p.name == format!("pattern/{name}"));
-            all[index.unwrap()] = value;
-        }
-        Places::Detector {
-            term: Box::new(bank),
-            values: all,
-            two_theta: spec.two_theta,
-            with_spacing: true,
-        }
+        Places::bank(values).unwrap()
     }
 
     #[test]

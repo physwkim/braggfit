@@ -80,13 +80,14 @@ pub struct Structure {
     pub notes: Vec<String>,
 }
 
-/// From a CIF, which may be a magnetic one, or, by the ending of the file, from a structure file of SHELXL or a crystal file
-/// (.cfl) of the programs around `FullProf`.
+/// From a CIF, which may be a magnetic one, or, by the ending of the file, from a structure file of SHELXL, a crystal file
+/// (.cfl) of the programs around `FullProf` or a file of `PowderCell` (.cel).
 pub fn structure(name: &str, path: &Path) -> Result<Structure, EngineError> {
     let ending = path.extension().and_then(|own| own.to_str()).unwrap_or("");
     let read = match ending.to_ascii_lowercase().as_str() {
         "ins" | "res" => read,
         "cfl" => crate::cfl::read,
+        "cel" => crate::cel::read,
         "cif" | "mcif" if holds_moments(path) => crate::mcif::read,
         _ => {
             let phase = Phase::from_cif(name, path)?;

@@ -14,7 +14,8 @@ use crate::{Intensities, IntensityFormat, PatternError};
 #[serde(deny_unknown_fields)]
 pub struct CrystalFile {
     /// `columns` (h k l I σ and perhaps a domain, the indices real numbers), `fullprof`, `hklf3`,
-    /// `hklf4`, `hklf5`, `sxd`, `cif`, `coll5` (the .fsq and .col files of the ILL), `d3` (the
+    /// `hklf4`, `hklf5`, `sxd`, `denzo` (a .x file, of which the spots that go on in the next image
+    /// are left out), `cif`, `coll5` (the .fsq and .col files of the ILL), `d3` (the
     /// flipping ratios of its D3, .fli and .bpbres), or a Fortran format of h, k, l, I, σ and
     /// perhaps a domain that passes over everything else with x: `(6x,3f7.3,2f10.2)`.
     pub format: String,
@@ -114,6 +115,7 @@ impl CrystalData {
             "hklf4" => list(IntensityFormat::Hklf4)?,
             "hklf5" => list(IntensityFormat::Hklf5)?,
             "sxd" => sxd(text)?,
+            "denzo" => denzo(text)?,
             "cif" => cif(text)?,
             "coll5" => coll5(text)?,
             "d3" => d3(text)?,
@@ -123,7 +125,7 @@ impl CrystalData {
             }
             _ => {
                 return Err(PatternError::Content(format!(
-                    "{format} is none of columns, fullprof, hklf3, hklf4, hklf5, sxd, cif, \
+                    "{format} is none of columns, fullprof, hklf3, hklf4, hklf5, sxd, denzo, cif, \
                      coll5, d3 and a Fortran format such as (6x,3f7.3,2f10.2)"
                 )));
             }
@@ -409,6 +411,44 @@ fn sxd(text: &str) -> Result<CrystalData, PatternError> {
     })
 }
 
+/// A .x file by the HKL manual of Gewirth, 6th edition: a title, three lines of orientation, one of
+/// the image, and the spots up to 999. The intensity by profile fitting has its Lorentz factor.
+fn denzo(text: &str) -> Result<CrystalData, PatternError> {
+    const SPOTS: &str = "(3i4,i2,f8.0,8x,7x,f6.0)";
+    let own = fields(SPOTS).expect("a format");
+    let mut lines = (1..).zip(text.lines()).skip(4);
+    let image = lines.next().map(|(_, raw)| numbers(raw));
+    let wavelength = image
+        .and_then(|own| own.get(3).copied())
+        .filter(|own| *own > 0.0);
+    let mut measured = Vec::new();
+    for (line, raw) in lines {
+        if numbers(raw).first() == Some(&999.0) {
+            break;
+        }
+        let spot = split(raw, &own).and_then(|own| own.into_iter().collect::<Option<Vec<f64>>>());
+        let Some(&[h, k, l, partial, value, sigma]) = spot.as_deref() else {
+            return Err(fail(line, "is no spot of a .x file"));
+        };
+        if partial == 0.0 {
+            measured.push(Measured {
+                spots: vec![Spot {
+                    q: [h, k, l],
+                    domain: 0,
+                    orders: Vec::new(),
+                }],
+                value,
+                sigma,
+            });
+        }
+    }
+    Ok(CrystalData {
+        wavelength,
+        measured,
+        ..CrystalData::default()
+    })
+}
+
 /// The unmerged list that SHELXL puts into a CIF, or else the first loop of reflections with
 /// measured values.
 fn cif(text: &str) -> Result<CrystalData, PatternError> {
@@ -668,6 +708,38 @@ a title
    0.5   1.0   3.0    -1.00     2.00   1    1.3000   31.0000
 ";
         assert_eq!(read(text, &CrystalFile::new("sxd")), WANTED);
+    }
+
+    #[test]
+    fn the_whole_spots_of_an_image_are_read() {
+        let text = "\
+crystal
+  0.0  0.1  0.0  0 1 0
+  0.1  0.0  0.0  1 0 0
+  0.0  0.0  0.1  0 0 1
+  0.00000  1.50000 1332.82227  1.54180  72.1579 178.6024 170.2019 0.2500
+   1   0  -2 0   120.5   131.0   1.82  20.4 0.919   29.6  684.4 0.172  1529.5
+ -27   7   4 1    68.2    50.5   1.69  19.6 0.920   37.6  702.4 0.208  1119.9
+-100-112 -32 0  118141    5399  24.77 -1003 0.997 1372.8 1196.3 0.191  3094.7
+ 999 17 17
+ 11111111111111111
+error density 0.750
+";
+        let found = CrystalData::parse(&text.replace("-1003", " 1003"), &CrystalFile::new("denzo"));
+        let found = found.unwrap();
+        assert_eq!(found.wavelength, Some(1.5418));
+        let values: Vec<_> = found
+            .measured
+            .iter()
+            .map(|own| (own.value, own.sigma))
+            .collect();
+        assert_eq!(values, [(120.5, 20.4), (118141.0, 1003.0)]);
+        assert_eq!(found.measured[1].spots[0].q, [-100.0, -112.0, -32.0]);
+        let told = refused(
+            &text.replace("-27   7", "-27   x"),
+            &CrystalFile::new("denzo"),
+        );
+        assert!(told.contains("line 7"), "{told}");
     }
 
     #[test]

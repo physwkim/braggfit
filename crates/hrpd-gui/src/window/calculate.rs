@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use egui::{ComboBox, TextEdit, Ui};
 use hrpd_crystal::{
-    AskMolecule, AskSymmetry, Calculate, Calculated, Matter, Named, Radiation, Unit, calculate,
-    input,
+    AskBody, AskDisplacements, AskFaces, AskFile, AskIons, AskMatrices, AskMolecule,
+    AskOrientation, AskPositions, AskRadii, AskStar, AskSymmetry, Calculate, Calculated,
+    Displacement, Frame, Matter, Named, Radiation, Unit, calculate, input,
 };
 use hrpd_mcp::view;
 
@@ -15,6 +16,7 @@ use super::crystal::{Answer, each, field, given};
 use super::desk::{Desk, caption, name};
 use super::{Purpose, Request};
 use crate::cells::{parse_optional, parse_value};
+use crate::session::Export;
 
 const OF: &str = "the calculation";
 
@@ -25,6 +27,15 @@ enum Kind {
     Angles,
     Transform,
     Points,
+    Positions,
+    Displacements,
+    Matrices,
+    Orientation,
+    Star,
+    Ions,
+    Radii,
+    Faces,
+    File,
     Matter,
     Factors,
     Symmetry,
@@ -65,11 +76,33 @@ const WHICH: Field = ("molecule", "its number, name or formula");
 const FIRST: Field = ("first atom", "C1");
 const ONLY: Field = ("only the atoms", "S1, O1, O2 of a CIF");
 const REACH: Field = ("bonds reach", "0.45 Å beyond the radii");
+const BODY: Field = ("rigid body", "a name, for the input of one");
 
-const LISTS: [Field; 4] = [HKL, POINTS, OF_ANGLES, DIRECTIONS];
+const FACES: Field = ("faces", "h k l and mm, one in a line");
+const FORMS: Field = ("group", "P 21/c, for whole forms");
+const OR_CIF: Field = ("cell", "a b c α β γ, or that of a CIF");
+
+const PLACES: Field = ("positions", "0 1/2 0.25 or O1, one in a line");
+const OWN_CELL: Field = ("cell", "a b c α β γ, or a structure");
+const ALONG: Field = ("on the way", "Å from the first of two");
+
+const DISPLACED: Field = ("displacements", "0.01 or 11 22 33 12 13 23");
+const IF_SIX: Field = ("cell", "a b c α β γ, for six values");
+
+const MATRICES: Field = ("matrices", "0 1 0; 1 0 0; 0 0 -1 or b a -c or P F");
+
+const UB: Field = ("UB", "11 12 13; 21 22 23; 31 32 33");
+const TIMES: Field = ("multiplied by", "1; 6.28319 for 2π; or λ in Å");
+const K: Field = ("k", "0 0 1/2");
+const FOR_LENGTHS: Field = ("cell", "a b c α β γ, for lengths");
+const IONS: Field = ("ions", "Fe3+, one in a line");
+const SOME_IONS: Field = ("radii of", "Fe3+ or Fe3+ 6 HS, one in a line");
+const LISTS: [Field; 10] = [
+    FACES, HKL, POINTS, OF_ANGLES, DIRECTIONS, PLACES, DISPLACED, MATRICES, IONS, SOME_IONS,
+];
 
 impl Kind {
-    const ALL: [(Self, &'static str, &'static [Field]); 9] = [
+    const ALL: [(Self, &'static str, &'static [Field]); 18] = [
         (
             Self::Planes,
             "d, Q and 2θ of reflections",
@@ -96,6 +129,27 @@ impl Kind {
             &[CELL, GROUP, POINTS],
         ),
         (
+            Self::Positions,
+            "positions in Å, centroid",
+            &[OWN_CELL, PLACES, ALONG],
+        ),
+        (
+            Self::Displacements,
+            "U, B and β of displacements",
+            &[IF_SIX, DISPLACED],
+        ),
+        (Self::Matrices, "products of matrices", &[MATRICES]),
+        (Self::Orientation, "cell from a UB matrix", &[UB, TIMES]),
+        (
+            Self::Star,
+            "star of a propagation vector",
+            &[ANY_GROUP, K, FOR_LENGTHS, WAVELENGTH],
+        ),
+        (Self::Ions, "electrons and moments of ions", &[IONS]),
+        (Self::Radii, "radii of ions", &[SOME_IONS]),
+        (Self::Faces, "faces of a crystal", &[OR_CIF, FORMS, FACES]),
+        (Self::File, "crystal of a P4P, M50 or .x", &[]),
+        (
             Self::Matter,
             "density and absorption",
             &[
@@ -116,7 +170,7 @@ impl Kind {
         (
             Self::Molecule,
             "Z-matrix of a molecule",
-            &[WHICH, FIRST, ONLY, REACH],
+            &[WHICH, FIRST, ONLY, REACH, BODY, CELL, GROUP],
         ),
     ];
 }
@@ -126,6 +180,11 @@ pub struct Calculator {
     texts: BTreeMap<&'static str, String>,
     unit: Unit,
     radiation: Radiation,
+    frame: Frame,
+    cartesian: bool,
+    displacement: Displacement,
+    shelx: bool,
+    reciprocal_rows: bool,
     /// Instead of a phase.
     pub cif: Option<PathBuf>,
     /// Its pattern and its name.
@@ -133,6 +192,8 @@ pub struct Calculator {
     /// File of a molecule.
     pub molecule: Option<PathBuf>,
     without_hydrogens: bool,
+    /// Of the chosen kind of calculation.
+    pub file: Option<PathBuf>,
     answer: Answer<Calculated>,
 }
 
@@ -143,10 +204,16 @@ impl Default for Calculator {
             texts: BTreeMap::new(),
             unit: Unit::default(),
             radiation: Radiation::default(),
+            frame: Frame::default(),
+            cartesian: false,
+            displacement: Displacement::default(),
+            shelx: false,
+            reciprocal_rows: false,
             cif: None,
             phase: None,
             molecule: None,
             without_hydrogens: false,
+            file: None,
             answer: Answer::default(),
         }
     }
@@ -226,6 +293,51 @@ impl Calculator {
                 group,
                 points: self.list(POINTS, input::vector)?,
             },
+            Kind::Positions => Calculate::Positions(AskPositions {
+                cell: given(self.text(OWN_CELL)).map(input::cell).transpose()?,
+                cif: self.cif.clone(),
+                phase: self.phase.as_ref().map(|[_, phase]| phase.clone()),
+                of: self.list(PLACES, |own| Ok(own.to_owned()))?,
+                frame: self.frame,
+                cartesian: self.cartesian,
+                along: self.number(ALONG)?,
+            }),
+            Kind::Displacements => Calculate::Displacements(AskDisplacements {
+                kind: self.displacement,
+                values: self.list(DISPLACED, input::list)?,
+                shelx: self.shelx,
+                cell: given(self.text(IF_SIX)).map(input::cell).transpose()?,
+            }),
+            Kind::Matrices => Calculate::Matrices(AskMatrices {
+                matrices: self.list(MATRICES, |own| Ok::<_, String>(own.to_owned()))?,
+            }),
+            Kind::Orientation => Calculate::Orientation(AskOrientation {
+                ub: input::matrix(self.text(UB))?,
+                transposed: self.reciprocal_rows,
+                multiplied_by: self.number(TIMES)?,
+            }),
+            Kind::Star => Calculate::Star(AskStar {
+                group: self.text(ANY_GROUP).to_owned(),
+                k: input::vector(self.text(K))?,
+                cell: given(self.text(FOR_LENGTHS)).map(input::cell).transpose()?,
+                wavelength: wavelength?,
+            }),
+            Kind::Ions => Calculate::Ions(AskIons {
+                ions: self.list(IONS, |own| Ok::<_, String>(own.to_owned()))?,
+            }),
+            Kind::Radii => Calculate::Radii(AskRadii {
+                file: self.file.clone().ok_or("choose the file of the radii")?,
+                ions: self.list(SOME_IONS, |own| Ok::<_, String>(own.to_owned()))?,
+            }),
+            Kind::Faces => Calculate::Faces(AskFaces {
+                cell: given(self.text(OR_CIF)).map(input::cell).transpose()?,
+                group,
+                faces: self.list(FACES, |own| Ok::<_, String>(own.to_owned()))?,
+                file: self.file.clone(),
+            }),
+            Kind::File => Calculate::File(AskFile {
+                file: self.file.clone().ok_or("choose the file")?,
+            }),
             Kind::Matter => Calculate::Matter(Matter {
                 formula: self.text(FORMULA).trim().to_owned(),
                 units: self.number(UNITS)?,
@@ -258,6 +370,15 @@ impl Calculator {
                 first: given(self.text(FIRST)).map(str::to_owned),
                 without_hydrogens: self.without_hydrogens,
                 reach: self.number(REACH)?,
+                body: match given(self.text(BODY)) {
+                    Some(name) => Some(AskBody {
+                        name: name.to_owned(),
+                        phase: None,
+                        cell: given(self.text(CELL)).map(input::cell).transpose()?,
+                        group: given(self.text(GROUP)).map(str::to_owned),
+                    }),
+                    None => None,
+                },
             }),
             Kind::Factors => Calculate::Factors {
                 cif: self.cif.clone(),
@@ -327,12 +448,40 @@ impl Calculator {
         name(ui.ctx(), combo.response.id, id);
         if self.kind != before {
             self.answer = Answer::default();
+            self.file = None;
         }
         match before {
             Kind::Convert => choice(ui, desk, "the value is", &mut self.unit),
             Kind::Factors => {
                 self.structure(ui, desk, requests);
                 choice(ui, desk, "radiation", &mut self.radiation);
+            }
+            Kind::Positions => {
+                self.structure(ui, desk, requests);
+                choice(ui, desk, "X along", &mut self.frame);
+                ui.checkbox(&mut self.cartesian, "the numbers are Å in these axes");
+            }
+            Kind::Displacements => {
+                choice(ui, desk, "the values are", &mut self.displacement);
+                ui.checkbox(&mut self.shelx, "six in the order 11 22 33 23 13 12");
+            }
+            Kind::Orientation => {
+                ui.checkbox(&mut self.reciprocal_rows, "a*, b*, c* are the rows");
+            }
+            Kind::Radii | Kind::Faces | Kind::File => {
+                let asks = match before {
+                    Kind::Faces => "Choose a file of faces…",
+                    Kind::File => "Choose the P4P, M50 or .x…",
+                    _ => "Choose the table of radii…",
+                };
+                ui.horizontal(|ui| {
+                    if ui.button(asks).clicked() {
+                        requests.push(Request::Files(Purpose::CalculatorFile));
+                    }
+                    if let Some(file) = self.file.as_deref().and_then(Path::file_name) {
+                        ui.label(file.to_string_lossy());
+                    }
+                });
             }
             Kind::Molecule => {
                 ui.horizontal(|ui| {
@@ -374,6 +523,12 @@ impl Calculator {
                 }
                 Err(reason) => requests.push(Request::Refuse(reason)),
             }
+        }
+        if let Some(text) = self.answer.get().and_then(Calculated::cif)
+            && ui.button("Save the CIF of the body…").clicked()
+        {
+            let cif = Export::Cif(text.to_owned());
+            requests.push(Request::Files(Purpose::Export(cif)));
         }
         (self.answer).show(ui, desk.colors, "calculated", Calculated::text);
     }

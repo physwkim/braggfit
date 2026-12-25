@@ -87,7 +87,8 @@ fn project(phase: Phase) -> Project {
 
 fn written(phase: &Phase) -> Result<String, String> {
     let project = project(phase.clone());
-    structure_file(&project.snapshot(), None, None, Path::new("a.mcif"))
+    let file = structure_file(&project.snapshot(), None, None, Path::new("a.mcif"))?;
+    String::from_utf8(file).map_err(|error| error.to_string())
 }
 
 fn rows<'a>(text: &'a str, head: &str) -> Vec<Vec<&'a str>> {
@@ -288,6 +289,7 @@ fn what_no_magnetic_space_group_describes_is_refused() {
     let mut bare = of([0.0; 3], 3.0);
     let with = project(bare.clone()).snapshot();
     let plain = structure_file(&with, None, None, Path::new("a.cif")).unwrap();
+    let plain = String::from_utf8(plain).unwrap();
     assert_eq!(plain, structure(&with, None, None).unwrap());
     assert!(!plain.contains("moment"), "{plain}");
     bare.magnetic = None;

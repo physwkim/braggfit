@@ -48,7 +48,12 @@ fn same((low, high): (f64, f64)) -> bool {
 
 impl Kept {
     /// `None`: all are text files. What the patterns do not agree on goes to `notes`.
-    pub(super) fn of(stack: &Stack, how: How, notes: &mut Vec<String>) -> Option<Self> {
+    pub(super) fn of(
+        stack: &Stack,
+        how: How,
+        by_monitor: bool,
+        notes: &mut Vec<String>,
+    ) -> Option<Self> {
         let sources: Vec<&Azint> = stack
             .layers
             .iter()
@@ -82,7 +87,7 @@ impl Kept {
         };
         let solid_angle_applied = applied("solid angle", |own| own.solid_angle_applied);
         let polarization_applied = applied("polarization", |own| own.polarization_applied);
-        if sources.iter().any(|own| own.monitor_applied == Some(false)) {
+        if !by_monitor && sources.iter().any(|own| own.monitor_applied == Some(false)) {
             notes.push(
                 "the files have a beam monitor, but the intensities are not divided by it".into(),
             );
@@ -137,7 +142,7 @@ fn values(stack: &Stack, how: How, notes: &mut Vec<String>) -> Vec<(Quantity, f6
 }
 
 /// Whether the name of `path` is that of an HDF5 file.
-fn named_hdf5(path: &Path) -> bool {
+pub(crate) fn named_hdf5(path: &Path) -> bool {
     let end = path.extension().unwrap_or_default().to_string_lossy();
     ["h5", "hdf5", "nxs"].contains(&end.to_lowercase().as_str())
 }

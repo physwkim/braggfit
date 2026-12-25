@@ -22,6 +22,13 @@ fn a_difference_of_two_files_is_written_as_data() {
         text,
         "# sample.xye less empty.xye × 0.5\n# x observed sigma\n10 80 5\n11 175 10\n"
     );
+    let options = ["--monitors", "1000,500", "--monitor-to", "1000"];
+    let done = hrpd(&[&files[..], &options, &["--out", "scaled.xye"]].concat());
+    assert!(done.status.success(), "{done:?}");
+    let scaled = hrpd_io::Pattern::read(&folder.join("scaled.xye")).unwrap();
+    assert_eq!(scaled.intensity, [20.0, 100.0]);
+    let refused = hrpd(&[&files[..], &options[2..], &["--out", "scaled.xye"]].concat());
+    assert!(!refused.status.success());
     let refused = hrpd(&[&files[..], &["--out", "less.h5"]].concat());
     let told = String::from_utf8(refused.stderr).unwrap();
     assert!(told.contains("no wavelength"), "{told}");

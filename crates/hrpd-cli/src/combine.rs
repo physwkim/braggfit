@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use hrpd_cli::input::Error;
 use hrpd_cli::println;
 use hrpd_project::Frames;
-use hrpd_project::combine::{Combination, How};
+use hrpd_project::combine::{Combination, How, Scaling};
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -20,6 +20,18 @@ pub struct Args {
     /// What each pattern is multiplied by first, in their order: "1,0.5"
     #[arg(long, value_delimiter = ',', allow_hyphen_values = true)]
     factors: Vec<f64>,
+    /// The counts of the beam monitor of each pattern, in their order, to scale all to the same
+    /// one: "1000,1200"
+    #[arg(
+        long,
+        value_delimiter = ',',
+        allow_hyphen_values = true,
+        conflicts_with = "factors"
+    )]
+    monitors: Vec<f64>,
+    /// The monitor count they are scaled to; the mean of all without it
+    #[arg(long, requires = "monitors", allow_hyphen_values = true)]
+    monitor_to: Option<f64>,
     /// The new data file: .h5 keeps the wavelength and what else NXazint1d files say, another
     /// name gives text (.xye)
     #[arg(long)]
@@ -43,7 +55,14 @@ pub fn run(args: &Args) -> Result<(), Error> {
             Word::Mean => How::Mean,
             Word::Difference => How::Difference,
         },
-        factors: args.factors.clone(),
+        scaling: if args.monitors.is_empty() {
+            Scaling::Factors(args.factors.clone())
+        } else {
+            Scaling::Monitors {
+                counts: args.monitors.clone(),
+                to: args.monitor_to,
+            }
+        },
     };
     let made = asked.run()?;
     made.write(&args.out)?;

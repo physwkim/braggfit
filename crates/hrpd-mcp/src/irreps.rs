@@ -6,6 +6,7 @@ mod table;
 pub use table::{Constant, Symbolic};
 
 use hrpd_magnetic::{Complex64, Operation, Orbit, Representation, Star};
+use hrpd_pcr::LittleGroup;
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
@@ -28,7 +29,7 @@ pub enum Entry {
     Complex([f64; 2]),
 }
 
-/// A file with [`Irreps`] as JSON, or the same in place.
+/// A file with [`Irreps`] as JSON or an input file of BasIreps, or the same as JSON in place.
 #[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Source {
@@ -57,7 +58,12 @@ pub struct Own {
 }
 
 impl Irreps {
+    /// JSON, or an input file of BasIreps with a table.
     pub fn parse(text: &str) -> Result<Self, String> {
+        if !text.trim_start().starts_with(['{', '[']) {
+            let table = hrpd_pcr::little_group(text).map_err(|issue| issue.to_string())?;
+            return Ok(table.into());
+        }
         serde_json::from_str(text).map_err(|error| {
             format!(
                 "{error}. Representations are written as {{\"operations\": [\"x,y,z\", …], \
@@ -85,6 +91,23 @@ impl Irreps {
             return Err("there is no representation in the table".into());
         }
         star.given(&operations, &all).map_err(words)
+    }
+}
+
+impl From<LittleGroup> for Irreps {
+    fn from(table: LittleGroup) -> Self {
+        let representations = table.representations.into_iter().map(|irrep| {
+            let matrices = irrep.matrices.into_iter().map(|matrix| {
+                let entries = matrix.iter().map(|z| Entry::Complex([z.re, z.im]));
+                let entries: Vec<Entry> = entries.collect();
+                entries.chunks(irrep.dimension).map(<[_]>::to_vec).collect()
+            });
+            matrices.collect()
+        });
+        Self {
+            operations: table.operations,
+            representations: representations.collect(),
+        }
     }
 }
 

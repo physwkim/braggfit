@@ -606,6 +606,15 @@ fn every_command_has_a_widget() {
     screen.until("drawing", |_| drawn.exists());
     let text = std::fs::read_to_string(&drawn).unwrap();
     assert!(text.contains("\nSBOND\n 1 Pb "), "{text}");
+    screen.reach("corners of the polyhedra");
+    screen.typed("corners of the polyhedra", "O");
+    let shape = folder.join("lead.dat");
+    screen.pick(&shape);
+    screen.reach("Export for SHAPE…");
+    screen.click("Export for SHAPE…");
+    screen.until("input of SHAPE", |_| shape.exists());
+    let text = std::fs::read_to_string(&shape).unwrap();
+    assert!(text.contains("\nPb1\nPb "), "{text}");
     let table = write("valences.cif", VALENCES);
     screen.pick(&table);
     screen.reach("Table of bond valences…");

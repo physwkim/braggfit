@@ -17,6 +17,7 @@ use crate::lattice::{
     Hkl, Matrix, Rotation, Vector, any_metric, averaged, cell, determinant, inverse, laue, length,
     metric, named, product, real, settings, symmetry, times, transposed,
 };
+use crate::obverse::{Rhombohedral, rhombohedral};
 use crate::operations::{Nature, Operations};
 use crate::{CrystalError, refuse};
 
@@ -263,6 +264,8 @@ pub struct Reduced {
     pub conditions: Vec<Condition>,
     /// The possible ones first, those that forbid most before the others.
     pub groups: Vec<Forbidding>,
+    /// Obverse and reverse reflections, where the lattice is rhombohedral on hexagonal axes.
+    pub rhombohedral: Option<Rhombohedral>,
     /// Left out by `reject`.
     pub rejected: Vec<Disagreeing>,
     pub disagreeing: Vec<Disagreeing>,
@@ -1186,6 +1189,11 @@ pub fn reduce(data: &CrystalData, asked: &Reduce) -> Result<Reduced, CrystalErro
         }
         _ => Equivalents::new(rotations, &waves, asked.average_arms, forbids),
     };
+    let axes = nearly.or_else(|| group.as_ref().map(|own| any_metric(&own.laue())));
+    let main: Vec<_> = (seen.iter())
+        .filter_map(|own| Some((whole(own.hkl, tolerance)?, own.values)))
+        .collect();
+    let rhombohedral = axes.and_then(|own| rhombohedral(&own, &main));
     let mut groups = same.groups(&seen);
     let absent = groups.remove(&Vec::new()).map(|(_, all)| {
         let over = |own: &&Seen| own.values[0] / own.values[1];
@@ -1269,6 +1277,7 @@ pub fn reduce(data: &CrystalData, asked: &Reduce) -> Result<Reduced, CrystalErro
         natures,
         conditions: conditions(&singles, &by_class.rotations),
         groups: forbidding(&tables, &class, &singles),
+        rhombohedral,
         rejected,
         disagreeing: told,
         shells: match &given {
@@ -1515,6 +1524,9 @@ impl Reduced {
                     own.over_sigma
                 )?;
             }
+        }
+        if let Some(own) = &self.rhombohedral {
+            own.write(text)?;
         }
         if !self.classes.is_empty() {
             writeln!(text, "\nLaue class    order  unique  compared    R_int")?;
@@ -1856,6 +1868,66 @@ mod tests {
         let own = reduce(&data("0 1 0 5 1\n1 2 3 100 1"), &own).unwrap();
         assert_eq!(own.absent.unwrap().count, 1);
         assert_eq!(own.list[0].places[0].hkl, [1, 3, 2]);
+    }
+
+    /// By the threefold axis along c.
+    fn trigonal([h, k, l]: Hkl) -> Hkl {
+        let turned = [[h, k, l], [k, -h - k, l], [-h - k, h, l]];
+        turned.into_iter().max().unwrap()
+    }
+
+    fn rhombohedral_of(share: f64, law: fn(Hkl) -> Hkl, absent: fn(Hkl) -> bool) -> Reduced {
+        let mut text = String::new();
+        let of = |hkl: Hkl| {
+            if absent(hkl) {
+                return 0.0;
+            }
+            let [h, k, l] = trigonal(hkl);
+            intensity(trigonal([h, k, l]).max(trigonal([-h, -k, -l])))
+        };
+        for (h, k, l) in
+            (-4..=4).flat_map(|h| (-4..=4).flat_map(move |k| (-4..=4).map(move |l| (h, k, l))))
+        {
+            if [h, k, l] != [0; 3] {
+                let value = (1.0 - share) * of([h, k, l]) + share * of(law([h, k, l]));
+                let _ = writeln!(text, "{h} {k} {l} {value} 0.1");
+            }
+        }
+        let cell = Some([5.0, 5.0, 14.0, 90.0, 90.0, 120.0]);
+        let asked = Reduce {
+            cell,
+            ..group("-3")
+        };
+        reduce(&data(&text), &asked).unwrap()
+    }
+
+    #[test]
+    fn an_obverse_and_a_reverse_domain() {
+        let absent = |[h, k, l]: Hkl| (k - h + l) % 3 != 0;
+        let own = rhombohedral_of(0.3, |[h, k, l]| [-k, -h, -l], absent);
+        let text = own.text();
+        let own = own.rhombohedral.unwrap();
+        assert_eq!(own.neither.seen, 0);
+        assert!(own.reverse_only.seen > 100 && own.both.seen > 50);
+        let [about_c, across_c] = own.domains[..] else {
+            panic!("{:?}", own.domains)
+        };
+        assert_eq!(across_c.matrix[0], [0.0, -1.0, 0.0]);
+        assert!((across_c.reverse_share[0] - 0.3).abs() < 1.0e-4, "{text}");
+        assert!(across_c.chi2 < 0.1 && about_c.chi2 > 100.0, "{text}");
+
+        let own = rhombohedral_of(0.0, |hkl| hkl, absent)
+            .rhombohedral
+            .unwrap();
+        assert_eq!((own.reverse_only.seen, own.neither.seen), (0, 0));
+        assert!(
+            own.domains
+                .iter()
+                .all(|own| own.reverse_share[0].abs() < 1.0e-4)
+        );
+
+        let own = rhombohedral_of(0.0, |hkl| hkl, |_| false);
+        assert_eq!(own.rhombohedral, None);
     }
 
     type Atom = ([f64; 3], [f64; 3]);

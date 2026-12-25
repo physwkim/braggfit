@@ -7,11 +7,20 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::displacement::{self, AskDisplacements, Displacements};
+use crate::faces::{self, AskFaces, Habit};
 use crate::factors::{self, Factors};
+use crate::file::{self, AskFile, FileOf};
 use crate::geometry::{self, Angles, Planes, Points, Position, Transformed};
+use crate::ion::{self, AskIons, Ions};
+use crate::matrices::{self, AskMatrices, Matrices};
 use crate::matter::{self, Matter, Properties};
 use crate::molecule::{self, AskMolecule, Molecules};
+use crate::positions::{self, AskPositions, Positions};
+use crate::radii::{self, AskRadii, Radii};
+use crate::star::{self, AskStar, StarOf};
 use crate::symmetry::{self, AskSymmetry, SymmetryOf};
+use crate::ub::{self, AskOrientation, Orientation};
 use crate::{CrystalError, Matrix, Vector};
 
 /// The words that stand for a choice at the command line and in the window.
@@ -133,6 +142,25 @@ pub enum Calculate {
         /// x y z
         points: Vec<Vector>,
     },
+    /// Positions in the cell and in Å in axes at right angles, their centroid, and one at a distance
+    /// from the first towards the second, as the hydrogen of a donor and its acceptor.
+    Positions(AskPositions),
+    /// Displacement parameters as U, B and β, with the axes of their ellipsoids.
+    Displacements(AskDisplacements),
+    /// The product of matrices of three rows, with its determinant, inverse and eigenvectors.
+    Matrices(AskMatrices),
+    /// The cell and its axes from the orientation matrix UB of a diffractometer.
+    Orientation(AskOrientation),
+    /// The star and the little group of a propagation vector.
+    Star(AskStar),
+    /// Electrons of atoms and ions, their ground state by Hund's rules and its moments.
+    Ions(AskIons),
+    /// Radii of ions, and their sums, from a file that the user has.
+    Radii(AskRadii),
+    /// Volume, areas and widths of a crystal from its faces.
+    Faces(AskFaces),
+    /// Cell, wavelength, group and orientation from a file of SAINT, Jana or DENZO.
+    File(AskFile),
     /// Density, F(000), absorption and scattering length density.
     Matter(Matter),
     /// Operations, Wyckoff positions, sites and maximal subgroups of a space group.
@@ -167,6 +195,15 @@ pub enum Calculated {
     Angles(Angles),
     Transform(Transformed),
     Points(Points),
+    Positions(Positions),
+    Displacements(Displacements),
+    Matrices(Matrices),
+    Orientation(Orientation),
+    Star(StarOf),
+    Ions(Ions),
+    Radii(Radii),
+    Faces(Habit),
+    File(Box<FileOf>),
     Matter(Properties),
     Factors(Factors),
     Symmetry(Box<SymmetryOf>),
@@ -188,6 +225,25 @@ impl Calculate {
             _ => Ok(()),
         }
     }
+}
+
+fn named(cif: &Option<PathBuf>, reason: String) -> CrystalError {
+    CrystalError::Refused(match cif {
+        Some(path) => format!("{}: {reason}", path.display()),
+        None => reason,
+    })
+}
+
+fn structure(
+    cif: &Option<PathBuf>,
+    phase: Option<&str>,
+    phase_cif: impl FnOnce(Option<&str>) -> Result<String, String>,
+) -> Result<String, CrystalError> {
+    let text = match cif {
+        Some(path) => hrpd_io::text(path).map_err(|error| error.to_string()),
+        None => phase_cif(phase),
+    };
+    text.map_err(|reason| named(cif, reason))
 }
 
 /// `phase_cif` gives the CIF of a phase of the project.
@@ -238,7 +294,24 @@ pub fn calculate(
             group,
             points,
         } => Calculated::Points(geometry::points(*cell, group.as_deref(), points)?),
+        Calculate::Positions(asked) => {
+            let text = match asked.cell {
+                Some(_) => None,
+                None => Some(structure(&asked.cif, asked.phase.as_deref(), phase_cif)?),
+            };
+            Calculated::Positions(positions::positions(asked, text.as_deref())?)
+        }
         Calculate::Symmetry(asked) => Calculated::Symmetry(symmetry::symmetry(asked)?.into()),
+        Calculate::Displacements(asked) => {
+            Calculated::Displacements(displacement::displacements(asked)?)
+        }
+        Calculate::Matrices(asked) => Calculated::Matrices(matrices::matrices(asked)?),
+        Calculate::Orientation(asked) => Calculated::Orientation(ub::orientation(asked)?),
+        Calculate::Star(asked) => Calculated::Star(star::star(asked)?),
+        Calculate::Ions(asked) => Calculated::Ions(ion::ions(asked)?),
+        Calculate::Radii(asked) => Calculated::Radii(radii::radii(asked)?),
+        Calculate::Faces(asked) => Calculated::Faces(faces::faces(asked)?),
+        Calculate::File(asked) => Calculated::File(Box::new(file::file(asked)?)),
         Calculate::Molecule(asked) => Calculated::Molecule(molecule::molecules(asked)?),
         Calculate::Matter(asked) => Calculated::Matter(matter::properties(asked)?),
         Calculate::Factors {
@@ -249,17 +322,7 @@ pub fn calculate(
             hkl,
             d_min,
         } => {
-            let named = |reason: String| {
-                CrystalError::Refused(match cif {
-                    Some(path) => format!("{}: {reason}", path.display()),
-                    None => reason,
-                })
-            };
-            let text = match cif {
-                Some(path) => hrpd_io::text(path).map_err(|error| error.to_string()),
-                None => phase_cif(phase.as_deref()),
-            };
-            let text = text.map_err(named)?;
+            let text = structure(cif, phase.as_deref(), phase_cif)?;
             let whole = |own: &Vector| {
                 let refusal =
                     || geometry::refused(format!("{} is no reflection of a crystal", plain(*own)));
@@ -267,7 +330,7 @@ pub fn calculate(
             };
             let hkl: Result<Vec<_>, _> = hkl.iter().map(whole).collect();
             let found = factors::factors(&text, *radiation, *wavelength, &hkl?, *d_min);
-            Calculated::Factors(found.map_err(|error| named(error.to_string()))?)
+            Calculated::Factors(found.map_err(|error| named(cif, error.to_string()))?)
         }
     })
 }
@@ -297,6 +360,15 @@ impl Calculated {
             Self::Angles(own) => own.write(&mut text),
             Self::Transform(own) => own.write(&mut text),
             Self::Points(own) => own.write(&mut text),
+            Self::Positions(own) => own.write(&mut text),
+            Self::Displacements(own) => own.write(&mut text),
+            Self::Matrices(own) => own.write(&mut text),
+            Self::Orientation(own) => own.write(&mut text),
+            Self::Star(own) => own.write(&mut text),
+            Self::Ions(own) => own.write(&mut text),
+            Self::Radii(own) => own.write(&mut text),
+            Self::Faces(own) => own.write(&mut text),
+            Self::File(own) => own.write(&mut text),
             Self::Matter(own) => own.write(&mut text),
             Self::Factors(own) => own.write(&mut text),
             Self::Symmetry(own) => own.write(&mut text),
@@ -306,13 +378,24 @@ impl Calculated {
         text
     }
 
+    /// The structure that was made for a molecule.
+    #[must_use]
+    pub fn cif(&self) -> Option<&str> {
+        match self {
+            Self::Molecule(own) => own.body.as_ref()?.cif.as_deref(),
+            _ => None,
+        }
+    }
+
     /// For an AI client: without the end of a long list.
     #[must_use]
     pub fn shown(&self) -> Value {
         let mut shown = serde_json::json!(self);
         crate::shorten(&mut shown, "/reflections", 100);
+        crate::shorten(&mut shown, "/positions", 100);
         crate::shorten(&mut shown, "/subgroups", 60);
         crate::shorten(&mut shown, "/molecules", 100);
+        crate::shorten(&mut shown, "/sums", 100);
         shown
     }
 }

@@ -68,6 +68,24 @@ fn the_peaks_are_found_changed_and_kept_in_the_project() {
         assert!(!smooth(wrong).status.success(), "{wrong}");
     }
 
+    let to = ["--keep", "--williamson-hall", "found.whp"];
+    let said = ok(&[&["peaks", "found.h5"][..], &to].concat());
+    assert!(said.contains("Williamson-Hall: size "), "{said}");
+    assert!(said.contains("average of size and strain: size "), "{said}");
+    assert!(
+        said.contains("with that of the instrument in them"),
+        "{said}"
+    );
+    let points = std::fs::read_to_string(folder.join("found.whp")).unwrap();
+    assert_eq!(points.lines().count(), 4);
+    for wrong in [
+        &["--without-instrument"][..],
+        &["--williamson-hall", "found.txt"],
+    ] {
+        let done = hrpd(&folder, &[&["peaks", "found.h5", "--keep"], wrong].concat());
+        assert!(!done.status.success(), "{wrong:?}");
+    }
+
     let change = [
         "--unused", "4", "--within", "3=0.004", "--remove", "1,2", "--add", "21.4",
     ];

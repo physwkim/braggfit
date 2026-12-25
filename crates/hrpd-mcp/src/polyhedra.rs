@@ -1,11 +1,14 @@
 //! Coordination polyhedra as text and for a client.
 
+mod shape;
+
 use std::fmt::Write as _;
 
 pub use hrpd_engine::Hull;
 use hrpd_engine::{Contacts, Coordination, Polyhedra, Polyhedron, Regularity};
 use hrpd_project::{Command, Project, Reply};
 use serde_json::{Value, json};
+pub use shape::shape;
 
 use crate::view::{phase_of, shown, words};
 
@@ -61,10 +64,17 @@ fn with_esd(value: f64, esd: Option<f64>, unit: &str) -> String {
     format!("{value:.4} {unit}  esd {esd}")
 }
 
+/// [N / Σ d⁻³]^⅓, the distance that weighs as d⁻³ does.
+fn effective(own: &Polyhedron) -> f64 {
+    let sum: f64 = own.corners.iter().map(|one| one.length.powi(-3)).sum();
+    (own.corners.len() as f64 / sum).cbrt()
+}
+
 /// What a polyhedron is measured by, a line for each.
 pub fn measures(own: &Polyhedron) -> Vec<String> {
     let mut all = vec![
         format!("mean distance {}", with_esd(own.mean, own.esd, "Å")),
+        format!("effective distance {:.4} Å", effective(own)),
         format!("distortion {:.3} × 10⁻⁴", own.distortion * 1.0e4),
         format!("off centre {:.4} Å", own.off_centre),
     ];
@@ -146,6 +156,7 @@ impl Shown {
                 "corners": corners.collect::<Vec<_>>(),
                 "mean_distance": own.mean,
                 "mean_distance_esd": own.esd,
+                "effective_distance": effective(own),
                 "distortion": own.distortion,
                 "off_centre": own.off_centre,
                 "hull": own.hull,

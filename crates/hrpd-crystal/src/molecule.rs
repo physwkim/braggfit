@@ -1,6 +1,6 @@
 //! A molecule of a file as a Z-matrix whose torsions turn about bonds.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{CrystalError, refuse};
 
+mod body;
 mod read;
+
+pub use body::{AsBody, AskBody};
 
 use read::{Atom, Bond, Entry, Wanted, is_hydrogen};
 
@@ -26,7 +29,7 @@ const LISTED: usize = 100;
 #[serde(deny_unknown_fields)]
 pub struct AskMolecule {
     /// .xyz, .mol, .sdf (V2000 and V3000), .pdb or .cif, of which the symmetry completes the
-    /// molecules.
+    /// molecules; or a library with the `FRAG` blocks of SHELXL, as .txt, .res or .ins.
     pub file: PathBuf,
     /// Its number, its name or its formula, where the file has more than one; without it they are
     /// listed.
@@ -44,6 +47,9 @@ pub struct AskMolecule {
     /// file has its own bonds.
     #[serde(default)]
     pub reach: Option<f64>,
+    /// Gives the molecule as a rigid body too.
+    #[serde(default)]
+    pub body: Option<AskBody>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -52,6 +58,7 @@ pub struct Molecules {
     pub molecules: Vec<Listed>,
     /// If there is only one.
     pub molecule: Option<Molecule>,
+    pub body: Option<Box<AsBody>>,
     pub warnings: Vec<String>,
 }
 
@@ -87,6 +94,37 @@ pub struct Torsion {
     pub turns: Vec<String>,
     /// Nothing but hydrogen turns.
     pub only_hydrogen: bool,
+}
+
+/// An atom of a drawing or of a list of its own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Given {
+    pub label: String,
+    pub element: String,
+    /// Å; in a crystal with x along a and z along c*.
+    pub place: [f64; 3],
+    /// By symmetry of an atom that the crystal lists: a point without an atom in the body.
+    pub image: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AskFragment {
+    pub atoms: Vec<Given>,
+    /// Pairs of places in `atoms`; without them those that the distances leave.
+    pub bonds: Option<Vec<[usize; 2]>>,
+    /// Of the crystal that the atoms are in.
+    pub cell: Option<[f64; 6]>,
+    /// As in [`AskMolecule`], also the two below.
+    pub first: Option<String>,
+    pub reach: Option<f64>,
+    pub body: Option<AskBody>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fragment {
+    pub molecule: Molecule,
+    pub body: Option<Box<AsBody>>,
+    pub warnings: Vec<String>,
 }
 
 /// The elements with their numbers, carbon and hydrogen first.
@@ -153,11 +191,11 @@ struct Piece {
     bonds: Vec<Bond>,
 }
 
-fn pieces(entry: &Entry, asked: &AskMolecule) -> Vec<Piece> {
+fn pieces(entry: &Entry, hydrogens: bool, reach: f64) -> Vec<Piece> {
     let mut place = vec![None; entry.atoms.len()];
     let mut atoms = Vec::new();
     for (own, atom) in entry.atoms.iter().enumerate() {
-        if !(asked.without_hydrogens && is_hydrogen(&atom.element)) {
+        if hydrogens || !is_hydrogen(&atom.element) {
             place[own] = Some(atoms.len());
             atoms.push(atom.clone());
         }
@@ -172,7 +210,7 @@ fn pieces(entry: &Entry, asked: &AskMolecule) -> Vec<Piece> {
                 })
             })
             .collect(),
-        None => read::near(&atoms, asked.reach.unwrap_or(REACH)),
+        None => read::near(&atoms, reach),
     };
     let near = neighbours(atoms.len(), &bonds);
     let mut of = vec![usize::MAX; atoms.len()];
@@ -217,13 +255,106 @@ fn neighbours(count: usize, bonds: &[Bond]) -> Vec<Vec<usize>> {
     near
 }
 
+fn reach(asked: Option<f64>) -> Result<f64, CrystalError> {
+    let reach = asked.unwrap_or(REACH);
+    match (0.0..=2.0).contains(&reach) {
+        true => Ok(reach),
+        false => refuse(format!("a reach of {reach} Å; from 0 to 2 Å has a meaning")),
+    }
+}
+
+/// The Z-matrix, and the body if one is asked for, of atoms that hang together.
+pub fn fragment(asked: &AskFragment) -> Result<Fragment, CrystalError> {
+    let reach = reach(asked.reach)?;
+    let mut taken = BTreeSet::new();
+    for own in asked.atoms.iter().filter(|own| !own.image) {
+        if !taken.insert(own.label.clone()) {
+            return refuse(format!("two atoms have the label {}", own.label));
+        }
+    }
+    let mut atoms = Vec::with_capacity(asked.atoms.len());
+    for own in &asked.atoms {
+        if own.label.is_empty() || own.place.iter().any(|v| !v.is_finite()) {
+            return refuse("an atom needs a label and a place");
+        }
+        let mut label = own.label.clone();
+        let mut next = 2;
+        while own.image && !taken.insert(label.clone()) {
+            label = format!("{}_{next}", own.label);
+            next += 1;
+        }
+        atoms.push(Atom {
+            label,
+            element: own.element.clone(),
+            place: own.place.into(),
+            image: own.image,
+        });
+    }
+    let mut bonds = BTreeSet::new();
+    for &[a, b] in asked.bonds.iter().flatten() {
+        if a == b || a.max(b) >= atoms.len() {
+            return refuse(format!("no bond is between the atoms {a} and {b}"));
+        }
+        bonds.insert([a.min(b), a.max(b)]);
+    }
+    let bonds = bonds.into_iter().map(|atoms| Bond {
+        atoms,
+        single: None,
+    });
+    let entry = Entry {
+        name: String::new(),
+        atoms,
+        bonds: asked.bonds.is_some().then(|| bonds.collect()),
+    };
+    match pieces(&entry, true, reach).as_slice() {
+        [] => refuse("no atoms"),
+        [only] if only.atoms.len() == 1 => refuse("one atom is no molecule"),
+        [only] => finished(
+            only,
+            asked.cell,
+            asked.first.as_deref(),
+            asked.body.as_ref(),
+        ),
+        [one, other, ..] => refuse(format!(
+            "the atoms do not hang together: nothing leads from {} to {}",
+            one.atoms[0].label, other.atoms[0].label
+        )),
+    }
+}
+
+fn finished(
+    piece: &Piece,
+    cell: Option<[f64; 6]>,
+    first: Option<&str>,
+    wanted: Option<&AskBody>,
+) -> Result<Fragment, CrystalError> {
+    let mut warnings = Vec::new();
+    if let Some([a, b]) = too_close(piece) {
+        warnings.push(format!("{a} and {b} are too close to be two atoms"));
+    }
+    let (molecule, places) = built(piece, first)?;
+    let mut body = None;
+    if let Some(wanted) = wanted {
+        let axes = cell.map(read::axes).transpose()?;
+        body = Some(Box::new(body::placed(&molecule, &places, axes, wanted)?));
+        if axes.is_some() && wanted.cell.is_none() && !molecule.images.is_empty() {
+            warnings.push(format!(
+                "{} are images by symmetry: in the body they are points without an atom",
+                molecule.images.join(", ")
+            ));
+        }
+    }
+    Ok(Fragment {
+        molecule,
+        body,
+        warnings,
+    })
+}
+
 pub fn molecules(asked: &AskMolecule) -> Result<Molecules, CrystalError> {
     let named = |error: String| CrystalError::Refused(format!("{}: {error}", asked.file.display()));
     let text = hrpd_io::text(&asked.file).map_err(|error| named(error.to_string()))?;
-    let reach = asked.reach.unwrap_or(REACH);
-    if !(0.0..=2.0).contains(&reach) {
-        return refuse(format!("a reach of {reach} Å; from 0 to 2 Å has a meaning"));
-    }
+    let reach = reach(asked.reach)?;
     let wanted = Wanted {
         reach,
         only: &asked.atoms,
@@ -236,7 +367,7 @@ pub fn molecules(asked: &AskMolecule) -> Result<Molecules, CrystalError> {
     }
     let mut warnings = given.warnings;
     let mut all: Vec<Piece> = (given.entries.iter())
-        .flat_map(|entry| pieces(entry, asked))
+        .flat_map(|entry| pieces(entry, !asked.without_hydrogens, reach))
         .collect();
     let before = all.len();
     all.retain(|own| own.atoms.len() > 1);
@@ -269,19 +400,20 @@ pub fn molecules(asked: &AskMolecule) -> Result<Molecules, CrystalError> {
         formula: written(&formulas[*own]),
         atoms: all[*own].atoms.len(),
     });
-    let molecule = match chosen.as_slice() {
-        [only] => {
-            let own = &all[*only];
-            if let Some([a, b]) = too_close(own) {
-                warnings.push(format!("{a} and {b} are too close to be two atoms"));
-            }
-            Some(built(own, asked.first.as_deref())?)
+    let (molecule, body) = match (chosen.as_slice(), &asked.body) {
+        ([only], wanted) => {
+            let first = asked.first.as_deref();
+            let own = finished(&all[*only], cell, first, wanted.as_ref())?;
+            warnings.extend(own.warnings);
+            (Some(own.molecule), own.body)
         }
-        _ => None,
+        (_, None) => (None, None),
+        (_, Some(_)) => return refuse("a body is one molecule: say which of them"),
     };
     Ok(Molecules {
         molecules: molecules.collect(),
         molecule,
+        body,
         warnings,
     })
 }
@@ -528,7 +660,10 @@ fn tree<'a>(piece: &'a Piece, first: Option<&str>) -> Result<Tree<'a>, CrystalEr
     Ok(tree)
 }
 
-fn built(piece: &Piece, first: Option<&str>) -> Result<Molecule, CrystalError> {
+fn built(
+    piece: &Piece,
+    first: Option<&str>,
+) -> Result<(Molecule, Vec<Vector3<f64>>), CrystalError> {
     let tree = tree(piece, first)?;
     let z_matrix = tree.links();
     let torsions = torsions(&tree, &z_matrix);
@@ -543,7 +678,7 @@ fn built(piece: &Piece, first: Option<&str>) -> Result<Molecule, CrystalError> {
             .map(|atom| atom.map_or(String::new(), |atom| own(atom).clone()))
             .collect()
     };
-    Ok(Molecule {
+    let molecule = Molecule {
         labels: text(|own| &own.label),
         elements: text(|own| &own.element),
         images: (atoms().flatten())
@@ -552,7 +687,8 @@ fn built(piece: &Piece, first: Option<&str>) -> Result<Molecule, CrystalError> {
             .collect(),
         z_matrix,
         torsions,
-    })
+    };
+    Ok((molecule, tree.places))
 }
 
 /// The matrix has to give back the distances between all atoms and their handedness.
@@ -666,6 +802,9 @@ impl Molecules {
         }
         if let Some(own) = &self.molecule {
             own.write(text)?;
+        }
+        if let Some(own) = &self.body {
+            write!(text, "\n{}", own.input)?;
         }
         Ok(())
     }

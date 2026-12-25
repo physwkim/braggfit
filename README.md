@@ -195,6 +195,10 @@ distance, as the order of the operations differs between versions of those progr
 the file do not settle one. `BVPARM` and `BVEL` come back as the options of `hrpd valences` and `hrpd valence-map`
 that ask for the same.
 
+A file of PowderCell (`.cel`) starts a phase with its cell, space group and atoms, each with its atomic number or its ion,
+occupancy and B. Only the first setting of a group is read, as PowderCell counts the others in its own way; where a group
+has two origins, the first is taken and named.
+
 One that also says how `GLOpSAnn` is to look for its structure (`HKL-OBS`, `OPTIMIZE`, `VARY`, ...) becomes a project for
 `hrpd search` by `hrpd-pcr convert one.cfl --out FOLDER`, by the import of a PCR file in the window or by `import_model`: list,
 points of a profile (`PROFILE-OBS`), what moves within which limits, ties, `DFIX`, `AFIX`, `Damin`, `Coordination` and bond
@@ -215,6 +219,11 @@ of a size those of triclinic, monoclinic (unique axis b) and orthorhombic crysta
 cell, and the first three of cubic ones; elsewhere only the constant. `BCK_MIN` and `BCK_POSITIVE` become `least` of the
 background. A shape of the instrument over times of flight is not converted; what is only left out needs
 `--drop-unsupported`.
+
+One of `MolPDF` with a measured G(r) (`PDFGETFILE`) becomes a project for `hrpd rietveld` in the same ways: several patterns of
+X-rays and neutrons, phases with their fractions, `DELTAS`, `SPHSIZE`, `SHARPF` with its model, `VARY`, `FIX`,
+`EQUAL`, `GVARY`, `GFIX`, and the distances and angles of `RESTR_FILE`. That program calculates G(r) a little differently, and
+notes say where, so values refined there are a start and not the end. A supercell is refused.
 
 `[specimen.capillary]` with `mu_r = 0.7` (radius times the packed powder's absorption coefficient, 0 to 20)
 corrects the absorption in a capillary; every emission line gets the same value. It appears as `pattern/muR`,
@@ -616,7 +625,8 @@ The numbers and phases follow a paper if you give what it has. A table of irredu
 `{ "operations": ["x,y,z", "-x,-y,-z"], "representations": [[[[1]], [[-1]]]] }`: the operations that keep k, and for each
 representation a unitary matrix by rows for each of them, with `[real, imaginary]` for a complex number. The matrices have
 to multiply as the operations do, with exp(2πi k·t) for a lattice translation t; those of a table with the other sign are
-the complex conjugates. The positions of the atom and its equivalents, in the order and the cells wanted, number the
+the complex conjugates. An input file of BasIreps (`.smb`) with a block `LITTLE_GROUP` does as well in its place; the
+positions of its `SUBL` are given as below. The positions of the atom and its equivalents, in the order and the cells wanted, number the
 sublattices; those left out come after them. The window has both above the list, MCP takes `irreps` (the file or its
 content) and `sublattices` in `representations` and beside the `number` that `set_model` takes, and the command line
 `--irreps own.json` and `--sublattices "0.9 0.8 0.7; 0.1 0.2 0.3"`.
@@ -764,7 +774,10 @@ R_meas and R_sigma in shells of d, the reflection conditions that hold with the 
 what disagrees with its equivalents. Without `--group` it takes the highest Laue class in which equivalents agree.
 `--friedel-apart` keeps h k l from -h -k -l, `--transform` changes the axes, `--wave "0 0 0.31"` takes indices that are
 not whole for satellites, `--twin` gives the law of a further domain, and `--reject 5` leaves out what is 5 σ or more from
-its equivalents. The formats are those above, `sxd`, `cif` (`_refln_` or `_diffrn_refln_`), `coll5` (.fsq and .col of the
+its equivalents. For a rhombohedral lattice on hexagonal axes it counts what follows the obverse condition, the reverse one,
+both and neither, and gives the share of a domain in the reverse setting for each of the two twin laws, with the χ² that
+tells which one holds. The formats are those above, `sxd`, `denzo` (a `.x` file, of which
+spots that go on in the next image are left out), `cif` (`_refln_` or `_diffrn_refln_`), `coll5` (.fsq and .col of the
 ILL), `d3` and any Fortran format of h k l, the intensity and σ, `"(6x,3f7.3,2f10.2)"`; `--amplitudes` is for F. With
 `--indices 4` `columns` and a Fortran format have h k l m, as Jana writes them, with m the order of the satellite of `--wave`;
 for up to three waves there are as many orders. `d3` has the flipping ratios of D3 (.fli, .bpbres), of one temperature and
@@ -810,16 +823,59 @@ directions of a, b, c of each in one frame. It prints the angle between the doma
 `--overlap 0.5`, if it is within half a degree. `--domain-group "R -3 m"` beside a `--group` of lower symmetry leaves out what the space group of the
 domains forbids in each of them, and yet merges only what `--group` makes equivalent. An AI client has `twin_domains`, and the window has it in Tools > Twin laws, "By the domains found".
 
-`hrpd calculator` has nine small calculations without a project: `planes` (d, Q, 2θ, multiplicity and absence of reflections),
+`hrpd calculator` has small calculations without a project: `planes` (d, Q, 2θ, multiplicity and absence of reflections),
 `convert` (one of d, 2θ, Q and sin θ/λ to the others, also to another wavelength), `angles` (planes and directions, `"(1 1 1)"
 "[0 0 1]"`), `transform` (cell, indices and coordinates with other axes), `points` (distance, angle, torsion, and with `--group`
-the shortest distance between equivalents), `matter` (density, F(000), absorption, μR and the neutron scattering length density
+the shortest distance between equivalents), `positions`, `displacements`, `matrices`, `orientation`, `star`, `ions`, `radii`, `faces` and `file` (below), `matter` (density, F(000), absorption, μR and the neutron scattering length density
 of a formula), `symmetry` and `molecule` (below) and `factors` (F of a CIF). `hrpd calculator matter CeO2 --units 4 --cell "5.411 5.411 5.411 90 90 90"
 --wavelength 1.5406` is an example. The X-ray absorption is the photoelectric part, from f″: scattering, which adds more the
 lighter the element and the shorter the wavelength, is not in it. The built-in tables have no neutron absorption;
 `--neutron-absorption` takes it. An atom without a displacement in the CIF gets U = 0.005 Å² in `factors`, as in a phase, and a
 warning names it. An AI client has `calculator`, and the window has Tools > Calculator; both also take the
-phases of the project for `factors`.
+phases of the project for `factors` and `positions`.
+
+`hrpd calculator positions --cif sulfate.cif --along 0.9 O1 O2` gives the fractional coordinates of the atoms and those in Å in
+axes at right angles, their centroid, and with `--along` the place at that many Å from the first towards the second: the
+hydrogen of a donor O1 and its acceptor O2. In place of a label stands `"x y z"`, and `--cell` in place of the CIF; without
+either all atoms of the CIF are listed. X is along a and Z along c*, as for rigid bodies, or with `--frame c` X along a* and Z
+along c. `--cartesian` reads the numbers in Å in these axes. An atom stands where the CIF lists it: give the coordinates of an
+acceptor that is an image by symmetry.
+
+`hrpd calculator displacements --cell "5 6 7 90 100 90" "0.01 0.012 0.02 0 0.003 0"` gives U, B and β from any one of them, by
+`--kind`, the equivalent U and B, and the axes of the ellipsoid with the r.m.s. displacement along each. Six values are
+11 22 33 12 13 23, or with `--shelx` 11 22 33 23 13 12; a single number is isotropic and needs no cell.
+
+`hrpd calculator matrices "P I" "b a -c"` multiplies matrices, the first on the left, and prints the determinant, the inverse and
+the eigenvectors of the product. A matrix is written row by row, `1 0 0; 0 1/2 1/2; 0 -1/2 1/2`, or by a name, here and in
+every option that takes one: `I` and `-I`, new axes as `a+b -b 1/2c`, or two lattices of `P A B C I F R_obv R_rev`, which take
+the axes of the first to a cell of the second.
+
+`hrpd calculator orientation "0 -0.2 0; 0.2 0 0; 0 0 0.1"` gives the cell, its volume and the axes a, b and c along those of the
+diffractometer from a UB matrix, whose columns are a*, b* and c* (its rows with `--transposed`). `--multiplied-by` takes the
+wavelength, or 2π, where the matrix holds it.
+
+`hrpd calculator star "P m -3 m" "0 0 1/2"` lists the arms of the star of a propagation vector with an operation that leads to
+each, whether −k is among them, and the operations of its little group. With `--cell` and `--wavelength` it adds d, Q and 2θ
+of the satellite of 0 0 0.
+
+`hrpd calculator ions Fe3+ Dy3+` prints the electron configuration of atoms and ions, the ground state by Hund's rules with S,
+L, J and g, the ordered and effective moments of J and of the spin alone, and the spin of d⁴ to d⁷ in a strong octahedral field.
+With more than one open shell it gives the configuration only.
+
+`hrpd calculator radii radii.txt "Fe3+ 6 HS" O2-` looks up radii of ions in a table of your own, and adds those of two ions.
+The table has a line for each radius, as `Fe3+ VI HS 0.65 0.79`: the ion, its coordination in either kind of numbers, a spin
+state where there is one, the radius in Å, and a second one, as the crystal radius, if you have it. No table comes with hrpd.
+
+`hrpd calculator faces --cell "5 5 8 90 90 90" --group "P 4/m m m" "1 0 0 0.05" "0 0 1 0.02"` takes faces of a crystal with their
+distances in mm from a point inside, and prints the area of each, the volume, the surface, the longest and the least width, and the
+radius of the sphere with the same volume. With `--group` a face stands for its whole form. `--file` reads the faces from a text,
+one in a line, or from a CIF that lists them, which gives the cell too.
+
+`hrpd calculator file crystal.p4p` prints what a file of another program says of a crystal: the cell with its σ, the wavelength and
+the orientation from a `.p4p` of SAINT; the cell, wavelength, space group with its operations, formula, units in the cell and wave
+vectors from an `.m50` of Jana; the cell, wavelength, space group and orientation from a `.x` of DENZO, for one image. It says so where the cell
+of the orientation matrix is another than the one given, and where the operations are not those of the group with its usual axes
+and origin. Records of further domains and faces in a `.p4p`, twin and composite matrices in an `.m50` are not read.
 
 `hrpd calculator symmetry "P n m a"` prints the operations of a space group with their elements, and its Wyckoff positions. The
 group may also be a number, a Hall symbol or operations from which the others come (`"-x,y+1/2,-z; -x,-y,-z"`), and `--axes
@@ -838,7 +894,13 @@ turns the whole group. Where a file has several molecules they are listed, and `
 molecules of a CIF are completed by its symmetry; `--atoms S1,O1,O2,O3,O4` takes only these, as the sulfate of a salt. Bonds are
 those of the .mol or .sdf file, otherwise all distances up to 0.45 Å (`--reach`) above the sum of the covalent radii.
 Atoms whose bonds go on without end through a crystal are no molecule and are left out.
+A library of fragments is a file of yours with several molecules, or a .txt, .res or .ins file with the `FRAG` … `FEND` blocks of
+SHELXL, each between `<name>` and `</name>` as DSR writes them; none is supplied, and `.fpdb` is not read, as its layout is not
+public.
 `--first` sets the first atom, `--without-hydrogens` leaves the hydrogen out.
+`hrpd calculator molecule molecule.sdf --body own --cell "6 7 8 90 105 90" --group "P 21/c" --cif own.cif` also prints the
+molecule as a `[[body]]` of an input and writes the CIF of a crystal that holds it, with its first atom at a general place; for a
+molecule of a CIF, `--body` without `--cell` gives the body where it stands in that structure.
 
 `columns` may begin with the lines `wavelength 0.8` and, for each propagation vector, `wave 0 0 0.31`; the fourth column
 is then the number of the wave, 0 for a main reflection. A negative domain says that its spot overlaps the
@@ -967,6 +1029,24 @@ group is given by its operations, not by its number or symbol. Moments have esds
 repeat within 12 cells, and a modulated phase, are refused; `hrpd draw` writes some of their cells. The operations and moments are tested
 against structures worked out by hand, and the file read back gives the same pattern. VESTA 3.5.8 read one of nine cells with its atoms
 and moments.
+With `--out a.ace` the structure goes to CaRIne, with `.cel` to PowderCell and with `.stin` to STRUCTURE TIDY, over MCP and in the window
+by the same endings. These hold the cell, the group and the atoms, no moments and no tensors, and a modulated phase is refused. CaRIne
+gets every atom of the cell with the charge its CIF gives and the covalent radius. PowderCell gets the number of the group where this
+says all; another setting, or a group with two origins, goes out as `RGNR 1` with every atom of the cell. TIDY needs a setting of the
+tables, a monoclinic one with the axis b, and others are refused. The layouts of CaRIne and PowderCell follow files and pages shown in public; neither program was run.
+`hrpd archive lab6.h5 --out lab6-archive.cif --with items.cif` writes the whole refinement as one CIF for an archive or a journal, by the
+names of the core and the powder dictionary of the IUCr: a block for each phase with its density, bonds and angles, and one for each
+pattern with every point, its weight and curves, the reflections, the agreement and the weight fractions; one phase with one pattern
+share a block. What counts as a bond is judged as in the picture of the structure: up to 1.15 times the sum of the covalent radii.
+`--with` names a CIF with what is not known here, such as the authors, the temperature and the instrument: a block named like a
+pattern or a phase goes to the block of that, any other to the first; an item with the value `?` is left out, and one that the refinement
+already gives is refused. Moments and waves are left out with a remark, and so are flipping ratios and the points of a G(r),
+for which these dictionaries have no names. Over MCP it is `export` of `archive`, with the further file in `items`, in the window Export.
+`hrpd archive lab6.h5 --out lab6-report.html --with items.cif --picture lab6.svg` writes the same as a structure report for people:
+tables of the crystal, the measurement, the refinement, the atoms, the distances and the angles, with the plot of each fit and the
+number of points and reflections in place of their lists. The file stands alone, a picture given is put into it. An ending `.tex` gives
+the report for LaTeX: it has no plots of its own, and it names the picture (PNG, JPEG or PDF), which stays beside it. The title and the
+authors are those of `--with`. Over MCP the picture is `picture`, in the window it is chosen together with the CIF.
 `hrpd draw lab6.h5 --out lab6.vesta --reach 3.1 --centre La --corners B` writes a phase for a program that draws it, with the moments as
 arrows, bonds, and polyhedra around the centre: `.vesta`, `.fst` for FullProf Studio or `.mcif`, by the ending. The first and the last hold as many
 cells as the waves need to repeat (`--cells 1 1 4` for others), the second holds the waves. `--arrows displacements` shows what the waves
@@ -1000,9 +1080,11 @@ value with these σ (0 leaves a kind out): one for all that symmetry makes the s
 from elsewhere in their place. Over MCP `geometry` gives them with `sigma_distances` and `sigma_angles`; in the window "Restrain
 to the present values" adds them to the model.
 `hrpd polyhedra pbso4.h5 --centre S --corners O --reach 2.2` gives the coordination polyhedron of each such atom: the volume of the
-convex hull and the mean distance with their esds, the distortion ⟨((d − d̄)/d̄)²⟩, how far the atom is from the middle of its corners, and for
+convex hull and the mean distance with their esds, the effective distance (N/Σd⁻³)^⅓, the distortion ⟨((d − d̄)/d̄)²⟩, how far the atom is from the middle of its corners, and for
 tetrahedra and octahedra the quadratic elongation and the variance of the angles; then the shortest, mean and longest distance of each pair of
-elements, and with `--step 0.05` how many distances of the cell lie in each interval of that many Å. Over MCP it is `polyhedra`, in the window below the distances.
+elements, and with `--step 0.05` how many distances of the cell lie in each interval of that many Å. Over MCP it is `polyhedra`, in the window below the distances. `--shape sulfur.dat` writes the polyhedra as input of the
+program SHAPE 2.1 too, by its manual, to be compared there with up to 12 ideal ones; all must have the same number of corners. Over MCP it is
+`export` of `shape`, in the window "Export for SHAPE…". The file was not opened in SHAPE.
 `hrpd valences pbso4.h5 --charges Pb=2,S=6,O=-2 --table bvparm.cif` gives the bond valence sum of every atom, s = exp((r0 − d)/b) over
 the bonds to `--reach` (4.5 Å), with the esd of the distances, and the global instability index in four forms: the root mean square of
 sum − charge over the atoms of the cell (the usual one) and over those of the list, and the mean of |sum − charge| and of its share of the charge. `--charges` is for atoms
@@ -1065,6 +1147,10 @@ direct methods; from a powder pattern without the reflections that have less tha
 list of a crystal. What is in the cell comes from the atoms, or without any from the formula and Z of the CIF; for neutrons every
 scattering length stands in its own `SFAC`, with an absorption cross-section of 0. A lattice that `LATT` does not have and inversion centres of which none is at the origin
 are refused. SHELXS itself has not read them.
+`--out lab6.sir` writes the crystal for SIR97, which reads the reflections of `lab6.hkl` beside it, by the public pages and examples of
+the SIR programs. The group goes by its symbol, as before 1992, so it has to be a setting of the tables, a monoclinic one with the axis
+b. Data of neutrons or electrons are marked by a word that the manual of Sir2019 has; the older programs may not know it, and lengths of
+your own are not passed on. SIR97 itself has not read the file.
 `hrpd simulate model.toml --out made.xye --seed 1 --counts 10000` writes data as a counter would give them for the model: the
 calculated pattern with Poisson noise, 10000 counts expected at its highest point; without `--counts` the calculated
 intensities are the counts. The data keep the scale of the model, and σ is that of the expected counts, so that a refinement
@@ -1283,11 +1369,25 @@ picture alone. An AI client has `plot_series`, which also writes PNG and SVG.
 
 "Combine" below it writes the sum, the mean or the difference (the first less the second) of these patterns as a new data file,
 each multiplied by a factor first if you give them. `hrpd combine difference sample.xye can.xye --factors 1,0.8 --out less.xye`
-and the tool `combine_patterns` do the same. Uncertainties are carried along; a file without them is taken as counts. A new file
+and the tool `combine_patterns` do the same. Instead of factors you can give the counts of the beam monitor, "by monitor" or
+`--monitors 1000,1200`: all patterns are then scaled to the mean of these counts, or to the one of `--monitor-to 1000`. The monitor
+counts are taken as exact. Uncertainties are carried along; a file without them is taken as counts. A new file
 named `.h5` is an NXazint1d file: it keeps the wavelength, the corrections and values such as the temperature that the NXazint1d
 files have (of a sum or mean the mean value, of a difference that of the first), and leaves out what they do not agree on, with a
 note. Any other name gives text (`.xye`), which holds the points alone. Combine only
 what was measured alike: a measured background is better refined with a factor of its own than taken off.
+
+In the window, Tools, Pattern operations makes other data of one pattern, the one shown or a file, and draws them before they are
+written; the AI client has `change_pattern`. The slope at each point is that of a parabola fitted to the points around it, three or
+more, and is not taken over a gap: `hrpd pattern derivative sample.xye --points 7 --out slope.xye`.
+The same points over 2θ at another wavelength, times of flight, energies, d, Q, 1/d or sin θ/λ:
+`hrpd pattern convert sample.xye --from angle:1.5406 --to Q --out q.xye`; a project knows its own axis, with its zero shift.
+The efficiency of a detector comes from a sample that scatters evenly, each point by the smoothed curve:
+`hrpd pattern efficiency flat.xye --smooth polynomial:101 --out efficiency.xye`. Any text file of places and efficiencies then
+corrects a pattern: `hrpd pattern correct sample.xye --efficiency efficiency.xye --out corrected.xye`.
+The area between two places is given with and without a straight background, through the means of a few points at each limit, and with
+the height, the centroid and the width of what stands above it: `hrpd pattern integrate sample.xye --from 20 --to 24 --ends 5`, or
+`integrate_pattern`.
 
 Accepted does not mean that the model still fits: a refinement also converges on a phase that has changed. An accepted file
 gets a warning if its Rwp is more than 1.5 times (`--rwp-factor`) the lowest one so far in the series, and if a parameter is at its bound.
@@ -1338,6 +1438,15 @@ file and the pattern then get the list by d-spacing (Res = 5) in place of the la
 least along both axes (orthogonal distance regression), for sharp peaks on few points or an axis that is not exact; `place_error`
 over MCP. The result goes to the pattern, to a resolution file of FullProf (`.irf`, read with Res = 1) or to the values of an
 instrument (`.json`) for new projects. An AI client has `fit_resolution`.
+
+`hrpd peaks data.toml --williamson-hall sample.whp` gives the size of the crystallites and the strain in them from the
+breadths of the peaks in use, and Tools, Size and strain draws it. β* is the area of a peak over its height, in 1/d. One line is
+that of Williamson and Hall, β* = 1/D + 2ε/d, which adds the two breadths; the other, the average of size and strain,
+(β* d)² = β* d²/D + (2ε)², is for a Lorentzian of the size and a Gaussian of the strain. D is averaged over the volume, in Å, and
+ε is Δd/d. `--without-instrument` takes off the widths that the pattern has, with its resolution file, its Gaussian and its
+Lorentzian part each by itself, so they have to come from a standard; it is for scans of angles only. Without it the size comes
+out too small. The points go to a file of WinPLOTR with their h k l, 0 0 0 if no phase has a reflection there: 1/d and 1000 β* in
+`.whp`, β* d² and (β* d)² in `.ass`. An AI client has `williamson_hall`.
 
 `hrpd resolution lab6.h5 --out lab6.irf` writes the widths that a refined pattern has as such a file, to be read for other
 samples. The sizes, strains and own widths of the phases belong to the sample and are left out. For times of flight it is a

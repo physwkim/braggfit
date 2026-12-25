@@ -81,6 +81,7 @@ impl Law {
 }
 
 /// FWHM and Lorentzian share of both parts together.
+#[must_use]
 pub fn voigt(variance: f64, lorentz: f64) -> [f64; 2] {
     let g = (TO_FWHM * variance).sqrt();
     let l = lorentz;
@@ -96,10 +97,17 @@ pub fn voigt(variance: f64, lorentz: f64) -> [f64; 2] {
 }
 
 /// Both parts from the FWHM and the Lorentzian share.
-fn divided(fwhm: f64, eta: f64) -> [f64; 2] {
+#[must_use]
+pub fn divided(fwhm: f64, eta: f64) -> [f64; 2] {
     let gauss = 1.0 - eta * (0.74417 + eta * (0.24781 + eta * 0.00810));
     let lorentz = eta * (0.72928 + eta * (0.19289 + eta * 0.07783));
     [fwhm * fwhm * gauss.max(0.0) / TO_FWHM, fwhm * lorentz]
+}
+
+/// Integral breadth of the pseudo-Voigt function.
+#[must_use]
+pub fn breadth(fwhm: f64, eta: f64) -> f64 {
+    fwhm * (0.5 * PI * eta + (1.0 - eta) * 0.5 * (PI / LN_2).sqrt())
 }
 
 /// Places and weights on (0, 1).

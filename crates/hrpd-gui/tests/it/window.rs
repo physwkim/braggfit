@@ -12,7 +12,7 @@ use hrpd_engine::{BackgroundSpec, Sides};
 use hrpd_gui::session::{Action, Session, Subject};
 use hrpd_mcp::stack::Look;
 use hrpd_project::background;
-use hrpd_project::combine::{Combination, How};
+use hrpd_project::combine::{Combination, How, Scaling};
 use hrpd_project::stack::Stack;
 use hrpd_project::{Author, Command, End, Origin, Project};
 use serde_json::json;
@@ -1094,6 +1094,8 @@ fn files_come_in_and_go_out() {
     screen.until("plane", |s| s.session().place().section.is_some());
     for (item, file) in [
         ("Report…", "out.txt"),
+        ("Archive or structure report…", "archive.cif"),
+        ("Archive or structure report…", "archive.tex"),
         ("Correlation matrix…", "correlations.txt"),
         ("Curves of pattern…", "curves.txt"),
         ("Iterations of pattern…", "iterations.txt"),
@@ -1108,6 +1110,7 @@ fn files_come_in_and_go_out() {
         ("Density: difference map of g in pattern…", "density.inp"),
         ("Density: difference map of g in pattern…", "density.fou"),
         ("Structure solution: g in pattern…", "flipping.ins"),
+        ("Structure solution: g in pattern…", "flipping.sir"),
         ("Structure solution: g in pattern…", "flipping.hkl"),
         ("Structure solution: g in pattern…", "flipping.inflip"),
         ("Structure solution: g in pattern…", "flipping.edma"),
@@ -1124,6 +1127,26 @@ fn files_come_in_and_go_out() {
         screen.until(file, |s| s.sees(file));
         assert!(path.metadata().unwrap().len() > 100, "{file}");
     }
+    let items = folder.join("items.cif");
+    std::fs::write(&items, "data_items\n_diffrn_ambient_temperature 295\n").unwrap();
+    let further = "The same with items of a CIF or a picture…";
+    let path = folder.join("with-items.cif");
+    screen.pick(&items);
+    screen.pick(&path);
+    screen.click("Export");
+    screen.click(further);
+    screen.until("archive", |s| s.sees("with-items.cif"));
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("_diffrn_ambient_temperature 295\n"));
+    let path = folder.join("with-both.html");
+    screen.pick_all(&[&folder.join("plane.png"), &items]);
+    screen.pick(&path);
+    screen.click("Export");
+    screen.click(further);
+    screen.until("report", |s| s.sees("with-both.html"));
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("<th>Temperature (K)</th><td>295</td>"));
+    assert!(text.contains("data:image/png") && text.contains("data:image/svg+xml"));
     screen.pick(&folder.join("g.cif"));
     screen.click("1 Data");
     screen.reach("Add from CIF…");
@@ -2568,9 +2591,23 @@ fn two_files_are_put_together_as_new_data() {
         files,
         frames: None,
         how: How::Difference,
-        factors: vec![1.0, 0.5],
+        scaling: Scaling::Factors(vec![1.0, 0.5]),
     };
     let made = asked.run().unwrap();
+    assert_eq!(std::fs::read_to_string(&new).unwrap(), made.text());
+
+    screen.click("by monitor");
+    screen.typed("monitor counts of the patterns", "1000 2000");
+    screen.typed("common monitor count", "500");
+    screen.picture("series-monitor");
+    screen.picks.lock().unwrap().push(vec![new.clone()]);
+    screen.click("Write data…");
+    screen.until("the scaled file", |s| s.sees("monitor count of 500"));
+    let scaling = Scaling::Monitors {
+        counts: vec![1000.0, 2000.0],
+        to: Some(500.0),
+    };
+    let made = Combination { scaling, ..asked }.run().unwrap();
     assert_eq!(std::fs::read_to_string(&new).unwrap(), made.text());
 }
 

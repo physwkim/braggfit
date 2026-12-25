@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use hrpd_project::XAxis;
-use hrpd_project::combine::{Combination, How};
+use hrpd_project::combine::{Combination, How, Scaling};
 use hrpd_project::stack::{Layer, Stack};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
@@ -62,6 +62,12 @@ pub struct CombinePatterns {
     /// times; 1 if left out.
     #[serde(default)]
     pub factors: Vec<f64>,
+    /// Instead of factors: the counts of the beam monitor of each pattern, in their order. All are
+    /// scaled to the same count.
+    #[serde(default)]
+    pub monitors: Vec<f64>,
+    /// The monitor count they are scaled to; the mean of all if left out.
+    pub monitor_to: Option<f64>,
     /// The new data file: sum.h5 keeps what NXazint1d files say besides the points, such as the
     /// wavelength; sum.xye is text.
     pub path: PathBuf,
@@ -77,6 +83,15 @@ pub enum HowToCombine {
 
 impl CombinePatterns {
     pub fn combination(&self, files: Vec<PathBuf>) -> Result<Combination, String> {
+        let scaling = match (&self.factors[..], &self.monitors[..], self.monitor_to) {
+            (factors, [], None) => Scaling::Factors(factors.to_vec()),
+            (_, [], Some(_)) => return Err("monitor_to needs the monitors".into()),
+            ([], counts, to) => Scaling::Monitors {
+                counts: counts.to_vec(),
+                to,
+            },
+            _ => return Err("give the factors or the monitors, not both".into()),
+        };
         Ok(Combination {
             files,
             frames: self.frames.as_deref().map(str::parse).transpose()?,
@@ -85,7 +100,7 @@ impl CombinePatterns {
                 HowToCombine::Mean => How::Mean,
                 HowToCombine::Difference => How::Difference,
             },
-            factors: self.factors.clone(),
+            scaling,
         })
     }
 }

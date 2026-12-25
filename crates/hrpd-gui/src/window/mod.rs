@@ -5,6 +5,7 @@ mod absences;
 mod atoms;
 mod beside;
 mod calculate;
+mod change;
 mod create;
 mod crystal;
 pub mod density;
@@ -34,6 +35,7 @@ pub mod steps;
 pub mod structure;
 mod trial;
 mod waves;
+mod williamson_hall;
 mod zone;
 
 use std::path::{Path, PathBuf};
@@ -92,6 +94,8 @@ pub enum Purpose {
     Open,
     SaveAs,
     Export(Export),
+    /// What goes into the archive that is then asked for: a CIF with further items, a picture.
+    ArchiveFiles,
     /// New data of these, which are not of the project.
     Combine(Combination),
     /// For a new refinement.
@@ -128,6 +132,12 @@ pub enum Purpose {
     /// Of the map of a phase.
     Coefficients,
     CalculatorMolecule,
+    /// Of whatever the calculator calculates.
+    CalculatorFile,
+    /// The pattern to make other data of.
+    ChangeData,
+    /// Of the detector, to divide that pattern by.
+    Efficiency,
     Data {
         pattern: String,
         frame: Option<usize>,
@@ -192,6 +202,8 @@ pub enum Side {
     Lattice,
     Trial,
     Resolution,
+    WilliamsonHall,
+    Change,
     Groups,
     Simulate,
     /// The intensities of a single crystal.
@@ -258,6 +270,12 @@ fn tools() -> impl Iterator<Item = (Side, &'static str, &'static str)> {
             "Instrument widths",
             "Peak widths of the instrument",
         ),
+        (
+            Side::WilliamsonHall,
+            "Size and strain",
+            "Size and strain from the peaks",
+        ),
+        (Side::Change, "Pattern operations", "Pattern operations"),
         (Side::Groups, "Space groups", "Space and magnetic groups"),
         (Side::Search, "Search for a structure", "Search"),
         (Side::Simulate, "Simulated data", "Simulated data"),
@@ -287,7 +305,7 @@ const KEYS: [Key; 7] = [
 /// The curves keep at least this much where the window allows it.
 /// The endings that `hrpd_pcr::phase` reads.
 const STRUCTURES: &[&str] = &[
-    "cif", "CIF", "mcif", "MCIF", "ins", "INS", "res", "RES", "cfl", "CFL",
+    "cif", "CIF", "mcif", "MCIF", "ins", "INS", "res", "RES", "cfl", "CFL", "cel", "CEL",
 ];
 /// What is done sooner needs no word.
 const AT_ONCE: Duration = Duration::from_millis(400);
@@ -501,6 +519,8 @@ pub struct App {
     lattice: lattice::Conversion,
     trial: trial::Trying,
     resolution: resolution::Resolving,
+    breadths: williamson_hall::Breadths,
+    change: change::Changing,
     groups: groups::Browser,
     planes: planes::Planes,
     twins: crystal::Twins,
@@ -616,6 +636,8 @@ impl App {
             lattice: lattice::Conversion::default(),
             trial: trial::Trying::default(),
             resolution: resolution::Resolving::new(render),
+            breadths: williamson_hall::Breadths::new(render),
+            change: change::Changing::new(render),
             groups: groups::Browser::default(),
             planes: planes::Planes::default(),
             twins: crystal::Twins::default(),
@@ -694,7 +716,7 @@ impl App {
         own.unwrap_or_else(|| self.session.place().folder.clone())
     }
 
-    fn take(&mut self, picked: Picked) {
+    fn take(&mut self, ctx: &egui::Context, picked: Picked) {
         let Picked {
             purpose,
             base,
@@ -720,6 +742,22 @@ impl App {
                 }
             },
             Purpose::Export(export) => Action::Export(export, path),
+            Purpose::ArchiveFiles => {
+                let is_cif = |path: &PathBuf| {
+                    let ending = path.extension();
+                    ending.is_some_and(|ending| ending.eq_ignore_ascii_case("cif"))
+                };
+                let (mut items, mut pictures): (Vec<_>, Vec<_>) =
+                    paths.into_iter().partition(is_cif);
+                if items.len() > 1 || pictures.len() > 1 {
+                    let text = "An archive takes one CIF and one picture";
+                    self.notice = Some((true, text.into()));
+                    return;
+                }
+                let (items, picture) = (items.pop(), pictures.pop());
+                self.ask(ctx, Purpose::Export(Export::Archive { items, picture }));
+                return;
+            }
             Purpose::Combine(asked) => Action::Combine(asked, path),
             Purpose::TableOf { job } => Action::Table { job, path },
             Purpose::NewData => {
@@ -811,8 +849,20 @@ impl App {
                 self.maps.read(path);
                 return;
             }
+            Purpose::CalculatorFile => {
+                self.calculator.file = Some(path);
+                return;
+            }
             Purpose::CalculatorMolecule => {
                 self.calculator.molecule = Some(path);
+                return;
+            }
+            Purpose::ChangeData => {
+                self.change.file = Some(path);
+                return;
+            }
+            Purpose::Efficiency => {
+                self.change.efficiency = Some(path);
                 return;
             }
             Purpose::SearchList => {
@@ -1190,6 +1240,21 @@ impl App {
                 ui.menu_button("Export", |ui| {
                     if ui.button("Report…").clicked() {
                         self.ask(&ctx, Purpose::Export(Export::Report));
+                    }
+                    let about = "The whole refinement as one CIF for an archive or a journal: \
+                                 phases with bonds and angles, data, curves, reflections; a \
+                                 name in .html or .tex gives a report to read and print";
+                    if ui.button("Archive or structure report…").on_hover_text(about).clicked() {
+                        let (items, picture) = (None, None);
+                        self.ask(&ctx, Purpose::Export(Export::Archive { items, picture }));
+                    }
+                    let about = "First choose a CIF with what is not known here, such as the \
+                                 authors, the temperature and the instrument, for a report also \
+                                 or only a picture of the structure. A block of the CIF named \
+                                 like a pattern or a phase goes to the block of that";
+                    let button = ui.button("The same with items of a CIF or a picture…");
+                    if button.on_hover_text(about).clicked() {
+                        self.ask(&ctx, Purpose::ArchiveFiles);
                     }
                     if ui.button("Correlation matrix…").clicked() {
                         self.ask(&ctx, Purpose::Export(Export::Correlations));
@@ -2117,6 +2182,8 @@ impl App {
             | Side::Lattice
             | Side::Trial
             | Side::Resolution
+            | Side::WilliamsonHall
+            | Side::Change
             | Side::Groups
             | Side::Simulate
             | Side::Crystal
@@ -2195,6 +2262,16 @@ impl App {
                 whole(ui, |ui| {
                     self.resolution.show(ui, &desk, pattern, &mut requests)
                 });
+            }
+            Side::WilliamsonHall => {
+                let pattern = self.plot.pattern;
+                whole(ui, |ui| {
+                    self.breadths.show(ui, &desk, pattern, &mut requests)
+                });
+            }
+            Side::Change => {
+                let seen = (self.plot.pattern, self.plot.range());
+                whole(ui, |ui| self.change.show(ui, &desk, seen, &mut requests));
             }
             Side::Trial => whole(ui, |ui| self.trial.show(ui, &desk, self.plot.pattern)),
             Side::Groups => {
@@ -2532,6 +2609,25 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ..ask("Save the project", new(".h5"))
         },
         Purpose::Export(Export::Report) => ask("Export the report", new("-report.txt")),
+        Purpose::Export(Export::Archive { .. }) => Question {
+            kinds: vec![
+                ("CIF", &["cif"]),
+                ("report in HTML", &["html"]),
+                ("report in LaTeX", &["tex"]),
+            ],
+            ..ask("Export the archive or report", new("-archive.cif"))
+        },
+        Purpose::ArchiveFiles => Question {
+            kinds: vec![
+                (
+                    "CIF or picture",
+                    &["cif", "png", "jpg", "jpeg", "svg", "pdf"],
+                ),
+                ("any file", &["*"]),
+            ],
+            many: true,
+            ..ask("Choose the CIF of further items, a picture or both", None)
+        },
         Purpose::Export(Export::Correlations) => {
             ask("Export the correlation matrix", new("-correlations.txt"))
         }
@@ -2574,7 +2670,8 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
                 ("Superflip", &["inflip"]),
                 ("EDMA", &["edma"]),
                 ("SHELXS, crystal", &["ins"]),
-                ("SHELXS, |F|²", &["hkl"]),
+                ("SIR97, crystal", &["sir"]),
+                ("SHELXS and SIR97, |F|²", &["hkl"]),
             ],
             ..ask(
                 "Export to solve the structure",
@@ -2593,7 +2690,8 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
                 ("table", &["txt"]),
                 ("intensities", &["int"]),
                 ("SHELXS, crystal", &["ins"]),
-                ("SHELXS, |F|²", &["hkl"]),
+                ("SIR97, crystal", &["sir"]),
+                ("SHELXS and SIR97, |F|²", &["hkl"]),
             ],
             ..ask(
                 "Export the merged reflections",
@@ -2662,8 +2760,18 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ],
             ..ask("Export a drawing", new("-structure.vesta"))
         },
+        Purpose::Export(Export::Shape { .. }) => Question {
+            kinds: vec![("SHAPE", &["dat"])],
+            ..ask("Export polyhedra for SHAPE", new("-shape.dat"))
+        },
         Purpose::Export(Export::Structure { phase, .. }) => Question {
-            kinds: vec![("CIF", &["cif"]), ("magnetic CIF", &["mcif"])],
+            kinds: vec![
+                ("CIF", &["cif"]),
+                ("magnetic CIF", &["mcif"]),
+                ("CaRIne", &["ace"]),
+                ("PowderCell", &["cel"]),
+                ("STRUCTURE TIDY", &["stin"]),
+            ],
             ..ask("Export the structure", new(&format!("-{phase}.cif")))
         },
         Purpose::Export(Export::Plot(_)) => Question {
@@ -2706,7 +2814,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::Pcr => Question {
             kinds: vec![
                 ("FullProf PCR", &["pcr", "PCR"]),
-                ("search or Pawley refinement", &["cfl", "CFL"]),
+                ("search or refinement", &["cfl", "CFL"]),
                 ("any file", &["*"]),
             ],
             ..ask("Import a FullProf PCR file", None)
@@ -2715,7 +2823,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             kinds: vec![("structure", STRUCTURES), ("any file", &["*"])],
             ..ask("Add a phase", None)
         },
-        Purpose::PcrData | Purpose::Data { .. } => ask("Choose the data", None),
+        Purpose::PcrData | Purpose::Data { .. } | Purpose::ChangeData => {
+            ask("Choose the data", None)
+        }
+        Purpose::Efficiency => ask("Choose the efficiencies", None),
         Purpose::SurveyFiles => Question {
             many: true,
             kinds: vec![("structure", &["cif", "CIF"]), ("any file", &["*"])],
@@ -2734,6 +2845,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             kinds: vec![("PNG picture", &["png"])],
             ..ask("Save the picture", new("-3d.png"))
         },
+        Purpose::Export(Export::Cif(_)) => ask("Write the structure", new("-molecule.cif")),
         Purpose::Export(Export::Stack { .. }) => Question {
             kinds: vec![
                 ("CIF", &["cif"]),
@@ -2762,6 +2874,14 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             kinds: vec![("resolution file", &["irf"]), ("instrument", &["json"])],
             ..ask("Write the widths", new("-resolution.irf"))
         },
+        Purpose::Export(Export::WilliamsonHall(_)) => Question {
+            kinds: vec![
+                ("Williamson-Hall", &["whp"]),
+                ("average of size and strain", &["ass"]),
+            ],
+            ..ask("Write the points", new(".whp"))
+        },
+        Purpose::Export(Export::Changed(_)) => ask("Write the new data", new("-changed.xye")),
         Purpose::Combine(asked) => {
             let title = "Write the new data";
             let hdf5 = |file: &PathBuf| hrpd_io::is_hdf5(file).unwrap_or(false);
@@ -2787,9 +2907,18 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
             ..ask("Choose the structure", None)
         },
+        Purpose::CalculatorFile => Question {
+            kinds: vec![("any file", &["*"])],
+            ..ask("Choose the file", None)
+        },
         Purpose::CalculatorMolecule => Question {
             kinds: vec![
-                ("molecule", &["xyz", "mol", "sdf", "pdb", "cif", "CIF"]),
+                (
+                    "molecule",
+                    &[
+                        "xyz", "mol", "sdf", "pdb", "cif", "CIF", "txt", "res", "ins",
+                    ],
+                ),
                 ("any file", &["*"]),
             ],
             ..ask("Choose the molecule", None)
@@ -2811,7 +2940,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.answers();
         while let Ok(picked) = self.picked.try_recv() {
-            self.take(picked);
+            self.take(&ctx, picked);
         }
         if ctx.input(|input| input.viewport().close_requested()) && !self.closing {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);

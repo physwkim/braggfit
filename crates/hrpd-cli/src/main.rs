@@ -1,6 +1,7 @@
 mod absences;
 mod axes;
 mod calculate;
+mod change;
 mod combine;
 mod crystal;
 mod groups;
@@ -14,6 +15,7 @@ mod survey;
 mod waves;
 mod zone;
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -30,6 +32,7 @@ use hrpd_mcp::correlation::{self, Correlations};
 use hrpd_mcp::density::{AskedSection, density, given, map_of};
 use hrpd_mcp::drawing::{Arrows, Look, drawing};
 use hrpd_mcp::magnetic::{self, Quantity};
+use hrpd_mcp::paper::{self, Further};
 use hrpd_mcp::reflections::{file_text, reflections, text};
 use hrpd_mcp::simulate::{simulated, simulated_crystal};
 use hrpd_mcp::view::{REACH, carriers, of_fit, parse_list, pattern_name};
@@ -152,7 +155,8 @@ enum Action {
         /// Of shifts of the atoms, polar vectors, in place of moments
         #[arg(long)]
         displacements: bool,
-        /// Irreducible representations of your own in place of those worked out, as JSON
+        /// Irreducible representations of your own in place of those worked out, as JSON or in
+        /// an input file of BasIreps
         #[arg(long, value_name = "FILE")]
         irreps: Option<PathBuf>,
         /// The atom and its equivalents in the order and the cells wanted, such as
@@ -225,7 +229,22 @@ enum Action {
         #[arg(long)]
         phase: Option<String>,
         /// Write a file instead; magnetic CIF, with the moments and their symmetry, if it ends in
-        /// .mcif
+        /// .mcif, for CaRIne in .ace, for PowderCell in .cel, for STRUCTURE TIDY in .stin
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Write the whole refinement as one CIF for an archive or a journal: phases with bonds and
+    /// angles, data and curves point by point, reflections and agreement; or as a report.
+    Archive {
+        input: PathBuf,
+        /// A CIF with what a refinement does not know, such as the authors, the temperature and the
+        /// instrument; a block named like a pattern or a phase goes to the block of that
+        #[arg(long)]
+        with: Option<PathBuf>,
+        /// Of the structure, for a report: PNG or JPEG, for .html also SVG, for .tex also PDF
+        #[arg(long)]
+        picture: Option<PathBuf>,
+        /// Write a file instead; in .html or .tex a report without the points and reflections
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -300,6 +319,9 @@ enum Action {
         /// Longest distance to a corner (Å), up to 5
         #[arg(long, default_value_t = REACH)]
         reach: f64,
+        /// Write them as input of the program SHAPE too, a file in .dat
+        #[arg(long, value_name = "FILE")]
+        shape: Option<PathBuf>,
         /// Count the distances of each pair of elements in intervals of this many Å
         #[arg(long)]
         step: Option<f64>,
@@ -485,7 +507,8 @@ enum Action {
         #[arg(long)]
         phase: Option<String>,
         /// Write a file instead, a CIF if its name ends in .cif, the magnetic structure factors
-        /// if in .mstf, |F|² and the crystal for SHELXS if in .hkl and .ins; in .int the means of a
+        /// if in .mstf, |F|² and the crystal for SHELXS if in .hkl and .ins, or for SIR97 if in
+        /// .hkl and .sir; in .int the means of a
         /// list of intensities as such a list, or the sums over reflections that overlap in a Le
         /// Bail fit
         #[arg(long)]
@@ -538,6 +561,9 @@ enum Action {
     Zone(zone::Args),
     /// Write the sum, the mean or the difference of patterns as new data.
     Combine(combine::Args),
+    /// Make one pattern into other data.
+    #[command(subcommand)]
+    Pattern(change::Asked),
     /// List the reduced cell and the conventional cells of a lattice that is given by any of its
     /// cells.
     Cell(lattice::Args),
@@ -1567,10 +1593,28 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             let snapshot = open(input)?.1.snapshot();
             let (pattern, phase) = (pattern.as_deref(), phase.as_deref());
             let path = out.as_deref().unwrap_or(Path::new(""));
-            let text = hrpd_mcp::view::structure_file(&snapshot, pattern, phase, path)?;
+            let file = hrpd_mcp::view::structure_file(&snapshot, pattern, phase, path)?;
+            match out {
+                Some(path) => std::fs::write(path, file)?,
+                None => std::io::stdout().write_all(&file)?,
+            }
+        }
+        Action::Archive {
+            input,
+            with,
+            picture,
+            out,
+        } => {
+            let project = open(input)?.1;
+            let further = Further {
+                items: with.as_deref(),
+                picture: picture.as_deref(),
+            };
+            let path = out.as_deref().unwrap_or(Path::new(""));
+            let text = paper::file(&project, None, further, path)?;
             match out {
                 Some(path) => std::fs::write(path, text)?,
-                None => print!("{text}"),
+                None => std::io::stdout().write_all(text.as_bytes())?,
             }
         }
         Action::Draw {
@@ -1643,6 +1687,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             centre,
             corners,
             reach,
+            shape,
             step,
         } => {
             let asked = Coordination {
@@ -1653,8 +1698,14 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             let project = open(input)?.1;
             print!(
                 "{}",
-                polyhedra::polyhedra(&project, None, phase.as_deref(), asked, *step)?.text()
+                polyhedra::polyhedra(&project, None, phase.as_deref(), asked.clone(), *step)?
+                    .text()
             );
+            if let Some(path) = shape {
+                let made = polyhedra::shape(&project, None, phase.as_deref(), asked)?;
+                std::fs::write(path, made.text)?;
+                println!("# {} in {}", made.about, path.display());
+            }
         }
         Action::Valences {
             input,
@@ -1744,6 +1795,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Propagation(args) => return waves::run(args),
         Action::Zone(args) => zone::run(args)?,
         Action::Combine(args) => combine::run(args)?,
+        Action::Pattern(asked) => change::run(asked)?,
         Action::Cell(args) => lattice::run(args)?,
         Action::Axes(args) => axes::run(args)?,
         Action::Lower(args) => axes::lower(args)?,

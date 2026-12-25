@@ -365,7 +365,7 @@ impl Told {
     }
 }
 
-/// From a CIF, a structure file of SHELXL or a crystal file (.cfl). A refusal names the file.
+/// From a CIF, a structure file of SHELXL, a crystal file (.cfl) or one of PowderCell (.cel). A refusal names the file.
 pub fn read_structure(name: &str, path: &Path) -> Result<hrpd_pcr::Structure, EngineError> {
     hrpd_pcr::structure(name, path).map_err(|error| {
         let reason = match error {

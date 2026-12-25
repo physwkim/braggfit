@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use hrpd_pcr::{
-    Background, Data, Input, Issue, IssueKind, Pcr, Rewritten, asks_for_pawley, asks_for_search,
-    convert_search, convert_with, rewrite_pawley,
+    Background, Data, Input, Issue, IssueKind, Pcr, Rewritten, asks_for_pairs, asks_for_pawley,
+    asks_for_search, convert_pairs, convert_search, convert_with, rewrite_pawley,
 };
 
 pub use hrpd_pcr::{Geometry, Options};
@@ -70,7 +70,7 @@ pub fn convert(
     let source = Source { path, name, beside };
     if is_crystal(path) {
         let text = read(path)?;
-        if asks_for_search(&text) || !asks_for_pawley(&text) {
+        if asks_for_search(&text) || asks_for_pairs(&text) || !asks_for_pawley(&text) {
             return source.search(options);
         }
     }
@@ -149,7 +149,7 @@ fn is_crystal(path: &Path) -> bool {
 }
 
 /// Whether [`convert`] makes a project of the file at `path`: a control file, or a crystal file
-/// (.cfl) that says how to search for its structure or refine a pattern without one.
+/// (.cfl) that says how to search for its structure, refine a pattern without one or refine G(r).
 pub fn converts(path: &Path) -> bool {
     let is_control = path
         .extension()
@@ -235,7 +235,8 @@ impl Source<'_> {
             ));
         }
         let text = read(self.path)?;
-        if !asks_for_search(&text) {
+        let of_pairs = asks_for_pairs(&text);
+        if !(of_pairs || asks_for_search(&text)) {
             return Err(format!(
                 "{}: neither a search nor a pattern is here; a crystal file alone starts a phase",
                 self.name
@@ -246,8 +247,12 @@ impl Source<'_> {
             let name = Path::new(name).file_name()?;
             read(&self.path.with_file_name(name)).ok()
         };
-        let done = convert_search(&stem, &text, &named)
-            .map_err(|issue| self.listed(&[issue]).join("\n"))?;
+        let make = if of_pairs {
+            convert_pairs
+        } else {
+            convert_search
+        };
+        let done = make(&stem, &text, &named).map_err(|issue| self.listed(&[issue]).join("\n"))?;
         Ok(Converted {
             files: done.files,
             notes: self.listed(&done.notes),

@@ -321,6 +321,7 @@ fn the_tools_are_those_of_the_design() {
             "calculator",
             "cancel",
             "change_axes",
+            "change_pattern",
             "charges",
             "combine_patterns",
             "compare",
@@ -339,6 +340,7 @@ fn the_tools_are_those_of_the_design() {
             "groups_from_reflections",
             "import_model",
             "index",
+            "integrate_pattern",
             "job_status",
             "layers",
             "list_models",
@@ -381,6 +383,7 @@ fn the_tools_are_those_of_the_design() {
             "undo",
             "valence_map",
             "view_state",
+            "williamson_hall",
         ]
     );
 }
@@ -1113,6 +1116,46 @@ fn the_cif_of_a_joint_fit_has_a_block_for_each_pattern() {
     let text = std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap();
     assert_eq!(text.matches("data_").count(), 1, "{text}");
     assert!(text.contains("_diffrn_radiation_probe neutron\n"), "{text}");
+
+    let items = "data_who\n_audit_author_name 'A. N. Other'\ndata_neutrons\nloop_\n\
+                 _diffrn_ambient_temperature\n_diffrn_ambient_pressure\n295 '1 bar'\n";
+    std::fs::write(place.root.join("project/items.cif"), items).unwrap();
+    let asked = json!({ "kind": "archive", "path": "all.cif", "items": "items.cif" });
+    let told = client.call("export", asked).unwrap();
+    let path = told["path"].as_str().unwrap();
+    let text = std::fs::read_to_string(path).unwrap();
+    let blocks: Vec<&str> = text.split("\ndata_").collect();
+    assert_eq!(blocks.len(), 3, "{text}");
+    assert!(blocks[0].starts_with("data_g\n") && blocks[1].starts_with("x_rays\n"));
+    assert!(blocks[0].ends_with("\n_audit_author_name 'A. N. Other'"));
+    assert!(blocks[2].contains("_diffrn_ambient_pressure\n295 '1 bar'\n"));
+    assert!(blocks[0].contains("loop_\n_pd_block_diffractogram_id\nx_rays\nneutrons\n"));
+    let points = shared.snapshot().experiment.patterns[1]
+        .setup
+        .data
+        .two_theta
+        .len();
+    for (block, name) in blocks[1..].iter().zip(["x_rays", "neutrons"]) {
+        assert!(block.contains(&format!("_pd_block_id {name}\n")));
+        assert!(block.contains(&format!("_pd_proc_number_of_points {points}\n")));
+        assert!(block.contains("_pd_phase_block_id\ng g\n"), "{block}");
+        assert_eq!(block.matches("_pd_proc_ls_weight").count(), 1);
+        assert_eq!(block.matches("_refln_index_h").count(), 1);
+    }
+    let read = Phase::from_cif("g", std::path::Path::new(path)).unwrap();
+    assert_eq!(read.sites().len(), 3);
+    let asked = json!({ "kind": "archive", "path": "all.html", "items": "items.cif" });
+    let told = client.call("export", asked).unwrap();
+    let text = std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap();
+    assert_eq!(text.matches("<h2>").count(), 3, "{text}");
+    assert_eq!(text.matches("<img ").count(), 2);
+    let refused = json!({ "kind": "xye", "path": "a.xye", "items": "items.cif" });
+    assert!(
+        client
+            .call("export", refused)
+            .unwrap_err()
+            .contains("archive")
+    );
 }
 
 #[test]
@@ -1766,6 +1809,15 @@ fn files_for_other_ways_to_a_density_hold_the_observed_amplitudes() {
         text.contains("SFAC Pb\nSFAC S\nSFAC O\nUNIT 4 4 4\nTREF\nHKLF 4\nEND\n"),
         "{text}"
     );
+    let text = write("reflections", "pb.sir", Value::Null).unwrap();
+    assert!(
+        text.ends_with(
+            "\nspacegroup P 21 21 21\ncont Pb 4 S 4 O 4\nreflections pb.hkl\nformat (3I4,2F8.2)\n\
+             fosquared\n%continue\n"
+        ),
+        "{text}"
+    );
+    let text = write("reflections", "pb.ins", Value::Null).unwrap();
     let whole = text.replace("TREF", "FVAR 1\nPB1 1 0.15 0.22 0.31 11 0.05");
     let file = place.root.join("whole.ins");
     std::fs::write(&file, whole).unwrap();
@@ -2870,6 +2922,12 @@ fn polyhedra_have_the_distances_of_the_geometry_at_every_snapshot() {
     let spread = told["contacts"][0]["distribution"].as_array().unwrap();
     let counted: u64 = spread.iter().map(|one| one[1].as_u64().unwrap()).sum();
     assert_eq!(Some(counted), told["contacts"][0]["count"].as_u64());
+    let asked = json!({ "kind": "shape", "path": "a.dat",
+        "polyhedra": { "centre": "S", "reach": 3.2 } });
+    let told = client.call("export", asked).unwrap();
+    assert!(told["shows"].as_str().unwrap().contains("4 corners"));
+    let written = std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap();
+    assert!(written.contains("\n4 1\n"), "{written}");
     let refused = client.call("polyhedra", json!({ "centre": "Xe" }));
     assert!(refused.unwrap_err().contains("no atom Xe"));
 }
@@ -3564,6 +3622,10 @@ fn a_drawing_goes_out_with_what_was_asked() {
         (
             json!({ "kind": "drawing", "path": "a.fst", "drawing": { "arrows": "moments" } }),
             "no magnetic",
+        ),
+        (
+            json!({ "kind": "shape", "path": "a.dat" }),
+            "needs `polyhedra`",
         ),
         (
             json!({ "kind": "drawing", "path": "a.fst", "drawing": { "envelopes": true } }),
@@ -5406,10 +5468,70 @@ fn frames_of_an_area_detector_are_loaded_started_and_refined_in_turn() {
     let kept = hrpd_io::Loaded::read(kept, None).unwrap().azint.unwrap();
     assert!(kept.wavelength.is_some());
     assert_eq!(kept.values[0].0.name, "sample/temperature");
+
+    let slope = |mut asked: Value| {
+        asked["change"] = json!({ "derivative": { "points": 5 } });
+        asked["path"] = json!("slope.xye");
+        client.call("change_pattern", asked)
+    };
+    let made = slope(json!({ "file": "frames.h5", "frame": 2 })).unwrap();
+    assert_eq!(made["made_of"], "slope of frames.h5, frame 2 over 5 points");
+    let written = hrpd_io::Pattern::read(Path::new(made["path"].as_str().unwrap())).unwrap();
+    assert_eq!(made["points"], written.two_theta.len());
+    let over = |from: Value, to: &str| {
+        let change = json!({ "convert": { "from": from, "to": to } });
+        let asked = json!({ "file": made["path"], "change": change, "path": "q.xye" });
+        client.call("change_pattern", asked)
+    };
+    let moved = over(json!("angle:1.5"), "Q").unwrap();
+    assert_eq!(moved["made_of"], "slope.xye over Q (Å⁻¹)");
+    assert_eq!(moved["points"], made["points"]);
+    let told = over(Value::Null, "Q").unwrap_err();
+    assert!(told.contains("does not say what its x axis is"), "{told}");
+    let own = json!({ "efficiency": { "smoothing": { "by": "polynomial", "points": 5 } } });
+    let asked = json!({ "file": "frames.h5", "frame": 2, "change": own, "path": "share.xye" });
+    let share = client.call("change_pattern", asked).unwrap();
+    let own = json!({ "correct": { "efficiency": share["path"] } });
+    let asked = json!({ "file": "frames.h5", "frame": 2, "change": own, "path": "even.xye" });
+    let even = client.call("change_pattern", asked).unwrap();
+    assert_eq!(
+        even["made_of"],
+        "frames.h5, frame 2 by the efficiency of share.xye"
+    );
+    assert_eq!(even["points"], share["points"]);
+    let area = json!({ "file": "frames.h5", "frame": 2, "ends": 0 });
+    let area = client.call("integrate_pattern", area).unwrap();
+    assert_eq!(area["points"], made["points"]);
+    assert_eq!(area["area"], area["net_area"]);
+    assert_eq!(area["range"], made["range"]);
+    let told = slope(json!({ "file": "frames.h5", "pattern": "p" })).unwrap_err();
+    assert!(told.contains("without a name"), "{told}");
+    let told = slope(json!({ "frame": 2 })).unwrap_err();
+    assert!(told.contains("give the file"), "{told}");
+
     let told = combine("difference", json!([])).unwrap_err();
     assert!(told.contains("of two patterns, not of 3"), "{told}");
     let told = combine("sum", json!([1, 2])).unwrap_err();
     assert!(told.contains("2 factors for 3"), "{told}");
+    let by_monitor = |own: Value| {
+        let mut asked = json!({ "files": ["frames.h5"], "how": "sum", "path": "scaled.xye" });
+        let own = own.as_object().unwrap().clone();
+        asked.as_object_mut().unwrap().extend(own);
+        client.call("combine_patterns", asked)
+    };
+    let sum = by_monitor(json!({ "monitors": [100, 200, 300] })).unwrap();
+    let made_of = sum["made_of"].as_str().unwrap();
+    assert!(made_of.ends_with("monitor count of 200"), "{made_of}");
+    for (own, reason) in [
+        (json!({ "monitor_to": 5 }), "needs the monitors"),
+        (
+            json!({ "monitors": [1, 2, 3], "factors": [1, 2, 3] }),
+            "not both",
+        ),
+    ] {
+        let told = by_monitor(own).unwrap_err();
+        assert!(told.contains(reason), "{told}");
+    }
 
     let sequence = |frames: &str| {
         let asked = json!({
@@ -6593,11 +6715,16 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
             json!({ "files": ["data.xye", "data.xye"], "how": "sum", "path": "sum.xye" }),
         ),
         (
+            "change_pattern",
+            json!({ "file": "data.xye", "change": { "derivative": {} }, "path": "slope.xye" }),
+        ),
+        (
             "plot_series",
             json!({ "files": ["data.xye", "data.xye"], "path": "series.svg" }),
         ),
         ("reciprocal_plane", json!({ "path": "plane.svg" })),
         ("fit_resolution", json!({ "path": "widths.irf" })),
+        ("williamson_hall", json!({ "path": "breadths.whp" })),
         ("find_background", json!({})),
         ("find_peaks", json!({})),
         ("index", json!({})),
@@ -6630,12 +6757,14 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         let mut arguments = arguments.clone();
         let own = [
             "cancel",
+            "change_pattern",
             "combine_patterns",
             "export",
             "fit_resolution",
             "plot_series",
             "reciprocal_plane",
             "reduce_crystal_data",
+            "williamson_hall",
         ];
         if !own.contains(&name) {
             arguments["base_revision"] = json!(base);
@@ -6655,6 +6784,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         "find_groups",
         "geometry",
         "get_result",
+        "integrate_pattern",
         "groups_from_reflections",
         "job_status",
         "list_models",
@@ -7021,6 +7151,20 @@ fn the_widths_of_the_instrument_come_from_the_peaks() {
     let written = std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap();
     assert_eq!(json!(written), told["irf"]);
     assert_eq!(own.snapshot().revision, base);
+
+    let breadths = |asked: Value| client.call("williamson_hall", asked);
+    let told = breadths(json!({ "path": "breadths.whp" })).unwrap();
+    assert_eq!(told["points"].as_array().unwrap().len(), 11);
+    for line in ["williamson_hall", "average"] {
+        assert!(told["lines"][line]["slope"]["value"].is_f64(), "{told}");
+    }
+    let written = std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap();
+    assert_eq!(written.lines().count(), 11);
+    assert!(
+        breadths(json!({ "path": "breadths.txt" }))
+            .unwrap_err()
+            .contains(".whp")
+    );
 
     let told = fit(json!({ "hold": hold, "apply_at_revision": base })).unwrap();
     assert_eq!(told["revision"], json!(own.snapshot().revision));
@@ -7606,6 +7750,42 @@ fn structure_factors_are_those_of_the_list_of_reflections() {
         (found["d"].as_f64().unwrap() - 1.5).abs() < 1.0e-12,
         "{found}"
     );
+    let atoms = factors(json!({ "what": "positions" })).unwrap();
+    let atoms = atoms["positions"].as_array().unwrap();
+    let pair = [&atoms[0]["name"], &atoms[1]["name"]];
+    let found = factors(json!({ "what": "positions", "of": pair, "along": 1.0 })).unwrap();
+    assert_eq!(found["positions"], json!([atoms[0], atoms[1]]));
+    assert!(found["between"]["distance"].as_f64().unwrap() > 1.0);
+    let asked = json!({ "what": "displacements", "kind": "b", "values": [[0.8]] });
+    let found = factors(asked).unwrap();
+    let b = found["displacements"][0]["b_eq"].as_f64().unwrap();
+    assert!((b - 0.8).abs() < 1.0e-9);
+    let asked = json!({ "what": "matrices", "matrices": ["b a -c", "P F"] });
+    let found = factors(asked).unwrap();
+    assert!((found["determinant"].as_f64().unwrap() - 4.0).abs() < 1.0e-9);
+    let asked = json!({ "what": "orientation", "ub": [[0.2, 0, 0], [0, 0.2, 0], [0, 0, 0.1]] });
+    let found = factors(asked).unwrap();
+    assert!((found["volume"].as_f64().unwrap() - 250.0).abs() < 1.0e-9);
+    let asked = json!({ "what": "star", "group": "P m -3 m", "k": [0, 0, 0.5] });
+    let found = factors(asked).unwrap();
+    assert_eq!(found["arms"].as_array().unwrap().len(), 3);
+    let found = factors(json!({ "what": "ions", "ions": ["Fe3+"] })).unwrap();
+    assert_eq!(found["ions"][0]["term"]["symbol"], "6S5/2");
+    std::fs::write(place.root.join("project/radii.txt"), "O2- VI 1.5\n").unwrap();
+    let found = factors(json!({ "what": "radii", "file": "radii.txt", "ions": ["O2-"] }));
+    assert_eq!(found.unwrap()["radii"][0]["coordination"], "6");
+    std::fs::write(place.root.join("project/faces.txt"), "1 0 0 0.1\n").unwrap();
+    let asked = json!({ "what": "faces", "cell": [5, 5, 5, 90, 90, 90], "group": "P m -3 m",
+        "file": "faces.txt" });
+    let volume = factors(asked).unwrap()["volume"].as_f64().unwrap();
+    assert!((volume - 0.008).abs() < 1.0e-9);
+    std::fs::write(
+        place.root.join("project/cube.p4p"),
+        "CELL 10 10 10 90 90 90 1000\n",
+    )
+    .unwrap();
+    let found = factors(json!({ "what": "file", "file": "cube.p4p" })).unwrap();
+    assert_eq!(found["cell"]["volume"], 1000.0);
     let asked =
         json!({ "what": "symmetry", "group": "P m -3 m", "point": [0.5, 0, 0], "subgroups": 2 });
     let found = factors(asked).unwrap();
@@ -7624,6 +7804,12 @@ fn structure_factors_are_those_of_the_list_of_reflections() {
     let found = factors(json!({ "what": "molecule", "file": "peroxide.xyz" })).unwrap();
     let torsion = &found["molecule"]["torsions"][0];
     assert!((torsion["value"].as_f64().unwrap().abs() - 90.0).abs() < 1.0e-6);
+    let body = json!({ "name": "own", "phase": "ice", "cell": [6, 7, 8, 90, 105, 90] });
+    let asked = json!({ "what": "molecule", "file": "peroxide.xyz", "body": body });
+    let found = factors(asked).unwrap();
+    let body: hrpd_engine::Body = serde_json::from_value(found["body"]["body"].clone()).unwrap();
+    assert_eq!((&*body.phase, body.atoms.len()), ("ice", 4));
+    assert!(found["body"]["cif"].is_string());
     let cell = [5.0, 5.0, 5.0, 90.0, 90.0, 90.0];
     for asked in [
         json!({ "what": "factors", "radiation": "xray" }),
@@ -7660,6 +7846,23 @@ fn a_phase_is_added_with_what_its_file_has_wrong() {
         told.contains("Z1 has a displacement below zero in the file"),
         "{told}"
     );
+}
+
+#[test]
+fn a_powder_cell_file_goes_out_and_comes_in() {
+    let shared = project(300, 5);
+    let place = Place::new("powder-cell", Some(shared.clone()));
+    let client = place.client();
+    for path in ["a.cel", "a.ace", "a.stin"] {
+        let asked = json!({ "kind": "cif", "path": path });
+        client.call("export", asked).unwrap();
+    }
+    let base = shared.snapshot().revision;
+    let asked = json!({ "base_revision": base, "path": "a.cel", "name": "again" });
+    client.call("import_model", asked).unwrap();
+    let snapshot = shared.snapshot();
+    let cell = |name: &str| snapshot.params[name].value;
+    assert!((cell("again/a") - cell("g/a")).abs() < 1.0e-4);
 }
 
 #[test]

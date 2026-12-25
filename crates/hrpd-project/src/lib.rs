@@ -3,6 +3,7 @@
 //! history.
 
 pub mod absences;
+pub mod area;
 pub mod arrows;
 mod axes;
 pub mod axis;
@@ -12,6 +13,7 @@ pub mod beside;
 pub mod bragg;
 pub mod calibration;
 mod cell;
+pub mod change;
 pub mod combine;
 pub mod compare;
 mod container;
@@ -52,6 +54,7 @@ mod tally;
 pub mod trial;
 pub mod units;
 pub mod waves;
+pub mod williamson_hall;
 pub mod zone;
 
 use std::collections::{BTreeMap, BTreeSet};

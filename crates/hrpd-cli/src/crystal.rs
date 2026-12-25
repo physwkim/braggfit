@@ -17,7 +17,7 @@ pub struct Reduction {
     /// Measured intensities of a single crystal
     file: PathBuf,
     /// "columns" (h k l I σ and perhaps a domain), "fullprof", "hklf3", "hklf4", "hklf5", "sxd",
-    /// "cif", "coll5" (.fsq and .col), "d3" (flipping ratios), or a Fortran format such as "(6x,3f7.3,2f10.2)" that passes over the rest with x
+    /// "denzo" (a .x file), "cif", "coll5" (.fsq and .col), "d3" (flipping ratios), or a Fortran format such as "(6x,3f7.3,2f10.2)" that passes over the rest with x
     #[arg(long)]
     format: String,
     /// Lines of each reflection in a Fortran format

@@ -1076,15 +1076,7 @@ fn curve(
         log,
     ));
     if let Some(least) = setting.input.least_background {
-        if matches!(setting.pattern.background, Background::Filter(_)) {
-            log.drop(
-                setting.pattern.background.line(),
-                "background",
-                "a least background beside a filtered one",
-            );
-        } else {
-            writeln!(parts, "least = {least:?}").ok()?;
-        }
+        writeln!(parts, "least = {least:?}").ok()?;
     }
     if setting.input.held_background > 0 {
         writeln!(parts, "held = {}", setting.input.held_background).ok()?;

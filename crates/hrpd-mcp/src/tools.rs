@@ -8,9 +8,11 @@ use hrpd_engine::{
     PeakShape, Radiation, Sampling, ScatteringLength, Soft, State, Synthesis, TermSpec, Valences,
     Weighting,
 };
+use hrpd_project::area::{Area, Limits};
 use hrpd_project::axis::Axis;
 use hrpd_project::background::{self, Find};
 use hrpd_project::beside::Target;
+use hrpd_project::change;
 use hrpd_project::control::{self, Beside, Options, Place};
 use hrpd_project::create::{Monochromator, New, Polarization, Structure};
 use hrpd_project::given;
@@ -37,6 +39,7 @@ use serde_json::{Value, json};
 
 use crate::absences::{self, GroupsFromReflections};
 use crate::cells::{self, AddCell, CompareCells, Index};
+use crate::change::{ChangePattern, IntegratePattern};
 use crate::contrast::contrast;
 use crate::conventional::{
     ChangeAxes, ConventionalCell, LowerSymmetry, axes_for, conventional_cell,
@@ -54,6 +57,7 @@ use crate::landscape;
 use crate::layers;
 use crate::magnetic;
 use crate::modulated;
+use crate::paper::{self, Further};
 use crate::peaks::{self, EditPeaks, FindPeaks};
 use crate::planes::{self, AskedPlane};
 use crate::plot::{Format, Plot, contours, picture};
@@ -78,6 +82,7 @@ use crate::view::{
     words,
 };
 use crate::waves::{self, PropagationVector};
+use crate::williamson_hall::{self, AskWilliamsonHall};
 use crate::zone::{self, BrillouinZone};
 use crate::{Created, Opened, Server, Source, create, read_pcr};
 
@@ -397,9 +402,9 @@ enum KindName {
 #[serde(deny_unknown_fields)]
 struct ImportModel {
     /// A CIF, also a magnetic one (.mcif), whose moments come with it, a structure file of SHELX (.ins, .res) or a crystal file of the programs around
-    /// FullProf (.cfl), whose structure is added as a phase; a control file of FullProf (.pcr) or a
+    /// FullProf (.cfl) or a file of PowderCell (.cel), whose structure is added as a phase; a control file of FullProf (.pcr) or a
     /// crystal file that says how to search for its structure (GLOpSAnn) or holds the patterns of a
-    /// Pawley refinement, which replace the whole model and the data; or instrument parameters of GSAS-II (.instprm) or a
+    /// Pawley refinement or a measured G(r) (MolPDF), which replace the whole model and the data; or instrument parameters of GSAS-II (.instprm) or a
     /// resolution file of FullProf (.irf), whose wavelength, polarization, zero, widths and axial
     /// divergence take the place of those of a pattern.
     path: PathBuf,
@@ -1226,7 +1231,7 @@ struct Representations {
     #[serde(default)]
     displacements: bool,
     /// Irreducible representations of a table of one's own in place of those of this program: a
-    /// JSON file in the folder, or its content. They are numbered as they stand there.
+    /// JSON file or an input file of BasIreps (.smb) in the folder, or the JSON. They are numbered as they stand there.
     irreps: Option<irreps::Source>,
     /// Positions of the atom and its equivalents, in the order and the cells wanted. Those left
     /// out come after them.
@@ -1546,7 +1551,7 @@ struct Export {
     /// For anomalous_difference, which needs it and `pattern`: the pattern to compare with, of the
     /// same phases at a wavelength away from the absorption edge.
     reference: Option<String>,
-    /// For cif, density, simulated_crystal and drawing, not needed when there is only one, and for reflections, all if left out.
+    /// For cif, density, simulated_crystal, drawing and shape, not needed when there is only one, and for reflections, all if left out.
     phase: Option<String>,
     /// For cif, xye, curves, cycles, simulated, simulated_crystal, peaks, reflections and density; not needed when there is only one.
     pattern: Option<String>,
@@ -1565,6 +1570,8 @@ struct Export {
     valence_map: Option<landscape::Asked>,
     /// For drawing: what is in it.
     drawing: Option<AskedDrawing>,
+    /// For shape, which needs it: the polyhedra, all with the same number of corners.
+    polyhedra: Option<AskedBonds>,
     /// For picture: what is in it, as for the tool structure.
     structure: Option<AskedStructure>,
     /// For picture: a Brillouin zone in the place of the structure, as for the tool brillouin_zone.
@@ -1573,6 +1580,13 @@ struct Export {
     simulation: Option<AskedSimulation>,
     /// For simulated_crystal, which needs it. `phase` may be left out when there is only one.
     crystal: Option<AskedCrystal>,
+    /// For archive: a CIF with what a refinement does not know, such as the authors, the
+    /// temperature and the instrument. A block named like a pattern or a phase goes to the block of
+    /// that, any other to the first; an item that the refinement gives is refused.
+    items: Option<PathBuf>,
+    /// For archive in .html or .tex: a picture of the structure in PNG or JPEG, for .html also SVG,
+    /// for .tex also PDF.
+    picture: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
@@ -1600,7 +1614,8 @@ struct AskedDrawing {
 struct AskedBonds {
     /// The longest in Å, at most 5.
     reach: f64,
-    /// Label or element to draw polyhedra around; bonds only if left out.
+    /// Label or element in the middle of the polyhedra; a drawing has bonds only if left out, a
+    /// file for SHAPE takes every atom.
     centre: Option<String>,
     /// Labels or elements that the bonds go to; every neighbour if left out.
     #[serde(default)]
@@ -1613,13 +1628,19 @@ impl AskedDrawing {
             cells: self.cells,
             arrows: self.arrows,
             length: self.length,
-            bonds: self.bonds.map(|own| Coordination {
-                centre: own.centre,
-                corners: own.corners,
-                reach: own.reach,
-            }),
+            bonds: self.bonds.map(AskedBonds::read),
             map: self.map,
             envelopes: self.envelopes,
+        }
+    }
+}
+
+impl AskedBonds {
+    fn read(self) -> Coordination {
+        Coordination {
+            centre: self.centre,
+            corners: self.corners,
+            reach: self.reach,
         }
     }
 }
@@ -1713,9 +1734,15 @@ impl AskedSimulation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum Kind {
+    /// The whole refinement as one CIF for an archive or a journal: every phase with its bonds and
+    /// angles, every pattern point by point with its curves, reflections and agreement. `items`
+    /// adds what is not known here. A `path` in .html or .tex: the same as a report to read and
+    /// print, without the points and reflections; .html has a plot of every fit.
+    Archive,
     /// The structure of a phase, with standard uncertainties after a refinement; of a modulated
     /// phase the average structure, without the waves. A `path` in .mcif: magnetic CIF, with the
-    /// moments and the operations that keep them, in the cell after which they repeat.
+    /// moments and the operations that keep them, in the cell after which they repeat. In .ace for
+    /// CaRIne, .cel for PowderCell or .stin for STRUCTURE TIDY: cell, group and atoms alone.
     Cif,
     /// The observed data: 2θ (`two_theta`), time of flight in µs (`time_us`) energy in keV (`energy_kev`) or number of the reflection in a list (`number`), intensity, standard uncertainty.
     Xye,
@@ -1760,7 +1787,8 @@ enum Kind {
     /// finds the atoms in the result of Superflip, in .int for the intensities of one phase of a
     /// Le Bail fit with those that overlap in one sum, which `search` reads, in .mstf for the
     /// magnetic structure factors and interaction vectors of the reflections from moments, in .hkl
-    /// and .ins for |F|² and the crystal as SHELXS reads them for direct methods, one phase each;
+    /// and .ins for |F|² and the crystal as SHELXS reads them for direct methods, one phase each,
+    /// in .sir for the crystal as SIR97 reads it with the .hkl of the same name;
     /// else it is a table. Those of a list of
     /// intensities are merged, as a table or, in .int, as a list to load again.
     Reflections,
@@ -1778,6 +1806,9 @@ enum Kind {
     /// FullProf Studio, in .mcif for a magnetic CIF of the cells drawn, or without the moments in
     /// .sch for SCHAKAL and in .dat for STRUPLO. `drawing` says what is in it.
     Drawing,
+    /// Coordination polyhedra as input of the program SHAPE, which measures how far they are from
+    /// ideal ones; the path ends in .dat. `polyhedra` says which.
+    Shape,
     /// The picture that the tool structure shows, as .png; `structure` says what is in it, or
     /// `zone` for that of brillouin_zone. It needs the window.
     Picture,
@@ -2065,6 +2096,24 @@ impl Changed {
 }
 
 impl Server {
+    /// The pattern of a data file, or without one a measured pattern of the project.
+    fn source(
+        &self,
+        file: Option<&Path>,
+        frame: Option<usize>,
+        pattern: Option<&str>,
+    ) -> Result<change::Source, String> {
+        match (file, frame, pattern) {
+            (Some(file), frame, None) => change::Source::read(&self.folders.input(file), frame),
+            (None, None, pattern) => {
+                let snapshot = self.project()?.snapshot();
+                change::Source::of(&snapshot, &pattern_name(&snapshot, pattern)?)
+            }
+            (Some(_), _, Some(_)) => Err("a data file has one pattern, without a name".into()),
+            (None, Some(_), _) => Err("a frame is one of a file: give the file".into()),
+        }
+    }
+
     fn project(&self) -> Result<Project, String> {
         let project = self.slot().clone();
         project.ok_or_else(|| "no project is open: call open_project or new_project first".into())
@@ -2337,6 +2386,27 @@ impl Server {
             })?;
             return answer(&json!({ "path": path, "revision": revision }));
         }
+        if (asked.items.is_some() || asked.picture.is_some()) && asked.kind != Kind::Archive {
+            return Err("`items` and `picture` are for the kind archive".into());
+        }
+        if asked.kind == Kind::Archive {
+            if asked.pattern.is_some() || asked.phase.is_some() {
+                return Err("an archive has every pattern and phase: leave them out".into());
+            }
+            let input = |path: &PathBuf| self.folders.input(path);
+            let [items, picture] =
+                [&asked.items, &asked.picture].map(|own| own.as_ref().map(input));
+            let further = Further {
+                items: items.as_deref(),
+                picture: picture.as_deref(),
+            };
+            let revision = shown(&project, asked.revision)?.revision;
+            let (path, ()) = self.folders.write(&asked.path, |path| {
+                let text = paper::file(&project, Some(revision), further, path)?;
+                std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
+            })?;
+            return answer(&json!({ "path": path, "revision": revision }));
+        }
         if asked.map.is_some() && asked.kind != Kind::Density {
             return Err("`map` is for the kind density".into());
         }
@@ -2370,6 +2440,9 @@ impl Server {
         }
         if asked.drawing.is_some() && asked.kind != Kind::Drawing {
             return Err("`drawing` is for the kind drawing".into());
+        }
+        if asked.polyhedra.is_some() != (asked.kind == Kind::Shape) {
+            return Err("the kind shape needs `polyhedra`, and no other kind takes it".into());
         }
         let of_file = asked.kind == Kind::Cycles && asked.job.is_some();
         if asked.job.is_some() != (asked.kind == Kind::Series || of_file)
@@ -2427,6 +2500,17 @@ impl Server {
             })?;
             let about = [vec![found.title()], found.summary()].concat().join("; ");
             return answer(&json!({ "path": path, "shows": about, "revision": found.revision }));
+        }
+        if let Some(own) = asked.polyhedra.clone() {
+            if asked.pattern.is_some() {
+                return Err("polyhedra are of a phase, not of a pattern".into());
+            }
+            let phase = asked.phase.as_deref();
+            let made = polyhedra::shape(&project, asked.revision, phase, own.read())?;
+            let path = self.folders.write_text(&asked.path, &made.text)?;
+            return answer(
+                &json!({ "path": path, "shows": made.about, "revision": made.revision }),
+            );
         }
         if asked.kind == Kind::Drawing {
             if asked.pattern.is_some() {
@@ -2494,9 +2578,18 @@ impl Server {
             | Kind::Density
             | Kind::ValenceMap
             | Kind::Drawing
+            | Kind::Shape
             | Kind::Picture
+            | Kind::Archive
             | Kind::Series => unreachable!("handled above"),
-            Kind::Cif => structure_file(&snapshot, pattern, asked.phase.as_deref(), &asked.path)?,
+            Kind::Cif => {
+                let phase = asked.phase.as_deref();
+                let file = structure_file(&snapshot, pattern, phase, &asked.path)?;
+                let (path, ()) = self.folders.write(&asked.path, |path| {
+                    std::fs::write(path, &file).map_err(|e| format!("{}: {e}", path.display()))
+                })?;
+                return answer(&json!({ "path": path, "revision": snapshot.revision }));
+            }
             Kind::Xye => data_text(&snapshot, pattern)?,
             Kind::Curves => curves_text(&project, &snapshot, pattern, &asked.path)?,
             Kind::Cycles => match (asked.job, asked.file) {
@@ -2754,7 +2847,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Add the structure of a CIF or magnetic CIF (.mcif) or of a SHELX file (.ins, .res) or a crystal file (.cfl) as a phase, bring in the model of a FullProf control file (PCR) or the search or Pawley refinement that a crystal file (.cfl) asks for, or the values of an instrument from GSAS-II (.instprm) or FullProf (.irf). Read the notes: they name what was changed or left out."
+        description = "Add the structure of a CIF or magnetic CIF (.mcif) or of a SHELX file (.ins, .res) or a crystal file (.cfl) or a PowderCell file (.cel) as a phase, bring in the model of a FullProf control file (PCR) or the search, the Pawley refinement or the refinement against G(r) that a crystal file (.cfl) asks for, or the values of an instrument from GSAS-II (.instprm) or FullProf (.irf). Read the notes: they name what was changed or left out."
     )]
     async fn import_model(
         &self,
@@ -2779,13 +2872,13 @@ impl Server {
             ];
             let is_instrument = is("instprm") || is("instparm") || is("irf");
             if !is_instrument {
-                if !["cif", "mcif", "ins", "res", "cfl"]
+                if !["cif", "mcif", "ins", "res", "cfl", "cel"]
                     .iter()
                     .any(|end| is(end))
                 {
                     let path = path.display();
                     return Err(format!(
-                        "{path}: neither .cif, .mcif, .ins, .res, .cfl, .pcr, .instprm nor .irf"
+                        "{path}: neither .cif, .mcif, .ins, .res, .cfl, .cel, .pcr, .instprm nor .irf"
                     ));
                 }
                 if for_instrument.contains(&true) {
@@ -3512,6 +3605,74 @@ impl Server {
     }
 
     #[tool(
+        description = "The area of a pattern between two places of its x axis by trapezoids: in all, of the straight background through the means of a few points at each limit, and net of it, with the highest point, the centroid, the full width at half height and the net area by the height of what stands above the background. Uncertainties are those of the counts; data without them are taken as counts. The pattern is that of a data file, or a measured one of the project. Nothing is fitted: for overlapping peaks use find_peaks.",
+        annotations(read_only_hint = true)
+    )]
+    async fn integrate_pattern(
+        &self,
+        Parameters(asked): Parameters<IntegratePattern>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let source =
+                server.source(asked.file.as_deref(), asked.frame, asked.pattern.as_deref())?;
+            let limits = Limits {
+                from: asked.from,
+                to: asked.to,
+                ends: asked.ends.unwrap_or(3),
+            };
+            let area = limits.area(&source)?;
+            let known = |(value, esd): (f64, Option<f64>)| json!({ "value": value, "esd": esd });
+            let Area { from, to, .. } = area;
+            answer(&json!({
+                "pattern": area.of,
+                "range": [from, to],
+                "points": area.points,
+                "area": known(area.total),
+                "background": known(area.background),
+                "net_area": known(area.net),
+                "highest_at": area.at,
+                "height": known(area.height),
+                "centroid": area.centroid.map(known),
+                "fwhm": area.fwhm,
+                "net_area_by_height": area.breadth,
+                "background_at_limits": area.line,
+                "notes": area.notes,
+            }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "One pattern made into other data, written as text (xye) to a new file in the project folder or the export folder, for new_project or load_data. derivative: the slope at every point, from the parabola fitted to the points around it, not over gaps. convert: the same points over 2θ at another wavelength, time of flight, energy, d, Q, 1/d or sin θ/λ. efficiency and correct: how much the detector counts at each point, from a sample that scatters evenly, and a pattern divided by it. The pattern is that of a data file, or a measured one of the project. Uncertainties are carried along; data without them are taken as counts. The source is not changed.",
+        annotations(destructive_hint = false)
+    )]
+    async fn change_pattern(
+        &self,
+        Parameters(asked): Parameters<ChangePattern>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let source =
+                server.source(asked.file.as_deref(), asked.frame, asked.pattern.as_deref())?;
+            let made = asked
+                .change
+                .of(|file| server.folders.input(file))?
+                .run(&source)?;
+            let write = |path: &Path| made.write(path);
+            let (path, ()) = server.folders.write(&asked.path, write)?;
+            let places = &made.pattern.two_theta;
+            answer(&json!({
+                "path": path,
+                "made_of": made.title,
+                "points": places.len(),
+                "range": [places[0], places[places.len() - 1]],
+                "has_uncertainties": made.pattern.sigma.is_some(),
+                "notes": made.notes,
+            }))
+        })
+        .await
+    }
+
+    #[tool(
         description = "The history: every snapshot with who made it (human or ai) and by which command. Those marked same_step were made by the same call as the one before.",
         annotations(read_only_hint = true)
     )]
@@ -3973,7 +4134,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Coordination polyhedra of the atoms of a phase: corners, mean distance, distortion as the mean of ((d − mean)/mean)², distance of the atom from the middle of its corners, and volume of the convex hull; for a tetrahedron or an octahedron also the quadratic elongation, 1 when regular, and the variance of the angles in degrees². `contacts` has the spread of the distances between each pair of elements. Look at the distances first and choose `reach` in the gap after the first shell.",
+        description = "Coordination polyhedra of the atoms of a phase: corners, mean distance, effective distance (N/Σd⁻³)^⅓, distortion as the mean of ((d − mean)/mean)², distance of the atom from the middle of its corners, and volume of the convex hull; for a tetrahedron or an octahedron also the quadratic elongation, 1 when regular, and the variance of the angles in degrees². `contacts` has the spread of the distances between each pair of elements. Look at the distances first and choose `reach` in the gap after the first shell.",
         annotations(read_only_hint = true)
     )]
     async fn polyhedra(
@@ -4374,6 +4535,26 @@ impl Server {
     }
 
     #[tool(
+        description = "The size of the crystallites and the strain in them from the breadths of the peaks in use of the list (find_peaks), without a structure: `williamson_hall` is the line β* = 1/D + 2ε/d, `average` the line (β* d)² = β* d²/D + (2ε)² for a Lorentzian of the size and a Gaussian of the strain. The size D is in Å and is averaged over the volume, the strain ε is Δd/d. Read `notes`: unless without_instrument is given, the breadth of the instrument is still in the points, which makes the size too small. Points far off the line by their indices speak for a shape or a strain that depends on the direction. path writes the points as a file of WinPLOTR.",
+        annotations(destructive_hint = false)
+    )]
+    async fn williamson_hall(
+        &self,
+        Parameters(asked): Parameters<AskWilliamsonHall>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let snapshot = shown(&server.project()?, asked.revision)?;
+            let found = asked.run(&snapshot)?;
+            let mut all = williamson_hall::told(&found);
+            if let Some(path) = &asked.path {
+                all["path"] = json!(server.folders.write_text(path, &found.file(path)?)?);
+            }
+            answer(&all)
+        })
+        .await
+    }
+
+    #[tool(
         description = "Where a pattern has the reflections of a cell that you try, without a change to the project: that of a phase with other constants, or any with a space group. Only the constants that the space group leaves `free` are given. `explained` counts the peaks in use of the list (list_peaks) that have a reflection within half their width; `off` is the place of the nearest reflection less that of the peak. To take the cell over, set the constants of the phase, or call add_cell with `given`.",
         annotations(read_only_hint = true)
     )]
@@ -4492,7 +4673,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Small calculations that need no project, one by `what`: `planes` gives d, Q, 2θ, multiplicity and absence of reflections, by a list or down to d_min; `convert` one of d, 2θ, Q and sin θ/λ to the others, also to another wavelength; `angles` those between planes (h k l) and directions [u v w]; `transform` cell, indices and coordinates with other axes; `points` a distance, an angle or a torsion, and the shortest distance between equivalents; `matter` density, F(000), X-ray absorption, μR and neutron scattering length density of a formula; `factors` the structure factors of a CIF or of a phase of the project in its present state; `symmetry` the operations, Wyckoff positions and maximal subgroups of a space group, also with other axes, the site of a point with what it leaves free, and the cosets of a subgroup; `molecule` the Z-matrix of a molecule of an xyz, mol, sdf, pdb or cif file with the torsions about its bonds, or the list of molecules where a file has several. The tables have no neutron absorption: say so and do not supply it from memory.",
+        description = "Small calculations that need no project, one by `what`: `planes` gives d, Q, 2θ, multiplicity and absence of reflections, by a list or down to d_min; `convert` one of d, 2θ, Q and sin θ/λ to the others, also to another wavelength; `angles` those between planes (h k l) and directions [u v w]; `transform` cell, indices and coordinates with other axes; `points` a distance, an angle or a torsion, and the shortest distance between equivalents; `positions` those in Å in axes at right angles, of x y z or of the atoms of a CIF or a phase, with their centroid and, with `along`, the place at that distance from the first towards the second, as a hydrogen between its donor and acceptor; `displacements` U, B and β from each other, with the axes of the ellipsoids; `matrices` the product, inverse and eigenvectors of matrices; `orientation` the cell and its axes from a UB matrix; `star` the arms and the little group of a propagation vector; `ions` the electrons, ground state and magnetic moments of atoms and ions; `radii` those of ions, and their sums, from a table that the person has; `faces` the volume, areas and widths of a crystal from its faces and their distances in mm; `file` the cell, wavelength, group, formula and orientation that a .p4p of SAINT, .m50 of Jana or .x of DENZO gives, with notes on what in it does not agree; `matter` density, F(000), X-ray absorption, μR and neutron scattering length density of a formula; `factors` the structure factors of a CIF or of a phase of the project in its present state; `symmetry` the operations, Wyckoff positions and maximal subgroups of a space group, also with other axes, the site of a point with what it leaves free, and the cosets of a subgroup; `molecule` the Z-matrix of a molecule of an xyz, mol, sdf, pdb or cif file with the torsions about its bonds, or the list of molecules where a file has several, and with `body` the molecule as a rigid body for set_model (name its `phase`), where it stands in its CIF or in a new `cell` and `group` with the CIF of that crystal. The tables have no neutron absorption: say so and do not supply it from memory.",
         annotations(read_only_hint = true)
     )]
     async fn calculator(
@@ -4503,9 +4684,20 @@ impl Server {
             let mut calculation = asked.calculation;
             match &mut calculation {
                 hrpd_crystal::Calculate::Factors { cif: Some(own), .. }
+                | hrpd_crystal::Calculate::Positions(hrpd_crystal::AskPositions {
+                    cif: Some(own),
+                    ..
+                })
                 | hrpd_crystal::Calculate::Molecule(hrpd_crystal::AskMolecule {
                     file: own, ..
-                }) => *own = server.folders.input(own),
+                })
+                | hrpd_crystal::Calculate::Faces(hrpd_crystal::AskFaces {
+                    file: Some(own), ..
+                })
+                | hrpd_crystal::Calculate::File(hrpd_crystal::AskFile { file: own })
+                | hrpd_crystal::Calculate::Radii(hrpd_crystal::AskRadii { file: own, .. }) => {
+                    *own = server.folders.input(own);
+                }
                 _ => {}
             }
             let found = hrpd_crystal::calculate(&calculation, |phase| {

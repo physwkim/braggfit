@@ -340,7 +340,7 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
     dot(between, between).sqrt()
 }
 
-fn axes([a, b, c, alpha, beta, gamma]: [f64; 6]) -> [[f64; 3]; 3] {
+pub(crate) fn axes([a, b, c, alpha, beta, gamma]: [f64; 6]) -> [[f64; 3]; 3] {
     let [alpha, beta, gamma] = [alpha, beta, gamma].map(f64::to_radians);
     let x = beta.cos();
     let y = (alpha.cos() - beta.cos() * gamma.cos()) / gamma.sin();
@@ -453,7 +453,7 @@ fn position(atom: &drawing::Atom, cell: [f64; 6], r: [i32; 3], moved: bool) -> [
 }
 
 /// What decides whether two atoms are bound.
-struct Rule {
+pub(crate) struct Rule {
     longest: Option<f64>,
     /// Radius of each atom of the cell, and whether it is a metal.
     atoms: Vec<(f64, bool)>,
@@ -461,7 +461,16 @@ struct Rule {
 }
 
 impl Rule {
-    fn bound(&self, one: usize, two: usize, length: f64) -> bool {
+    pub fn of<'a>(elements: impl Iterator<Item = &'a str>, longest: Option<f64>) -> Self {
+        let atoms: Vec<_> = elements.map(|own| (covalent(own), is_metal(own))).collect();
+        Self {
+            longest,
+            metals_alone: atoms.iter().all(|(_, metal)| *metal),
+            atoms,
+        }
+    }
+
+    pub fn bound(&self, one: usize, two: usize, length: f64) -> bool {
         let ((one, metal), (two, other)) = (self.atoms[one], self.atoms[two]);
         length > SPLIT * (one + two)
             && length <= self.longest.unwrap_or(LOOSE * (one + two))
@@ -469,9 +478,14 @@ impl Rule {
     }
 
     /// Å
-    fn reach(&self) -> f64 {
-        let most = self.atoms.iter().map(|own| own.0).fold(0.0, f64::max);
-        self.longest.unwrap_or(LOOSE * 2.0 * most)
+    pub fn reach(&self) -> f64 {
+        let largest = |metals: bool| {
+            let own = self.atoms.iter().filter(|(_, metal)| metals || !metal);
+            own.map(|own| own.0).fold(0.0, f64::max)
+        };
+        // One of two that are bound is no metal, unless there is nothing else.
+        let most = largest(true) + largest(self.metals_alone);
+        self.longest.unwrap_or(LOOSE * most)
     }
 }
 
@@ -547,13 +561,7 @@ pub fn structure(phase: &Phase, choice: &Choice) -> Result<Structure, String> {
         let text = "are more than can be drawn";
         return Err(format!("{} atoms {text}, {MOST_ATOMS}", made.balls.len()));
     }
-    let rule = Rule {
-        longest: choice.longest,
-        atoms: (once.iter())
-            .map(|atom| (covalent(&atom.element), is_metal(&atom.element)))
-            .collect(),
-        metals_alone: once.iter().all(|atom| is_metal(&atom.element)),
-    };
+    let rule = Rule::of(once.iter().map(|atom| &*atom.element), choice.longest);
     made.surround(&rule, choice);
     made.bind(&rule, choice);
     made.point(choice);

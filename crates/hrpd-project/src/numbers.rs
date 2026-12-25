@@ -8,7 +8,9 @@ pub fn with_esd(value: f64, esd: Option<f64>) -> String {
 /// With `least` or more decimal places if there is an uncertainty; otherwise to seven digits, or to
 /// one more than `least`.
 pub fn rounded(value: f64, esd: Option<f64>, least: i32) -> String {
-    let Some(esd) = esd.filter(|esd| esd.is_finite() && *esd > 0.0) else {
+    // Where symmetry fixes a value, its uncertainty is what rounding left of zero.
+    let least_esd = 1e-12 * value.abs();
+    let Some(esd) = esd.filter(|esd| esd.is_finite() && *esd > least_esd) else {
         return significant(value, 7.max(least + 1));
     };
     let mut places = -(esd.log10().floor() as i32);
@@ -56,5 +58,7 @@ mod tests {
             assert_eq!(rounded(value, Some(0.0), 12), long);
         }
         assert_eq!(with_esd(0.999_84, Some(0.0012)), "0.9998(12)");
+        assert_eq!(with_esd(79.781_010_740_979, Some(4e-19)), "79.78101");
+        assert_eq!(with_esd(0.0, Some(0.0012)), "0.0000(12)");
     }
 }

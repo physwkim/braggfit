@@ -93,3 +93,80 @@ fn a_pawley_refinement_becomes_a_le_bail_fit() {
     let width = (8.0 * 2.0_f64.ln() * value("pattern/W")).sqrt();
     assert!((width - 0.4).abs() < 2.0e-3, "{width}: {said}");
 }
+
+#[test]
+fn a_crystal_file_with_a_measured_g_of_r_is_converted_and_refined() {
+    let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cfl-pairs");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let phase = |a: f64| {
+        format!(
+            "PHASE_1 1.0\nTITLE salt\nCell {a} {a} {a} 90 90 90\nSpgr P m -3 m\n\
+             Atom Cs1 Cs 0 0 0 0.8 1\nAtom Cl1 Cl 0.5 0.5 0.5 1.6 1\ngvary cell\nvary biso\n"
+        )
+    };
+    let pattern = "PATTERN_1 1.0\nPDF_RANGE 2 0.02 12\nQMAX 20\nDAMP 0.02\n\
+                   PDFGETFILE made.gr\nPDFFORMAT ASCII\ngvary scalef\n";
+    let run = |program: &str, words: &[&str]| -> String {
+        let done = Command::new(program)
+            .args(words)
+            .current_dir(&folder)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&done.stdout);
+        let failed = String::from_utf8_lossy(&done.stderr);
+        assert!(done.status.success(), "{words:?}: {said}{failed}");
+        said.into_owned()
+    };
+    let (convert, hrpd) = (env!("CARGO_BIN_EXE_hrpd-pcr"), env!("CARGO_BIN_EXE_hrpd"));
+    let grid: String = (100..=600)
+        .map(|step| format!("{:.2} 0\n", 0.02 * f64::from(step)))
+        .collect();
+    std::fs::write(folder.join("made.gr"), grid).unwrap();
+    std::fs::write(folder.join("true.cfl"), format!("{pattern}{}", phase(4.12))).unwrap();
+    run(convert, &["convert", "true.cfl", "--out", "true"]);
+    run(hrpd, &["calc", "true/project.toml", "--out", "true.xy"]);
+    let drawn = std::fs::read_to_string(folder.join("true.xy")).unwrap();
+    let points = drawn.lines().filter(|line| !line.starts_with('#'));
+    let points = points.map(|line| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        format!("{} {} 0.01\n", words[0], words[2])
+    });
+    std::fs::write(folder.join("made.gr"), points.collect::<String>()).unwrap();
+    std::fs::write(folder.join("one.cfl"), format!("{pattern}{}", phase(4.1))).unwrap();
+    run(convert, &["convert", "one.cfl", "--out", "one"]);
+    let said = run(hrpd, &["rietveld", "one/project.toml"]);
+    let line = said
+        .lines()
+        .find(|line| line.trim_start().starts_with("salt/a "));
+    let line = line.unwrap_or_else(|| panic!("no cell: {said}"));
+    let a: f64 = line.split_whitespace().nth(1).unwrap().parse().unwrap();
+    assert!((a - 4.12).abs() < 1.0e-5, "{said}");
+}
+
+#[test]
+fn an_input_takes_the_structure_of_a_powder_cell_file() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cel");
+    std::fs::create_dir_all(&folder).unwrap();
+    let points = (0..50).map(|i| format!("{:.1} 5\n", 10.0 + f64::from(i)));
+    std::fs::write(folder.join("data.xy"), points.collect::<String>()).unwrap();
+    std::fs::write(
+        folder.join("a.cel"),
+        "CELL 4.6 4.6 2.96 90 90 90\nTi 22 Ti4+ 0 0 0 1.0 0.4\nO 8 O2- 0.305 0.305 0 1.0\n\
+         RGNR 136\n",
+    )
+    .unwrap();
+    std::fs::write(
+        folder.join("a.toml"),
+        "[data]\nfile = \"data.xy\"\nsampling = \"point\"\nweighting = \"sqrt\"\n\
+         [instrument]\nwavelength = 1.2\npolarization = 0.5\n[model]\nbackground_terms = 2\n\
+         [[phase]]\nname = \"g\"\ncif = \"a.cel\"\n",
+    )
+    .unwrap();
+    let input = Input::read(&folder.join("a.toml")).unwrap();
+    let project = input.project(&folder).unwrap();
+    assert!((project.snapshot().params["g/c"].value - 2.96).abs() < 1.0e-9);
+    let notes = input.notes(&folder, &project);
+    let told = |own: &&String| own.contains("atoms without B (line 3)");
+    assert_eq!(notes.iter().filter(told).count(), 1, "{notes:?}");
+}

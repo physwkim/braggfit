@@ -249,7 +249,7 @@ pub(crate) fn measurement(
             }
         }
     }
-    let Some((method, report)) = snapshot.refined() else {
+    let Some((_, report)) = snapshot.refined() else {
         return Ok(text);
     };
     let mut item = |name: &str, value: f64| {
@@ -270,25 +270,56 @@ pub(crate) fn measurement(
         }
         item("_refine_ls_goodness_of_fit_all", factors.chi2.sqrt());
     }
-    let found = match method {
-        Method::Rietveld => partition(
-            &snapshot.experiment,
-            &snapshot.params,
-            method,
-            snapshot.extracted(),
-        )?,
-        Method::LeBail => Vec::new(),
-    };
-    let fits = found.get(index).map_or(&[][..], |own| &own.phases);
-    if let Some(fit) = fits.iter().find(|fit| Some(&*fit.phase) == phase) {
-        if let Some(value) = fit.bragg {
-            item("_refine_ls_R_I_factor", value);
-        }
-        if let Some(value) = fit.structure_factor {
-            item("_refine_ls_R_factor_all", value);
-        }
+    if let Some(phase) = phase {
+        let found = agreement(snapshot, pattern)?;
+        let own = found.iter().find(|own| own.phase == phase);
+        text += &own.map_or(String::new(), Agreement::items);
     }
     Ok(text)
+}
+
+/// Of a phase with a pattern.
+pub(crate) struct Agreement {
+    pub phase: String,
+    bragg: Option<f64>,
+    structure_factor: Option<f64>,
+}
+
+impl Agreement {
+    pub fn items(&self) -> String {
+        let all = [
+            ("_refine_ls_R_I_factor", self.bragg),
+            ("_refine_ls_R_factor_all", self.structure_factor),
+        ];
+        let known = all.into_iter().filter_map(|(name, value)| {
+            let value = value.filter(|value| value.is_finite())?;
+            Some(format!("{name} {value:.4}\n"))
+        });
+        known.collect()
+    }
+}
+
+/// Of the phases whose intensities a Rietveld refinement calculated.
+pub(crate) fn agreement(snapshot: &Snapshot, pattern: &str) -> Result<Vec<Agreement>, String> {
+    let Some((Method::Rietveld, _)) = snapshot.refined() else {
+        return Ok(Vec::new());
+    };
+    let found = partition(
+        &snapshot.experiment,
+        &snapshot.params,
+        Method::Rietveld,
+        snapshot.extracted(),
+    )?;
+    let members = &snapshot.experiment.patterns;
+    let index = members.iter().position(|member| member.name == pattern);
+    let phases = index.and_then(|index| found.into_iter().nth(index));
+    let phases = phases.map_or_else(Vec::new, |own| own.phases);
+    let own = phases.into_iter().map(|fit| Agreement {
+        phase: fit.phase.to_string(),
+        bragg: fit.bragg,
+        structure_factor: fit.structure_factor,
+    });
+    Ok(own.collect())
 }
 
 fn block(phase: &Phase, crystal: &str, esd: &impl Fn(&str) -> Option<f64>, least: i32) -> String {
