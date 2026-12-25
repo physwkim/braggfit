@@ -633,9 +633,9 @@ X-ray intensities of a crystal are taken as corrected for polarization. A twin a
 the domains, the first being the rest; `hklf5` brings the domains itself, and FullProf's list of several phases
 (`dim 3` on its second line) with `format = "fullprof"` the phases, in the order of the project, and their domains.
 `white` is FullProf's file of a crystal in a white beam (Laue or time of flight): each reflection has its own wavelength,
-which its extinction follows, and the number of its scale becomes the domain. Its equivalents are not averaged, and it is
-refused for electrons and for X-rays with f′ and f″ from the table. It holds one phase: with several, each has its own
-`[[pattern]]` and list, as the import of a PCR file writes it.
+which its extinction follows, and the number of its scale becomes the domain. It names no phases: with several, give each its own
+list in its own `[[pattern]]`, with `phase` in `[pattern.data.intensities]` and `patterns` under the `[[phase]]`. Its equivalents are not averaged, and it is
+refused for electrons and for X-rays with f′ and f″ from the table.
 Equivalent reflections stay apart in the refinement; `hrpd reflections` writes their means.
 `extinction` can then also be `model = "anisotropic"`, with `<phase>/extinction11` to `extinction23`. Beside patterns, a
 phase's extinction acts on the lists only, its widths, strain, size and line shifts on the patterns only, and its texture
@@ -1237,7 +1237,8 @@ Known limits:
   for each phase bring all weight fractions within the limits, with or without it. The correction alone brings
   corundum within them and puts brucite 0.4 wt% below.
 - Where U, V, W leave no Gaussian width at some angle a refinement can creep: 65 iterations for one PbSO4
-  case, which was within 0.02 esd of the end after 13.
+  case, which was within 0.02 esd of the end after 13. One that is within 0.05 esd of the end ends as
+  converged when 15 iterations have not brought more than that.
 - PbSO4 (Hill 1992) with neutrons: O2 x and O3 y end up to 0.0002 outside the range of the round robin,
   0.4 to 2 esd, alone and together with the X-rays.
 - NdB4 on WISH (time of flight, four banks): `a` is 0.56 % above the published single crystal, where 0.5 % was

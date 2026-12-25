@@ -169,3 +169,61 @@ fn the_representations_of_shifts_and_of_moments_are_listed() {
     let (moments, shifts) = (listed(&[]), listed(&["--displacements"]));
     assert_ne!(found(&moments), found(&shifts), "{moments}");
 }
+
+/// FullProf's file of a white beam names no phases, so each has its own.
+#[test]
+fn two_phases_in_a_white_beam_have_a_list_each() {
+    let place = Place(Path::new(env!("CARGO_TARGET_TMPDIR")).join("white"));
+    std::fs::create_dir_all(&place.0).unwrap();
+    let write = |name: &str, text: String| std::fs::write(place.0.join(name), text).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data");
+    let mut fit = String::from("[model]\nbackground_terms = 0\n");
+    for (name, scale) in [("general", 0.5), ("oblique", 0.3)] {
+        let cif = data.join(format!("{name}.cif"));
+        let phase = format!(
+            "[[phase]]\nname = \"{name}\"\ncif = \"{}\"\n",
+            cif.display()
+        );
+        let instrument = "instrument]\nradiation = \"neutron\"\n";
+        write(
+            "model.toml",
+            format!(
+                "[{instrument}wavelength = 0.8\n[model]\nbackground_terms = 0\n{phase}\
+                 [parameters]\n\"{name}/scale\" = {scale}\n"
+            ),
+        );
+        let made = place
+            .made("made.hkl", &["--counts", "100000", "--seed", "7"])
+            .unwrap();
+        let mut list = String::from("t\n(3i4,2f12.3,i4,f9.4)\n0\n");
+        for (row, wavelength) in rows(&made).iter().zip([0.6, 0.8, 1.0].iter().cycle()) {
+            let [h, k, l, value, sigma] = row[..] else {
+                panic!("{row:?}");
+            };
+            list += &format!("{h:4}{k:4}{l:4}{value:12.3}{sigma:12.3}   1{wavelength:9.4}\n");
+        }
+        write(&format!("{name}.int"), list);
+        fit += &format!(
+            "{phase}patterns = [\"in_{name}\"]\n[[pattern]]\nname = \"in_{name}\"\n[pattern.data]\n\
+             file = \"{name}.int\"\nintensities = {{ format = \"white\", phase = \"{name}\" }}\n\
+             [pattern.{instrument}"
+        );
+    }
+    fit += "[parameters]\n\"general/Pb1/x\" = 0.153\n\"oblique/Pb1/x\" = 0.147\n\
+            [[stage]]\nfree = [\"*/scale\"]\n[[stage]]\nfree = [\"*/scale\", \"*/Pb1/x\"]\n";
+    write("fit.toml", fit);
+    let said = place.run(&["rietveld", "fit.toml"]).unwrap();
+    for (name, truth) in [
+        ("general/Pb1/x", 0.15),
+        ("oblique/Pb1/x", 0.15),
+        ("in_general/general/scale", 1.0),
+        ("in_oblique/oblique/scale", 1.0),
+    ] {
+        let last = &said[said.rfind(name).unwrap()..];
+        let [value, esd] = refined(last, name);
+        assert!(
+            (value - truth).abs() < 4.0 * esd,
+            "{name} {value} {esd}\n{said}"
+        );
+    }
+}
