@@ -103,6 +103,11 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[("project.hrpd --phase name", "lab6.h5 --phase LaB6")],
     ),
     (
+        "hrpd magnetic-subgroups --in project.hrpd --phase name --no-grey",
+        &[("project.hrpd --phase name", "lab6.h5 --phase LaB6")],
+    ),
+    ("hrpd magnetic-subgroups \"Pnma1'\" --all", &[]),
+    (
         "hrpd polyhedra pbso4.h5 --centre S --corners O --reach 2.2",
         &[],
     ),
@@ -188,6 +193,15 @@ const SECTION: &str = "hrpd density lab6.h5 --plane 1,-1,0 @";
 
 /// Options with their values in the prose, and a command that takes them at the place of `@`.
 const OPTIONS: &[(&str, &str)] = &[
+    (
+        "--axes \"2 0 0; 0 1 0; 0 0 1\"",
+        "hrpd magnetic-subgroups \"Pnma1'\" @",
+    ),
+    ("--kind 4", "hrpd magnetic-subgroups \"P-11'\" @"),
+    (
+        "--pick 3 --point \"0.5 0 0\"",
+        "hrpd magnetic-subgroups \"Pnma1'\" @",
+    ),
     (
         "--against \"sample/temperature (K)\"",
         "hrpd sequence frames.toml frames.h5 --table frames.csv @",

@@ -1319,6 +1319,18 @@ for each place that is not a domain of another one the axes and the origin, the 
 atom may have. The wave vector is that of the phase if left out, and has to be 0 or half a vector of the reciprocal lattice. An AI
 client has `place_magnetic_group`, and the window the button Places in, with Use place for a phase whose moments are given by atom: its moments
 keep their sizes and turn to where the group lets them be.
+
+`hrpd magnetic-subgroups --in project.hrpd --phase name --no-grey` lists the magnetic groups that moments with wave vector 0 can have in
+a phase: the subgroups of its space group with time reversal, one of each class of conjugates, with index, type, BNS number, the axes
+and origin of the tables, and operations that make it. `hrpd magnetic-subgroups "Pnma1'" --all` does so from a group by name, by its
+operations or by a Hall symbol. They keep the cell, so a wave vector of 1/2 needs the cell after which the moments repeat:
+`--axes "2 0 0; 0 1 0; 0 0 1"`. The index is 2 unless `--index` or `--all` say otherwise, and `--kind 4` leaves one type. `--pick 3
+--point "0.5 0 0"` takes one from the list, prints an operation for each of its domains with its kind (time reversal, antiphase,
+inversion, orientation) and the sites into which that one falls, each with its moment. Operations of superspace,
+`"-x1,-x2,-x3,-x4,1; x1,x2,x3,x4+1/2,-1"`, are taken too; no table of superspace groups comes with the program, so a subgroup is named
+by the group of its average crystal. An AI client has `magnetic_subgroups`, and the window Tools, Space groups, Subgroups, where one
+becomes the magnetic symmetry of a phase.
+
 A group of types I to III has the same symbol after Opechowski and Guccione as in the BNS tables; for type IV the number stands
 alone.
 

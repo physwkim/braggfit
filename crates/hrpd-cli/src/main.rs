@@ -462,6 +462,9 @@ enum Action {
     Groups(groups::Find),
     /// Print the operations of a magnetic space group, and the moment that it allows at a point.
     MagneticGroup(groups::Magnetic),
+    /// List the subgroups of a magnetic space group, or of superspace, that keep the cell, and the
+    /// domains and sites in one of them.
+    MagneticSubgroups(groups::Subgroups),
     /// Merge the measured intensities of a single crystal, and tell its Laue class and the space
     /// groups that its absences allow.
     Reduce(crystal::Reduction),
@@ -1547,6 +1550,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Axes(args) => axes::run(args)?,
         Action::Groups(args) => groups::find(args)?,
         Action::MagneticGroup(args) => groups::magnetic(args)?,
+        Action::MagneticSubgroups(args) => groups::lower(args)?,
         Action::Reduce(args) => crystal::reduction(args)?,
         Action::Twins(args) => crystal::twins(args)?,
         Action::TwinDomains(args) => crystal::domains(args)?,

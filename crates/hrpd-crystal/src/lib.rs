@@ -5,6 +5,7 @@ use hrpd_io::PatternError;
 
 mod affine;
 mod calculate;
+pub mod classes;
 mod factors;
 mod geometry;
 pub mod hall;
@@ -25,7 +26,7 @@ pub use factors::{Factor, Factors};
 pub use geometry::{Angle, Angles, Nearest, Plane, Planes, Points, Position, Transformed};
 pub use lattice::{Hkl, Matrix, Rotation, Vector, any_metric};
 pub use matter::{Absorption, Matter, Properties};
-pub use operations::Nature;
+pub use operations::{Nature, Operations};
 pub use orientation::{DomainLaw, DomainLaws, Given, Orientations, domain_laws};
 pub use reduce::{
     Absent, Class, Condition, Disagreeing, Forbidding, Friedel, MeanIntensity, Natures, Place,

@@ -8,6 +8,7 @@
 
 mod named;
 pub mod placed;
+pub mod subgroups;
 
 use std::sync::LazyLock;
 

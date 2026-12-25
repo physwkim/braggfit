@@ -40,6 +40,7 @@ use crate::crystal;
 use crate::density::{self, AskedSection};
 use crate::drawing::{self, Arrows, Look};
 use crate::groups::placed::places;
+use crate::groups::subgroups::{AskSubgroups, subgroups};
 use crate::groups::{AskMagneticGroup, FindGroups, find_groups, magnetic_group};
 use crate::landscape;
 use crate::layers;
@@ -3988,6 +3989,27 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |_| answer(&magnetic_group(&asked)?.shown()))
             .await
+    }
+
+    #[tool(
+        description = "The subgroups of a magnetic space group that keep its cell, one of each class of conjugates: index, type (1 without time reversal, 2 grey, 3 with it on half of the rotations, 4 with it on a translation), BNS number and symbol, `axes_of_the_tables` in those of the group, how many conjugates there are (1 for a normal subgroup), and `operations` that make it. Without `group` it is the space group of a phase of the project with time reversal by itself, so that the list has the magnetic groups which moments with wave vector 0 can have; for another wave vector take `axes` of the cell after which the moments repeat. The index is 2 unless `index` or `all` say otherwise. `pick` takes one by its number: `picked.domains` has one operation for each domain with its relation to the first, time reversal, antiphase, inversion or orientation, and with `point` `picked.sites` the sites into which that one falls, with the moment allowed at each. Operations of superspace are taken too: what is named then is the group of the average crystal.",
+        annotations(read_only_hint = true)
+    )]
+    async fn magnetic_subgroups(
+        &self,
+        Parameters(asked): Parameters<AskSubgroups>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let phase = match asked.group {
+                Some(_) => None,
+                None => {
+                    let snapshot = server.project()?.snapshot();
+                    Some(magnetic::phase(&snapshot, asked.phase.as_deref())?)
+                }
+            };
+            answer(&subgroups(&asked, phase.as_ref())?.shown())
+        })
+        .await
     }
 
     #[tool(

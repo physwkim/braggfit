@@ -17,6 +17,10 @@ use super::crystal::{Answer, field, given};
 use super::desk::{Desk, caption, colored, name};
 use crate::magnetic::set;
 
+mod lower;
+
+use lower::{Beside, Lower};
+
 const OF: &str = "the groups";
 /// Subgroups with the rotations or the translations of up to so many times fewer.
 const SUBGROUPS: usize = 4;
@@ -43,6 +47,7 @@ pub struct Browser {
     magnetic: Answer<MagneticGroup>,
     /// Of the snapshot with this number.
     places: Option<(u64, Answer<Places>)>,
+    lower: Lower,
 }
 
 fn choose<T: Copy + PartialEq>(
@@ -139,6 +144,10 @@ impl Browser {
         pattern: usize,
         requests: &mut Vec<Request>,
     ) {
+        if self.asked.magnetic && self.lower.is_listed() {
+            self.lower(ui, desk, pattern, requests);
+            return;
+        }
         self.filter(ui, desk);
         if self.listed.as_ref().is_none_or(|own| own.0 != self.asked) {
             self.listed = Some((self.asked.clone(), find_groups(&self.asked)));
@@ -152,6 +161,10 @@ impl Browser {
         }
         if self.asked.magnetic {
             self.name_it(ui, desk, requests);
+            self.lower(ui, desk, pattern, requests);
+            if self.lower.is_listed() {
+                return;
+            }
         }
         ui.separator();
         match self.chosen {
@@ -164,6 +177,28 @@ impl Browser {
                              moments that it allows.";
                 ui.label(colored(about, desk.colors.muted));
             }
+        }
+    }
+
+    fn lower(&mut self, ui: &mut Ui, desk: &Desk<'_>, pattern: usize, requests: &mut Vec<Request>) {
+        let member = desk.view.snapshot.experiment.patterns.get(pattern);
+        let phases = member.map_or(&[][..], |member| &member.setup.phases);
+        let chosen = match self.chosen {
+            Some(Chosen::Magnetic(own)) => {
+                Some(self.named.clone().unwrap_or_else(|| own.bns.to_owned()))
+            }
+            _ => None,
+        };
+        let beside = Beside {
+            group: given(&self.operations).map(str::to_owned).or(chosen),
+            axes: &self.axes,
+            origin: &self.origin,
+        };
+        self.lower.ask(ui, desk, phases, &beside, requests);
+        if self.lower.is_listed() {
+            ui.separator();
+            field(ui, desk, ("point", "x y z", OF), &mut self.point);
+            (self.lower).show(ui, desk, phases, &self.point, requests);
         }
     }
 

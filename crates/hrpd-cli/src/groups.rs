@@ -1,11 +1,13 @@
 //! The tables of the space groups and the magnetic space groups.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use hrpd_cli::input::{Error, Input};
 use hrpd_cli::{folder, open, print};
 use hrpd_crystal::input::numbers;
+use hrpd_engine::Phase;
 use hrpd_mcp::groups::placed::places;
+use hrpd_mcp::groups::subgroups::{AskSubgroups, subgroups};
 use hrpd_mcp::groups::{AskMagneticGroup, FindGroups, System, find_groups, magnetic_group};
 use hrpd_mcp::magnetic::phase;
 use hrpd_project::is_project;
@@ -60,6 +62,46 @@ pub struct Magnetic {
     wave: Option<[f64; 3]>,
 }
 
+#[derive(clap::Args)]
+pub struct Subgroups {
+    /// As for magnetic-group; "Pnma1'" is the group of a crystal without moments. Or operations of
+    /// superspace: "-x1,-x2,-x3,-x4,1; x1,x2,x3,x4+1/2,-1"
+    #[arg(allow_hyphen_values = true, required_unless_present = "input")]
+    group: Option<String>,
+    /// Instead: input or project, for the space group of a phase of it with time reversal by itself
+    #[arg(long = "in", conflicts_with = "group")]
+    input: Option<PathBuf>,
+    /// Not needed when there is only one
+    #[arg(long, requires = "input")]
+    phase: Option<String>,
+    /// Other axes in those of the group, by rows. A larger cell, "2 0 0; 0 1 0; 0 0 1", lets the
+    /// subgroups lose translations
+    #[arg(long, allow_hyphen_values = true)]
+    axes: Option<String>,
+    /// Another origin in the axes of the group
+    #[arg(long, allow_hyphen_values = true)]
+    origin: Option<String>,
+    /// So many times fewer operations [default: 2]
+    #[arg(long, value_parser = clap::value_parser!(u16).range(2..))]
+    index: Option<u16>,
+    /// Those of every index
+    #[arg(long, conflicts_with = "index")]
+    all: bool,
+    /// Only those of type 1 without time reversal, 2 grey, 3 with it on half of the rotations, 4
+    /// with it on a translation
+    #[arg(long, value_parser = clap::value_parser!(u8).range(1..=4))]
+    kind: Option<u8>,
+    /// Without the grey ones, in which there are no moments
+    #[arg(long)]
+    no_grey: bool,
+    /// The number of one in the list, for its domains
+    #[arg(long)]
+    pick: Option<usize>,
+    /// "x y z" of a site, for those it falls into in the one that is picked
+    #[arg(long, value_parser = numbers::<3>, allow_hyphen_values = true, requires = "pick")]
+    point: Option<[f64; 3]>,
+}
+
 fn system(text: &str) -> Result<System, String> {
     let mut all = System::ALL.into_iter();
     let own = all.find(|own| own.word().eq_ignore_ascii_case(text));
@@ -83,13 +125,37 @@ pub fn find(args: &Find) -> Result<(), Error> {
     Ok(())
 }
 
+fn phase_in(input: &Path, name: Option<&str>) -> Result<Phase, Error> {
+    let project = match is_project(input) {
+        true => open(input)?.1,
+        false => Input::read(input)?.without_data().project(folder(input))?,
+    };
+    Ok(phase(&project.snapshot(), name)?)
+}
+
+pub fn lower(args: &Subgroups) -> Result<(), Error> {
+    let phase = (args.input.as_ref())
+        .map(|input| phase_in(input, args.phase.as_deref()))
+        .transpose()?;
+    let asked = AskSubgroups {
+        group: args.group.clone(),
+        phase: None,
+        axes: args.axes.clone(),
+        origin: args.origin.clone(),
+        index: args.index.map(usize::from),
+        all: args.all,
+        kind: args.kind,
+        no_grey: args.no_grey,
+        pick: args.pick,
+        point: args.point,
+    };
+    print!("{}", subgroups(&asked, phase.as_ref())?.text());
+    Ok(())
+}
+
 pub fn magnetic(args: &Magnetic) -> Result<(), Error> {
     if let Some(input) = &args.input {
-        let project = match is_project(input) {
-            true => open(input)?.1,
-            false => Input::read(input)?.without_data().project(folder(input))?,
-        };
-        let phase = phase(&project.snapshot(), args.phase.as_deref())?;
+        let phase = phase_in(input, args.phase.as_deref())?;
         print!("{}", places(&args.group, &phase, args.wave)?.text());
         return Ok(());
     }

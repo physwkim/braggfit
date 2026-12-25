@@ -1,11 +1,12 @@
 //! Groups given by operations that may reverse time and act on coordinates of superspace.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::f64::consts::TAU;
 
 use serde::Serialize;
 
 use crate::affine::{sums, whole, within};
+use crate::classes::Relation;
 use crate::lattice::{Hkl, Rotation, Vector, determinant, real, times, transposed, with_inversion};
 use crate::{CrystalError, refuse};
 
@@ -182,6 +183,91 @@ impl Operations {
             next += 1;
         }
         Ok(Self { all, is_magnetic })
+    }
+
+    pub fn size(&self) -> usize {
+        self.all.len()
+    }
+
+    /// The number of what comes of each after each other one; the identity is the first.
+    pub(crate) fn products(&self) -> Vec<Vec<usize>> {
+        let keys = self.all.iter().map(Operation::key).zip(0..);
+        let place: HashMap<_, usize> = keys.collect();
+        let row = |own: &Operation| {
+            let made = self.all.iter().map(|first| place[&own.after(first).key()]);
+            made.collect()
+        };
+        self.all.iter().map(row).collect()
+    }
+
+    /// `x,-y+1/2,z,-1`, with four and more coordinates `x1,-x2+1/2,x3,x4,1`.
+    pub fn text(&self, number: usize) -> String {
+        let own = &self.all[number];
+        let size = own.shift.len();
+        let name = |j: usize| match size {
+            3 => LETTERS[j].to_string(),
+            _ => format!("x{}", j + 1),
+        };
+        let mut text = String::new();
+        for (row, shift) in own.linear.iter().zip(&own.shift) {
+            let start = text.len();
+            for (j, v) in row.iter().enumerate().filter(|own| *own.1 != 0) {
+                match *v {
+                    v if v < 0 => text.push('-'),
+                    _ if text.len() > start => text.push('+'),
+                    _ => {}
+                }
+                if v.abs() != 1 {
+                    text += &v.abs().to_string();
+                }
+                text += &name(j);
+            }
+            if *shift > 0.0 {
+                text += &format!("+{}", crate::input::fraction(*shift));
+            }
+            text.push(',');
+        }
+        text + if own.reverses_time { "-1" } else { "1" }
+    }
+
+    /// What the operation makes of a domain.
+    pub(crate) fn relation(&self, number: usize) -> Relation {
+        let own = &self.all[number];
+        let turn = |sign: i32| {
+            let entry = |i: usize, j: usize| if i == j { sign } else { 0 };
+            (own.linear.iter().enumerate())
+                .all(|(i, row)| (row.iter().enumerate()).all(|(j, v)| *v == entry(i, j)))
+        };
+        let still = own.shift.iter().all(|v| *v == 0.0);
+        match (turn(1), turn(-1)) {
+            (true, _) if still && !own.reverses_time => Relation::Same,
+            (true, _) if still => Relation::TimeReversal,
+            (true, _) => Relation::Antiphase,
+            (_, true) => Relation::Inversion,
+            _ => Relation::Orientation,
+        }
+    }
+
+    /// Less for an operation that is easier to picture.
+    pub(crate) fn effort(&self, number: usize) -> (bool, usize, i32) {
+        let own = &self.all[number];
+        let moved = own.shift.iter().filter(|v| **v != 0.0).count();
+        let rotation = own.rotation();
+        let trace: i32 = (0..3).map(|i| rotation[i][i]).sum();
+        (own.reverses_time, moved, -trace)
+    }
+
+    /// 1 to 4: without time reversal, with it alone, with a turn only, with a translation.
+    pub fn kind(&self, members: &[usize]) -> u8 {
+        let mut kind = 1;
+        for own in members.iter().filter(|own| self.all[**own].reverses_time) {
+            match self.relation(*own) {
+                Relation::TimeReversal => return 2,
+                Relation::Antiphase => kind = 4,
+                _ => kind = kind.max(3),
+            }
+        }
+        kind
     }
 
     /// The part in the crystal of each operation.

@@ -215,6 +215,14 @@ fn groups_are_listed_and_one_is_printed() {
     let places = said(&[&["magnetic-group", "P_c4/mcc"][..], &layers].concat());
     assert!(places.contains("M1: 0, 0, mz"), "{places}");
 
+    let lower = ["magnetic-subgroups", "--in", "placed.toml", "--no-grey"];
+    let lower = said(&[&lower[..], &["--pick", "1", "--point", "0.5 0 0"]].concat());
+    assert!(lower.contains("BNS 123.345"), "{lower}");
+    assert!(lower.contains("domains of subgroup 1"), "{lower}");
+    let wave = "-x1,-x2,-x3,-x4,1; x1,x2,x3,x4+1/2,-1";
+    let average = said(&["magnetic-subgroups", wave, "--all"]);
+    assert!(average.contains("average P-1"), "{average}");
+
     let refused = hrpd(folder, &["groups", "Pnmb"]);
     assert!(!refused.status.success());
 }
