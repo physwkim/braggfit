@@ -5,6 +5,7 @@
 
 mod conventional;
 mod dichotomy;
+pub mod flight;
 pub mod form;
 mod index;
 mod merit;

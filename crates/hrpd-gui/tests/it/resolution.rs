@@ -3,13 +3,14 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use hrpd_engine::{TermSpec, back_to_back};
 use hrpd_gui::session::{Action, Session, Subject};
 use hrpd_io::Pattern;
 use hrpd_project::peaks::Search;
 use hrpd_project::{Author, Caller, Command, Project};
 use serde_json::{Value, json};
 
-use crate::common::{Client, folder, save, setup, until};
+use crate::common::{Client, folder, save, setup, times, until};
 use crate::screen::{SIZES, Screen};
 
 /// Gaussian peaks of a standard, one of them twice as wide as the others, and their list.
@@ -48,20 +49,14 @@ fn measured() -> Project {
     project
 }
 
-fn by_client(path: &Path, place_error: f64) -> Value {
+fn by_client(path: &Path, asked: Value) -> Value {
     let folder = path.parent().unwrap().to_owned();
     let session = Session::start(folder, Arc::new(hrpd_cli::read), None, || {}).unwrap();
     session.send(Action::Serve(0), 0, Subject::Window);
     let client = Client::new(&until("server", || session.place().server.clone()));
     let opened = client.call("open_project", json!({ "path": path, "base_revision": 0 }));
     opened.unwrap();
-    let hold = json!({ "X": 0.0, "Y": 0.0 });
-    client
-        .call(
-            "fit_resolution",
-            json!({ "hold": hold, "place_error": place_error }),
-        )
-        .unwrap()
+    client.call("fit_resolution", asked).unwrap()
 }
 
 #[test]
@@ -82,7 +77,7 @@ fn the_widths_of_the_list_go_to_a_file_and_to_the_pattern() {
     screen.click("Fit the widths");
     screen.until("the fit", |s| s.sees("Rwp"));
     screen.settle();
-    let theirs = by_client(&path, 0.0);
+    let theirs = by_client(&path, json!({ "hold": { "X": 0.0, "Y": 0.0 } }));
     let (rwp, chi2) = (&theirs["rwp"], &theirs["chi2"]);
     let told = format!(
         "Rwp {:.2} %, chi² {:.2}",
@@ -95,7 +90,10 @@ fn the_widths_of_the_list_go_to_a_file_and_to_the_pattern() {
 
     screen.enter("error of the places", "0.3");
     screen.click("Fit the widths");
-    let theirs = by_client(&path, 0.3);
+    let theirs = by_client(
+        &path,
+        json!({ "hold": { "X": 0.0, "Y": 0.0 }, "place_error": 0.3 }),
+    );
     let told = format!("chi² {:.2}", theirs["chi2"].as_f64().unwrap());
     screen.until("the fit along both axes", |s| s.sees(&told));
     screen.settle();
@@ -123,4 +121,75 @@ fn the_widths_of_the_list_go_to_a_file_and_to_the_pattern() {
         let own = snapshot.params.get(&format!("pattern/{letter}")).unwrap();
         assert_eq!(json!(own.value), theirs["constants"][letter]["value"]);
     }
+}
+
+/// Peaks of a standard over times of flight, one of them broader than the others, and their list.
+fn of_times() -> Project {
+    let mut setup = times().snapshot().experiment.patterns[0].setup.clone();
+    let count = |(i, at): (usize, &f64)| {
+        let peak = |n: i32| {
+            let d = 1.7 * 1.08f64.powi(n);
+            let wide = if n == 5 { 1.6 } else { 1.0 };
+            let widths = [wide * (12.0 * d + 1.5 * d * d), 0.3];
+            60_000.0 * back_to_back(at - 5000.0 * d, widths, [0.3 / d, 0.04])[0]
+        };
+        90.0 + (i * 37 % 11) as f64 + (0..12).map(peak).sum::<f64>()
+    };
+    let two_theta = setup.data.two_theta.clone();
+    setup.data = Arc::new(Pattern {
+        intensity: two_theta.iter().enumerate().map(count).collect(),
+        two_theta,
+        sigma: None,
+    });
+    setup.phases.clear();
+    let project = Project::new(setup).unwrap();
+    let find = Command::FindPeaks {
+        pattern: "pattern".into(),
+        search: Search {
+            significance: 8.0,
+            ..Search::default()
+        },
+    };
+    let caller = Caller {
+        author: Author::Human,
+        base: None,
+    };
+    project.change(caller, vec![find]).unwrap();
+    project
+}
+
+#[test]
+fn the_widths_over_times_have_a_law_and_values_for_single_peaks() {
+    let path = folder("resolution-times").join("p.json");
+    save(&of_times(), &path);
+    let mut screen = Screen::opened("resolution-times", &path, SIZES[0]);
+    screen.tool("Instrument widths");
+    screen.settle();
+    assert!(screen.sees("12 peaks in use"), "{}", screen.names());
+    screen.click("sigma²");
+    screen.click("Fit the widths");
+    screen.until("the fit", |s| s.sees("Rwp"));
+    screen.settle();
+    let theirs = by_client(&path, json!({ "each": ["sigma"] }));
+    let told = format!("chi² {:.2}", theirs["chi2"].as_f64().unwrap());
+    assert!(screen.sees(&told), "{told}: {}", screen.names());
+    let peaks = theirs["peaks"].as_array().unwrap();
+    let variance = |i: usize| peaks[i]["sigma"].as_f64().unwrap();
+    assert!(variance(5) > 1.5 * variance(6), "{peaks:?}");
+    assert!(!screen.sees("°"), "{}", screen.names());
+    screen.picture("resolution-times");
+
+    let revision = screen.session().view().snapshot.revision;
+    screen.reach("Give the pattern these widths");
+    screen.click("Give the pattern these widths");
+    screen.settle();
+    let snapshot = screen.session().view().snapshot.clone();
+    assert!(snapshot.revision > revision);
+    let terms = &snapshot.experiment.patterns[0].setup.terms;
+    let text = terms.iter().find_map(|term| match term.spec() {
+        Some(TermSpec::ResolutionFile { text, res: 5, .. }) => Some(text),
+        _ => None,
+    });
+    assert_eq!(json!(text), theirs["irf"]);
+    screen.picture("resolution-times-given");
 }

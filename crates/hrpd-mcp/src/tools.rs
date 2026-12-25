@@ -4096,7 +4096,7 @@ impl Server {
     }
 
     #[tool(
-        description = "The peak widths of the instrument from the peaks of a standard, without a cell or a structure: all peaks in use of the list (find_peaks) are fitted together with one law of the widths, U V W X Y and the axial divergence, while their places and areas are free. `own_fwhm` is the width of a peak fitted by itself: one that is much broader than `fwhm` is of something else or two peaks, so take it out of use or split it with edit_peaks. The answer holds the text of a FullProf resolution file; path writes it or the values of an instrument, for new_project and other patterns. The project changes only with apply_at_revision.",
+        description = "The peak widths of the instrument from the peaks of a standard, without a cell or a structure: all peaks in use of the list (find_peaks) are fitted together with one law of the widths, U V W X Y and the axial divergence, or over times of flight sigma, gamma, alpha and beta by the d-spacing, while their places and areas are free. Of times, `each` gives single peaks values of their own (`sigma` is the Gaussian variance in µs², `gamma` the Lorentzian FWHM in µs, `alpha` and `beta` the rates in 1/µs). `own_fwhm` is the width of a peak fitted by itself: one that is much broader than `fwhm` is of something else or two peaks, so take it out of use or split it with edit_peaks. The answer holds the text of a FullProf resolution file; path writes it or the values of an instrument, for new_project and other patterns. The project changes only with apply_at_revision.",
         annotations(destructive_hint = false)
     )]
     async fn fit_resolution(

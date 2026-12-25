@@ -81,7 +81,7 @@ impl Law {
 }
 
 /// FWHM and Lorentzian share of both parts together.
-pub(crate) fn voigt(variance: f64, lorentz: f64) -> [f64; 2] {
+pub fn voigt(variance: f64, lorentz: f64) -> [f64; 2] {
     let g = (TO_FWHM * variance).sqrt();
     let l = lorentz;
     let sum = g.powi(5)

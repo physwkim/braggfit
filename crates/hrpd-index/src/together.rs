@@ -424,6 +424,8 @@ pub struct Together {
     /// Those that ended at the bound beyond which the counts would take them.
     pub at_bound: Vec<bool>,
     pub peaks: Vec<Fitted>,
+    /// Peaks that share points.
+    pub groups: Vec<Range<usize>>,
     /// Not reduced.
     pub chi2: f64,
     /// Σ (counts / error)²
@@ -576,6 +578,7 @@ pub fn fit<S: Shared>(
         constants: state.common,
         esds,
         peaks: found,
+        groups: problem.groups.iter().map(|g| g.peaks.clone()).collect(),
         chi2,
         total,
         points,

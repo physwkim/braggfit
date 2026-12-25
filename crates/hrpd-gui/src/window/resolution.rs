@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use egui::{Checkbox, DragValue, Grid, Ui, vec2};
 use hrpd_project::peaks::Listed;
-use hrpd_project::resolution::{Asked, Constant, LETTERS, Resolution};
+use hrpd_project::resolution::{Asked, Constant, Kind, PART_NAMES, Resolution};
 use rsplot::{CurveSpec, ErrorBars, LineStyle, Plot1D, Symbol, YAxis};
 
 use super::crystal::Answer;
@@ -22,6 +22,22 @@ const WORDS: [&str; 6] = [
     "X / cos θ of the Lorentzian width, deg",
     "Y tan θ of the Lorentzian width, deg",
     "S/L + H/L, the axial divergence, which draws out the peaks at low angles",
+];
+const OF_TIMES: [&str; 14] = [
+    "σ² of the Gaussian part, µs²",
+    "σ² by d², µs²/Å²",
+    "σ² by d⁴, µs²/Å⁴",
+    "σ² by 1/d², µs² Å²",
+    "σ² by d, µs²/Å",
+    "Lorentzian width, µs",
+    "Lorentzian width by d, µs/Å",
+    "Lorentzian width by d², µs/Å²",
+    "rate of the rise, 1/µs",
+    "rate of the rise by 1/d, Å/µs",
+    "rate of the rise by 1/√d, √Å/µs",
+    "rate of the fall, 1/µs",
+    "rate of the fall by 1/d⁴, Å⁴/µs",
+    "rate of the fall by 1/d², Å²/µs",
 ];
 /// A peak this much broader than the law is told.
 const BROAD: f64 = 1.25;
@@ -52,26 +68,33 @@ impl Resolving {
             let own = params.get(&format!("{}/{name}", asked.pattern));
             own.map_or(0.0, |own| own.value)
         };
-        let present: [f64; 6] = std::array::from_fn(|i| match i {
-            5 => of("S_L") + of("H_L"),
-            _ => of(LETTERS[i]),
-        });
+        let kind = asked.kind;
+        let names = kind.names();
+        let words = match kind {
+            Kind::Angles => &WORDS[..],
+            Kind::Times => &OF_TIMES[..],
+        };
+        let present = |i: usize| match (kind, i) {
+            (Kind::Angles, 5) => of("S_L") + of("H_L"),
+            _ => of(names[i]),
+        };
         Grid::new("constants of the widths").show(ui, |ui| {
             for (i, constant) in asked.constants.iter_mut().enumerate() {
                 let mut free = *constant == Constant::Free;
-                let tick = ui.add(Checkbox::new(&mut free, LETTERS[i]));
-                if tick.on_hover_text(WORDS[i]).changed() {
+                let tick = ui.add(Checkbox::new(&mut free, names[i]));
+                if tick.on_hover_text(words[i]).changed() {
                     *constant = match free {
                         true => Constant::Free,
                         false => Constant::Held(None),
                     };
                 }
                 if let Constant::Held(held) = constant {
-                    let mut value = held.unwrap_or(present[i]);
-                    let least = if i < 3 { f64::MIN } else { 0.0 };
-                    let field = DragValue::new(&mut value).speed(1.0e-5);
+                    let mut value = held.unwrap_or_else(|| present(i));
+                    let least = if kind.is_width(i) { 0.0 } else { f64::MIN };
+                    let speed = (1.0e-3 * value.abs()).max(1.0e-5);
+                    let field = DragValue::new(&mut value).speed(speed);
                     let field = ui.add(field.range(least..=f64::MAX).max_decimals(8));
-                    name(ui.ctx(), field.id, &format!("{} is held at", LETTERS[i]));
+                    name(ui.ctx(), field.id, &format!("{} is held at", names[i]));
                     if field.changed() {
                         *held = Some(value);
                     }
@@ -82,6 +105,17 @@ impl Resolving {
                 ui.end_row();
             }
         });
+        if kind == Kind::Times {
+            ui.horizontal(|ui| {
+                ui.label("of its own for every peak:").on_hover_text(
+                    "After the fit of the law. The file and the pattern then get the list of \
+                     these values by d-spacing in place of the law",
+                );
+                for (own, name) in asked.own.iter_mut().zip(PART_NAMES) {
+                    ui.checkbox(own, name);
+                }
+            });
+        }
     }
 
     pub fn show(
@@ -100,7 +134,10 @@ impl Resolving {
         let Some(member) = snapshot.experiment.patterns.get(pattern) else {
             return;
         };
-        if (self.asked.as_ref()).is_none_or(|asked| asked.pattern != member.name) {
+        if (self.asked.as_ref()).is_none_or(|asked| {
+            let kind = Kind::of(&member.setup);
+            asked.pattern != member.name || kind.is_some_and(|kind| kind != asked.kind)
+        }) {
             self.asked = Some(Asked::of(snapshot, &member.name));
             self.answer = Answer::default();
         }
@@ -136,11 +173,14 @@ impl Resolving {
             let text = "⚠ The list of peaks has changed since this fit";
             ui.label(colored(text, colors.warning));
         }
-        let law = &found.found.law;
-        let values = law.widths.into_iter().chain([law.axial[0] + law.axial[1]]);
+        let constants = found.fit.constants();
+        let told = constants.iter().filter(|(_, value, esd)| {
+            // Of times most are 0 in most patterns.
+            asked.kind == Kind::Angles || *value != 0.0 || *esd != 0.0
+        });
         Grid::new("fitted widths").striped(true).show(ui, |ui| {
-            for ((letter, value), esd) in LETTERS.iter().zip(values).zip(found.found.esds) {
-                ui.label(*letter);
+            for &(letter, value, esd) in told {
+                ui.label(letter);
                 ui.label(match esd {
                     0.0 => format!("{value:.6}"),
                     esd if esd.is_finite() => cells::value(value, Some(esd)),
@@ -149,16 +189,22 @@ impl Resolving {
                 ui.end_row();
             }
         });
-        let fit = &found.found;
-        let text = format!("Rwp {:.2} %, chi² {:.2}", 100.0 * fit.rwp, fit.chi2);
+        let (rwp, chi2, _) = found.fit.quality();
+        let text = format!("Rwp {:.2} %, chi² {chi2:.2}", 100.0 * rwp);
         ui.label(text);
+        let kind = asked.kind;
         self.draw(ui, desk, &found);
+        Self::shapes(ui, &found);
+        let digits = if kind == Kind::Times { 1 } else { 3 };
+        let peaks = found.fit.peaks();
         let broad = found
             .own
             .iter()
-            .zip(&fit.peaks)
+            .zip(&peaks)
             .filter(|(own, peak)| peak.fwhm > 0.0 && own[1] - 3.0 * own[2] > BROAD * peak.fwhm);
-        let broad: Vec<String> = broad.map(|(own, _)| format!("{:.3}", own[0])).collect();
+        let broad: Vec<String> = broad
+            .map(|(own, _)| format!("{:.digits$}", own[0]))
+            .collect();
         if !broad.is_empty() {
             let text = format!(
                 "⚠ broader than the law: {}. Two peaks in one, or not of the standard?",
@@ -171,9 +217,13 @@ impl Resolving {
         }
         ui.horizontal_wrapped(|ui| {
             let write = ui.button("Write a file…");
-            let write = write.on_hover_text(
-                "A resolution file of FullProf (.irf, Res = 1) or values of an instrument (.json)",
-            );
+            let write = write.on_hover_text(match kind {
+                Kind::Angles => {
+                    "A resolution file of FullProf (.irf, Res = 1) or values of an instrument \
+                         (.json)"
+                }
+                Kind::Times => "A resolution file of FullProf (.irf, Res = 5)",
+            });
             if write.clicked() {
                 let export = Export::Resolution(found.clone());
                 requests.push(Request::Files(Purpose::Export(export)));
@@ -190,6 +240,39 @@ impl Resolving {
                 }
             }
         });
+    }
+
+    /// Where the peaks have values of their own.
+    fn shapes(ui: &mut Ui, found: &Resolution) {
+        let shapes = found.fit.shapes();
+        if !shapes.iter().any(|own| own.esds != [0.0; 4]) {
+            return;
+        }
+        let table = Grid::new("shapes of the peaks").striped(true);
+        egui::ScrollArea::vertical()
+            .id_salt("shapes of the peaks")
+            .max_height(180.0)
+            .min_scrolled_height(180.0)
+            .show(ui, |ui| {
+                table.show(ui, |ui| {
+                    ui.label("d (Å)");
+                    for (name, unit) in PART_NAMES.iter().zip(["µs²", "µs", "1/µs", "1/µs"]) {
+                        ui.label(format!("{name} ({unit})"));
+                    }
+                    ui.end_row();
+                    for own in shapes {
+                        ui.label(format!("{:.4}", own.spacing));
+                        for (value, esd) in own.parts.iter().zip(own.esds) {
+                            ui.label(match esd {
+                                0.0 => format!("{value:.4}"),
+                                esd if esd.is_finite() => cells::value(*value, Some(esd)),
+                                _ => "not determined".into(),
+                            });
+                        }
+                        ui.end_row();
+                    }
+                });
+            });
     }
 
     /// The width of each peak by itself and that of the law.
@@ -213,10 +296,8 @@ impl Resolving {
             self.plot.add_curve_spec(spec);
             let mut heights = wide.clone();
             if let Some((from, to)) = span(&at) {
-                let places = (0..=200).map(|i| from + (to - from) * f64::from(i) / 200.0);
-                let law = &found.found.law;
-                let law = places.filter_map(|x| law.fwhm(x).map(|own| (x, own)));
-                let (x, y): (Vec<f64>, Vec<f64>) = law.unzip();
+                let (x, y): (Vec<f64>, Vec<f64>) =
+                    found.curve.iter().map(|own| (own[0], own[1])).unzip();
                 let line = CurveSpec::new(&x, &y, desk.colors.calculated);
                 self.plot.add_curve_spec(line);
                 self.plot.set_graph_x_limits(from, to);
@@ -224,8 +305,12 @@ impl Resolving {
             }
             let top = heights.iter().fold(0.0, |a: f64, b| a.max(*b));
             self.plot.set_graph_y_limits(0.0, 1.1 * top, YAxis::Left);
-            self.plot.set_graph_x_label("2θ (°)");
-            self.plot.set_graph_y_label("FWHM (°)", YAxis::Left);
+            let [x, y] = match found.fit.shapes() {
+                [] => ["2θ (°)", "FWHM (°)"],
+                _ => ["time (µs)", "FWHM (µs)"],
+            };
+            self.plot.set_graph_x_label(x);
+            self.plot.set_graph_y_label(y, YAxis::Left);
             self.drawn = Some((found.clone(), dark));
         }
         let size = vec2(ui.available_width(), 200.0);
