@@ -364,6 +364,7 @@ fn the_tools_are_those_of_the_design() {
             "structure",
             "take_solution",
             "trial_cell",
+            "twin_domains",
             "twin_laws",
             "undo",
             "valence_map",
@@ -6198,6 +6199,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         "representations",
         "structure",
         "trial_cell",
+        "twin_domains",
         "twin_laws",
         "valence_map",
         "view_state",
@@ -6932,6 +6934,22 @@ fn twin_laws_go_into_a_reduction_as_they_are() {
     let written = std::fs::read_to_string(place.root.join("project/merged.txt")).unwrap();
     let lines = written.lines().filter(|line| !line.starts_with('#'));
     assert_eq!(lines.count(), 3, "{written}");
+}
+
+#[test]
+fn a_twin_law_comes_from_two_ub_matrices() {
+    let place = Place::new("twin-domains", None);
+    let client = place.client();
+    let ub = [
+        [[0.2, 0.0, 0.0], [0.0, 0.2, 0.0], [0.0, 0.0, 0.1]],
+        [[0.0, -0.2, 0.0], [0.2, 0.0, 0.0], [0.0, 0.0, 0.1]],
+    ];
+    let found = client.call("twin_domains", json!({ "given": "ub", "domains": ub }));
+    let law = &found.unwrap()["laws"][0];
+    assert_eq!(law["matrix"][0], json!([0.0, 1.0, 0.0]), "{law}");
+    assert_eq!(law["shared"], 1.0);
+    let refused = client.call("twin_domains", json!({ "given": "axes", "domains": ub }));
+    assert!(refused.unwrap_err().contains("cell"));
 }
 
 /// The engine's F² and the direct sum of the calculator are two calculations of the same.

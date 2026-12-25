@@ -99,6 +99,10 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[],
     ),
     (
+        "hrpd twin-domains --ub \"0.2 0 0; 0 0.2 0; 0 0 0.1\" --ub \"0 -0.2 0; 0.2 0 0; 0 0 0.1\"",
+        &[],
+    ),
+    (
         "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" --out merged.txt",
         &[],
     ),
@@ -294,6 +298,11 @@ const OPTIONS: &[(&str, &str)] = &[
          --wave \"0 0.23 0\" --group \"-x1,x2,x3,x4,x5\" @ --out merged.txt",
     ),
     ("--reject 5", REDUCE),
+    (
+        "--overlap 0.5",
+        "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" --group mmm \
+         --twin \"-1 0 0; 0 1 0; 0 0 1\" @ --out merged.txt",
+    ),
     (
         "--settings FILE",
         "hrpd search solve.h5 --settings settings.toml",

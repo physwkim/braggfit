@@ -755,6 +755,12 @@ that bring its lattice, or one in `--index` (5) of its points, onto itself with 
 of the lengths of both axes. It prints each law once for all that the symmetry of the crystal makes equal, with the axis and
 angle, the obliquity of a twofold one, and the matrix for `--twin` and `twins`, which take h k l to the indices in the twin.
 An AI client has `twin_laws`, and the window has Tools > Twin laws.
+`hrpd twin-domains --ub "0.2 0 0; 0 0.2 0; 0 0 0.1" --ub "0 -0.2 0; 0.2 0 0; 0 0 0.1"` gives the law from the domains as they were found:
+their UB matrices, the domain that the indices are of first, all on the same axes and in the same frame, UB taking h k l as a column. In
+their place `--supercell` has a, b, c of each domain in the axes of a smaller cell that all share, and `--axes` with `--cell` the
+directions of a, b, c of each in one frame. It prints the angle between the domains and how many reflections fall together.
+`hrpd reduce` counts a reflection of a twin with the measured one if its indices are whole within `--tolerance`, or, with
+`--overlap 0.5`, if it is within half a degree. An AI client has `twin_domains`, and the window has it in Tools > Twin laws, "By the domains found".
 
 `hrpd calculator` has eight small calculations without a project: `planes` (d, Q, 2θ, multiplicity and absence of reflections),
 `convert` (one of d, 2θ, Q and sin θ/λ to the others, also to another wavelength), `angles` (planes and directions, `"(1 1 1)"

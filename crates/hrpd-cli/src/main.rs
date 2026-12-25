@@ -467,6 +467,8 @@ enum Action {
     Reduce(crystal::Reduction),
     /// Look for the laws by which a crystal may twin, from its cell and space group.
     Twins(crystal::Twins),
+    /// Twin laws from the orientations of the domains, by their UB matrices or cells
+    TwinDomains(crystal::Domains),
     /// The layers of a phase with faults: an order drawn at random, the intensity along a rod, a
     /// plane of reciprocal space as a picture.
     #[command(subcommand)]
@@ -1547,6 +1549,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::MagneticGroup(args) => groups::magnetic(args)?,
         Action::Reduce(args) => crystal::reduction(args)?,
         Action::Twins(args) => crystal::twins(args)?,
+        Action::TwinDomains(args) => crystal::domains(args)?,
         Action::Layers(asked) => layers::run(asked)?,
         Action::Calculator(asked) => calculate::calculator(asked)?,
         Action::Mcp(args) => return serve(args),

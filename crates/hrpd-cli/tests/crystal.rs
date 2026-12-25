@@ -229,6 +229,31 @@ fn a_twin_law_is_printed_as_reduce_takes_it() {
 }
 
 #[test]
+fn a_twin_law_is_found_from_the_domains() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let run = |args: &[&str]| hrpd(folder, &[&["twin-domains"], args].concat());
+    let done = run(&[
+        "--supercell",
+        "3 0 0; 0 1 0; 0 0 1",
+        "--supercell",
+        "0 3 0; -1 0 0; 0 0 1",
+    ]);
+    let said = String::from_utf8(done.stdout).unwrap();
+    assert!(
+        said.contains("to the twin: 0 3 0; -1/3 0 0; 0 0 1\n"),
+        "{said}"
+    );
+    let refused = run(&[
+        "--axes",
+        "1 0 0; 0 1 0; 0 0 1",
+        "--axes",
+        "0 1 0; 1 0 0; 0 0 1",
+    ]);
+    assert!(!refused.status.success());
+    assert!(!run(&[]).status.success());
+}
+
+#[test]
 fn small_calculations_are_printed() {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
     let cubic = ["--cell", "5 5 5 90 90 90"];

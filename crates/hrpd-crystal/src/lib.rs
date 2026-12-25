@@ -11,6 +11,7 @@ pub mod input;
 mod lattice;
 mod matter;
 mod operations;
+mod orientation;
 mod reduce;
 mod settings;
 mod subgroups;
@@ -23,6 +24,7 @@ pub use geometry::{Angle, Angles, Nearest, Plane, Planes, Points, Position, Tran
 pub use lattice::{Hkl, Matrix, Rotation, Vector};
 pub use matter::{Absorption, Matter, Properties};
 pub use operations::Nature;
+pub use orientation::{DomainLaw, DomainLaws, Given, Orientations, domain_laws};
 pub use reduce::{
     Absent, Class, Condition, Disagreeing, Forbidding, Friedel, MeanIntensity, Natures, Place,
     Reduce, Reduced, Shell, reduce,

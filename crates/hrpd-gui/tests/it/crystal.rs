@@ -39,6 +39,15 @@ fn twin_laws_are_found_from_the_cell() {
     screen.click("Look for laws");
     screen.until("the answer", |s| s.sees("pseudo-merohedral"));
     screen.picture("twin-laws");
+    screen.click("By the domains found");
+    screen.typed(
+        "matrices of the domains",
+        "1 0 0; 0 1 0; 0 0 1\n0 1 0; -1 0 0; 0 0 1",
+    );
+    screen.settle();
+    screen.click("Laws of the domains");
+    screen.until("the turn", |s| s.sees("90.00° from the first"));
+    screen.picture("twin-domains");
 }
 
 #[test]

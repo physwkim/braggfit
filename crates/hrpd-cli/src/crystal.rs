@@ -4,7 +4,9 @@ use std::path::PathBuf;
 
 use hrpd_cli::input::Error;
 use hrpd_cli::{print, println};
-use hrpd_crystal::{FindTwins, Matrix, Reduce, Vector, find_twins, input, reduce};
+use hrpd_crystal::{
+    FindTwins, Given, Matrix, Orientations, Reduce, Vector, domain_laws, find_twins, input, reduce,
+};
 use hrpd_io::{CrystalData, CrystalFile};
 
 /// Under a name, for clap takes a list of lists for one value.
@@ -60,6 +62,10 @@ pub struct Reduction {
     /// Turns h k l into the indices of the next twin domain; once for each but the first
     #[arg(long = "twin", value_parser = input::matrix, allow_hyphen_values = true)]
     twins: Vec<Matrix>,
+    /// Count a reflection of a twin domain within so many degrees of the measured one with it
+    /// [default: one whose indices are within --tolerance of whole ones]
+    #[arg(long, requires = "twins")]
+    overlap: Option<f64>,
     /// Leave out what is so many σ or more from the mean of its equivalents
     #[arg(long)]
     reject: Option<f64>,
@@ -86,6 +92,7 @@ pub fn reduction(args: &Reduction) -> Result<(), Error> {
         orders: args.orders.clone(),
         average_arms: args.average_arms,
         twins: args.twins.clone(),
+        overlap: args.overlap,
         reject: args.reject,
     };
     let found = reduce(&CrystalData::read(&args.file, &file)?, &asked)?;
@@ -121,6 +128,45 @@ pub fn twins(args: &Twins) -> Result<(), Error> {
         group: args.group.clone(),
         tolerance: args.tolerance,
         largest_index: args.largest_index,
+    })?;
+    print!("{}", found.text());
+    Ok(())
+}
+
+#[derive(clap::Args)]
+#[command(group(clap::ArgGroup::new("given").required(true)))]
+pub struct Domains {
+    /// UB matrix of a domain, row by row, "0.2 0 0; 0 0.2 0; 0 0 0.2"; once for each, the domain
+    /// that the indices are of first
+    #[arg(long, group = "given", value_parser = input::matrix, allow_hyphen_values = true)]
+    ub: Vec<Matrix>,
+    /// a, b, c of a domain, each a row, in the axes of a smaller cell that all share
+    #[arg(long, group = "given", value_parser = input::matrix, allow_hyphen_values = true)]
+    supercell: Vec<Matrix>,
+    /// Directions of a, b, c of a domain, each a row, in one frame of right angles
+    #[arg(long, group = "given", requires = "cell", value_parser = input::matrix, allow_hyphen_values = true)]
+    axes: Vec<Matrix>,
+    /// "a b c α β γ" of the crystal with --axes, of the smaller cell with --supercell
+    #[arg(long, value_parser = input::cell, conflicts_with = "ub", allow_hyphen_values = true)]
+    cell: Option<[f64; 6]>,
+    /// Turns h k l of the matrices, as a column, into those that the laws are to act on
+    #[arg(long, value_parser = input::matrix, allow_hyphen_values = true)]
+    transform: Option<Matrix>,
+}
+
+pub fn domains(args: &Domains) -> Result<(), Error> {
+    let all = [
+        (Given::Ub, &args.ub),
+        (Given::Supercell, &args.supercell),
+        (Given::Axes, &args.axes),
+    ];
+    let given = all.into_iter().find(|own| !own.1.is_empty());
+    let (given, domains) = given.ok_or("give the matrix of each domain")?;
+    let found = domain_laws(&Orientations {
+        given,
+        domains: domains.clone(),
+        cell: args.cell,
+        transform: args.transform,
     })?;
     print!("{}", found.text());
     Ok(())

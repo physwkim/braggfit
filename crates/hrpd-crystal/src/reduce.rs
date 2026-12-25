@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::lattice::{
-    Hkl, Matrix, Rotation, Vector, any_metric, averaged, cell, determinant, inverse, laue, metric,
-    named, product, real, settings, symmetry, times, transposed,
+    Hkl, Matrix, Rotation, Vector, any_metric, averaged, cell, determinant, inverse, laue, length,
+    metric, named, product, real, settings, symmetry, times, transposed,
 };
 use crate::operations::{Nature, Operations};
 use crate::{CrystalError, refuse};
@@ -74,6 +74,11 @@ pub struct Reduce {
     /// For every twin domain but the first the matrix that turns h k l into its own indices.
     #[serde(default)]
     pub twins: Vec<Matrix>,
+    /// Adds a reflection of a twin domain that is within so many degrees of the measured one, as
+    /// the detector does; it needs the cell. If left out, one whose indices are within `tolerance`
+    /// of whole ones.
+    #[serde(default)]
+    pub overlap: Option<f64>,
     /// Leaves out what is more than so many σ from the mean of at least two equivalents.
     #[serde(default)]
     pub reject: Option<f64>,
@@ -95,6 +100,7 @@ impl Default for Reduce {
             orders: Vec::new(),
             average_arms: false,
             twins: Vec::new(),
+            overlap: None,
             reject: None,
         }
     }
@@ -519,6 +525,12 @@ fn check(asked: &Reduce) -> Result<(), CrystalError> {
     }
     if asked.waves.iter().flatten().any(|v| !v.is_finite()) {
         return refuse("a wave is three numbers");
+    }
+    if (asked.overlap).is_some_and(|own| !(own > 0.0 && own <= 5.0)) {
+        return refuse("what overlaps is within 5° of each other");
+    }
+    if asked.overlap.is_some() && asked.twins.is_empty() {
+        return refuse("what overlaps is of the twins: give their matrices");
     }
     if asked.reject.is_some_and(|own| own.is_nan() || own < 2.0) {
         return refuse("reject leaves out what is at least 2 σ away");
@@ -1030,6 +1042,11 @@ pub fn reduce(data: &CrystalData, asked: &Reduce) -> Result<Reduced, CrystalErro
         );
     }
     let tolerance = asked.tolerance;
+    let overlap = match (asked.overlap, &given) {
+        (Some(largest), Some(own)) => Some((inverse(own), largest.to_radians())),
+        (Some(_), None) => return refuse("an overlap in degrees needs the cell"),
+        (None, _) => None,
+    };
     let places = |spots: &[hrpd_io::Spot]| -> Option<Vec<Place>> {
         let mut found = Vec::new();
         for spot in spots {
@@ -1044,7 +1061,21 @@ pub fn reduce(data: &CrystalData, asked: &Reduce) -> Result<Reduced, CrystalErro
             }
             found.extend(place(q, 1));
             let twins = (2..).zip(&asked.twins);
-            found.extend(twins.filter_map(|(domain, twin)| place(times(twin, q), domain)));
+            found.extend(twins.filter_map(|(domain, twin)| {
+                let own = times(twin, q);
+                let Some((lattice, largest)) = &overlap else {
+                    return place(own, domain);
+                };
+                let (hkl, n) = indexed(own, &waves, 0.5)?;
+                let wave = wave(&waves, n);
+                let off = std::array::from_fn(|i| f64::from(hkl[i]) + wave[i] - own[i]);
+                let is_near = length(lattice, off) <= largest * length(lattice, own);
+                (is_near && (hkl != [0; 3] || n != 0)).then_some(Place {
+                    hkl,
+                    wave: n,
+                    domain,
+                })
+            }));
         }
         (!found.is_empty()).then_some(found)
     };
@@ -1961,5 +1992,35 @@ mod tests {
         assert!(refused(&|own| own.orders = vec![vec![1, 0]]).contains("one for each wave"));
         assert!(refused(&|own| own.waves.clear()).contains("need 1 waves"));
         assert!(refused(&|own| own.waves = vec![[0.29, 0.0, 0.0]]).contains("does not take"));
+    }
+
+    #[test]
+    fn twins_overlap_within_an_angle() {
+        // A mirror, and the same with a slip of 0.05 k along a*.
+        let mirror = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let slipped = [[-1.0, 0.05, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let text = "0 1 0 100 1\n0 6 0 100 1\n0 1 4 100 1\n";
+        let how = |twin: Matrix, overlap| Reduce {
+            cell: Some([10.0, 10.0, 10.0, 90.0, 90.0, 90.0]),
+            group: Some("P 1".into()),
+            twins: vec![twin],
+            overlap,
+            ..Reduce::default()
+        };
+        // 0.05 a* off 0 1 0 is 2.9°, off 0 6 0 as well, and off 0 1 4 it is 0.7°.
+        let domains = |own: Reduce| -> Vec<usize> {
+            let found = reduce(&data(text), &own).unwrap();
+            let mut all: Vec<_> = (found.list.iter())
+                .map(|own| (own.places[0].hkl, own.places.len()))
+                .collect();
+            all.sort_unstable();
+            all.into_iter().map(|own| own.1).collect()
+        };
+        assert_eq!(domains(how(mirror, None)), [2, 2, 2]);
+        // 0 1 0, 0 1 4, 0 6 0
+        assert_eq!(domains(how(slipped, Some(1.0))), [1, 2, 1]);
+        assert_eq!(domains(how(slipped, Some(3.0))), [2, 2, 2]);
+        assert_eq!(domains(how(slipped, None)), [1, 1, 1]);
+        assert!(reduce(&data(text), &how(slipped, Some(0.0))).is_err());
     }
 }

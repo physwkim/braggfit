@@ -3878,6 +3878,21 @@ impl Server {
     }
 
     #[tool(
+        description = "Twin laws from how the domains of a crystal lie, without a project: from their UB matrices, their cells in the axes of a smaller cell that all share, or the directions of a, b, c in one frame, the domain of the indices first. `matrix` of each law goes as it is into `twins` of reduce_crystal_data and of the intensities of load_data; `shared` is the part of the reflections that fall on one of the other domain.",
+        annotations(read_only_hint = true)
+    )]
+    async fn twin_domains(
+        &self,
+        Parameters(asked): Parameters<hrpd_crystal::Orientations>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |_| {
+            let found = hrpd_crystal::domain_laws(&asked).map_err(|error| error.to_string())?;
+            answer(&found)
+        })
+        .await
+    }
+
+    #[tool(
         description = "Put a phase, in every pattern, on other axes of the same lattice: a conventional, primitive, larger or otherwise turned cell with, if wanted, another origin. Atoms, displacements, moments, waves, rigid bodies, symmetry, special positions, restraints, preferred orientation, strain and size by direction, ties, limits and what is free go along, layer faults only while c stays the stacking axis, and the calculated pattern has to stay as it was, or nothing changes. No symmetry is added: set_model does that. The notes tell what could not be kept, such as limits of a value that now belongs to several. A phase that holds something with no form on the new axes is refused by name. One step of the history."
     )]
     async fn change_axes(
