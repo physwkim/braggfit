@@ -1254,6 +1254,11 @@ fn intensities_of_a_le_bail_fit_have_a_patterson_map() {
             );
         }
     }
+    let asked = json!({ "kind": "reflections", "path": "g.int", "pattern": "pattern" });
+    let told = client.call("export", asked).unwrap();
+    let written = std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap();
+    let kept = shared.snapshot().overlap_list("pattern", "g").unwrap();
+    assert_eq!(written, kept);
     // The atoms of the phase give the phases and the scale.
     let observed = vectors("observed").unwrap();
     assert_eq!(observed["unit"], "e/Å³");

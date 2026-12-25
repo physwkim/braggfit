@@ -1,8 +1,10 @@
 use std::sync::Arc;
 
-use hrpd_engine::{EngineError, Experiment, Extracted, Observed, Outcome, Params};
+use hrpd_engine::{EngineError, Experiment, Extracted, Observed, Outcome, Params, esd_of_sum};
+use hrpd_search::{Overlap, clusters, sums, write_intensities};
 
-use crate::{Method, Snapshot, guarded};
+use crate::axis::Axis;
+use crate::{Joint, Method, Snapshot, guarded};
 
 /// Rietveld's partition of the data among the reflections, with the Bragg R of each phase, by
 /// pattern. Empty where every phase took its intensities from the data, which makes them agree by
@@ -59,6 +61,25 @@ pub fn extracted(fit: &Outcome) -> Vec<Vec<Extracted>> {
     }
 }
 
+/// The sums over those of [`extracted`] that overlap as a search has it if nothing else is said.
+pub(crate) fn overlapped(fit: &Outcome) -> Vec<Vec<Joint>> {
+    let of = |list: &[Extracted]| -> Vec<Joint> {
+        let found = clusters(list, Overlap::default().within).into_iter();
+        let found = found.filter(|members| members.len() > 1);
+        found
+            .map(|members| Joint {
+                esd: esd_of_sum(list, &members),
+                members,
+            })
+            .collect()
+    };
+    let found: Vec<_> = fit.patterns.iter().map(|own| of(&own.extracted)).collect();
+    match found.iter().all(Vec::is_empty) {
+        true => Vec::new(),
+        false => found,
+    }
+}
+
 fn alone(own: &Extracted) -> Extracted {
     Extracted {
         phase: own.phase.clone(),
@@ -74,6 +95,40 @@ impl Snapshot {
     #[must_use]
     pub fn extracted(&self) -> &[Vec<Extracted>] {
         self.fit.as_ref().map_or(&[], |fit| &fit.extracted)
+    }
+
+    /// The areas that the fit of this snapshot took from the data for one phase, as the list that a
+    /// search reads: reflections that overlap in one sum, and none that share theirs with another
+    /// phase.
+    pub fn overlap_list(&self, pattern: &str, phase: &str) -> Result<String, String> {
+        let members = &self.experiment.patterns;
+        let index = members.iter().position(|member| member.name == pattern);
+        let index = index.ok_or_else(|| format!("no pattern is named {pattern}"))?;
+        let list = self.extracted().get(index).map_or(&[][..], |own| own);
+        if !list.iter().any(|own| own.phase == phase) {
+            return Err(format!(
+                "a list of overlapping intensities (.int) comes from a Le Bail fit, and this state \
+                 has none of {phase} in {pattern}"
+            ));
+        }
+        let joint = self.fit.as_ref().and_then(|fit| fit.overlapped.get(index));
+        let esd = |members: &[usize]| match members {
+            [one] => list[*one].esd.filter(|_| !list[*one].held),
+            _ => joint?.iter().find(|own| own.members == members)?.esd,
+        };
+        let sums = sums(list, phase, Overlap::default().within, esd);
+        let sums = sums.map_err(|error| match &joint {
+            None => format!("{error}: fit again, an older hrpd kept none of the sums"),
+            Some(_) => error.to_string(),
+        })?;
+        let setup = &members[index].setup;
+        let own = setup.phases.iter().find(|own| own.name == phase);
+        let own = own.ok_or_else(|| format!("no phase is named {phase}"))?;
+        let line = setup.lines.first();
+        let line = line.filter(|_| Axis::of(setup) == Axis::Angle);
+        let wavelength = line.map(|line| line.wavelength);
+        let title = format!("{pattern} {phase}: overlapping reflections of a Le Bail fit");
+        write_intensities(&title, &sums, own, wavelength).map_err(|error| error.to_string())
     }
 
     /// The experiment as the fit of this snapshot saw it, also after an undo has come back to it.

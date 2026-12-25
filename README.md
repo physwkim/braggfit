@@ -891,6 +891,11 @@ as a list to load again: by the magnetic group for satellites and wherever momen
 Mates h k l and −h −k −l are merged for satellites, and for main reflections where the group has the inversion. What the model forbids is left out
 and counted, with its mean I/σ. Reflections of a modulated phase, sums of reflections and flipping ratios are not merged.
 In the window it is Export ▸ Merged reflections.
+Of a phase of a Le Bail fit `--out lab6.int` writes a list of the powder: reflections nearer to the next one than 0.7 of their
+mean width in one sum, with the esd that the fit gives the sum, from the lowest angle up. It is the
+`_cltr.int` of FullProf (Jvi = 11), which its annealing and `intensities` of `[search]` read. Sums that another phase shares are left out, and
+satellites are refused. Patterns by time of flight or energy get a wavelength that puts the last reflection at 60°. In the
+window it is Export ▸ Overlapping intensities.
 `--out lab6.inflip` writes the observed |F|² instead as an input of Superflip, which finds a density by charge flipping and needs
 no phases, so it suits a Le Bail fit; `--out lab6.edma` one of EDMA, which looks for the atoms in the result. The atoms of
 the phase, where it has any, give the composition. `--phase` chooses among several, and moments are left out. Both follow the

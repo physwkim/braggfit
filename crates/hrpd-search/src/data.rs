@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use hrpd_engine::{Extracted, Phase, esd_of_sum};
+use phasesmith_crystallography::CellGeometry;
 use serde::{Deserialize, Serialize};
 
 use crate::{SearchError, input, upstream};
@@ -108,17 +109,39 @@ pub fn group(
             "the overlap and the error of the areas must be numbers from zero on",
         ));
     }
+    sums(list, phase, within, |members| esd_of_sum(list, members)).map(|mut found| {
+        for own in &mut found {
+            own.sigma = own.sigma.hypot(error * own.value);
+        }
+        found
+    })
+}
+
+/// The places in `list` of the reflections that overlap, together: each is nearer to the next one
+/// than `within` times their mean width.
+#[must_use]
+pub fn clusters(list: &[Extracted], within: f64) -> Vec<Vec<usize>> {
     let mut sorted: Vec<usize> = (0..list.len()).collect();
     sorted.sort_by(|&a, &b| list[a].position.total_cmp(&list[b].position));
     let near = |&a: &usize, &b: &usize| {
         let (a, b) = (&list[a], &list[b]);
         b.position - a.position <= within * 0.5 * (a.width + b.width)
     };
-    let own = |chunk: &&[usize]| chunk.iter().all(|&i| list[i].phase == phase);
-    let observed: Vec<Observed> = (sorted.chunk_by(near).filter(own))
+    sorted.chunk_by(near).map(<[usize]>::to_vec).collect()
+}
+
+/// The [`clusters`] of one phase alone, with the esd of each from `esd`, which gets its places.
+pub fn sums(
+    list: &[Extracted],
+    phase: &str,
+    within: f64,
+    esd: impl Fn(&[usize]) -> Option<f64>,
+) -> Result<Vec<Observed>, SearchError> {
+    let own = |chunk: &Vec<usize>| chunk.iter().all(|&i| list[i].phase == phase);
+    let observed: Vec<Observed> = (clusters(list, within).iter().filter(|chunk| own(chunk)))
         .map(|chunk| {
             let value: f64 = chunk.iter().map(|&i| list[i].area).sum();
-            let esd = esd_of_sum(list, chunk).ok_or_else(|| {
+            let sigma = esd(chunk).ok_or_else(|| {
                 input(format!(
                     "the fit gives no esd of the areas of {phase} at {:.3}",
                     list[chunk[0]].position
@@ -129,7 +152,7 @@ pub fn group(
                 sum: Sum::Intensities,
                 reflections: reflections.collect::<Result<_, _>>()?,
                 value,
-                sigma: esd.hypot(error * value),
+                sigma,
             })
         })
         .collect::<Result<_, SearchError>>()?;
@@ -197,7 +220,7 @@ pub fn read_intensities(text: &str, phase: &Phase) -> Result<Vec<Observed>, Sear
         1.0 => true,
         _ => return Err(refuse(at, "asks for other data than F² or F")),
     };
-    let (powder, sum) = match powder {
+    let (of_powder, sum) = match powder {
         0.0 => (false, Sum::Intensities),
         1.0 => (false, Sum::Amplitudes),
         2.0 if !amplitude => (true, Sum::Intensities),
@@ -229,17 +252,9 @@ pub fn read_intensities(text: &str, phase: &Phase) -> Result<Vec<Observed>, Sear
         if hkl == [0; 3] {
             return Err(refuse(at, "is no reflection"));
         }
-        let factor = if powder {
-            let multiplicity = (phase.space_group())
-                .reflection_family(hkl, true)
-                .map_err(upstream)?
-                .multiplicity;
-            let sine = 0.5 * wavelength * cell.q_squared(hkl).sqrt();
-            if !(sine > 0.0 && sine < 1.0) {
-                return Err(refuse(at, "is out of reach of the wavelength"));
-            }
-            let cosine = (1.0 - sine * sine).sqrt();
-            multiplicity as f64 / (2.0 * sine * sine * cosine)
+        let factor = if of_powder {
+            corrections(phase, &cell, hkl, wavelength)?
+                .ok_or_else(|| refuse(at, "is out of reach of the wavelength"))?
         } else {
             1.0
         };
@@ -267,6 +282,79 @@ pub fn read_intensities(text: &str, phase: &Phase) -> Result<Vec<Observed>, Sear
         ));
     }
     Ok(list)
+}
+
+/// The list that [`read_intensities`] reads, of a powder, with sums from the areas of a fit at
+/// any radiation: each reflection takes the share of its |F|² and gets the factor that it has at
+/// `wavelength`, or without one at that which puts the last at 2θ = 60°. In the order of the angles.
+pub fn write_intensities(
+    title: &str,
+    observed: &[Observed],
+    phase: &Phase,
+    wavelength: Option<f64>,
+) -> Result<String, SearchError> {
+    let cell = cell(phase)?;
+    let wavelength = wavelength.unwrap_or_else(|| {
+        let hkl = observed.iter().flat_map(|own| &own.reflections);
+        let farthest = hkl.map(|own| cell.q_squared(own.hkl)).fold(0.0, f64::max);
+        farthest.sqrt().recip()
+    });
+    let mut sums = Vec::with_capacity(observed.len());
+    for own in observed {
+        let (mut before, mut after) = (0.0, 0.0);
+        for one in &own.reflections {
+            before += one.factor;
+            after += corrections(phase, &cell, one.hkl, wavelength)?
+                .ok_or_else(|| input(format!("{:?} is out of reach of the wavelength", one.hkl)))?;
+        }
+        let factor = after / before;
+        if !(factor > 0.0 && factor.is_finite()) {
+            return Err(input("the corrections of a reflection leave no intensity"));
+        }
+        let first = own.reflections.iter().map(|one| cell.q_squared(one.hkl));
+        let first = first.fold(f64::INFINITY, f64::min);
+        let value = (factor * own.value).max(0.0);
+        sums.push((first, own, value, factor * own.sigma));
+    }
+    sums.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let least = (sums.iter().map(|own| own.3)).fold(f64::INFINITY, f64::min);
+    let largest = (sums.iter().map(|own| own.2.max(own.3))).fold(0.0, f64::max);
+    let digits = (2.0 - least.log10().floor()).clamp(0.0, 9.0) as usize;
+    let width = format!("{largest:.digits$}").len().max(5) + 2;
+    let mut text = format!("{title}\n(3i5,2f{width}.{digits},i4)\n{wavelength} 0 2\n");
+    for (_, own, value, sigma) in sums {
+        for (n, one) in (1..).zip(&own.reflections) {
+            let [h, k, l] = one.hkl;
+            let (value, sigma) = match n == own.reflections.len() {
+                true => (value, sigma),
+                false => (-1.0, 0.0),
+            };
+            text += &format!(
+                "{h:5}{k:5}{l:5}{value:width$.digits$}{sigma:width$.digits$}{:4}\n",
+                1
+            );
+        }
+    }
+    Ok(text)
+}
+
+/// The multiplicity times 1/(2 sin²θ cos θ), if the wavelength reaches the reflection.
+fn corrections(
+    phase: &Phase,
+    cell: &CellGeometry,
+    hkl: [i32; 3],
+    wavelength: f64,
+) -> Result<Option<f64>, SearchError> {
+    let multiplicity = (phase.space_group())
+        .reflection_family(hkl, true)
+        .map_err(upstream)?
+        .multiplicity;
+    let sine = 0.5 * wavelength * cell.q_squared(hkl).sqrt();
+    if !(sine > 0.0 && sine < 1.0) {
+        return Ok(None);
+    }
+    let cosine = (1.0 - sine * sine).sqrt();
+    Ok(Some(multiplicity as f64 / (2.0 * sine * sine * cosine)))
 }
 
 /// Reads the points of a profile that is laid out as sums over the reflections of `list`: the
@@ -333,7 +421,7 @@ pub fn read_points(text: &str, list: &[Observed]) -> Result<Vec<Observed>, Searc
     }
 }
 
-pub(crate) fn cell(phase: &Phase) -> Result<phasesmith_crystallography::CellGeometry, SearchError> {
+pub(crate) fn cell(phase: &Phase) -> Result<CellGeometry, SearchError> {
     unit_cell(phase.cell()).geometry().map_err(upstream)
 }
 

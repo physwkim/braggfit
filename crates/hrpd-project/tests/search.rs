@@ -316,6 +316,37 @@ fn a_tied_position_follows_in_the_search_and_after_it() {
 }
 
 #[test]
+fn the_list_of_a_le_bail_fit_leads_to_the_structure() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("overlap-list");
+    std::fs::create_dir_all(&folder).unwrap();
+    let project = unsolved();
+    let refused = project.snapshot().overlap_list("pattern", "g").unwrap_err();
+    assert!(refused.contains("comes from a Le Bail fit"), "{refused}");
+    free(&project, "g/scale");
+    refine(&project, Method::LeBail);
+    let text = project.snapshot().overlap_list("pattern", "g").unwrap();
+    assert!(text.contains("-1.0"), "{text}");
+
+    let kept = folder.join("p.h5");
+    let save = Command::Save { path: kept.clone() };
+    project.execute(save).unwrap();
+    let opened = Project::open(&kept).unwrap().snapshot();
+    assert_eq!(opened.overlap_list("pattern", "g").unwrap(), text);
+
+    let list = folder.join("g.int");
+    std::fs::write(&list, text).unwrap();
+    let search = Search {
+        intensities: Some(list),
+        options: options(6),
+        ..Search::default()
+    };
+    let solved = found(&project, search).candidates[0].solved.clone();
+    project.execute(Command::TakeSolution(solved)).unwrap();
+    let left = unexplained(&project);
+    assert!(left < 0.01, "{left}");
+}
+
+#[test]
 fn a_search_around_a_near_start_stays_there() {
     let project = unsolved();
     let start = |label: &str, axis: usize| {
