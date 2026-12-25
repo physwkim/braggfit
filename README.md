@@ -1293,7 +1293,8 @@ listed if it stands out by `--significance` of its standard deviations, 5 unless
 get them from their scatter. A top
 broader than the others is listed as two lines where these fit it better than one. A peak
 only about one data point wide is not told from scatter. The list belongs to the project: `--save` keeps it, `--add`,
-`--remove` and `--unused` change it, and over MCP `find_peaks`, `edit_peaks` and `list_peaks` do the same as the window's
+`--remove` and `--unused` change it, `--within 3=0.02` says how far a cell may place the reflection of peak 3 from it (without this it
+comes from the fit: 3 esd, at least a third of the width or 0.03°), and over MCP `find_peaks`, `edit_peaks` and `list_peaks` do the same as the window's
 Tools, Peaks of the pattern. `--smooth polynomial:7` (a parabola fitted around each point) or `--smooth fourier:6` (no period
 shorter than 6 points is left) looks for the peaks in smoothed counts. The window draws the smoothed curve while Peaks of the
 pattern is open, and `find_peaks` and `plot` take `smoothing`. It is for looking and searching only: peaks and model are always

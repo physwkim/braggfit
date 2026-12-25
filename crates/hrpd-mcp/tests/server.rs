@@ -7112,6 +7112,13 @@ fn the_peaks_of_a_pattern_are_found_changed_and_written() {
     assert_eq!(old.unwrap(), first);
 
     let base = second["revision"].as_u64().unwrap();
+    let within = json!({ "within": { "peaks": [1], "within": 0.004 } });
+    let asked = json!({ "base_revision": base, "change": within });
+    let third = client.call("edit_peaks", asked).unwrap();
+    assert_eq!(third["peaks"][0]["within"], json!(0.004));
+    assert_eq!(third["peaks"][1]["within_given"], json!(false));
+
+    let base = third["revision"].as_u64().unwrap();
     let asked = json!({ "base_revision": base, "change": { "remove": { "peaks": [900] } } });
     let refused = client.call("edit_peaks", asked).unwrap_err();
     assert!(refused.contains("there is no peak 900"), "{refused}");

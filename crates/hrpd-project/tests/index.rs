@@ -470,3 +470,33 @@ fn a_cell_replaces_a_phase_without_atoms_and_needs_a_group_of_its_own() {
     project.execute(add("new", Some("P b n 21"))).unwrap();
     assert_eq!(operations(), 4);
 }
+
+#[test]
+fn a_line_is_explained_within_its_own_error() {
+    let project = unknown(CUBIC, &[]);
+    let at = project.snapshot().peaks("pattern")[3].peak.at;
+    let edit = |edit| {
+        let pattern = "pattern".into();
+        project
+            .execute(Command::EditPeaks { pattern, edit })
+            .unwrap();
+    };
+    edit(PeakEdit::Place {
+        peak: 4,
+        at: at + 0.12,
+    });
+    let cubic = || Index {
+        options: Options {
+            systems: vec![System::Cubic],
+            ..Options::default()
+        },
+        ..two_threads()
+    };
+    let hkl = |found: &Found| found.cells[0].lines[3].hkl;
+    assert_eq!(hkl(&found(&project, cubic())), None);
+    edit(PeakEdit::Within {
+        peaks: vec![4],
+        within: Some(0.2),
+    });
+    assert!(hkl(&found(&project, cubic())).is_some());
+}

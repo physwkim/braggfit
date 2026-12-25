@@ -147,7 +147,7 @@ pub(crate) fn explained(
 pub(crate) fn all_lines(snapshot: &Snapshot, pattern: &str) -> Vec<Result<Line, String>> {
     let mut patterns = snapshot.experiment.patterns.iter();
     let member = patterns.find(|own| own.name == pattern);
-    let angles = member.is_some_and(|own| Axis::of(&own.setup) == Axis::Angle);
+    let axis = member.map_or_else(Axis::default, |own| Axis::of(&own.setup));
     let places = match peaks::places(snapshot, pattern) {
         Ok(places) => places,
         Err(reason) => return vec![Err(reason)],
@@ -157,8 +157,11 @@ pub(crate) fn all_lines(snapshot: &Snapshot, pattern: &str) -> Vec<Result<Line, 
         .collect();
     let all = snapshot.peaks(pattern).iter().zip(merged(&all));
     let line = |(own, merged): (&peaks::Listed, f64)| {
-        let sharp = own.peak.tolerance(angles);
-        let tolerance = sharp.hypot(merged);
+        let sharp = own.tolerance(axis);
+        let tolerance = match own.within {
+            Some(own) => own,
+            None => sharp.hypot(merged),
+        };
         let at = own.peak.at;
         let q = |at: f64| Some(places.spacing(places.unshifted(at))?.powi(-2));
         let step = 0.1 * own.peak.fwhm;

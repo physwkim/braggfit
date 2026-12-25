@@ -68,7 +68,9 @@ fn the_peaks_are_found_changed_and_kept_in_the_project() {
         assert!(!smooth(wrong).status.success(), "{wrong}");
     }
 
-    let change = ["--unused", "4", "--remove", "1,2", "--add", "21.4"];
+    let change = [
+        "--unused", "4", "--within", "3=0.004", "--remove", "1,2", "--add", "21.4",
+    ];
     let to = ["--table", "kept.txt", "--save", "kept.json"];
     let said = ok(&[&["peaks", "found.h5", "--keep"][..], &change, &to].concat());
     let kept = table(&folder.join("kept.txt"));
@@ -76,6 +78,7 @@ fn the_peaks_are_found_changed_and_kept_in_the_project() {
     assert!((kept[0].0 - truth[1]).abs() < 0.002, "{said}");
     let used: Vec<bool> = kept.iter().map(|(_, used)| *used).collect();
     assert_eq!(used, [true, true, false], "{said}");
+    assert_eq!(said.matches("within 0.004").count(), 1, "{said}");
     let again = ok(&["peaks", "kept.json", "--keep"]);
     assert_eq!(again, said);
 
