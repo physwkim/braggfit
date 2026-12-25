@@ -47,7 +47,7 @@ use hrpd_engine::{
 };
 use hrpd_mcp::Reader;
 use hrpd_mcp::magnetic::Irreps;
-use hrpd_mcp::view::{Axis, Grade, counted};
+use hrpd_mcp::view::{Across, Axis, Grade, counted};
 use hrpd_project::background;
 use hrpd_project::beside::{Pointed, Seen, Target};
 use hrpd_project::combine::Combination;
@@ -1765,6 +1765,20 @@ impl App {
                     true => Scale::SquareRoot,
                     false => Scale::Linear,
                 };
+            }
+            if self.plot.has_spacings() {
+                let axis = self.plot.data.axis;
+                let combo = egui::ComboBox::from_id_salt("plot axis").width(50.0);
+                let combo = combo.selected_text(self.plot.across.word(axis));
+                let chosen = combo.show_ui(ui, |ui| {
+                    for across in Across::ALL {
+                        let word = across.title(axis);
+                        ui.selectable_value(&mut self.plot.across, across, word);
+                    }
+                });
+                let about = "What the curves are drawn over";
+                let response = chosen.response.on_hover_text(about);
+                name(ui.ctx(), response.id, "plot axis");
             }
             // What is marked has to be marked in what is changed.
             let present = shown.wanted.source == Source::Current;

@@ -2447,6 +2447,20 @@ fn a_plot_is_written_as_a_picture_or_as_a_drawing() {
     assert_eq!(svg.matches("<g clip-path=").count(), 1);
     assert_eq!(svg.matches("<g").count(), svg.matches("</g>").count());
 
+    let over = json!({ "min": 30, "max": 40, "over": "d" });
+    let done = write("d.svg", over).unwrap();
+    assert!(
+        done["shows"]
+            .as_str()
+            .unwrap()
+            .ends_with("drawn over d (Å)")
+    );
+    let svg = std::fs::read_to_string(folder.join("d.svg")).unwrap();
+    assert!(
+        svg.contains(">d (Å)</text>") && !svg.contains("2θ"),
+        "{svg}"
+    );
+
     let refused = write("a.jpg", json!({})).unwrap_err();
     assert!(refused.contains(".png or .svg"), "{refused}");
     assert!(!folder.join("a.jpg").exists());

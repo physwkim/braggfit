@@ -63,6 +63,10 @@ Over MCP they are the part `points` of the background in `set_model`.
 Export > "Plot image…" writes the pattern, range and scale on the screen as a PNG, or as an SVG made of lines and text if the
 name ends in `.svg`. The tools `plot` and `export` (kind `plot`) draw the same picture from the same numbers.
 Regions that are left out of the fit are shaded in it.
+"plot axis" beside "√ scale" draws the pattern over d, Q or 1/d instead of the axis it was measured on, and so do both
+pictures; `plot` takes `over`: `measured`, `d`, `q` or `s`. Only the drawing changes: ranges, regions, peaks and points of the
+background stay on the measured axis. d comes from Bragg's law with the first wavelength, without zero and displacement, or
+from the calibration of the detector for times and energies.
 The numbers of the curves are a table; `--out calc.itx` of `calc`, `--calc` of a refinement, and Export > "Curves of …" (`export` of
 `curves`) write them as Igor Text if the name ends in `.itx`, and with tabs and a line of titles, as KaleidaGraph and spreadsheets open it, with `--out calc.tsv`.
 

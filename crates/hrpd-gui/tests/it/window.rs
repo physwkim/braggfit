@@ -782,6 +782,58 @@ fn a_region_is_marked_in_the_curves_and_edited_in_the_model() {
 }
 
 #[test]
+fn a_pattern_is_drawn_over_the_spacing_and_marked_there() {
+    let folder = folder("over-spacing");
+    let mut screen = open(&input(&folder));
+    let range = |s: &Screen| s.harness.state().plot.range();
+    screen.harness.state_mut().plot.zoom(30.0, 60.0);
+    screen.harness.run_steps(3);
+    let before = range(&screen);
+    screen.click("plot axis");
+    screen.harness.run_steps(2);
+    screen.click("d (Å)");
+    screen.settle();
+    let after = range(&screen);
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    assert!(near(after.0, before.0) && near(after.1, before.1));
+    screen.picture("over-spacing");
+
+    let places = [egui::pos2(500.0, 300.0), egui::pos2(400.0, 250.0)];
+    let [low, high] = places.map(|at| angle(&mut screen, at));
+    assert!(low < high, "the spacing falls with the angle: {low} {high}");
+    screen.click_button("exclude");
+    drag(&mut screen, places, |_| ());
+    let regions = |s: &Screen| s.session().view().snapshot.excluded("pattern").to_vec();
+    screen.until("region", |s| !regions(s).is_empty());
+    screen.settle();
+    let [[from, to]] = regions(&screen)[..] else {
+        panic!("{:?}", regions(&screen));
+    };
+    assert!((from - low).abs() < 2e-3 && (to - high).abs() < 2e-3);
+    assert_eq!(range(&screen), after);
+
+    screen.click("plot axis");
+    screen.harness.run_steps(2);
+    screen.click("Q (1/Å)");
+    screen.settle();
+    angle(&mut screen, places[0]);
+    let readout = &screen.harness.state().plot.readout;
+    assert!(
+        readout.contains("   Q ") && readout.contains("   d "),
+        "{readout}"
+    );
+    screen.click("Whole pattern");
+    screen.settle();
+    screen.picture("over-q");
+    screen.pick(&folder.join("q.svg"));
+    screen.click("Export");
+    screen.click("Plot image…");
+    screen.until("file", |s| s.sees("q.svg"));
+    let svg = std::fs::read_to_string(folder.join("q.svg")).unwrap();
+    assert!(svg.contains(">Q (1/Å)</text>"));
+}
+
+#[test]
 fn wavelengths_are_edited_in_the_model() {
     let mut screen = open(&input(&folder("lines")));
     let lines = |s: &Screen| {
