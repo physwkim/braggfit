@@ -1904,3 +1904,16 @@ fn a_listed_vector_of_zeros_beside_nuclei_is_noted() {
     assert!(notes.contains("leaves the moments out"), "{notes}");
     assert_eq!(listed.sites().len(), 1);
 }
+
+#[test]
+fn a_command_that_writes_structure_factors_names_ours() {
+    let text = with(
+        MOMENTS,
+        &[(
+            "Moments\n",
+            "Moments\nCOMMANDS\nSAVE_MAG_STRF\nEND COMMANDS\n",
+        )],
+    );
+    let notes = project(&text).notes;
+    assert!(notes.contains("--out factors.mstf"), "{notes}");
+}
