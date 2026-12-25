@@ -442,7 +442,7 @@ pub enum Command {
         bank: usize,
         wavelengths: Option<[f64; 2]>,
     },
-    /// Gives a pattern of times of flight the zero, difC, difA and angle that its resolution file
+    /// Gives a pattern of times of flight the zero, difC, difA, difB and angle that its resolution file
     /// has, see [`calibration::offered`]. Refined values are replaced only when `refined` says so.
     TakeCalibration {
         pattern: String,

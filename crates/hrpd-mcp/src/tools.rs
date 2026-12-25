@@ -604,7 +604,7 @@ struct SetModel {
     corrections: Option<Vec<Value>>,
     /// Adds the widths of the instrument from a file, in place of those of another file.
     resolution: Option<ResolutionName>,
-    /// Gives a time-of-flight pattern the zero, difC, difA and angle of its resolution file, which
+    /// Gives a time-of-flight pattern the zero, difC, difA, difB and angle of its resolution file, which
     /// list_models shows as `calibration_in_file` where they differ from its own: {} or, to
     /// replace refined values too, {"refined": true}.
     calibration: Option<CalibrationName>,

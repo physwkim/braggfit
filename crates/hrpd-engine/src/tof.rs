@@ -663,30 +663,7 @@ impl Bank {
         self.given.rise = column(&flight.rise_and_decay_by_d, 1);
         self.given.fall = column(&flight.rise_and_decay_by_d, 2);
         self.given.shift.clone_from(&flight.shift_by_d);
-        let names: &[&'static str] = match pulse {
-            PulseShape::Crossover => &["zero_e", "difC_e"],
-            _ => &["zero", "difC", "difA"],
-        };
-        let thermal = flight.thermal_time.filter(|_| res == 6);
-        let of_thermal = ["zero", "difC", "difB", "crossover", "crossover_width"];
-        // Without a Dtt1 there is no such line in the file.
-        let time = Some(flight.time).filter(|time| time[1] != 0.0);
-        let mut calibration: Vec<(&'static str, f64)> = names
-            .iter()
-            .copied()
-            .zip(time.into_iter().flatten())
-            .collect();
-        calibration.extend(of_thermal.into_iter().zip(thermal.into_iter().flatten()));
-        // TOFt = Zerot + Dtt1t d - Dtt2t/d.
-        for (name, value) in &mut calibration {
-            if *name == "difB" {
-                *value = -*value;
-            }
-        }
-        self.given.calibration = Calibration {
-            two_theta: file.bank().two_theta,
-            values: calibration,
-        };
+        self.given.calibration = file.calibration();
         Ok(self)
     }
 
@@ -694,6 +671,17 @@ impl Bank {
     #[must_use]
     pub fn calibration(&self) -> &Calibration {
         &self.given.calibration
+    }
+
+    /// What the calibration of the resolution file has and a bank with this pulse has not.
+    #[must_use]
+    pub fn unknown_calibration(&self) -> Option<&'static str> {
+        let has = |name: &str| {
+            let mut own = self.of_pattern.iter();
+            own.any(|p| p.name.strip_prefix("pattern/") == Some(name))
+        };
+        let mut names = self.calibration().values.iter().map(|(name, _)| *name);
+        names.find(|name| !has(name))
     }
 
     /// Gaussian variance (µs²), Lorentzian FWHM (µs) and the rates of rise and fall (1/µs) at this
