@@ -3154,7 +3154,7 @@ fn a_drawing_goes_out_with_what_was_asked() {
         }),
         ..Look::default()
     };
-    for file in ["a.vesta", "a.fst", "a.mcif", "a.sch"] {
+    for file in ["a.vesta", "a.fst", "a.mcif", "a.sch", "a.dat"] {
         let asked = json!({ "kind": "drawing", "path": file, "phase": "g",
             "drawing": { "cells": [2, 1, 1], "length": 1.5, "bonds": bonds } });
         let answer = client.call("export", asked).unwrap();

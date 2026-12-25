@@ -1528,7 +1528,7 @@ enum Kind {
     ValenceMap,
     /// A phase with its moments for a program that draws it: the path ends in .vesta, in .fst for
     /// FullProf Studio, in .mcif for a magnetic CIF of the cells drawn, or without the moments in
-    /// .sch for SCHAKAL. `drawing` says what is in it.
+    /// .sch for SCHAKAL and in .dat for STRUPLO. `drawing` says what is in it.
     Drawing,
     /// The picture that the tool structure shows, as .png; `structure` says what is in it. It
     /// needs the window.

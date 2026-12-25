@@ -1,8 +1,9 @@
 //! Files for programs that draw structures: VESTA (Momma & Izumi, J. Appl. Cryst. 44 (2011) 1272),
-//! FullProf Studio, SCHAKAL, and those that read magnetic CIF (Perez-Mato et al., Annu.
+//! FullProf Studio, SCHAKAL, STRUPLO, and those that read magnetic CIF (Perez-Mato et al., Annu.
 //! Rev. Mater. Res. 45 (2015) 217).
 
 mod schakal;
+mod struplo;
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -75,6 +76,7 @@ enum Kind {
     Studio,
     MagneticCif,
     Schakal,
+    Struplo,
 }
 
 impl Kind {
@@ -85,16 +87,17 @@ impl Kind {
             Some("fst") => Ok(Self::Studio),
             Some("mcif") => Ok(Self::MagneticCif),
             Some("sch") => Ok(Self::Schakal),
+            Some("dat") => Ok(Self::Struplo),
             _ => Err(
-                "the path of a drawing ends in .vesta, in .fst for FullProf Studio, in .mcif or \
-                 in .sch for SCHAKAL"
+                "the path of a drawing ends in .vesta, in .fst for FullProf Studio, in .mcif, in \
+                 .sch for SCHAKAL or in .dat for STRUPLO"
                     .into(),
             ),
         }
     }
 
     fn has_arrows(self) -> bool {
-        self != Self::Schakal
+        !matches!(self, Self::Schakal | Self::Struplo)
     }
 }
 
@@ -751,7 +754,7 @@ pub fn drawing(
     let shifts = arrows::displacements(&phase)?;
     let wanted = match look.arrows {
         Some(_) if !kind.has_arrows() => {
-            return Err("a drawing for SCHAKAL has no arrows".into());
+            return Err("a drawing for SCHAKAL or STRUPLO has no arrows".into());
         }
         None if moments.is_empty() || !kind.has_arrows() => None,
         None => Some(Arrows::Moments),
@@ -811,6 +814,9 @@ pub fn drawing(
     };
     if let Some(asked) = &look.bonds {
         let polyhedral = asked.centre.is_some();
+        if kind == Kind::Struplo && !polyhedral {
+            return Err("STRUPLO draws polyhedra and no bonds: name their centre".into());
+        }
         let made = polyhedra::polyhedra(project, revision, Some(&phase.name), asked.clone())?;
         scene.bonds = (made.found.contacts.iter())
             .map(|own| Bond {
@@ -852,6 +858,7 @@ pub fn drawing(
         Kind::Studio => scene.studio(),
         Kind::MagneticCif => scene.magnetic_cif(),
         Kind::Schakal => scene.schakal(),
+        Kind::Struplo => scene.struplo(),
     };
     Ok(Drawing {
         revision: snapshot.revision,

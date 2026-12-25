@@ -44,7 +44,13 @@ fn a_drawing_is_that_of_the_project() {
         ..Look::default()
     };
     let project = hrpd_cli::open(&input).unwrap().1;
-    for file in ["drawn.vesta", "drawn.fst", "drawn.mcif", "drawn.sch"] {
+    for file in [
+        "drawn.vesta",
+        "drawn.fst",
+        "drawn.mcif",
+        "drawn.sch",
+        "drawn.dat",
+    ] {
         let path = folder.join(file);
         let done = Command::new(env!("CARGO_BIN_EXE_hrpd"))
             .arg("draw")
