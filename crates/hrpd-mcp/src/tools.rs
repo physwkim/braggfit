@@ -542,7 +542,7 @@ struct SetModel {
     /// single phases from the surface down, `<phase>/mu_t`) a pattern takes one. `variable_slit`
     /// keeps the illuminated length, `overflow` says below which 2θ the plate is shorter than the
     /// beam, `lorentz` is `corrected` for data without Lorentz and polarization factors or `in_plane`
-    /// for 1/sin 2θ, and `intensity_curve` a factor over 2θ. `phase_shift` moves the lines of one
+    /// for 1/sin 2θ, and `intensity_curve` a factor over 2θ, times or energies. `phase_shift` moves the lines of one
     /// phase by `<phase>/zero` + `shift_cos_theta` cos θ + `shift_sin_2theta` sin 2θ, in degrees,
     /// and with `cos_2theta` true also `shift_cos_2theta` cos 2θ.
     /// `texture_mixture` has several directions of preferred orientation side by side, with a

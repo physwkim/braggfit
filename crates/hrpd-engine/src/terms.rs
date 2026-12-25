@@ -607,6 +607,12 @@ pub trait Term: Debug + Send + Sync {
         None
     }
 
+    /// Multiplies the integrated intensity by where on the axis of the pattern, in its unit, the
+    /// line is: the factor and its slope.
+    fn along(&self, _position: f64) -> Option<[f64; 2]> {
+        None
+    }
+
     /// Multiplies |F|² itself, before extinction weakens it.
     fn strength(&self, _ray: &Ray, _values: &[f64]) -> Option<Effect> {
         None
@@ -1167,7 +1173,38 @@ impl Terms {
 
     /// What multiplies an intensity but does not belong to |F|².
     pub fn beside_strength(&self, ray: &Ray, values: &[f64]) -> Effect {
-        self.product(values, |term, own| term.intensity(ray, own))
+        let total = self.product(values, |term, own| term.intensity(ray, own));
+        let mut along = self.terms.iter().filter(|(t, _)| t.along(1.0).is_some());
+        let Some(first) = along.next() else {
+            return total;
+        };
+        let position = self.position(ray, values);
+        let total = std::iter::once(first)
+            .chain(along)
+            .fold(total, |total, (term, _)| {
+                let [value, slope] = term.along(position.value).expect("it has one");
+                let mut factor = position.clone().scaled(slope);
+                factor.value = value;
+                total.times(&factor, &(0..self.parameters.len()))
+            });
+        self.settled(total)
+    }
+
+    /// Of the line itself, without the shifts of the terms about the specimen.
+    fn position(&self, ray: &Ray, values: &[f64]) -> Effect {
+        let mut position = self.none();
+        match &self.bank {
+            Some((bank, place)) => {
+                let own = &self.terms[*place].1;
+                let shift = bank.shift(ray, &values[own.clone()]);
+                position.add(&shift.expect("it has the axis"), own);
+            }
+            None => {
+                position.value = ray.two_theta;
+                position.by_two_theta = 1.0;
+            }
+        }
+        position
     }
 
     fn strength(&self, ray: &Ray, values: &[f64]) -> Effect {

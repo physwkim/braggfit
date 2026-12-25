@@ -91,7 +91,6 @@ impl Axis {
             | TermSpec::VariableSlit
             | TermSpec::Overflow { .. }
             | TermSpec::Lorentz { .. }
-            | TermSpec::IntensityCurve { .. }
             | TermSpec::PhaseShift { .. }
             | TermSpec::Roughness { .. }
             | TermSpec::Pitschke { .. }

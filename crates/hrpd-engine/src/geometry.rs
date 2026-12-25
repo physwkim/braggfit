@@ -463,7 +463,8 @@ impl Term for Film {
     }
 }
 
-/// A factor of the integrated intensities over 2θ (degrees).
+/// A factor of the integrated intensities over the axis of the pattern: 2θ (degrees), time (µs) or
+/// energy (keV). FullProf manual (2001), `CODFIL.cor`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AngleCurve {
@@ -531,8 +532,7 @@ impl AngleCurve {
     }
 }
 
-/// Multiplies the integrated intensities by a [`AngleCurve`] over 2θ. On an axis of times or energies
-/// the spectrum of the source is such a factor.
+/// Multiplies the integrated intensities by a [`AngleCurve`] at the places of the lines.
 #[derive(Debug)]
 pub struct IntensityCurve {
     curve: AngleCurve,
@@ -583,9 +583,8 @@ impl Term for IntensityCurve {
         warnings
     }
 
-    fn intensity(&self, ray: &Ray, _: &[f64]) -> Option<Effect> {
-        let [value, slope] = self.curve.at(ray.two_theta);
-        Some(of_angle(value, slope))
+    fn along(&self, position: f64) -> Option<[f64; 2]> {
+        Some(self.curve.at(position))
     }
 }
 
@@ -730,7 +729,10 @@ mod tests {
         for (name, term, values) in terms {
             check(name, values, &|two_theta, values| {
                 let effect = term.intensity(&Ray { two_theta, ..RAY }, values);
-                effect.unwrap_or_else(|| Effect::constant(1.0, values.len()))
+                let along = term.along(two_theta);
+                let along = along.map(|[value, slope]| of_angle(value, slope));
+                let one = || Effect::constant(1.0, values.len());
+                effect.or(along).unwrap_or_else(one)
             });
         }
         let values = [0.02, -0.03, 0.01, 0.04];

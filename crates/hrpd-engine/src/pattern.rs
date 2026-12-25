@@ -5036,6 +5036,9 @@ mod tests {
                 model: ExtinctionModel::Sabine,
                 start: 1.0,
             },
+            TermSpec::IntensityCurve {
+                curve: crate::AngleCurve::Polynomial(vec![1.0, 0.5 / setup.data.two_theta[0]]),
+            },
         ];
         setup.terms = (specs.iter())
             .map(|spec| spec.build(&setup.phases).unwrap())
@@ -5547,6 +5550,46 @@ mod tests {
     #[test]
     fn derivatives_without_a_pulse_match_finite_differences() {
         check_bank(PulseShape::Symmetric);
+    }
+
+    /// Of the reflections before a time one factor, of those after it another.
+    #[test]
+    fn a_curve_of_the_intensities_follows_the_axis() {
+        for (setup, mut params) in [
+            bank(None, PulseShape::BackToBack),
+            energies(Sampling::Point, crate::SpecimenShape::Plate),
+        ] {
+            for (name, param) in params.iter_mut() {
+                if name.starts_with("pattern/background/") {
+                    param.value = 0.0;
+                }
+            }
+            let x = &setup.data.two_theta;
+            let middle = 0.5 * (x[0] + x[x.len() - 1]);
+            let with = |[before, after]: [f64; 2]| {
+                let mut setup = setup.clone();
+                setup.terms.pop();
+                let points = vec![[middle, before], [1.0001 * middle, after]];
+                let curve = crate::AngleCurve::Points(points);
+                setup
+                    .terms
+                    .push(Arc::new(crate::IntensityCurve::new(curve).unwrap()));
+                calculate(&setup, &params).unwrap().calculated
+            };
+            let [both, first, second] = [[1.0, 1.0], [2.0, 1.0], [1.0, 3.0]].map(with);
+            let highest = both.iter().copied().fold(0.0, f64::max);
+            let (n, near) = (x.len(), 1.0e-9 * highest);
+            // The tails of the peaks on the other side reach here.
+            let is_near = |found: f64, expected: f64| (found / expected - 1.0).abs() < 0.1;
+            assert!(is_near(first[0], 2.0 * both[0]));
+            assert!(is_near(second[n - 1], 3.0 * both[n - 1]));
+            for i in 0..n {
+                let [a, b] = [first[i] - both[i], 0.5 * (second[i] - both[i])];
+                assert!((a + b - both[i]).abs() < near, "{}", x[i]);
+            }
+            let sum = |y: &[f64]| y.iter().sum::<f64>();
+            assert!(sum(&first) > 1.05 * sum(&both) && sum(&second) > 1.05 * sum(&both));
+        }
     }
 
     #[test]
