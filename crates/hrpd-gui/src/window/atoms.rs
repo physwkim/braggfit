@@ -240,6 +240,19 @@ impl Atoms {
                 }
             }
         });
+        let button = ui.button("Export for SHAPE…");
+        let about = "the polyhedra around the centre as input of the program SHAPE; all of them \
+                     must have the same number of corners";
+        if button.on_hover_text(about).clicked() {
+            match coordination(self) {
+                Ok(asked) => {
+                    let phase = filled(&self.phase);
+                    let export = Export::Shape { phase, asked };
+                    requests.push(Request::Files(Purpose::Export(export)));
+                }
+                Err(reason) => requests.push(Request::Refuse(reason)),
+            }
+        }
         if let Some(shown) = &desk.session.place().polyhedra {
             solids(ui, desk, shown);
         }

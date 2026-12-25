@@ -285,6 +285,10 @@ const OPTIONS: &[(&str, &str)] = &[
     ),
     ("--f000 118", "hrpd density lab6.h5 --from own.txt @"),
     ("--scale 0.5", "hrpd density lab6.h5 --from own.txt @"),
+    (
+        "--shape sulfur.dat",
+        "hrpd polyhedra pbso4.h5 --centre S --corners O --reach 2.2 @",
+    ),
     ("--sigmas 3", "hrpd density lab6.h5 @"),
     ("--map difference", "hrpd density lab6.h5 @ --out lab6.mem"),
     (

@@ -295,6 +295,9 @@ enum Action {
         /// Longest distance to a corner (Å), up to 5
         #[arg(long, default_value_t = REACH)]
         reach: f64,
+        /// Write them as input of the program SHAPE too, a file in .dat
+        #[arg(long, value_name = "FILE")]
+        shape: Option<PathBuf>,
     },
     /// List bond valence sums, with esds when a saved project ends in a fit.
     Valences {
@@ -1587,6 +1590,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             centre,
             corners,
             reach,
+            shape,
         } => {
             let asked = Coordination {
                 centre: centre.clone(),
@@ -1596,8 +1600,13 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             let project = open(input)?.1;
             print!(
                 "{}",
-                polyhedra::polyhedra(&project, None, phase.as_deref(), asked)?.text()
+                polyhedra::polyhedra(&project, None, phase.as_deref(), asked.clone())?.text()
             );
+            if let Some(path) = shape {
+                let made = polyhedra::shape(&project, None, phase.as_deref(), asked)?;
+                std::fs::write(path, made.text)?;
+                println!("# {} in {}", made.about, path.display());
+            }
         }
         Action::Valences {
             input,

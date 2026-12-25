@@ -275,6 +275,11 @@ pub enum Export {
         phase: Option<String>,
         look: Look,
     },
+    /// Input of the program SHAPE.
+    Shape {
+        phase: Option<String>,
+        asked: Coordination,
+    },
     /// PNG or SVG, by the name of the file.
     Plot(Plot),
 }
@@ -1620,6 +1625,12 @@ impl Worker {
             Export::Widths { pattern } => file_of_pattern(&snapshot, pattern),
             Export::Drawing { phase, look } => {
                 drawing(&self.project, None, phase.as_deref(), look, path).map(|made| {
+                    *words = format!("{words}: {}", made.about);
+                    made.text
+                })
+            }
+            Export::Shape { phase, asked } => {
+                polyhedra::shape(&self.project, None, phase.as_deref(), asked.clone()).map(|made| {
                     *words = format!("{words}: {}", made.about);
                     made.text
                 })

@@ -2603,6 +2603,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ],
             ..ask("Export a drawing", new("-structure.vesta"))
         },
+        Purpose::Export(Export::Shape { .. }) => Question {
+            kinds: vec![("SHAPE", &["dat"])],
+            ..ask("Export polyhedra for SHAPE", new("-shape.dat"))
+        },
         Purpose::Export(Export::Structure { phase, .. }) => Question {
             kinds: vec![("CIF", &["cif"]), ("magnetic CIF", &["mcif"])],
             ..ask("Export the structure", new(&format!("-{phase}.cif")))

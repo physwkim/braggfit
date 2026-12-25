@@ -1467,7 +1467,7 @@ struct Export {
     /// For anomalous_difference, which needs it and `pattern`: the pattern to compare with, of the
     /// same phases at a wavelength away from the absorption edge.
     reference: Option<String>,
-    /// For cif, density, simulated_crystal and drawing, not needed when there is only one, and for reflections, all if left out.
+    /// For cif, density, simulated_crystal, drawing and shape, not needed when there is only one, and for reflections, all if left out.
     phase: Option<String>,
     /// For cif, xye, curves, cycles, simulated, simulated_crystal, peaks, reflections and density; not needed when there is only one.
     pattern: Option<String>,
@@ -1486,6 +1486,8 @@ struct Export {
     valence_map: Option<landscape::Asked>,
     /// For drawing: what is in it.
     drawing: Option<AskedDrawing>,
+    /// For shape, which needs it: the polyhedra, all with the same number of corners.
+    polyhedra: Option<AskedBonds>,
     /// For picture: what is in it, as for the tool structure.
     structure: Option<AskedStructure>,
     /// For simulated; with the seed 1 and the points of the data if left out.
@@ -1515,7 +1517,8 @@ struct AskedDrawing {
 struct AskedBonds {
     /// The longest in Å, at most 5.
     reach: f64,
-    /// Label or element to draw polyhedra around; bonds only if left out.
+    /// Label or element in the middle of the polyhedra; a drawing has bonds only if left out, a
+    /// file for SHAPE takes every atom.
     centre: Option<String>,
     /// Labels or elements that the bonds go to; every neighbour if left out.
     #[serde(default)]
@@ -1528,12 +1531,18 @@ impl AskedDrawing {
             cells: self.cells,
             arrows: self.arrows,
             length: self.length,
-            bonds: self.bonds.map(|own| Coordination {
-                centre: own.centre,
-                corners: own.corners,
-                reach: own.reach,
-            }),
+            bonds: self.bonds.map(AskedBonds::read),
             map: self.map,
+        }
+    }
+}
+
+impl AskedBonds {
+    fn read(self) -> Coordination {
+        Coordination {
+            centre: self.centre,
+            corners: self.corners,
+            reach: self.reach,
         }
     }
 }
@@ -1692,6 +1701,9 @@ enum Kind {
     /// FullProf Studio, in .mcif for a magnetic CIF of the cells drawn, or without the moments in
     /// .sch for SCHAKAL and in .dat for STRUPLO. `drawing` says what is in it.
     Drawing,
+    /// Coordination polyhedra as input of the program SHAPE, which measures how far they are from
+    /// ideal ones; the path ends in .dat. `polyhedra` says which.
+    Shape,
     /// The picture that the tool structure shows, as .png; `structure` says what is in it. It
     /// needs the window.
     Picture,
@@ -2281,6 +2293,9 @@ impl Server {
         if asked.drawing.is_some() && asked.kind != Kind::Drawing {
             return Err("`drawing` is for the kind drawing".into());
         }
+        if asked.polyhedra.is_some() != (asked.kind == Kind::Shape) {
+            return Err("the kind shape needs `polyhedra`, and no other kind takes it".into());
+        }
         let of_file = asked.kind == Kind::Cycles && asked.job.is_some();
         if asked.job.is_some() != (asked.kind == Kind::Series || of_file)
             || asked.file.is_some() != of_file
@@ -2337,6 +2352,17 @@ impl Server {
             })?;
             let about = [vec![found.title()], found.summary()].concat().join("; ");
             return answer(&json!({ "path": path, "shows": about, "revision": found.revision }));
+        }
+        if let Some(own) = asked.polyhedra.clone() {
+            if asked.pattern.is_some() {
+                return Err("polyhedra are of a phase, not of a pattern".into());
+            }
+            let phase = asked.phase.as_deref();
+            let made = polyhedra::shape(&project, asked.revision, phase, own.read())?;
+            let path = self.folders.write_text(&asked.path, &made.text)?;
+            return answer(
+                &json!({ "path": path, "shows": made.about, "revision": made.revision }),
+            );
         }
         if asked.kind == Kind::Drawing {
             if asked.pattern.is_some() {
@@ -2396,6 +2422,7 @@ impl Server {
             | Kind::Density
             | Kind::ValenceMap
             | Kind::Drawing
+            | Kind::Shape
             | Kind::Picture
             | Kind::Series => unreachable!("handled above"),
             Kind::Cif => structure_file(&snapshot, pattern, asked.phase.as_deref(), &asked.path)?,
@@ -3832,7 +3859,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Coordination polyhedra of the atoms of a phase: corners, mean distance, distortion as the mean of ((d − mean)/mean)², distance of the atom from the middle of its corners, and volume of the convex hull; for a tetrahedron or an octahedron also the quadratic elongation, 1 when regular, and the variance of the angles in degrees². `contacts` has the spread of the distances between each pair of elements. Look at the distances first and choose `reach` in the gap after the first shell.",
+        description = "Coordination polyhedra of the atoms of a phase: corners, mean distance, effective distance (N/Σd⁻³)^⅓, distortion as the mean of ((d − mean)/mean)², distance of the atom from the middle of its corners, and volume of the convex hull; for a tetrahedron or an octahedron also the quadratic elongation, 1 when regular, and the variance of the angles in degrees². `contacts` has the spread of the distances between each pair of elements. Look at the distances first and choose `reach` in the gap after the first shell.",
         annotations(read_only_hint = true)
     )]
     async fn polyhedra(

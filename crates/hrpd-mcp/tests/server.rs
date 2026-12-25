@@ -2747,6 +2747,12 @@ fn polyhedra_have_the_distances_of_the_geometry_at_every_snapshot() {
         .collect();
     assert!(!own.is_empty());
     assert_eq!(own, listed);
+    let asked = json!({ "kind": "shape", "path": "a.dat",
+        "polyhedra": { "centre": "S", "reach": 3.2 } });
+    let told = client.call("export", asked).unwrap();
+    assert!(told["shows"].as_str().unwrap().contains("4 corners"));
+    let written = std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap();
+    assert!(written.contains("\n4 1\n"), "{written}");
     let refused = client.call("polyhedra", json!({ "centre": "Xe" }));
     assert!(refused.unwrap_err().contains("no atom Xe"));
 }
@@ -3348,6 +3354,10 @@ fn a_drawing_goes_out_with_what_was_asked() {
         (
             json!({ "kind": "drawing", "path": "a.fst", "drawing": { "arrows": "moments" } }),
             "no magnetic",
+        ),
+        (
+            json!({ "kind": "shape", "path": "a.dat" }),
+            "needs `polyhedra`",
         ),
     ] {
         let refused = client.call("export", asked).unwrap_err();

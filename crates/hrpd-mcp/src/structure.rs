@@ -339,7 +339,7 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
     dot(between, between).sqrt()
 }
 
-fn axes([a, b, c, alpha, beta, gamma]: [f64; 6]) -> [[f64; 3]; 3] {
+pub(crate) fn axes([a, b, c, alpha, beta, gamma]: [f64; 6]) -> [[f64; 3]; 3] {
     let [alpha, beta, gamma] = [alpha, beta, gamma].map(f64::to_radians);
     let x = beta.cos();
     let y = (alpha.cos() - beta.cos() * gamma.cos()) / gamma.sin();
@@ -351,7 +351,7 @@ fn axes([a, b, c, alpha, beta, gamma]: [f64; 6]) -> [[f64; 3]; 3] {
     ]
 }
 
-fn place(axes: &[[f64; 3]; 3], position: [f64; 3]) -> [f64; 3] {
+pub(crate) fn place(axes: &[[f64; 3]; 3], position: [f64; 3]) -> [f64; 3] {
     [0, 1, 2].map(|i| (0..3).map(|axis| position[axis] * axes[axis][i]).sum())
 }
 
