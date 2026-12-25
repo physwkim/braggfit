@@ -261,6 +261,14 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--map observed --out lab6.mem", "hrpd density lab6.h5 @"),
     ("--orders 2", "hrpd propagation cold.toml @"),
     (
+        "--monitor-to 1000",
+        "hrpd combine sum sample.xye can.xye --monitors 1000,1200 @ --out sum.xye",
+    ),
+    (
+        "--monitors 1000,1200",
+        "hrpd combine sum sample.xye can.xye @ --out sum.xye",
+    ),
+    (
         "--origin \"0 0 0.25\"",
         "hrpd axes pbso4.h5 PbSO4 \"1 0 0; 0 1 0; 0 0 1\" --save moved.h5 @",
     ),
