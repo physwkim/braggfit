@@ -721,6 +721,24 @@ fn a_reflection_over_times_has_a_shift_and_widths_of_its_own() {
 }
 
 #[test]
+fn a_gaussian_width_of_a_reflection_asks_for_a_lorentzian_sample() {
+    let own = |sample: &str, width: &str| {
+        let text = format!(
+            "{sample}\n  SPECIAL_REFLECTIONS\n  2 0 0 0.0 {width} 6.0\n  END_SPECIAL_REFLECTIONS"
+        );
+        rewritten(&timed(&text)).unwrap().unsupported.len()
+    };
+    let of_strain =
+        |share: &str| format!("Aniso_STRAIN Quartic_Form Lorentz_Fract {share} 2.0 1.0");
+    let of_size = |share: &str| format!("Aniso_SIZE Platelet Gauss_Fract {share} Axis 0 0 1 8.0");
+    assert_eq!(own(&of_strain("0.4"), "10.0"), 1);
+    assert_eq!(own(&of_strain("0.4"), "0.0"), 0);
+    assert_eq!(own(&of_strain("1.0"), "10.0"), 0);
+    assert_eq!(own(&of_size("0.4"), "10.0"), 1);
+    assert_eq!(own(&of_size("0.0"), "10.0"), 0);
+}
+
+#[test]
 fn a_last_number_without_use_is_left_out_over_times() {
     let text = with(&timed(""), "ALPHA 0 1.0", "ALPHA 0 1.0 0.5");
     let text = with(&text, "BETA 0.03 0.02", "BETA 0.03 0.02 0.1");

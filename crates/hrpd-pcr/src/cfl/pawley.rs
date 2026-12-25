@@ -300,6 +300,11 @@ impl Phase<'_> {
         }
     }
 
+    fn has_gaussian_form(&self, p: usize) -> bool {
+        self.sizes.get(&p).is_some_and(|size| size.gaussian != 0.0)
+            || (self.strains.get(&p)).is_some_and(|strain| strain.lorentzian != 1.0)
+    }
+
     /// With `Str` for one pattern, every other has the lines too.
     fn strain_of(&self, p: usize) -> Option<Strain> {
         let own = self.strains.get(&p).copied();
@@ -2321,6 +2326,13 @@ impl Maker<'_> {
             let gaussian = self.model.value(place, &own("SGAU"));
             let mut row = Row::default();
             row.add(self.widened(index, p, [h, k, l], gaussian), 0.0);
+            if gaussian != 0.0 && self.phases[index].has_gaussian_form(p) {
+                let reason = "a Gaussian width of a reflection beside a size or strain by \
+                              direction that has a Gaussian part has no counterpart";
+                self.made
+                    .unsupported
+                    .push(Issue::new(line, "Special_Reflections", reason));
+            }
             if self.code(place, &own("SGAU")) != 0.0 {
                 let reason = "a refined Gaussian width added to that of a reflection has no \
                               counterpart";
