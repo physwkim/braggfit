@@ -2526,12 +2526,21 @@ fn common_to(own: &TermSpec, wanted: &TermSpec) -> TermSpec {
         }
         (
             TermSpec::PairDistribution(common),
-            TermSpec::PairDistribution(_),
+            TermSpec::PairDistribution(wanted),
             TermSpec::PairDistribution(own),
         ) => {
             let has = |phase| own.spheres.iter().any(|sphere| sphere.phase == phase);
             common.spheres.retain(|sphere| has(sphere.phase));
-            if own.within == 0.0 {
+            let is_narrowed = |of: &PairDistribution, phase| {
+                of.within > 0.0 || of.molecules.iter().any(|own| own.phase == phase)
+            };
+            let has_one_law = wanted.exponential == own.exponential;
+            common.molecules.extend(own.molecules.iter().cloned());
+            (common.molecules).retain(|molecule| {
+                let phase = molecule.phase;
+                has_one_law && is_narrowed(wanted, phase) && is_narrowed(&own, phase)
+            });
+            if !has_one_law || own.within == 0.0 {
                 common.within = 0.0;
             }
         }

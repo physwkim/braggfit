@@ -1109,6 +1109,11 @@ diameters = { NaCl = 50 }          # Å: phases that are spheres, `<phase>/diame
 `diameters = { NaCl = { mean = 50, degree = 4 } }` is for spheres of many sizes: the diameters d are distributed over the
 atoms as dⁿ exp(-d (n + 1)/mean), n the degree from 3 to 100, with the variance mean²/(n + 1).
 
+Narrow peaks can go with the molecule in place of the distance: `molecules = { urea = "all" }` takes all atoms where the
+phase lists them as one molecule, and `{ urea = [["C1", "O1", "N1 -x,-y,z"]] }` names the atoms of each; two atoms will do for a
+single bond. The space group makes the other molecules. Pairs within a molecule and those nearer than `within` share
+the ratio. With `exponential = true` they have 1 - exp(-s r) times the usual width instead, s being `<phase>/sharpening` in 1/Å.
+
 The radiation gives the weights of the pairs; there is neither a wavelength, a polarization nor a background. The peaks are
 as wide as the displacement parameters of the two atoms, narrowed by `<phase>/delta1` and `/delta2` for near pairs that move
 together; `pattern/qdamp` and `pattern/qbroad` are the resolution of the instrument. As is usual, a peak is a Gaussian at the

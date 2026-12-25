@@ -13,11 +13,11 @@ use hrpd_engine::{
     IncidentSpectrum, IntensityCurve, IntensityList, Internal, Interpolation, Inverse,
     LeastMeasured, Line, LineAbsorption, LineRatio, LineThickness, LineWavelength, LineWidths,
     Link, ListFile, ListKind, Listing, Lorentz, LorentzLaw, Magnetic, MagneticDomain,
-    MagneticDomains, MagneticLines, March, Measured, Member, ModeAmplitudes, Modulated, Moments,
-    Offset, Oriented, OverallDisplacement, Overflow, Overlap, PairDistribution, Part, PeakShape,
-    Phase, PhaseLineWidths, PhaseShift, PhaseZero, Pitschke, Plate, PlateLine, Points, PoleDensity,
-    PoleShare, Poles, PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness,
-    Sampling, SatelliteSize, ScatteringLength, Setup, Single, Size, SizeShape,
+    MagneticDomains, MagneticLines, March, Measured, Member, ModeAmplitudes, Modulated, Molecule,
+    Moments, Offset, Oriented, OverallDisplacement, Overflow, Overlap, PairDistribution, Part,
+    PeakShape, Phase, PhaseLineWidths, PhaseShift, PhaseZero, Pitschke, Plate, PlateLine, Points,
+    PoleDensity, PoleShare, Poles, PulseShape, Quantity, Radiation, ResolutionFile, Restraint,
+    Roughness, Sampling, SatelliteSize, ScatteringLength, Setup, Single, Size, SizeShape,
     SmallestMagneticSpacing, SmallestSpacing, SpecimenShape, SpectrumCurve, Sphere, Spherical,
     SphericalAxes, Stacked, State, Strain, StrainComponent, Term, TermSpec, TextureAxis,
     TextureMixture, TimeOfFlight, Tls, Transmission, Turbostratic, VariableSlit, Wavelength,
@@ -504,9 +504,30 @@ struct PairsEntry {
     qmax: Option<f64>,
     #[serde(default)]
     within: f64,
+    /// By phase.
+    #[serde(default)]
+    molecules: BTreeMap<String, MoleculesEntry>,
+    #[serde(default)]
+    exponential: bool,
     /// Of spherical particles (Å), by phase.
     #[serde(default)]
     diameters: BTreeMap<String, DiameterEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(
+    untagged,
+    expecting = "molecules are \"all\" or lists of atoms, as [[\"C1\", \"O1 -x,-y,z\"]]"
+)]
+enum MoleculesEntry {
+    One(AllAtoms),
+    Listed(Vec<Vec<String>>),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum AllAtoms {
+    All,
 }
 
 #[derive(Deserialize)]
@@ -529,9 +550,26 @@ struct Distributed {
 
 impl PairsEntry {
     fn read(&self, phases: &[Phase]) -> Result<PairDistribution, Error> {
+        let named = |what: &str, name: &str| {
+            let phase = phases.iter().position(|phase| phase.name == name);
+            phase.ok_or_else(|| format!("{what}: no phase is named {name}"))
+        };
+        let mut molecules = Vec::new();
+        for (name, own) in &self.molecules {
+            let phase = named("molecules", name)?;
+            let of = |atoms| Molecule { phase, atoms };
+            match own {
+                MoleculesEntry::One(AllAtoms::All) => molecules.push(of(Vec::new())),
+                MoleculesEntry::Listed(all) => {
+                    if all.iter().any(Vec::is_empty) {
+                        return Err(format!("molecules: one of {name} has no atoms").into());
+                    }
+                    molecules.extend(all.iter().cloned().map(of));
+                }
+            }
+        }
         let sphere = |(name, own): (&String, &DiameterEntry)| {
-            let phase = phases.iter().position(|phase| phase.name == *name);
-            let phase = phase.ok_or_else(|| format!("diameters: no phase is named {name}"))?;
+            let phase = named("diameters", name)?;
             let (diameter, degree) = match *own {
                 DiameterEntry::One(diameter) => (diameter, None),
                 DiameterEntry::Distributed(Distributed { mean, degree }) => (mean, Some(degree)),
@@ -545,6 +583,8 @@ impl PairsEntry {
         Ok(PairDistribution {
             qmax: self.qmax,
             within: self.within,
+            molecules,
+            exponential: self.exponential,
             spheres: self
                 .diameters
                 .iter()
@@ -3336,6 +3376,8 @@ mod tests {
         let mut wanted = PairDistribution {
             qmax: Some(25.0),
             within: 3.0,
+            molecules: Vec::new(),
+            exponential: false,
             spheres: vec![Sphere {
                 phase: 0,
                 diameter: 50.0,
@@ -3349,6 +3391,20 @@ mod tests {
         wanted.spheres[0].degree = Some(4);
         let setup = &made.snapshot().experiment.patterns[0].setup;
         assert_eq!(PairDistribution::of(setup), Some(wanted));
+        let listed = ["S1", "S1 -x,-y,1+z"].map(String::from).to_vec();
+        for (own, atoms) in [
+            ("\"all\"", Vec::new()),
+            ("[[\"S1\", \"S1 -x,-y,1+z\"]]", listed),
+        ] {
+            let own = format!("exponential = true\nmolecules = {{ {name} = {own} }}");
+            let made = project("", &own).unwrap();
+            let setup = &made.snapshot().experiment.patterns[0].setup;
+            let found = PairDistribution::of(setup).unwrap();
+            assert!(found.exponential);
+            assert_eq!(found.molecules, [Molecule { phase: 0, atoms }]);
+        }
+        let error = project("", "molecules = { other = \"all\" }").unwrap_err();
+        assert!(error.to_string().contains("other"), "{error}");
         let error = project("", "diameters = { other = 50 }").unwrap_err();
         assert!(error.to_string().contains("other"), "{error}");
     }

@@ -16,6 +16,8 @@ fn pairs() -> PairDistribution {
     PairDistribution {
         qmax: Some(20.0),
         within: 2.0,
+        molecules: Vec::new(),
+        exponential: false,
         spheres: vec![Sphere {
             phase: 0,
             diameter: 60.0,

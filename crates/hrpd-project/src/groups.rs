@@ -129,7 +129,7 @@ fn of_phase(name: &str) -> Group {
         "a" | "b" | "c" | "alpha" | "beta" | "gamma" => Group::Cell,
         "b_overall" => Group::Atoms,
         "magnetic_shift" => Group::Zero,
-        "delta1" | "delta2" | "ratio" | "diameter" => Group::Widths,
+        "delta1" | "delta2" | "ratio" | "sharpening" | "diameter" => Group::Widths,
         _ if name.starts_with("shift_") => Group::Zero,
         _ if name == "layers" || name.starts_with("stacking_") => Group::Atoms,
         _ if is_width(name) || numbered(name, "s") => Group::Widths,

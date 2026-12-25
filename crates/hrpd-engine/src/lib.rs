@@ -123,7 +123,7 @@ pub use modulated::{
 pub use neutron::ScatteringLength;
 pub use nuclides::{TabulatedLength, tabulated_length};
 pub use offset::Offset;
-pub use paired::{PairDistribution, Sphere};
+pub use paired::{Molecule, PairDistribution, Sphere};
 pub use pattern::MagneticFactor;
 pub use pattern::{
     Amplitude, Density, MapKind, MapOf, Mark, Neighbour, Peak, Plane, Section, Synthesis,

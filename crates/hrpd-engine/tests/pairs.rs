@@ -49,6 +49,7 @@ const FACES: [[f64; 3]; 4] = [
 
 fn nickel(u: f64) -> Crystal {
     Crystal {
+        bound: Vec::new(),
         cell: [3.524, 3.524, 3.524, 90.0, 90.0, 90.0],
         atoms: FACES.map(|xyz| atom(xyz, 1.0, 10.3, u)).to_vec(),
     }
@@ -57,6 +58,7 @@ fn nickel(u: f64) -> Crystal {
 /// Low symmetry, a negative scattering length and a site shared by two atoms.
 fn mixed() -> Crystal {
     Crystal {
+        bound: Vec::new(),
         cell: [4.1, 5.2, 6.3, 82.0, 97.0, 105.0],
         atoms: vec![
             atom([0.1, 0.2, 0.05], 0.7, 7.7, 0.006),
@@ -312,6 +314,7 @@ fn anisotropic_atoms_widen_a_peak_by_what_they_have_along_it() {
     let cell = [5.0, 5.7, 6.6, 80.0, 98.0, 104.0];
     let u = [0.004, 0.006, 0.003, 0.0006, -0.0005, 0.0009];
     let crystal = Crystal {
+        bound: Vec::new(),
         cell,
         atoms: vec![
             Atom {
@@ -348,6 +351,7 @@ fn a_ball_of_atoms_has_the_pairs_of_the_sphere() {
     let diameter = 24.0;
     let edge = 3.0;
     let crystal = Crystal {
+        bound: Vec::new(),
         cell: [edge, edge, edge, 90.0, 90.0, 90.0],
         atoms: vec![atom([0.0; 3], 1.0, 1.0, 0.004)],
     };
@@ -392,6 +396,7 @@ fn a_ball_of_atoms_has_the_pairs_of_the_sphere() {
 #[test]
 fn distributed_diameters_give_the_mean_of_their_spheres() {
     let crystal = Crystal {
+        bound: Vec::new(),
         cell: [3.0, 3.0, 3.0, 90.0, 90.0, 90.0],
         atoms: vec![atom([0.0; 3], 1.0, 1.0, 0.004)],
     };
@@ -470,6 +475,7 @@ fn moved(crystal: &Crystal, terms: &Terms, which: &Which, by: f64) -> (Crystal, 
         Which::Delta1 => terms.delta1 += by,
         Which::Delta2 => terms.delta2 += by,
         Which::Ratio => terms.ratio += by,
+        Which::Sharpening => *terms.sharpening.as_mut().unwrap() += by,
         Which::Qbroad => terms.qbroad += by,
         Which::Qdamp => terms.qdamp += by,
         Which::Diameter => *terms.diameter.as_mut().unwrap() += by,
@@ -537,16 +543,20 @@ fn slopes_are_those_of_differences() {
     let (crystal, wanted) = everything();
     let r = distances(1.1, 0.05, 300);
     let cases = [
-        (None, 0.04, 40.0, None),
-        (Some(18.0), 0.04, 40.0, None),
-        (Some(18.0), 0.01, 300.0, None),
-        (Some(18.0), 0.04, 40.0, Some(4)),
+        (None, 0.04, 40.0, None, None),
+        (Some(18.0), 0.04, 40.0, None, None),
+        (Some(18.0), 0.01, 300.0, None, None),
+        (Some(18.0), 0.04, 40.0, Some(4), None),
+        (Some(18.0), 0.04, 40.0, None, Some(0.7)),
     ];
-    for (qmax, qdamp, diameter, degree) in cases {
+    for (qmax, qdamp, diameter, degree, sharpening) in cases {
+        let mut wanted = wanted.clone();
+        wanted.extend(sharpening.map(|_| Which::Sharpening));
         let terms = Terms {
             delta1: 0.2,
             delta2: 0.6,
             ratio: 0.9,
+            sharpening,
             within: 3.0,
             qbroad: 0.03,
             qdamp,
@@ -575,6 +585,7 @@ fn slopes_are_those_of_differences() {
 /// Rock salt, whose pairs at one distance part when an atom leaves its site.
 fn salt() -> Crystal {
     let mut crystal = Crystal {
+        bound: Vec::new(),
         cell: [4.43, 4.43, 4.43, 90.0, 90.0, 90.0],
         atoms: FACES.map(|xyz| atom(xyz, 1.0, -3.7, 0.004)).to_vec(),
     };

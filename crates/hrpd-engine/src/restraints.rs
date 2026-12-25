@@ -62,7 +62,7 @@ impl Image {
         Ok(Self::moved(label, &operation, cells))
     }
 
-    fn place(&self, xyz: Vector) -> Vector {
+    pub(crate) fn place(&self, xyz: Vector) -> Vector {
         std::array::from_fn(|i| {
             let turned = (0..3).map(|k| f64::from(self.rotation[i][k]) * xyz[k]);
             turned.sum::<f64>() + self.translation[i]

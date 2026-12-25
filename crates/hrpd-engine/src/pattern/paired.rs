@@ -1,8 +1,9 @@
 //! G(r) of the phases in place of a diffraction pattern.
 
 use super::*;
+use crate::Image;
 use crate::paired::Part;
-use crate::pairs::{self, Atom, Crystal, Shift, Thermal, Which};
+use crate::pairs::{self, Atom, Bound, Crystal, Shift, Thermal, Which};
 
 /// Relative change of a cell parameter for the slopes of the reciprocal lengths.
 const CELL_STEP: f64 = 1.0e-5;
@@ -41,6 +42,52 @@ struct Contents {
     lengths: [f64; 3],
 }
 
+impl Contents {
+    /// Every pair within a molecule and its images by the group, from the first atoms.
+    fn bind(
+        &mut self,
+        molecule: &[(usize, Image)],
+        group: &phasesmith_crystallography::SpaceGroup,
+        xyz: &[[f64; 3]],
+    ) {
+        for operation in group.operations() {
+            let (rotation, translation) = (operation.rotation(), operation.translation());
+            // The atom of the cell that is each one, and how many cells away.
+            let found: Vec<(usize, [i32; 3])> = (molecule.iter())
+                .map(|(site, image)| {
+                    let own = image.place(xyz[*site]);
+                    let place: [f64; 3] = std::array::from_fn(|i| {
+                        let turned = (0..3).map(|k| f64::from(rotation[i][k]) * own[k]);
+                        turned.sum::<f64>() + translation[i].as_f64()
+                    });
+                    let apart = |atom: usize| -> [f64; 3] {
+                        let own = self.crystal.atoms[atom].xyz;
+                        std::array::from_fn(|i| place[i] - own[i])
+                    };
+                    let off = |atom: usize| -> f64 {
+                        apart(atom).iter().map(|v| (v - v.round()).abs()).sum()
+                    };
+                    let own = (0..self.sites.len()).filter(|&atom| self.sites[atom] == *site);
+                    let atom = own.min_by(|a, b| off(*a).total_cmp(&off(*b)));
+                    let atom = atom.expect("a site has an atom");
+                    (atom, apart(atom).map(|v| v.round() as i32))
+                })
+                .collect();
+            for (i, (one, from)) in found.iter().enumerate() {
+                if self.crystal.atoms[*one].equivalents == 0 {
+                    continue;
+                }
+                for (_, (other, to)) in found.iter().enumerate().filter(|(j, _)| *j != i) {
+                    self.crystal.bound.push(Bound {
+                        ends: [*one, *other],
+                        cells: std::array::from_fn(|i| to[i] - from[i]),
+                    });
+                }
+            }
+        }
+    }
+}
+
 fn lengths(cell: [f64; 6]) -> Result<[f64; 3], EngineError> {
     let geometry = crate::model::unit_cell(cell).geometry().map_err(upstream)?;
     Ok(displacement::reciprocal_lengths(&geometry))
@@ -70,6 +117,7 @@ impl Model<'_> {
                 delta1: correlation.delta1,
                 delta2: correlation.delta2,
                 ratio: correlation.ratio,
+                sharpening: correlation.sharpening,
                 within: own.spec().within,
                 qbroad: of(Part::Qbroad),
                 qdamp: of(Part::Qdamp),
@@ -122,6 +170,7 @@ impl Model<'_> {
             crystal: Crystal {
                 cell,
                 atoms: Vec::new(),
+                bound: Vec::new(),
             },
             sites: Vec::new(),
             movers: Vec::new(),
@@ -147,6 +196,13 @@ impl Model<'_> {
                 contents.movers.push(mover);
             }
         }
+        for molecule in self.terms.paired().expect("asked before").molecules(p) {
+            let group = phase.lattice.space_group();
+            contents.bind(molecule, group, &xyz);
+        }
+        let bound = &mut contents.crystal.bound;
+        bound.sort_unstable();
+        bound.dedup();
         Ok(contents)
     }
 
@@ -181,6 +237,7 @@ impl Model<'_> {
                 Part::Delta1(own) => (own == p).then_some(Which::Delta1),
                 Part::Delta2(own) => (own == p).then_some(Which::Delta2),
                 Part::Ratio(own) => (own == p).then_some(Which::Ratio),
+                Part::Sharpening(own) => (own == p).then_some(Which::Sharpening),
                 Part::Diameter(own) => (own == p).then_some(Which::Diameter),
             },
             Slot::Lattice(own, j) if own == p => {
@@ -280,8 +337,8 @@ mod tests {
     use super::super::tests::check_params;
     use super::*;
     use crate::{
-        Control, Experiment, Line, Member, PairDistribution, Sampling, Sphere, State, Status,
-        Weighting, calculate, calculate_all, initial_parameters, rietveld,
+        Control, Experiment, Line, Member, Molecule, PairDistribution, Sampling, Sphere, State,
+        Status, Weighting, calculate, calculate_all, initial_parameters, rietveld,
     };
 
     fn phase(name: &str, cell: [f64; 6], group: &str, sites: &str, tensors: &str) -> Phase {
@@ -358,6 +415,8 @@ mod tests {
         let own = PairDistribution {
             qmax: Some(21.0),
             within: 2.4,
+            molecules: Vec::new(),
+            exponential: false,
             spheres: vec![Sphere {
                 phase: 1,
                 diameter: 31.0,
@@ -386,6 +445,80 @@ mod tests {
         for radiation in [Radiation::Neutron, Radiation::XRay { polarization: 0.5 }] {
             let (setup, params) = both(radiation);
             check_params(&setup, params, &Intensities::Structure, true, 2.0e-5);
+        }
+    }
+
+    fn molecule(phase: usize, atoms: &[&str]) -> Molecule {
+        let atoms = atoms.iter().map(|&atom| atom.to_owned()).collect();
+        Molecule { phase, atoms }
+    }
+
+    #[test]
+    fn derivatives_hold_within_molecules() {
+        let own = PairDistribution {
+            qmax: Some(21.0),
+            molecules: vec![molecule(0, &["Al", "O"]), molecule(1, &[])],
+            exponential: true,
+            ..PairDistribution::default()
+        };
+        let setup = setup(vec![corundum(), mixed()], Radiation::Neutron, own);
+        let mut params = initial_parameters(&setup).unwrap();
+        for (name, value) in [
+            ("pattern/qdamp", 0.04),
+            ("pattern/qbroad", 0.02),
+            ("corundum/sharpening", 0.9),
+            ("mixed/sharpening", 1.3),
+        ] {
+            params.get_mut(name).expect(name).value = value;
+        }
+        check_params(&setup, params, &Intensities::Structure, true, 2.0e-5);
+    }
+
+    /// The nearest pairs of corundum, 1.85 Å apart where the next ones are 1.97 Å apart.
+    #[test]
+    fn the_group_makes_every_molecule_of_one() {
+        let short = molecule(0, &["Al", "O x-y-2/3,x-1/3,z+1/6"]);
+        for exponential in [false, true] {
+            let [near, bound] = [(1.9, vec![]), (0.0, vec![short.clone()])].map(|own| {
+                let own = PairDistribution {
+                    within: own.0,
+                    molecules: own.1,
+                    exponential,
+                    ..PairDistribution::default()
+                };
+                let setup = setup(vec![corundum()], Radiation::Neutron, own);
+                let mut params = initial_parameters(&setup).unwrap();
+                let name = if exponential { "sharpening" } else { "ratio" };
+                let name = format!("corundum/{name}");
+                let wide = calculate(&setup, &params).unwrap().calculated;
+                params.get_mut(&name).expect(&name).value = 0.6;
+                let calculated = calculate(&setup, &params).unwrap().calculated;
+                assert!(
+                    calculated
+                        .iter()
+                        .zip(wide)
+                        .any(|(a, b)| (a - b).abs() > 0.1)
+                );
+                calculated
+            });
+            assert!((near.iter().zip(bound)).all(|(a, b)| (a - b).abs() < 1.0e-9));
+        }
+    }
+
+    #[test]
+    fn a_molecule_has_two_atoms_of_the_phase() {
+        for (own, wanted) in [
+            (molecule(0, &["Al"]), "two atoms"),
+            (molecule(0, &["Al", "N"]), "no atom N"),
+            (molecule(3, &[]), "phase 3"),
+        ] {
+            let own = PairDistribution {
+                molecules: vec![own],
+                ..PairDistribution::default()
+            };
+            let refused = TermSpec::PairDistribution(own).build(&[corundum()]);
+            let refused = refused.err().unwrap().to_string();
+            assert!(refused.contains(wanted), "{refused}");
         }
     }
 

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use egui::{Key, Modifiers};
-use hrpd_engine::{PairDistribution, Radiation, Sphere, State};
+use hrpd_engine::{Molecule, PairDistribution, Radiation, Sphere, State};
 
 use crate::common::{folder, input, project, save};
 use crate::screen::{SIZES, Screen};
@@ -39,6 +39,8 @@ fn g_of_r_is_loaded_and_refined() {
         screen.click("Choose the G(r)…");
         screen.until("refusal", |s| s.sees("diameters: no phase is named other"));
         screen.enter("diameters of G(r)", "g: 40 of degree 4");
+        screen.enter("molecules of G(r)", "g: all");
+        screen.click("widths of near pairs times 1 − exp(−s r), not a ratio");
         screen.enter("range of new data", "2 to 10");
         screen.reach("Choose the G(r)…");
         screen.settle();
@@ -54,6 +56,11 @@ fn g_of_r_is_loaded_and_refined() {
         let wanted = PairDistribution {
             qmax: Some(25.0),
             within: 0.0,
+            molecules: vec![Molecule {
+                phase: 0,
+                atoms: Vec::new(),
+            }],
+            exponential: true,
             spheres: vec![Sphere {
                 phase: 0,
                 diameter: 40.0,

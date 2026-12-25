@@ -58,10 +58,20 @@ pub struct Crystal {
     pub cell: [f64; 6],
     /// All atoms of the cell.
     pub atoms: Vec<Atom>,
+    /// The pairs that move together whatever their distance, from both of their atoms.
+    pub bound: Vec<Bound>,
+}
+
+/// The pair of one atom with another one, that in the cell so many cells away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Bound {
+    pub ends: [usize; 2],
+    pub cells: [i32; 3],
 }
 
 /// The mean square width of the peak of a pair at the distance r is
-/// (U_i + U_j along it) (1 - delta1/r - delta2/r² + qbroad² r²), times ratio² for r < within.
+/// (U_i + U_j along it) (1 - delta1/r - delta2/r² + qbroad² r²), and of near pairs, which are those
+/// with r < within and [`Crystal::bound`], times ratio² (1 - exp(-sharpening r))².
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Terms {
     /// Å.
@@ -69,6 +79,8 @@ pub struct Terms {
     /// Å².
     pub delta2: f64,
     pub ratio: f64,
+    /// Å⁻¹: of the notes on MolPDF, equation 13. `None` leaves the factor out.
+    pub sharpening: Option<f64>,
     /// Å.
     pub within: f64,
     /// Å⁻¹.
@@ -91,6 +103,7 @@ impl Default for Terms {
             delta1: 0.0,
             delta2: 0.0,
             ratio: 1.0,
+            sharpening: None,
             within: 0.0,
             qbroad: 0.0,
             qdamp: 0.0,
@@ -151,6 +164,7 @@ pub enum Which {
     Delta1,
     Delta2,
     Ratio,
+    Sharpening,
     Qbroad,
     Qdamp,
     Diameter,
@@ -262,7 +276,9 @@ struct Pairs<'a> {
     terms: &'a Terms,
     metric: Metric,
     changes: Vec<Change>,
-    /// The columns of delta1, delta2, ratio and qbroad.
+    /// The cells of [`Crystal::bound`].
+    bound: BTreeMap<[usize; 2], Vec<[i32; 3]>>,
+    /// The columns of delta1, delta2, ratio, sharpening and qbroad.
     widths: Vec<(usize, &'a Which)>,
 }
 
@@ -443,6 +459,7 @@ impl Pairs<'_> {
             (-far - between[x]).ceil() as i32..=(far - between[x]).floor() as i32
         });
         let direct = &self.metric.direct;
+        let bound = self.bound.get(&ends).map_or(&[][..], Vec::as_slice);
         let start = start.max(SHARED);
         for x in xs {
             for y in ys.clone() {
@@ -465,6 +482,7 @@ impl Pairs<'_> {
                         z = skipped.end;
                     }
                     let d = sum(flat, [0.0, 0.0, f64::from(z)]);
+                    let is_bound = bound.contains(&[x, y, z]);
                     z += 1;
                     let covariant = times(direct, d);
                     let square = dot(covariant, d);
@@ -472,7 +490,7 @@ impl Pairs<'_> {
                         continue;
                     }
                     slopes.clear();
-                    let peak = self.peak(ends, d, covariant, &own, &mut slopes)?;
+                    let peak = self.peak(ends, d, is_bound, &own, &mut slopes)?;
                     each(&peak, &slopes);
                 }
             }
@@ -484,7 +502,7 @@ impl Pairs<'_> {
         &self,
         ends: [usize; 2],
         d: [f64; 3],
-        covariant: [f64; 3],
+        is_bound: bool,
         changes: &[&Change],
         slopes: &mut Slopes,
     ) -> Result<Peak, String> {
@@ -492,10 +510,12 @@ impl Pairs<'_> {
             delta1,
             delta2,
             ratio,
+            sharpening,
             within,
             qbroad,
             ..
         } = *self.terms;
+        let covariant = times(&self.metric.direct, d);
         let square = dot(covariant, d);
         let r = square.sqrt();
         let pair = ends.map(|i| &self.crystal.atoms[i]);
@@ -506,7 +526,20 @@ impl Pairs<'_> {
             Thermal::Anisotropic(u) => along(u, s, [0.0; 3])[0] / square,
         });
         let still = u[0] + u[1];
-        let sharp = if r < within { ratio * ratio } else { 1.0 };
+        let is_near = r < within || is_bound;
+        // The factor on the width, and its slopes with the sharpening and the distance.
+        let [sharpened, by_sharpening, by_distance] = match sharpening {
+            Some(own) if is_near => {
+                let rest = (-own * r).exp();
+                [1.0 - rest, r * rest, own * rest]
+            }
+            _ => [1.0, 0.0, 0.0],
+        };
+        let sharp = if is_near {
+            (ratio * sharpened).powi(2)
+        } else {
+            1.0
+        };
         let joint = sharp * (1.0 - delta1 / r - delta2 / square + qbroad * qbroad * square);
         let peak = Peak {
             distance: r,
@@ -546,9 +579,10 @@ impl Pairs<'_> {
                     }
                 };
             }
-            let by_joint = sharp
-                * by_r
-                * (delta1 / square + 2.0 * delta2 / (square * r) + 2.0 * qbroad * qbroad * r);
+            let by_joint = by_r
+                * (sharp
+                    * (delta1 / square + 2.0 * delta2 / (square * r) + 2.0 * qbroad * qbroad * r)
+                    + 2.0 * joint * by_distance / sharpened);
             let [one, other] = [0, 1].map(|x| {
                 shifts[x].occupancy
                     * pair[x].weight
@@ -567,7 +601,8 @@ impl Pairs<'_> {
                     Which::Delta1 => -still * sharp / r,
                     Which::Delta2 => -still * sharp / square,
                     Which::Qbroad => 2.0 * still * sharp * qbroad * square,
-                    Which::Ratio if r < within => 2.0 * peak.square / ratio,
+                    Which::Ratio if is_near => 2.0 * peak.square / ratio,
+                    Which::Sharpening if is_near => 2.0 * peak.square * by_sharpening / sharpened,
                     _ => continue,
                 };
                 slopes.push((*column, [0.0, 0.0, by]));
@@ -630,11 +665,19 @@ pub fn calculate(
             Which::Diameter if terms.diameter.is_none() => {
                 return Err("there is no diameter".into());
             }
+            Which::Sharpening if terms.sharpening.is_none() => {
+                return Err("there is no sharpening".into());
+            }
             Which::Qdamp | Which::Diameter => {}
             _ => widths.push((column, which)),
         }
     }
+    let mut bound: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for own in &crystal.bound {
+        bound.entry(own.ends).or_default().push(own.cells);
+    }
     let pairs = Pairs {
+        bound,
         crystal,
         terms,
         metric,

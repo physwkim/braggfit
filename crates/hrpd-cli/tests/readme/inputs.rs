@@ -439,6 +439,21 @@ const PIECES: &[Entry] = &[
         "[[phase]]\nname = \"NaCl\"\ncif = \"NaCl.cif\"\n[data.pair_distribution]\n@",
     ),
     (
+        "molecules = { urea = \"all\" }",
+        &[],
+        "[[phase]]\nname = \"urea\"\ncif = \"NaCl.cif\"\n[data.pair_distribution]\n@",
+    ),
+    (
+        "{ urea = [[\"C1\", \"O1\", \"N1 -x,-y,z\"]] }",
+        &[("C1", "Na"), ("O1", "Cl"), ("N1", "Na")],
+        "[[phase]]\nname = \"urea\"\ncif = \"NaCl.cif\"\n[data.pair_distribution]\nmolecules = @",
+    ),
+    (
+        "exponential = true",
+        &[],
+        "[data.pair_distribution]\nwithin = 3\n@",
+    ),
+    (
         "shape = { harmonics = 4 }",
         &[],
         "[[phase]]\nsize = { diameter = 500, mixing = 1.0, @ }",

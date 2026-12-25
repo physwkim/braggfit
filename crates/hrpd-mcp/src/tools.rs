@@ -295,7 +295,10 @@ struct LoadData {
     energy_dispersive: Option<Value>,
     /// The file has G(r) in Å⁻² over r in Å: as in `pair_distribution` of the corrections that
     /// list_models offers, all of it optional ({} will do): `qmax` (Å⁻¹) where the measurement in Q
-    /// ended, `within` (Å) below which the peaks of pairs have a width of their own, and `spheres`, whose
+    /// ended, `within` (Å) below which the peaks of pairs have a width of their own, `molecules`, whose
+    /// pairs have it at any distance (without `atoms` all atoms listed in the phase are one, each where
+    /// it is listed), `exponential` to make that width 1 - exp(-sharpening r) times the usual one in
+    /// place of a ratio, and `spheres`, whose
     /// `diameter` is the mean one of a distribution d^n exp(-d (n + 1)/mean) with the `degree` n.
     /// In this one step the pattern becomes one of G(r) with the same radiation: no wavelength,
     /// background, peak shape or corrections, and its scales start anew, refined. Without `qmax`
