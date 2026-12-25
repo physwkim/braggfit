@@ -791,6 +791,38 @@ fn a_file_of_another_name_starts_with_its_first_bank() {
     assert!(refused.unwrap().contains("bank 2 of a file with 1"));
 }
 
+fn symmetric(text: &str) -> String {
+    let text = with(text, "  -1   9   0   0   0", "  -1   7   0   0   0");
+    let text = with(&text, "  -1   9   2   1   0", "  -1   7   2   1   0");
+    text.replace("   0   9   -1      0", "   0   7   -1      0")
+}
+
+#[test]
+fn a_symmetric_peak_has_no_rates() {
+    let p = project(&symmetric(BANKS));
+    let patterns = p.toml["pattern"].as_array().unwrap();
+    for pattern in patterns {
+        let bank = &pattern["instrument"]["time_of_flight"];
+        assert_eq!(bank["pulse"].as_str(), Some("symmetric"));
+    }
+    let parameters = p.toml["parameters"].as_table().unwrap();
+    assert!(!parameters.keys().any(|name| name.contains("alpha")));
+    assert!(p.notes().contains("alph0"), "{}", p.notes());
+}
+
+#[test]
+fn rates_of_a_resolution_file_are_left_out_of_a_symmetric_peak() {
+    let text = symmetric(&naming("one.irf", "one.irf"));
+    let p = with_file(&text, FILE).unwrap();
+    let written = &p.conversion.files.iter().find(|f| f.0.ends_with(".irf"));
+    let written = &written.unwrap().1;
+    assert!(!written.contains("ALFBE") && written.contains("SIGMA 1 2 3 4"));
+    assert!(p.notes().contains("ALFBE of the resolution file"));
+    let list = "Made up\nTWOTH 150\nLISTALFBET 1\n1 0.2 0.1\nEND\n";
+    let refused = with_file(&symmetric(&naming("one.irf", "two.irf")), list).err();
+    assert!(refused.unwrap().contains("list of rates"));
+}
+
 #[test]
 fn rates_by_d_of_a_moderator_pulse_are_refused() {
     let file = "Made up\nTWOTH 150\nLISTALFBET 1\n1 0.2 0.1\nEND\n";

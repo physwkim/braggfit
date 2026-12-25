@@ -61,6 +61,8 @@ const BACK_TO_BACK: i32 = 9;
 pub(crate) const TWO_SPECTRA: i32 = 10;
 pub(crate) const IKEDA_CARPENTER: i32 = 13;
 const FLIGHT_FUNCTIONS: [i32; 3] = [BACK_TO_BACK, TWO_SPECTRA, IKEDA_CARPENTER];
+/// The pseudo-Voigt function alone, by angle and over times.
+pub(crate) const THOMPSON_COX_HASTINGS: i32 = 7;
 
 struct Row {
     line: usize,
@@ -285,9 +287,9 @@ fn head(row: &Row, alone: bool) -> Result<Head> {
             let reason = format!("{} is not neutron time of flight", control.job);
             return Err(row.issue("Job", reason));
         }
-        if !FLIGHT_FUNCTIONS.contains(&control.npr) {
+        if control.npr != THOMPSON_COX_HASTINGS && !FLIGHT_FUNCTIONS.contains(&control.npr) {
             let reason = format!(
-                "{}: the time of flight functions are 9, 10 and 13",
+                "{}: the time of flight functions are 7, 9, 10 and 13",
                 control.npr
             );
             return Err(row.issue("Npr", reason));

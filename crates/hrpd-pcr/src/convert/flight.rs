@@ -5,7 +5,7 @@ use std::fmt::Write;
 use super::links::{Links, Unit};
 use super::{Log, Member, RESOLUTION, Setting, is_active, is_shared};
 use crate::model::{Contribution, Flight, FlightProfile, Param};
-use crate::read::{IABSCOR, IKEDA_CARPENTER, TWO_SPECTRA};
+use crate::read::{IABSCOR, IKEDA_CARPENTER, THOMPSON_COX_HASTINGS, TWO_SPECTRA};
 
 /// The program's intensities over ours at the same scale.
 const INTENSITY: f64 = 0.01;
@@ -141,6 +141,7 @@ fn terms(setting: &Setting) -> impl Iterator<Item = &'static Term> + use<> {
     let pulse: &'static [Term] = match setting.pattern.control.item.npr {
         TWO_SPECTRA => &CROSSOVER,
         IKEDA_CARPENTER => &PULSE_OF_MODERATOR,
+        THOMPSON_COX_HASTINGS => &[],
         _ => &BACK_TO_BACK,
     };
     WIDTHS.iter().chain(pulse)
@@ -209,6 +210,7 @@ pub fn optics(
     let pulse = match npr {
         TWO_SPECTRA => "crossover",
         IKEDA_CARPENTER => "ikeda_carpenter",
+        THOMPSON_COX_HASTINGS => "symmetric",
         _ => "back_to_back",
     };
     writeln!(toml, "pulse = {pulse:?}").ok()?;
@@ -236,6 +238,14 @@ pub fn optics(
             links.set("pattern/difB", 0.0);
         } else {
             scaled("difB", law.dtt_1overd, 1.0, links, log);
+        }
+    }
+    if npr == THOMPSON_COX_HASTINGS {
+        for member in &setting.phases {
+            idle.extend(BACK_TO_BACK.iter().map(|term| {
+                let (label, field) = term.parts[0];
+                (label, field(&profile(member.contribution)))
+            }));
         }
     }
     if npr == TWO_SPECTRA || npr == IKEDA_CARPENTER {

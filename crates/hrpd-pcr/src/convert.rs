@@ -1055,7 +1055,8 @@ fn curve(
         && setting.pattern.control.item.res != 0
         && law.is_none()
     {
-        files.push((setting.file(RESOLUTION), text.clone()));
+        let text = resolution::written(setting.pattern.control.item.npr, text);
+        files.push((setting.file(RESOLUTION), text));
     }
     if let Background::File(_) | Background::Filter(_) = setting.pattern.background
         && let Some(measured) = &setting.input.background
