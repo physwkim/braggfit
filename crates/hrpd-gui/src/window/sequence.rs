@@ -15,7 +15,7 @@ use crate::notation::Notation;
 use crate::picture::span;
 use crate::plot;
 use crate::runs;
-use crate::session::{Action, Source, Subject};
+use crate::session::{Action, Export, Source, Subject};
 use crate::table;
 
 pub struct Sequence {
@@ -34,6 +34,8 @@ pub struct Sequence {
     /// Name, unit and values of what the files do not say, as they are typed.
     x_axis: [String; 3],
     pub table: Option<PathBuf>,
+    /// Whether every iteration of every file is kept.
+    cycles: bool,
     /// Drawn against the number of the file.
     pub parameter: Option<String>,
     /// What the files say or was given for them, in place of that number.
@@ -56,6 +58,7 @@ impl Sequence {
             rwp_factor: RWP_FACTOR.to_string(),
             x_axis: Default::default(),
             table: None,
+            cycles: false,
             parameter: None,
             against: None,
             trend,
@@ -239,6 +242,10 @@ impl Sequence {
                     }
                 });
                 ui.end_row();
+                ui.label("Iterations");
+                ui.checkbox(&mut self.cycles, "keep those of every file")
+                    .on_hover_text("To export them, choose the file on the right");
+                ui.end_row();
             });
         let frames = self.chosen_frames();
         let rwp_factor = cells::parse_value(&self.rwp_factor);
@@ -264,6 +271,7 @@ impl Sequence {
             }
             refine
         });
+        self.iterations(ui, desk, requests);
         if let (true, Ok(frames), Ok(rwp_factor), Ok(x_axis)) =
             (clicked.inner, frames, rwp_factor, x_axis)
         {
@@ -277,10 +285,32 @@ impl Sequence {
                 rwp_factor,
                 x_axis,
                 table: self.table.clone(),
+                cycles: self.cycles,
             };
             let base = desk.view.snapshot.revision;
             let action = Action::Sequence(order);
             desk.session.send(action, base, Subject::Window);
+        }
+    }
+
+    /// Of the file that is shown.
+    fn iterations(&self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
+        let Source::File { job, file } = desk.session.wanted().source else {
+            return;
+        };
+        let own = desk.view.sequence.as_ref();
+        if !own.is_some_and(|own| own.id == job && own.keeps_cycles) {
+            return;
+        }
+        for member in &desk.view.snapshot.experiment.patterns {
+            let pattern = member.name.clone();
+            if ui
+                .button(format!("Iterations of file {file} in {pattern}…"))
+                .clicked()
+            {
+                let export = Export::CyclesOfFile { job, file, pattern };
+                requests.push(Request::Files(Purpose::Export(export)));
+            }
         }
     }
 

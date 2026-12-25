@@ -2499,6 +2499,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             "Export the iterations",
             new(&format!("-{pattern}-iterations.txt")),
         ),
+        Purpose::Export(Export::CyclesOfFile { file, pattern, .. }) => ask(
+            "Export the iterations of a file",
+            new(&format!("-{pattern}-file-{file}-iterations.txt")),
+        ),
         Purpose::Export(Export::Data { pattern }) => {
             ask("Export the data", new(&format!("-{pattern}.xye")))
         }

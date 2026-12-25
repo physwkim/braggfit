@@ -58,6 +58,9 @@ pub struct Sequence {
     /// CSV file with a line for each pattern, written as soon as this is done. At the end the same
     /// goes into an HDF5 file at [`Sequence::beside`].
     pub table: Option<PathBuf>,
+    /// Keeps every iteration of every file for [`crate::Job::cycles_of`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cycles: bool,
 }
 
 /// The files of one more pattern of a sequence, as many as [`Sequence::files`] has.
@@ -1070,6 +1073,7 @@ mod tests {
             rwp_factor: RWP_FACTOR,
             x_axis: None,
             table: None,
+            cycles: false,
         };
         let messages = RefCell::new(Vec::new());
         let end = sequence.run(

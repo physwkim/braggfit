@@ -204,6 +204,12 @@ pub enum Export {
     Cycles {
         pattern: String,
     },
+    /// The same of the file, from 1, of a sequence.
+    CyclesOfFile {
+        job: u64,
+        file: usize,
+        pattern: String,
+    },
     Data {
         pattern: String,
     },
@@ -1548,6 +1554,9 @@ impl Worker {
                 view::curves_text(&self.project, &snapshot, Some(pattern), path)
             }
             Export::Cycles { pattern } => view::cycles_text(&self.project, None, Some(pattern)),
+            Export::CyclesOfFile { job, file, pattern } => {
+                view::cycles_of_file(&self.project, *job, *file, Some(pattern))
+            }
             Export::Data { pattern } => view::data_text(&snapshot, Some(pattern)),
             Export::Simulated {
                 pattern,

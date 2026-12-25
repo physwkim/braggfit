@@ -62,6 +62,7 @@ fn nothing_happens_on_a_base_that_is_not_current() {
         rwp_factor: RWP_FACTOR,
         x_axis: None,
         table: None,
+        cycles: false,
     };
     for base in [now - 1, now + 1] {
         for command in [

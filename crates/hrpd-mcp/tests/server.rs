@@ -5065,7 +5065,7 @@ fn a_file_of_a_sequence_is_opened_with_the_value_it_was_given() {
     let sequence = |axis: Value| {
         let asked = json!({
             "base_revision": shared.snapshot().revision,
-            "files": ["a.xye", "none.xye", "b.xye"], "x_axis": axis,
+            "files": ["a.xye", "none.xye", "b.xye"], "x_axis": axis, "cycles": true,
         });
         client.call("run_sequence", asked)
     };
@@ -5115,6 +5115,18 @@ fn a_file_of_a_sequence_is_opened_with_the_value_it_was_given() {
             .len()
             > 0
     );
+
+    let steps = |more: Value| {
+        let mut asked = json!({ "kind": "cycles", "path": "steps.txt" });
+        let more = more.as_object().unwrap().clone();
+        asked.as_object_mut().unwrap().extend(more);
+        client.call("export", asked)
+    };
+    let alone = steps(json!({ "job": job })).unwrap_err();
+    assert!(alone.contains("`file`"), "{alone}");
+    let written = steps(json!({ "job": job, "file": 3 })).unwrap();
+    let text = std::fs::read_to_string(written["path"].as_str().unwrap()).unwrap();
+    assert!(text.contains("calculated_1"), "{text:.200}");
 
     let result = |asked: Value| client.call("get_result", asked);
     let scale = |file: usize| {

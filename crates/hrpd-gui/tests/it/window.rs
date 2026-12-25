@@ -1369,6 +1369,7 @@ fn a_command_with_a_calculation_does_not_hold_the_window() {
         rwp_factor: 1.5,
         x_axis: None,
         table: Some(held.clone()),
+        cycles: false,
     };
     let session = screen.session();
     session.send(Action::Sequence(sequence), base, Subject::Window);

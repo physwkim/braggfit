@@ -79,6 +79,8 @@ a Le Bail fit are saved with it, so that a reopened project shows its curves; a 
 `hrpd rietveld … --cycles fit.xy` writes the calculated pattern at the start and after every iteration as the refinement runs:
 `fit-0.xy`, `fit-1.xy` and so on, over all stages. Export, "Iterations of …" and `export` with the kind `cycles` write those of
 the last refinement as one table with a column for each.
+`hrpd sequence … --cycles fit.xy` does it for each file, `fit-2-0.xy` being the start of the second. Tick "keep those of
+every file" in Series, or give `run_sequence` `cycles`, to export those of a file afterwards.
 
 `sampling` under `[data]` is required. `"point"` is a step scan. `{ bin_width = 0.010 }` is a histogram
 such as mythen-reduce writes, and the model is averaged over each bin.

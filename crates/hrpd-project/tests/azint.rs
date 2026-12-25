@@ -132,6 +132,7 @@ fn frames_are_a_sequence() {
         rwp_factor: RWP_FACTOR,
         x_axis: None,
         table: Some(table.clone()),
+        cycles: false,
     };
     let run = |sequence| {
         let reply = project.execute(Command::Sequence(sequence)).unwrap();
@@ -299,6 +300,7 @@ fn a_sequence_has_the_values_of_every_pattern() {
             values: vec![1.0, 2.0],
         }),
         table: Some(table.clone()),
+        cycles: false,
     };
     let taken = joint.execute(Command::Sequence(sequence("far/sample/temperature")));
     let taken = taken.unwrap_err().to_string();

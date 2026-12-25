@@ -59,10 +59,11 @@ use crate::trial::{TrialCell, trial_cell};
 use crate::valence;
 use crate::view::{
     Entry, REACH, Together, background_parts, bodies, compare, corrections, curves_text,
-    cycles_text, data_text, diverging_shapes, example_bodies, example_faults, example_form_factors,
-    example_restraints, example_scattering_lengths, example_shells, found, geometry, history,
-    job_status, makes_parameters_anew, matches, model, one, parts, pattern_name, progress, reached,
-    report_text, shapes, shapes_by, shown, structure, structure_file, terms, words,
+    cycles_of_file, cycles_text, data_text, diverging_shapes, example_bodies, example_faults,
+    example_form_factors, example_restraints, example_scattering_lengths, example_shells, found,
+    geometry, history, job_status, makes_parameters_anew, matches, model, one, parts, pattern_name,
+    progress, reached, report_text, shapes, shapes_by, shown, structure, structure_file, terms,
+    words,
 };
 use crate::waves::{self, PropagationVector};
 use crate::{Created, Opened, Server, Source, create, read_pcr};
@@ -1346,6 +1347,10 @@ struct RunSequence {
     /// Also write a CSV file with a line for each file. At the end the same values go into an
     /// HDF5 (NeXus) file beside it, whose name is in the answer.
     table: Option<PathBuf>,
+    /// Keep the calculated pattern at the start and after every iteration of each file, which
+    /// `export` then writes with the kind cycles, `job` and `file`.
+    #[serde(default)]
+    cycles: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -1396,8 +1401,11 @@ struct Export {
     map: Option<AskedMap>,
     /// For density: a plane through the map in place of the whole.
     section: Option<AskedSection>,
-    /// For series: the number of the job that run_sequence gave.
+    /// For series: the number of the job that run_sequence gave. For cycles with `file`: those of
+    /// this file of a sequence that was run with `cycles`, in place of the last refinement.
     job: Option<u64>,
+    /// For cycles with `job`: the number of the file, from 1.
+    file: Option<usize>,
     /// For valence_map, which needs it: as for the tool of that name.
     valence_map: Option<landscape::Asked>,
     /// For drawing: what is in it.
@@ -2158,10 +2166,20 @@ impl Server {
         if asked.drawing.is_some() && asked.kind != Kind::Drawing {
             return Err("`drawing` is for the kind drawing".into());
         }
-        if asked.job.is_some() != (asked.kind == Kind::Series) {
-            return Err("the kind series needs `job`, and no other kind takes it".into());
+        let of_file = asked.kind == Kind::Cycles && asked.job.is_some();
+        if asked.job.is_some() != (asked.kind == Kind::Series || of_file)
+            || asked.file.is_some() != of_file
+        {
+            return Err(
+                "the kind series needs `job`, cycles of a sequence `job` and `file`, and no other \
+                 kind takes them"
+                    .into(),
+            );
         }
-        if let Some(id) = asked.job {
+        if of_file && asked.revision.is_some() {
+            return Err("a file of a sequence has no `revision`".into());
+        }
+        if let Some(id) = asked.job.filter(|_| !of_file) {
             if asked.revision.is_some() || asked.pattern.is_some() || asked.phase.is_some() {
                 return Err("a series is written whole: give only `job`".into());
             }
@@ -2269,7 +2287,10 @@ impl Server {
             Kind::Cif => structure_file(&snapshot, pattern, asked.phase.as_deref(), &asked.path)?,
             Kind::Xye => data_text(&snapshot, pattern)?,
             Kind::Curves => curves_text(&project, &snapshot, pattern, &asked.path)?,
-            Kind::Cycles => cycles_text(&project, asked.revision, pattern)?,
+            Kind::Cycles => match (asked.job, asked.file) {
+                (Some(job), Some(file)) => cycles_of_file(&project, job, file, pattern)?,
+                _ => cycles_text(&project, asked.revision, pattern)?,
+            },
             Kind::Simulated => {
                 let usual = Simulation {
                     seed: 1,
@@ -3644,6 +3665,7 @@ impl Server {
                     rwp_factor: asked.rwp_factor.unwrap_or(RWP_FACTOR),
                     x_axis: asked.x_axis.clone().map(XAxis::from),
                     table,
+                    cycles: asked.cycles,
                 })
             };
             let base = asked.base_revision;

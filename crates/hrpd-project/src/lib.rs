@@ -1282,6 +1282,10 @@ impl Project {
         self.owned().jobs.last().cloned()
     }
 
+    pub fn job_by_id(&self, id: u64) -> Result<Arc<Job>, ProjectError> {
+        self.owned().job(id).cloned()
+    }
+
     /// The last one of its kind, unless it was for a project that this one has replaced. The
     /// solutions of a search are here until the next search.
     #[must_use]

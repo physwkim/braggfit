@@ -105,6 +105,11 @@ fn a_sequence_goes_over_the_frames() {
     assert_eq!(text.matches(note).count(), 1, "{text}");
     let temperature = "from the file: sample/temperature (K) 280.5";
     assert_eq!(text.matches(temperature).count(), 1, "{text}");
+    let kept = "sequence frames.toml frames.h5 --lebail --cycles fit.xy";
+    let (_, text) = hrpd(&kept.split(' ').collect::<Vec<_>>(), &folder);
+    for name in ["fit-1-0.xy", "fit-2-0.xy", "fit-3-0.xy"] {
+        assert!(folder.join(name).exists(), "{name}: {text}");
+    }
     let (code, text) = run("two");
     assert!(code != 0 && text.contains("--frames"), "{text}");
 }

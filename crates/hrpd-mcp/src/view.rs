@@ -1223,8 +1223,23 @@ pub fn cycles_text(
         })?,
         None => (project.last(Kind::Refinement)).ok_or("nothing was refined since the start")?,
     };
+    cycle_table(&job.cycles(0), pattern)
+}
+
+/// As [`cycles_text`], of the pattern `file`, from 1, of a sequence that keeps them.
+pub fn cycles_of_file(
+    project: &Project,
+    id: u64,
+    file: usize,
+    pattern: Option<&str>,
+) -> Result<String, String> {
+    let job = project.job_by_id(id).map_err(words)?;
+    cycle_table(&job.cycles_of(file).map_err(words)?, pattern)
+}
+
+fn cycle_table(steps: &[Reached], pattern: Option<&str>) -> Result<String, String> {
     let mut table: Option<(Vec<String>, Vec<Vec<f64>>)> = None;
-    for (number, reached) in job.cycles(0).iter().enumerate() {
+    for (number, reached) in steps.iter().enumerate() {
         let own = one(curves_at(reached)?, pattern, "pattern", |c| &c.pattern)?;
         let (header, columns) = table.get_or_insert_with(|| {
             let header = [own.axis.column(), "observed"].map(str::to_owned);

@@ -58,6 +58,7 @@ fn sequence(files: &[PathBuf], start: Start) -> Sequence {
         rwp_factor: RWP_FACTOR,
         x_axis: None,
         table: None,
+        cycles: false,
     }
 }
 
@@ -225,6 +226,47 @@ fn a_file_that_cannot_be_opened_says_why() {
     let single = project.job().unwrap().id();
     let refused = open(&project, single, 1).unwrap_err();
     assert!(refused.contains("not a sequence"), "{refused}");
+}
+
+#[test]
+fn every_file_keeps_its_iterations_if_asked() {
+    let project = project(50);
+    project.execute(sqrt()).unwrap();
+    let directory = directory("cycles");
+    let files: Vec<PathBuf> = ["a", "none", "c"]
+        .map(|name| directory.join(format!("{name}.xye")))
+        .into();
+    data(&project, &files[0], 1.0, 7);
+    data(&project, &files[2], 2.0, 8);
+    let plain = run(&project, sequence(&files, Start::Last)).id;
+    let refused = |id: u64, file: usize| {
+        let job = project.job_by_id(id).unwrap();
+        job.cycles_of(file).unwrap_err().to_string()
+    };
+    assert!(refused(plain, 1).contains("not kept"));
+
+    let kept = Sequence {
+        cycles: true,
+        ..sequence(&files, Start::Last)
+    };
+    let id = run(&project, kept).id;
+    let job = project.job_by_id(id).unwrap();
+    assert!(job.cycles(0).is_empty());
+    for file in [1, 3] {
+        let steps = job.cycles_of(file).unwrap();
+        assert!(steps.len() > 1);
+        let end = job.open(file).unwrap();
+        let last = steps.last().unwrap();
+        assert_eq!(last.file, Some(file));
+        let own = &last.values.experiment.patterns[0].setup.data;
+        let read = &end.snapshot.experiment.patterns[0].setup.data;
+        assert_eq!(own.intensity, read.intensity);
+        let at_end = |i: usize| steps[i].calculated().unwrap().remove(0).calculated;
+        assert_eq!(at_end(steps.len() - 1), end.outcome.patterns[0].calculated);
+        assert_ne!(at_end(0), at_end(steps.len() - 1));
+    }
+    assert!(refused(id, 2).contains("failed"));
+    assert!(refused(id, 4).contains("no file 4"));
 }
 
 #[test]

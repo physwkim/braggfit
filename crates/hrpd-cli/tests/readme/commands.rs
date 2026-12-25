@@ -108,6 +108,10 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[("…", "lab6.h5 run/*.xye")],
     ),
     (
+        "hrpd sequence … --cycles fit.xy",
+        &[("…", "lab6.h5 run/*.xye")],
+    ),
+    (
         "hrpd simulate model.toml --out made.xye --seed 1 --counts 10000",
         &[],
     ),

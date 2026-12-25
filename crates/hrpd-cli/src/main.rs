@@ -549,6 +549,10 @@ struct Files {
     /// CSV file with a line for each file, and NAME-sequence.h5 with the same beside it.
     #[arg(long)]
     table: Option<PathBuf>,
+    /// Export the calculated pattern at the start and after every iteration of each file:
+    /// "fit.xy" gives fit-1-0.xy, fit-1-1.xy and so on for the first one.
+    #[arg(long)]
+    cycles: Option<PathBuf>,
     /// What the files do not say, one value for each in their order: "300 290 280", or "$(cat
     /// temperatures.txt)". It is a column of the table.
     #[arg(
@@ -596,6 +600,16 @@ fn write_cycles(job: &hrpd_project::Job, path: &Path, number: &mut usize) -> Res
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+fn write_cycles_of(project: &Project, id: u64, file: usize, path: &Path) -> Result<(), Error> {
+    for (number, reached) in project.job_by_id(id)?.cycles_of(file)?.iter().enumerate() {
+        let patterns = reached.calculated()?;
+        let curves = patterns.iter().map(|p| (&*p.calculated, &*p.background));
+        let path = beside(path, &format!("{file}-{number}"));
+        write_calculated(&path, &reached.values.experiment, curves)?;
+    }
+    Ok(())
 }
 
 /// Carries out a request that starts a job and waits for its end.
@@ -1085,7 +1099,9 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
         rwp_factor: args.rwp_factor,
         x_axis,
         table: args.table.clone(),
+        cycles: args.cycles.is_some(),
     });
+    let mut unwritten = None;
     let status = work(&project, request, |index, status| {
         let result = &status.files[index];
         for note in &result.notes {
@@ -1117,7 +1133,17 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
         for warning in result.warnings() {
             println!("  warning: {warning}");
         }
+        if let (Some(path), None, false) = (
+            &args.cycles,
+            &unwritten,
+            matches!(result.end, FileEnd::Failed(_)),
+        ) {
+            unwritten = write_cycles_of(&project, status.id, index + 1, path).err();
+        }
     })?;
+    if let Some(error) = unwritten {
+        return Err(error);
+    }
     match status.end {
         Some(End::Failed(reason)) => return Err(reason.into()),
         Some(End::Sequence {
