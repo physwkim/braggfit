@@ -622,6 +622,7 @@ twins = [[[0, 1, 0], [1, 0, 0], [0, 0, -1]]]    # turns h k l into those of doma
 # kind = "powder"                    # with the multiplicity and Lorentz factor of a powder; "crystal" without it
 # phase = "PbSO4"                    # needed with several phases
 # half_wavelength = true             # adds pattern/half_wavelength, the share of λ/2; for a crystal, white beams and ratios too
+# domain_scales = true               # a scale for each domain, <phase>/scale2, …3, instead of shares
 # flipping = { field = [0, 0, 1], polarization = 0.95, flipper = 0.98 }   # the values are flipping ratios
 # min_over_sigma = 3                 # leaves out what is below 3 σ
 # partial = 1                        # adds the partial structure factors of a FullProf file, times this
@@ -642,6 +643,9 @@ R(F) of each list. The wavelength is that of the file unless `[instrument]` has 
 X-ray intensities of a crystal are taken as corrected for polarization. A twin adds `<phase>/twin2`, `…3`, the shares of
 the domains, the first being the rest; `hklf5` brings the domains itself, and FullProf's list of several phases
 (`dim 3` on its second line) with `format = "fullprof"` the phases, in the order of the project, and their domains.
+With `domain_scales` every domain but the first has instead a scale of its own, `<phase>/scale2`, `…3`, and `<phase>/scale` is
+that of the first alone. Each is free, fixed or tied by itself, as `"g/scale3" = { tie = "2 * {g/scale2}" }`: for a domain
+whose scale is known, or crystals measured one after the other in one list.
 `white` is FullProf's file of a crystal in a white beam (Laue or time of flight): each reflection has its own wavelength,
 which its extinction follows, and the number of its scale becomes the domain. It names no phases: with several, give each its own
 list in its own `[[pattern]]`, with `phase` in `[pattern.data.intensities]` and `patterns` under the `[[phase]]`. Its equivalents are not averaged, and it is

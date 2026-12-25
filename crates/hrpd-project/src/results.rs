@@ -7,7 +7,7 @@ use std::thread::ScopedJoinHandle;
 
 use hrpd_engine::{
     EnergyDispersive, Experiment, Extracted, Fraction, Member, Observed, RFactors, Radiation,
-    Sampling, Setup, State, Status, TimeOfFlight, Value,
+    Sampling, Setup, State, Status, TimeOfFlight, Value, is_scale,
 };
 use hrpd_io::Pattern;
 
@@ -120,13 +120,13 @@ fn calculated(experiment: &Experiment, snapshot: &Snapshot) -> Result<Vec<Curves
         let mut areas = snapshot.extracted().to_vec();
         if let Some(name) = twice {
             for member in &experiment.patterns {
-                let scale = match several {
-                    true => format!("{}/{name}/scale", member.name),
-                    false => format!("{name}/scale"),
+                let start = match several {
+                    true => format!("{}/{name}/", member.name),
+                    false => format!("{name}/"),
                 };
-                if let Some(scale) = params.get_mut(&scale) {
-                    scale.value *= 2.0;
-                }
+                let scales = (params.iter_mut())
+                    .filter(|(own, _)| own.strip_prefix(&start).is_some_and(is_scale));
+                scales.for_each(|(_, scale)| scale.value *= 2.0);
             }
             let own = areas.iter_mut().flatten().filter(|r| r.phase == name);
             own.for_each(|r| r.area *= 2.0);

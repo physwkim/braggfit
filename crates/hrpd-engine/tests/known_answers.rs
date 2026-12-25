@@ -740,6 +740,7 @@ fn a_line_of_a_list_is_weakened_as_in_a_pattern() {
     let list = TermSpec::Intensities(IntensityList {
         kind: ListKind::Powder,
         half_wavelength: false,
+        domain_scales: false,
         flipping: None,
         observations: Arc::new(observations.to_vec()),
     });

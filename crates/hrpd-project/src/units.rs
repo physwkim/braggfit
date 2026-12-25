@@ -1,6 +1,6 @@
 //! The units of the parameters, by their names.
 
-use hrpd_engine::{Experiment, ExtinctionModel, Member, TermSpec};
+use hrpd_engine::{Experiment, ExtinctionModel, Member, TermSpec, is_scale};
 
 use crate::axis::Axis;
 
@@ -176,7 +176,8 @@ fn of_phase(name: &str, axis: Axis) -> Option<&'static str> {
     let digits = |start: &str, count: usize| numbered(name, start) && name.len() == count + 1;
     let Some((_, of_atom)) = name.rsplit_once('/') else {
         return Some(match name {
-            "scale" | "mu_t" | "kx" | "ky" | "kz" => "",
+            _ if is_scale(name) => "",
+            "mu_t" | "kx" | "ky" | "kz" => "",
             "a" | "b" | "c" => "angstrom",
             "delta1" | "diameter" if axis == Axis::Distance => "angstrom",
             "delta2" if axis == Axis::Distance => ANGSTROM2,

@@ -210,7 +210,7 @@ impl Model<'_> {
             let is_direct = (self.observed[point % count].iter())
                 .any(|part| !part.is_half && part.component.phase == p && part.rows.contains(&r));
             if phase == p && r < main && is_direct {
-                let factor = peaks.scale[p] * peaks.factor[n].value;
+                let factor = peaks.scale_of(n) * peaks.factor[n].value;
                 let own = parts.entry((r, point)).or_default();
                 for (sum, c) in own.iter_mut().zip(channels[r][peaks.set[n]]) {
                     *sum += factor * c;

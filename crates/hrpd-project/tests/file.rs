@@ -568,6 +568,7 @@ fn everything() -> Project {
                 kind: None,
                 twins: Vec::new(),
                 half_wavelength: true,
+                domain_scales: true,
                 flipping: None,
                 min_over_sigma: Some(-1.0e3),
                 partial: None,

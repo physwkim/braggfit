@@ -8,7 +8,7 @@ use hrpd_engine::{
     Anomalous, Component, Control, EngineError, Experiment, Extinction, ExtinctionModel, Formula,
     IntensityFormat, IntensityList, Line, ListFile, ListKind, Member, Outcome, OwnBeam, Param,
     Params, Phase, Radiation, Sampling, Setup, Shell, State, Status, TermSpec, Weighting,
-    calculate_all, initial_parameters, lebail, rietveld, sigma_of,
+    calculate, calculate_all, initial_parameters, lebail, rietveld, sigma_of,
 };
 use hrpd_io::{Intensities, Pattern};
 
@@ -63,6 +63,7 @@ fn list(kind: ListKind, observations: Vec<Vec<Component>>) -> Setup {
     let list = TermSpec::Intensities(IntensityList {
         kind,
         half_wavelength: false,
+        domain_scales: false,
         flipping: None,
         observations: Arc::new(observations),
     });
@@ -243,6 +244,68 @@ fn a_twinned_crystal_recovers_the_truth() {
     recovers_the_truth(Experiment::from(twinned()), 15);
 }
 
+/// The first two domains of the same setup with a scale each, and the second reflections of the
+/// second one once more as those of a third.
+fn with_domain_scales() -> Setup {
+    let mut setup = twinned();
+    let mut own = IntensityList::of(&setup).unwrap();
+    own.domain_scales = true;
+    let all = Arc::make_mut(&mut own.observations);
+    for (_, components) in all.iter_mut().enumerate().filter(|(i, _)| i % 6 == 1) {
+        components[0].domain = 2;
+    }
+    setup.terms[0] = TermSpec::Intensities(own).build(&setup.phases).unwrap();
+    setup
+}
+
+#[test]
+fn a_scale_for_each_domain_is_free_or_fixed_or_tied() {
+    let mut setup = with_domain_scales();
+    let names = [("g/scale", 1.7), ("g/scale2", 0.6), ("g/scale3", 1.2)];
+    let mut params = initial_parameters(&setup).unwrap();
+    assert!(names.iter().all(|(name, _)| params.contains_key(*name)));
+    assert!(!params.keys().any(|name| name.contains("twin")));
+    for (name, value) in names {
+        params.get_mut(name).unwrap().value = value;
+    }
+    let one = twinned();
+    let mut shared = initial_parameters(&one).unwrap();
+    (shared.get_mut("g/scale").unwrap()).value = 2.3;
+    (shared.get_mut("g/twin2").unwrap()).value = 0.6 / 2.3;
+    let truth = calculate(&setup, &params).unwrap().calculated;
+    // Scales of 1.7 and 0.6 are a scale of 2.3 and a share; the third domain has twice the second.
+    let of_shares = calculate(&one, &shared).unwrap().calculated;
+    for (i, (own, other)) in truth.iter().zip(&of_shares).enumerate() {
+        let times = if i % 6 == 1 { 2.0 } else { 1.0 };
+        assert!((own - times * other).abs() <= 1.0e-9 * own.abs(), "{i}");
+    }
+
+    let data = Arc::make_mut(&mut setup.data);
+    data.sigma = Some(truth.iter().map(|y| 0.01 * y + 0.1).collect());
+    data.intensity = truth;
+    let tied = State::Tied(Formula::parse("2 * {g/scale2}").unwrap());
+    for states in [
+        [FREE, FREE, FREE],
+        [FREE, State::Fixed, FREE],
+        [FREE, FREE, tied],
+    ] {
+        let mut start = params.clone();
+        for ((name, _), state) in names.iter().zip(states) {
+            let own = start.get_mut(*name).unwrap();
+            if matches!(state, State::Free { .. }) {
+                own.value *= 1.4;
+            }
+            own.state = state;
+        }
+        let outcome = rietveld(&setup, &start, &Control::default()).unwrap();
+        assert_eq!(outcome.status, Status::Converged);
+        for (name, value) in names {
+            let found = outcome.params[name].value;
+            assert!((found / value - 1.0).abs() < 1.0e-6, "{name}: {found}");
+        }
+    }
+}
+
 #[test]
 fn a_crystal_in_a_white_beam_recovers_the_truth() {
     recovers_the_truth(Experiment::from(in_a_white_beam()), 15);
@@ -359,6 +422,7 @@ fn a_mixed_list_recovers_both_phases_and_their_domains() {
     let list = IntensityList {
         kind: ListKind::Crystal,
         half_wavelength: false,
+        domain_scales: false,
         flipping: None,
         observations: Arc::new(observations),
     };

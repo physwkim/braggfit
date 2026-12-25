@@ -642,6 +642,8 @@ struct Peaks {
     others: Vec<Vec<(usize, f64)>>,
     /// One per phase.
     scale: Vec<f64>,
+    /// Those whose factor has the scale in it, a domain's own; none where this is empty.
+    is_apart: Vec<bool>,
     /// Of the Bragg angle 2θ (degrees).
     d_bragg_d_spacing: Vec<f64>,
     /// Relative change of the wavelength.
@@ -669,6 +671,15 @@ impl Peaks {
         self.d_bragg_d_spacing.append(&mut other.d_bragg_d_spacing);
         self.d_wave_d_spacing.append(&mut other.d_wave_d_spacing);
         self.point.append(&mut other.point);
+        self.is_apart.append(&mut other.is_apart);
+    }
+
+    /// What the factor is still to be multiplied by.
+    fn scale_of(&self, peak: usize) -> f64 {
+        match self.is_apart.get(peak) {
+            Some(true) => 1.0,
+            _ => self.scale[self.owner[peak].0],
+        }
     }
 }
 
@@ -4294,7 +4305,7 @@ impl<'a> Model<'a> {
         };
         let by_structure = |peak: usize, (p, r): (usize, usize), slot: Slot| -> f64 {
             let structure = |r: usize| structural(peak, p, r, slot);
-            peaks.scale[p] * peaks.factor[peak].value * answer(peak, r, &structure)
+            peaks.scale_of(peak) * peaks.factor[peak].value * answer(peak, r, &structure)
         };
         let gather = |of: usize, chain: &dyn Fn(usize, usize, usize) -> [f64; LOCAL]| {
             let owners = peaks.owner.iter().enumerate();
@@ -4307,10 +4318,10 @@ impl<'a> Model<'a> {
         let by_lines = execution().map_ordered(entries.len(), 2, |w| {
             let slot = entries[w];
             match slot {
-                Slot::Term(i) => gather(usize::MAX, &|peak, p, _| {
+                Slot::Term(i) => gather(usize::MAX, &|peak, _, _| {
                     let factor = peaks.factor[peak].by_parameters[i];
                     [
-                        peaks.scale[p] * peaks.strength[peak] * factor,
+                        peaks.scale_of(peak) * peaks.strength[peak] * factor,
                         peaks.shift[peak].by_parameters[i],
                         0.0,
                     ]
@@ -4327,14 +4338,17 @@ impl<'a> Model<'a> {
                         _ => 0.0,
                     };
                     [
-                        peaks.scale[p] * peaks.strength[peak] * (d_factor * own + through_first),
+                        peaks.scale_of(peak)
+                            * peaks.strength[peak]
+                            * (d_factor * own + through_first),
                         (d_bragg * (1.0 + shift.by_two_theta) + shift.by_wavelength) * own,
                         d_bragg * own,
                     ]
                 }),
                 Slot::Shape(_) | Slot::Background(_) | Slot::BackgroundPart(..) => Vec::new(),
-                Slot::Scale(p) => gather(p, &|peak, _, _| {
-                    [peaks.factor[peak].value * peaks.strength[peak], 0.0, 0.0]
+                Slot::Scale(p) => gather(p, &|peak, _, _| match peaks.is_apart.get(peak) {
+                    Some(true) => [0.0; LOCAL],
+                    _ => [peaks.factor[peak].value * peaks.strength[peak], 0.0, 0.0],
                 }),
                 Slot::Lattice(p, j) => {
                     let independent = self.phases[p].lattice_names.len();
@@ -4360,7 +4374,7 @@ impl<'a> Model<'a> {
                             + factor.by_two_theta * d_bragg
                             + factor.by_wavelength * d_wave;
                         [
-                            peaks.scale[p]
+                            peaks.scale_of(peak)
                                 * (d_factor * peaks.strength[peak]
                                     + factor.value * answer(peak, r, &structure)),
                             d_bragg * (1.0 + shift.by_two_theta)
@@ -4380,7 +4394,7 @@ impl<'a> Model<'a> {
                         + factor.by_wavelength * d_wave;
                     let structure = |r: usize| structural(peak, p, r, slot);
                     [
-                        peaks.scale[p]
+                        peaks.scale_of(peak)
                             * (d_factor * peaks.strength[peak]
                                 + factor.value * answer(peak, r, &structure)),
                         d_bragg * (1.0 + shift.by_two_theta)
@@ -4491,7 +4505,7 @@ impl<'a> Model<'a> {
         let sizes = execution().map_ordered(moments.len(), 2, |m| {
             let (w, p) = moments[m];
             gather(p, &|peak, p, r| {
-                let whole = peaks.scale[p] * peaks.factor[peak].value * peaks.strength[peak];
+                let whole = peaks.scale_of(peak) * peaks.factor[peak].value * peaks.strength[peak];
                 let own = by_structure(peak, (p, r), entries[w]);
                 [own.abs() + whole.abs(), 0.0, 0.0]
             })

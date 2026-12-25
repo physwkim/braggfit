@@ -93,6 +93,7 @@ fn setup(flipping: Flipping) -> Setup {
     let list = TermSpec::Intensities(IntensityList {
         kind: ListKind::Crystal,
         half_wavelength: false,
+        domain_scales: false,
         flipping: Some(flipping),
         observations: Arc::new(
             (hkls.into_iter())

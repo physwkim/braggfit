@@ -294,6 +294,10 @@ struct ListName {
     /// Adds what half the wavelength gives at 2h, 2k, 2l, times `pattern/half_wavelength`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     half_wavelength: bool,
+    /// Gives every domain but the first a scale of its own, `PHASE/scale2` and so on, instead of
+    /// a share: to hold, refine or tie them one by one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    domain_scales: bool,
     /// The values are flipping ratios of polarized neutrons, spins along the field over spins
     /// against it: `{"field": [0, 0, 1], "polarization": 0.95, "flipper": 0.98}`, the field along
     /// a, b, c of the crystal, both shares 1 without them.

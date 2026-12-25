@@ -359,6 +359,7 @@ pub fn fillable(spec: &Value) -> Value {
     if let Some(list) = shown.get_mut("intensities").and_then(Value::as_object_mut) {
         list.remove("observations");
         list.entry("half_wavelength").or_insert(json!(false));
+        list.entry("domain_scales").or_insert(json!(false));
     }
     if let Some(detector) = shown
         .get_mut("energy_dispersive")

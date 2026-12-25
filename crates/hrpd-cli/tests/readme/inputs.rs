@@ -623,6 +623,13 @@ const PIECES: &[Entry] = &[
     ),
     ("particle_um = 28.0", &[], PHASE),
     (
+        "\"g/scale3\" = { tie = \"2 * {g/scale2}\" }",
+        &[],
+        "[data]\nfile = \"columns.hkl\"\n[data.intensities]\nformat = \"columns\"\ndomain_scales = true\n\
+         twins = [[[0, 1, 0], [1, 0, 0], [0, 0, -1]], [[-1, 0, 0], [0, -1, 0], [0, 0, 1]]]\n\
+         [[phase]]\nname = \"g\"\n[parameters]\n@",
+    ),
+    (
         "{ tie = \"0.999 * {PbSO4/a}\" }",
         &[],
         "[[phase]]\nname = \"PbSO4\"\ncif = \"PbSO4.cif\"\n[[pattern]]\nname = \"n\"\n[pattern.data]\nfile = \"neutrons.xye\"\nsampling = \"point\"\n[pattern.instrument]\nwavelength = 1.9\nradiation = \"neutron\"\n[[pattern]]\nname = \"x\"\n[pattern.data]\nfile = \"data.xye\"\n\

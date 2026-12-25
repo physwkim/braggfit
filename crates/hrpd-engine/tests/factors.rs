@@ -149,6 +149,7 @@ fn a_list_of_intensities_has_factors_too() {
     let list = TermSpec::Intensities(IntensityList {
         kind: ListKind::Powder,
         half_wavelength: false,
+        domain_scales: false,
         flipping: None,
         observations: Arc::new(vec![of([0, 0, 1]), of([1, 0, 0]), of([0, 1, 1])]),
     });

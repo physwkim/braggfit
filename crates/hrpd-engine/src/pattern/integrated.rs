@@ -472,9 +472,6 @@ impl Model<'_> {
                             .scaled(share * transmission);
                         let tan = (0.5 * ray.two_theta).to_radians().tan();
                         peaks.point.push(state * count + point);
-                        peaks
-                            .intensity
-                            .push(peaks.scale[p] * factor.value * intensity[r]);
                         peaks.strength.push(intensity[r]);
                         peaks.gain.push(gain);
                         peaks.others.push(others);
@@ -491,7 +488,11 @@ impl Model<'_> {
                             lorentzian: nothing(),
                         });
                         peaks.ray.push(ray.clone());
+                        let whole = factor.value * intensity[r];
                         peaks.factor.push(factor);
+                        peaks.is_apart.push(self.terms.is_apart(&part.component));
+                        let scale = peaks.scale_of(peaks.is_apart.len() - 1);
+                        peaks.intensity.push(scale * whole);
                     }
                 }
             }
@@ -549,6 +550,7 @@ pub(super) mod tests {
             TermSpec::Intensities(IntensityList {
                 kind,
                 half_wavelength: false,
+                domain_scales: false,
                 flipping: None,
                 observations: Arc::new(observations),
             })
@@ -629,6 +631,23 @@ pub(super) mod tests {
                     &[("g/twin2", 0.3), ("g/extinction", 0.02)],
                 );
             }
+        }
+    }
+
+    #[test]
+    fn derivatives_by_the_scales_of_the_domains_match_finite_differences() {
+        for half_wavelength in [false, true] {
+            let own = of("general.cif", Radiation::Neutron);
+            let mut setup = list(own, ListKind::Crystal, twinned(some(&[0])));
+            let own = IntensityList {
+                half_wavelength,
+                domain_scales: true,
+                ..IntensityList::of(&setup).unwrap()
+            };
+            setup.terms = vec![TermSpec::Intensities(own).build(&setup.phases).unwrap()];
+            let mut set = vec![("g/scale2", 0.4), ("g/extinction", 0.02)];
+            set.extend(half_wavelength.then_some((HALF, 0.05)));
+            check(&with_extinction(setup, 0.02), &set);
         }
     }
 

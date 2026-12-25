@@ -1036,6 +1036,11 @@ impl Terms {
         self.list.as_ref().map(|own| own.list())
     }
 
+    /// Whether [`Self::shared`] has the scale of the component in it.
+    pub fn is_apart(&self, component: &Component) -> bool {
+        (self.list.as_ref()).is_some_and(|own| own.is_apart(component))
+    }
+
     /// Of a component of the list, `factor` times the fraction of its domain, and times the share of
     /// λ/2 for what that brings.
     pub fn shared(

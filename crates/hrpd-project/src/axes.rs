@@ -7,7 +7,7 @@ use std::sync::Arc;
 use hrpd_engine::{
     Body, CellAxis, EngineError, Experiment, ExtraSize, Formula, HklShift, Image, IntensityList,
     Magnetic, Moments, Param, Params, Phase, Quantity, Setup, State, StrainLaw, TermSpec,
-    identity_first, parse_operation, read_filled, space_group,
+    identity_first, is_scale, parse_operation, read_filled, space_group,
 };
 use hrpd_magnetic::{Fourth, Operation};
 use serde::{Deserialize, Serialize};
@@ -556,7 +556,8 @@ enum Part {
     Moment(String, usize),
     Spherical(String, usize),
     Wave(usize),
-    Scale,
+    /// That of the phase or of one of its domains, by the last part of its name.
+    Scale(String),
     /// By the place of the term.
     Term(usize),
     /// From layer to layer, by the place of the transition.
@@ -573,7 +574,7 @@ impl Part {
             Self::Moment(..) => &MOMENT,
             Self::Spherical(..) => &SPHERICAL,
             Self::Wave(_) => &WAVE,
-            Self::Scale => &["scale"],
+            Self::Scale(own) => return vec![self.name(phase, own)],
             Self::Shift(_) => &PLACE,
             Self::Term(at) => {
                 let own = setup.terms[*at]
@@ -592,7 +593,7 @@ impl Part {
 
     fn name(&self, phase: &str, last: &str) -> String {
         match self {
-            Self::Cell | Self::Scale | Self::Term(_) => format!("{phase}/{last}"),
+            Self::Cell | Self::Scale(_) | Self::Term(_) => format!("{phase}/{last}"),
             Self::Place(atom) | Self::Tensor(atom) => {
                 format!("{phase}/{}/{last}", atom.replace('/', "_"))
             }
@@ -605,7 +606,12 @@ impl Part {
     }
 
     fn all(phase: &Phase, setup: &Setup) -> Vec<Self> {
-        let mut all = vec![Self::Cell, Self::Scale];
+        let mut all = vec![Self::Cell, Self::Scale("scale".into())];
+        let own = setup.terms.iter().flat_map(|term| term.parameters());
+        all.extend(own.filter_map(|own| {
+            let last = own.name.strip_prefix(&phase.name)?.strip_prefix('/')?;
+            is_scale(last).then(|| Self::Scale(last.to_owned()))
+        }));
         all.extend((0..setup.terms.len()).map(Self::Term));
         let transitions = phase.faults.iter().flat_map(|own| &own.transitions);
         all.extend(transitions.enumerate().map(|(at, _)| Self::Shift(at)));
@@ -645,7 +651,7 @@ impl Part {
                 Some([own.real, own.imaginary].concat())
             }
             Self::Wave(wave) => Some(phase.magnetic.as_ref()?.waves.get(*wave)?.to_vec()),
-            Self::Spherical(..) | Self::Scale | Self::Term(_) | Self::Shift(_) => None,
+            Self::Spherical(..) | Self::Scale(_) | Self::Term(_) | Self::Shift(_) => None,
         }
     }
 
@@ -685,7 +691,7 @@ impl Part {
                     angle(2),
                 ]
             }),
-            Self::Spherical(..) | Self::Scale | Self::Term(_) | Self::Shift(_) => None,
+            Self::Spherical(..) | Self::Scale(_) | Self::Term(_) | Self::Shift(_) => None,
         }
     }
 }
@@ -1272,7 +1278,7 @@ fn measure(
                 ..
             } = own;
             if let Some(name) = block.old.get(k)
-                && !matches!(part, Part::Scale | Part::Term(_) | Part::Shift(_))
+                && !matches!(part, Part::Scale(_) | Part::Term(_) | Part::Shift(_))
             {
                 let param = moved.params.get_mut(name).expect("a parameter");
                 param.value += part.step(places[k]);
@@ -1310,7 +1316,7 @@ fn measure(
         } = own;
         let count = block.old.len();
         let columns = match part {
-            Part::Scale => {
+            Part::Scale(_) => {
                 let factor = turns[at].volume().powi(-2);
                 block.values = vec![start.params[&block.old[0]].value * factor];
                 vec![vec![factor]]

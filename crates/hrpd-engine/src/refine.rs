@@ -78,6 +78,14 @@ pub fn initial_parameters<'a>(patterns: impl Into<Patterns<'a>>) -> Result<Param
     Ok(params)
 }
 
+/// Whether a parameter of a phase is its scale or that of one of its domains
+/// ([`crate::IntensityList::domain_scales`]).
+#[must_use]
+pub fn is_scale(name: &str) -> bool {
+    name.strip_prefix("scale")
+        .is_some_and(|number| number.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// One common phase scale from linear least squares against the starting background. A pattern
 /// with a phase without atoms has none: it serves a Le Bail fit alone. Nor has one that waits for
 /// scattering lengths.
@@ -104,9 +112,10 @@ fn estimate_scales(setup: &Setup, params: &mut Params) -> Result<(), EngineError
     let factor = top / bottom;
     if factor.is_finite() && factor > 0.0 {
         for phase in setup.phases.iter().filter(|phase| !phase.lebail) {
-            if let Some(param) = params.get_mut(&format!("{}/scale", phase.name)) {
-                param.value *= factor;
-            }
+            let start = format!("{}/", phase.name);
+            let own = (params.iter_mut())
+                .filter(|(name, _)| name.strip_prefix(&start).is_some_and(is_scale));
+            own.for_each(|(_, param)| param.value *= factor);
         }
     }
     Ok(())
