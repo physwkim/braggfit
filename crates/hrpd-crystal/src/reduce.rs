@@ -64,8 +64,8 @@ pub struct Reduce {
     /// opposite too. Those of the file if left out.
     #[serde(default)]
     pub waves: Vec<Vector>,
-    /// With a group of superspace the orders of satellites that the list has: how often each of the
-    /// waves is in them. The first of every wave if left out.
+    /// The orders of satellites that the list has: how often each of the waves is in them. If left
+    /// out, those of the file, or else the first of every wave.
     #[serde(default)]
     pub orders: Vec<Vec<i32>>,
     /// Satellites of equivalent arms are merged, as of domains in equal amounts.
@@ -960,7 +960,6 @@ pub fn reduce(data: &CrystalData, asked: &Reduce) -> Result<Reduced, CrystalErro
         false => distinct(asked.waves.iter().copied()),
     };
     let modulated = group.as_ref().and_then(Group::modulated);
-    let mut orders = Vec::new();
     if let Some(own) = modulated {
         if asked.average_arms {
             return refuse(
@@ -968,35 +967,49 @@ pub fn reduce(data: &CrystalData, asked: &Reduce) -> Result<Reduced, CrystalErro
             );
         }
         own.check(&waves, SAME)?;
-        let count = waves.len();
-        if asked.orders.iter().any(|own| own.len() != count) {
-            return refuse(format!(
-                "the orders of a satellite are as many numbers as waves: {count}"
-            ));
-        }
-        let firsts = (0..count).map(|n| (0..count).map(|m| i32::from(n == m)).collect());
-        orders = match asked.orders.is_empty() {
-            true => own.harmonics(&firsts.collect::<Vec<_>>()),
-            false => own.harmonics(&asked.orders),
-        };
-        let sum = |own: &Vec<i32>| {
-            let all = own.iter().zip(&waves);
-            all.fold([0.0; 3], |sum: Vector, (m, k)| {
-                std::array::from_fn(|i| sum[i] + f64::from(*m) * k[i])
+    }
+    // Of the waves as given, before those of the satellites take their place.
+    let given_waves = waves.clone();
+    let sum = |orders: &[i32]| {
+        let all = orders.iter().zip(&given_waves);
+        all.fold([0.0; 3], |sum: Vector, (m, k)| {
+            std::array::from_fn(|i| sum[i] + f64::from(*m) * k[i])
+        })
+    };
+    let spots = || data.measured.iter().flat_map(|own| &own.spots);
+    let count = waves.len();
+    let mut orders = asked.orders.clone();
+    if orders.is_empty() {
+        let of_file: BTreeSet<Vec<i32>> = (spots().map(|own| &own.orders))
+            .filter(|own| own.iter().any(|m| *m != 0))
+            .map(|own| {
+                let is_back = own.iter().find(|m| **m != 0).is_some_and(|m| *m < 0);
+                own.iter().map(|m| if is_back { -m } else { *m }).collect()
             })
-        };
-        let satellites: Vec<Vector> = orders.iter().map(sum).collect();
+            .collect();
+        orders = of_file.into_iter().collect();
+    }
+    let has_other = |own: &Vec<i32>| own.len() != count;
+    if orders.iter().any(has_other) || spots().any(|own| own.orders.len() > count) {
+        return refuse(format!(
+            "the orders of a satellite are one for each wave, and there are {count} waves"
+        ));
+    }
+    if let Some(own) = modulated {
+        if orders.is_empty() {
+            let firsts = (0..count).map(|n| (0..count).map(|m| i32::from(n == m)).collect());
+            orders = firsts.collect();
+        }
+        orders = own.harmonics(&orders);
+    }
+    if !orders.is_empty() {
+        let satellites: Vec<Vector> = orders.iter().map(|own| sum(own)).collect();
         if distinct(satellites.iter().copied()).len() < satellites.len() {
             return refuse(
                 "satellites of two of the orders, or of one and the main reflections, fall together",
             );
         }
         waves = satellites;
-    } else if !asked.orders.is_empty() {
-        return refuse(
-            "the orders of satellites need a group of superspace: operations such as \
-             x1,-x2,x3,x4+1/2",
-        );
     }
     if let (true, Some(group)) = (asked.average_arms, &group) {
         let rotations = group.rotations();
@@ -1007,8 +1020,11 @@ pub fn reduce(data: &CrystalData, asked: &Reduce) -> Result<Reduced, CrystalErro
         waves = distinct(arms.collect::<Vec<_>>());
     }
 
-    let has_domains = data.measured.iter().flat_map(|own| &own.spots);
-    if !asked.twins.is_empty() && has_domains.clone().any(|own| own.domain > 0) {
+    let position = |own: &hrpd_io::Spot| {
+        let (q, wave) = (turn(own.q), sum(&own.orders));
+        std::array::from_fn(|i| q[i] + wave[i])
+    };
+    if !asked.twins.is_empty() && spots().any(|own| own.domain > 0) {
         return refuse(
             "the file has the domains of the reflections, so the twins need no matrices",
         );
@@ -1017,7 +1033,7 @@ pub fn reduce(data: &CrystalData, asked: &Reduce) -> Result<Reduced, CrystalErro
     let places = |spots: &[hrpd_io::Spot]| -> Option<Vec<Place>> {
         let mut found = Vec::new();
         for spot in spots {
-            let q = turn(spot.q);
+            let q = position(spot);
             let place = |q: Vector, domain: usize| {
                 let (hkl, wave) = indexed(q, &waves, tolerance)?;
                 Some(Place { hkl, wave, domain })
@@ -1036,7 +1052,7 @@ pub fn reduce(data: &CrystalData, asked: &Reduce) -> Result<Reduced, CrystalErro
     let mut not_indexed = Vec::new();
     let mut without_sigma = 0;
     for (number, own) in (1..).zip(&data.measured) {
-        let hkl = turn(own.spots[0].q);
+        let hkl = position(&own.spots[0]);
         if own.sigma <= 0.0 {
             without_sigma += 1;
         } else if let Some(places) = places(&own.spots) {
@@ -1906,15 +1922,44 @@ mod tests {
         let again = Intensities::parse(&list, IntensityFormat::Columns).unwrap();
         assert_eq!(again.observations.len(), own.list.len());
 
+        // The same with whole indices, the orders found in the file.
+        let mut indices = String::new();
+        for hkl in range().flat_map(|h| range().flat_map(move |k| range().map(move |l| [h, k, l])))
+        {
+            for m in -2..=2 {
+                if hkl != [0; 3] || m != 0 {
+                    let [h, k, l] = hkl;
+                    let _ = writeln!(indices, "{h} {k} {l} {m} {:.9} 1e-3", strength(hkl, m));
+                }
+            }
+        }
+        let file = CrystalFile {
+            indices: 4,
+            ..CrystalFile::new("columns")
+        };
+        let asked = Reduce {
+            orders: Vec::new(),
+            ..asked
+        };
+        let whole = reduce(&CrystalData::parse(&indices, &file).unwrap(), &asked).unwrap();
+        assert_eq!(whole.list_text().unwrap(), list);
+        // A point group knows no condition of a satellite.
+        let plain = Reduce {
+            group: Some("-x,y,z; -x,-y,-z".into()),
+            ..asked.clone()
+        };
+        let plain = reduce(&CrystalData::parse(&indices, &file).unwrap(), &plain).unwrap();
+        assert!(plain.not_indexed.is_empty() && plain.list.len() > whole.list.len());
+        assert!(plain.r_internal.unwrap() < 1.0e-6);
+
         let refused = |change: &dyn Fn(&mut Reduce)| {
             let mut own = asked.clone();
             change(&mut own);
             reduce(&data(&text), &own).unwrap_err().to_string()
         };
         assert!(refused(&|own| own.orders = vec![vec![0]]).contains("not all 0"));
-        assert!(refused(&|own| own.orders = vec![vec![1, 0]]).contains("as many numbers"));
+        assert!(refused(&|own| own.orders = vec![vec![1, 0]]).contains("one for each wave"));
         assert!(refused(&|own| own.waves.clear()).contains("need 1 waves"));
-        assert!(refused(&|own| own.group = Some("mmm".into())).contains("superspace"));
         assert!(refused(&|own| own.waves = vec![[0.29, 0.0, 0.0]]).contains("does not take"));
     }
 }

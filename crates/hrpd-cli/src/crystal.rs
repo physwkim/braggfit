@@ -15,7 +15,7 @@ pub struct Reduction {
     /// Measured intensities of a single crystal
     file: PathBuf,
     /// "columns" (h k l I σ and perhaps a domain), "fullprof", "hklf3", "hklf4", "hklf5", "sxd",
-    /// "cif", or a Fortran format such as "(6x,3f7.3,2f10.2)" that passes over the rest with x
+    /// "cif", "coll5" (.fsq and .col), "d3" (flipping ratios), or a Fortran format such as "(6x,3f7.3,2f10.2)" that passes over the rest with x
     #[arg(long)]
     format: String,
     /// Lines of each reflection in a Fortran format
@@ -27,6 +27,9 @@ pub struct Reduction {
     /// The file has F and not F²
     #[arg(long)]
     amplitudes: bool,
+    /// Indices of each reflection in columns or in a Fortran format: h k l m of satellites has 4
+    #[arg(long, default_value_t = 3)]
+    indices: usize,
     /// "a b c α β γ" in Å and degrees, of the axes after --transform [default: that of a CIF]
     #[arg(long, value_parser = input::cell, allow_hyphen_values = true)]
     cell: Option<[f64; 6]>,
@@ -47,9 +50,9 @@ pub struct Reduction {
     /// Propagation vector of satellites, "0 0 0.31"; once for each [default: those of the file]
     #[arg(long = "wave", value_parser = input::vector, allow_hyphen_values = true)]
     waves: Vec<Vector>,
-    /// Order of satellites in a group of superspace, one number for each wave; once for each order
-    /// [default: the first of each wave]
-    #[arg(long = "order", value_parser = input::orders, allow_hyphen_values = true, requires = "group")]
+    /// Order of satellites, one number for each wave; once for each order [default: those of the
+    /// file, or else the first of each wave]
+    #[arg(long = "order", value_parser = input::orders, allow_hyphen_values = true)]
     orders: Vec<Orders>,
     /// Merge the satellites of equivalent arms, as of domains in equal amounts
     #[arg(long, requires = "group")]
@@ -71,6 +74,7 @@ pub fn reduction(args: &Reduction) -> Result<(), Error> {
         lines: args.lines,
         skip: args.skip,
         amplitudes: args.amplitudes,
+        indices: args.indices,
     };
     let asked = Reduce {
         cell: args.cell,

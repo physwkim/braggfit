@@ -279,6 +279,11 @@ const OPTIONS: &[(&str, &str)] = &[
          --out merged.txt",
     ),
     (
+        "--indices 4",
+        "hrpd reduce satellites.txt --format columns --wave \"0 0 0.31\" --group mmm @ \
+         --out merged.txt",
+    ),
+    (
         "--order \"2\"",
         "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" --wave \"0 0 0.31\" \
          --group \"-x1,x2,x3,x4+1/2\" @ --out merged.txt",
@@ -342,6 +347,10 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
         let why = failure(&shell(&folder, line));
         assert!(why.is_none(), "{line}: {}", why.unwrap());
     };
+    write(
+        "satellites.txt",
+        "1 2 3 1 10 1\n-1 2 3 1 11 1\n1 2 3 0 20 1\n",
+    );
     for name in ["examples", "run", "data/nist660c"] {
         std::fs::create_dir_all(folder.join(name)).unwrap();
     }

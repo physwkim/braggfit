@@ -102,6 +102,14 @@ fn a_crystal_is_merged_by_operations() {
         ],
     );
     assert!(said.contains("3 observations, 3 used, 2 unique"), "{said}");
+
+    // The same two reflections with whole indices.
+    let list = "1 2 3 2 10 1\n-1 2 3 2 10 1\n1 2 3 1 20 1\n";
+    let said = run(
+        list,
+        &["--indices", "4", "--group", "mmm", "--wave", "0 0 0.31"],
+    );
+    assert!(said.contains("3 observations, 3 used, 2 unique"), "{said}");
 }
 
 #[test]

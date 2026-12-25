@@ -109,8 +109,8 @@ pub(super) fn field(
     });
 }
 
-const FORMATS: [&str; 7] = [
-    "columns", "fullprof", "hklf3", "hklf4", "hklf5", "sxd", "cif",
+const FORMATS: [&str; 9] = [
+    "columns", "fullprof", "hklf3", "hklf4", "hklf5", "sxd", "cif", "coll5", "d3",
 ];
 
 pub struct Reduction {
@@ -120,6 +120,7 @@ pub struct Reduction {
     layout: String,
     lines: String,
     skip: String,
+    indices: String,
     amplitudes: bool,
     cell: String,
     group: String,
@@ -141,6 +142,7 @@ impl Default for Reduction {
             layout: "(3i4,2f8.2)".into(),
             lines: "1".into(),
             skip: "0".into(),
+            indices: "3".into(),
             amplitudes: false,
             cell: String::new(),
             group: String::new(),
@@ -170,12 +172,19 @@ pub(super) fn each<T>(
 }
 
 impl Reduction {
+    fn has_free_form(&self) -> bool {
+        matches!(self.format, None | Some("columns"))
+    }
+
     fn read(&self) -> Result<(PathBuf, CrystalFile, Reduce), String> {
         let path = (self.file.clone()).ok_or("Single-crystal data: choose the file first")?;
         let mut file = CrystalFile::new(self.format.unwrap_or(self.layout.trim()));
         if self.format.is_none() {
             file.lines = parse_whole(&self.lines)?;
             file.skip = parse_whole(&self.skip)?;
+        }
+        if self.has_free_form() {
+            file.indices = parse_whole(&self.indices)?;
         }
         file.amplitudes = self.amplitudes;
         let group = given(&self.group).map(str::to_owned);
@@ -227,6 +236,10 @@ impl Reduction {
             ] {
                 field(ui, desk, (label, hint, of), text);
             }
+        }
+        if self.has_free_form() {
+            let hint = "4 for h k l m of satellites";
+            field(ui, desk, ("indices", hint, of), &mut self.indices);
         }
         for (label, hint, text) in [
             ("cell", "a b c α β γ", &mut self.cell),

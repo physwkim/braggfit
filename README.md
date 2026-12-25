@@ -733,8 +733,12 @@ R_meas and R_sigma in shells of d, the reflection conditions that hold with the 
 what disagrees with its equivalents. Without `--group` it takes the highest Laue class in which equivalents agree.
 `--friedel-apart` keeps h k l from -h -k -l, `--transform` changes the axes, `--wave "0 0 0.31"` takes indices that are
 not whole for satellites, `--twin` gives the law of a further domain, and `--reject 5` leaves out what is 5 σ or more from
-its equivalents. The formats are those above, `sxd`, `cif` (`_refln_` or `_diffrn_refln_`) and any Fortran format of h k
-l, the intensity and σ, `"(6x,3f7.3,2f10.2)"`; `--amplitudes` is for F. The merged list is read back as `columns`. An AI
+its equivalents. The formats are those above, `sxd`, `cif` (`_refln_` or `_diffrn_refln_`), `coll5` (.fsq and .col of the
+ILL), `d3` and any Fortran format of h k l, the intensity and σ, `"(6x,3f7.3,2f10.2)"`; `--amplitudes` is for F. With
+`--indices 4` `columns` and a Fortran format have h k l m, as Jana writes them, with m the order of the satellite of `--wave`;
+for up to three waves there are as many orders. `d3` has the flipping ratios of D3 (.fli, .bpbres), of one temperature and
+field in a file: merge them by a point group that leaves the field as it is, such as `2/m`, and give the merged list with
+`flipping` to a refinement. The merged list is read back as `columns`. An AI
 client has `reduce_crystal_data`, and the window has Tools > Single-crystal data.
 
 `--group` also takes the operations that generate a magnetic group or one of superspace, with semicolons between them.
@@ -742,7 +746,7 @@ client has `reduce_crystal_data`, and the window has Tools > Single-crystal data
 nor the moments may give is absent, and the list tells what comes from the nuclei alone, the moments alone and both, with
 the mean I/σ of each. `--group "-x1,x2,x3,x4+1/2; -x1,-x2,-x3,-x4"` with `--wave "0 0 0.31"` has one more coordinate for each
 wave: satellites are merged with their own conditions. `--order "2"` takes the satellites of that order and with them
-those of other orders that the group turns into them; with two waves an order is two numbers, `--order "1 -1"`. Both kinds of
+those of other orders that the group turns into them; with two waves an order is two numbers, `--order "1 -1"`. Without `--order` it takes the orders that the file has. Both kinds of
 operations go together, the time last. The waves must be ones that the operations take to themselves, their opposites or each
 other.
 
