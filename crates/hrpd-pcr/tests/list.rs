@@ -70,15 +70,15 @@ fn a_list_is_read_and_written() {
 }
 
 #[test]
-fn a_twinned_crystal_has_one_scale_and_shares() {
+fn a_twinned_crystal_has_a_scale_for_each_domain() {
     let p = project(CRYSTAL, TWINNED);
-    near(value(&p, "Oxide/scale"), 0.04);
-    near(value(&p, "Oxide/twin2"), 0.25);
+    near(value(&p, "Oxide/scale"), 0.03);
+    near(value(&p, "Oxide/scale2"), 0.01);
     near(value(&p, "Oxide/extinction"), 0.005);
     near(value(&p, "pattern/half_wavelength"), 0.002);
     for name in [
         "Oxide/scale",
-        "Oxide/twin2",
+        "Oxide/scale2",
         "Oxide/extinction",
         "pattern/half_wavelength",
         "Oxide/Ni/uiso",
@@ -92,28 +92,27 @@ fn a_twinned_crystal_has_one_scale_and_shares() {
     assert_eq!(list["format"].as_str(), Some("fullprof"));
     assert_eq!(list["min_over_sigma"].as_float(), Some(3.0));
     assert_eq!(list["half_wavelength"].as_bool(), Some(true));
+    assert_eq!(list["domain_scales"].as_bool(), Some(true));
 }
 
 #[test]
-fn scales_of_domains_with_one_codeword_are_one_scale() {
-    let together = with(
-        CRYSTAL,
-        "       31.00       41.00 ",
-        "       31.00       30.50 ",
-    );
-    let together = with(&together, "   3.000       1.000 ", "   3.000       1.500 ");
-    let p = project(&together, TWINNED);
-    assert!(is_free(&p, "Oxide/scale"));
-    assert!(!is_free(&p, "Oxide/twin2"));
-    let one = with(
-        CRYSTAL,
-        "       31.00       41.00 ",
-        "       31.00        0.00 ",
-    );
-    let refused = refusal(&one, TWINNED);
-    assert!(refused.contains("Sc1"), "{refused}");
-    let dropped = convert(&one, Some(TWINNED), true).unwrap();
-    assert!(dropped.notes.iter().any(|note| note.item == "Sc1"));
+fn a_scale_of_a_domain_is_tied_or_fixed_by_its_codeword() {
+    let codes = |second: &str| {
+        let line = format!("       31.00       {second} ");
+        with(CRYSTAL, "       31.00       41.00 ", &line)
+    };
+    let p = project(&codes("30.50"), TWINNED);
+    let own = &p["parameters"]["Oxide/scale2"];
+    assert!(is_free(&p, "Oxide/scale") && own.get("tie").is_some());
+    near(own["factor"].as_float().unwrap(), 0.5);
+
+    let p = project(&codes(" 0.00"), TWINNED);
+    assert!(is_free(&p, "Oxide/scale") && !is_free(&p, "Oxide/scale2"));
+    near(value(&p, "Oxide/scale2"), 0.01);
+
+    let none = with(CRYSTAL, "   3.000       1.000 ", "   3.000      -1.000 ");
+    let refused = refusal(&none, TWINNED);
+    assert!(refused.contains("above zero"), "{refused}");
 }
 
 const SCALES: &str = "   3.000       1.000       0.000       0.000       0.000       0.000
@@ -131,15 +130,23 @@ fn of_domains(count: usize) -> String {
 #[test]
 fn more_than_six_scales_take_further_lines() {
     let eight = "1 2 3 4 5 6 8\n11 21 31 41 51 61\n7 12\n71 81\n";
-    let text = with(CRYSTAL, SCALES, eight);
+    let codes = [
+        (" 11.00", "  0.00"),
+        (" 21.00", "  0.00"),
+        ("61.00", " 0.00"),
+    ];
+    let bare = codes
+        .iter()
+        .fold(CRYSTAL.to_owned(), |t, (old, new)| with(&t, old, new));
+    let text = with(&bare, SCALES, eight);
     let text = with(&text, "       6    !Number", "       8    !Number");
     let text = with(&text, "      51.00       0.00", "       0.00       0.00");
     let written = Pcr::parse(&text).unwrap().pcr.to_string();
     for text in [text, written] {
         let p = project(&text, &of_domains(8));
-        near(value(&p, "Oxide/twin7"), 7.0 / 40.0);
-        near(value(&p, "Oxide/twin8"), 12.0 / 40.0);
-        assert!(is_free(&p, "Oxide/scale") && is_free(&p, "Oxide/twin8"));
+        near(value(&p, "Oxide/scale7"), 0.07);
+        near(value(&p, "Oxide/scale8"), 0.12);
+        assert!(is_free(&p, "Oxide/scale") && is_free(&p, "Oxide/scale8"));
     }
     let refused = refusal(CRYSTAL, &of_domains(8));
     assert!(refused.contains("8 domains"), "{refused}");
@@ -368,8 +375,8 @@ fn a_mixed_list_has_the_domains_of_each_phase() {
     let list = &p["data"]["intensities"];
     assert_eq!(list["format"].as_str(), Some("fullprof"));
     assert!(list.get("phase").is_none());
-    near(value(&p, "Film/twin2"), 0.25);
-    assert!(p["parameters"].get("Oxide/twin2").is_none());
+    near(value(&p, "Film/scale2"), 0.01);
+    assert!(p["parameters"].get("Oxide/scale2").is_none());
     near(value(&p, "pattern/half_wavelength"), 0.002);
     let (_, text) = conversion.files.iter().find(|f| f.0 == "list.int").unwrap();
     assert_eq!(text.lines().count(), 7);
@@ -430,8 +437,8 @@ fn a_list_of_one_phase_has_a_pattern_of_its_own() {
         let read = Intensities::parse(list, IntensityFormat::Fullprof).unwrap();
         assert_eq!(read.wavelength, Some(wavelength));
     }
-    near(value(&p, "p1/Oxide/twin2"), 0.25);
-    near(value(&p, "p2/Film/twin2"), 0.25);
+    near(value(&p, "p1/Oxide/scale2"), 0.01);
+    near(value(&p, "p2/Film/scale2"), 0.01);
 
     let conversion = attempt(POWDER);
     let powder = conversion
@@ -474,7 +481,7 @@ fn a_list_of_electrons_has_their_mass_in_the_scale() {
     let mass = 1.0 + energy / 511.0;
     let scale = value(&p, "Oxide/scale");
     assert!(
-        (scale / (4.0 / mass.powi(2)) - 1.0).abs() < 1.0e-5,
+        (scale / (3.0 / mass.powi(2)) - 1.0).abs() < 1.0e-5,
         "{scale}"
     );
 }
@@ -509,7 +516,7 @@ fn a_crystal_in_a_white_beam_has_a_wavelength_for_each_reflection() {
     assert_eq!(given["transmission"].as_bool(), Some(true));
     assert!(given.get("half_wavelength").is_none());
     assert!(p["instrument"].get("wavelength").is_none());
-    near(value(&p, "Oxide/twin2"), 0.25);
+    near(value(&p, "Oxide/scale2"), 0.01);
     let is_list = |file: &&(String, String)| p["data"]["file"].as_str() == Some(&file.0);
     let list = &conversion.files.iter().find(is_list).unwrap().1;
     let read = Intensities::parse(list, IntensityFormat::White).unwrap();
@@ -569,8 +576,8 @@ fn each_phase_in_a_white_beam_has_a_list_of_its_own() {
     let of = |i: usize| p["phase"][i]["patterns"].as_array().unwrap().clone();
     assert_eq!(of(0), ["p1".into()]);
     assert_eq!(of(1), ["p2".into()]);
-    near(value(&p, "p1/Oxide/twin2"), 0.25);
-    near(value(&p, "p2/Film/twin2"), 0.25);
+    near(value(&p, "p1/Oxide/scale2"), 0.01);
+    near(value(&p, "p2/Film/scale2"), 0.01);
 
     let told = |conversion: &Conversion| {
         let common = |note: &&hrpd_pcr::Issue| note.to_string().contains("the common one");
