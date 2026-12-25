@@ -350,6 +350,9 @@ pub fn structure(
     })
 }
 
+/// How far from a rod its flanks are drawn, in their half widths: there they have 1/8000 of its middle.
+const FLANKS: f64 = 20.0;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Along {
     pub revision: u64,
@@ -478,7 +481,13 @@ pub fn image(snapshot: &Arc<Snapshot>, of: &Of, asked: &Image) -> Result<Picture
     let rise = product(&metric, across, [0.0, 0.0, 1.0]) / up;
     let apart = (product(&metric, across, across) - rise * rise).sqrt();
     let far = 4.0 * sigma;
-    let rods = ((reach + far) / apart) as i32;
+    let flank = known.stack.width.map_or(0.0, |widths| {
+        let share = (h / (known.cell[0] * apart)).powi(2);
+        let [along, across] = widths.map(|own| (std::f64::consts::PI * own).powi(2));
+        (share * along + (1.0 - share) * across).sqrt().recip()
+    });
+    let wide = far + FLANKS * flank;
+    let rods = ((reach + wide) / apart) as i32;
     // The sum over points adds the pairs of layers 1/step apart: none in a stack of one length,
     // 0.1 % of them where the lengths fall off about their mean.
     let sharp = match count {
@@ -506,12 +515,16 @@ pub fn image(snapshot: &Arc<Snapshot>, of: &Of, asked: &Image) -> Result<Picture
     let samples = 2 * half as usize + 1;
     let place = |i: usize| (i as f64 + 0.5) * pixel - reach;
     let bell = |off: f64| (-0.5 * (off / sigma).powi(2)).exp();
+    let spot = |off: f64| match flank {
+        0.0 => bell(off),
+        _ => widened(off, sigma, flank),
+    };
     let mut values = vec![0.0; size * size];
     let mut strongest = 0.0_f64;
     for (n, along) in numbers.iter().zip(found.chunks(samples)) {
         let x = f64::from(*n) * apart;
-        let columns = (0..size).filter(|i| (place(*i) - x).abs() <= far);
-        let columns: Vec<(usize, f64)> = columns.map(|i| (i, bell(place(i) - x))).collect();
+        let columns = (0..size).filter(|i| (place(*i) - x).abs() <= wide);
+        let columns: Vec<(usize, f64)> = columns.map(|i| (i, spot(place(i) - x))).collect();
         for row in 0..size {
             let y = -place(row);
             let ends = [y - far, y + far].map(|y| y / (up * step) + half as f64);
@@ -548,6 +561,20 @@ pub fn image(snapshot: &Arc<Snapshot>, of: &Of, asked: &Image) -> Result<Picture
         brightness,
         decades,
     })
+}
+
+/// A Gaussian spot over the section of a rod of layers of finite width, (1 + x²/w²)^(−3/2), whose
+/// integral is x / (2 √(x² + w²)) as a share of the whole.
+fn widened(off: f64, sigma: f64, width: f64) -> f64 {
+    const CELLS: i32 = 80;
+    let step = 4.5 * sigma / f64::from(CELLS);
+    let below = |x: f64| 0.5 * x / x.hypot(width);
+    let cells = (-CELLS..=CELLS).map(|i| {
+        let [own, x] = [f64::from(i) * step, off + f64::from(i) * step];
+        let share = below(x + 0.5 * step) - below(x - 0.5 * step);
+        (-0.5 * (own / sigma).powi(2)).exp() * share
+    });
+    cells.sum()
 }
 
 impl Picture {

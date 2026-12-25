@@ -887,7 +887,7 @@ marks the reflections of the crystal of transitions that repeat for ever, whose 
 `width = [120, 80]` in `faults` gives the layers mean widths (Å, weighted by volume) along a and in their plane normal to it, which
 widens the rods in the plane of the layers; `<phase>/layer_width_a` and `…_b` can be refined. The size along the normal is `count`.
 The correlation falls as exp(−2r/W) with the distance r, and a rod between the two directions has a width between
-theirs. `rod` and `image` of `hrpd layers` leave the widths out. From a pattern made by the sum over the pairs of
+theirs. `hrpd layers image` has the widths; `hrpd layers rod` gives the intensity integrated across the rod, which they do not change. From a pattern made by the sum over the pairs of
 atoms, with widths of 45 and 80 Å, they come back within 2 %.
 
 `hrpd layers draw faulted.toml --layers 60 --seed 2 --hold "11-20: A"` draws an order with these probabilities, the same for the same
