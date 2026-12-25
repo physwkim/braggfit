@@ -191,8 +191,8 @@ pub fn text(path: &Path) -> std::io::Result<String> {
 #[must_use]
 pub fn decoded(bytes: Vec<u8>) -> String {
     let wide = |of: fn([u8; 2]) -> u16| {
-        let units: Vec<u16> = (bytes[2..].chunks_exact(2))
-            .map(|pair| of([pair[0], pair[1]]))
+        let units: Vec<u16> = (bytes[2..].as_chunks::<2>().0.iter())
+            .map(|pair| of(*pair))
             .collect();
         String::from_utf16_lossy(&units)
     };
