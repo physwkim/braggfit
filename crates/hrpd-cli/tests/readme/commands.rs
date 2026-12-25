@@ -105,6 +105,7 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         "hrpd calculator faces --cell \"5 5 8 90 90 90\" --group \"P 4/m m m\" \"1 0 0 0.05\" \"0 0 1 0.02\"",
         &[],
     ),
+    ("hrpd calculator file crystal.p4p", &[]),
     (
         "hrpd axes project.json phase \"1 0 1; 0 1 0; -1 0 0\" --save new.json",
         &[("project.json phase", "pbso4.h5 PbSO4")],
@@ -484,6 +485,7 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
     write("one.cfl", CFL);
     write("molecule.sdf", MOLECULE);
     write("sulfate.cif", SULFATE);
+    write("crystal.p4p", "CELL 10 10 10 90 90 90 1000\n");
     write("radii.txt", "Fe3+ VI HS 0.65 0.79\nO2- VI 1.5 1.4\n");
     let (_, data) = readme
         .blocks

@@ -139,6 +139,21 @@ fn small_calculations_are_made_beside_the_pattern() {
     screen.click("Calculate");
     screen.until("the volume", |s| s.sees("sphere of this volume"));
     screen.picture("faces");
+    let smart = files.join("cube.p4p");
+    let head = "CELL 10 10 10 90 90 90 1000\nORT1 0 -0.1 0\nORT2 0.1 0 0\nORT3 0 0 0.1\n";
+    std::fs::write(
+        &smart,
+        format!("{head}SOURCE Mo 0.71073 0.70930 0.71359 2 50 30\n"),
+    )
+    .unwrap();
+    screen.click("kind of calculation");
+    screen.take("crystal of a P4P, M50 or .x");
+    screen.pick(&smart);
+    screen.click("Choose the P4P, M50 or .x…");
+    screen.until("the file", |s| s.sees("cube.p4p"));
+    screen.click("Calculate");
+    screen.until("the wavelength", |s| s.sees("0.71073"));
+    screen.picture("p4p");
     let molecules = files.join("two.xyz");
     let water = "3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n";
     let peroxide = "4\nperoxide\nO 0 0 0\nO 1.46 0 0\nH 0 0.95 0\nH 1.46 0 0.95\n";

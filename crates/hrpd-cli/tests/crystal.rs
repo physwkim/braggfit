@@ -226,6 +226,11 @@ fn small_calculations_are_printed() {
     let form = ["--group", "P m -3 m", "1 0 0 0.1", "-1 0 0 0.1"];
     let said = run(&["faces"], &cubic, &form);
     assert!(said.contains("volume   0.008000000 mm³"), "{said}");
+    let jana = Path::new(env!("CARGO_TARGET_TMPDIR")).join("salt.m50");
+    std::fs::write(&jana, "cell 5.64 5.64 5.64 90 90 90\nlambda 0.71\nend\n").unwrap();
+    let said = run(&["file", jana.to_str().unwrap()], &[], &[]);
+    std::fs::remove_file(&jana).unwrap();
+    assert!(said.contains("volume      179.406 Å³"), "{said}");
     let more = ["--units", "4", "--wavelength", "1.5406"];
     let said = run(
         &["matter", "CeO2"],

@@ -7170,6 +7170,13 @@ fn structure_factors_are_those_of_the_list_of_reflections() {
         "file": "faces.txt" });
     let volume = factors(asked).unwrap()["volume"].as_f64().unwrap();
     assert!((volume - 0.008).abs() < 1.0e-9);
+    std::fs::write(
+        place.root.join("project/cube.p4p"),
+        "CELL 10 10 10 90 90 90 1000\n",
+    )
+    .unwrap();
+    let found = factors(json!({ "what": "file", "file": "cube.p4p" })).unwrap();
+    assert_eq!(found["cell"]["volume"], 1000.0);
     let asked =
         json!({ "what": "symmetry", "group": "P m -3 m", "point": [0.5, 0, 0], "subgroups": 2 });
     let found = factors(asked).unwrap();

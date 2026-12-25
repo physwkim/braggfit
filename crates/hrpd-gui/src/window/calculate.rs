@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use egui::{ComboBox, TextEdit, Ui};
 use hrpd_crystal::{
-    AskBody, AskDisplacements, AskFaces, AskIons, AskMatrices, AskMolecule, AskOrientation,
-    AskPositions, AskRadii, AskStar, AskSymmetry, Calculate, Calculated, Displacement, Frame,
-    Matter, Named, Radiation, Unit, calculate, input,
+    AskBody, AskDisplacements, AskFaces, AskFile, AskIons, AskMatrices, AskMolecule,
+    AskOrientation, AskPositions, AskRadii, AskStar, AskSymmetry, Calculate, Calculated,
+    Displacement, Frame, Matter, Named, Radiation, Unit, calculate, input,
 };
 use hrpd_mcp::view;
 
@@ -35,6 +35,7 @@ enum Kind {
     Ions,
     Radii,
     Faces,
+    File,
     Matter,
     Factors,
     Symmetry,
@@ -101,7 +102,7 @@ const LISTS: [Field; 10] = [
 ];
 
 impl Kind {
-    const ALL: [(Self, &'static str, &'static [Field]); 17] = [
+    const ALL: [(Self, &'static str, &'static [Field]); 18] = [
         (
             Self::Planes,
             "d, Q and 2θ of reflections",
@@ -147,6 +148,7 @@ impl Kind {
         (Self::Ions, "electrons and moments of ions", &[IONS]),
         (Self::Radii, "radii of ions", &[SOME_IONS]),
         (Self::Faces, "faces of a crystal", &[OR_CIF, FORMS, FACES]),
+        (Self::File, "crystal of a P4P, M50 or .x", &[]),
         (
             Self::Matter,
             "density and absorption",
@@ -333,6 +335,9 @@ impl Calculator {
                 faces: self.list(FACES, |own| Ok::<_, String>(own.to_owned()))?,
                 file: self.file.clone(),
             }),
+            Kind::File => Calculate::File(AskFile {
+                file: self.file.clone().ok_or("choose the file")?,
+            }),
             Kind::Matter => Calculate::Matter(Matter {
                 formula: self.text(FORMULA).trim().to_owned(),
                 units: self.number(UNITS)?,
@@ -463,9 +468,10 @@ impl Calculator {
             Kind::Orientation => {
                 ui.checkbox(&mut self.reciprocal_rows, "a*, b*, c* are the rows");
             }
-            Kind::Radii | Kind::Faces => {
+            Kind::Radii | Kind::Faces | Kind::File => {
                 let asks = match before {
                     Kind::Faces => "Choose a file of faces…",
+                    Kind::File => "Choose the P4P, M50 or .x…",
                     _ => "Choose the table of radii…",
                 };
                 ui.horizontal(|ui| {
