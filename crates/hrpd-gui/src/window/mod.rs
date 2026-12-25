@@ -2614,7 +2614,12 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         },
         Purpose::CalculatorMolecule => Question {
             kinds: vec![
-                ("molecule", &["xyz", "mol", "sdf", "pdb", "cif", "CIF"]),
+                (
+                    "molecule",
+                    &[
+                        "xyz", "mol", "sdf", "pdb", "cif", "CIF", "txt", "res", "ins",
+                    ],
+                ),
                 ("any file", &["*"]),
             ],
             ..ask("Choose the molecule", None)

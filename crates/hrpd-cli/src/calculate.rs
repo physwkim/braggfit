@@ -135,8 +135,8 @@ pub enum Calculator {
         #[arg(long, requires = "subgroups")]
         subgroup: Option<usize>,
     },
-    /// A molecule of an .xyz, .mol, .sdf, .pdb or .cif file as a Z-matrix, with the torsions about
-    /// its bonds
+    /// A molecule of an .xyz, .mol, .sdf, .pdb or .cif file, or a fragment of a library of `FRAG`
+    /// blocks (.txt, .res, .ins), as a Z-matrix, with the torsions about its bonds
     Molecule {
         file: PathBuf,
         /// Its number, its name or its formula, where the file has more than one; without it they

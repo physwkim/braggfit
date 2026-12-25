@@ -352,7 +352,7 @@ fn what_is_no_molecule_in_space_is_refused() {
             "2\n\nC 0 0 0\nC 0 0 9\n",
             "no atoms that are bonded",
         ),
-        ("model.txt", "", "is read from an .xyz"),
+        ("model.dat", "", "is read from an .xyz"),
     ];
     for (name, text, reason) in cases {
         let error = all(name, text).unwrap_err();
@@ -473,4 +473,65 @@ fn a_body_goes_into_a_cell_with_a_cif_of_its_atoms() {
     let two = format!("{water}{water}");
     let two = body_of("two-ice.xyz", &two, named("a")).unwrap_err();
     assert!(two.contains("which"), "{two}");
+}
+
+const LIBRARY: &str = "rem a library
+<water>
+RESI WAT
+DFIX 0.96 0.02 O1 H1 =
+  9 9 9 9 9
+FRAG 17 10 10 10 90 90 90
+O1 1 0 0 0
+H1 2 0.096 0 0
+H2 2 -0.024 0.093 0 11.0 0.05
+</water>
+<carbonyl>
+FRAG 17
+CO1 -6 1 1 1
+O 4 1 1 2.13
+H1 1 0 0 0
+H2 1 0 0 0
+FEND
+</carbonyl>
+";
+
+#[test]
+fn fragments_of_a_library_are_molecules_by_name() {
+    let found = all("library.txt", LIBRARY).unwrap();
+    let names: Vec<&str> = found.molecules.iter().map(|own| &*own.name).collect();
+    assert_eq!(names, ["water", "carbonyl"]);
+    let of = |which: &str| {
+        asked(AskMolecule {
+            file: write("library.txt", LIBRARY),
+            which: Some(which.to_owned()),
+            ..AskMolecule::default()
+        })
+        .unwrap()
+    };
+    let water = of("water").molecule.unwrap();
+    assert_eq!(water.labels, ["O1", "H1", "H2"]);
+    let places = cartesian(&water.z_matrix);
+    assert!((apart(places[0], places[1]) - 0.96).abs() < 1.0e-9);
+    let carbonyl = of("carbonyl");
+    assert_eq!(carbonyl.molecules[0].formula, "C O");
+    assert!(carbonyl.warnings.iter().any(|own| own.contains("0 0 0")));
+    // In a structure of SHELXL there is no name.
+    let alone = "SFAC C O\nFRAG 21\nC1 1 1 1 1\nO1 2 1 1 2.13\nFEND\nC9 1 0.1 0.2 0.3\n";
+    let found = all("alone.res", alone).unwrap();
+    assert_eq!(
+        (&*found.molecules[0].name, found.molecules[0].atoms),
+        ("FRAG 21", 2)
+    );
+    for (name, text, reason) in [
+        ("none.txt", "O1 1 0 0 0\n", "no fragment"),
+        ("cell.txt", "FRAG 17 5 5 x\n", "line 1"),
+        ("whose.fpdb", "", "not public"),
+    ] {
+        let refused = asked(AskMolecule {
+            file: write(name, text),
+            ..AskMolecule::default()
+        });
+        let refused = refused.unwrap_err();
+        assert!(refused.contains(reason), "{refused}");
+    }
 }

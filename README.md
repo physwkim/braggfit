@@ -769,6 +769,9 @@ turns the whole group. Where a file has several molecules they are listed, and `
 molecules of a CIF are completed by its symmetry; `--atoms S1,O1,O2,O3,O4` takes only these, as the sulfate of a salt. Bonds are
 those of the .mol or .sdf file, otherwise all distances up to 0.45 Å (`--reach`) above the sum of the covalent radii.
 Atoms whose bonds go on without end through a crystal are no molecule and are left out.
+A library of fragments is a file of yours with several molecules, or a .txt, .res or .ins file with the `FRAG` … `FEND` blocks of
+SHELXL, each between `<name>` and `</name>` as DSR writes them; none is supplied, and `.fpdb` is not read, as its layout is not
+public.
 `--first` sets the first atom, `--without-hydrogens` leaves the hydrogen out.
 `hrpd calculator molecule molecule.sdf --body own --cell "6 7 8 90 105 90" --group "P 21/c" --cif own.cif` also prints the
 molecule as a `[[body]]` of an input and writes the CIF of a crystal that holds it, with its first atom at a general place; for a

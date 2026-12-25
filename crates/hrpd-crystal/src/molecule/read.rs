@@ -1,4 +1,5 @@
-//! Molecules of files: xyz, the connection tables of MDL (V2000 and V3000), PDB and CIF.
+//! Molecules of files: xyz, the connection tables of MDL (V2000 and V3000), PDB, CIF and the `FRAG`
+//! blocks of SHELXL.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -360,6 +361,92 @@ fn pdb(lines: &Lines<'_>, wanted: &Wanted<'_>) -> Result<Read, CrystalError> {
 }
 
 /// Gives a number to labels that are there more than once.
+/// Blocks from `FRAG` to `FEND`, as SHELXL takes them, or in a library between `<name>` and
+/// `</name>`. What is no atom is passed over.
+fn fragments(lines: &Lines<'_>) -> Result<Read, CrystalError> {
+    let mut read = Read::default();
+    let mut name = String::new();
+    let mut open: Option<(Entry, Matrix3<f64>)> = None;
+    let mut goes_on = false;
+    for (line, text) in lines.iter().enumerate() {
+        let of_last = std::mem::replace(&mut goes_on, text.ends_with('='));
+        let mut words = text.split_whitespace();
+        let Some(first) = words.next().filter(|_| !of_last) else {
+            continue;
+        };
+        if first.starts_with('<') {
+            close(&mut read, open.take());
+            let tag = text.trim().trim_matches(['<', '>']);
+            name = tag.strip_prefix('/').map_or(tag, |_| "").to_owned();
+        } else if first.eq_ignore_ascii_case("FEND") {
+            close(&mut read, open.take());
+        } else if first.eq_ignore_ascii_case("FRAG") {
+            close(&mut read, open.take());
+            let code = words.next().unwrap_or("17");
+            let mut cell = [1.0, 1.0, 1.0, 90.0, 90.0, 90.0];
+            for (own, word) in cell.iter_mut().zip(words) {
+                let Some(value) = number(Some(word)) else {
+                    return at(
+                        line,
+                        "a, b, c, α, β and γ are needed after FRAG and its number",
+                    );
+                };
+                *own = value;
+            }
+            let axes = axes(cell).or_else(|error| at(line, &error.to_string()))?;
+            let name = match name.as_str() {
+                "" => format!("FRAG {code}"),
+                own => own.to_owned(),
+            };
+            let entry = Entry {
+                name,
+                ..Entry::default()
+            };
+            open = Some((entry, axes));
+        } else if let Some((entry, axes)) = &mut open
+            && let Some(kind) = words.next().and_then(|own| own.parse::<i32>().ok())
+            && let Some(place) = place(words)
+        {
+            // A type below zero is the atomic number.
+            let own = match usize::try_from(-i64::from(kind)) {
+                Ok(number) if number > 0 => hrpd_pcr::element(number).map(str::to_owned),
+                _ => element_of(first),
+            };
+            let Some(element) = own else {
+                return at(line, &format!("no element for “{first}”"));
+            };
+            entry.atoms.push(Atom {
+                label: first.to_owned(),
+                element,
+                place: *axes * place,
+                image: false,
+            });
+        }
+    }
+    close(&mut read, open);
+    if read.entries.is_empty() {
+        return refuse("no fragment: FRAG, its number and cell are needed before the atoms");
+    }
+    Ok(read)
+}
+
+fn close(read: &mut Read, open: Option<(Entry, Matrix3<f64>)>) {
+    let Some((mut entry, _)) = open else {
+        return;
+    };
+    // Zeros also stand for “not known”.
+    let unknown = |own: &Atom| own.place == Vector3::zeros();
+    if entry.atoms.iter().filter(|own| unknown(own)).count() > 1 {
+        entry.atoms.retain(|own| !unknown(own));
+        read.warnings.push(format!(
+            "{}: atoms with the coordinates 0 0 0 are left out",
+            entry.name
+        ));
+    }
+    distinct(&mut entry.atoms);
+    read.entries.push(entry);
+}
+
 fn distinct(atoms: &mut [Atom]) {
     let mut taken: BTreeSet<String> = BTreeSet::new();
     for atom in atoms {
@@ -595,7 +682,18 @@ pub fn read(
             let (read, cell) = cif(text, wanted)?;
             return Ok((read, Some(cell)));
         }
-        _ => return refuse("a molecule is read from an .xyz, .mol, .sdf, .pdb or .cif file"),
+        "txt" | "res" | "ins" => fragments(&lines)?,
+        "fpdb" => {
+            return refuse(
+                "the layout of .fpdb is not public; a library is read from .txt or .sdf",
+            );
+        }
+        _ => {
+            return refuse(
+                "a molecule is read from an .xyz, .mol, .sdf, .pdb or .cif file, or from the \
+                 FRAG blocks of a .txt, .res or .ins file",
+            );
+        }
     };
     Ok((read, None))
 }

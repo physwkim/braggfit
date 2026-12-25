@@ -29,7 +29,7 @@ const LISTED: usize = 100;
 #[serde(deny_unknown_fields)]
 pub struct AskMolecule {
     /// .xyz, .mol, .sdf (V2000 and V3000), .pdb or .cif, of which the symmetry completes the
-    /// molecules.
+    /// molecules; or a library with the `FRAG` blocks of SHELXL, as .txt, .res or .ins.
     pub file: PathBuf,
     /// Its number, its name or its formula, where the file has more than one; without it they are
     /// listed.
