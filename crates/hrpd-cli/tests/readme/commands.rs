@@ -86,6 +86,10 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
     ("hrpd calculator molecule molecule.sdf", &[]),
     ("hrpd calculator symmetry \"P n m a\"", &[]),
     (
+        "hrpd absences fit.hrpd --to 40",
+        &[("fit.hrpd", "profile.hkl --system tetragonal")],
+    ),
+    (
         "hrpd axes project.json phase \"1 0 1; 0 1 0; -1 0 0\" --save new.json",
         &[("project.json phase", "pbso4.h5 PbSO4")],
     ),
@@ -622,6 +626,10 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
     write(
         "a.hkl",
         "0 0 2 10 0.1\n1 0 1 20 0.1\n1 1 0 30 0.1\n0 1 1 15 0.1\n",
+    );
+    write(
+        "profile.hkl",
+        "h k l\n1 0 1 8 20 0.1 15 0.1\n1 1 0 4 30 0.1 20 0.1\n0 0 2 2 10 0.1 25 0.1\n",
     );
     // The model has the nuclear reflections of the cold one, and satellites besides.
     run("cp model.xye cold.xye && cp A.cif Mn1.cif");

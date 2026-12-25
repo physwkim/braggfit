@@ -245,7 +245,7 @@ struct Sorted {
 
 /// Which of the reflections a group allows. Reflections with the same spacing by the symmetry of
 /// the lattice count as one, which is there if any of them is.
-fn present(group: &SpaceGroupInfo, orbits: &[Vec<Hkl>]) -> Vec<bool> {
+pub(crate) fn present(group: &SpaceGroupInfo, orbits: &[Vec<Hkl>]) -> Vec<bool> {
     let allowed = |hkl: &Hkl| {
         !group
             .space_group
@@ -258,43 +258,61 @@ fn present(group: &SpaceGroupInfo, orbits: &[Vec<Hkl>]) -> Vec<bool> {
         .collect()
 }
 
-fn sorted(decomposed: Decomposed, trial: &Trial) -> Result<Sorted, String> {
-    let cell = decomposed.cell;
-    let settings = settings(&Trial { cell, ..*trial })?;
-    let order = |own: &SpaceGroupInfo| own.space_group.operations().len();
+/// All that the symmetry of the lattice, the highest of `settings`, makes of each set.
+pub(crate) fn orbits(
+    settings: &[SpaceGroupInfo],
+    lattice: Lattice,
+    sets: &[Vec<Hkl>],
+) -> Result<Vec<Vec<Hkl>>, String> {
     let whole = (settings.iter())
-        .filter(|own| has_lattice(&own.space_group, trial.lattice))
-        .max_by_key(|own| order(own));
+        .filter(|own| has_lattice(&own.space_group, lattice))
+        .max_by_key(|own| own.space_group.operations().len());
     let whole = &whole.ok_or("no space group has this cell")?.space_group;
     let orbit = |hkls: &Vec<Hkl>| {
         let mut orbit = hkls.clone();
         for hkl in hkls {
             orbit.extend(whole.reflection_orbit(*hkl, true).map_err(words)?);
         }
-        Ok::<_, String>(orbit)
+        Ok(orbit)
     };
-    let orbits = decomposed.reflections.iter().map(|own| orbit(&own.hkls));
-    let orbits = orbits.collect::<Result<Vec<_>, _>>()?;
+    sets.iter().map(orbit).collect()
+}
+
+/// Each group by one of its settings with the same symbol.
+pub(crate) fn listed(mut groups: Vec<SpaceGroupInfo>) -> Vec<Group> {
+    let order = |own: &SpaceGroupInfo| own.space_group.operations().len();
+    // Of two origins the one at a centre of symmetry, by which the tables name the second.
+    groups.sort_by_key(|own| {
+        (
+            std::cmp::Reverse(order(own)),
+            own.number,
+            own.setting != "2",
+        )
+    });
+    groups.dedup_by(|b, a| a.number == b.number && symbol(a) == symbol(b));
+    let group = |own: &SpaceGroupInfo| Group {
+        number: own.number,
+        symbol: symbol(own),
+        hall: own.hall_symbol.clone(),
+    };
+    groups.iter().map(group).collect()
+}
+
+fn sorted(decomposed: Decomposed, trial: &Trial) -> Result<Sorted, String> {
+    let cell = decomposed.cell;
+    let settings = settings(&Trial { cell, ..*trial })?;
+    let sets: Vec<_> = (decomposed.reflections.iter())
+        .map(|own| own.hkls.clone())
+        .collect();
+    let orbits = orbits(&settings, trial.lattice, &sets)?;
     let mut classes: BTreeMap<Vec<bool>, Vec<SpaceGroupInfo>> = BTreeMap::new();
     for own in settings {
         classes.entry(present(&own, &orbits)).or_default().push(own);
     }
-    let mut classes: Vec<_> = classes.into_iter().collect();
-    for (_, groups) in &mut classes {
-        // Of two origins the one at a centre of symmetry, by which the tables name the second.
-        groups.sort_by_key(|own| {
-            (
-                std::cmp::Reverse(order(own)),
-                own.number,
-                own.setting != "2",
-            )
-        });
-        groups.dedup_by(|b, a| a.number == b.number && symbol(a) == symbol(b));
-    }
     Ok(Sorted {
         decomposed,
         constants: trial.system.size(),
-        classes,
+        classes: classes.into_iter().collect(),
     })
 }
 
@@ -584,13 +602,7 @@ fn candidates(all: &[Result<Sorted, String>]) -> Vec<Candidate> {
             seen.truncate(MOST_SEEN);
             candidates.push(Candidate {
                 cell: *cell,
-                groups: (groups.iter())
-                    .map(|own| Group {
-                        number: own.number,
-                        symbol: symbol(own),
-                        hall: own.hall_symbol.clone(),
-                    })
-                    .collect(),
+                groups: listed(groups.clone()),
                 rwp: all.rwp * (fitted / all.squares).sqrt(),
                 reflections,
                 behind: 0.5 * (independent * squares.ln() + spent * independent.ln()),

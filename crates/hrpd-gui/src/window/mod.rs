@@ -1,6 +1,7 @@
 //! The window. Panels read the last view of the project and send commands; what they have to
 //! work out is in the modules next to this one.
 
+mod absences;
 mod atoms;
 mod beside;
 mod calculate;
@@ -119,6 +120,8 @@ pub enum Purpose {
     SearchValences(usize),
     /// To be merged.
     CrystalData,
+    /// Of a fit without a structure.
+    ExtractedList,
     CalculatorCif,
     /// Of the map of a phase.
     Coefficients,
@@ -782,6 +785,10 @@ impl App {
             }
             Purpose::ValenceTable => {
                 self.model.atoms.table = Some(path);
+                return;
+            }
+            Purpose::ExtractedList => {
+                self.groups.reflections.file = Some(path);
                 return;
             }
             Purpose::CrystalData => {
@@ -2739,9 +2746,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         }
         Purpose::Export(Export::CrystalList(_)) => ask("Write the merged list", new("-merged.txt")),
         Purpose::Export(Export::PowderList(_)) => ask("Write as a powder", new("-powder.int")),
-        Purpose::Intensities { .. } | Purpose::SearchList | Purpose::CrystalData => {
-            ask("Choose the list of intensities", None)
-        }
+        Purpose::Intensities { .. }
+        | Purpose::SearchList
+        | Purpose::CrystalData
+        | Purpose::ExtractedList => ask("Choose the list of intensities", None),
         Purpose::SearchPoints => ask("Choose the points of the profile", None),
         Purpose::Coefficients => ask("Choose the coefficients or the map", None),
         Purpose::CalculatorCif => Question {

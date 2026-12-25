@@ -35,6 +35,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::absences::{self, GroupsFromReflections};
 use crate::cells::{self, AddCell, CompareCells, Index};
 use crate::contrast::contrast;
 use crate::conventional::{
@@ -4205,6 +4206,23 @@ impl Server {
                 shown["powder_path"] = json!(server.folders.write_text(out, &text)?);
             }
             answer(&shown)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The space groups that go with the intensities of a Le Bail or Pawley fit, or with an .hkl file of FullProf from profile matching: those that forbid no reflection that is seen, the ones with the fewest reflections first, then those with a single place against them, in every setting of the crystal system. Reflections that overlap within `apart` widths count as one, so that only what stands alone refutes a group. Fit with a primitive group without glide planes and screw axes first, for only listed reflections are judged, and leave out with `to` where everything overlaps. `compare_cells` instead fits the pattern anew for each cell. An absence never tells an inversion: say which groups share a set.",
+        annotations(read_only_hint = true)
+    )]
+    async fn groups_from_reflections(
+        &self,
+        Parameters(asked): Parameters<GroupsFromReflections>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let path = asked.path.as_ref().map(|own| server.folders.input(own));
+            let asked = GroupsFromReflections { path, ..asked };
+            let found = absences::from_reflections(&asked, || server.project())?;
+            answer(&absences::shown(&found, asked.most))
         })
         .await
     }

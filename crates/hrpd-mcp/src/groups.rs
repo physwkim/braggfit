@@ -262,6 +262,12 @@ pub fn find_groups(asked: &FindGroups) -> Groups {
     Groups::Space(own)
 }
 
+/// The setting of a space group with this Hall symbol.
+#[must_use]
+pub fn by_hall(hall: &str) -> Option<&'static SpaceGroupOf> {
+    SPACE.iter().find(|own| own.hall == hall)
+}
+
 /// The standard setting of a space group.
 #[must_use]
 pub fn standard(number: i32) -> Option<&'static SpaceGroupOf> {

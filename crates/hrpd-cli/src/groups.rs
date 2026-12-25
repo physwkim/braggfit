@@ -165,7 +165,7 @@ pub struct Subgroups {
     point: Option<[f64; 3]>,
 }
 
-fn system(text: &str) -> Result<System, String> {
+pub fn system(text: &str) -> Result<System, String> {
     let mut all = System::ALL.into_iter();
     let own = all.find(|own| own.word().eq_ignore_ascii_case(text));
     own.ok_or_else(|| System::ALL.map(System::word).join(", "))

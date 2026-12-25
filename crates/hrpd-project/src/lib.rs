@@ -2,6 +2,7 @@
 //! which [`Project::execute`] carries out; each change adds an immutable [`Snapshot`] to the
 //! history.
 
+pub mod absences;
 pub mod arrows;
 mod axes;
 pub mod axis;

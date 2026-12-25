@@ -5,9 +5,14 @@ use std::sync::Arc;
 use hrpd_engine::{
     FourierMoment, Magnetic, MagneticAtom, MagneticFormFactor, Moments, Phase, RadialTerm,
 };
+use hrpd_io::Pattern;
+use hrpd_project::compare::Trial;
+use hrpd_project::index::{Lattice, System};
+use hrpd_project::{AddCell, Command, Method, Project};
 use serde_json::json;
 
-use crate::common::{Client, until};
+use crate::cell::counts;
+use crate::common::{Client, folder, save, setup, until};
 use crate::screen::{SIZES, Screen};
 use crate::structure::{PEROVSKITE, with};
 use hrpd_gui::session::{Action, Subject};
@@ -178,4 +183,75 @@ fn a_magnetic_group_becomes_the_symmetry_of_a_phase() {
         s.sees("not an operation of the space group")
     });
     assert_eq!(operations(&screen), before);
+}
+
+/// A Le Bail fit in a group without absences finds those of P b n m, and the tool finds the same.
+#[test]
+fn the_reflections_of_a_fit_lead_to_the_group() {
+    const CELL: [f64; 6] = [5.40, 6.96, 8.48, 90.0, 90.0, 90.0];
+    let mut own = setup(6000, 1.0);
+    own.phases.clear();
+    let two_theta = own.data.two_theta.clone();
+    let allowed = |[h, k, l]: [i32; 3]| (h != 0 || k % 2 == 0) && (k != 0 || (h + l) % 2 == 0);
+    own.data = Arc::new(Pattern {
+        intensity: counts(&two_theta, CELL, allowed, 0.0, &[]),
+        two_theta,
+        sigma: None,
+    });
+    let project = Project::new(own).unwrap();
+    let cell = Command::AddCell(Box::new(AddCell {
+        name: "unknown".into(),
+        cell: Trial {
+            system: System::Orthorhombic,
+            lattice: Lattice::P,
+            cell: CELL,
+            zero: 0.0,
+        },
+        group: None,
+        pattern: None,
+    }));
+    project.execute(cell).unwrap();
+    let path = folder("groups-reflections").join("p.json");
+    save(&project, &path);
+
+    let mut screen = Screen::opened("groups-reflections", &path, SIZES[0]);
+    screen.tool("Space groups");
+    screen.click("From reflections");
+    screen.settle();
+    screen.click("Look for groups");
+    screen.settle();
+    assert!(screen.sees("unknown has a structure") || screen.sees("no phase of a Le Bail"));
+    let base = screen.session().view().snapshot.revision;
+    let lebail = Command::SetLeBail {
+        pattern: "pattern".into(),
+        phase: "unknown".into(),
+        lebail: true,
+    };
+    let fit = Action::Stage(vec![lebail], Method::LeBail);
+    screen.session().send(fit, base, Subject::Window);
+    screen.until("the fit", |s| {
+        let view = s.session().view();
+        view.snapshot.revision > base + 1 && view.running().is_none()
+    });
+    screen.settle();
+    screen.typed("to of the reflections", "28");
+    screen.click("Look for groups");
+    screen.until("groups", |s| s.session().place().absences.is_some());
+    screen.settle();
+    screen.picture("groups-reflections");
+    let (_, found) = screen.session().place().absences.clone().unwrap();
+    let best = &found.candidates[0];
+    assert_eq!(best.groups[0].symbol, "P b n m");
+    assert_eq!(best.against, []);
+
+    screen.session().send(Action::Serve(0), 0, Subject::Window);
+    let client = Client::new(&until("server", || screen.session().place().server.clone()));
+    let told = client.call("groups_from_reflections", json!({ "to": 28.0, "most": 3 }));
+    let told = told.unwrap();
+    assert_eq!(told["candidates"][0]["groups"][0]["symbol"], "P b n m");
+    assert_eq!(told["candidates"][0]["allowed"], json!(best.allowed));
+    assert_eq!(told["seen"], json!(found.seen));
+
+    screen.click("P b n m");
+    screen.until("the group", |s| s.sees("P b n m, No. 62"));
 }

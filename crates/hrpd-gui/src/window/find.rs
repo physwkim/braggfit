@@ -172,6 +172,9 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
                 "wyckoff",
                 "subgroups",
                 "time reversal",
+                "systematic absences",
+                "extinction symbol",
+                "reflection conditions",
             ],
             Side::Planes => &[
                 "reciprocal lattice",

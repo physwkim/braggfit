@@ -18,7 +18,7 @@ pub enum MethodName {
     Zones,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SystemName {
     Cubic,
@@ -36,6 +36,21 @@ impl From<MethodName> for Method {
             MethodName::Trial => Self::Trial,
             MethodName::Dichotomy => Self::Dichotomy,
             MethodName::Zones => Self::Zones,
+        }
+    }
+}
+
+impl From<crate::groups::System> for SystemName {
+    fn from(system: crate::groups::System) -> Self {
+        use crate::groups::System as Of;
+        match system {
+            Of::Triclinic => Self::Triclinic,
+            Of::Monoclinic => Self::Monoclinic,
+            Of::Orthorhombic => Self::Orthorhombic,
+            Of::Tetragonal => Self::Tetragonal,
+            Of::Trigonal => Self::Trigonal,
+            Of::Hexagonal => Self::Hexagonal,
+            Of::Cubic => Self::Cubic,
         }
     }
 }

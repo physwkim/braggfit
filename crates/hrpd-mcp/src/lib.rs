@@ -9,6 +9,7 @@ use hrpd_project::Project;
 use rmcp::ServiceExt as _;
 use serde_json::Value;
 
+pub mod absences;
 mod bodies;
 pub mod cells;
 pub mod charge_flipping;
