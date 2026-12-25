@@ -3,9 +3,9 @@
 use std::fmt::Write;
 
 use super::links::{Links, Unit};
-use super::{Log, Member, RESOLUTION, Setting, is_active, is_shared};
+use super::{Folded, Log, Member, RESOLUTION, Setting, VARIANCE, is_active, is_shared, peaks};
 use crate::model::{Contribution, Flight, FlightProfile, Param};
-use crate::read::{IABSCOR, IKEDA_CARPENTER, TWO_SPECTRA};
+use crate::read::{IABSCOR, IKEDA_CARPENTER, THOMPSON_COX_HASTINGS, TWO_SPECTRA};
 
 /// The program's intensities over ours at the same scale.
 const INTENSITY: f64 = 0.01;
@@ -100,6 +100,12 @@ const WIDTHS: [Term; 7] = [
     term("sigma_times_d", &[("Sigma-Q", |p| p.sigma_q)]),
     term("gamma0", &[("Gamma-0", |p| p.gamma0)]),
 ];
+/// Of the left side of a peak with two, squares of a FWHM.
+const LEFT: [Term; 3] = [
+    of_square("sigma2", &[("SPVL_U", |p| p.sigma2)]),
+    of_square("sigma1", &[("SPVL_V", |p| p.sigma1)]),
+    of_square("sigma0", &[("SPVL_W", |p| p.sigma0)]),
+];
 const BACK_TO_BACK: [Term; 6] = [
     term("alpha0", &[("alph0", |p| p.alph0)]),
     term("alpha1", &[("alph1", |p| p.alph1)]),
@@ -137,10 +143,22 @@ const fn term(name: &'static str, parts: &'static [(&'static str, Field)]) -> Te
     }
 }
 
+const fn of_square(name: &'static str, parts: &'static [(&'static str, Field)]) -> Term {
+    Term {
+        name,
+        parts,
+        gain: VARIANCE,
+    }
+}
+
 fn terms(setting: &Setting) -> impl Iterator<Item = &'static Term> + use<> {
+    if setting.input.split_over_times {
+        return LEFT.iter().chain(&[]);
+    }
     let pulse: &'static [Term] = match setting.pattern.control.item.npr {
         TWO_SPECTRA => &CROSSOVER,
         IKEDA_CARPENTER => &PULSE_OF_MODERATOR,
+        THOMPSON_COX_HASTINGS => &[],
         _ => &BACK_TO_BACK,
     };
     WIDTHS.iter().chain(pulse)
@@ -209,6 +227,7 @@ pub fn optics(
     let pulse = match npr {
         TWO_SPECTRA => "crossover",
         IKEDA_CARPENTER => "ikeda_carpenter",
+        THOMPSON_COX_HASTINGS => "symmetric",
         _ => "back_to_back",
     };
     writeln!(toml, "pulse = {pulse:?}").ok()?;
@@ -236,6 +255,14 @@ pub fn optics(
             links.set("pattern/difB", 0.0);
         } else {
             scaled("difB", law.dtt_1overd, 1.0, links, log);
+        }
+    }
+    if npr == THOMPSON_COX_HASTINGS && !setting.input.split_over_times {
+        for member in &setting.phases {
+            idle.extend(BACK_TO_BACK.iter().map(|term| {
+                let (label, field) = term.parts[0];
+                (label, field(&profile(member.contribution)))
+            }));
         }
     }
     if npr == TWO_SPECTRA || npr == IKEDA_CARPENTER {
@@ -324,9 +351,12 @@ fn absorption(
                 log.drop(constants[0].line, "ABS2", reason);
                 return Some(());
             }
+            links.set("pattern/inner", inner);
             if let Some(ratio) = constants.iter().find(|c| links.can_move(**c)) {
-                let reason = "the ratio of the radii of an annulus is held";
+                let reason = "the ratio of the radii of an annulus is refined here, which the \
+                              program cannot do; better fix it at the measured value";
                 log.note(ratio.line, "ABS2", reason);
+                links.refine("pattern/inner", *ratio, Unit::scale(1.0), log);
             }
             links.set("pattern/muR", 0.0);
             let start = term("muR_per_A", ABS1).place(setting, links, log);
@@ -389,6 +419,33 @@ pub fn extinction(
     links.set(&name, unit.of(value(param)));
     links.refine(&name, param, unit, log);
     Some("extinction = { model = \"sabine\" }")
+}
+
+/// The shape of a phase, as a value of a project, if it is not that of Thompson, Cox and Hastings.
+pub fn shape(
+    setting: &Setting,
+    member: &Member,
+    links: &mut Links,
+    log: &mut Log,
+) -> Option<String> {
+    if !setting.input.split_over_times {
+        return None;
+    }
+    let own = profile(member.contribution);
+    let left = [own.sigma2, own.sigma1, own.sigma0, own.gamma2, own.gamma1];
+    let right = [own.alph0, own.beta0, own.alph1, own.beta1, own.alph_q];
+    peaks::split([left, right], &member.name, links, log);
+    let mut shape = String::from("{ name = \"split_pseudo_voigt\"");
+    if let Some(Folded::SplitOverTimes([s2, s1, s0, g2, g1, g0])) = setting.input.folded {
+        write!(
+            shape,
+            ", instrument = {{ sigma2 = {s2:?}, sigma1 = {s1:?}, sigma0 = {s0:?}, \
+             gamma2 = {g2:?}, gamma1 = {g1:?}, gamma0 = {g0:?} }}"
+        )
+        .ok()?;
+    }
+    shape.push_str(" }");
+    Some(shape)
 }
 
 /// Widths of the peaks and of the pulse.

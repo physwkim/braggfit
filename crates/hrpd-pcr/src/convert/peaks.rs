@@ -11,12 +11,12 @@ use super::{
 use crate::model::{Coded, Contribution, Param};
 
 /// `Npr` of the Thompson-Cox-Hastings function, the only one with Lorentzian widths of its own.
-const TCH: i32 = 7;
-const PSEUDO_VOIGT: i32 = 5;
+pub const TCH: i32 = 7;
+pub const PSEUDO_VOIGT: i32 = 5;
 const PEARSON_VII: i32 = 6;
 const SPLIT: i32 = 11;
 const TRIPLE: i32 = 4;
-const NUMERICAL: i32 = 8;
+pub const NUMERICAL: i32 = 8;
 /// A pseudo-Voigt function with the axial divergence laid over it.
 const CONVOLUTED: i32 = 12;
 /// The program takes an S_L or D_L below this as none.
@@ -70,13 +70,12 @@ fn has_shape_of_pattern(setting: &Setting, contribution: &Contribution) -> bool 
         let (number, shape) = (function(setting, c), c.shape);
         let share = (number == CONVOLUTED).then_some((c.sample.shape1, c.widths.x));
         let asymmetry = [shape.asy1, shape.asy2, shape.asy3, shape.asy4].map(|p| p.item);
-        (number, share, asymmetry)
+        (number, share, asymmetry, divergence(setting, c))
     };
     is_axial(setting, contribution) && form(contribution) == form(first)
 }
 
-/// The `axial` of the pattern, which acts on the phases without a shape of their own and on those
-/// whose shape asks for it.
+/// The `axial` of the pattern, that of the first phase with a divergence.
 pub fn axial(setting: &Setting, toml: &mut String, links: &mut Links, log: &mut Log) {
     let members = setting.phases.iter().map(|m| m.contribution);
     let all: Vec<(&Contribution, [Param; 2])> = members
@@ -85,44 +84,9 @@ pub fn axial(setting: &Setting, toml: &mut String, links: &mut Links, log: &mut 
     let Some(&(first, pair)) = all.first() else {
         return;
     };
-    if let Some((_, [other, _])) = all.iter().find(|(_, own)| *own != pair) {
-        let reason = "differ between phases in value or codeword; a project has one pair, that of \
-                      the first";
-        log.drop(other.line, "S_L D_L", reason);
-    }
     let number = function(setting, first);
-    let [s, h] = pair;
-    // With one of the two at zero the program weights the heights as a triangle, which is what
-    // two equal halves give.
-    let halves = match pair.map(|p| value(p) > ZERO) {
-        [true, false] => Some((s, h)),
-        [false, true] => Some((h, s)),
-        _ => None,
-    };
-    let names = ["pattern/S_L", "pattern/H_L"];
-    let one = Unit::scale(1.0);
-    if let Some((given, none)) = halves {
-        let half = Unit::scale(0.5);
-        let axial = half.of(value(given));
-        writeln!(toml, "axial = [{axial:?}, {axial:?}]").expect("a String takes all");
-        for name in names {
-            links.set(name, axial);
-        }
-        links.refine_together(names.map(|n| (n.into(), half)).into(), given, log);
-        if links.is_coded(none) {
-            let reason = "refined from zero, where the program's profile is another; stays half \
-                          of the sum";
-            log.drop(none.line, "S_L D_L", reason);
-        }
-    } else {
-        let [s, h] = pair.map(|p| value(p).max(0.0));
-        writeln!(toml, "axial = [{s:?}, {h:?}]").expect("a String takes all");
-        for ((name, param), label) in names.into_iter().zip(pair).zip(["S_L", "D_L"]) {
-            let param = nonnegative(param, label, links, log);
-            links.set(name, value(param));
-            links.refine(name, param, one, log);
-        }
-    }
+    let own = halves(pair, "pattern", links, log);
+    writeln!(toml, "axial = {own}").expect("a String takes all");
     for (c, _) in &all {
         if function(setting, c) != CONVOLUTED {
             continue;
@@ -150,15 +114,51 @@ pub fn axial(setting: &Setting, toml: &mut String, links: &mut Links, log: &mut 
     let reason = "the program integrates this asymmetry coarsely, which moves narrow peaks at low \
                   angles by up to 0.01° and those above 100° by up to 0.07°; refine the zero and \
                   these again";
-    log.note(s.line, "S_L D_L", reason);
+    log.note(pair[0].line, "S_L D_L", reason);
     let limit = setting.pattern.optics.item.asy_lim.get();
     let reason =
         format!("the program has asymmetric peaks only below {limit}°, a project everywhere");
     log.note(setting.pattern.optics.line, "AsyLim", reason);
 }
 
+/// S/L and H/L of `owner` as a project has them.
+fn halves(pair: [Param; 2], owner: &str, links: &mut Links, log: &mut Log) -> String {
+    let [s, h] = pair;
+    // With one of the two at zero the program weights the heights as a triangle, which is what
+    // two equal halves give.
+    let single = match pair.map(|p| value(p) > ZERO) {
+        [true, false] => Some((s, h)),
+        [false, true] => Some((h, s)),
+        _ => None,
+    };
+    let names = ["S_L", "H_L"].map(|label| format!("{owner}/{label}"));
+    let one = Unit::scale(1.0);
+    if let Some((given, none)) = single {
+        let half = Unit::scale(0.5);
+        let axial = half.of(value(given));
+        for name in &names {
+            links.set(name, axial);
+        }
+        links.refine_together(names.map(|n| (n, half)).into(), given, log);
+        if links.is_coded(none) {
+            let reason = "refined from zero, where the program's profile is another; stays half \
+                          of the sum";
+            log.drop(none.line, "S_L D_L", reason);
+        }
+        format!("[{axial:?}, {axial:?}]")
+    } else {
+        for ((name, param), label) in names.into_iter().zip(pair).zip(["S_L", "D_L"]) {
+            let param = nonnegative(param, label, links, log);
+            links.set(&name, value(param));
+            links.refine(name, param, one, log);
+        }
+        let [s, h] = pair.map(|p| value(p).max(0.0));
+        format!("[{s:?}, {h:?}]")
+    }
+}
+
 /// The Lorentzian share of `owner`, η = `eta` + `eta_slope`·2θ.
-fn share(contribution: &Contribution, owner: &str, links: &mut Links, log: &mut Log) {
+pub fn share(contribution: &Contribution, owner: &str, links: &mut Links, log: &mut Log) {
     let terms = [
         ("eta", contribution.sample.shape1),
         ("eta_slope", contribution.widths.x),
@@ -194,7 +194,6 @@ pub fn shape(
     if has_shape_of_pattern(setting, contribution) {
         return None;
     }
-    let is_axial = is_axial(setting, contribution);
     let one = Unit::scale(1.0);
     let mut free = |label: &str, param: Param, unit: Unit, log: &mut Log| {
         let name = format!("{name}/{label}");
@@ -202,10 +201,6 @@ pub fn shape(
         links.refine(name, param, unit, log);
     };
     let mut text = match number {
-        0 => "gaussian".to_owned(),
-        1 => "lorentzian".into(),
-        2 => "modified_lorentzian".into(),
-        3 => "intermediate_lorentzian".into(),
         PSEUDO_VOIGT | CONVOLUTED => {
             share(contribution, name, links, log);
             "pseudo_voigt".into()
@@ -236,7 +231,14 @@ pub fn shape(
             "thompson_cox_hastings".into()
         }
         SPLIT => {
-            split(contribution, name, links, log);
+            let [u, v, w, x] = [widths.u, widths.v, widths.w, widths.x];
+            let left = [u, v, w, sample.shape1, x];
+            let Some(right) = contribution.right.first_chunk::<5>() else {
+                let reason = "the right half of the split function is missing";
+                log.fatal(contribution.control.line, "Ur Vr Wr Eta0r Xr", reason);
+                return None;
+            };
+            split([left, *right], name, links, log);
             if let Some(Folded::Split([u, v, w, x, y])) = setting.input.folded {
                 let [u, v, w] = variances([u, v, w]);
                 return Some(format!(
@@ -269,33 +271,26 @@ pub fn shape(
         }
         NUMERICAL => {
             without_asymmetry(contribution, log);
-            let line = contribution.control.line;
-            let Some(text) = &setting.input.profile else {
-                log.fatal(line, "Npr", "8: the file of the peak shape is missing");
-                return None;
-            };
-            return match numerical(text) {
-                Ok((shape, notes)) => {
-                    for note in notes {
-                        log.note(line, "Npr", format!("8: file of the peak shape: {note}"));
-                    }
-                    Some(shape)
-                }
-                Err(reason) => {
-                    log.fatal(line, "Npr", format!("8: file of the peak shape: {reason}"));
-                    None
-                }
-            };
+            return of_file(setting, contribution.control.line, "°", log);
         }
         _ => {
-            let reason = format!("{number}: a project has no such peak shape");
-            log.fatal(contribution.control.line, "Npr", reason);
-            return None;
+            let Some(name) = plain(number) else {
+                let reason = format!("{number}: a project has no such peak shape");
+                log.fatal(contribution.control.line, "Npr", reason);
+                return None;
+            };
+            name.to_owned()
         }
     };
     text = format!("name = \"{text}\"");
-    if is_axial {
-        text.push_str(", axial = true");
+    let mut pairs = setting.phases.iter().map(|m| m.contribution);
+    let of_pattern = pairs.find_map(|c| divergence(setting, c));
+    let axial = divergence(setting, contribution).map(|own| match of_pattern {
+        Some(pair) if pair == own => "true".into(),
+        _ => halves(own, name, links, log),
+    });
+    if let Some(axial) = axial {
+        write!(text, ", axial = {axial}").expect("a String takes all");
     }
     if ![PSEUDO_VOIGT, CONVOLUTED, PEARSON_VII].contains(&number) && is_active(sample.shape1) {
         let reason = format!("has no effect with Npr = {number} and is left out");
@@ -309,6 +304,37 @@ pub fn shape(
     let others = setting.phases.iter().map(|m| m.contribution);
     let is_plain = number == TCH && !others.into_iter().any(|c| self::is_axial(setting, c));
     (!is_plain).then(|| format!("{{ {text} }}"))
+}
+
+/// The shapes without a parameter.
+pub fn plain(number: i32) -> Option<&'static str> {
+    match number {
+        0 => Some("gaussian"),
+        1 => Some("lorentzian"),
+        2 => Some("modified_lorentzian"),
+        3 => Some("intermediate_lorentzian"),
+        _ => None,
+    }
+}
+
+/// The numerical shape of the file beside the control file.
+pub fn of_file(setting: &Setting, line: usize, unit: &str, log: &mut Log) -> Option<String> {
+    let Some(text) = &setting.input.profile else {
+        log.fatal(line, "Npr", "8: the file of the peak shape is missing");
+        return None;
+    };
+    match numerical(text, unit) {
+        Ok((shape, notes)) => {
+            for note in notes {
+                log.note(line, "Npr", format!("8: file of the peak shape: {note}"));
+            }
+            Some(shape)
+        }
+        Err(reason) => {
+            log.fatal(line, "Npr", format!("8: file of the peak shape: {reason}"));
+            None
+        }
+    }
 }
 
 /// Of the Gaussian widths of an instrument, for which a project wants more than nothing.
@@ -328,7 +354,7 @@ fn without_asymmetry(contribution: &Contribution, log: &mut Log) {
 
 /// A title, the numbers of points and of angles with the angles, and rows of x and at each angle
 /// the height and its slope. The result is the shape, and what the user should know.
-fn numerical(text: &str) -> Result<(String, Vec<String>), String> {
+fn numerical(text: &str, unit: &str) -> Result<(String, Vec<String>), String> {
     let mut numbers = Vec::new();
     for word in text.lines().skip(1).flat_map(str::split_whitespace) {
         let number = word.parse::<f64>().ok().filter(|v| v.is_finite());
@@ -389,8 +415,8 @@ fn numerical(text: &str) -> Result<(String, Vec<String>), String> {
     }
     if let [.., _, last] = angles[..] {
         notes.push(format!(
-            "above {last}°, its last angle, the program multiplies the peaks by 2θ/{last}°, a \
-             project does not"
+            "above {last}{unit}, its last one, the program multiplies the peaks by the position \
+             over {last}{unit}, a project does not"
         ));
     }
     Ok((shape, notes))
@@ -424,25 +450,20 @@ fn asymmetry(contribution: &Contribution, name: &str, links: &mut Links, log: &m
 }
 
 /// The right half has widths of its own there, and here what it is wider by.
-fn split(contribution: &Contribution, name: &str, links: &mut Links, log: &mut Log) {
-    let (widths, sample) = (contribution.widths, contribution.sample);
+pub fn split(sides: [[Param; 5]; 2], name: &str, links: &mut Links, log: &mut Log) {
     let one = Unit::scale(1.0);
-    for (label, param) in [("eta", sample.shape1), ("eta_slope", widths.x)] {
+    let [left, right] = sides;
+    for (label, param) in [
+        ("eta", left[3]),
+        ("eta_slope", left[4]),
+        ("eta_right", right[3]),
+        ("eta_right_slope", right[4]),
+    ] {
         let name = format!("{name}/{label}");
         links.set(&name, value(param));
         links.refine(name, param, one, log);
     }
-    let [u, v, w, eta, slope] = contribution.right[..] else {
-        let reason = "the right half of the split function is missing";
-        log.fatal(contribution.control.line, "Ur Vr Wr Eta0r Xr", reason);
-        return;
-    };
-    for (label, param) in [("eta_right", eta), ("eta_right_slope", slope)] {
-        let name = format!("{name}/{label}");
-        links.set(&name, value(param));
-        links.refine(name, param, one, log);
-    }
-    for (label, right, left) in [("U", u, widths.u), ("V", v, widths.v), ("W", w, widths.w)] {
+    for ((label, left), right) in ["U", "V", "W"].into_iter().zip(left).zip(right) {
         let name = format!("{name}/wider_{label}");
         links.set(&name, VARIANCE * (value(right) - value(left)));
         difference(name, [left, right], links, log);
@@ -468,6 +489,11 @@ pub fn cut(setting: &Setting, angles: &[f64], log: &mut Log) {
          again: it ends a peak at {limit} times its width, and up to {size} of a peak lies beyond"
     );
     log.note(optics.line, "Wdt", reason);
+}
+
+/// The share of a Lorentzian peak on one side of a point `limit` widths off its middle.
+pub fn least_measured(limit: f64) -> f64 {
+    1.0 - bell(1.0, limit) / 2.0
 }
 
 /// Two significant digits.
@@ -565,14 +591,11 @@ fn terms(setting: &Setting, contribution: &Contribution) -> [Option<Param>; 5] {
 
 /// Whether the phases need widths of their own.
 pub fn own_widths(setting: &Setting) -> bool {
-    if setting.pattern.list.is_some() {
+    if setting.pattern.is_list {
         return false;
     }
     if setting.pattern.flight.is_some() {
         return flight::own_widths(setting);
-    }
-    if setting.pattern.energy.is_some() {
-        return false;
     }
     let functions = setting
         .phases
@@ -684,7 +707,7 @@ fn wider([first, second]: [Param; 2]) -> f64 {
 /// Whether the second wavelength is wider than the first by another amount in each phase, or is
 /// refined so.
 pub fn own_line_widths(setting: &Setting) -> bool {
-    if setting.pattern.list.is_some() || !setting.has_two_lines() || !setting.has_second_widths() {
+    if setting.pattern.is_list || !setting.has_two_lines() || !setting.has_second_widths() {
         return false;
     }
     let codes = |pair: [Param; 2]| pair.map(|p| p.item.code.get());

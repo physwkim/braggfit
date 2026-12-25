@@ -338,6 +338,33 @@ impl Rule {
         }
     }
 
+    /// The reflections of the rule that the program does not shift, though it widens them: those
+    /// whose sum of indices is 0.
+    fn without_a_sum(&self, rotations: &[Rotation]) -> Result<Option<Self>, &'static str> {
+        let still = Self {
+            modulus: 0,
+            remainder: 0,
+            ..*self
+        };
+        if self
+            .remainder
+            .checked_rem(self.modulus)
+            .unwrap_or(self.remainder)
+            != 0
+        {
+            return Ok(None);
+        }
+        let of_all = |hkl| rotations.iter().all(|r| still.holds(image(hkl, r)));
+        let still_ones = || reflections().filter(|&hkl| still.holds(hkl));
+        if still_ones().all(of_all) {
+            return Ok(Some(still));
+        }
+        match still_ones().all(|hkl| is_listed(hkl, rotations) == Some(false)) {
+            true => Ok(None),
+            false => Err("a rule whose sum of indices is 0 for some of the equivalent reflections"),
+        }
+    }
+
     fn toml(&self) -> String {
         format!(
             "rule = {{ coefficients = {:?}, modulus = {}, remainder = {} }}",
@@ -1044,6 +1071,7 @@ fn shifts(
     reader: &mut Reader,
     crystal: &Crystal,
     owner: &str,
+    along: Option<Axis>,
     links: &mut Links,
     log: &mut Log,
 ) -> Option<String> {
@@ -1057,11 +1085,31 @@ fn shifts(
         None
     };
     let model = model.item;
+    // Over angles the program takes degrees; over times d changes by d³/100, over energies by half.
+    let gain = match along {
+        Some(Axis::Time(_)) => 1.0_f64.to_degrees(),
+        Some(Axis::Energy(_)) => 0.5_f64.to_degrees(),
+        Some(Axis::Degrees(_)) | None => 1.0,
+    };
+    let is_pulsed = matches!(along, Some(Axis::Time(_)));
+    if is_pulsed && active(first).is_some() {
+        let reason = "the program changes the rise and fall of the pulse by them too; here the \
+                      pulse stays as it is written";
+        log.note(line, SHIFTS, reason);
+    }
+    let unused = if matches!(model, 1 | -1) {
+        &first[1..]
+    } else {
+        first
+    };
+    if !is_pulsed {
+        idle(unused, SHIFTS, log);
+    }
     match model {
+        0 => None,
         1 | -1 => {
             let axis = reader.plain(1)[0];
             let param = first[0];
-            idle(&first[1..], SHIFTS, log);
             if !is_active(param) {
                 return None;
             }
@@ -1100,18 +1148,28 @@ fn shifts(
                               behind one whose sum of indices is below its n5";
                 log.note(line, "hkl-dependent shifts", reason);
             }
-            for (i, rule) in rules.iter().enumerate() {
-                let name = format!("{owner}/shift_rule{}", i + 1);
-                links.set(&name, value(rule.size));
-                links.refine(&name, rule.size, Unit::scale(1.0), log);
-            }
-            let rules: Vec<String> = (rules.iter())
+            let mut written: Vec<String> = (rules.iter())
                 .map(|rule| format!("{{ {} }}", rule.toml()))
                 .collect();
-            Some(format!("shifts = [{}]", rules.join(", ")))
+            for (i, rule) in rules.iter().enumerate() {
+                let mut names = vec![(format!("{owner}/shift_rule{}", i + 1), Unit::scale(gain))];
+                match rule.without_a_sum(&crystal.rotations) {
+                    Ok(None) => {}
+                    Ok(Some(still)) => {
+                        written.push(format!("{{ {} }}", still.toml()));
+                        let name = format!("{owner}/shift_rule{}", written.len());
+                        names.push((name, Unit::scale(-gain)));
+                    }
+                    Err(reason) => return refuse(reason, log),
+                }
+                for ((name, _), gain) in names.iter().zip([gain, -gain]) {
+                    links.set(name, value(rule.size) * gain);
+                }
+                links.refine_together(names, rule.size, log);
+            }
+            Some(format!("shifts = [{}]", written.join(", ")))
         }
         _ => {
-            idle(first, SHIFTS, log);
             let class = model.signum() * (model.abs() - 100);
             let (Some(two), Some(four)) = (quadratic(class), quartic(class)) else {
                 return refuse(&format!("model {model}"), log);
@@ -1124,7 +1182,7 @@ fn shifts(
                     continue;
                 }
                 let owner = format!("{owner}/shift_");
-                if let Err(reason) = crystal.forms(&owner, list, &values, 1.0, links, log) {
+                if let Err(reason) = crystal.forms(&owner, list, &values, gain, links, log) {
                     return refuse(reason, log);
                 }
                 keys.push(format!("{{ form = {degree} }}"));
@@ -1711,7 +1769,7 @@ pub fn anisotropy(
             .into_iter(),
     };
     let mut lines = Vec::new();
-    lines.extend(shifts(&mut reader, crystal, &member.name, links, log));
+    lines.extend(shifts(&mut reader, crystal, &member.name, axis, links, log));
     lines.extend(size(&mut reader, crystal, member, links, log));
     lines.extend(general_size(&mut reader, crystal, member, links, log));
     lines.extend(strain(&mut reader, crystal, member, axis, links, log));

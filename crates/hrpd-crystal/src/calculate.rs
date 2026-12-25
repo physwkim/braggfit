@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::factors::{self, Factors};
 use crate::geometry::{self, Angles, Planes, Points, Position, Transformed};
 use crate::matter::{self, Matter, Properties};
+use crate::molecule::{self, AskMolecule, Molecules};
 use crate::symmetry::{self, AskSymmetry, SymmetryOf};
 use crate::{CrystalError, Matrix, Vector};
 
@@ -136,6 +137,8 @@ pub enum Calculate {
     Matter(Matter),
     /// Operations, Wyckoff positions, sites and maximal subgroups of a space group.
     Symmetry(AskSymmetry),
+    /// A molecule of a file as a Z-matrix, with the torsions about its bonds.
+    Molecule(AskMolecule),
     /// F of the reflections of a structure.
     Factors {
         /// A CIF; without one, a phase of the project where there is one.
@@ -167,6 +170,7 @@ pub enum Calculated {
     Matter(Properties),
     Factors(Factors),
     Symmetry(Box<SymmetryOf>),
+    Molecule(Molecules),
 }
 
 impl Calculate {
@@ -235,6 +239,7 @@ pub fn calculate(
             points,
         } => Calculated::Points(geometry::points(*cell, group.as_deref(), points)?),
         Calculate::Symmetry(asked) => Calculated::Symmetry(symmetry::symmetry(asked)?.into()),
+        Calculate::Molecule(asked) => Calculated::Molecule(molecule::molecules(asked)?),
         Calculate::Matter(asked) => Calculated::Matter(matter::properties(asked)?),
         Calculate::Factors {
             cif,
@@ -295,6 +300,7 @@ impl Calculated {
             Self::Matter(own) => own.write(&mut text),
             Self::Factors(own) => own.write(&mut text),
             Self::Symmetry(own) => own.write(&mut text),
+            Self::Molecule(own) => own.write(&mut text),
         };
         done.expect("a string takes all text");
         text
@@ -306,6 +312,7 @@ impl Calculated {
         let mut shown = serde_json::json!(self);
         crate::shorten(&mut shown, "/reflections", 100);
         crate::shorten(&mut shown, "/subgroups", 60);
+        crate::shorten(&mut shown, "/molecules", 100);
         shown
     }
 }

@@ -22,7 +22,7 @@ use hrpd_mcp::simulate::{simulated, simulated_crystal};
 use hrpd_mcp::structure::Painter;
 use hrpd_mcp::view::{self, Judged};
 use hrpd_mcp::{Created, Folders, Http, Opened, Reader, Server, Source as From};
-use hrpd_mcp::{landscape, polyhedra, restraints, valence};
+use hrpd_mcp::{landscape, layers, polyhedra, restraints, valence};
 use hrpd_project::beside::{self, Seen};
 use hrpd_project::combine::Combination;
 use hrpd_project::control::{self, Beside, Options};
@@ -256,6 +256,10 @@ pub enum Export {
     CrystalList(String),
     /// Widths of an instrument, .irf or .json by the name of the file.
     Resolution(Arc<Resolution>),
+    /// The intensity along a rod of layers.
+    Rod(Arc<layers::Along>),
+    /// A plane of reciprocal space of layers.
+    Layers(Arc<layers::Picture>),
     /// The structure in 3D as the window showed it, a PNG.
     Picture(Vec<u8>),
     /// For a program that draws structures, by the name of the file.
@@ -1547,6 +1551,8 @@ impl Worker {
             }
             Export::CrystalList(text) => return Ok(text.clone().into_bytes()),
             Export::Picture(file) => return Ok(file.clone()),
+            Export::Rod(found) => return Ok(found.file(path).into_bytes()),
+            Export::Layers(found) => return found.file(path),
             Export::Resolution(found) => return Ok(found.file(path)?.into_bytes()),
             Export::Density => {
                 let drawn = locked(&self.shared.place).density.clone();

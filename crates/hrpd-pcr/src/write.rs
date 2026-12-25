@@ -58,7 +58,7 @@ impl Display for Pcr {
             Layout::Single => {
                 for p in patterns {
                     row(f, LINE_4, |name| p.head(name).or_else(|| common(name)))?;
-                    list_weights(f, p)?;
+                    weight_line(f, p)?;
                 }
             }
             Layout::Multi => {
@@ -78,7 +78,9 @@ impl Display for Pcr {
                 row(f, LINE_4_COMMON, common)?;
                 for p in patterns {
                     row(f, LINE_4_PATTERN, |name| p.head(name))?;
-                    list_weights(f, p)?;
+                }
+                for p in patterns {
+                    weight_line(f, p)?;
                 }
                 for p in patterns {
                     line(f, p.data.iter().map(|name| &name.item))?;
@@ -107,7 +109,7 @@ impl Display for Pcr {
         for name in patterns.iter().filter_map(|p| p.points.as_ref()) {
             writeln!(f, "{}", name.item)?;
         }
-        for p in patterns.iter().filter(|p| p.list.is_none()) {
+        for p in patterns.iter().filter(|p| !p.is_list) {
             let own = |name: &str| string(p.optics.item.get(name));
             let iabscor = (p.flight.map(|flight| flight.iabscor))
                 .or_else(|| p.energy.map(|energy| energy.iabscor));
@@ -130,7 +132,7 @@ impl Display for Pcr {
             let own = |name: &str| string(p.range.item.get(name));
             match self.layout {
                 Layout::Single => row(f, LINE_9, |name| own(name).or_else(|| common(name)))?,
-                Layout::Multi if p.list.is_some() => {}
+                Layout::Multi if p.is_list => {}
                 Layout::Multi => row(f, Range::LABELS, own)?,
             }
         }
@@ -149,7 +151,7 @@ impl Display for Pcr {
             scattering(f, &entry.item)?;
         }
         writeln!(f, "{}", self.refined.item)?;
-        for p in patterns.iter().filter(|p| p.list.is_none()) {
+        for p in patterns.iter().filter(|p| !p.is_list) {
             let (shifts, two_theta) = match (&p.flight, &p.energy) {
                 (Some(flight), _) => (flight.law.values().to_vec(), Some(flight.two_theta)),
                 (_, Some(energy)) => (energy.law.values().to_vec(), Some(energy.two_theta)),
@@ -218,8 +220,8 @@ impl Display for Pcr {
     }
 }
 
-fn list_weights(f: &mut Formatter, pattern: &Pattern) -> fmt::Result {
-    match pattern.list.as_ref().and_then(|list| list.weights.as_ref()) {
+fn weight_line(f: &mut Formatter, pattern: &Pattern) -> fmt::Result {
+    match &pattern.weights {
         Some(weights) => writeln!(f, "{}", weights.item),
         None => Ok(()),
     }

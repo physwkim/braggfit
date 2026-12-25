@@ -293,6 +293,17 @@ fn shifts() {
     let p = toml["parameters"].as_table().unwrap();
     check(p, "shift_rule1", 0.3);
     check(p, "shift_rule2", 0.2);
+    // Reflections with l = 0 belong to the rule but stay where they are.
+    let (toml, dropped) = sol("0 0 0 -2\n0 0 0\n0 0 1 2 0 0.3 161\n0 0 1 2 1 0.2 0\n");
+    assert_eq!(dropped, "");
+    let rules = toml["phase"][1]["shifts"].as_array().unwrap();
+    assert_eq!(rules.len(), 3);
+    assert_eq!(rules[2]["rule"]["modulus"].as_integer(), Some(0));
+    let p = toml["parameters"].as_table().unwrap();
+    check(p, "shift_rule1", 0.3);
+    check(p, "shift_rule2", 0.2);
+    check(p, "shift_rule3", -0.3);
+    assert!(p["Hexagonal/shift_rule3"].get("tie").is_some());
     let (_, dropped) = sol("0 0 0 -2\n0 0 0\n0 0 1 2 1 0.3 0\n0 0 1 6 3 0.2 0\n");
     assert!(dropped.contains("two rules for the same"), "{dropped}");
 }

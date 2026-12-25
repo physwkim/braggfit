@@ -8,6 +8,7 @@ mod energies;
 mod groups;
 mod index;
 mod lattice;
+mod layers;
 #[path = "../../../hrpd-mcp/tests/list/mod.rs"]
 mod list;
 mod lists;

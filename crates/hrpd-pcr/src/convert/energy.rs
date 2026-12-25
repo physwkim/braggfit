@@ -6,7 +6,7 @@
 use std::fmt::Write;
 
 use super::links::{Links, Unit};
-use super::{Log, Setting, VARIANCE, is_active, is_shared, peaks};
+use super::{Log, Member, Setting, VARIANCE, is_active, peaks};
 use crate::model::{Contribution, Energy, Param};
 use crate::read::IABSCOR;
 
@@ -187,35 +187,50 @@ pub fn optics(
     Some(())
 }
 
-/// The widths of the peaks, which the engine has for all phases together.
-pub fn widths(setting: &Setting, law: &Law, links: &mut Links, log: &mut Log) -> Option<()> {
-    let first = &setting.phases[0];
-    let own = first.contribution.widths;
-    let line = own.u.line;
-    let function = peaks::function(setting, first.contribution);
-    let of: [fn(&Contribution) -> Param; 6] = [
-        |c| c.widths.u,
-        |c| c.widths.v,
-        |c| c.widths.w,
-        |c| c.widths.x,
-        |c| c.widths.y,
-        |c| c.widths.gau_siz,
-    ];
-    let is_alike = of.into_iter().all(|of| is_shared(setting, of));
-    let mut functions = setting.phases.iter();
-    if !is_alike || !functions.all(|m| peaks::function(setting, m.contribution) == function) {
-        let reason = "phases with widths of their own in a pattern of energies";
-        log.fatal(line, "U V W X Y", reason);
-        return None;
+/// The peak shape of a phase, if it is not the one with a Lorentzian width of its own.
+pub fn shape(
+    setting: &Setting,
+    member: &Member,
+    links: &mut Links,
+    log: &mut Log,
+) -> Option<String> {
+    let contribution = member.contribution;
+    let line = contribution.control.line;
+    let number = peaks::function(setting, contribution);
+    let shape = contribution.sample.shape1;
+    if number != peaks::PSEUDO_VOIGT && is_active(shape) {
+        let reason = format!("has no effect with Npr = {number} and is left out");
+        log.note(shape.line, "Shape1", reason);
     }
-    let shape = first.contribution.sample.shape1;
-    let has_mixture = function == 5;
-    if has_mixture && (is_active(shape) || is_active(own.x)) {
-        let reason = "5 with a Lorentzian part in a pattern of energies: the engine has the \
-                      function 7 there";
-        log.fatal(line, "Npr", reason);
-        return None;
+    match number {
+        peaks::TCH => None,
+        peaks::PSEUDO_VOIGT => {
+            peaks::share(contribution, &member.name, links, log);
+            Some("{ name = \"pseudo_voigt\" }".into())
+        }
+        peaks::NUMERICAL => peaks::of_file(setting, line, " keV", log),
+        _ => {
+            let name = peaks::plain(number);
+            if name.is_none() {
+                let reason = format!("{number}: the program has no such peaks over energies");
+                log.fatal(line, "Npr", reason);
+            }
+            name.map(|name| format!("{{ name = \"{name}\" }}"))
+        }
     }
+}
+
+/// Widths of one phase as the parameters `owner/sigma2` and so on, with those of the file.
+pub fn widths(
+    setting: &Setting,
+    law: &Law,
+    owner: &str,
+    contribution: &Contribution,
+    links: &mut Links,
+    log: &mut Log,
+) {
+    let own = contribution.widths;
+    let has_lorentzian = peaks::function(setting, contribution) == peaks::TCH;
     let [u, v, w, x, y] = law.widths;
     // The program's widths are at the energy c/d.
     let scale = law.c * wavelengths(law.two_theta) / HC;
@@ -227,8 +242,9 @@ pub fn widths(setting: &Setting, law: &Law, links: &mut Links, log: &mut Log) ->
         ("gamma1", own.x, 1.0, 1, x),
         ("gamma0", own.y, 1.0, 0, y),
     ] {
-        let name = format!("pattern/{name}");
-        if has_mixture && gain == 1.0 {
+        let is_lorentzian = name.starts_with("gamma");
+        let name = format!("{owner}/{name}");
+        if is_lorentzian && !has_lorentzian {
             links.set(name, 0.0);
             continue;
         }
@@ -244,6 +260,5 @@ pub fn widths(setting: &Setting, law: &Law, links: &mut Links, log: &mut Log) ->
         gain: VARIANCE,
         shift: VARIANCE * (value(own.w) + w),
     };
-    links.refine("pattern/sigma0", own.gau_siz, unit, log);
-    Some(())
+    links.refine(format!("{owner}/sigma0"), own.gau_siz, unit, log);
 }

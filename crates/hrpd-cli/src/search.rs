@@ -8,7 +8,7 @@ use hrpd_cli::{open, open_to_search, print, println, search_of};
 use hrpd_project::search::Found;
 use hrpd_project::{Command as Request, End, Method, Project, Reply, Search};
 
-use crate::{factors, note_missing_anomalous, of_engine, stages};
+use crate::{factors, note_missing_factors, of_engine, stages};
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -85,7 +85,7 @@ pub fn run(args: &Args) -> Result<ExitCode, Error> {
     if !project.snapshot().has_data() && args.save.is_some() {
         return Err("without [data] there is no project to save".into());
     }
-    note_missing_anomalous(&project);
+    note_missing_factors(&project);
     let staged = input.as_ref().filter(|input| !input.stages.is_empty());
     let fitted = staged.is_none() || !search.needs_fit(&project.snapshot())?;
     if !fitted && !stages(staged, &project, Method::LeBail, None, |_| Ok(()))? {

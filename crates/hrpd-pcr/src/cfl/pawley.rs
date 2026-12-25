@@ -4,15 +4,17 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use hrpd_engine::{Extraction, Held, Overlap, Part, Tie};
+use hrpd_engine::{Cause, Extraction, Held, Overlap, Part, Tie};
 use hrpd_magnetic::Operation;
-use phasesmith_crystallography::{SpaceGroup, UnitCell};
+use phasesmith_crystallography::{SpaceGroup, SymmetryOperation, UnitCell};
 use phasesmith_io::{space_group_by_hall_symbol, space_group_by_number};
 
 use super::{Block, Item, Statement, parse, statements, symmetry, value};
+use crate::convert::bns::{self, Element, Kind};
 use crate::convert::{
-    BackgroundPeak, Crystal, Folded, SampleWidth, SampleWidths, asked_for, average, constants,
-    listed_image, members, quartic_terms, space_group, standard,
+    BackgroundPeak, Crystal, Folded, MagneticOperations, Ratio, SampleWidth, SampleWidths,
+    asked_for, average, constants, in_space, listed_image, members, quartic_terms, space_group,
+    standard,
 };
 use crate::model::{Coded, Param, Pcr, Superspace};
 use crate::text::{At, Issue, Number};
@@ -42,10 +44,16 @@ pub struct Rewritten {
     pub background_peaks: Vec<Vec<BackgroundPeak>>,
     /// Below which no background may fall.
     pub least_background: Option<f64>,
+    /// For how many iterations the background stays as it is.
+    pub held_background: usize,
     /// Shape that the instrument alone gives the peaks of each pattern.
     pub folded: Vec<Option<Folded>>,
+    /// Whether the peaks of each pattern have two sides over times of flight.
+    pub split_over_times: Vec<bool>,
     /// Whether the ratio of the two wavelengths of each pattern is refined.
-    pub refined_ratios: Vec<bool>,
+    pub ratios: Vec<Ratio>,
+    /// By the number of the phase, from 1.
+    pub magnetic_operations: BTreeMap<usize, MagneticOperations>,
     pub notes: Vec<Issue>,
     /// What has no counterpart.
     pub unsupported: Vec<Issue>,
@@ -67,6 +75,7 @@ enum Profile {
     PseudoVoigt,
     Thompson { axial: bool },
     Split,
+    SplitOverTimes,
     Pulse { lorentzian: bool },
 }
 
@@ -108,22 +117,27 @@ impl Profile {
                 let ends: &[&str] = if axial { &["SL", "SD"] } else { &[] };
                 [&WIDTHS[..], ends].concat()
             }
-            Self::Split => [LEFT, RIGHT].concat(),
+            Self::Split | Self::SplitOverTimes => [LEFT, RIGHT].concat(),
             Self::Pulse { lorentzian } => {
                 let tails: &[&str] = if lorentzian { &GAMMAS } else { &[] };
                 [&SIGMAS[..], tails, &RISES, &FALLS].concat()
             }
         };
-        if !matches!(self, Self::Pulse { .. }) {
+        if !self.is_timed() {
             names.extend(ASYMMETRY);
         }
         names
     }
 
+    fn is_timed(self) -> bool {
+        matches!(self, Self::SplitOverTimes | Self::Pulse { .. })
+    }
+
     fn number(self) -> i32 {
         match self {
             Self::PseudoVoigt => 5,
-            Self::Thompson { .. } => 7,
+            // Those over times go to the lines of the function that is alike on both sides.
+            Self::Thompson { .. } | Self::SplitOverTimes => 7,
             Self::Split => 11,
             Self::Pulse { .. } => 9,
         }
@@ -406,7 +420,6 @@ fn shape(line: &Statement) -> Option<&'static [&'static str]> {
     })
 }
 
-/// For the split profile of times, the widths have other names than the guide's keywords do.
 fn profile(line: &Statement, is_neutron: bool, is_timed: bool) -> Result<Profile, Issue> {
     let word = line.words.first().map(|word| word.to_uppercase());
     let word = word.unwrap_or_default();
@@ -417,9 +430,7 @@ fn profile(line: &Statement, is_neutron: bool, is_timed: bool) -> Result<Profile
         ("SPLIT_PVOIGT", false) => Profile::Split,
         ("JORGENSEN", true) if is_neutron => Profile::Pulse { lorentzian: false },
         ("JORGENSEN_VONDREELE", true) if is_neutron => Profile::Pulse { lorentzian: true },
-        ("SPLIT_PVOIGT", true) => {
-            return Err(line.refuse("a split pseudo-Voigt over times of flight has no counterpart"));
-        }
+        ("SPLIT_PVOIGT", true) => Profile::SplitOverTimes,
         _ => return Err(line.refuse(format!("{word:?} is no profile of this kind of pattern"))),
     };
     Ok(known)
@@ -487,16 +498,9 @@ impl<'a> Maker<'a> {
                     continue;
                 }
                 "IRF_UVW" | "IRF_XY" | "IRF_SIGMA" | "IRF_GAMMA" | "IRF_SPV_LEFT"
-                | "IRF_SPV_RIGHT" => {
-                    if is_timed {
-                        let reason = "over times of flight a profile folded with that of the \
-                                      instrument has no counterpart";
-                        self.unsupported(line, reason);
-                    }
-                    continue;
-                }
-                "PATT_TYPE" | "PROFILE_FUNCTION" | "FORMAT_FILE" | "GEN_PATT" | "TOF_RANGE"
-                | "NAME_PATT" | "WDT" | "CTHM" | "ASYM_LIMIT" | "LP_GEOMETRY" | "BANK_ANGLE" => {
+                | "IRF_SPV_RIGHT" | "PATT_TYPE" | "PROFILE_FUNCTION" | "FORMAT_FILE"
+                | "GEN_PATT" | "TOF_RANGE" | "NAME_PATT" | "WDT" | "CTHM" | "ASYM_LIMIT"
+                | "LP_GEOMETRY" | "BANK_ANGLE" => {
                     continue;
                 }
                 _ if shape(line).is_some() => continue,
@@ -519,11 +523,7 @@ impl<'a> Maker<'a> {
             ));
         }
         let peaks = self.background_peaks(place, block)?;
-        let folded = if is_timed {
-            None
-        } else {
-            self.folded(block, profile)?
-        };
+        let folded = self.folded(block, profile)?;
         for inner in block.items.iter() {
             if let Item::Block(inner) = inner
                 && !matches!(inner.kind.as_str(), "BACKGD" | "EXCLUDED_REGIONS")
@@ -546,18 +546,28 @@ impl<'a> Maker<'a> {
 
     /// The program takes the side that is not written, or the kind of width, as nothing.
     fn folded(&mut self, block: &Block, profile: Profile) -> Result<Option<Folded>, Issue> {
+        let is_timed = profile.is_timed();
         let mut found = None;
         for line in block.lines() {
             let (of_split, at, count) = match line.keyword.as_str() {
-                "IRF_UVW" => (false, 0, 3),
-                "IRF_XY" => (false, 3, 2),
+                "IRF_UVW" if !is_timed => (false, 0, 3),
+                "IRF_XY" if !is_timed => (false, 3, 2),
+                "IRF_SIGMA" if is_timed => (false, 0, 3),
+                "IRF_GAMMA" if is_timed => (false, 3, 3),
                 "IRF_SPV_LEFT" => (true, 0, 5),
                 "IRF_SPV_RIGHT" => (true, 5, 5),
                 "IRF_SIGMA" | "IRF_GAMMA" => return Err(line.refuse("is for times of flight")),
+                "IRF_UVW" | "IRF_XY" => return Err(line.refuse("is for angles")),
                 _ => continue,
             };
+            if let Profile::Pulse { .. } = profile
+                && !of_split
+            {
+                self.note(line, "without effect with this profile");
+                continue;
+            }
             let does_go = match profile {
-                Profile::Split => !of_split,
+                Profile::Split | Profile::SplitOverTimes => !of_split,
                 Profile::Thompson { axial } => of_split && !axial,
                 _ => false,
             };
@@ -567,6 +577,9 @@ impl<'a> Maker<'a> {
             let values = every(line, 0)?;
             if values.len() < count {
                 return Err(line.refuse(format!("fewer than {count} values")));
+            }
+            if values.len() > count {
+                self.note(line, "the program has no use for the last number");
             }
             if found.is_none() && !of_split {
                 let reason = "the program and a project take the two shapes apart a little \
@@ -578,6 +591,7 @@ impl<'a> Maker<'a> {
         }
         Ok(found.map(|[a, b, c, d, e, right @ ..]| match profile {
             Profile::Split => Folded::Split([a, b, c, d, e]),
+            Profile::SplitOverTimes => Folded::SplitOverTimes([a, b, c, d, e, right[0]]),
             _ => Folded::ThompsonCoxHastings([[a, b, c, d, e], right]),
         }))
     }
@@ -633,12 +647,14 @@ impl<'a> Maker<'a> {
             .line("CELL")
             .ok_or_else(|| Issue::new(block.head.line, "Cell", "missing"))?;
         let [a, b, c, alpha, beta, gamma]: [f64; 6] = line.numbers(0, "a b c alpha beta gamma")?;
-        let (group, symbol, wave) = match superspace(block)? {
-            Some((group, symbol, wave)) => (group, symbol, wave),
-            None => {
-                let (group, symbol) = named_group(block)?;
-                (group, symbol, None)
-            }
+        let (group, symbol, wave) = if let Some((group, symbol, own)) = magnetic(block)? {
+            self.made.magnetic_operations.insert(index + 1, own);
+            (group, symbol, None)
+        } else if let Some(modulated) = superspace(block)? {
+            modulated
+        } else {
+            let (group, symbol) = named_group(block)?;
+            (group, symbol, None)
         };
         let given = UnitCell {
             a_angstrom: a,
@@ -694,6 +710,7 @@ impl<'a> Maker<'a> {
             match line.keyword.as_str() {
                 "CELL"
                 | "SPGR"
+                | "SHUB"
                 | "SPACEG"
                 | "HALL"
                 | "CONTRIBUTES_TO_PATTERNS"
@@ -707,9 +724,20 @@ impl<'a> Maker<'a> {
                 | "FIXED_INTENSITIES" => {}
                 "REFLECTIONS" => {
                     let kind = line.word(0, "which reflections")?.to_uppercase();
-                    if kind == "MAGNETIC" {
-                        let reason = "magnetic reflections alone are not converted";
-                        return Err(line.refuse(reason));
+                    let has_wave = phase.wave.is_some();
+                    match self.made.magnetic_operations.get(&(index + 1)) {
+                        None if kind == "MAGNETIC" && has_wave => {
+                            let reason = "magnetic reflections alone are not converted";
+                            return Err(line.refuse(reason));
+                        }
+                        Some(own) if own.cause == Cause::Magnetic => {
+                            let is_neutron = |p: &usize| self.patterns[*p].is_neutron;
+                            if !phase.patterns.iter().all(is_neutron) {
+                                let reason = "magnetic reflections alone are for neutrons";
+                                return Err(line.refuse(reason));
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 // Next to the symbol of a space group the program does without them.
@@ -739,7 +767,7 @@ impl<'a> Maker<'a> {
     ) -> Result<(), Issue> {
         let place = Place::Both(index, p);
         let (kind, whole) = (self.patterns[p].profile, self.patterns[p].block);
-        let is_timed = matches!(kind, Profile::Pulse { .. });
+        let is_timed = kind.is_timed();
         for name in kind.names() {
             self.model.values.insert((place, name.to_owned()), 0.0);
         }
@@ -962,9 +990,8 @@ impl<'a> Maker<'a> {
                 "BCK_FIXED" => {
                     let word = line.word(0, "T, F or a number of cycles")?;
                     self.is_background_fixed = is_true(word);
-                    if value(word).is_some_and(|cycles| cycles != 0.0) {
-                        self.note(line, "the background is free from the first cycle on");
-                    }
+                    self.made.held_background =
+                        value(word).map_or(0, |cycles| cycles.max(0.0) as usize);
                 }
                 "BCK_MIN" => {
                     let v = line.number(0, "the least background")?;
@@ -994,10 +1021,12 @@ impl<'a> Maker<'a> {
                 });
             }
             let phase = &self.phases[index];
-            let of_times = |p: &usize| matches!(self.patterns[*p].profile, Profile::Pulse { .. });
+            let of_times = |p: &usize| self.patterns[*p].profile.is_timed();
             let block = phase.block;
             let at = Place::Cell(index);
             let wave = (phase.wave.as_ref()).map(|_| WAVE.map(|name| self.model.value(at, name)));
+            let cause = (self.made.magnetic_operations.get(&(index + 1)))
+                .map_or(Cause::Nuclear, |own| own.cause);
             let is_mixed =
                 phase.patterns.iter().any(of_times) && !phase.patterns.iter().all(of_times);
             for line in block.lines() {
@@ -1010,7 +1039,14 @@ impl<'a> Maker<'a> {
                     "PAWLEY_ONLY" => {
                         let kind = line.word(0, "which reflections")?.to_uppercase();
                         match (kind.as_str(), wave) {
-                            ("NUCLEAR", None) => {}
+                            ("NUCLEAR", None) if cause == Cause::Nuclear => {}
+                            ("MAGNETIC", None) if cause == Cause::Magnetic => {}
+                            ("NUCLEAR", None) if cause == Cause::Both => {
+                                own.only = Some(Part::Main);
+                            }
+                            ("MAGNETIC", None) if cause == Cause::Both => {
+                                own.only = Some(Part::Magnetic);
+                            }
                             ("SATELLITES", Some(_)) => own.only = Some(Part::Satellites),
                             ("NUCLEAR", Some(_)) => {
                                 let reason = "which of the satellites are nuclear is not known";
@@ -1061,6 +1097,116 @@ impl<'a> Maker<'a> {
     }
 }
 
+/// The group with its symbol and operators, of a phase with a magnetic space group or one that has
+/// the magnetic reflections of an ordinary group.
+fn magnetic(block: &Block) -> Result<Option<(SpaceGroup, String, MagneticOperations)>, Issue> {
+    let wanted = match block.line("REFLECTIONS") {
+        Some(line) => line.word(0, "which reflections")?.to_uppercase(),
+        None => "AUTO".to_owned(),
+    };
+    let waves = block
+        .line("NKVECT")
+        .map(|line| line.number(0, "their number"));
+    let has_wave = waves.transpose()?.is_some_and(|count| count != 0.0);
+    let is_symbol = |line: &&Statement| matches!(line.keyword.as_str(), "SPGR" | "SPACEG" | "HALL");
+    let (line, given) = if let Some(line) = block.line("SHUB") {
+        (line.line, named_operators(line)?)
+    } else if block.lines().any(|line| is_symbol(&line)) {
+        let has_moments = matches!(wanted.as_str(), "ALL" | "MAGNETIC");
+        if !has_moments || has_wave {
+            return Ok(None);
+        }
+        let own = named_group(block)?.0.operations().to_vec();
+        let shift = |o: &SymmetryOperation| {
+            (o.translation()).map(|t| t.numerator() as f64 / t.denominator() as f64)
+        };
+        let line = block
+            .lines()
+            .find(is_symbol)
+            .map_or(block.head.line, |line| line.line);
+        (
+            line,
+            own.iter().map(|o| (o.rotation(), shift(o), 1)).collect(),
+        )
+    } else {
+        if has_wave {
+            return Ok(None);
+        }
+        if operators(block).iter().any(|own| own.item.contains('t')) {
+            return Ok(None);
+        }
+        let mut given = Vec::new();
+        for own in operators(block) {
+            let refuse = || Issue::new(own.line, "operators", "not x,y,z and 1 or -1");
+            given.push(bns::read(&own.item).ok_or_else(refuse)?);
+        }
+        match operators(block).first() {
+            Some(own) => (own.line, given),
+            None => return Ok(None),
+        }
+    };
+    let refuse = |reason: &str| Issue::new(line, "magnetic group", reason);
+    let all = bns::closure(&given).ok_or_else(|| refuse("the operators make no group"))?;
+    let kind = bns::kind(&all);
+    let cause = match (wanted.as_str(), kind) {
+        ("AUTO", Kind::BlackAndWhite) => Cause::Both,
+        ("ALL", Kind::BlackAndWhite | Kind::Colourless) => Cause::Both,
+        ("MAGNETIC", Kind::BlackAndWhite | Kind::Colourless) => Cause::Magnetic,
+        ("MAGNETIC", Kind::Grey) => {
+            return Err(refuse(
+                "with time reversal itself there are no magnetic reflections",
+            ));
+        }
+        ("AUTO" | "ALL" | "NUCLEAR", _) => Cause::Nuclear,
+        _ => return Err(refuse("Reflections is Auto, All, Nuclear or Magnetic")),
+    };
+    let operators: Vec<String> = all.iter().map(bns::text).collect();
+    let place = |item: &String| At {
+        line,
+        item: item.clone(),
+    };
+    let places: Vec<_> = operators.iter().map(place).collect();
+    let (info, own) = in_space(&places, "the operators")?;
+    let made = MagneticOperations { operators, cause };
+    Ok(Some((own.group, info.hm_symbol, made)))
+}
+
+/// `SHUB P2_1'/c :: -a-c,a,-b;3/4,0,0`, the axes of the file by the standard ones.
+fn named_operators(line: &Statement) -> Result<Vec<Element>, Issue> {
+    let text = line.words.join(" ");
+    let (symbol, setting) = match text.split_once("::") {
+        Some((symbol, setting)) => (symbol.trim(), Some(setting.trim())),
+        None => (text.trim(), None),
+    };
+    let standard = bns::elements(symbol).ok_or_else(|| {
+        line.refuse(format!(
+            "{symbol} is not a symbol of Belov, Neronova and Smirnova in the standard setting; \
+             write the operators of the group in lines Genr"
+        ))
+    })?;
+    let Some(setting) = setting else {
+        return Ok(standard);
+    };
+    let own = bns::Setting::parse_reversed(setting)
+        .ok_or_else(|| line.refuse(format!("{setting:?} is not axes and an origin")))?;
+    own.of(&standard).map_err(|reason| line.refuse(reason))
+}
+
+fn operators(block: &Block) -> Vec<At<String>> {
+    let mut all = Vec::new();
+    for line in block.lines() {
+        if matches!(line.keyword.as_str(), "GEN" | "GENR" | "SYMM" | "GENLIST") {
+            let text = line.words.concat().to_lowercase();
+            let own = text.split(';').filter(|text| !text.is_empty());
+            all.extend(own.map(|text| At {
+                line: line.line,
+                item: text.to_owned(),
+            }));
+        }
+    }
+    all
+}
+
 type Modulated = (SpaceGroup, String, Option<(Wave, [f64; 3])>);
 
 /// The average group with its symbol, and the wave unless its satellites are left out, of a group
@@ -1070,17 +1216,7 @@ fn superspace(block: &Block) -> Result<Option<Modulated>, Issue> {
     if block.lines().any(is_symbol) {
         return Ok(None);
     }
-    let mut generators = Vec::new();
-    for line in block.lines() {
-        if matches!(line.keyword.as_str(), "GEN" | "GENR" | "SYMM" | "GENLIST") {
-            let text = line.words.concat().to_lowercase();
-            let own = text.split(';').filter(|text| !text.is_empty());
-            generators.extend(own.map(|text| At {
-                line: line.line,
-                item: text.to_owned(),
-            }));
-        }
-    }
+    let generators = operators(block);
     let Some(first) = generators.first().map(|own| own.line) else {
         return Ok(None);
     };
@@ -1542,7 +1678,7 @@ impl<'a> Maker<'a> {
 
     fn named(&self, line: &Statement, name: &str, scope: Scope) -> Result<Vec<Vec<Key>>, Issue> {
         let is_timed = match scope {
-            Scope::Pattern(p) => matches!(self.patterns[p].profile, Profile::Pulse { .. }),
+            Scope::Pattern(p) => self.patterns[p].profile.is_timed(),
             Scope::Phase(_) => false,
         };
         let singles = single_names(name, is_timed);
@@ -1863,22 +1999,26 @@ impl Maker<'_> {
     }
 
     /// The control file has no code for the ratio.
-    fn refined_ratio(&mut self, p: usize) -> bool {
+    fn refined_ratio(&mut self, p: usize) -> Ratio {
         let place = Place::Pattern(p);
         let is_alone = self.users(place, RATIO) == 1;
         let key = (place, RATIO.to_owned());
         let Some((_, factor)) = self.model.codes.remove(&key) else {
-            return false;
+            return Ratio::AsWritten;
         };
-        let is_limited = self.model.limits.iter().any(|limit| limit.1 == key);
-        let has_counterpart = is_alone && factor == 1.0 && !is_limited;
-        if !has_counterpart && let Some(line) = self.patterns[p].block.line("LAMBDA") {
-            self.unsupported(
-                line,
-                "a refined ratio with a tie or limits has no counterpart",
-            );
+        let mut limits = None;
+        self.model.limits.retain(|(_, own, ends)| {
+            if *own == key {
+                limits = Some([ends[0].min(ends[1]), ends[0].max(ends[1])]);
+            }
+            *own != key
+        });
+        if !(is_alone && factor == 1.0)
+            && let Some(line) = self.patterns[p].block.line("LAMBDA")
+        {
+            self.unsupported(line, "a refined ratio with a tie has no counterpart");
         }
-        has_counterpart
+        Ratio::Refined { limits }
     }
 
     /// The program shares the area of a background peak that is alike on both sides between its two
@@ -1952,7 +2092,7 @@ impl Maker<'_> {
             let phases: Vec<usize> = (0..self.phases.len())
                 .filter(|&index| self.phases[index].patterns.contains(&p))
                 .collect();
-            let is_timed = matches!(self.patterns[p].profile, Profile::Pulse { .. });
+            let is_timed = self.patterns[p].profile.is_timed();
             // Of a size of 1 Å, of a strain of 1e-4.
             let (of_size, of_strain) = if is_timed {
                 let per_angstrom = self.model.value(Place::Pattern(p), "DTT1");
@@ -2044,7 +2184,7 @@ impl Maker<'_> {
                 .remove(&(Place::Both(index, p), keyword.to_owned()));
             let own = self.made.sample_widths.entry((index + 1, p)).or_default();
             // The width in tan²θ is then their sum, and moves with the size.
-            let is_timed = matches!(self.patterns[p].profile, Profile::Pulse { .. });
+            let is_timed = self.patterns[p].profile.is_timed();
             let is_sum = !is_timed && own.size.is_refined;
             if is_sum && own.size.gaussian == 1.0 && width.gaussian == 1.0 && width.limits.is_some()
             {
@@ -2074,7 +2214,7 @@ impl Maker<'_> {
             let areas = all.filter(|key| key.1.starts_with(PEAK_AREA)).cloned();
             self.model.free(&areas.collect::<Vec<_>>(), false);
         }
-        self.made.refined_ratios = (0..self.patterns.len())
+        self.made.ratios = (0..self.patterns.len())
             .map(|p| self.refined_ratio(p))
             .collect();
         self.numbered();
@@ -2082,6 +2222,9 @@ impl Maker<'_> {
             .map(|(p, pattern)| self.broad(Place::Pattern(p), &pattern.peaks))
             .collect();
         self.made.folded = self.patterns.iter().map(|p| p.folded).collect();
+        self.made.split_over_times = (self.patterns.iter())
+            .map(|p| p.profile == Profile::SplitOverTimes)
+            .collect();
         let mut limits = self.limits();
         let count = self.patterns.len();
         self.push(1, format!("NPATT {count}{}", " 1".repeat(count)));
@@ -2128,7 +2271,7 @@ impl Maker<'_> {
         for (p, head) in heads.iter().enumerate() {
             let place = Place::Pattern(p);
             let block = self.patterns[p].block;
-            let is_timed = matches!(self.patterns[p].profile, Profile::Pulse { .. });
+            let is_timed = self.patterns[p].profile.is_timed();
             let own = if is_timed {
                 let angle = block.line("BANK_ANGLE");
                 let angle = angle.map_or(Ok(90.0), |line| line.number(0, "the angle"))?;
@@ -2236,7 +2379,7 @@ impl Maker<'_> {
             let pattern = &self.patterns[p];
             let profile = pattern.profile.number();
             let radiation = match pattern.profile {
-                Profile::Pulse { .. } => -1,
+                kind if kind.is_timed() => -1,
                 _ => i32::from(pattern.is_neutron),
             };
             let place = Place::Both(index, p);
@@ -2298,7 +2441,7 @@ impl Maker<'_> {
         let strain_model = self.phases[index].strain_of(p).map_or(0, |own| own.model);
         let size_model = self.phases[index].sizes.get(&p).map_or(0, Size::model);
         let is_axial = matches!(size_model, 1 | -1);
-        if let Profile::Pulse { .. } = profile {
+        if profile.is_timed() {
             let mut scale = Row::default();
             scale.fixed(&[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
             self.push(
@@ -2306,7 +2449,19 @@ impl Maker<'_> {
                 format!("{} {strain_model}", Row::joined(&scale.values)),
             );
             self.push(line, Row::joined(&scale.codes));
-            let mut widths = self.row(place, &SIGMAS);
+            let is_split = profile == Profile::SplitOverTimes;
+            let (gaussian, others, tail) = if is_split {
+                let [u, v, w, eta, slope] = RIGHT;
+                (
+                    ["SPVL_U", "SPVL_V", "SPVL_W"],
+                    ["SPVL_ETA0", "SPVL_ETAX", ""],
+                    [u, v, w, eta, slope, ""],
+                )
+            } else {
+                let tail = ["ALPHA0", "BETA0", "ALPHA1", "BETA1", "", ""];
+                (SIGMAS, GAMMAS, tail)
+            };
+            let mut widths = self.row(place, &gaussian);
             widths.fixed(&[0.0; 4]);
             if is_axial {
                 widths.values[6] = self.model.value(place, "SIZ1");
@@ -2317,13 +2472,13 @@ impl Maker<'_> {
                 format!("{} {size_model}", Row::joined(&widths.values)),
             );
             self.push(line, Row::joined(&widths.codes));
-            let mut widths = self.row(place, &GAMMAS);
+            let mut widths = self.row(place, &others);
             widths.fixed(&[0.0; 2]);
             self.rows(line, &widths);
             self.rows(line, &cell);
             let mut tails = Row::default();
             tails.fixed(&[1.0, 0.0]);
-            let own = self.row(place, &["ALPHA0", "BETA0", "ALPHA1", "BETA1", "", ""]);
+            let own = self.row(place, &tail);
             for (value, code) in own.values.iter().zip(&own.codes) {
                 tails.add(*value, *code);
             }
@@ -2498,7 +2653,7 @@ impl Maker<'_> {
             let width = (square.max(0.0).sqrt() + more).max(0.0);
             width * width - square.max(0.0)
         };
-        if let Profile::Pulse { .. } = self.patterns[p].profile {
+        if self.patterns[p].profile.is_timed() {
             let square = reciprocal(cell, hkl).powi(-2);
             let [two, one, zero] = SIGMAS.map(|name| self.model.value(place, name));
             return gained((two * square + one) * square + zero, more / FWHM);
@@ -2518,7 +2673,7 @@ impl Maker<'_> {
         let line = block.head.line;
         let (is_neutron, wavelength) = (self.patterns[p].is_neutron, self.patterns[p].wavelength);
         let profile = self.patterns[p].profile;
-        let is_timed = matches!(profile, Profile::Pulse { .. });
+        let is_timed = profile.is_timed();
         let one = |keyword: &str, usual: f64| -> Result<f64, Issue> {
             block
                 .line(keyword)

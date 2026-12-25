@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use egui::{ComboBox, TextEdit, Ui};
 use hrpd_crystal::{
-    AskSymmetry, Calculate, Calculated, Matter, Named, Radiation, Unit, calculate, input,
+    AskMolecule, AskSymmetry, Calculate, Calculated, Matter, Named, Radiation, Unit, calculate,
+    input,
 };
 use hrpd_mcp::view;
 
@@ -27,6 +28,7 @@ enum Kind {
     Matter,
     Factors,
     Symmetry,
+    Molecule,
 }
 
 /// The label of a field and an example.
@@ -59,10 +61,15 @@ const POINT: Field = ("point", "x y z, for its site");
 const INDEX: Field = ("subgroups to index", "4");
 const SUBGROUP: Field = ("cosets of no.", "of the list of subgroups");
 
+const WHICH: Field = ("molecule", "its number, name or formula");
+const FIRST: Field = ("first atom", "C1");
+const ONLY: Field = ("only the atoms", "S1, O1, O2 of a CIF");
+const REACH: Field = ("bonds reach", "0.45 Å beyond the radii");
+
 const LISTS: [Field; 4] = [HKL, POINTS, OF_ANGLES, DIRECTIONS];
 
 impl Kind {
-    const ALL: [(Self, &'static str, &'static [Field]); 8] = [
+    const ALL: [(Self, &'static str, &'static [Field]); 9] = [
         (
             Self::Planes,
             "d, Q and 2θ of reflections",
@@ -106,6 +113,11 @@ impl Kind {
             "symmetry of a group",
             &[ANY_GROUP, SETTING, POINT, INDEX, SUBGROUP],
         ),
+        (
+            Self::Molecule,
+            "Z-matrix of a molecule",
+            &[WHICH, FIRST, ONLY, REACH],
+        ),
     ];
 }
 
@@ -118,6 +130,9 @@ pub struct Calculator {
     pub cif: Option<PathBuf>,
     /// Its pattern and its name.
     phase: Option<[String; 2]>,
+    /// File of a molecule.
+    pub molecule: Option<PathBuf>,
+    without_hydrogens: bool,
     answer: Answer<Calculated>,
 }
 
@@ -130,6 +145,8 @@ impl Default for Calculator {
             radiation: Radiation::default(),
             cif: None,
             phase: None,
+            molecule: None,
+            without_hydrogens: false,
             answer: Answer::default(),
         }
     }
@@ -228,6 +245,20 @@ impl Calculator {
                 subgroups: self.count(INDEX)?,
                 subgroup: self.count(SUBGROUP)?,
             }),
+            Kind::Molecule => Calculate::Molecule(AskMolecule {
+                file: self
+                    .molecule
+                    .clone()
+                    .ok_or("choose the file of the molecule")?,
+                which: given(self.text(WHICH)).map(str::to_owned),
+                atoms: (self.text(ONLY).split(','))
+                    .filter_map(given)
+                    .map(str::to_owned)
+                    .collect(),
+                first: given(self.text(FIRST)).map(str::to_owned),
+                without_hydrogens: self.without_hydrogens,
+                reach: self.number(REACH)?,
+            }),
             Kind::Factors => Calculate::Factors {
                 cif: self.cif.clone(),
                 phase: self.phase.as_ref().map(|[_, phase]| phase.clone()),
@@ -302,6 +333,17 @@ impl Calculator {
             Kind::Factors => {
                 self.structure(ui, desk, requests);
                 choice(ui, desk, "radiation", &mut self.radiation);
+            }
+            Kind::Molecule => {
+                ui.horizontal(|ui| {
+                    if ui.button("Choose the molecule…").clicked() {
+                        requests.push(Request::Files(Purpose::CalculatorMolecule));
+                    }
+                    if let Some(file) = self.molecule.as_deref().and_then(Path::file_name) {
+                        ui.label(file.to_string_lossy());
+                    }
+                });
+                ui.checkbox(&mut self.without_hydrogens, "without hydrogen");
             }
             _ => {}
         }

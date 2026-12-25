@@ -335,6 +335,7 @@ fn the_tools_are_those_of_the_design() {
             "import_model",
             "index",
             "job_status",
+            "layers",
             "list_models",
             "list_parameters",
             "list_peaks",
@@ -2745,6 +2746,54 @@ fn polyhedra_have_the_distances_of_the_geometry_at_every_snapshot() {
     assert_eq!(own, listed);
     let refused = client.call("polyhedra", json!({ "centre": "Xe" }));
     assert!(refused.unwrap_err().contains("no atom Xe"));
+}
+
+#[test]
+fn layers_are_drawn_set_and_pictured() {
+    let shared = project(500, 20);
+    let place = Place::new("layers", Some(shared.clone()));
+    let client = place.client();
+    let refused = client.call("layers", json!({ "draw": {} }));
+    assert!(refused.unwrap_err().contains("no layers with faults"));
+    let atoms = view::phase_of(&view::shown(&shared, None).unwrap(), None).unwrap();
+    let atoms: Vec<String> = atoms.sites().into_iter().map(|site| site.label).collect();
+    let faults = json!({
+        "layers": [{ "name": "A", "atoms": atoms }],
+        "transitions": [
+            { "from": "A", "to": "A", "shift": [0, 0, 1] },
+            { "from": "A", "to": "A", "shift": [0.5, 0, 1], "probability": 0.3 },
+        ],
+    });
+    let base = shared.snapshot().revision;
+    let model = json!({ "base_revision": base, "symmetry": ["x,y,z"], "faults": faults });
+    client.call("set_model", model).unwrap();
+    let base = shared.snapshot().revision;
+    let draw = json!({ "layers": 30, "seed": 7, "hold": ["2: A"] });
+    let asked = json!({ "draw": draw, "base_revision": base });
+    let drawn = client.call("layers", asked).unwrap();
+    assert_eq!(drawn["layers"].as_array().unwrap().len(), 30);
+    let now = view::phase_of(&view::shown(&shared, None).unwrap(), None).unwrap();
+    let count = json!(now.faults.unwrap().count);
+    assert_eq!(count, json!({ "transitions": drawn["transitions"] }));
+
+    let rod = json!({ "rod": { "hk": [1, 0], "from": 0.0, "to": 2.0 }, "path": "rod.txt" });
+    let rod = client.call("layers", rod).unwrap();
+    assert_eq!(rod["points"], 201);
+    assert!(
+        rod["stack"]
+            .as_str()
+            .unwrap()
+            .contains("30 layers in the given order")
+    );
+    assert!(Path::new(rod["path"].as_str().unwrap()).exists());
+    let image = json!({ "image": { "net": "hhl", "to": 2.0, "size": 64 }, "path": "plane.png" });
+    let image = client.call("layers", image).unwrap();
+    assert_eq!(image["plane"], "hhl");
+    let refused = client.call(
+        "layers",
+        json!({ "base_revision": 0, "rod": { "hk": [1, 0], "from": 0, "to": 1 } }),
+    );
+    assert!(refused.unwrap_err().contains("`draw`"));
 }
 
 #[test]
@@ -6169,6 +6218,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         ("propagation_vector", json!({})),
         ("compare_cells", json!({})),
         ("add_cell", json!({ "name": "added" })),
+        ("layers", json!({ "draw": {} })),
         (
             "change_axes",
             json!({ "phase": "g", "axes": "0 1 0; 0 0 1; 1 0 0" }),
@@ -7004,6 +7054,11 @@ fn structure_factors_are_those_of_the_list_of_reflections() {
     let asked = json!({ "what": "factors", "cif": "wrong.cif", "radiation": "xray", "d_min": 1 });
     let refused = factors(asked).unwrap_err();
     assert!(refused.contains("project/wrong.cif: "), "{refused}");
+    let peroxide = "4\nperoxide\nO 0 0 0\nO 1.46 0 0\nH 0 0.95 0\nH 1.46 0 0.95\n";
+    std::fs::write(place.root.join("project/peroxide.xyz"), peroxide).unwrap();
+    let found = factors(json!({ "what": "molecule", "file": "peroxide.xyz" })).unwrap();
+    let torsion = &found["molecule"]["torsions"][0];
+    assert!((torsion["value"].as_f64().unwrap().abs() - 90.0).abs() < 1.0e-6);
     let cell = [5.0, 5.0, 5.0, 90.0, 90.0, 90.0];
     for asked in [
         json!({ "what": "factors", "radiation": "xray" }),
@@ -7066,7 +7121,11 @@ fn a_magnetic_cif_goes_out_and_comes_in_with_its_moments() {
     let base = shared.snapshot().revision;
     let asked = json!({ "base_revision": base, "path": "a.mcif", "name": "again" });
     let answer = client.call("import_model", asked).unwrap();
-    assert!(answer.to_string().contains("form factors"), "{answer}");
+    let notes = answer["notes"].to_string();
+    assert!(
+        notes.contains("no form factor given for again/"),
+        "{answer}"
+    );
     let shown = client.call("list_models", json!({})).unwrap();
     let phases = shown["in_use"][0]["phases"].as_array().unwrap();
     let again = phases.iter().find(|own| own["name"] == "again").unwrap();

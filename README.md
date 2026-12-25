@@ -195,10 +195,11 @@ what was left out.
 
 One with the patterns and phases of a Pawley refinement (`PATTERN_`, `PHASE_`, `PAWLEY`, `COMMANDS`) becomes a project for
 `hrpd lebail` in the same ways, with the data file that it names beside it: angles and times of flight, several patterns
-and phases, profiles, at constant wavelength also folded with that of the instrument (`IRF_`), backgrounds of Chebyshev
+and phases, profiles, the split one and that of Thompson, Cox and Hastings by angle also folded with that of the instrument (`IRF_`), backgrounds of Chebyshev
 terms, a refined polynomial or points, with broad peaks, isotropic size and strain and the quartic one, sizes that
 depend on the direction (quadratic, platelet, needle, by rules, harmonics), satellites of
-one wave with the operators of a superspace group, single reflections, `Pawley_Region`, `Fixed_Intensities`, the restraint
+one wave with the operators of a superspace group, magnetic space groups (`SHUB` with a symbol of Belov, Neronova and
+Smirnova, or operators) and which of their reflections there are, single reflections, `Pawley_Region`, `Fixed_Intensities`, the restraint
 of overlapping reflections, and `VARY`, `FIX`, `TIE`, `CONSTRAIN` and `LIMITS`. Of the harmonics
 of a size those of triclinic, monoclinic (unique axis b) and orthorhombic crystals are converted, turned at the starting
 cell, and the first three of cubic ones; elsewhere only the constant. `BCK_MIN` and `BCK_POSITIVE` become `least` of the
@@ -508,7 +509,8 @@ magnetic reflection, else the calculation is refused. The field "ion" of the win
 `Mn3+: table 0 1, 0.05 0.99, …`.
 
 The CIF of a phase can be a magnetic one (`.mcif`, with a magnetic space group): cell, atoms, operations and moments come with it, in its
-own cell and so with k = 0. It names no form factors: give them by atom, else they are 1 at every angle.
+own cell and so with k = 0. It names no form factors: give them by atom, else they are 1 at every angle, which every
+front end warns of when the file is read.
 
 ```toml
 [[phase]]
@@ -705,7 +707,9 @@ A pattern takes `shelx` too, without `c` and `e`.
 
 Without `weighting` the weights are 1/σ²; `"common"` gives all the mean of the σ². `"chi2"` multiplies the σ² by the
 reduced χ² of the list itself, fit after fit until it settles (`Rmuc` in FullProf): of several lists and patterns, one that
-the model fits badly counts less. For a list alone this changes the esds only. The result says by how much. `shelx` also takes `c`, `d`, `e`
+the model fits badly counts less. For a list alone this changes the esds only. The result says by how much.
+FullProf takes each list's own χ² as well, but that of the cycle before, already weighted: its weights need not settle, and its
+values can differ from these and with the start. `shelx` also takes `c`, `d`, `e`
 and `f` of WGHT. A σ of 0 is none: a list without any takes `weighting = "unit"`, and where others have one the
 reflection is left out. `columns` may have the number of the domain after σ, or those of the phase and the domain. μR and the
 polarization of a FullProf powder list are used, and are not to be given a second time. The output has R(F²), wR(F²) and
@@ -752,11 +756,11 @@ of the lengths of both axes. It prints each law once for all that the symmetry o
 angle, the obliquity of a twofold one, and the matrix for `--twin` and `twins`, which take h k l to the indices in the twin.
 An AI client has `twin_laws`, and the window has Tools > Twin laws.
 
-`hrpd calculator` has eight small calculations without a project: `planes` (d, Q, 2θ, multiplicity and absence of reflections),
+`hrpd calculator` has nine small calculations without a project: `planes` (d, Q, 2θ, multiplicity and absence of reflections),
 `convert` (one of d, 2θ, Q and sin θ/λ to the others, also to another wavelength), `angles` (planes and directions, `"(1 1 1)"
 "[0 0 1]"`), `transform` (cell, indices and coordinates with other axes), `points` (distance, angle, torsion, and with `--group`
 the shortest distance between equivalents), `matter` (density, F(000), absorption, μR and the neutron scattering length density
-of a formula), `symmetry` (below) and `factors` (F of a CIF). `hrpd calculator matter CeO2 --units 4 --cell "5.411 5.411 5.411 90 90 90"
+of a formula), `symmetry` and `molecule` (below) and `factors` (F of a CIF). `hrpd calculator matter CeO2 --units 4 --cell "5.411 5.411 5.411 90 90 90"
 --wavelength 1.5406` is an example. The X-ray absorption is the photoelectric part, from f″: scattering, which adds more the
 lighter the element and the shorter the wavelength, is not in it. The built-in tables have no neutron absorption;
 `--neutron-absorption` takes it. An atom without a displacement in the CIF gets U = 0.005 Å² in `factors`, as in a phase, and a
@@ -772,6 +776,15 @@ the third apart into its cosets, one for each domain, and says into which sites 
 computed, not looked up, up to the index 27: those that are equivalent only under a larger group are listed apart. There are no
 supergroups, normalizers, Wyckoff sets or magnetic groups in it. The symbol of a site symmetry is that of the setting of the
 tables that the output names.
+
+`hrpd calculator molecule molecule.sdf` prints the Z-matrix of a molecule of an .xyz, .mol, .sdf, .pdb or .cif file, and the
+torsions about bonds that are in no ring and not known to be double, with the number of atoms that each turns: these are what a
+search has to vary. The atoms on one side of such a bond follow one torsion, the others are held to it, so that a change of it
+turns the whole group. Where a file has several molecules they are listed, and `--which` takes one by number, name or formula. The
+molecules of a CIF are completed by its symmetry; `--atoms S1,O1,O2,O3,O4` takes only these, as the sulfate of a salt. Bonds are
+those of the .mol or .sdf file, otherwise all distances up to 0.45 Å (`--reach`) above the sum of the covalent radii.
+Atoms whose bonds go on without end through a crystal are no molecule and are left out.
+`--first` sets the first atom, `--without-hydrogens` leaves the hydrogen out.
 
 `columns` may begin with the lines `wavelength 0.8` and, for each propagation vector, `wave 0 0 0.31`; the fourth column
 is then the number of the wave, 0 for a main reflection. A negative domain says that its spot overlaps the
@@ -811,9 +824,20 @@ faults = { layers = [{ name = "A", atoms = ["C1"] }], transitions = [
 
 The layers lie in the plane of a and b, the cell is that of one layer spacing, and the transition without a `probability`
 takes the rest. `count` is `{ mean = n }`, `"infinite"` or `{ exactly = n }`; an exact number of more than about a hundred
-layers is slow, and one that would take minutes is refused. `<phase>/stacking_2_probability`, `…_x`, `…_y`, `…_z`,
+layers is slow, and one that would take minutes is refused. `{ layers = ["A", "B", "A"] }` is a single stack in this order, whatever
+the probabilities; where more than one transition leads from a layer to the next, `{ transitions = [1, 1, 2] }` gives their
+numbers instead. `<phase>/stacking_2_probability`, `…_x`, `…_y`, `…_z`,
 `…_spread`, `…_spread_normal` and `<phase>/layers`, the mean, can be refined. Such a phase has a curve and no
 reflections, so what acts by reflection (texture, extinction, size or strain by direction, extraction) is refused beside it.
+
+`hrpd layers draw faulted.toml --layers 60 --seed 2 --hold "11-20: A"` draws an order with these probabilities, the same for the same
+seed, and prints the `count` that puts it into the input; a held piece keeps its order, and the layers around it follow the
+probabilities given that. `hrpd layers rod faulted.toml 1 0 --from 0 --to 3 --out rod.txt` writes |F|² per layer along h k l with l of any
+value, and `hrpd layers image faulted.toml --plane h0l --to 3 --out plane.png` a plane of reciprocal space (`h0l`, `0kl`, `hhl`, `h-hl`)
+as electron diffraction shows it: the spots have the width `--width` (FWHM, Å⁻¹), and `--brightness` and `--decades` set the grey,
+0 decades for a linear scale. The picture has the scattering factors of the pattern, one scattering and a flat Ewald sphere, so the places and shapes of spots
+and streaks can be compared with a measured one and their strengths cannot. An infinite stack is calculated there as stacks of 100 layers
+on average (`--layers`). The window has all three under the layers of the phase, an AI client the tool `layers`.
 
 A rigid body takes atoms of a phase and gives their coordinates; they stay fixed and are reported with the errors the body
 gives them:
@@ -1349,8 +1373,8 @@ With `profile = true` a structure is compared with every point of the pattern in
 background, the peak shapes and the other phases stay as the Le Bail fit left them. That is slower, but nothing is grouped or
 left out where reflections overlap. The misfit is then χ² of the profile over that without the phase.
 
-A pattern that is a list of a crystal needs no Le Bail fit: its intensities are taken as they are, with twins and λ/2
-but without extinction. One of a powder is not taken, and a pattern beside a list cannot be fitted by Le Bail; both need
+A pattern that is a list of a crystal needs no Le Bail fit: its intensities are taken as they are, with twins, λ/2 and
+the `transmission` of a white beam but without extinction. One of a powder is not taken, and a pattern beside a list cannot be fitted by Le Bail; both need
 `intensities`.
 
 With several phases or patterns, `phase` and `pattern` name the one meant. The file `intensities` has a title, the

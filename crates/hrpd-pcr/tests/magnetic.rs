@@ -1751,13 +1751,14 @@ fn a_reference_cell_sets_the_length_of_magnetic_modes() {
 fn a_refined_magnetic_amplitude_moves_the_components_together() {
     let project = project(&of_modes(" A1 3.0 91.0\n A2 -0.4 0.0\n", ""));
     let is_free = |name: &str| project.entry(name).get("refine").is_some();
-    assert!(is_free("Nuclei/Fe/c1") && !is_free("Nuclei/Fe/c2"));
-    let (master, factor, offset) = project.tie("Nuclei/Fe/c3");
-    assert_eq!(master, "{Nuclei/Fe/c1}");
-    let ratio = 0.1 * 6.1 / (0.2 * 5.2);
-    assert!((factor - ratio).abs() < 1.0e-5, "{factor}");
-    let [first, _, third] = moments(&project);
-    assert!((ratio * first + offset - third).abs() < 1.0e-5, "{offset}");
+    assert!(is_free("Nuclei/amplitude_A1") && !is_free("Nuclei/Fe/c2"));
+    for (name, by) in [("Nuclei/Fe/c1", 0.2 * 5.2), ("Nuclei/Fe/c3", 0.1 * 6.1)] {
+        let (master, factor, _) = project.tie(name);
+        assert_eq!(master, "{Nuclei/amplitude_A1}");
+        assert!((factor - 0.5 * by).abs() < 1.0e-5, "{factor}");
+    }
+    let expected = [0.3 + 1.5 * 0.2 * 5.2, -0.08 * 7.4, 0.15 * 6.1];
+    close(moments(&project), expected);
 }
 
 /// Without propagation vector and with `restraints` of moments.
@@ -1769,28 +1770,25 @@ fn restrained(text: &str, header: &str, restraints: &str) -> String {
     with(text, &[(header, &with_more), (VECTOR, restraints)])
 }
 
-fn restraints(project: &Project) -> Vec<(f64, &str, f64, f64)> {
+/// The restraints of a project, each of the moment of Fe, by target and sigma.
+fn restraints(project: &Project) -> Vec<[f64; 2]> {
     let all = project.toml["restraint"].as_array().unwrap().iter();
     all.map(|restraint| {
-        let term = &restraint["sum"][0];
-        (
-            number(&term[0]),
-            term[1].as_str().unwrap(),
-            number(&restraint["target"]),
-            number(&restraint["sigma"]),
-        )
+        assert_eq!(restraint["moment"].as_str(), Some("Fe"));
+        assert_eq!(restraint["phase"].as_str(), Some("Moments"));
+        ["target", "sigma"].map(|item| number(&restraint[item]))
     })
     .collect()
 }
 
 #[test]
-fn restraints_of_moments_by_size_and_along_one_axis() {
+fn restraints_of_moments_by_size() {
     let atoms = coded(
         "Fe",
         [-3.0, 40.0, 70.0],
         [0.0; 3],
         0.0,
-        [[21.0, 0.0, 31.0], [0.0; 3]],
+        [[21.0, 31.0, 41.0], [0.0; 3]],
     );
     let operators = ["SYMM -x,-y,z+1/2", "MSYM -u,-v,w,0.0"];
     let text = restrained(
@@ -1800,32 +1798,67 @@ fn restraints_of_moments_by_size_and_along_one_axis() {
     );
     let pcr = Pcr::parse(&text).unwrap().pcr;
     assert_eq!(Pcr::parse(&pcr.to_string()).unwrap().pcr, pcr);
-    let made = project(&text);
-    let parameter = "Moments/Fe/size";
-    let [found] = restraints(&made)[..] else {
-        panic!()
-    };
-    assert_eq!(found, (found.0, parameter, 2.5, 0.02));
-    assert_eq!(found.0 * made.value(parameter), 3.0);
+    assert_eq!(restraints(&project(&text)), [[2.5, 0.02]]);
 
     let header = control(1, -1, 0, 1);
-    let along = |r: [f64; 3]| {
-        let text = with(
-            MOMENTS,
-            &[(HEADER, &header), (ATOM, &atom("Fe", 0, r, [0.0; 3], 0.0))],
-        );
-        restrained(&text, &header, "Fe 2.5 0.02\n")
-    };
-    let made = project(&along([0.0, 0.0, -2.0]));
-    let [(factor, parameter, ..)] = restraints(&made)[..] else {
-        panic!()
-    };
-    assert!((factor * made.value(parameter) - 2.0).abs() < 1.0e-9);
-
-    let reason = refusal(&along([1.0, 0.0, 2.0]));
-    assert!(reason.contains("not that of one parameter"), "{reason}");
-    let other = along([0.0, 0.0, 2.0]).replace("Fe 2.5 0.02", "FE 2.5 0.02");
+    let atoms = atom("Fe", 0, [1.0, 0.5, 2.0], [0.0; 3], 0.0);
+    let text = with(MOMENTS, &[(HEADER, &header), (ATOM, &atoms)]);
+    let text = restrained(&text, &header, "Fe 2.5 0.02\n");
+    assert_eq!(restraints(&project(&text)), [[2.5, 0.02]]);
+    let other = text.replace("Fe 2.5 0.02", "FE 2.5 0.02");
     assert!(refusal(&other).contains("no atom is called FE"));
+}
+
+/// With a wave `k` there is a moment of one size only if every cell has it or its opposite.
+#[test]
+fn a_restrained_moment_with_a_wave_has_one_size() {
+    let of = |nvk: i32, k: [f64; 3]| {
+        let header = control(1, -1, nvk, 1);
+        let atoms = atom("Fe", 0, [1.0, 0.5, 2.0], [0.0; 3], 0.0);
+        let text = with(MOMENTS, &[(HEADER, &header), (ATOM, &atoms)]);
+        let list = format!("{VECTOR}Fe 2.5 0.02\n");
+        let text = restrained(&text, &header, &list);
+        text.replace(VECTOR, &vectors(&[k]))
+            .replace("   0   0   0   0  3 ", "   0   0   0   0  1 ")
+    };
+    assert_eq!(restraints(&project(&of(1, [0.5, 0.0, 0.0]))), [[2.5, 0.02]]);
+    let reason = refusal(&of(-1, [0.3, 0.0, 0.0]));
+    assert!(reason.contains("changes from cell to cell"), "{reason}");
+}
+
+/// The program restrains the coefficients of basis functions, taken as components along the axes.
+#[test]
+fn a_restraint_of_basis_functions_is_one_of_their_coefficients() {
+    let of = |functions: &str, coefficients: [f64; 3]| {
+        let count = functions.split_whitespace().count() / 3;
+        let zeros = ["0"; 9][..3 * count].join(" ");
+        let kinds = ["0"; 3][..count].join(" ");
+        let basis =
+            format!(" 1 1 1 -1 {count}\n {kinds}\nSYMM x,y,z\nBASR {functions}\nBASI {zeros}\n");
+        let header = control(1, -2, 0, 1);
+        let atoms = atom("Fe", 0, coefficients, [0.0; 3], 0.0);
+        let changes = [
+            (HEADER, header.as_str()),
+            (OPERATORS, &basis),
+            (ATOM, &atoms),
+        ];
+        restrained(&with(MOMENTS, &changes), &header, "Fe 2.5 0.02\n")
+    };
+    let same = |text: &str, size: f64| {
+        let found = restraints(&project(text));
+        let expected = [2.5 * size, 0.02 * size];
+        assert_eq!(found.len(), 1);
+        for (found, expected) in found[0].iter().zip(expected) {
+            assert!((found - expected).abs() < 1.0e-6, "{found} {expected}");
+        }
+    };
+    let general = [1.0, 0.5, 2.0];
+    same(&of("1 0 0  0 1 0  0 0 1", general), 1.0);
+    same(&of("2 0 0  0 2 0  0 0 2", general), 2.0);
+    let length = (5.0 + 4.0 * 102.0_f64.to_radians().cos()).sqrt();
+    same(&of("1 0 2", [1.5, 0.0, 0.0]), length);
+    let reason = refusal(&of("1 0 2  0 1 0", [1.5, 1.0, 0.0]));
+    assert!(reason.contains("not in proportion"), "{reason}");
 }
 
 #[test]
@@ -1849,4 +1882,39 @@ fn a_width_may_stand_where_only_the_moments_scatter() {
     let single = made.toml["phase"][1]["single"].to_string();
     assert_eq!(single, "[[0, 1, 0]]");
     assert!(made.value("Moments/variance_0_1_0") > 0.0);
+}
+
+#[test]
+fn a_listed_vector_of_zeros_beside_nuclei_is_noted() {
+    let symmetry = "  4 1 1 1\nSYMM x,y,z\nMSYM u,v,w,0.0\nSYMM -x,y+1/2,-z+1/2\n\
+                    MSYM -u,v,-w,0.0\nSYMM -x,-y,-z\nMSYM u,v,w,0.0\n\
+                    SYMM x,-y+1/2,z+1/2\nMSYM -u,v,-w,0.0\n";
+    let text = mixed("", symmetry);
+    assert!(!project(&text).notes.contains("leaves the moments out"));
+    let count = "   0.000   0   7   0\nP 21/c                   <--Space group symbol\n  4 1 1 1";
+    let scale = "Moments\n!Nat";
+    let listed = with(
+        &text,
+        &[
+            (count, &count.replacen("   0   7", "   1   7", 1)),
+            (scale, &format!("{}{scale}", vectors(&[[0.0; 3]]))),
+        ],
+    );
+    let listed = project(&listed);
+    let notes = &listed.notes;
+    assert!(notes.contains("leaves the moments out"), "{notes}");
+    assert_eq!(listed.sites().len(), 1);
+}
+
+#[test]
+fn a_command_that_writes_structure_factors_names_ours() {
+    let text = with(
+        MOMENTS,
+        &[(
+            "Moments\n",
+            "Moments\nCOMMANDS\nSAVE_MAG_STRF\nEND COMMANDS\n",
+        )],
+    );
+    let notes = project(&text).notes;
+    assert!(notes.contains("--out factors.mstf"), "{notes}");
 }

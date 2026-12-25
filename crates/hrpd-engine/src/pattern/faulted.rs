@@ -6,7 +6,7 @@ use std::f64::consts::PI;
 use super::*;
 use crate::SizeShape;
 use crate::extinction::volume;
-use crate::faults::{Factor, Factors, Grid, Rods, Which};
+use crate::faults::{Factor, Factors, Grid, Rods, Stacking, Which};
 use crate::stacked::{Column, Sites, StackCount, StackModel, Stacked};
 
 /// Grid steps over the narrowest line (FWHM). [`crate::faults::Powder`] needs five.
@@ -96,6 +96,10 @@ fn by_reflection(term: &TermSpec) -> Option<(usize, &'static str)> {
     }
 }
 
+/// The factors of the atoms of the layers at sin θ/λ.
+trait FactorsAt: Fn(&[f64]) -> Result<Factors, String> {}
+impl<F: Fn(&[f64]) -> Result<Factors, String>> FactorsAt for F {}
+
 impl StackedModel {
     pub(super) fn new(
         phase: &Phase,
@@ -164,6 +168,70 @@ impl StackedModel {
             step: 0.0,
             slow: None,
         }))
+    }
+}
+
+impl Model<'_> {
+    fn stack_of(
+        &self,
+        phase: &str,
+        params: &Params,
+    ) -> Result<(usize, Stacked, &StackedModel), EngineError> {
+        let p = self.setup.phases.iter().position(|own| own.name == phase);
+        let p = p.ok_or_else(|| unsupported(format!("no phase {phase}")))?;
+        match (self.stacked(p, params)?, &self.phases[p].stack) {
+            (Some(own), Some(stack)) => Ok((p, own, stack)),
+            _ => Err(unsupported(format!("{phase} has no layers with faults"))),
+        }
+    }
+
+    /// With the values of `params`, and the cell.
+    pub(crate) fn stack_at(
+        &self,
+        phase: &str,
+        params: &Params,
+    ) -> Result<(Stacked, [f64; 6]), EngineError> {
+        let (p, own, _) = self.stack_of(phase, params)?;
+        Ok((own, self.cell(p, params)?))
+    }
+
+    pub(crate) fn stack_intensities(
+        &self,
+        phase: &str,
+        params: &Params,
+        count: Option<&StackCount>,
+        points: &[[f64; 3]],
+    ) -> Result<Vec<f64>, EngineError> {
+        let (p, mut own, stack) = self.stack_of(phase, params)?;
+        if let Some(count) = count {
+            own.count = count.clone();
+        }
+        // The strongest line stands for all.
+        let (stacking, factors) =
+            self.scattering(p, (&own, stack), params, &self.phases[p].anomalous[0])?;
+        let refuse = |why: String| unsupported(format!("{phase}: {why}"));
+        let geometry = unit_cell(stacking.cell).geometry().map_err(upstream)?;
+        let lengths = crate::displacement::reciprocal_lengths(&geometry);
+        let far = |hkl: &[f64; 3]| {
+            let parts = hkl.iter().zip(lengths);
+            parts.map(|(h, own)| h.abs() * own).sum::<f64>()
+        };
+        let top = points.iter().map(far).fold(0.0, f64::max);
+        if !top.is_finite() {
+            return Err(refuse("the points must be numbers".into()));
+        }
+        let grid = Grid {
+            start: LEAST_S,
+            step: top.max(LEAST_S),
+            count: 2,
+        };
+        let rods = Rods::new(&stacking, grid, &factors, &[]).map_err(refuse)?;
+        let parts: Vec<&[[f64; 3]]> = points.chunks(256).collect();
+        let found = execution().map_ordered(parts.len(), 2, |i| {
+            let all = parts[i].iter();
+            all.map(|hkl| rods.at(*hkl)[0]).collect::<Vec<_>>()
+        });
+        Ok(found.concat())
     }
 }
 
@@ -265,8 +333,11 @@ impl Model<'_> {
         let Some(own) = self.stacked(p, params)? else {
             return Ok(None);
         };
-        let StackCount::Exactly(count) = own.count else {
-            return Ok(None);
+        let count = match &own.count {
+            StackCount::Exactly(count) => *count,
+            StackCount::Layers(names) => names.len() as u32,
+            StackCount::Transitions(steps) => steps.len() as u32 + 1,
+            _ => return Ok(None),
         };
         let top = 2.0 * (0.5 * high).to_radians().sin() / shortest;
         let (volume, _) = volume(self.cell(p, params)?);
@@ -276,14 +347,19 @@ impl Model<'_> {
         if points <= SLOW_ROD_POINTS {
             return Ok(None);
         }
-        let why = format!(
-            "{}: stacks of exactly {count} layers",
-            self.setup.phases[p].name
-        );
-        let instead = format!(
-            "give {count} as the mean number of layers, which costs no more \
-                               than a few"
-        );
+        let name = &self.setup.phases[p].name;
+        let (why, instead) = match own.count {
+            StackCount::Exactly(_) => (
+                format!("{name}: stacks of exactly {count} layers"),
+                format!(
+                    "give {count} as the mean number of layers, which costs no more than a few"
+                ),
+            ),
+            _ => (
+                format!("{name}: {count} layers in a given order"),
+                "take fewer of them".into(),
+            ),
+        };
         if points > MOST_ROD_POINTS {
             return Err(unsupported(format!(
                 "{why} would take a minute or more at every step of a fit; {instead}"
@@ -292,6 +368,39 @@ impl Model<'_> {
         Ok(Some(format!(
             "{why} make a fit slow; if that is a bother, {instead}"
         )))
+    }
+
+    /// The layers as they are now, and the scattering factors of their atoms.
+    fn scattering<'m>(
+        &'m self,
+        p: usize,
+        (own, stack): (&Stacked, &StackedModel),
+        params: &Params,
+        anomalous: &'m [[f64; 2]],
+    ) -> Result<(Stacking, impl FactorsAt + use<'m>), EngineError> {
+        let phase = &self.phases[p];
+        let sites = Sites {
+            xyz: &self.coordinates(p, params)?,
+            occupancy: &self.site_values(p, params, "occ")?,
+            displacements: &self.displacements(p, params)?,
+        };
+        let stacking = stack.model.stacking(own, self.cell(p, params)?, &sites);
+        let of_atoms: Vec<usize> = stack.model.sites().concat();
+        let factors = move |s: &[f64]| -> Result<Factors, String> {
+            let s: Vec<f64> = s.iter().map(|s| s.max(LEAST_S)).collect();
+            let all = (phase.amplitudes(&s, anomalous)).map_err(|error| error.to_string())?;
+            let at = |r: usize, site: usize| {
+                let i = r * all.site_count + site;
+                Factor {
+                    value: [all.real[i], all.imag[i]],
+                    slope: [all.d_real_d_s[i], all.d_imag_d_s[i]],
+                }
+            };
+            Ok((0..s.len())
+                .map(|r| of_atoms.iter().map(|&site| at(r, site)).collect())
+                .collect())
+        };
+        Ok((stacking, factors))
     }
 
     /// The strengths at the points of the grid, with the slopes by the `asked` parameters alone.
@@ -338,32 +447,9 @@ impl Model<'_> {
                 }
             }
         }
-        let stacking = stack.model.stacking(
-            own,
-            self.cell(p, params)?,
-            &Sites {
-                xyz: &self.coordinates(p, params)?,
-                occupancy: &self.site_values(p, params, "occ")?,
-                displacements: &self.displacements(p, params)?,
-            },
-        );
+        let (stacking, factors) = self.scattering(p, (own, stack), params, anomalous)?;
         let wanted = stack.model.wanted(own, &columns);
         let which: Vec<Which> = wanted.iter().map(|(which, _)| *which).collect();
-        let of_atoms: Vec<usize> = stack.model.sites().concat();
-        let factors = |s: &[f64]| -> Result<Factors, String> {
-            let s: Vec<f64> = s.iter().map(|s| s.max(LEAST_S)).collect();
-            let all = (phase.amplitudes(&s, anomalous)).map_err(|error| error.to_string())?;
-            let at = |r: usize, site: usize| {
-                let i = r * all.site_count + site;
-                Factor {
-                    value: [all.real[i], all.imag[i]],
-                    slope: [all.d_real_d_s[i], all.d_imag_d_s[i]],
-                }
-            };
-            Ok((0..s.len())
-                .map(|r| of_atoms.iter().map(|&site| at(r, site)).collect())
-                .collect())
-        };
         // Points between those that are kept are calculated too.
         let grid = Grid {
             start: f64::from(*first) * stack.step,
@@ -609,8 +695,20 @@ mod tests {
 
     #[test]
     fn derivatives_match_finite_differences() {
+        for count in [
+            StackCount::Mean(12.0),
+            StackCount::Layers(["one", "one", "two", "two", "one"].map(String::from).into()),
+        ] {
+            derivatives_match(count);
+        }
+    }
+
+    fn derivatives_match(count: StackCount) {
         let mut own = setup(oblique());
-        own.phases[0].faults = Some(oblique_faults());
+        own.phases[0].faults = Some(Stacked {
+            count,
+            ..oblique_faults()
+        });
         let points = 0..400;
         own.data = Arc::new(hrpd_io::Pattern {
             intensity: own.data.intensity[points.clone()].to_vec(),
@@ -619,6 +717,59 @@ mod tests {
         });
         let params = start(&own, 1.0);
         check_params(&own, params, &Intensities::Structure, true, 1.0e-3);
+    }
+
+    #[test]
+    fn intensities_between_reflections_are_the_sum_over_the_layers() {
+        let third = 1.0 / 3.0;
+        let cell = [2.5, 2.5, 2.05, 90.0, 90.0, 120.0];
+        let mut own = setup(phase(cell, "P 1", &[("Co1", "Co", [0.0; 3], 0.0)]));
+        own.radiation = Radiation::Neutron;
+        own.phases[0].faults = Some(Stacked {
+            layers: vec![layer("A", &["Co1"]), layer("B", &["Co1"])],
+            transitions: vec![
+                next("A", "A", Some(0.1), [0.0, 0.0, 1.0]),
+                next("A", "B", None, [third, 2.0 * third, 1.0]),
+                next("B", "A", None, [-third, -2.0 * third, 1.0]),
+            ],
+            count: StackCount::Infinite,
+        });
+        let params = start(&own, 1.0);
+        let points = [
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.37],
+            [-1.0, 2.0, 1.52],
+            [3.0, -1.0, -4.9],
+        ];
+        let at = |count: StackCount| {
+            crate::stack_intensities(
+                &own,
+                &params,
+                ["pattern", &own.phases[0].name],
+                Some(&count),
+                &points,
+            )
+            .unwrap()
+        };
+        let order = StackCount::Layers(["A", "A", "B", "A", "B"].map(String::from).into());
+        let along = [0.0, 0.0, third, 0.0, third];
+        // 2.49 fm of cobalt
+        let one = 2.49_f64.powi(2);
+        let near = |found: f64, truth: f64| {
+            assert!((found - truth).abs() < 1.0e-3 * one, "{found} for {truth}");
+        };
+        let (single, many) = (at(StackCount::Exactly(1)), at(order));
+        for (i, [h, k, l]) in points.into_iter().enumerate() {
+            let (mut re, mut im) = (0.0, 0.0);
+            for (n, x) in along.iter().enumerate() {
+                let turn = 2.0 * PI * (h * x + k * 2.0 * x + l * n as f64);
+                re += turn.cos();
+                im += turn.sin();
+            }
+            near(single[i], one);
+            near(many[i], one * (re * re + im * im) / 5.0);
+        }
     }
 
     fn bank(setup: &mut Setup) {
@@ -797,6 +948,49 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(refused.contains("give 100000 as the mean"), "{refused}");
+    }
+
+    #[test]
+    fn layers_in_a_given_order_are_the_phase_of_all_of_them() {
+        let third = 1.0 / 3.0;
+        let single = [2.5, 2.5, 2.05, 90.0, 90.0, 120.0];
+        let atoms = ["A", "B", "C"].map(|name| layer(name, &["Co1"]));
+        let turns = [("A", "B"), ("B", "C"), ("C", "A")].map(|(a, b)| {
+            [
+                next(a, b, None, [third, 2.0 * third, 1.0]),
+                next(b, a, Some(0.1), [-third, -2.0 * third, 1.0]),
+            ]
+        });
+        let order = "ABCABACABCBA";
+        let mut stacked = setup(phase(single, "P 1", &[("Co1", "Co", [0.0; 3], 0.006)]));
+        stacked.phases[0].faults = Some(Stacked {
+            layers: atoms.into(),
+            transitions: turns.concat(),
+            count: StackCount::Layers(order.chars().map(String::from).collect()),
+        });
+        let params = start(&stacked, 12.0);
+        assert!(!params.contains_key("g/stacking_2_probability"));
+        assert!(!params.contains_key("g/layers"));
+
+        // The same stack as one layer of twelve atoms, of which there is a single one.
+        let place = |(i, name): (usize, char)| {
+            let x = third * f64::from(name as u8 - b'A');
+            [x, 2.0 * x, i as f64]
+        };
+        let places: Vec<[f64; 3]> = order.chars().enumerate().map(place).collect();
+        let labels: Vec<String> = (0..places.len()).map(|i| format!("Co{i}")).collect();
+        let sites: Vec<_> = (labels.iter().zip(&places))
+            .map(|(label, place)| (label.as_str(), "Co", *place, 0.006))
+            .collect();
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let mut whole = setup(phase(single, "P 1", &sites));
+        whole.phases[0].faults = Some(Stacked {
+            layers: vec![layer("all", &labels)],
+            transitions: vec![next("all", "all", None, [0.0, 0.0, 12.0])],
+            count: StackCount::Exactly(1),
+        });
+        let off = apart(&curve(&stacked, 12.0), &curve(&whole, 1.0));
+        assert!(off < 2.0e-3, "{off}");
     }
 
     #[test]

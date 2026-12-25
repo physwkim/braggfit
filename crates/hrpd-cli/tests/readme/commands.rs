@@ -8,7 +8,7 @@ mod nxazint;
 use nxazint::Azint;
 
 /// Input files by name, without the ending: phases, wavelength and what else they have.
-const MODELS: [(&str, &str); 8] = [
+const MODELS: [(&str, &str); 9] = [
     ("edge", "[[phase]]\nname = \"LaB6\"\ncif = \"LaB6.cif\"\n"),
     ("far", "[[phase]]\nname = \"LaB6\"\ncif = \"LaB6.cif\"\n"),
     (
@@ -29,16 +29,48 @@ const MODELS: [(&str, &str); 8] = [
          position = [{ cosine = [0.02, 0, 0], sine = [0, 0, 0] }]\n",
     ),
     ("solve", SEARCH),
+    ("faulted", FAULTED),
 ];
 const MAGNETIC: &str = "[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n[phase.magnetic]\nwaves = [[0, 0, 0.5]]\n\
                         [[phase.magnetic.moments.atoms]]\nname = \"Mn\"\nsite = \"Mn1\"\n\
                         form_factor = { slater = { power = 4, zeta = 8 } }\n\
                         moments = [{ real = [4, 0, 0] }]\n";
+const FAULTED: &str = "[[phase]]\nname = \"L\"\ncif = \"LaB6.cif\"\nsymmetry = [\"x,y,z\"]\n\
+                       faults = { layers = [{ name = \"A\", atoms = [\"La\", \"B\"] }], transitions = [\
+                       { from = \"A\", to = \"A\", shift = [0, 0, 1] }, \
+                       { from = \"A\", to = \"A\", shift = [0.5, 0, 1], probability = 0.1 }] }\n";
 const SEARCH: &str = "[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n[search]\nintensities = \"list.int\"\n\
                       options = { runs = 2, seed = 1, cycles = 20 }\n";
 
+const SULFATE: &str = "data_a\n_cell_length_a 10\n_cell_length_b 10\n_cell_length_c 10\n\
+                       _cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n\
+                       _space_group_name_Hall 'P 1'\nloop_\n_atom_site_label\n\
+                       _atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n\
+                       _atom_site_fract_z\nPb1 Pb 0 0 0\nS1 S 0.5 0.5 0.5\n\
+                       O1 O 0.585 0.585 0.585\nO2 O 0.415 0.415 0.585\n\
+                       O3 O 0.415 0.585 0.415\nO4 O 0.585 0.415 0.415\n";
+
+const MOLECULE: &str = "peroxide\n\n\n  4  3  0  0  0  0            999 V2000\n    \
+                        0.0000    0.0000    0.0000 O   0  0\n    \
+                        1.4600    0.0000    0.0000 O   0  0\n   \
+                        -0.1700    0.9500    0.0000 H   0  0\n    \
+                        1.6300   -0.3500    0.8800 H   0  0\n  \
+                        1  2  1  0\n  1  3  1  0\n  2  4  1  0\nM  END\n$$$$\n";
+
 /// Commands in the prose, and what stands in place of signs that are no values.
 const COMMANDS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "hrpd layers draw faulted.toml --layers 60 --seed 2 --hold \"11-20: A\"",
+        &[],
+    ),
+    (
+        "hrpd layers rod faulted.toml 1 0 --from 0 --to 3 --out rod.txt",
+        &[],
+    ),
+    (
+        "hrpd layers image faulted.toml --plane h0l --to 3 --out plane.png",
+        &[],
+    ),
     (
         "hrpd anomalous-difference joint.h5 --pattern edge --reference far --out difference.txt",
         &[],
@@ -47,6 +79,7 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         "hrpd calculator matter CeO2 --units 4 --cell \"5.411 5.411 5.411 90 90 90\" --wavelength 1.5406",
         &[],
     ),
+    ("hrpd calculator molecule molecule.sdf", &[]),
     ("hrpd calculator symmetry \"P n m a\"", &[]),
     (
         "hrpd axes project.json phase \"1 0 1; 0 1 0; -1 0 0\" --save new.json",
@@ -175,6 +208,10 @@ const OPTIONS: &[(&str, &str)] = &[
     (
         "--axes \"a,-c,b;1/2,0,0\"",
         "hrpd calculator symmetry \"P n m a\" @",
+    ),
+    (
+        "--atoms S1,O1,O2,O3,O4",
+        "hrpd calculator molecule sulfate.cif @",
     ),
     ("--cells 1 1 4", "hrpd draw model.h5 --out model.vesta @"),
     (
@@ -387,6 +424,8 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
     );
     write("settings.toml", SEARCH.split_once("[search]\n").unwrap().1);
     write("one.cfl", CFL);
+    write("molecule.sdf", MOLECULE);
+    write("sulfate.cif", SULFATE);
     let (_, data) = readme
         .blocks
         .iter()
@@ -418,7 +457,9 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
     );
     // The model has the nuclear reflections of the cold one, and satellites besides.
     run("cp model.xye cold.xye && cp A.cif Mn1.cif");
-    run("cp pbso4.xye sample.xye && cp pbso4.xye can.xye && cp pbso4.xye solve.xye");
+    run(
+        "cp pbso4.xye sample.xye && cp pbso4.xye can.xye && cp pbso4.xye solve.xye && cp pbso4.xye faulted.xye",
+    );
     write("data/nist660c/100a.xye", &points(20.0, 5000));
     run(
         "hrpd simulate examples/lab6.toml --out made.xye --counts 10000 && mv made.xye data/nist660c/100a.xye",
@@ -540,23 +581,20 @@ fn options_of_the_prose_run() {
     let mut help = String::new();
     let top = String::from_utf8(shell(&folder, "hrpd --help").stdout).unwrap();
     let commands = top.lines().skip_while(|line| *line != "Commands:").skip(1);
-    let calculator = String::from_utf8(shell(&folder, "hrpd calculator --help").stdout).unwrap();
-    let small = calculator
-        .lines()
-        .skip_while(|line| *line != "Commands:")
-        .skip(1);
     let first = |line: &str| {
-        line.split_whitespace()
-            .next()
-            .unwrap_or_default()
-            .to_owned()
+        let word = line.split_whitespace().next();
+        word.unwrap_or_default().to_owned()
     };
-    let small = small
-        .map(first)
-        .filter(|name| !name.is_empty())
-        .take_while(|name| name != "help");
+    let parts = |group: &str| -> Vec<String> {
+        let own = shell(&folder, &format!("hrpd {group} --help"));
+        let own = String::from_utf8(own.stdout).unwrap();
+        let lines = own.lines().skip_while(|line| *line != "Commands:").skip(1);
+        let names = lines.map(first).filter(|name| !name.is_empty());
+        let names = names.take_while(|name| name != "help");
+        names.map(|name| format!("{group} {name}")).collect()
+    };
     let asked = (commands.map(first).take_while(|name| name != "help"))
-        .chain(small.map(|name| format!("calculator {name}")));
+        .chain(["calculator", "layers"].into_iter().flat_map(parts));
     for command in asked {
         help +=
             &String::from_utf8(shell(&folder, &format!("hrpd {command} --help")).stdout).unwrap();

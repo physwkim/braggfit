@@ -136,6 +136,28 @@ fn a_magnetic_cif_is_written_and_read_with_its_form_factors() {
     let xrays = with("Pb1_1").replace("radiation = \"neutron\"", "polarization = 0.5");
     assert!(refusal("xrays.toml", &xrays).contains("is for neutrons"));
     let bare = from_file.replace("radiation = \"neutron\"", "polarization = 0.5");
+    let said = "no form factor given for g/Pb1_1";
+    let opened = |name: &str| {
+        let opened = hrpd_cli::read(hrpd_mcp::Source::File(&folder.join(name))).unwrap();
+        opened.notes.join("\n").contains(said)
+    };
+    for (name, text, wanted) in [
+        ("bare.toml", &from_file, true),
+        ("read.toml", &with("Pb1_1"), false),
+        ("bare-xrays.toml", &bare, false),
+    ] {
+        let input = folder.join(name);
+        std::fs::write(&input, text).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hrpd"));
+        let done = command.arg("params").arg(&input).output().unwrap();
+        let printed = String::from_utf8(done.stdout).unwrap();
+        assert_eq!(
+            printed.contains(&format!("warning: {said}")),
+            wanted,
+            "{printed}"
+        );
+        assert_eq!(opened(name), wanted, "{name}");
+    }
     let bare = project("bare-xrays.toml", &bare).unwrap();
     let phase = &bare.experiment.patterns[0].setup.phases[0];
     assert!(phase.magnetic.is_none());

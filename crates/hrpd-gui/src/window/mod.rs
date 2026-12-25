@@ -14,6 +14,7 @@ pub mod history;
 pub mod index;
 mod instrument;
 mod lattice;
+mod layers;
 mod magnetic;
 pub mod model;
 mod modulated;
@@ -120,6 +121,7 @@ pub enum Purpose {
     CalculatorCif,
     /// Of the map of a phase.
     Coefficients,
+    CalculatorMolecule,
     Data {
         pattern: String,
         frame: Option<usize>,
@@ -579,7 +581,7 @@ impl App {
             drawer_open: false,
             edits: Edits::default(),
             parameters: parameters::Parameters::default(),
-            model: model::Model::default(),
+            model: model::Model::new(render),
             history: history::History::default(),
             sequence: sequence::Sequence::new(render),
             maps: density::Maps::default(),
@@ -775,6 +777,10 @@ impl App {
             }
             Purpose::Coefficients => {
                 self.maps.read(path);
+                return;
+            }
+            Purpose::CalculatorMolecule => {
+                self.calculator.molecule = Some(path);
                 return;
             }
             Purpose::SearchList => {
@@ -2620,6 +2626,14 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             kinds: vec![("PNG picture", &["png"])],
             ..ask("Save the picture", new("-structure.png"))
         },
+        Purpose::Export(Export::Rod(_)) => Question {
+            kinds: vec![("text", &["txt"]), ("table", &["csv"])],
+            ..ask("Write the rod", new("-rod.txt"))
+        },
+        Purpose::Export(Export::Layers(_)) => Question {
+            kinds: vec![("PNG picture", &["png"]), ("intensities", &["txt"])],
+            ..ask("Write the picture", new("-plane.png"))
+        },
         Purpose::Export(Export::Resolution(_)) => Question {
             kinds: vec![("resolution file", &["irf"]), ("instrument", &["json"])],
             ..ask("Write the widths", new("-resolution.irf"))
@@ -2646,6 +2660,13 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::CalculatorCif => Question {
             kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
             ..ask("Choose the structure", None)
+        },
+        Purpose::CalculatorMolecule => Question {
+            kinds: vec![
+                ("molecule", &["xyz", "mol", "sdf", "pdb", "cif", "CIF"]),
+                ("any file", &["*"]),
+            ],
+            ..ask("Choose the molecule", None)
         },
         Purpose::ValenceTable | Purpose::SearchValences(_) => Question {
             kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
