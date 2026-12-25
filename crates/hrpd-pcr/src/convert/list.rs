@@ -441,7 +441,8 @@ fn intensities_read(setting: &Setting, member: &Member, text: &str, log: &mut Lo
 fn white_read(setting: &Setting, member: &Member, text: &str, log: &mut Log) -> Option<Read> {
     let control = &setting.pattern.control;
     if member.contribution.control.item.irf < 0 {
-        let reason = "-4: partial structure factors with a wavelength for each reflection";
+        let reason = "-4: the program takes the wavelength and the angle of each reflection of a \
+                      white beam for its partial structure factor";
         log.fatal(member.contribution.control.line, "Irf", reason);
         return None;
     }
