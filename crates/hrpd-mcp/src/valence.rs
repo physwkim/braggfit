@@ -46,8 +46,8 @@ pub fn pairs(text: &str) -> Result<Vec<Pair>, String> {
 /// The pairs of a table.
 pub fn read(path: &Path) -> Result<Vec<Pair>, String> {
     let told = |error: String| format!("{}: {error}", path.display());
-    let bytes = std::fs::read(path).map_err(|error| told(error.to_string()))?;
-    read_pairs(&String::from_utf8_lossy(&bytes)).map_err(|error| told(error.to_string()))
+    let text = hrpd_io::text(path).map_err(|error| told(error.to_string()))?;
+    read_pairs(&text).map_err(|error| told(error.to_string()))
 }
 
 #[derive(Clone, Debug, PartialEq)]

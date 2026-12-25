@@ -155,10 +155,12 @@ impl Pattern {
             let reason = "an HDF5 file cannot be read here, only columns of text";
             return Err(PatternError::Content(reason.into()));
         }
-        let text = std::fs::read_to_string(path).map_err(|source| PatternError::Read {
+        let text = std::fs::read(path).map_err(|source| PatternError::Read {
             path: path.display().to_string(),
             source,
         })?;
+        // The points are digits in any code; what is not UTF-8 is a word of a header.
+        let text = String::from_utf8_lossy(&text);
         if uxd::is_uxd(&text) {
             return Uxd::in_order(&text).map(|read| (read.pattern, read.remark));
         }
@@ -180,6 +182,12 @@ impl Pattern {
     }
 }
 
+/// The text of a file that a program or a person wrote: a header or a comment in another code than
+/// UTF-8 is no reason to refuse the numbers.
+pub fn text(path: &Path) -> std::io::Result<String> {
+    Ok(String::from_utf8_lossy(&std::fs::read(path)?).into_owned())
+}
+
 /// Text table with one `#` header line; values round-trip exactly.
 #[must_use]
 pub fn table(header: &[&str], columns: &[&[f64]]) -> String {
@@ -198,6 +206,16 @@ pub fn table(header: &[&str], columns: &[&[f64]]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_in_another_code_keeps_its_numbers() {
+        let path = std::env::temp_dir().join(format!("hrpd-io-text-{}", std::process::id()));
+        std::fs::write(&path, b"# in \xc5\n1 2\n").unwrap();
+        let read = text(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert!(read.unwrap().ends_with("\n1 2\n"));
+        assert!(text(&path).is_err());
+    }
 
     #[test]
     fn parses_two_and_three_columns() {
@@ -234,15 +252,23 @@ mod tests {
         let unknown = four.replace("0.03", "0").replace("0.04", "0");
         assert_eq!(both("x2.txt", &unknown).1, bare);
 
-        let settings = "[DEFAULT]\nversion = 2\nmode = neutron\nqmaxinst = 26.5\nqmax = 26.0\n";
+        let settings =
+            "[DEFAULT]\nversion = 2\nmode = neutron\nqmaxinst = 26.5\nqmax = 26.0\nqdamp=0.03\n";
         for marker in ["#### start data\n#S 1\n", ""] {
             let text = format!("{settings}\n{marker}0.1 -0.5\n0.2 1.5\n");
             let wanted = Distances {
                 qmax: Some(26.0),
+                qdamp: Some(0.03),
                 probe: Some("neutron"),
+                ..Distances::default()
             };
             assert_eq!(both("x3.txt", &text), (Some(wanted), bare.clone()));
         }
+
+        let latin = [b"sample=5 \xb5m, 20 \xb0C\n".as_slice(), four.as_bytes()].concat();
+        let path = folder.join("latin.gr");
+        std::fs::write(&path, latin).unwrap();
+        assert_eq!(Loaded::read(&path, None).unwrap().pattern, made);
 
         let plain = "0.1 -0.5\n0.2 1.5\n";
         assert_eq!(both("plain.GR", plain), (Some(Distances::default()), bare));

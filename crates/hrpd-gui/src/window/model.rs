@@ -245,7 +245,7 @@ impl PairsForm {
         phases: &[String],
     ) -> Option<Result<PairDistribution, String>> {
         let fields = [
-            ("Qmax", &mut self.qmax, "1/Å, the end of the data"),
+            ("Qmax", &mut self.qmax, "1/Å; empty: as the file states"),
             (
                 "near pairs",
                 &mut self.within,

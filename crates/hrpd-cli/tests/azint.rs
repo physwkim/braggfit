@@ -81,7 +81,7 @@ fn an_input_names_a_frame_and_may_leave_the_wavelength_to_the_file() {
     )
     .unwrap();
     let (code, text) = hrpd(&["params", "frames.toml"], &folder);
-    assert!(code != 0 && text.contains("pattern over angles"), "{text}");
+    assert!(code != 0 && text.contains("is of angles"), "{text}");
 }
 
 #[test]

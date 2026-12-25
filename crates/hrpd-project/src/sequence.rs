@@ -22,7 +22,7 @@ use crate::nexus::{self, Data, Group};
 use crate::notes::sorted;
 use crate::summary::{self, Summary};
 use crate::{
-    Holds, Method, ProjectError, Report, Snapshot, Tally, UNEXPLAINED, container, refined, results,
+    Axis, Method, ProjectError, Report, Snapshot, Tally, UNEXPLAINED, container, refined, results,
 };
 
 /// What [`Sequence::rwp_factor`] is unless someone chooses another.
@@ -531,7 +531,7 @@ fn with_data(
     read: Loaded,
 ) -> Result<(Snapshot, Vec<String>), String> {
     let setup = &from.experiment.patterns[member].setup;
-    if let Some(reason) = Holds::of(&read).misplaced(setup) {
+    if let Some(reason) = crate::misplaced(&read, Axis::of(setup)) {
         return Err(reason.into());
     }
     let mut next = from.clone();

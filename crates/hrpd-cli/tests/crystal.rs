@@ -215,8 +215,27 @@ fn small_calculations_are_printed() {
     );
     // 4.1507 exp(-8π² 0.005 / (2 · 5)²)
     assert!(said.contains("4.1344") && said.contains("in fm"), "{said}");
-    let refused = hrpd(folder, &["calculator", "factors", "calc.cif"]);
-    assert!(!refused.status.success());
+    std::fs::write(folder.join("wrong.cif"), "10 1 1\n").unwrap();
+    let wrong = [
+        "factors",
+        "wrong.cif",
+        "--radiation",
+        "neutron",
+        "--d-min",
+        "1",
+    ];
+    for (asked, reason) in [
+        (
+            &["planes", "--cell", "5 5 5 90 90 90"][..],
+            "no reflections: give",
+        ),
+        (&wrong, "wrong.cif: "),
+    ] {
+        let refused = hrpd(folder, &[&["calculator"], asked].concat());
+        assert!(!refused.status.success());
+        let told = String::from_utf8_lossy(&refused.stderr);
+        assert!(told.contains(reason), "{told}");
+    }
 
     let more = ["--point", "0.02 1/4 0.99", "--subgroups", "2"];
     let said = run(&["symmetry", "62"], &[], &more);

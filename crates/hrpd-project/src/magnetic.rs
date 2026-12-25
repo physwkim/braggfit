@@ -40,8 +40,7 @@ pub fn constant() -> MagneticFormFactor {
 /// The text of a table of form factors, for [`form_factor`] and [`multipoles`].
 pub fn ion_table(path: &Path) -> Result<String, String> {
     let refused = |error: String| format!("{}: {error}", path.display());
-    let bytes = std::fs::read(path).map_err(|error| refused(words(error)))?;
-    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let text = hrpd_io::text(path).map_err(|error| refused(words(error)))?;
     let error = match Table::parse(&text) {
         Ok(table) if table != Table::default() => return Ok(text),
         Ok(_) => "it names no ion".into(),

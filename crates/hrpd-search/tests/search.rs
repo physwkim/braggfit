@@ -1110,6 +1110,21 @@ fn valences_are_the_sums_over_the_bonds_of_each_atom() {
         "{found} {expected}"
     );
 
+    let path = std::env::temp_dir().join(format!("hrpd-search-table-{}", std::process::id()));
+    let mut text = b"# r0 in \xc5\nloop_\n_valence_param_atom_1\n_valence_param_atom_1_valence\n\
+        _valence_param_atom_2\n_valence_param_atom_2_valence\n_valence_param_ro\n\
+        _valence_param_b\n"
+        .to_vec();
+    text.extend(b"Sr 2 O -2 2.1 0.37\nP 5 O -2 1.6 0.4\n");
+    std::fs::write(&path, text).unwrap();
+    let mut of_table = contact(&[]);
+    if let Contact::Valences { table, .. } = &mut of_table {
+        *table = Some(path.clone());
+    }
+    let (_, report) = at_rest(&phase, &[of_table], Options::default());
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(report.runs[0].contacts, found);
+
     let params = positions(&phase, &[]).unwrap();
     let observed = simulated(&phase, &atoms(&phase), 3.0);
     let lacking = [contact(&pairs[..1])];

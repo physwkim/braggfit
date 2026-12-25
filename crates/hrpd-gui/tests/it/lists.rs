@@ -1,6 +1,6 @@
 //! A pattern that is a list of integrated intensities.
 
-use hrpd_engine::{Setup, TermSpec, Weighting};
+use hrpd_engine::{Setup, State, TermSpec, Weighting};
 
 use crate::common::{folder, project, save};
 use crate::list;
@@ -53,8 +53,10 @@ fn a_list_is_plotted_against_what_is_calculated() {
         assert!(readout.contains("calculated "), "{readout}");
 
         screen.click("All parameters");
-        screen.reach("refine g/scale");
-        screen.click("refine g/scale");
+        assert!(matches!(
+            screen.session().view().snapshot.params["g/scale"].state,
+            State::Free { .. }
+        ));
         screen.click("Refine");
         screen.settle();
         screen.drawer("Result");
@@ -144,8 +146,10 @@ fn a_list_is_loaded_refined_undone_and_reopened() {
                 .contains_key("g/extinction11")
         );
         enters(&mut screen, "g/scale value", "1.9");
-        screen.reach("refine g/scale");
-        changes(&mut screen, "state", |s| s.click("refine g/scale"));
+        assert!(matches!(
+            screen.session().view().snapshot.params["g/scale"].state,
+            State::Free { .. }
+        ));
         let before = screen.session().view().snapshot.clone();
         changes(&mut screen, "refinement", |s| s.click("Refine"));
         let refined = screen.session().view().snapshot.clone();

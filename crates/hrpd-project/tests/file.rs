@@ -1081,6 +1081,11 @@ fn can_still_be_read(version: u32) {
             r#""centre":[0.3,0.2,0.4],"angles":[137.0680332350591,"#,
             r#""centre":[0.375,0.2,0.4],"angles":[40.5,"#,
             1,
+        )
+        // Up to version 50 a tied value was kept as it was before it was tied.
+        .replace(
+            r#""g/b":{"value":7.0,"state":{"tied":"#,
+            r#""g/b":{"value":6.333333333333333,"state":{"tied":"#,
         );
     // The earlier versions had no such widths of a pulse: they are added as fixed zeros.
     let mut new = new;
@@ -1514,4 +1519,32 @@ fn a_stack_with_faults_survives_with_its_values() {
     opened.execute(set(None)).unwrap();
     let left = opened.snapshot();
     assert!(!left.params.keys().any(|name| name.contains("stacking")));
+}
+
+#[test]
+fn a_tied_value_that_was_saved_apart_from_its_formula_is_read_with_the_formula() {
+    let folder = directory("tied-apart");
+    let project = Project::new(setup(1)).unwrap();
+    let name = "pattern/background/1";
+    let state = State::Tied(Formula::parse("2 * {g/scale}").unwrap());
+    let set = |command| project.execute(command).unwrap();
+    set(Command::Set {
+        name: "g/scale".into(),
+        value: 3.0,
+    });
+    set(Command::SetState {
+        name: name.into(),
+        state,
+    });
+    let path = folder.join("tied.json");
+    save(&project, &path).unwrap();
+    let mut saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let last = (saved["history"].as_array_mut().unwrap().last_mut()).unwrap();
+    let own = last["params"][name].as_object_mut().unwrap();
+    assert_eq!(own["value"], 6.0);
+    own["value"] = 0.25.into();
+    std::fs::write(&path, saved.to_string()).unwrap();
+    let read = Project::open(&path).unwrap().snapshot();
+    assert_eq!(read.params[name].value, 6.0);
 }

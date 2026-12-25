@@ -110,7 +110,7 @@ specimen are then set in the correction `energy_dispersive`.
 A list of integrated intensities is loaded with "Load a list of intensities…", or `load_data` with `intensity_list`. Its axis
 is the place in the list, from 1. A G(r) is loaded with "Load G(r)…", or `load_data` with
 `pair_distribution`; a new refinement starts from one too, if its name ends in `.gr` or it has the settings of PDFgetX before
-its points, and takes Qmax and the radiation from these. A list, times, energies or a G(r) give way to angles with "Load data…" or `load_data`.
+its points. Both take Qmax, qdamp and qbroad from these, a new refinement the radiation too. A list, times, energies or a G(r) give way to angles with "Load data…" or `load_data`.
 
 A PCR file with moments needs the table of magnetic form factors (see below): "Choose table…" in the window's form for a PCR file,
 `magnetic_form_factors` in `import_model`. The form also asks how the sample was held and for its temperature where the file leaves
@@ -1208,7 +1208,8 @@ The solutions of a search are kept until the next search, so the second can be t
 project does not have them: take over what you want to keep, `list_snapshots` and History lead back to it.
 
 Undo and Redo (Ctrl+Z, Ctrl+Shift+Z; over MCP `undo` and `redo`) take back and bring back all that one call or one click
-changed. They only add snapshots: nothing leaves the history, and it still works after saving and opening the project.
+changed. They only add snapshots: nothing leaves the history, and it still works after saving and opening the project. What New or an
+input file makes is the start, which Undo does not go behind.
 
 The intensities of a Le Bail fit belong to the snapshot it made: they are saved, and undo comes back to them. A change of the
 model starts without them. Refined scales, atoms and whatever else only the intensities determine are held during the fit, which

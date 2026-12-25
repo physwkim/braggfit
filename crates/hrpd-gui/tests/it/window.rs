@@ -1273,8 +1273,9 @@ fn a_pcr_file_with_moments_takes_the_table_of_form_factors() {
     );
     assert!(!refused.contains("--"), "{refused}");
     let with = |table: &str| json!({ "path": "model.pcr", "magnetic_form_factors": table, "base_revision": 0 });
-    std::fs::write(place.join("none.json"), "{}").unwrap();
-    let refused = client.call("import_model", with("none.json"));
+    let other = "MX2 0 0.5 20.0 0.25 6.0 0.125 2.0 0.125\n";
+    std::fs::write(place.join("other.txt"), other).unwrap();
+    let refused = client.call("import_model", with("other.txt"));
     let refused = refused.unwrap_err();
     assert!(
         refused.contains(", given with magnetic_form_factors"),

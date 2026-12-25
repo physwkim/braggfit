@@ -58,3 +58,30 @@ fn the_first_column_has_the_name_of_the_axis() {
         }
     }
 }
+
+#[test]
+fn a_g_of_r_is_not_read_as_a_pattern_over_angles() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("misplaced");
+    std::fs::create_dir_all(&folder).unwrap();
+    let points: String = (1..50)
+        .map(|i| format!("{} 0.1\n", 0.1 * f64::from(i)))
+        .collect();
+    std::fs::write(folder.join("made.gr"), points).unwrap();
+    let input = std::fs::read_to_string(data.join("tiny.toml")).unwrap();
+    let input = input
+        .replace("tiny.xye", "made.gr")
+        .replace("\"tiny.", &format!("\"{}/tiny.", data.display()))
+        .replace("\"../", &format!("\"{}/../", data.display()));
+    std::fs::write(folder.join("own.toml"), input).unwrap();
+    let done = Command::new(env!("CARGO_BIN_EXE_hrpd"))
+        .arg("calc")
+        .arg(folder.join("own.toml"))
+        .arg("--out")
+        .arg(folder.join("own.calc"))
+        .output()
+        .unwrap();
+    assert!(!done.status.success());
+    let told = String::from_utf8_lossy(&done.stderr);
+    assert!(told.contains("made.gr: the file is a G(r)"), "{told}");
+}

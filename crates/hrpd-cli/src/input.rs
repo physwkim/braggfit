@@ -25,7 +25,7 @@ use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_pcr::Structure;
 use hrpd_project::create::read_structure;
 use hrpd_project::magnetic::{form_factor, ion_table, multipoles};
-use hrpd_project::{Caller, Command, Project, Reply, Search};
+use hrpd_project::{Axis, Caller, Command, Project, Reply, Search};
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -519,6 +519,14 @@ impl Data {
         })
     }
 
+    fn read_over(&self, axis: Axis, directory: &Path) -> Result<Loaded, Error> {
+        let read = self.read(directory)?;
+        match hrpd_project::misplaced(&read, axis) {
+            Some(reason) => Err(format!("{}: {reason}", self.file.display()).into()),
+            None => Ok(read),
+        }
+    }
+
     fn cut(&self, data: Pattern) -> Pattern {
         if self.min.is_none() && self.max.is_none() {
             return data;
@@ -777,7 +785,7 @@ impl ResolutionEntry {
     fn read(&self, directory: &Path) -> Result<ResolutionFile, Error> {
         let path = directory.join(&self.file);
         let named = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
-        let text = std::fs::read_to_string(&path).map_err(|error| named(&error))?;
+        let text = hrpd_io::text(&path).map_err(|error| named(&error))?;
         let file = ResolutionFile::new(&text, self.res, self.bank, self.wavelengths);
         file.map_err(|error| named(&error).into())
     }
@@ -1253,7 +1261,7 @@ fn lines_of<T>(
     read: impl Fn(&str) -> Result<T, EngineError>,
 ) -> Result<T, EngineError> {
     let explain = |error: String| EngineError::Unsupported(format!("{}: {error}", path.display()));
-    let text = std::fs::read_to_string(path).map_err(|error| explain(error.to_string()))?;
+    let text = hrpd_io::text(path).map_err(|error| explain(error.to_string()))?;
     read(&text).map_err(|error| explain(error.to_string()))
 }
 
@@ -1286,7 +1294,7 @@ impl IntensitiesEntry {
         let named = |error: &dyn std::fmt::Display| {
             EngineError::Unsupported(format!("{}: {error}", path.display()))
         };
-        let text = std::fs::read_to_string(&path).map_err(|error| named(&error))?;
+        let text = hrpd_io::text(&path).map_err(|error| named(&error))?;
         let listed = hrpd_engine::read_intensities(&text);
         Ok(Listing {
             amount: self.amount,
@@ -2097,10 +2105,7 @@ impl Input {
             terms.push(TermSpec::Intensities(list).build(&phases)?);
             (data, lines, radiation)
         } else if let Some(pairs) = pairs {
-            let Loaded { pattern, azint, .. } = own.data.read(directory)?;
-            if azint.is_some() {
-                return Err("the file has a pattern over angles, not G(r)".into());
-            }
+            let Loaded { pattern, .. } = own.data.read_over(Axis::Distance, directory)?;
             if instrument.has_wavelength() || instrument.polarization.is_some() {
                 return Err("G(r) takes neither a wavelength nor a polarization".into());
             }
@@ -2112,10 +2117,12 @@ impl Input {
             };
             (pattern, vec![Line::sharp(1.0)], radiation)
         } else {
-            let Loaded { pattern, azint, .. } = own.data.read(directory)?;
-            if azint.is_some() && instrument.is_bank() {
-                return Err("the file has a pattern over angles, and the instrument is one of times or energies".into());
-            }
+            let axis = match (&instrument.time_of_flight, &instrument.energy_dispersive) {
+                (Some(_), _) => Axis::Time,
+                (None, Some(_)) => Axis::Energy,
+                (None, None) => Axis::Angle,
+            };
+            let Loaded { pattern, azint, .. } = own.data.read_over(axis, directory)?;
             let lines = match azint.and_then(|azint| azint.wavelength) {
                 Some(wavelength) if !instrument.has_wavelength() => vec![Line::sharp(wavelength)],
                 _ => instrument.lines()?,
@@ -2428,6 +2435,7 @@ impl Input {
         if !restraints.is_empty() {
             project.execute(Command::SetRestraints(restraints))?;
         }
+        project.begin();
         Ok(project)
     }
 
@@ -2511,17 +2519,13 @@ mod tests {
     }
 
     #[test]
-    fn the_entries_of_an_input_are_undone_together() {
+    fn the_entries_of_an_input_are_its_start() {
         let project = project(
             "[parameters]\n\"pattern/zero\" = 0.02\n\"g/scale\" = { value = 3.0, refine = true }",
         );
         let project = project.unwrap();
-        let mut undone = 0;
-        while project.execute(Command::Undo).is_ok() {
-            undone += 1;
-        }
-        assert_eq!(undone, 1);
-        assert_eq!(project.snapshot().params["pattern/zero"].value, 0.0);
+        assert!(project.execute(Command::Undo).is_err());
+        assert_eq!(project.snapshot().params["pattern/zero"].value, 0.02);
     }
 
     #[test]

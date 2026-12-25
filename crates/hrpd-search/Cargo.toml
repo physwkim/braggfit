@@ -7,10 +7,10 @@ license.workspace = true
 
 [dependencies]
 hrpd-engine.workspace = true
+hrpd-io.workspace = true
 phasesmith-crystallography.workspace = true
 phasesmith-workflows.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-hrpd-io.workspace = true

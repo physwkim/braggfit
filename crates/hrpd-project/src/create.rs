@@ -273,6 +273,10 @@ pub struct Told {
     pub qmax: Option<f64>,
 }
 
+pub(crate) fn cut(what: &str, value: f64) -> String {
+    format!("{what}, {value} Å⁻¹, is from the data file")
+}
+
 fn beam(probe: &str) -> Option<Beam> {
     match probe {
         "x-ray" => Some(Beam::Xray),
@@ -347,7 +351,10 @@ impl New {
         }
         if let (None, Some(value)) = (self.qmax, told.qmax) {
             self.qmax = Some(value);
-            taken.push(format!("Qmax, {value} Å⁻¹, is from the data file"));
+            taken.push(cut("Qmax", value));
+        }
+        for own in self.pairs.iter().filter_map(|path| Distances::of(path)) {
+            taken.extend(own.falls().map(|(name, value)| cut(name, value)));
         }
         let own = &mut self.instrument;
         if let (None, Some(value)) = (own.radiation, told.radiation) {
@@ -512,10 +519,12 @@ impl New {
                 "specimen": specimen,
             }));
         }
+        let mut falls = Vec::new();
         for path in &self.pairs {
             let data = Loaded::read(path, None);
             let data = data.map_err(|error| format!("{}: {error}", path.display()))?;
             let bare = data.pattern.sigma.is_none();
+            falls.push(data.distances.unwrap_or_default());
             patterns.push(json!({
                 "data": {
                     "file": path,
@@ -527,12 +536,15 @@ impl New {
                 "instrument": { "radiation": instrument.radiation },
             }));
         }
+        let mut names = vec!["pattern".to_owned()];
         let mut input = match &mut patterns[..] {
             [] => json!({ "instrument": read, "specimen": specimen }),
             [alone] => alone.take(),
             several => {
-                for (path, pattern) in self.patterns.iter().chain(&self.pairs).zip(several) {
-                    pattern["name"] = json!(named(&stem(path), &mut taken));
+                let files = self.patterns.iter().chain(&self.pairs);
+                names = files.map(|path| named(&stem(path), &mut taken)).collect();
+                for (name, pattern) in names.iter().zip(several) {
+                    pattern["name"] = json!(name);
                 }
                 json!({ "pattern": patterns })
             }
@@ -545,6 +557,12 @@ impl New {
         }
         if !self.structures.is_empty() {
             input["parameters"]["*/scale"] = json!({ "refine": true });
+        }
+        let of_pairs = names.iter().rev().take(falls.len()).rev();
+        for (own, told) in of_pairs.zip(&falls) {
+            for (name, value) in told.falls() {
+                input["parameters"][format!("{own}/{name}")] = json!(value);
+            }
         }
         for (name, value) in instrument.starts().filter(|_| !is_pairs) {
             input["parameters"][format!("*/{name}")] = json!(value);

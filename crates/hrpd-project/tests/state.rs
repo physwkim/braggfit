@@ -1148,6 +1148,11 @@ fn a_phase_starts_from_a_shelx_file() {
     std::fs::write(&path, text).unwrap();
     let name = "k".into();
     project.execute(Command::AddPhase { name, path }).unwrap();
+    let scale = project.snapshot().params["k/scale"].state.clone();
+    assert!(
+        matches!(scale, State::Free { .. }),
+        "as in a new project: {scale:?}"
+    );
     let sites = project.snapshot().experiment.patterns[0].setup.phases[1].sites();
     assert_eq!(sites.len(), 2);
     assert_eq!((sites[0].element.as_str(), sites[0].occupancy), ("Pb", 1.0));

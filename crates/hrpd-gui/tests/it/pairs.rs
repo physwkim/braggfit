@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use egui::{Key, Modifiers};
-use hrpd_engine::{PairDistribution, Radiation, Sphere};
+use hrpd_engine::{PairDistribution, Radiation, Sphere, State};
 
 use crate::common::{folder, input, project, save};
 use crate::screen::{SIZES, Screen};
@@ -78,9 +78,10 @@ fn g_of_r_is_loaded_and_refined() {
             "{readout}"
         );
 
-        screen.click("All parameters");
-        screen.reach("refine g/scale");
-        screen.click("refine g/scale");
+        assert!(matches!(
+            screen.session().view().snapshot.params["g/scale"].state,
+            State::Free { .. }
+        ));
         screen.click("Refine");
         screen.settle();
         screen.drawer("Result");

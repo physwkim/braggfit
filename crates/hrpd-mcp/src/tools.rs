@@ -267,7 +267,8 @@ struct LoadData {
     /// list_models offers, all of it optional ({} will do): `qmax` (Å⁻¹) where the measurement in Q
     /// ended, `within` (Å) below which the peaks of pairs have a width of their own, and `spheres`.
     /// In this one step the pattern becomes one of G(r) with the same radiation: no wavelength,
-    /// background, peak shape or corrections, and its scales start anew. Without it a G(r)
+    /// background, peak shape or corrections, and its scales start anew, refined. Without `qmax`
+    /// that of the settings in the file is taken, and so are its qdamp and qbroad. Without it a G(r)
     /// keeps its own.
     pair_distribution: Option<Value>,
     /// The file is a list of integrated intensities with their σ, of a crystal or a powder, and
@@ -2384,7 +2385,7 @@ impl Server {
             let own = patterns.find(|own| own.name == at);
             let notes = match own {
                 Some(own) if angles => azint::notes(&read, asked.frame, &own.setup),
-                _ => Vec::new(),
+                _ => snapshot.notes().to_vec(),
             };
             answer(&Changed {
                 notes,

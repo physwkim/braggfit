@@ -235,7 +235,8 @@ fn data_are_replaced_and_a_phase_is_added_with_the_rest_kept() {
     assert!(project.execute(add("g")).is_err());
     project.execute(add("h")).unwrap();
     let after = project.snapshot();
-    assert_eq!(after.params["h/scale"].state, State::Fixed);
+    let scale = &after.params["h/scale"].state;
+    assert!(matches!(scale, State::Free { .. }), "{scale:?}");
     assert!(now.params.iter().all(|(name, p)| after.params[name] == *p));
     assert_eq!(now.experiment.patterns[0].setup.phases.len(), 1);
 }
