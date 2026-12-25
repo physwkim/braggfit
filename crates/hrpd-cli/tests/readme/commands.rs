@@ -93,6 +93,7 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         "hrpd calculator displacements --cell \"5 6 7 90 100 90\" \"0.01 0.012 0.02 0 0.003 0\"",
         &[],
     ),
+    ("hrpd calculator matrices \"P I\" \"b a -c\"", &[]),
     (
         "hrpd axes project.json phase \"1 0 1; 0 1 0; -1 0 0\" --save new.json",
         &[("project.json phase", "pbso4.h5 PbSO4")],

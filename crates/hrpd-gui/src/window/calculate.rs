@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use egui::{ComboBox, TextEdit, Ui};
 use hrpd_crystal::{
-    AskBody, AskDisplacements, AskMolecule, AskPositions, AskSymmetry, Calculate, Calculated,
-    Displacement, Frame, Matter, Named, Radiation, Unit, calculate, input,
+    AskBody, AskDisplacements, AskMatrices, AskMolecule, AskPositions, AskSymmetry, Calculate,
+    Calculated, Displacement, Frame, Matter, Named, Radiation, Unit, calculate, input,
 };
 use hrpd_mcp::view;
 
@@ -28,6 +28,7 @@ enum Kind {
     Points,
     Positions,
     Displacements,
+    Matrices,
     Matter,
     Factors,
     Symmetry,
@@ -77,10 +78,14 @@ const ALONG: Field = ("on the way", "Å from the first of two");
 const DISPLACED: Field = ("displacements", "0.01 or 11 22 33 12 13 23");
 const IF_SIX: Field = ("cell", "a b c α β γ, for six values");
 
-const LISTS: [Field; 6] = [HKL, POINTS, OF_ANGLES, DIRECTIONS, PLACES, DISPLACED];
+const MATRICES: Field = ("matrices", "0 1 0; 1 0 0; 0 0 -1 or b a -c or P F");
+
+const LISTS: [Field; 7] = [
+    HKL, POINTS, OF_ANGLES, DIRECTIONS, PLACES, DISPLACED, MATRICES,
+];
 
 impl Kind {
-    const ALL: [(Self, &'static str, &'static [Field]); 11] = [
+    const ALL: [(Self, &'static str, &'static [Field]); 12] = [
         (
             Self::Planes,
             "d, Q and 2θ of reflections",
@@ -116,6 +121,7 @@ impl Kind {
             "U, B and β of displacements",
             &[IF_SIX, DISPLACED],
         ),
+        (Self::Matrices, "products of matrices", &[MATRICES]),
         (
             Self::Matter,
             "density and absorption",
@@ -269,6 +275,9 @@ impl Calculator {
                 values: self.list(DISPLACED, input::list)?,
                 shelx: self.shelx,
                 cell: given(self.text(IF_SIX)).map(input::cell).transpose()?,
+            }),
+            Kind::Matrices => Calculate::Matrices(AskMatrices {
+                matrices: self.list(MATRICES, |own| Ok::<_, String>(own.to_owned()))?,
             }),
             Kind::Matter => Calculate::Matter(Matter {
                 formula: self.text(FORMULA).trim().to_owned(),

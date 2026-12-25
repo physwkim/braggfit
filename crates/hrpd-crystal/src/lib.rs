@@ -10,6 +10,7 @@ mod factors;
 mod geometry;
 pub mod input;
 mod lattice;
+mod matrices;
 mod matter;
 mod molecule;
 mod positions;
@@ -24,6 +25,7 @@ pub use displacement::{AskDisplacements, Displaced, Displacement, Displacements,
 pub use factors::{Factor, Factors};
 pub use geometry::{Angle, Angles, Nearest, Plane, Planes, Points, Position, Transformed};
 pub use lattice::{Hkl, Matrix, Rotation, Vector};
+pub use matrices::{AskMatrices, Eigenvector, Matrices};
 pub use matter::{Absorption, Matter, Properties};
 pub use molecule::{
     AsBody, AskBody, AskFragment, AskMolecule, Fragment, Given, Listed, Molecule, Molecules,

@@ -206,6 +206,11 @@ fn small_calculations_are_printed() {
         said.contains("U 0.01267 Å²") && said.contains("0.1125"),
         "{said}"
     );
+    let said = run(&["matrices", "-a -b c", "P F"], &[], &[]);
+    assert!(
+        said.contains("determinant 4") && said.contains("inverse"),
+        "{said}"
+    );
     let more = ["--units", "4", "--wavelength", "1.5406"];
     let said = run(
         &["matter", "CeO2"],

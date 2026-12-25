@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use hrpd_cli::input::Error;
 use hrpd_cli::print;
 use hrpd_crystal::{
-    AskBody, AskDisplacements, AskMolecule, AskPositions, AskSymmetry, Calculate, Displacement,
-    Frame, Matrix, Matter, Named, Radiation, Unit, Vector, calculate, input,
+    AskBody, AskDisplacements, AskMatrices, AskMolecule, AskPositions, AskSymmetry, Calculate,
+    Displacement, Frame, Matrix, Matter, Named, Radiation, Unit, Vector, calculate, input,
 };
 
 #[derive(Clone, clap::Subcommand)]
@@ -119,6 +119,13 @@ pub enum Calculator {
         /// Each one number, or "11 22 33 12 13 23"
         #[arg(required = true, allow_hyphen_values = true)]
         values: Vec<String>,
+    },
+    /// The product of matrices, with its determinant, inverse and eigenvectors
+    Matrices {
+        /// Each "0 1 0; 1 0 0; 0 0 -1", or I, -I, axes as "b a -c", or two lattices of P A B C I F
+        /// R_obv R_rev as "P F"; the first stands on the left
+        #[arg(required = true, allow_hyphen_values = true)]
+        matrices: Vec<String>,
     },
     /// Density, F(000), absorption and scattering length density
     Matter {
@@ -321,6 +328,7 @@ pub fn calculator(asked: &Calculator) -> Result<(), Error> {
                 cell,
             })
         }
+        Calculator::Matrices { matrices } => Calculate::Matrices(AskMatrices { matrices }),
         Calculator::Matter {
             formula,
             units,

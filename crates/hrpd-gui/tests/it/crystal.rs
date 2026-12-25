@@ -85,6 +85,12 @@ fn small_calculations_are_made_beside_the_pattern() {
     screen.click("Calculate");
     screen.until("the axes", |s| s.sees("0.1125") || s.sees("1.0000"));
     screen.picture("displacements");
+    screen.click("kind of calculation");
+    screen.take("products of matrices");
+    screen.typed("matrices of the calculation", "b a -c\nP F");
+    screen.settle();
+    screen.click("Calculate");
+    screen.until("the product", |s| s.sees("determinant 4"));
     let files = folder("calculator-file");
     let molecules = files.join("two.xyz");
     let water = "3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n";
