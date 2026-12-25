@@ -59,6 +59,7 @@ impl Axis {
                 model: ExtinctionModel::Anisotropic,
                 ..
             } => list == Some(ListKind::Crystal),
+            TermSpec::MagneticDomains { .. } => list == Some(ListKind::Crystal),
             TermSpec::OverallDisplacement { .. } | TermSpec::Extinction { .. } => true,
             TermSpec::Capillary { .. }
             | TermSpec::March { .. }

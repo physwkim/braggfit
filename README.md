@@ -678,6 +678,12 @@ the domains, the first being the rest; `hklf5` brings the domains itself, and Fu
 With `domain_scales` every domain but the first has instead a scale of its own, `<phase>/scale2`, `…3`, and `<phase>/scale` is
 that of the first alone. Each is free, fixed or tied by itself, as `"g/scale3" = { tie = "2 * {g/scale2}" }`: for a domain
 whose scale is known, or crystals measured one after the other in one list.
+Magnetic domains, which differ in the moments alone, are given to the phase:
+`magnetic_domains = [{ rotation = [[1, 0, 0], [0, -1, 0], [0, 0, -1]] }, { rotation = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], conjugate = true }]`
+has two after the first, with the shares `<phase>/domain2` and `<phase>/domain3`, the first being the rest. `rotation`, by rows for
+coordinates, has to keep the cell and turns the moments; with `turns_atoms = true` the atoms turn too, the propagation
+vector never. `conjugate` gives a helix its other sense. What the nuclei scatter is the same in all, and extinction
+weakens every domain by its own intensity. They are for lists of a crystal without flipping ratios.
 `white` is FullProf's file of a crystal in a white beam (Laue or time of flight): each reflection has its own wavelength,
 which its extinction follows, and the number of its scale becomes the domain. It names no phases: with several, give each its own
 list in its own `[[pattern]]`, with `phase` in `[pattern.data.intensities]` and `patterns` under the `[[phase]]`. Its equivalents are not averaged, and it is

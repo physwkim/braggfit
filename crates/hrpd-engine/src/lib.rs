@@ -8,6 +8,7 @@ mod bragg;
 mod cif;
 mod density;
 mod displacement;
+mod domains;
 mod energy;
 mod experiment;
 mod extinction;
@@ -77,6 +78,7 @@ pub use density::{
     SlaterMultipole,
 };
 pub use displacement::OverallDisplacement;
+pub use domains::{MagneticDomain, MagneticDomains};
 pub use energy::{
     EnergyAbsorption, EnergyDetector, EnergyDispersive, SpecimenShape, SpectrumCurve,
 };

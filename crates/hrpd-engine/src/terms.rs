@@ -24,11 +24,11 @@ use crate::{
     Distribution, EnergyDispersive, EngineError, Extinction, ExtinctionModel, Extinguished,
     ExtraSize, Film, FilmLayer, FixedIncidence, HarmonicStrain, Harmonics, HklFactor, HklFactors,
     HklShift, HklShifts, Integrated, IntensityCurve, IntensityList, LineAbsorption, LineThickness,
-    Lorentz, LorentzLaw, MagneticLines, March, ModeAmplitudes, Offset, Oriented,
-    OverallDisplacement, Overflow, PairDistribution, PhaseShift, PhaseZero, Pitschke, Plate,
-    PlateLine, PoleDensity, PoleShare, Poles, Radiation, ResolutionFile, Roughness, SatelliteSize,
-    Single, Size, SizeShape, Strain, StrainComponent, TextureAxis, TextureMixture, TimeOfFlight,
-    Transmission, Turbostratic, VariableSlit, upstream,
+    Lorentz, LorentzLaw, MagneticDomain, MagneticDomains, MagneticLines, March, ModeAmplitudes,
+    Offset, Oriented, OverallDisplacement, Overflow, PairDistribution, PhaseShift, PhaseZero,
+    Pitschke, Plate, PlateLine, PoleDensity, PoleShare, Poles, Radiation, ResolutionFile,
+    Roughness, SatelliteSize, Single, Size, SizeShape, Strain, StrainComponent, TextureAxis,
+    TextureMixture, TimeOfFlight, Transmission, Turbostratic, VariableSlit, upstream,
 };
 
 /// Largest axial span, in FWHM, that [`Axial`] integrates to 0.1 % of the height.
@@ -72,6 +72,19 @@ pub struct Condition {
     pub slack: f64,
     /// What is wrong when it does not hold.
     pub broken: String,
+}
+
+impl Condition {
+    /// That shares which leave the rest to another do not add up to more than 1.
+    pub(crate) fn of_shares(names: &[String]) -> Self {
+        Self {
+            offset: 1.0,
+            terms: names.iter().map(|name| (name.clone(), -1.0)).collect(),
+            beside: Vec::new(),
+            slack: 1.0e-9,
+            broken: format!("{} add up to more than 1", names.join(", ")),
+        }
+    }
 }
 
 /// What can give reflections of one phase widths of their own.
@@ -237,6 +250,11 @@ pub enum TermSpec {
     ModeAmplitudes {
         phase: usize,
         names: Vec<String>,
+    },
+    /// [`MagneticDomains::new`]
+    MagneticDomains {
+        phase: usize,
+        domains: Vec<MagneticDomain>,
     },
     Roughness {
         p: f64,
@@ -446,6 +464,10 @@ impl TermSpec {
                 phase: index,
                 ref names,
             } => Arc::new(ModeAmplitudes::new(index, phase(index)?, names)?),
+            Self::MagneticDomains {
+                phase: index,
+                ref domains,
+            } => Arc::new(MagneticDomains::new(index, phase(index)?, domains)?),
             Self::Plate {
                 mu_per_cm,
                 thickness_mm,
@@ -627,6 +649,16 @@ pub trait Term: Debug + Send + Sync {
 
     /// The phase whose structure its parameters are part of, one for all patterns.
     fn of_structure(&self) -> Option<usize> {
+        None
+    }
+
+    /// The magnetic domains of a phase after the first.
+    fn domains(&self, _phase: usize) -> &[MagneticDomain] {
+        &[]
+    }
+
+    /// The share of a magnetic domain of a phase, from 0.
+    fn of_domain(&self, _phase: usize, _domain: usize, _values: &[f64]) -> Option<Effect> {
         None
     }
 
@@ -975,6 +1007,13 @@ impl Terms {
                     .into(),
             ));
         }
+        let of_domains =
+            |term: &Arc<dyn Term>| matches!(term.spec(), Some(TermSpec::MagneticDomains { .. }));
+        if !crystal && setup.terms.iter().any(of_domains) {
+            return Err(EngineError::Unsupported(
+                "magnetic domains need the intensities of a crystal".into(),
+            ));
+        }
         crate::background::Debye::check(setup)?;
         if let Some(own) = PairDistribution::of(setup) {
             own.check(setup)?;
@@ -1143,6 +1182,24 @@ impl Terms {
             false => list.share(component, values),
         };
         factor.times(&share, own)
+    }
+
+    /// The magnetic domains of a phase; the first alone where it has no others.
+    pub fn domains(&self, phase: usize) -> Vec<hrpd_magnetic::Domain> {
+        let others = self.terms.iter().flat_map(|(term, _)| term.domains(phase));
+        std::iter::once(hrpd_magnetic::Domain::FIRST)
+            .chain(others.map(Into::into))
+            .collect()
+    }
+
+    /// `factor` times the share of a magnetic domain.
+    pub fn of_domain(&self, factor: Effect, (p, domain): (usize, usize), values: &[f64]) -> Effect {
+        self.terms.iter().fold(factor, |factor, (term, own)| {
+            match term.of_domain(p, domain, &values[own.clone()]) {
+                Some(share) => factor.times(&share, own),
+                None => factor,
+            }
+        })
     }
 
     pub fn bank(&self) -> Option<&dyn FixedAngle> {

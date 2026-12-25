@@ -262,6 +262,8 @@ struct Arm {
     other: Option<usize>,
     /// Of the one with fewer equivalents.
     hkl: [f64; 3],
+    /// The magnetic domain that it is of alone.
+    domain: Option<usize>,
 }
 
 /// A reflection after extinction.
@@ -1024,6 +1026,7 @@ impl Arm {
                 share: rest,
                 other: None,
                 hkl,
+                domain: None,
             });
         }
     }
@@ -1046,12 +1049,12 @@ impl PhaseModel {
     }
 
     /// What tells the reflections of a phase from each other, whatever its cell.
-    fn labels(&self) -> impl Iterator<Item = (Option<(usize, i32)>, [i32; 3])> {
+    fn labels(&self) -> impl Iterator<Item = (Option<(usize, i32, usize)>, [i32; 3])> {
         let nuclear = self.hkl.iter().map(|&hkl| (None, hkl));
         nuclear.chain(
             self.satellites
                 .iter()
-                .map(|s| (Some((s.wave, s.order)), s.hkl)),
+                .map(|s| (Some((s.wave, s.order, s.domain)), s.hkl)),
         )
     }
 
@@ -2057,6 +2060,7 @@ impl<'a> Model<'a> {
                         share: count / of,
                         other: Some(other),
                         hkl,
+                        domain: None,
                     });
                 }
             }
@@ -3171,6 +3175,7 @@ impl<'a> Model<'a> {
             let counts = phase.shell_counts();
             let cell = self.cell(p, params)?;
             let metric = Metric::new(cell);
+            let domains = self.terms.domains(p);
             for (structure, set) in structures.iter_mut().zip(&phase.anomalous) {
                 let lengths = phase.amplitudes(&s, set)?;
                 let strengths = execution().map_ordered(satellites.len(), 16, |r| {
@@ -3186,7 +3191,7 @@ impl<'a> Model<'a> {
                         let k = phase.shells.iter().position(|shell| shell.site == site)?;
                         Some(phase.shells[k].aspherical(q, (cell, &metric), &shells[k]))
                     };
-                    let strength = now.evaluate(&satellites[r], length, &counts, spread);
+                    let strength = now.evaluate(&satellites[r], &domains, length, &counts, spread);
                     let by: Vec<_> = now.derivatives(&strength).collect();
                     (strength.intensity, by)
                 });
@@ -3460,6 +3465,10 @@ impl<'a> Model<'a> {
             let with = arm.other.map_or(0.0, |r| strengths[r] / multiplicity(r));
             let (own, slope) =
                 (self.terms).extinguish(factor.clone(), &ray, square + with, unit, &at.terms);
+            let own = match arm.domain {
+                Some(domain) => (self.terms).of_domain(own, (ray.phase, domain), &at.terms),
+                None => own,
+            };
             slopes.push((arm.other, arm.share * own.value * slope));
             total.add(&own.scaled(arm.share), &(0..at.terms.len()));
         }

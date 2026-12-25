@@ -198,6 +198,21 @@ const PIECES: &[Entry] = &[
         "[[phase]]\nname = \"PbSO4\"\ncif = \"PbSO4.cif\"\namplitudes = [\"Q1\"]\n[parameters]\n@",
     ),
     ("least = 0", &[], "[background]\n@"),
+    (
+        "magnetic_domains = [{ rotation = [[1, 0, 0], [0, -1, 0], [0, 0, -1]] }, { rotation = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], conjugate = true }]",
+        &[],
+        "[data]\nfile = \"columns.hkl\"\n[data.intensities]\nformat = \"columns\"\nMOMENT",
+    ),
+    (
+        "turns_atoms = true",
+        &[],
+        "[data]\nfile = \"columns.hkl\"\n[data.intensities]\nformat = \"columns\"\n[instrument]\n\
+         radiation = \"neutron\"\n[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n\
+         magnetic_domains = [{ rotation = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], @ }]\n\
+         [phase.magnetic]\nwaves = [[0, 0, 0.5]]\n[[phase.magnetic.moments.atoms]]\n\
+         name = \"Mn\"\nsite = \"Mn1\"\nmoments = [{ real = [0, 0, 3] }]\n\
+         form_factor = { table = \"magnetic_form_factors.json\", ion = \"Mn3+\" }",
+    ),
     ("{ bin_width = 0.010 }", &[], "[data]\nsampling = @"),
     ("frame = 3", &[], ""),
     ("excluded = [[20.0, 21.5], [35.2, 35.6]]", &[], DATA),

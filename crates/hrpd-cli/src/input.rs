@@ -12,15 +12,15 @@ use hrpd_engine::{
     HklFactor, HklFactors, HklShift, HklShifts, Hump, Humps, Image, IncidentSpectrum,
     IntensityCurve, IntensityList, Internal, Interpolation, Inverse, Line, LineAbsorption,
     LineRatio, LineThickness, LineWavelength, LineWidths, Link, ListFile, ListKind, Listing,
-    Lorentz, LorentzLaw, Magnetic, MagneticLines, March, Measured, Member, ModeAmplitudes,
-    Modulated, Offset, Oriented, OverallDisplacement, Overflow, Overlap, PairDistribution, Part,
-    PeakShape, Phase, PhaseLineWidths, PhaseShift, PhaseZero, Pitschke, Plate, PlateLine, Points,
-    PoleDensity, PoleShare, Poles, PulseShape, Quantity, Radiation, ResolutionFile, Restraint,
-    Roughness, Sampling, SatelliteSize, ScatteringLength, Setup, Single, Size, SizeShape,
-    SmallestMagneticSpacing, SmallestSpacing, SpecimenShape, SpectrumCurve, Sphere, Spherical,
-    SphericalAxes, Stacked, State, Strain, StrainComponent, Term, TermSpec, TextureAxis,
-    TextureMixture, TimeOfFlight, Tls, Transmission, Turbostratic, VariableSlit, Wavelength,
-    Weighting,
+    Lorentz, LorentzLaw, Magnetic, MagneticDomain, MagneticDomains, MagneticLines, March, Measured,
+    Member, ModeAmplitudes, Modulated, Offset, Oriented, OverallDisplacement, Overflow, Overlap,
+    PairDistribution, Part, PeakShape, Phase, PhaseLineWidths, PhaseShift, PhaseZero, Pitschke,
+    Plate, PlateLine, Points, PoleDensity, PoleShare, Poles, PulseShape, Quantity, Radiation,
+    ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize, ScatteringLength, Setup, Single,
+    Size, SizeShape, SmallestMagneticSpacing, SmallestSpacing, SpecimenShape, SpectrumCurve,
+    Sphere, Spherical, SphericalAxes, Stacked, State, Strain, StrainComponent, Term, TermSpec,
+    TextureAxis, TextureMixture, TimeOfFlight, Tls, Transmission, Turbostratic, VariableSlit,
+    Wavelength, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_pcr::Structure;
@@ -1261,6 +1261,9 @@ struct PhaseFile {
     intensities: Option<IntensitiesEntry>,
     /// For neutrons: a [`Magnetic`], whose form factors are as [`form_factor`] takes them.
     magnetic: Option<toml::Table>,
+    /// Those after the first, with their shares `<phase>/domain2` and so on, in a list of a crystal.
+    #[serde(default)]
+    magnetic_domains: Vec<MagneticDomain>,
     /// A [`Modulated`], whose form factors are as [`form_factor`] takes them.
     modulated: Option<toml::Table>,
     /// Parameters of the widths and the shift of the magnetic lines alone.
@@ -1952,6 +1955,13 @@ impl Input {
         let has_texture = !(is_beside && list.as_ref().is_none_or(|(own, ..)| of_crystal(own)));
         let has_extinction = list.is_some()
             || !is_beside && (self.patterns.iter()).all(|own| own.data.intensities.is_none());
+        // What is beside the list of a crystal does not tell the domains apart, and X-rays see none.
+        let is_crystal = matches!(&list, Some((own, ..)) if of_crystal(own));
+        let mut others = self
+            .patterns
+            .iter()
+            .filter(|one| Some(one.name.as_str()) != own.name);
+        let has_domains = !xray && (is_crystal || others.all(|one| one.data.intensities.is_none()));
         for (index, (entry, phase)) in entries.into_iter().zip(&mut phases).enumerate() {
             let axis = |field: &str| {
                 let bank = instrument.time_of_flight.as_ref();
@@ -2052,6 +2062,10 @@ impl Input {
                     phase,
                     &entry.amplitudes,
                 )?));
+            }
+            if !entry.magnetic_domains.is_empty() && has_domains {
+                let own = MagneticDomains::new(index, phase, &entry.magnetic_domains)?;
+                terms.push(Arc::new(own));
             }
             if let Some(b) = entry.b_overall {
                 terms.push(Arc::new(OverallDisplacement::new(index, phase, b)));
@@ -4149,6 +4163,31 @@ mod tests {
         [pattern.anomalous]
         g = "table"
     "#;
+
+    #[test]
+    fn only_a_crystal_tells_the_magnetic_domains_apart() {
+        let shares = |rest: &str| {
+            let phase = "magnetic_domains = [{ rotation = [[-1, 0, 0], [0, 1, 0], [0, 0, -1]] }]\n\
+                         [phase.magnetic]\nwaves = [[0, 0, 0]]\n\
+                         operations = [\"-x+1/2,-y,z+1/2,-1\", \"-x,y+1/2,-z+1/2,1\"]\n\
+                         [[phase.magnetic.moments.atoms]]\nname = \"m\"\nsite = \"Pb1\"\n\
+                         form_factor = { table = [[0, 1], [0.5, 0.4], [2, 0.02]] }\n\
+                         moments = [{ real = [1, 0, 0] }]";
+            let snapshot = two(&format!("{phase}\n{rest}"))?.snapshot();
+            let names = snapshot.params.keys();
+            let names = names.filter(|name| name.contains("/domain"));
+            Ok::<Vec<String>, Error>(names.cloned().collect())
+        };
+        let neutrons = "wavelength = 0.71\nradiation = \"neutron\"";
+        let crystal = CRYSTAL.split("[pattern.anomalous]").next().unwrap();
+        let crystal = crystal.replace("wavelength = 0.71", neutrons);
+        assert_eq!(shares(&crystal).unwrap(), ["c/g/domain2"]);
+        let error = shares("").unwrap_err().to_string();
+        assert!(
+            error.contains("need the intensities of a crystal"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn a_crystal_beside_patterns_takes_only_what_is_for_it() {

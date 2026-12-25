@@ -3740,6 +3740,8 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
     let (zero, corrections): (Vec<Value>, _) = corrections.into_iter().partition(is_zero);
     let of_crystal = |example: &Value| example["extinction"]["model"] == "anisotropic";
     let (of_crystal, corrections): (Vec<Value>, _) = corrections.into_iter().partition(of_crystal);
+    let of_moments = |example: &Value| example.get("magnetic_domains").is_some();
+    let (of_moments, corrections): (Vec<Value>, _) = corrections.into_iter().partition(of_moments);
     for example in corrections {
         let mut all = vec![example.clone()];
         let needed = match kind(&example).as_str() {
@@ -3831,17 +3833,24 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
             corrections.insert(kind(&zero[0]));
         }
     }
-    let revision = shared.snapshot().revision;
-    let back = json!({ "base_revision": revision, "revision": 0 });
-    client.call("revert", back).unwrap();
     std::fs::write(folder.join("list.txt"), "1 0 0 25 1\n0 1 0 36 2\n").unwrap();
-    let load = json!({
-        "base_revision": shared.snapshot().revision, "path": "list.txt",
-        "intensity_list": { "format": "columns" },
-    });
-    client.call("load_data", load).unwrap();
-    let shown = client.call("list_models", json!({})).unwrap();
-    let mut shown = shown["in_use"][0]["corrections"].clone();
+    let list_after = |revision: u64| {
+        let back = json!({ "base_revision": shared.snapshot().revision, "revision": revision });
+        client.call("revert", back).unwrap();
+        let load = json!({
+            "base_revision": shared.snapshot().revision, "path": "list.txt",
+            "intensity_list": { "format": "columns" },
+        });
+        client.call("load_data", load).unwrap();
+        let shown = client.call("list_models", json!({})).unwrap();
+        shown["in_use"][0]["corrections"].clone()
+    };
+    let mut shown = list_after(neutrons);
+    shown.as_array_mut().unwrap().extend(of_moments);
+    let again = set(json!({ "corrections": shown }));
+    assert_eq!(again["in_use"][0]["corrections"], shown);
+    corrections.insert(kind(shown.as_array().unwrap().last().unwrap()));
+    let mut shown = list_after(0);
     corrections.insert(kind(&shown[0]));
     shown[0]["intensities"]["half_wavelength"] = json!(true);
     shown.as_array_mut().unwrap().extend(of_crystal);

@@ -310,6 +310,7 @@ fn of_term<'a>(term: &'a mut TermSpec, phases: &[String]) -> Vec<Slot<'a>> {
         | TermSpec::PhaseShift { .. }
         | TermSpec::PhaseZero { .. }
         | TermSpec::ModeAmplitudes { .. }
+        | TermSpec::MagneticDomains { .. }
         | TermSpec::Oriented { .. }
         | TermSpec::HklFactors { .. }
         | TermSpec::Turbostratic { .. }

@@ -76,6 +76,7 @@ fn by_reflection(term: &TermSpec) -> Option<(usize, &'static str)> {
         | TermSpec::PhaseShift { .. }
         | TermSpec::PhaseZero { .. }
         | TermSpec::ModeAmplitudes { .. }
+        | TermSpec::MagneticDomains { .. }
         | TermSpec::Roughness { .. }
         | TermSpec::Pitschke { .. }
         | TermSpec::Wavelength

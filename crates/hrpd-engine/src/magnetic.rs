@@ -656,6 +656,7 @@ impl Now {
                 order: 1,
                 spacing: r.spacing,
                 multiplicity: r.multiplicity,
+                domain: 0,
             });
             satellites.collect()
         };
@@ -669,6 +670,7 @@ impl Now {
                     order: r.order,
                     spacing: r.spacing,
                     multiplicity: r.multiplicity,
+                    domain: 0,
                 });
                 satellites.collect()
             }),
@@ -678,10 +680,11 @@ impl Now {
 
     /// `lengths` gives the scattering length of a site of a modulated structure and its slope by
     /// (sin θ/λ)², `spread` that of one on a shell in parts of it, with as many parameters as
-    /// `counts` says.
+    /// `counts` says; `domains` are those of [`crate::terms::Terms::domains`].
     pub(crate) fn evaluate(
         &self,
         satellite: &Satellite,
+        domains: &[magnetic::Domain],
         lengths: impl Fn(usize, f64) -> (Complex64, Complex64),
         counts: &[usize],
         spread: impl Fn(usize, [f64; 3]) -> Option<Aspherical>,
@@ -692,7 +695,9 @@ impl Now {
             order,
             spacing,
             multiplicity,
+            domain,
         } = *satellite;
+        let domain = &domains[domain];
         let reflection = magnetic::Reflection {
             wave,
             hkl,
@@ -701,14 +706,13 @@ impl Now {
         };
         match &self.built {
             Built::Atoms(built) => {
-                built.evaluate_with(&reflection, &self.densities.counts, |atom, q| {
+                built.evaluate_turned(&reflection, domain, &self.densities.counts, |atom, q| {
                     self.densities.at(atom, 0, q)
                 })
             }
             Built::Modes(built) => {
-                built.evaluate_with(&reflection, &self.densities.counts, |(site, image), q| {
-                    self.densities.at(site, image, q)
-                })
+                let density = |(site, image), q| self.densities.at(site, image, q);
+                built.evaluate_turned(&reflection, domain, &self.densities.counts, density)
             }
             Built::Modulated(built) => {
                 let satellite = magnetic::Satellite {
@@ -2801,7 +2805,13 @@ mod tests {
                 let q = one.hkl.map(f64::from);
                 let wanted = by_hand(ORTHORHOMBIC, &coefficients, [1.2, 0.7, -2.0], q);
                 let found = now
-                    .evaluate(&one, |_, _| Default::default(), &[], |_, _| None)
+                    .evaluate(
+                        &one,
+                        &[magnetic::Domain::FIRST],
+                        |_, _| Default::default(),
+                        &[],
+                        |_, _| None,
+                    )
                     .intensity;
                 let wanted = f64::from(one.multiplicity) * wanted;
                 assert!(
@@ -2881,7 +2891,10 @@ mod tests {
                 for one in now.reflections(1.6).unwrap().iter().step_by(5) {
                     let at = |cell, sites: &[SiteNow], values: &[f64]| {
                         let now = model.at(cell, sites, values).unwrap();
-                        now.evaluate(one, |_, _| Default::default(), &[], |_, _| None)
+                        {
+                            let first = [magnetic::Domain::FIRST];
+                            now.evaluate(one, &first, |_, _| Default::default(), &[], |_, _| None)
+                        }
                     };
                     let strength = at(nuclear.cell, &nuclear.sites, &values);
                     let slope = |by: By| -> f64 {

@@ -746,7 +746,7 @@ fn every_correction_shape_and_background_has_a_widget() {
     ] {
         for example in examples {
             let kind = kind(&example);
-            // These come with their data, and an anisotropic extinction needs a crystal.
+            // These come with their data; an anisotropic extinction and magnetic domains need a crystal.
             let of_crystal = example["extinction"]["model"] == "anisotropic";
             if matches!(
                 kind,
@@ -756,6 +756,7 @@ fn every_correction_shape_and_background_has_a_widget() {
                     | "phase_zero"
                     | "debye_over_time"
                     | "debye_over_energy"
+                    | "magnetic_domains"
             ) || of_crystal
             {
                 continue;
@@ -853,7 +854,10 @@ fn every_correction_shape_and_background_has_a_widget() {
     std::fs::write(&file, "1 0 0 25 1\n0 1 0 36 2\n").unwrap();
     let mut screen = Screen::opened("kinds", &path, SIZES[0]);
     screen.click("1 Data");
+    chooses(&mut screen, "radiation first: radiation", "neutrons");
+    magnetic(&mut screen);
     load_list(&mut screen, "columns h k l F² σ", None, &file);
+    chooses(&mut screen, "Add correction", "magnetic domains");
     note(&screen);
     assert_eq!(
         reached,

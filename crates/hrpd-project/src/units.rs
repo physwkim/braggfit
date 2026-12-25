@@ -202,6 +202,7 @@ fn of_phase(name: &str, axis: Axis) -> Option<&'static str> {
             }
             // In the unit of what the ties give, whatever that is.
             _ if name.starts_with("amplitude_") => return None,
+            _ if numbered(name, "domain") => "",
             _ if name.ends_with("_mixing") => "",
             _ if digits("s", 3) => "1e-8/angstrom^4",
             _ if name.starts_with("size_") || name.starts_with("satellite_size") => "1e-3/angstrom",

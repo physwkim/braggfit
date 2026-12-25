@@ -87,6 +87,7 @@ impl Model<'_> {
             spacings.push(d);
         }
         let peaks = self.contributions(params, &spacings, &structures)?;
+        let at = self.values(params)?;
         let data = &self.setup.data;
         let mut whole = vec![0.0; data.intensity.len()];
         for (&point, intensity) in peaks.point.iter().zip(&peaks.intensity) {
@@ -108,10 +109,21 @@ impl Model<'_> {
             let indices = self.indices(p, params)?;
             let factors = self.factors(p, &spacings[p], params)?;
             let strengths = &structures[p][phase.set[0]].intensity;
-            for group in self.groups(p, &indices) {
+            // The magnetic domains of a reflection follow each other and are one here.
+            let domains = |r: usize| match self.domain(p, r) {
+                None => 0..1,
+                Some(_) => 0..self.terms.domains(p).len(),
+            };
+            for mut group in self.groups(p, &indices) {
+                group.retain(|&r| self.domain(p, r).is_none_or(|domain| domain == 0));
                 let (mut mean, mut intensity) = (Mean::default(), [0.0; 2]);
                 for &r in &group {
-                    for ((_, i), own) in parts.range(((p, r), 0)..=((p, r), usize::MAX)) {
+                    for (_, i) in parts
+                        .range(((p, r), 0)..=((p, r), usize::MAX))
+                        .map(|(at, _)| at)
+                    {
+                        let own = domains(r).filter_map(|n| parts.get(&((p, r + n), *i)));
+                        let own: f64 = own.sum();
                         if whole[*i] <= least {
                             continue;
                         }
@@ -126,7 +138,16 @@ impl Model<'_> {
                     continue;
                 };
                 let calculated = intensity[0] / f64::max(intensity[1], 1.0);
-                let each = |r: &usize| strengths[*r] / phase.multiplicity[*r] as f64;
+                let each = |r: &usize| {
+                    let own = domains(*r).map(|n| {
+                        let one = Effect::constant(strengths[r + n], at.terms.len());
+                        match self.domain(p, r + n) {
+                            None => one.value,
+                            Some(domain) => self.terms.of_domain(one, (p, domain), &at.terms).value,
+                        }
+                    });
+                    own.sum::<f64>() / phase.multiplicity[*r] as f64
+                };
                 found.push(Reflection {
                     phase: self.setup.phases[p].name.clone(),
                     hkl: indices[r],
@@ -183,6 +204,7 @@ impl Model<'_> {
                 order: 1,
                 spacing,
                 multiplicity: 1,
+                domain: 0,
             };
             let (_, own) = (now.polarized(&satellite, flipping.field))
                 .ok_or_else(|| refuse("the field has no direction in it"))?;
