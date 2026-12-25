@@ -47,8 +47,8 @@ use crate::model::{
     Pattern, Pcr, Phase, Point, Symmetry, WHITE,
 };
 use crate::text::{At, Issue, Number};
-use anisotropy::{Axis, Crystal, anisotropy};
-pub(crate) use anisotropy::{listed_image, quartic_terms};
+use anisotropy::{Axis, anisotropy};
+pub(crate) use anisotropy::{Crystal, listed_image, quartic_terms};
 use links::{Links, Move, Unit};
 use magnetic::{element, is_magnetic, is_nuclear, magnetic, satellites};
 use objects::Shell;

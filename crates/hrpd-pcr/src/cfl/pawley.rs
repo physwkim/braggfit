@@ -11,8 +11,8 @@ use phasesmith_io::{space_group_by_hall_symbol, space_group_by_number};
 
 use super::{Block, Item, Statement, parse, statements, symmetry, value};
 use crate::convert::{
-    BackgroundPeak, Folded, asked_for, average, constants, listed_image, members, quartic_terms,
-    space_group, standard,
+    BackgroundPeak, Crystal, Folded, asked_for, average, constants, listed_image, members,
+    quartic_terms, space_group, standard,
 };
 use crate::model::{Coded, Param, Pcr, Superspace};
 use crate::text::{At, Issue, Number};
@@ -217,8 +217,8 @@ enum Shape {
     Needle([f64; 3]),
     /// n₁h + n₂k + n₃l = n₄n + n₅, one size for each.
     Rules(Vec<[f64; 5]>),
-    /// Of a cubic crystal.
-    Harmonics,
+    /// By the size model of the control file.
+    Harmonics(i32),
 }
 
 #[derive(Clone)]
@@ -239,7 +239,7 @@ impl Size {
             Shape::Platelet(_) => 1,
             Shape::Needle(_) => -1,
             Shape::Rules(rules) => -(rules.len() as i32),
-            Shape::Harmonics => 17,
+            Shape::Harmonics(model) => *model,
         }
     }
 }
@@ -825,7 +825,8 @@ impl<'a> Maker<'a> {
             ) {
                 self.note(line, "without effect with this profile");
             } else {
-                let (size, values) = directed(line, &phase.symbol)?;
+                let crystal = Crystal::new(&phase.group, phase.cell);
+                let (size, values) = directed(line, &crystal)?;
                 for (i, value) in values.into_iter().enumerate() {
                     let key = (place, format!("SIZ{}", i + 1));
                     self.model.values.insert(key, value);
@@ -1209,8 +1210,12 @@ const SETS: [(&str, [f64; 5]); 3] = [
     ("00L", [1.0, 100.0, 0.0, 0.0, 0.0]),
 ];
 
+const ACROSS: &str = "the program measures these harmonics from an axis across that of the \
+                      crystal, so that reflections alike by symmetry differ; only the first is \
+                      converted";
+
 /// `model [Axis a b c] [Gauss_Fract x] p1 p2 …`
-fn directed(line: &Statement, symbol: &str) -> Result<(Size, Vec<f64>), Issue> {
+fn directed(line: &Statement, crystal: &Crystal) -> Result<(Size, Vec<f64>), Issue> {
     let kind = line.word(0, "the model")?.to_uppercase();
     let mut axis = None;
     let mut gaussian = 0.0;
@@ -1269,19 +1274,32 @@ fn directed(line: &Statement, symbol: &str) -> Result<(Size, Vec<f64>), Issue> {
             (Shape::Rules(rules), 9)
         }
         "SPHERICAL_HARMONICS" => {
-            let is_cubic = space_group(symbol).is_some_and(|group| group.number >= 195);
-            if !is_cubic || values.len() > 3 {
-                let reason =
-                    "of the harmonics only the first three of a cubic crystal are converted";
-                return Err(line.refuse(reason));
+            let mut own = [15, 17, 18, 22].into_iter();
+            let model = own.find(|model| crystal.is_of(*model));
+            match model {
+                Some(15) => (Shape::Harmonics(15), 9),
+                Some(17) => (Shape::Harmonics(17), 3),
+                Some(model) => (Shape::Harmonics(model), 6),
+                None => (Shape::Harmonics(22), 1),
             }
-            (Shape::Harmonics, 3)
         }
         _ => return Err(line.refuse(format!("{kind}: this model is not converted"))),
     };
     if values.len() > count {
+        if matches!(shape, Shape::Harmonics(22)) && count == 1 {
+            return Err(line.refuse(ACROSS));
+        }
         return Err(line.refuse(format!("more than the {count} sizes of the model")));
     }
+    let all = match (&shape, count) {
+        (Shape::Quadratic, _) => 6,
+        // The fourth is not converted, but `ANIS_SIZE` frees it too.
+        (Shape::Harmonics(17), _) => 4,
+        (Shape::Harmonics(_), 1) => 2,
+        (Shape::Harmonics(_), _) => count,
+        _ => values.len(),
+    };
+    values.resize(all, 0.0);
     let size = Size {
         line: line.line,
         shape,
@@ -1346,6 +1364,7 @@ fn quartic(line: &Statement, symbol: &str) -> Result<(Strain, Vec<f64>), Issue> 
             "more than the {count} coefficients of its Laue class"
         )));
     }
+    values.resize(count, 0.0);
     let strain = Strain {
         line: line.line,
         model,
@@ -1748,6 +1767,63 @@ impl Maker<'_> {
         row
     }
 
+    /// The program counts directions from c and a*, the control file from others by the model.
+    fn harmonics(&mut self) -> Result<(), Issue> {
+        for index in 0..self.phases.len() {
+            for (p, size) in self.phases[index].sizes.clone() {
+                let Shape::Harmonics(model) = size.shape else {
+                    continue;
+                };
+                let place = Place::Both(index, p);
+                let refuse = |reason: &str| Err(Issue::new(size.line, "Aniso_SIZE", reason));
+                let is_free = |maker: &Self, i: usize| maker.code(place, &format!("SIZ{i}")) != 0.0;
+                let crystal = Crystal::new(&self.phases[index].group, self.phases[index].cell);
+                if model == 17 && is_free(self, 4) {
+                    return refuse(
+                        "the fourth is not a harmonic of a cubic crystal; refine the others by name",
+                    );
+                }
+                if !crystal.is_of(model) {
+                    if (2..=15).any(|i| is_free(self, i)) {
+                        return refuse(ACROSS);
+                    }
+                    continue;
+                }
+                for (places, by) in crystal.counted_from_c(model) {
+                    let names: Vec<String> = places.iter().map(|i| format!("SIZ{i}")).collect();
+                    let codes = names.iter().map(|name| self.model.code(place, name));
+                    let codes: Vec<Option<Code>> = codes.collect();
+                    if codes.iter().any(Option::is_some) {
+                        let is_own = |name: &String| {
+                            let is_limited = |limit: &(usize, Key, [f64; 2])| {
+                                limit.1.0 == place && limit.1.1 == *name
+                            };
+                            self.users(place, name) == 1
+                                && !self.model.limits.iter().any(is_limited)
+                        };
+                        if !(codes.iter().all(Option::is_some) && names.iter().all(is_own)) {
+                            let all = names.join(", ");
+                            return refuse(&format!(
+                                "{all} become sums of each other; refine all or none of them, \
+                                 without ties or limits"
+                            ));
+                        }
+                    }
+                    let values = names.iter().map(|name| self.model.value(place, name));
+                    let values: Vec<f64> = values.collect();
+                    for (j, name) in names.into_iter().enumerate() {
+                        let sum = values.iter().zip(&by).map(|(value, row)| value * row[j]);
+                        self.model.values.insert((place, name.clone()), sum.sum());
+                        if let Some(code) = self.model.codes.get_mut(&(place, name)) {
+                            code.1 = 1.0;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The program shares the area of a background peak that is alike on both sides between its two
     /// shapes, a project the height, as the program does with the others.
     fn shares_of_height(&mut self) {
@@ -1909,6 +1985,7 @@ impl Maker<'_> {
 
     fn write(&mut self, cycles: usize) -> Result<(), Issue> {
         self.isotropic();
+        self.harmonics()?;
         self.shares_of_height();
         if !self.is_background_fixed {
             let all = self.model.values.keys();
@@ -2279,7 +2356,14 @@ impl Maker<'_> {
                     self.push(line, format!("{rule} {}", size.pairs()));
                 }
             }
-            Some((line, Shape::Harmonics)) => coded(self, line, "SIZ", &[5]),
+            Some((line, Shape::Harmonics(model))) => {
+                let counts: &[usize] = match model {
+                    15 => &[6, 3],
+                    17 => &[5],
+                    _ => &[6],
+                };
+                coded(self, line, "SIZ", counts);
+            }
             Some((_, Shape::Quadratic)) | None => {}
         }
         if has_form {

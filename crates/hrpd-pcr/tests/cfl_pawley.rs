@@ -330,13 +330,89 @@ fn harmonics_of_a_size_are_those_of_a_cubic_crystal() {
     };
     let project = Project::of(&file("Aniso_SIZE Spherical_Harmonics 8.0 2.0"));
     project.is("Salt/size_0_0", 8.0);
+    let told = rewritten(&file("Aniso_SIZE Spherical_Harmonics 8.0 0 0 2.0")).err();
+    assert!(told.unwrap().contains("more than the 3 sizes"));
+}
+
+#[test]
+fn harmonics_of_a_size_turn_from_c_and_a_to_the_axes_of_the_crystal() {
+    // The square roots of the mean squares of (3z² − 1) / 2 and x² − y².
+    let (along, across) = (5.0_f64.sqrt().recip(), 2.0 / 15.0_f64.sqrt());
+    let of = |cell: &str, group: &str, sizes: &str, commands: &str| {
+        let text = with(FILE, "5.6 5.6 5.6 90 90 90", cell);
+        let line = format!("  Spgr {group}\n  Aniso_SIZE Spherical_Harmonics {sizes}\n");
+        ordered(&with(&text, "  Spgr F m -3 m\n", &line), "", commands)
+    };
+    let rhombic = |sizes: &str| of("5.0 5.5 6.0 90 90 90", "P m m m", sizes, "");
+
+    // (3y² − 1) / 2 = −(3z² − 1) / 4 − 3 (x² − y²) / 4
+    let project = Project::of(&rhombic("8.0 2.0"));
+    project.is("Salt/size_0_0", 8.0);
+    project.is("Salt/size_2_0", -along);
+    project.is("Salt/size_2_2+", -1.5 * across);
+    // Along c only 4_0 is not 0, and there it is 3.
+    for (sizes, along_c) in [
+        ("8 0 0 9", 27.0 / 8.0),
+        ("8 0 0 0 9", -7.0),
+        ("8 0 0 0 0 9", 9.0),
+    ] {
+        Project::of(&rhombic(sizes)).is("Salt/size_4_0", along_c / 3.0);
+    }
+
+    let monoclinic = |sizes: &str| of("5.0 5.5 6.0 90 105 90", "P 1 2/m 1", sizes, "");
+    let project = Project::of(&monoclinic("8.0 2.0 3.0"));
+    project.is("Salt/size_2_0", 2.0 * along);
+    let (sin, cos) = 210.0_f64.to_radians().sin_cos();
+    project.is("Salt/size_2_2+", 3.0 * cos * across);
+    project.is("Salt/size_2_2-", -3.0 * sin * across);
+
+    let triclinic = |sizes: &str| of("5.0 5.5 6.0 90 105 90", "P -1", sizes, "");
+    let project = Project::of(&triclinic("8.0 2.0"));
+    project.is("Salt/size_2_0", -along);
+    project.is("Salt/size_2_2+", -1.5 * across);
+    let project = Project::of(&triclinic("8.0 0 0 0 2.0"));
+    project.is("Salt/size_2_0", 2.0 * along);
+    project.is("Salt/size_2_2+", -across);
+
+    let cell = "5.0 5.5 6.0 90 90 90";
+    let all = Project::of(&of(cell, "P m m m", "8.0 2.0", "VARY ANIS_SIZE"));
+    assert!(all.is_free("Salt/size_2_0") && all.is_free("Salt/size_4_4+"));
+    let told = rewritten(&of(cell, "P m m m", "8.0 2.0", "VARY SIZ2"));
+    assert!(told.err().unwrap().contains("refine all or none"));
+
+    let tetragonal =
+        |sizes: &str, commands: &str| of("5.0 5.0 6.0 90 90 90", "P 4/m m m", sizes, commands);
+    let project = Project::of(&tetragonal("8.0", "VARY SIZ1"));
+    project.is("Salt/size_0_0", 8.0);
+    assert!(project.is_free("Salt/size_0_0"));
     for text in [
-        file("Aniso_SIZE Spherical_Harmonics 8.0 0 0 2.0"),
-        sized("Aniso_SIZE Spherical_Harmonics 8.0 2.0"),
+        tetragonal("8.0 2.0", ""),
+        tetragonal("8.0", "VARY ANIS_SIZE"),
     ] {
         let told = rewritten(&text).err().unwrap();
-        assert!(told.contains("cubic"), "{told}");
+        assert!(told.contains("across that of the crystal"), "{told}");
     }
+}
+
+#[test]
+fn coefficients_that_a_line_leaves_out_are_refined_with_the_others() {
+    let strained = ordered(
+        &sized("Aniso_STRAIN Quartic_Form 1.0"),
+        "",
+        "VARY ANIS_STRAIN",
+    );
+    let project = Project::of(&strained);
+    project.is("Salt/s022", 0.0);
+    assert!(project.is_free("Salt/s400") && project.is_free("Salt/s022"));
+    let cubic = with(
+        FILE,
+        "  Spgr F m -3 m\n",
+        "  Spgr F m -3 m\n  Aniso_SIZE Spherical_Harmonics 8.0 2.0\n",
+    );
+    let named = Project::of(&ordered(&cubic, "", "VARY SIZ1 SIZ2 SIZ3"));
+    assert!(named.is_free("Salt/size_6_0"));
+    let told = rewritten(&ordered(&cubic, "", "VARY ANIS_SIZE")).err();
+    assert!(told.unwrap().contains("the fourth"));
 }
 
 #[test]

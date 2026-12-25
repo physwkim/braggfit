@@ -7,6 +7,7 @@ use phasesmith_crystallography::SpaceGroup;
 
 use super::links::{Links, Unit};
 use super::magnetic::is_magnetic;
+use super::rigid::cross;
 use super::{Log, Member, VARIANCE, is_active};
 use crate::model::{Block, Coded, Param};
 use crate::text::{At, Number};
@@ -247,6 +248,28 @@ fn highest(model: i32, name: &str) -> Option<f64> {
         _ => return None,
     };
     Some(value)
+}
+
+/// The harmonics of the second degree of [`SECOND`], each 1 at its highest, as sums of those of
+/// other axes, which are given in the axes of the first.
+fn seconds(axes: [[f64; 3]; 3]) -> [[f64; 5]; 5] {
+    const FORMS: [[[f64; 3]; 3]; 5] = [
+        [[-0.5, 0.0, 0.0], [0.0, -0.5, 0.0], [0.0, 0.0, 1.0]],
+        [[0.0, 0.0, 1.0], [0.0; 3], [1.0, 0.0, 0.0]],
+        [[0.0; 3], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]],
+        [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0; 3]],
+        [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0; 3]],
+    ];
+    FORMS.map(|form| {
+        let of = |i: usize, j: usize| dot(axes[i], form.map(|row| dot(row, axes[j])));
+        [
+            of(2, 2),
+            of(0, 2),
+            of(1, 2),
+            0.5 * (of(0, 0) - of(1, 1)),
+            of(0, 1),
+        ]
+    })
 }
 
 /// Which reflections a rule chooses: n₁h + n₂k + n₃l = n₄n + n₅.
@@ -622,7 +645,7 @@ impl Crystal {
     }
 
     /// Whether the harmonics of a size model are those of the Laue class in these axes.
-    fn is_of(&self, model: i32) -> bool {
+    pub fn is_of(&self, model: i32) -> bool {
         let two = |axis: usize| {
             self.has(std::array::from_fn(|i| {
                 std::array::from_fn(|j| match (i == j, i == axis) {
@@ -648,39 +671,68 @@ impl Crystal {
         }
     }
 
-    /// The harmonics of the second degree of the program, which has x along a and z along c*, in
-    /// those of the engine, which has z along c and x in the plane of both.
-    fn second(&self) -> [[f64; 5]; 5] {
+    /// The edge c of a crystal with x along a and z along c*.
+    fn edge(&self) -> [f64; 3] {
         let [_, _, _, alpha, beta, gamma] = self.cell.map(f64::to_radians);
-        let c = [
+        let [x, y] = [
             beta.cos(),
             (alpha.cos() - beta.cos() * gamma.cos()) / gamma.sin(),
         ];
-        let c = [c[0], c[1], (1.0 - c[0] * c[0] - c[1] * c[1]).sqrt()];
+        [x, y, (1.0 - x * x - y * y).sqrt()]
+    }
+
+    /// The harmonics of the second degree of the program, which has x along a and z along c*, in
+    /// those of the engine, which has z along c and x in the plane of both.
+    fn second(&self) -> [[f64; 5]; 5] {
+        let two = 2.0 / 15.0_f64.sqrt();
+        let c = self.edge();
         let across = (1.0 - c[0] * c[0]).sqrt();
         let axes = [
             [across, -c[0] * c[1] / across, -c[0] * c[2] / across],
             [0.0, c[2] / across, -c[1] / across],
             c,
         ];
-        const FORMS: [[[f64; 3]; 3]; 5] = [
-            [[-0.5, 0.0, 0.0], [0.0, -0.5, 0.0], [0.0, 0.0, 1.0]],
-            [[0.0, 0.0, 1.0], [0.0; 3], [1.0, 0.0, 0.0]],
-            [[0.0; 3], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]],
-            [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0; 3]],
-            [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0; 3]],
-        ];
-        FORMS.map(|form| {
-            let of = |i: usize, j: usize| dot(axes[i], form.map(|row| dot(row, axes[j])));
-            let two = 2.0 / 15.0_f64.sqrt();
-            [
-                of(2, 2) / 5.0_f64.sqrt(),
-                two * of(0, 2),
-                two * of(1, 2),
-                0.5 * two * (of(0, 0) - of(1, 1)),
-                two * of(0, 1),
-            ]
-        })
+        let units = [1.0 / 5.0_f64.sqrt(), two, two, two, two];
+        seconds(axes).map(|row| std::array::from_fn(|j| units[j] * row[j]))
+    }
+
+    /// Harmonics counted from c towards a* about the axis across both, as those of a size model:
+    /// the places of those that mix, from 1, and each in turn as a sum of the model's.
+    pub fn counted_from_c(&self, model: i32) -> Vec<(Vec<usize>, Vec<Vec<f64>>)> {
+        match model {
+            // The model counts from c* towards a about b.
+            15 => {
+                let angle = (90.0 - self.cell[4]).to_radians();
+                let pair = |first: usize, m: f64| {
+                    let (sin, cos) = (m * angle).sin_cos();
+                    let by = vec![vec![cos, sin], vec![-sin, cos]];
+                    (vec![first, first + 1], by)
+                };
+                vec![pair(3, 2.0), pair(6, 2.0), pair(8, 4.0)]
+            }
+            // The model counts from a towards b about c.
+            18 => vec![
+                (vec![2, 3], vec![vec![-0.5, -0.75], vec![1.0, -0.5]]),
+                (
+                    vec![4, 5, 6],
+                    vec![
+                        vec![3.0 / 8.0, 45.0 / 112.0, 35.0 / 64.0],
+                        vec![-7.0 / 9.0, -0.5, 49.0 / 72.0],
+                        vec![1.0, -9.0 / 14.0, 0.125],
+                    ],
+                ),
+            ],
+            22 => {
+                let c = self.edge();
+                let [alpha, gamma] = [self.cell[3], self.cell[5]].map(f64::to_radians);
+                let b = [gamma.cos(), gamma.sin(), 0.0];
+                let star = cross(b, c).map(|x| x / alpha.sin());
+                let across = cross(c, star);
+                let axes = std::array::from_fn(|i| [c[i], star[i], across[i]]);
+                vec![((2..=6).collect(), seconds(axes).map(Vec::from).to_vec())]
+            }
+            _ => Vec::new(),
+        }
     }
 
     fn symmetric(&self, form: &Form) -> Result<(), &'static str> {
