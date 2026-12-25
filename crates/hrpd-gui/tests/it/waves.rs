@@ -125,6 +125,8 @@ fn a_vector_is_found_and_given_to_the_phase() {
     assert!(own[0] == 0.0 && (own[2] - K).abs() < 0.002, "{own:?}");
     let theirs = by_client(&path);
     assert_eq!(theirs["solutions"][0]["waves"][0]["k"], json!(own));
+    assert_eq!(theirs["solutions"][0]["waves"][0]["letter"], "Λ");
+    assert!(screen.sees("line Λ (0, 0, u)"));
     assert_eq!(theirs["solutions"][0]["rank"], found.solutions[0].rank);
     assert_eq!(
         theirs["solutions"].as_array().unwrap().len(),

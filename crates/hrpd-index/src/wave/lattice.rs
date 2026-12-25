@@ -63,11 +63,11 @@ pub struct Near {
     shift: Vector,
 }
 
-fn over(m: &[Vector; 3], v: Vector) -> Vector {
+pub fn over(m: &[Vector; 3], v: Vector) -> Vector {
     m.map(|row| (0..3).map(|i| row[i] * v[i]).sum())
 }
 
-fn inverted(m: &[[f64; 3]; 3]) -> Option<[Vector; 3]> {
+pub fn inverted(m: &[[f64; 3]; 3]) -> Option<[Vector; 3]> {
     let minor = |i: usize, j: usize| {
         let [a, b] = [(i + 1) % 3, (i + 2) % 3];
         let [c, d] = [(j + 1) % 3, (j + 2) % 3];
@@ -150,6 +150,18 @@ impl Space {
     /// The hkl in a*, b*, c* of the cell.
     pub fn whole(&self, hkl: Vector) -> [i32; 3] {
         over(&self.out, hkl).map(|x| x.round() as i32)
+    }
+
+    /// a, b, c of the cell in the axes of the primitive one.
+    pub fn given(&self) -> [[i32; 3]; 3] {
+        self.out.map(|row| row.map(|x| x.round() as i32))
+    }
+
+    /// Å of a vector of the lattice in the primitive axes.
+    pub fn across(&self, x: [i32; 3]) -> f64 {
+        let own = inverted(&self.axes).unwrap_or([[0.0; 3]; 3]);
+        let along = |j: usize| (0..3).map(|i| f64::from(x[i]) * own[i][j]).sum::<f64>();
+        (0..3).map(|j| along(j).powi(2)).sum::<f64>().sqrt()
     }
 
     /// In Å⁻¹ at right angles.

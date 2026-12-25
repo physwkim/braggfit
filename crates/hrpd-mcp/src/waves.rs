@@ -106,6 +106,16 @@ pub fn vector(wave: &Wave) -> String {
     format!("({}, {}, {})", part(0), part(1), part(2))
 }
 
+/// Where in the zone a vector is: `line Λ (0, 0, u)`.
+#[must_use]
+pub fn place(wave: &Wave) -> String {
+    match (wave.kind, &wave.letter) {
+        (Special::General, _) => "any place in the zone".into(),
+        (kind, Some(letter)) => format!("{} {letter} {}", special(kind), wave.form),
+        (kind, None) => format!("{} {}", special(kind), wave.form),
+    }
+}
+
 /// The vectors of a solution: `(0, 0, 0.2873(2)) and (1/2, 0, 0)`.
 #[must_use]
 pub fn vectors(solution: &Solution) -> String {
@@ -130,9 +140,15 @@ pub fn satellite(line: &Satellite, count: usize) -> Option<String> {
 }
 
 fn of_solution((index, own): (usize, &Solution)) -> Value {
-    let waves = own.waves.iter().map(
-        |wave| json!({ "k": wave.k, "esd": wave.esd, "kind": special(wave.kind), "of": wave.form }),
-    );
+    let waves = own.waves.iter().map(|wave| {
+        json!({
+            "k": wave.k,
+            "esd": wave.esd,
+            "kind": special(wave.kind),
+            "of": wave.form,
+            "letter": wave.letter,
+        })
+    });
     json!({
         "solution": index + 1,
         "waves": waves.collect::<Vec<_>>(),

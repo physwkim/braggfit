@@ -5,6 +5,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::lattice::Space;
+use super::letter::Letters;
 use super::zone::{Stratum, Vector};
 use super::{Indexed, KEPT, Options, Satellite, Solution, Wave};
 use crate::merit::Line;
@@ -383,7 +384,7 @@ impl<'a> Hunt<'a> {
     }
 
     /// The best first, each vector once.
-    pub fn solutions(mut self, strata: &[Stratum]) -> Vec<Solution> {
+    pub fn solutions(mut self, strata: &[Stratum], letters: &Letters) -> Vec<Solution> {
         let trials = self.trials;
         for own in &mut self.found {
             let refined = usize::from(own.free > 0);
@@ -427,7 +428,7 @@ impl<'a> Hunt<'a> {
                 }
             });
             Solution {
-                waves: vec![Wave::new(self.space, &near, stratum, esd)],
+                waves: vec![Wave::new(self.space, letters, &near, stratum, esd)],
                 alike: Vec::new(),
                 explained: own.explained,
                 rank: own.rank,

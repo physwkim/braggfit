@@ -76,6 +76,7 @@ fn a_special_point_is_found_and_the_first() {
     );
     assert_eq!((best.waves[0].kind, best.explained), (Kind::Point, 8));
     assert_eq!(best.waves[0].form, "(1/2, 1/2, 0)");
+    assert_eq!(best.waves[0].letter.as_deref(), Some("M"));
     assert!(best.waves[0].esd.is_none() && best.rank > 5.0, "{best:?}");
     assert!(
         best.lines
@@ -94,6 +95,7 @@ fn a_vector_on_a_line_is_refined() {
     assert!(is_near(best.k, k, 4.0 * esd[2]), "{:?}", own[0]);
     assert!(esd[0] == 0.0 && esd[2] > 0.0 && esd[2] < 2.0e-3, "{esd:?}");
     assert_eq!((best.kind, best.form.as_str()), (Kind::Line, "(0, 0, u)"));
+    assert_eq!(best.letter.as_deref(), Some("Λ"));
     assert!(own.get(1).is_none_or(|next| next.rank < own[0].rank - 2.0));
 }
 
@@ -142,6 +144,7 @@ fn a_centred_lattice_and_a_cubic_one_have_their_own_zones() {
     let best = &own[0].waves[0];
     assert!(is_near(best.k, k, 0.003), "{:?}", own[0]);
     assert_eq!((best.kind, best.form.as_str()), (Kind::Line, "(u, u, u)"));
+    assert_eq!(best.letter.as_deref(), Some("Λ"));
 }
 
 #[test]

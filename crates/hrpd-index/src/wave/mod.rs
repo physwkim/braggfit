@@ -4,6 +4,7 @@
 
 mod boxes;
 mod lattice;
+mod letter;
 pub mod zone;
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,7 @@ use crate::{IndexError, refuse};
 use boxes::Hunt;
 pub use lattice::Basic;
 use lattice::{Near, Space};
+use letter::Letters;
 use zone::{Stratum, strata};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -91,6 +93,9 @@ pub struct Wave {
     pub kind: Kind,
     /// The vectors of its kind, as `(0, u, 1/2)`.
     pub form: String,
+    /// The letter of a point or line of the zone, for the standard axes of the lattice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letter: Option<String>,
 }
 
 /// A line with the satellite that a vector gives it: `hkl` + `order`·k.
@@ -159,12 +164,13 @@ pub fn search(
     }
     let space = Space::of(basic)?;
     let strata = strata(&space.operations);
+    let letters = Letters::of(&space);
     let hunt = |lines: &[Line]| -> Result<Vec<Solution>, IndexError> {
         let mut hunt = Hunt::new(&space, lines, options, threads.max(1), told, stop)?;
         for own in strata.iter().filter(|own| own.kind() <= options.upto) {
             hunt.stratum(own);
         }
-        Ok(hunt.solutions(&strata))
+        Ok(hunt.solutions(&strata, &letters))
     };
     let mut found = hunt(lines)?;
     let lacks = |own: &Solution| own.explained < lines.len() || own.waves[0].kind == Kind::General;
@@ -207,12 +213,19 @@ impl Stratum {
 }
 
 impl Wave {
-    fn new(space: &Space, near: &Near, stratum: &Stratum, esd: Option<[f64; 3]>) -> Self {
+    fn new(
+        space: &Space,
+        letters: &Letters,
+        near: &Near,
+        stratum: &Stratum,
+        esd: Option<[f64; 3]>,
+    ) -> Self {
         Self {
             k: near.k,
             esd,
             kind: stratum.kind(),
             form: space.form(near, stratum),
+            letter: (letters.name(&space.operations, stratum, near.own)).map(str::to_owned),
         }
     }
 }

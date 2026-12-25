@@ -65,7 +65,7 @@ fn the_vector_of_the_extra_peaks_is_found() {
     let mut lines = said.lines();
     let best = lines.find(|line| line.starts_with("  1 ")).unwrap();
     assert!(best.contains("(0.5, 0.5, 0)"), "{said}");
-    assert!(best.contains("point (1/2, 1/2, 0)"), "{said}");
+    assert!(best.contains("point M (1/2, 1/2, 0)"), "{said}");
     assert!(!said.contains("not explained"), "{said}");
 
     let done = hrpd(&folder, &["propagation", "a.toml", "--supercell", "3,3,2"]);

@@ -3,7 +3,7 @@
 use egui::{Button, ComboBox, ScrollArea, Sense, TextEdit, Ui};
 use egui_extras::{Column, TableBuilder};
 use hrpd_engine::{Magnetic, Moments, Radiation};
-use hrpd_mcp::waves::{satellite, special, vector, vectors};
+use hrpd_mcp::waves::{place, satellite, vector, vectors};
 use hrpd_project::peaks::Listed;
 use hrpd_project::waves::{Found, Kind, Options, Solution, Supercell, multiples, written};
 use hrpd_project::{End, Waves};
@@ -596,11 +596,7 @@ fn details(ui: &mut Ui, desk: &Desk<'_>, index: usize, own: &Solution) {
     let colors = desk.colors;
     ui.strong(format!("Vector {}", index + 1));
     for wave in &own.waves {
-        let place = match wave.kind {
-            Kind::General => "any place in the zone".into(),
-            kind => format!("special {} {}", special(kind), wave.form),
-        };
-        ui.label(format!("k = {}, {place}", vector(wave)));
+        ui.label(format!("k = {}, {}", vector(wave), place(wave)));
     }
     if !own.alike.is_empty() {
         let others: Vec<String> = own.alike.iter().map(written).collect();

@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use hrpd_cli::input::Error;
 use hrpd_cli::{open, println};
-use hrpd_mcp::waves::{satellite, special, vectors};
+use hrpd_mcp::waves::{place, satellite, special, vectors};
 use hrpd_project::peaks::Search;
 use hrpd_project::waves::{Found, Kind, Options, Supercell, multiples};
 use hrpd_project::{Command as Request, End, Reply, Waves};
@@ -118,7 +118,7 @@ pub fn run(args: &Args) -> Result<ExitCode, Error> {
         println!("  n   rank  peaks  k in a*, b*, c*");
     }
     for (index, own) in found.solutions.iter().enumerate() {
-        let forms: Vec<String> = own.waves.iter().map(form).collect();
+        let forms: Vec<String> = own.waves.iter().map(place).collect();
         println!(
             "{:>3} {:>6.1} {:>6}  {}  {}",
             index + 1,
@@ -185,11 +185,4 @@ fn supercells(found: &Found, cells: &[Supercell], shown: usize) -> Result<ExitCo
         );
     }
     Ok(ExitCode::SUCCESS)
-}
-
-fn form(wave: &hrpd_project::waves::Wave) -> String {
-    match wave.kind {
-        Kind::General => "any place in the zone".into(),
-        kind => format!("{} {}", special(kind), wave.form),
-    }
 }
