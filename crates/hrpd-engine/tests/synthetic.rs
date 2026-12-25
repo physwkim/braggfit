@@ -597,6 +597,30 @@ const SHAPES_OF_TIMES: Case = Case {
     ..RIETVELD
 };
 
+const OWN_WIDTHS_OVER_ENERGIES: Case = Case {
+    prepare: |setup| {
+        (ENERGIES.prepare)(setup);
+        let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/LaB6.cif");
+        let mut second = Phase::from_cif("h", &cif).unwrap();
+        second.own_widths = true;
+        setup.phases.push(second);
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("h/scale", 1.0e-3),
+        ("h/a", 4.1569),
+        ("h/sigma2", 2.0e-5),
+        ("h/gamma1", 2.0e-3),
+        ("pattern/sigma1", 5.0e-4),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
 const SPLIT_OVER_ENERGIES: Case = Case {
     prepare: |setup| {
         (ENERGIES.prepare)(setup);
@@ -1825,6 +1849,11 @@ fn energies_recover_the_truth() {
 fn peak_shapes_over_times_and_energies_recover_the_truth() {
     recovers_the_truth(&SHAPES_OF_TIMES);
     recovers_the_truth(&SPLIT_OVER_ENERGIES);
+}
+
+#[test]
+fn own_widths_over_energies_recover_the_truth() {
+    recovers_the_truth(&OWN_WIDTHS_OVER_ENERGIES);
 }
 
 #[test]

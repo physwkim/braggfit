@@ -132,7 +132,7 @@ fn a_pattern_becomes_one_of_energies_and_back_one_of_times() {
 }
 
 #[test]
-fn a_peak_shape_stays_with_data_of_the_same_axis() {
+fn a_peak_shape_and_own_widths_stay_with_data_of_the_same_axis() {
     let project = project(50);
     let shape = |phase: Option<&str>| Command::SetShape {
         pattern: "pattern".into(),
@@ -146,11 +146,18 @@ fn a_peak_shape_stays_with_data_of_the_same_axis() {
         calculates(&project);
         let now = project.snapshot();
         let setup = &now.experiment.patterns[0].setup;
+        assert_eq!(setup.phases[0].own_widths, setup.shape.is_some());
         [setup.shape.is_some(), setup.phases[0].shape.is_some()]
+    };
+    let widths = |own_widths| Command::SetOwnWidths {
+        pattern: "pattern".into(),
+        phase: "g".into(),
+        own_widths,
     };
     let give = || {
         project.execute(shape(None)).unwrap();
         project.execute(shape(Some("g"))).unwrap();
+        project.execute(widths(true)).unwrap();
         assert_eq!(shaped(), [true, true]);
     };
     let path = write("shaped", 12.0);
@@ -175,6 +182,7 @@ fn a_peak_shape_stays_with_data_of_the_same_axis() {
         .execute(data(&times, bank(PulseShape::Symmetric)))
         .unwrap();
     assert_eq!(shaped(), [true, true]);
+    project.execute(widths(false)).unwrap();
     project
         .execute(data(&times, bank(PulseShape::BackToBack)))
         .unwrap();

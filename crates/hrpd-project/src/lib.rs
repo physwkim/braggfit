@@ -2486,11 +2486,12 @@ fn set_bank(
     let stays_in_times =
         TimeOfFlight::of(setup).is_some() && matches!(bank, TermSpec::TimeOfFlight(_));
     // The rules of a peak shape go by d or by E, and none goes with a pulse of its own.
-    let keeps_shape = match bank {
-        TermSpec::TimeOfFlight(bank) => stays_in_times && bank.pulse == PulseShape::Symmetric,
+    let stays_on_axis = match bank {
         TermSpec::EnergyDispersive(_) => EnergyDispersive::of(setup).is_some(),
-        _ => false,
+        _ => stays_in_times,
     };
+    let keeps_shape = stays_on_axis
+        && !matches!(bank, TermSpec::TimeOfFlight(bank) if bank.pulse != PulseShape::Symmetric);
     let before = std::mem::take(&mut setup.terms);
     setup.radiation = match (bank, setup.radiation) {
         (TermSpec::Intensities(_) | TermSpec::PairDistribution(_), own) => own,
@@ -2522,7 +2523,7 @@ fn set_bank(
     }
     for phase in &mut setup.phases {
         phase.shape = phase.shape.take().filter(|_| keeps_shape);
-        phase.own_widths &= stays_in_times;
+        phase.own_widths &= stays_on_axis;
         phase.lebail = phase.lebail && has_peaks;
         phase.extraction.region = phase.extraction.region.filter(|_| stays_in_times);
         if !has_peaks {

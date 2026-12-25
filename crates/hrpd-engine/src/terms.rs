@@ -974,7 +974,8 @@ impl Terms {
             EnergyDispersive::check(setup)?;
             nothing_of_times(setup)?;
             nothing_of_a_pulse(setup)?;
-            let detector = Arc::new(EnergyDetector::new(&detector)?.over(ends)?);
+            let detector = EnergyDetector::new(&detector)?;
+            let detector = Arc::new(detector.with_phases(&setup.phases).over(ends)?);
             return Ok(Self::at_one_angle(setup, detector));
         }
         if setup.terms.iter().any(|term| term.is_of_axis()) {

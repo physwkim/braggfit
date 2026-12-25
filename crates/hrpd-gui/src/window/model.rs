@@ -1316,7 +1316,7 @@ impl Model {
                     operations: operations.filter(|part| !part.is_empty()).collect(),
                 }])
             });
-            if matches!(axis, Axis::Angle | Axis::Time) {
+            if axis.has_places() {
                 let words = ["those of the pattern", "own ones, added to those"];
                 let words = words.map(str::to_owned);
                 let key = format!("{}/{}: widths", member.name, phase.name);

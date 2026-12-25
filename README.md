@@ -418,7 +418,7 @@ background −3. `least = 0` keeps the background of a fit at this value or abov
 rests there. It does not go with `filter`.
 
 `own_widths = true` under `[[phase]]` adds `<phase>/U` to `<phase>/Y` to the widths of the pattern, for phases that
-differ in size or strain. In time of flight it adds `<phase>/sigma0` to `<phase>/gamma2`, the alpha, beta and kappa of the
+differ in size or strain, over energies `<phase>/sigma0` to `<phase>/gamma1`. In time of flight it adds `<phase>/sigma0` to `<phase>/gamma2`, the alpha, beta and kappa of the
 pulse and, where the pattern has one, the absorption; all are 0 at first and add to those of the pattern. With widths of
 every phase free, those of the pattern must be fixed.
 `own_line_widths = [2]` adds `<phase>/U2`, `<phase>/V2` and `<phase>/W2`, for the second emission line of this phase
