@@ -201,6 +201,11 @@ fn small_calculations_are_printed() {
         said.contains("0.18000") && said.contains("1 to 2: 2.50000 Å"),
         "{said}"
     );
+    let said = run(&["displacements", "--kind", "b"], &cubic, &["1 1 1 0 0 0"]);
+    assert!(
+        said.contains("U 0.01267 Å²") && said.contains("0.1125"),
+        "{said}"
+    );
     let more = ["--units", "4", "--wavelength", "1.5406"];
     let said = run(
         &["matter", "CeO2"],

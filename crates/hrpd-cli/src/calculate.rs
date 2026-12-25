@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use hrpd_cli::input::Error;
 use hrpd_cli::print;
 use hrpd_crystal::{
-    AskBody, AskMolecule, AskPositions, AskSymmetry, Calculate, Frame, Matrix, Matter, Named,
-    Radiation, Unit, Vector, calculate, input,
+    AskBody, AskDisplacements, AskMolecule, AskPositions, AskSymmetry, Calculate, Displacement,
+    Frame, Matrix, Matter, Named, Radiation, Unit, Vector, calculate, input,
 };
 
 #[derive(Clone, clap::Subcommand)]
@@ -104,6 +104,21 @@ pub enum Calculator {
         /// Å from the first towards the second of two, for the hydrogen of a donor and its acceptor
         #[arg(long)]
         along: Option<f64>,
+    },
+    /// Displacement parameters as U, B and β, with the axes of their ellipsoids
+    Displacements {
+        /// What the values are: u, b (8π² U) or beta
+        #[arg(long, default_value = "u", value_parser = Displacement::from_word)]
+        kind: Displacement,
+        /// "a b c α β γ" in Å and degrees; six values need it
+        #[arg(long, value_parser = input::cell)]
+        cell: Option<[f64; 6]>,
+        /// The six are in the order 11 22 33 23 13 12
+        #[arg(long)]
+        shelx: bool,
+        /// Each one number, or "11 22 33 12 13 23"
+        #[arg(required = true, allow_hyphen_values = true)]
+        values: Vec<String>,
     },
     /// Density, F(000), absorption and scattering length density
     Matter {
@@ -292,6 +307,20 @@ pub fn calculator(asked: &Calculator) -> Result<(), Error> {
             cartesian,
             along,
         }),
+        Calculator::Displacements {
+            kind,
+            cell,
+            shelx,
+            values,
+        } => {
+            let values = values.iter().map(|own| input::list(own));
+            Calculate::Displacements(AskDisplacements {
+                kind,
+                values: values.collect::<Result<_, _>>()?,
+                shelx,
+                cell,
+            })
+        }
         Calculator::Matter {
             formula,
             units,

@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use egui::{ComboBox, TextEdit, Ui};
 use hrpd_crystal::{
-    AskBody, AskMolecule, AskPositions, AskSymmetry, Calculate, Calculated, Frame, Matter, Named,
-    Radiation, Unit, calculate, input,
+    AskBody, AskDisplacements, AskMolecule, AskPositions, AskSymmetry, Calculate, Calculated,
+    Displacement, Frame, Matter, Named, Radiation, Unit, calculate, input,
 };
 use hrpd_mcp::view;
 
@@ -27,6 +27,7 @@ enum Kind {
     Transform,
     Points,
     Positions,
+    Displacements,
     Matter,
     Factors,
     Symmetry,
@@ -73,10 +74,13 @@ const PLACES: Field = ("positions", "0 1/2 0.25 or O1, one in a line");
 const OWN_CELL: Field = ("cell", "a b c α β γ, or a structure");
 const ALONG: Field = ("on the way", "Å from the first of two");
 
-const LISTS: [Field; 5] = [HKL, POINTS, OF_ANGLES, DIRECTIONS, PLACES];
+const DISPLACED: Field = ("displacements", "0.01 or 11 22 33 12 13 23");
+const IF_SIX: Field = ("cell", "a b c α β γ, for six values");
+
+const LISTS: [Field; 6] = [HKL, POINTS, OF_ANGLES, DIRECTIONS, PLACES, DISPLACED];
 
 impl Kind {
-    const ALL: [(Self, &'static str, &'static [Field]); 10] = [
+    const ALL: [(Self, &'static str, &'static [Field]); 11] = [
         (
             Self::Planes,
             "d, Q and 2θ of reflections",
@@ -106,6 +110,11 @@ impl Kind {
             Self::Positions,
             "positions in Å, centroid",
             &[OWN_CELL, PLACES, ALONG],
+        ),
+        (
+            Self::Displacements,
+            "U, B and β of displacements",
+            &[IF_SIX, DISPLACED],
         ),
         (
             Self::Matter,
@@ -140,6 +149,8 @@ pub struct Calculator {
     radiation: Radiation,
     frame: Frame,
     cartesian: bool,
+    displacement: Displacement,
+    shelx: bool,
     /// Instead of a phase.
     pub cif: Option<PathBuf>,
     /// Its pattern and its name.
@@ -159,6 +170,8 @@ impl Default for Calculator {
             radiation: Radiation::default(),
             frame: Frame::default(),
             cartesian: false,
+            displacement: Displacement::default(),
+            shelx: false,
             cif: None,
             phase: None,
             molecule: None,
@@ -250,6 +263,12 @@ impl Calculator {
                 frame: self.frame,
                 cartesian: self.cartesian,
                 along: self.number(ALONG)?,
+            }),
+            Kind::Displacements => Calculate::Displacements(AskDisplacements {
+                kind: self.displacement,
+                values: self.list(DISPLACED, input::list)?,
+                shelx: self.shelx,
+                cell: given(self.text(IF_SIX)).map(input::cell).transpose()?,
             }),
             Kind::Matter => Calculate::Matter(Matter {
                 formula: self.text(FORMULA).trim().to_owned(),
@@ -372,6 +391,10 @@ impl Calculator {
                 self.structure(ui, desk, requests);
                 choice(ui, desk, "X along", &mut self.frame);
                 ui.checkbox(&mut self.cartesian, "the numbers are Å in these axes");
+            }
+            Kind::Displacements => {
+                choice(ui, desk, "the values are", &mut self.displacement);
+                ui.checkbox(&mut self.shelx, "six in the order 11 22 33 23 13 12");
             }
             Kind::Molecule => {
                 ui.horizontal(|ui| {

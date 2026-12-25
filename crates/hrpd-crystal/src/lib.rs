@@ -5,6 +5,7 @@ use hrpd_io::PatternError;
 
 mod affine;
 mod calculate;
+mod displacement;
 mod factors;
 mod geometry;
 pub mod input;
@@ -19,6 +20,7 @@ mod symmetry;
 mod twins;
 
 pub use calculate::{Calculate, Calculated, Named, Radiation, Unit, calculate};
+pub use displacement::{AskDisplacements, Displaced, Displacement, Displacements, Tensor};
 pub use factors::{Factor, Factors};
 pub use geometry::{Angle, Angles, Nearest, Plane, Planes, Points, Position, Transformed};
 pub use lattice::{Hkl, Matrix, Rotation, Vector};

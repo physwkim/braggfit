@@ -10,11 +10,16 @@ pub fn number(text: &str) -> Option<f64> {
     value.is_finite().then_some(value)
 }
 
-/// As many numbers or fractions, with blanks, commas or semicolons between them.
-pub fn numbers<const N: usize>(text: &str) -> Result<[f64; N], String> {
+/// Numbers or fractions with blanks, commas or semicolons between them.
+pub fn list(text: &str) -> Result<Vec<f64>, String> {
     let parts = text.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';'));
     let found: Option<Vec<f64>> = parts.filter(|own| !own.is_empty()).map(number).collect();
-    let found = found.and_then(|own| own.try_into().ok());
+    found.ok_or_else(|| format!("“{text}” is not a list of numbers"))
+}
+
+/// As many as are asked for.
+pub fn numbers<const N: usize>(text: &str) -> Result<[f64; N], String> {
+    let found = list(text).ok().and_then(|own| own.try_into().ok());
     found.ok_or_else(|| format!("“{text}” is not {N} numbers"))
 }
 

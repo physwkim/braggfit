@@ -765,7 +765,7 @@ An AI client has `twin_laws`, and the window has Tools > Twin laws.
 `hrpd calculator` has small calculations without a project: `planes` (d, Q, 2θ, multiplicity and absence of reflections),
 `convert` (one of d, 2θ, Q and sin θ/λ to the others, also to another wavelength), `angles` (planes and directions, `"(1 1 1)"
 "[0 0 1]"`), `transform` (cell, indices and coordinates with other axes), `points` (distance, angle, torsion, and with `--group`
-the shortest distance between equivalents), `positions` (below), `matter` (density, F(000), absorption, μR and the neutron scattering length density
+the shortest distance between equivalents), `positions` and `displacements` (below), `matter` (density, F(000), absorption, μR and the neutron scattering length density
 of a formula), `symmetry` and `molecule` (below) and `factors` (F of a CIF). `hrpd calculator matter CeO2 --units 4 --cell "5.411 5.411 5.411 90 90 90"
 --wavelength 1.5406` is an example. The X-ray absorption is the photoelectric part, from f″: scattering, which adds more the
 lighter the element and the shorter the wavelength, is not in it. The built-in tables have no neutron absorption;
@@ -779,6 +779,10 @@ hydrogen of a donor O1 and its acceptor O2. In place of a label stands `"x y z"`
 either all atoms of the CIF are listed. X is along a and Z along c*, as for rigid bodies, or with `--frame c` X along a* and Z
 along c. `--cartesian` reads the numbers in Å in these axes. An atom stands where the CIF lists it: give the coordinates of an
 acceptor that is an image by symmetry.
+
+`hrpd calculator displacements --cell "5 6 7 90 100 90" "0.01 0.012 0.02 0 0.003 0"` gives U, B and β from any one of them, by
+`--kind`, the equivalent U and B, and the axes of the ellipsoid with the r.m.s. displacement along each. Six values are
+11 22 33 12 13 23, or with `--shelx` 11 22 33 23 13 12; a single number is isotropic and needs no cell.
 
 `hrpd calculator symmetry "P n m a"` prints the operations of a space group with their elements, and its Wyckoff positions. The
 group may also be a number, a Hall symbol or operations from which the others come (`"-x,y+1/2,-z; -x,-y,-z"`), and `--axes

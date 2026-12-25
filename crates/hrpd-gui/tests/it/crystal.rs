@@ -78,6 +78,13 @@ fn small_calculations_are_made_beside_the_pattern() {
     screen.click("Calculate");
     screen.until("the place on the way", |s| s.sees("0.18000"));
     screen.picture("positions");
+    screen.click("kind of calculation");
+    screen.take("U, B and β of displacements");
+    screen.typed("displacements of the calculation", "1 1 1 0 0 0");
+    screen.settle();
+    screen.click("Calculate");
+    screen.until("the axes", |s| s.sees("0.1125") || s.sees("1.0000"));
+    screen.picture("displacements");
     let files = folder("calculator-file");
     let molecules = files.join("two.xyz");
     let water = "3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n";

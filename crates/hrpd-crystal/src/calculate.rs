@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::displacement::{self, AskDisplacements, Displacements};
 use crate::factors::{self, Factors};
 use crate::geometry::{self, Angles, Planes, Points, Position, Transformed};
 use crate::matter::{self, Matter, Properties};
@@ -137,6 +138,8 @@ pub enum Calculate {
     /// Positions in the cell and in Å in axes at right angles, their centroid, and one at a distance
     /// from the first towards the second, as the hydrogen of a donor and its acceptor.
     Positions(AskPositions),
+    /// Displacement parameters as U, B and β, with the axes of their ellipsoids.
+    Displacements(AskDisplacements),
     /// Density, F(000), absorption and scattering length density.
     Matter(Matter),
     /// Operations, Wyckoff positions, sites and maximal subgroups of a space group.
@@ -172,6 +175,7 @@ pub enum Calculated {
     Transform(Transformed),
     Points(Points),
     Positions(Positions),
+    Displacements(Displacements),
     Matter(Properties),
     Factors(Factors),
     Symmetry(Box<SymmetryOf>),
@@ -270,6 +274,9 @@ pub fn calculate(
             Calculated::Positions(positions::positions(asked, text.as_deref())?)
         }
         Calculate::Symmetry(asked) => Calculated::Symmetry(symmetry::symmetry(asked)?.into()),
+        Calculate::Displacements(asked) => {
+            Calculated::Displacements(displacement::displacements(asked)?)
+        }
         Calculate::Molecule(asked) => Calculated::Molecule(molecule::molecules(asked)?),
         Calculate::Matter(asked) => Calculated::Matter(matter::properties(asked)?),
         Calculate::Factors {
@@ -319,6 +326,7 @@ impl Calculated {
             Self::Transform(own) => own.write(&mut text),
             Self::Points(own) => own.write(&mut text),
             Self::Positions(own) => own.write(&mut text),
+            Self::Displacements(own) => own.write(&mut text),
             Self::Matter(own) => own.write(&mut text),
             Self::Factors(own) => own.write(&mut text),
             Self::Symmetry(own) => own.write(&mut text),
