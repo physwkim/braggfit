@@ -619,6 +619,22 @@ fn every_command_has_a_widget() {
     screen.reach("Export valence map…");
     screen.picture("valence-map");
     reached.insert("valence_map".into());
+    // Made up.
+    let ions = "Pb2+ 0.13 1.2 9\nS6+ 0.1 0.3 4\nO2- 0.2 1.4\n";
+    let ions = write("ions.txt", ions);
+    screen.pick(&ions);
+    screen.reach("Table of bond valences…");
+    screen.click("Table of bond valences…");
+    screen.reach("screening of the map");
+    screen.typed("screening of the map", "0.7");
+    screen.reach("energy, with what is lacking from the ions of the table");
+    screen.click("energy, with what is lacking from the ions of the table");
+    screen.reach("Calculate valence map");
+    screen.click("Calculate valence map");
+    screen.until("energy", |s| {
+        let shown = s.session().place().landscape.clone();
+        shown.is_some_and(|own| own.found.unit == "eV")
+    });
     let map = folder.join("valence-map.txt");
     screen.pick(&map);
     screen.reach("Export valence map…");

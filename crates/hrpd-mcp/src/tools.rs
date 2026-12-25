@@ -1131,7 +1131,10 @@ struct AskedValences {
     /// those of the table.
     #[serde(default)]
     pairs: Vec<String>,
-    /// CIF with bond valence parameters as the IUCr publishes them. This program has none itself.
+    /// CIF with bond valence parameters as the IUCr publishes them, or lines of text with ions,
+    /// "Li+ 0.1 0.59 4" (softness in 1/eV, radius in Å, number of bonds; an anion without the last),
+    /// from which r0 and b follow by the softBV rule, and with pairs as above. This program has none
+    /// itself.
     table: Option<PathBuf>,
     /// The longest bond in Å, at most 6; 4.5 if left out.
     reach: Option<f64>,
@@ -3777,7 +3780,7 @@ impl Server {
         self.run(move |server| {
             let mut pairs = valence::pairs(&asked.pairs.join(";"))?;
             if let Some(table) = &asked.table {
-                pairs.extend(valence::read(&server.folders.input(table))?);
+                pairs.extend(valence::read(&server.folders.input(table))?.pairs);
             }
             let wanted = Valences {
                 charges: asked.charges,

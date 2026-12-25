@@ -1,5 +1,6 @@
 //! Bond valence sums.
 
+pub(crate) mod ions;
 pub(crate) mod landscape;
 
 use std::collections::BTreeMap;
@@ -8,6 +9,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+use self::landscape::{Energies, Well};
 use crate::model::{Params, Phase};
 use crate::restraints::{Estimate, Image, bonds, value};
 use crate::{EngineError, unsupported, upstream};
@@ -151,7 +153,7 @@ fn words(line: &str) -> Vec<&str> {
 
 /// Reads the pairs of a CIF with the loop `_valence_param_…`, a line for each, as the IUCr
 /// publishes them.
-pub fn read_pairs(text: &str) -> Result<Vec<Pair>, EngineError> {
+fn read_pairs(text: &str) -> Result<Vec<Pair>, EngineError> {
     const NAMES: [&str; 6] = [
         "_valence_param_atom_1",
         "_valence_param_atom_1_valence",

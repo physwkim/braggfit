@@ -935,12 +935,16 @@ the bonds to `--reach` (4.5 Å), with the esd of the distances, and the global i
 sum − charge over the atoms of the cell (the usual one) and over those of the list, and the mean of |sum − charge| and of its share of the charge. `--charges` is for atoms
 whose charge the CIF does not give; `--pair "Pb2+ O2- 2.112 0.37"` gives r0 and b by hand and goes before the table. No table
 comes with the program: the one of the IUCr (`bvparm*.cif`) may be passed on for non-profit purposes only, so name your own copy of
-it. Over MCP it is `bond_valences`, in the window "Distances, angles and bond valences" of the model.
+it. The table may also be a text of your own with a line for each ion, its softness (1/eV), its radius (Å) and for a cation the usual number of
+bonds, as in `Li+ 0.1 0.59 4` and `O2- 0.2 1.4`, and lines such as `Na+ O2- 1.7 0.4` for pairs that are known, which go first. For the other
+pairs b follows from the difference of the softnesses by the polynomials of softBV (Chen and Adams, 2017) and r0 from the sum of the radii, a bond of
+that length having its share of the charge. The polynomials were fitted to cations of the main groups, and a pair whose softnesses differ by
+less than −0.05 or more than 0.3 gets no parameters. Over MCP it is `bond_valences`, in the window "Distances, angles and bond valences" of the model.
 `hrpd valence-map li2o.h5 --ion Li+ --charges Li=1,O=-2 --pair "Li+ O2- 1.17 0.52"` takes the atoms of that ion out and gives |sum − charge| for one
 ion at every place of the cell: the share of the cell near the minimum, and how far above the minimum a way without end first
 opens along a, b and c and in one, two and three directions (percolation). With `--well "O2- 2.07"`, the distance of the lowest energy,
 it is an energy in eV instead, with a list of its minima: Morse potentials of the bonds and a repulsion of like charges, for which it needs `--radii` and
-`--screening` (Adams and Rao, 2011). `--out map.ccp4` writes the map, `--out map.grd` the same for VESTA, `--out map.txt` the list. The crystal is rigid in it, so
+`--screening` (Adams and Rao, 2011). `--energy` takes distances and radii that you do not give from the ions of such a table. `--out map.ccp4` writes the map, `--out map.grd` the same for VESTA, `--out map.txt` the list. The crystal is rigid in it, so
 the heights serve to compare structures and are no measured activation energies. No parameters come with the program. Over MCP it is
 `valence_map`, in the window below the sums.
 `hrpd correlations lab6.h5 --above 0.5` lists the pairs of refined parameters that go together, `--matrix` the whole matrix;

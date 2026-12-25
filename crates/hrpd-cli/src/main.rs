@@ -316,7 +316,8 @@ enum Action {
         /// the table and may be given again
         #[arg(long)]
         pair: Vec<Pair>,
-        /// CIF with the bond valence parameters of the IUCr
+        /// CIF with the bond valence parameters of the IUCr, or lines with ions, "Li+ 0.1 0.59 4":
+        /// softness (1/eV), radius (Å) and number of bonds, and with pairs
         #[arg(long)]
         table: Option<PathBuf>,
         /// Longest bond (Å), up to 6
@@ -350,6 +351,9 @@ enum Action {
         /// (eV), calculated from the valences if left out; may be given again
         #[arg(long)]
         well: Vec<String>,
+        /// For energies: take what --well and --radii lack from the ions of the table
+        #[arg(long)]
+        energy: bool,
         /// For energies: radii (Å) of the ion and of those with a charge of its sign, "Li=0.76, La=1.03"
         #[arg(long, default_value = "", hide_default_value = true)]
         radii: String,
@@ -1608,7 +1612,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         } => {
             let mut pairs = pair.clone();
             if let Some(table) = table {
-                pairs.extend(valence::read(table)?);
+                pairs.extend(valence::read(table)?.pairs);
             }
             let asked = Valences {
                 charges: valence::charges(charges)?,
@@ -1627,6 +1631,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             pair,
             table,
             well,
+            energy,
             radii,
             screening,
             reach,
@@ -1642,6 +1647,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 pairs: pair.clone(),
                 table: table.clone(),
                 wells: well.clone(),
+                energy: *energy,
                 radii: landscape::radii(radii)?,
                 screening: *screening,
                 reach: *reach,

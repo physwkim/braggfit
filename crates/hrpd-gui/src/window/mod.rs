@@ -2669,7 +2669,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ..ask("Choose the molecule", None)
         },
         Purpose::ValenceTable | Purpose::SearchValences(_) => Question {
-            kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
+            kinds: vec![
+                ("CIF or text", &["cif", "CIF", "txt"]),
+                ("any file", &["*"]),
+            ],
             ..ask("Choose the table of bond valence parameters", None)
         },
         Purpose::Irreps { .. } => ask("Choose the representations", None),

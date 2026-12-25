@@ -1298,7 +1298,7 @@ impl Worker {
             } => {
                 let mut pairs = valence::pairs(&pairs)?;
                 if let Some(table) = table {
-                    pairs.extend(valence::read(&table)?);
+                    pairs.extend(valence::read(&table)?.pairs);
                 }
                 let asked = Valences {
                     charges: valence::charges(&charges)?,

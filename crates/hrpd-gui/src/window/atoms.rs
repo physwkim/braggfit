@@ -42,6 +42,8 @@ pub struct Atoms {
     wells: String,
     radii: String,
     screening: String,
+    /// What the map lacks for an energy is taken from the table.
+    energy: bool,
 }
 
 impl Default for Atoms {
@@ -62,6 +64,7 @@ impl Default for Atoms {
             wells: String::new(),
             radii: String::new(),
             screening: String::new(),
+            energy: false,
         }
     }
 }
@@ -303,7 +306,9 @@ impl Atoms {
                 name(ui.ctx(), response.id, &format!("{label} of the bonds"));
             });
         }
-        let words = "charges that the CIF lacks; pairs as cation, anion, r0 and b in Å";
+        let words = "charges that the CIF lacks; pairs as cation, anion, r0 and b in Å; the table is \
+                     the CIF of the IUCr or has lines with ions, Li+ 0.1 0.59 4: softness (1/eV), \
+                     radius (Å) and number of bonds";
         ui.label(colored(words, desk.colors.muted));
         ui.horizontal(|ui| {
             caption(ui, desk.colors, "table");
@@ -344,6 +349,8 @@ impl Atoms {
                 name(ui.ctx(), response.id, &format!("{label} of the map"));
             });
         }
+        let label = "energy, with what is lacking from the ions of the table";
+        ui.checkbox(&mut self.energy, label);
         let words = "what the ion meets in the whole cell, with the phase, charges, pairs and table \
                      above; the last three are for a map of energy: counterion, distance (Å) and \
                      depth (eV), radii of like charges, and over how much of their sum they repel";
@@ -356,6 +363,7 @@ impl Atoms {
                 pairs: vec![self.pairs.clone()],
                 table: self.table.clone(),
                 wells: landscape::wells(&self.wells),
+                energy: self.energy,
                 radii: landscape::radii(&self.radii)?,
                 screening: filled(&self.screening)
                     .map(|text| cells::parse_value(&text))

@@ -6,7 +6,7 @@ use std::path::Path;
 use std::str::FromStr;
 
 pub use hrpd_engine::Bond;
-use hrpd_engine::{BondValences, Instability, Pair, Species, Valences, read_pairs};
+use hrpd_engine::{BondValences, Instability, Pair, Species, ValenceTable, Valences};
 use hrpd_project::{Command, Project, Reply};
 use serde_json::{Value, json};
 
@@ -43,11 +43,11 @@ pub fn pairs(text: &str) -> Result<Vec<Pair>, String> {
         .collect()
 }
 
-/// The pairs of a table.
-pub fn read(path: &Path) -> Result<Vec<Pair>, String> {
+/// A CIF of the IUCr, or lines of ions and pairs.
+pub fn read(path: &Path) -> Result<ValenceTable, String> {
     let told = |error: String| format!("{}: {error}", path.display());
     let text = hrpd_io::text(path).map_err(|error| told(error.to_string()))?;
-    read_pairs(&text).map_err(|error| told(error.to_string()))
+    ValenceTable::read(&text).map_err(|error| told(error.to_string()))
 }
 
 #[derive(Clone, Debug, PartialEq)]
