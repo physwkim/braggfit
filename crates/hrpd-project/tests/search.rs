@@ -827,6 +827,68 @@ fn a_project_with_a_list_of_a_crystal_is_searched_from_it() {
 }
 
 #[test]
+fn equal_intensities_count_alike_whatever_their_errors() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let ends = |project: &Project, file: Option<&Path>, equal: bool| {
+        let search = Search {
+            intensities: file.map(Into::into),
+            overlap: Overlap {
+                equal,
+                ..Overlap::default()
+            },
+            options: options(1),
+            ..Search::default()
+        };
+        found(project, search).candidates[0].solved.values.clone()
+    };
+    let values = |i: i32| f64::from(i * 7 % 11 + 1);
+    let hkl = |i: i32| [i / 9, i / 3 % 3, i % 3 + 1];
+
+    let own = |name: &str, sigma: fn(i32) -> f64| {
+        let project = project(50);
+        let path = dir.join(name);
+        let line = |i| {
+            let [h, k, l] = hkl(i);
+            format!("{h} {k} {l} {} {}\n", values(i), sigma(i))
+        };
+        std::fs::write(&path, (0..27).map(line).collect::<String>()).unwrap();
+        let list = Command::LoadIntensityList {
+            pattern: "pattern".into(),
+            path,
+            list: ListFile::new(IntensityFormat::Columns),
+            wavelength: None,
+        };
+        project.execute(list).unwrap();
+        project
+    };
+    let [even, uneven] = [
+        own("search-even.hkl", |_| 1.0),
+        own("search-uneven.hkl", |i| 0.01 + f64::from(i)),
+    ];
+    assert_eq!(ends(&even, None, true), ends(&uneven, None, true));
+    assert_ne!(ends(&even, None, false), ends(&uneven, None, false));
+
+    let file = |name: &str, sigma: fn(i32) -> f64| {
+        let path = dir.join(name);
+        let line = |i| {
+            let [h, k, l] = hkl(i);
+            format!("{h:4}{k:4}{l:4}{:12.3}{:12.3}\n", values(i), sigma(i))
+        };
+        let lines: String = (0..27).map(line).collect();
+        std::fs::write(&path, format!("made up\n(3i4,2f12.3)\n1.0 0 0\n{lines}")).unwrap();
+        path
+    };
+    let project = unsolved();
+    let [even, uneven] = [
+        file("search-even.int", |_| 1.0),
+        file("search-uneven.int", |i| 0.01 + f64::from(i)),
+    ];
+    let ends = |path: &Path, equal| ends(&project, Some(path), equal);
+    assert_eq!(ends(&even, true), ends(&uneven, true));
+    assert_ne!(ends(&even, false), ends(&uneven, false));
+}
+
+#[test]
 fn a_list_of_a_white_beam_is_searched_with_its_transmission() {
     let project = project(50);
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("search-white.hkl");

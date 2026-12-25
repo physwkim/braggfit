@@ -15,9 +15,16 @@ use hrpd_search::{
 
 type Values = BTreeMap<String, f64>;
 
+const EXACT: Overlap = Overlap {
+    within: 0.0,
+    error: 0.0,
+    equal: false,
+};
+
 const OVERLAP: Overlap = Overlap {
     within: 0.4,
     error: 0.01,
+    equal: false,
 };
 
 fn atom(name: &str, image: &str, real: [f64; 3], imaginary: [f64; 3]) -> MagneticAtom {
@@ -321,7 +328,7 @@ fn a_list_of_intensities_gives_the_moments() {
     free(&mut all, -5.0, 5.0);
     bare(&mut all);
     let problem =
-        MomentProblem::new(&setup, "A", &values, &all, Intensities::List(0.0), None).unwrap();
+        MomentProblem::new(&setup, "A", &values, &all, Intensities::List(EXACT), None).unwrap();
     assert_eq!(problem.observed(), count);
     let report = run(&problem);
     let best = report.best().unwrap();
@@ -380,6 +387,6 @@ fn ties_hold_and_what_the_search_cannot_do_is_refused() {
     let mut nothing = setup.clone();
     nothing.phases[0].magnetic = None;
     assert!(reason(moments(&nothing, "A", &values)).contains("no magnetic moments"));
-    let pattern = MomentProblem::new(&setup, "A", &values, &base, Intensities::List(0.0), None);
+    let pattern = MomentProblem::new(&setup, "A", &values, &base, Intensities::List(EXACT), None);
     assert!(reason(pattern).contains("no list"));
 }

@@ -165,6 +165,11 @@ fn tables(
             keys.push(format!("options = {{ {} }}", options.join(", ")));
         }
     }
+    // A lowest acceptance below 0 makes χ² the cost of an annealing, in place of the R factor.
+    let is_weighted = is_annealing && value(0, 2).is_some_and(|v| v < 0.0);
+    if !is_weighted {
+        keys.push("overlap = { equal = true }".into());
+    }
     let mut toml = String::from("\n[search]\n");
     keys.iter()
         .for_each(|key| toml.extend([key.as_str(), "\n"]));

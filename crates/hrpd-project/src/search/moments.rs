@@ -188,7 +188,7 @@ impl SearchMoments {
         let mut factors = None;
         let problem = match &fitted {
             None => {
-                let given = Intensities::List(search.overlap.error);
+                let given = Intensities::List(search.overlap);
                 MomentProblem::new(&setup, name, &values, params, given, self.scale)
             }
             Some(own) => {

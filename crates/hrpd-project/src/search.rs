@@ -260,9 +260,9 @@ fn listed(
     snapshot: &Snapshot,
     member: usize,
     name: &str,
-    error: f64,
+    overlap: Overlap,
 ) -> Result<Vec<Observed>, String> {
-    if !(error >= 0.0 && error.is_finite()) {
+    if !(overlap.error >= 0.0 && overlap.error.is_finite()) {
         return refuse("the error of the intensities must be a number from zero on".into());
     }
     let patterns = &snapshot.experiment.patterns;
@@ -333,7 +333,7 @@ fn listed(
             reflections: reflections.collect(),
             sum: Sum::Intensities,
             value: *value,
-            sigma: sigma.hypot(error * value),
+            sigma: overlap.sigma(*value, sigma),
         });
     }
     match observed[..] {
@@ -667,16 +667,20 @@ impl Search {
             };
             let list = read_intensities(&text(path)?, self.phase(&setup)?)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
-            match &self.points {
+            let mut list = match &self.points {
                 Some(path) => read_points(&text(path)?, &list)
                     .map_err(|error| format!("{}: {error}", path.display()))?,
                 None => list,
+            };
+            if self.overlap.equal {
+                list.iter_mut().for_each(|own| own.sigma = 1.0);
             }
+            list
         } else {
             let list = self
                 .own_list(start)?
                 .ok_or("the search has no intensities")?;
-            listed(&list, start, member, name, self.overlap.error)?
+            listed(&list, start, member, name, self.overlap)?
         };
         let bodies = &start.experiment.bodies;
         let contacts = &self.contacts;

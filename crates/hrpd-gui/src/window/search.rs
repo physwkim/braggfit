@@ -643,6 +643,11 @@ impl Search {
             for (label, about, value) in overlap {
                 line(ui, colors, label, about, value);
             }
+            ui.checkbox(&mut form.equal, "every intensity counts alike")
+                .on_hover_text(
+                    "Whatever its error: for a list whose weak reflections have errors too small \
+                     for a rough model",
+                );
         }
 
         heading(ui, "Annealing");

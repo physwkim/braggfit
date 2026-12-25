@@ -288,13 +288,21 @@ const ANNEALING: &str = "6.0 0.9 0.0003 60 0 0 12345\n40 1 10 1 0\n0 0\n";
 fn an_annealing_keeps_its_limits_and_settings() {
     let p = project(&searching("3", ANNEALING), TWINNED);
     let expected = "fixed = [\"Oxide/O/z\"]\nperiodic = [\"Oxide/O/y\"]\n\
-                    options = { cooling = 0.9, cycles = 40, seed = 12345 }";
+                    options = { cooling = 0.9, cycles = 40, seed = 12345 }\n\
+                    overlap = { equal = true }";
     assert_eq!(p["search"], toml::Value::Table(expected.parse().unwrap()));
     let y = &p["parameters"]["Oxide/O/y"];
     assert_eq!(
         (y["min"].as_float(), y["max"].as_float()),
         (Some(0.0), Some(1.0))
     );
+
+    // With a lowest acceptance below 0 the cost is χ².
+    let p = project(
+        &searching("3", &with(ANNEALING, "0.0003", "-0.0003")),
+        TWINNED,
+    );
+    assert!(p["search"].get("overlap").is_none());
 
     // The search takes no list of a powder unless it is named.
     let p = project(&searching("3", ANNEALING), POWDER);

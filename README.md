@@ -1599,6 +1599,7 @@ limits = { "A/so4/theta" = [0, 90], "A/so4/chi" = [0, 120] }
 periodic = ["A/so4/chi"]                      # its two limits are one place; at other limits a move turns back
 options = { runs = 10, seed = 1, cycles = 400 }   # also threads, cooling, temperatures, first_temperature, contact_weight, weights, same_within
 overlap = { within = 0.7, error = 0.03 }      # widths below which reflections count as one; relative error added
+# overlap = { equal = true }                  # every intensity counts alike, whatever its σ
 intensities = "list.int"                      # in place of those of the pattern
 # points = "list.spr"                         # the points of a profile as sums over the reflections of that list
 # profile = true                              # compares every point of the pattern; without the two lines above
@@ -1632,6 +1633,9 @@ left out where reflections overlap. The misfit is then χ² of the profile over 
 A pattern that is a list of a crystal needs no Le Bail fit: its intensities are taken as they are, with twins, λ/2 and
 the `transmission` of a white beam but without extinction. One of a powder is not taken, and a pattern beside a list cannot be fitted by Le Bail; both need
 `intensities`.
+
+Some lists give reflections that were not observed as a value about 0 with a tiny σ. While the model is rough such lines
+outweigh all others and lead the search astray; `equal = true` in `overlap` then lets every intensity count alike.
 
 With several phases or patterns, `phase` and `pattern` name the one meant. The file `intensities` has a title, the
 Fortran format of h, k, l, value and σ, and a line with the wavelength, 0 for |F|² or 1 for |F|, and 0 for a crystal or 2

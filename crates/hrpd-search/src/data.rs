@@ -45,6 +45,30 @@ pub struct Overlap {
     /// Added to the esd, relative to the area: the model of the search has errors that the
     /// counts do not know of, such as the displacements.
     pub error: f64,
+    /// Every intensity counts alike, whatever its esd: for a list whose weak reflections have
+    /// esds too small for a model that is still rough.
+    pub equal: bool,
+}
+
+impl Overlap {
+    pub(crate) fn check(&self) -> Result<(), SearchError> {
+        let is_good = |v: f64| v >= 0.0 && v.is_finite();
+        match is_good(self.within) && is_good(self.error) {
+            true => Ok(()),
+            false => Err(input(
+                "the overlap and the error of the intensities must be numbers from zero on",
+            )),
+        }
+    }
+
+    /// What `value` is weighed by.
+    #[must_use]
+    pub fn sigma(&self, value: f64, esd: f64) -> f64 {
+        match self.equal {
+            true => 1.0,
+            false => esd.hypot(self.error * value),
+        }
+    }
 }
 
 impl Default for Overlap {
@@ -52,6 +76,7 @@ impl Default for Overlap {
         Self {
             within: 0.7,
             error: 0.03,
+            equal: false,
         }
     }
 }
@@ -185,15 +210,12 @@ pub(crate) fn together(
     phase: &str,
     overlap: Overlap,
 ) -> Result<Vec<Together>, SearchError> {
-    let Overlap { within, error } = overlap;
-    if !(within >= 0.0 && error >= 0.0 && within.is_finite() && error.is_finite()) {
-        return Err(input(
-            "the overlap and the error of the areas must be numbers from zero on",
-        ));
-    }
-    let mut found = alone(list, phase, within, |members| esd_of_sum(list, members))?;
+    overlap.check()?;
+    let mut found = alone(list, phase, overlap.within, |members| {
+        esd_of_sum(list, members)
+    })?;
     for own in &mut found {
-        own.sigma = own.sigma.hypot(error * own.value);
+        own.sigma = overlap.sigma(own.value, own.sigma);
     }
     Ok(found)
 }

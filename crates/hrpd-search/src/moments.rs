@@ -44,9 +44,8 @@ pub enum Intensities<'a> {
     Areas(&'a [Extracted], Overlap),
     /// Every point of the pattern of that fit.
     Profile(&'a [Extracted], &'a AreaSquares),
-    /// The list that the pattern is, with an error that is this part of each value. Its
-    /// extinction is left out.
-    List(f64),
+    /// The list that the pattern is, whose reflections do not overlap. Its extinction is left out.
+    List(Overlap),
 }
 
 fn is_moment(phase: &str, name: &str) -> bool {
@@ -367,8 +366,8 @@ impl MomentProblem {
                 };
                 (Form::new(names, of)?, Target::of_profile(squares)?)
             }
-            Intensities::List(error) => {
-                let (places, observed) = listed(&setup, phase, error)?;
+            Intensities::List(overlap) => {
+                let (places, observed) = listed(&setup, phase, overlap)?;
                 let of = |point: &[f64]| {
                     let all = calculate(&setup, &own(&searched, point))?.calculated;
                     Ok(places.iter().map(|&i| all[i]).collect())
@@ -623,15 +622,11 @@ fn areas(
 fn listed(
     setup: &Setup,
     phase: &str,
-    error: f64,
+    overlap: Overlap,
 ) -> Result<(Vec<usize>, Vec<Observed>), SearchError> {
     let list =
         IntensityList::of(setup).ok_or_else(|| input("the pattern is no list of intensities"))?;
-    if !(error >= 0.0 && error.is_finite()) {
-        return Err(input(
-            "the error of the intensities must be a number from zero on",
-        ));
-    }
+    overlap.check()?;
     if list.flipping.is_some() {
         return Err(input("flipping ratios are no intensities"));
     }
@@ -648,7 +643,7 @@ fn listed(
                 .iter()
                 .all(of_phase)
         })
-        .map(|(i, ((_, value), sigma))| (i, (*value, sigma.hypot(error * value))))
+        .map(|(i, ((_, value), sigma))| (i, (*value, overlap.sigma(*value, sigma))))
         .unzip();
     match values[..] {
         [] => Err(input(format!(

@@ -131,6 +131,7 @@ fn simulated(phase: &Phase, atoms: &BTreeMap<String, [f64; 3]>, d_min: f64) -> V
     let overlap = Overlap {
         within: 0.4,
         error: 0.0,
+        equal: false,
     };
     group(&peaks, &phase.name, overlap).unwrap()
 }
@@ -820,6 +821,7 @@ fn peaks_that_overlap_are_one_observation() {
     let overlap = Overlap {
         within: 0.5,
         error: 0.0,
+        equal: false,
     };
     let found = group(&list, "A", overlap).unwrap();
     let hkl: Vec<Vec<i32>> = (found.iter())
@@ -833,6 +835,7 @@ fn peaks_that_overlap_are_one_observation() {
     let overlap = Overlap {
         within: 0.5,
         error: 0.1,
+        equal: false,
     };
     let found = group(&list, "A", overlap).unwrap();
     assert!((found[0].sigma - 18.0_f64.sqrt()).abs() < 1.0e-12);
