@@ -9,7 +9,7 @@ use tiny_skia::{
 };
 
 use hrpd_project::Project;
-use hrpd_project::axis::Axis;
+use hrpd_project::axis::{Across, Axis, Places, Ruler};
 use hrpd_project::peaks::Smoothing;
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
@@ -53,6 +53,7 @@ struct Figure<'a> {
     title: &'a str,
     range: [f64; 2],
     axis: Axis,
+    ruler: Ruler,
     two_theta: &'a [f64],
     observed: &'a [f64],
     calculated: &'a [f64],
@@ -161,7 +162,12 @@ impl Canvas<'_> {
         }
     }
 
-    fn dots(&mut self, points: impl IntoIterator<Item = (f32, f32)>, color: [u8; 3], radius: f32) {
+    pub(crate) fn dots(
+        &mut self,
+        points: impl IntoIterator<Item = (f32, f32)>,
+        color: [u8; 3],
+        radius: f32,
+    ) {
         let points = points.into_iter().collect();
         self.shapes.push(Shape::Dots {
             points,
@@ -512,6 +518,9 @@ pub struct Plot {
     pub min: Option<f64>,
     /// Highest 2θ in degrees, time of flight in µs, energy in keV or number of a reflection.
     pub max: Option<f64>,
+    /// What the curves are drawn over; `min` and `max` stay on the axis of the data.
+    #[serde(default)]
+    pub over: Over,
     /// Square roots of the intensities, to see weak peaks beside strong ones.
     #[serde(default)]
     pub square_root: bool,
@@ -534,6 +543,43 @@ pub struct Plot {
     pub width: Option<u32>,
     /// In pixels, 400 to 3000, to which the rows of the reflection marks are added.
     pub height: Option<u32>,
+}
+
+/// The quantity on the horizontal axis.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Over {
+    /// That of the data: 2θ, time of flight or energy.
+    #[default]
+    Measured,
+    /// The spacing d in Å, by the first wavelength or the calibration of the detector.
+    D,
+    /// Q = 2π/d in 1/Å.
+    Q,
+    /// s = 1/d in 1/Å.
+    S,
+}
+
+impl From<Over> for Across {
+    fn from(over: Over) -> Self {
+        match over {
+            Over::Measured => Self::Measured,
+            Over::D => Self::D,
+            Over::Q => Self::Q,
+            Over::S => Self::S,
+        }
+    }
+}
+
+impl From<Across> for Over {
+    fn from(across: Across) -> Self {
+        match across {
+            Across::Measured => Self::Measured,
+            Across::D => Self::D,
+            Across::Q => Self::Q,
+            Across::S => Self::S,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -684,10 +730,25 @@ pub fn picture(project: &Project, asked: &Plot, format: Format) -> Result<Pictur
             Some(smoothed.map_err(|error| error.to_string())?)
         }
     };
+    let ruler = match asked.over {
+        Over::Measured => Ruler::default(),
+        over => {
+            let mut patterns = snapshot.experiment.patterns.iter();
+            let own = patterns.find(|own| own.name == curves.pattern);
+            let own = own.ok_or("no such pattern")?;
+            let places = Places::of(&own.setup, &params, &curves.pattern)?;
+            Ruler::new(over.into(), Some(Arc::new(places)))
+        }
+    };
+    let drawn = match ruler.across() {
+        Across::Measured => String::new(),
+        across => format!(", drawn over {}", across.title(curves.axis)),
+    };
     let figure = Figure {
         title: &title,
         range,
         axis: curves.axis,
+        ruler,
         two_theta: &curves.two_theta[start..end],
         observed: &curves.observed[start..end],
         calculated: &curves.calculated[start..end],
@@ -704,7 +765,7 @@ pub fn picture(project: &Project, asked: &Plot, format: Format) -> Result<Pictur
     Ok(Picture {
         file: draw(&figure, format)?,
         words: format!(
-            "{title}: {}, {} points",
+            "{title}: {}, {} points{drawn}",
             curves.axis.named_range(range),
             end - start
         ),
@@ -830,8 +891,21 @@ fn canvas(figure: &Figure) -> Result<Canvas<'static>, String> {
     let (width, height) = (figure.width as f32, figure.height as f32 + marks);
     let mut canvas = Canvas::new((figure.width, height as u32))?;
 
+    let drawn = |at: f64| figure.ruler.drawn(at);
+    // A pattern from zero on has no spacing at its start.
+    let first = figure.two_theta.iter().map(|at| drawn(*at));
+    let ends = figure.ruler.range(figure.range);
+    let ends = match ends.iter().all(|end| end.is_finite()) {
+        true => ends,
+        false => {
+            let finite = first.filter(|at| at.is_finite());
+            finite.fold([f64::MAX, f64::MIN], |[low, high], at| {
+                [low.min(at), high.max(at)]
+            })
+        }
+    };
     let x = Scale {
-        values: figure.range,
+        values: ends,
         pixels: [LEFT, width - RIGHT],
     };
     let bottom = height - BOTTOM;
@@ -841,7 +915,7 @@ fn canvas(figure: &Figure) -> Result<Canvas<'static>, String> {
     let places = |two_theta: &[f64], calculated: &[f64]| -> Vec<f64> {
         match is_list {
             true => calculated.iter().map(|v| root(*v)).collect(),
-            false => two_theta.to_vec(),
+            false => two_theta.iter().map(|at| drawn(*at)).collect(),
         }
     };
     let own = places(figure.two_theta, figure.calculated);
@@ -909,7 +983,10 @@ fn canvas(figure: &Figure) -> Result<Canvas<'static>, String> {
     };
 
     let [first, last] = x.values;
-    let seen = figure.excluded.iter();
+    let seen = figure
+        .excluded
+        .iter()
+        .map(|region| figure.ruler.range(*region));
     let seen = seen.filter(|[low, high]| *low <= last && *high >= first);
     let shades: Vec<Rect> = seen
         .flat_map(|[low, high]| {
@@ -1019,7 +1096,12 @@ fn canvas(figure: &Figure) -> Result<Canvas<'static>, String> {
             Scattering::Magnetic | Scattering::Satellites => MAGNETIC,
         };
         let bars = shown.marks.iter().filter_map(|mark| {
-            Rect::from_xywh(x.at(mark.two_theta) - 0.75, top + 3.0, 1.5, MARK_ROW - 6.0)
+            Rect::from_xywh(
+                x.at(drawn(mark.two_theta)) - 0.75,
+                top + 3.0,
+                1.5,
+                MARK_ROW - 6.0,
+            )
         });
         let bars = bars.collect();
         canvas.shapes.push(Shape::Bars { bars, color });
@@ -1067,7 +1149,7 @@ fn canvas(figure: &Figure) -> Result<Canvas<'static>, String> {
     let label = match (is_list, figure.square_root) {
         (true, true) => "√(calculated intensity)",
         (true, false) => "calculated intensity",
-        _ => figure.axis.title(),
+        _ => figure.ruler.across().title(figure.axis),
     };
     let middle = 0.5 * (LEFT + width - RIGHT - canvas.width(label));
     canvas.text(label, middle, height - 12.0, SECOND_INK);
@@ -1100,6 +1182,7 @@ mod tests {
                 title: "",
                 range: [10.0, 50.0],
                 axis: Axis::Angle,
+                ruler: Ruler::default(),
                 two_theta: &[10.0, 50.0],
                 observed: &[1.0, 2.0],
                 calculated: &[1.0, 2.0],

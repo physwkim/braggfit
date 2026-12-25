@@ -12,7 +12,7 @@ use phasesmith_crystallography::{SpaceGroup, SymmetryOperation};
 use phasesmith_io::{SpaceGroupInfo, space_group_by_hall_symbol};
 
 use crate::affine::{Affine, TINY, whole};
-use crate::lattice::{self, Matrix, Vector, any_metric, inverse, primitive, product, times};
+use crate::lattice::{self, Matrix, Vector, any_metric, inverse, laue, primitive, product, times};
 use crate::{CrystalError, refuse};
 
 /// A setting of the tables.
@@ -165,8 +165,79 @@ pub fn of_table(group: &SpaceGroup) -> Option<Known> {
 
 /// With the axes and origin of the standard setting of the tables.
 pub fn identify(group: &SpaceGroup) -> Result<Known, CrystalError> {
-    let metric = any_metric(group);
-    let basis = primitive(group, &metric);
+    from_shortest(group, &any_metric(&laue(group)))
+}
+
+/// The axes and origin that bring a crystal to the standard setting of the tables, in the present
+/// ones: a, b, c by rows. A triclinic or monoclinic cell gets the shortest axes that leave the
+/// symbol as it is, with an angle β from 90° on.
+pub struct Standard {
+    pub symbol: String,
+    pub number: i32,
+    pub axes: Matrix,
+    pub origin: Vector,
+}
+
+pub fn standard(group: &SpaceGroup, cell: [f64; 6]) -> Result<Standard, CrystalError> {
+    let metric = lattice::metric(cell)?;
+    let mut known = from_shortest(group, &metric)?;
+    if (3..=15).contains(&known.info.number) {
+        let mut best = f64::INFINITY;
+        let mut to = known.to;
+        for number in 0..2 * 5_i32.pow(4) {
+            let step = |n: i32| f64::from(number / 2 / 5_i32.pow(n as u32) % 5 - 2);
+            let [p, q, r, s] = [0, 1, 2, 3].map(step);
+            let b = if number % 2 == 0 { 1.0 } else { -1.0 };
+            let linear = [[p, 0.0, q], [0.0, b, 0.0], [r, 0.0, s]];
+            if (lattice::determinant(&linear) - 1.0).abs() > TINY {
+                continue;
+            }
+            let own = known.to.after(&Affine {
+                linear,
+                shift: [0.0; 3],
+            });
+            let axes = lattice::transposed(&own.linear);
+            let [a, _, c, _, beta, _] =
+                lattice::cell(&product(&axes, &product(&metric, &own.linear)));
+            if a + c > best - 1.0e-6 || beta < 90.0 - 1.0e-6 {
+                continue;
+            }
+            let tried = Known {
+                to: own,
+                ..known.clone()
+            };
+            if agrees(&tried, group) {
+                best = a + c;
+                to = own;
+            }
+        }
+        known.to = to;
+    }
+    // Several axes can be standard, all permutations in P 2 2 2: then the present ones stay.
+    let here = Known {
+        to: Affine::IDENTITY,
+        ..known.clone()
+    };
+    let edges = |own: &Affine| {
+        let axes = lattice::transposed(&own.linear);
+        let [a, b, c, _, beta, _] = lattice::cell(&product(&axes, &product(&metric, &own.linear)));
+        (a + b + c, beta)
+    };
+    let (present, beta) = edges(&here.to);
+    let upright = !(3..=15).contains(&known.info.number) || beta > 90.0 - 1.0e-6;
+    if upright && present < edges(&known.to).0 + 1.0e-6 && agrees(&here, group) {
+        known = here;
+    }
+    Ok(Standard {
+        symbol: known.symbol(),
+        number: known.info.number,
+        axes: lattice::transposed(&known.to.linear),
+        origin: known.to.shift,
+    })
+}
+
+fn from_shortest(group: &SpaceGroup, metric: &Matrix) -> Result<Known, CrystalError> {
+    let basis = primitive(group, metric);
     let mut first: Vec<SymmetryOperation> = Vec::new();
     for own in group.operations() {
         if first.iter().all(|had| had.rotation() != own.rotation()) {
@@ -230,6 +301,41 @@ mod tests {
             let found = identify(&own.info.space_group);
             let found = found.unwrap_or_else(|error| panic!("{number} {}: {error}", own.symbol()));
             assert_eq!(found.info.number, own.info.number, "{number}");
+        }
+    }
+
+    /// A cell that is far from the usual one comes back to it, with the glide as the tables have it.
+    #[test]
+    fn a_monoclinic_cell_gets_its_shortest_axes() {
+        let metric = lattice::metric([7.0, 9.0, 6.0, 90.0, 97.0, 90.0]).unwrap();
+        let group = space_group_by_number(14).unwrap().space_group;
+        let texts = |own: &Affine| {
+            let back = own.inverse();
+            let all = group.operations().iter();
+            all.map(|one| back.after(&Affine::of(one)).after(own).text())
+                .collect::<Vec<_>>()
+        };
+        for axes in ["a+c,b,c", "a-2c,b,c", "-a-c,b,a", "c,a,b"] {
+            let axes = Affine::from_axes(axes).unwrap();
+            let own: Vec<SymmetryOperation> = (texts(&axes).iter())
+                .map(|text| hrpd_engine::parse_operation(text).unwrap())
+                .collect();
+            let own = hrpd_engine::space_group(&own).unwrap();
+            let turned = product(
+                &lattice::transposed(&axes.linear),
+                &product(&metric, &axes.linear),
+            );
+            let found = standard(&own, lattice::cell(&turned)).unwrap();
+            assert_eq!(found.number, 14);
+            assert!((lattice::determinant(&found.axes) - 1.0).abs() < TINY);
+            let there = product(
+                &found.axes,
+                &product(&turned, &lattice::transposed(&found.axes)),
+            );
+            let there = lattice::cell(&there);
+            let usual = [7.0, 9.0, 6.0, 90.0, 97.0, 90.0];
+            let off = there.iter().zip(usual).map(|(a, b)| (a - b).abs());
+            assert!(off.fold(0.0, f64::max) < 1.0e-6, "{there:?}");
         }
     }
 

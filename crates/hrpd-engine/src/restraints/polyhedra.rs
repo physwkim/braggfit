@@ -76,6 +76,30 @@ pub struct Contacts {
     pub shortest: f64,
     pub mean: f64,
     pub longest: f64,
+    /// Each length with how often the cell has it, in no order.
+    pub lengths: Vec<(f64, usize)>,
+}
+
+impl Contacts {
+    /// How many lengths lie in each interval of `step` (Å), by where it begins, without the empty
+    /// ones. Every interval begins at a multiple of the step, so that those of different structures
+    /// are the same.
+    pub fn distribution(&self, step: f64) -> Result<Vec<(f64, usize)>, EngineError> {
+        if !(1.0e-4..=1.0).contains(&step) {
+            return Err(unsupported(format!(
+                "a distribution in steps of {step} Å: 0.0001 to 1 is needed"
+            )));
+        }
+        let mut found: BTreeMap<i64, usize> = BTreeMap::new();
+        for (length, count) in &self.lengths {
+            // A length on a border is above it, whatever the last digits of the quotient say.
+            *found
+                .entry((length / step + 1.0e-6).floor() as i64)
+                .or_default() += count;
+        }
+        let found = found.into_iter();
+        Ok(found.map(|(at, count)| (at as f64 * step, count)).collect())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -306,6 +330,7 @@ impl Coordination {
                         own.count += places;
                         own.shortest = own.shortest.min(*length);
                         own.longest = own.longest.max(*length);
+                        own.lengths.push((*length, places));
                         *sum += places as f64 * length;
                     }
                     None => contacts.push((
@@ -316,6 +341,7 @@ impl Coordination {
                             shortest: *length,
                             mean: 0.0,
                             longest: *length,
+                            lengths: vec![(*length, places)],
                         },
                         places as f64 * length,
                     )),
@@ -438,6 +464,26 @@ mod tests {
         let contacts = &of_f.contacts[0];
         assert_eq!((contacts.count, &*contacts.to), (8 * 4, "Ca"));
         close(contacts.mean, a * 3.0_f64.sqrt() / 4.0);
+    }
+
+    #[test]
+    fn a_distribution_counts_every_length_of_the_cell() {
+        let found = find("corundum", "Al", &["O"], 2.5);
+        let contacts = &found.contacts[0];
+        // Three short and three long ones of each of the twelve atoms.
+        let [(short, 36), (long, 36)] = contacts.distribution(0.05).unwrap()[..] else {
+            panic!("{contacts:?}")
+        };
+        assert!(short <= contacts.shortest && contacts.shortest < short + 0.05);
+        assert!(long <= contacts.longest && contacts.longest < long + 0.05);
+        let one = contacts.distribution(1.0).unwrap();
+        assert_eq!(one, [(1.0, 72)]);
+        let on_border = Contacts {
+            lengths: vec![(0.3, 1), (0.1 + 0.2, 1)],
+            ..contacts.clone()
+        };
+        assert_eq!(on_border.distribution(0.1).unwrap().len(), 1);
+        assert!(contacts.distribution(0.0).is_err());
     }
 
     /// Al2O3: three oxygen atoms on each side, so that two parallel triangles bound the octahedron.

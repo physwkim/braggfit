@@ -414,6 +414,41 @@ fn fullprof_studio_gets_the_waves() {
 }
 
 #[test]
+fn fullprof_studio_gets_the_envelopes_of_moments_that_go_round() {
+    let look = Look {
+        envelopes: true,
+        ..Look::default()
+    };
+    let text = drawn(&screw(), &look, "a.fst");
+    let line = text.lines().find(|line| line.starts_with("MATOM")).unwrap();
+    let (_, own) = line.split_once(" GROUP ").unwrap();
+    let words: Vec<&str> = own.split(' ').collect();
+    assert_eq!(words[..2], ["ENVELOP", "ENVELOPCOL"]);
+    assert_eq!(words[6..8], ["EDGE", "EDGECOL"]);
+    assert_eq!(words[12..], ["RADIUS", "2.00"]);
+    let plain = drawn(&screw(), &Look::default(), "a.fst");
+    assert_eq!(text.replace(&format!(" {own}"), ""), plain);
+
+    let error = |project: &Project, file: &str| {
+        drawing(project, None, None, &look, Path::new(file)).unwrap_err()
+    };
+    assert!(error(&screw(), "a.vesta").contains(".fst"));
+    let with = |change: &dyn Fn(&mut Magnetic)| {
+        let mut phase = screw().snapshot().experiment.patterns[0].setup.phases[0].clone();
+        change(phase.magnetic.as_mut().unwrap());
+        project(phase)
+    };
+    // A moment that only grows and shrinks.
+    let sine = with(&|own| {
+        let Moments::Atoms(atoms) = &mut own.moments else {
+            unreachable!("the moments of atoms");
+        };
+        atoms[0].moments[0].imaginary = [1.0, 0.0, 0.0];
+    });
+    assert!(error(&sine, "a.fst").contains("ellipse"));
+}
+
+#[test]
 fn displaced_atoms_are_drawn_where_the_waves_put_them() {
     let sites = "M Mn 0.2 0.3 0.4 1 0.004\nO O 0.7 0.3 0.4 1 0.004\n";
     let mut phase = phase("P 1", [4.0, 5.0, 6.0, 90.0, 90.0, 90.0], sites);

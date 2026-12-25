@@ -7,8 +7,8 @@ use egui::{TextEdit, Ui};
 use hrpd_engine::{Anomalous, Body, Coordination, Member, Phase, Radiation, Soft};
 use hrpd_mcp::drawing::Look;
 use hrpd_mcp::view::{self, Form};
-use hrpd_mcp::{landscape, polyhedra, restraints, valence};
-use hrpd_project::Command;
+use hrpd_mcp::{landscape, polyhedra, restraints, survey, valence};
+use hrpd_project::{Command, End, JobStatus, Survey};
 use serde_json::{Value, json};
 
 use super::desk::{Desk, caption, colored, fact, heading, name};
@@ -30,7 +30,10 @@ pub struct Atoms {
     sigmas: [String; 2],
     centre: String,
     corners: String,
+    /// Of the distribution of the distances (Å).
+    step: String,
     drawn_map: String,
+    drawn_envelopes: bool,
     /// Bond valence parameters.
     pub table: Option<PathBuf>,
     phase: String,
@@ -40,6 +43,11 @@ pub struct Atoms {
     wells: String,
     radii: String,
     screening: String,
+    /// What the map lacks for an energy is taken from the table.
+    energy: bool,
+    /// Files of structures to be compared.
+    pub surveyed: Vec<PathBuf>,
+    with_maps: bool,
 }
 
 impl Default for Atoms {
@@ -50,7 +58,9 @@ impl Default for Atoms {
             sigmas: [restraints::DISTANCES, restraints::ANGLES].map(cells::number),
             centre: String::new(),
             corners: String::new(),
+            step: String::new(),
             drawn_map: String::new(),
+            drawn_envelopes: false,
             table: None,
             phase: String::new(),
             charges: String::new(),
@@ -59,6 +69,9 @@ impl Default for Atoms {
             wells: String::new(),
             radii: String::new(),
             screening: String::new(),
+            energy: false,
+            surveyed: Vec::new(),
+            with_maps: false,
         }
     }
 }
@@ -175,6 +188,7 @@ impl Atoms {
         self.polyhedra(ui, desk, requests);
         self.valences(ui, desk, requests);
         self.valence_map(ui, desk, requests);
+        self.survey(ui, desk, requests);
     }
 
     fn polyhedra(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
@@ -183,6 +197,7 @@ impl Atoms {
             ("phase", "the only one", &mut self.phase),
             ("centre", "every atom", &mut self.centre),
             ("corners", "every neighbour", &mut self.corners),
+            ("step (Å)", "no distribution", &mut self.step),
         ] {
             ui.horizontal(|ui| {
                 caption(ui, desk.colors, label);
@@ -191,7 +206,8 @@ impl Atoms {
                 name(ui.ctx(), response.id, &format!("{label} of the polyhedra"));
             });
         }
-        let words = "atoms by label or element, up to the distance above";
+        let words = "atoms by label or element, up to the distance above; with a step the distances \
+                     of each pair of elements are counted in intervals of it";
         ui.label(colored(words, desk.colors.muted));
         let coordination = |own: &Self| {
             cells::parse_value(&own.reach).map(|reach| Coordination {
@@ -209,12 +225,21 @@ impl Atoms {
                 "for VESTA: name of a .grd file, exported before into the folder of the drawing",
             );
         });
+        let patterns = &desk.view.snapshot.experiment.patterns;
+        let mut phases = patterns.iter().flat_map(|own| &own.setup.phases);
+        if phases.any(|own| own.magnetic.is_some()) {
+            let own = ui.checkbox(&mut self.drawn_envelopes, "Envelopes in the drawing");
+            own.on_hover_text(
+                "for FullProf Studio: the ellipses that moments go round from cell to cell",
+            );
+        }
         ui.horizontal(|ui| {
             if ui.button("Calculate polyhedra").clicked() {
-                match coordination(self) {
-                    Ok(asked) => {
+                let step = filled(&self.step).map(|text| cells::parse_value(&text));
+                match coordination(self).and_then(|asked| Ok((asked, step.transpose()?))) {
+                    Ok((asked, step)) => {
                         let phase = filled(&self.phase);
-                        let action = Action::Polyhedra { phase, asked };
+                        let action = Action::Polyhedra { phase, asked, step };
                         let now = desk.view.snapshot.revision;
                         desk.session.send(action, now, Subject::Window);
                     }
@@ -230,6 +255,7 @@ impl Atoms {
                         let look = Look {
                             bonds: Some(bonds),
                             map: filled(&self.drawn_map),
+                            envelopes: self.drawn_envelopes,
                             ..Look::default()
                         };
                         let phase = filled(&self.phase);
@@ -310,7 +336,9 @@ impl Atoms {
                 name(ui.ctx(), response.id, &format!("{label} of the bonds"));
             });
         }
-        let words = "charges that the CIF lacks; pairs as cation, anion, r0 and b in Å";
+        let words = "charges that the CIF lacks; pairs as cation, anion, r0 and b in Å; the table is \
+                     the CIF of the IUCr or has lines with ions, Li+ 0.1 0.59 4: softness (1/eV), \
+                     radius (Å) and number of bonds";
         ui.label(colored(words, desk.colors.muted));
         ui.horizontal(|ui| {
             caption(ui, desk.colors, "table");
@@ -321,6 +349,18 @@ impl Atoms {
             let shown = chosen.map_or("none".into(), |name| name.to_string_lossy());
             ui.label(colored(shown, desk.colors.muted));
         });
+        if ui.button("Find the charges").clicked() {
+            let action = Action::Charges {
+                phase: filled(&self.phase),
+                charges: self.charges.clone(),
+                pairs: self.pairs.clone(),
+                table: self.table.clone(),
+            };
+            desk.session.send(action, now, Subject::Window);
+        }
+        if let Some(found) = &desk.session.place().charges {
+            self.found_charges(ui, desk, found);
+        }
         if ui.button("Calculate bond valence sums").clicked() {
             let action = Action::Valences {
                 phase: filled(&self.phase),
@@ -334,6 +374,28 @@ impl Atoms {
         if let Some(summed) = &place.valences {
             sums(ui, desk, summed);
         }
+    }
+
+    fn found_charges(&mut self, ui: &mut Ui, desk: &Desk<'_>, found: &valence::Charged) {
+        let words = format!("of {} in snapshot {}", found.found.phase, found.revision);
+        ui.label(colored(words, desk.colors.muted));
+        is_of(ui, desk, found.revision);
+        for (i, (choice, words)) in found.choices().enumerate() {
+            let line = valence::line(choice);
+            ui.horizontal(|ui| {
+                let response = ui.button("Take");
+                name(ui.ctx(), response.id, &format!("take charges {}", i + 1));
+                if response.clicked() {
+                    self.charges.clone_from(&line);
+                    if let Some(ion) = (found.found.mobile.as_ref()).filter(|_| i == 0) {
+                        self.ion = ion.to_string();
+                    }
+                }
+                ui.label(line);
+                ui.label(colored(words, desk.colors.muted));
+            });
+        }
+        ui.label(colored(found.mobile(), desk.colors.muted));
     }
 
     fn valence_map(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
@@ -351,29 +413,16 @@ impl Atoms {
                 name(ui.ctx(), response.id, &format!("{label} of the map"));
             });
         }
+        let label = "energy, with what is lacking from the ions of the table";
+        ui.checkbox(&mut self.energy, label);
         let words = "what the ion meets in the whole cell, with the phase, charges, pairs and table \
                      above; the last three are for a map of energy: counterion, distance (Å) and \
                      depth (eV), radii of like charges, and over how much of their sum they repel";
         ui.label(colored(words, desk.colors.muted));
-        let asked = || {
-            Ok::<_, String>(landscape::Asked {
-                phase: filled(&self.phase),
-                ion: self.ion.clone(),
-                charges: valence::charges(&self.charges)?,
-                pairs: vec![self.pairs.clone()],
-                table: self.table.clone(),
-                wells: landscape::wells(&self.wells),
-                radii: landscape::radii(&self.radii)?,
-                screening: filled(&self.screening)
-                    .map(|text| cells::parse_value(&text))
-                    .transpose()?,
-                ..landscape::Asked::default()
-            })
-        };
         let place = desk.session.place();
         ui.horizontal(|ui| {
             if ui.button("Calculate valence map").clicked() {
-                match asked() {
+                match self.asked_map() {
                     Ok(asked) => {
                         let now = desk.view.snapshot.revision;
                         let action = Action::ValenceMap(Box::new(asked));
@@ -390,6 +439,145 @@ impl Atoms {
         if let Some(found) = &place.landscape {
             ways(ui, desk, found);
         }
+    }
+
+    fn asked_map(&self) -> Result<landscape::Asked, String> {
+        Ok(landscape::Asked {
+            phase: filled(&self.phase),
+            ion: self.ion.clone(),
+            charges: valence::charges(&self.charges)?,
+            pairs: vec![self.pairs.clone()],
+            table: self.table.clone(),
+            wells: landscape::wells(&self.wells),
+            energy: self.energy,
+            radii: landscape::radii(&self.radii)?,
+            screening: filled(&self.screening)
+                .map(|text| cells::parse_value(&text))
+                .transpose()?,
+            ..landscape::Asked::default()
+        })
+    }
+
+    fn asked_survey(&self) -> Result<Survey, String> {
+        let asked = match self.with_maps {
+            true => self.asked_map()?,
+            false => landscape::Asked {
+                charges: valence::charges(&self.charges)?,
+                pairs: vec![self.pairs.clone()],
+                table: self.table.clone(),
+                ..landscape::Asked::default()
+            },
+        };
+        survey::survey(self.surveyed.clone(), &asked, self.with_maps)
+    }
+
+    fn survey(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
+        heading(ui, "Many structures");
+        let words = "bond valences of the structures in other files, side by side, with the charges, \
+                     pairs and table above; the project stays as it is";
+        ui.label(colored(words, desk.colors.muted));
+        ui.horizontal(|ui| {
+            if ui.button("Structures to look at…").clicked() {
+                requests.push(Request::Files(Purpose::SurveyFiles));
+            }
+            let shown = match self.surveyed.len() {
+                0 => "none".to_owned(),
+                1 => "1 file".to_owned(),
+                count => format!("{count} files"),
+            };
+            ui.label(colored(shown, desk.colors.muted));
+        });
+        let label = "with a map of each, of the ion above or the one that may move";
+        ui.checkbox(&mut self.with_maps, label);
+        let ready = desk.view.running().is_none() && !self.surveyed.is_empty();
+        ui.horizontal(|ui| {
+            let button = egui::Button::new("Look at the structures");
+            if ui.add_enabled(ready, button).clicked() {
+                match self.asked_survey() {
+                    Ok(survey) => {
+                        let now = desk.view.snapshot.revision;
+                        let action = Action::Survey(Box::new(survey));
+                        desk.session.send(action, now, Subject::Window);
+                    }
+                    Err(reason) => requests.push(Request::Refuse(reason)),
+                }
+            }
+            let ended = desk
+                .view
+                .survey
+                .as_ref()
+                .is_some_and(|job| job.end.is_some());
+            let button = egui::Button::new("Export the survey…");
+            if ui.add_enabled(ended, button).clicked() {
+                requests.push(Request::Files(Purpose::Export(Export::Survey)));
+            }
+        });
+        if let Some(job) = &desk.view.survey {
+            structures(ui, desk, job);
+        }
+    }
+}
+
+fn structures(ui: &mut Ui, desk: &Desk<'_>, job: &JobStatus) {
+    let colors = desk.colors;
+    match &job.end {
+        None => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                let (done, count) = (job.surveyed.len(), job.survey_count);
+                ui.label(format!("{done} of {count} structures done"));
+                if ui.button("Stop looking").clicked() {
+                    desk.session.cancel();
+                }
+            });
+        }
+        Some(End::Failed(reason)) => {
+            ui.label(colored(format!("⚠ {reason}"), colors.critical));
+        }
+        Some(End::Survey { unused, .. }) => {
+            for line in survey::summary(&job.surveyed, job.survey_count, unused) {
+                ui.label(line);
+            }
+        }
+        Some(_) => {}
+    }
+    let rows: Vec<_> = job.surveyed.iter().map(|row| survey::cells(row)).collect();
+    if rows.is_empty() {
+        return;
+    }
+    let columns = survey::columns(&rows);
+    let grid = egui::Grid::new("survey of structures").striped(true);
+    egui::ScrollArea::horizontal()
+        .id_salt("survey of structures")
+        .show(ui, |ui| {
+            grid.show(ui, |ui| {
+                for &i in &columns {
+                    ui.label(colored(survey::HEADS[i], colors.muted));
+                }
+                ui.end_row();
+                for (row, cells) in job.surveyed.iter().zip(&rows) {
+                    for &i in &columns {
+                        match (i, row.file.file_name()) {
+                            (0, Some(file)) => {
+                                let label = ui.label(file.to_string_lossy());
+                                label.on_hover_text(&cells[0]);
+                            }
+                            _ => {
+                                ui.label(&cells[i]);
+                            }
+                        }
+                    }
+                    let troubles = survey::troubles(row);
+                    if !troubles.is_empty() {
+                        let words = format!("⚠ {}", troubles.join("; "));
+                        ui.label(colored(words, colors.warning));
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+    for line in survey::legend(&job.surveyed) {
+        ui.label(colored(line, colors.muted));
     }
 }
 
@@ -422,8 +610,12 @@ fn solids(ui: &mut Ui, desk: &Desk<'_>, shown: &polyhedra::Shown) {
                 }
             });
     }
-    for own in &shown.found.contacts {
+    for (own, spread) in shown.contacts() {
         ui.label(polyhedra::contact(own));
+        for one in spread {
+            let words = format!("   {}", polyhedra::interval(*one));
+            ui.label(colored(words, desk.colors.muted));
+        }
     }
 }
 
@@ -431,8 +623,10 @@ fn sums(ui: &mut Ui, desk: &Desk<'_>, summed: &valence::Summed) {
     let words = format!("of {} in snapshot {}", summed.found.phase, summed.revision);
     ui.label(colored(words, desk.colors.muted));
     is_of(ui, desk, summed.revision);
-    let index = cells::number((summed.found.instability * 1.0e4).round() / 1.0e4);
-    fact(ui, desk.colors, "instability index", &index);
+    for (value, what) in valence::indices(&summed.found.instability) {
+        let words = format!("instability index {value}, {what}");
+        ui.label(colored(words, desk.colors.muted));
+    }
     for atom in &summed.found.atoms {
         let esd = atom.esd.map_or_else(String::new, |esd| {
             format!(" ± {}", cells::uncertainty(Some(esd)))

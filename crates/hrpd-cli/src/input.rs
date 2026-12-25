@@ -25,6 +25,7 @@ use hrpd_engine::{
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_pcr::Structure;
+use hrpd_project::background::{self, Find};
 use hrpd_project::create::{Polarization, read_structure};
 use hrpd_project::magnetic::{form_factor, ion_table, multipoles};
 use hrpd_project::{Axis, Caller, Command, Project, Reply, Search, calibration};
@@ -919,6 +920,8 @@ impl ResolutionEntry {
 struct BackgroundEntry {
     /// 2θ and height; adds `pattern/background/point1`, …
     points: Option<Vec<[f64; 2]>>,
+    /// Points as `points` has them, found in the data.
+    find_points: Option<FindPoints>,
     /// Between the points; linear without it.
     interpolation: Option<Interpolation>,
     /// Between the atoms of an amorphous part (Å); adds `pattern/background/debye1` and
@@ -939,6 +942,31 @@ struct BackgroundEntry {
 }
 
 #[derive(Clone, Copy, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum FindPoints {
+    Most(usize),
+    By {
+        points: Option<usize>,
+        threshold: Option<f64>,
+    },
+}
+
+impl FindPoints {
+    fn how(self) -> Find {
+        let usual = Find::default();
+        let (points, threshold) = match self {
+            Self::Most(points) => (Some(points), None),
+            Self::By { points, threshold } => (points, threshold),
+        };
+        Find {
+            points: points.unwrap_or(usual.points),
+            threshold: threshold.unwrap_or(usual.threshold),
+            ..usual
+        }
+    }
+}
+
+#[derive(Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct InverseEntry {
     /// Where each parameter is the height of its term.
@@ -947,9 +975,24 @@ struct InverseEntry {
 }
 
 impl BackgroundEntry {
-    fn parts(&self, setup: &Setup, directory: &Path) -> Result<Vec<Arc<dyn Background>>, Error> {
+    fn parts(
+        &self,
+        setup: &Setup,
+        excluded: &[[f64; 2]],
+        directory: &Path,
+    ) -> Result<Vec<Arc<dyn Background>>, Error> {
         let mut parts: Vec<Arc<dyn Background>> = Vec::new();
-        match (&self.points, self.interpolation) {
+        let found = match self.find_points {
+            Some(_) if self.points.is_some() => {
+                return Err("the background has points or find_points, not both".into());
+            }
+            Some(_) if setup.background_terms > 0 => {
+                return Err("find_points is the whole background: set background_terms = 0".into());
+            }
+            Some(find) => Some(background::find(&setup.data, excluded, find.how())?),
+            None => None,
+        };
+        match (self.points.as_ref().or(found.as_ref()), self.interpolation) {
             (Some(points), given) => {
                 let interpolation = given.unwrap_or(Interpolation::Linear);
                 parts.push(Arc::new(Points::new(points, interpolation)?));
@@ -2416,7 +2459,7 @@ impl Input {
             terms,
         };
         if let Some(background) = own.background {
-            setup.background_parts = background.parts(&setup, directory)?;
+            setup.background_parts = background.parts(&setup, &own.data.excluded, directory)?;
         }
         Ok(setup)
     }
@@ -4022,6 +4065,26 @@ mod tests {
         );
         assert!(names("interpolation = \"linear\"").is_err());
         assert!(names("file = \"none.xye\"").is_err());
+    }
+
+    #[test]
+    fn points_of_the_background_are_found_in_the_data() {
+        let made = |entry: &str| {
+            let without =
+                |text: String| text.replacen("background_terms = 2", "background_terms = 0", 1);
+            let snapshot = project_with(&format!("[background]\n{entry}"), without)?.snapshot();
+            Ok::<_, Error>(background::points(&snapshot, "pattern")?)
+        };
+        let found = made("find_points = 5").unwrap();
+        assert!((2..=5).contains(&found.len()), "{found:?}");
+        let both = made("find_points = 5\npoints = [[20, 1], [30, 1]]");
+        assert!(both.unwrap_err().to_string().contains("not both"));
+        let over = project("[background]\nfind_points = 5").map(|_| ());
+        assert!(
+            over.unwrap_err()
+                .to_string()
+                .contains("background_terms = 0")
+        );
     }
 
     #[test]

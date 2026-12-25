@@ -117,7 +117,7 @@ pub(super) fn faces(points: &[Vector]) -> Option<Vec<Vec<usize>>> {
 
 /// What the moment of an atom goes through from cell to cell, if it is a curve about an area:
 /// that of a wave with its harmonics, not of waves that have nothing to do with each other.
-pub(super) fn turning(arrow: &Arrow, to_place: impl Fn(Vector) -> Vector) -> Option<Vec<Vector>> {
+pub(crate) fn turning(arrow: &Arrow, to_place: impl Fn(Vector) -> Vector) -> Option<Vec<Vector>> {
     let whole = |k: &Vector| k.iter().all(|x| (x - x.round()).abs() < SAME);
     let waves = arrow.waves.iter().filter(|(k, _)| !whole(k));
     let size = |k: &Vector| dot(*k, *k);

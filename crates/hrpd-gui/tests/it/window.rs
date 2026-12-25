@@ -719,6 +719,21 @@ fn points_of_the_background_are_placed_in_the_curves() {
     let snapshot = &screen.session().view().snapshot;
     assert_eq!(snapshot.experiment.patterns[0].setup.background_terms, 2);
     assert!(points(&screen).is_empty());
+
+    screen.click_button("Find points");
+    screen.until("found points", |s| !points(s).is_empty());
+    screen.settle();
+    let snapshot = &screen.session().view().snapshot;
+    let data = &snapshot.experiment.patterns[0].setup.data;
+    let (from, to) = screen.harness.state().plot.range();
+    let how = background::Find {
+        from: Some(from),
+        to: Some(to),
+        ..Default::default()
+    };
+    let found = background::find(data, &[], how).unwrap();
+    assert_eq!(points(&screen).len(), found.len());
+    screen.picture("background-found");
 }
 
 #[test]
@@ -779,6 +794,58 @@ fn a_region_is_marked_in_the_curves_and_edited_in_the_model() {
     screen.reach("Remove excluded region 1");
     screen.click("Remove excluded region 1");
     screen.until("removal", |s| regions(s) == [[30.5, 32.0]]);
+}
+
+#[test]
+fn a_pattern_is_drawn_over_the_spacing_and_marked_there() {
+    let folder = folder("over-spacing");
+    let mut screen = open(&input(&folder));
+    let range = |s: &Screen| s.harness.state().plot.range();
+    screen.harness.state_mut().plot.zoom(30.0, 60.0);
+    screen.harness.run_steps(3);
+    let before = range(&screen);
+    screen.click("plot axis");
+    screen.harness.run_steps(2);
+    screen.click("d (Å)");
+    screen.settle();
+    let after = range(&screen);
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    assert!(near(after.0, before.0) && near(after.1, before.1));
+    screen.picture("over-spacing");
+
+    let places = [egui::pos2(500.0, 300.0), egui::pos2(400.0, 250.0)];
+    let [low, high] = places.map(|at| angle(&mut screen, at));
+    assert!(low < high, "the spacing falls with the angle: {low} {high}");
+    screen.click_button("exclude");
+    drag(&mut screen, places, |_| ());
+    let regions = |s: &Screen| s.session().view().snapshot.excluded("pattern").to_vec();
+    screen.until("region", |s| !regions(s).is_empty());
+    screen.settle();
+    let [[from, to]] = regions(&screen)[..] else {
+        panic!("{:?}", regions(&screen));
+    };
+    assert!((from - low).abs() < 2e-3 && (to - high).abs() < 2e-3);
+    assert_eq!(range(&screen), after);
+
+    screen.click("plot axis");
+    screen.harness.run_steps(2);
+    screen.click("Q (1/Å)");
+    screen.settle();
+    angle(&mut screen, places[0]);
+    let readout = &screen.harness.state().plot.readout;
+    assert!(
+        readout.contains("   Q ") && readout.contains("   d "),
+        "{readout}"
+    );
+    screen.click("Whole pattern");
+    screen.settle();
+    screen.picture("over-q");
+    screen.pick(&folder.join("q.svg"));
+    screen.click("Export");
+    screen.click("Plot image…");
+    screen.until("file", |s| s.sees("q.svg"));
+    let svg = std::fs::read_to_string(folder.join("q.svg")).unwrap();
+    assert!(svg.contains(">Q (1/Å)</text>"));
 }
 
 #[test]
@@ -1456,6 +1523,10 @@ fn the_representations_of_a_wave_vector_are_listed() {
         assert!(screen.sees("(0 0 0.31) (0 0 -0.31)"));
         screen.typed(wave, "0 0 1/2");
         assert!(!screen.sees("(0 0 -0.31)") && screen.sees("(0 0 0.5)"));
+        screen.reach("Copy the table");
+        assert!(screen.sees("matrix") && screen.sees("(1 0; 0 1)"));
+        screen.click("Copy the table");
+        screen.picture("representations-table");
         screen.reach(vector);
         assert!(screen.sees("0.15 0.22 0.31"));
         screen.picture("representations");
@@ -1913,6 +1984,61 @@ fn a_wave_has_fields_only_for_what_symmetry_allows() {
         screen.reach(list);
         screen.click(list);
         assert!(!screen.sees("moment"));
+        screen.tool("Space groups");
+        screen.click("Magnetic groups");
+        screen.settle();
+        screen.click("Waves in g");
+        screen.until("the waves", |s| {
+            s.sees("position 1: cos 0, 0, z_c1; sin 0, 0, z_s1")
+        });
+        assert!(screen.sees("position 1: cos 0, 0, 0.02; sin 0, 0, 0"));
+        screen.settle();
+        screen.picture("waves-of-phase");
+        screen.click("Close waves");
+        screen.settle();
+        let of = |label: &str| format!("{label} of the groups");
+        screen.typed(&of("operations"), "-x1,x2,-x3,-x4,1");
+        screen.settle();
+        screen.click("Waves of a site");
+        screen.settle();
+        assert!(screen.sees("give the point whose waves are asked for"));
+        screen.click("Close waves");
+        screen.settle();
+        screen.typed(&of("average position"), "0 0.2 0");
+        screen.typed(&of("harmonics"), "2");
+        screen.typed(&of("amplitudes"), "D 1 0.01 0.02 0 0 0 0");
+        screen.picture("waves-fields");
+        screen.click("Waves of a site");
+        screen.until("the site", |s| {
+            s.sees("the site does not allow the amplitudes as given")
+        });
+        assert!(screen.sees("position 2: cos 0, 0.02, 0; sin 0, 0, 0"));
+        screen.settle();
+        screen.picture("waves-of-site");
+        screen.click("Close waves");
+        screen.settle();
+        assert!(screen.sees("1651 groups"));
+        screen.click("Space groups");
+        screen.settle();
+        screen.click("Superspace groups of g");
+        screen.until("the superspace groups", |s| {
+            s.sees("superspace groups of P222")
+        });
+        screen.settle();
+        screen.picture("superspace-of-phase");
+        screen.click("Use for g");
+        screen.settle();
+        assert!(screen.sees("give a number of the list"));
+        screen.typed(&of("number in the list"), "2");
+        screen.click("All operations");
+        screen.until("one of them", |s| s.sees("operations of number 2"));
+        takes(&mut screen, |s| s.click("Use for g"));
+        let made = waves(&screen).operations;
+        assert_eq!(made.len(), 2);
+        assert!(made.iter().any(|own| own.contains("x4+1/2")), "{made:?}");
+        screen.click("Close superspace groups");
+        screen.settle();
+        assert!(screen.sees("230 groups"));
     }
 }
 

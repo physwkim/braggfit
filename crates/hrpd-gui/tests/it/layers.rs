@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use hrpd_engine::StackCount;
-use hrpd_mcp::layers::{Draw, Image, Net, Of, Rod, draw, image, rod};
+use hrpd_engine::{StackCount, StackOrder};
+use hrpd_mcp::layers::{Draw, Image, Net, Of, Rod, draw, image, rod, structure};
 use hrpd_project::Project;
 use serde_json::json;
 
@@ -55,7 +55,7 @@ fn an_order_a_rod_and_a_plane_are_those_of_the_layers() {
     let faults = now.experiment.patterns[0].setup.phases[0].faults.clone();
     assert_eq!(
         faults.unwrap().count,
-        StackCount::Transitions(drawn.transitions)
+        StackCount::Transitions(drawn.transitions.clone())
     );
 
     let file = |name: &str| path.with_file_name(name);
@@ -69,6 +69,21 @@ fn an_order_a_rod_and_a_plane_are_those_of_the_layers() {
             std::fs::read(&file).ok().filter(|own| !own.is_empty())
         })
     };
+    let steps = drawn.transitions.clone();
+    let orders = [
+        ("stack.cif", StackOrder::Once(steps)),
+        ("cycle.vesta", StackOrder::Repeated(vec![1, 2])),
+    ];
+    for (name, order) in orders {
+        if matches!(order, StackOrder::Repeated(_)) {
+            let field = "transitions that repeat, by number from 1";
+            screen.reach(field);
+            screen.enter(field, "1 2");
+        }
+        let written = saves(&mut screen, "Write the structure…", name);
+        let own = structure(&now, &of, &order, None, &file(name)).unwrap();
+        assert_eq!(String::from_utf8(written).unwrap(), own.text);
+    }
     screen.reach("h and k of the rod");
     screen.enter("h and k of the rod", "1 0");
     screen.enter("ends of l", "0 to 2");

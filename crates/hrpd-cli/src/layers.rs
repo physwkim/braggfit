@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use hrpd_cli::input::Error;
 use hrpd_cli::{open, print, println};
-use hrpd_mcp::layers::{self, DRAWN, Draw, Image, Net, Of, Rod};
+use hrpd_mcp::layers::{self, DRAWN, Draw, Image, Net, Of, Rod, Structure};
 use hrpd_project::Snapshot;
 
 #[derive(Clone, clap::Args)]
@@ -85,6 +85,29 @@ pub enum Layers {
         #[arg(long)]
         out: PathBuf,
     },
+    /// The atoms of one stack as a structure without symmetry: in the order of the phase, in one
+    /// drawn with the probabilities, or of transitions that repeat
+    Structure {
+        #[command(flatten)]
+        of: Whose,
+        /// Transitions by number that repeat, the last back to the first layer, such as 1,2
+        #[arg(long, value_delimiter = ',', conflicts_with_all = ["layers", "seed", "hold"])]
+        cycle: Option<Vec<usize>>,
+        /// Draw an order of so many layers
+        #[arg(long)]
+        layers: Option<usize>,
+        #[arg(long, requires = "layers")]
+        seed: Option<u64>,
+        /// As for draw
+        #[arg(long, requires = "layers")]
+        hold: Vec<String>,
+        /// Cells along a, b and c in a drawing
+        #[arg(long, num_args = 3)]
+        cells: Option<Vec<usize>>,
+        /// .cif, .vesta, or .fst for FullProf Studio
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 impl Whose {
@@ -161,6 +184,30 @@ pub fn run(asked: &Layers) -> Result<(), Error> {
             let found = layers::image(&snapshot, &of, &asked)?;
             std::fs::write(out, found.file(out)?)?;
             println!("{}", found.title());
+        }
+        Layers::Structure {
+            of,
+            cycle,
+            layers,
+            seed,
+            hold,
+            cells,
+            out,
+        } => {
+            let (snapshot, of) = of.open()?;
+            let asked = Structure {
+                cycle: cycle.clone(),
+                draw: layers.map(|layers| Draw {
+                    layers: Some(layers),
+                    seed: *seed,
+                    hold: hold.clone(),
+                }),
+                cells: cells.as_ref().map(|own| [own[0], own[1], own[2]]),
+            };
+            let order = asked.order(&snapshot, &of)?;
+            let made = layers::structure(&snapshot, &of, &order, asked.cells, out)?;
+            std::fs::write(out, made.text)?;
+            println!("{}", made.about);
         }
     }
     Ok(())

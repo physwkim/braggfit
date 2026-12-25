@@ -98,8 +98,8 @@ pub use hrpd_io::IntensityFormat;
 pub use hrpd_magnetic::{Spherical, SphericalAxes};
 pub use instrument::ResolutionFile;
 pub use known::{
-    Found, Volume, esds, geometry, given_density, landscape, placed, polyhedra, read_density,
-    resolve, restrained, restraints, valences, volumes,
+    Found, Volume, charges, esds, geometry, given_density, landscape, placed, polyhedra,
+    read_density, resolve, restrained, restraints, valences, volumes,
 };
 pub use lattice::Lattice;
 pub use layers::{CellAxis, Turbostratic};
@@ -152,7 +152,8 @@ pub use size::{ExtraSize, HklRule, HklShift, HklShifts, SatelliteSize, Size, Siz
 pub use solid::Solid;
 pub use squares::{AreaSquares, area_squares};
 pub use stacked::{
-    StackCount, StackLayer, StackPiece, StackTransition, Stacked, stack_at, stack_intensities,
+    Average, StackCount, StackLayer, StackOrder, StackPiece, StackTransition, Stacked, stack_at,
+    stack_intensities, stack_structure,
 };
 pub use stats::{ProfileR, RFactors, SerialCorrelation, Statistics};
 pub use strain::{
@@ -163,6 +164,7 @@ pub use symmetry::{
     centring, centring_vectors, identity_first, inversion, inversion_centre, laue_class, operation,
     parse_operation, setting_symbol, space_group,
 };
+pub use tails::back_to_back;
 pub use terms::{
     Condition, Depth, Effect, HeldBackground, LeastMeasured, LineRatio, LineWavelength, LineWidths,
     Parameter, PhaseLineWidths, Ray, RayKind, SmallestMagneticSpacing, SmallestSpacing, Tails,
@@ -173,8 +175,11 @@ pub use tie::{Formula, check_ties};
 pub use tof::{
     Bank, BeamAbsorption, Calibration, IncidentSpectrum, PulseShape, TimeOfFlight, is_of_times,
 };
+pub use valence::charges::{Charges, Choice};
+pub use valence::ions::{Ion, ValenceTable};
 pub use valence::landscape::{Basin, Energies, Landscape, Probe, Well};
-pub use valence::{Bond, BondValences, Pair, Species, ValenceSum, Valences, read_pairs};
+pub use valence::survey::{Answer, Inquiry, Passage, Passing};
+pub use valence::{Bond, BondValences, Instability, Pair, Species, ValenceSum, Valences};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {

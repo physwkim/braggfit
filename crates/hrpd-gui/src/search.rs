@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use hrpd_engine::{Body, Experiment, IntensityList, Member, Params, Phase, State};
 use hrpd_mcp::search::positions;
 use hrpd_mcp::valence;
-use hrpd_project::search::Candidate;
+use hrpd_project::search::{Candidate, SearchMoments};
 use hrpd_project::{Command, Origin, Search, Snapshot, Solved, guarded};
-use hrpd_search::{Around, Contact, Options, Overlap, Weights};
+use hrpd_search::{Around, Contact, Options, Overlap, Scale, Weights};
 
 use crate::cells::{parse_value, parse_whole};
 use crate::model::region;
@@ -409,6 +409,31 @@ pub struct Form {
     pub periodic: BTreeSet<String>,
     pub fixed: BTreeSet<String>,
     pub contacts: Vec<Near>,
+    /// Looks for the magnetic moments in place of the positions.
+    pub moments: bool,
+    /// μB, for a moment parameter without limits.
+    pub largest: String,
+    pub scale: Option<Scale>,
+    /// Pairs of moment parameters of which one at a time is not 0.
+    pub either: Vec<[String; 2]>,
+}
+
+/// The real and the imaginary part of each coefficient among moment parameters.
+pub fn parts<'a>(names: impl Iterator<Item = &'a String> + Clone) -> Vec<[String; 2]> {
+    let other = |name: &String| {
+        let (entry, last) = name.rsplit_once('/')?;
+        let other = match last.split_once("_c") {
+            Some((axis, wave)) => format!("{axis}_s{wave}"),
+            None => match last.split_at_checked(1)? {
+                ("m", rest) => format!("i{rest}"),
+                ("c", rest) => format!("s{rest}"),
+                _ => return None,
+            },
+        };
+        let other = format!("{entry}/{other}");
+        (names.clone().any(|own| *own == other)).then(|| [name.clone(), other])
+    };
+    names.clone().filter_map(other).collect()
 }
 
 impl Default for Form {
@@ -439,6 +464,10 @@ impl Default for Form {
             periodic: BTreeSet::new(),
             fixed: BTreeSet::new(),
             contacts: Vec::new(),
+            moments: false,
+            largest: SearchMoments::default().largest.to_string(),
+            scale: None,
+            either: Vec::new(),
         }
     }
 }
@@ -448,6 +477,8 @@ impl Form {
     pub fn of(search: Search, snapshot: &Snapshot) -> (Self, Vec<String>) {
         let experiment = &snapshot.experiment;
         let (options, overlap) = (search.options, search.overlap);
+        let sought = search.moments.is_some();
+        let moments = search.moments.unwrap_or_default();
         let has = |member: &&Member| {
             let mut phases = member.setup.phases.iter();
             (search.phase.as_ref()).is_none_or(|name| phases.any(|phase| phase.name == *name))
@@ -482,6 +513,10 @@ impl Form {
             periodic: search.periodic.into_iter().collect(),
             fixed: search.fixed.into_iter().collect(),
             contacts: search.contacts.into_iter().map(Near::from).collect(),
+            moments: sought,
+            largest: moments.largest.to_string(),
+            scale: moments.scale,
+            either: moments.either,
         };
         form.follow(experiment);
         let asked = [
@@ -499,7 +534,10 @@ impl Form {
             Ok(known) => notes.extend(
                 (form.limits.keys().chain(&form.periodic).chain(&form.fixed))
                     .filter(|name| !known.contains_key(*name))
-                    .map(|name| format!("[search]: {name} is not a position of the phase")),
+                    .map(|name| match form.moments {
+                        true => format!("[search]: {name} is not a moment of the phase"),
+                        false => format!("[search]: {name} is not a position of the phase"),
+                    }),
             ),
         }
         (form, notes)
@@ -542,7 +580,8 @@ impl Form {
         experiment.bodies.iter().filter(kept).cloned().collect()
     }
 
-    /// The positions of the phase and what the search does with each if no range is typed.
+    /// The positions or moments of the phase and what the search does with each if no range is
+    /// typed.
     pub fn positions(&self, snapshot: &Snapshot) -> Result<Params, String> {
         if self.phase(&snapshot.experiment).is_none() {
             return Ok(Params::new());
@@ -552,19 +591,41 @@ impl Form {
             pattern: Some(self.pattern.clone()),
             bodies: self.changed_bodies(&snapshot.experiment),
             around: self.near()?,
+            moments: self.sought(Vec::new())?,
             ..Search::default()
         };
-        guarded(|| search.positions(snapshot))
+        guarded(|| search.variables(snapshot))
+    }
+
+    fn sought(&self, either: Vec<[String; 2]>) -> Result<Option<SearchMoments>, String> {
+        if !self.moments {
+            return Ok(None);
+        }
+        let largest = match parse_value(&self.largest) {
+            Ok(value) if value > 0.0 => value,
+            _ => {
+                let text = &self.largest;
+                return Err(format!("the largest moment “{text}” is not above 0"));
+            }
+        };
+        Ok(Some(SearchMoments {
+            largest,
+            scale: self.scale,
+            either,
+        }))
     }
 
     fn changed_bodies(&self, experiment: &Experiment) -> Option<Vec<Body>> {
+        if self.moments {
+            return None;
+        }
         let bodies = self.bodies(experiment);
         (bodies != experiment.bodies).then_some(bodies)
     }
 
     fn near(&self) -> Result<Option<Around>, String> {
         let [distance, angle] = &self.around;
-        if distance.trim().is_empty() {
+        if self.moments || distance.trim().is_empty() {
             return Ok(None);
         }
         let above = |text: &str| match parse_value(text) {
@@ -654,8 +715,8 @@ impl Form {
         Ok(Search {
             phase: Some(self.phase.clone()),
             pattern: Some(self.pattern.clone()),
-            intensities: self.list.clone(),
-            points: self.points.clone(),
+            intensities: self.list.clone().filter(|_| !self.moments),
+            points: self.points.clone().filter(|_| !self.moments),
             bodies: self.changed_bodies(experiment),
             limits: limits.collect::<Result<_, String>>()?,
             around: self.near()?,
@@ -668,7 +729,7 @@ impl Form {
                 .cloned()
                 .collect(),
             fixed: self.fixed.iter().filter(|n| known(n)).cloned().collect(),
-            contacts: (self.contacts.iter())
+            contacts: (self.contacts.iter().filter(|_| !self.moments))
                 .map(|near| near.read(phase))
                 .collect::<Result<_, _>>()?,
             overlap: match self.profile {
@@ -679,6 +740,7 @@ impl Form {
                 },
             },
             profile: self.profile,
+            moments: self.sought(self.either.clone())?,
             options: Options {
                 seed: whole("random numbers", &self.seed, 0)? as u64,
                 runs: whole("runs", &self.runs, 1)?,
@@ -698,7 +760,7 @@ impl Form {
     }
 }
 
-/// Whether the atoms of the model are where a solution has them.
+/// Whether the atoms or the moments of the model are as a solution has them.
 pub fn holds(snapshot: &Snapshot, solved: &Solved) -> bool {
     let Some((_, positions)) = positions(&snapshot.experiment, solved) else {
         return false;
@@ -910,6 +972,8 @@ pub fn drawing_of(snapshot: &Snapshot, one: &Candidate) -> Option<Drawing> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     fn example() -> std::sync::Arc<Snapshot> {
@@ -1064,6 +1128,7 @@ mod tests {
                 first_temperature: Some(0.3),
                 same_within: 0.4,
             },
+            moments: None,
         };
         let (form, notes) = Form::of(search.clone(), &snapshot);
         assert_eq!(form.read(&snapshot).unwrap(), search);
@@ -1082,6 +1147,67 @@ mod tests {
         };
         let (_, notes) = Form::of(other, &snapshot);
         assert_eq!(notes, ["[search]: no phase is named sulphate"]);
+    }
+
+    #[test]
+    fn a_search_for_moments_fills_the_form_and_is_asked_for_again() {
+        let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/moments.toml");
+        let snapshot = hrpd_cli::open(&input).unwrap().1.snapshot();
+        let [x, y] = ["one/mx", "two/iy"].map(|name| format!("A/{name}"));
+        let search = Search {
+            phase: Some("A".into()),
+            pattern: Some("pattern".into()),
+            limits: [(x.clone(), [-1.5, 2.0])].into(),
+            fixed: vec![y.clone()],
+            profile: true,
+            moments: Some(SearchMoments {
+                largest: 4.0,
+                scale: Some(Scale::Kept),
+                either: vec![["A/one/my".into(), "A/one/iy".into()]],
+            }),
+            ..Search::default()
+        };
+        let (mut form, notes) = Form::of(search.clone(), &snapshot);
+        assert_eq!(notes, ["[search]: A/two/iy is not a moment of the phase"]);
+        let known = form.positions(&snapshot).unwrap();
+        assert!(!known.contains_key(&y) && known.contains_key(&x));
+        // What was typed for the positions has no part in it.
+        form.around = ["0.4".into(), "30".into()];
+        form.contacts.push(Near::apart());
+        form.list = Some("a.int".into());
+        let asked = form.read(&snapshot).unwrap();
+        assert_eq!(
+            asked,
+            Search {
+                fixed: Vec::new(),
+                ..search
+            }
+        );
+        form.largest = "0".into();
+        let refused = form.read(&snapshot).unwrap_err();
+        assert!(refused.contains("the largest moment “0”"), "{refused}");
+    }
+
+    #[test]
+    fn the_two_parts_of_each_coefficient_are_paired() {
+        let names = [
+            "A/m/ix_2",
+            "A/m/mx",
+            "A/m/mx_2",
+            "A/o/c1",
+            "A/o/s1",
+            "A/u/mz",
+            "A/u/mz_c1",
+            "A/u/mz_s1",
+        ];
+        let names = names.map(String::from);
+        let found = parts(names.iter());
+        let pairs = [
+            ["A/m/mx_2", "A/m/ix_2"],
+            ["A/o/c1", "A/o/s1"],
+            ["A/u/mz_c1", "A/u/mz_s1"],
+        ];
+        assert_eq!(found, pairs);
     }
 
     #[test]
@@ -1154,6 +1280,7 @@ mod tests {
             cost: 0.0,
             spread: 0.0,
             atoms: truth(),
+            moments: Vec::new(),
             cell: [5.0, 6.0, 7.0, 90.0, 90.0, 90.0],
             solved: Solved {
                 values: [("sulfate/Pb/x".to_owned(), 0.7479)].into(),

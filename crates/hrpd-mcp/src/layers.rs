@@ -1,17 +1,20 @@
 //! A stack of layers with faults apart from its pattern: an order drawn with the probabilities, and
-//! the intensity along a rod and over a plane of reciprocal space.
+//! the intensity along a rod and over a plane of reciprocal space, and the structure of one stack.
 
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
 
-use hrpd_engine::{StackCount, StackPiece, Stacked, stack_at, stack_intensities};
+use hrpd_engine::{
+    StackCount, StackOrder, StackPiece, Stacked, stack_at, stack_intensities, stack_structure,
+};
 use hrpd_project::{Command, Snapshot, guarded};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tiny_skia::{Pixmap, PremultipliedColorU8};
 
+use crate::drawing::{Drawing, Look, drawn};
 use crate::view::phase_of;
 
 /// Layers of a mean stack that stands for one without an end, whose peaks have no width.
@@ -116,6 +119,19 @@ pub struct Image {
     pub decades: Option<f64>,
     /// As for a rod.
     pub layers: Option<f64>,
+}
+
+/// One of `cycle` and `draw`, or neither for the order that the phase has.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Structure {
+    /// Transitions by number from 1 that repeat, the last of them back to the first layer: the
+    /// third axis is their sum, less whole a and b.
+    pub cycle: Option<Vec<usize>>,
+    /// An order drawn with the probabilities.
+    pub draw: Option<Draw>,
+    /// Cells along each axis in a drawing; 1 1 1 if left out.
+    pub cells: Option<[usize; 3]>,
 }
 
 /// Reads "11-20: A C".
@@ -277,6 +293,61 @@ impl Order {
         json!({ "revision": self.revision, "phase": self.phase, "layers": self.layers,
             "transitions": self.transitions })
     }
+}
+
+impl Structure {
+    pub fn order(&self, snapshot: &Arc<Snapshot>, of: &Of) -> Result<StackOrder, String> {
+        match (&self.cycle, &self.draw) {
+            (Some(_), Some(_)) => Err("an order repeats or is drawn, not both".into()),
+            (Some(cycle), None) => Ok(StackOrder::Repeated(cycle.clone())),
+            (None, Some(asked)) => Ok(StackOrder::Once(draw(snapshot, of, asked)?.transitions)),
+            (None, None) => Ok(StackOrder::OfThePhase),
+        }
+    }
+}
+
+/// One stack as a structure without symmetry, as a CIF or a drawing by the ending of `path`. An
+/// order that does not repeat has room for a layer between the stack and its next image.
+pub fn structure(
+    snapshot: &Arc<Snapshot>,
+    of: &Of,
+    order: &StackOrder,
+    cells: Option<[usize; 3]>,
+    path: &Path,
+) -> Result<Drawing, String> {
+    let known = Known::new(snapshot, of)?;
+    let names = [known.pattern.as_str(), &known.phase];
+    let made = guarded(|| {
+        let made = stack_structure(&*snapshot.experiment, &snapshot.params, names, order);
+        made.map_err(|error| error.to_string())
+    })?;
+    let ending = path.extension().and_then(|own| own.to_str());
+    let (text, about) = if ending.is_some_and(|own| own.eq_ignore_ascii_case("cif")) {
+        if cells.is_some() {
+            return Err("a CIF has one cell".into());
+        }
+        let text = crate::cif::write(&made, None, |_| None)?;
+        (text, format!("{} as a CIF", known.phase))
+    } else {
+        let look = Look {
+            cells,
+            ..Look::default()
+        };
+        drawn(&made, &look, path, |_| {
+            Err("a stack is drawn without bonds".into())
+        })?
+    };
+    let atoms = made.sites().len();
+    let height = made.cell()[2];
+    let kind = match order {
+        StackOrder::Repeated(cycle) => format!("{} layers that repeat", cycle.len()),
+        _ => "one stack".into(),
+    };
+    Ok(Drawing {
+        revision: snapshot.revision,
+        text,
+        about: format!("{about}: {kind}, {atoms} atoms, c = {height:.4} Å"),
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]

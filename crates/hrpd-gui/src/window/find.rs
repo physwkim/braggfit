@@ -158,6 +158,9 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
                 "u v w x y",
                 "instrument profile",
                 "standard",
+                "sigma gamma alpha beta",
+                "time of flight widths",
+                "orthogonal distance regression",
             ],
             Side::WilliamsonHall => &[
                 "williamson",
@@ -180,6 +183,13 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
                 "wyckoff",
                 "subgroups",
                 "time reversal",
+            ],
+            Side::Planes => &[
+                "reciprocal lattice",
+                "layer",
+                "ewald",
+                "zone axis",
+                "indexing a crystal",
             ],
             Side::Twins => &["twinning", "merohedry", "coincidence lattice", "obliquity"],
             Side::Calculator => &[

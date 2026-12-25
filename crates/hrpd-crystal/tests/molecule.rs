@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use hrpd_crystal::{
-    AsBody, AskBody, AskFragment, AskMolecule, Calculate, Calculated, Given, Molecule, Molecules,
-    calculate, fragment,
+    AsBody, AskBody, AskFragment, AskMolecule, Calculate, Calculated, GivenMolecule, Molecule,
+    Molecules, calculate, fragment,
 };
 use hrpd_engine::{Body, Internal, Link};
 
@@ -540,7 +540,7 @@ fn fragments_of_a_library_are_molecules_by_name() {
 #[test]
 fn atoms_at_hand_make_a_molecule_without_a_file() {
     let axes = axes(SKEW);
-    let given = |label: &str, x: [f64; 3], image| Given {
+    let given = |label: &str, x: [f64; 3], image| GivenMolecule {
         label: label.to_owned(),
         element: label[..1].to_owned(),
         place: [0, 1, 2].map(|i| (0..3).map(|j| axes[j][i] * x[j]).sum::<f64>()),

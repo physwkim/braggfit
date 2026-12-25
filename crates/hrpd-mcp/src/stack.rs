@@ -203,7 +203,7 @@ impl Paper {
     };
 
     /// Of an intensity between the ends of the axis, in steps as between contour lines.
-    fn shade(&self, share: f64) -> [u8; 3] {
+    pub(crate) fn shade(&self, share: f64) -> [u8; 3] {
         let step = (share.clamp(0.0, 1.0) * STEPS).floor().min(STEPS - 1.0);
         let along = step / (STEPS - 1.0) * (self.ramp.len() - 1) as f64;
         let before = (along as usize).min(self.ramp.len() - 2);

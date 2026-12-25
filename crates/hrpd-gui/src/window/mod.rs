@@ -21,6 +21,7 @@ pub mod model;
 mod modulated;
 pub mod parameters;
 pub mod peaks;
+mod planes;
 mod resolution;
 pub mod result;
 pub mod search;
@@ -49,7 +50,7 @@ use hrpd_engine::{
 };
 use hrpd_mcp::Reader;
 use hrpd_mcp::magnetic::Irreps;
-use hrpd_mcp::view::{Axis, Grade, counted};
+use hrpd_mcp::view::{Across, Axis, Grade, counted};
 use hrpd_project::background;
 use hrpd_project::beside::{Pointed, Seen, Target};
 use hrpd_project::combine::Combination;
@@ -162,6 +163,7 @@ pub enum Purpose {
     },
     /// The table of bond valence parameters.
     ValenceTable,
+    SurveyFiles,
 }
 
 /// What a panel wants of the window.
@@ -199,6 +201,7 @@ pub enum Side {
     Simulate,
     /// The intensities of a single crystal.
     Crystal,
+    Planes,
     Twins,
     Calculator,
     Ai,
@@ -266,6 +269,11 @@ fn tools() -> impl Iterator<Item = (Side, &'static str, &'static str)> {
         (Side::Search, "Search for a structure", "Search"),
         (Side::Simulate, "Simulated data", "Simulated data"),
         (Side::Crystal, "Single-crystal data", "Single-crystal data"),
+        (
+            Side::Planes,
+            "Reciprocal planes",
+            "Planes of the reciprocal lattice",
+        ),
         (Side::Twins, "Twin laws", "Twin laws"),
         (Side::Calculator, "Calculator", "Calculator"),
     ];
@@ -502,6 +510,7 @@ pub struct App {
     breadths: williamson_hall::Breadths,
     change: change::Changing,
     groups: groups::Browser,
+    planes: planes::Planes,
     twins: crystal::Twins,
     calculator: calculate::Calculator,
     server: server::Server,
@@ -513,6 +522,8 @@ pub struct App {
     busy: Option<Instant>,
     /// Only their number is shown.
     notes_folded: bool,
+    /// How many points of the background are looked for.
+    found_points: usize,
     /// Why the settings could not be read, for the notes of the project of the command line.
     unread: Option<String>,
     pcr: Option<PcrForm>,
@@ -615,6 +626,7 @@ impl App {
             breadths: williamson_hall::Breadths::new(render),
             change: change::Changing::new(render),
             groups: groups::Browser::default(),
+            planes: planes::Planes::default(),
             twins: crystal::Twins::default(),
             calculator: calculate::Calculator::default(),
             server: server::Server::default(),
@@ -622,6 +634,7 @@ impl App {
             notice: None,
             notes: unread.iter().cloned().collect(),
             notes_folded: false,
+            found_points: background::Find::default().points,
             busy: None,
             unread,
             pcr: control.map(PcrForm::of),
@@ -781,6 +794,10 @@ impl App {
             }
             Purpose::SequenceTable => {
                 self.sequence.table = Some(path);
+                return;
+            }
+            Purpose::SurveyFiles => {
+                self.model.atoms.surveyed = paths;
                 return;
             }
             Purpose::ValenceTable => {
@@ -1798,6 +1815,20 @@ impl App {
                     false => Scale::Linear,
                 };
             }
+            if self.plot.has_spacings() {
+                let axis = self.plot.data.axis;
+                let combo = egui::ComboBox::from_id_salt("plot axis").width(50.0);
+                let combo = combo.selected_text(self.plot.across.word(axis));
+                let chosen = combo.show_ui(ui, |ui| {
+                    for across in Across::ALL {
+                        let word = across.title(axis);
+                        ui.selectable_value(&mut self.plot.across, across, word);
+                    }
+                });
+                let about = "What the curves are drawn over";
+                let response = chosen.response.on_hover_text(about);
+                name(ui.ctx(), response.id, "plot axis");
+            }
             // What is marked has to be marked in what is changed.
             let present = shown.wanted.source == Source::Current;
             let regions = present && !is_list;
@@ -1922,6 +1953,27 @@ impl App {
                 ui.label("calculating");
             }
             if self.plot.drag == Drag::Points {
+                let most = egui::DragValue::new(&mut self.found_points).range(2..=100);
+                let most = ui.add(most.prefix("up to "));
+                name(ui.ctx(), most.id, "most background points");
+                let about = "Replaces the points by the lowest places of the data in the range \
+                             that is shown, one for each of as many parts of it, without those \
+                             where a part lies within a peak";
+                if ui.button("Find points").on_hover_text(about).clicked() {
+                    let (from, to) = self.plot.range();
+                    let how = background::Find {
+                        from: Some(from),
+                        to: Some(to),
+                        points: self.found_points,
+                        ..background::Find::default()
+                    };
+                    let snapshot = &view.snapshot;
+                    let pattern = &snapshot.experiment.patterns[self.plot.pattern].name;
+                    match background::pick_found(snapshot, pattern, how) {
+                        Ok(commands) => self.send(Action::Change(commands)),
+                        Err(reason) => self.notice = Some((true, reason)),
+                    }
+                }
                 let text = match self.plot.first {
                     Some(_) => "One more point starts the background; Esc drops this one",
                     // The place under the pointer needs the room.
@@ -2068,6 +2120,7 @@ impl App {
             | Side::Groups
             | Side::Simulate
             | Side::Crystal
+            | Side::Planes
             | Side::Twins
             | Side::Calculator
             | Side::Ai
@@ -2153,6 +2206,13 @@ impl App {
             Side::Groups => {
                 let pattern = self.plot.pattern;
                 self.groups.show(ui, &desk, pattern, &mut requests);
+            }
+            Side::Planes => {
+                let (pattern, reduction) = (self.plot.pattern, &self.reduction);
+                let planes = &mut self.planes;
+                whole(ui, |ui| {
+                    planes.show(ui, &desk, pattern, || reduction.file(), &mut requests);
+                });
             }
             Side::Twins => self.twins.show(ui, &desk, &mut requests),
             Side::Calculator => self.calculator.show(ui, &desk, &mut requests),
@@ -2395,6 +2455,7 @@ impl App {
                     Kind::Refinement | Kind::Sequence => "refinement",
                     Kind::Search | Kind::Index | Kind::Waves => "search",
                     Kind::Compare => "comparison",
+                    Kind::Survey => "survey of structures",
                 };
                 ui.label(format!(
                     "A {what} is running. It is cancelled and its result is lost."
@@ -2491,6 +2552,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
                 ("GFourier, coefficients", &["fou"]),
             ],
             ..ask("Export the density", new("-density.ccp4"))
+        },
+        Purpose::Export(Export::Survey) => Question {
+            kinds: vec![("table", &["csv"])],
+            ..ask("Write the survey of structures", new("-survey.csv"))
         },
         Purpose::Export(Export::ValenceMap) => Question {
             kinds: vec![
@@ -2664,6 +2729,11 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ask("Choose the data", None)
         }
         Purpose::Efficiency => ask("Choose the efficiencies", None),
+        Purpose::SurveyFiles => Question {
+            many: true,
+            kinds: vec![("structure", &["cif", "CIF"]), ("any file", &["*"])],
+            ..ask("Choose the structures", None)
+        },
         Purpose::SequenceFiles | Purpose::SequenceFilesOf { .. } => Question {
             many: true,
             ..ask("Choose the files of the series", None)
@@ -2678,6 +2748,14 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ..ask("Save the picture", new("-structure.png"))
         },
         Purpose::Export(Export::Cif(_)) => ask("Write the structure", new("-molecule.cif")),
+        Purpose::Export(Export::Stack { .. }) => Question {
+            kinds: vec![
+                ("CIF", &["cif"]),
+                ("VESTA", &["vesta"]),
+                ("FullProf Studio", &["fst"]),
+            ],
+            ..ask("Write the structure", new("-stack.cif"))
+        },
         Purpose::Export(Export::Rod(_)) => Question {
             kinds: vec![("text", &["txt"]), ("table", &["csv"])],
             ..ask("Write the rod", new("-rod.txt"))
@@ -2685,6 +2763,14 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::Export(Export::Layers(_)) => Question {
             kinds: vec![("PNG picture", &["png"]), ("intensities", &["txt"])],
             ..ask("Write the picture", new("-plane.png"))
+        },
+        Purpose::Export(Export::Plane(..)) => Question {
+            kinds: vec![
+                ("PNG picture", &["png"]),
+                ("SVG picture", &["svg"]),
+                ("reflections", &["txt"]),
+            ],
+            ..ask("Write the plane", new("-reciprocal.png"))
         },
         Purpose::Export(Export::Resolution(_)) => Question {
             kinds: vec![("resolution file", &["irf"]), ("instrument", &["json"])],
@@ -2712,6 +2798,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             }
         }
         Purpose::Export(Export::CrystalList(_)) => ask("Write the merged list", new("-merged.txt")),
+        Purpose::Export(Export::PowderList(_)) => ask("Write as a powder", new("-powder.int")),
         Purpose::Intensities { .. } | Purpose::SearchList | Purpose::CrystalData => {
             ask("Choose the list of intensities", None)
         }
@@ -2738,7 +2825,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ..ask("Choose the molecule", None)
         },
         Purpose::ValenceTable | Purpose::SearchValences(_) => Question {
-            kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
+            kinds: vec![
+                ("CIF or text", &["cif", "CIF", "txt"]),
+                ("any file", &["*"]),
+            ],
             ..ask("Choose the table of bond valence parameters", None)
         },
         Purpose::Irreps { .. } => ask("Choose the representations", None),

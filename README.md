@@ -21,6 +21,7 @@ $hrpd cell     "3.988 3.988 3.988 60 60 60"   # the usual cells of a lattice, fr
 $hrpd axes     lab6.h5 LaB6 "1 0 1; 0 1 0; -1 0 0" --save turned.h5   # a phase on other axes of its lattice
 $hrpd search   examples/search.toml --save solved.h5   # positions of the atoms from the intensities
 $hrpd rietveld solved.h5 --stages examples/search-stages.toml   # and their refinement
+$hrpd search   examples/moments.toml --save solved.h5   # magnetic moments, with oriented crystals
 scripts/validate-nist-660c.sh   # certified lattice parameter on all 20 specimens
 scripts/validate-4b-sim.sh <dir>  # simulated 4B patterns (local data)
 scripts/validate-reference.sh <dir>  # physics terms against independent tables (local data)
@@ -58,10 +59,17 @@ it. The first two take the place of the polynomial. New points are fixed; their 
 "broad peak" beside it adds one where glass or a sample holder scatters: drag from one foot of it to the other. Its position,
 area and widths are then parameters too, and the widths take two numbers, "8 12", where the sides differ.
 Over MCP they are the part `points` of the background in `set_model`.
+"Find points" there replaces them by points found in the data that are shown: the range is divided into 15 parts, or as many as
+the field beside it says, and each gives the mean of its lowest stretch, unless that lies within a peak. `find_background` does
+the same over MCP and `find_points = 15` under `[background]` of an input file.
 
 Export > "Plot image…" writes the pattern, range and scale on the screen as a PNG, or as an SVG made of lines and text if the
 name ends in `.svg`. The tools `plot` and `export` (kind `plot`) draw the same picture from the same numbers.
 Regions that are left out of the fit are shaded in it.
+"plot axis" beside "√ scale" draws the pattern over d, Q or 1/d instead of the axis it was measured on, and so do both
+pictures; `plot` takes `over`: `measured`, `d`, `q` or `s`. Only the drawing changes: ranges, regions, peaks and points of the
+background stay on the measured axis. d comes from Bragg's law with the first wavelength, without zero and displacement, or
+from the calibration of the detector for times and energies.
 The numbers of the curves are a table; `--out calc.itx` of `calc`, `--calc` of a refinement, and Export > "Curves of …" (`export` of
 `curves`) write them as Igor Text if the name ends in `.itx`, and with tabs and a line of titles, as KaleidaGraph and spreadsheets open it, with `--out calc.tsv`.
 
@@ -447,6 +455,9 @@ pseudo-Voigt peaks, with `[low, high]` for a FWHM or η that differs between the
 `pattern/background/inverse1`, … are the heights of the terms at 2θ = `at`, and 1 there gives the B₁ to B₃ of FullProf's
 background −3. `least = 0` keeps the background of a fit at this value or above at every point, whatever its parts; a warning says where it
 rests there. With `filter` the filtered background is cut off at this value.
+`find_points = 15`, in the place of `points` and with `background_terms` at 0, takes points found in the data, or with
+`find_points = { points = 30, threshold = 0.05 }` those that stand above their neighbours by up to 5 % of the height of the
+pattern instead of 2 %; the more it is, the more of a peak may pass for background.
 `held = 3` leaves the refined parameters of the background where they start for the first three iterations of a fit, or until
 the others have converged, so that a flexible background does not take what belongs to peaks that are not yet in place.
 
@@ -613,7 +624,11 @@ sublattices; those left out come after them. The window has both above the list,
 content) and `sublattices` in `representations` and beside the `number` that `set_model` takes, and the command line
 `--irreps own.json` and `--sublattices "0.9 0.8 0.7; 0.1 0.2 0.3"`.
 
-`hrpd representations model.toml --atom Mn1 --wave 0,0,0.5` prints the same list. With `--displacements`, `"displacements":
+`hrpd representations model.toml --atom Mn1 --wave 0,0,0.5` prints the same list. It starts with a table to print: for each
+operation its symmetry element and the matrix of every representation. A number other than 0, ±1 and ±i has a letter
+there, `a*` is its complex conjugate, and below stand the values, where possible as a formula such as exp(2πi/3) or
+exp(2πi(kz/2)). MCP answers with the same as `elements`, `matrices` and `constants`, and the window has the matrices beside the
+characters and "Copy the table" for all of them. With `--displacements`, `"displacements":
 true` over MCP or the box in the window it has the basis vectors of shifts of the atoms, which are polar vectors, as for a
 phonon or a structure that a wave of shifts distorts. Nothing is refined along them directly: MCP adds each as the
 `position` wave that an atom of `modulated` takes, for a shift of 1 Å.
@@ -754,15 +769,49 @@ what disagrees with its equivalents. Without `--group` it takes the highest Laue
 not whole for satellites, `--twin` gives the law of a further domain, and `--reject 5` leaves out what is 5 σ or more from
 its equivalents. For a rhombohedral lattice on hexagonal axes it counts what follows the obverse condition, the reverse one,
 both and neither, and gives the share of a domain in the reverse setting for each of the two twin laws, with the χ² that
-tells which one holds. The formats are those above, `sxd`, `cif` (`_refln_` or `_diffrn_refln_`) and any Fortran format of h k
-l, the intensity and σ, `"(6x,3f7.3,2f10.2)"`; `--amplitudes` is for F. The merged list is read back as `columns`. An AI
+tells which one holds. The formats are those above, `sxd`, `cif` (`_refln_` or `_diffrn_refln_`), `coll5` (.fsq and .col of the
+ILL), `d3` and any Fortran format of h k l, the intensity and σ, `"(6x,3f7.3,2f10.2)"`; `--amplitudes` is for F. With
+`--indices 4` `columns` and a Fortran format have h k l m, as Jana writes them, with m the order of the satellite of `--wave`;
+for up to three waves there are as many orders. `d3` has the flipping ratios of D3 (.fli, .bpbres), of one temperature and
+field in a file: merge them by a point group that leaves the field as it is, such as `2/m`, and give the merged list with
+`flipping` to a refinement. The merged list is read back as `columns`. `--powder powder.int` writes multiplicity × F² of every line of a powder, which a
+phase takes in the place of its atoms: `intensities = { path = "powder.int", amount = "strength" }`. Name the space group for it with
+`--group`, and look at the shells for reflections that were not measured, for the pattern lacks them. An AI
 client has `reduce_crystal_data`, and the window has Tools > Single-crystal data.
+
+`--group` also takes the operations that generate a magnetic group or one of superspace, with semicolons between them, or a magnetic
+Hall symbol.
+`--group "x,-y,z,-1; x+1/2,y+1/2,z,1; x,y,z+1/2,-1"` has 1 or -1 for the time as the last item: only what neither the nuclei
+nor the moments may give is absent, and the list tells what comes from the nuclei alone, the moments alone and both, with
+the mean I/σ of each. `--group "-x1,x2,x3,x4+1/2; -x1,-x2,-x3,-x4"` with `--wave "0 0 0.31"` has one more coordinate for each
+wave: satellites are merged with their own conditions. `--order "2"` takes the satellites of that order and with them
+those of other orders that the group turns into them; with two waves an order is two numbers, `--order "1 -1"`. Without `--order` it takes the orders that the file has. Both kinds of
+operations go together, the time last. The waves must be ones that the operations take to themselves, their opposites or each
+other.
+
+`hrpd reciprocal-plane 0 0 1 --cell "5.411 5.411 5.411 90 90 90" --group "F m -3 m" --d-min 0.8 --out plane.svg` draws the plane
+of the reciprocal lattice perpendicular to a direction u v w of the crystal, with dots for the nodes and crosses for those that the
+group forbids, and prints how many there are, with the intensities and settings on it. `--level 1` takes the plane with h·u + k·v + l·w = 1, `--all-levels` the whole body, seen
+from `--turn` and `--tilt`, and `--wave "0 0 0.31"` adds satellites. `--out` writes `.svg`, `.png` or the list as `.txt`.
+`--in pbso4.toml --shown calculated` takes cell, group and waves of a phase, and draws F² as discs whose area goes with |F|;
+`--shown observed` has the F² that a refinement shared out of the pattern, in which lines that overlap are not measured apart.
+`--file crystal.hkl --format hklf4` has the measured intensities of a crystal. Equivalents of the group get the same disc, unless `--as-measured` is
+given. To index a crystal, `--angles settings.txt --wavelength 1.5406` shows reflections as rings at the place their settings give, one in each line: ω χ φ with 2θ = 2ω,
+or 2θ ω χ φ. With `--ub "0.2 0 0; 0 0.2 0; 0 0 0.1"`, the orientation matrix in 1/Å, the lattice is turned as the crystal is and each setting gets its h k l; without it
+the rings are in the frame of the diffractometer. An AI client has `reciprocal_plane`, and the window has Tools > Reciprocal planes, where the body turns
+with the mouse and the pointer reads the indices.
 
 `hrpd twins --cell "3.84 3.89 11.7 90 90 90" --group "P m m m"` looks for the laws by which a crystal may twin: rotations
 that bring its lattice, or one in `--index` (5) of its points, onto itself with a·a, a·b and so on within `--tolerance` (0.03)
 of the lengths of both axes. It prints each law once for all that the symmetry of the crystal makes equal, with the axis and
 angle, the obliquity of a twofold one, and the matrix for `--twin` and `twins`, which take h k l to the indices in the twin.
 An AI client has `twin_laws`, and the window has Tools > Twin laws.
+`hrpd twin-domains --ub "0.2 0 0; 0 0.2 0; 0 0 0.1" --ub "0 -0.2 0; 0.2 0 0; 0 0 0.1"` gives the law from the domains as they were found:
+their UB matrices, the domain that the indices are of first, all on the same axes and in the same frame, UB taking h k l as a column. In
+their place `--supercell` has a, b, c of each domain in the axes of a smaller cell that all share, and `--axes` with `--cell` the
+directions of a, b, c of each in one frame. It prints the angle between the domains and how many reflections fall together.
+`hrpd reduce` counts a reflection of a twin with the measured one if its indices are whole within `--tolerance`, or, with
+`--overlap 0.5`, if it is within half a degree. An AI client has `twin_domains`, and the window has it in Tools > Twin laws, "By the domains found".
 
 `hrpd calculator` has small calculations without a project: `planes` (d, Q, 2θ, multiplicity and absence of reflections),
 `convert` (one of d, 2θ, Q and sin θ/λ to the others, also to another wavelength), `angles` (planes and directions, `"(1 1 1)"
@@ -880,6 +929,14 @@ the probabilities; where more than one transition leads from a layer to the next
 numbers instead. `<phase>/stacking_2_probability`, `…_x`, `…_y`, `…_z`,
 `…_spread`, `…_spread_normal` and `<phase>/layers`, the mean, can be refined. Such a phase has a curve and no
 reflections, so what acts by reflection (texture, extinction, size or strain by direction, extraction) is refused beside it.
+The marks under the pattern are those of the cell of a layer. `average = { cycle = [1, 1, 1], group = "R -3 m" }` in `faults`
+marks the reflections of the crystal of transitions that repeat for ever, whose cell follows the refined one, and
+`average = { cell = [2.5, 2.5, 6.1, 90, 90, 120], group = "R -3 m" }` those of any other. The intensities do not depend on it.
+`width = [120, 80]` in `faults` gives the layers mean widths (Å, weighted by volume) along a and in their plane normal to it, which
+widens the rods in the plane of the layers; `<phase>/layer_width_a` and `…_b` can be refined. The size along the normal is `count`.
+The correlation falls as exp(−2r/W) with the distance r, and a rod between the two directions has a width between
+theirs. `rod` and `image` of `hrpd layers` leave the widths out. From a pattern made by the sum over the pairs of
+atoms, with widths of 45 and 80 Å, they come back within 2 %.
 
 `hrpd layers draw faulted.toml --layers 60 --seed 2 --hold "11-20: A"` draws an order with these probabilities, the same for the same
 seed, and prints the `count` that puts it into the input; a held piece keeps its order, and the layers around it follow the
@@ -888,7 +945,16 @@ value, and `hrpd layers image faulted.toml --plane h0l --to 3 --out plane.png` a
 as electron diffraction shows it: the spots have the width `--width` (FWHM, Å⁻¹), and `--brightness` and `--decades` set the grey,
 0 decades for a linear scale. The picture has the scattering factors of the pattern, one scattering and a flat Ewald sphere, so the places and shapes of spots
 and streaks can be compared with a measured one and their strengths cannot. An infinite stack is calculated there as stacks of 100 layers
-on average (`--layers`). The window has all three under the layers of the phase, an AI client the tool `layers`.
+on average (`--layers`).
+
+`hrpd layers structure faulted.toml --layers 60 --seed 2 --out stack.cif` writes a stack as a crystal of symmetry P 1 with
+every atom of its layers, for a program that takes structures; `--cycle 1,2` writes the crystal of transitions that repeat for
+ever instead (here ABAB…), in its smallest cell. With `.vesta` or `.fst` at the end of the name it is a drawing, of `--cells 3 3 2`
+cells. A single stack is repeated with its whole length as the third axis, so the reflections of that crystal are points of the
+rods of the stack.
+A structure has at most 20 000 atoms.
+
+The window has all of these under the layers of the phase, an AI client the tool `layers`.
 
 A rigid body takes atoms of a phase and gives their coordinates; they stay fixed and are reported with the errors the body
 gives them:
@@ -949,7 +1015,8 @@ and moments.
 `hrpd draw lab6.h5 --out lab6.vesta --reach 3.1 --centre La --corners B` writes a phase for a program that draws it, with the moments as
 arrows, bonds, and polyhedra around the centre: `.vesta`, `.fst` for FullProf Studio or `.mcif`, by the ending. The first and the last hold as many
 cells as the waves need to repeat (`--cells 1 1 4` for others), the second holds the waves. `--arrows displacements` shows what the waves
-of a modulated phase do to its atoms. Occupancies are averages over the waves. Over MCP it is `export` of `drawing`, in the window "Export a drawing…" under the polyhedra.
+of a modulated phase do to its atoms. `--envelopes` adds to `.fst` the ellipses that moments go round from cell to cell, which FullProf Studio
+draws for atoms with one wave only; in the window it is a box beside that button. Occupancies are averages over the waves. Over MCP it is `export` of `drawing`, in the window "Export a drawing…" under the polyhedra.
 `--map lab6.grd` lets VESTA open a map of `hrpd density` or `hrpd valence-map` with the structure; it lies in the folder of the
 drawing, whose cell must be that of the map, so one cell is drawn, also of waves that need more. In the window it is the field "map".
 Its surface lies halfway between the highest maximum that is at no atom and the lowest atom above that, and what it leaves out is printed.
@@ -979,22 +1046,39 @@ from elsewhere in their place. Over MCP `geometry` gives them with `sigma_distan
 to the present values" adds them to the model.
 `hrpd polyhedra pbso4.h5 --centre S --corners O --reach 2.2` gives the coordination polyhedron of each such atom: the volume of the
 convex hull and the mean distance with their esds, the effective distance (N/Σd⁻³)^⅓, the distortion ⟨((d − d̄)/d̄)²⟩, how far the atom is from the middle of its corners, and for
-tetrahedra and octahedra the quadratic elongation and the variance of the angles; then the spread of the distances of each pair of
-elements. Over MCP it is `polyhedra`, in the window below the distances. `--shape sulfur.dat` writes the polyhedra as input of the
+tetrahedra and octahedra the quadratic elongation and the variance of the angles; then the shortest, mean and longest distance of each pair of
+elements, and with `--step 0.05` how many distances of the cell lie in each interval of that many Å. Over MCP it is `polyhedra`, in the window below the distances. `--shape sulfur.dat` writes the polyhedra as input of the
 program SHAPE 2.1 too, by its manual, to be compared there with up to 12 ideal ones; all must have the same number of corners. Over MCP it is
 `export` of `shape`, in the window "Export for SHAPE…". The file was not opened in SHAPE.
 `hrpd valences pbso4.h5 --charges Pb=2,S=6,O=-2 --table bvparm.cif` gives the bond valence sum of every atom, s = exp((r0 − d)/b) over
-the bonds to `--reach` (4.5 Å), with the esd of the distances, and the global instability index. `--charges` is for atoms
+the bonds to `--reach` (4.5 Å), with the esd of the distances, and the global instability index in four forms: the root mean square of
+sum − charge over the atoms of the cell (the usual one) and over those of the list, and the mean of |sum − charge| and of its share of the charge. `--charges` is for atoms
 whose charge the CIF does not give; `--pair "Pb2+ O2- 2.112 0.37"` gives r0 and b by hand and goes before the table. No table
 comes with the program: the one of the IUCr (`bvparm*.cif`) may be passed on for non-profit purposes only, so name your own copy of
-it. Over MCP it is `bond_valences`, in the window "Distances, angles and bond valences" of the model.
+it. The table may also be a text of your own with a line for each ion, its softness (1/eV), its radius (Å) and for a cation the usual number of
+bonds, as in `Li+ 0.1 0.59 4` and `O2- 0.2 1.4`, and lines such as `Na+ O2- 1.7 0.4` for pairs that are known, which go first. For the other
+pairs b follows from the difference of the softnesses by the polynomials of softBV (Chen and Adams, 2017) and r0 from the sum of the radii, a bond of
+that length having its share of the charge. The polynomials were fitted to cations of the main groups, and a pair whose softnesses differ by
+less than −0.05 or more than 0.3 gets no parameters. Over MCP it is `bond_valences`, in the window "Distances, angles and bond valences" of the model.
+`hrpd charges pbso4.h5` finds what `--charges` needs: of the common charges of the elements those that make the cell neutral, where the sign of
+S, N, P, C, H and the like follows from the atoms bonded to them, so that S has 6+ in a sulphate, 2− in a sulphide and 1− in the pairs of pyrite. The
+likeliest come first, and with `--pair` or `--table` the one with the least instability index; `--charges Fe=3` fixes what you know, and the charges of the
+CIF are kept. Every atom gets one whole charge, so mixed valence on one site is not found; where nothing is neutral, as with atoms left out of the CIF, the line
+says what remains. The last line guesses which ion may move, by its element alone. Over MCP it is `charges`, in the window "Find the charges", where "Take" fills
+in the charges and the ion of the map.
 `hrpd valence-map li2o.h5 --ion Li+ --charges Li=1,O=-2 --pair "Li+ O2- 1.17 0.52"` takes the atoms of that ion out and gives |sum − charge| for one
 ion at every place of the cell: the share of the cell near the minimum, and how far above the minimum a way without end first
 opens along a, b and c and in one, two and three directions (percolation). With `--well "O2- 2.07"`, the distance of the lowest energy,
 it is an energy in eV instead, with a list of its minima: Morse potentials of the bonds and a repulsion of like charges, for which it needs `--radii` and
-`--screening` (Adams and Rao, 2011). `--out map.ccp4` writes the map, `--out map.grd` the same for VESTA, `--out map.txt` the list. The crystal is rigid in it, so
+`--screening` (Adams and Rao, 2011). `--energy` takes distances and radii that you do not give from the ions of such a table. `--out map.ccp4` writes the map, `--out map.grd` the same for VESTA, `--out map.txt` the list. The crystal is rigid in it, so
 the heights serve to compare structures and are no measured activation energies. No parameters come with the program. Over MCP it is
 `valence_map`, in the window below the sums.
+`hrpd survey PbSO4.cif Li2O.cif --table bvparm.cif` puts many structures side by side, each as its CIF has it and without a project: the charges
+as `charges` finds them, what they leave in the cell, the instability index in three forms, and with `--map` the same map for each, of the ion that
+may move or of the one that `--ion Li+` names, with the share and the volume of the cell that is open to it and how far it has to rise along a, b and c and
+in all directions. A summary follows with the least index and the lowest ways; a file that cannot be used, a pair without parameters or a charge
+that remains is said by name and does not stop the rest. `--out survey.csv` writes a table for a spreadsheet. The options for charges, pairs and energies
+are those above and hold for every file. Over MCP it is `survey_structures`, a job, in the window "Many structures" below the map.
 `hrpd correlations lab6.h5 --above 0.5` lists the pairs of refined parameters that go together, `--matrix` the whole matrix;
 over MCP it is `correlations`, in the window "Correlations" of the Result and Export.
 `hrpd reflections lab6.h5 --out lab6.cif` lists the reflections of every phase in the range of the data with d, position, width, |F|² observed and
@@ -1308,7 +1392,11 @@ In the window, Tools, Instrument widths fits all peaks in use of the list togeth
 and, if the pattern has it, the axial divergence. The place and the area of each peak are free, so neither a cell nor a structure is
 needed; the pattern should be that of a standard whose grains are large and free of strain. A constant can be held at a value. The picture
 has the width of each peak by itself beside the law; a peak far above it is of something else or is two, and is better taken out of the
-list. The result goes to the pattern, to a resolution file of FullProf (`.irf`, read with Res = 1) or to the values of an
+list. Of times of flight with the pulse `back_to_back` the constants are those of the pattern: σ² and γ by powers of d and the rates α
+and β of rise and fall. After the law, "of its own for every peak" fits σ², γ, α or β of each peak by itself (`each` over MCP); the
+file and the pattern then get the list by d-spacing (Res = 5) in place of the law. With an "error of the places" above 0, in steps from one point to the next, the distance of every point to the curve is made
+least along both axes (orthogonal distance regression), for sharp peaks on few points or an axis that is not exact; `place_error`
+over MCP. The result goes to the pattern, to a resolution file of FullProf (`.irf`, read with Res = 1) or to the values of an
 instrument (`.json`) for new projects. An AI client has `fit_resolution`.
 
 `hrpd peaks data.toml --williamson-hall sample.whp` gives the size of the crystallites and the strain in them from the
@@ -1375,7 +1463,21 @@ special positions, ties, limits, restraints, texture, rigid bodies, and strain, 
 and the calculated pattern is compared: if it moves by more than a millionth of its highest point, nothing is changed. A phase by Le
 Bail has no such check. No symmetry is added. Limits that have no meaning on the new axes are dropped with a note. Layers with faults
 and layers without order go along while the axis of their stacking stays. Modulated phases and a strain whose law of h, k, l is another
-one there are refused by name. Over MCP this is `change_axes`.
+one there are refused by name. Over MCP this is `change_axes`. The word `standard` in place of the axes takes the phase to the standard
+setting of its space group in the tables, with the origin there: `hrpd axes new.json phase standard --save usual.json`, in the window the
+button in Tools, Conventional cell. A monoclinic cell gets the shortest axes that leave the symbol as it is.
+
+`hrpd lower project.json phase "-x,-y,-z; -x+1/2,-y,z+1/2" --save new.json` writes a phase in the subgroup that these operations make, for
+a structure that turned out to have less symmetry. The crystal and its calculated pattern stay the same: `Fe` becomes `Fe_1`, `Fe_2` and
+so on where the subgroup no longer relates the atoms, each with its displacements and its moment. What came of a refined number is
+refined, what came of a tied one is tied, and what the symmetry held before is fixed and named in a note. A small step away from there
+helps the fit, as at the place of the higher symmetry the pattern may not say which way an atom goes. Occupancies and isotropic
+displacements of the parts are tied to the first one. A restraint of a distance holds the one that it names, no longer all that were
+equal to it. In a phase with moments the operations are those of its magnetic group; without any, the phase takes the symmetry of its
+moments as a whole. A subgroup keeps the cell: for one that loses translations go to the larger cell with `hrpd axes` first. Refused by
+name are modulated phases, layers with faults, rigid bodies, moments with another wave vector than 0, and anything whose pattern would
+change, such as a texture or a strain by direction with terms that the subgroup writes otherwise. Over MCP this is `lower_symmetry`, and
+in the window the button Write in it below the subgroups of the phase.
 
 In the window, Tools, Trial cell moves a cell by hand: a phase's own or one with a space group that you type. There is a slider for each
 constant that the space group leaves free, and the last row under the curves shows where the reflections go. With a list of peaks it
@@ -1390,11 +1492,52 @@ that of a phase. P21' may be P2 with 1' or P2_1', and is refused for the number 
 `magnetic_group`, and the window Tools, Space groups. There the operations of a magnetic group go to a phase whose moments are given
 by atom; a translation with time reversal that the nuclear cell does not have is given by a wave vector instead.
 
+Operations are named by the same command, tool and window: `hrpd magnetic-group "-x+1/2,-y,z+1/2,-1; -x,y+1/2,-z,1; -x,-y,-z,-1"`
+finds the group that they make, its BNS and OG numbers, its magnetic point group, and the axes and the origin of the tables in
+their own. A magnetic Hall symbol after González-Platas, Katcho and Rodríguez-Carvajal (J. Appl. Cryst. 54, 338, 2021) does as
+well, with a change of axes and origin after a colon: `hrpd magnetic-group "-P 4n' 1'u : -a/4-b/4,a/4-b/4,c;-1/8,-1/8,0"`. One that
+could also be a BNS symbol needs the word before it, as `Hall P 4 2`.
+
 `hrpd magnetic-group "P_c4/mcc" --in project.hrpd --phase name --wave 0,0,0.5` finds where the group can lie in the axes of a phase:
 for each place that is not a domain of another one the axes and the origin, the operations for the phase, and the moment that each
 atom may have. The wave vector is that of the phase if left out, and has to be 0 or half a vector of the reciprocal lattice. An AI
 client has `place_magnetic_group`, and the window the button Places in, with Use place for a phase whose moments are given by atom: its moments
 keep their sizes and turn to where the group lets them be.
+
+`hrpd magnetic-subgroups --in project.hrpd --phase name --no-grey` lists the magnetic groups that moments with wave vector 0 can have in
+a phase: the subgroups of its space group with time reversal, one of each class of conjugates, with index, type, BNS number, the axes
+and origin of the tables, and operations that make it. `hrpd magnetic-subgroups "Pnma1'" --all` does so from a group by name, by its
+operations or by a Hall symbol. They keep the cell, so a wave vector of 1/2 needs the cell after which the moments repeat:
+`--axes "2 0 0; 0 1 0; 0 0 1"`. The index is 2 unless `--index` or `--all` say otherwise, and `--kind 4` leaves one type. `--pick 3
+--point "0.5 0 0"` takes one from the list, prints an operation for each of its domains with its kind (time reversal, antiphase,
+inversion, orientation) and the sites into which that one falls, each with its moment. Operations of superspace,
+`"-x1,-x2,-x3,-x4,1; x1,x2,x3,x4+1/2,-1"`, are taken too; a subgroup is named by the group of
+its average crystal. An AI client has `magnetic_subgroups`, and the window Tools, Space groups, Subgroups, where one
+becomes the magnetic symmetry of a phase.
+
+`hrpd modulated-site "-x1,x2,-x3,-x4,1; x1,x2,x3,x4+1/2,-1" --point "0 0.2 0"` prints what a superspace group lets the waves of an atom
+be: the operations that keep its average position, for each harmonic the cosines and sines of position, occupancy, displacement
+parameters and moment in the names of the parameters of a phase, how many parts are free, and the waves of each equivalent atom.
+`hrpd modulated-site --in project.hrpd --phase name` does so for the atoms of a modulated phase, whose own waves then go round the
+orbit in numbers. `--harmonics "1; 2"` takes other orders, and `--amplitudes "D 1 0.01 0 0 0 0 0"` brings given ones to what the site
+allows: D for the position, O occupancy, B Uiso, U tensor and M moment, then the number of the harmonic, the cosines and the sines.
+All waves count from x₄ = k·r of the atom's own average position. Where an operation mixes axes of different lengths, those of the
+tensor hold for a phase, whose cell is known, and not for operations alone. The Legendre terms of a crenel are not told. An AI
+client has `modulated_site`, and the window Tools, Space groups, Magnetic groups, where Waves in is for a phase and operations of
+superspace bring the fields for a site.
+
+`hrpd superspace-groups "P n m a"` lists the superspace groups that a group of the average crystal makes with a wave: with every kind
+of wave vector that it allows, one group of each class that a choice of axes, origin or wave vector joins, and operations that make it,
+as `modulated-site` and a modulated phase take them. `hrpd superspace-groups 62.442 --pick 4` does so for a magnetic group and prints
+the operations of the fourth, with its centring translations; `--grey` adds time reversal by itself to a space group. `--waves "0 0 0.31"` leaves the groups with these
+wave vectors, and `--count 2` takes two of every kind, or three. `hrpd superspace-groups --in project.hrpd --phase name` is for the
+space group of a phase in its own axes, with its wave if it is modulated. After the wave vector a symbol has a letter for each place of
+the average one: by which part of a turn the phase goes, 0, s 1/2, t 1/3, q 1/4 or h 1/6, and one more for time reversal. There are
+letters for one wave and groups in the axes of the tables. The origin along the wave decides between equal symbols, so a published
+list may write the same group with other letters. The groups are worked out and not read from a table: their numbers are those of the
+list, not published ones. A phase takes one wave, and operations that are signed permutations of its axes. An AI client has
+`superspace_groups`, and the window Tools, Space groups, where Use for gives one to a modulated phase.
+
 A group of types I to III has the same symbol after Opechowski and Guccione as in the BNS tables; for type IV the number stands
 alone.
 
@@ -1459,6 +1602,26 @@ for a powder; 1 there means that the values of overlapping reflections are sums 
 FullProf writes with such a list: every point of the profile as a sum over the reflections of the list. An input with
 such a file needs no `[data]`, but then there is nothing to save, fit or plot. A saved project has no `[search]`;
 `--settings FILE` gives its fields.
+
+With `[search.moments]` the atoms stay, and the moments of the phase are searched in the same way: those of single atoms,
+the amplitudes of basis vectors, at several waves, with domains, and with the preferred orientation, form factors and
+polarization that the project has.
+
+```toml
+[search]
+limits = { "A/Mn/mz" = [0, 5] }               # fixed and periodic too, by the names of the parameters
+[search.moments]
+largest = 4                                   # μB: components and amplitudes without limits are searched from −4 to 4
+scale = "kept"                                # that of the project; "fitted": the best one for each trial
+either = [["A/Mn/mx", "A/Mn/ix"], ["A/Mn/mz", "A/Mn/iz"]]   # of each pair one is 0, and the runs find which
+```
+
+Intensities of moments alone tell their size only with a known scale, so refine it with the nuclear reflections first. Without
+`scale` it is fitted if some of the intensities are of nuclei, and kept if not. `either` is for coefficients that are purely real or
+purely imaginary. A powder pattern leaves much open, such as moments all turned about together: solutions that explain it equally
+well are named. The moments are searched by their components along the axes; one given by size and angles gets its size and
+angles back, but none of these can be tied. `[[search.contacts]]`, `around`, `[[search.bodies]]` and a file of `intensities`
+are for atoms only, extinction is left out, and flipping ratios are refused.
 
 Runs that end at the same structure, whatever its origin or hand, are one solution. A solution that several runs find is
 one to believe; if only one run found the best, the exit code is 2. `--save` takes the best over, or `--take N` the N-th,

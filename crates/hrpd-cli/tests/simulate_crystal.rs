@@ -169,7 +169,18 @@ fn the_representations_of_shifts_and_of_moments_are_listed() {
     let (moments, shifts) = (listed(&[]), listed(&["--displacements"]));
     assert_ne!(found(&moments), found(&shifts), "{moments}");
 
-    let heading = |text: &str| text.lines().filter(|l| l.starts_with("==")).count();
+    let heading = |text: &str| {
+        text.lines()
+            .filter(|l| l.starts_with("== representation "))
+            .count()
+    };
+    let threefold = moments.lines().find(|line| line.starts_with("z,x,y "));
+    let threefold = threefold.unwrap().split_whitespace().take(5);
+    assert!(
+        threefold.eq(["z,x,y", "3+", "x,x,x", "1", "1"]),
+        "{moments}"
+    );
+    assert!(moments.contains("= exp(2πi/3)"), "{moments}");
     let write = |operation: &str| {
         let own = format!(r#"{{"operations": ["{operation}"], "representations": [[[[1]]]]}}"#);
         std::fs::write(place.0.join("own.json"), own).unwrap();

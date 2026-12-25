@@ -25,6 +25,8 @@ pub fn names(text: &str) -> Vec<String> {
 pub struct Shown {
     pub revision: u64,
     pub found: Polyhedra,
+    /// How the lengths of each pair of elements are spread, if a step was asked for.
+    pub spread: Vec<Vec<(f64, usize)>>,
 }
 
 /// Of `phase`, which may be left out when there is only one.
@@ -33,6 +35,7 @@ pub fn polyhedra(
     revision: Option<u64>,
     phase: Option<&str>,
     asked: Coordination,
+    step: Option<f64>,
 ) -> Result<Shown, String> {
     let snapshot = shown(project, revision)?;
     let request = Command::Polyhedra {
@@ -43,9 +46,16 @@ pub fn polyhedra(
     let Reply::Polyhedra { snapshot, found } = project.execute(request).map_err(words)? else {
         unreachable!("the reply to this request");
     };
+    let spread = match step {
+        Some(step) => (found.contacts.iter())
+            .map(|own| own.distribution(step).map_err(|error| error.to_string()))
+            .collect::<Result<_, _>>()?,
+        None => Vec::new(),
+    };
     Ok(Shown {
         revision: snapshot.revision,
         found,
+        spread,
     })
 }
 
@@ -97,11 +107,24 @@ pub fn contact(own: &Contacts) -> String {
         shortest,
         mean,
         longest,
+        ..
     } = own;
     format!("{from} – {to}: {count} in the cell, {shortest:.4} to {longest:.4} Å, mean {mean:.4}")
 }
 
+/// An interval of a distribution, by where it begins, and the lengths in it.
+pub fn interval((from, count): (f64, usize)) -> String {
+    format!("from {from:.4} Å: {count}")
+}
+
 impl Shown {
+    /// The pairs of elements, each with its distribution, empty if none was asked for.
+    pub fn contacts(&self) -> impl Iterator<Item = (&Contacts, &[(f64, usize)])> {
+        let spread = self.spread.iter().map(Vec::as_slice);
+        let spread = spread.chain(std::iter::repeat(&[][..]));
+        self.found.contacts.iter().zip(spread)
+    }
+
     pub fn text(&self) -> String {
         let mut text = format!("# coordination polyhedra of {}\n", self.found.phase);
         for own in &self.found.atoms {
@@ -113,8 +136,11 @@ impl Shown {
                 let _ = writeln!(text, "    {:.4} Å  {}", corner.length, corner.to);
             }
         }
-        for own in &self.found.contacts {
+        for (own, spread) in self.contacts() {
             let _ = writeln!(text, "{}", contact(own));
+            for one in spread {
+                let _ = writeln!(text, "  {}", interval(*one));
+            }
         }
         text
     }
@@ -136,11 +162,26 @@ impl Shown {
                 "hull": own.hull,
             })
         });
+        let contacts = self.contacts().map(|(own, spread)| {
+            let mut one = json!({
+                "from": own.from,
+                "to": own.to,
+                "count": own.count,
+                "shortest": own.shortest,
+                "mean": own.mean,
+                "longest": own.longest,
+            });
+            if !spread.is_empty() {
+                let spread = spread.iter().map(|(from, count)| json!([from, count]));
+                one["distribution"] = spread.collect();
+            }
+            one
+        });
         json!({
             "revision": self.revision,
             "phase": self.found.phase,
             "atoms": atoms.collect::<Vec<_>>(),
-            "contacts": self.found.contacts,
+            "contacts": contacts.collect::<Vec<_>>(),
         })
     }
 }

@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use egui::{ComboBox, RichText, ScrollArea, TextEdit, Ui};
-use hrpd_crystal::{FindTwins, Reduce, Reduced, TwinLaws, find_twins, input};
+use hrpd_crystal::{
+    DomainLaws, FindTwins, Given, Orientations, Reduce, Reduced, TwinLaws, domain_laws, find_twins,
+    input,
+};
 use hrpd_io::CrystalFile;
 use hrpd_mcp::crystal;
 
@@ -109,8 +112,8 @@ pub(super) fn field(
     });
 }
 
-const FORMATS: [&str; 7] = [
-    "columns", "fullprof", "hklf3", "hklf4", "hklf5", "sxd", "cif",
+const FORMATS: [&str; 9] = [
+    "columns", "fullprof", "hklf3", "hklf4", "hklf5", "sxd", "cif", "coll5", "d3",
 ];
 
 pub struct Reduction {
@@ -120,12 +123,15 @@ pub struct Reduction {
     layout: String,
     lines: String,
     skip: String,
+    indices: String,
     amplitudes: bool,
     cell: String,
     group: String,
     transform: String,
     waves: String,
+    orders: String,
     twins: String,
+    overlap: String,
     reject: String,
     friedel_apart: bool,
     average_arms: bool,
@@ -140,12 +146,15 @@ impl Default for Reduction {
             layout: "(3i4,2f8.2)".into(),
             lines: "1".into(),
             skip: "0".into(),
+            indices: "3".into(),
             amplitudes: false,
             cell: String::new(),
             group: String::new(),
             transform: String::new(),
             waves: String::new(),
+            orders: String::new(),
             twins: String::new(),
+            overlap: String::new(),
             reject: String::new(),
             friedel_apart: false,
             average_arms: false,
@@ -168,14 +177,27 @@ pub(super) fn each<T>(
 }
 
 impl Reduction {
-    fn read(&self) -> Result<(PathBuf, CrystalFile, Reduce), String> {
+    fn has_free_form(&self) -> bool {
+        matches!(self.format, None | Some("columns"))
+    }
+
+    /// The file that was chosen, and how it is read.
+    pub(super) fn file(&self) -> Result<(PathBuf, CrystalFile), String> {
         let path = (self.file.clone()).ok_or("Single-crystal data: choose the file first")?;
         let mut file = CrystalFile::new(self.format.unwrap_or(self.layout.trim()));
         if self.format.is_none() {
             file.lines = parse_whole(&self.lines)?;
             file.skip = parse_whole(&self.skip)?;
         }
+        if self.has_free_form() {
+            file.indices = parse_whole(&self.indices)?;
+        }
         file.amplitudes = self.amplitudes;
+        Ok((path, file))
+    }
+
+    fn read(&self) -> Result<(PathBuf, CrystalFile, Reduce), String> {
+        let (path, file) = self.file()?;
         let group = given(&self.group).map(str::to_owned);
         let how = Reduce {
             cell: given(&self.cell).map(input::cell).transpose()?,
@@ -184,7 +206,9 @@ impl Reduction {
             group,
             transform: given(&self.transform).map(input::matrix).transpose()?,
             waves: each(&self.waves, input::vector)?,
+            orders: each(&self.orders, input::orders)?,
             twins: each(&self.twins, input::matrix)?,
+            overlap: parse_optional(&self.overlap)?,
             reject: parse_optional(&self.reject)?,
             ..Reduce::default()
         };
@@ -225,16 +249,34 @@ impl Reduction {
                 field(ui, desk, (label, hint, of), text);
             }
         }
+        if self.has_free_form() {
+            let hint = "4 for h k l m of satellites";
+            field(ui, desk, ("indices", hint, of), &mut self.indices);
+        }
         for (label, hint, text) in [
             ("cell", "a b c α β γ", &mut self.cell),
-            ("group", "found if left out", &mut self.group),
+            (
+                "group",
+                "found if left out; or x,-y,z,-1; …",
+                &mut self.group,
+            ),
             ("new axes", "0 1 0; 1 0 0; 0 0 -1", &mut self.transform),
+            (
+                "twins within",
+                "degrees; by indices if left out",
+                &mut self.overlap,
+            ),
             ("leave out beyond", "σ from the mean", &mut self.reject),
         ] {
             field(ui, desk, (label, hint, of), text);
         }
         for (label, hint, text) in [
             ("waves", "0 0 0.31, one in a line", &mut self.waves),
+            (
+                "orders",
+                "of satellites, 1 or 1 0 in a line",
+                &mut self.orders,
+            ),
             ("twins", "h k l to those of domain 2, 3, …", &mut self.twins),
         ] {
             ui.horizontal(|ui| {
@@ -267,6 +309,14 @@ impl Reduction {
                     Err(reason) => Request::Refuse(reason.to_string()),
                 });
             }
+            if let Some(Ok(found)) = &self.answer.found
+                && ui.button("Write as a powder…").clicked()
+            {
+                requests.push(match found.powder_text() {
+                    Ok(text) => Request::Files(Purpose::Export(Export::PowderList(text))),
+                    Err(reason) => Request::Refuse(reason.to_string()),
+                });
+            }
         });
         (self.answer).show(ui, desk.colors, "merged crystal data", Reduced::text);
     }
@@ -278,6 +328,12 @@ pub struct Twins {
     tolerance: String,
     index: String,
     answer: Answer<TwinLaws>,
+    by_domains: bool,
+    given: Given,
+    domains: String,
+    domain_axes: String,
+    domain_cell: String,
+    of_domains: Answer<DomainLaws>,
 }
 
 impl Default for Twins {
@@ -288,6 +344,12 @@ impl Default for Twins {
             tolerance: "0.03".into(),
             index: "5".into(),
             answer: Answer::default(),
+            by_domains: false,
+            given: Given::Ub,
+            domains: String::new(),
+            domain_axes: String::new(),
+            domain_cell: String::new(),
+            of_domains: Answer::default(),
         }
     }
 }
@@ -306,6 +368,13 @@ impl Twins {
         let about = "Rotations that bring the lattice of a crystal, or a part of it, nearly onto \
                      itself. The matrix goes to the twins of a list of intensities.";
         ui.label(colored(about, desk.colors.muted));
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.by_domains, false, "By the cell");
+            ui.selectable_value(&mut self.by_domains, true, "By the domains found");
+        });
+        if self.by_domains {
+            return self.show_domains(ui, desk, requests);
+        }
         for (label, hint, text) in [
             ("cell", "a b c α β γ", &mut self.cell),
             ("group", "P 21/c", &mut self.group),
@@ -323,5 +392,61 @@ impl Twins {
             }
         }
         (self.answer).show(ui, desk.colors, "twin laws", TwinLaws::text);
+    }
+
+    fn show_domains(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
+        const KINDS: [(Given, &str, &str); 3] = [
+            (
+                Given::Ub,
+                "UB matrices",
+                "UB, row by row; the next in a new line",
+            ),
+            (
+                Given::Supercell,
+                "cells in a smaller one",
+                "a; b; c in the smaller cell; the next in a new line",
+            ),
+            (
+                Given::Axes,
+                "directions of a, b, c",
+                "a; b; c in one frame; the next in a new line",
+            ),
+        ];
+        let own = KINDS.iter().find(|own| own.0 == self.given);
+        let (_, kind, hint) = own.unwrap_or(&KINDS[0]);
+        let combo = ComboBox::from_id_salt("what the domains are given by").selected_text(*kind);
+        let combo = combo.show_ui(ui, |ui| {
+            for (own, label, _) in KINDS {
+                ui.selectable_value(&mut self.given, own, label);
+            }
+        });
+        name(ui.ctx(), combo.response.id, "what the domains are given by");
+        let field_of = TextEdit::multiline(&mut self.domains).hint_text(*hint);
+        let response = ui.add(field_of.desired_rows(2).desired_width(f32::INFINITY));
+        name(ui.ctx(), response.id, "matrices of the domains");
+        if self.given != Given::Ub {
+            let label = ("cell", "a b c α β γ", "the domains");
+            field(ui, desk, label, &mut self.domain_cell);
+        }
+        let label = ("onto the axes", "1 0 0; 0 1 0; 0 0 1", "the domains");
+        field(ui, desk, label, &mut self.domain_axes);
+        if ui.button("Laws of the domains").clicked() {
+            let read = || -> Result<Orientations, String> {
+                let cell = given(&self.domain_cell).filter(|_| self.given != Given::Ub);
+                Ok(Orientations {
+                    given: self.given,
+                    domains: each(&self.domains, input::matrix)?,
+                    cell: cell.map(input::cell).transpose()?,
+                    transform: given(&self.domain_axes).map(input::matrix).transpose()?,
+                })
+            };
+            match read() {
+                Ok(asked) => (self.of_domains).ask(ui.ctx(), move || {
+                    domain_laws(&asked).map_err(|error| error.to_string())
+                }),
+                Err(reason) => requests.push(Request::Refuse(reason)),
+            }
+        }
+        (self.of_domains).show(ui, desk.colors, "laws of the domains", DomainLaws::text);
     }
 }

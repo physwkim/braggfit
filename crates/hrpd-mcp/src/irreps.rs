@@ -1,6 +1,10 @@
 //! What a user gives in place of what this program would choose for the basis vectors of a wave
 //! vector: a table of representations, and the order of the atoms.
 
+mod table;
+
+pub use table::{Constant, Symbolic};
+
 use hrpd_magnetic::{Complex64, Operation, Orbit, Representation, Star};
 use hrpd_pcr::LittleGroup;
 use rmcp::schemars::{self, JsonSchema};

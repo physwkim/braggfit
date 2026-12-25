@@ -116,6 +116,57 @@ fn a_magnetic_group_becomes_the_symmetry_of_a_phase() {
     assert_eq!(json!(phase.magnetic), place["magnetic"]);
     assert!(!place["magnetic"].is_null());
 
+    // A list of operations and a Hall symbol are named, and a line of the table takes over again.
+    let list = "-x+1/2,-y,z+1/2,-1; -x,y+1/2,-z,1; -x,-y,-z,-1";
+    let theirs = client.call("magnetic_group", json!({ "group": list }));
+    let theirs = theirs.unwrap();
+    screen.typed("operations of the groups", list);
+    screen.click("Name the group");
+    let bns = format!("BNS {}", theirs["bns"].as_str().unwrap());
+    screen.until("the name", |s| s.sees(&bns) && s.sees("point group:"));
+    let tables = theirs["axes_of_the_tables"].as_str().unwrap();
+    assert!(screen.sees(tables), "{tables}");
+    screen.typed("operations of the groups", "-P 4n' 1'u");
+    screen.click("Name the group");
+    screen.until("the name", |s| s.sees("BNS 84.57"));
+    screen.settle();
+    screen.picture("groups-named");
+
+    // The subgroups of the phase, with the domains of one and the parts of a site.
+    let before_lower = operations(&screen);
+    screen.typed("index of the groups", "16");
+    screen.click("Subgroups of p");
+    screen.until("the subgroups", |s| s.sees("subgroups of p"));
+    screen.typed("point of the groups", "0.5 0 0");
+    let asked = json!({ "index": 16, "no_grey": true });
+    let theirs = client.call("magnetic_subgroups", asked).unwrap();
+    let list = theirs["subgroups"].as_array().unwrap();
+    assert!(screen.sees(&format!("{} subgroups of p", list.len())));
+    let own = list.iter().find(|own| own["symbol"] == "P-1").unwrap();
+    screen.click("P-1");
+    let asked = json!({
+        "index": 16, "no_grey": true, "pick": own["number"], "point": [0.5, 0, 0]
+    });
+    let theirs = client.call("magnetic_subgroups", asked).unwrap();
+    assert_eq!(theirs["picked"]["sites"].as_array().unwrap().len(), 2);
+    screen.until("the domains", |s| s.sees("site 0, 1/2, 0: multiplicity 1"));
+    screen.settle();
+    screen.picture("groups-lower");
+    screen.click("Use for p");
+    screen.until("the symmetry", |s| operations(s) != before_lower);
+    assert_eq!(json!(operations(&screen)), own["operations"]);
+    let order = |screen: &Screen| {
+        let snapshot = screen.session().view().snapshot.clone();
+        let phase = &snapshot.experiment.patterns[0].setup.phases[0];
+        phase.space_group().operations().len()
+    };
+    assert_eq!(order(&screen), 16);
+    screen.click("Write p in it");
+    screen.until("the subgroup", |s| order(s) == 2);
+    screen.settle();
+    screen.picture("groups-written");
+    assert!(!screen.sees("Close subgroups"));
+
     // An operation that the phase has not is refused, and the phase stays as it was.
     let before = operations(&screen);
     screen.typed("find of the groups", "Pn'ma'");

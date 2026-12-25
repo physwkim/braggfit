@@ -1,0 +1,263 @@
+use std::sync::Arc;
+
+use hrpd_engine::{
+    Formula, FourierMoment, Line, Magnetic, MagneticAtom, MagneticFormFactor, March, Member,
+    Moments, Phase, RadialTerm, Radiation, Sampling, ScatteringLength, Setup, State, TextureAxis,
+    Weighting, calculate, parameters,
+};
+use hrpd_io::Pattern;
+use hrpd_project::search::{Found, SearchMoments};
+use hrpd_project::{Command, End, Project, Reply, Search};
+use hrpd_search::{Options, Scale};
+
+type Six = [[f64; 3]; 2];
+
+/// Manganese at x and at -x, with textured powder of 100 counts on a flat background.
+fn setup(wave: [f64; 3], [one, two]: [Six; 2]) -> Setup {
+    let text = "data_made\n_cell_length_a 5.1\n_cell_length_b 6.3\n_cell_length_c 7.4\n\
+        _cell_angle_alpha 82\n_cell_angle_beta 97\n_cell_angle_gamma 108\n\
+        _symmetry_space_group_name_H-M 'P -1'\nloop_\n_atom_site_label\n\
+        _atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n\
+        _atom_site_occupancy\n_atom_site_U_iso_or_equiv\n\
+        Mn1 Mn 0.15 0.22 0.31 1 0.005\nO1 O 0.4 0.1 0.7 1 0.008\n";
+    let mut phase = Phase::from_cif_text("A", text.into()).unwrap();
+    for (site, real) in [("Mn1", -3.73), ("O1", 5.803)] {
+        let imaginary = 0.0;
+        let length = ScatteringLength { real, imaginary };
+        phase.lengths.insert(site.into(), length);
+    }
+    let atom = |name: &str, image: &str, [real, imaginary]: Six| MagneticAtom {
+        name: name.into(),
+        site: "Mn1".into(),
+        image: image.into(),
+        multipoles: Vec::new(),
+        form_factor: MagneticFormFactor::from(vec![RadialTerm {
+            weight: 1.0,
+            order: 0,
+            gaussians: [[1.0, 8.0], [0.0; 2], [0.0; 2]],
+            constant: 0.0,
+        }]),
+        moments: vec![FourierMoment { real, imaginary }],
+        spherical: false,
+    };
+    phase.magnetic = Some(Magnetic {
+        nuclear: wave == [0.0; 3],
+        waves: vec![wave],
+        operations: Vec::new(),
+        moments: Moments::Atoms(vec![
+            atom("one", "x,y,z", one),
+            atom("two", "-x,-y,-z", two),
+        ]),
+    });
+    let march = March::new(0, &phase, [0, 0, 1], TextureAxis::ScatteringVector, 0.7).unwrap();
+    let mut setup = Setup {
+        data: Arc::new(Pattern {
+            two_theta: (0..1800).map(|i| 6.0 + 0.04 * f64::from(i)).collect(),
+            intensity: vec![1.0; 1800],
+            sigma: None,
+        }),
+        sampling: Sampling::Point,
+        weighting: Some(Weighting::Sqrt),
+        lines: vec![Line::sharp(1.8)],
+        radiation: Radiation::Neutron,
+        axial: None,
+        radius_mm: None,
+        shape: None,
+        phases: vec![phase],
+        background_terms: 1,
+        background_parts: Vec::new(),
+        background_filter: None,
+        background_least: None,
+        max_iterations: 60,
+        terms: vec![Arc::new(march)],
+    };
+    let mut truth = parameters(&setup).unwrap();
+    truth.get_mut("A/scale").unwrap().value = SCALE;
+    truth.get_mut("pattern/background/0").unwrap().value = 100.0;
+    let made = calculate(&setup, &truth).unwrap().calculated;
+    Arc::make_mut(&mut setup.data).intensity = made;
+    setup
+}
+
+const SCALE: f64 = 3.0;
+const IN_THE_CELL: [Six; 2] = [[[1.2, -0.7, 2.1], [0.0; 3]], [[-0.4, 1.9, -1.1], [0.0; 3]]];
+
+fn set(project: &Project, name: &str, value: f64) {
+    let name = name.into();
+    project.execute(Command::Set { name, value }).unwrap();
+}
+
+/// Every moment and the scale lost.
+fn unsolved(experiment: impl Into<hrpd_engine::Experiment>) -> Project {
+    let project = Project::new(experiment).unwrap();
+    let names: Vec<String> = project.snapshot().params.keys().cloned().collect();
+    for name in names {
+        let last = name.rsplit('/').next().unwrap();
+        if ["mx", "my", "mz", "ix", "iy", "iz"].contains(&last) {
+            set(&project, &name, 0.0);
+        } else if name.ends_with("background/0") {
+            set(&project, &name, 90.0);
+            let state = State::Free {
+                min: None,
+                max: None,
+            };
+            project.execute(Command::SetState { name, state }).unwrap();
+        }
+    }
+    project
+}
+
+fn search() -> Search {
+    Search {
+        moments: Some(SearchMoments {
+            largest: 5.0,
+            ..SearchMoments::default()
+        }),
+        options: Options {
+            runs: 4,
+            cycles: 60,
+            ..Options::default()
+        },
+        ..Search::default()
+    }
+}
+
+fn found(project: &Project, search: Search) -> Arc<Found> {
+    let reply = project.execute(Command::Search(Box::new(search))).unwrap();
+    match reply.job().unwrap().wait().end.unwrap() {
+        End::Search {
+            cancelled: false,
+            found,
+        } => found,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn take(project: &Project, found: &Found) {
+    let solved = found.candidates[0].solved.clone();
+    project.execute(Command::TakeSolution(solved)).unwrap();
+}
+
+/// How far the pattern is from the data, as a part of what is above the background.
+fn off(project: &Project) -> f64 {
+    let Ok(Reply::Calculated { patterns, .. }) =
+        project.execute(Command::Calculate { revision: None })
+    else {
+        panic!("no pattern");
+    };
+    let snapshot = project.snapshot();
+    let data = &snapshot.experiment.patterns[0].setup.data.intensity;
+    let flat = |all: &[f64]| all.iter().copied().fold(f64::INFINITY, f64::min);
+    let made = &patterns[0].calculated;
+    let (low, base) = (flat(data), flat(made));
+    let pairs = data.iter().zip(made);
+    let off: f64 = pairs.map(|(a, b)| (a - low - b + base).powi(2)).sum();
+    (off / data.iter().map(|a| (a - low).powi(2)).sum::<f64>()).sqrt()
+}
+
+#[test]
+fn the_moments_of_a_powder_with_texture_are_found_and_taken() {
+    let project = unsolved(setup([0.0; 3], IN_THE_CELL));
+    for profile in [false, true] {
+        let found = found(
+            &project,
+            Search {
+                profile,
+                ..search()
+            },
+        );
+        let best = &found.candidates[0];
+        assert!(best.runs.len() > 1, "{:?}", found.candidates);
+        assert!(best.atoms.is_empty());
+        let names: Vec<&str> = best.moments.iter().map(|own| &*own.name).collect();
+        assert_eq!(names, ["one", "two"]);
+        take(&project, &found);
+        assert!(off(&project) < 0.02, "{}", off(&project));
+        let scale = project.snapshot().params["A/scale"].value;
+        assert!((scale / SCALE - 1.0).abs() < 0.03, "{scale}");
+    }
+}
+
+#[test]
+fn moments_alone_are_as_large_as_the_scale_of_the_project_makes_them() {
+    let cycloid = [
+        [[2.3, 0.0, 0.0], [0.0, 1.4, 0.0]],
+        [[0.0, 0.0, 1.7], [0.0; 3]],
+    ];
+    let own = setup([0.5, 0.0, 0.31], cycloid);
+    let patterns = ["n", "m"].map(|name| Member {
+        name: name.into(),
+        weight: 1.0,
+        setup: own.clone(),
+    });
+    let project = unsolved(hrpd_engine::Experiment {
+        patterns: patterns.to_vec(),
+        restraints: Vec::new(),
+        bodies: Vec::new(),
+    });
+    set(&project, "n/A/scale", SCALE);
+    set(&project, "m/A/scale", SCALE);
+    let pairs = ["x", "y", "z"].map(|axis| {
+        let of = |atom| [format!("A/{atom}/m{axis}"), format!("A/{atom}/i{axis}")];
+        [of("one"), of("two")]
+    });
+    let mut search = search();
+    search.pattern = Some("m".into());
+    search.moments.as_mut().unwrap().either = pairs.into_iter().flatten().collect();
+    let found = found(&project, search);
+    let kept = |text: &String| text.contains("A/scale = 3");
+    assert!(found.warnings.iter().any(kept), "{:?}", found.warnings);
+    let largest: Vec<f64> = (found.candidates[0].moments.iter())
+        .map(|own| own.largest.unwrap())
+        .collect();
+    take(&project, &found);
+    assert_eq!(project.snapshot().params["m/A/scale"].value, SCALE);
+    assert!(off(&project) < 0.05, "{}", off(&project));
+    let mut sizes = largest;
+    sizes.sort_by(f64::total_cmp);
+    assert!(
+        (sizes[0] - 1.7).abs() < 0.1 && (sizes[1] - 2.3).abs() < 0.1,
+        "{sizes:?}"
+    );
+}
+
+#[test]
+fn moments_by_size_and_angles_come_back_so_and_what_has_no_meaning_is_refused() {
+    let mut own = setup([0.0; 3], IN_THE_CELL);
+    if let Moments::Atoms(atoms) = &mut own.phases[0].magnetic.as_mut().unwrap().moments {
+        atoms[0].spherical = true;
+    }
+    let project = Project::new(own).unwrap();
+    let with = |change: &dyn Fn(&mut Search)| {
+        let mut search = search();
+        change(&mut search);
+        let reply = project.execute(Command::Search(Box::new(search)));
+        reply.unwrap_err().to_string()
+    };
+    let limits = |name: &str| {
+        let own = (name.to_owned(), [-1.0, 1.0]);
+        with(&|search| search.limits = [own.clone()].into())
+    };
+    assert!(limits("A/Mn1/x").contains("no moment parameter of A"));
+    assert!(limits("A/one/size").contains("no moment parameter of A"));
+    let refused = with(&|search| search.bodies = Some(Vec::new()));
+    assert!(refused.contains("no use for `bodies`"), "{refused}");
+    let refused = with(&|search| search.moments.as_mut().unwrap().largest = 0.0);
+    assert!(refused.contains("above zero"), "{refused}");
+    let state = State::Tied(Formula::parse("{A/two/mx}").unwrap());
+    let name = "A/one/size".into();
+    project.execute(Command::SetState { name, state }).unwrap();
+    assert!(with(&|_| ()).contains("A/one/size is tied"));
+    let (name, state) = ("A/one/size".into(), State::Fixed);
+    project.execute(Command::SetState { name, state }).unwrap();
+
+    let mut search = search();
+    search.moments.as_mut().unwrap().scale = Some(Scale::Fitted);
+    let found = found(&project, search);
+    let first: Vec<&str> = (found.candidates[0].moments[0].values.iter())
+        .map(|(name, _)| &**name)
+        .collect();
+    assert_eq!(first, ["size", "theta", "phi"]);
+    take(&project, &found);
+    assert!(off(&project) < 0.02, "{}", off(&project));
+}

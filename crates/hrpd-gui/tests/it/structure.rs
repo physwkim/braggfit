@@ -399,6 +399,17 @@ fn moments_envelopes_ellipsoids_and_shared_places_are_drawn() {
     press(&mut screen, middle);
     assert!(screen.sees("O1 (O)"));
     no_clash(&screen);
+
+    screen.reach("Envelopes in the drawing");
+    screen.click("Envelopes in the drawing");
+    let path = folder("solid-drawing").join("helix.fst");
+    screen.pick(&path);
+    screen.reach("Export a drawing…");
+    screen.click("Export a drawing…");
+    screen.until("drawing", |_| path.exists());
+    screen.picture("drawing-envelopes");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains(" GROUP ENVELOP ENVELOPCOL "), "{text}");
 }
 
 /// How many pixels of a picture have about this color, however light is on it.

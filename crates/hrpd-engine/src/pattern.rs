@@ -2621,7 +2621,7 @@ impl<'a> Model<'a> {
     }
 
     /// a, b, c (Å) and α, β, γ (degrees).
-    fn cell(&self, phase: usize, params: &Params) -> Result<[f64; 6], EngineError> {
+    pub(crate) fn cell(&self, phase: usize, params: &Params) -> Result<[f64; 6], EngineError> {
         let values = self.lattice_values(phase, params)?;
         let cell = self.phases[phase].lattice.to_cell(&values);
         Ok(cell_array(&cell.map_err(upstream)?))

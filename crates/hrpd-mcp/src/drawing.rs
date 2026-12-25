@@ -16,6 +16,7 @@ use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 
 use crate::cif::{data_name, element, quoted};
+use crate::structure::shapes::turning;
 use crate::view::shown;
 use crate::{magnetic, polyhedra};
 
@@ -61,6 +62,8 @@ pub struct Look {
     pub bonds: Option<Coordination>,
     /// For VESTA: the name of a map of one cell, a .grd file in the folder of the drawing.
     pub map: Option<String>,
+    /// For FullProf Studio: ellipses that the moments of single waves go round.
+    pub envelopes: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -252,6 +255,7 @@ struct Scene<'a> {
     /// Labels of the atoms in the middle of polyhedra.
     centres: Vec<String>,
     map: Option<Map>,
+    envelopes: bool,
 }
 
 /// An atom of one of the cells drawn.
@@ -480,8 +484,16 @@ impl Scene<'_> {
             }
             let _ = writeln!(
                 lines,
-                "MATOM {name} {element} {x:.6} {y:.6} {z:.6} SCALE {:.4} GROUP",
-                self.length
+                "MATOM {name} {element} {x:.6} {y:.6} {z:.6} SCALE {:.4} GROUP{}",
+                self.length,
+                if self.envelopes && goes_round(arrow) {
+                    format!(
+                        " ENVELOP ENVELOPCOL {r:.3} {g:.3} {b:.3} 0.50 \
+                         EDGE EDGECOL {r:.3} {g:.3} {b:.3} 1 RADIUS 2.00"
+                    )
+                } else {
+                    String::new()
+                }
             );
             for (k, moment) in own {
                 let known = waves.iter().position(|wave| wave == k);
@@ -587,6 +599,12 @@ impl Scene<'_> {
 fn arrow_turns(arrow: &Arrow, position: [f64; 3], k: [f64; 3]) -> f64 {
     let cells = (0..3).map(|i| k[i] * (position[i] - arrow.position[i]).round());
     cells.sum()
+}
+
+/// Whether the moment turns by one wave alone, the only case that FullProf Studio has an ellipse for.
+fn goes_round(arrow: &Arrow) -> bool {
+    let waves = arrow.waves.iter().filter(|(_, own)| seen(own));
+    waves.count() == 1 && turning(arrow, |own| own).is_some()
 }
 
 /// The length along axes that are not at right angles.
@@ -738,6 +756,25 @@ pub fn drawing(
     look: &Look,
     path: &Path,
 ) -> Result<Drawing, String> {
+    let snapshot = shown(project, revision)?;
+    let phase = magnetic::phase(&snapshot, phase)?;
+    let (text, about) = drawn(&phase, look, path, |asked| {
+        polyhedra::polyhedra(project, revision, Some(&phase.name), asked, None)
+    })?;
+    Ok(Drawing {
+        revision: snapshot.revision,
+        text,
+        about,
+    })
+}
+
+/// The text of the file, and what it shows. `coordination` finds the bonds that are asked for.
+pub(crate) fn drawn(
+    phase: &Phase,
+    look: &Look,
+    path: &Path,
+    coordination: impl Fn(Coordination) -> Result<polyhedra::Shown, String>,
+) -> Result<(String, String), String> {
     let kind = Kind::of(path)?;
     if look.cells.is_some_and(|cells| cells.contains(&0)) {
         return Err("at least one cell along each axis".into());
@@ -748,10 +785,8 @@ pub fn drawing(
     {
         return Err("the length of the arrows must be above 0".into());
     }
-    let snapshot = shown(project, revision)?;
-    let phase = magnetic::phase(&snapshot, phase)?;
-    let moments = arrows::moments(&phase)?;
-    let shifts = arrows::displacements(&phase)?;
+    let moments = arrows::moments(phase)?;
+    let shifts = arrows::displacements(phase)?;
     let wanted = match look.arrows {
         Some(_) if !kind.has_arrows() => {
             return Err("a drawing for SCHAKAL or STRUPLO has no arrows".into());
@@ -769,7 +804,20 @@ pub fn drawing(
         }
         given => given,
     };
-    let atoms = atoms(&phase, &moments, &shifts);
+    if look.envelopes {
+        if kind != Kind::Studio || wanted != Some(Arrows::Moments) {
+            return Err(
+                "only a drawing of moments for FullProf Studio, in .fst, has envelopes".into(),
+            );
+        }
+        if !moments.iter().any(goes_round) {
+            return Err(format!(
+                "no moment of {} goes round an ellipse by a single wave",
+                phase.name
+            ));
+        }
+    }
+    let atoms = atoms(phase, &moments, &shifts);
     if atoms.is_empty() {
         return Err(format!("{} has no atoms to draw", phase.name));
     }
@@ -786,7 +834,7 @@ pub fn drawing(
         return Err(format!("more than {MOST_ATOMS} atoms: ask for fewer cells"));
     }
     let mut scene = Scene {
-        phase: &phase,
+        phase,
         atoms,
         cells,
         arrows: wanted,
@@ -794,6 +842,7 @@ pub fn drawing(
         bonds: Vec::new(),
         centres: Vec::new(),
         map: None,
+        envelopes: look.envelopes,
     };
     if let Some(name) = &look.map {
         if kind != Kind::Vesta {
@@ -817,7 +866,7 @@ pub fn drawing(
         if kind == Kind::Struplo && !polyhedral {
             return Err("STRUPLO draws polyhedra and no bonds: name their centre".into());
         }
-        let made = polyhedra::polyhedra(project, revision, Some(&phase.name), asked.clone())?;
+        let made = coordination(asked.clone())?;
         scene.bonds = (made.found.contacts.iter())
             .map(|own| Bond {
                 from: element(&own.from),
@@ -860,9 +909,5 @@ pub fn drawing(
         Kind::Schakal => scene.schakal(),
         Kind::Struplo => scene.struplo(),
     };
-    Ok(Drawing {
-        revision: snapshot.revision,
-        text,
-        about,
-    })
+    Ok((text, about))
 }

@@ -1818,7 +1818,10 @@ fn faults(ui: &mut Ui, desk: &mut Desk<'_>, phase: &Phase) {
     });
     let words = format!(
         "More layers and transitions go in under “as text”. A transition without a probability \
-         takes what the others from the same layer leave. Number 0 has the parameters {}/stacking_1_…",
+         takes what the others from the same layer leave. Number 0 has the parameters {}/stacking_1_…. \
+         \"average\": {{\"cycle\": [1, 1, 1], \"group\": \"R -3 m\"}}, or with a \"cell\" of six numbers in \
+         place of the cycle, marks the reflections of that crystal under the pattern. \"width\": [120, 80] gives the \
+         layers mean widths in Å, along a and normal to it.",
         phase.name
     );
     ui.label(colored(words, desk.colors.muted));
@@ -1844,6 +1847,8 @@ fn perfect(phase: &Phase) -> Stacked {
             follows(Some(0.0), [1.0 / 3.0, 2.0 / 3.0, 1.0]),
         ],
         count: StackCount::Infinite,
+        average: None,
+        width: None,
     }
 }
 

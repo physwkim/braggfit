@@ -21,7 +21,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::irreps::Source;
-pub use crate::irreps::{Entry, Irreps, Own};
+pub use crate::irreps::{Constant, Entry, Irreps, Own, Symbolic};
 use crate::{models, view};
 use hrpd_project::structures;
 
@@ -39,6 +39,7 @@ pub struct Choices {
     /// Atoms that these make of each other; one set of coefficients belongs to each.
     pub orbits: Vec<Orbit>,
     pub representations: Vec<Choice>,
+    pub table: Symbolic,
 }
 
 #[derive(Debug)]
@@ -91,28 +92,27 @@ pub fn choices(
     let group = SpaceGroup::new(phase.cell(), &operations).map_err(words)?;
     let star = group.star(k);
     let orbits = own.orbits(&star, position)?;
-    let representations = own
-        .representations(&star)?
-        .into_iter()
-        .map(|representation| {
-            let mut vectors = Vec::new();
-            for (orbit, atoms) in orbits.iter().enumerate() {
-                for partners in star.basis_of(quantity, atoms, &representation) {
-                    for (partner, amplitudes) in partners.into_iter().enumerate() {
-                        vectors.push(Vector {
-                            orbit,
-                            partner,
-                            amplitudes,
-                        });
-                    }
+    let representations = own.representations(&star)?;
+    let table = Symbolic::of(&star, &representations)?;
+    let representations = representations.into_iter().map(|representation| {
+        let mut vectors = Vec::new();
+        for (orbit, atoms) in orbits.iter().enumerate() {
+            for partners in star.basis_of(quantity, atoms, &representation) {
+                for (partner, amplitudes) in partners.into_iter().enumerate() {
+                    vectors.push(Vector {
+                        orbit,
+                        partner,
+                        amplitudes,
+                    });
                 }
             }
-            Choice {
-                dimension: representation.dimension,
-                characters: representation.characters(),
-                vectors,
-            }
-        });
+        }
+        Choice {
+            dimension: representation.dimension,
+            characters: representation.characters(),
+            vectors,
+        }
+    });
     let representations = representations.collect();
     let operations = star.little_group.iter().map(|o| {
         let operation = hrpd_engine::operation(o.rotation, o.translation);
@@ -129,10 +129,47 @@ pub fn choices(
         operations: operations.collect::<Result<_, _>>().map_err(words)?,
         orbits,
         representations,
+        table,
     })
 }
 
 impl Choices {
+    /// The matrices of all representations side by side, a line for each operation, and the
+    /// constants in them, with tabs between the columns.
+    pub fn symbolic(&self) -> String {
+        let table = &self.table;
+        let numbers = (1..=table.matrices.len()).map(|number| format!("\t{number}"));
+        let mut text = format!("operation\telement{}\n", numbers.collect::<String>());
+        for (place, operation) in self.operations.iter().enumerate() {
+            let own = table.matrices.iter().map(|own| format!("\t{}", own[place]));
+            let own: String = own.collect();
+            let _ = writeln!(text, "{operation}\t{}{own}", table.elements[place]);
+        }
+        text + &self.constants()
+    }
+
+    /// A line for each constant of the table.
+    pub fn constants(&self) -> String {
+        let mut text = String::new();
+        for own in &self.table.constants {
+            let form = own.form.as_ref();
+            let form = form.map_or_else(String::new, |form| format!(" = {form}"));
+            let value = match own.value.im.abs() < 5.0e-7 {
+                true => format!("{:.6}", own.value.re),
+                false => format!("{:.6}", own.value),
+            };
+            let _ = writeln!(text, "{} = {value}{form}", own.name);
+        }
+        if self.table.has_k() {
+            let k = self.arms[0].map(|k| k.to_string()).join(", ");
+            let _ = writeln!(text, "(kx, ky, kz) = ({k})");
+        }
+        if self.table.constants.iter().any(|own| own.value.im != 0.0) {
+            text += "a star marks the complex conjugate\n";
+        }
+        text
+    }
+
     /// The waves of the atoms of `vector` in place of the amplitudes, which are of 1 Å: x4 is
     /// k·(R + x) where the amplitudes go with k·R, and the components are along the whole axes.
     fn waves(&self, vector: &Vector) -> Vec<Harmonic> {
@@ -180,13 +217,21 @@ pub fn shown(choices: &Choices) -> Value {
             "number": index + 1,
             "dimension": choice.dimension,
             "characters": choice.characters.iter().copied().map(pair).collect::<Vec<_>>(),
+            "matrices": choices.table.matrices[index],
             "vectors": vectors.collect::<Vec<_>>(),
         })
     });
+    let constants = choices
+        .table
+        .constants
+        .iter()
+        .map(|own| json!({ "name": own.name, "value": pair(own.value), "form": own.form }));
     json!({
         "star": choices.arms.iter().map(|arm| arm.map(number)).collect::<Vec<_>>(),
         "opposite_in_star": choices.opposite,
         "operations": choices.operations,
+        "elements": choices.table.elements,
+        "constants": constants.collect::<Vec<_>>(),
         "atoms": orbits,
         "representations": all.collect::<Vec<_>>(),
     })
@@ -199,6 +244,8 @@ pub fn listed(choices: &Choices) -> String {
     let mut text = format!("star of k: {}\n", arms.collect::<Vec<_>>().join(" "));
     let opposite = if choices.opposite { "" } else { "not " };
     let _ = writeln!(text, "-k is {opposite}in the star");
+    let _ = writeln!(text, "== matrices of the representations");
+    text += &aligned(&choices.symbolic());
     for (index, own) in choices.representations.iter().enumerate() {
         let count = own.vectors.len();
         let _ = writeln!(
@@ -231,6 +278,30 @@ pub fn listed(choices: &Choices) -> String {
         }
     }
     text
+}
+
+/// Columns that tabs divide, each as wide as its longest.
+fn aligned(text: &str) -> String {
+    let mut widths: Vec<usize> = Vec::new();
+    for line in text.lines().filter(|line| line.contains('\t')) {
+        for (place, cell) in line.split('\t').enumerate() {
+            let size = cell.chars().count();
+            match widths.get_mut(place) {
+                Some(width) => *width = size.max(*width),
+                None => widths.push(size),
+            }
+        }
+    }
+    let lines = text.lines().map(|line| {
+        if !line.contains('\t') {
+            return format!("{line}\n");
+        }
+        let cells = line.split('\t').zip(&widths);
+        let cells = cells.map(|(cell, &width)| format!("{cell:width$}"));
+        let line = cells.collect::<Vec<_>>().join("  ");
+        format!("{}\n", line.trim_end())
+    });
+    lines.collect()
 }
 
 /// Basis vectors of one representation for the atoms of one site.

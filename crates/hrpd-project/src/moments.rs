@@ -275,7 +275,7 @@ pub(crate) fn moved(phase: &Phase, name: &str, by: f64) -> Result<Phase, String>
 }
 
 /// The largest moment that an atom of each entry has anywhere in the crystal, all waves together.
-fn largest(phase: &Phase) -> Result<Vec<f64>, String> {
+pub(crate) fn largest(phase: &Phase) -> Result<Vec<f64>, String> {
     match (&phase.magnetic, &phase.modulated) {
         (Some(magnetic), _) => largest_of_cells(phase, magnetic),
         (None, Some(modulated)) => largest_of_waves(phase, modulated),

@@ -176,6 +176,7 @@ fn unit() -> f64 {
         layers: vec![0],
         transitions: vec![next(0, 0, None, 0.0)],
         count: Count::Infinite,
+        width: None,
     };
     let own = layered(&own, &[length("Cu")]);
     let ratio = engine.iter().sum::<f64>() / own.iter().sum::<f64>();
@@ -201,6 +202,7 @@ fn copper(faults: f64, count: Count) -> Stacking {
         layers: vec![0],
         transitions: vec![next(0, 0, None, THIRD), next(0, 0, Some(faults), -THIRD)],
         count,
+        width: None,
     }
 }
 
@@ -231,6 +233,7 @@ fn without_faults_the_pattern_is_that_of_the_ordinary_phase() {
         layers: vec![0, 1],
         transitions: vec![next(0, 1, None, 0.0), next(1, 0, None, 0.0)],
         count: Count::Infinite,
+        width: None,
     };
     let [zinc, sulfur] = [length("Zn"), length("S")];
     compare(engine, layered(&own, &[zinc, sulfur, zinc, sulfur]));
@@ -262,6 +265,7 @@ fn shifts_at_random_are_the_turbostratic_layers() {
         layers: vec![0],
         transitions: vec![any],
         count: Count::Infinite,
+        width: None,
     };
     let unit = unit();
     let own = layered(&own, &HEIGHTS.map(|(element, ..)| length(element)));
@@ -316,6 +320,7 @@ fn mixed(count: Count) -> Stacking {
             link(2, 1, None, [0.1, 0.1, 1.0], [0.0, 0.0]),
         ],
         count,
+        width: None,
     }
 }
 
@@ -526,6 +531,7 @@ fn moved(stacking: &Stacking, which: Which, by: f64) -> Stacking {
             Count::Mean(mean) => *mean += by,
             _ => unreachable!(),
         },
+        Which::Width(i) => own.width.as_mut().unwrap()[i] += by,
     }
     own
 }
@@ -590,7 +596,14 @@ fn slopes_of_the_powder_are_those_of_differences() {
         Which::Position(1, 0, 2),
     ]);
     wanted.push(Which::Count);
-    let stacking = mixed(Count::Mean(5.5));
+    let mut stacking = mixed(Count::Mean(5.5));
+    compare_slopes(&stacking, &wanted);
+    stacking.width = Some([90.0, 140.0]);
+    wanted.extend([0, 1].map(Which::Width));
+    compare_slopes(&stacking, &wanted);
+}
+
+fn compare_slopes(stacking: &Stacking, wanted: &[Which]) {
     let wide = |strength: &[f64]| -> Vec<f64> {
         let centers = (40..660).step_by(10);
         let value = |center: usize| {
@@ -602,11 +615,11 @@ fn slopes_of_the_powder_are_those_of_differences() {
         };
         centers.map(value).collect()
     };
-    let own = add(&general(&stacking, &wanted));
+    let own = add(&general(stacking, wanted));
     for (&which, slope) in wanted.iter().zip(&own.slopes) {
         let step = 1.0e-4;
-        let [up, down] = [step, -step]
-            .map(|by| wide(&add(&general(&moved(&stacking, which, by), &[])).strength));
+        let [up, down] =
+            [step, -step].map(|by| wide(&add(&general(&moved(stacking, which, by), &[])).strength));
         let differences = up.iter().zip(&down).map(|(a, b)| (a - b) / (2.0 * step));
         let differences: Vec<f64> = differences.collect();
         let largest = differences.iter().map(|v| v.abs()).fold(0.0, f64::max);
@@ -614,6 +627,76 @@ fn slopes_of_the_powder_are_those_of_differences() {
             let off = (slope - difference).abs() / largest;
             assert!(off < 1.0e-3, "{which:?}: {off}");
         }
+    }
+}
+
+/// One layer of one atom in a cell: Debye's sum over its pairs, whose number falls with their
+/// distance r as exp(−2r/W).
+#[test]
+fn a_layer_of_finite_width_scatters_as_its_pairs() {
+    let cell: [f64; 6] = [3.1, 4.3, 5.0, 90.0, 90.0, 104.0];
+    let direct = [[cell[0], 0.0], {
+        let (sin, cos) = cell[5].to_radians().sin_cos();
+        [cell[1] * cos, cell[1] * sin]
+    }];
+    let volume = cell[0] * direct[1][1] * cell[2];
+    let width = 40.0_f64;
+    let own = Stacking {
+        cell,
+        contents: vec![vec![atom([0.0; 3], 0.0)]],
+        layers: vec![0],
+        transitions: vec![Transition {
+            from: 0,
+            to: 0,
+            probability: None,
+            shift: [0.0, 0.0, 1.0],
+            spread: [0.0; 2],
+        }],
+        count: Count::Exactly(1),
+        width: Some([width; 2]),
+    };
+    let grid = Grid {
+        start: 0.05,
+        step: 5.0e-4,
+        count: 1400,
+    };
+    let rods = Rods::new(&own, grid, &neutrons(&[1.0]), &[]).unwrap();
+    let found = add(&rods).strength;
+    let mut pairs = Vec::new();
+    for m in -200..=200 {
+        for n in -150..=150 {
+            let [m, n] = [m, n].map(f64::from);
+            let [x, y] = [0, 1].map(|i| m * direct[0][i] + n * direct[1][i]);
+            let r = x.hypot(y);
+            if r > 0.0 && r < 14.0 * width {
+                pairs.push(r);
+            }
+        }
+    }
+    for k in (100..1300).step_by(47).skip(5) {
+        let q = grid.start + grid.step * k as f64;
+        let term = |r: &f64| {
+            let phase = std::f64::consts::TAU * q * r;
+            (-2.0 * r / width).exp() * phase.sin() / phase
+        };
+        let sum = 1.0 + pairs.iter().map(term).sum::<f64>();
+        let truth = sum * 4.0 * std::f64::consts::PI * q * q * grid.step * volume;
+        let off = found[k] / truth - 1.0;
+        // What the tails of the rods beyond the end of the calculation would add.
+        assert!(off.abs() < 0.02, "{q}: {off}");
+    }
+}
+
+#[test]
+fn very_wide_layers_are_those_without_an_end() {
+    let mut stacking = mixed(Count::Mean(5.5));
+    let without = add(&general(&stacking, &[])).strength;
+    stacking.width = Some([1.0e5; 2]);
+    let with = add(&general(&stacking, &[])).strength;
+    let line = |of: &[f64], at: usize| of[at - 20..at + 20].iter().sum::<f64>();
+    for at in (40..1240).step_by(20) {
+        let off = line(&with, at) / line(&without, at) - 1.0;
+        assert!(off.abs() < 3.0e-3, "{at}: {off}");
     }
 }
 
@@ -760,6 +843,7 @@ fn what_is_no_stack_is_refused() {
         |own: &mut Stacking| own.count = Count::Given(1, vec![0]),
         |own: &mut Stacking| own.count = Count::Given(0, vec![2]),
         |own: &mut Stacking| own.cell[5] = 190.0,
+        |own: &mut Stacking| own.width = Some([50.0, 0.0]),
         |own: &mut Stacking| own.layers = vec![1],
         |own: &mut Stacking| own.transitions[0].to = 1,
         |own: &mut Stacking| own.transitions[0].probability = Some(0.9),

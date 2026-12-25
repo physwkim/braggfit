@@ -283,6 +283,12 @@ impl Screen {
         self.picks.lock().unwrap().push(vec![path.to_owned()]);
     }
 
+    /// All of them at once, where many may be chosen.
+    pub fn pick_all(&mut self, paths: &[&Path]) {
+        let paths = paths.iter().map(|path| path.to_path_buf()).collect();
+        self.picks.lock().unwrap().push(paths);
+    }
+
     pub fn close_button(&mut self) {
         let root = egui::ViewportId::ROOT;
         let input = self.harness.input_mut();

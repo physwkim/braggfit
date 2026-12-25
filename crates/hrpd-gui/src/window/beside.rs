@@ -29,6 +29,7 @@ fn doing(view: &View, place: &Place) -> (bool, String) {
             Kind::Index => "looking for the cell",
             Kind::Waves => "looking for a propagation vector",
             Kind::Compare => "comparing cells",
+            Kind::Survey => "looking at the structures of files",
             Kind::Sequence => "refining a series",
             Kind::Refinement => "refining",
         };

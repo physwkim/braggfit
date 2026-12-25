@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::calculate::{plain, two_theta};
 use crate::geometry::{Position, position, refused};
-use crate::lattice::{Vector, any_metric, cell, inverse, metric, times};
+use crate::lattice::{Vector, any_metric, cell, inverse, laue, metric, times};
 use crate::symmetry::{Operator, operator, operators, read};
 use crate::{CrystalError, refuse};
 
@@ -60,7 +60,9 @@ pub fn star(asked: &AskStar) -> Result<StarOf, CrystalError> {
         extra: Vec::new(),
     });
     let operations: Vec<_> = operations.collect();
-    let of = asked.cell.unwrap_or_else(|| cell(&any_metric(&group)));
+    let of = asked
+        .cell
+        .unwrap_or_else(|| cell(&any_metric(&laue(&group))));
     let found = hrpd_magnetic::SpaceGroup::new(of, &operations).map_err(refused)?;
     let found = found.star(asked.k);
     let own = |own: &Operation| -> Result<Operator, CrystalError> {

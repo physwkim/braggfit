@@ -12,11 +12,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::hall::generators;
 use crate::lattice::{
-    Hkl, Matrix, Rotation, Vector, any_metric, averaged, cell, determinant, inverse, laue, metric,
-    named, product, real, settings, symmetry, times, transposed,
+    Hkl, Matrix, Rotation, Vector, any_metric, averaged, cell, determinant, inverse, laue, length,
+    metric, named, product, real, settings, symmetry, times, transposed,
 };
 use crate::obverse::{Rhombohedral, rhombohedral};
+use crate::operations::{Nature, Operations};
 use crate::{CrystalError, refuse};
 
 /// A third written as 0.333 becomes -2/3 written as -0.666 and one cell.
@@ -44,8 +46,11 @@ pub struct Reduce {
     #[serde(default)]
     pub cell: Option<[f64; 6]>,
     /// By which equivalents are merged and absences left out: a space group, or a point group such
-    /// as `mmm`, which forbids nothing. If left out, the highest Laue class of the cell in which
-    /// equivalents agree.
+    /// as `mmm`, which forbids nothing. Or operations that generate a group, with semicolons between
+    /// them: `-x,y+1/2,-z,-1; x,y,z+1/2,-1` with a last 1 or -1 for the time is a magnetic group,
+    /// whose reflections are told apart as nuclear and magnetic, and `x1,-x2,x3,x4+1/2` a group of
+    /// superspace with one more coordinate for each of the waves. If left out, the highest Laue
+    /// class of the cell in which equivalents agree.
     #[serde(default)]
     pub group: Option<String>,
     /// h k l and −h −k −l are kept apart where the group has no inversion.
@@ -61,12 +66,21 @@ pub struct Reduce {
     /// opposite too. Those of the file if left out.
     #[serde(default)]
     pub waves: Vec<Vector>,
+    /// The orders of satellites that the list has: how often each of the waves is in them. If left
+    /// out, those of the file, or else the first of every wave.
+    #[serde(default)]
+    pub orders: Vec<Vec<i32>>,
     /// Satellites of equivalent arms are merged, as of domains in equal amounts.
     #[serde(default)]
     pub average_arms: bool,
     /// For every twin domain but the first the matrix that turns h k l into its own indices.
     #[serde(default)]
     pub twins: Vec<Matrix>,
+    /// Adds a reflection of a twin domain that is within so many degrees of the measured one, as
+    /// the detector does; it needs the cell. If left out, one whose indices are within `tolerance`
+    /// of whole ones.
+    #[serde(default)]
+    pub overlap: Option<f64>,
     /// Leaves out what is more than so many σ from the mean of at least two equivalents.
     #[serde(default)]
     pub reject: Option<f64>,
@@ -85,8 +99,10 @@ impl Default for Reduce {
             transform: None,
             tolerance: tolerance(),
             waves: Vec::new(),
+            orders: Vec::new(),
             average_arms: false,
             twins: Vec::new(),
+            overlap: None,
             reject: None,
         }
     }
@@ -115,6 +131,9 @@ impl Place {
 pub struct MeanIntensity {
     /// Several where twins overlap: the intensity is their sum.
     pub places: Vec<Place>,
+    /// Of a magnetic group.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nature: Option<Nature>,
     pub count: usize,
     pub intensity: f64,
     /// From the σ, or from the scatter of equivalents where that is larger.
@@ -165,6 +184,14 @@ pub struct Absent {
     pub over_sigma: f64,
     /// Those above 3σ, the strongest first.
     pub seen: Vec<([f64; 3], f64)>,
+}
+
+/// Reflections of the merged list that a magnetic group makes the same thing of.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Natures {
+    pub nature: Nature,
+    pub unique: usize,
+    pub over_sigma: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -224,6 +251,8 @@ pub struct Reduced {
     pub over_sigma: f64,
     pub friedel: Option<Friedel>,
     pub absent: Option<Absent>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub natures: Vec<Natures>,
     pub conditions: Vec<Condition>,
     /// The possible ones first, those that forbid most before the others.
     pub groups: Vec<Forbidding>,
@@ -237,6 +266,8 @@ pub struct Reduced {
     pub waves: Vec<Vector>,
     pub wavelength: Option<f64>,
     pub list: Vec<MeanIntensity>,
+    #[serde(skip)]
+    laue: Vec<Rotation>,
 }
 
 struct Seen {
@@ -251,7 +282,68 @@ struct Equivalents<'a> {
     rotations: Vec<Rotation>,
     /// Of each rotation and each of the waves k₁, −k₁, k₂, …: how else hkl of the image is written.
     images: Vec<Vec<Vec<(i32, Hkl)>>>,
-    forbids: Option<&'a SpaceGroup>,
+    forbids: Option<&'a Rules>,
+    /// Of each wave how often the waves of the group are in it.
+    orders: &'a [Vec<i32>],
+}
+
+pub(crate) enum Rules {
+    Table(SpaceGroup),
+    Given(Operations),
+}
+
+/// What the request names.
+pub(crate) struct Group {
+    pub(crate) name: String,
+    pub(crate) rules: Rules,
+}
+
+impl Group {
+    pub(crate) fn read(text: &str) -> Result<Self, CrystalError> {
+        // A symbol has commas only in the axes behind its colon.
+        let (name, rules) = if text.contains(',') && !text.contains(':') {
+            let own = Operations::generated(text)?;
+            (text.trim().to_owned(), Rules::Given(own))
+        } else {
+            match named(text) {
+                Ok((name, own)) => (name, Rules::Table(own)),
+                Err(error) => {
+                    let Ok(all) = generators(text) else {
+                        return Err(error);
+                    };
+                    let own = Operations::generated(&all)?;
+                    (text.trim().to_owned(), Rules::Given(own))
+                }
+            }
+        };
+        Ok(Self { name, rules })
+    }
+
+    pub(crate) fn laue(&self) -> BTreeSet<Rotation> {
+        match &self.rules {
+            Rules::Table(own) => laue(own),
+            Rules::Given(own) => own.laue(),
+        }
+    }
+
+    fn rotations(&self) -> BTreeSet<Rotation> {
+        match &self.rules {
+            Rules::Table(own) => own.rotations().iter().copied().collect(),
+            Rules::Given(own) => own.rotations(),
+        }
+    }
+
+    fn given(&self) -> Option<&Operations> {
+        match &self.rules {
+            Rules::Table(_) => None,
+            Rules::Given(own) => Some(own),
+        }
+    }
+
+    /// Of a group with coordinates beyond the third.
+    fn modulated(&self) -> Option<&Operations> {
+        self.given().filter(|own| own.waves() > 0)
+    }
 }
 
 /// h k l as a row times the rotation.
@@ -281,7 +373,7 @@ impl<'a> Equivalents<'a> {
         rotations: impl IntoIterator<Item = Rotation>,
         waves: &[Vector],
         average: bool,
-        forbids: Option<&'a SpaceGroup>,
+        forbids: Option<&'a Rules>,
     ) -> Self {
         let rotations: Vec<Rotation> = rotations.into_iter().collect();
         let image = |r: &Rotation, n: i32| {
@@ -300,6 +392,26 @@ impl<'a> Equivalents<'a> {
             images: images.collect(),
             rotations,
             forbids,
+            orders: &[],
+        }
+    }
+
+    /// As the operations of a group of superspace turn the satellites of these orders.
+    fn modulated(
+        own: &Operations,
+        orders: &'a [Vec<i32>],
+        inversion: bool,
+        forbids: &'a Rules,
+    ) -> Self {
+        let all = own.images(orders, inversion).into_iter();
+        let (rotations, images) = all
+            .map(|(r, images)| (r, images.into_iter().map(|own| vec![own]).collect()))
+            .unzip();
+        Self {
+            rotations,
+            images,
+            forbids: Some(forbids),
+            orders,
         }
     }
 
@@ -325,9 +437,38 @@ impl<'a> Equivalents<'a> {
     }
 
     fn is_forbidden(&self, own: &Place) -> bool {
-        own.wave == 0
-            && (self.forbids)
-                .is_some_and(|group| group.is_systematically_absent(own.hkl) == Ok(true))
+        match self.forbids {
+            Some(Rules::Table(group)) => {
+                own.wave == 0 && group.is_systematically_absent(own.hkl) == Ok(true)
+            }
+            Some(Rules::Given(group)) if own.wave == 0 || group.waves() > 0 => {
+                self.nature(group, own).is_none()
+            }
+            _ => false,
+        }
+    }
+
+    fn nature(&self, group: &Operations, own: &Place) -> Option<Nature> {
+        let orders = match own.wave {
+            0 => vec![0; group.waves()],
+            n => (self.orders[n.unsigned_abs() as usize - 1].iter())
+                .map(|m| n.signum() * m)
+                .collect(),
+        };
+        group.nature(own.hkl, &orders)
+    }
+
+    /// Of a sum of all places, in a magnetic group.
+    fn nature_of_all(&self, places: &[Place]) -> Option<Nature> {
+        let Some(Rules::Given(group)) = self.forbids else {
+            return None;
+        };
+        let has_rules = |own: &Place| own.wave == 0 || group.waves() > 0;
+        if !group.is_magnetic || !places.iter().all(has_rules) {
+            return None;
+        }
+        let all = places.iter().filter_map(|own| self.nature(group, own));
+        all.reduce(Nature::and)
     }
 
     /// Nothing where the group forbids all of them.
@@ -399,8 +540,17 @@ fn check(asked: &Reduce) -> Result<(), CrystalError> {
     if asked.waves.iter().flatten().any(|v| !v.is_finite()) {
         return refuse("a wave is three numbers");
     }
+    if (asked.overlap).is_some_and(|own| !(own > 0.0 && own <= 5.0)) {
+        return refuse("what overlaps is within 5° of each other");
+    }
+    if asked.overlap.is_some() && asked.twins.is_empty() {
+        return refuse("what overlaps is of the twins: give their matrices");
+    }
     if asked.reject.is_some_and(|own| own.is_nan() || own < 2.0) {
         return refuse("reject leaves out what is at least 2 σ away");
+    }
+    if (asked.orders.iter()).any(|own| own.iter().all(|m| *m == 0)) {
+        return refuse("the orders of a satellite are not all 0");
     }
     if asked.average_arms && asked.group.is_none() {
         return refuse("averaging the arms of a wave needs the group that relates them");
@@ -819,7 +969,7 @@ fn friedel(list: &[MeanIntensity], same: &Equivalents<'_>) -> Option<Friedel> {
 
 pub fn reduce(data: &CrystalData, asked: &Reduce) -> Result<Reduced, CrystalError> {
     check(asked)?;
-    let group = asked.group.as_deref().map(named).transpose()?;
+    let group = asked.group.as_deref().map(Group::read).transpose()?;
     let given = match (asked.cell, data.cell, &asked.transform) {
         (Some(own), _, _) => Some(metric(own)?),
         (None, Some(own), Some(m)) => Some(product(m, &product(&metric(own)?, &transposed(m)))),
@@ -835,25 +985,86 @@ pub fn reduce(data: &CrystalData, asked: &Reduce) -> Result<Reduced, CrystalErro
         true => distinct(data.waves.iter().map(|own| turn(*own))),
         false => distinct(asked.waves.iter().copied()),
     };
-    if let (true, Some((_, group))) = (asked.average_arms, &group) {
+    let modulated = group.as_ref().and_then(Group::modulated);
+    if let Some(own) = modulated {
+        if asked.average_arms {
+            return refuse(
+                "the operations of a group of superspace say themselves which arms are equal",
+            );
+        }
+        own.check(&waves, SAME)?;
+    }
+    // Of the waves as given, before those of the satellites take their place.
+    let given_waves = waves.clone();
+    let sum = |orders: &[i32]| {
+        let all = orders.iter().zip(&given_waves);
+        all.fold([0.0; 3], |sum: Vector, (m, k)| {
+            std::array::from_fn(|i| sum[i] + f64::from(*m) * k[i])
+        })
+    };
+    let spots = || data.measured.iter().flat_map(|own| &own.spots);
+    let count = waves.len();
+    let mut orders = asked.orders.clone();
+    if orders.is_empty() {
+        let of_file: BTreeSet<Vec<i32>> = (spots().map(|own| &own.orders))
+            .filter(|own| own.iter().any(|m| *m != 0))
+            .map(|own| {
+                let is_back = own.iter().find(|m| **m != 0).is_some_and(|m| *m < 0);
+                own.iter().map(|m| if is_back { -m } else { *m }).collect()
+            })
+            .collect();
+        orders = of_file.into_iter().collect();
+    }
+    let has_other = |own: &Vec<i32>| own.len() != count;
+    if orders.iter().any(has_other) || spots().any(|own| own.orders.len() > count) {
+        return refuse(format!(
+            "the orders of a satellite are one for each wave, and there are {count} waves"
+        ));
+    }
+    if let Some(own) = modulated {
+        if orders.is_empty() {
+            let firsts = (0..count).map(|n| (0..count).map(|m| i32::from(n == m)).collect());
+            orders = firsts.collect();
+        }
+        orders = own.harmonics(&orders);
+    }
+    if !orders.is_empty() {
+        let satellites: Vec<Vector> = orders.iter().map(|own| sum(own)).collect();
+        if distinct(satellites.iter().copied()).len() < satellites.len() {
+            return refuse(
+                "satellites of two of the orders, or of one and the main reflections, fall together",
+            );
+        }
+        waves = satellites;
+    }
+    if let (true, Some(group)) = (asked.average_arms, &group) {
+        let rotations = group.rotations();
         let arms = waves.iter().flat_map(|own| {
-            let rotations = group.rotations().iter();
+            let rotations = rotations.iter();
             rotations.map(|r| times(&transposed(&real(r)), *own))
         });
         waves = distinct(arms.collect::<Vec<_>>());
     }
 
-    let has_domains = data.measured.iter().flat_map(|own| &own.spots);
-    if !asked.twins.is_empty() && has_domains.clone().any(|own| own.domain > 0) {
+    let position = |own: &hrpd_io::Spot| {
+        let (q, wave) = (turn(own.q), sum(&own.orders));
+        std::array::from_fn(|i| q[i] + wave[i])
+    };
+    if !asked.twins.is_empty() && spots().any(|own| own.domain > 0) {
         return refuse(
             "the file has the domains of the reflections, so the twins need no matrices",
         );
     }
     let tolerance = asked.tolerance;
+    let overlap = match (asked.overlap, &given) {
+        (Some(largest), Some(own)) => Some((inverse(own), largest.to_radians())),
+        (Some(_), None) => return refuse("an overlap in degrees needs the cell"),
+        (None, _) => None,
+    };
     let places = |spots: &[hrpd_io::Spot]| -> Option<Vec<Place>> {
         let mut found = Vec::new();
         for spot in spots {
-            let q = turn(spot.q);
+            let q = position(spot);
             let place = |q: Vector, domain: usize| {
                 let (hkl, wave) = indexed(q, &waves, tolerance)?;
                 Some(Place { hkl, wave, domain })
@@ -864,7 +1075,21 @@ pub fn reduce(data: &CrystalData, asked: &Reduce) -> Result<Reduced, CrystalErro
             }
             found.extend(place(q, 1));
             let twins = (2..).zip(&asked.twins);
-            found.extend(twins.filter_map(|(domain, twin)| place(times(twin, q), domain)));
+            found.extend(twins.filter_map(|(domain, twin)| {
+                let own = times(twin, q);
+                let Some((lattice, largest)) = &overlap else {
+                    return place(own, domain);
+                };
+                let (hkl, n) = indexed(own, &waves, 0.5)?;
+                let wave = wave(&waves, n);
+                let off = std::array::from_fn(|i| f64::from(hkl[i]) + wave[i] - own[i]);
+                let is_near = length(lattice, off) <= largest * length(lattice, own);
+                (is_near && (hkl != [0; 3] || n != 0)).then_some(Place {
+                    hkl,
+                    wave: n,
+                    domain,
+                })
+            }));
         }
         (!found.is_empty()).then_some(found)
     };
@@ -872,7 +1097,7 @@ pub fn reduce(data: &CrystalData, asked: &Reduce) -> Result<Reduced, CrystalErro
     let mut not_indexed = Vec::new();
     let mut without_sigma = 0;
     for (number, own) in (1..).zip(&data.measured) {
-        let hkl = turn(own.spots[0].q);
+        let hkl = position(&own.spots[0]);
         if own.sigma <= 0.0 {
             without_sigma += 1;
         } else if let Some(places) = places(&own.spots) {
@@ -897,7 +1122,7 @@ pub fn reduce(data: &CrystalData, asked: &Reduce) -> Result<Reduced, CrystalErro
     let nearly = given.map(|own| averaged(&own, symmetry(&own, NEARLY).iter()));
     let tables = match (&nearly, &group) {
         (Some(own), _) => settings(own)?,
-        (None, Some((_, group))) => settings(&any_metric(group))?,
+        (None, Some(group)) => settings(&any_metric(&group.laue()))?,
         (None, None) => Vec::new(),
     };
     let tried = match nearly.is_some() {
@@ -905,7 +1130,7 @@ pub fn reduce(data: &CrystalData, asked: &Reduce) -> Result<Reduced, CrystalErro
         false => Vec::new(),
     };
     let (name, class) = match &group {
-        Some((name, group)) => (name.clone(), laue(group)),
+        Some(group) => (group.name.clone(), group.laue()),
         None => {
             let own = choose(&tried).ok_or_else(|| {
                 CrystalError::Refused("the cell has no Laue class in the tables".into())
@@ -929,12 +1154,17 @@ pub fn reduce(data: &CrystalData, asked: &Reduce) -> Result<Reduced, CrystalErro
     let singles: Vec<Single> = singles.collect();
 
     let rotations = match &group {
-        Some((_, group)) if asked.friedel_apart => group.rotations().iter().copied().collect(),
+        Some(group) if asked.friedel_apart => group.rotations(),
         _ => class.clone(),
     };
-    let forbids = group.as_ref().map(|own| &own.1);
-    let same = Equivalents::new(rotations, &waves, asked.average_arms, forbids);
-    let axes = nearly.or_else(|| group.as_ref().map(|own| any_metric(&own.1)));
+    let forbids = group.as_ref().map(|own| &own.rules);
+    let same = match (modulated, forbids) {
+        (Some(own), Some(rules)) => {
+            Equivalents::modulated(own, &orders, !asked.friedel_apart, rules)
+        }
+        _ => Equivalents::new(rotations, &waves, asked.average_arms, forbids),
+    };
+    let axes = nearly.or_else(|| group.as_ref().map(|own| any_metric(&own.laue())));
     let main: Vec<_> = (seen.iter())
         .filter_map(|own| Some((whole(own.hkl, tolerance)?, own.values)))
         .collect();
@@ -969,6 +1199,7 @@ pub fn reduce(data: &CrystalData, asked: &Reduce) -> Result<Reduced, CrystalErro
         spread.add(&values);
         merged.push((places[0], values, [intensity, esd]));
         list.push(MeanIntensity {
+            nature: same.nature_of_all(&places),
             places,
             count: all.len(),
             intensity,
@@ -981,6 +1212,16 @@ pub fn reduce(data: &CrystalData, asked: &Reduce) -> Result<Reduced, CrystalErro
     let by_size = |all: &mut Vec<Disagreeing>| all.sort_by(|a, b| b.sigmas.total_cmp(&a.sigmas));
     by_size(&mut rejected);
     by_size(&mut told);
+
+    let natures = [Nature::Nuclear, Nature::Magnetic, Nature::Both].map(|nature| {
+        let own = list.iter().filter(|own| own.nature == Some(nature));
+        Natures {
+            nature,
+            unique: own.clone().count(),
+            over_sigma: mean(own.map(|own| own.intensity / own.esd)),
+        }
+    });
+    let natures = natures.into_iter().filter(|own| own.unique > 0).collect();
 
     let is_plain = waves.is_empty()
         && list.iter().all(|own| own.places.len() == 1)
@@ -1006,6 +1247,7 @@ pub fn reduce(data: &CrystalData, asked: &Reduce) -> Result<Reduced, CrystalErro
             None
         },
         absent,
+        natures,
         conditions: conditions(&singles, &by_class.rotations),
         groups: forbidding(&tables, &class, &singles),
         rhombohedral,
@@ -1018,6 +1260,7 @@ pub fn reduce(data: &CrystalData, asked: &Reduce) -> Result<Reduced, CrystalErro
         waves,
         wavelength: data.wavelength,
         list,
+        laue: class.into_iter().collect(),
     })
 }
 
@@ -1071,6 +1314,37 @@ impl Reduced {
             if self.waves.is_empty() { "" } else { " wave" },
         );
         self.intensities().to_columns(&title)
+    }
+
+    /// h k l, multiplicity and multiplicity × F² of every line of a powder, Friedel mates as one:
+    /// the `strength` that a phase of a powder pattern takes in the place of its atoms.
+    pub fn powder_text(&self) -> Result<String, CrystalError> {
+        let is_plain = |own: &MeanIntensity| own.places.len() == 1 && own.places[0].domain == 1;
+        if !self.waves.is_empty() || !self.list.iter().all(is_plain) {
+            return refuse("a powder list has neither satellites nor twins");
+        }
+        let mut families: BTreeMap<Reverse<Hkl>, (usize, Vec<f64>)> = BTreeMap::new();
+        for own in &self.list {
+            let hkl = own.places[0].hkl;
+            let all: BTreeSet<Hkl> = self.laue.iter().map(|r| turned(hkl, r)).collect();
+            let first = all.last().copied().unwrap_or(hkl);
+            let family = families.entry(Reverse(first)).or_default();
+            family.0 = all.len();
+            family.1.push(own.intensity);
+        }
+        let mut below = 0;
+        let mut lines = String::new();
+        for (Reverse([h, k, l]), (multiplicity, values)) in &families {
+            let strength = mean(values.iter().copied()) * *multiplicity as f64;
+            below += usize::from(strength < 0.0);
+            let strength = strength.max(0.0);
+            let _ = writeln!(lines, "{h} {k} {l} {multiplicity} {strength:.6e}");
+        }
+        Ok(format!(
+            "{} observations merged by {}, {below} below 0 written as 0\n\
+             h k l multiplicity multiplicity*F2\n{lines}",
+            self.used, self.group
+        ))
     }
 
     /// Everything but the list, with the first of what there may be thousands of.
@@ -1155,6 +1429,18 @@ impl Reduced {
             for (q, over) in own.seen.iter().take(MOST) {
                 writeln!(text, "  {}  I/σ {over:.1}", indices(*q))?;
             }
+        }
+        for own in &self.natures {
+            let what = match own.nature {
+                Nature::Nuclear => "of the nuclei alone",
+                Nature::Magnetic => "of the moments alone",
+                Nature::Both => "of both",
+            };
+            writeln!(
+                text,
+                "{} reflections {what}, mean I/σ {:.1}",
+                own.unique, own.over_sigma
+            )?;
         }
         if let Some(own) = &self.friedel {
             writeln!(
@@ -1615,5 +1901,268 @@ mod tests {
 
         let own = rhombohedral_of(0.0, |hkl| hkl, |_| false);
         assert_eq!(own.rhombohedral, None);
+    }
+
+    type Atom = ([f64; 3], [f64; 3]);
+
+    /// F² of nuclei of length 1 and of the moments across q, each moment along axes at right
+    /// angles.
+    fn scattered(atoms: &[Atom], edges: [f64; 3], hkl: Hkl) -> f64 {
+        let q: Vector = std::array::from_fn(|i| f64::from(hkl[i]) / edges[i]);
+        let mut parts = [[0.0; 2]; 4];
+        for (place, moment) in atoms {
+            let turn: f64 = (0..3).map(|i| f64::from(hkl[i]) * place[i]).sum();
+            let (sin, cos) = (std::f64::consts::TAU * turn).sin_cos();
+            let along: f64 = (0..3).map(|i| q[i] * moment[i]).sum::<f64>()
+                / q.iter().map(|q| q * q).sum::<f64>();
+            let all = [1.0]
+                .into_iter()
+                .chain((0..3).map(|i| moment[i] - along * q[i]));
+            for (part, size) in parts.iter_mut().zip(all) {
+                part[0] += size * cos;
+                part[1] += size * sin;
+            }
+        }
+        parts.iter().flatten().map(|v| v * v).sum()
+    }
+
+    #[test]
+    fn a_magnetic_group_merges_nuclei_and_moments_and_tells_them_apart() {
+        // C_c by hand: m_y with time reversal leaves the moment along x and z.
+        let [x, y, z] = [0.13, 0.21, 0.07];
+        let [a, b, c] = [1.1, 0.6, -0.8];
+        let mut atoms = Vec::new();
+        for (from, sign) in [([0.0; 3], 1.0), ([0.0, 0.0, 0.5], -1.0)] {
+            for center in [[0.0; 3], [0.5, 0.5, 0.0]] {
+                let to = |own: [f64; 3]| std::array::from_fn(|i| own[i] + from[i] + center[i]);
+                atoms.push((to([x, y, z]), [a, b, c].map(|m| sign * m)));
+                atoms.push((to([x, -y, z]), [a, -b, c].map(|m| sign * m)));
+            }
+        }
+        let edges = [5.0, 6.0, 7.0];
+        let mut text = String::new();
+        let range = || -4..=4;
+        for hkl in range().flat_map(|h| range().flat_map(move |k| range().map(move |l| [h, k, l])))
+        {
+            if hkl != [0; 3] {
+                let [h, k, l] = hkl;
+                let own = scattered(&atoms, edges, hkl);
+                let _ = writeln!(text, "{h} {k} {l} {own:.9} 1e-4");
+            }
+        }
+        let merged = |group: &str| {
+            let asked = Reduce {
+                cell: Some(ORTHORHOMBIC),
+                group: Some(group.into()),
+                ..Reduce::default()
+            };
+            reduce(&data(&text), &asked).unwrap()
+        };
+        let own = merged("x,-y,z,-1; x+1/2,y+1/2,z,1; x,y,z+1/2,-1");
+        let named = merged("C -2y' 1'c");
+        assert_eq!(named.list.len(), own.list.len());
+        assert_eq!(named.r_internal, own.r_internal);
+        assert!(own.r_internal.unwrap() < 1.0e-6, "{:?}", own.r_internal);
+        let absent = own.absent.as_ref().unwrap();
+        assert!(absent.count > 300 && absent.seen.is_empty(), "{absent:?}");
+        let nuclei: Vec<Atom> = atoms.iter().map(|own| (own.0, [0.0; 3])).collect();
+        for one in &own.list {
+            let hkl = one.places[0].hkl;
+            let of_nuclei = scattered(&nuclei, edges, hkl);
+            let expected = match hkl[2] % 2 == 0 {
+                true => Nature::Nuclear,
+                false => Nature::Magnetic,
+            };
+            assert_eq!(one.nature, Some(expected), "{hkl:?}");
+            assert!(one.intensity > 1.0e-3, "{hkl:?}");
+            assert_eq!(of_nuclei > 1.0e-9, expected == Nature::Nuclear);
+        }
+        assert_eq!(own.natures.len(), 2);
+        assert!(own.text().contains("of the moments alone"));
+
+        // Of the nuclei alone the same group forbids what the moments give.
+        let blind = reduce(
+            &data(&text),
+            &Reduce {
+                cell: Some(ORTHORHOMBIC),
+                group: Some("x,-y,z; x+1/2,y+1/2,z; x,y,z+1/2".into()),
+                ..Reduce::default()
+            },
+        )
+        .unwrap();
+        assert!(!blind.absent.unwrap().seen.is_empty() && blind.natures.is_empty());
+    }
+
+    #[test]
+    fn a_group_of_superspace_merges_satellites_of_higher_order() {
+        // A displacive wave of an atom, its image by (m_x | 0 0 0 1/2) and those by the inversion.
+        let wave = 0.29;
+        let place = [0.12, 0.23, 0.34];
+        let shift = |phase: f64| -> [f64; 3] {
+            let (sin, cos) = (std::f64::consts::TAU * phase).sin_cos();
+            [0.03 * sin, 0.02 * cos - 0.01 * sin, 0.015 * cos]
+        };
+        let strength = |[h, k, l]: Hkl, m: i32| {
+            const STEPS: usize = 64;
+            let q = [
+                f64::from(h),
+                f64::from(k),
+                f64::from(l) + wave * f64::from(m),
+            ];
+            let mut sum = [0.0; 2];
+            for step in 0..STEPS {
+                let t = (step as f64 + 0.5) / STEPS as f64;
+                let mirrored = |phase: f64| {
+                    let [x, y, z] = shift(phase - 0.5);
+                    [-x, y, z]
+                };
+                let [x, y, z] = place;
+                let all = [
+                    ([x, y, z], shift(t)),
+                    ([-x, y, z], mirrored(t)),
+                    ([-x, -y, -z], shift(-t).map(|v| -v)),
+                    ([x, -y, -z], mirrored(-t).map(|v| -v)),
+                ];
+                for (place, shift) in all {
+                    // h·x + m x4 with x4 = the phase at the mean place + k·u
+                    let main: f64 = [h, k, l]
+                        .iter()
+                        .zip(place)
+                        .map(|(h, x)| f64::from(*h) * x)
+                        .sum();
+                    let moved: f64 = q.iter().zip(shift).map(|(q, u)| q * u).sum();
+                    let turn = main + f64::from(m) * t + moved;
+                    let (sin, cos) = (std::f64::consts::TAU * turn).sin_cos();
+                    sum[0] += cos / STEPS as f64;
+                    sum[1] += sin / STEPS as f64;
+                }
+            }
+            1.0e3 * (sum[0] * sum[0] + sum[1] * sum[1])
+        };
+        let mut text = String::new();
+        let range = || -3..=3;
+        for hkl in range().flat_map(|h| range().flat_map(move |k| range().map(move |l| [h, k, l])))
+        {
+            for m in -2..=2 {
+                if hkl != [0; 3] || m != 0 {
+                    let [h, k, l] = hkl;
+                    let l = f64::from(l) + wave * f64::from(m);
+                    let _ = writeln!(text, "{h} {k} {l} {:.9} 1e-3", strength(hkl, m));
+                }
+            }
+        }
+        let asked = Reduce {
+            cell: Some(ORTHORHOMBIC),
+            group: Some("-x1,x2,x3,x4+1/2; -x1,-x2,-x3,-x4".into()),
+            waves: vec![[0.0, 0.0, wave]],
+            orders: vec![vec![1], vec![2]],
+            ..Reduce::default()
+        };
+        let own = reduce(&data(&text), &asked).unwrap();
+        assert!(own.not_indexed.is_empty());
+        assert!(own.r_internal.unwrap() < 1.0e-6, "{:?}", own.r_internal);
+        // 0 k l of odd order, and nothing else.
+        let absent = own.absent.as_ref().unwrap();
+        assert_eq!((absent.count, absent.seen.len()), (2 * 49, 0));
+        assert!(own.list.iter().all(|own| own.count > 1));
+        near(own.waves[1][2], 2.0 * wave);
+        let list = own.list_text().unwrap();
+        let again = Intensities::parse(&list, IntensityFormat::Columns).unwrap();
+        assert_eq!(again.observations.len(), own.list.len());
+
+        // The same with whole indices, the orders found in the file.
+        let mut indices = String::new();
+        for hkl in range().flat_map(|h| range().flat_map(move |k| range().map(move |l| [h, k, l])))
+        {
+            for m in -2..=2 {
+                if hkl != [0; 3] || m != 0 {
+                    let [h, k, l] = hkl;
+                    let _ = writeln!(indices, "{h} {k} {l} {m} {:.9} 1e-3", strength(hkl, m));
+                }
+            }
+        }
+        let file = CrystalFile {
+            indices: 4,
+            ..CrystalFile::new("columns")
+        };
+        let asked = Reduce {
+            orders: Vec::new(),
+            ..asked
+        };
+        let whole = reduce(&CrystalData::parse(&indices, &file).unwrap(), &asked).unwrap();
+        assert_eq!(whole.list_text().unwrap(), list);
+        // A point group knows no condition of a satellite.
+        let plain = Reduce {
+            group: Some("-x,y,z; -x,-y,-z".into()),
+            ..asked.clone()
+        };
+        let plain = reduce(&CrystalData::parse(&indices, &file).unwrap(), &plain).unwrap();
+        assert!(plain.not_indexed.is_empty() && plain.list.len() > whole.list.len());
+        assert!(plain.r_internal.unwrap() < 1.0e-6);
+
+        let refused = |change: &dyn Fn(&mut Reduce)| {
+            let mut own = asked.clone();
+            change(&mut own);
+            reduce(&data(&text), &own).unwrap_err().to_string()
+        };
+        assert!(refused(&|own| own.orders = vec![vec![0]]).contains("not all 0"));
+        assert!(refused(&|own| own.orders = vec![vec![1, 0]]).contains("one for each wave"));
+        assert!(refused(&|own| own.waves.clear()).contains("need 1 waves"));
+        assert!(refused(&|own| own.waves = vec![[0.29, 0.0, 0.0]]).contains("does not take"));
+    }
+
+    #[test]
+    fn a_powder_list_has_the_whole_family_on_a_line() {
+        let how = |friedel_apart| Reduce {
+            group: Some("P 2 2 2".into()),
+            friedel_apart,
+            ..Reduce::default()
+        };
+        // h k l and its Friedel mate are 10 and 14, 0 0 2 has two equivalents, 0 2 1 four.
+        let text = "1 2 3 10 1\n-1 -2 -3 14 1\n0 0 2 5 1\n0 2 1 -3 1\n";
+        let wanted = "h k l multiplicity multiplicity*F2\n1 2 3 8 9.600000e1\n\
+                      0 2 1 4 0.000000e0\n0 0 2 2 1.000000e1\n";
+        for apart in [false, true] {
+            let own = reduce(&data(text), &how(apart)).unwrap();
+            let written = own.powder_text().unwrap();
+            assert!(written.ends_with(wanted), "{written}");
+            assert!(written.contains("1 below 0"), "{written}");
+        }
+        let twins = Reduce {
+            twins: vec![[[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]],
+            ..how(false)
+        };
+        let own = reduce(&data(text), &twins).unwrap();
+        assert!(own.powder_text().is_err());
+    }
+
+    #[test]
+    fn twins_overlap_within_an_angle() {
+        // A mirror, and the same with a slip of 0.05 k along a*.
+        let mirror = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let slipped = [[-1.0, 0.05, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let text = "0 1 0 100 1\n0 6 0 100 1\n0 1 4 100 1\n";
+        let how = |twin: Matrix, overlap| Reduce {
+            cell: Some([10.0, 10.0, 10.0, 90.0, 90.0, 90.0]),
+            group: Some("P 1".into()),
+            twins: vec![twin],
+            overlap,
+            ..Reduce::default()
+        };
+        // 0.05 a* off 0 1 0 is 2.9°, off 0 6 0 as well, and off 0 1 4 it is 0.7°.
+        let domains = |own: Reduce| -> Vec<usize> {
+            let found = reduce(&data(text), &own).unwrap();
+            let mut all: Vec<_> = (found.list.iter())
+                .map(|own| (own.places[0].hkl, own.places.len()))
+                .collect();
+            all.sort_unstable();
+            all.into_iter().map(|own| own.1).collect()
+        };
+        assert_eq!(domains(how(mirror, None)), [2, 2, 2]);
+        // 0 1 0, 0 1 4, 0 6 0
+        assert_eq!(domains(how(slipped, Some(1.0))), [1, 2, 1]);
+        assert_eq!(domains(how(slipped, Some(3.0))), [2, 2, 2]);
+        assert_eq!(domains(how(slipped, None)), [1, 1, 1]);
+        assert!(reduce(&data(text), &how(slipped, Some(0.0))).is_err());
     }
 }

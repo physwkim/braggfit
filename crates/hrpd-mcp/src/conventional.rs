@@ -5,7 +5,7 @@ use hrpd_engine::Phase;
 use hrpd_project::compare::has_lattice;
 use hrpd_project::index::{Conventional, Conventionals, Lattice, conventional};
 use hrpd_project::numbers::number;
-use hrpd_project::{ChangeAxes as Changing, Snapshot, structures};
+use hrpd_project::{ChangeAxes as Changing, LowerSymmetry as Lowering, Snapshot, structures};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -38,19 +38,72 @@ pub struct ChangeAxes {
     pub base_revision: u64,
     pub phase: String,
     /// The new axes in the old ones, by rows, as `axes` of conventional_cell gives them:
-    /// "1 0 1; 0 1 0; -1 0 0".
+    /// "1 0 1; 0 1 0; -1 0 0". Or "standard", for the standard setting of the space group in the
+    /// tables, with its origin.
     pub axes: String,
     /// The new origin in the old axes, 0 0 0 if left out.
     pub origin: Option<[f64; 3]>,
 }
 
-impl ChangeAxes {
-    pub(crate) fn read(self) -> Result<Changing, String> {
-        Ok(Changing {
-            phase: self.phase,
-            axes: matrix(&self.axes)?,
-            origin: self.origin.unwrap_or_default(),
-        })
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LowerSymmetry {
+    pub base_revision: u64,
+    pub phase: String,
+    /// They make the subgroup: operations of the space group, as "-x,y+1/2,-z", in a phase with
+    /// moments of its magnetic group, as "-x,y+1/2,-z,-1". `operations` of a subgroup of
+    /// magnetic_subgroups fit. None for the whole magnetic group.
+    #[serde(default)]
+    pub operations: Vec<String>,
+}
+
+impl From<LowerSymmetry> for Lowering {
+    fn from(asked: LowerSymmetry) -> Self {
+        Self {
+            phase: asked.phase,
+            operations: asked.operations,
+        }
+    }
+}
+
+/// The axes by rows, or the word standard.
+pub fn axes_for(
+    snapshot: &Snapshot,
+    phase: &str,
+    axes: &str,
+    origin: Option<[f64; 3]>,
+) -> Result<Changing, String> {
+    if axes.trim() != "standard" {
+        return Ok(Changing {
+            phase: phase.to_owned(),
+            axes: matrix(axes)?,
+            origin: origin.unwrap_or_default(),
+        });
+    }
+    if origin.is_some() {
+        return Err("the standard setting has its own origin".into());
+    }
+    let mut all = structures(snapshot)?.into_iter().flat_map(|(_, own)| own);
+    let own = all.find(|own| own.name == phase);
+    standard(&own.ok_or_else(|| format!("no phase is named {phase}"))?)
+}
+
+/// To the standard setting of the tables.
+pub fn standard(phase: &Phase) -> Result<Changing, String> {
+    let found = hrpd_crystal::standard(phase.space_group(), phase.cell());
+    let found = found.map_err(|error| error.to_string())?;
+    let is_there = found.axes == [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        && found.origin == [0.0; 3];
+    match is_there {
+        true => Err(format!(
+            "{} is in the standard setting already, {}",
+            phase.name, found.symbol
+        )),
+        false => Ok(Changing {
+            phase: phase.name.clone(),
+            axes: found.axes,
+            origin: found.origin,
+        }),
     }
 }
 

@@ -46,6 +46,7 @@ pub fn progress(job: &JobStatus) -> String {
         Kind::Index => "Looking for the cell…",
         Kind::Waves => "Looking for the propagation vector…",
         Kind::Compare => "Comparing the cells…",
+        Kind::Survey => "Looking at the structures…",
     };
     if !job.runs.is_empty() {
         return format!("{what} ({} of {} runs done)", job.runs.len(), job.run_count);
@@ -54,6 +55,10 @@ pub fn progress(job: &JobStatus) -> String {
     if job.file_count > 0 {
         let at = (job.files.len() + 1).min(job.file_count);
         parts.push(format!("file {at} of {}", job.file_count));
+    }
+    if job.survey_count > 0 {
+        let at = (job.surveyed.len() + 1).min(job.survey_count);
+        parts.push(format!("file {at} of {}", job.survey_count));
     }
     if let Some(step) = job.step {
         parts.push(format!("iteration {}", step.iteration));
