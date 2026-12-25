@@ -45,6 +45,7 @@ fn made(noise: Option<u64>) -> (Setup, Params) {
         background_terms: 1,
         background_parts: Vec::new(),
         background_filter: None,
+        background_least: None,
         max_iterations: 40,
         terms: Vec::new(),
     };

@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Control, Extracted, Extraction, Held, HklFactor, HklFactors, Line, Magnetic, Moments, Outcome,
-    Overlap, Params, Part, Phase, Radiation, Sampling, Setup, State, Status, Tie, Weighting,
-    area_squares, calculate_extracted, initial_parameters, lebail, read_held, read_indices,
-    rietveld,
+    Cause, Control, Extracted, Extraction, Held, HklFactor, HklFactors, Line, Magnetic, Moments,
+    Outcome, Overlap, Params, Part, Phase, Radiation, Sampling, Setup, State, Status, Tie,
+    Weighting, area_squares, calculate_extracted, initial_parameters, lebail, read_held,
+    read_indices, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -14,20 +14,33 @@ const BACKGROUND: f64 = 200.0;
 
 /// An orthorhombic cell with a and b as different as `apart` says, and with satellites or not.
 fn made(apart: f64, wave: bool) -> (Setup, Params, Vec<Extracted>) {
+    let wave = wave.then(|| group([0.0, 0.0, 0.31], &[]));
+    made_of(apart, "P m m m", wave)
+}
+
+fn group(wave: [f64; 3], operations: &[&str]) -> Magnetic {
+    Magnetic {
+        nuclear: true,
+        waves: vec![wave],
+        operations: operations.iter().copied().map(String::from).collect(),
+        moments: Moments::Atoms(Vec::new()),
+    }
+}
+
+fn made_of(
+    apart: f64,
+    symbol: &str,
+    magnetic: Option<Magnetic>,
+) -> (Setup, Params, Vec<Extracted>) {
     let text = format!(
         "data_o\n_cell_length_a 6.0\n_cell_length_b {}\n_cell_length_c 7.7\n_cell_angle_alpha \
          90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n\
-         _symmetry_space_group_name_H-M 'P m m m'\n",
+         _symmetry_space_group_name_H-M '{symbol}'\n",
         6.0 + apart
     );
     let mut phase = Phase::from_cif_text("o", text.into()).unwrap();
     phase.lebail = true;
-    phase.magnetic = wave.then(|| Magnetic {
-        nuclear: true,
-        waves: vec![[0.0, 0.0, 0.31]],
-        operations: Vec::new(),
-        moments: Moments::Atoms(Vec::new()),
-    });
+    phase.magnetic = magnetic;
     let two_theta: Vec<f64> = (0..2500).map(|i| 10.0 + 0.02 * f64::from(i)).collect();
     let mut setup = Setup {
         data: Arc::new(Pattern {
@@ -46,6 +59,7 @@ fn made(apart: f64, wave: bool) -> (Setup, Params, Vec<Extracted>) {
         background_terms: 1,
         background_parts: Vec::new(),
         background_filter: None,
+        background_least: None,
         max_iterations: 60,
         terms: Vec::new(),
     };
@@ -193,6 +207,75 @@ fn satellites_or_the_others_alone_are_taken_from_the_data() {
 }
 
 #[test]
+fn a_magnetic_group_has_its_own_extinctions() {
+    // Along a 2₁ the moments across it scatter in the odd orders, along a 2₁′ in the even ones,
+    // and along the 2 in none.
+    for (time, some) in [("1", true), ("-1", false)] {
+        let screw = format!("x+1/2,-y+1/2,-z,{time}");
+        let own = group([0.0; 3], &["-x,-y,z,1", &screw]);
+        let (setup, start, truth) = made_of(0.8, "P 21 21 2", Some(own));
+        let odd = |v: f64| v % 2.0 != 0.0;
+        let mut alone = 0;
+        for one in &truth {
+            let expected = match one.hkl {
+                [0.0, 0.0, _] => Cause::Nuclear,
+                [h, 0.0, 0.0] | [0.0, h, 0.0] if odd(h) => Cause::Magnetic,
+                [_, 0.0, 0.0] | [0.0, _, 0.0] if some => Cause::Nuclear,
+                _ => Cause::Both,
+            };
+            assert_eq!(one.cause, expected, "{:?}", one.hkl);
+            alone += usize::from(expected == Cause::Magnetic);
+        }
+        assert_eq!(alone > 0, some);
+        for only in [
+            None,
+            Some(Part::Main),
+            Some(Part::Satellites),
+            Some(Part::Magnetic),
+        ] {
+            let open = |one: &Extracted| match only {
+                None => true,
+                Some(Part::Main) => one.cause != Cause::Magnetic,
+                Some(Part::Satellites) => one.cause == Cause::Magnetic,
+                Some(Part::Magnetic) => one.cause != Cause::Nuclear,
+            };
+            if !truth.iter().any(open) {
+                continue;
+            }
+            let asked = Extraction {
+                only,
+                held: held(&truth, |one| !open(one)),
+                ..Extraction::default()
+            };
+            let found = fit(&with(&setup, asked), &start);
+            assert_eq!(found.status, Status::Converged);
+            for (one, known) in found.patterns[0].extracted.iter().zip(&truth) {
+                assert_eq!((one.hkl, one.held), (known.hkl, !open(known)));
+                assert!((one.area - known.area).abs() < 1.0e-3 * known.area);
+            }
+        }
+    }
+}
+
+#[test]
+fn magnetic_reflections_the_laue_class_joins_have_the_multiplicity_of_all() {
+    // Of 2/m the hkl of mmm are two orbits.
+    let own = Magnetic {
+        nuclear: false,
+        ..group([0.0; 3], &["-x,-y,z,1"])
+    };
+    let (_, _, nuclear) = made(0.8, false);
+    let (_, _, moments) = made_of(0.8, "P m m m", Some(own));
+    assert!(moments.iter().any(|one| one.multiplicity == 8));
+    for one in &moments {
+        let same = |of: &&Extracted| of.hkl.map(f64::abs) == one.hkl.map(f64::abs);
+        let of = nuclear.iter().find(same).unwrap();
+        assert_eq!(one.multiplicity, of.multiplicity, "{:?}", one.hkl);
+        assert_eq!(one.cause, Cause::Magnetic);
+    }
+}
+
+#[test]
 fn neighbours_that_overlap_share_by_their_structure_factors() {
     let (setup, start, mut truth) = made(0.002, false);
     let of = |list: &[Extracted], hkl: [f64; 3]| {
@@ -325,6 +408,54 @@ fn a_weighted_restraint_counts_against_what_the_data_say_of_a_pair() {
     let larger = free / ratio(1000.0, Some(0.05), &mut truth) - 1.0;
     assert!((larger / left[0] - 1.0).abs() < 1.0e-3, "{larger} {left:?}");
     assert!(ratio(1.0, Some(1.0e8), &mut truth).abs() < 1.0e-5 * free);
+}
+
+#[test]
+fn a_weighted_restraint_reaches_as_far_as_the_width_without_the_phase() {
+    let (mut setup, _, _) = made(0.2, false);
+    setup.phases[0].own_widths = true;
+    let mut start = initial_parameters(&setup).unwrap();
+    for (name, value) in [
+        ("pattern/W", 0.01),
+        ("o/W", 0.03),
+        ("pattern/background/0", 200.0),
+    ] {
+        start.get_mut(name).unwrap().value = value;
+    }
+    for name in ["pattern/X", "pattern/Y", "o/X", "o/Y"] {
+        start.get_mut(name).unwrap().value = 0.0;
+    }
+    let mut truth = fit(&setup, &start).patterns.remove(0).extracted;
+    let is = |one: &Extracted, hkl: [f64; 3]| one.hkl.map(f64::abs) == hkl;
+    let pair = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    for one in &mut truth {
+        one.area = if is(one, pair[0]) { 4000.0 } else { 1000.0 };
+    }
+    let y = calculate_extracted(&setup, &start, &[truth.clone()]).unwrap();
+    Arc::make_mut(&mut setup.data).intensity = y.into_iter().next().unwrap().calculated;
+    let [a, b] = pair.map(|hkl| truth.iter().find(|one| is(one, hkl)).unwrap());
+    // Four times the variance, so twice the width.
+    let of_pattern = 0.25 * (a.width + b.width);
+    let distance = (a.position - b.position).abs();
+    let ratio = |fraction: f64, tie: Tie| {
+        let within = distance / (fraction * of_pattern);
+        let overlap = Some(Overlap { within, tie });
+        let extraction = Extraction {
+            overlap,
+            ..Extraction::default()
+        };
+        let found = fit(&with(&setup, extraction), &start).patterns.remove(0);
+        let [a, b] = pair.map(|hkl| {
+            let one = found.extracted.iter().find(|one| is(one, hkl)).unwrap();
+            one.area / one.factor
+        });
+        a / b
+    };
+    let stiff = Tie::Weight(1.0e8);
+    assert!((ratio(0.9, stiff) - 1.0).abs() < 1.0e-3);
+    let free = ratio(1.1, stiff);
+    assert!(free > 3.0, "{free}");
+    assert!((ratio(1.9, Tie::Spread(1.0e-4)) - 1.0).abs() < 0.01);
 }
 
 #[test]

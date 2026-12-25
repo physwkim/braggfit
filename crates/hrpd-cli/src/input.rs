@@ -5,27 +5,27 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Amount, AngleCurve, Anomalous, Background, BeamAbsorption, Body, Capillary, CellAxis, Cloud,
-    CorrelatedStrain, Debye, DirectedPart, DirectedStrain, EnergyAbsorption, EnergyDispersive,
-    EngineError, Experiment, Extinction, ExtinctionModel, ExtraSize, Extraction, Film, FilmLayer,
-    FixedIncidence, FormFactor, Formula, Harmonics, Held, HklFactor, HklFactors, HklShift,
-    HklShifts, Hump, Humps, Image, IncidentSpectrum, IntensityCurve, IntensityList, Internal,
-    Interpolation, Line, LineAbsorption, LineRatio, LineThickness, LineWavelength, LineWidths,
-    Link, ListFile, ListKind, Listing, Lorentz, LorentzLaw, Magnetic, MagneticLines, March,
-    Measured, Member, Modulated, Offset, Oriented, OverallDisplacement, Overflow, Overlap,
-    PairDistribution, Part, PeakShape, Phase, PhaseLineWidths, PhaseShift, Pitschke, Plate,
-    PlateLine, Points, PoleDensity, PoleShare, Poles, PulseShape, Quantity, Radiation,
-    ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize, ScatteringLength, Setup, Single,
-    Size, SizeShape, SmallestMagneticSpacing, SmallestSpacing, SpecimenShape, SpectrumCurve,
-    Sphere, Spherical, SphericalAxes, Stacked, State, Strain, StrainComponent, Term, TermSpec,
-    TextureAxis, TextureMixture, TimeOfFlight, Tls, Transmission, Turbostratic, VariableSlit,
-    Wavelength, Weighting,
+    Amount, AngleCurve, Anomalous, Background, Bank, BeamAbsorption, Body, Capillary, CellAxis,
+    Cloud, CorrelatedStrain, Debye, DirectedPart, DirectedStrain, EnergyAbsorption,
+    EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel, ExtraSize, Extraction,
+    Film, FilmLayer, FixedIncidence, FormFactor, Formula, HarmonicStrain, Harmonics, Held,
+    HklFactor, HklFactors, HklShift, HklShifts, Hump, Humps, Image, IncidentSpectrum,
+    IntensityCurve, IntensityList, Internal, Interpolation, Inverse, Line, LineAbsorption,
+    LineRatio, LineThickness, LineWavelength, LineWidths, Link, ListFile, ListKind, Listing,
+    Lorentz, LorentzLaw, Magnetic, MagneticLines, March, Measured, Member, Modulated, Offset,
+    Oriented, OverallDisplacement, Overflow, Overlap, PairDistribution, Part, PeakShape, Phase,
+    PhaseLineWidths, PhaseShift, Pitschke, Plate, PlateLine, Points, PoleDensity, PoleShare, Poles,
+    PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize,
+    ScatteringLength, Setup, Single, Size, SizeShape, SmallestMagneticSpacing, SmallestSpacing,
+    SpecimenShape, SpectrumCurve, Sphere, Spherical, SphericalAxes, Stacked, State, Strain,
+    StrainComponent, Term, TermSpec, TextureAxis, TextureMixture, TimeOfFlight, Tls, Transmission,
+    Turbostratic, VariableSlit, Wavelength, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_pcr::Structure;
 use hrpd_project::create::read_structure;
 use hrpd_project::magnetic::{form_factor, ion_table, multipoles};
-use hrpd_project::{Axis, Caller, Command, Project, Reply, Search};
+use hrpd_project::{Axis, Caller, Command, Project, Reply, Search, calibration};
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -241,6 +241,8 @@ struct RestraintEntry {
     angle: Option<[String; 3]>,
     /// The first distance less the second.
     difference: Option<[[String; 2]; 2]>,
+    /// Name of a magnetic atom.
+    moment: Option<String>,
     sum: Option<Vec<(f64, String)>>,
     target: f64,
     sigma: f64,
@@ -271,6 +273,7 @@ pub fn restraint(restraint: &Restraint) -> String {
             let pairs = pairs.map(|[from, to]| [from.to_string(), named(to)]);
             format!("phase = {phase:?}\ndifference = {pairs:?}")
         }
+        Quantity::Moment { phase, atom } => format!("phase = {phase:?}\nmoment = {atom:?}"),
         Quantity::Sum(terms) => {
             let terms = terms
                 .iter()
@@ -292,20 +295,27 @@ impl RestraintEntry {
             (None, []) => Err("a restraint needs a phase, and there is none"),
             _ => Err("a restraint needs the phase its atoms belong to"),
         };
-        let quantity = match (&self.distance, &self.angle, &self.difference, &self.sum) {
-            (Some([from, to]), None, None, None) => {
+        let given = (
+            &self.distance,
+            &self.angle,
+            &self.difference,
+            &self.moment,
+            &self.sum,
+        );
+        let quantity = match given {
+            (Some([from, to]), None, None, None, None) => {
                 let phase = phase()?;
                 let [to] = images(project, &phase, from, [to])?;
                 let atoms = [Image::parse(from)?, to];
                 Quantity::Distance { phase, atoms }
             }
-            (None, Some([a, centre, b]), None, None) => {
+            (None, Some([a, centre, b]), None, None, None) => {
                 let phase = phase()?;
                 let [a, b] = images(project, &phase, centre, [a, b])?;
                 let atoms = [a, Image::parse(centre)?, b];
                 Quantity::Angle { phase, atoms }
             }
-            (None, None, Some([[a, b], [c, d]]), None) => {
+            (None, None, Some([[a, b], [c, d]]), None, None) => {
                 let phase = phase()?;
                 // Two of a kind around one atom are two atoms.
                 let [to, other] = if a.trim() == c.trim() {
@@ -318,8 +328,16 @@ impl RestraintEntry {
                 let atoms = [[Image::parse(a)?, to], [Image::parse(c)?, other]];
                 Quantity::Difference { phase, atoms }
             }
-            (None, None, None, Some(terms)) => Quantity::Sum(terms.clone()),
-            _ => return Err("a restraint is of one of distance, angle, difference and sum".into()),
+            (None, None, None, Some(atom), None) => Quantity::Moment {
+                phase: phase()?,
+                atom: atom.clone(),
+            },
+            (None, None, None, None, Some(terms)) => Quantity::Sum(terms.clone()),
+            _ => {
+                return Err(
+                    "a restraint is of one of distance, angle, difference, moment and sum".into(),
+                );
+            }
         };
         Ok(Restraint {
             quantity,
@@ -779,6 +797,9 @@ struct ResolutionEntry {
     bank: usize,
     /// Those that the two sets of constants belong to, if the file does not say.
     wavelengths: Option<[f64; 2]>,
+    /// The zero, difC, difA and angle in the file take the place of those of the bank.
+    #[serde(default)]
+    calibration: bool,
 }
 
 impl ResolutionEntry {
@@ -806,8 +827,20 @@ struct BackgroundEntry {
     file: Option<PathBuf>,
     /// Broad ones; adds `pattern/background/position1`, `…/area1`, `…/fwhm1`, `…/eta1`, …
     peaks: Option<Vec<Hump>>,
+    /// Powers of 1/2θ; adds `pattern/background/inverse1`, …
+    inverse: Option<InverseEntry>,
     /// Shortest wave, in points, that a Fourier filter takes from what the fit leaves.
     filter: Option<usize>,
+    /// The background of a fit is nowhere below it.
+    least: Option<f64>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InverseEntry {
+    /// Where each parameter is the height of its term.
+    at: f64,
+    terms: usize,
 }
 
 impl BackgroundEntry {
@@ -833,6 +866,9 @@ impl BackgroundEntry {
         }
         if let Some(peaks) = &self.peaks {
             parts.push(Arc::new(Humps::new(peaks)?));
+        }
+        if let Some(InverseEntry { at, terms }) = self.inverse {
+            parts.push(Arc::new(Inverse::new(at, terms)?));
         }
         Ok(parts)
     }
@@ -1169,6 +1205,7 @@ struct PhaseFile {
     strain: Option<StrainEntry>,
     correlated_strain: Option<CorrelatedStrainEntry>,
     directed_strain: Option<DirectedStrainEntry>,
+    harmonic_strain: Option<HarmonicStrainEntry>,
     size: Option<SizeEntry>,
     /// Shifts by reflection indices.
     #[serde(default)]
@@ -1337,6 +1374,17 @@ struct CorrelatedStrainEntry {
 #[serde(deny_unknown_fields)]
 struct DirectedStrainEntry {
     parts: Vec<DirectedPart>,
+    /// Lorentzian share.
+    mixing: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HarmonicStrainEntry {
+    /// Δd/d (rms) in every direction, to start from.
+    start: f64,
+    /// Even degree of the harmonics.
+    order: usize,
     /// Lorentzian share.
     mixing: f64,
 }
@@ -1931,6 +1979,16 @@ impl Input {
             if let Some(DirectedStrainEntry { parts, mixing }) = strain {
                 terms.push(Arc::new(DirectedStrain::new(index, phase, parts, *mixing)?));
             }
+            let strain = entry.harmonic_strain.as_ref().filter(|_| has_lines);
+            if let Some(&HarmonicStrainEntry {
+                start,
+                order,
+                mixing,
+            }) = strain
+            {
+                let strain = HarmonicStrain::new(index, phase, start, order, mixing)?;
+                terms.push(Arc::new(strain));
+            }
             if let Some(size) = entry.size.as_ref().filter(|_| has_lines) {
                 let SizeEntry {
                     diameter,
@@ -2183,6 +2241,7 @@ impl Input {
                 false => 0,
             },
             background_parts: parts.transpose()?.unwrap_or_default(),
+            background_least: own.background.as_ref().and_then(|b| b.least),
             background_filter: own.background.and_then(|b| b.filter),
             max_iterations: self.model.max_iterations,
             terms,
@@ -2394,6 +2453,7 @@ impl Input {
             Some(data) if data.absent => Project::without_data(experiment)?,
             _ => Project::excluding(experiment, excluded)?,
         };
+        self.take_calibrations(&project)?;
         let snapshot = project.snapshot();
         let placed = hrpd_engine::placed(&*snapshot.experiment, &snapshot.params)?;
         // Entries that give a pattern its own value of a shared parameter.
@@ -2468,6 +2528,29 @@ impl Input {
         }
         project.begin();
         Ok(project)
+    }
+
+    fn take_calibrations(&self, project: &Project) -> Result<(), Error> {
+        let snapshot = project.snapshot();
+        let members = &snapshot.experiment.patterns;
+        let instruments =
+            (self.instrument.iter()).chain(self.patterns.iter().map(|p| &p.instrument));
+        for (instrument, member) in instruments.zip(members) {
+            if !(instrument.resolution.as_ref()).is_some_and(|resolution| resolution.calibration) {
+                continue;
+            }
+            let bank = Bank::of(&member.setup)?;
+            if bank.is_none_or(|bank| bank.calibration().is_empty()) {
+                return Err("resolution: the file has no calibration of a bank".into());
+            }
+            if calibration::offered(&snapshot, &member.name).is_some() {
+                project.execute(Command::TakeCalibration {
+                    pattern: member.name.clone(),
+                    refined: false,
+                })?;
+            }
+        }
+        Ok(())
     }
 
     /// The entry of a parameter: under its own name, else under the matching pattern with the
@@ -2803,6 +2886,23 @@ mod tests {
             lengths.fold(f64::INFINITY, f64::min)
         );
 
+        let held = Restraint {
+            quantity: Quantity::Moment {
+                phase: "g".into(),
+                atom: "Fe1".into(),
+            },
+            target: 4.0,
+            sigma: 0.1,
+        };
+        #[derive(Deserialize)]
+        struct Written {
+            restraint: Vec<RestraintEntry>,
+        }
+        let written: Written = toml::from_str(&restraint(&held)).unwrap();
+        assert_eq!(written.restraint[0].read(&[], &given).unwrap(), held);
+        let refused = project("moment = \"Fe1\"").err().unwrap().to_string();
+        assert!(refused.contains("no magnetic structure"), "{refused}");
+
         let angle = project(r#"angle = ["O1", "S1", "O1"]"#).unwrap();
         let Quantity::Angle {
             atoms: [a, _, b], ..
@@ -2990,6 +3090,10 @@ mod tests {
         assert_eq!(
             terms("\"ikeda_carpenter\"").unwrap(),
             expected(PulseShape::IkedaCarpenter, None, None)
+        );
+        assert_eq!(
+            terms("\"symmetric\"").unwrap(),
+            expected(PulseShape::Symmetric, None, None)
         );
         let measured = Pattern::read(&directory.join("tiny.xye")).unwrap();
         let points = measured.two_theta.iter().zip(&measured.intensity);
@@ -3599,6 +3703,14 @@ mod tests {
             "directed_strain = { parts = [{ law = { stretch = [1, 1, 0] }, start = 1e-3 }, \
              { law = \"l4\", start = 0 }], mixing = 0 }",
         );
+        let harmonic = of("harmonic_strain = { start = 1e-3, order = 4, mixing = 0.5 }");
+        let expected = TermSpec::HarmonicStrain {
+            phase: 0,
+            strain: 1.0e-3,
+            order: 4,
+            mixing: 0.5,
+        };
+        assert_eq!(harmonic.unwrap(), [expected]);
         let part = |law, start| DirectedPart { law, start };
         let expected = TermSpec::DirectedStrain {
             phase: 0,
@@ -3666,7 +3778,8 @@ mod tests {
         let (found, filter) = names(
             "points = [[10, 5], [90, 6]]\ninterpolation = \"spline\"\ndistances = [1.6]\n\
              file = \"tiny.xye\"\nfilter = 80\n\
-             peaks = [{ position = 40, area = 9, fwhm = [5, 8], eta = 0.5 }]",
+             peaks = [{ position = 40, area = 9, fwhm = [5, 8], eta = 0.5 }]\n\
+             inverse = { at = 10, terms = 2 }",
         )
         .unwrap();
         let expected = [
@@ -3680,6 +3793,8 @@ mod tests {
             "file_stretch",
             "fwhm_left1",
             "fwhm_right1",
+            "inverse1",
+            "inverse2",
             "point1",
             "point2",
             "position1",
@@ -3690,6 +3805,16 @@ mod tests {
         );
         assert!(names("interpolation = \"linear\"").is_err());
         assert!(names("file = \"none.xye\"").is_err());
+    }
+
+    #[test]
+    fn a_background_has_a_least_value() {
+        let least = |entry: &str| {
+            let snapshot = project(&format!("[background]\n{entry}"))?.snapshot();
+            Ok::<_, Error>(snapshot.experiment.patterns[0].setup.background_least)
+        };
+        assert_eq!(least("least = 0").unwrap(), Some(0.0));
+        assert_eq!(least("distances = [1.6]").unwrap(), None);
     }
 
     #[test]
@@ -3725,6 +3850,13 @@ mod tests {
         let project = read(&format!("radiation = \"neutron\"\n{file}{bank}")).unwrap();
         let of = |name: &str| project.snapshot().params[&format!("pattern/{name}")].value;
         assert_eq!((of("sigma1"), of("alpha1"), of("beta0")), (0.0, 0.0, 0.0));
+        let file = "resolution = { file = \"flight.irf\", res = 5, calibration = true }\n";
+        let bank = "[instrument.time_of_flight]\ntwo_theta = 91\ndif_c = 20\n\
+                    pulse = \"back_to_back\"\n[parameters]\n\"pattern/zero\" = 0.5";
+        let taken = read(&format!("radiation = \"neutron\"\n{file}{bank}")).unwrap();
+        let setup = &taken.snapshot().experiment.patterns[0].setup;
+        assert_eq!(TimeOfFlight::of(setup).unwrap().two_theta, 90.0);
+        assert_eq!(taken.snapshot().params["pattern/zero"].value, 0.5);
         let angles = format!("wavelength = 1.2\npolarization = 0.5\n{file}");
         let error = read(&angles).err().unwrap().to_string();
         assert!(error.contains("needs a time-of-flight pattern"), "{error}");

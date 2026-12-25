@@ -192,6 +192,7 @@ const BLOCKS: &[Entry] = &[
 ];
 
 const PIECES: &[Entry] = &[
+    ("least = 0", &[], "[background]\n@"),
     ("{ bin_width = 0.010 }", &[], "[data]\nsampling = @"),
     ("frame = 3", &[], ""),
     ("excluded = [[20.0, 21.5], [35.2, 35.6]]", &[], DATA),
@@ -410,6 +411,13 @@ const PIECES: &[Entry] = &[
          dif_c = 20752.1\npulse = \"back_to_back\"",
     ),
     (
+        "calibration = true",
+        &[],
+        "[data]\nfile = \"bank.dat\"\nsampling = { bin_width = 5.0 }\n[instrument]\nradiation = \"neutron\"\n\
+         resolution = { file = \"flight.irf\", res = 5, @ }\n[instrument.time_of_flight]\ntwo_theta = 152.9\n\
+         dif_c = 20752.1\npulse = \"back_to_back\"",
+    ),
+    (
         "res = 6",
         &[],
         "[data]\nfile = \"bank.dat\"\nsampling = { bin_width = 5.0 }\n[instrument]\nradiation = \"neutron\"\n\
@@ -439,6 +447,7 @@ const PIECES: &[Entry] = &[
         &[],
         BACKGROUND,
     ),
+    ("inverse = { at = 10, terms = 3 }", &[], BACKGROUND),
     (
         "own_line_widths = [2]",
         &[],
@@ -633,6 +642,11 @@ const PIECES: &[Entry] = &[
         "[data]\nfile = \"columns.hkl\"\n[data.intensities]\nformat = \"columns\"\ndomain_scales = true\n\
          twins = [[[0, 1, 0], [1, 0, 0], [0, 0, -1]], [[-1, 0, 0], [0, -1, 0], [0, 0, 1]]]\n\
          [[phase]]\nname = \"g\"\n[parameters]\n@",
+    ),
+    (
+        "moment = \"Fe1\"",
+        &[("Fe1", "Mn")],
+        "FACTOR\n[[restraint]]\n@\ntarget = 3.0\nsigma = 0.1",
     ),
     (
         "{ tie = \"0.999 * {PbSO4/a}\" }",
@@ -858,7 +872,7 @@ pub fn fill(folder: &Path) {
     assert_eq!(failure(&shell(folder, made)), None);
     let resolution = root().join("crates/hrpd-cli/tests/data/tiny.irf");
     std::fs::copy(resolution, folder.join("instrument.irf")).unwrap();
-    let widths = "made up\nSIGMA 0 400 0\nGAMMA 0 0 0\nALFBE 0 0.05 1 0\n";
+    let widths = "made up\nTWOTH 153\nSIGMA 0 400 0\nGAMMA 0 0 0\nALFBE 0 0.05 1 0\n";
     write("flight.irf", widths);
     write("crossed.irf", &format!("{widths}ALFBT 5 60 1 5\n"));
 }

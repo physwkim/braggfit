@@ -1239,6 +1239,15 @@ impl App {
                             let pattern = pattern.clone();
                             self.ask(&ctx, Purpose::Export(Export::Peaks { pattern }));
                         }
+                        if matches!(Axis::of(&member.setup), Axis::Angle | Axis::Time) {
+                            let button = ui.button(format!("Widths of {pattern}…"));
+                            let about = "What the instrument gives, without the sizes and strains \
+                                         of the phases, as a resolution file for other samples";
+                            if button.on_hover_text(about).clicked() {
+                                let pattern = pattern.clone();
+                                self.ask(&ctx, Purpose::Export(Export::Widths { pattern }));
+                            }
+                        }
                         for phase in &member.setup.phases {
                             let average = match phase.modulated {
                                 Some(_) => ", average structure",
@@ -2424,6 +2433,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::Export(Export::Peaks { pattern }) => {
             ask("Export the peaks", new(&format!("-{pattern}-peaks.txt")))
         }
+        Purpose::Export(Export::Widths { pattern }) => Question {
+            kinds: vec![("FullProf", &["irf"])],
+            ..ask("Export the widths", new(&format!("-{pattern}.irf")))
+        },
         Purpose::Export(Export::Drawing { .. }) => Question {
             kinds: vec![
                 ("VESTA", &["vesta"]),

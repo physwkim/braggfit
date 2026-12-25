@@ -202,6 +202,7 @@ fn alone(setup: &Setup, phase: usize) -> Result<Setup, EngineError> {
         background_terms: 0,
         background_parts: Vec::new(),
         background_filter: None,
+        background_least: None,
         ..setup.clone()
     })
 }

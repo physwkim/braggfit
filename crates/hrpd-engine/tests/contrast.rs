@@ -55,6 +55,7 @@ fn experiment(near: [f64; 2], far: [f64; 2]) -> (Experiment, Params) {
                 background_terms: 1,
                 background_parts: Vec::new(),
                 background_filter: None,
+                background_least: None,
                 max_iterations: 1,
                 terms: Vec::new(),
             },

@@ -10,6 +10,7 @@ use phasesmith_workflows::SiteCoordinateModel;
 use serde::{Deserialize, Serialize};
 
 use crate::lattice::Lattice;
+use crate::magnetic::MagneticModel;
 use crate::model::{Params, Phase, unit_cell};
 use crate::symmetry::{identity_first, operation, read_operation};
 use crate::tie::Resolved;
@@ -119,6 +120,9 @@ pub enum Quantity {
         phase: String,
         atoms: [[Image; 2]; 2],
     },
+    /// Size of the moment of this atom of a magnetic structure, the first image of one with basis
+    /// vectors, μ_B.
+    Moment { phase: String, atom: String },
     /// Σ factor × parameter
     Sum(Vec<(f64, String)>),
 }
@@ -134,6 +138,7 @@ impl fmt::Display for Quantity {
                 phase,
                 atoms: [[a, b], [c, d]],
             } => write!(f, "{phase}: {a} – {b} minus {c} – {d}"),
+            Self::Moment { phase, atom } => write!(f, "{phase}: moment {atom}"),
             Self::Sum(terms) => {
                 for (i, (factor, name)) in terms.iter().enumerate() {
                     let plus = if i == 0 { "" } else { " + " };
@@ -244,8 +249,10 @@ fn minus(a: Vector, b: Vector) -> Vector {
     std::array::from_fn(|i| a[i] - b[i])
 }
 
-/// The metric of a phase and its derivatives by each lattice parameter.
-fn lattice(phase: &Phase, params: &Params) -> Result<(Matrix, Vec<(String, Matrix)>), EngineError> {
+type ByLattice<T> = Vec<(String, T)>;
+
+/// a, b, c, α, β, γ with their derivatives by each lattice parameter.
+fn cell(phase: &Phase, params: &Params) -> Result<([f64; 6], ByLattice<[f64; 6]>), EngineError> {
     let structure = &phase.structure;
     let lattice = Lattice::new(structure.space_group.clone(), structure.cell)?;
     let names: Vec<String> = (lattice.parameter_names().iter())
@@ -258,20 +265,49 @@ fn lattice(phase: &Phase, params: &Params) -> Result<(Matrix, Vec<(String, Matri
     let cell = lattice.to_cell(&values)?;
     cell.geometry().map_err(upstream)?;
     let jacobian = lattice.cell_jacobian(&values)?;
-    let (metric, by_cell) = metric(crate::model::cell_array(&cell));
     let count = names.len();
-    let strains = (names.into_iter().enumerate())
-        .map(|(k, name)| {
+    let slopes = (names.into_iter().enumerate())
+        .map(|(k, name)| (name, std::array::from_fn(|p| jacobian[p * count + k])))
+        .collect();
+    Ok((crate::model::cell_array(&cell), slopes))
+}
+
+/// The metric of a phase and its derivatives by each lattice parameter.
+fn lattice(phase: &Phase, params: &Params) -> Result<(Matrix, ByLattice<Matrix>), EngineError> {
+    let (cell, slopes) = cell(phase, params)?;
+    let (metric, by_cell) = metric(cell);
+    let strains = (slopes.into_iter())
+        .map(|(name, slopes)| {
             let mut sum = [[0.0; 3]; 3];
-            for (p, by) in by_cell.iter().enumerate() {
+            for (slope, by) in slopes.iter().zip(&by_cell) {
                 for (sum, by) in sum.as_flattened_mut().iter_mut().zip(by.as_flattened()) {
-                    *sum += jacobian[p * count + k] * by;
+                    *sum += slope * by;
                 }
             }
             (name, sum)
         })
         .collect();
     Ok((metric, strains))
+}
+
+fn moment(phase: &Phase, atom: &str, params: &Params) -> Result<Estimate, EngineError> {
+    let spec = (phase.magnetic.as_ref())
+        .ok_or_else(|| unsupported(format!("{} has no magnetic structure", phase.name)))?;
+    let model = MagneticModel::new(spec, &phase.nuclear()?)?;
+    let named = |own: &str| format!("{}/{own}", phase.name);
+    let own = (model.own.iter())
+        .map(|own| value(params, &named(&own.name)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let (cell, slopes) = cell(phase, params)?;
+    let (size, by_own, by_cell) = model.size(spec, atom, cell, &own)?;
+    let mut by: BTreeMap<String, f64> = (model.own.iter().zip(by_own))
+        .map(|(own, slope)| (named(&own.name), slope))
+        .collect();
+    for (name, slopes) in slopes {
+        by.insert(name, slopes.iter().zip(by_cell).map(|(a, b)| a * b).sum());
+    }
+    by.retain(|_, slope| *slope != 0.0);
+    Ok(Estimate { value: size, by })
 }
 
 /// Volume of the cell in Å³: the root of the determinant of the metric.
@@ -483,11 +519,13 @@ impl Quantity {
 
     /// `params` with the tied ones calculated.
     pub(crate) fn at(&self, phases: &[Phase], params: &Params) -> Result<Estimate, EngineError> {
-        let frame = |name: &str| {
+        let find = |name: &str| {
             let mut own = phases.iter().filter(|phase| phase.name == name);
-            let phase = own
-                .next()
-                .ok_or_else(|| unsupported(format!("no phase {name}")))?;
+            own.next()
+                .ok_or_else(|| unsupported(format!("no phase {name}")))
+        };
+        let frame = |name: &str| {
+            let phase = find(name)?;
             if phase.atoms().is_empty() {
                 return Err(unsupported(format!(
                     "{name} has intensities in place of atoms, or none"
@@ -508,6 +546,7 @@ impl Quantity {
                 }
                 Ok(first)
             }
+            Self::Moment { phase, atom } => moment(find(phase)?, atom, params),
             Self::Sum(terms) => {
                 let mut sum = Estimate {
                     value: 0.0,
@@ -673,6 +712,7 @@ impl Quantity {
             Self::Distance { atoms, .. } => of(atoms),
             Self::Angle { atoms, .. } => of(atoms),
             Self::Difference { atoms, .. } => of(atoms.as_flattened()),
+            Self::Moment { atom, .. } => vec![atom.clone()],
             Self::Sum(_) => Vec::new(),
         };
         let backwards = labels.iter().rev().cloned().collect();

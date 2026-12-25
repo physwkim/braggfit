@@ -9,7 +9,7 @@ use hrpd_engine::{
 };
 use hrpd_mcp::view::{self, Axis};
 use hrpd_project::groups::Group;
-use hrpd_project::{Command, Snapshot, mirror};
+use hrpd_project::{Command, Snapshot, calibration, mirror};
 use serde_json::{Value, json};
 
 use super::atoms::{Atoms, scattering};
@@ -109,10 +109,11 @@ struct BankForm {
     pulse: PulseShape,
 }
 
-const PULSES: [(PulseShape, &str); 3] = [
+const PULSES: [(PulseShape, &str); 4] = [
     (PulseShape::BackToBack, "back to back exponentials"),
     (PulseShape::IkedaCarpenter, "Ikeda and Carpenter"),
     (PulseShape::Crossover, "epithermal and thermal"),
+    (PulseShape::Symmetric, "none, symmetric peaks"),
 ];
 
 const MOMENTS: &str = "A phase with waves has its moments among them, under Modulated structures; for a magnetic structure \
@@ -646,7 +647,7 @@ impl Model {
         if !none.is_empty() {
             ui.label(colored(none, desk.colors.muted));
             if (part, axis) == (Part::Shape, Axis::Time) {
-                self.resolution(ui, member, requests);
+                self.resolution(ui, desk, member, requests);
             }
             return;
         }
@@ -655,7 +656,7 @@ impl Model {
             Part::OtherData => self.other_data(ui, desk, member, requests),
             Part::Shape => {
                 self.shape(ui, desk, member, None);
-                self.resolution(ui, member, requests);
+                self.resolution(ui, desk, member, requests);
             }
             Part::Background => self.background(ui, desk, member, requests),
             Part::Corrections => self.corrections(ui, desk, member),
@@ -970,7 +971,12 @@ impl Model {
             (Axis::Number, true) => &[Weighting::Common, Weighting::Chi2, shelx],
             (Axis::Number, false) => &[Weighting::Sqrt, Weighting::Unit],
             (Axis::Distance, _) => &[Weighting::Unit],
-            _ => &[Weighting::Sqrt, Weighting::Unit, Weighting::Likelihood],
+            _ => &[
+                Weighting::Sqrt,
+                Weighting::Unit,
+                Weighting::Likelihood,
+                shelx,
+            ],
         };
         let words: Vec<String> = (choices.iter())
             .map(|weighting| model::weighting(*weighting).to_owned())
@@ -996,7 +1002,7 @@ impl Model {
                 }])
             });
             let hint = "1/w = σ² + (aP)² + bP + d + e sin θ/λ, P = f max(I, 0) + (1 - f) I calc; \
-                        c as in WGHT of SHELXL; with a and b at 0 the σ of the data";
+                        c as in WGHT of SHELXL; with a and b at 0 the σ of the data. A pattern has neither c nor e";
             ui.label(colored(hint, desk.colors.muted));
         }
         if desk.view.snapshot.experiment.patterns.len() > 1 {
@@ -1097,7 +1103,13 @@ impl Model {
         }
     }
 
-    fn resolution(&mut self, ui: &mut Ui, member: &Member, requests: &mut Vec<Request>) {
+    fn resolution(
+        &mut self,
+        ui: &mut Ui,
+        desk: &Desk<'_>,
+        member: &Member,
+        requests: &mut Vec<Request>,
+    ) {
         ui.horizontal(|ui| {
             if ui.button("Load resolution file…").clicked() {
                 let Resolution { res, bank } = &self.resolution;
@@ -1126,6 +1138,27 @@ impl Model {
                 );
             }
         });
+        let Some(offer) = calibration::offered(&desk.view.snapshot, &member.name) else {
+            return;
+        };
+        let refined = offer.values.iter().any(|value| value.refined);
+        let angle = offer.two_theta.map(|both| ("angle of the bank", both));
+        let values = offer.values.iter();
+        let values = values.map(|value| (value.name.as_str(), [value.in_file, value.own]));
+        let others: Vec<String> = (angle.into_iter().chain(values))
+            .map(|(name, [in_file, own])| format!("{name} {in_file}, not {own}"))
+            .collect();
+        ui.label(format!("The resolution file has {}", others.join("; ")));
+        let words = match refined {
+            true => "Take its calibration, in place of refined values too",
+            false => "Take its calibration",
+        };
+        if ui.button(words).clicked() {
+            desk.change(vec![Command::TakeCalibration {
+                pattern: member.name.clone(),
+                refined,
+            }]);
+        }
     }
 
     fn background(
@@ -1169,6 +1202,18 @@ impl Model {
                 })
             },
         );
+        let shown = now.least.map(|least| least.to_string());
+        let shown = shown.unwrap_or_default();
+        desk.line(ui, &format!("{key} least"), "least value", &shown, |text| {
+            let least = match text.trim() {
+                "" => None,
+                text => Some(cells::parse_value(text)?),
+            };
+            set(Background {
+                least,
+                ..now.clone()
+            })
+        });
         let snapshot = &desk.view.snapshot;
         let fitted = |example: &Value| model::fitted(example, snapshot, member);
         let parts = |parts| {
@@ -1732,11 +1777,18 @@ fn extraction(ui: &mut Ui, desk: &mut Desk<'_>, pattern: &str, phase: &Phase) {
             ..now.clone()
         })
     });
-    let words = ["all", "main ones", "satellites and magnetic ones"].map(str::to_owned);
+    let words = [
+        "all",
+        "main ones",
+        "satellites and magnetic ones",
+        "magnetic ones, joined ones too",
+    ]
+    .map(str::to_owned);
     let shown = match now.only {
         None => 0,
         Some(hrpd_engine::Part::Main) => 1,
         Some(hrpd_engine::Part::Satellites) => 2,
+        Some(hrpd_engine::Part::Magnetic) => 3,
     };
     let own = key("reflections");
     desk.choice(ui, &own, "reflections", &words[shown], &words, |index| {
@@ -1745,6 +1797,7 @@ fn extraction(ui: &mut Ui, desk: &mut Desk<'_>, pattern: &str, phase: &Phase) {
                 None,
                 Some(hrpd_engine::Part::Main),
                 Some(hrpd_engine::Part::Satellites),
+                Some(hrpd_engine::Part::Magnetic),
             ][index],
             ..now.clone()
         })

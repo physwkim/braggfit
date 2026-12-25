@@ -29,6 +29,7 @@ fn setup(terms: Vec<Arc<dyn Term>>) -> Setup {
         background_terms: 1,
         background_parts: Vec::new(),
         background_filter: None,
+        background_least: None,
         max_iterations: 100,
         terms,
     }
@@ -221,6 +222,12 @@ fn a_term_gives_back_what_it_was_made_from() {
             }],
             mixing: 0.25,
         },
+        TermSpec::HarmonicStrain {
+            phase: 0,
+            strain: 1.0e-3,
+            order: 4,
+            mixing: 0.25,
+        },
         TermSpec::DirectedStrain {
             phase: 0,
             parts: vec![
@@ -318,6 +325,7 @@ fn a_background_gives_back_what_it_was_made_from() {
             fwhm: Sides::Each([4.0, 6.0]),
             eta: Sides::Both(0.5),
         }]),
+        BackgroundSpec::Inverse { at: 10.0, terms: 3 },
     ] {
         assert_eq!(spec.build().unwrap().spec(), Some(spec));
     }

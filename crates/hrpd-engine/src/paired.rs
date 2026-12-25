@@ -63,7 +63,8 @@ impl PairDistribution {
             (
                 setup.background_terms > 0
                     || !setup.background_parts.is_empty()
-                    || setup.background_filter.is_some(),
+                    || setup.background_filter.is_some()
+                    || setup.background_least.is_some(),
                 "a background",
             ),
             (setup.sampling != Sampling::Point, "bins"),
@@ -95,6 +96,10 @@ impl PairDistribution {
                 "atoms spread over a shell",
             ),
             (any(|phase| phase.faults.is_some()), "stacking faults"),
+            (
+                matches!(setup.weighting, Some(Weighting::Shelx { .. })),
+                "SHELX weights",
+            ),
             (
                 setup.weighting == Some(Weighting::Likelihood)
                     || (setup.weighting == Some(Weighting::Sqrt) && setup.data.sigma.is_none()),

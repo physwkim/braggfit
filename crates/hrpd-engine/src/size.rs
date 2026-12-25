@@ -73,7 +73,7 @@ impl HklRule {
 }
 
 /// A value and its derivatives by a, b, c, α, β, γ.
-type Sloped = (f64, [f64; 6]);
+pub(crate) type Sloped = (f64, [f64; 6]);
 
 /// A function of the indices, averaged over the equivalent reflections.
 #[derive(Clone, Debug)]
@@ -347,49 +347,64 @@ impl Term for Size {
         let mut parts = self.shape.values(ray.hkl, ray.cell);
         let extra = self.extra.iter();
         parts.extend(extra.map(|part| part.value(ray.hkl, &metric, &self.rotations)));
-        let (inverse, mixing) = values.split_at(parts.len());
-        let mixing = mixing[0];
-        let sum: f64 = inverse.iter().zip(&parts).map(|(p, f)| p * f.0).sum();
-        let sum_by_cell = |i: usize| -> f64 {
-            let parts = inverse.iter().zip(&parts);
-            parts.map(|(p, f)| p * f.1[i]).sum()
-        };
         let theta = (0.5 * ray.two_theta).to_radians();
         let per_sum = (UNIT * ray.line.wavelength / theta.cos()).to_degrees();
-        // Between the directions of the conditions the sum may dip below zero.
-        let (breadth, slope) = match sum < 0.0 {
-            true => (0.0, 0.0),
-            false => (per_sum * sum, per_sum),
+        let angle = Angle {
+            per_sum,
+            // d(1/cos θ)/d(2θ) · cos θ, per degree
+            by_two_theta: 0.5 * theta.tan() * 1.0_f64.to_radians(),
+            by_wavelength: 1.0,
         };
-        // d(1/cos θ)/d(2θ) · cos θ, per degree
-        let by_angle = 0.5 * theta.tan() * 1.0_f64.to_radians();
-        let effect = |value: f64, power: f64, by_breadth: f64, by_mixing: f64| {
-            let by_parts = parts.iter().map(|f| by_breadth * slope * f.0);
-            Effect {
-                value,
-                by_two_theta: power * value * by_angle,
-                by_wavelength: power * value,
-                by_cell: std::array::from_fn(|i| by_breadth * slope * sum_by_cell(i)),
-                by_parameters: by_parts.chain([by_mixing]).collect(),
-            }
-        };
-        // Variance of a Gaussian over the square of its breadth.
-        const SQUARE: f64 = 0.5 / PI;
-        let gaussian = 1.0 - mixing;
-        Some(Widths {
-            variance: effect(
-                SQUARE * (gaussian * breadth).powi(2),
-                2.0,
-                2.0 * SQUARE * gaussian * gaussian * breadth,
-                -2.0 * SQUARE * gaussian * breadth * breadth,
-            ),
-            lorentzian: effect(
-                FRAC_2_PI * mixing * breadth,
-                1.0,
-                FRAC_2_PI * mixing,
-                FRAC_2_PI * breadth,
-            ),
-        })
+        // Variance of a Gaussian over the square of its breadth, and FWHM of a Lorentzian.
+        Some(linear_widths(&parts, values, &angle, [0.5 / PI, FRAC_2_PI]))
+    }
+}
+
+/// How a width that is a sum over functions of the direction depends on the angle.
+pub(crate) struct Angle {
+    /// Degrees.
+    pub per_sum: f64,
+    /// Relative slopes of `per_sum`, by degrees and by the logarithm of the wavelength.
+    pub by_two_theta: f64,
+    pub by_wavelength: f64,
+}
+
+/// Those of the breadth b = Σ value · part, with the mixing ζ as the last of `values`: the variance
+/// `square` ((1 - ζ) b)² and the FWHM `fwhm` ζ b.
+pub(crate) fn linear_widths(
+    parts: &[Sloped],
+    values: &[f64],
+    angle: &Angle,
+    [square, fwhm]: [f64; 2],
+) -> Widths {
+    let (own, mixing) = values.split_at(parts.len());
+    let mixing = mixing[0];
+    let sum: f64 = own.iter().zip(parts).map(|(p, f)| p * f.0).sum();
+    let sum_by_cell = |i: usize| -> f64 { own.iter().zip(parts).map(|(p, f)| p * f.1[i]).sum() };
+    // Between the directions of the conditions the sum may dip below zero.
+    let (breadth, slope) = match sum < 0.0 {
+        true => (0.0, 0.0),
+        false => (angle.per_sum * sum, angle.per_sum),
+    };
+    let effect = |value: f64, power: f64, by_breadth: f64, by_mixing: f64| {
+        let by_parts = parts.iter().map(|f| by_breadth * slope * f.0);
+        Effect {
+            value,
+            by_two_theta: power * value * angle.by_two_theta,
+            by_wavelength: power * value * angle.by_wavelength,
+            by_cell: std::array::from_fn(|i| by_breadth * slope * sum_by_cell(i)),
+            by_parameters: by_parts.chain([by_mixing]).collect(),
+        }
+    };
+    let gaussian = 1.0 - mixing;
+    Widths {
+        variance: effect(
+            square * (gaussian * breadth).powi(2),
+            2.0,
+            2.0 * square * gaussian * gaussian * breadth,
+            -2.0 * square * gaussian * breadth * breadth,
+        ),
+        lorentzian: effect(fwhm * mixing * breadth, 1.0, fwhm * mixing, fwhm * breadth),
     }
 }
 

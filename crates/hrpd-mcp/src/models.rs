@@ -71,6 +71,9 @@ pub fn corrections() -> Vec<Value> {
             "phase": 0, "mixing": 0.5,
             "components": [{ "form": [1.0, 0.0, 0.0, 0.0, 0.0, 0.0], "start": 0.0001 }],
         } }),
+        json!({ "harmonic_strain": {
+            "phase": 0, "strain": 0.001, "order": 4, "mixing": 0.5,
+        } }),
         json!({ "directed_strain": {
             "phase": 0, "mixing": 0.0, "parts": [
                 { "law": { "stretch": [1, 1, 0] }, "start": 0.001 },
@@ -106,6 +109,10 @@ pub fn corrections() -> Vec<Value> {
         json!({ "time_of_flight": {
             "two_theta": 90.0, "dif_c": 5000.0, "pulse": "back_to_back", "relative_bins": null,
             "spectrum": null, "absorption": { "cylinder": { "mu_r": 0.1, "per_angstrom": 0.1 } },
+        } }),
+        json!({ "time_of_flight": {
+            "two_theta": 90.0, "dif_c": 5000.0, "pulse": "symmetric", "relative_bins": null,
+            "spectrum": null, "absorption": null,
         } }),
         json!({ "time_of_flight": {
             "two_theta": 150.0, "dif_c": 5000.0, "pulse": "ikeda_carpenter", "relative_bins": 0.0005,
@@ -158,6 +165,7 @@ pub fn background_parts() -> Vec<Value> {
         } }),
         json!({ "debye": { "wavelength": 1.54, "distances": [1.6, 2.6] } }),
         json!({ "peaks": [{ "position": 40.0, "area": 500.0, "fwhm": [8.0, 12.0], "eta": 0.5 }] }),
+        json!({ "inverse": { "at": 10.0, "terms": 3 } }),
     ]
 }
 

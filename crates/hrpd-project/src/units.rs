@@ -201,7 +201,13 @@ fn of_phase(name: &str, axis: Axis) -> Option<&'static str> {
             _ if digits("s", 3) => "1e-8/angstrom^4",
             _ if name.starts_with("size_") || name.starts_with("satellite_size") => "1e-3/angstrom",
             _ if name.starts_with("strain_variance") => "1e-8",
-            _ if name.starts_with("strain") && name.contains('_') => "",
+            // Correlations are strain1_2, the harmonics strain_2_0.
+            _ if name.starts_with("strain")
+                && !name.starts_with("strain_")
+                && name.contains('_') =>
+            {
+                ""
+            }
             _ if name.starts_with("strain") => "1e-4",
             _ => return None,
         });

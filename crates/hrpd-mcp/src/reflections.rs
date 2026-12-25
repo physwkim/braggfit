@@ -84,7 +84,7 @@ pub fn file_text(
 
 type Column = (&'static str, fn(&Listed) -> Option<f64>);
 
-const COLUMNS: [Column; 13] = [
+const COLUMNS: [Column; 14] = [
     ("fwhm", |r| r.width),
     ("f2_observed", |r| r.squared_observed),
     ("f2_esd", |r| r.squared_esd),
@@ -98,6 +98,7 @@ const COLUMNS: [Column; 13] = [
     ("strain", |r| r.strain),
     ("measured", |r| r.measured),
     ("magnetic", |r| Some(f64::from(u8::from(r.magnetic)))),
+    ("joined", |r| Some(f64::from(u8::from(r.joined)))),
 ];
 
 /// Of the columns, in every answer and file.
@@ -105,7 +106,8 @@ pub const ABOUT: &str = "d in Å; fwhm as the position; f2 = |F|² of one cell i
      a and b the real and imaginary part of F without absorption, areas of the reference line; \
      esd from the σ of the data, the model taken as exact, or those of a Le Bail fit; \
      size = λ/(β cos θ) in Å and strain = β/(4 tan θ) from the integral breadths of the model; \
-     measured = share of the profile on measured points";
+     measured = share of the profile on measured points; \
+     joined = an extracted sum of a nuclear and a magnetic reflection";
 
 pub const ABOUT_MERGED: &str = "means over the equivalents by the magnetic group of a phase with \
      moments, or else by its space group, weighted by 1/σ²; esd from the σ, or from the scatter \
@@ -359,10 +361,12 @@ pub fn shown(axis: Axis, own: &Listed) -> Value {
     told.insert(axis.column().into(), json!(axis.round(own.position)));
     for (name, of) in COLUMNS {
         match (name, of(own)) {
-            ("magnetic", _) if own.magnetic => {
-                told.insert(name.into(), json!(true));
+            ("magnetic" | "joined", Some(value)) => {
+                if value != 0.0 {
+                    told.insert(name.into(), json!(true));
+                }
             }
-            ("magnetic", _) | (_, None) => {}
+            (_, None) => {}
             (_, Some(value)) => {
                 told.insert(name.into(), brief(value));
             }

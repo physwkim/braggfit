@@ -14,6 +14,7 @@ use hrpd_project::control::{self, Beside, Options, Place};
 use hrpd_project::create::{New, Structure};
 use hrpd_project::groups::{self, Group, group};
 use hrpd_project::instrument::{Choice, Given, Second};
+use hrpd_project::resolution::file_of_pattern;
 use hrpd_project::units::NOTE;
 use hrpd_project::{
     Author, Caller, Command, CrystalSimulation, FieldAt, Frames, Method, Polarized, Project,
@@ -571,7 +572,8 @@ struct SetModel {
     /// the component, with the symmetry of the phase. The parts of `directed_strain` add their
     /// variances of Δd/d, `strain_variance1`, …, by the angle φ to a lattice vector (`stretch`
     /// cos⁴ φ, `cosine` cos² φ), `uniform` or by the indices as in LaNi5 (`l4`, `h2k2_k2l2`,
-    /// `h2k2_plus_k2l2_over_n2`, `h2k2`); of `strain`, `correlated_strain` and `directed_strain` a phase takes one. `time_of_flight` makes the
+    /// `h2k2_plus_k2l2_over_n2`, `h2k2`); `harmonic_strain` has Δd/d itself as
+    /// harmonics up to the even `order`; of these strains a phase takes one. `time_of_flight` makes the
     /// pattern that of a neutron bank at the angle `two_theta` (degrees): the positions of its data,
     /// excluded regions, bins, background points and plots are then times in µs. A pattern of
     /// angles gets one with its data, by load_data. `energy_dispersive` is the X-ray detector at the
@@ -587,6 +589,10 @@ struct SetModel {
     corrections: Option<Vec<Value>>,
     /// Adds the widths of the instrument from a file, in place of those of another file.
     resolution: Option<ResolutionName>,
+    /// Gives a time-of-flight pattern the zero, difC, difA and angle of its resolution file, which
+    /// list_models shows as `calibration_in_file` where they differ from its own: {} or, to
+    /// replace refined values too, {"refined": true}.
+    calibration: Option<CalibrationName>,
     background: Option<BackgroundName>,
     /// A measured background (2θ, time or energy, intensity), as of an empty holder, that is scaled and added to
     /// the others in place of another measured one.
@@ -632,7 +638,7 @@ struct SetModel {
     /// What an extraction of the intensities of the phase leaves as it is and how it divides
     /// overlaps, in place of what was said before; {} takes every intensity from the data. Any of
     /// `region` [low, high] on the axis of the pattern: only reflections there are taken from the
-    /// data; `only` "main" or "satellites"; `listed` [[1, 0, 0]], only these and their equivalents;
+    /// data; `only` "main", "satellites" or "magnetic"; `listed` [[1, 0, 0]], only these and their equivalents;
     /// `held`, areas that stay as given, [{"hkl": [1, 0, 0], "area": 25.5}], with those of all
     /// equivalents in one; reflections outside `region`, `only` or `listed` and not among `held`
     /// have none; `overlap` {"within": 0.3, "spread": 1.4}:
@@ -679,6 +685,7 @@ struct SetModel {
     /// Replaces all restraints of the project, one text each: "A: Si - O = 1.61 ± 0.01" for a
     /// distance in phase A, "A: O - Si - O x,-y,z = 109.5 ± 1" for the angle at the second atom,
     /// "A: Si - O minus Al - O = 0 ± 0.02" for the difference of two distances,
+    /// "A: moment Fe1 = 4 ± 0.1" for the size of a magnetic moment (μ_B),
     /// "sum: 1 A/Si/occ + 1 A/Al/occ = 1 ± 0.01" for parameters. An atom takes a symmetry
     /// operation, as the tool geometry writes them.
     restraints: Option<Vec<String>>,
@@ -1048,6 +1055,14 @@ struct ResolutionName {
     wavelengths: Option<[f64; 2]>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CalibrationName {
+    /// Values that are free or that the last refinement found, too.
+    #[serde(default)]
+    refined: bool,
+}
+
 /// Replaces the whole background of the pattern.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1061,6 +1076,8 @@ struct BackgroundName {
     /// Shortest wave, in points, that a Fourier filter takes from what the fit leaves; it has to
     /// be much longer than a peak is wide.
     filter: Option<usize>,
+    /// A fit keeps the background from going below this value anywhere; not with a filter.
+    least: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
@@ -1130,7 +1147,7 @@ enum WeightingName {
     /// For a list of intensities: its σ² times the reduced χ² that its own intensities have in the
     /// result.
     Chi2,
-    /// For a list of intensities, the scheme WGHT of SHELXL:
+    /// The scheme WGHT of SHELXL, of which only a list of intensities has c and e:
     /// 1/w = (σ² + (aP)² + bP + d + e sin θ/λ) / q, P = f max(I, 0) + (1 - f) I_calc; q is 1, or
     /// exp(c s²) for c > 0 and 1 - exp(c s²) for c < 0, with s = sin θ/λ.
     Shelx {
@@ -1479,6 +1496,10 @@ enum Kind {
     /// The list of peaks: place, standard uncertainty, spacing d, width, height, area, and 1 where
     /// the cell has to explain the peak.
     Peaks,
+    /// The widths that the pattern has now as a resolution file of FullProf (.irf), without those
+    /// of the phases: the law of Res = 1, or for times of flight the calibration and a list by
+    /// d-spacing of Res = 5. load_resolution reads it for another sample.
+    Widths,
     /// The picture that the tool plot shows; the path ends in .png, or in .svg for a drawing made of
     /// lines and text.
     Plot,
@@ -2182,6 +2203,7 @@ impl Server {
                 contrast(&project, asked.revision, pattern, reference)?.text()
             }
             Kind::Peaks => peaks::text(&snapshot, pattern)?,
+            Kind::Widths => file_of_pattern(&snapshot, &pattern_name(&snapshot, pattern)?)?,
             Kind::Report => report_text(&project, asked.revision)?,
             Kind::Correlations => Correlations::of(&snapshot)?.text(),
             Kind::Reflections => {
@@ -2807,6 +2829,7 @@ impl Server {
                     terms: asked.terms,
                     parts: parts(asked.parts, loaded.collect())?,
                     filter: asked.filter,
+                    least: asked.least,
                 });
             }
             if let Some(path) = &asked.background_file {
@@ -2954,6 +2977,13 @@ impl Server {
             commands.extend(list);
             commands.extend(waves);
             commands.extend(stack);
+            // Last, as only the last change's notes are in the answer.
+            if let Some(CalibrationName { refined }) = asked.calibration {
+                commands.push(Command::TakeCalibration {
+                    pattern: pattern.clone(),
+                    refined,
+                });
+            }
             if commands.is_empty() {
                 return Err("nothing to change".into());
             }
@@ -2962,14 +2992,11 @@ impl Server {
             let snapshot = project
                 .change(caller(asked.base_revision), commands)
                 .map_err(words)?;
-            let notes = match anew {
-                true => snapshot.lost_ties(&before),
-                false => Vec::new(),
-            };
-            answer(&Changed {
-                notes,
-                ..Changed::of(&snapshot)
-            })
+            let mut changed = Changed::of(&snapshot);
+            if anew {
+                changed.notes.extend(snapshot.lost_ties(&before));
+            }
+            answer(&changed)
         })
         .await
     }
@@ -3786,7 +3813,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Write a CIF, the data (xye), the calculated curves, simulated data with the noise of counting, the reflections of a simulated crystal, the anomalous difference of two patterns, the list of peaks, the plot (PNG or SVG), the picture of the structure (PNG), a text report or the whole project to a file in the project folder or the export folder."
+        description = "Write a CIF, the data (xye), the calculated curves, simulated data with the noise of counting, the reflections of a simulated crystal, the anomalous difference of two patterns, the list of peaks, the widths of the instrument as a resolution file, the plot (PNG or SVG), the picture of the structure (PNG), a text report or the whole project to a file in the project folder or the export folder."
     )]
     async fn export(
         &self,

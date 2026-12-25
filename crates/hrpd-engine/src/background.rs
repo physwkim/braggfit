@@ -40,6 +40,8 @@ pub enum BackgroundSpec {
     },
     /// [`Humps::new`]
     Peaks(Vec<Hump>),
+    /// [`Inverse::new`]
+    Inverse { at: f64, terms: usize },
 }
 
 impl BackgroundSpec {
@@ -62,6 +64,7 @@ impl BackgroundSpec {
                 sigma: None,
             })?),
             Self::Peaks(humps) => Arc::new(Humps::new(humps)?),
+            Self::Inverse { at, terms } => Arc::new(Inverse::new(*at, *terms)?),
         })
     }
 }
@@ -489,6 +492,57 @@ impl Background for Humps {
     }
 }
 
+/// Σ bₙ (at/x)ⁿ, `pattern/background/inverse1`, …, for a background that rises steeply towards
+/// the beam: each is the height of its term at the position `at`. With `at` 1 they are B₁ to B₃
+/// of FullProf's background function −3 (manual, `Nba`).
+#[derive(Clone, Debug)]
+pub struct Inverse {
+    at: f64,
+    terms: usize,
+}
+
+impl Inverse {
+    pub fn new(at: f64, terms: usize) -> Result<Self, EngineError> {
+        if !(at > 0.0 && at.is_finite() && (1..=6).contains(&terms)) {
+            return Err(refuse(
+                "in inverse powers needs a position above 0 and 1 to 6 terms",
+            ));
+        }
+        Ok(Self { at, terms })
+    }
+}
+
+impl Background for Inverse {
+    fn spec(&self) -> Option<BackgroundSpec> {
+        Some(BackgroundSpec::Inverse {
+            at: self.at,
+            terms: self.terms,
+        })
+    }
+
+    fn parameters(&self) -> Vec<Parameter> {
+        (1..=self.terms)
+            .map(|n| Parameter::new(&format!("pattern/background/inverse{n}"), 0.0))
+            .collect()
+    }
+
+    fn evaluate(&self, two_theta: &[f64], values: &[f64]) -> Curve {
+        let mut value = vec![0.0; two_theta.len()];
+        let mut by_parameters = Vec::with_capacity(self.terms);
+        for (n, height) in (1..).zip(values) {
+            let row: Vec<f64> = two_theta.iter().map(|x| (self.at / x).powi(n)).collect();
+            for (sum, power) in value.iter_mut().zip(&row) {
+                *sum += height * power;
+            }
+            by_parameters.push(row);
+        }
+        Curve {
+            value,
+            by_parameters,
+        }
+    }
+}
+
 impl Background for Measured {
     fn spec(&self) -> Option<BackgroundSpec> {
         Some(BackgroundSpec::Measured {
@@ -628,6 +682,7 @@ mod tests {
         }
         let debye = Debye::new(1.54, &[1.6, 4.2]).unwrap();
         compare(&debye, &[30.0, 1.6, -12.0, 4.2]);
+        compare(&Inverse::new(8.0, 3).unwrap(), &[3.0, -2.0, 5.0]);
         // Smooth enough between its points for a step of 10⁻⁴ in the stretch.
         let two_theta: Vec<f64> = KNOTS.iter().map(|p| p[0]).collect();
         let measured = Measured::new(Pattern {

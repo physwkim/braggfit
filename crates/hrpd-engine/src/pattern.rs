@@ -16,7 +16,7 @@ pub use contrast::{Contrast, Difference, contrast};
 pub use density::{
     Amplitude, Density, MapKind, MapOf, Mark, Neighbour, Peak, Plane, Section, Synthesis,
 };
-pub use extracted::{Amplitudes, Extracted, amplitudes, esd_of_sum};
+pub use extracted::{Amplitudes, Cause, Extracted, amplitudes, esd_of_sum};
 pub(crate) use extracted::{Areas, Pair};
 use faulted::StackedModel;
 pub use generated::{Generated, Generation, Spot, generate};
@@ -35,7 +35,7 @@ use phasesmith_execution::ExecutionContext;
 use phasesmith_workflows::SiteCoordinateModel;
 
 use crate::anomalous::Dispersion;
-use crate::background::{Curve, fourier_filter};
+use crate::background::{BackgroundSpec, Curve, fourier_filter};
 use crate::displacement::{self, COMPONENTS, Displacement, INDICES};
 use crate::energy::Plain;
 use crate::fixed::FixedIntensities;
@@ -52,6 +52,7 @@ use crate::sampling::{self, Bins, Nodes};
 use crate::shapes::{Analytic, LOCAL, PeakShape, Symmetric, takes_axial};
 use crate::shell::ShellModel;
 use crate::stacked::Stacked;
+use crate::tails::Pulse;
 use crate::terms::{
     AXIAL, Broadening, Condition, Effect, FixedAngle, Parameter, Peaks as ShapePeaks, Profile,
     PseudoVoigt, Ray, RayKind, Shape, SmallestMagneticSpacing, SmallestSpacing, Tails, Term,
@@ -59,8 +60,8 @@ use crate::terms::{
 };
 use crate::tof::{FALL, Pulsed};
 use crate::{
-    ELECTRON, EnergyDispersive, EngineError, FEMTOMETRE, PulseShape, Radiation, TimeOfFlight,
-    anomalous, neutron, unsupported, upstream,
+    ELECTRON, EnergyDispersive, EngineError, FEMTOMETRE, Radiation, TimeOfFlight, anomalous,
+    neutron, unsupported, upstream,
 };
 
 /// Part of a pattern below which a slope by a moment is rounding.
@@ -217,6 +218,8 @@ struct PhaseModel {
     /// Without an intensity of their own, since too little of their reference line is inside the
     /// data, which a line of theirs reaches all the same.
     beside: Vec<[f64; 3]>,
+    /// The reflections of the space group that stand for a magnetic one at their place too.
+    joined: HashSet<[i32; 3]>,
     lattice: Lattice,
     lattice_names: Vec<String>,
     sites: Vec<SiteModel>,
@@ -284,6 +287,17 @@ pub(crate) enum Intensities<'a> {
     Extracted(&'a [f64]),
     /// Of every reflection of every phase.
     All(&'a [f64]),
+}
+
+/// Derivatives at each point of the data.
+type ByName = Vec<(String, Vec<f64>)>;
+
+/// What keeps the background of a fit at [`Setup::background_least`] or above.
+pub(crate) struct Floor {
+    /// At each point of the data.
+    pub above: Vec<f64>,
+    /// By the parameters of the background.
+    pub slopes: ByName,
 }
 
 pub(crate) struct Evaluation {
@@ -547,8 +561,11 @@ type Shapes = (Vec<Box<dyn Shape>>, Vec<usize>);
 
 fn shapes(setup: &Setup, floor: f64) -> Result<Shapes, EngineError> {
     if let Some(TimeOfFlight { pulse: shape, .. }) = TimeOfFlight::of(setup) {
-        let pulsed = Pulsed { floor, shape };
-        return Ok((vec![Box::new(pulsed)], vec![0; setup.phases.len()]));
+        let own: Box<dyn Shape> = match shape.exponentials() {
+            Some(pulse) => Box::new(Pulsed { floor, pulse }),
+            None => Box::new(Plain { floor }),
+        };
+        return Ok((vec![own], vec![0; setup.phases.len()]));
     }
     if EnergyDispersive::of(setup).is_some() {
         return Ok((vec![Box::new(Plain { floor })], vec![0; setup.phases.len()]));
@@ -961,6 +978,7 @@ impl PhaseModel {
             lacking: Vec::new(),
             steps: Vec::new(),
             beside: Vec::new(),
+            joined: HashSet::new(),
             growth: 0.0,
             lattice,
             lattice_names,
@@ -1309,6 +1327,13 @@ impl<'a> Model<'a> {
         for i in 0..setup.background_terms {
             add(format!("pattern/background/{i}"), Slot::Background(i), 0.0);
         }
+        let has_inverse = (setup.background_parts.iter())
+            .any(|part| matches!(part.spec(), Some(BackgroundSpec::Inverse { .. })));
+        if has_inverse && setup.data.two_theta.iter().any(|&x| x <= 0.0) {
+            return Err(EngineError::Unsupported(
+                "a background in inverse powers needs data above 0 only".into(),
+            ));
+        }
         for (k, part) in setup.background_parts.iter().enumerate() {
             for (i, parameter) in part.parameters().into_iter().enumerate() {
                 add(
@@ -1320,6 +1345,19 @@ impl<'a> Model<'a> {
         }
         if let Some(window) = setup.background_filter {
             evenly_spaced(&setup.data.two_theta, window)?;
+        }
+        if let Some(least) = setup.background_least {
+            if !least.is_finite() {
+                return Err(EngineError::Unsupported(
+                    "the least value of the background is not a number".into(),
+                ));
+            }
+            if setup.background_filter.is_some() {
+                return Err(EngineError::Unsupported(
+                    "the background of a Fourier filter follows the data and takes no least value"
+                        .into(),
+                ));
+            }
         }
         let refinable = |term: &Shared<dyn Term>| term.spec() == Some(TermSpec::Wavelength);
         if setup.terms.iter().any(refinable) {
@@ -2167,9 +2205,24 @@ impl<'a> Model<'a> {
                 let beside = indices.into_iter().zip(distances).zip(&determined);
                 let beside = beside.filter(|((_, [_, any]), kept)| *any <= 2.0 && !**kept);
                 let beside = beside.map(|((hkl, _), _)| hkl).collect();
-                let apart = self.apart(p, params)?;
-                *keep = taken.into_iter().zip(apart).map(|(a, b)| a && b).collect();
-                self.phases[p].beside = beside;
+                let first = self.first_there(p, params)?;
+                let own = taken.into_iter().zip(first.iter().enumerate());
+                *keep = own
+                    .map(|(taken, (r, &first))| taken && first == r)
+                    .collect();
+                let phase = &mut self.phases[p];
+                phase.beside = beside;
+                phase.joined.clear();
+                for (r, first) in first
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(r, first)| r != first)
+                {
+                    match phase.hkl.get(first) {
+                        Some(&hkl) => _ = phase.joined.insert(hkl),
+                        None => phase.multiplicity[first] += phase.multiplicity[r],
+                    }
+                }
                 continue;
             }
             let kept = keep.clone();
@@ -2208,9 +2261,9 @@ impl<'a> Model<'a> {
         self.with_reflections(params)
     }
 
-    /// By reflection, false for a magnetic one that the Laue class puts at the place of an earlier
-    /// one of the phase: the data have the sum of the two alone.
-    fn apart(&self, p: usize, params: &Params) -> Result<Vec<bool>, EngineError> {
+    /// By reflection, the first one of the phase that the Laue class puts at its place, which can be
+    /// another for a magnetic one: the data have the sum of the two alone.
+    fn first_there(&self, p: usize, params: &Params) -> Result<Vec<usize>, EngineError> {
         let phase = &self.phases[p];
         let own = self.own(p, params)?;
         // A refined propagation vector must not take them apart either.
@@ -2227,10 +2280,11 @@ impl<'a> Model<'a> {
             });
             images.max()
         };
-        let mut seen = HashSet::new();
+        let mut seen = HashMap::new();
         let both = phase.indices(&own).into_iter().zip(phase.indices(&moved));
-        let new = both.map(|(now, then)| seen.insert((key(now), key(then))));
-        Ok(new.collect())
+        let first = both.enumerate();
+        let first = first.map(|(r, (now, then))| *seen.entry((key(now), key(then))).or_insert(r));
+        Ok(first.collect())
     }
 
     /// Refuses a table of a form factor that ends before a magnetic reflection inside the data.
@@ -2657,7 +2711,7 @@ impl<'a> Model<'a> {
     }
 
     /// First and last time of the pulse around a line's position.
-    fn pulse_span(&self, pulse: PulseShape, ray: &Ray, values: &Values) -> Option<[f64; 2]> {
+    fn pulse_span(&self, pulse: Pulse, ray: &Ray, values: &Values) -> Option<[f64; 2]> {
         pulse.span(&self.terms.tails(ray, &values.terms)?)
     }
 
@@ -4067,6 +4121,89 @@ impl<'a> Model<'a> {
         parts.collect()
     }
 
+    /// The background at each point of the data, and its slopes by its parameters.
+    fn background(&self, params: &Params) -> Result<(Vec<f64>, ByName), EngineError> {
+        let mut slopes: Vec<(String, Vec<f64>)> = (0..self.setup.background_terms)
+            .map(|i| (format!("pattern/background/{i}"), self.chebyshev(i)))
+            .collect();
+        let mut whole = vec![0.0; self.setup.data.two_theta.len()];
+        for (name, column) in &slopes {
+            let coefficient = value(params, name)?;
+            (whole.iter_mut().zip(column)).for_each(|(b, t)| *b += coefficient * t);
+        }
+        let parts = self.setup.background_parts.iter();
+        for (part, curve) in parts.zip(self.background_parts(params)?) {
+            whole
+                .iter_mut()
+                .zip(&curve.value)
+                .for_each(|(b, v)| *b += v);
+            let names = part.parameters().into_iter().map(|own| own.name);
+            slopes.extend(names.zip(curve.by_parameters));
+        }
+        Ok((whole, slopes))
+    }
+
+    /// How far the background is below [`Setup::background_least`] where it is lowest against it.
+    pub fn shortfall(&self, params: &Params) -> Result<f64, EngineError> {
+        let Some(least) = self.setup.background_least else {
+            return Ok(0.0);
+        };
+        let (background, _) = self.background(params)?;
+        Ok(background.iter().fold(0.0, |most, b| (least - b).max(most)))
+    }
+
+    /// The background above [`Setup::background_least`] at each point; refused where it is below.
+    pub fn floor(&self, params: &Params) -> Result<Option<Floor>, EngineError> {
+        let Some(least) = self.setup.background_least else {
+            return Ok(None);
+        };
+        let (mut above, slopes) = self.background(params)?;
+        // Of the size of the background: a step ends at a condition within 10⁻⁶ of an uncertainty.
+        let slack = 1.0e-6 * above.iter().fold(least.abs(), |most, b| b.abs().max(most));
+        for (b, x) in above.iter_mut().zip(&self.setup.data.two_theta) {
+            if *b < least - slack {
+                return Err(EngineError::Unsupported(format!(
+                    "the background at {x:.4} is below {least}, its least value: it is {b:.6}"
+                )));
+            }
+            *b -= least;
+        }
+        Ok(Some(Floor { above, slopes }))
+    }
+
+    /// Where the background rests on its least value.
+    pub fn floor_warning(&self, params: &Params) -> Result<Option<String>, EngineError> {
+        const NEAR: f64 = 1.0e-5;
+        let Some(least) = self.setup.background_least else {
+            return Ok(None);
+        };
+        let (background, _) = self.background(params)?;
+        let size = background
+            .iter()
+            .fold(least.abs(), |most, b| b.abs().max(most));
+        let rests: Vec<bool> = (background.iter())
+            .map(|b| b - least <= NEAR * size)
+            .collect();
+        let runs = rests.chunk_by(|a, b| a == b);
+        let mut first = 0;
+        let mut at = Vec::new();
+        for run in runs {
+            if run[0] {
+                at.push(self.setup.data.two_theta[first + run.len() / 2]);
+            }
+            first += run.len();
+        }
+        let shown: Vec<String> = at.iter().take(5).map(|x| format!("{x:.2}")).collect();
+        let more = if at.len() > shown.len() { ", …" } else { "" };
+        Ok((!at.is_empty()).then(|| {
+            format!(
+                "the background rests on its least value {least} at {}{more}: the data ask for \
+                 less there",
+                shown.join(", ")
+            )
+        }))
+    }
+
     /// The data without the parts of the background that are not the polynomial.
     pub fn above_parts(&self, params: &Params) -> Result<Vec<f64>, EngineError> {
         let mut rest = self.setup.data.intensity.clone();
@@ -4703,6 +4840,7 @@ mod tests {
             background_terms: 3,
             background_parts: Vec::new(),
             background_filter: None,
+            background_least: None,
             max_iterations: 1,
             terms: vec![Arc::new(Made)],
         }
@@ -5201,6 +5339,7 @@ mod tests {
             PulseShape::BackToBack,
             PulseShape::IkedaCarpenter,
             PulseShape::Crossover,
+            PulseShape::Symmetric,
         ] {
             let (setup, mut params) = two_in_a_bank(pulse);
             params.get_mut("g/scale").unwrap().value = 0.0;
@@ -5421,6 +5560,32 @@ mod tests {
     #[test]
     fn ikeda_carpenter_derivatives_match_finite_differences() {
         check_bank(PulseShape::IkedaCarpenter);
+    }
+
+    #[test]
+    fn derivatives_without_a_pulse_match_finite_differences() {
+        check_bank(PulseShape::Symmetric);
+    }
+
+    #[test]
+    fn a_pulse_that_ends_at_once_is_none() {
+        let (without, params) = bank(None, PulseShape::Symmetric);
+        let (with, mut fast) = bank(None, PulseShape::BackToBack);
+        for (name, param) in &params {
+            fast.get_mut(name).unwrap().value = param.value;
+        }
+        for name in ["alpha1", "alphaQ", "beta1", "betaQ"] {
+            fast.get_mut(&format!("pattern/{name}")).unwrap().value = 0.0;
+        }
+        for name in ["alpha0", "beta0"] {
+            fast.get_mut(&format!("pattern/{name}")).unwrap().value = 200.0;
+        }
+        let plain = calculate(&without, &params).unwrap().calculated;
+        let pulsed = calculate(&with, &fast).unwrap().calculated;
+        let highest = plain.iter().copied().fold(0.0, f64::max);
+        for (a, b) in plain.iter().zip(&pulsed) {
+            assert!((a - b).abs() < 1.0e-5 * highest, "{a} {b}");
+        }
     }
 
     #[test]

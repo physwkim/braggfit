@@ -111,6 +111,7 @@ fn simulated(phase: &Phase, atoms: &BTreeMap<String, [f64; 3]>, d_min: f64) -> V
                     phase: phase.name.clone(),
                     hkl: hkl.map(f64::from),
                     multiplicity: family.multiplicity,
+                    cause: hrpd_engine::Cause::Nuclear,
                     factor,
                     position: 2.0 * theta.to_degrees(),
                     width: 0.1 + 0.1 * theta.tan(),
@@ -151,6 +152,7 @@ fn setup_of(phase: &Phase, radiation: Radiation) -> Setup {
         background_terms: 1,
         background_parts: Vec::new(),
         background_filter: None,
+        background_least: None,
         max_iterations: 1,
         terms: Vec::new(),
     }
@@ -673,6 +675,7 @@ fn line(phase: &str, h: f64, position: f64) -> Extracted {
     Extracted {
         phase: phase.into(),
         hkl: [h, 0.0, 0.0],
+        cause: hrpd_engine::Cause::Nuclear,
         multiplicity: 2,
         position,
         width: 0.1,

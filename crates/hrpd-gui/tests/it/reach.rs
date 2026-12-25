@@ -397,6 +397,7 @@ fn every_command_has_a_widget() {
     let filter = "Fourier filter first: background filter";
     enters(&mut screen, filter, "100");
     enters(&mut screen, filter, "");
+    enters(&mut screen, "least value first: background least", "0");
     enters(&mut screen, "exclude first: excluded", "20 to 21");
     enters(&mut screen, "another line first: line", "1.0025, 0.5");
     chooses(
@@ -692,6 +693,8 @@ fn every_command_has_a_widget() {
     reached.insert("focus".into());
     // What only an AI sends.
     reached.insert("point".into());
+    // `times_of_flight_are_loaded_with_their_bank_in_one_step` does, on data of its own.
+    reached.insert("take_calibration".into());
     reached.extend(INDEXING.map(str::to_owned));
     assert_eq!(reached, commands());
 }

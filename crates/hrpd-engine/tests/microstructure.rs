@@ -45,6 +45,7 @@ fn microstructure_and_texture_refine() {
         background_terms: 1,
         background_parts: Vec::new(),
         background_filter: None,
+        background_least: None,
         max_iterations: 100,
         terms,
     };
@@ -131,6 +132,7 @@ fn a_correlated_strain_refines_at_the_border_of_its_conditions() {
         background_terms: 1,
         background_parts: Vec::new(),
         background_filter: None,
+        background_least: None,
         max_iterations: 100,
     };
     let names = ["1", "2", "3", "1_2", "1_3", "2_3"].map(|n| format!("g/strain{n}"));
@@ -199,6 +201,7 @@ fn a_gaussian_strain_may_take_from_the_other_widths() {
         background_terms: 1,
         background_parts: Vec::new(),
         background_filter: None,
+        background_least: None,
         max_iterations: 100,
     };
     let mut start = initial_parameters(&setup).unwrap();
@@ -285,6 +288,7 @@ fn sized(group: &str, cell: [f64; 6], shape: SizeShape) -> Setup {
         background_terms: 1,
         background_parts: Vec::new(),
         background_filter: None,
+        background_least: None,
         max_iterations: 100,
         terms: vec![Arc::new(size)],
     }

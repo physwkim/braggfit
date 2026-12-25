@@ -36,6 +36,7 @@ fn made(phases: &[(&str, f64, f64)], lines: Vec<Line>) -> (Setup, Params) {
         background_terms: 1,
         background_parts: Vec::new(),
         background_filter: None,
+        background_least: None,
         max_iterations: 10,
         terms: Vec::new(),
     };
@@ -413,7 +414,13 @@ fn apparent_size_and_strain_are_those_of_the_model() {
             }],
             mixing,
         };
-        for term in [everywhere, by_law] {
+        let by_harmonics = TermSpec::HarmonicStrain {
+            phase: 0,
+            strain: rms,
+            order: 4,
+            mixing,
+        };
+        for term in [everywhere, by_law, by_harmonics] {
             let (setup, params) = with(term);
             for r in &observed(&setup, &params).reflections {
                 close(r.strain.unwrap(), 0.5 * breadth * rms, 1.0e-9);

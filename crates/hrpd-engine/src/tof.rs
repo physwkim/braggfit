@@ -11,12 +11,12 @@ use serde::{Deserialize, Serialize};
 use crate::absorption::{hollow_transmission, transmission};
 use crate::background::{curvature, spline};
 use crate::instrument::ResolutionFile;
-use crate::model::{Phase, Radiation, Sampling, Setup};
+use crate::model::{Line, Params, Phase, Radiation, Sampling, Setup, State};
 use crate::shapes::{Drawn, accumulate, thompson_cox_hastings};
 use crate::tails::{Pulse, erfc, pulse};
 use crate::terms::{
-    Condition, Effect, FixedAngle, Parameter, Peaks, Profile, PseudoVoigt, Ray, Shape, Tails, Term,
-    TermSpec, Widths,
+    Condition, Effect, FixedAngle, Parameter, Peaks, Profile, PseudoVoigt, Ray, RayKind, Shape,
+    Tails, Term, TermSpec, Widths,
 };
 use crate::{BackgroundSpec, EngineError, HklShift, upstream};
 
@@ -42,6 +42,9 @@ pub enum PulseShape {
     /// n = ½ erfc(crossover_width (crossover - 1/d)), and back-to-back exponentials with
     /// 1/α = n (alpha0_e + alpha1_e d) + (1 - n) (alpha0_t - alpha1_t/d) µs; the same for β.
     Crossover,
+    /// No rise and no decay: the pseudo-Voigt of Thompson, Cox & Hastings alone, as for long
+    /// pulses that choppers cut.
+    Symmetric,
 }
 
 /// Neutrons per µs by time of flight, for data that are not divided by them.
@@ -412,10 +415,42 @@ struct Given {
     rise: Vec<[f64; 2]>,
     fall: Vec<[f64; 2]>,
     shift: Vec<[f64; 2]>,
-    /// Its scattering angle.
-    two_theta: Option<f64>,
-    /// zero, difC, difA and further ones, where they are not 0.
-    calibration: Vec<(&'static str, f64)>,
+    calibration: Calibration,
+}
+
+/// What a resolution file says of the positions of a bank. A pattern keeps its own.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Calibration {
+    /// Scattering angle of the bank (degrees).
+    pub two_theta: Option<f64>,
+    /// By the names of the parameters of the pattern, without `pattern/`.
+    pub values: Vec<(&'static str, f64)>,
+}
+
+impl Calibration {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.two_theta.is_none() && self.values.is_empty()
+    }
+
+    /// Both angles, if that of the pattern is another.
+    #[must_use]
+    pub fn other_angle(&self, own: f64) -> Option<[f64; 2]> {
+        let given = self.two_theta?;
+        ((given - own).abs() > 0.01).then_some([given, own])
+    }
+
+    /// The values that `own` does not have, with those it has.
+    pub fn others(
+        &self,
+        own: impl Fn(&str) -> Option<f64>,
+    ) -> impl Iterator<Item = (&'static str, f64, f64)> {
+        let with_own = move |&(name, given)| Some((name, given, own(name)?));
+        let differ = |(_, given, own): &(&str, f64, f64)| {
+            (given - own).abs() > 1.0e-6 * given.abs().max(1.0e-3)
+        };
+        self.values.iter().filter_map(with_own).filter(differ)
+    }
 }
 
 impl Given {
@@ -501,7 +536,9 @@ impl Bank {
         let of_pattern = of_pattern(spec);
         let of_time = match spec.pulse {
             PulseShape::Crossover => PULSE..PULSE + 4,
-            PulseShape::BackToBack | PulseShape::IkedaCarpenter => PULSE..PULSE,
+            PulseShape::BackToBack | PulseShape::IkedaCarpenter | PulseShape::Symmetric => {
+                PULSE..PULSE
+            }
         };
         // The hollow is one of the specimen, not of a phase.
         let last = of_pattern.len() - usize::from(inner.is_some());
@@ -573,15 +610,19 @@ impl Bank {
         if has_pulse && pulse == PulseShape::Crossover && thermal.is_none() {
             return refuse("gives ALFBE and not ALFBT");
         }
-        let of_pulse: [&str; 4] = match pulse {
-            PulseShape::BackToBack => ["alpha0", "beta0", "alpha1", "beta1"],
-            PulseShape::IkedaCarpenter => ["alpha0", "beta0", "alpha1", "kappa"],
-            PulseShape::Crossover => ["alpha0_e", "beta0_e", "alpha1_e", "beta1_e"],
+        if has_pulse && pulse == PulseShape::Symmetric {
+            return refuse("gives a rise and a decay, which the pulse symmetric has not");
+        }
+        let of_pulse: &[&str] = match pulse {
+            PulseShape::BackToBack => &["alpha0", "beta0", "alpha1", "beta1"],
+            PulseShape::IkedaCarpenter => &["alpha0", "beta0", "alpha1", "kappa"],
+            PulseShape::Crossover => &["alpha0_e", "beta0_e", "alpha1_e", "beta1_e"],
+            PulseShape::Symmetric => &[],
         };
         let widths = ["sigma2", "sigma1", "sigma0", "gamma2", "gamma1", "gamma0"];
         let mut named: Vec<(&str, f64)> = (widths.into_iter())
             .zip(flight.sigma.into_iter().chain(flight.gamma))
-            .chain(of_pulse.into_iter().zip(constants))
+            .chain(of_pulse.iter().copied().zip(constants))
             .collect();
         if let Some(thermal) = thermal.filter(|_| pulse == PulseShape::Crossover) {
             named.extend(
@@ -622,25 +663,87 @@ impl Bank {
         self.given.rise = column(&flight.rise_and_decay_by_d, 1);
         self.given.fall = column(&flight.rise_and_decay_by_d, 2);
         self.given.shift.clone_from(&flight.shift_by_d);
-        self.given.two_theta = file.bank().two_theta;
         let names: &[&'static str] = match pulse {
             PulseShape::Crossover => &["zero_e", "difC_e"],
             _ => &["zero", "difC", "difA"],
         };
-        let thermal = flight.thermal_time.filter(|_| res == 6).unwrap_or_default();
+        let thermal = flight.thermal_time.filter(|_| res == 6);
         let of_thermal = ["zero", "difC", "difB", "crossover", "crossover_width"];
-        let mut calibration: Vec<(&'static str, f64)> =
-            names.iter().copied().zip(flight.time).collect();
-        calibration.extend(of_thermal.into_iter().zip(thermal));
+        // Without a Dtt1 there is no such line in the file.
+        let time = Some(flight.time).filter(|time| time[1] != 0.0);
+        let mut calibration: Vec<(&'static str, f64)> = names
+            .iter()
+            .copied()
+            .zip(time.into_iter().flatten())
+            .collect();
+        calibration.extend(of_thermal.into_iter().zip(thermal.into_iter().flatten()));
         // TOFt = Zerot + Dtt1t d - Dtt2t/d.
         for (name, value) in &mut calibration {
             if *name == "difB" {
                 *value = -*value;
             }
         }
-        calibration.retain(|(_, value)| *value != 0.0);
-        self.given.calibration = calibration;
+        self.given.calibration = Calibration {
+            two_theta: file.bank().two_theta,
+            values: calibration,
+        };
         Ok(self)
+    }
+
+    /// That of the resolution file; empty without one.
+    #[must_use]
+    pub fn calibration(&self) -> &Calibration {
+        &self.given.calibration
+    }
+
+    /// Gaussian variance (µs²), Lorentzian FWHM (µs) and the rates of rise and fall (1/µs) at this
+    /// d-spacing, without what size, strain and widths of its own a phase adds. `own` gives the
+    /// parameters by their names without `pattern/`. `None` for another pulse than back-to-back.
+    #[must_use]
+    pub fn instrumental(&self, d: f64, own: impl Fn(&str) -> Option<f64>) -> Option<[f64; 4]> {
+        if self.spec.pulse != PulseShape::BackToBack {
+            return None;
+        }
+        let value = |p: &Parameter| own(p.name.strip_prefix("pattern/")?);
+        let values = self.of_pattern.iter();
+        let values: Vec<f64> = values.map(|p| value(p).unwrap_or(p.default)).collect();
+        let ray = Ray {
+            phase: usize::MAX,
+            hkl: [0.0; 3],
+            kind: RayKind::default(),
+            cell: [0.0; 6],
+            line: Line::sharp(self.wavelength(d)),
+            source: 0,
+            two_theta: self.spec.two_theta,
+        };
+        let widths = self.widths(&ray, &values)?;
+        let tails = self.tails(&ray, &values)?;
+        Some([widths.variance, widths.lorentzian, tails.rise, tails.fall].map(|own| own.value))
+    }
+
+    /// Where the file differs from what the pattern has and does not refine.
+    pub(crate) fn calibration_warnings(&self, params: &Params) -> Vec<String> {
+        let own = |name: &str| {
+            let own = params.get(&format!("pattern/{name}"))?;
+            (own.state == State::Fixed).then_some(own.value)
+        };
+        let others: Vec<String> = (self.calibration().others(own))
+            .map(|(name, given, own)| format!("{name} {given}, not {own}"))
+            .collect();
+        let mut warnings = Vec::new();
+        if !others.is_empty() {
+            warnings.push(format!(
+                "the resolution file has another calibration than the pattern, which keeps its \
+                 own: {}",
+                others.join("; ")
+            ));
+        }
+        if let Some([given, own]) = self.calibration().other_angle(self.spec.two_theta) {
+            warnings.push(format!(
+                "the resolution file is of a bank at {given}°, the pattern of one at {own}°"
+            ));
+        }
+        warnings
     }
 
     /// 0 without a file.
@@ -871,6 +974,11 @@ impl Bank {
                     share: none,
                 }
             }
+            PulseShape::Symmetric => Tails {
+                rise: none.clone(),
+                fall: none.clone(),
+                share: none,
+            },
         }
     }
 
@@ -1038,6 +1146,7 @@ fn pulse_parameters(spec: &TimeOfFlight) -> Vec<Parameter> {
             all[3].limits = [0.0, f64::INFINITY];
             all
         }
+        PulseShape::Symmetric => Vec::new(),
     }
 }
 
@@ -1103,8 +1212,8 @@ impl FixedAngle for Bank {
         effect
     }
 
-    fn pulse(&self) -> Option<PulseShape> {
-        Some(self.spec.pulse)
+    fn pulse(&self) -> Option<Pulse> {
+        self.spec.pulse.exponentials()
     }
 }
 
@@ -1257,12 +1366,11 @@ impl Term for Bank {
         }
         for d in [low, high] {
             match self.spec.pulse {
-                PulseShape::BackToBack => {}
+                PulseShape::BackToBack | PulseShape::Crossover | PulseShape::Symmetric => {}
                 PulseShape::IkedaCarpenter => {
                     let rate = "rate of rise (alpha0, alpha1)";
                     add(rate, d, 0.0, PULSE, &[1.0, self.wavelength(d)]);
                 }
-                PulseShape::Crossover => {}
             }
         }
         if self.spec.pulse == PulseShape::Crossover {
@@ -1339,6 +1447,7 @@ impl Term for Bank {
     }
 
     fn tails(&self, ray: &Ray, values: &[f64]) -> Option<Tails> {
+        self.spec.pulse.exponentials()?;
         let [rise, fall, share] = self.summed(ray, values, |values| {
             let Tails { rise, fall, share } = self.rates(ray, values);
             [rise, fall, share]
@@ -1363,22 +1472,6 @@ impl Term for Bank {
                 ));
             }
         }
-        if !given.calibration.is_empty() {
-            let values = given.calibration.iter();
-            let values: Vec<String> = values.map(|(name, v)| format!("{name} = {v}")).collect();
-            warnings.push(format!(
-                "the calibration in the resolution file ({}) is not used: the pattern has its own",
-                values.join(", ")
-            ));
-        }
-        if let Some(two_theta) = given.two_theta
-            && (two_theta - self.spec.two_theta).abs() > 0.01
-        {
-            warnings.push(format!(
-                "the resolution file is of a bank at {two_theta}°, the pattern of one at {}°",
-                self.spec.two_theta
-            ));
-        }
         warnings
     }
 }
@@ -1387,10 +1480,21 @@ impl Term for Bank {
 pub(crate) struct Pulsed {
     /// Variance (µs²) every peak has besides its own.
     pub floor: f64,
-    pub shape: PulseShape,
+    pub pulse: Pulse,
 }
 
 impl PulseShape {
+    /// `None` for one that gives the peaks no rise and no decay.
+    pub(crate) fn exponentials(self) -> Option<Pulse> {
+        match self {
+            Self::BackToBack | Self::Crossover => Some(Pulse::BackToBack),
+            Self::IkedaCarpenter => Some(Pulse::IkedaCarpenter),
+            Self::Symmetric => None,
+        }
+    }
+}
+
+impl Pulse {
     /// First and last time that the pulse of a peak at 0 reaches; `None` without positive rates.
     pub(crate) fn span(self, tails: &Tails) -> Option<[f64; 2]> {
         let (rise, fall) = (tails.rise.value, tails.fall.value);
@@ -1398,7 +1502,7 @@ impl PulseShape {
             return None;
         }
         Some(match self {
-            Self::BackToBack | Self::Crossover => [-FALL / rise, FALL / fall],
+            Self::BackToBack => [-FALL / rise, FALL / fall],
             // t² e⁻ᵅᵗ needs longer than e⁻ᵅᵗ.
             Self::IkedaCarpenter => [0.0, (1.5 * FALL / rise).max(FALL / fall)],
         })
@@ -1430,10 +1534,6 @@ impl Shape for Pulsed {
 
     fn profile(&self, x: &[f64], peaks: &Peaks, _: &[f64]) -> Result<Profile, EngineError> {
         GridView::new(x).map_err(upstream)?;
-        let kind = match self.shape {
-            PulseShape::BackToBack | PulseShape::Crossover => Pulse::BackToBack,
-            PulseShape::IkedaCarpenter => Pulse::IkedaCarpenter,
-        };
         let rows = peaks.broadening.len();
         let accumulation = accumulate::<6>(x.len(), peaks, rows, |peak, samples| {
             let (position, widths) = (peaks.position[peak], &peaks.widths[peak]);
@@ -1443,7 +1543,7 @@ impl Shape for Pulsed {
             let rates = [&tails.rise, &tails.fall, &tails.share].map(|part| part.value);
             // Without a Lorentzian part nothing is left beyond the exponentials. They end below the
             // rounding error, at e⁻³⁶: a point that crosses a step in the profile stops a fit.
-            let support = match (eta[0] == 0.0, self.shape.span(tails)) {
+            let support = match (eta[0] == 0.0, self.pulse.span(tails)) {
                 (true, Some([low, high])) => {
                     let (low, high) = (3.0 * low, 3.0 * high);
                     let reach = 4.0 * fwhm[0];
@@ -1455,7 +1555,7 @@ impl Shape for Pulsed {
                 _ => 0..x.len(),
             };
             let points: Vec<[f64; 7]> = (x[support.clone()].iter())
-                .map(|x| pulse(kind, x - position, [fwhm[0], eta[0]], rates))
+                .map(|x| pulse(self.pulse, x - position, [fwhm[0], eta[0]], rates))
                 .collect();
             let chains = peaks.broadening.iter().enumerate().map(|(row, slopes)| {
                 let [by_variance, by_lorentzian, rise, fall, share] = slopes[peak];

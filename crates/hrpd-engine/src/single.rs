@@ -148,6 +148,10 @@ impl Term for Single {
         self.place(ray).is_some()
     }
 
+    fn is_of_reflections(&self) -> bool {
+        true
+    }
+
     fn tails(&self, ray: &Ray, values: &[f64]) -> Option<Tails> {
         let first = self.names.len() + 2 * self.place(ray)?;
         (!self.pulse.is_empty()).then(|| Tails {

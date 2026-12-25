@@ -6,8 +6,9 @@ use std::f64::consts::LN_2;
 use phasesmith_crystallography::CellGeometry;
 use serde::{Deserialize, Serialize};
 
-use crate::harmonics::Metric;
+use crate::harmonics::{Basis, HIGHEST, Metric};
 use crate::model::{Phase, unit_cell};
+use crate::size::{Angle, Sloped, linear_widths};
 use crate::terms::{Breadths, Condition, Effect, Parameter, Ray, Sample, Term, TermSpec, Widths};
 use crate::{EngineError, upstream};
 
@@ -747,6 +748,127 @@ impl Term for DirectedStrain {
     }
 }
 
+/// Root-mean-square Δd/d as harmonics with the symmetry of the crystal, `<phase>/strain_l_m+` and
+/// `…-` in units of 10⁻⁴, of which `strain_0_0` is the mean over all directions;
+/// `<phase>/strain_mixing` is as in [`Strain`].
+///
+/// Linear in the strain itself, where the quartic form of [`Strain`] is in its square.
+#[derive(Debug)]
+pub struct HarmonicStrain {
+    spec: TermSpec,
+    phase: usize,
+    name: String,
+    basis: Basis,
+    strain: f64,
+    mixing: f64,
+    /// Values of the harmonics where the strain must not be negative.
+    positive: Vec<([i32; 3], Vec<f64>)>,
+}
+
+/// Δd/d is refined in units of this.
+const LINEAR: f64 = 1.0e-4;
+
+impl HarmonicStrain {
+    /// Starts from the same `strain` in every direction, with harmonics up to the even `order`.
+    /// `index` is the position of `phase` in [`crate::Setup::phases`].
+    pub fn new(
+        index: usize,
+        phase: &Phase,
+        strain: f64,
+        order: usize,
+        mixing: f64,
+    ) -> Result<Self, EngineError> {
+        let refuse = |what: &str| Err(EngineError::Unsupported(format!("{}: {what}", phase.name)));
+        if !(strain > 0.0 && strain.is_finite() && (0.0..=1.0).contains(&mixing)) {
+            return refuse("the strain needs a start above 0 and a mixing between 0 and 1");
+        }
+        if !order.is_multiple_of(2) || order > HIGHEST {
+            return refuse(&format!(
+                "the strain needs an even order up to {HIGHEST}, not {order}"
+            ));
+        }
+        let rotations = phase.structure.space_group.rotations();
+        let basis = Basis::new(rotations, phase.cell(), order);
+        let positive = directions(phase)?.into_iter().map(|hkl| {
+            let values = basis.at(hkl.map(f64::from), phase.cell());
+            (hkl, values.iter().map(|y| y.value).collect())
+        });
+        Ok(Self {
+            spec: TermSpec::HarmonicStrain {
+                phase: index,
+                strain,
+                order,
+                mixing,
+            },
+            phase: index,
+            name: phase.name.clone(),
+            positive: positive.collect(),
+            basis,
+            strain,
+            mixing,
+        })
+    }
+
+    fn names(&self) -> impl Iterator<Item = String> {
+        let label = |label| format!("{}/strain_{label}", self.name);
+        self.basis.labels().map(label)
+    }
+}
+
+impl Term for HarmonicStrain {
+    fn spec(&self) -> Option<TermSpec> {
+        Some(self.spec.clone())
+    }
+
+    fn parameters(&self) -> Vec<Parameter> {
+        let own = self.names().enumerate().map(|(i, name)| {
+            let start = if i == 0 { self.strain / LINEAR } else { 0.0 };
+            Parameter::new(&name, start)
+        });
+        let mixing = Parameter {
+            limits: [0.0, 1.0],
+            ..Parameter::new(&format!("{}/strain_mixing", self.name), self.mixing)
+        };
+        own.chain([mixing]).collect()
+    }
+
+    fn conditions(&self, _values: &[f64]) -> Vec<Condition> {
+        let condition = |(hkl, values): &([i32; 3], Vec<f64>)| Condition {
+            offset: 0.0,
+            terms: self.names().zip(values.iter().copied()).collect(),
+            beside: Vec::new(),
+            slack: SLACK,
+            broken: format!("{}: the strain is negative along {hkl:?}", self.name),
+        };
+        self.positive.iter().map(condition).collect()
+    }
+
+    fn sample(&self, ray: &Ray, values: &[f64], _is_resolved: bool) -> Option<Sample> {
+        Some(Sample {
+            strain: Breadths::of(&self.widths(ray, values)?),
+            ..Sample::default()
+        })
+    }
+
+    fn widths(&self, ray: &Ray, values: &[f64]) -> Option<Widths> {
+        if ray.phase != self.phase {
+            return None;
+        }
+        let harmonics = self.basis.at(ray.hkl, ray.cell);
+        let parts: Vec<Sloped> = harmonics.iter().map(|y| (y.value, y.by_cell)).collect();
+        let theta = (0.5 * ray.two_theta).to_radians();
+        let angle = Angle {
+            // d(2θ) = 2 tan θ Δd/d
+            per_sum: (2.0 * LINEAR * theta.tan()).to_degrees(),
+            // d(tan θ)/d(2θ) / tan θ, per degree
+            by_two_theta: 1.0_f64.to_radians() / (2.0 * theta.sin() * theta.cos()),
+            by_wavelength: 0.0,
+        };
+        let fwhm = (8.0 * LN_2).sqrt();
+        Some(linear_widths(&parts, values, &angle, [1.0, fwhm]))
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::path::Path;
@@ -1242,6 +1364,86 @@ pub(crate) mod tests {
         assert!(refused(&[], 0.0, 0.0) && refused(&one, -1.0, 0.0) && refused(&one, 0.0, 1.1));
         assert!(refused(&[StrainLaw::Cosine([0; 3])], 0.0, 0.0));
         assert!(refused(&[StrainLaw::L4, StrainLaw::L4], 0.0, 0.0));
+    }
+
+    #[test]
+    fn a_harmonic_strain_matches_finite_differences() {
+        for file in ["general.cif", "corundum.cif"] {
+            let phase = phase(file);
+            let strain = HarmonicStrain::new(0, &phase, 1.0e-3, 4, 0.5).unwrap();
+            let ray = Ray {
+                cell: phase.cell(),
+                ..RAY
+            };
+            for mixing in [0.0, 0.3, 1.0] {
+                let mut values = defaults(&strain);
+                for (i, value) in values.iter_mut().enumerate() {
+                    *value += 0.2 * i as f64;
+                }
+                *values.last_mut().unwrap() = mixing;
+                let widths = |ray: &Ray, v: &[f64]| strain.widths(ray, v).unwrap();
+                check_at("variance", &ray, &values, &|r, v| widths(r, v).variance);
+                check_at("lorentzian", &ray, &values, &|r, v| widths(r, v).lorentzian);
+            }
+        }
+    }
+
+    #[test]
+    fn a_harmonic_strain_is_that_of_its_functions() {
+        let phase = phase("fluorite.cif");
+        let quartic = Strain::new(0, &phase, 1.0e-3, 0.0).unwrap();
+        let harmonic = HarmonicStrain::new(0, &phase, 1.0e-3, 4, 0.0).unwrap();
+        let ray = |hkl| Ray {
+            hkl,
+            cell: phase.cell(),
+            two_theta: 60.0,
+            ..RAY
+        };
+        let of = |term: &dyn Term, hkl: [f64; 3], values: &[f64]| {
+            term.widths(&ray(hkl), values).unwrap().variance.value
+        };
+        let start = [defaults(&quartic), defaults(&harmonic)];
+        for hkl in [[1.0, 0.0, 0.0], [1.0, 1.0, 1.0], [5.0, 3.0, 1.0]] {
+            let one = of(&quartic, hkl, &start[0]);
+            let other = of(&harmonic, hkl, &start[1]);
+            assert!(
+                (one / other - 1.0).abs() < 1.0e-12,
+                "{hkl:?}: {one} {other}"
+            );
+        }
+        // Of cubic crystals the strain of order four is that of n₁⁴ + n₂⁴ + n₃⁴ less its mean 3/5.
+        let mut bent = start[1].clone();
+        bent[1] = 2.0;
+        let excess = |hkl: [f64; 3]| {
+            let ratio = of(&harmonic, hkl, &bent) / of(&harmonic, hkl, &start[1]);
+            ratio.sqrt() - 1.0
+        };
+        let ratio = excess([1.0, 0.0, 0.0]) / excess([1.0, 1.0, 1.0]);
+        assert!(
+            (ratio - (1.0 - 0.6) / (1.0 / 3.0 - 0.6)).abs() < 1.0e-9,
+            "{ratio}"
+        );
+    }
+
+    #[test]
+    fn a_harmonic_strain_is_nowhere_negative() {
+        let phase = phase("general.cif");
+        let new = |strain, order, mixing| HarmonicStrain::new(0, &phase, strain, order, mixing);
+        assert!(new(0.0, 4, 0.0).is_err() && new(1.0e-3, 3, 0.0).is_err());
+        assert!(new(1.0e-3, HIGHEST + 2, 0.0).is_err() && new(1.0e-3, 4, 1.1).is_err());
+        let strain = new(1.0e-3, 2, 0.0).unwrap();
+        let names: Vec<String> = strain.parameters().into_iter().map(|p| p.name).collect();
+        let mut values = defaults(&strain);
+        let holds = |values: &[f64]| {
+            strain.conditions(values).iter().all(|condition| {
+                let of = |name: &String| values[names.iter().position(|own| own == name).unwrap()];
+                let sum: f64 = condition.terms.iter().map(|(name, by)| by * of(name)).sum();
+                condition.offset + sum >= -condition.slack
+            })
+        };
+        assert!(holds(&values));
+        values[1] = 20.0;
+        assert!(!holds(&values));
     }
 
     #[test]

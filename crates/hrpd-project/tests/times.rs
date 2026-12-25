@@ -8,7 +8,9 @@ use hrpd_engine::{
     Experiment, Formula, Line, Member, PulseShape, Radiation, Sampling, State, TermSpec,
     TextureAxis, TimeOfFlight,
 };
+use hrpd_project::calibration::offered;
 use hrpd_project::groups::{Group, group};
+use hrpd_project::resolution::file_of_pattern;
 use hrpd_project::{Command, Method, Project, Snapshot, VERSION};
 
 use common::{project, refine, setup, sqrt};
@@ -280,6 +282,8 @@ fn another_pulse_goes_with_single_reflections_in_times() {
         project.execute(terms(pulse)).unwrap();
         calculates(&project.snapshot());
     }
+    let refused = project.execute(terms(PulseShape::Symmetric)).unwrap_err();
+    assert!(refused.to_string().contains("whose pulse has them"));
 }
 
 #[test]
@@ -358,4 +362,168 @@ fn a_bank_takes_a_resolution_file_over_times() {
     let save = Command::Save { path: file.clone() };
     project.execute(save).unwrap();
     assert_eq!(highest(&Project::open(&file).unwrap()), broad);
+}
+
+#[test]
+fn a_bank_written_to_a_resolution_file_gives_the_same_peaks() {
+    let project = project(50);
+    let path = write("written", 10.0);
+    let times = load("pattern", &path, Some(bank(5000.0)));
+    project.execute(times).unwrap();
+    let values = [
+        ("zero", 3.0),
+        ("difA", -0.5),
+        ("sigma1", 4000.0),
+        ("gamma1", 20.0),
+        ("alpha1", 0.3),
+        ("beta0", 0.05),
+        ("beta1", 0.02),
+    ];
+    let names = |project: &Project| {
+        let now = project.snapshot();
+        Vec::from_iter(now.params.keys().cloned())
+    };
+    for (name, value) in values {
+        let name = format!("pattern/{name}");
+        assert!(
+            names(&project).contains(&name),
+            "{name}: {:?}",
+            names(&project)
+        );
+        set(&project, &name, value);
+    }
+    let calculated = || {
+        let now = project.snapshot();
+        let all = hrpd_engine::calculate_all(&*now.experiment, &now.params).unwrap();
+        all[0].calculated.clone()
+    };
+    let before = calculated();
+    let file = path.with_file_name("times-written.irf");
+    std::fs::write(
+        &file,
+        file_of_pattern(&project.snapshot(), "pattern").unwrap(),
+    )
+    .unwrap();
+    for (name, _) in values {
+        set(&project, &format!("pattern/{name}"), 0.0);
+    }
+    let loaded = Command::LoadResolution {
+        pattern: "pattern".into(),
+        path: file,
+        res: 5,
+        bank: 0,
+        wavelengths: None,
+    };
+    project.execute(loaded).unwrap();
+    let take = Command::TakeCalibration {
+        pattern: "pattern".into(),
+        refined: false,
+    };
+    project.execute(take).unwrap();
+    let highest = before.iter().copied().fold(0.0, f64::max);
+    for (own, other) in calculated().iter().zip(&before) {
+        assert!((own - other).abs() < 2e-3 * highest, "{own} for {other}");
+    }
+
+    let other = TimeOfFlight::new(90.0, 5000.0, PulseShape::IkedaCarpenter);
+    let times = load("pattern", &path, Some(other));
+    let single = common::project(50);
+    single.execute(times).unwrap();
+    assert!(file_of_pattern(&single.snapshot(), "pattern").is_err());
+}
+
+#[test]
+fn the_calibration_of_a_resolution_file_is_offered_and_taken_when_asked() {
+    let project = project(50);
+    let path = write("calibrated", 10.0);
+    let times = load("pattern", &path, Some(bank(5000.0)));
+    project.execute(times).unwrap();
+    let take = |refined| {
+        project.execute(Command::TakeCalibration {
+            pattern: "pattern".into(),
+            refined,
+        })
+    };
+    assert!(take(true).is_err());
+    let flight = "Made up\nZD2TOF 1.5 5001 -0.25\nTWOTH 91\nSIGMA 0 4 0\nGAMMA 0 0 0\n\
+                  ALFBE 0 0.05 1 0\n";
+    let file = path.with_file_name("times-calibrated.irf");
+    std::fs::write(&file, flight).unwrap();
+    let loaded = Command::LoadResolution {
+        pattern: "pattern".into(),
+        path: file,
+        res: 5,
+        bank: 0,
+        wavelengths: None,
+    };
+    project.execute(loaded).unwrap();
+    set(&project, "pattern/difB", 2.0);
+    let own = |name: &str| project.snapshot().params[&format!("pattern/{name}")].value;
+    let all = || ["zero", "difC", "difA"].map(own);
+    assert_eq!(all(), [0.0, 5000.0, 0.0]);
+    let offer = offered(&project.snapshot(), "pattern").unwrap();
+    assert_eq!(offer.two_theta, Some([91.0, 90.0]));
+    assert_eq!(offer.values.len(), 3);
+
+    let state = |state| Command::SetState {
+        name: "pattern/difC".into(),
+        state,
+    };
+    let free = State::Free {
+        min: None,
+        max: None,
+    };
+    project.execute(state(free.clone())).unwrap();
+    let error = take(false).unwrap_err().to_string();
+    assert!(error.contains("pattern/difC"), "{error}");
+    assert_eq!(all(), [0.0, 5000.0, 0.0]);
+
+    take(true).unwrap();
+    let now = project.snapshot();
+    assert_eq!(all(), [1.5, 5001.0, -0.25]);
+    assert_eq!(own("difB"), 2.0);
+    assert_eq!(now.params["pattern/difC"].state, free);
+    let bank = TimeOfFlight::of(&now.experiment.patterns[0].setup).unwrap();
+    assert_eq!((bank.two_theta, bank.dif_c), (91.0, 5001.0));
+    assert_eq!(now.notes().len(), 4, "{:?}", now.notes());
+    assert_eq!(offered(&now, "pattern"), None);
+}
+
+#[test]
+fn a_bank_at_another_angle_keeps_its_values_and_its_file() {
+    let project = project(50);
+    let path = write("turned", 10.0);
+    project
+        .execute(load("pattern", &path, Some(bank(5000.0))))
+        .unwrap();
+    let file = path.with_file_name("times-turned.irf");
+    std::fs::write(
+        &file,
+        "Made up\nSIGMA 0 4 0\nGAMMA 0 0 0\nALFBE 0 0.05 1 0\n",
+    )
+    .unwrap();
+    project
+        .execute(Command::LoadResolution {
+            pattern: "pattern".into(),
+            path: file,
+            res: 5,
+            bank: 0,
+            wavelengths: None,
+        })
+        .unwrap();
+    set(&project, "pattern/zero", 7.0);
+    let terms = &project.snapshot().experiment.patterns[0].setup.terms;
+    let mut terms: Vec<_> = terms.iter().map(|term| term.spec().unwrap()).collect();
+    for term in &mut terms {
+        if let TermSpec::TimeOfFlight(bank) = term {
+            bank.two_theta = 120.0;
+        }
+    }
+    project
+        .execute(Command::SetTerms {
+            pattern: "pattern".into(),
+            terms,
+        })
+        .unwrap();
+    assert_eq!(project.snapshot().params["pattern/zero"].value, 7.0);
 }

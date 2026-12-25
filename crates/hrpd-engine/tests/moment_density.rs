@@ -159,6 +159,7 @@ fn crystal(phase: Phase, all: Vec<Component>, flipping: Option<Flipping>) -> (Se
         background_terms: 0,
         background_parts: Vec::new(),
         background_filter: None,
+        background_least: None,
         max_iterations: 1,
         terms: vec![term],
     };

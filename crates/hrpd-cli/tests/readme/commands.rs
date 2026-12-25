@@ -82,6 +82,7 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[],
     ),
     ("hrpd reflections lab6.h5 --out lab6.cif", &[]),
+    ("hrpd resolution lab6.h5 --out lab6.irf", &[]),
     (
         "hrpd representations model.toml --atom Mn1 --wave 0,0,0.5",
         &[],

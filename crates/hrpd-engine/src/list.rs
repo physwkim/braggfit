@@ -218,7 +218,8 @@ impl IntensityList {
         let phases = &setup.phases;
         let background = setup.background_terms > 0
             || !setup.background_parts.is_empty()
-            || setup.background_filter.is_some();
+            || setup.background_filter.is_some()
+            || setup.background_least.is_some();
         let is_white = (self.observations.iter().flatten()).any(|own| own.beam.is_some());
         let refused = [
             (

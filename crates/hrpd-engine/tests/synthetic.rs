@@ -6,16 +6,16 @@ use hrpd_engine::{
     Amount, Anomalous, Asymmetry, BasisVector, BeamAbsorption, Body, Capillary, Control,
     CorrelatedStrain, Crenel, DirectedPart, DirectedStrain, DisplacementWave, EnergyAbsorption,
     EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel, Folded, FormFactor,
-    Formula, FourierMoment, HalfWidths, Harmonic, Image, Internal, Line, LineAbsorption, LineRatio,
-    LineThickness, LineWavelength, LineWidths, Link, Listed, Listing, Magnetic, MagneticAtom,
-    MagneticCurve, MagneticFormFactor, MagneticLines, MagneticSite, March, Modulated,
-    ModulatedAtom, ModulatedMoment, Moments, Multipole, Numerical, Offset, OrbitalCoefficient,
-    OrbitalRadial, Orbitals, Outcome, Params, PeakShape, Period, Phase, PhaseLineWidths, Pitschke,
-    Plate, PlateLine, PoleDensity, PoleShare, Poles, PulseShape, Quantity, RadialTerm, Radiation,
-    Restraint, Roughness, Sampling, SatelliteSize, Setup, Single, SpecimenShape, SpectrumCurve,
-    Split, State, Status, StrainComponent, StrainLaw, Symmetric, Term, TermSpec, TextureAxis,
-    TimeOfFlight, Tls, Transmission, Triple, VoigtWidths, Wavelength, Weighting,
-    initial_parameters, lebail, rietveld,
+    Formula, FourierMoment, HalfWidths, Harmonic, HarmonicStrain, Image, Internal, Line,
+    LineAbsorption, LineRatio, LineThickness, LineWavelength, LineWidths, Link, Listed, Listing,
+    Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor, MagneticLines, MagneticSite, March,
+    Modulated, ModulatedAtom, ModulatedMoment, Moments, Multipole, Numerical, Offset,
+    OrbitalCoefficient, OrbitalRadial, Orbitals, Outcome, Params, PeakShape, Period, Phase,
+    PhaseLineWidths, Pitschke, Plate, PlateLine, PoleDensity, PoleShare, Poles, PulseShape,
+    Quantity, RadialTerm, Radiation, Restraint, Roughness, Sampling, SatelliteSize, Setup, Single,
+    SpecimenShape, SpectrumCurve, Split, State, Status, StrainComponent, StrainLaw, Symmetric,
+    Term, TermSpec, TextureAxis, TimeOfFlight, Tls, Transmission, Triple, VoigtWidths, Wavelength,
+    Weighting, initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -145,6 +145,7 @@ fn blank_setup(cif: &str) -> Setup {
         background_terms: 2,
         background_parts: Vec::new(),
         background_filter: None,
+        background_least: None,
         max_iterations: 200,
         terms: Vec::new(),
     }
@@ -569,6 +570,22 @@ const WITH_FILE: Case = Case {
     ..RIETVELD
 };
 
+const SYMMETRIC: Case = Case {
+    prepare: |setup| bank(setup, PulseShape::Symmetric, Some(6.0e-4)),
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/uiso", 0.012),
+        ("pattern/sigma1", 30.0),
+        ("pattern/gamma1", 4.0),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
 const IKEDA_CARPENTER: Case = Case {
     prepare: |setup| bank(setup, PulseShape::IkedaCarpenter, None),
     truth: &[
@@ -919,6 +936,25 @@ const DIRECTED: Case = Case {
         ("g/strain_variance1", 700.0),
         ("g/strain_variance2", 250.0),
         ("g/strain_variance3", 900.0),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+const HARMONIC: Case = Case {
+    prepare: |setup| {
+        let strain = HarmonicStrain::new(0, &setup.phases[0], 1.5e-3, 2, 0.0).unwrap();
+        setup.terms = vec![Arc::new(strain)];
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/strain_0_0", 18.0),
+        ("g/strain_2_0", 3.0),
+        ("g/strain_2_2+", -2.0),
         ("pattern/background/0", 80.0),
         ("pattern/background/1", -15.0),
     ],
@@ -1763,6 +1799,7 @@ fn the_ratio_of_the_radii_of_a_hollow_specimen_recovers_the_truth() {
 fn a_bank_recovers_the_truth() {
     recovers_the_truth(&BACK_TO_BACK);
     recovers_the_truth(&IKEDA_CARPENTER);
+    recovers_the_truth(&SYMMETRIC);
     recovers_the_truth(&WITH_FILE);
     recovers_the_truth(&CROSSOVER);
 }
@@ -2019,6 +2056,16 @@ fn directed_strain_recovers_the_truth() {
 #[test]
 fn directed_strain_pulls_are_standard_normal() {
     pulls_are_standard_normal(&DIRECTED, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn harmonic_strain_recovers_the_truth() {
+    recovers_the_truth(&HARMONIC);
+}
+
+#[test]
+fn harmonic_strain_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&HARMONIC, [0.432, 0.705, 1.316]);
 }
 
 #[test]

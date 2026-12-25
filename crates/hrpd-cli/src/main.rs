@@ -26,11 +26,12 @@ use hrpd_mcp::drawing::{Arrows, Look, drawing};
 use hrpd_mcp::magnetic::{self, Quantity};
 use hrpd_mcp::reflections::{file_text, reflections, text};
 use hrpd_mcp::simulate::{simulated, simulated_crystal};
-use hrpd_mcp::view::{REACH, carriers, of_fit, parse_list};
+use hrpd_mcp::view::{REACH, carriers, of_fit, parse_list, pattern_name};
 use hrpd_mcp::{Folders, Http, Server};
 use hrpd_mcp::{landscape, polyhedra, restraints, valence};
 use hrpd_project::moments::problems_of;
 use hrpd_project::notes::sorted;
+use hrpd_project::resolution::file_of_pattern;
 use hrpd_project::{
     Command as Request, CrystalSimulation, End, FieldAt, FileEnd, Frames, JobStatus, Method,
     Polarized, Project, RWP_FACTOR, Reply, Sequence, Simulation, Start, Steps, UNEXPLAINED, XAxis,
@@ -414,6 +415,17 @@ enum Action {
         phase: Option<String>,
         /// Write a file instead, a CIF if its name ends in .cif, the means of a list of
         /// intensities as such a list if in .int
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// The widths that a pattern has now as a resolution file of FullProf, without those of the
+    /// phases: the law of Res = 1, of times of flight a list by d-spacing for Res = 5.
+    Resolution {
+        input: PathBuf,
+        /// Not needed when there is only one
+        #[arg(long)]
+        pattern: Option<String>,
+        /// Write a file (.irf) instead
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -1279,6 +1291,19 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             match out {
                 Some(path) => std::fs::write(path, file_text(&project, None, &found, path)?)?,
                 None => print!("{}", text(&found)),
+            }
+        }
+        Action::Resolution {
+            input,
+            pattern,
+            out,
+        } => {
+            let snapshot = open(input)?.1.snapshot();
+            let pattern = pattern_name(&snapshot, pattern.as_deref())?;
+            let file = file_of_pattern(&snapshot, &pattern)?;
+            match out {
+                Some(path) => std::fs::write(path, file)?,
+                None => print!("{file}"),
             }
         }
         Action::Cif {

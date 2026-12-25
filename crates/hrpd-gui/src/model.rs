@@ -30,6 +30,7 @@ pub struct Background {
     pub terms: usize,
     pub parts: Vec<Value>,
     pub filter: Option<usize>,
+    pub least: Option<f64>,
 }
 
 pub fn background(member: &Member) -> Background {
@@ -39,6 +40,7 @@ pub fn background(member: &Member) -> Background {
         terms: member.setup.background_terms,
         parts: parts.map(|spec| view::brief(&spec)).collect(),
         filter: member.setup.background_filter,
+        least: member.setup.background_least,
     }
 }
 
@@ -50,6 +52,7 @@ pub fn set_background(member: &Member, asked: Background) -> Commands {
         terms: asked.terms,
         parts: view::parts(asked.parts, loaded.collect())?,
         filter: asked.filter,
+        least: asked.least,
     }])
 }
 
@@ -276,6 +279,11 @@ pub fn fitted(example: &Value, snapshot: &Snapshot, member: &Member) -> Value {
                 });
             }
         }
+    }
+    if range[0] > 0.0
+        && let Some(at) = example.pointer_mut("/inverse/at")
+    {
+        *at = json!(range[0]);
     }
     if let Some(peaks) = example.get_mut("peaks")
         && let Some(peak) = hrpd_project::background::some_peak(member)
@@ -514,6 +522,7 @@ pub fn measured(found: &Found) -> String {
     let unit = match found.quantity {
         Quantity::Distance { .. } | Quantity::Difference { .. } => " Å",
         Quantity::Angle { .. } => " degrees",
+        Quantity::Moment { .. } => " μ_B",
         Quantity::Sum(_) => "",
     };
     let value = crate::cells::value(found.value, found.esd);

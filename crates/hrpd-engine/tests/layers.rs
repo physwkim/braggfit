@@ -53,6 +53,7 @@ fn broadened(phases: Vec<Phase>, layers: u32, broadening: f64) -> Setup {
         background_terms: 0,
         background_parts: Vec::new(),
         background_filter: None,
+        background_least: None,
         max_iterations: 0,
         terms: vec![Arc::new(term)],
     }

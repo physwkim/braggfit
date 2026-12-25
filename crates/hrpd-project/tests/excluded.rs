@@ -235,6 +235,7 @@ fn a_region_inside_the_pattern_and_the_background_filter_refuse_each_other() {
         terms: 2,
         parts: Vec::new(),
         filter,
+        least: None,
     };
     let refused = |project: &Project, command| {
         let before = project.snapshot().revision;
