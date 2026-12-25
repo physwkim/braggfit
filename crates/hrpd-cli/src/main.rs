@@ -468,6 +468,9 @@ enum Action {
     /// List the subgroups of a magnetic space group, or of superspace, that keep the cell, and the
     /// domains and sites in one of them.
     MagneticSubgroups(groups::Subgroups),
+    /// Print the waves that a superspace group allows for an atom, and those of its equivalent
+    /// atoms.
+    ModulatedSite(groups::ModulatedSite),
     /// Merge the measured intensities of a single crystal, and tell its Laue class and the space
     /// groups that its absences allow.
     Reduce(crystal::Reduction),
@@ -1555,6 +1558,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Groups(args) => groups::find(args)?,
         Action::MagneticGroup(args) => groups::magnetic(args)?,
         Action::MagneticSubgroups(args) => groups::lower(args)?,
+        Action::ModulatedSite(args) => groups::modulated_site(args)?,
         Action::Reduce(args) => crystal::reduction(args)?,
         Action::Twins(args) => crystal::twins(args)?,
         Action::TwinDomains(args) => crystal::domains(args)?,

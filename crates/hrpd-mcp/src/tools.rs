@@ -56,6 +56,7 @@ use crate::resolution::{FitResolution, told};
 use crate::restraints;
 use crate::search::{self, Search};
 use crate::simulate::{simulated, simulated_crystal};
+use crate::site_waves::{AskModulatedSite, modulated_sites};
 use crate::stack::{self, CombinePatterns, PlotSeries, ValuesOfFiles};
 use crate::structure::{self, Along, Eye, Part, Sight, Volume};
 use crate::trial::{TrialCell, trial_cell};
@@ -4026,6 +4027,27 @@ impl Server {
                 }
             };
             answer(&subgroups(&asked, phase.as_ref())?.shown())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "What a superspace group lets the waves of an atom be. For the atoms of a modulated phase of the project, or for `point` with the operations in `group`: the operations that keep the average position, and `allowed` by kind (position, occupancy, uiso, tensor, moment) the cosines and sines of each harmonic, in the names of the parameters of a phase, so that `x_c1, -x_c1, 0` has one free part and 0 none; `free` counts them. `orbit` has the waves of each equivalent atom, all with x4 = k·r of its own average position. `amplitudes`, or those of the atom, are brought to what the site allows (`taken`, `changed`), and `orbit` then has numbers. The forms of a crenel are not told.",
+        annotations(read_only_hint = true)
+    )]
+    async fn modulated_site(
+        &self,
+        Parameters(asked): Parameters<AskModulatedSite>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let phase = match asked.group {
+                Some(_) => None,
+                None => {
+                    let snapshot = server.project()?.snapshot();
+                    Some(magnetic::phase(&snapshot, asked.phase.as_deref())?)
+                }
+            };
+            answer(&modulated_sites(&asked, phase.as_ref())?)
         })
         .await
     }

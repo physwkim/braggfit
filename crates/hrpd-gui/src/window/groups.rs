@@ -12,6 +12,8 @@ use hrpd_mcp::groups::{
     System, find_groups, magnetic_group, standard,
 };
 
+use hrpd_mcp::site_waves::{AskModulatedSite, ModulatedSites, modulated_sites};
+
 use super::Request;
 use super::crystal::{Answer, field, given};
 use super::desk::{Desk, caption, colored, name};
@@ -48,6 +50,10 @@ pub struct Browser {
     /// Of the snapshot with this number.
     places: Option<(u64, Answer<Places>)>,
     lower: Lower,
+    waves: Option<Answer<ModulatedSites>>,
+    average: String,
+    harmonics: String,
+    amplitudes: String,
 }
 
 fn choose<T: Copy + PartialEq>(
@@ -148,6 +154,16 @@ impl Browser {
             self.lower(ui, desk, pattern, requests);
             return;
         }
+        if self.asked.magnetic
+            && let Some(answer) = &mut self.waves
+        {
+            if ui.button("Close waves").clicked() {
+                self.waves = None;
+            } else {
+                answer.show(ui, desk.colors, "waves", ModulatedSites::text);
+            }
+            return;
+        }
         self.filter(ui, desk);
         if self.listed.as_ref().is_none_or(|own| own.0 != self.asked) {
             self.listed = Some((self.asked.clone(), find_groups(&self.asked)));
@@ -161,6 +177,7 @@ impl Browser {
         }
         if self.asked.magnetic {
             self.name_it(ui, desk, requests);
+            self.waves(ui, desk, pattern, requests);
             self.lower(ui, desk, pattern, requests);
             if self.lower.is_listed() {
                 return;
@@ -226,6 +243,61 @@ impl Browser {
             }
             Err(reason) => requests.push(Request::Refuse(reason)),
         }
+    }
+
+    fn waves(&mut self, ui: &mut Ui, desk: &Desk<'_>, pattern: usize, requests: &mut Vec<Request>) {
+        let member = desk.view.snapshot.experiment.patterns.get(pattern);
+        let phases = member.map_or(&[][..], |member| &member.setup.phases);
+        let phases = phases.iter().filter(|own| own.modulated.is_some());
+        let operations = given(&self.operations);
+        let superspace = operations.filter(|text| text.contains("x4") || text.contains('t'));
+        if superspace.is_some() {
+            for (label, hint, text) in [
+                ("average position", "x y z", &mut self.average),
+                ("harmonics", "1; 2", &mut self.harmonics),
+                (
+                    "amplitudes",
+                    "D 1 0.01 0 0 0 0 0; O 1 0.1 0",
+                    &mut self.amplitudes,
+                ),
+            ] {
+                field(ui, desk, (label, hint, OF), text);
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            let about = "The waves that the operations of superspace above allow there.";
+            if superspace.is_some() && ui.button("Waves of a site").on_hover_text(about).clicked() {
+                match given(&self.average).map(numbers::<3>).transpose() {
+                    Ok(point) => {
+                        let asked = AskModulatedSite {
+                            group: superspace.map(str::to_owned),
+                            point,
+                            harmonics: given(&self.harmonics).map(str::to_owned),
+                            amplitudes: given(&self.amplitudes).map(str::to_owned),
+                            ..AskModulatedSite::default()
+                        };
+                        let mut answer = Answer::default();
+                        answer.ask(ui.ctx(), move || modulated_sites(&asked, None));
+                        self.waves = Some(answer);
+                    }
+                    Err(reason) => requests.push(Request::Refuse(reason)),
+                }
+            }
+            let about = "The waves that the superspace group allows for each atom of the phase, \
+                         and those of the equivalent atoms.";
+            for phase in phases {
+                let button = ui.button(format!("Waves in {}", phase.name));
+                if button.on_hover_text(about).clicked() {
+                    let (snapshot, name) = (desk.view.snapshot.clone(), phase.name.clone());
+                    let mut answer = Answer::default();
+                    answer.ask(ui.ctx(), move || {
+                        let phase = hrpd_mcp::magnetic::phase(&snapshot, Some(&name))?;
+                        modulated_sites(&AskModulatedSite::default(), Some(&phase))
+                    });
+                    self.waves = Some(answer);
+                }
+            }
+        });
     }
 
     fn space(&mut self, ui: &mut Ui, desk: &Desk<'_>, own: &'static SpaceGroupOf) {

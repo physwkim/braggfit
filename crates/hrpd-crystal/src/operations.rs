@@ -17,20 +17,18 @@ const ROUNDED: f64 = 5.0e-4;
 
 /// One of 3 + d coordinates: those of the crystal turn among themselves.
 #[derive(Clone, Debug, PartialEq)]
-struct Operation {
+pub(crate) struct Operation {
     /// By rows, 3 + d of them.
-    linear: Vec<Vec<i32>>,
-    shift: Vec<f64>,
-    reverses_time: bool,
+    pub linear: Vec<Vec<i32>>,
+    pub shift: Vec<f64>,
+    pub reverses_time: bool,
 }
 
 impl Operation {
     fn parse(text: &str) -> Option<(Self, bool)> {
         let mut text: String = text.to_lowercase().split_whitespace().collect();
-        if text.contains("x2") {
-            for (n, letter) in (1..).zip(LETTERS) {
-                text = text.replace(&format!("x{n}"), &letter.to_string());
-            }
+        for (n, letter) in (1..).zip(LETTERS) {
+            text = text.replace(&format!("x{n}"), &letter.to_string());
         }
         let mut rows = sums(&text, LETTERS)?;
         let time = (rows.last()).filter(|own| own.0 == [0.0; 6] && own.1.abs() == 1.0);
@@ -75,7 +73,7 @@ impl Operation {
         (in_space && turns_phases && is_rotation).then_some((own, time.is_some()))
     }
 
-    fn rotation(&self) -> Rotation {
+    pub fn rotation(&self) -> Rotation {
         std::array::from_fn(|i| std::array::from_fn(|j| self.linear[i][j]))
     }
 
@@ -106,7 +104,7 @@ impl Operation {
     }
 
     /// The indices as a row times the operation.
-    fn turned(&self, indices: &[i32]) -> Vec<i32> {
+    pub(crate) fn turned(&self, indices: &[i32]) -> Vec<i32> {
         let size = indices.len();
         (0..size)
             .map(|j| (0..size).map(|i| indices[i] * self.linear[i][j]).sum())
@@ -132,7 +130,7 @@ impl Nature {
 /// All operations of a group but whole translations.
 #[derive(Clone, Debug)]
 pub struct Operations {
-    all: Vec<Operation>,
+    pub(crate) all: Vec<Operation>,
     /// The operations say what becomes of time.
     pub is_magnetic: bool,
 }
@@ -414,6 +412,17 @@ mod tests {
 
     fn group(text: &str) -> Operations {
         Operations::generated(text).unwrap()
+    }
+
+    #[test]
+    fn x_and_x1_may_stand_together() {
+        let one = group("-x1,x2+1/2,-x3,-x4,1; x1,x2,x3,x4+1/2,-1");
+        for text in [
+            "-x,y+1/2,-z,-x4,1; x,y,z,x4+1/2,-1",
+            "-x,y+1/2,-z,-t,1; x,y,z,t+1/2,-1",
+        ] {
+            assert_eq!(group(text).all, one.all);
+        }
     }
 
     #[test]

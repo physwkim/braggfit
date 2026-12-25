@@ -10,6 +10,7 @@ use hrpd_mcp::groups::placed::places;
 use hrpd_mcp::groups::subgroups::{AskSubgroups, subgroups};
 use hrpd_mcp::groups::{AskMagneticGroup, FindGroups, System, find_groups, magnetic_group};
 use hrpd_mcp::magnetic::phase;
+use hrpd_mcp::site_waves::{AskModulatedSite, modulated_sites};
 use hrpd_project::is_project;
 
 #[derive(clap::Args)]
@@ -60,6 +61,39 @@ pub struct Magnetic {
     /// Propagation vector [default: that of the phase, or 0,0,0]
     #[arg(long, value_parser = crate::direction, allow_hyphen_values = true, requires = "input")]
     wave: Option<[f64; 3]>,
+}
+
+#[derive(clap::Args)]
+pub struct ModulatedSite {
+    /// Generators of the superspace group: "-x1,-x2,-x3,-x4,1; x1,x2,x3,x4+1/2,-1", the last item
+    /// −1 with time reversal; without it no moments are told
+    #[arg(
+        allow_hyphen_values = true,
+        required_unless_present = "input",
+        requires = "point"
+    )]
+    group: Option<String>,
+    /// Instead: input or project, for the atoms of a modulated phase of it
+    #[arg(long = "in", conflicts_with = "group")]
+    input: Option<PathBuf>,
+    /// Not needed when there is only one
+    #[arg(long, requires = "input")]
+    phase: Option<String>,
+    /// Only this atom of the phase
+    #[arg(long, requires = "input", conflicts_with = "point")]
+    atom: Option<String>,
+    /// Average position "x y z"
+    #[arg(long, value_parser = numbers::<3>, allow_hyphen_values = true)]
+    point: Option<[f64; 3]>,
+    /// Orders of the waves, "1; 2", or with two wave vectors "1 0; 1 1" [default: 1, or up to the
+    /// highest of the phase]
+    #[arg(long, allow_hyphen_values = true)]
+    harmonics: Option<String>,
+    /// To be brought to what the site allows and to its other atoms: "D 1 0.01 0 0 0 0 0; M 1 1 0
+    /// 0" has kind (D position, M moment, O occupancy, B Uiso, U tensor), number of the harmonic,
+    /// cosines and sines [default: those of the atom]
+    #[arg(long, allow_hyphen_values = true)]
+    amplitudes: Option<String>,
 }
 
 #[derive(clap::Args)]
@@ -166,5 +200,21 @@ pub fn magnetic(args: &Magnetic) -> Result<(), Error> {
         point: args.point,
     })?;
     print!("{}", found.text());
+    Ok(())
+}
+
+pub fn modulated_site(args: &ModulatedSite) -> Result<(), Error> {
+    let phase = (args.input.as_ref())
+        .map(|input| phase_in(input, args.phase.as_deref()))
+        .transpose()?;
+    let asked = AskModulatedSite {
+        group: args.group.clone(),
+        phase: None,
+        atom: args.atom.clone(),
+        point: args.point,
+        harmonics: args.harmonics.clone(),
+        amplitudes: args.amplitudes.clone(),
+    };
+    print!("{}", modulated_sites(&asked, phase.as_ref())?.text());
     Ok(())
 }

@@ -116,6 +116,14 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("hrpd magnetic-subgroups \"Pnma1'\" --all", &[]),
     (
+        "hrpd modulated-site \"-x1,x2,-x3,-x4,1; x1,x2,x3,x4+1/2,-1\" --point \"0 0.2 0\"",
+        &[],
+    ),
+    (
+        "hrpd modulated-site --in project.hrpd --phase name",
+        &[("project.hrpd --phase name", "wave.toml --phase g")],
+    ),
+    (
         "hrpd polyhedra pbso4.h5 --centre S --corners O --reach 2.2",
         &[],
     ),
@@ -201,6 +209,14 @@ const SECTION: &str = "hrpd density lab6.h5 --plane 1,-1,0 @";
 
 /// Options with their values in the prose, and a command that takes them at the place of `@`.
 const OPTIONS: &[(&str, &str)] = &[
+    (
+        "--harmonics \"1; 2\"",
+        "hrpd modulated-site \"-x1,x2,-x3,-x4\" --point \"0 0.2 0\" @",
+    ),
+    (
+        "--amplitudes \"D 1 0.01 0 0 0 0 0\"",
+        "hrpd modulated-site \"-x1,x2,-x3,-x4\" --point \"0 0.2 0\" @",
+    ),
     (
         "--axes \"2 0 0; 0 1 0; 0 0 1\"",
         "hrpd magnetic-subgroups \"Pnma1'\" @",

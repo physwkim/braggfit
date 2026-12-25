@@ -186,31 +186,42 @@ pub fn relations<const N: usize>(
     projector: &[[f64; N]; N],
     shift: &[f64; N],
 ) -> [([f64; N], f64); N] {
-    // A combination of rows, the place of its largest element, and the coordinates it is made of.
-    let mut free: Vec<([f64; N], usize, [f64; N])> = Vec::new();
+    let rows: Vec<Vec<f64>> = projector.iter().map(|row| row.to_vec()).collect();
+    let made = related(&rows);
     std::array::from_fn(|i| {
-        let mut left = projector[i];
-        let mut made = [0.0; N];
+        let by: [f64; N] = std::array::from_fn(|k| made[i][k]);
+        let rest = shift[i] - (0..N).map(|k| by[k] * shift[k]).sum::<f64>();
+        (by, rest)
+    })
+}
+
+/// Each coordinate of the vectors `projector` u by the first ones that are free.
+pub fn related(projector: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    let size = projector.len();
+    // A combination of rows, the place of its largest element, and the coordinates it is made of.
+    let mut free: Vec<(Vec<f64>, usize, Vec<f64>)> = Vec::new();
+    let row = |(i, own): (usize, &Vec<f64>)| {
+        let mut left = own.clone();
+        let mut made = vec![0.0; size];
         for (row, lead, of) in &free {
             let factor = left[*lead] / row[*lead];
-            for k in 0..N {
+            for k in 0..size {
                 left[k] -= factor * row[k];
                 made[k] += factor * of[k];
             }
         }
-        let lead = (0..N).max_by(|a, b| left[*a].abs().total_cmp(&left[*b].abs()));
+        let lead = (0..size).max_by(|a, b| left[*a].abs().total_cmp(&left[*b].abs()));
         let lead = lead.unwrap_or(0);
         if left[lead].abs() > TINY {
-            let mut of = made.map(|v| -v);
+            let mut of: Vec<f64> = made.iter().map(|v| -v).collect();
             of[i] += 1.0;
             free.push((left, lead, of));
-            made = [0.0; N];
+            made = vec![0.0; size];
             made[i] = 1.0;
-            return (made, 0.0);
         }
-        let rest = shift[i] - (0..N).map(|k| made[k] * shift[k]).sum::<f64>();
-        (made, rest)
-    })
+        made
+    };
+    projector.iter().enumerate().map(row).collect()
 }
 
 /// The points that all the maps of a finite group leave where they are: the mean of the maps takes

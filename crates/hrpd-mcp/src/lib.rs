@@ -41,6 +41,7 @@ mod result;
 pub mod search;
 mod shelxs;
 pub mod simulate;
+pub mod site_waves;
 pub mod stack;
 pub mod structure;
 mod tools;

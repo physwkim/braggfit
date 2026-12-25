@@ -1345,6 +1345,17 @@ inversion, orientation) and the sites into which that one falls, each with its m
 by the group of its average crystal. An AI client has `magnetic_subgroups`, and the window Tools, Space groups, Subgroups, where one
 becomes the magnetic symmetry of a phase.
 
+`hrpd modulated-site "-x1,x2,-x3,-x4,1; x1,x2,x3,x4+1/2,-1" --point "0 0.2 0"` prints what a superspace group lets the waves of an atom
+be: the operations that keep its average position, for each harmonic the cosines and sines of position, occupancy, displacement
+parameters and moment in the names of the parameters of a phase, how many parts are free, and the waves of each equivalent atom.
+`hrpd modulated-site --in project.hrpd --phase name` does so for the atoms of a modulated phase, whose own waves then go round the
+orbit in numbers. `--harmonics "1; 2"` takes other orders, and `--amplitudes "D 1 0.01 0 0 0 0 0"` brings given ones to what the site
+allows: D for the position, O occupancy, B Uiso, U tensor and M moment, then the number of the harmonic, the cosines and the sines.
+All waves count from x₄ = k·r of the atom's own average position. Where an operation mixes axes of different lengths, those of the
+tensor hold for a phase, whose cell is known, and not for operations alone. The Legendre terms of a crenel are not told. An AI
+client has `modulated_site`, and the window Tools, Space groups, Magnetic groups, where Waves in is for a phase and operations of
+superspace bring the fields for a site.
+
 A group of types I to III has the same symbol after Opechowski and Guccione as in the BNS tables; for type IV the number stands
 alone.
 

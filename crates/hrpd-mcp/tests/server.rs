@@ -344,6 +344,7 @@ fn the_tools_are_those_of_the_design() {
             "lower_symmetry",
             "magnetic_group",
             "magnetic_subgroups",
+            "modulated_site",
             "new_project",
             "open_project",
             "other_lines",
@@ -3782,6 +3783,51 @@ fn a_phase_gets_waves_and_satellites_with_their_order() {
     let refused = set(json!({ "modulated": own })).unwrap_err();
     assert!(refused.contains("nothing to change"), "{refused}");
 
+    // What a site allows is what the engine refines.
+    let sites = client.call("modulated_site", json!({})).unwrap();
+    let sites = sites["sites"].as_array().unwrap();
+    let site = sites.iter().find(|own| own["atom"] == "Pb1").unwrap();
+    let setup = &shared.snapshot().experiment.patterns[0].setup;
+    let free = hrpd_engine::initial_parameters(setup).unwrap();
+    let mut told = BTreeSet::new();
+    for own in site["allowed"].as_array().unwrap() {
+        if own["of"] == "tensor" {
+            continue;
+        }
+        let (mut seen, mut count) = (BTreeSet::new(), 0);
+        for part in own["waves"].as_array().unwrap() {
+            for text in [&part["cosine"], &part["sine"]] {
+                for name in text.as_str().unwrap().split(", ").filter(|own| *own != "0") {
+                    count += usize::from(seen.insert(name.trim_start_matches('-').to_owned()));
+                }
+            }
+        }
+        assert_eq!(own["free"], count, "{own}");
+        told.extend(seen);
+    }
+    let theirs = free.keys().filter_map(|own| own.strip_prefix("g/Pb1/"));
+    let waves = |own: &&str| own.ends_with("_c1") || own.ends_with("_s1");
+    let theirs: BTreeSet<String> = theirs.filter(waves).map(str::to_owned).collect();
+    assert_eq!(told, theirs);
+    let first = |of: &str| {
+        let all = site["orbit"][0]["waves"].as_array().unwrap();
+        let own = all.iter().find(|own| own["of"] == of).unwrap();
+        own["waves"][0].clone()
+    };
+    assert_eq!(first("position")["sine"], "0, 0.03, 0");
+    assert_eq!(first("occupancy")["cosine"], "0.1");
+    let asked = json!({ "atom": "Pb1", "harmonics": "1; 2" });
+    let two = client.call("modulated_site", asked).unwrap();
+    assert_eq!(two["sites"][0]["harmonics"], json!([[1], [2]]));
+    let refused = client.call("modulated_site", json!({ "atom": "Fe9" }));
+    assert!(refused.unwrap_err().contains("g has no atom Fe9"));
+    let group = json!({ "group": "-x1,x2,-x3,-x4", "point": [0, 0.2, 0] });
+    let of_group = client.call("modulated_site", group).unwrap();
+    assert_eq!(
+        of_group["sites"][0]["operations"].as_array().unwrap().len(),
+        2
+    );
+
     let marks = || {
         let now = shared.snapshot();
         hrpd_mcp::view::mark_rows(&now, &now.params, "pattern", [15.0, 40.0]).unwrap()
@@ -6201,6 +6247,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         "list_snapshots",
         "magnetic_group",
         "magnetic_subgroups",
+        "modulated_site",
         "other_lines",
         "place_magnetic_group",
         "plot",

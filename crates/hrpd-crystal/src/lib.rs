@@ -19,6 +19,7 @@ mod settings;
 mod subgroups;
 mod symmetry;
 mod twins;
+mod waves;
 
 pub use affine::Affine;
 pub use calculate::{Calculate, Calculated, Named, Radiation, Unit, calculate};
@@ -38,6 +39,7 @@ pub use symmetry::{
     Wyckoff,
 };
 pub use twins::{FindTwins, Kind, TwinLaw, TwinLaws, find_twins};
+pub use waves::{Amplitudes, AskWaves, Image, SiteWaves, Wave, WaveOf, site_waves};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CrystalError {

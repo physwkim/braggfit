@@ -1892,6 +1892,40 @@ fn a_wave_has_fields_only_for_what_symmetry_allows() {
         screen.reach(list);
         screen.click(list);
         assert!(!screen.sees("moment"));
+        screen.tool("Space groups");
+        screen.click("Magnetic groups");
+        screen.settle();
+        screen.click("Waves in g");
+        screen.until("the waves", |s| {
+            s.sees("position 1: cos 0, 0, z_c1; sin 0, 0, z_s1")
+        });
+        assert!(screen.sees("position 1: cos 0, 0, 0.02; sin 0, 0, 0"));
+        screen.settle();
+        screen.picture("waves-of-phase");
+        screen.click("Close waves");
+        screen.settle();
+        let of = |label: &str| format!("{label} of the groups");
+        screen.typed(&of("operations"), "-x1,x2,-x3,-x4,1");
+        screen.settle();
+        screen.click("Waves of a site");
+        screen.settle();
+        assert!(screen.sees("give the point whose waves are asked for"));
+        screen.click("Close waves");
+        screen.settle();
+        screen.typed(&of("average position"), "0 0.2 0");
+        screen.typed(&of("harmonics"), "2");
+        screen.typed(&of("amplitudes"), "D 1 0.01 0.02 0 0 0 0");
+        screen.picture("waves-fields");
+        screen.click("Waves of a site");
+        screen.until("the site", |s| {
+            s.sees("the site does not allow the amplitudes as given")
+        });
+        assert!(screen.sees("position 2: cos 0, 0.02, 0; sin 0, 0, 0"));
+        screen.settle();
+        screen.picture("waves-of-site");
+        screen.click("Close waves");
+        screen.settle();
+        assert!(screen.sees("1651 groups"));
     }
 }
 
