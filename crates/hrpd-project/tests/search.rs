@@ -316,6 +316,60 @@ fn a_tied_position_follows_in_the_search_and_after_it() {
 }
 
 #[test]
+fn the_amplitude_that_positions_are_tied_to_is_searched() {
+    let mut own = setup(50);
+    let mode = TermSpec::ModeAmplitudes {
+        phase: 0,
+        names: vec!["Q1".into()],
+    };
+    own.terms.push(mode.build(&own.phases).unwrap());
+    let project = Project::new(own).unwrap();
+    project.execute(sqrt()).unwrap();
+    let execute = |name: &str, state| {
+        let name = name.into();
+        project.execute(Command::SetState { name, state }).unwrap();
+    };
+    let amplitude = "g/amplitude_Q1";
+    for (name, tie) in [
+        ("g/Pb1/x", "0.05 + 0.2 * {g/amplitude_Q1}"),
+        ("g/S1/z", "0.8 - 0.2 * {g/amplitude_Q1}"),
+    ] {
+        execute(name, State::Tied(Formula::parse(tie).unwrap()));
+    }
+    let others = (TRUTH.iter())
+        .flat_map(|(label, _)| ["x", "y", "z"].map(|axis| format!("g/{label}/{axis}")))
+        .filter(|name| !["g/Pb1/x", "g/S1/z"].contains(&&**name));
+    let search = Search {
+        fixed: others.collect(),
+        options: options(2),
+        ..Search::default()
+    };
+    set(&project, amplitude, -0.9);
+    execute(
+        amplitude,
+        State::Free {
+            min: None,
+            max: None,
+        },
+    );
+    let refused = start(&project, search.clone()).err().unwrap().to_string();
+    assert!(refused.contains(amplitude), "{refused}");
+    execute(
+        amplitude,
+        State::Free {
+            min: Some(-1.0),
+            max: Some(1.0),
+        },
+    );
+    let found = found(&project, search);
+    let solved = found.candidates[0].solved.clone();
+    assert!((solved.values[amplitude] - 0.5).abs() < 0.02);
+    project.execute(Command::TakeSolution(solved)).unwrap();
+    let left = unexplained(&project);
+    assert!(left < 0.01, "{left}");
+}
+
+#[test]
 fn the_list_of_a_le_bail_fit_leads_to_the_structure() {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("overlap-list");
     std::fs::create_dir_all(&folder).unwrap();

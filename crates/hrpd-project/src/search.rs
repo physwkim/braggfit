@@ -456,10 +456,39 @@ impl Search {
                 _ => {}
             }
         }
+        // Values that are no positions but move some, as the amplitudes of displacement modes.
+        let mut others = Vec::new();
+        loop {
+            let ties: Vec<String> = (params.values())
+                .filter_map(|param| match &param.state {
+                    State::Tied(formula) => Some(formula.to_string()),
+                    _ => None,
+                })
+                .collect();
+            let more: Vec<_> = (start.params.iter())
+                .filter(|(name, _)| !params.contains_key(*name))
+                .filter(|(name, _)| ties.iter().any(|tie| tie.contains(&format!("{{{name}}}"))))
+                .map(|(name, param)| (name.clone(), param.clone()))
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            others.extend(more.iter().map(|(name, _)| name.clone()));
+            params.extend(more);
+        }
         self.limit(
             &mut params,
             &format!("position parameter of {}", phase.name),
         )?;
+        let open = |name: &&String| match &params[*name].state {
+            state @ State::Free { .. } => !limited(state),
+            _ => false,
+        };
+        if let Some(name) = others.iter().find(open) {
+            return refuse(format!(
+                "{name} moves atoms, and needs limits to be searched"
+            ));
+        }
         if let Some(around) = &self.around {
             let limited = around.limit(phase, &start.experiment.bodies, &mut params);
             limited.map_err(words)?;
