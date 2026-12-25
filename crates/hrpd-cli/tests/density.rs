@@ -57,6 +57,36 @@ fn the_name_of_the_file_says_whether_it_is_the_map_or_its_peaks() {
     assert!(!done && said.contains(".ccp4"), "{said}");
 }
 
+/// Twice the amplitude over the volume is the height of a wave.
+#[test]
+fn a_map_is_made_of_coefficients_in_a_file() {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("coefficients.txt");
+    std::fs::write(&path, "# one wave\n0 0 2 180 25 9\n").unwrap();
+    let path = path.to_str().unwrap();
+    let made = |options: &[&str]| density(&[&["--from", path], options].concat());
+    let columns = ["--columns", "h k l phase Fo -", "--map", "observed"];
+    let done = made(&[&columns[..], &["--f000", "-4", "--scale", "2"]].concat());
+    assert!(done.status.success(), "{done:?}");
+    let text = String::from_utf8(done.stdout).unwrap();
+    assert!(
+        text.starts_with("# map of g from coefficients.txt"),
+        "{text}"
+    );
+    for (options, told) in [
+        (&[][..], "6 values"),
+        (&["--moment"], "--moment"),
+        (
+            &["--columns", "h k l phase Fc -", "--map", "observed"],
+            "Fo",
+        ),
+        (&["--scale", "0"], "other than 0"),
+    ] {
+        let done = made(options);
+        let said = String::from_utf8_lossy(&done.stderr).into_owned();
+        assert!(!done.status.success() && said.contains(told), "{said}");
+    }
+}
+
 #[test]
 fn reflections_go_out_for_charge_flipping() {
     let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tiny.toml");

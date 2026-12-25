@@ -98,8 +98,8 @@ pub use hrpd_io::IntensityFormat;
 pub use hrpd_magnetic::{Spherical, SphericalAxes};
 pub use instrument::ResolutionFile;
 pub use known::{
-    Found, Volume, esds, geometry, landscape, placed, polyhedra, resolve, restrained, restraints,
-    valences, volumes,
+    Found, Volume, esds, geometry, given_density, landscape, placed, polyhedra, resolve,
+    restrained, restraints, valences, volumes,
 };
 pub use lattice::Lattice;
 pub use layers::{CellAxis, Turbostratic};
@@ -126,7 +126,8 @@ pub use offset::Offset;
 pub use paired::{Molecule, PairDistribution, Sphere};
 pub use pattern::MagneticFactor;
 pub use pattern::{
-    Amplitude, Density, MapKind, MapOf, Mark, Neighbour, Peak, Plane, Section, Synthesis,
+    Amplitude, Coefficients, Density, MapKind, MapOf, Mark, Neighbour, Peak, Plane, Section,
+    Synthesis,
 };
 pub use pattern::{Amplitudes, Cause, Extracted, amplitudes, esd_of_sum};
 pub use pattern::{Contrast, Difference, contrast};

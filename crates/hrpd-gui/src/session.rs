@@ -14,7 +14,7 @@ use hrpd_engine::{
 };
 use hrpd_mcp::contrast::contrast;
 use hrpd_mcp::correlation::Correlations;
-use hrpd_mcp::density::{AskedSection, Cut, Drawn, density};
+use hrpd_mcp::density::{AskedSection, Cut, Drawn, density, given as given_density};
 use hrpd_mcp::drawing::{Look, drawing};
 use hrpd_mcp::plot::{Format, Plot, picture};
 use hrpd_mcp::reflections::{file_text, reflections};
@@ -27,6 +27,7 @@ use hrpd_project::beside::{self, Seen};
 use hrpd_project::combine::Combination;
 use hrpd_project::control::{self, Beside, Options};
 use hrpd_project::create::New;
+use hrpd_project::given;
 use hrpd_project::instrument::Given;
 use hrpd_project::notes::lacks_length;
 use hrpd_project::pairs;
@@ -124,6 +125,12 @@ pub enum Action {
     Density {
         pattern: String,
         phase: String,
+        synthesis: Synthesis,
+    },
+    /// The map of coefficients in a file, in the cell of a phase.
+    GivenDensity {
+        phase: String,
+        given: Box<given::Given>,
         synthesis: Synthesis,
     },
     /// A plane through the map in [`Place::density`].
@@ -1305,6 +1312,18 @@ impl Worker {
             } => {
                 let (pattern, phase) = (Some(pattern.as_str()), Some(phase.as_str()));
                 let drawn = density(&self.project, None, pattern, phase, synthesis)?;
+                self.place(|place| {
+                    place.density = Some(Arc::new(drawn));
+                    place.section = None;
+                });
+            }
+            Action::GivenDensity {
+                phase,
+                given,
+                synthesis,
+            } => {
+                let phase = Some(phase.as_str());
+                let drawn = given_density(&self.project, None, None, phase, &given, synthesis)?;
                 self.place(|place| {
                     place.density = Some(Arc::new(drawn));
                     place.section = None;

@@ -1291,6 +1291,38 @@ fn a_map_has_its_peaks_at_the_atoms_and_is_written_as_a_volume() {
     assert!(strong["too_weak"].as_u64().unwrap() > 0, "{strong}");
     assert!(strong["d"][1].as_f64().unwrap() <= 3.0, "{strong}");
 
+    let list = place.root.join("project").join("own.txt");
+    std::fs::write(&list, "2 0 0 50 180 4\n0 2 0 60 0 5\n0 0 2 1 0 6\n").unwrap();
+    let from = |columns: &str| {
+        let from = json!({ "path": "own.txt", "columns": columns, "f000": 100.0, "scale": 0.5 });
+        json!({ "from": from, "kind": "observed", "peaks": 5 })
+    };
+    let columns = "h k l Fo phase sigma";
+    let asked = json!({ "map": from(columns) });
+    let own = client.call("density", asked).unwrap();
+    assert_eq!(
+        (&own["map"], &own["file"]),
+        (&json!("given"), &json!("own.txt"))
+    );
+    assert_eq!(own["reflections"], 3, "{own}");
+    assert!(own["mean"].as_f64().unwrap() > 0.0, "{own}");
+    for (asked, told) in [
+        (json!({ "map": from("h k l Fo phase") }), "6 values"),
+        (json!({ "map": from("h k l Fo sigma -") }), "for the phases"),
+        (json!({ "map": from("h k l Fc phase -") }), "column Fo"),
+        (
+            json!({ "map": from(columns), "pattern": "pattern" }),
+            "not of a pattern",
+        ),
+        (
+            json!({ "map": { "kind": "patterson", "from": { "path": "own.txt", "columns": columns } } }),
+            "Patterson",
+        ),
+    ] {
+        let refused = client.call("density", asked).unwrap_err();
+        assert!(refused.to_string().contains(told), "{refused}");
+    }
+
     let write = |file: &str| {
         let asked = json!({ "kind": "density", "path": file, "map": map });
         let told = client.call("export", asked).unwrap();

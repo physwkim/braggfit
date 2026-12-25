@@ -2,6 +2,7 @@
 //! of its model: Giacovazzo (ed.), Fundamentals of Crystallography (2011), ch. 5. The amplitudes a
 //! powder pattern has are Rietveld's partition and lean on the model where reflections overlap.
 
+pub(crate) mod given;
 mod moment;
 mod section;
 
@@ -16,6 +17,7 @@ use crate::bragg::Reflection;
 use crate::harmonics::Metric;
 use crate::model::{Params, Radiation};
 use crate::{EngineError, unsupported};
+pub use given::Coefficients;
 use hrpd_magnetic::Complex64;
 pub use section::{Mark, Plane, Section};
 
@@ -46,9 +48,12 @@ pub enum MapKind {
     Patterson,
     /// Fc²
     PattersonCalculated,
+    /// Of amplitudes that were given, not of a pattern: [`Coefficients`].
+    Given,
 }
 
 impl MapKind {
+    /// That a pattern has.
     pub const ALL: [Self; 6] = [
         Self::Difference,
         Self::Observed,
@@ -67,6 +72,7 @@ impl MapKind {
             Self::Double => "double",
             Self::Patterson => "patterson",
             Self::PattersonCalculated => "patterson_calculated",
+            Self::Given => "given",
         }
     }
 
@@ -76,9 +82,10 @@ impl MapKind {
     }
 
     /// Of Fo and of Fc, or of their squares.
-    fn weights(self) -> [f64; 2] {
+    #[must_use]
+    pub fn weights(self) -> [f64; 2] {
         match self {
-            Self::Observed | Self::Patterson => [1.0, 0.0],
+            Self::Observed | Self::Patterson | Self::Given => [1.0, 0.0],
             Self::Calculated | Self::PattersonCalculated => [0.0, 1.0],
             Self::Difference => [1.0, -1.0],
             Self::Double => [2.0, -1.0],
@@ -321,18 +328,21 @@ impl Terms {
     fn new(list: &[Term], motions: &[Motion], mean: f64, volume: f64) -> Self {
         let mut all: BTreeMap<[i32; 3], (Complex64, f64, Option<f64>)> = BTreeMap::new();
         for &(hkl, factor, esd) in list {
-            let mut own = BTreeMap::new();
+            let mut own: BTreeMap<[i32; 3], (Complex64, f64)> = BTreeMap::new();
             for Motion { rotation, shift } in motions {
                 let turned: [i32; 3] =
                     std::array::from_fn(|i| (0..3).map(|k| hkl[k] * rotation[k][i]).sum());
                 let phase: f64 = (0..3).map(|k| f64::from(hkl[k]) * shift[k]).sum();
                 let value = factor * Complex64::cis(-TAU * phase);
-                match turned > [0; 3] {
-                    true => own.insert(turned, value),
-                    false => own.insert(turned.map(|h| -h), value.conj()),
+                let (hkl, value) = match turned > [0; 3] {
+                    true => (turned, value),
+                    false => (turned.map(|h| -h), value.conj()),
                 };
+                let entry = own.entry(hkl).or_default();
+                *entry = (entry.0 + value, entry.1 + 1.0);
             }
-            for (hkl, value) in own {
+            for (hkl, (sum, count)) in own {
+                let value = sum / count;
                 let entry = all
                     .entry(hkl)
                     .or_insert((Complex64::default(), 0.0, Some(0.0)));
@@ -350,6 +360,15 @@ impl Terms {
             mean,
             volume,
         }
+    }
+
+    /// 0 for a reflection that is not in the sum.
+    fn factor(&self, hkl: [i32; 3]) -> Complex64 {
+        let is_first = hkl > [0; 3];
+        let own = if is_first { hkl } else { hkl.map(|h| -h) };
+        let place = self.list.binary_search_by(|(other, _)| other.cmp(&own));
+        let value = place.map_or(Complex64::default(), |place| self.list[place].1);
+        if is_first { value } else { value.conj() }
     }
 
     /// By Parseval's theorem.
@@ -699,6 +718,11 @@ impl Model<'_> {
         wanted: &Synthesis,
     ) -> Result<Density, EngineError> {
         wanted.check()?;
+        if wanted.kind == MapKind::Given {
+            return Err(unsupported(
+                "a map of given amplitudes needs them, not a pattern".into(),
+            ));
+        }
         if let MapOf::Moment { along } = wanted.of {
             return self.moment_density(name, list, extracted, params, wanted, along);
         }

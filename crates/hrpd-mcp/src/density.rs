@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use hrpd_engine::{Density, MapKind, MapOf, Member, Phase, Plane, Section, Synthesis};
+use hrpd_project::given::Given;
 use hrpd_project::numbers::number;
 use hrpd_project::{Command, Project, Reply};
 use rmcp::schemars::{self, JsonSchema};
@@ -23,6 +24,7 @@ const MOST: f64 = 200.0;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Drawn {
     pub revision: u64,
+    /// The name of the file, for a map of [`MapKind::Given`].
     pub pattern: String,
     pub phase: String,
     pub density: Density,
@@ -101,6 +103,36 @@ pub fn density(
         pattern,
         phase,
         density: *density,
+    })
+}
+
+/// Of coefficients in a file, in the cell of `phase`, which may be left out when there is only one.
+/// Such a map is of no `pattern`.
+pub fn given(
+    project: &Project,
+    revision: Option<u64>,
+    pattern: Option<&str>,
+    phase: Option<&str>,
+    given: &Given,
+    synthesis: Synthesis,
+) -> Result<Drawn, String> {
+    if pattern.is_some() {
+        return Err("a map from a file is of a phase, not of a pattern".into());
+    }
+    let snapshot = crate::view::shown(project, revision)?;
+    let mut phases: Vec<Phase> = Vec::new();
+    for phase in (snapshot.experiment.patterns.iter()).flat_map(|own| &own.setup.phases) {
+        if phases.iter().all(|other| other.name != phase.name) {
+            phases.push(phase.clone());
+        }
+    }
+    let phase = one(phases, phase, "phase", |own: &Phase| &own.name)?.name;
+    let file = given.path.file_name().unwrap_or_default();
+    Ok(Drawn {
+        revision: snapshot.revision,
+        pattern: file.to_string_lossy().into_owned(),
+        density: given.density(&snapshot, &phase, synthesis)?,
+        phase,
     })
 }
 
@@ -183,6 +215,9 @@ impl Drawn {
     }
 
     pub fn name(&self) -> String {
+        if self.density.kind == MapKind::Given {
+            return format!("map of {} from {}", self.phase, self.pattern);
+        }
         let kind = self.density.kind.name();
         let of = match self.along() {
             Some(along) => format!("the moment along [{}] of ", along.map(number).join(" ")),
@@ -426,9 +461,13 @@ impl Drawn {
             told
         });
         let own = &self.density;
+        let source = match own.kind {
+            MapKind::Given => "file",
+            _ => "pattern",
+        };
         let mut told = json!({
             "map": own.kind,
-            "pattern": self.pattern,
+            source: self.pattern,
             "phase": self.phase,
             "revision": self.revision,
             "unit": format!("{}/Å³", own.unit),

@@ -198,6 +198,13 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--lebail fit.json", "hrpd index data.toml @"),
     ("--lines 40 --impurities 30", "hrpd index data.toml @"),
     ("--d-max 4", "hrpd density lab6.h5 @"),
+    ("--from own.txt", "hrpd density lab6.h5 @"),
+    (
+        "--columns \"h k l Fo Fc phase - sigma\"",
+        "hrpd density lab6.h5 --from amplitudes.txt @",
+    ),
+    ("--f000 118", "hrpd density lab6.h5 --from own.txt @"),
+    ("--scale 0.5", "hrpd density lab6.h5 --from own.txt @"),
     ("--sigmas 3", "hrpd density lab6.h5 @"),
     ("--map difference", "hrpd density lab6.h5 @ --out lab6.mem"),
     (
@@ -316,6 +323,11 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
     }
     inputs::fill(&folder);
     write("own.json", tools::IRREPS);
+    write("own.txt", "1 0 0 12.5 0\n1 1 0 30 0\n");
+    write(
+        "amplitudes.txt",
+        "1 0 0 12.5 12 180 7 0.1\n1 1 0 30 31 0 7 0.2\n",
+    );
     write(
         "own.cif",
         &cif(

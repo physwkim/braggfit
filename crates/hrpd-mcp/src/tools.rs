@@ -12,6 +12,7 @@ use hrpd_project::axis::Axis;
 use hrpd_project::beside::Target;
 use hrpd_project::control::{self, Beside, Options, Place};
 use hrpd_project::create::{Monochromator, New, Polarization, Structure};
+use hrpd_project::given;
 use hrpd_project::groups::{self, Group, group};
 use hrpd_project::instrument::{Choice, Given, Second};
 use hrpd_project::pairs;
@@ -825,9 +826,27 @@ enum MapName {
     PattersonCalculated,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
+/// The coefficients of a map in a text file, one line for each reflection; lines that begin with # or
+/// ! are left out. The unique reflections are enough, and more are averaged by the group.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedCoefficients {
+    path: PathBuf,
+    /// The names of the columns: h, k, l, A and B for F = A + iB, Fo, Fc, phase (degrees), sigma of
+    /// |F|, and - for one that is not used. `h k l A B` if left out, which are summed as they are;
+    /// with Fo or Fc `kind` says what is summed.
+    columns: Option<String>,
+    /// F(000); 0 if left out.
+    f000: Option<f64>,
+    /// What F(000) and all coefficients are times; 1 if left out.
+    scale: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct AskedMap {
+    /// Of these coefficients in place of those of a pattern, which is then not named.
+    from: Option<AskedCoefficients>,
     /// difference if left out
     kind: Option<MapName>,
     /// Of the magnetic moment (μB/Å³) in place of the electrons or nuclei; the phase needs a
@@ -850,7 +869,7 @@ struct AskedMap {
 }
 
 impl AskedMap {
-    fn synthesis(self) -> Result<Synthesis, String> {
+    fn synthesis(&self) -> Result<Synthesis, String> {
         let usual = Synthesis::default();
         Ok(Synthesis {
             of: density::map_of(self.moment, self.along)?,
@@ -1952,6 +1971,26 @@ impl Server {
         }
     }
 
+    fn map(
+        &self,
+        project: &Project,
+        revision: Option<u64>,
+        [pattern, phase]: [Option<&str>; 2],
+        map: Option<&AskedMap>,
+    ) -> Result<density::Drawn, String> {
+        let wanted = map.map_or_else(|| Ok(Synthesis::default()), AskedMap::synthesis)?;
+        let Some(from) = map.and_then(|map| map.from.as_ref()) else {
+            return density::density(project, revision, pattern, phase, wanted);
+        };
+        let given = given::Given {
+            path: self.folders.input(&from.path),
+            columns: from.columns.clone(),
+            whole: from.f000.unwrap_or(0.0),
+            scale: from.scale.unwrap_or(1.0),
+        };
+        density::given(project, revision, pattern, phase, &given, wanted)
+    }
+
     /// The structure as it is asked for, with the snapshot it is of.
     fn drawn(
         &self,
@@ -2000,7 +2039,7 @@ impl Server {
         phase: &str,
     ) -> Result<Arc<Volume>, String> {
         let project = self.project()?;
-        let made = match (&asked.valence_map, asked.density) {
+        let made = match (&asked.valence_map, &asked.density) {
             (Some(_), density) if density.is_some() || asked.pattern.is_some() => {
                 return Err(
                     "a surface is of a Fourier map or of `valence_map`, not of both".into(),
@@ -2018,9 +2057,8 @@ impl Server {
                 Volume::of_landscape(&landscape::landscape(&project, &asked)?)
             }
             (None, map) => {
-                let map = map.unwrap_or_default().synthesis()?;
-                let pattern = asked.pattern.as_deref();
-                let found = density::density(&project, Some(revision), pattern, Some(phase), map)?;
+                let of = [asked.pattern.as_deref(), Some(phase)];
+                let found = self.map(&project, Some(revision), of, map.as_ref())?;
                 Volume::of_density(&found)
             }
         };
@@ -2220,9 +2258,8 @@ impl Server {
             return answer(&json!({ "path": paths[0], "hdf5": paths[1] }));
         }
         if asked.kind == Kind::Density {
-            let map = asked.map.unwrap_or_default().synthesis()?;
-            let (pattern, phase) = (asked.pattern.as_deref(), asked.phase.as_deref());
-            let found = density::density(&project, asked.revision, pattern, phase, map)?;
+            let of = [asked.pattern.as_deref(), asked.phase.as_deref()];
+            let found = self.map(&project, asked.revision, of, asked.map.as_ref())?;
             let cut = asked
                 .section
                 .map(|asked| found.section(asked))
@@ -3441,7 +3478,7 @@ impl Server {
     }
 
     #[tool(
-        description = "The peaks and holes of a Fourier map of a phase, with the phases of its model: a difference map shows what the model lacks, by a peak away from every atom, or has too much of. The amplitudes come from Rietveld's partition of the data, which leans on the model where reflections overlap, so that a peak is a hint to test by a refinement. A patterson map needs no phases: its peaks are vectors between atoms, with their length and the pair of atoms whose vector is nearest. Magnetic scattering has no map. `section` adds a picture of a plane through the map. export writes the map itself.",
+        description = "The peaks and holes of a Fourier map of a phase, with the phases of its model: a difference map shows what the model lacks, by a peak away from every atom, or has too much of. The amplitudes come from Rietveld's partition of the data, which leans on the model where reflections overlap, so that a peak is a hint to test by a refinement. A patterson map needs no phases: its peaks are vectors between atoms, with their length and the pair of atoms whose vector is nearest. Magnetic scattering has no map. `section` adds a picture of a plane through the map. `map.from` makes the map of coefficients in a file instead. export writes the map itself.",
         annotations(read_only_hint = true)
     )]
     async fn density(
@@ -3450,9 +3487,8 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let project = server.project()?;
-            let map = asked.map.unwrap_or_default().synthesis()?;
-            let (pattern, phase) = (asked.pattern.as_deref(), asked.phase.as_deref());
-            let found = density::density(&project, asked.revision, pattern, phase, map)?;
+            let of = [asked.pattern.as_deref(), asked.phase.as_deref()];
+            let found = server.map(&project, asked.revision, of, asked.map.as_ref())?;
             let mut told = answer(&found.shown())?;
             if let Some(asked) = asked.section {
                 let cut = found.section(asked)?;

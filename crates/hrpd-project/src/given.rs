@@ -1,0 +1,90 @@
+//! A Fourier map of coefficients in a file, whatever made them.
+
+use std::path::{Path, PathBuf};
+
+use hrpd_engine::{Amplitude, Coefficients, Density, Synthesis};
+use hrpd_io::{Coefficient, USUAL_COLUMNS};
+
+use crate::Snapshot;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Given {
+    pub path: PathBuf,
+    /// What the values of a line are; `h k l A B` if left out.
+    pub columns: Option<String>,
+    /// F(000)
+    pub whole: f64,
+    /// What F(000) and all coefficients are times.
+    pub scale: f64,
+}
+
+impl Given {
+    #[must_use]
+    pub fn of(path: PathBuf) -> Self {
+        Self {
+            path,
+            columns: None,
+            whole: 0.0,
+            scale: 1.0,
+        }
+    }
+
+    /// In the cell and the group of `phase`.
+    pub fn density(
+        &self,
+        snapshot: &Snapshot,
+        phase: &str,
+        wanted: Synthesis,
+    ) -> Result<Density, String> {
+        let told = |why: String| format!("{}: {why}", self.path.display());
+        if !self.scale.is_finite() || self.scale == 0.0 {
+            return Err("the scale of the coefficients is a number other than 0".into());
+        }
+        let given = self.coefficients(&self.path, wanted).map_err(told)?;
+        let (experiment, params) = (&*snapshot.experiment, &snapshot.params);
+        let found = hrpd_engine::given_density(experiment, params, phase, &given, &wanted);
+        found.map_err(|error| told(error.to_string()))
+    }
+
+    fn coefficients(&self, path: &Path, wanted: Synthesis) -> Result<Coefficients, String> {
+        let text = hrpd_io::text(path).map_err(|error| error.to_string())?;
+        let columns = self.columns.as_deref().unwrap_or(USUAL_COLUMNS);
+        let list = Coefficient::list(&text, columns)?.into_iter().map(|own| {
+            Ok(Amplitude {
+                hkl: own.hkl,
+                factor: factor(&own, wanted)?.map(|part| part * self.scale),
+                esd: own.sigma.map(|esd| (esd * self.scale).abs()),
+            })
+        });
+        Ok(Coefficients {
+            list: list.collect::<Result<_, String>>()?,
+            whole: self.whole * self.scale,
+        })
+    }
+}
+
+/// A + iB as it is, or the amplitudes that the kind of map takes, with the phase.
+fn factor(own: &Coefficient, wanted: Synthesis) -> Result<[f64; 2], String> {
+    if let (Some(parts), None, None, None) = (own.parts, own.observed, own.calculated, own.phase) {
+        return Ok(parts);
+    }
+    let angle = match (own.phase, own.parts) {
+        (Some(phase), _) => phase.to_radians(),
+        (None, Some([a, b])) => b.atan2(a),
+        (None, None) => return Err("a column phase, or A and B, is needed for the phases".into()),
+    };
+    let calculated = own.calculated.or(own.parts.map(|[a, b]| a.hypot(b)));
+    let mut size = 0.0;
+    for (weight, value, name) in [
+        (wanted.kind.weights()[0], own.observed, "Fo"),
+        (wanted.kind.weights()[1], calculated, "Fc"),
+    ] {
+        if weight != 0.0 {
+            size += weight
+                * value.ok_or_else(|| {
+                    format!("a {} map needs the column {name}", wanted.kind.name())
+                })?;
+        }
+    }
+    Ok([size * angle.cos(), size * angle.sin()])
+}

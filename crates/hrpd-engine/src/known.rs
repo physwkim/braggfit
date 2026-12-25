@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::experiment::Patterns;
 use crate::model::{Params, Phase, State};
+use crate::pattern::density::given;
+use crate::pattern::{Coefficients, Density, Synthesis};
 use crate::restraints::polyhedra::{Coordination, Polyhedra};
 use crate::restraints::{
     Covariance, Estimate, Quantity, Restrained, Restraint, Soft, around, volume,
@@ -442,6 +444,24 @@ pub fn valences<'a>(
         atom.esd = covariance.map(|own| own.esd(&now.free, &slopes));
     }
     Ok(found)
+}
+
+/// The map of amplitudes that are given, in the cell of a phase.
+pub fn given_density<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+    phase: &str,
+    given: &Coefficients,
+    wanted: &Synthesis,
+) -> Result<Density, EngineError> {
+    let patterns = patterns.into();
+    let mut known = Known::new(&patterns)?;
+    let now = known.resolve(params)?;
+    known.include_phases(&patterns);
+    let shared = known.shared(&now.params);
+    let own = known.phases.iter().find(|own| own.name == phase);
+    let own = own.ok_or_else(|| unsupported(format!("no phase is named {phase}")))?;
+    given::density(own, &shared.params, given, wanted)
 }
 
 /// What an ion meets at every place of the cell of a phase.

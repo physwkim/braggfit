@@ -118,6 +118,8 @@ pub enum Purpose {
     /// To be merged.
     CrystalData,
     CalculatorCif,
+    /// Of the map of a phase.
+    Coefficients,
     Data {
         pattern: String,
         frame: Option<usize>,
@@ -769,6 +771,10 @@ impl App {
             }
             Purpose::CalculatorCif => {
                 self.calculator.cif = Some(path);
+                return;
+            }
+            Purpose::Coefficients => {
+                self.maps.read(path);
                 return;
             }
             Purpose::SearchList => {
@@ -2140,7 +2146,7 @@ impl App {
             Drawer::Result => {
                 let wanted = {
                     let shown = shown.map(|shown| &**shown);
-                    result::show(ui, &desk, shown, &mut self.maps)
+                    result::show(ui, &desk, shown, &mut self.maps, &mut requests)
                 };
                 if let Some(target) = wanted {
                     self.go_to(ui.ctx(), view, &target, 0.0);
@@ -2636,6 +2642,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ask("Choose the list of intensities", None)
         }
         Purpose::SearchPoints => ask("Choose the points of the profile", None),
+        Purpose::Coefficients => ask("Choose the coefficients of the map", None),
         Purpose::CalculatorCif => Question {
             kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
             ..ask("Choose the structure", None)

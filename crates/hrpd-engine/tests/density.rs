@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Amount, Density, EngineError, Extracted, FourierMoment, Line, Listed, Listing, Magnetic,
-    MagneticAtom, MagneticFormFactor, MapKind, Moments, Params, Peak, Phase, Plane, RadialTerm,
-    Radiation, Reflection, Sampling, Setup, Synthesis, Weighting, calculate, density,
-    initial_parameters, observed_intensities,
+    Amount, Amplitude, Coefficients, Density, EngineError, Extracted, FourierMoment, Line, Listed,
+    Listing, Magnetic, MagneticAtom, MagneticFormFactor, MapKind, Moments, Params, Peak, Phase,
+    Plane, RadialTerm, Radiation, Reflection, Sampling, Setup, Synthesis, Weighting, calculate,
+    density, given_density, initial_parameters, observed_intensities,
 };
 use hrpd_io::Pattern;
 
@@ -651,6 +651,59 @@ fn weak_reflections_and_those_of_a_large_d_stay_out() {
         };
         assert!(map(&setup, &params, wrong).is_err());
     }
+}
+
+/// The whole sphere of a map with its F(000), and one of each set of equivalent ones, give the
+/// map again; those of another origin do not have the symmetry of the group.
+#[test]
+fn given_coefficients_make_the_map_they_are_of() {
+    let cell = [6.1, 7.3, 8.9, 90.0, 90.0, 90.0];
+    let (setup, params) = made(phase(cell, SCREWS, &ATOMS, 0.01), 1.54);
+    let made = map(&setup, &params, of(MapKind::Calculated)).unwrap();
+    let volume: f64 = cell[..3].iter().product();
+    let sphere: Vec<_> = made.amplitudes().collect();
+    let given = |list: Vec<Amplitude>, wanted: Synthesis| {
+        let whole = made.mean * volume;
+        let given = Coefficients { list, whole };
+        given_density(&setup, &params, "g", &given, &wanted)
+    };
+    let positive = |own: &Amplitude| own.hkl.iter().all(|h| *h >= 0);
+    let unique: Vec<_> = sphere.iter().copied().filter(positive).collect();
+    for list in [sphere.clone(), unique.clone()] {
+        let own = given(list, Synthesis::default()).unwrap();
+        assert_eq!((own.kind, own.size), (MapKind::Given, made.size));
+        assert!((own.mean - made.mean).abs() < 1.0e-9);
+        let mut values = own.values.iter().zip(&made.values);
+        assert!(values.all(|(a, b)| f64::from((a - b).abs()) < 1.0e-5 * made.rms));
+        for (a, b) in own.peaks.iter().zip(&made.peaks).take(ATOMS.len()) {
+            assert_eq!(a.nearest.as_ref().unwrap().0, b.nearest.as_ref().unwrap().0);
+            assert!((a.height - b.height).abs() < 1.0e-4 * b.height.abs());
+        }
+    }
+    let near = Synthesis {
+        d_min: Some(1.0),
+        d_max: Some(3.0),
+        ..Synthesis::default()
+    };
+    let near = given(unique.clone(), near).unwrap();
+    assert!(near.d[0] >= 1.0 && near.d[1] <= 3.0 && near.reflections < unique.len());
+
+    let moved = sphere.iter().map(|own| {
+        let angle = -std::f64::consts::TAU * (0.13 * f64::from(own.hkl[0]));
+        let ([a, b], (sin, cos)) = (own.factor, angle.sin_cos());
+        let factor = [a * cos - b * sin, a * sin + b * cos];
+        Amplitude { factor, ..*own }
+    });
+    let refused = given(moved.collect(), Synthesis::default()).unwrap_err();
+    assert!(refused.to_string().contains("origin"), "{refused}");
+    let bare = |own: &Amplitude| Amplitude { esd: None, ..*own };
+    let strong = Synthesis {
+        sigmas: Some(3.0),
+        ..Synthesis::default()
+    };
+    assert!(given(sphere.iter().map(bare).collect(), strong).is_err());
+    assert!(given(Vec::new(), Synthesis::default()).is_err());
+    assert!(map(&setup, &params, of(MapKind::Given)).is_err());
 }
 
 #[test]

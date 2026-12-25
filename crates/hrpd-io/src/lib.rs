@@ -6,6 +6,7 @@ use std::path::Path;
 
 mod azint;
 pub mod cif;
+mod coefficients;
 mod crystal;
 mod distances;
 mod gsas;
@@ -16,6 +17,7 @@ mod uxd;
 mod volume;
 
 pub use azint::{Azint, Loaded, Quantity, frames, is_hdf5, quantities};
+pub use coefficients::{Coefficient, USUAL_COLUMNS};
 pub use crystal::{CrystalData, CrystalFile, Measured, Spot};
 pub use distances::Distances;
 pub use instprm::{InstprmBank, read_instprm};

@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use egui::{
     Align2, Button, CollapsingHeader, ComboBox, FontId, Grid, Rect, Sense, Stroke, StrokeKind,
     TextEdit, Ui, vec2,
@@ -6,8 +8,10 @@ use hrpd_engine::{MapKind, MapOf, Synthesis};
 use hrpd_mcp::density::{AskedSection, Cut, Drawn};
 use hrpd_mcp::plot::{number, ticks};
 use hrpd_mcp::view::parse_list;
+use hrpd_project::given::Given;
 
 use super::desk::{Desk, colored, fold, name};
+use super::{Purpose, Request};
 use crate::cells;
 use crate::session::{Action, Subject};
 
@@ -27,6 +31,9 @@ pub struct Maps {
     along: String,
     /// The smallest and the largest d and the least |F| / σ, as they are typed.
     range: [String; 3],
+    /// Of which the map is made in place of the pattern, with their columns, F(000) and scale as they
+    /// are typed.
+    from: Option<(PathBuf, [String; 3])>,
     /// The number of the phase among those of all patterns.
     of: usize,
     /// Indices, height and distance of the contour lines, as they are typed.
@@ -41,6 +48,7 @@ fn text(kind: MapKind) -> &'static str {
         MapKind::Double => "2Fo − Fc",
         MapKind::Patterson => "Patterson, Fo²",
         MapKind::PattersonCalculated => "Patterson, Fc²",
+        MapKind::Given => "given",
     }
 }
 
@@ -51,6 +59,7 @@ impl Default for Maps {
             moment: false,
             along: String::new(),
             range: Default::default(),
+            from: None,
             of: 0,
             typed: ["0 0 1", "0", ""].map(String::from),
         }
@@ -58,8 +67,14 @@ impl Default for Maps {
 }
 
 impl Maps {
-    pub fn show(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
+    /// A file of coefficients that was chosen.
+    pub fn read(&mut self, path: PathBuf) {
+        self.from = Some((path, Default::default()));
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
         fold(ui, CollapsingHeader::new("Density"), |ui| {
+            self.file(ui, requests);
             self.choice(ui, desk);
             let place = desk.session.place();
             let Some(drawn) = &place.density else {
@@ -113,6 +128,7 @@ impl Maps {
                 });
                 name(ui.ctx(), response.response.id, "phase of the map");
             }
+            let is_magnetic = is_magnetic && self.from.is_none();
             if is_magnetic {
                 ui.checkbox(&mut self.moment, "of the moment along");
                 let edit = TextEdit::singleline(&mut self.along).hint_text("largest");
@@ -137,20 +153,99 @@ impl Maps {
                 response.on_hover_text(about);
             }
             ui.label("σ");
-            let synthesis = self.synthesis(is_magnetic);
+            let synthesis =
+                (self.synthesis(is_magnetic)).and_then(|synthesis| Ok((synthesis, self.given()?)));
             let button = ui.add_enabled(synthesis.is_ok(), Button::new("Calculate map"));
             let reason = synthesis.as_ref().err().cloned().unwrap_or_default();
             let clicked = button.on_disabled_hover_text(reason).clicked();
-            if let (true, Ok(synthesis)) = (clicked, synthesis) {
-                let action = Action::Density {
-                    pattern: pattern.to_owned(),
-                    phase: phase.to_owned(),
-                    synthesis,
+            if let (true, Ok((synthesis, given))) = (clicked, synthesis) {
+                let phase = phase.to_owned();
+                let action = match given {
+                    None => Action::Density {
+                        pattern: pattern.to_owned(),
+                        phase,
+                        synthesis,
+                    },
+                    Some(given) => Action::GivenDensity {
+                        phase,
+                        given: Box::new(given),
+                        synthesis,
+                    },
                 };
                 desk.session
                     .send(action, snapshot.revision, Subject::Window);
             }
         });
+    }
+
+    fn file(&mut self, ui: &mut Ui, requests: &mut Vec<Request>) {
+        ui.horizontal_wrapped(|ui| {
+            let button = ui.button("Map from a file…").on_hover_text(
+                "of the coefficients F = A + iB of your own, a line for each reflection",
+            );
+            if button.clicked() {
+                requests.push(Request::Files(Purpose::Coefficients));
+            }
+            let Some((path, typed)) = &mut self.from else {
+                return;
+            };
+            let remove = ui.button("×");
+            name(ui.ctx(), remove.id, "Use the pattern for the map");
+            ui.label(path.file_name().unwrap_or_default().to_string_lossy());
+            let [columns, whole, scale] = typed;
+            for (before, text, hint, wide, label, about) in [
+                (
+                    "columns",
+                    columns,
+                    "h k l A B",
+                    110.0,
+                    "columns of the coefficients",
+                    "h, k, l, A, B, Fo, Fc, phase (degrees), sigma, and - for one that is not \
+                     used; with Fo or Fc the kind of map says what is summed",
+                ),
+                (
+                    "F(000)",
+                    whole,
+                    "0",
+                    48.0,
+                    "F(000) of the coefficients",
+                    "0 if empty",
+                ),
+                (
+                    "scale",
+                    scale,
+                    "1",
+                    48.0,
+                    "scale of the coefficients",
+                    "what F(000) and all of them are times",
+                ),
+            ] {
+                ui.label(before);
+                let edit = TextEdit::singleline(text).hint_text(hint);
+                let response = ui.add(edit.desired_width(wide));
+                name(ui.ctx(), response.id, label);
+                response.on_hover_text(about);
+            }
+            if remove.clicked() {
+                self.from = None;
+            }
+        });
+    }
+
+    fn given(&self) -> Result<Option<Given>, String> {
+        let Some((path, [columns, whole, scale])) = &self.from else {
+            return Ok(None);
+        };
+        let or = |text: &str, usual: f64| match text.trim() {
+            "" => Ok(usual),
+            text => cells::parse_value(text),
+        };
+        Ok(Some(Given {
+            path: path.clone(),
+            columns: Some(columns.trim().to_owned()).filter(|own| !own.is_empty()),
+            whole: or(whole, 0.0)?,
+            scale: or(scale, 1.0)?,
+        }))
     }
 
     fn synthesis(&self, is_magnetic: bool) -> Result<Synthesis, String> {

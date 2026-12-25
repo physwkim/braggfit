@@ -22,7 +22,7 @@ use hrpd_engine::{
 };
 use hrpd_mcp::contrast::contrast;
 use hrpd_mcp::correlation::{self, Correlations};
-use hrpd_mcp::density::{AskedSection, density, map_of};
+use hrpd_mcp::density::{AskedSection, density, given, map_of};
 use hrpd_mcp::drawing::{Arrows, Look, drawing};
 use hrpd_mcp::magnetic::{self, Quantity};
 use hrpd_mcp::reflections::{file_text, reflections, text};
@@ -30,6 +30,7 @@ use hrpd_mcp::simulate::{simulated, simulated_crystal};
 use hrpd_mcp::view::{REACH, carriers, of_fit, parse_list, pattern_name};
 use hrpd_mcp::{Folders, Http, Server};
 use hrpd_mcp::{landscape, polyhedra, restraints, valence};
+use hrpd_project::given::Given;
 use hrpd_project::moments::problems_of;
 use hrpd_project::notes::sorted;
 use hrpd_project::pairs;
@@ -386,6 +387,19 @@ enum Action {
         /// patterson_calculated (Fc²)
         #[arg(long, default_value = "difference", value_parser = map_kind)]
         map: MapKind,
+        /// Of the coefficients in this file in place of those of a pattern
+        #[arg(long, conflicts_with_all = ["pattern", "moment"])]
+        from: Option<PathBuf>,
+        /// What its columns are: h, k, l, A, B, Fo, Fc, phase, sigma, and - for one that is not used
+        /// [default: h k l A B, which are summed as they are]
+        #[arg(long, requires = "from")]
+        columns: Option<String>,
+        /// F(000) of these coefficients [default: 0]
+        #[arg(long, requires = "from", allow_hyphen_values = true)]
+        f000: Option<f64>,
+        /// What F(000) and all of them are times [default: 1]
+        #[arg(long, requires = "from", allow_hyphen_values = true)]
+        scale: Option<f64>,
         /// Of the magnetic moment (μB/Å³) in place of the electrons or nuclei
         #[arg(long)]
         moment: bool,
@@ -1381,6 +1395,10 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             pattern,
             phase,
             map,
+            from,
+            columns,
+            f000,
+            scale,
             moment,
             along,
             d_min,
@@ -1404,7 +1422,18 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             };
             let project = open(input)?.1;
             let (pattern, phase) = (pattern.as_deref(), phase.as_deref());
-            let found = density(&project, None, pattern, phase, synthesis)?;
+            let found = match from {
+                None => density(&project, None, pattern, phase, synthesis)?,
+                Some(path) => {
+                    let from = Given {
+                        path: path.clone(),
+                        columns: columns.clone(),
+                        whole: f000.unwrap_or(0.0),
+                        scale: scale.unwrap_or(1.0),
+                    };
+                    given(&project, None, None, phase, &from, synthesis)?
+                }
+            };
             let cut = plane.map(|hkl| {
                 found.section(AskedSection {
                     hkl,

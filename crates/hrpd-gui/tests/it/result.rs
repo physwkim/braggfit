@@ -6,8 +6,9 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use hrpd_engine::{MapKind, Phase, State, Synthesis, TermSpec};
 use hrpd_gui::window::Side;
 use hrpd_mcp::correlation::{Correlations, STRONG};
-use hrpd_mcp::density::{AskedSection, density};
+use hrpd_mcp::density::{AskedSection, density, given as given_density};
 use hrpd_project::beside::Target;
+use hrpd_project::given::Given;
 use hrpd_project::groups::Group;
 use hrpd_project::{Command, Method, Project};
 
@@ -201,4 +202,46 @@ fn a_map_is_that_of_the_tool_and_says_when_it_is_old() {
     assert!(screen.sees(&far.nearest.as_ref().unwrap().0));
     assert!(screen.sees(&format!("{:.3}", far.length.unwrap())));
     screen.picture("result-patterson");
+
+    let list = path.with_file_name("own.txt");
+    std::fs::write(&list, "0 0 2 20 0\n1 1 1 0 0\n").unwrap();
+    screen.pick(&list);
+    screen.reach("Map from a file…");
+    screen.click("Map from a file…");
+    screen.until("file", |s| s.sees("own.txt"));
+    screen.reach("scale of the coefficients");
+    screen.typed("columns of the coefficients", "h k l A B");
+    screen.typed("F(000) of the coefficients", "80");
+    screen.typed("scale of the coefficients", "0.5");
+    screen.typed("least F of the map in esds", "");
+    screen.reach("kind of map");
+    screen.click("kind of map");
+    screen.settle();
+    screen.click("Fo");
+    screen.settle();
+    screen.reach("Calculate map");
+    screen.click("Calculate map");
+    screen.until("given", |s| {
+        let place = s.session().place();
+        place.density.as_ref().unwrap().density.kind == MapKind::Given
+    });
+    screen.settle();
+    let drawn = screen.session().place().density.clone().unwrap();
+    let wanted = Synthesis {
+        sigmas: None,
+        ..wanted
+    };
+    let given = Given {
+        whole: 80.0,
+        scale: 0.5,
+        ..Given::of(list)
+    };
+    let told = given_density(&project, None, None, Some("h"), &given, wanted).unwrap();
+    assert_eq!(drawn.density, told.density);
+    screen.reach(&told.summary());
+    screen.picture("result-density-given");
+    screen.reach("Use the pattern for the map");
+    screen.click("Use the pattern for the map");
+    screen.settle();
+    assert!(!screen.sees("F(000)"));
 }

@@ -2,7 +2,7 @@
 
 mod columns;
 mod contrast;
-mod density;
+pub(crate) mod density;
 mod extracted;
 mod faulted;
 mod generated;
@@ -15,7 +15,8 @@ mod vectors;
 
 pub use contrast::{Contrast, Difference, contrast};
 pub use density::{
-    Amplitude, Density, MapKind, MapOf, Mark, Neighbour, Peak, Plane, Section, Synthesis,
+    Amplitude, Coefficients, Density, MapKind, MapOf, Mark, Neighbour, Peak, Plane, Section,
+    Synthesis,
 };
 pub use extracted::{Amplitudes, Cause, Extracted, amplitudes, esd_of_sum};
 pub(crate) use extracted::{Areas, Pair};
