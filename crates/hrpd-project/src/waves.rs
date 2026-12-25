@@ -8,7 +8,8 @@ use hrpd_engine::{Control, Phase};
 use hrpd_index::form::{System, at, reach};
 use hrpd_index::wave::{Basic, search};
 pub use hrpd_index::wave::{Indexed, Kind, Options, Satellite, Solution, Wave};
-use hrpd_index::{Line, inverse};
+use hrpd_index::{Line, inverse, supercells};
+pub use hrpd_index::{MOST_TIMES, Supercell};
 use phasesmith_crystallography::{Rational, SymmetryOperation};
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +34,10 @@ pub struct Waves {
     pub lines: usize,
     #[serde(default)]
     pub options: Options,
+    /// Looks for a multiple of the cell instead of a vector, with each edge up to so many times as
+    /// long. Of the options only the impurities count then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supercell: Option<[i32; 3]>,
     /// 0 for all processors.
     #[serde(default)]
     pub threads: usize,
@@ -54,6 +59,7 @@ impl Default for Waves {
             all: false,
             lines: Self::LINES,
             options: Options::default(),
+            supercell: None,
             threads: 0,
             minutes: None,
         }
@@ -67,8 +73,12 @@ pub struct Found {
     pub phase: String,
     /// The best first.
     pub solutions: Vec<Solution>,
+    /// The best first, if a multiple of the cell was asked for.
+    pub supercells: Option<Vec<Supercell>>,
     /// Places of the peaks that the vectors had to explain.
     pub extra: Vec<f64>,
+    /// How many of them may belong to something else.
+    pub spare: usize,
     /// Peaks in use that a phase has a reflection at.
     pub known: usize,
     /// The minutes after which the search ended before all was tried.
@@ -79,6 +89,10 @@ pub struct Found {
 const CHANCE: f64 = 3.0;
 /// A second vector this near to the first in rank may as well be the right one.
 const RIVAL: f64 = 3.0;
+/// A cell whose figure of merit is below so many times the next is no surer than the next.
+const AHEAD: f64 = 2.0;
+/// Told of all that were tried.
+const TOLD: usize = 20;
 /// A peak within so many widths of a reflection is that reflection.
 const APART: f64 = 0.5;
 
@@ -99,6 +113,10 @@ impl Found {
                  of the pattern",
                 self.phase
             ));
+        }
+        if let Some(cells) = &self.supercells {
+            doubts.extend(self.of_supercells(cells));
+            return doubts;
         }
         let Some(best) = self.solutions.first() else {
             doubts.push(
@@ -135,6 +153,48 @@ impl Found {
         }
         doubts
     }
+
+    fn of_supercells(&self, cells: &[Supercell]) -> Vec<String> {
+        let mut doubts = Vec::new();
+        let Some(best) = cells.first() else {
+            return doubts;
+        };
+        let left = self.extra.len() - best.explained;
+        if left > self.spare {
+            doubts.push(format!(
+                "the best cell leaves {left} of {} extra peaks: allow longer edges, or look for a \
+                 propagation vector, which need not be a fraction",
+                self.extra.len()
+            ));
+        }
+        // A multiple of the best cell explains the same peaks in any case.
+        let holds = |cell: &Supercell| {
+            let within = |own: &[i32; 3]| (0..3).all(|i| cell.times[i] % own[i] == 0);
+            within(&best.times) || best.alike.iter().any(within)
+        };
+        let next = cells[1..].iter().find(|cell| !holds(cell));
+        if next.is_some_and(|next| best.merit < AHEAD * next.merit) {
+            doubts.push(
+                "the figure of merit of another cell is about as good: more extra peaks are \
+                 needed to tell them apart"
+                    .into(),
+            );
+        }
+        if !best.alike.is_empty() {
+            let others: Vec<String> = best.alike.iter().map(multiples).collect();
+            doubts.push(format!(
+                "the places of the peaks do not tell the best cell from {}",
+                others.join(", ")
+            ));
+        }
+        doubts
+    }
+}
+
+/// 2 × 1 × 3
+#[must_use]
+pub fn multiples([a, b, c]: &[i32; 3]) -> String {
+    format!("{a} × {b} × {c}")
 }
 
 /// (0.5, 0, 0.2873)
@@ -237,6 +297,10 @@ impl Waves {
             if (self.minutes).is_some_and(|own| !(own >= 0.0 && own.is_finite())) {
                 return Err("the minutes are a number from 0, which is no limit".into());
             }
+            if (self.supercell).is_some_and(|all| all.iter().any(|n| !(1..=MOST_TIMES).contains(n)))
+            {
+                return Err(format!("an edge can be multiplied by 1 to {MOST_TIMES}"));
+            }
             if !(1..=Options::MOST_LINES).contains(&self.lines) {
                 return Err(format!(
                     "from 1 to {} extra peaks can be used",
@@ -291,12 +355,27 @@ impl Waves {
         let tried = AtomicU64::new(0);
         let count = |more| told(tried.fetch_add(more, Ordering::Relaxed) + more);
         let options = &self.options;
-        let solutions = search(&basic, &sought.extra, options, threads, &count, &stop)
-            .map_err(|error| error.to_string())?;
+        let spare = options.left(sought.extra.len());
+        let words = |error: hrpd_index::IndexError| error.to_string();
+        let (solutions, cells) = match self.supercell {
+            None => {
+                let all = search(&basic, &sought.extra, options, threads, &count, &stop);
+                (all.map_err(words)?, None)
+            }
+            Some(most) => {
+                let cell = sought.phase.cell();
+                let mut all =
+                    supercells(cell, &sought.extra, spare, most, &count, &stop).map_err(words)?;
+                all.truncate(TOLD);
+                (Vec::new(), Some(all))
+            }
+        };
         let found = Found {
             pattern: sought.pattern.to_owned(),
             phase: sought.phase.name.clone(),
             solutions,
+            supercells: cells,
+            spare,
             extra: sought.extra.iter().map(|own| own.place).collect(),
             known: sought.known,
             ended_after: ended.into_inner().then_some(minutes),

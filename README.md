@@ -1381,6 +1381,9 @@ and a fifth of the peaks may belong to something else (`--impurities`). Where on
 The rank is the ln of one over the number of vectors that would do as well by chance, so a special vector needs fewer peaks than a
 general one: with six peaks a vector without a special place cannot be told from chance, and a `NOTE` says so below a rank of 3.
 Special places are given as expressions such as (0, 0, u), without the letters of the published tables.
+With `--supercell 4`, or `--supercell 2,2,6` for each edge, it looks for a multiple of the cell instead: each is judged by R, the sum
+over the peaks of the distance in 1/d to the nearest reflection as a part of 1/d, and by the figure of merit 100/(R · reflections). Only how
+far the first is ahead of the second says something. If no multiple explains the peaks, the vector is no simple fraction.
 Over MCP this is `propagation_vector`, followed by `set_magnetic`. In the window: Tools, Propagation vector; from there the vector goes to
 the phase, as satellites of a Le Bail fit or on to the moments of its atoms; two vectors that belong together go on together.
 

@@ -126,6 +126,32 @@ fn the_peaks_that_no_phase_explains_give_the_vector() {
 }
 
 #[test]
+fn peaks_at_fractions_give_the_supercell() {
+    let places = satellites([0.5, 0.0, 0.25]);
+    let project = measured(&places, true);
+    let up_to = |most| Waves {
+        supercell: Some(most),
+        ..two_threads()
+    };
+    let found = found(&project, up_to([4, 4, 4]));
+    let best = &found.supercells.as_ref().unwrap()[0];
+    let mut both = vec![best.times];
+    both.extend(&best.alike);
+    both.sort_unstable();
+    // a and b cannot be told apart in a tetragonal cell.
+    assert_eq!(both, [[1, 2, 4], [2, 1, 4]], "{found:?}");
+    assert_eq!(best.explained, found.extra.len());
+    assert!((best.cell[2] - 4.0 * CELL[2]).abs() < 1.0e-9);
+    let told = found.doubts();
+    assert!(
+        told.len() == 1 && told[0].contains("do not tell"),
+        "{told:?}"
+    );
+    let all = refused(&project, up_to([4, 13, 4]));
+    assert!(all.contains("1 to 12"), "{all}");
+}
+
+#[test]
 fn a_value_that_was_set_moves_the_cell_of_the_search() {
     let project = measured(&satellites([0.0, 0.0, 0.2873]), true);
     let known = found(&project, two_threads()).known;

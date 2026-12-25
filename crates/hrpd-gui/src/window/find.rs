@@ -122,6 +122,8 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
             ],
             Side::Waves => &[
                 "k search",
+                "supercell",
+                "superstructure",
                 "magnetic peaks",
                 "satellites",
                 "wave vector",

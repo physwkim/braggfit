@@ -62,7 +62,9 @@ impl Options {
     pub const MOST_ORDERS: u8 = 7;
     pub const MOST_LINES: usize = 64;
 
-    fn left(&self, lines: usize) -> usize {
+    /// How many of so many lines may belong to something else.
+    #[must_use]
+    pub fn left(&self, lines: usize) -> usize {
         self.impurities.unwrap_or(lines / 5)
     }
 

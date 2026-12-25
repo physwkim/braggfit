@@ -68,6 +68,17 @@ fn the_vector_of_the_extra_peaks_is_found() {
     assert!(best.contains("point (1/2, 1/2, 0)"), "{said}");
     assert!(!said.contains("not explained"), "{said}");
 
+    let done = hrpd(&folder, &["propagation", "a.toml", "--supercell", "3,3,2"]);
+    let said = String::from_utf8(done.stdout).unwrap();
+    let best = said.lines().find(|line| line.starts_with("  1 ")).unwrap();
+    assert!(best.contains("2 × 2 × 1"), "{said}");
+    assert!(
+        said.contains("== nearest reflections of solution 1"),
+        "{said}"
+    );
+    let wrong = hrpd(&folder, &["propagation", "a.toml", "--supercell", "3,3"]);
+    let error = String::from_utf8(wrong.stderr).unwrap();
+    assert!(error.contains("one number or one for each edge"), "{error}");
     let wrong = hrpd(&folder, &["propagation", "a.toml", "--up-to", "volume"]);
     let error = String::from_utf8(wrong.stderr).unwrap();
     assert!(error.contains("point, line, plane, general"), "{error}");

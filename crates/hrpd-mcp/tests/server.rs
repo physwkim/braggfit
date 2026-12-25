@@ -6328,6 +6328,11 @@ fn every_command_has_a_tool() {
     let vector = json!({ "base_revision": base, "pattern": "first", "all_peaks": true });
     asked("waves", "propagation_vector", vector);
     let _ = shared.job().unwrap().wait();
+    let supercell = json!({
+        "base_revision": base, "pattern": "first", "all_peaks": true, "supercell": [2, 2, 1],
+    });
+    asked("waves", "propagation_vector", supercell);
+    let _ = shared.job().unwrap().wait();
     let given = json!([{ "constants": [5.0, 5.0, 5.0, 90.0, 90.0, 90.0], "system": "cubic", "lattice": "P" }]);
     let compare = json!({ "base_revision": base, "pattern": "first", "cells": given.clone() });
     asked("compare", "compare_cells", compare);

@@ -16,6 +16,7 @@ mod reduce;
 pub mod resolution;
 pub mod smooth;
 mod solve;
+mod supercell;
 mod together;
 mod trial;
 pub mod wave;
@@ -31,6 +32,7 @@ pub use merit::{Assigned, Cell, Line, explained};
 pub use peaks::{Data, Peak, Search, Wavelengths, find, fit, merged, profile};
 pub use reduce::{niggli, same_lattice};
 pub use smooth::{Filter, Smoothing};
+pub use supercell::{Beside, MOST as MOST_TIMES, Supercell, supercells};
 pub use zones::{Known, Zone, zones};
 
 #[derive(Debug, thiserror::Error)]

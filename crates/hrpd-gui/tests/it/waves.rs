@@ -75,19 +75,23 @@ fn bare() -> Command {
 }
 
 fn by_client(input: &Path) -> Value {
+    asked(input, json!({ "up_to": "plane" }), "solutions")
+}
+
+fn asked(input: &Path, mut asked: Value, key: &str) -> Value {
     let folder = input.parent().unwrap().to_owned();
     let session = Session::start(folder, Arc::new(hrpd_cli::read), None, || {}).unwrap();
     session.send(Action::Serve(0), 0, Subject::Window);
     let client = Client::new(&until("server", || session.place().server.clone()));
     let opened = client.call("open_project", json!({ "path": input, "base_revision": 0 }));
     let base = opened.unwrap()["revision"].clone();
-    let asked = json!({ "base_revision": base, "up_to": "plane" });
+    asked["base_revision"] = base;
     let started = client.call("propagation_vector", asked).unwrap();
     until("vectors", || {
         let job = json!({ "job": started["job"] });
         let status = client.call("job_status", job).unwrap();
         assert_ne!(status["state"], "failed", "{status}");
-        (!status["solutions"].is_null()).then_some(status)
+        (!status[key].is_null()).then_some(status)
     })
 }
 
@@ -202,6 +206,36 @@ fn a_magnetic_cif_without_form_factors_is_warned_of() {
     screen.click("Import");
     screen.click("CIF as a phase…");
     screen.until("note", |s| s.sees("no form factor given for "));
+}
+
+#[test]
+fn a_supercell_is_found_as_a_client_finds_it() {
+    let path = folder("supercell").join("p.json");
+    save(&with_satellites(bare(), &[[0.5, 0.5, 0.5]]), &path);
+    let mut screen = Screen::opened("supercell", &path, SIZES[0]);
+    screen.tool("Propagation vector");
+    screen.settle();
+    screen.click("a supercell");
+    screen.settle();
+    screen.typed("vector times up to", "3 3");
+    screen.click("Look for the supercell");
+    screen.settle();
+    assert!(screen.sees("⚠ times up to: one number, or one for each edge"));
+    screen.typed("vector times up to", "3");
+    screen.click("Look for the supercell");
+    screen.until("supercells", |s| s.session().view().vectors().is_some());
+    screen.settle();
+    assert!(screen.sees("Supercell 1: 2 × 2 × 2"));
+    screen.picture("supercell");
+    let view = screen.session().view().clone();
+    let own = view.vectors().unwrap().supercells.as_ref().unwrap()[0].clone();
+    let theirs = asked(&path, json!({ "supercell": [3, 3, 3] }), "supercells");
+    let first = &theirs["supercells"][0];
+    let missed = own.lines.iter().filter(|near| !near.explained).count();
+    assert_eq!(missed, own.lines.len() - own.explained);
+    assert!(missed == 0 || screen.sees("not explained"));
+    assert_eq!(first["times"], json!(own.times));
+    assert_eq!(first["merit"], json!(own.merit));
 }
 
 #[test]
