@@ -195,6 +195,10 @@ distance, as the order of the operations differs between versions of those progr
 the file do not settle one. `BVPARM` and `BVEL` come back as the options of `hrpd valences` and `hrpd valence-map`
 that ask for the same.
 
+A PCR file that looks for a structure or for moments in the list of one phase (`Cry` 2 or 3) becomes a project for `hrpd search`
+too: what has a codeword moves within the limits of the file, the rest stays, with the cooling, cycles and seed of an
+annealing. Random trials become an annealing within the same limits. `hrpd rietveld` refines the same file from its values.
+
 One that also says how `GLOpSAnn` is to look for its structure (`HKL-OBS`, `OPTIMIZE`, `VARY`, ...) becomes a project for
 `hrpd search` by `hrpd-pcr convert one.cfl --out FOLDER`, by the import of a PCR file in the window or by `import_model`: list,
 points of a profile (`PROFILE-OBS`), what moves within which limits, ties, `DFIX`, `AFIX`, `Damin`, `Coordination` and bond
