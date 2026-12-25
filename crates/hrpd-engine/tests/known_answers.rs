@@ -355,6 +355,7 @@ fn representation(extinction: Option<Weak>) -> Case {
                 .map(|amplitudes| BasisVector {
                     wave: 0,
                     amplitudes,
+                    domains: Vec::new(),
                     real: 1.0,
                     imaginary: 0.0,
                 })

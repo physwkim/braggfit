@@ -480,6 +480,7 @@ fn basis_vectors_give_the_same_pattern_as_the_moments_they_add_to() {
             BasisVector {
                 wave: 0,
                 amplitudes: vec![amplitude],
+                domains: Vec::new(),
                 real: value,
                 imaginary: 0.0,
             }
@@ -534,6 +535,7 @@ fn the_size_of_a_moment_and_its_slopes_are_those_of_its_vector() {
         let vector = |amplitude: [[f64; 2]; 3], real, imaginary| BasisVector {
             wave: 0,
             amplitudes: vec![amplitude],
+            domains: Vec::new(),
             real,
             imaginary,
         };

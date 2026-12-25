@@ -39,6 +39,7 @@ fn domains() -> Vec<Domain> {
                 rotation: FOUR,
                 turns_atoms,
                 conjugate,
+                amplitudes: 0,
             });
         }
     }

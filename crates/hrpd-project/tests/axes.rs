@@ -3,10 +3,11 @@
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Body, CellAxis, DirectedPart, Experiment, ExtraSize, FourierMoment, HklRule, HklShift,
-    Internal, Line, Link, Magnetic, MagneticAtom, MagneticFormFactor, Member, Moments, Phase,
-    RadialTerm, Radiation, Sampling, Setup, SizeShape, StackCount, StackLayer, StackTransition,
-    Stacked, State, StrainComponent, StrainLaw, TermSpec, TextureAxis, Tls,
+    Body, CellAxis, Component, DirectedPart, Experiment, ExtraSize, FourierMoment, HklRule,
+    HklShift, IntensityList, Internal, Line, Link, ListKind, Magnetic, MagneticAtom,
+    MagneticDomain, MagneticFormFactor, Member, Moments, Phase, RadialTerm, Radiation, Sampling,
+    Setup, SizeShape, StackCount, StackLayer, StackTransition, Stacked, State, StrainComponent,
+    StrainLaw, TermSpec, TextureAxis, Tls,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{ChangeAxes, Command, Project, Reply, Snapshot};
@@ -326,6 +327,53 @@ fn magnetic_operations_go_along() {
     change(&own, TO_C, [0.0, 0.0, 0.5]);
     let double = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 2.0]];
     change(&own, double, [0.0; 3]);
+}
+
+/// Turned about a, which the new axes call b.
+#[test]
+fn magnetic_domains_go_along() {
+    let square = MONOCLINIC.replace("101.3", "90");
+    let mut phase = Phase::from_cif_text("g", Arc::from(square)).unwrap();
+    phase.magnetic = Some(moments([0.0; 3], [0.0; 3]));
+    let mut setup = setup(phase, Radiation::Neutron, 60);
+    setup.data = Arc::new(Pattern {
+        intensity: vec![1.0; 60],
+        two_theta: (1..=60).map(f64::from).collect(),
+        sigma: None,
+    });
+    let one = |n: i32| {
+        vec![Component {
+            hkl: [n % 4, n / 4 % 4, 1 + n / 16],
+            ..Component::default()
+        }]
+    };
+    let list = TermSpec::Intensities(IntensityList {
+        kind: ListKind::Crystal,
+        half_wavelength: false,
+        domain_scales: false,
+        flipping: None,
+        observations: Arc::new((0..60).map(one).collect()),
+    });
+    let domains = TermSpec::MagneticDomains {
+        phase: 0,
+        domains: vec![MagneticDomain {
+            amplitudes: 0,
+            rotation: [[1, 0, 0], [0, -1, 0], [0, 0, -1]],
+            turns_atoms: false,
+            conjugate: false,
+        }],
+    };
+    setup.background_terms = 0;
+    setup.terms = [list, domains]
+        .map(|own| own.build(&setup.phases).unwrap())
+        .to_vec();
+    let project = Project::new(setup).unwrap();
+    set(&project, "g/scale", 3.0);
+    let bare = patterns(&project);
+    set(&project, "g/domain2", 0.4);
+    assert!(off(&bare, &patterns(&project)) > 1.0e-3);
+    let turned = [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    returned(&project, turned);
 }
 
 #[test]

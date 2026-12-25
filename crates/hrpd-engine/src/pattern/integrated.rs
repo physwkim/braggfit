@@ -1022,6 +1022,7 @@ pub(super) mod tests {
     const DOMAINS: [MagneticDomain; 4] = {
         const fn of(a: i32, b: i32, c: i32, conjugate: bool) -> MagneticDomain {
             MagneticDomain {
+                amplitudes: 0,
                 rotation: [[a, 0, 0], [0, b, 0], [0, 0, c]],
                 turns_atoms: false,
                 conjugate,
@@ -1138,6 +1139,129 @@ pub(super) mod tests {
             check(&own, &[&set[..2], &SHARES].concat());
             check(&with_extinction(own, 0.02), &[&set[..], &SHARES].concat());
         }
+    }
+
+    /// The moments of [`directional`] as basis vectors, with those of two further domains.
+    fn by_vectors(waves: &[[f64; 3]]) -> Setup {
+        let mut setup = directional(waves, true);
+        let magnetic = setup.phases[0].magnetic.as_mut().unwrap();
+        let crate::Moments::Atoms(atoms) = &magnetic.moments else {
+            unreachable!()
+        };
+        let is_real = waves[0].iter().all(|k| (2.0 * k).fract() == 0.0);
+        let sites = atoms.iter().zip([1.0, -1.0]).map(|(atom, sign)| {
+            let own = &atom.moments[0];
+            let of = |turn: [f64; 3], late: f64| {
+                let late = if is_real { 0.0 } else { late };
+                let (sin, cos) = late.sin_cos();
+                vec![[0, 1, 2].map(|i| {
+                    let (re, im) = (turn[i] * own.real[i], turn[i] * own.imaginary[i]);
+                    [re * cos - im * sin, re * sin + im * cos]
+                })]
+            };
+            crate::MagneticSite {
+                name: atom.name.clone(),
+                site: atom.site.clone(),
+                images: vec![atom.image.clone()],
+                form_factor: atom.form_factor.clone(),
+                multipoles: Vec::new(),
+                modes: vec![crate::BasisVector {
+                    wave: 0,
+                    amplitudes: of([1.0; 3], 0.0),
+                    domains: vec![
+                        of([-1.0, 1.0, 0.5], 0.7 * sign),
+                        of([1.0, -sign, 1.0], -1.1 * sign),
+                    ],
+                    real: 0.9,
+                    imaginary: if is_real { 0.0 } else { 0.4 },
+                }],
+            }
+        });
+        magnetic.moments = crate::Moments::Modes(sites.collect());
+        setup
+    }
+
+    fn vectors(setup: &mut Setup) -> impl Iterator<Item = &mut crate::BasisVector> {
+        let magnetic = setup.phases[0].magnetic.as_mut().unwrap();
+        let crate::Moments::Modes(sites) = &mut magnetic.moments else {
+            unreachable!()
+        };
+        sites.iter_mut().flat_map(|site| &mut site.modes)
+    }
+
+    const FURTHER: [MagneticDomain; 3] = {
+        const fn of(amplitudes: usize, own: MagneticDomain) -> MagneticDomain {
+            MagneticDomain { amplitudes, ..own }
+        }
+        let kept = MagneticDomain {
+            rotation: hrpd_magnetic::Domain::FIRST.rotation,
+            ..DOMAINS[0]
+        };
+        [of(1, kept), of(2, kept), of(2, DOMAINS[0])]
+    };
+
+    #[test]
+    fn a_domain_can_have_amplitudes_of_its_own() {
+        for waves in WAVES {
+            let all: Vec<_> = twinned(some(&[1, -1]));
+            let own = list(by_vectors(waves), ListKind::Crystal, all);
+            let set = &SHARES[..3];
+            let mut expected = vec![0.0; own.data.intensity.len()];
+            let mut parts = vec![(1.0 - set.iter().map(|own| own.1).sum::<f64>(), own.clone())];
+            for (domain, (_, share)) in FURTHER.iter().zip(set) {
+                let mut alone = own.clone();
+                for mode in vectors(&mut alone) {
+                    mode.amplitudes = mode.domains[domain.amplitudes - 1].clone();
+                    for own in mode.amplitudes.iter_mut().flatten().zip([0, 1, 2]) {
+                        let turn = f64::from(domain.rotation[own.1][own.1]);
+                        *own.0 = own.0.map(|v| turn * v);
+                    }
+                }
+                parts.push((*share, alone));
+            }
+            let each: Vec<_> = (parts.iter())
+                .map(|(share, setup)| (share, calculated(setup, &[("g/twin2", 0.3)])))
+                .collect();
+            for (share, values) in &each {
+                (expected.iter_mut().zip(values)).for_each(|(sum, one)| *sum += *share * one);
+            }
+            let whole = with_domains(own, &FURTHER);
+            let set = [&[("g/twin2", 0.3)], set].concat();
+            same(&calculated(&whole, &set), &expected);
+            let largest = expected.iter().copied().fold(0.0, f64::max);
+            for (_, values) in &each[1..] {
+                let mut both = values.iter().zip(&each[0].1);
+                assert!(both.any(|(a, b)| (a - b).abs() > 1.0e-3 * largest));
+            }
+            check(&whole, &set);
+        }
+    }
+
+    #[test]
+    fn amplitudes_that_a_domain_lacks_are_refused() {
+        let all: Vec<_> = some(&[1]).into_iter().map(|own| vec![own]).collect();
+        let own = list(by_vectors(WAVES[2]), ListKind::Crystal, all);
+        let said = |phase: &Phase, amplitudes: usize| {
+            let domain = MagneticDomain {
+                amplitudes,
+                ..FURTHER[0]
+            };
+            let refused = MagneticDomains::new(0, phase, &[domain]).unwrap_err();
+            refused.to_string()
+        };
+        assert!(said(&own.phases[0], 3).contains("has 2"));
+        assert!(said(&directional(WAVES[2], true).phases[0], 1).contains("has 0"));
+        // The phase is replaced after the domains were checked.
+        let mut bare = with_domains(own.clone(), &FURTHER);
+        vectors(&mut bare).for_each(|mode| mode.domains.clear());
+        assert!(Model::new(&bare).is_err());
+        let mut uneven = own.clone();
+        vectors(&mut uneven).next().unwrap().domains.pop();
+        let error = Model::new(&uneven).err().unwrap().to_string();
+        assert!(error.contains("as many entries"), "{error}");
+        let mut short = own;
+        vectors(&mut short).next().unwrap().domains[1].pop();
+        assert!(Model::new(&short).is_err());
     }
 
     /// The means of a list have a reflection once, with the sum over the domains.
