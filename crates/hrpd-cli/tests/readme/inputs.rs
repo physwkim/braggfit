@@ -285,6 +285,19 @@ const PIECES: &[Entry] = &[
         "[[pattern]]\nname = \"n\"\n@\n[pattern.data]\nfile = \"neutrons.xye\"\nsampling = \"point\"\n[pattern.instrument]\nwavelength = 1.9\nradiation = \"neutron\"",
     ),
     (
+        "form_factors.<phase> = { … }",
+        &[
+            ("<phase>", "PbSO4"),
+            ("…", "S = { table = [[0, 16], [2, 1]] }"),
+        ],
+        "[[pattern]]\nname = \"n\"\n@\n[pattern.data]\nfile = \"neutrons.xye\"\nsampling = \"point\"\n[pattern.instrument]\nwavelength = 1.5\nradiation = \"xray\"\npolarization = 0.5",
+    ),
+    (
+        "lengths.<phase> = { … }",
+        &[("<phase>", "PbSO4"), ("…", "Pb = 9.5")],
+        "[[pattern]]\nname = \"n\"\n@\n[pattern.data]\nfile = \"neutrons.xye\"\nsampling = \"point\"\n[pattern.instrument]\nwavelength = 1.9\nradiation = \"neutron\"",
+    ),
+    (
         "eta = [0.5, 0]",
         &[],
         "[instrument]\nshape = { name = \"pseudo_voigt\", @ }",

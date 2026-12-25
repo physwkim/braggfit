@@ -410,6 +410,12 @@ struct PatternFile {
     /// By phase, in place of that of the phase.
     #[serde(default)]
     anomalous: BTreeMap<String, AnomalousEntry>,
+    /// By phase and atom, in place of those of the phase.
+    #[serde(default)]
+    form_factors: BTreeMap<String, BTreeMap<String, FormFactor>>,
+    /// By phase and atom, in place of those of the phase.
+    #[serde(default)]
+    lengths: BTreeMap<String, BTreeMap<String, ScatteringLength>>,
     /// By phase, in place of that of the phase.
     #[serde(default)]
     shapes: BTreeMap<String, PeakShape>,
@@ -432,6 +438,8 @@ struct Own<'a> {
     background_terms: usize,
     background: Option<&'a BackgroundEntry>,
     anomalous: Option<&'a BTreeMap<String, AnomalousEntry>>,
+    form_factors: Option<&'a BTreeMap<String, BTreeMap<String, FormFactor>>>,
+    lengths: Option<&'a BTreeMap<String, BTreeMap<String, ScatteringLength>>>,
     shapes: Option<&'a BTreeMap<String, PeakShape>>,
     intensities: Option<&'a BTreeMap<String, IntensitiesEntry>>,
 }
@@ -2069,7 +2077,9 @@ impl Input {
                         let given = given.or(entry.anomalous.as_ref());
                         phase.anomalous = given.map(AnomalousEntry::read).unwrap_or_default();
                     }
-                    phase.form_factors = entry.form_factors.clone().unwrap_or_default();
+                    let given = own.form_factors.and_then(|given| given.get(&entry.name));
+                    let given = given.or(entry.form_factors.as_ref());
+                    phase.form_factors = given.cloned().unwrap_or_default();
                     if !self.has_waves_alone(phase) {
                         phase.magnetic = None;
                     }
@@ -2078,7 +2088,9 @@ impl Input {
                     if has_lines && entry.magnetic_widths {
                         terms.push(Arc::new(MagneticLines::new(index, phase)?));
                     }
-                    phase.lengths = entry.lengths.clone().unwrap_or_default();
+                    let given = own.lengths.and_then(|given| given.get(&entry.name));
+                    let given = given.or(entry.lengths.as_ref());
+                    phase.lengths = given.cloned().unwrap_or_default();
                 }
             }
             phase.shells = entry.shells.clone().unwrap_or_default();
@@ -2119,6 +2131,22 @@ impl Input {
             }
             if !phases.iter().any(|phase| phase.name == *name) {
                 return Err(format!("anomalous: no phase is named {name}").into());
+            }
+        }
+        for name in own.form_factors.into_iter().flat_map(BTreeMap::keys) {
+            if instrument.radiation == RadiationEntry::Neutron {
+                return Err(format!("{name}: form_factors is for X-rays and electrons").into());
+            }
+            if !phases.iter().any(|phase| phase.name == *name) {
+                return Err(format!("form_factors: no phase is named {name}").into());
+            }
+        }
+        for name in own.lengths.into_iter().flat_map(BTreeMap::keys) {
+            if instrument.radiation != RadiationEntry::Neutron {
+                return Err(format!("{name}: lengths is for neutrons").into());
+            }
+            if !phases.iter().any(|phase| phase.name == *name) {
+                return Err(format!("lengths: no phase is named {name}").into());
             }
         }
         for name in own.data.reflection_factors.keys() {
@@ -2252,6 +2280,8 @@ impl Input {
                 background_terms,
                 background: self.background.as_ref(),
                 anomalous: None,
+                form_factors: None,
+                lengths: None,
                 shapes: None,
                 intensities: None,
             };
@@ -2280,6 +2310,8 @@ impl Input {
                 background_terms: pattern.background_terms.unwrap_or(background_terms),
                 background: pattern.background.as_ref(),
                 anomalous: Some(&pattern.anomalous),
+                form_factors: Some(&pattern.form_factors),
+                lengths: Some(&pattern.lengths),
                 shapes: Some(&pattern.shapes),
                 intensities: Some(&pattern.intensities),
             };
@@ -3904,6 +3936,47 @@ mod tests {
         );
         let told = given("0.0").unwrap_err().to_string();
         assert!(told.contains("a smallest d of 0 Å"), "{told}");
+    }
+
+    #[test]
+    fn a_pattern_takes_scattering_factors_of_its_own_by_phase() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let given = |x: &str, n: &str| {
+            let mut patterns = TWO.split("[[pattern]]");
+            let head = patterns.next().unwrap();
+            let [first, second] = [x, n].map(|more| {
+                let own = patterns.next().unwrap();
+                format!("[[pattern]]\n{more}\n{own}")
+            });
+            let text = format!("{head}{first}{second}");
+            toml::from_str::<Input>(&text)?.project(&directory)
+        };
+        let table = "form_factors = { g = { Pb1 = { table = [[0, 82], [2, 20]] } } }";
+        let project = given(table, "lengths = { g = { Pb1 = 8.0 } }").unwrap();
+        let snapshot = project.snapshot();
+        let [x, n] = &snapshot.experiment.patterns[..] else {
+            panic!("two patterns")
+        };
+        let (x, n) = (&x.setup.phases[0], &n.setup.phases[0]);
+        assert!(x.form_factors.contains_key("Pb1") && x.lengths.is_empty());
+        assert!(n.form_factors.is_empty() && n.lengths["Pb1"] == 8.0.into());
+        for (x, n, words) in [
+            ("", table, "g: form_factors is for X-rays"),
+            (
+                "lengths = { g = { Pb1 = 8.0 } }",
+                "",
+                "g: lengths is for neutrons",
+            ),
+            (
+                "form_factors = { h = {} }",
+                "",
+                "form_factors: no phase is named h",
+            ),
+            ("", "lengths = { h = {} }", "lengths: no phase is named h"),
+        ] {
+            let told = given(x, n).err().unwrap().to_string();
+            assert!(told.contains(words), "{told}");
+        }
     }
 
     #[test]

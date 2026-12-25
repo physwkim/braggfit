@@ -715,6 +715,8 @@ next line.
 X-ray form factors come from the table of Waasmaier and Kirfel, by element and charge. `form_factors` under `[[phase]]`
 sets them by atom: `O1 = { gaussians = { terms = [[a, b], …], constant = c } }` for f₀ = Σ a exp(−b s²) + c with
 s = sin θ/λ (Å⁻¹), or `O1 = { table = [[s, f₀], …] }`, joined by a spline. f′ and f″ stay those of `anomalous`.
+`form_factors.<phase> = { … }` under `[[pattern]]` holds for that phase in that pattern alone, in place of those of the phase; so does
+`lengths.<phase> = { … }` for neutrons.
 
 `radiation = "electron"` is for intensities of electron diffraction, scattered once (kinematical); it needs no
 `polarization`. Neutral atoms scatter with the amplitudes of Lobato and Van Dyck (2014). What an ion differs by from the
