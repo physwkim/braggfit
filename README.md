@@ -1225,7 +1225,8 @@ angle inside one is searched only if it has limits.
 ```toml
 [search]
 fixed = ["A/Pb/y"]                            # stay where they are
-limits = { "A/so4/theta" = [0, 90] }
+limits = { "A/so4/theta" = [0, 90], "A/so4/chi" = [0, 120] }
+periodic = ["A/so4/chi"]                      # its two limits are one place; at other limits a move turns back
 options = { runs = 10, seed = 1, cycles = 400 }   # also threads, cooling, temperatures, first_temperature, contact_weight, weights, same_within
 overlap = { within = 0.7, error = 0.03 }      # widths below which reflections count as one; relative error added
 intensities = "list.int"                      # in place of those of the pattern

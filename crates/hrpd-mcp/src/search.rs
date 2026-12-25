@@ -39,6 +39,10 @@ pub struct Search {
     /// an angle within a body is only searched if it has limits here.
     #[serde(default)]
     limits: BTreeMap<String, [f64; 2]>,
+    /// Names of position parameters whose two limits are one place, so that a move beyond the one
+    /// goes on from the other; for the others it turns back there.
+    #[serde(default)]
+    periodic: Vec<String>,
     /// Names of position parameters that stay as they are.
     #[serde(default)]
     fixed: Vec<String>,
@@ -341,6 +345,7 @@ pub fn arguments(search: hrpd_project::Search) -> Value {
         points: search.points,
         bodies: (search.bodies).map(|bodies| bodies.iter().map(|body| json!(body)).collect()),
         limits: search.limits,
+        periodic: search.periodic,
         fixed: search.fixed,
         contacts: search.contacts.into_iter().map(Near::from).collect(),
         runs: unusual(options.runs, usual.options.runs),
@@ -395,6 +400,7 @@ impl Search {
             points: self.points.map(|path| folders.input(&path)),
             bodies: (self.bodies.map(|asked| bodies(snapshot, asked))).transpose()?,
             limits: self.limits,
+            periodic: self.periodic,
             fixed: self.fixed,
             contacts: (self.contacts.into_iter())
                 .map(|near| Contact::from(near).with_table(|path| folders.input(&path)))

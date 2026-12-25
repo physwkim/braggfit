@@ -506,6 +506,14 @@ fn what_cannot_be_searched_or_taken_is_refused() {
     refused(named(Some("h"), None), "no phase is named h");
     refused(named(None, Some("other")), "no pattern is named other");
     refused(limits("g/scale"), "g/scale is no position parameter of g");
+    let joined = |name: &str| Search {
+        periodic: vec!["g/S1/x".into(), name.into()],
+        ..limits("g/S1/x")
+    };
+    refused(
+        joined("g/O1/x"),
+        "g/O1/x is periodic between limits, but has none",
+    );
     let state = State::Tied(Formula::parse("{g/S1/x}").unwrap());
     let name = "g/O1/x".into();
     project.execute(Command::SetState { name, state }).unwrap();

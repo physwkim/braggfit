@@ -399,6 +399,25 @@ impl Problem {
         Self::with(setup, phase, bodies, params, observed, target, contacts)
     }
 
+    /// With the two limits of these parameters as one place: a move beyond the one goes on from the
+    /// other, in place of turning back.
+    pub fn joined(mut self, names: &[String]) -> Result<Self, SearchError> {
+        for name in names {
+            let found = self
+                .variables
+                .iter_mut()
+                .find_map(|moving| match &mut moving.variable {
+                    Variable::Scalar { at, repeats, .. } if self.scalars[*at] == *name => {
+                        Some(repeats)
+                    }
+                    _ => None,
+                });
+            *found.ok_or_else(|| input(format!("{name} has no limits that could join")))? = true;
+        }
+        self.exchanges = exchanges(&self.units, &self.positions, &self.variables);
+        Ok(self)
+    }
+
     /// `observed` are the values that `target` is for, and the sums of those that nothing tells
     /// apart.
     fn with(
