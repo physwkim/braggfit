@@ -1222,7 +1222,8 @@ count, except that an atom on a special position stays on it, and with `around`.
 part: atoms and centres of bodies, their angles and torsions as far as it says, and a length or a bond angle within a body, if it is
 free in the project, by a quarter of the distance or 10°. The stages of the input come first, as Le Bail fits, and
 the intensities of the last one are what the structure has to explain. Rigid bodies move as a whole, and a distance or
-angle inside one is searched only if it has limits.
+angle inside one is searched only if it has limits. A position tied in `[parameters]`, `set_parameters` or the table of
+parameters to others, as `"A/Si2/x" = { tie = "2 * {A/Si1/x} - {A/O1/z}" }`, is no variable of its own: it follows them.
 
 If the crystals are oriented, refine r of `march` or the harmonics with a phase of known structure in the same specimen, or take
 it from another measurement, and leave it at this value: the intensities are divided by it, with `profile` too. A Le Bail fit
