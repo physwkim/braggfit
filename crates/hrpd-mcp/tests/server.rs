@@ -335,6 +335,7 @@ fn the_tools_are_those_of_the_design() {
             "find_groups",
             "find_peaks",
             "fit_resolution",
+            "fragment",
             "geometry",
             "get_result",
             "groups_from_reflections",
@@ -6761,6 +6762,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         "correlations",
         "density",
         "find_groups",
+        "fragment",
         "geometry",
         "get_result",
         "integrate_pattern",
@@ -7455,6 +7457,115 @@ fn the_conventional_cell_is_of_a_cell_or_of_the_present_phase() {
         (json!({ "lattice": "F" }), "goes with a cell"),
         (json!({ "phase": "nothing" }), "no such phase"),
         (json!({ "cell": cube, "within": 30 }), "10"),
+    ] {
+        let refused = ask(asked).unwrap_err();
+        assert!(refused.contains(why), "{refused}");
+    }
+}
+
+/// Glycol about a centre of symmetry, of which the list has a half.
+const GLYCOL: &str = "data_g
+_cell_length_a 8
+_cell_length_b 8
+_cell_length_c 8
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 90
+_symmetry_space_group_name_H-M 'P -1'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+_atom_site_occupancy
+_atom_site_U_iso_or_equiv
+C1 C 0.5875 0.5375 0.5 1 0.01
+O1 O 0.675 0.3875 0.525 1 0.01
+H1 H 0.7875 0.4 0.5625 1 0.01
+";
+
+#[test]
+fn atoms_that_are_picked_become_a_z_matrix_and_a_rigid_body() {
+    let mut setup = project(500, 1).snapshot().experiment.patterns[0]
+        .setup
+        .clone();
+    setup.phases = vec![Phase::from_cif_text("g", GLYCOL.into()).unwrap()];
+    let place = Place::new("fragment", Some(Project::new(setup).unwrap()));
+    let client = place.client();
+    let ask = |own: Value| client.call("fragment", own);
+
+    // From the half that the list does not have, in the next cell.
+    let asked = json!({ "atoms": ["O1 -x+2,-y+1,-z+1"], "whole": true, "body": "glycol" });
+    let whole = ask(asked).unwrap();
+    let mut atoms: Vec<&str> = (whole["atoms"].as_array().unwrap().iter())
+        .map(|own| own["atom"].as_str().unwrap())
+        .collect();
+    atoms.sort_unstable();
+    let image = |label: &str| format!("{label} -x+1,-y+1,-z+1");
+    let images = ["C1", "H1", "O1"].map(image);
+    assert_eq!(
+        atoms,
+        ["C1", &images[0], "H1", &images[1], "O1", &images[2]]
+    );
+    let torsions = whole["torsions"].as_array().unwrap();
+    let middle = torsions.iter().find(|own| {
+        let about = own["about"].as_array().unwrap();
+        about
+            .iter()
+            .all(|own| own.as_str().unwrap().starts_with('C'))
+    });
+    let value = middle.unwrap()["value"].as_f64().unwrap();
+    assert!((value.abs() - 180.0).abs() < 1.0e-6, "{value}");
+    assert_eq!(whole["warnings"].as_array().unwrap().len(), 1, "{whole}");
+
+    let body = &whole["body"]["body"];
+    assert_eq!(body["atoms"].as_array().unwrap().len(), 6);
+    let named = |own: &&Value| own.is_string();
+    assert_eq!(
+        body["atoms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(named)
+            .count(),
+        3
+    );
+    client
+        .call("set_model", json!({ "bodies": [body], "base_revision": 0 }))
+        .unwrap();
+    let after = ask(json!({ "atoms": ["C1", "O1", "H1"], "first": "O1" })).unwrap();
+    assert_eq!(after["labels"], json!(["O1", "C1", "H1"]));
+    for (own, there) in after["atoms"].as_array().unwrap().iter().zip([
+        [0.5875, 0.5375, 0.5],
+        [0.675, 0.3875, 0.525],
+        [0.7875, 0.4, 0.5625],
+    ]) {
+        for (i, there) in there.iter().enumerate() {
+            let own = own["position"][i].as_f64().unwrap();
+            assert!((own - there).abs() < 1.0e-6, "{after}");
+        }
+    }
+
+    let heavy = json!({ "atoms": ["C1"], "whole": true, "without_hydrogens": true });
+    assert_eq!(ask(heavy).unwrap()["atoms"].as_array().unwrap().len(), 4);
+    let across = json!({ "atoms": ["C1", image("C1"), image("O1")], "body": "part" });
+    let across = ask(across).unwrap();
+    let told = across["warnings"].to_string();
+    assert!(!told.contains("only an image of C1"), "{told}");
+    let endless = json!({ "atoms": ["C1"], "whole": true, "longest_bond": 8.5 });
+    for (asked, why) in [
+        (endless, "without an end"),
+        (json!({ "atoms": ["C1", "H1"] }), "hang together"),
+        (json!({ "atoms": ["C1"] }), "no molecule"),
+        (json!({ "atoms": ["C2"], "whole": true }), "no atom C2"),
+        (json!({ "atoms": ["C1 -x,y,z"] }), "no C1 -x,y,z"),
+        (
+            json!({ "atoms": ["C1", "O1"], "first": "H1" }),
+            "not one of",
+        ),
+        (json!({ "atoms": ["C1", "O1"], "body": "a/b" }), "name"),
+        (json!({ "atoms": ["C1"], "phase": "x" }), "no phase x"),
     ] {
         let refused = ask(asked).unwrap_err();
         assert!(refused.contains(why), "{refused}");

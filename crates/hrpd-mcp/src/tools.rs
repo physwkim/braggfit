@@ -69,6 +69,7 @@ use crate::search::{self, Search};
 use crate::simulate::{simulated, simulated_crystal};
 use crate::site_waves::{AskModulatedSite, modulated_sites};
 use crate::stack::{self, CombinePatterns, PlotSeries, ValuesOfFiles};
+use crate::structure::fragment::{FragmentOf, fragment};
 use crate::structure::{self, Along, Eye, Part, Shown as Drawn, Sight, Volume};
 use crate::survey;
 use crate::trial::{TrialCell, trial_cell};
@@ -4112,6 +4113,18 @@ impl Server {
             Ok(told)
         })
         .await
+    }
+
+    #[tool(
+        description = "Atoms of a phase, picked by label or with all that bonds lead to (`whole`), as a molecule: its Z-matrix, whose torsions turn about bonds, the torsions that can be varied, and with a name in `body` a rigid body of the atoms where they are. The list gets the body from set_model with `bodies`, beside those that are to stay. An atom that is there by symmetry is written as in restraints, \"O2 -x+1,y,z\"; in a body it is a point without an atom.",
+        annotations(read_only_hint = true)
+    )]
+    async fn fragment(
+        &self,
+        Parameters(asked): Parameters<FragmentOf>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| answer(&fragment(&server.project()?, &asked)?))
+            .await
     }
 
     #[tool(

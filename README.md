@@ -990,6 +990,12 @@ atoms; an empty label is a point without one. The parameters are `<phase>/<body>
 `<phase>/<body>/<atom>/distance|angle|torsion|theta|phi|x|y|z` and `<phase>/<body>/t11…s32`, as far as the symmetry of the
 centre leaves them free.
 
+In the window a molecule becomes such a body from the picture of the structure: click an atom and "Whole molecule" takes all that the
+drawn bonds lead to, Shift and click puts single atoms in or out. "Z-matrix" (also Tools > Fragment of a structure) then shows
+distances, angles and the torsions about bonds outside rings, with the first atom chosen by itself or by you, and "Add to the model" makes
+the rigid body with the atoms where they are. Images by symmetry are written with their operation, `O2 -x+1,y,z`; the fragment is moved to
+where most of its atoms are those of the list, and an image is a point without an atom in the body. An AI client has `fragment`.
+
 What is known beforehand goes in as further observations, each with its own uncertainty:
 
 ```toml

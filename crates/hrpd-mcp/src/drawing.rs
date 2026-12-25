@@ -8,7 +8,7 @@ mod struplo;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use hrpd_engine::{Coordination, FourierMoment, Phase};
+use hrpd_engine::{Coordination, FourierMoment, Image, Phase};
 use hrpd_project::Project;
 use hrpd_project::arrows::{self, Arrow};
 use hrpd_project::numbers::number;
@@ -116,6 +116,8 @@ struct Map {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Atom {
     pub(crate) label: String,
+    /// What brings the atom of the list here.
+    pub(crate) image: Image,
     pub(crate) element: String,
     pub(crate) position: [f64; 3],
     pub(crate) occupancy: f64,
@@ -176,13 +178,14 @@ pub(crate) fn atoms(phase: &Phase, moments: &[Arrow], shifts: &[Arrow]) -> Vec<A
         let start = all.len();
         for operation in group.operations() {
             let (rotation, translation) = (operation.rotation(), operation.translation());
-            let position: [f64; 3] = std::array::from_fn(|i| {
+            let moved: [f64; 3] = std::array::from_fn(|i| {
                 let turned: f64 = (0..3)
                     .map(|j| f64::from(rotation[i][j]) * site.xyz[j])
                     .sum();
                 let moved = translation[i];
-                first(turned + moved.numerator() as f64 / moved.denominator() as f64)
+                turned + moved.numerator() as f64 / moved.denominator() as f64
             });
+            let position = moved.map(first);
             if all[start..]
                 .iter()
                 .any(|own| !apart(own.position, position))
@@ -195,8 +198,16 @@ pub(crate) fn atoms(phase: &Phase, moments: &[Arrow], shifts: &[Arrow]) -> Vec<A
                 arrows.iter().find(own).cloned()
             };
             let u_aniso = site.u_aniso.map(|u| turned(u, rotation, reciprocal));
+            let (mut image, from) = match apart(site.xyz, position) {
+                true => (Image::moved(&site.label, operation, [0; 3]), moved),
+                false => (Image::new(&site.label), site.xyz),
+            };
+            for (i, own) in image.translation.iter_mut().enumerate() {
+                *own += (position[i] - from[i]).round();
+            }
             all.push(Atom {
                 label: word(&site.label),
+                image,
                 element: element(&site.element),
                 position,
                 occupancy: site.occupancy,

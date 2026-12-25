@@ -826,3 +826,129 @@ fn a_running_fit_is_followed_and_a_stopped_one_goes_back_to_the_model() {
     let refused = client.call("structure", json!({ "phase": "p0", "running": true }));
     assert_eq!(refused.unwrap_err(), "no refinement is running");
 }
+
+/// Glycol about a centre of symmetry, of which the list has a half.
+const GLYCOL: &str = "data_p
+_cell_length_a 8
+_cell_length_b 8
+_cell_length_c 8
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 90
+_symmetry_space_group_name_H-M 'P -1'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+_atom_site_occupancy
+_atom_site_U_iso_or_equiv
+C1 C 0.5875 0.5375 0.5 1 0.01
+O1 O 0.675 0.3875 0.525 1 0.01
+H1 H 0.7875 0.4 0.5625 1 0.01
+";
+
+/// Clicks where the picture has the atom of the list, looked at along c*.
+fn press_atom(screen: &mut Screen, label: &str) {
+    let area = screen.node("structure in 3D").rect();
+    let mut places: Vec<[f32; 2]> = (-12..=12)
+        .flat_map(|x| (-12..=12).map(move |y| [x as f32 * 12.0, y as f32 * 12.0]))
+        .collect();
+    let far = |own: &[f32; 2]| own[0].hypot(own[1]);
+    places.sort_by(|a, b| far(a).total_cmp(&far(b)));
+    for place in places {
+        press(screen, area.center() + egui::Vec2::from(place));
+        let own = solid(screen);
+        let structure = own.structure().unwrap();
+        let is = own
+            .picked()
+            .is_some_and(|ball| structure.image(&structure.balls[ball]).to_string() == label);
+        if is {
+            return;
+        }
+    }
+    panic!("no {label} in the picture");
+}
+
+#[test]
+fn atoms_chosen_in_the_picture_become_a_z_matrix_and_a_rigid_body() {
+    let phase = Phase::from_cif_text("p", Arc::from(GLYCOL)).unwrap();
+    let mut screen = with("fragment", phase);
+    turn(&mut screen);
+    screen.click("c*");
+    press_atom(&mut screen, "C1");
+    screen.click("Add to fragment");
+    screen.harness.run_steps(2);
+    assert!(screen.sees("1 atom chosen"));
+    screen.click("Take out of fragment");
+    screen.harness.run_steps(2);
+    assert!(!screen.sees("atom chosen"));
+    screen.click("Whole molecule");
+    screen.harness.run_steps(3);
+    assert!(screen.sees("6 atoms chosen"));
+    no_clash(&screen);
+    screen.click_button("Z-matrix");
+    screen.harness.run_steps(3);
+    assert!(screen.sees("Z-matrix, 6 atoms"));
+    screen.picture("fragment");
+
+    // Again out of it and into it, by the key.
+    let shift = |screen: &mut Screen, modifiers| {
+        let event = egui::Event::ModifiersChanged(modifiers);
+        screen.harness.event(event);
+        screen.harness.step();
+    };
+    let at = screen.harness.ctx.pointer_latest_pos().unwrap();
+    press_atom(&mut screen, "O1");
+    let there = screen.harness.ctx.pointer_latest_pos().unwrap();
+    assert_ne!(at, there);
+    let chosen = |screen: &Screen| screen.harness.state().fragment.chosen().len();
+    for count in [5, 6] {
+        shift(&mut screen, egui::Modifiers::SHIFT);
+        press(&mut screen, there);
+        shift(&mut screen, egui::Modifiers::NONE);
+        assert_eq!(chosen(&screen), count);
+    }
+
+    let mut found = Vec::new();
+    for hydrogens in [true, false] {
+        if !hydrogens {
+            screen.click("Without hydrogen");
+            screen.harness.run_steps(2);
+            assert!(screen.sees("Z-matrix, 4 atoms"));
+        }
+        let own = screen.harness.state().fragment.found().unwrap();
+        found.push(serde_json::to_value(own).unwrap());
+    }
+    screen.click("Without hydrogen");
+    screen.harness.run_steps(2);
+    let atoms = screen.harness.state().fragment.chosen();
+    let revision = screen.session().view().snapshot.revision;
+    screen.typed("name of the body of the fragment", "glycol");
+    screen.click("Add to the model");
+    screen.settle();
+    let snapshot = Arc::clone(&screen.session().view().snapshot);
+    let bodies = &snapshot.experiment.bodies;
+    assert_eq!((bodies.len(), bodies[0].name.as_str()), (1, "glycol"));
+    let phase = placed(&snapshot, &Default::default(), Some("p")).unwrap();
+    let sites = phase.sites();
+    let oxygen = sites.iter().find(|own| own.label == "O1").unwrap();
+    for (own, there) in oxygen.xyz.into_iter().zip([0.675, 0.3875, 0.525]) {
+        assert!((own - there).abs() < 1.0e-6, "{own}");
+    }
+
+    screen.tool("AI client");
+    screen.click("Let an AI client in");
+    screen.until("server", |s| s.session().place().server.is_some());
+    let client = Client::new(screen.session().place().server.as_ref().unwrap());
+    for (own, hydrogens) in found.iter().zip([true, false]) {
+        let asked = json!({
+            "revision": revision, "atoms": atoms, "without_hydrogens": !hydrogens, "body": "molecule",
+        });
+        let content = client.content("fragment", asked).unwrap();
+        let told: serde_json::Value =
+            serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(told, *own);
+    }
+}
