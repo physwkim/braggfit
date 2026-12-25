@@ -806,7 +806,8 @@ their UB matrices, the domain that the indices are of first, all on the same axe
 their place `--supercell` has a, b, c of each domain in the axes of a smaller cell that all share, and `--axes` with `--cell` the
 directions of a, b, c of each in one frame. It prints the angle between the domains and how many reflections fall together.
 `hrpd reduce` counts a reflection of a twin with the measured one if its indices are whole within `--tolerance`, or, with
-`--overlap 0.5`, if it is within half a degree. An AI client has `twin_domains`, and the window has it in Tools > Twin laws, "By the domains found".
+`--overlap 0.5`, if it is within half a degree. `--domain-group "R -3 m"` beside a `--group` of lower symmetry leaves out what the space group of the
+domains forbids in each of them, and yet merges only what `--group` makes equivalent. An AI client has `twin_domains`, and the window has it in Tools > Twin laws, "By the domains found".
 
 `hrpd calculator` has nine small calculations without a project: `planes` (d, Q, 2θ, multiplicity and absence of reflections),
 `convert` (one of d, 2θ, Q and sin θ/λ to the others, also to another wavelength), `angles` (planes and directions, `"(1 1 1)"

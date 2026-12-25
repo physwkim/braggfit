@@ -80,6 +80,10 @@ pub struct Reduce {
     /// of whole ones.
     #[serde(default)]
     pub overlap: Option<f64>,
+    /// The space group of the domains: what it forbids in a domain is no part of an intensity,
+    /// while only `group` tells what is merged. `group` if left out.
+    #[serde(default)]
+    pub domain_group: Option<String>,
     /// Leaves out what is more than so many σ from the mean of at least two equivalents.
     #[serde(default)]
     pub reject: Option<f64>,
@@ -102,6 +106,7 @@ impl Default for Reduce {
             average_arms: false,
             twins: Vec::new(),
             overlap: None,
+            domain_group: None,
             reject: None,
         }
     }
@@ -236,6 +241,9 @@ pub struct Reduced {
     pub not_indexed: Vec<(usize, [f64; 3])>,
     /// By which was merged.
     pub group: String,
+    /// Whose absences the domains have, if not those of `group`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain_group: Option<String>,
     /// The group was found and not given.
     pub chosen: bool,
     /// The cell that the classes were tried with.
@@ -976,6 +984,21 @@ pub fn reduce(data: &CrystalData, asked: &Reduce) -> Result<Reduced, CrystalErro
     if group.is_none() && given.is_none() {
         return refuse("merging equivalents needs a group, or a cell to find the Laue class by");
     }
+    let domains = asked.domain_group.as_deref().map(Group::read).transpose()?;
+    if let Some(own) = &domains {
+        let Some(group) = &group else {
+            return refuse("a group of the domains stands beside the group to merge by");
+        };
+        if [own, group].iter().any(|own| own.modulated().is_some()) {
+            return refuse("a group of superspace has its own absences, and none of the domains");
+        }
+        if !group.laue().is_subset(&own.laue()) {
+            return refuse(format!(
+                "{} merges reflections that are not equivalent in the domains of {}",
+                group.name, own.name
+            ));
+        }
+    }
     let turn = |q: Vector| asked.transform.map_or(q, |m| times(&m, q));
 
     let mut waves = match asked.waves.is_empty() {
@@ -1154,7 +1177,9 @@ pub fn reduce(data: &CrystalData, asked: &Reduce) -> Result<Reduced, CrystalErro
         Some(group) if asked.friedel_apart => group.rotations(),
         _ => class.clone(),
     };
-    let forbids = group.as_ref().map(|own| &own.rules);
+    let forbids = domains.as_ref().or(group.as_ref());
+    let forbidding_group = forbids.map(|own| own.name.clone());
+    let forbids = forbids.map(|own| &own.rules);
     let same = match (modulated, forbids) {
         (Some(own), Some(rules)) => {
             Equivalents::modulated(own, &orders, !asked.friedel_apart, rules)
@@ -1199,6 +1224,7 @@ pub fn reduce(data: &CrystalData, asked: &Reduce) -> Result<Reduced, CrystalErro
         });
     }
     if list.is_empty() {
+        let name = forbidding_group.unwrap_or(name);
         return refuse(format!("{name} forbids every reflection of the list"));
     }
     let by_size = |all: &mut Vec<Disagreeing>| all.sort_by(|a, b| b.sigmas.total_cmp(&a.sigmas));
@@ -1225,6 +1251,7 @@ pub fn reduce(data: &CrystalData, asked: &Reduce) -> Result<Reduced, CrystalErro
         without_sigma,
         not_indexed,
         group: name,
+        domain_group: domains.as_ref().map(|own| own.name.clone()),
         chosen: group.is_none(),
         cell: nearly.as_ref().map(cell),
         classes: tried.into_iter().map(|own| own.class).collect(),
@@ -1412,7 +1439,7 @@ impl Reduced {
             writeln!(
                 text,
                 "left out as forbidden by {}: {}, mean I/σ {:.1}, {} above 3σ",
-                self.group,
+                self.domain_group.as_ref().unwrap_or(&self.group),
                 own.count,
                 own.over_sigma,
                 own.seen.len()
@@ -2062,6 +2089,53 @@ mod tests {
         };
         let own = reduce(&data(text), &twins).unwrap();
         assert!(own.powder_text().is_err());
+    }
+
+    #[test]
+    fn domains_have_the_absences_of_their_own_group() {
+        // a and b change places in the second domain; P 1 21/a 1 forbids h 0 l with odd h and
+        // 0 k 0 with odd k.
+        let how = |domain_group: Option<&str>| Reduce {
+            twins: vec![[[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]]],
+            domain_group: domain_group.map(str::to_owned),
+            ..group("P -1")
+        };
+        let text = "0 1 2 40 1\n0 -1 -2 42 1\n1 0 0 1 1\n2 1 1 9 1\n-2 1 -1 5 1";
+        let places = |own: &Reduced| -> Vec<Vec<(Hkl, usize)>> {
+            let all = own.list.iter();
+            all.map(|own| own.places.iter().map(|own| (own.hkl, own.domain)).collect())
+                .collect()
+        };
+        let plain = reduce(&data(text), &how(None)).unwrap();
+        assert!(places(&plain).iter().all(|own| own.len() == 2));
+        assert_eq!(plain.absent.as_ref().unwrap().count, 0);
+
+        let own = reduce(&data(text), &how(Some("P 1 21/a 1"))).unwrap();
+        let found = places(&own);
+        // 0 1 2 is 1 0 -2 of the second domain, and 1 0 0 is 0 1 0 there: both forbidden.
+        assert!(found.contains(&vec![([0, 1, 2], 1)]), "{found:?}");
+        assert_eq!(own.absent.as_ref().unwrap().count, 1);
+        // P 1 21/a 1 would merge 2 1 1 with 2 -1 1.
+        assert_eq!(found.len(), 3, "{found:?}");
+        let said = own.text();
+        assert!(said.contains("forbidden by P 21/a: 1"), "{said}");
+        assert!(own.text().starts_with("merged by P -1"));
+
+        let said = |own: Reduce| reduce(&data(text), &own).unwrap_err().to_string();
+        let more = Reduce {
+            domain_group: Some("P -1".into()),
+            ..group("P 1 21/a 1")
+        };
+        assert!(said(more).contains("not equivalent"));
+        let alone = Reduce {
+            domain_group: Some("P 1 21/a 1".into()),
+            ..Reduce::default()
+        };
+        let alone = Reduce {
+            cell: Some([5.0, 6.0, 7.0, 90.0, 95.0, 90.0]),
+            ..alone
+        };
+        assert!(said(alone).contains("beside"));
     }
 
     #[test]

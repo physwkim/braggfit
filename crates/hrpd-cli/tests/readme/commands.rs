@@ -460,6 +460,11 @@ const OPTIONS: &[(&str, &str)] = &[
         "hrpd search solve.h5 --settings settings.toml",
     ),
     (
+        "--domain-group \"R -3 m\"",
+        "hrpd reduce crystal.hkl --format hklf4 --cell \"5 5 7 90 90 120\" --group -1 \
+         --twin \"-1 0 0; 0 -1 0; 0 0 1\" @ --out merged.txt",
+    ),
+    (
         "--irreps own.json",
         "hrpd representations own.toml --atom Mn1 --wave 0,0,0.5 @",
     ),

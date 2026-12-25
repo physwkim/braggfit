@@ -28,6 +28,12 @@ fn intensities_of_a_crystal_are_merged() {
     screen.pick(&powder);
     screen.click("Write as a powder…");
     screen.until("the powder", |_| powder.exists());
+    // 1 0 0 is absent for a glide plane that the merging does not know of.
+    screen.typed("absences by of the crystal data", "P b a n");
+    screen.settle();
+    screen.click("Merge");
+    screen.until("the absent one", |s| s.sees("forbidden by P b a n: 1"));
+    screen.typed("absences by of the crystal data", "");
     screen.typed("group of the crystal data", "x,y,-z,-1; -x,-y,-z,1");
     screen.settle();
     screen.click("Merge");

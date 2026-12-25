@@ -66,6 +66,10 @@ pub struct Reduction {
     /// [default: one whose indices are within --tolerance of whole ones]
     #[arg(long, requires = "twins")]
     overlap: Option<f64>,
+    /// The space group of the domains, whose absences are left out in each of them, where --group
+    /// merges by less
+    #[arg(long, requires = "group", allow_hyphen_values = true)]
+    domain_group: Option<String>,
     /// Leave out what is so many σ or more from the mean of its equivalents
     #[arg(long)]
     reject: Option<f64>,
@@ -97,6 +101,7 @@ pub fn reduction(args: &Reduction) -> Result<(), Error> {
         average_arms: args.average_arms,
         twins: args.twins.clone(),
         overlap: args.overlap,
+        domain_group: args.domain_group.clone(),
         reject: args.reject,
     };
     let found = reduce(&CrystalData::read(&args.file, &file)?, &asked)?;

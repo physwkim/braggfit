@@ -7542,6 +7542,18 @@ fn a_twin_law_comes_from_two_ub_matrices() {
     assert_eq!(law["shared"], 1.0);
     let refused = client.call("twin_domains", json!({ "given": "axes", "domains": ub }));
     assert!(refused.unwrap_err().contains("cell"));
+
+    // The two domains are of P n m a, which forbids 1 0 0, and only ± is merged.
+    std::fs::write(place.root.join("project/b.txt"), "0 1 1 9 1\n0 -1 -1 9 1\n").unwrap();
+    let asked = |how: Value| json!({ "path": "b.txt", "file": { "format": "columns" }, "how": how, "out": "merged.txt" });
+    let twin = [[0, 1, 0], [1, 0, 0], [0, 0, -1]];
+    for (domain_group, places) in [(None, 2), (Some("P n a m"), 1)] {
+        let how = json!({ "group": "-1", "twins": [twin], "domain_group": domain_group });
+        let made = client.call("reduce_crystal_data", asked(how)).unwrap();
+        let written = std::fs::read_to_string(place.root.join("project/merged.txt")).unwrap();
+        let lines = written.lines().filter(|line| !line.starts_with('#'));
+        assert_eq!(lines.count(), places, "{made}\n{written}");
+    }
 }
 
 /// The engine's F² and the direct sum of the calculator are two calculations of the same.
