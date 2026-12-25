@@ -127,12 +127,24 @@ pub fn read(text: &str, now: &Value) -> Result<Value, String> {
         return serde_json::from_str(text).map_err(|error| error.to_string());
     }
     let list = |text: &str, like: &Value| -> Result<Value, String> {
-        let words = text.split([' ', ',']).filter(|word| !word.is_empty());
-        words.map(|word| read(word, like)).collect()
+        words(text).map(|word| read(word, like)).collect()
     };
     match now {
         Value::Array(rows) if rows.iter().any(Value::is_array) => {
             let like = rows[0].get(0).cloned().unwrap_or(json!(0.0));
+            // A field has one line, so that columns that are pasted come without their ends.
+            if let Some(columns) = columns(rows)
+                && !text.contains(';')
+                && words(text).count() > columns
+            {
+                let all: Vec<_> = words(text).collect();
+                if !all.len().is_multiple_of(columns) {
+                    let count = all.len();
+                    return Err(format!("{count} numbers do not make lines of {columns}"));
+                }
+                let rows = all.chunks(columns);
+                return rows.map(|row| list(&row.join(" "), &like)).collect();
+            }
             let rows = text.split(';').filter(|row| !row.trim().is_empty());
             rows.map(|row| list(row, &like)).collect()
         }
@@ -152,6 +164,20 @@ pub fn read(text: &str, now: &Value) -> Result<Value, String> {
         },
         _ => Ok(json!(text.replace(' ', "_"))),
     }
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    let words = text.split(|c: char| c == ',' || c.is_whitespace());
+    words.filter(|word| !word.is_empty())
+}
+
+/// Of a table whose lines are of one length.
+fn columns(rows: &[Value]) -> Option<usize> {
+    let length = |row: &Value| Some(row.as_array()?.len());
+    let first = length(rows.first()?).filter(|length| *length > 1)?;
+    rows.iter()
+        .all(|row| length(row) == Some(first))
+        .then_some(first)
 }
 
 fn number(text: &str) -> Result<Value, String> {
@@ -331,6 +357,23 @@ mod tests {
         assert_eq!(part_after(&now, &next), wanted);
         assert_eq!(part_after(&json!(null), &next), next);
         assert_eq!(part_after(&now, &json!(null)), json!(null));
+    }
+
+    #[test]
+    fn columns_that_are_pasted_are_a_table() {
+        let now = json!([[1.0, 2.0], [3.0, 4.0]]);
+        let three = json!([[10.0, 0.5], [20.0, 1.5], [30.0, 0.25]]);
+        for text in ["10\t0.5 20\t1.5 30\t0.25", "10, 0.5; 20, 1.5; 30, 0.25"] {
+            assert_eq!(read(text, &now).unwrap(), three, "{text}");
+        }
+        assert_eq!(read("10 0.5", &now).unwrap(), json!([[10.0, 0.5]]));
+        assert!(read("10 0.5 20", &now).unwrap_err().contains("lines of 2"));
+        // Lines of several lengths need their ends.
+        let uneven = json!([[1.0], [2.0, 3.0]]);
+        assert_eq!(
+            read("1 2 3 4", &uneven).unwrap(),
+            json!([[1.0, 2.0, 3.0, 4.0]])
+        );
     }
 
     #[test]

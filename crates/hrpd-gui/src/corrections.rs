@@ -358,15 +358,18 @@ pub fn field(kind: &str, pointer: &str) -> Option<Named> {
             "bins, Δt/t",
             "Where the bins grow with the time and the data are means over them; empty without",
         ),
-        ("time_of_flight", "table") => ("time, intensity", "Pairs with a semicolon between them"),
+        ("time_of_flight", "table") => (
+            "time, intensity",
+            "Pairs with a semicolon between them, or two columns pasted",
+        ),
         ("energy_dispersive", "spectrum") => (
             "keV, photons",
-            "Pairs of energy and photons per keV with a semicolon between them",
+            "Pairs of energy and photons per keV with a semicolon between them, or two columns pasted",
         ),
         (_, "size_mm") => ("size (mm)", "Radius of a cylinder or thickness of a plate"),
         ("energy_dispersive", "coefficients") => (
             "keV, μ (1/mm)",
-            "Pairs with a semicolon between them; an edge is the same energy twice",
+            "Pairs with a semicolon between them, or two columns pasted; an edge is the same energy twice",
         ),
         (_, "per_angstrom") => ("and per Å", "What it gains with each Å of wavelength"),
         ("roughness", "p") => ("p", "1 is a smooth surface"),
@@ -377,7 +380,10 @@ pub fn field(kind: &str, pointer: &str) -> Option<Named> {
             "factor",
             "corrected: the data have none; in plane: 1/sin 2θ",
         ),
-        ("intensity_curve", "points") => ("place, factor", "Pairs with a semicolon between them"),
+        ("intensity_curve", "points") => (
+            "place, factor",
+            "Pairs with a semicolon between them, or two columns pasted",
+        ),
         (_, "direction") => ("direction hkl", "Normal of the planes that gather"),
         ("march", "r") => (
             "r",
@@ -418,7 +424,10 @@ pub fn field(kind: &str, pointer: &str) -> Option<Named> {
             "names",
             "With spaces between them; Q1 becomes <phase>/amplitude_Q1",
         ),
-        ("single", "reflections") => ("h k l", "Several with a semicolon between them"),
+        ("single", "reflections") => (
+            "h k l",
+            "Several with a semicolon between them, or two columns pasted",
+        ),
         ("single", "of_axis") => (
             "in µs or keV",
             "true for shifts and widths in the unit of the axis, false for degrees 2θ",
