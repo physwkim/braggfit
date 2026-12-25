@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use hrpd_engine::{Radiation, TermSpec};
+use hrpd_engine::{Bank, Line, Radiation, Setup, TermSpec, TimeOfFlight};
 use hrpd_index::resolution::{CONSTANTS, Found, Law, NAMES, Start, law};
 use hrpd_io::TangentLaw;
 
@@ -142,17 +142,47 @@ impl Asked {
                 .collect(),
             found,
             notes,
-            beam: match setup.radiation {
-                Radiation::XRay { .. } => Beam::Xray,
-                Radiation::Neutron => Beam::Neutron,
-                Radiation::Electron => Beam::Electron,
-            },
-            wavelengths: match &lines[..] {
-                [] => None,
-                [one] => Some([one.wavelength, one.wavelength, 0.0]),
-                [one, two, ..] => Some([one.wavelength, two.wavelength, two.weight / one.weight]),
-            },
+            beam: beam(setup.radiation),
+            wavelengths: wavelengths(&lines),
         })
+    }
+}
+
+fn beam(radiation: Radiation) -> Beam {
+    match radiation {
+        Radiation::XRay { .. } => Beam::Xray,
+        Radiation::Neutron => Beam::Neutron,
+        Radiation::Electron => Beam::Electron,
+    }
+}
+
+fn wavelengths(lines: &[Line]) -> Option<[f64; 3]> {
+    match lines {
+        [] => None,
+        [one] => Some([one.wavelength, one.wavelength, 0.0]),
+        [one, two, ..] => Some([one.wavelength, two.wavelength, two.weight / one.weight]),
+    }
+}
+
+fn axial(law: &Law) -> Option<[f64; 2]> {
+    (law.axial[0] + law.axial[1] > 0.0).then_some(law.axial)
+}
+
+/// The constants of FullProf, whose Gaussian ones are of the squared FWHM and whose X goes with
+/// tan θ.
+fn tangent_law(title: String, beam: Beam, wavelengths: Option<[f64; 3]>, law: &Law) -> TangentLaw {
+    let [u, v, w, x, y] = law.widths;
+    let square = 8.0 * std::f64::consts::LN_2;
+    TangentLaw {
+        title,
+        job: match beam {
+            Beam::Xray => Some("xr"),
+            Beam::Neutron => Some("neut"),
+            Beam::Electron => None,
+        },
+        wavelengths,
+        asymmetry: axial(law),
+        constants: [square * u, square * v, square * w, y, x, 0.0],
     }
 }
 
@@ -162,8 +192,7 @@ fn is_file(term: &TermSpec) -> bool {
 
 impl Resolution {
     fn axial(&self) -> Option<[f64; 2]> {
-        let axial = self.found.law.axial;
-        (axial[0] + axial[1] > 0.0).then_some(axial)
+        axial(&self.found.law)
     }
 
     #[must_use]
@@ -177,27 +206,14 @@ impl Resolution {
         }
     }
 
-    /// The constants of FullProf, whose Gaussian ones are of the squared FWHM and whose X goes
-    /// with tan θ.
     #[must_use]
     pub fn irf(&self) -> TangentLaw {
-        let [u, v, w, x, y] = self.found.law.widths;
-        let square = 8.0 * std::f64::consts::LN_2;
-        TangentLaw {
-            title: format!(
-                "Resolution fitted to {} peaks of {}",
-                self.own.len(),
-                self.pattern
-            ),
-            job: match self.beam {
-                Beam::Xray => Some("xr"),
-                Beam::Neutron => Some("neut"),
-                Beam::Electron => None,
-            },
-            wavelengths: self.wavelengths,
-            asymmetry: self.axial(),
-            constants: [square * u, square * v, square * w, y, x, 0.0],
-        }
+        let title = format!(
+            "Resolution fitted to {} peaks of {}",
+            self.own.len(),
+            self.pattern
+        );
+        tangent_law(title, self.beam, self.wavelengths, &self.found.law)
     }
 
     /// As a resolution file of FullProf (Res = 1) or values of an instrument, by the ending.
@@ -240,6 +256,88 @@ impl Resolution {
         commands.extend(given.commands(snapshot, &self.pattern)?);
         Ok(commands)
     }
+}
+
+/// Rows of the list for times of flight, of which FullProf reads fewer than 400.
+const ROWS: u32 = 100;
+
+/// The widths that the pattern has now as a resolution file of FullProf: of a scan of angles the
+/// law of Res = 1, of a bank a list by d-spacing and its calibration for Res = 5. What a phase adds
+/// is not in it.
+pub fn file_of_pattern(snapshot: &Snapshot, pattern: &str) -> Result<String, String> {
+    let words = |error: hrpd_engine::EngineError| error.to_string();
+    let member = (snapshot.experiment.patterns.iter()).find(|own| own.name == pattern);
+    let member = member.ok_or_else(|| format!("there is no pattern {pattern}"))?;
+    let setup = &member.setup;
+    let owner = mirror::owner(snapshot, pattern);
+    let params = hrpd_engine::resolve(&*snapshot.experiment, &snapshot.params).map_err(words)?;
+    let value = |name: &str| Some(params.get(&format!("{owner}/{name}"))?.value);
+    if Bank::of(setup).map_err(words)?.is_some() {
+        return list_by_spacing(setup, pattern, value);
+    }
+    if Axis::of(setup) != Axis::Angle {
+        return Err(format!(
+            "{pattern} is neither a scan of angles nor of times of flight"
+        ));
+    }
+    let terms = specs(setup).map_err(words)?;
+    if terms.iter().any(is_file) {
+        return Err(format!(
+            "the widths of {pattern} already come from a resolution file, which a law of U, V, W, \
+             X and Y cannot replace"
+        ));
+    }
+    if (terms.iter()).any(|term| matches!(term, TermSpec::LineWidths { .. })) {
+        return Err(format!(
+            "the lines of {pattern} have widths of their own, which this file has no place for"
+        ));
+    }
+    let of = |name: &str| value(name).unwrap_or(0.0);
+    let axial = [of("S_L"), of("H_L")];
+    let law = Law {
+        widths: ["U", "V", "W", "X", "Y"].map(of),
+        axial,
+    };
+    let title = format!("Widths of the pattern {pattern}");
+    let lines = mirror::lines(snapshot, pattern);
+    Ok(tangent_law(title, beam(setup.radiation), wavelengths(&lines), &law).text())
+}
+
+fn list_by_spacing(
+    setup: &Setup,
+    pattern: &str,
+    value: impl Fn(&str) -> Option<f64>,
+) -> Result<String, String> {
+    let words = |error: hrpd_engine::EngineError| error.to_string();
+    let bank = Bank::of(setup).map_err(words)?.ok_or("no bank")?;
+    let angle = TimeOfFlight::of(setup).ok_or("no bank")?.two_theta;
+    let of = |name: &str| value(name).unwrap_or(0.0);
+    let times = &setup.data.two_theta;
+    let dif_c = of("difC");
+    let ends = (times.first().zip(times.last())).map(|(a, b)| [a / dif_c, b / dif_c]);
+    let ends = ends.filter(|[low, high]| *low > 0.0 && low < high && high.is_finite());
+    let [low, high] = ends.ok_or("the times and difC give no range of d")?;
+    let mut text = format!(
+        "Widths of the pattern {}\nJOBT tof\nNPROF 9\n",
+        pattern.replace(['\n', '\r', '!'], " ")
+    );
+    if of("difB") != 0.0 {
+        text += "! difB of the pattern has no place in this file\n";
+    }
+    text += &format!(
+        "TWOTH {angle}\n!     Dtt1  Dtt2  Zero\nD2TOF {dif_c} {} {}\n\
+         !  d  sigma^2  gamma  alpha  beta\nLIST_SIG_GAM_ALF_BET {ROWS}\n",
+        of("difA"),
+        of("zero")
+    );
+    for i in 0..ROWS {
+        let d = low * (high / low).powf(f64::from(i) / f64::from(ROWS - 1));
+        let own = bank.instrumental(d, &value);
+        let [variance, lorentzian, rise, fall] =
+            own.ok_or("a list by d-spacing is for the pulse back_to_back alone")?;
+        text += &format!("{d:.7} {variance:.7e} {lorentzian:.7e} {rise:.7e} {fall:.7e}\n");
+    }
+    Ok(text)
 }
 
 #[cfg(test)]

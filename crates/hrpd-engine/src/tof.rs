@@ -11,12 +11,12 @@ use serde::{Deserialize, Serialize};
 use crate::absorption::{hollow_transmission, transmission};
 use crate::background::{curvature, spline};
 use crate::instrument::ResolutionFile;
-use crate::model::{Params, Phase, Radiation, Sampling, Setup, State};
+use crate::model::{Line, Params, Phase, Radiation, Sampling, Setup, State};
 use crate::shapes::{Drawn, accumulate, thompson_cox_hastings};
 use crate::tails::{Pulse, erfc, pulse};
 use crate::terms::{
-    Condition, Effect, FixedAngle, Parameter, Peaks, Profile, PseudoVoigt, Ray, Shape, Tails, Term,
-    TermSpec, Widths,
+    Condition, Effect, FixedAngle, Parameter, Peaks, Profile, PseudoVoigt, Ray, RayKind, Shape,
+    Tails, Term, TermSpec, Widths,
 };
 use crate::{BackgroundSpec, EngineError, HklShift, upstream};
 
@@ -646,6 +646,31 @@ impl Bank {
     #[must_use]
     pub fn calibration(&self) -> &Calibration {
         &self.given.calibration
+    }
+
+    /// Gaussian variance (µs²), Lorentzian FWHM (µs) and the rates of rise and fall (1/µs) at this
+    /// d-spacing, without what size, strain and widths of its own a phase adds. `own` gives the
+    /// parameters by their names without `pattern/`. `None` for another pulse than back-to-back.
+    #[must_use]
+    pub fn instrumental(&self, d: f64, own: impl Fn(&str) -> Option<f64>) -> Option<[f64; 4]> {
+        if self.spec.pulse != PulseShape::BackToBack {
+            return None;
+        }
+        let value = |p: &Parameter| own(p.name.strip_prefix("pattern/")?);
+        let values = self.of_pattern.iter();
+        let values: Vec<f64> = values.map(|p| value(p).unwrap_or(p.default)).collect();
+        let ray = Ray {
+            phase: usize::MAX,
+            hkl: [0.0; 3],
+            kind: RayKind::default(),
+            cell: [0.0; 6],
+            line: Line::sharp(self.wavelength(d)),
+            source: 0,
+            two_theta: self.spec.two_theta,
+        };
+        let widths = self.widths(&ray, &values)?;
+        let tails = self.tails(&ray, &values)?;
+        Some([widths.variance, widths.lorentzian, tails.rise, tails.fall].map(|own| own.value))
     }
 
     /// Where the file differs from what the pattern has and does not refine.

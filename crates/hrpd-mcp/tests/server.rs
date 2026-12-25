@@ -6311,6 +6311,9 @@ fn the_peaks_of_a_pattern_are_found_changed_and_written() {
     let text = std::fs::read_to_string(written.unwrap()["path"].as_str().unwrap()).unwrap();
     assert!(text.starts_with("# two_theta esd d "), "{text}");
     assert_eq!(text.lines().count(), peaks.len() + 1);
+    let written = client.call("export", json!({ "kind": "widths", "path": "a.irf" }));
+    let text = std::fs::read_to_string(written.unwrap()["path"].as_str().unwrap()).unwrap();
+    assert!(text.contains("Widths of the pattern"), "{text}");
     let list = client.call("list_models", json!({})).unwrap();
     assert!(
         list.to_string()

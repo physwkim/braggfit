@@ -1088,6 +1088,12 @@ has the width of each peak by itself beside the law; a peak far above it is of s
 list. The result goes to the pattern, to a resolution file of FullProf (`.irf`, read with Res = 1) or to the values of an
 instrument (`.json`) for new projects. An AI client has `fit_resolution`.
 
+`hrpd resolution lab6.h5 --out lab6.irf` writes the widths that a refined pattern has as such a file, to be read for other
+samples. The sizes, strains and own widths of the phases belong to the sample and are left out. For times of flight it is a
+file for Res = 5 with the calibration and a list of σ², γ, α and β at 100 d-spacings over the range of the data; `difB` has no
+place in it, nor have other pulses than `back_to_back`. In the window it is "Widths of …" under Export, over MCP `export` with
+`widths`.
+
 `hrpd index` looks for the cell from the first 20 of these peaks (`--lines`), in all crystal systems or in those of `--systems`.
 Up to five of them may belong to another phase (`--impurities`, up to all but five), and the places may have a zero shift. Two methods look for
 themselves, trial of small indices and dichotomy of the cell edges; the second then only confirms a good cell of the first.

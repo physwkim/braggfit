@@ -555,6 +555,14 @@ pub(crate) fn allows(state: &State, value: f64) -> bool {
     }
 }
 
+/// What the names of the parameters of a pattern begin with.
+pub(crate) fn owner<'a>(snapshot: &Snapshot, pattern: &'a str) -> &'a str {
+    match snapshot.experiment.patterns.len() {
+        1 => "pattern",
+        _ => pattern,
+    }
+}
+
 /// Points of the background keep their states by their places: their numbers change with those that
 /// come and go.
 pub(crate) fn keep_points(next: &mut Snapshot, current: &Snapshot, pattern: &str) {

@@ -14,6 +14,7 @@ use hrpd_project::control::{self, Beside, Options, Place};
 use hrpd_project::create::{New, Structure};
 use hrpd_project::groups::{self, Group, group};
 use hrpd_project::instrument::{Choice, Given, Second};
+use hrpd_project::resolution::file_of_pattern;
 use hrpd_project::units::NOTE;
 use hrpd_project::{
     Author, Caller, Command, CrystalSimulation, FieldAt, Frames, Method, Polarized, Project,
@@ -1488,6 +1489,10 @@ enum Kind {
     /// The list of peaks: place, standard uncertainty, spacing d, width, height, area, and 1 where
     /// the cell has to explain the peak.
     Peaks,
+    /// The widths that the pattern has now as a resolution file of FullProf (.irf), without those
+    /// of the phases: the law of Res = 1, or for times of flight the calibration and a list by
+    /// d-spacing of Res = 5. load_resolution reads it for another sample.
+    Widths,
     /// The picture that the tool plot shows; the path ends in .png, or in .svg for a drawing made of
     /// lines and text.
     Plot,
@@ -2191,6 +2196,7 @@ impl Server {
                 contrast(&project, asked.revision, pattern, reference)?.text()
             }
             Kind::Peaks => peaks::text(&snapshot, pattern)?,
+            Kind::Widths => file_of_pattern(&snapshot, &pattern_name(&snapshot, pattern)?)?,
             Kind::Report => report_text(&project, asked.revision)?,
             Kind::Correlations => Correlations::of(&snapshot)?.text(),
             Kind::Reflections => {
@@ -3799,7 +3805,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Write a CIF, the data (xye), the calculated curves, simulated data with the noise of counting, the reflections of a simulated crystal, the anomalous difference of two patterns, the list of peaks, the plot (PNG or SVG), the picture of the structure (PNG), a text report or the whole project to a file in the project folder or the export folder."
+        description = "Write a CIF, the data (xye), the calculated curves, simulated data with the noise of counting, the reflections of a simulated crystal, the anomalous difference of two patterns, the list of peaks, the widths of the instrument as a resolution file, the plot (PNG or SVG), the picture of the structure (PNG), a text report or the whole project to a file in the project folder or the export folder."
     )]
     async fn export(
         &self,

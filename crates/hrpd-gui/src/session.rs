@@ -29,7 +29,7 @@ use hrpd_project::control::{self, Beside, Options};
 use hrpd_project::create::New;
 use hrpd_project::instrument::Given;
 use hrpd_project::notes::lacks_length;
-use hrpd_project::resolution::Resolution;
+use hrpd_project::resolution::{Resolution, file_of_pattern};
 use hrpd_project::steps::{Steps, steps};
 use hrpd_project::{
     Author, Caller, Command, Compare, CrystalSimulation, End, Index, Job, JobStatus, Kind, Method,
@@ -215,6 +215,10 @@ pub enum Export {
     },
     /// The list of its peaks.
     Peaks {
+        pattern: String,
+    },
+    /// The widths it has now, as a resolution file.
+    Widths {
         pattern: String,
     },
     Structure {
@@ -1549,6 +1553,7 @@ impl Worker {
                 contrast(&self.project, None, pattern, reference).map(|found| found.text())
             }
             Export::Peaks { pattern } => hrpd_mcp::peaks::text(&snapshot, Some(pattern)),
+            Export::Widths { pattern } => file_of_pattern(&snapshot, pattern),
             Export::Drawing { phase, look } => {
                 drawing(&self.project, None, phase.as_deref(), look, path).map(|made| {
                     *words = format!("{words}: {}", made.about);

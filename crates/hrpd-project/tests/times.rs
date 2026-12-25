@@ -10,6 +10,7 @@ use hrpd_engine::{
 };
 use hrpd_project::calibration::offered;
 use hrpd_project::groups::{Group, group};
+use hrpd_project::resolution::file_of_pattern;
 use hrpd_project::{Command, Method, Project, Snapshot, VERSION};
 
 use common::{project, refine, setup, sqrt};
@@ -359,6 +360,74 @@ fn a_bank_takes_a_resolution_file_over_times() {
     let save = Command::Save { path: file.clone() };
     project.execute(save).unwrap();
     assert_eq!(highest(&Project::open(&file).unwrap()), broad);
+}
+
+#[test]
+fn a_bank_written_to_a_resolution_file_gives_the_same_peaks() {
+    let project = project(50);
+    let path = write("written", 10.0);
+    let times = load("pattern", &path, Some(bank(5000.0)));
+    project.execute(times).unwrap();
+    let values = [
+        ("zero", 3.0),
+        ("difA", -0.5),
+        ("sigma1", 4000.0),
+        ("gamma1", 20.0),
+        ("alpha1", 0.3),
+        ("beta0", 0.05),
+        ("beta1", 0.02),
+    ];
+    let names = |project: &Project| {
+        let now = project.snapshot();
+        Vec::from_iter(now.params.keys().cloned())
+    };
+    for (name, value) in values {
+        let name = format!("pattern/{name}");
+        assert!(
+            names(&project).contains(&name),
+            "{name}: {:?}",
+            names(&project)
+        );
+        set(&project, &name, value);
+    }
+    let calculated = || {
+        let now = project.snapshot();
+        let all = hrpd_engine::calculate_all(&*now.experiment, &now.params).unwrap();
+        all[0].calculated.clone()
+    };
+    let before = calculated();
+    let file = path.with_file_name("times-written.irf");
+    std::fs::write(
+        &file,
+        file_of_pattern(&project.snapshot(), "pattern").unwrap(),
+    )
+    .unwrap();
+    for (name, _) in values {
+        set(&project, &format!("pattern/{name}"), 0.0);
+    }
+    let loaded = Command::LoadResolution {
+        pattern: "pattern".into(),
+        path: file,
+        res: 5,
+        bank: 0,
+        wavelengths: None,
+    };
+    project.execute(loaded).unwrap();
+    let take = Command::TakeCalibration {
+        pattern: "pattern".into(),
+        refined: false,
+    };
+    project.execute(take).unwrap();
+    let highest = before.iter().copied().fold(0.0, f64::max);
+    for (own, other) in calculated().iter().zip(&before) {
+        assert!((own - other).abs() < 2e-3 * highest, "{own} for {other}");
+    }
+
+    let other = TimeOfFlight::new(90.0, 5000.0, PulseShape::IkedaCarpenter);
+    let times = load("pattern", &path, Some(other));
+    let single = common::project(50);
+    single.execute(times).unwrap();
+    assert!(file_of_pattern(&single.snapshot(), "pattern").is_err());
 }
 
 #[test]
