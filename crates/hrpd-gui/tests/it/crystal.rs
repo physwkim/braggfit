@@ -98,6 +98,14 @@ fn small_calculations_are_made_beside_the_pattern() {
     screen.click("Calculate");
     screen.until("the cell", |s| s.sees("volume 250.0000"));
     screen.picture("orientation");
+    screen.click("kind of calculation");
+    screen.take("star of a propagation vector");
+    screen.typed("group of the calculation", "P m -3 m");
+    screen.typed("k of the calculation", "0 0 1/2");
+    screen.settle();
+    screen.click("Calculate");
+    screen.until("the arms", |s| s.sees("3 arms"));
+    screen.picture("star");
     let files = folder("calculator-file");
     let molecules = files.join("two.xyz");
     let water = "3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n";

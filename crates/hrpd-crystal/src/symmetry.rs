@@ -241,7 +241,7 @@ fn with_axes(group: &SpaceGroup, axes: &Affine) -> Result<SpaceGroup, CrystalErr
     SpaceGroup::new(all).map_err(refused)
 }
 
-fn read(text: &str) -> Result<(SpaceGroup, Option<Known>), CrystalError> {
+pub fn read(text: &str) -> Result<(SpaceGroup, Option<Known>), CrystalError> {
     let of = |known: Option<Known>| known.map(|own| (own.info.space_group.clone(), Some(own)));
     if let Ok(number) = text.trim().parse::<i32>() {
         let info = space_group_by_number(number).map_err(refused)?;
@@ -257,7 +257,7 @@ fn read(text: &str) -> Result<(SpaceGroup, Option<Known>), CrystalError> {
     Ok((named(text)?.1, None))
 }
 
-fn operator(own: &SymmetryOperation) -> Operator {
+pub fn operator(own: &SymmetryOperation) -> Operator {
     let map = Affine::of(own);
     Operator {
         operation: map.text(),
@@ -606,7 +606,7 @@ impl SymmetryOf {
     }
 }
 
-fn operators(text: &mut String, own: &[Operator]) -> Written {
+pub fn operators(text: &mut String, own: &[Operator]) -> Written {
     let most = own.iter().map(|own| own.operation.chars().count()).max();
     let most = most.unwrap_or(0);
     for (i, own) in own.iter().enumerate() {

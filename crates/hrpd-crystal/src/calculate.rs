@@ -14,6 +14,7 @@ use crate::matrices::{self, AskMatrices, Matrices};
 use crate::matter::{self, Matter, Properties};
 use crate::molecule::{self, AskMolecule, Molecules};
 use crate::positions::{self, AskPositions, Positions};
+use crate::star::{self, AskStar, StarOf};
 use crate::symmetry::{self, AskSymmetry, SymmetryOf};
 use crate::ub::{self, AskOrientation, Orientation};
 use crate::{CrystalError, Matrix, Vector};
@@ -146,6 +147,8 @@ pub enum Calculate {
     Matrices(AskMatrices),
     /// The cell and its axes from the orientation matrix UB of a diffractometer.
     Orientation(AskOrientation),
+    /// The star and the little group of a propagation vector.
+    Star(AskStar),
     /// Density, F(000), absorption and scattering length density.
     Matter(Matter),
     /// Operations, Wyckoff positions, sites and maximal subgroups of a space group.
@@ -184,6 +187,7 @@ pub enum Calculated {
     Displacements(Displacements),
     Matrices(Matrices),
     Orientation(Orientation),
+    Star(StarOf),
     Matter(Properties),
     Factors(Factors),
     Symmetry(Box<SymmetryOf>),
@@ -287,6 +291,7 @@ pub fn calculate(
         }
         Calculate::Matrices(asked) => Calculated::Matrices(matrices::matrices(asked)?),
         Calculate::Orientation(asked) => Calculated::Orientation(ub::orientation(asked)?),
+        Calculate::Star(asked) => Calculated::Star(star::star(asked)?),
         Calculate::Molecule(asked) => Calculated::Molecule(molecule::molecules(asked)?),
         Calculate::Matter(asked) => Calculated::Matter(matter::properties(asked)?),
         Calculate::Factors {
@@ -339,6 +344,7 @@ impl Calculated {
             Self::Displacements(own) => own.write(&mut text),
             Self::Matrices(own) => own.write(&mut text),
             Self::Orientation(own) => own.write(&mut text),
+            Self::Star(own) => own.write(&mut text),
             Self::Matter(own) => own.write(&mut text),
             Self::Factors(own) => own.write(&mut text),
             Self::Symmetry(own) => own.write(&mut text),

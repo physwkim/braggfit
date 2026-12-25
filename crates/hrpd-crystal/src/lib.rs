@@ -16,6 +16,7 @@ mod molecule;
 mod positions;
 mod reduce;
 mod settings;
+mod star;
 mod subgroups;
 mod symmetry;
 mod twins;
@@ -37,6 +38,7 @@ pub use reduce::{
     Absent, Class, Condition, Disagreeing, Forbidding, Friedel, MeanIntensity, Place, Reduce,
     Reduced, Shell, reduce,
 };
+pub use star::{Arm, AskStar, StarOf};
 pub use symmetry::{
     AskSymmetry, Cosets, Domain, DomainKind, Keeps, Operator, Site, Split, Subgroup, SymmetryOf,
     Wyckoff,

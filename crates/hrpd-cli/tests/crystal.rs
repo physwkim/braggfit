@@ -214,6 +214,8 @@ fn small_calculations_are_printed() {
     let ub = ["--multiplied-by", "0.5", "0 -0.1 0; 0.1 0 0; 0 0 0.05"];
     let said = run(&["orientation"], &[], &ub);
     assert!(said.contains("5.00000 5.00000 10.00000"), "{said}");
+    let said = run(&["star", "P m -3 m", "0 0 1/2"], &cubic, &[]);
+    assert!(said.contains("3 arms") && said.contains("d 10.0"), "{said}");
     let more = ["--units", "4", "--wavelength", "1.5406"];
     let said = run(
         &["matter", "CeO2"],

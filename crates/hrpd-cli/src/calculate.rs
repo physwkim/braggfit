@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use hrpd_cli::input::Error;
 use hrpd_cli::print;
 use hrpd_crystal::{
-    AskBody, AskDisplacements, AskMatrices, AskMolecule, AskOrientation, AskPositions, AskSymmetry,
-    Calculate, Displacement, Frame, Matrix, Matter, Named, Radiation, Unit, Vector, calculate,
-    input,
+    AskBody, AskDisplacements, AskMatrices, AskMolecule, AskOrientation, AskPositions, AskStar,
+    AskSymmetry, Calculate, Displacement, Frame, Matrix, Matter, Named, Radiation, Unit, Vector,
+    calculate, input,
 };
 
 #[derive(Clone, clap::Subcommand)]
@@ -139,6 +139,20 @@ pub enum Calculator {
         /// What lengths in it are multiplied by: the wavelength in Å, or 6.28319 for 2π
         #[arg(long)]
         multiplied_by: Option<f64>,
+    },
+    /// The star and the little group of a propagation vector
+    Star {
+        /// Space group: a symbol, a number, or operations as "-x,-y,-z; x+1/2,y,-z"
+        group: String,
+        /// "0 0 1/2" in a*, b* and c*
+        #[arg(value_parser = input::vector, allow_hyphen_values = true)]
+        k: Vector,
+        /// "a b c α β γ" in Å and degrees, for the lengths
+        #[arg(long, value_parser = input::cell)]
+        cell: Option<[f64; 6]>,
+        /// Å, for 2θ
+        #[arg(long)]
+        wavelength: Option<f64>,
     },
     /// Density, F(000), absorption and scattering length density
     Matter {
@@ -350,6 +364,17 @@ pub fn calculator(asked: &Calculator) -> Result<(), Error> {
             ub,
             transposed,
             multiplied_by,
+        }),
+        Calculator::Star {
+            group,
+            k,
+            cell,
+            wavelength,
+        } => Calculate::Star(AskStar {
+            group,
+            k,
+            cell,
+            wavelength,
         }),
         Calculator::Matter {
             formula,

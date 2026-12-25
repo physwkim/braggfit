@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use egui::{ComboBox, TextEdit, Ui};
 use hrpd_crystal::{
-    AskBody, AskDisplacements, AskMatrices, AskMolecule, AskOrientation, AskPositions, AskSymmetry,
-    Calculate, Calculated, Displacement, Frame, Matter, Named, Radiation, Unit, calculate, input,
+    AskBody, AskDisplacements, AskMatrices, AskMolecule, AskOrientation, AskPositions, AskStar,
+    AskSymmetry, Calculate, Calculated, Displacement, Frame, Matter, Named, Radiation, Unit,
+    calculate, input,
 };
 use hrpd_mcp::view;
 
@@ -30,6 +31,7 @@ enum Kind {
     Displacements,
     Matrices,
     Orientation,
+    Star,
     Matter,
     Factors,
     Symmetry,
@@ -83,12 +85,14 @@ const MATRICES: Field = ("matrices", "0 1 0; 1 0 0; 0 0 -1 or b a -c or P F");
 
 const UB: Field = ("UB", "11 12 13; 21 22 23; 31 32 33");
 const TIMES: Field = ("multiplied by", "1; 6.28319 for 2π; or λ in Å");
+const K: Field = ("k", "0 0 1/2");
+const FOR_LENGTHS: Field = ("cell", "a b c α β γ, for lengths");
 const LISTS: [Field; 7] = [
     HKL, POINTS, OF_ANGLES, DIRECTIONS, PLACES, DISPLACED, MATRICES,
 ];
 
 impl Kind {
-    const ALL: [(Self, &'static str, &'static [Field]); 13] = [
+    const ALL: [(Self, &'static str, &'static [Field]); 14] = [
         (
             Self::Planes,
             "d, Q and 2θ of reflections",
@@ -126,6 +130,11 @@ impl Kind {
         ),
         (Self::Matrices, "products of matrices", &[MATRICES]),
         (Self::Orientation, "cell from a UB matrix", &[UB, TIMES]),
+        (
+            Self::Star,
+            "star of a propagation vector",
+            &[ANY_GROUP, K, FOR_LENGTHS, WAVELENGTH],
+        ),
         (
             Self::Matter,
             "density and absorption",
@@ -289,6 +298,12 @@ impl Calculator {
                 ub: input::matrix(self.text(UB))?,
                 transposed: self.reciprocal_rows,
                 multiplied_by: self.number(TIMES)?,
+            }),
+            Kind::Star => Calculate::Star(AskStar {
+                group: self.text(ANY_GROUP).to_owned(),
+                k: input::vector(self.text(K))?,
+                cell: given(self.text(FOR_LENGTHS)).map(input::cell).transpose()?,
+                wavelength: wavelength?,
             }),
             Kind::Matter => Calculate::Matter(Matter {
                 formula: self.text(FORMULA).trim().to_owned(),

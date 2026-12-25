@@ -98,6 +98,7 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         "hrpd calculator orientation \"0 -0.2 0; 0.2 0 0; 0 0 0.1\"",
         &[],
     ),
+    ("hrpd calculator star \"P m -3 m\" \"0 0 1/2\"", &[]),
     (
         "hrpd axes project.json phase \"1 0 1; 0 1 0; -1 0 0\" --save new.json",
         &[("project.json phase", "pbso4.h5 PbSO4")],
