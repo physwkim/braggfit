@@ -158,7 +158,23 @@ pub fn tables(
 
     let name = setting.file(FILE);
     let mut toml = format!("[{}]\nfile = \"{name}\"\n", setting.table("data"));
-    if let Some(weighting) = weighting(setting.pattern, log) {
+    let mut weighting = weighting(setting.pattern, log);
+    let follows = |m: &Member| m.contribution.orientation.item.rmu_c.get() > 0.9;
+    if let Some(own) = setting.phases.iter().find(|m| follows(m)) {
+        let line = own.contribution.orientation.line;
+        if weighting.is_some() {
+            log.drop(line, "RMuc", "weights divided by χ² beside those of Iwg");
+        } else if !setting.phases.iter().all(follows) {
+            log.drop(
+                line,
+                "RMuc",
+                "weights divided by χ² for some phases of a list",
+            );
+        } else {
+            weighting = Some("\"chi2\"".into());
+        }
+    }
+    if let Some(weighting) = weighting {
         writeln!(toml, "weighting = {weighting}").ok()?;
     }
     let table = setting.table("data.intensities");
@@ -190,13 +206,6 @@ pub fn tables(
         if weight_of(other) != weight(setting) {
             let reason = "another weight than that of the first phase";
             log.drop(own.line, "RMua", reason);
-        }
-        if own.item.rmu_c.get() > 0.9 {
-            let reason = "weights divided by χ²";
-            match setting.scope {
-                Some(_) => log.drop(own.line, "RMuc", reason),
-                None => log.note(own.line, "RMuc", format!("{reason}; it moves no value")),
-            }
         }
     }
     if setting.scope.is_none() && weight(setting) != 1.0 {

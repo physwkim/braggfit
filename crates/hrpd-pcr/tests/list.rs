@@ -236,13 +236,13 @@ fn what_a_list_cannot_say_is_refused_by_name() {
             "       2\n      51.00",
             "Ext-Model",
         ),
-        ("  3.0000  0.0000    1 ", "  3.0000  1.0000    1 ", ""),
+        ("  3.0000  0.0000    1 ", "  3.0000  1.0000    1 ", "RMuc"),
         ("  3.0000  0.0000    1 ", "  3.0000  0.0000    2 ", "Jtyp"),
     ] {
         let text = with(CRYSTAL, old, new);
         match convert(&text, Some(TWINNED), false) {
-            Err(reasons) => assert!(!item.is_empty() && reasons.contains(item), "{reasons}"),
-            Ok(done) => assert!(item.is_empty() && done.notes.iter().any(|n| n.item == "RMuc")),
+            Err(reasons) => assert!(reasons.contains(item), "{reasons}"),
+            Ok(_) => panic!("{item}"),
         }
     }
     let heavier = with(CRYSTAL, "  1.0000  3.0000", "  2.0000  3.0000");
@@ -592,4 +592,17 @@ fn each_phase_in_a_white_beam_has_a_list_of_its_own() {
 fn half_a_wavelength_is_not_taken_beside_a_wavelength_for_each_reflection() {
     let reasons = refusal(&of_job(-1), WHITE);
     assert!(reasons.contains("x-Lambda/2"), "{reasons}");
+}
+
+#[test]
+fn weights_follow_the_misfit_of_a_list() {
+    let text = with(CRYSTAL, "  3.0000  0.0000    1 ", "  3.0000  1.0000    1 ");
+    let plain = with(&text, "WGHT 0.05 0.3 0.0 0.0 0.0 0.33333\n", "");
+    let sigma = with(
+        &plain,
+        "   0   3   0   0   0   0 ",
+        "   0   0   0   0   0   0 ",
+    );
+    let p = project(&sigma, TWINNED);
+    assert_eq!(p["data"]["weighting"].as_str(), Some("chi2"));
 }
