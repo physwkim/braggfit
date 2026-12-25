@@ -1,7 +1,7 @@
 //! What a structure solution needs of a pattern: the amplitudes its model scatters with, and the
 //! intensities a Le Bail fit leaves.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::LN_2;
 
 use phasesmith_crystallography::ScatteringBatch;
@@ -172,8 +172,30 @@ pub(crate) struct Division {
 pub(crate) struct Pair {
     /// With [`Extracted::factor`].
     pub members: [(usize, f64); 2],
-    /// [`Tie::Weight`] times the square of how near they are.
     pub tie: Tie,
+    /// Of [`Tie::Weight`], by how near they are; 1 for the other.
+    pub share: f64,
+}
+
+/// Difference of [`Pair::share`] that a fit does not have to follow.
+const SAME_SHARE: f64 = 1.0e-3;
+
+impl Division {
+    /// Whether a fit with this one is also one with `other`, of the same reflections.
+    pub fn serves(&self, other: &Self) -> bool {
+        let shares = |own: &Self| -> BTreeMap<[usize; 2], f64> {
+            let pairs = own.pairs.iter();
+            pairs
+                .map(|pair| (pair.members.map(|(i, _)| i), pair.share))
+                .collect()
+        };
+        let [here, there] = [shares(self), shares(other)];
+        let near = |pair| {
+            let [a, b] = [&here, &there].map(|own| own.get(pair).copied().unwrap_or(0.0));
+            (a - b).abs() < SAME_SHARE
+        };
+        self.held == other.held && here.keys().chain(there.keys()).all(near)
+    }
 }
 
 /// The intensities of one pattern among the unknowns of a fit.
@@ -696,11 +718,10 @@ impl Model<'_> {
                     if distance < reach {
                         division.pairs.push(Pair {
                             members: [(*i, a.factor), (*j, b.factor)],
-                            tie: match tie {
-                                Tie::Spread(_) => tie,
-                                Tie::Weight(weight) => {
-                                    Tie::Weight(weight * (1.0 - distance / reach).powi(2))
-                                }
+                            tie,
+                            share: match tie {
+                                Tie::Spread(_) => 1.0,
+                                Tie::Weight(_) => (1.0 - distance / reach).powi(2),
                             },
                         });
                     }

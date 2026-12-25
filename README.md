@@ -483,7 +483,8 @@ takes only these reflections and their equivalents from the data, and a warning 
 their mean, the spread that chance gives without a centre of symmetry; the data still overrule it. `overlap = { within = 0.1,
 weight = 1.0 }` instead is the restraint of FullProf's Pawley program (`Overlap_Fraction`, `Restraint_Weight`): stiffer the
 closer two reflections are, neighbours or not, and measured against what the data say of each. Its FWHM leaves out the size,
-strain and own widths of the phase.
+strain and own widths of the phase. What lies in `region` and what is near enough for `overlap` go by the refined cell: the
+fit is repeated until they stay.
 
 A phase of a neutron pattern can have a magnetic structure, whose intensity adds to the nuclear one with the same scale,
 cell, positions, occupancies and displacements:

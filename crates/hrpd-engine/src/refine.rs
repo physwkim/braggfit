@@ -591,8 +591,12 @@ fn check_bounds(params: &Params) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// The reflections and the nodes in each bin stay fixed during a fit, so that χ² is smooth. Fit
-/// once more when the result calls for others.
+/// Fits after which what an extraction holds and ties no longer has to agree with the cell.
+const DIVISIONS: usize = 8;
+
+/// The reflections and the nodes in each bin stay fixed during a fit, so that χ² is smooth, as does
+/// what an extraction holds and ties. Fit once more when the result calls for others, and until the
+/// cell and the widths that come out are those that tell what is held and tied.
 fn settle<'a>(
     params: &Params,
     build: impl Fn(&Params) -> Result<Stack<'a>, EngineError>,
@@ -605,11 +609,28 @@ fn settle<'a>(
         return Ok(outcome);
     }
     let again = build(&outcome.params)?;
-    if model.same_reflections(&again) && model.nodes_serve(&outcome.params)? {
+    if model.same_reflections(&again)
+        && model.nodes_serve(&outcome.params)?
+        && model.division_serves(params, &outcome.params)?
+    {
         return Ok(outcome);
     }
-    let control = control.following(&outcome);
-    fit(&again, &outcome.params, &control)
+    let mut control = control.clone();
+    let mut outcome = outcome;
+    for _ in 1..DIVISIONS {
+        control = control.following(&outcome);
+        let start = outcome.params;
+        outcome = fit(&again, &start, &control)?;
+        if outcome.status != Status::Converged || again.division_serves(&start, &outcome.params)? {
+            return Ok(outcome);
+        }
+    }
+    outcome.warnings.push(
+        "which reflections an extraction holds or ties still changes with the refined cell and \
+         widths: change `region` or `within` a little"
+            .into(),
+    );
+    Ok(outcome)
 }
 
 /// Le Bail extraction: the intensity of every reflection inside the data is an unknown
@@ -880,7 +901,9 @@ impl Alike {
             }
             Tie::Weight(weight) => {
                 let [c, d] = curvature;
-                (share * weight * (c * d).sqrt() * b / a).sqrt().recip()
+                (share * weight * pair.share * (c * d).sqrt() * b / a)
+                    .sqrt()
+                    .recip()
             }
         };
         Self {
