@@ -539,6 +539,22 @@ const WITH_FILE: Case = Case {
     ..RIETVELD
 };
 
+const SYMMETRIC: Case = Case {
+    prepare: |setup| bank(setup, PulseShape::Symmetric, Some(6.0e-4)),
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/uiso", 0.012),
+        ("pattern/sigma1", 30.0),
+        ("pattern/gamma1", 4.0),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
 const IKEDA_CARPENTER: Case = Case {
     prepare: |setup| bank(setup, PulseShape::IkedaCarpenter, None),
     truth: &[
@@ -1723,6 +1739,7 @@ fn extinction_pulls_are_standard_normal() {
 fn a_bank_recovers_the_truth() {
     recovers_the_truth(&BACK_TO_BACK);
     recovers_the_truth(&IKEDA_CARPENTER);
+    recovers_the_truth(&SYMMETRIC);
     recovers_the_truth(&WITH_FILE);
     recovers_the_truth(&CROSSOVER);
 }

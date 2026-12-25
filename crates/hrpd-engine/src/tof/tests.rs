@@ -18,6 +18,7 @@ fn values(pulse: PulseShape, absorption: &[f64]) -> Vec<f64> {
         PulseShape::Crossover => &[
             7.0, 4900.0, 0.7, 1.5, 0.5, 2.0, 9.0, 1.0, 1.0, 10.0, 60.0, 5.0,
         ],
+        PulseShape::Symmetric => &[],
     });
     all.extend_from_slice(absorption);
     all
@@ -223,7 +224,8 @@ fn a_line_ends_below_the_rounding_error() {
             kept: [true; 3],
         };
         let x: Vec<f64> = (0..10000).map(|i| 15000.0 + f64::from(i)).collect();
-        let pulsed = Pulsed { floor: 0.0, shape };
+        let pulse = shape.exponentials().unwrap();
+        let pulsed = Pulsed { floor: 0.0, pulse };
         let y = pulsed.profile(&x, &peaks, &[]).unwrap().accumulation.y;
         let height = y.iter().copied().fold(0.0, f64::max);
         let mut drawn = y.iter().copied().filter(|&y| y != 0.0);
@@ -243,6 +245,23 @@ const CROSSED: &str = "Made up\n\
     ALFBE 0.5 1 2 10\nALFBT 9 60 1 5\n";
 const LISTS: &str = "Made up\nTWOTH 60\nLIST_SIG_GAM_ALF_BET_SHIFT 3\n\
     1.0 50 3 0.6 0.08 -1\n2.0 200 5 0.3 0.04 3\n3.0 500 6 0.2 0.03 2\n";
+
+#[test]
+fn a_file_without_rates_is_for_a_bank_without_a_pulse() {
+    let (widths, _) = FILE.split_once("ALFBE").unwrap();
+    let filed = |text| filed(PulseShape::Symmetric, text, 5);
+    let bank = filed(widths).unwrap();
+    let ray = ray(&bank, 1.0);
+    let own = vec![0.0; bank.parameters().len()];
+    let own = [&[0.0, 5000.0], &own[2..]].concat();
+    assert_eq!(own.len(), PULSE);
+    assert_eq!(bank.widths(&ray, &own).unwrap().variance.value, 47.0);
+    assert!(bank.tails(&ray, &own).is_none());
+    for refused in [FILE, LISTS] {
+        let error = filed(refused).err().unwrap().to_string();
+        assert!(error.contains("a rise and a decay"), "{error}");
+    }
+}
 
 fn filed(pulse: PulseShape, text: &str, res: i32) -> Result<Bank, EngineError> {
     Bank::new(&bank(pulse))?.with_file(&ResolutionFile::new(text, res, 0, None)?, res)

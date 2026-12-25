@@ -3060,6 +3060,10 @@ mod tests {
             terms("\"ikeda_carpenter\"").unwrap(),
             expected(PulseShape::IkedaCarpenter, None, None)
         );
+        assert_eq!(
+            terms("\"symmetric\"").unwrap(),
+            expected(PulseShape::Symmetric, None, None)
+        );
         let measured = Pattern::read(&directory.join("tiny.xye")).unwrap();
         let points = measured.two_theta.iter().zip(&measured.intensity);
         let table = IncidentSpectrum::Table(points.map(|(t, y)| [*t, *y]).collect());

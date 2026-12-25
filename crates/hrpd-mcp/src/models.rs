@@ -105,6 +105,10 @@ pub fn corrections() -> Vec<Value> {
             "spectrum": null, "absorption": { "cylinder": { "mu_r": 0.1, "per_angstrom": 0.1 } },
         } }),
         json!({ "time_of_flight": {
+            "two_theta": 90.0, "dif_c": 5000.0, "pulse": "symmetric", "relative_bins": null,
+            "spectrum": null, "absorption": null,
+        } }),
+        json!({ "time_of_flight": {
             "two_theta": 150.0, "dif_c": 5000.0, "pulse": "ikeda_carpenter", "relative_bins": 0.0005,
             "spectrum": { "table": [[1000.0, 100.0], [10000.0, 1000.0], [30000.0, 200.0]] },
             "absorption": { "plate": { "mu_t": 0.1, "per_angstrom": 0.1 } },

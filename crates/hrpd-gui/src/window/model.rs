@@ -109,10 +109,11 @@ struct BankForm {
     pulse: PulseShape,
 }
 
-const PULSES: [(PulseShape, &str); 3] = [
+const PULSES: [(PulseShape, &str); 4] = [
     (PulseShape::BackToBack, "back to back exponentials"),
     (PulseShape::IkedaCarpenter, "Ikeda and Carpenter"),
     (PulseShape::Crossover, "epithermal and thermal"),
+    (PulseShape::Symmetric, "none, symmetric peaks"),
 ];
 
 const MOMENTS: &str = "A phase with waves has its moments among them, under Modulated structures; for a magnetic structure \

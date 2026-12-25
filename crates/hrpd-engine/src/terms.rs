@@ -17,7 +17,7 @@ use crate::paired::Paired;
 use crate::shapes::{
     Accumulation, Analytic, Drawn, LOCAL, PeakShape, Symmetric, accumulate, asymmetry_factor,
 };
-use crate::tails::scaled_erfc;
+use crate::tails::{Pulse, scaled_erfc};
 use crate::tof::{Bank, is_of_times};
 use crate::{
     AngleCurve, Capillary, CellAxis, Component, CorrelatedStrain, DirectedPart, DirectedStrain,
@@ -25,10 +25,9 @@ use crate::{
     ExtraSize, Film, FilmLayer, FixedIncidence, HarmonicStrain, Harmonics, HklFactor, HklFactors,
     HklShift, HklShifts, Integrated, IntensityCurve, IntensityList, LineAbsorption, LineThickness,
     Lorentz, LorentzLaw, MagneticLines, March, Offset, Oriented, OverallDisplacement, Overflow,
-    PairDistribution, PhaseShift, Pitschke, Plate, PoleDensity, PoleShare, Poles, PulseShape,
-    Radiation, ResolutionFile, Roughness, SatelliteSize, Single, Size, SizeShape, Strain,
-    StrainComponent, TextureAxis, TextureMixture, TimeOfFlight, Transmission, Turbostratic,
-    VariableSlit, upstream,
+    PairDistribution, PhaseShift, Pitschke, Plate, PoleDensity, PoleShare, Poles, Radiation,
+    ResolutionFile, Roughness, SatelliteSize, Single, Size, SizeShape, Strain, StrainComponent,
+    TextureAxis, TextureMixture, TimeOfFlight, Transmission, Turbostratic, VariableSlit, upstream,
 };
 
 /// Largest axial span, in FWHM, that [`Axial`] integrates to 0.1 % of the height.
@@ -884,7 +883,7 @@ pub(crate) trait FixedAngle: Term {
     fn per_degree(&self, ray: &Ray, values: &[f64]) -> Effect;
 
     /// Of the source, which then gives the shape of all peaks.
-    fn pulse(&self) -> Option<PulseShape> {
+    fn pulse(&self) -> Option<Pulse> {
         None
     }
 }
@@ -934,12 +933,16 @@ impl Terms {
         if let Some(spec) = TimeOfFlight::of(setup) {
             spec.check(setup)?;
             let bank = Bank::of(setup)?.expect("it has its specification");
+            if bank.pulse().is_none() {
+                nothing_of_a_pulse(setup)?;
+            }
             let bank = Arc::new(bank.with_phases(&setup.phases).over(ends)?);
             return Ok(Self::at_one_angle(setup, bank));
         }
         if let Some(detector) = EnergyDispersive::of(setup) {
             EnergyDispersive::check(setup)?;
             nothing_of_times(setup)?;
+            nothing_of_a_pulse(setup)?;
             let detector = Arc::new(EnergyDetector::new(&detector)?.over(ends)?);
             return Ok(Self::at_one_angle(setup, detector));
         }
@@ -951,6 +954,7 @@ impl Terms {
             ));
         }
         nothing_of_times(setup)?;
+        nothing_of_a_pulse(setup)?;
         crate::geometry::check(&setup.terms)?;
         let polarization = LorentzPolarization::of(setup);
         if let Some(list) = IntensityList::of(setup) {
@@ -1359,11 +1363,15 @@ fn nothing_of_times(setup: &Setup) -> Result<(), EngineError> {
             "a resolution file over times of flight needs a time-of-flight pattern".into(),
         ));
     }
+    Ok(())
+}
+
+fn nothing_of_a_pulse(setup: &Setup) -> Result<(), EngineError> {
     let mut specs = setup.terms.iter().filter_map(|term| term.spec());
     if specs.any(|spec| matches!(spec, TermSpec::Single { pulse: true, .. })) {
         return Err(EngineError::Unsupported(
             "the rise and the fall of the pulse of a single reflection need a time-of-flight \
-             pattern"
+             pattern whose pulse has them"
                 .into(),
         ));
     }

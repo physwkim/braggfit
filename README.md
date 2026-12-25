@@ -390,7 +390,7 @@ published values, and every fit with it says so.
 
 `resolution = { file = "instrument.irf", res = 1 }` under `[instrument]` adds the widths of a resolution file to
 those of the sample; `bank` counts from 0, and `wavelengths = [λ1, λ2]` says which lines two sets of constants are for.
-With `time_of_flight` the file is one with `res = 5` (`back_to_back`, `ikeda_carpenter`) or `res = 6` (`crossover`). Its
+With `time_of_flight` the file is one with `res = 5` (`back_to_back`, `ikeda_carpenter`, `symmetric` without rates) or `res = 6` (`crossover`). Its
 constants add to the parameters of the same meaning (SIGMA to sigma2, sigma1, sigma0, GAMMA to gamma2, gamma1, gamma0,
 ALFBE and ALFBT to the rates), and its lists of widths, rates and shifts are linear in d between their points and
 constant beyond. sigma1 and the rates that the file gives start at 0 then and stand for what the sample adds; in a
@@ -948,7 +948,7 @@ radiation = "neutron"
 [instrument.time_of_flight]
 two_theta = 152.9
 dif_c = 20752.1                    # µs/Å
-pulse = "back_to_back"             # or "ikeda_carpenter", "crossover"
+pulse = "back_to_back"             # or "ikeda_carpenter", "crossover", "symmetric"
 spectrum = { file = "vanadium.dat" }          # of data not divided by it; or { range = […], coefficients = […] }
 absorption = { cylinder = { mu_r = 0.0, per_angstrom = 0.16 } }   # or plate, exponential
 ```
@@ -961,7 +961,7 @@ The time is zero + difC d + difA d² + difB/d, the Gaussian variance sigma0 + si
 sigma_over_d2/d² + sigma_times_d d and the Lorentzian FWHM gamma0 + gamma1 d + gamma2 d², all under `pattern/`. The sigmaQ of files
 before version 31 is sigma_over_d2. The pulse rises with alpha0 + alpha1/d + alphaQ/√d and falls with beta0 + beta1/d⁴ +
 betaQ/d² (back to back), or has the alpha0, alpha1, beta0 and kappa of Ikeda and Carpenter; `crossover` has a second
-set for epithermal neutrons, whose names end in `_e`. Start with sigma1 and the rates near those of the instrument: a
+set for epithermal neutrons, whose names end in `_e`; `symmetric` has neither rise nor fall (Npr = 7), for long pulses. Start with sigma1 and the rates near those of the instrument: a
 peak below a third of a bin is refused. GSAS files of times are not read.
 
 White X-rays with a detector that measures energies at a fixed angle have energies (keV) in place of angles

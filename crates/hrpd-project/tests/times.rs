@@ -282,6 +282,8 @@ fn another_pulse_goes_with_single_reflections_in_times() {
         project.execute(terms(pulse)).unwrap();
         calculates(&project.snapshot());
     }
+    let refused = project.execute(terms(PulseShape::Symmetric)).unwrap_err();
+    assert!(refused.to_string().contains("whose pulse has them"));
 }
 
 #[test]

@@ -52,6 +52,7 @@ use crate::sampling::{self, Bins, Nodes};
 use crate::shapes::{Analytic, LOCAL, PeakShape, Symmetric, takes_axial};
 use crate::shell::ShellModel;
 use crate::stacked::Stacked;
+use crate::tails::Pulse;
 use crate::terms::{
     AXIAL, Broadening, Condition, Effect, FixedAngle, Parameter, Peaks as ShapePeaks, Profile,
     PseudoVoigt, Ray, RayKind, Shape, SmallestMagneticSpacing, SmallestSpacing, Tails, Term,
@@ -59,8 +60,8 @@ use crate::terms::{
 };
 use crate::tof::{FALL, Pulsed};
 use crate::{
-    ELECTRON, EnergyDispersive, EngineError, FEMTOMETRE, PulseShape, Radiation, TimeOfFlight,
-    anomalous, neutron, unsupported, upstream,
+    ELECTRON, EnergyDispersive, EngineError, FEMTOMETRE, Radiation, TimeOfFlight, anomalous,
+    neutron, unsupported, upstream,
 };
 
 /// Part of a pattern below which a slope by a moment is rounding.
@@ -560,8 +561,11 @@ type Shapes = (Vec<Box<dyn Shape>>, Vec<usize>);
 
 fn shapes(setup: &Setup, floor: f64) -> Result<Shapes, EngineError> {
     if let Some(TimeOfFlight { pulse: shape, .. }) = TimeOfFlight::of(setup) {
-        let pulsed = Pulsed { floor, shape };
-        return Ok((vec![Box::new(pulsed)], vec![0; setup.phases.len()]));
+        let own: Box<dyn Shape> = match shape.exponentials() {
+            Some(pulse) => Box::new(Pulsed { floor, pulse }),
+            None => Box::new(Plain { floor }),
+        };
+        return Ok((vec![own], vec![0; setup.phases.len()]));
     }
     if EnergyDispersive::of(setup).is_some() {
         return Ok((vec![Box::new(Plain { floor })], vec![0; setup.phases.len()]));
@@ -2692,7 +2696,7 @@ impl<'a> Model<'a> {
     }
 
     /// First and last time of the pulse around a line's position.
-    fn pulse_span(&self, pulse: PulseShape, ray: &Ray, values: &Values) -> Option<[f64; 2]> {
+    fn pulse_span(&self, pulse: Pulse, ray: &Ray, values: &Values) -> Option<[f64; 2]> {
         pulse.span(&self.terms.tails(ray, &values.terms)?)
     }
 
@@ -5317,6 +5321,7 @@ mod tests {
             PulseShape::BackToBack,
             PulseShape::IkedaCarpenter,
             PulseShape::Crossover,
+            PulseShape::Symmetric,
         ] {
             let (setup, mut params) = two_in_a_bank(pulse);
             params.get_mut("g/scale").unwrap().value = 0.0;
@@ -5537,6 +5542,32 @@ mod tests {
     #[test]
     fn ikeda_carpenter_derivatives_match_finite_differences() {
         check_bank(PulseShape::IkedaCarpenter);
+    }
+
+    #[test]
+    fn derivatives_without_a_pulse_match_finite_differences() {
+        check_bank(PulseShape::Symmetric);
+    }
+
+    #[test]
+    fn a_pulse_that_ends_at_once_is_none() {
+        let (without, params) = bank(None, PulseShape::Symmetric);
+        let (with, mut fast) = bank(None, PulseShape::BackToBack);
+        for (name, param) in &params {
+            fast.get_mut(name).unwrap().value = param.value;
+        }
+        for name in ["alpha1", "alphaQ", "beta1", "betaQ"] {
+            fast.get_mut(&format!("pattern/{name}")).unwrap().value = 0.0;
+        }
+        for name in ["alpha0", "beta0"] {
+            fast.get_mut(&format!("pattern/{name}")).unwrap().value = 200.0;
+        }
+        let plain = calculate(&without, &params).unwrap().calculated;
+        let pulsed = calculate(&with, &fast).unwrap().calculated;
+        let highest = plain.iter().copied().fold(0.0, f64::max);
+        for (a, b) in plain.iter().zip(&pulsed) {
+            assert!((a - b).abs() < 1.0e-5 * highest, "{a} {b}");
+        }
     }
 
     #[test]

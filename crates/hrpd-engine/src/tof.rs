@@ -42,6 +42,9 @@ pub enum PulseShape {
     /// n = ½ erfc(crossover_width (crossover - 1/d)), and back-to-back exponentials with
     /// 1/α = n (alpha0_e + alpha1_e d) + (1 - n) (alpha0_t - alpha1_t/d) µs; the same for β.
     Crossover,
+    /// No rise and no decay: the pseudo-Voigt of Thompson, Cox & Hastings alone, as for long
+    /// pulses that choppers cut.
+    Symmetric,
 }
 
 /// Neutrons per µs by time of flight, for data that are not divided by them.
@@ -496,7 +499,9 @@ impl Bank {
         let of_pattern = of_pattern(spec);
         let of_time = match spec.pulse {
             PulseShape::Crossover => PULSE..PULSE + 4,
-            PulseShape::BackToBack | PulseShape::IkedaCarpenter => PULSE..PULSE,
+            PulseShape::BackToBack | PulseShape::IkedaCarpenter | PulseShape::Symmetric => {
+                PULSE..PULSE
+            }
         };
         let shared = (SIGMA..of_pattern.len()).filter(|i| !of_time.contains(i));
         Ok(Self {
@@ -566,15 +571,19 @@ impl Bank {
         if has_pulse && pulse == PulseShape::Crossover && thermal.is_none() {
             return refuse("gives ALFBE and not ALFBT");
         }
-        let of_pulse: [&str; 4] = match pulse {
-            PulseShape::BackToBack => ["alpha0", "beta0", "alpha1", "beta1"],
-            PulseShape::IkedaCarpenter => ["alpha0", "beta0", "alpha1", "kappa"],
-            PulseShape::Crossover => ["alpha0_e", "beta0_e", "alpha1_e", "beta1_e"],
+        if has_pulse && pulse == PulseShape::Symmetric {
+            return refuse("gives a rise and a decay, which the pulse symmetric has not");
+        }
+        let of_pulse: &[&str] = match pulse {
+            PulseShape::BackToBack => &["alpha0", "beta0", "alpha1", "beta1"],
+            PulseShape::IkedaCarpenter => &["alpha0", "beta0", "alpha1", "kappa"],
+            PulseShape::Crossover => &["alpha0_e", "beta0_e", "alpha1_e", "beta1_e"],
+            PulseShape::Symmetric => &[],
         };
         let widths = ["sigma2", "sigma1", "sigma0", "gamma2", "gamma1", "gamma0"];
         let mut named: Vec<(&str, f64)> = (widths.into_iter())
             .zip(flight.sigma.into_iter().chain(flight.gamma))
-            .chain(of_pulse.into_iter().zip(constants))
+            .chain(of_pulse.iter().copied().zip(constants))
             .collect();
         if let Some(thermal) = thermal.filter(|_| pulse == PulseShape::Crossover) {
             named.extend(
@@ -917,6 +926,11 @@ impl Bank {
                     share: none,
                 }
             }
+            PulseShape::Symmetric => Tails {
+                rise: none.clone(),
+                fall: none.clone(),
+                share: none,
+            },
         }
     }
 
@@ -1071,6 +1085,7 @@ fn pulse_parameters(spec: &TimeOfFlight) -> Vec<Parameter> {
             all[3].limits = [0.0, f64::INFINITY];
             all
         }
+        PulseShape::Symmetric => Vec::new(),
     }
 }
 
@@ -1136,8 +1151,8 @@ impl FixedAngle for Bank {
         effect
     }
 
-    fn pulse(&self) -> Option<PulseShape> {
-        Some(self.spec.pulse)
+    fn pulse(&self) -> Option<Pulse> {
+        self.spec.pulse.exponentials()
     }
 }
 
@@ -1290,12 +1305,11 @@ impl Term for Bank {
         }
         for d in [low, high] {
             match self.spec.pulse {
-                PulseShape::BackToBack => {}
+                PulseShape::BackToBack | PulseShape::Crossover | PulseShape::Symmetric => {}
                 PulseShape::IkedaCarpenter => {
                     let rate = "rate of rise (alpha0, alpha1)";
                     add(rate, d, 0.0, PULSE, &[1.0, self.wavelength(d)]);
                 }
-                PulseShape::Crossover => {}
             }
         }
         if self.spec.pulse == PulseShape::Crossover {
@@ -1372,6 +1386,7 @@ impl Term for Bank {
     }
 
     fn tails(&self, ray: &Ray, values: &[f64]) -> Option<Tails> {
+        self.spec.pulse.exponentials()?;
         let [rise, fall, share] = self.summed(ray, values, |values| {
             let Tails { rise, fall, share } = self.rates(ray, values);
             [rise, fall, share]
@@ -1404,10 +1419,21 @@ impl Term for Bank {
 pub(crate) struct Pulsed {
     /// Variance (µs²) every peak has besides its own.
     pub floor: f64,
-    pub shape: PulseShape,
+    pub pulse: Pulse,
 }
 
 impl PulseShape {
+    /// `None` for one that gives the peaks no rise and no decay.
+    pub(crate) fn exponentials(self) -> Option<Pulse> {
+        match self {
+            Self::BackToBack | Self::Crossover => Some(Pulse::BackToBack),
+            Self::IkedaCarpenter => Some(Pulse::IkedaCarpenter),
+            Self::Symmetric => None,
+        }
+    }
+}
+
+impl Pulse {
     /// First and last time that the pulse of a peak at 0 reaches; `None` without positive rates.
     pub(crate) fn span(self, tails: &Tails) -> Option<[f64; 2]> {
         let (rise, fall) = (tails.rise.value, tails.fall.value);
@@ -1415,7 +1441,7 @@ impl PulseShape {
             return None;
         }
         Some(match self {
-            Self::BackToBack | Self::Crossover => [-FALL / rise, FALL / fall],
+            Self::BackToBack => [-FALL / rise, FALL / fall],
             // t² e⁻ᵅᵗ needs longer than e⁻ᵅᵗ.
             Self::IkedaCarpenter => [0.0, (1.5 * FALL / rise).max(FALL / fall)],
         })
@@ -1447,10 +1473,6 @@ impl Shape for Pulsed {
 
     fn profile(&self, x: &[f64], peaks: &Peaks, _: &[f64]) -> Result<Profile, EngineError> {
         GridView::new(x).map_err(upstream)?;
-        let kind = match self.shape {
-            PulseShape::BackToBack | PulseShape::Crossover => Pulse::BackToBack,
-            PulseShape::IkedaCarpenter => Pulse::IkedaCarpenter,
-        };
         let rows = peaks.broadening.len();
         let accumulation = accumulate::<6>(x.len(), peaks, rows, |peak, samples| {
             let (position, widths) = (peaks.position[peak], &peaks.widths[peak]);
@@ -1460,7 +1482,7 @@ impl Shape for Pulsed {
             let rates = [&tails.rise, &tails.fall, &tails.share].map(|part| part.value);
             // Without a Lorentzian part nothing is left beyond the exponentials. They end below the
             // rounding error, at e⁻³⁶: a point that crosses a step in the profile stops a fit.
-            let support = match (eta[0] == 0.0, self.shape.span(tails)) {
+            let support = match (eta[0] == 0.0, self.pulse.span(tails)) {
                 (true, Some([low, high])) => {
                     let (low, high) = (3.0 * low, 3.0 * high);
                     let reach = 4.0 * fwhm[0];
@@ -1472,7 +1494,7 @@ impl Shape for Pulsed {
                 _ => 0..x.len(),
             };
             let points: Vec<[f64; 7]> = (x[support.clone()].iter())
-                .map(|x| pulse(kind, x - position, [fwhm[0], eta[0]], rates))
+                .map(|x| pulse(self.pulse, x - position, [fwhm[0], eta[0]], rates))
                 .collect();
             let chains = peaks.broadening.iter().enumerate().map(|(row, slopes)| {
                 let [by_variance, by_lorentzian, rise, fall, share] = slopes[peak];
