@@ -160,6 +160,13 @@ fn a_list_of_ratios_gives_the_field_and_the_beam() {
     near(list["flipping"]["polarization"].as_float().unwrap(), 0.95);
     near(list["flipping"]["flipper"].as_float().unwrap(), 0.98);
     assert!(!notes.contains("another angle"), "{notes}");
+
+    let text = crystal("P 1", "MULT", MULTIPOLES);
+    let partial = text.replace("0.0 1.0  10   4 ", "0.0 1.0  10  -4 ");
+    assert_ne!(partial, text);
+    let (other, notes) = converted(&partial, &ratios(across_c));
+    assert_eq!(other, p);
+    assert!(notes.contains("no partial structure factors"), "{notes}");
 }
 
 #[test]

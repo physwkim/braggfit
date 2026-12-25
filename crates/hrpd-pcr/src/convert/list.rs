@@ -168,7 +168,7 @@ pub fn tables(
     if setting.scope.is_some() && !is_mixed(&text) {
         writeln!(toml, "phase = \"{}\"", member.name).ok()?;
     }
-    if kind.item.irf < 0 {
+    if kind.item.irf < 0 && !is_flipping {
         let unit = if setting.is_neutron() { 10.0 } else { 1.0 };
         writeln!(toml, "partial = {unit:?}").ok()?;
     }
@@ -337,14 +337,6 @@ fn ratios_read(
     if !setting.is_neutron() {
         return fatal(control.line, "Job", "flipping ratios of X-rays");
     }
-    if member.contribution.control.item.irf < 0 {
-        let line = member.contribution.control.line;
-        return fatal(
-            line,
-            "Irf",
-            "-4: partial structure factors with flipping ratios",
-        );
-    }
     let mut atoms = member.phase.atoms.iter();
     if let Some(atom) =
         atoms.find(|atom| (atom.moment.as_ref()).is_some_and(|own| !own.values.is_empty()))
@@ -369,6 +361,10 @@ fn ratios_read(
             return None;
         }
     };
+    if member.contribution.control.item.irf < 0 {
+        let reason = "-4: the program reads no partial structure factors beside flipping ratios";
+        log.note(member.contribution.control.line, "Irf", reason);
+    }
     let reason = "the field is taken from the list, by its components along a, b and c";
     log.note(control.line, "data", reason);
     if missed > 0 {
