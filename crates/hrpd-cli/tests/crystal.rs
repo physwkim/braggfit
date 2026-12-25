@@ -223,6 +223,9 @@ fn small_calculations_are_printed() {
     let said = run(&["radii", table.to_str().unwrap(), "Fe", "O"], &[], &[]);
     std::fs::remove_file(&table).unwrap();
     assert!(said.contains("2.200"), "{said}");
+    let form = ["--group", "P m -3 m", "1 0 0 0.1", "-1 0 0 0.1"];
+    let said = run(&["faces"], &cubic, &form);
+    assert!(said.contains("volume   0.008000000 mm³"), "{said}");
     let more = ["--units", "4", "--wavelength", "1.5406"];
     let said = run(
         &["matter", "CeO2"],

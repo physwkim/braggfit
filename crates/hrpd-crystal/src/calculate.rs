@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::displacement::{self, AskDisplacements, Displacements};
+use crate::faces::{self, AskFaces, Habit};
 use crate::factors::{self, Factors};
 use crate::geometry::{self, Angles, Planes, Points, Position, Transformed};
 use crate::ion::{self, AskIons, Ions};
@@ -155,6 +156,8 @@ pub enum Calculate {
     Ions(AskIons),
     /// Radii of ions, and their sums, from a file that the user has.
     Radii(AskRadii),
+    /// Volume, areas and widths of a crystal from its faces.
+    Faces(AskFaces),
     /// Density, F(000), absorption and scattering length density.
     Matter(Matter),
     /// Operations, Wyckoff positions, sites and maximal subgroups of a space group.
@@ -196,6 +199,7 @@ pub enum Calculated {
     Star(StarOf),
     Ions(Ions),
     Radii(Radii),
+    Faces(Habit),
     Matter(Properties),
     Factors(Factors),
     Symmetry(Box<SymmetryOf>),
@@ -302,6 +306,7 @@ pub fn calculate(
         Calculate::Star(asked) => Calculated::Star(star::star(asked)?),
         Calculate::Ions(asked) => Calculated::Ions(ion::ions(asked)?),
         Calculate::Radii(asked) => Calculated::Radii(radii::radii(asked)?),
+        Calculate::Faces(asked) => Calculated::Faces(faces::faces(asked)?),
         Calculate::Molecule(asked) => Calculated::Molecule(molecule::molecules(asked)?),
         Calculate::Matter(asked) => Calculated::Matter(matter::properties(asked)?),
         Calculate::Factors {
@@ -357,6 +362,7 @@ impl Calculated {
             Self::Star(own) => own.write(&mut text),
             Self::Ions(own) => own.write(&mut text),
             Self::Radii(own) => own.write(&mut text),
+            Self::Faces(own) => own.write(&mut text),
             Self::Matter(own) => own.write(&mut text),
             Self::Factors(own) => own.write(&mut text),
             Self::Symmetry(own) => own.write(&mut text),

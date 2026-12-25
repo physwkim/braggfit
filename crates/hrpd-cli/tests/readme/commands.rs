@@ -102,6 +102,10 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
     ("hrpd calculator ions Fe3+ Dy3+", &[]),
     ("hrpd calculator radii radii.txt \"Fe3+ 6 HS\" O2-", &[]),
     (
+        "hrpd calculator faces --cell \"5 5 8 90 90 90\" --group \"P 4/m m m\" \"1 0 0 0.05\" \"0 0 1 0.02\"",
+        &[],
+    ),
+    (
         "hrpd axes project.json phase \"1 0 1; 0 1 0; -1 0 0\" --save new.json",
         &[("project.json phase", "pbso4.h5 PbSO4")],
     ),

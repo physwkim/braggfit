@@ -81,7 +81,7 @@ pub struct Positions {
 }
 
 /// The columns are a, b and c.
-fn axes(cell: [f64; 6], frame: Frame) -> Result<Matrix, CrystalError> {
+pub(crate) fn axes(cell: [f64; 6], frame: Frame) -> Result<Matrix, CrystalError> {
     metric(cell)?;
     let geometry = unit_cell(cell).geometry().map_err(refused)?;
     let own = geometry.direct_basis;

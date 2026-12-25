@@ -767,7 +767,7 @@ An AI client has `twin_laws`, and the window has Tools > Twin laws.
 `hrpd calculator` has small calculations without a project: `planes` (d, Q, 2θ, multiplicity and absence of reflections),
 `convert` (one of d, 2θ, Q and sin θ/λ to the others, also to another wavelength), `angles` (planes and directions, `"(1 1 1)"
 "[0 0 1]"`), `transform` (cell, indices and coordinates with other axes), `points` (distance, angle, torsion, and with `--group`
-the shortest distance between equivalents), `positions`, `displacements`, `matrices`, `orientation`, `star`, `ions` and `radii` (below), `matter` (density, F(000), absorption, μR and the neutron scattering length density
+the shortest distance between equivalents), `positions`, `displacements`, `matrices`, `orientation`, `star`, `ions`, `radii` and `faces` (below), `matter` (density, F(000), absorption, μR and the neutron scattering length density
 of a formula), `symmetry` and `molecule` (below) and `factors` (F of a CIF). `hrpd calculator matter CeO2 --units 4 --cell "5.411 5.411 5.411 90 90 90"
 --wavelength 1.5406` is an example. The X-ray absorption is the photoelectric part, from f″: scattering, which adds more the
 lighter the element and the shorter the wavelength, is not in it. The built-in tables have no neutron absorption;
@@ -806,6 +806,11 @@ With more than one open shell it gives the configuration only.
 `hrpd calculator radii radii.txt "Fe3+ 6 HS" O2-` looks up radii of ions in a table of your own, and adds those of two ions.
 The table has a line for each radius, as `Fe3+ VI HS 0.65 0.79`: the ion, its coordination in either kind of numbers, a spin
 state where there is one, the radius in Å, and a second one, as the crystal radius, if you have it. No table comes with hrpd.
+
+`hrpd calculator faces --cell "5 5 8 90 90 90" --group "P 4/m m m" "1 0 0 0.05" "0 0 1 0.02"` takes faces of a crystal with their
+distances in mm from a point inside, and prints the area of each, the volume, the surface, the longest and the least width, and the
+radius of the sphere with the same volume. With `--group` a face stands for its whole form. `--file` reads the faces from a text,
+one in a line, or from a CIF that lists them, which gives the cell too.
 
 `hrpd calculator symmetry "P n m a"` prints the operations of a space group with their elements, and its Wyckoff positions. The
 group may also be a number, a Hall symbol or operations from which the others come (`"-x,y+1/2,-z; -x,-y,-z"`), and `--axes

@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use hrpd_cli::input::Error;
 use hrpd_cli::print;
 use hrpd_crystal::{
-    AskBody, AskDisplacements, AskIons, AskMatrices, AskMolecule, AskOrientation, AskPositions,
-    AskRadii, AskStar, AskSymmetry, Calculate, Displacement, Frame, Matrix, Matter, Named,
-    Radiation, Unit, Vector, calculate, input,
+    AskBody, AskDisplacements, AskFaces, AskIons, AskMatrices, AskMolecule, AskOrientation,
+    AskPositions, AskRadii, AskStar, AskSymmetry, Calculate, Displacement, Frame, Matrix, Matter,
+    Named, Radiation, Unit, Vector, calculate, input,
 };
 
 #[derive(Clone, clap::Subcommand)]
@@ -168,6 +168,21 @@ pub enum Calculator {
         /// Fe3+, "Fe3+ 6 HS", or Fe for all its charges
         #[arg(required = true)]
         ions: Vec<String>,
+    },
+    /// Volume, areas and widths of a crystal from its faces
+    Faces {
+        /// "h k l distance", the distance in mm from a point inside
+        #[arg(allow_hyphen_values = true)]
+        faces: Vec<String>,
+        /// More faces: a text with one in a line, or a CIF that lists them
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// "a b c α β γ" in Å and degrees; left out, that of the CIF
+        #[arg(long, value_parser = input::cell)]
+        cell: Option<[f64; 6]>,
+        /// Every face stands for its form in this space group
+        #[arg(long)]
+        group: Option<String>,
     },
     /// Density, F(000), absorption and scattering length density
     Matter {
@@ -393,6 +408,17 @@ pub fn calculator(asked: &Calculator) -> Result<(), Error> {
         }),
         Calculator::Ions { ions } => Calculate::Ions(AskIons { ions }),
         Calculator::Radii { file, ions } => Calculate::Radii(AskRadii { file, ions }),
+        Calculator::Faces {
+            faces,
+            file,
+            cell,
+            group,
+        } => Calculate::Faces(AskFaces {
+            cell,
+            group,
+            faces,
+            file,
+        }),
         Calculator::Matter {
             formula,
             units,

@@ -6,6 +6,7 @@ use hrpd_io::PatternError;
 mod affine;
 mod calculate;
 mod displacement;
+mod faces;
 mod factors;
 mod geometry;
 pub mod input;
@@ -27,6 +28,7 @@ mod ub;
 
 pub use calculate::{Calculate, Calculated, Named, Radiation, Unit, calculate};
 pub use displacement::{AskDisplacements, Displaced, Displacement, Displacements, Tensor};
+pub use faces::{AskFaces, Face, Habit};
 pub use factors::{Factor, Factors};
 pub use geometry::{Angle, Angles, Nearest, Plane, Planes, Points, Position, Transformed};
 pub use ion::{AskIons, Ion, Ions, Term};

@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use egui::{ComboBox, TextEdit, Ui};
 use hrpd_crystal::{
-    AskBody, AskDisplacements, AskIons, AskMatrices, AskMolecule, AskOrientation, AskPositions,
-    AskRadii, AskStar, AskSymmetry, Calculate, Calculated, Displacement, Frame, Matter, Named,
-    Radiation, Unit, calculate, input,
+    AskBody, AskDisplacements, AskFaces, AskIons, AskMatrices, AskMolecule, AskOrientation,
+    AskPositions, AskRadii, AskStar, AskSymmetry, Calculate, Calculated, Displacement, Frame,
+    Matter, Named, Radiation, Unit, calculate, input,
 };
 use hrpd_mcp::view;
 
@@ -34,6 +34,7 @@ enum Kind {
     Star,
     Ions,
     Radii,
+    Faces,
     Matter,
     Factors,
     Symmetry,
@@ -76,6 +77,10 @@ const ONLY: Field = ("only the atoms", "S1, O1, O2 of a CIF");
 const REACH: Field = ("bonds reach", "0.45 Å beyond the radii");
 const BODY: Field = ("rigid body", "a name, for the input of one");
 
+const FACES: Field = ("faces", "h k l and mm, one in a line");
+const FORMS: Field = ("group", "P 21/c, for whole forms");
+const OR_CIF: Field = ("cell", "a b c α β γ, or that of a CIF");
+
 const PLACES: Field = ("positions", "0 1/2 0.25 or O1, one in a line");
 const OWN_CELL: Field = ("cell", "a b c α β γ, or a structure");
 const ALONG: Field = ("on the way", "Å from the first of two");
@@ -91,12 +96,12 @@ const K: Field = ("k", "0 0 1/2");
 const FOR_LENGTHS: Field = ("cell", "a b c α β γ, for lengths");
 const IONS: Field = ("ions", "Fe3+, one in a line");
 const SOME_IONS: Field = ("radii of", "Fe3+ or Fe3+ 6 HS, one in a line");
-const LISTS: [Field; 9] = [
-    HKL, POINTS, OF_ANGLES, DIRECTIONS, PLACES, DISPLACED, MATRICES, IONS, SOME_IONS,
+const LISTS: [Field; 10] = [
+    FACES, HKL, POINTS, OF_ANGLES, DIRECTIONS, PLACES, DISPLACED, MATRICES, IONS, SOME_IONS,
 ];
 
 impl Kind {
-    const ALL: [(Self, &'static str, &'static [Field]); 16] = [
+    const ALL: [(Self, &'static str, &'static [Field]); 17] = [
         (
             Self::Planes,
             "d, Q and 2θ of reflections",
@@ -141,6 +146,7 @@ impl Kind {
         ),
         (Self::Ions, "electrons and moments of ions", &[IONS]),
         (Self::Radii, "radii of ions", &[SOME_IONS]),
+        (Self::Faces, "faces of a crystal", &[OR_CIF, FORMS, FACES]),
         (
             Self::Matter,
             "density and absorption",
@@ -321,6 +327,12 @@ impl Calculator {
                 file: self.file.clone().ok_or("choose the file of the radii")?,
                 ions: self.list(SOME_IONS, |own| Ok::<_, String>(own.to_owned()))?,
             }),
+            Kind::Faces => Calculate::Faces(AskFaces {
+                cell: given(self.text(OR_CIF)).map(input::cell).transpose()?,
+                group,
+                faces: self.list(FACES, |own| Ok::<_, String>(own.to_owned()))?,
+                file: self.file.clone(),
+            }),
             Kind::Matter => Calculate::Matter(Matter {
                 formula: self.text(FORMULA).trim().to_owned(),
                 units: self.number(UNITS)?,
@@ -451,9 +463,13 @@ impl Calculator {
             Kind::Orientation => {
                 ui.checkbox(&mut self.reciprocal_rows, "a*, b*, c* are the rows");
             }
-            Kind::Radii => {
+            Kind::Radii | Kind::Faces => {
+                let asks = match before {
+                    Kind::Faces => "Choose a file of faces…",
+                    _ => "Choose the table of radii…",
+                };
                 ui.horizontal(|ui| {
-                    if ui.button("Choose the table of radii…").clicked() {
+                    if ui.button(asks).clicked() {
                         requests.push(Request::Files(Purpose::CalculatorFile));
                     }
                     if let Some(file) = self.file.as_deref().and_then(Path::file_name) {
