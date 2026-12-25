@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use hrpd_engine::setting_symbol;
 use phasesmith_crystallography::{SpaceGroup, UnitCell};
 use phasesmith_io::{
-    SpaceGroupInfo, space_group_by_symbol, space_group_from_hall_symbol,
-    space_group_settings_for_cell,
+    SpaceGroupInfo, space_group_by_hall_symbol, space_group_by_symbol,
+    space_group_from_hall_symbol, space_group_settings_for_cell,
 };
 
 use crate::{CrystalError, refuse};
@@ -210,6 +210,24 @@ pub fn any_metric(rotations: &BTreeSet<Rotation>) -> Matrix {
     averaged(&skew, rotations.iter())
 }
 
+/// The library passes over what it does not know and makes a group of any word that begins with a
+/// lattice.
+fn is_hall_like(text: &str) -> bool {
+    if space_group_by_hall_symbol(text).is_ok() {
+        return true;
+    }
+    let symbol = text.split(['(', ':']).next().unwrap_or_default();
+    let mut parts = symbol
+        .split(|own: char| own.is_whitespace() || own == '_')
+        .filter(|own| !own.is_empty())
+        .map(|own| own.trim_start_matches('-'));
+    let is_lattice = parts.next().is_some_and(|own| own.len() == 1);
+    let mut rest = parts.peekable();
+    is_lattice
+        && rest.peek().is_some()
+        && rest.all(|own| own.starts_with(|c: char| c.is_ascii_digit()))
+}
+
 /// From a Hermann-Mauguin symbol of a space group or, primitive then, of a point group, or from a
 /// Hall symbol.
 pub fn named(text: &str) -> Result<(String, SpaceGroup), CrystalError> {
@@ -220,7 +238,9 @@ pub fn named(text: &str) -> Result<(String, SpaceGroup), CrystalError> {
     if let Ok(own) = known {
         return Ok((setting_symbol(&own), own.space_group));
     }
-    if let Ok(own) = space_group_from_hall_symbol(text) {
+    if is_hall_like(text)
+        && let Ok(own) = space_group_from_hall_symbol(text)
+    {
         return Ok((text.trim().to_owned(), own));
     }
     for cell in [
@@ -238,6 +258,23 @@ pub fn named(text: &str) -> Result<(String, SpaceGroup), CrystalError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_word_is_no_hall_symbol() {
+        for text in ["Foo", "Bar", "P x", "Fd"] {
+            let error = named(text).unwrap_err().to_string();
+            assert!(error.contains("is no space group"), "{text}: {error}");
+        }
+        for (text, order) in [
+            ("-P 2ybc", 4),
+            ("F 4d 2 3 -1d", 192),
+            ("-P 2 2 (0 0 3)", 8),
+            ("-P_2_2", 8),
+        ] {
+            let (_, own) = named(text).unwrap();
+            assert_eq!(own.operations().len(), order, "{text}");
+        }
+    }
 
     #[test]
     fn a_cell_nearly_of_a_symmetry_gets_it() {
