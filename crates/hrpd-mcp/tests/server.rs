@@ -3482,6 +3482,10 @@ fn a_drawing_goes_out_with_what_was_asked() {
             json!({ "kind": "drawing", "path": "a.fst", "drawing": { "arrows": "moments" } }),
             "no magnetic",
         ),
+        (
+            json!({ "kind": "drawing", "path": "a.fst", "drawing": { "envelopes": true } }),
+            "has envelopes",
+        ),
     ] {
         let refused = client.call("export", asked).unwrap_err();
         assert!(refused.contains(about), "{refused}");

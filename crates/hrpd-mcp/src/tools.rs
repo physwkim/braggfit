@@ -1534,6 +1534,10 @@ struct AskedDrawing {
     /// For .vesta: the name of a map in the folder of the drawing, which VESTA then opens with it.
     /// Write it first as density or valence_map in .grd. The drawing is then of one cell.
     map: Option<String>,
+    /// For .fst: draws the ellipses that moments go round from cell to cell, of atoms with one
+    /// wave.
+    #[serde(default)]
+    envelopes: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -1560,6 +1564,7 @@ impl AskedDrawing {
                 reach: own.reach,
             }),
             map: self.map,
+            envelopes: self.envelopes,
         }
     }
 }

@@ -31,6 +31,7 @@ pub struct Atoms {
     centre: String,
     corners: String,
     drawn_map: String,
+    drawn_envelopes: bool,
     /// Bond valence parameters.
     pub table: Option<PathBuf>,
     phase: String,
@@ -51,6 +52,7 @@ impl Default for Atoms {
             centre: String::new(),
             corners: String::new(),
             drawn_map: String::new(),
+            drawn_envelopes: false,
             table: None,
             phase: String::new(),
             charges: String::new(),
@@ -209,6 +211,14 @@ impl Atoms {
                 "for VESTA: name of a .grd file, exported before into the folder of the drawing",
             );
         });
+        let patterns = &desk.view.snapshot.experiment.patterns;
+        let mut phases = patterns.iter().flat_map(|own| &own.setup.phases);
+        if phases.any(|own| own.magnetic.is_some()) {
+            let own = ui.checkbox(&mut self.drawn_envelopes, "Envelopes in the drawing");
+            own.on_hover_text(
+                "for FullProf Studio: the ellipses that moments go round from cell to cell",
+            );
+        }
         ui.horizontal(|ui| {
             if ui.button("Calculate polyhedra").clicked() {
                 match coordination(self) {
@@ -230,6 +240,7 @@ impl Atoms {
                         let look = Look {
                             bonds: Some(bonds),
                             map: filled(&self.drawn_map),
+                            envelopes: self.drawn_envelopes,
                             ..Look::default()
                         };
                         let phase = filled(&self.phase);

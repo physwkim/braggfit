@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::drawing::{self, Arrows, LONGEST, arrow_at, repeat};
 use crate::magnetic;
 
-mod shapes;
+pub(crate) mod shapes;
 mod surface;
 
 pub use surface::{Cut, Surface, Volume};

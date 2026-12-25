@@ -257,6 +257,9 @@ enum Action {
         /// For .vesta: name of a .grd file in the folder of the drawing that VESTA opens with it
         #[arg(long, value_name = "NAME")]
         map: Option<String>,
+        /// For .fst: draw the ellipses that moments go round from cell to cell, of atoms with one wave
+        #[arg(long)]
+        envelopes: bool,
     },
     /// List distances and angles, with esds when a saved project ends in a fit.
     Geometry {
@@ -1542,8 +1545,10 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             centre,
             corners,
             map,
+            envelopes,
         } => {
             let look = Look {
+                envelopes: *envelopes,
                 map: map.clone(),
                 cells: cells.as_deref().and_then(|cells| cells.try_into().ok()),
                 arrows: *arrows,
