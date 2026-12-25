@@ -191,3 +191,27 @@ fn what_g_of_r_has_no_use_for_is_refused() {
     let wanted = hrpd_engine::initial_parameters(&*now.experiment).unwrap();
     assert!(wanted.keys().eq(now.params.keys()));
 }
+
+#[test]
+fn the_pairs_of_g_of_r_are_listed() {
+    let project = project(5);
+    let listed = |phase, reach| {
+        let now = project.snapshot();
+        hrpd_project::pairs::listed(&now, PATTERN, phase, reach)
+    };
+    assert!(listed(None, None).is_err_and(|error| error.contains("is no G(r)")));
+    let path = made(&project, &[]);
+    project.execute(load(&path, Some(9.0))).unwrap();
+    let own = listed(None, None).unwrap();
+    assert_eq!(own.reach, 9.0);
+    assert!(own.list.iter().all(|pair| pair.phase == "g"));
+    let rises = own
+        .list
+        .windows(2)
+        .all(|two| two[0].distance <= two[1].distance);
+    assert!(rises && own.list[0].count > 0.0);
+    let text = hrpd_project::pairs::text(&own);
+    assert_eq!(text.lines().count(), 4 + own.list.len());
+    assert!(listed(Some("other"), None).is_err_and(|error| error.contains("has no phase")));
+    assert!(listed(Some("g"), Some(0.0)).is_err_and(|error| error.contains("above 0")));
+}

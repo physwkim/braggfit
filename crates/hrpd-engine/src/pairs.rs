@@ -289,6 +289,8 @@ struct Peak {
     /// Without the normalization by the composition.
     area: f64,
     square: f64,
+    /// What the width of a near pair is times.
+    factor: f64,
 }
 
 /// By column, the slopes of area, distance and mean square width of a peak.
@@ -325,6 +327,7 @@ impl Moments {
             distance,
             area,
             square,
+            ..
         } = *peak;
         let level = (square.to_bits() >> LEVEL) as usize;
         let wide = middle(level);
@@ -535,17 +538,15 @@ impl Pairs<'_> {
             }
             _ => [1.0, 0.0, 0.0],
         };
-        let sharp = if is_near {
-            (ratio * sharpened).powi(2)
-        } else {
-            1.0
-        };
+        let factor = if is_near { ratio * sharpened } else { 1.0 };
+        let sharp = factor * factor;
         let joint = sharp * (1.0 - delta1 / r - delta2 / square + qbroad * qbroad * square);
         let peak = Peak {
             distance: r,
             area: f64::from(pair[0].equivalents)
                 * pair.iter().map(|a| a.occupancy * a.weight).product::<f64>(),
             square: still * joint,
+            factor,
         };
         if peak.square.is_nan() || peak.square < LEAST * LEAST {
             return Err(format!(
@@ -612,6 +613,108 @@ impl Pairs<'_> {
     }
 }
 
+fn by_ends(bound: &[Bound]) -> BTreeMap<[usize; 2], Vec<[i32; 3]>> {
+    let mut found: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for own in bound {
+        found.entry(own.ends).or_default().push(own.cells);
+    }
+    found
+}
+
+/// The pairs of two sites at one distance.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Alike {
+    /// The lower one first.
+    pub sites: [usize; 2],
+    /// Å.
+    pub distance: f64,
+    /// Of the cell, each pair once.
+    pub count: f64,
+    /// Of their peak in the radial distribution function, whose peaks have the mean number of
+    /// neighbours of an atom when all atoms scatter alike.
+    pub area: f64,
+    /// Mean square width of the peak (Å²).
+    pub square: f64,
+    /// What the width is times because the pairs are near ones.
+    pub factor: f64,
+}
+
+/// Distances (Å) and widths (as a part) of pairs that symmetry makes alike differ by less.
+const ALIKE: f64 = 1.0e-5;
+
+/// The pairs less than `reach` (Å) apart by their distance, those of the same sites, distance and
+/// width together. `sites` has the site of each atom of the cell.
+pub fn list(
+    crystal: &Crystal,
+    terms: &Terms,
+    sites: &[usize],
+    reach: f64,
+) -> Result<Vec<Alike>, String> {
+    let atoms = &crystal.atoms;
+    let pairs = Pairs {
+        bound: by_ends(&crystal.bound),
+        crystal,
+        terms,
+        metric: Metric::new(&crystal.cell).ok_or("this is no cell")?,
+        changes: Vec::new(),
+        widths: Vec::new(),
+    };
+    let count: f64 = atoms.iter().map(|a| a.occupancy).sum();
+    let mean: f64 = atoms.iter().map(|a| a.occupancy * a.weight).sum();
+    let mut found: Vec<Alike> = Vec::new();
+    for one in (0..atoms.len()).filter(|&i| atoms[i].equivalents > 0) {
+        for other in (0..atoms.len()).filter(|&j| sites[one] <= sites[j]) {
+            // A pair of two sites is met from one of its ends only, one within a site from both.
+            let ends = if sites[one] == sites[other] { 1.0 } else { 2.0 };
+            let own = found.len();
+            pairs.visit([one, other], [0.0, reach], false, &mut |peak, _| {
+                let is_same = |to: &&mut Alike| {
+                    (to.distance - peak.distance).abs() < ALIKE
+                        && (to.square - peak.square).abs() < ALIKE * peak.square
+                        && (to.factor - peak.factor).abs() < ALIKE
+                };
+                let count_here = 0.5 * ends * f64::from(atoms[one].equivalents);
+                let area = ends * peak.area * count / (mean * mean);
+                match found[own..].iter_mut().find(is_same) {
+                    Some(same) => {
+                        same.count += count_here;
+                        same.area += area;
+                    }
+                    None => found.push(Alike {
+                        sites: [sites[one], sites[other]],
+                        distance: peak.distance,
+                        count: count_here,
+                        area,
+                        square: peak.square,
+                        factor: peak.factor,
+                    }),
+                }
+            })?;
+        }
+    }
+    found.sort_by(|a, b| (a.sites.cmp(&b.sites)).then(a.distance.total_cmp(&b.distance)));
+    let mut alike: Vec<Alike> = Vec::new();
+    for own in found {
+        let near = alike
+            .iter_mut()
+            .rev()
+            .take_while(|to| to.sites == own.sites && own.distance - to.distance < ALIKE);
+        let mut near = near.filter(|to| {
+            (to.square - own.square).abs() < ALIKE * own.square
+                && (to.factor - own.factor).abs() < ALIKE
+        });
+        match near.next() {
+            Some(same) => {
+                same.count += own.count;
+                same.area += own.area;
+            }
+            None => alike.push(own),
+        }
+    }
+    alike.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+    Ok(alike)
+}
+
 /// G(r) at the distances `r` (Å), which rise from above 0.
 ///
 /// The peak of a pair is a Gaussian over the distance of the pair, not over r as in PDFfit and
@@ -672,12 +775,8 @@ pub fn calculate(
             _ => widths.push((column, which)),
         }
     }
-    let mut bound: BTreeMap<_, Vec<_>> = BTreeMap::new();
-    for own in &crystal.bound {
-        bound.entry(own.ends).or_default().push(own.cells);
-    }
     let pairs = Pairs {
-        bound,
+        bound: by_ends(&crystal.bound),
         crystal,
         terms,
         metric,
@@ -1043,6 +1142,7 @@ mod tests {
                 distance: step * (300.0 + 0.05 * f64::from(i)),
                 area: 1.7,
                 square: least * (1.0 + f64::from(j) / 640.0),
+                factor: 1.0,
             };
             let mut moments = Moments {
                 step,

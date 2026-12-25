@@ -1300,6 +1300,15 @@ impl App {
                                 self.ask(&ctx, Purpose::Export(Export::Widths { pattern }));
                             }
                         }
+                        if Axis::of(&member.setup) == Axis::Distance {
+                            let button = ui.button(format!("Pairs of {pattern}…"));
+                            let about = "The pairs of atoms up to 20 Å whose peaks make the G(r): \
+                                         distance, atoms, number, area and width";
+                            if button.on_hover_text(about).clicked() {
+                                let pattern = pattern.clone();
+                                self.ask(&ctx, Purpose::Export(Export::Pairs { pattern }));
+                            }
+                        }
                         for phase in &member.setup.phases {
                             let average = match phase.modulated {
                                 Some(_) => ", average structure",
@@ -2520,6 +2529,9 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         ),
         Purpose::Export(Export::Peaks { pattern }) => {
             ask("Export the peaks", new(&format!("-{pattern}-peaks.txt")))
+        }
+        Purpose::Export(Export::Pairs { pattern }) => {
+            ask("Export the pairs", new(&format!("-{pattern}-pairs.txt")))
         }
         Purpose::Export(Export::Widths { pattern }) => Question {
             kinds: vec![("FullProf", &["irf"])],

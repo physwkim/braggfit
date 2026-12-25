@@ -32,6 +32,7 @@ use hrpd_mcp::{Folders, Http, Server};
 use hrpd_mcp::{landscape, polyhedra, restraints, valence};
 use hrpd_project::moments::problems_of;
 use hrpd_project::notes::sorted;
+use hrpd_project::pairs;
 use hrpd_project::resolution::file_of_pattern;
 use hrpd_project::{
     Command as Request, CrystalSimulation, End, FieldAt, FileEnd, FilesOf, Frames, JobStatus,
@@ -439,6 +440,22 @@ enum Action {
         #[arg(long)]
         pattern: Option<String>,
         /// Write a file (.irf) instead
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// The pairs of atoms whose peaks make a G(r): distance, atoms, number, area and width.
+    Pairs {
+        input: PathBuf,
+        /// Not needed when there is only one
+        #[arg(long)]
+        pattern: Option<String>,
+        /// All phases when left out
+        #[arg(long)]
+        phase: Option<String>,
+        /// Å, at most 50; the end of the data, but not beyond 20, when left out
+        #[arg(long)]
+        reach: Option<f64>,
+        /// Write a file instead
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -1416,6 +1433,21 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             match out {
                 Some(path) => std::fs::write(path, file)?,
                 None => print!("{file}"),
+            }
+        }
+        Action::Pairs {
+            input,
+            pattern,
+            phase,
+            reach,
+            out,
+        } => {
+            let snapshot = open(input)?.1.snapshot();
+            let pattern = pattern_name(&snapshot, pattern.as_deref())?;
+            let found = pairs::listed(&snapshot, &pattern, phase.as_deref(), *reach)?;
+            match out {
+                Some(path) => std::fs::write(path, pairs::text(&found))?,
+                None => print!("{}", pairs::text(&found)),
             }
         }
         Action::Cif {

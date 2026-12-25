@@ -1,11 +1,14 @@
 //! G(r) from pairs against the sum over the reflections of the crystal, shells of neighbours,
 //! a ball of atoms and differences.
 
+use std::collections::BTreeSet;
 use std::f64::consts::PI;
 
 #[path = "../src/pairs.rs"]
 mod pairs;
-use pairs::{Atom, Crystal, Curve, Shift, Structure, Terms, Thermal, Which, calculate, transform};
+use pairs::{
+    Atom, Bound, Crystal, Curve, Shift, Structure, Terms, Thermal, Which, calculate, transform,
+};
 use phasesmith_execution::ExecutionContext;
 
 /// In place of the threads of the crate, as many as a test asks for.
@@ -977,4 +980,76 @@ fn what_has_no_curve_is_refused() {
     assert!(new(&[0.0, 1.0], &[]).is_err());
     assert!(new(&[2.0, 1.0], &[]).is_err());
     assert!(new(&r, &[Which::Diameter]).is_err());
+}
+
+/// The peaks of the listed pairs and the mean density make the curve.
+#[test]
+fn listed_pairs_add_to_the_curve() {
+    let (mut crystal, _) = everything();
+    crystal.bound = vec![
+        Bound {
+            ends: [0, 3],
+            cells: [0, -1, 0],
+        },
+        Bound {
+            ends: [3, 0],
+            cells: [0, 1, 0],
+        },
+    ];
+    let terms = Terms {
+        delta1: 0.2,
+        ratio: 0.9,
+        sharpening: Some(0.8),
+        within: 2.5,
+        qbroad: 0.03,
+        ..Terms::default()
+    };
+    let listed = pairs::list(&crystal, &terms, &[0, 1, 2, 3], 14.0).unwrap();
+    assert!(
+        listed
+            .windows(2)
+            .all(|two| two[0].distance <= two[1].distance)
+    );
+    let factors: BTreeSet<bool> = listed.iter().map(|own| own.factor < 1.0).collect();
+    assert_eq!(factors.len(), 2);
+    let (volume, _) = reciprocal(crystal.cell);
+    let count: f64 = crystal.atoms.iter().map(|a| a.occupancy).sum();
+    let r = distances(1.0, 0.01, 1100);
+    let made: Vec<f64> = (r.iter())
+        .map(|r| {
+            let of = |own: &pairs::Alike| {
+                let shape = (-0.5 * (r - own.distance).powi(2) / own.square).exp();
+                own.area / own.distance * shape / (2.0 * PI * own.square).sqrt()
+            };
+            listed.iter().map(of).sum::<f64>() - 4.0 * PI * r * count / volume
+        })
+        .collect();
+    let curve = calculate(&crystal, &terms, &r, &[]).unwrap().value;
+    let off = apart(&curve, &made);
+    assert!(off < 1.0e-5, "{off}");
+}
+
+#[test]
+fn pairs_alike_by_symmetry_are_listed_once() {
+    let mut own = nickel(0.002);
+    let list = |crystal: &Crystal, sites: &[usize]| {
+        let found = pairs::list(crystal, &Terms::default(), sites, 5.0).unwrap();
+        let told = |own: &pairs::Alike| [own.distance, own.count, own.area];
+        found.iter().map(told).collect::<Vec<_>>()
+    };
+    let near = 3.524 / 2.0_f64.sqrt();
+    let wanted = [(1.0, 12.0), (2.0, 6.0), (3.0, 24.0), (4.0, 12.0)];
+    let right = |found: Vec<[f64; 3]>| {
+        assert_eq!(found.len(), 4, "{found:?}");
+        for ([distance, count, area], (n, around)) in found.into_iter().zip(wanted) {
+            assert!((distance - near * f64::sqrt(n)).abs() < 1.0e-9);
+            assert!((count - 2.0 * around).abs() < 1.0e-9, "{count}");
+            assert!((area - around).abs() < 1.0e-9, "{area}");
+        }
+    };
+    right(list(&own, &[0; 4]));
+    for (atom, equivalents) in own.atoms.iter_mut().zip([4, 0, 0, 0]) {
+        atom.equivalents = equivalents;
+    }
+    right(list(&own, &[0; 4]));
 }

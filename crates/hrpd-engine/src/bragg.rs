@@ -196,6 +196,64 @@ pub fn measured_shares<'a>(
         .collect()
 }
 
+/// The pairs of two sites of a phase at one distance, whose peaks add to a G(r).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PairPeak {
+    pub phase: String,
+    /// Labels.
+    pub atoms: [String; 2],
+    /// Å.
+    pub distance: f64,
+    /// Of the cell, each pair once.
+    pub count: f64,
+    /// Of the peak in the radial distribution function, whose peaks have the mean number of
+    /// neighbours of an atom when all atoms scatter alike; the scale of the phase is not in it.
+    pub area: f64,
+    /// Of the peak without the cut-off at Qmax (Å).
+    pub fwhm: f64,
+    /// What the width of a near pair is times, which is in `fwhm`.
+    pub factor: f64,
+}
+
+/// The pairs of the phases less than `reach` (Å) apart, by pattern; `None` for one that is no
+/// G(r).
+pub fn pair_peaks<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+    reach: f64,
+) -> Result<Vec<Option<Vec<PairPeak>>>, EngineError> {
+    if !(reach.is_finite() && reach > 0.0) {
+        return Err(unsupported(
+            "pairs are listed up to a distance above 0".into(),
+        ));
+    }
+    let patterns = patterns.into();
+    let params = resolve(patterns.clone(), params)?;
+    let stack = Stack::new(&patterns, &Reflections::None)?;
+    let of_part = |part: &Part| -> Result<_, EngineError> {
+        let found = part.model.listed_pairs(&part.local(&params)?, reach);
+        let Some(found) = found.map_err(|error| part.explain(error))? else {
+            return Ok(None);
+        };
+        let phases = part.setup.phases.iter().zip(found);
+        let named = phases.flat_map(|(phase, found)| {
+            let label = |site: usize| phase.structure.sites[site].site_id.clone();
+            let named = found.into_iter().map(|own| PairPeak {
+                phase: phase.name.clone(),
+                atoms: own.sites.map(label),
+                distance: own.distance,
+                count: own.count,
+                area: own.area,
+                fwhm: (8.0 * std::f64::consts::LN_2 * own.square).sqrt(),
+                factor: own.factor,
+            });
+            named.collect::<Vec<_>>()
+        });
+        Ok(Some(named.collect()))
+    };
+    stack.parts.iter().map(of_part).collect()
+}
+
 fn observed(part: &Part, local: &Params, own: &[Extracted]) -> Result<Observed, EngineError> {
     if own.is_empty() && part.model.extracted_count() > 0 {
         let names: Vec<_> = part.model.extracted_phases().collect();

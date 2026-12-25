@@ -1114,6 +1114,10 @@ phase lists them as one molecule, and `{ urea = [["C1", "O1", "N1 -x,-y,z"]] }` 
 single bond. The space group makes the other molecules. Pairs within a molecule and those nearer than `within` share
 the ratio. With `exponential = true` they have 1 - exp(-s r) times the usual width instead, s being `<phase>/sharpening` in 1/Å.
 
+`hrpd pairs nacl.json --reach 5 --out pairs.txt` tells which pairs a peak is made of: their distance, the two atoms, how many
+the cell has, the area of the peak in the radial distribution function and its width, with the factor on it for near pairs.
+In the window it is "Pairs of …" under Export, over MCP `pairs` or `export`.
+
 The radiation gives the weights of the pairs; there is neither a wavelength, a polarization nor a background. The peaks are
 as wide as the displacement parameters of the two atoms, narrowed by `<phase>/delta1` and `/delta2` for near pairs that move
 together; `pattern/qdamp` and `pattern/qbroad` are the resolution of the instrument. As is usual, a peak is a Gaussian at the

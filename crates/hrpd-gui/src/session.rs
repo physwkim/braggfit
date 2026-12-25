@@ -29,6 +29,7 @@ use hrpd_project::control::{self, Beside, Options};
 use hrpd_project::create::New;
 use hrpd_project::instrument::Given;
 use hrpd_project::notes::lacks_length;
+use hrpd_project::pairs;
 use hrpd_project::resolution::{Resolution, file_of_pattern};
 use hrpd_project::steps::{Steps, steps};
 use hrpd_project::{
@@ -230,6 +231,10 @@ pub enum Export {
     },
     /// The list of its peaks.
     Peaks {
+        pattern: String,
+    },
+    /// Those of a G(r).
+    Pairs {
         pattern: String,
     },
     /// The widths it has now, as a resolution file.
@@ -1573,6 +1578,9 @@ impl Worker {
                 contrast(&self.project, None, pattern, reference).map(|found| found.text())
             }
             Export::Peaks { pattern } => hrpd_mcp::peaks::text(&snapshot, Some(pattern)),
+            Export::Pairs { pattern } => {
+                pairs::listed(&snapshot, pattern, None, None).map(|found| pairs::text(&found))
+            }
             Export::Widths { pattern } => file_of_pattern(&snapshot, pattern),
             Export::Drawing { phase, look } => {
                 drawing(&self.project, None, phase.as_deref(), look, path).map(|made| {

@@ -70,8 +70,8 @@ pub use background::{
     Points, Sides, background_part_at, fourier_filter,
 };
 pub use bragg::{
-    Observed, PhaseFit, Reflection, density, effective_reflections, measured_shares,
-    observed_intensities,
+    Observed, PairPeak, PhaseFit, Reflection, density, effective_reflections, measured_shares,
+    observed_intensities, pair_peaks,
 };
 pub use cif::{CifRead, read_cif, read_filled};
 pub use density::{

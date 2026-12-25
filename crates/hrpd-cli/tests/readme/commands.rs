@@ -81,6 +81,7 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" --out merged.txt",
         &[],
     ),
+    ("hrpd pairs nacl.json --reach 5 --out pairs.txt", &[]),
     ("hrpd reflections lab6.h5 --out lab6.cif", &[]),
     ("hrpd resolution lab6.h5 --out lab6.irf", &[]),
     (
@@ -562,6 +563,18 @@ fn projects(folder: &Path) {
             "hrpd rietveld {name}.toml --stages scale.toml --save {name}.h5"
         ));
     }
+    let distances = "[data]\nfile = \"nacl.gr\"\n[data.pair_distribution]\nqmax = 25\n[instrument]\nradiation = \"neutron\"\n\
+                     [[phase]]\nname = \"NaCl\"\ncif = \"NaCl.cif\"\n[[stage]]\nfree = [\"*/scale\"]\n";
+    std::fs::write(folder.join("nacl.toml"), distances).unwrap();
+    let calc = "hrpd calc nacl.toml --out made.txt".to_owned();
+    told(&failures(folder, &[calc]));
+    let made = std::fs::read_to_string(folder.join("made.txt")).unwrap();
+    let curve = made.lines().skip(1).map(|line| {
+        let own: Vec<&str> = line.split_whitespace().collect();
+        format!("{} {} 0.01\n", own[0], own[2])
+    });
+    std::fs::write(folder.join("nacl.gr"), curve.collect::<String>()).unwrap();
+    lines.push("hrpd rietveld nacl.toml --save nacl.json".to_owned());
     told(&failures(folder, &lines));
     told(&failures(
         folder,

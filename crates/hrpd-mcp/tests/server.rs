@@ -344,6 +344,7 @@ fn the_tools_are_those_of_the_design() {
             "new_project",
             "open_project",
             "other_lines",
+            "pairs",
             "place_magnetic_group",
             "plot",
             "plot_series",
@@ -4175,9 +4176,26 @@ fn a_pattern_becomes_g_of_r() {
     }))
     .unwrap();
     assert!(shared.snapshot().params.contains_key("g/sharpening"));
+    let listed = client
+        .call("pairs", json!({ "reach": 5.0, "most": 3 }))
+        .unwrap();
+    let pairs = listed["pairs"].as_array().unwrap();
+    assert_eq!(pairs.len(), 3);
+    assert!(listed["count"].as_u64().unwrap() > 3);
+    let listed = client
+        .call("pairs", json!({ "phase": "g", "most": 1000 }))
+        .unwrap();
+    let mut pairs = listed["pairs"].as_array().unwrap().iter();
+    assert!(pairs.any(|own| own["factor"].as_f64().unwrap() < 1.0));
+    let asked = json!({ "kind": "pairs", "path": "pairs.txt" });
+    client.call("export", asked).unwrap();
+    let text = std::fs::read_to_string(place.root.join("project/pairs.txt")).unwrap();
+    assert!(text.starts_with("# pattern, up to 9 Å\n"), "{text:.200}");
     let now = client.call("list_models", json!({})).unwrap()["in_use"][0].clone();
     assert_eq!(now["r_angstrom"], json!([1.0, 9.0]));
     plain().unwrap();
+    let refused = client.call("pairs", json!({ "reach": 51 })).unwrap_err();
+    assert!(refused.contains("at most 50 Å"), "{refused}");
     for name in ["two_theta", "lines", "shape", "axial", "polarization"] {
         assert_eq!(now.get(name), None, "{name}");
     }

@@ -3,7 +3,7 @@
 use super::*;
 use crate::Image;
 use crate::paired::Part;
-use crate::pairs::{self, Atom, Bound, Crystal, Shift, Thermal, Which};
+use crate::pairs::{self, Alike, Atom, Bound, Crystal, Shift, Thermal, Which};
 
 /// Relative change of a cell parameter for the slopes of the reciprocal lengths.
 const CELL_STEP: f64 = 1.0e-5;
@@ -108,23 +108,7 @@ impl Model<'_> {
         for (p, phase) in self.setup.phases.iter().enumerate() {
             let scale = value(params, &format!("{}/scale", phase.name))?;
             let contents = self.cell_contents(p, params)?;
-            let correlation = own.correlation(p, &values);
-            let of = |part: Part| {
-                let place = parts.iter().position(|own| *own == part);
-                values[place.expect("always there")]
-            };
-            let terms = pairs::Terms {
-                delta1: correlation.delta1,
-                delta2: correlation.delta2,
-                ratio: correlation.ratio,
-                sharpening: correlation.sharpening,
-                within: own.spec().within,
-                qbroad: of(Part::Qbroad),
-                qdamp: of(Part::Qdamp),
-                qmax: own.spec().qmax,
-                diameter: correlation.diameter,
-                degree: correlation.degree,
-            };
+            let terms = self.pair_terms(p, &values);
             let mut wanted = Vec::new();
             let mut places = Vec::new();
             for (place, slot) in slots.iter().enumerate() {
@@ -156,6 +140,49 @@ impl Model<'_> {
             columns: columns.into_iter().map(column).collect(),
             reflections: Vec::new(),
         })
+    }
+
+    /// By [`crate::Terms::values`].
+    fn pair_terms(&self, p: usize, values: &[f64]) -> pairs::Terms {
+        let own = self.terms.paired().expect("asked before");
+        let parts = own.parts();
+        let correlation = own.correlation(p, values);
+        let of = |part: Part| {
+            let place = parts.iter().position(|own| *own == part);
+            values[place.expect("always there")]
+        };
+        pairs::Terms {
+            delta1: correlation.delta1,
+            delta2: correlation.delta2,
+            ratio: correlation.ratio,
+            sharpening: correlation.sharpening,
+            within: own.spec().within,
+            qbroad: of(Part::Qbroad),
+            qdamp: of(Part::Qdamp),
+            qmax: own.spec().qmax,
+            diameter: correlation.diameter,
+            degree: correlation.degree,
+        }
+    }
+
+    /// The pairs of each phase less than `reach` (Å) apart; `None` for a pattern that is no G(r).
+    pub(crate) fn listed_pairs(
+        &self,
+        params: &Params,
+        reach: f64,
+    ) -> Result<Option<Vec<Vec<Alike>>>, EngineError> {
+        if self.terms.paired().is_none() {
+            return Ok(None);
+        }
+        let values = self.values(params)?.terms;
+        let phases = self.setup.phases.iter().enumerate();
+        let found = phases.map(|(p, phase)| {
+            let contents = self.cell_contents(p, params)?;
+            let terms = self.pair_terms(p, &values);
+            pairs::list(&contents.crystal, &terms, &contents.sites, reach)
+                .map_err(|text| unsupported(format!("{}: {text}", phase.name)))
+        });
+        found.collect::<Result<_, _>>().map(Some)
     }
 
     fn cell_contents(&self, p: usize, params: &Params) -> Result<Contents, EngineError> {

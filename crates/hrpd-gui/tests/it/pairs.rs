@@ -76,6 +76,15 @@ fn g_of_r_is_loaded_and_refined() {
             assert!(!screen.sees(gone), "{gone}");
         }
         screen.picture("pairs-data");
+        let listed = folder.join("pairs.txt");
+        let _ = std::fs::remove_file(&listed);
+        screen.pick(&listed);
+        screen.click("Export");
+        screen.settle();
+        screen.take("Pairs of pattern…");
+        screen.until("pairs", |s| s.sees("pairs.txt"));
+        let text = std::fs::read_to_string(&listed).unwrap();
+        assert!(text.starts_with("# pattern, up to 10 Å\n"), "{text:.200}");
         screen
             .harness
             .hover_at(egui::pos2(size[0] * 0.3, size[1] * 0.4));

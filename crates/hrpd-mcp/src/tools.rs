@@ -14,6 +14,7 @@ use hrpd_project::control::{self, Beside, Options, Place};
 use hrpd_project::create::{Monochromator, New, Polarization, Structure};
 use hrpd_project::groups::{self, Group, group};
 use hrpd_project::instrument::{Choice, Given, Second};
+use hrpd_project::pairs;
 use hrpd_project::resolution::file_of_pattern;
 use hrpd_project::units::NOTE;
 use hrpd_project::{
@@ -898,6 +899,21 @@ struct AskedReflections {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct AskedPairs {
+    /// The current snapshot if left out.
+    revision: Option<u64>,
+    /// Not needed when there is only one.
+    pattern: Option<String>,
+    /// All if left out.
+    phase: Option<String>,
+    /// The longest distance in Å, at most 50; if left out the end of the data, but not beyond 20.
+    reach: Option<f64>,
+    /// At most this many, from the shortest distance of each phase on; 50 if left out.
+    most: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Geometry {
     /// The current snapshot if left out.
     revision: Option<u64>,
@@ -1587,6 +1603,8 @@ enum Kind {
     /// of the phases: the law of Res = 1, or for times of flight the calibration and a list by
     /// d-spacing of Res = 5. load_resolution reads it for another sample.
     Widths,
+    /// The pairs of atoms of a G(r) as the tool pairs lists them, all of them.
+    Pairs,
     /// The picture that the tool plot shows; the path ends in .png, or in .svg for a drawing made of
     /// lines and text.
     Plot,
@@ -2315,6 +2333,15 @@ impl Server {
                 contrast(&project, asked.revision, pattern, reference)?.text()
             }
             Kind::Peaks => peaks::text(&snapshot, pattern)?,
+            Kind::Pairs => {
+                let pattern = pattern_name(&snapshot, pattern)?;
+                pairs::text(&pairs::listed(
+                    &snapshot,
+                    &pattern,
+                    asked.phase.as_deref(),
+                    None,
+                )?)
+            }
             Kind::Widths => file_of_pattern(&snapshot, &pattern_name(&snapshot, pattern)?)?,
             Kind::Report => report_text(&project, asked.revision)?,
             Kind::Correlations => Correlations::of(&snapshot)?.text(),
@@ -3364,6 +3391,44 @@ impl Server {
                 "count": inside.len(),
                 "reflections": shown.collect::<Vec<_>>(),
                 "about": reflections::ABOUT,
+            }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The pairs of atoms whose peaks make a G(r), by distance: which atoms, how many of them the cell has, and the area and width of their peak. It tells what a peak of the data is made of, and from which distance on the peaks overlap.",
+        annotations(read_only_hint = true)
+    )]
+    async fn pairs(
+        &self,
+        Parameters(asked): Parameters<AskedPairs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let snapshot = shown(&server.project()?, asked.revision)?;
+            let pattern = pattern_name(&snapshot, asked.pattern.as_deref())?;
+            let found = pairs::listed(&snapshot, &pattern, asked.phase.as_deref(), asked.reach)?;
+            let most = asked.most.unwrap_or(50);
+            let mut kept = Vec::new();
+            for phase in snapshot.experiment.patterns.iter().flat_map(|own| {
+                let own = (own.name == pattern).then_some(&own.setup.phases);
+                own.into_iter().flatten()
+            }) {
+                let of_phase = found.list.iter().filter(|own| own.phase == phase.name);
+                kept.extend(of_phase.take(most).map(|own| {
+                    json!({
+                        "phase": own.phase, "atoms": own.atoms, "distance": own.distance,
+                        "count": own.count, "area": own.area, "fwhm": own.fwhm,
+                        "factor": own.factor,
+                    })
+                }));
+            }
+            answer(&json!({
+                "pattern": found.pattern,
+                "reach": found.reach,
+                "count": found.list.len(),
+                "pairs": kept,
+                "about": pairs::ABOUT,
             }))
         })
         .await

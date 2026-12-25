@@ -33,6 +33,7 @@ pub mod net;
 mod nexus;
 pub mod notes;
 pub mod numbers;
+pub mod pairs;
 pub mod peaks;
 mod placed;
 pub mod reflections;
