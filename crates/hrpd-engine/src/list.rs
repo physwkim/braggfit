@@ -197,6 +197,7 @@ impl IntensityList {
             Some(
                 TermSpec::Intensities(_)
                 | TermSpec::OverallDisplacement { .. }
+                | TermSpec::ModeAmplitudes { .. }
                 | TermSpec::Extinction { .. },
             ) => true,
             Some(

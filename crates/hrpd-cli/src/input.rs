@@ -12,14 +12,15 @@ use hrpd_engine::{
     HklFactor, HklFactors, HklShift, HklShifts, Hump, Humps, Image, IncidentSpectrum,
     IntensityCurve, IntensityList, Internal, Interpolation, Inverse, Line, LineAbsorption,
     LineRatio, LineThickness, LineWavelength, LineWidths, Link, ListFile, ListKind, Listing,
-    Lorentz, LorentzLaw, Magnetic, MagneticLines, March, Measured, Member, Modulated, Offset,
-    Oriented, OverallDisplacement, Overflow, Overlap, PairDistribution, Part, PeakShape, Phase,
-    PhaseLineWidths, PhaseShift, PhaseZero, Pitschke, Plate, Points, PoleDensity, PoleShare, Poles,
-    PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize,
-    ScatteringLength, Setup, Single, Size, SizeShape, SmallestMagneticSpacing, SmallestSpacing,
-    SpecimenShape, SpectrumCurve, Sphere, Spherical, SphericalAxes, Stacked, State, Strain,
-    StrainComponent, Term, TermSpec, TextureAxis, TextureMixture, TimeOfFlight, Tls, Transmission,
-    Turbostratic, VariableSlit, Wavelength, Weighting,
+    Lorentz, LorentzLaw, Magnetic, MagneticLines, March, Measured, Member, ModeAmplitudes,
+    Modulated, Offset, Oriented, OverallDisplacement, Overflow, Overlap, PairDistribution, Part,
+    PeakShape, Phase, PhaseLineWidths, PhaseShift, PhaseZero, Pitschke, Plate, Points, PoleDensity,
+    PoleShare, Poles, PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness,
+    Sampling, SatelliteSize, ScatteringLength, Setup, Single, Size, SizeShape,
+    SmallestMagneticSpacing, SmallestSpacing, SpecimenShape, SpectrumCurve, Sphere, Spherical,
+    SphericalAxes, Stacked, State, Strain, StrainComponent, Term, TermSpec, TextureAxis,
+    TextureMixture, TimeOfFlight, Tls, Transmission, Turbostratic, VariableSlit, Wavelength,
+    Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_pcr::Structure;
@@ -1218,6 +1219,9 @@ struct PhaseFile {
     /// The same with `<phase>/shift_cos_2theta` besides.
     #[serde(default)]
     own_shift_cos_2theta: bool,
+    /// Unknowns `<phase>/amplitude_<name>` for the ties of its structure.
+    #[serde(default)]
+    amplitudes: Vec<String>,
     /// Parameters U, V, W, X, Y of this phase besides those of the pattern.
     #[serde(default)]
     own_widths: bool,
@@ -2010,6 +2014,13 @@ impl Input {
                 terms.push(Arc::new(PhaseShift::new(index, phase).with_cos_2theta()));
             } else if has_lines && entry.own_shifts {
                 terms.push(Arc::new(PhaseShift::new(index, phase)));
+            }
+            if !entry.amplitudes.is_empty() {
+                terms.push(Arc::new(ModeAmplitudes::new(
+                    index,
+                    phase,
+                    &entry.amplitudes,
+                )?));
             }
             if let Some(b) = entry.b_overall {
                 terms.push(Arc::new(OverallDisplacement::new(index, phase, b)));

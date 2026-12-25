@@ -192,6 +192,11 @@ const BLOCKS: &[Entry] = &[
 ];
 
 const PIECES: &[Entry] = &[
+    (
+        "\"PbSO4/O1/x\" = { tie = \"0.32 + 0.7 * {PbSO4/amplitude_Q1}\" }",
+        &[],
+        "[[phase]]\nname = \"PbSO4\"\ncif = \"PbSO4.cif\"\namplitudes = [\"Q1\"]\n[parameters]\n@",
+    ),
     ("least = 0", &[], "[background]\n@"),
     ("{ bin_width = 0.010 }", &[], "[data]\nsampling = @"),
     ("frame = 3", &[], ""),

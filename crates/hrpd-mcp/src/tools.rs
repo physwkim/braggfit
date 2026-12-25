@@ -549,7 +549,9 @@ struct SetModel {
     /// phase by `<phase>/zero` + `shift_cos_theta` cos θ + `shift_sin_2theta` sin 2θ, in degrees,
     /// and with `cos_2theta` true also `shift_cos_2theta` cos 2θ; over times (µs) or energies (keV)
     /// `phase_zero` moves them by `<phase>/zero` alone. The `cosine` and `sine` of `hkl_shifts` are
-    /// in the unit of the axis too.
+    /// in the unit of the axis too. `mode_amplitudes` changes nothing by itself: it adds the unknowns
+    /// `<phase>/amplitude_<name>`, one for all patterns, to which the ties of positions, occupancies,
+    /// displacements or moments can refer, as for the modes of a distorted structure.
     /// `texture_mixture` has several directions of preferred orientation side by side, with a
     /// `density` that is `march` (`coefficient` r) or `exponential` (exp(G α²), G < 0 for platelets
     /// on a plate): `<phase>/pole1`, …, and the shares `<phase>/pole_share1`, …; what the shares leave

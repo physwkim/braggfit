@@ -387,6 +387,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_amplitude_moves_the_atoms_tied_to_it() {
+        let (mut setup, _) = both(Radiation::Neutron);
+        let names = vec!["Q".to_owned()];
+        let term = TermSpec::ModeAmplitudes { phase: 1, names };
+        setup.terms.push(term.build(&setup.phases).unwrap());
+        let mut params = both(Radiation::Neutron).1;
+        let amplitude = initial_parameters(&setup).unwrap()["mixed/amplitude_Q"].clone();
+        params.insert("mixed/amplitude_Q".to_owned(), amplitude);
+        let tie = crate::Formula::parse("0.07 + 0.5 * {mixed/amplitude_Q}").unwrap();
+        params.get_mut("mixed/O/x").unwrap().state = State::Tied(tie);
+        params.get_mut("mixed/amplitude_Q").unwrap().value = 0.02;
+        let curve = calculate(&setup, &params).unwrap().calculated;
+        Arc::make_mut(&mut setup.data).intensity = curve;
+        let start = params.get_mut("mixed/amplitude_Q").unwrap();
+        (start.value, start.state) = (
+            0.0,
+            State::Free {
+                min: None,
+                max: None,
+            },
+        );
+        let found = rietveld(&setup, &params, &Control::default()).unwrap();
+        let value = found.params["mixed/amplitude_Q"].value;
+        assert!((value - 0.02).abs() < 1.0e-6, "{value}");
+    }
+
     fn reciprocal([a, b, c, alpha, beta, gamma]: [f64; 6]) -> [f64; 3] {
         let [ca, cb, cg] = [alpha, beta, gamma].map(|angle| angle.to_radians().cos());
         let volume = (1.0 - ca * ca - cb * cb - cg * cg + 2.0 * ca * cb * cg).sqrt();

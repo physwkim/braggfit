@@ -24,11 +24,11 @@ use crate::{
     Distribution, EnergyDispersive, EngineError, Extinction, ExtinctionModel, Extinguished,
     ExtraSize, Film, FilmLayer, FixedIncidence, HarmonicStrain, Harmonics, HklFactor, HklFactors,
     HklShift, HklShifts, Integrated, IntensityCurve, IntensityList, LineAbsorption, LineThickness,
-    Lorentz, LorentzLaw, MagneticLines, March, Offset, Oriented, OverallDisplacement, Overflow,
-    PairDistribution, PhaseShift, PhaseZero, Pitschke, Plate, PoleDensity, PoleShare, Poles,
-    Radiation, ResolutionFile, Roughness, SatelliteSize, Single, Size, SizeShape, Strain,
-    StrainComponent, TextureAxis, TextureMixture, TimeOfFlight, Transmission, Turbostratic,
-    VariableSlit, upstream,
+    Lorentz, LorentzLaw, MagneticLines, March, ModeAmplitudes, Offset, Oriented,
+    OverallDisplacement, Overflow, PairDistribution, PhaseShift, PhaseZero, Pitschke, Plate,
+    PoleDensity, PoleShare, Poles, Radiation, ResolutionFile, Roughness, SatelliteSize, Single,
+    Size, SizeShape, Strain, StrainComponent, TextureAxis, TextureMixture, TimeOfFlight,
+    Transmission, Turbostratic, VariableSlit, upstream,
 };
 
 /// Largest axial span, in FWHM, that [`Axial`] integrates to 0.1 % of the height.
@@ -230,6 +230,11 @@ pub enum TermSpec {
     /// [`PhaseZero::new`]
     PhaseZero {
         phase: usize,
+    },
+    /// [`ModeAmplitudes::new`]
+    ModeAmplitudes {
+        phase: usize,
+        names: Vec<String>,
     },
     Roughness {
         p: f64,
@@ -435,6 +440,10 @@ impl TermSpec {
                 })
             }
             Self::PhaseZero { phase: index } => Arc::new(PhaseZero::new(index, phase(index)?)),
+            Self::ModeAmplitudes {
+                phase: index,
+                ref names,
+            } => Arc::new(ModeAmplitudes::new(index, phase(index)?, names)?),
             Self::Plate {
                 mu_per_cm,
                 thickness_mm,
@@ -605,6 +614,11 @@ pub trait Term: Debug + Send + Sync {
 
     /// The parameter without which [`Self::conditions`] do not matter: while it is held at 0.
     fn lifts_conditions(&self) -> Option<String> {
+        None
+    }
+
+    /// The phase whose structure its parameters are part of, one for all patterns.
+    fn of_structure(&self) -> Option<usize> {
         None
     }
 
@@ -926,7 +940,7 @@ pub(crate) struct Terms {
     bank: Option<(Arc<dyn FixedAngle>, usize)>,
     /// It is the last of `terms`.
     list: Option<Arc<Integrated>>,
-    /// The only one of `terms`.
+    /// The first of `terms`; the others are [`ModeAmplitudes`].
     paired: Option<Arc<Paired>>,
 }
 
@@ -957,7 +971,10 @@ impl Terms {
         if let Some(own) = PairDistribution::of(setup) {
             own.check(setup)?;
             let paired = Arc::new(Paired::new(&own, &setup.phases)?);
-            let mut own = Self::of(vec![paired.clone()], None);
+            let mut terms: Vec<Arc<dyn Term>> = vec![paired.clone()];
+            let structural = |term: &&Arc<dyn Term>| term.of_structure().is_some();
+            terms.extend(setup.terms.iter().filter(structural).cloned());
+            let mut own = Self::of(terms, None);
             own.paired = Some(paired);
             return Ok(own);
         }
@@ -1074,6 +1091,12 @@ impl Terms {
             list: None,
             paired: None,
         }
+    }
+
+    /// The phase whose structure has the parameter `i`.
+    pub fn structure_of(&self, i: usize) -> Option<usize> {
+        let term = self.terms.iter().find(|(_, own)| own.contains(&i));
+        term.and_then(|(term, _)| term.of_structure())
     }
 
     pub fn paired(&self) -> Option<&Paired> {

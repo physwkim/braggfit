@@ -53,6 +53,7 @@ impl Axis {
             TermSpec::EnergyDispersive(_) => axis == Self::Energy,
             TermSpec::Intensities(_) => axis == Self::Number,
             TermSpec::PairDistribution(_) => axis == Self::Distance,
+            TermSpec::ModeAmplitudes { .. } => true,
             _ if axis == Self::Distance => false,
             TermSpec::Extinction {
                 model: ExtinctionModel::Anisotropic,

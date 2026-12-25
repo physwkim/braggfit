@@ -340,7 +340,13 @@ b_overall = 0.0                              # Å², exp(−2B sin²θ/λ²): Pb
 own_shifts = true                            # PbSO4/zero + shift_cos_theta cos θ + shift_sin_2theta sin 2θ, degrees;
                                              # over times of flight or energies PbSO4/zero alone, µs or keV
 own_shift_cos_2theta = true                  # the same + shift_cos_2theta cos 2θ
+amplitudes = ["Q1"]                          # PbSO4/amplitude_Q1, an unknown for ties alone
 ```
+
+`amplitudes` are for the modes of a distorted structure: with them positions, occupancies, displacements or moments are
+refined as their values in the parent plus amplitude times component, each by a tie in `[parameters]`, as in
+`"PbSO4/O1/x" = { tie = "0.32 + 0.7 * {PbSO4/amplitude_Q1}" }`. They are fixed at 0 until `[parameters]` says otherwise, are the
+same for all patterns, and change nothing that is not tied to them.
 
 `b_overall` comes on top of the displacements of the atoms, is one parameter for each pattern (`<pattern>/PbSO4/b_overall`
 with several) and may be below zero. Refined together with the displacements of all atoms it is not determined: one of

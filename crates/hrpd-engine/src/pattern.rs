@@ -118,6 +118,8 @@ pub(crate) struct Column {
 enum Slot {
     /// Index in [`Terms::parameters`].
     Term(usize),
+    /// Of a phase. Only what is tied to it changes the pattern.
+    Amplitude(usize),
     /// Index in [`Model::shapes`] and in its [`Shape::parameters`].
     /// In [`Model::of_shapes`].
     Shape(usize),
@@ -1304,7 +1306,8 @@ impl<'a> Model<'a> {
             }
         };
         for (i, parameter) in terms.parameters.iter().enumerate() {
-            add(parameter.name.clone(), Slot::Term(i), parameter.default);
+            let slot = terms.structure_of(i).map_or(Slot::Term(i), Slot::Amplitude);
+            add(parameter.name.clone(), slot, parameter.default);
         }
         let mut of_shapes: Vec<(String, Vec<(usize, usize)>)> = Vec::new();
         for (k, shape) in shapes.iter().enumerate() {
@@ -1469,6 +1472,7 @@ impl<'a> Model<'a> {
             | Slot::Radius(p, ..)
             | Slot::Shell(p, ..)
             | Slot::Fault(p, ..)
+            | Slot::Amplitude(p)
                 if self.phases[p].extracted =>
             {
                 Some(format!("{name} is not a Le Bail parameter"))
@@ -1549,6 +1553,7 @@ impl<'a> Model<'a> {
                     | Slot::Radius(..)
                     | Slot::Shell(..)
                     | Slot::Fault(..)
+                    | Slot::Amplitude(_)
             )
         )
     }
@@ -4591,6 +4596,7 @@ impl<'a> Model<'a> {
                 | Slot::Moment(p, _) => gather(p, &|peak, p, r| {
                     [by_structure(peak, (p, r), slot), 0.0, 0.0]
                 }),
+                Slot::Amplitude(p) => gather(p, &|_, _, _| [0.0; LOCAL]),
             }
         });
         let any = |i: usize| by_lines.iter().flatten().any(|(_, by)| by[i] != 0.0);
@@ -5091,6 +5097,10 @@ mod tests {
                 ],
             },
             TermSpec::PhaseZero { phase },
+            TermSpec::ModeAmplitudes {
+                phase,
+                names: vec!["Q1".into()],
+            },
             TermSpec::Extinction {
                 phase,
                 model: ExtinctionModel::Sabine,
