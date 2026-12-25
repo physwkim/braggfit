@@ -198,6 +198,46 @@ fn a_nucleus_takes_a_given_length_and_that_of_the_table_back() {
 }
 
 #[test]
+fn the_density_of_a_moment_stays_when_something_else_changes() {
+    let magnetic = |x: f64, power: u8| -> Magnetic {
+        serde_json::from_value(serde_json::json!({
+            "waves": [[0.0, 0.0, 0.0]],
+            "moments": { "atoms": [{
+                "name": "m", "site": "Pb1", "image": "x,y,z",
+                "form_factor": { "slater": { "power": 4, "zeta": 8.0 } },
+                "multipoles": [{ "slater": { "order": 4, "power": power, "zeta": 6.0 } }],
+                "moments": [{ "real": [x, 0.0, 0.0], "imaginary": [0.0, 0.0, 0.0] }],
+            }] },
+        }))
+        .unwrap()
+    };
+    let mut setup = setup(50);
+    setup.radiation = Radiation::Neutron;
+    let project = Project::new(setup).unwrap();
+    let set = |x, power| {
+        let magnetic = Some(magnetic(x, power));
+        let phase = "g".into();
+        project
+            .execute(Command::SetMagnetic { phase, magnetic })
+            .unwrap();
+    };
+    set(3.0, 4);
+    let names = ["g/m/zeta", "g/m/multipole_4_0", "g/m/multipole_zeta_4"];
+    let values = || names.map(|name| project.snapshot().params[name].value);
+    assert_eq!(values(), [8.0, 0.0, 6.0]);
+    for (name, value) in names.into_iter().zip([7.5, 0.2, 5.5]) {
+        let name = name.into();
+        project.execute(Command::Set { name, value }).unwrap();
+    }
+    set(3.5, 4);
+    assert_eq!(project.snapshot().params["g/m/mx"].value, 3.5);
+    assert_eq!(values(), [7.5, 0.2, 5.5]);
+    // The coefficients of another function are not those of this one.
+    set(3.5, 5);
+    assert_eq!(values(), [7.5, 0.0, 6.0]);
+}
+
+#[test]
 fn a_phase_takes_a_magnetic_structure_and_gives_it_up() {
     let magnetic = |x: f64| Magnetic {
         nuclear: true,
