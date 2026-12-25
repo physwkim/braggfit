@@ -1448,7 +1448,9 @@ and β of rise and fall. After the law, "of its own for every peak" fits σ², �
 file and the pattern then get the list by d-spacing (Res = 5) in place of the law. With an "error of the places" above 0, in steps from one point to the next, the distance of every point to the curve is made
 least along both axes (orthogonal distance regression), for sharp peaks on few points or an axis that is not exact; `place_error`
 over MCP. The result goes to the pattern, to a resolution file of FullProf (`.irf`, read with Res = 1) or to the values of an
-instrument (`.json`) for new projects. An AI client has `fit_resolution`.
+instrument (`.json`) for new projects. An AI client has `fit_resolution`. On the command line
+`hrpd peaks data.toml --widths widths.irf --refine U,V,W --hold X=0,Y=0` does the same with the peaks that it finds or, with `--keep`,
+those of a saved project; `--to-pattern` with `--save` gives the widths to the pattern.
 
 `hrpd peaks data.toml --williamson-hall sample.whp` gives the size of the crystallites and the strain in them from the
 breadths of the peaks in use, and Tools, Size and strain draws it. β* is the area of a peak over its height, in 1/d. One line is

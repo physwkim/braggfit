@@ -209,6 +209,10 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("hrpd peaks data.toml --williamson-hall sample.whp", &[]),
     (
+        "hrpd peaks data.toml --widths widths.irf --refine U,V,W --hold X=0,Y=0",
+        &[],
+    ),
+    (
         "hrpd twin-domains --ub \"0.2 0 0; 0 0.2 0; 0 0 0.1\" --ub \"0 -0.2 0; 0.2 0 0; 0 0 0.1\"",
         &[],
     ),
