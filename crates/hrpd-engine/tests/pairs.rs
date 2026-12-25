@@ -1,11 +1,14 @@
 //! G(r) from pairs against the sum over the reflections of the crystal, shells of neighbours,
 //! a ball of atoms and differences.
 
+use std::collections::BTreeSet;
 use std::f64::consts::PI;
 
 #[path = "../src/pairs.rs"]
 mod pairs;
-use pairs::{Atom, Crystal, Curve, Shift, Structure, Terms, Thermal, Which, calculate, transform};
+use pairs::{
+    Atom, Bound, Crystal, Curve, Shift, Structure, Terms, Thermal, Which, calculate, transform,
+};
 use phasesmith_execution::ExecutionContext;
 
 /// In place of the threads of the crate, as many as a test asks for.
@@ -49,6 +52,7 @@ const FACES: [[f64; 3]; 4] = [
 
 fn nickel(u: f64) -> Crystal {
     Crystal {
+        bound: Vec::new(),
         cell: [3.524, 3.524, 3.524, 90.0, 90.0, 90.0],
         atoms: FACES.map(|xyz| atom(xyz, 1.0, 10.3, u)).to_vec(),
     }
@@ -57,6 +61,7 @@ fn nickel(u: f64) -> Crystal {
 /// Low symmetry, a negative scattering length and a site shared by two atoms.
 fn mixed() -> Crystal {
     Crystal {
+        bound: Vec::new(),
         cell: [4.1, 5.2, 6.3, 82.0, 97.0, 105.0],
         atoms: vec![
             atom([0.1, 0.2, 0.05], 0.7, 7.7, 0.006),
@@ -312,6 +317,7 @@ fn anisotropic_atoms_widen_a_peak_by_what_they_have_along_it() {
     let cell = [5.0, 5.7, 6.6, 80.0, 98.0, 104.0];
     let u = [0.004, 0.006, 0.003, 0.0006, -0.0005, 0.0009];
     let crystal = Crystal {
+        bound: Vec::new(),
         cell,
         atoms: vec![
             Atom {
@@ -348,6 +354,7 @@ fn a_ball_of_atoms_has_the_pairs_of_the_sphere() {
     let diameter = 24.0;
     let edge = 3.0;
     let crystal = Crystal {
+        bound: Vec::new(),
         cell: [edge, edge, edge, 90.0, 90.0, 90.0],
         atoms: vec![atom([0.0; 3], 1.0, 1.0, 0.004)],
     };
@@ -386,6 +393,44 @@ fn a_ball_of_atoms_has_the_pairs_of_the_sphere() {
         let counted = inside[n] / inside[0];
         println!("{n} {own:.4} {counted:.4}");
         assert!((own - counted).abs() < 0.01, "{n}: {own} {counted}");
+    }
+}
+
+#[test]
+fn distributed_diameters_give_the_mean_of_their_spheres() {
+    let crystal = Crystal {
+        bound: Vec::new(),
+        cell: [3.0, 3.0, 3.0, 90.0, 90.0, 90.0],
+        atoms: vec![atom([0.0; 3], 1.0, 1.0, 0.004)],
+    };
+    let points = [3.0, 9.0, 30.0];
+    let of = |diameter: f64, degree: Option<u32>| {
+        let terms = Terms {
+            diameter: Some(diameter),
+            degree,
+            ..Terms::default()
+        };
+        calculate(&crystal, &terms, &points, &[]).unwrap().value
+    };
+    for degree in [3, 4, 11] {
+        let (mean, n) = (24.0, f64::from(degree));
+        let own = of(mean, Some(degree));
+        let mut sum = [0.0; 4];
+        let step = 0.2;
+        for i in 0..800 {
+            let diameter = step * (f64::from(i) + 0.5);
+            let x = diameter * (n + 1.0) / mean;
+            let share = (n * x.ln() - x).exp();
+            for (sum, value) in sum.iter_mut().zip(of(diameter, None)) {
+                *sum += share * value;
+            }
+            sum[3] += share;
+        }
+        for i in 0..3 {
+            let wanted = sum[i] / sum[3];
+            println!("{degree} {} {:.6} {wanted:.6}", points[i], own[i]);
+            assert!((own[i] - wanted).abs() < 1.0e-4 * own[0].abs());
+        }
     }
 }
 
@@ -433,6 +478,7 @@ fn moved(crystal: &Crystal, terms: &Terms, which: &Which, by: f64) -> (Crystal, 
         Which::Delta1 => terms.delta1 += by,
         Which::Delta2 => terms.delta2 += by,
         Which::Ratio => terms.ratio += by,
+        Which::Sharpening => *terms.sharpening.as_mut().unwrap() += by,
         Which::Qbroad => terms.qbroad += by,
         Which::Qdamp => terms.qdamp += by,
         Which::Diameter => *terms.diameter.as_mut().unwrap() += by,
@@ -500,20 +546,26 @@ fn slopes_are_those_of_differences() {
     let (crystal, wanted) = everything();
     let r = distances(1.1, 0.05, 300);
     let cases = [
-        (None, 0.04, 40.0),
-        (Some(18.0), 0.04, 40.0),
-        (Some(18.0), 0.01, 300.0),
+        (None, 0.04, 40.0, None, None),
+        (Some(18.0), 0.04, 40.0, None, None),
+        (Some(18.0), 0.01, 300.0, None, None),
+        (Some(18.0), 0.04, 40.0, Some(4), None),
+        (Some(18.0), 0.04, 40.0, None, Some(0.7)),
     ];
-    for (qmax, qdamp, diameter) in cases {
+    for (qmax, qdamp, diameter, degree, sharpening) in cases {
+        let mut wanted = wanted.clone();
+        wanted.extend(sharpening.map(|_| Which::Sharpening));
         let terms = Terms {
             delta1: 0.2,
             delta2: 0.6,
             ratio: 0.9,
+            sharpening,
             within: 3.0,
             qbroad: 0.03,
             qdamp,
             qmax,
             diameter: Some(diameter),
+            degree,
         };
         let own = calculate(&crystal, &terms, &r, &wanted).unwrap();
         for (which, slope) in wanted.iter().zip(&own.slopes) {
@@ -536,6 +588,7 @@ fn slopes_are_those_of_differences() {
 /// Rock salt, whose pairs at one distance part when an atom leaves its site.
 fn salt() -> Crystal {
     let mut crystal = Crystal {
+        bound: Vec::new(),
         cell: [4.43, 4.43, 4.43, 90.0, 90.0, 90.0],
         atoms: FACES.map(|xyz| atom(xyz, 1.0, -3.7, 0.004)).to_vec(),
     };
@@ -917,10 +970,86 @@ fn what_has_no_curve_is_refused() {
     assert!(of(&|_, terms| terms.delta2 = 9.0));
     assert!(of(&|_, terms| terms.qmax = Some(0.0)));
     assert!(of(&|_, terms| terms.diameter = Some(-1.0)));
+    assert!(of(&|_, terms| terms.degree = Some(4)));
+    assert!(of(&|_, terms| {
+        (terms.diameter, terms.degree) = (Some(40.0), Some(2));
+    }));
     let nickel = nickel(0.005);
     let new = |r: &[f64], wanted: &[Which]| calculate(&nickel, &Terms::default(), r, wanted);
     assert!(new(&[], &[]).is_err());
     assert!(new(&[0.0, 1.0], &[]).is_err());
     assert!(new(&[2.0, 1.0], &[]).is_err());
     assert!(new(&r, &[Which::Diameter]).is_err());
+}
+
+/// The peaks of the listed pairs and the mean density make the curve.
+#[test]
+fn listed_pairs_add_to_the_curve() {
+    let (mut crystal, _) = everything();
+    crystal.bound = vec![
+        Bound {
+            ends: [0, 3],
+            cells: [0, -1, 0],
+        },
+        Bound {
+            ends: [3, 0],
+            cells: [0, 1, 0],
+        },
+    ];
+    let terms = Terms {
+        delta1: 0.2,
+        ratio: 0.9,
+        sharpening: Some(0.8),
+        within: 2.5,
+        qbroad: 0.03,
+        ..Terms::default()
+    };
+    let listed = pairs::list(&crystal, &terms, &[0, 1, 2, 3], 14.0).unwrap();
+    assert!(
+        listed
+            .windows(2)
+            .all(|two| two[0].distance <= two[1].distance)
+    );
+    let factors: BTreeSet<bool> = listed.iter().map(|own| own.factor < 1.0).collect();
+    assert_eq!(factors.len(), 2);
+    let (volume, _) = reciprocal(crystal.cell);
+    let count: f64 = crystal.atoms.iter().map(|a| a.occupancy).sum();
+    let r = distances(1.0, 0.01, 1100);
+    let made: Vec<f64> = (r.iter())
+        .map(|r| {
+            let of = |own: &pairs::Alike| {
+                let shape = (-0.5 * (r - own.distance).powi(2) / own.square).exp();
+                own.area / own.distance * shape / (2.0 * PI * own.square).sqrt()
+            };
+            listed.iter().map(of).sum::<f64>() - 4.0 * PI * r * count / volume
+        })
+        .collect();
+    let curve = calculate(&crystal, &terms, &r, &[]).unwrap().value;
+    let off = apart(&curve, &made);
+    assert!(off < 1.0e-5, "{off}");
+}
+
+#[test]
+fn pairs_alike_by_symmetry_are_listed_once() {
+    let mut own = nickel(0.002);
+    let list = |crystal: &Crystal, sites: &[usize]| {
+        let found = pairs::list(crystal, &Terms::default(), sites, 5.0).unwrap();
+        let told = |own: &pairs::Alike| [own.distance, own.count, own.area];
+        found.iter().map(told).collect::<Vec<_>>()
+    };
+    let near = 3.524 / 2.0_f64.sqrt();
+    let wanted = [(1.0, 12.0), (2.0, 6.0), (3.0, 24.0), (4.0, 12.0)];
+    let right = |found: Vec<[f64; 3]>| {
+        assert_eq!(found.len(), 4, "{found:?}");
+        for ([distance, count, area], (n, around)) in found.into_iter().zip(wanted) {
+            assert!((distance - near * f64::sqrt(n)).abs() < 1.0e-9);
+            assert!((count - 2.0 * around).abs() < 1.0e-9, "{count}");
+            assert!((area - around).abs() < 1.0e-9, "{area}");
+        }
+    };
+    right(list(&own, &[0; 4]));
+    for (atom, equivalents) in own.atoms.iter_mut().zip([4, 0, 0, 0]) {
+        atom.equivalents = equivalents;
+    }
+    right(list(&own, &[0; 4]));
 }

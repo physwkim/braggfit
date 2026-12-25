@@ -1,0 +1,55 @@
+# The moments of two manganese atoms from a neutron powder pattern, whose crystals are oriented.
+# The compound and its form factor are made up; moments.xy is simulated with counting noise from
+#   one 1.2 -0.7 2.1   two -0.4 1.9 -1.1   (μB along a, b, c), scale 0.3
+# A powder pattern does not tell them from the same moments all turned about, nor with the two atoms exchanged.
+#
+#   hrpd search   examples/moments.toml --save solved.h5
+#   hrpd rietveld solved.h5
+
+[data]
+file = "moments.xy"
+sampling = "point"
+weighting = "sqrt"
+
+[instrument]
+radiation = "neutron"
+wavelength = 1.8
+
+[model]
+background_terms = 1
+
+[[phase]]
+name = "A"
+cif = "moments.cif"
+lengths = { Mn1 = -3.73, O1 = 5.803 }
+march = { direction = [0, 0, 1], r = 0.7, axis = "scattering_vector" }
+
+[phase.magnetic]
+nuclear = true
+waves = [[0, 0, 0]]
+[[phase.magnetic.moments.atoms]]
+name = "one"
+site = "Mn1"
+moments = [{ real = [0, 0, 0] }]
+form_factor = [{ weight = 1, order = 0, gaussians = [[1, 8], [0, 0], [0, 0]], constant = 0 }]
+[[phase.magnetic.moments.atoms]]
+name = "two"
+site = "Mn1"
+image = "-x,-y,-z"
+moments = [{ real = [0, 0, 0] }]
+form_factor = [{ weight = 1, order = 0, gaussians = [[1, 8], [0, 0], [0, 0]], constant = 0 }]
+
+[search]
+options = { runs = 6, cycles = 60 }
+[search.moments]
+largest = 5     # μB along each axis, on either side of 0
+
+# Of the Le Bail fit that gives the intensities.
+[[stage]]
+free = ["pattern/background/*"]
+[[stage]]
+free = ["A/a", "A/b", "A/c", "pattern/W"]
+
+[parameters]
+"pattern/W" = { value = 0.02 }
+"pattern/background/0" = { value = 90 }

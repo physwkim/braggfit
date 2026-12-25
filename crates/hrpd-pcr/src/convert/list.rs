@@ -7,8 +7,7 @@ use hrpd_io::{Indexed, Intensities, IntensityFormat};
 use super::flipping::Flipping;
 use super::links::{Links, Unit};
 use super::{Input, Log, Member, Setting, holds_restraints, is_active};
-use crate::model::{DomainScales, List, ListScale, Param, Pcr, Phase};
-use crate::text::At;
+use crate::model::{DomainScales, ListScale, Param, Pattern, Pcr, Phase};
 
 const FILE: &str = "list.int";
 /// The program has neutron lengths in 10⁻¹² cm and the engine in fm.
@@ -56,7 +55,7 @@ pub fn parted(pcr: &Pcr, chosen: &[usize], inputs: &[Input], log: &mut Log) -> O
             .filter(|&i| is_in(&pcr.phases[i]))
             .collect();
         let is_one = members.len() < 2 || input.list.as_deref().is_some_and(is_mixed);
-        if is_one || pattern.list.is_none() {
+        if is_one || !pattern.is_list {
             all.chosen.push(origin);
             all.origins.push(origin);
             all.inputs.push(input);
@@ -107,12 +106,13 @@ pub fn weight(setting: &Setting) -> f64 {
 }
 
 const UNUSED_FOR_POWDER: &str = "the program has no use for it in a list of powder lines";
+const UNUSED_FOR_RATIOS: &str = "the program has no use for it in a list of flipping ratios; the key \
+                                 half_wavelength of data.intensities takes it up";
 
 /// `[data]` and `[instrument]`. With them comes by how much the program's intensities exceed ours
 /// at the same scale.
 pub fn tables(
     setting: &Setting,
-    list: &List,
     files: &mut Vec<(String, String)>,
     log: &mut Log,
 ) -> Option<(String, Given, f64)> {
@@ -160,7 +160,23 @@ pub fn tables(
 
     let name = setting.file(FILE);
     let mut toml = format!("[{}]\nfile = \"{name}\"\n", setting.table("data"));
-    if let Some(weighting) = weighting(control.at(control.item.iwg), list, log) {
+    let mut weighting = weighting(setting.pattern, log);
+    let follows = |m: &Member| m.contribution.orientation.item.rmu_c.get() > 0.9;
+    if let Some(own) = setting.phases.iter().find(|m| follows(m)) {
+        let line = own.contribution.orientation.line;
+        if weighting.is_some() {
+            log.drop(line, "RMuc", "weights divided by χ² beside those of Iwg");
+        } else if !setting.phases.iter().all(follows) {
+            log.drop(
+                line,
+                "RMuc",
+                "weights divided by χ² for some phases of a list",
+            );
+        } else {
+            weighting = Some("\"chi2\"".into());
+        }
+    }
+    if let Some(weighting) = weighting {
         writeln!(toml, "weighting = {weighting}").ok()?;
     }
     let table = setting.table("data.intensities");
@@ -176,8 +192,16 @@ pub fn tables(
         .phases
         .iter()
         .filter_map(|m| m.contribution.list.as_ref());
-    if scales.any(|scale| has_half(scale, is_powder || is_flipping || setting.is_white())) {
+    if scales.any(|scale| has_half(scale, is_powder || is_flipping)) {
         toml.push_str("half_wavelength = true\n");
+    }
+    match own_scales(setting, &domains) {
+        Ok(false) => {}
+        Ok(true) => toml.push_str("domain_scales = true\n"),
+        Err(line) => {
+            let reason = "shares of the domains in one phase and a scale for each in another";
+            log.fatal(line, "N_Domains", reason);
+        }
     }
     let least = member.contribution.orientation.item.rmu_b;
     if least.get() != 0.0 {
@@ -192,13 +216,6 @@ pub fn tables(
         if weight_of(other) != weight(setting) {
             let reason = "another weight than that of the first phase";
             log.drop(own.line, "RMua", reason);
-        }
-        if own.item.rmu_c.get() > 0.9 {
-            let reason = "weights divided by χ²";
-            match setting.scope {
-                Some(_) => log.drop(own.line, "RMuc", reason),
-                None => log.note(own.line, "RMuc", format!("{reason}; it moves no value")),
-            }
         }
     }
     if setting.scope.is_none() && weight(setting) != 1.0 {
@@ -502,9 +519,11 @@ fn is_remark(line: &str) -> bool {
     line.trim_start().starts_with('!')
 }
 
-fn weighting(iwg: At<i32>, list: &List, log: &mut Log) -> Option<String> {
+/// By `Iwg` 1 to 3, the last two for a powder pattern as well.
+pub fn weighting(pattern: &Pattern, log: &mut Log) -> Option<String> {
+    let iwg = pattern.control.at(pattern.control.item.iwg);
     let default = "{ shelx = { a = 0.2, b = 0.0 } }".to_owned();
-    match (iwg.item, &list.weights) {
+    match (iwg.item, &pattern.weights) {
         (0, _) => None,
         (1, _) => Some("\"common\"".into()),
         (2, _) | (3, None) => Some(default),
@@ -515,6 +534,15 @@ fn weighting(iwg: At<i32>, list: &List, log: &mut Log) -> Option<String> {
                 log.fatal(given.line, "WGHT", "needs six numbers");
                 return None;
             };
+            if !pattern.is_list {
+                if c != 0.0 || e != 0.0 {
+                    let reason = "c and e have no use in a powder pattern";
+                    log.note(given.line, "WGHT", reason);
+                }
+                return Some(format!(
+                    "{{ shelx = {{ a = {a:?}, b = {b:?}, d = {d:?}, f = {f:?} }} }}"
+                ));
+            }
             Some(format!(
                 "{{ shelx = {{ a = {a:?}, b = {b:?}, c = {c:?}, d = {d:?}, e = {e:?}, f = {f:?} }} }}"
             ))
@@ -670,6 +698,17 @@ fn reals<const N: usize>(format: &str) -> Option<[(usize, usize); N]> {
 /// reflections.
 type Places = fn(&[String]) -> Option<[usize; 2]>;
 
+/// Whether the intensities are of a crystal, and no flipping ratios.
+pub fn is_of_crystal(setting: &Setting) -> bool {
+    let is_powder = |text: &String| {
+        let third = text.lines().nth(2);
+        third.and_then(|line| line.split_whitespace().nth(2)) == Some("2")
+    };
+    let list = setting.input.list.as_ref();
+    setting.pattern.is_list
+        && list.is_some_and(|text| Flipping::read(text).is_none() && !is_powder(text))
+}
+
 fn places(lines: &[String]) -> Option<[usize; 2]> {
     let words = |line: &String| line.split_whitespace().count();
     let is_powder = lines.get(2)?.split_whitespace().nth(2) == Some("2");
@@ -719,6 +758,24 @@ fn value(param: Param) -> f64 {
     param.item.value.get()
 }
 
+/// Whether the domains of the list have a scale each. `Err` has the line of one with shares
+/// beside them.
+fn own_scales(setting: &Setting, domains: &[usize]) -> Result<bool, usize> {
+    let kind = |(member, count): (&Member, &usize)| {
+        let own = member.contribution.list.as_ref()?;
+        let line = own.domains.first().line;
+        (*count > 1).then_some((matches!(own.domains, DomainScales::Each(_)), line))
+    };
+    let kinds: Vec<_> = (setting.phases.iter().zip(domains))
+        .filter_map(kind)
+        .collect();
+    let is_own = kinds.iter().any(|(is_own, _)| *is_own);
+    match kinds.iter().find(|(each, _)| is_own && !each) {
+        Some((_, line)) => Err(*line),
+        None => Ok(is_own),
+    }
+}
+
 fn has_half(scale: &ListScale, is_out: bool) -> bool {
     !is_out
         && scale
@@ -753,14 +810,10 @@ pub fn scale(
             log.drop(own.domains.first().line, "x-Lambda/2", reason);
         }
     } else if let Some(half) = half.filter(|p| is_active(*p)) {
-        if setting.is_white() {
-            let reason = "half the wavelength where each reflection has its own";
-            log.drop(half.line, "x-Lambda/2", reason);
-        } else if given.is_powder {
+        if given.is_powder {
             log.note(half.line, "x-Lambda/2", UNUSED_FOR_POWDER);
         } else if given.is_flipping {
-            let reason = "half the wavelength in a list of flipping ratios";
-            log.drop(half.line, "x-Lambda/2", reason);
+            log.note(half.line, "x-Lambda/2", UNUSED_FOR_RATIOS);
         } else {
             let name = "pattern/half_wavelength";
             links.set(name, value(half));
@@ -806,7 +859,7 @@ pub fn scale(
 
 const TENSOR: [&str; 6] = ["11", "22", "33", "12", "13", "23"];
 
-/// One scale and the share of each domain but the first in place of a scale for each.
+/// The scale of each domain, or one scale and the shares of all domains but the first.
 fn domains(
     setting: &Setting,
     member: &Member,
@@ -859,56 +912,17 @@ fn domains(
         let reason = "scales of domains that no reflection of the list belongs to are not used";
         log.note(other.line, "Sc2", reason);
     }
-    let first = used[0];
-    let total: f64 = used.iter().map(|p| value(*p)).sum();
-    let unit = Unit::scale(intensity);
-    links.set(name("scale".into()), unit.of(total));
-    if used.len() == 1 {
-        links.refine(name("scale".into()), first, unit, log);
+    if used.len() > 1 && used.iter().any(|p| value(*p) < 0.0) {
+        log.fatal(used[0].line, "Sc1", "domains need scales above zero");
         return;
     }
-    if total <= 0.0 || used.iter().any(|p| value(*p) < 0.0) {
-        log.fatal(first.line, "Sc1", "domains need scales above zero");
-        return;
-    }
-    let share = |i: usize| value(used[i]) / total;
-    for i in 1..used.len() {
-        links.set(name(format!("twin{}", i + 1)), share(i));
-    }
-    let refined: Vec<Param> = used.iter().copied().filter(|p| links.refines(*p)).collect();
-    if refined.is_empty() {
-        return;
-    }
-    let number = |p: &Param| p.item.parameter();
-    let mut numbers: Vec<u32> = refined.iter().map(number).filter(|n| *n > 0).collect();
-    if let Some(limit) = (setting.pcr.limits.iter())
-        .find(|l| u32::try_from(l.item.parameter).is_ok_and(|n| numbers.contains(&n)))
-    {
-        log.drop(limit.line, "limits", "limits for the scale of a domain");
-    }
-    let together = refined.len() == used.len()
-        && used.iter().all(|p| {
-            number(p) == number(&first)
-                && number(p) > 0
-                && (p.item.multiplier() * value(first) - first.item.multiplier() * value(*p)).abs()
-                    <= 1.0e-6 * value(first)
-        });
-    if together && value(first) > 0.0 {
-        let unit = Unit::scale(intensity * total / value(first));
-        links.refine(name("scale".into()), first, unit, log);
-        return;
-    }
-    numbers.sort_unstable();
-    let count = numbers.len();
-    numbers.dedup();
-    if refined.len() < used.len() || numbers.len() < count {
-        let reason = "scales of domains of which some are fixed or tied; here a scale and the \
-                      share of each are refined, or the scale alone";
-        log.drop(first.line, "Sc1", reason);
-        return;
-    }
-    links.refine_alone(name("scale".into()), first, unit.of(total), log);
-    for (i, param) in used.iter().enumerate().skip(1) {
-        links.refine_alone(name(format!("twin{}", i + 1)), *param, share(i), log);
+    for (i, param) in used.iter().enumerate() {
+        let own = match i {
+            0 => name("scale".into()),
+            _ => name(format!("scale{}", i + 1)),
+        };
+        let unit = Unit::scale(intensity);
+        links.set(&own, unit.of(value(*param)));
+        links.refine(own, *param, unit, log);
     }
 }

@@ -6,13 +6,15 @@ use crate::{Observed, SearchError, input};
 /// reflection that those before it do not say.
 const ROUNDED: f64 = 1.0e-10;
 
-/// What the calculated values c should be, up to a scale k ≥ 0: the misfit is
+/// What the calculated values c should be, up to a scale k ≥ 0 unless that is given: the misfit is
 /// |o − k Lᵀc|² + `floor`, over what it is without a structure.
 pub struct Target {
     /// By column of L, from the diagonal on.
     factor: Vec<Vec<f64>>,
     observed: Vec<f64>,
     floor: f64,
+    scale: Option<f64>,
+    size: f64,
 }
 
 impl Target {
@@ -89,6 +91,16 @@ impl Target {
             factor,
             observed: observed.into_iter().map(|v| v / size).collect(),
             floor: floor / total,
+            scale: None,
+            size,
+        }
+    }
+
+    /// The misfit with this scale in place of the best one.
+    pub fn scaled(self, scale: f64) -> Self {
+        Self {
+            scale: Some(scale / self.size),
+            ..self
         }
     }
 
@@ -96,7 +108,7 @@ impl Target {
         self.observed.len()
     }
 
-    /// Leaves o − k Lᵀc, with the best k, in the place of the calculated values.
+    /// Leaves o − k Lᵀc in the place of the calculated values.
     fn deviations(&self, calculated: &mut [f64]) {
         let (mut both, mut square) = (0.0, 0.0);
         for (j, (column, o)) in self.factor.iter().zip(&self.observed).enumerate() {
@@ -106,9 +118,10 @@ impl Target {
             both += o * c;
             square += c * c;
         }
-        let scale = match square > 0.0 {
-            true => (both / square).max(0.0),
-            false => 0.0,
+        let scale = match (self.scale, square > 0.0) {
+            (Some(scale), _) => scale,
+            (None, true) => (both / square).max(0.0),
+            (None, false) => 0.0,
         };
         for (c, o) in calculated.iter_mut().zip(&self.observed) {
             *c = o - scale * *c;

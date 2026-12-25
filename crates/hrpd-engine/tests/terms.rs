@@ -154,9 +154,15 @@ fn a_term_gives_back_what_it_was_made_from() {
         TermSpec::PairDistribution(PairDistribution {
             qmax: Some(25.0),
             within: 3.0,
+            molecules: vec![Molecule {
+                phase: 0,
+                atoms: vec!["S1".into(), "O1 1-x,y,z".into()],
+            }],
+            exponential: true,
             spheres: vec![Sphere {
                 phase: 0,
                 diameter: 50.0,
+                degree: Some(4),
             }],
         }),
         TermSpec::Pitschke { c: 0.8, tau: 0.02 },

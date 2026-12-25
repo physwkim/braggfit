@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use egui::{CollapsingHeader, ComboBox, Grid, TextEdit, Ui};
 use hrpd_engine::{Magnetic, MagneticFormFactor, Moments, Multipole, Phase};
-use hrpd_mcp::magnetic::{self as shared, Choices, Moment, Quantity, Wanted};
+use hrpd_mcp::magnetic::{self as shared, Choices, Irreps, Moment, Own, Quantity, Wanted};
 use hrpd_project::{Command, Snapshot, forms};
 
 use super::desk::{Desk, caption, colored, fact, heading, name};
@@ -32,6 +32,10 @@ struct State {
     start: String,
     /// Displacements are only shown.
     quantity: Quantity,
+    /// A table of the user's own with the name of its file.
+    irreps: Option<(String, Irreps)>,
+    /// Positions of the atoms in the order wanted, with a semicolon between them.
+    sublattices: String,
     /// What the choices were worked out from, and they.
     found: Option<(Asked, Result<Choices, String>)>,
     /// The structure at a revision.
@@ -48,6 +52,8 @@ impl Default for State {
             vectors: BTreeSet::new(),
             vector: 0,
             quantity: Quantity::Moment,
+            irreps: None,
+            sublattices: String::new(),
             start: "1".into(),
             found: None,
             now: None,
@@ -61,6 +67,7 @@ struct Asked {
     site: usize,
     k: [f64; 3],
     quantity: Quantity,
+    own: Result<Own, String>,
 }
 
 #[derive(Clone)]
@@ -89,6 +96,11 @@ impl Now {
 }
 
 impl Structures {
+    /// The representations of a file for a phase, or of the program again.
+    pub fn set_irreps(&mut self, phase: &str, irreps: Option<(String, Irreps)>) {
+        self.phases.entry(phase.to_owned()).or_default().irreps = irreps;
+    }
+
     /// For a phase without a structure, as if the vectors had been typed.
     pub fn offer(&mut self, phase: &str, waves: &[[f64; 3]]) {
         let state = self.phases.entry(phase.to_owned()).or_default();
@@ -213,6 +225,7 @@ impl State {
             true => Quantity::Displacement,
             false => Quantity::Moment,
         };
+        self.own(ui, desk, &phase.name, requests);
         self.find(desk.view.snapshot.revision, phase, sites[self.site].xyz, k);
         let Some((_, found)) = &self.found else {
             return;
@@ -320,18 +333,60 @@ impl State {
         }
     }
 
+    fn own(&mut self, ui: &mut Ui, desk: &Desk<'_>, phase: &str, requests: &mut Vec<Request>) {
+        ui.horizontal(|ui| {
+            caption(ui, desk.colors, "representations");
+            let button = ui.button("Choose file…");
+            let words = format!("representations from a file {phase}");
+            name(ui.ctx(), button.id, &words);
+            if button.clicked() {
+                let phase = phase.to_owned();
+                requests.push(Request::Files(Purpose::Irreps { phase }));
+            }
+            let Some((file, _)) = &self.irreps else {
+                ui.label("of this program");
+                return;
+            };
+            ui.label(file);
+            let button = ui.button("Leave out");
+            let words = format!("representations of this program {phase}");
+            name(ui.ctx(), button.id, &words);
+            if button.clicked() {
+                self.irreps = None;
+            }
+        });
+        ui.horizontal(|ui| {
+            caption(ui, desk.colors, "order of the atoms");
+            let edit = TextEdit::singleline(&mut self.sublattices).desired_width(220.0);
+            let response = ui.add(edit.hint_text("0 0 1/2; 1/4 3/4 3/4"));
+            let words = "Positions of the atom and its equivalents in the order and the cells \
+                         wanted. Those left out come after them";
+            name(
+                ui.ctx(),
+                response.id,
+                &format!("order of the atoms {phase}"),
+            );
+            response.on_hover_text(words);
+        });
+    }
+
     fn find(&mut self, revision: u64, phase: &Phase, position: [f64; 3], k: [f64; 3]) {
         let asked = Asked {
             revision,
             site: self.site,
             k,
             quantity: self.quantity,
+            own: shared::parse_positions(&self.sublattices).map(|sublattices| Own {
+                irreps: self.irreps.as_ref().map(|(_, irreps)| irreps.clone()),
+                sublattices,
+            }),
         };
         let before = self.found.as_ref().map(|(asked, _)| asked.clone());
         if before.as_ref() == Some(&asked) {
             return;
         }
-        let found = shared::choices(phase, position, k, self.quantity);
+        let found = asked.own.clone();
+        let found = found.and_then(|own| shared::choices(phase, position, k, self.quantity, &own));
         let same = before
             .is_some_and(|b| (b.site, b.k, b.quantity) == (asked.site, asked.k, asked.quantity));
         if let (Ok(choices), false) = (&found, same) {

@@ -1,6 +1,10 @@
 //! Maps on a grid in the format that the programs for structures share, MRC/CCP4 2014 (Cheng et
 //! al., J. Struct. Biol. 192 (2015) 146), and as the text of GSAS, which VESTA reads.
 
+mod read;
+
+pub use read::Volume;
+
 const HEADER: usize = 1024;
 
 /// By the ending of the file, or `None` for one that is no map; values, cell and title as for

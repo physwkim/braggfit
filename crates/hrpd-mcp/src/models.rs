@@ -145,7 +145,8 @@ pub fn corrections() -> Vec<Value> {
             "absorption": { "annulus": { "mu_r": 0.1, "per_angstrom": 0.1, "inner": 0.8 } },
         } }),
         json!({ "pair_distribution": {
-            "qmax": 25.0, "within": 3.0, "spheres": [{ "phase": 0, "diameter": 50.0 }],
+            "qmax": 25.0, "within": 3.0, "spheres": [{ "phase": 0, "diameter": 50.0, "degree": 4 }],
+            "molecules": [{ "phase": 0, "atoms": ["C1", "O1 -x,-y,z"] }], "exponential": true,
         } }),
         json!({ "energy_dispersive": {
             "two_theta": 14.0,

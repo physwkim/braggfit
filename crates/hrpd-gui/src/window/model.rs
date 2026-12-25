@@ -4,8 +4,9 @@ use std::sync::mpsc::{Receiver, channel};
 use egui::{CollapsingHeader, Ui};
 use hrpd_engine::{
     Amount, EnergyDispersive, Experiment, Extraction, Flipping, IntensityFormat, Line, ListFile,
-    ListKind, Member, Overlap, PairDistribution, Phase, PulseShape, Radiation, Restraint, Sampling,
-    Sphere, StackCount, StackLayer, StackTransition, Stacked, Tie, TimeOfFlight, Weighting,
+    ListKind, Member, Molecule, Overlap, PairDistribution, Phase, PulseShape, Radiation, Restraint,
+    Sampling, Sphere, StackCount, StackLayer, StackTransition, Stacked, Tie, TimeOfFlight,
+    Weighting,
 };
 use hrpd_mcp::view::{self, Axis};
 use hrpd_project::create::Monochromator;
@@ -215,6 +216,8 @@ fn energies(
 struct PairsForm {
     qmax: String,
     within: String,
+    molecules: String,
+    exponential: bool,
     diameters: String,
 }
 
@@ -223,21 +226,47 @@ impl PairsForm {
         let number = |text: &str, what: &str| {
             cells::parse_optional(text).map_err(|error| format!("{what}: {error}"))
         };
+        let named = |what: &str, name: &str| {
+            (phases.iter().position(|phase| phase == name.trim()))
+                .ok_or_else(|| format!("{what}: no phase is named {}", name.trim()))
+        };
+        let molecule = |own: &str| {
+            let (name, atoms) = own
+                .rsplit_once(':')
+                .ok_or_else(|| format!("molecules: “{own}” is not as urea: all"))?;
+            Ok::<_, String>(Molecule {
+                phase: named("molecules", name)?,
+                atoms: crate::forms::atoms(atoms),
+            })
+        };
+        let molecules = self.molecules.split(';').map(str::trim);
+        let molecules = molecules.filter(|own| !own.is_empty()).map(molecule);
         let sphere = |own: &str| {
             let (name, diameter) = own
                 .rsplit_once(':')
                 .ok_or_else(|| format!("diameters: “{own}” is not as NaCl: 50"))?;
-            let phase = (phases.iter().position(|phase| phase == name.trim()))
-                .ok_or_else(|| format!("diameters: no phase is named {}", name.trim()))?;
+            let phase = named("diameters", name)?;
+            let (diameter, degree) = match diameter.split_once(" of degree ") {
+                Some((diameter, degree)) => (diameter, Some(degree.trim())),
+                None => (diameter, None),
+            };
             let diameter = cells::parse_value(diameter.trim())
                 .map_err(|error| format!("diameters: {error}"))?;
-            Ok::<_, String>(Sphere { phase, diameter })
+            let degree = (degree.map(str::parse).transpose())
+                .map_err(|_| format!("diameters: “{own}” is not as NaCl: 50 of degree 4"))?;
+            Ok::<_, String>(Sphere {
+                phase,
+                diameter,
+                degree,
+            })
         };
         let spheres = self.diameters.split(',').map(str::trim);
         let spheres = spheres.filter(|own| !own.is_empty()).map(sphere);
         Ok(PairDistribution {
             qmax: number(&self.qmax, "Qmax")?,
             within: number(&self.within, "near pairs")?.unwrap_or(0.0),
+            molecules: molecules.collect::<Result<_, _>>()?,
+            exponential: self.exponential,
             spheres: spheres.collect::<Result<_, _>>()?,
         })
     }
@@ -256,19 +285,29 @@ impl PairsForm {
                 "Å, with widths of their own",
             ),
             (
+                "molecules",
+                &mut self.molecules,
+                "so have their pairs: urea: all or urea: C1 | O1 | N1 -x,-y,z",
+            ),
+            (
                 "diameters",
                 &mut self.diameters,
-                "Å, of spheres, as NaCl: 50",
+                "Å, of spheres, as NaCl: 50 or NaCl: 50 of degree 4",
             ),
         ];
         for (caption, text, hint) in fields {
             ui.horizontal(|ui| {
                 super::desk::caption(ui, desk.colors, caption);
                 let edit = egui::TextEdit::singleline(text).hint_text(hint);
-                let response = ui.add(edit.desired_width(200.0));
+                let response = ui.add(edit.desired_width(300.0));
                 name(ui.ctx(), response.id, &format!("{caption} of G(r)"));
             });
         }
+        ui.horizontal(|ui| {
+            super::desk::caption(ui, desk.colors, "");
+            let words = "widths of near pairs times 1 − exp(−s r), not a ratio";
+            ui.checkbox(&mut self.exponential, words);
+        });
         let words = "G(r) in 1/Å² over r in Å, with the radiation of the pattern; what is empty \
                      is left out";
         ui.label(colored(words, desk.colors.muted));

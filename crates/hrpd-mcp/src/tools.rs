@@ -9,11 +9,14 @@ use hrpd_engine::{
     Weighting,
 };
 use hrpd_project::axis::Axis;
+use hrpd_project::background::{self, Find};
 use hrpd_project::beside::Target;
 use hrpd_project::control::{self, Beside, Options, Place};
 use hrpd_project::create::{Monochromator, New, Polarization, Structure};
+use hrpd_project::given;
 use hrpd_project::groups::{self, Group, group};
 use hrpd_project::instrument::{Choice, Given, Second};
+use hrpd_project::pairs;
 use hrpd_project::resolution::file_of_pattern;
 use hrpd_project::units::NOTE;
 use hrpd_project::{
@@ -45,6 +48,7 @@ use crate::groups::placed::places;
 use crate::groups::subgroups::{AskSubgroups, subgroups};
 use crate::groups::superspace::{AskSuperspace, superspaces};
 use crate::groups::{AskMagneticGroup, FindGroups, find_groups, magnetic_group};
+use crate::irreps;
 use crate::landscape;
 use crate::layers;
 use crate::magnetic;
@@ -64,10 +68,11 @@ use crate::trial::{TrialCell, trial_cell};
 use crate::valence;
 use crate::view::{
     Entry, REACH, Together, background_parts, bodies, compare, corrections, curves_text,
-    cycles_text, data_text, diverging_shapes, example_bodies, example_faults, example_form_factors,
-    example_restraints, example_scattering_lengths, example_shells, found, geometry, history,
-    job_status, makes_parameters_anew, matches, model, one, parts, pattern_name, progress, reached,
-    report_text, shapes, shapes_by, shown, structure, structure_file, terms, words,
+    cycles_of_file, cycles_text, data_text, diverging_shapes, example_bodies, example_faults,
+    example_form_factors, example_restraints, example_scattering_lengths, example_shells, found,
+    geometry, history, job_status, makes_parameters_anew, matches, model, one, parts, pattern_name,
+    progress, reached, report_text, shapes, shapes_by, shown, structure, structure_file, terms,
+    words,
 };
 use crate::waves::{self, PropagationVector};
 use crate::{Created, Opened, Server, Source, create, read_pcr};
@@ -299,7 +304,11 @@ struct LoadData {
     energy_dispersive: Option<Value>,
     /// The file has G(r) in Å⁻² over r in Å: as in `pair_distribution` of the corrections that
     /// list_models offers, all of it optional ({} will do): `qmax` (Å⁻¹) where the measurement in Q
-    /// ended, `within` (Å) below which the peaks of pairs have a width of their own, and `spheres`.
+    /// ended, `within` (Å) below which the peaks of pairs have a width of their own, `molecules`, whose
+    /// pairs have it at any distance (without `atoms` all atoms listed in the phase are one, each where
+    /// it is listed), `exponential` to make that width 1 - exp(-sharpening r) times the usual one in
+    /// place of a ratio, and `spheres`, whose
+    /// `diameter` is the mean one of a distribution d^n exp(-d (n + 1)/mean) with the `degree` n.
     /// In this one step the pattern becomes one of G(r) with the same radiation: no wavelength,
     /// background, peak shape or corrections, and its scales start anew, refined. Without `qmax`
     /// that of the settings in the file is taken, and so are its qdamp and qbroad. Without it a G(r)
@@ -707,7 +716,8 @@ struct SetModel {
     /// The magnetic structure of the phase in every neutron pattern, as list_models shows it, or
     /// "none". Moments (μ_B) are given in one of three ways: by atom ("atoms"), as coefficients of
     /// basis vectors ("modes"), or with those of a representation as the tool representations
-    /// numbers them ("representations", `vectors` left out for a first choice of them). The moment
+    /// numbers them ("representations", `vectors` left out for a first choice of them, with
+    /// `irreps` and `sublattices` if that tool was given them). The moment
     /// in the cell at R is real·cos(2πk·R) + imaginary·sin(2πk·R), along unit vectors parallel to
     /// a, b and c. An atom with `spherical` true has a size and angles in degrees as parameters in
     /// place of components (x along a, y in the plane of a and b, z across it; theta from z, phi
@@ -827,9 +837,29 @@ enum MapName {
     PattersonCalculated,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
+/// The coefficients of a map in a text file, one line for each reflection; lines that begin with # or
+/// ! are left out. The unique reflections are enough, and more are averaged by the group. Or a map
+/// itself, as of maximum entropy, when the path ends in .pgrid, .ggrid, .grd, .ccp4, .map or .mrc:
+/// only `scale` goes with it, and the map has its own step and all its reflections.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedCoefficients {
+    path: PathBuf,
+    /// The names of the columns: h, k, l, A and B for F = A + iB, Fo, Fc, phase (degrees), sigma of
+    /// |F|, and - for one that is not used. `h k l A B` if left out, which are summed as they are;
+    /// with Fo or Fc `kind` says what is summed.
+    columns: Option<String>,
+    /// F(000); 0 if left out.
+    f000: Option<f64>,
+    /// What F(000) and all coefficients, or the values of a map, are times; 1 if left out.
+    scale: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct AskedMap {
+    /// Of these coefficients in place of those of a pattern, which is then not named.
+    from: Option<AskedCoefficients>,
     /// difference if left out
     kind: Option<MapName>,
     /// Of the magnetic moment (μB/Å³) in place of the electrons or nuclei; the phase needs a
@@ -841,6 +871,10 @@ struct AskedMap {
     along: Option<[f64; 3]>,
     /// Leaves out reflections of a smaller d (Å).
     d_min: Option<f64>,
+    /// Leaves out reflections of a larger d (Å).
+    d_max: Option<f64>,
+    /// Leaves out reflections whose |F| is less than this many of its esds.
+    sigmas: Option<f64>,
     /// The largest distance of grid points (Å); a quarter of the smallest d if left out.
     step: Option<f64>,
     /// How many peaks and holes to look for; 20 if left out.
@@ -848,7 +882,7 @@ struct AskedMap {
 }
 
 impl AskedMap {
-    fn synthesis(self) -> Result<Synthesis, String> {
+    fn synthesis(&self) -> Result<Synthesis, String> {
         let usual = Synthesis::default();
         Ok(Synthesis {
             of: density::map_of(self.moment, self.along)?,
@@ -862,6 +896,8 @@ impl AskedMap {
                 Some(MapName::PattersonCalculated) => MapKind::PattersonCalculated,
             },
             d_min: self.d_min,
+            d_max: self.d_max,
+            sigmas: self.sigmas,
             step: self.step,
             peaks: self.peaks.unwrap_or(usual.peaks),
         })
@@ -896,6 +932,21 @@ struct AskedReflections {
     /// Up to this position.
     max: Option<f64>,
     /// At most this many, from the lowest position on; 50 if left out.
+    most: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedPairs {
+    /// The current snapshot if left out.
+    revision: Option<u64>,
+    /// Not needed when there is only one.
+    pattern: Option<String>,
+    /// All if left out.
+    phase: Option<String>,
+    /// The longest distance in Å, at most 50; if left out the end of the data, but not beyond 20.
+    reach: Option<f64>,
+    /// At most this many, from the shortest distance of each phase on; 50 if left out.
     most: Option<usize>,
 }
 
@@ -1120,6 +1171,13 @@ struct Representations {
     /// vector is then the same as a wave of `position` in `modulated`, of a shift of 1 Å.
     #[serde(default)]
     displacements: bool,
+    /// Irreducible representations of a table of one's own in place of those of this program: a
+    /// JSON file in the folder, or its content. They are numbered as they stand there.
+    irreps: Option<irreps::Source>,
+    /// Positions of the atom and its equivalents, in the order and the cells wanted. Those left
+    /// out come after them.
+    #[serde(default)]
+    sublattices: Vec<[f64; 3]>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1142,6 +1200,22 @@ struct CalibrationName {
     /// Values that are free or that the last refinement found, too.
     #[serde(default)]
     refined: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct FindBackground {
+    base_revision: u64,
+    /// Not needed when there is only one.
+    pattern: Option<String>,
+    /// The range, in the unit of the axis; the whole pattern if left out.
+    from: Option<f64>,
+    to: Option<f64>,
+    /// At most so many points, from 2 to 100; 15 if left out.
+    points: Option<usize>,
+    /// A part whose lowest data stand above those of its neighbours by more than this share of the
+    /// height of the pattern lies within a peak; 0.02 if left out.
+    threshold: Option<f64>,
 }
 
 /// Replaces the whole background of the pattern.
@@ -1358,7 +1432,8 @@ struct RunSequence {
     pattern: Option<String>,
     /// Files of further patterns, as many for each: the first ones are refined together, then the
     /// second ones, and so on, each pattern with its own instrument and corrections. A pattern
-    /// that is not named keeps its data.
+    /// that is not named keeps its data. What their NXazint1d files say of each frame has the
+    /// pattern before the name, as "far/sample/temperature (K)".
     #[serde(default)]
     others: Vec<FilesOfPattern>,
     /// Where each file starts: at the result of the last accepted one, or at the current values.
@@ -1373,6 +1448,10 @@ struct RunSequence {
     /// Also write a CSV file with a line for each file. At the end the same values go into an
     /// HDF5 (NeXus) file beside it, whose name is in the answer.
     table: Option<PathBuf>,
+    /// Keep the calculated pattern at the start and after every iteration of each file, which
+    /// `export` then writes with the kind cycles, `job` and `file`.
+    #[serde(default)]
+    cycles: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -1423,8 +1502,11 @@ struct Export {
     map: Option<AskedMap>,
     /// For density: a plane through the map in place of the whole.
     section: Option<AskedSection>,
-    /// For series: the number of the job that run_sequence gave.
+    /// For series: the number of the job that run_sequence gave. For cycles with `file`: those of
+    /// this file of a sequence that was run with `cycles`, in place of the last refinement.
     job: Option<u64>,
+    /// For cycles with `job`: the number of the file, from 1.
+    file: Option<usize>,
     /// For valence_map, which needs it: as for the tool of that name.
     valence_map: Option<landscape::Asked>,
     /// For drawing: what is in it.
@@ -1602,6 +1684,8 @@ enum Kind {
     /// of the phases: the law of Res = 1, or for times of flight the calibration and a list by
     /// d-spacing of Res = 5. load_resolution reads it for another sample.
     Widths,
+    /// The pairs of atoms of a G(r) as the tool pairs lists them, all of them.
+    Pairs,
     /// The picture that the tool plot shows; the path ends in .png, or in .svg for a drawing made of
     /// lines and text.
     Plot,
@@ -1692,6 +1776,11 @@ fn with_units<T: Serialize>(value: &T) -> Answer {
 }
 
 /// A table of magnetic form factors.
+fn text(server: &Server, path: &str) -> Result<String, String> {
+    let path = server.folders.input(Path::new(path));
+    hrpd_io::text(&path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
 fn table(server: &Server, path: &str) -> Result<String, String> {
     hrpd_project::magnetic::ion_table(&server.folders.input(Path::new(path)))
 }
@@ -1938,6 +2027,26 @@ impl Server {
         }
     }
 
+    fn map(
+        &self,
+        project: &Project,
+        revision: Option<u64>,
+        [pattern, phase]: [Option<&str>; 2],
+        map: Option<&AskedMap>,
+    ) -> Result<density::Drawn, String> {
+        let wanted = map.map_or_else(|| Ok(Synthesis::default()), AskedMap::synthesis)?;
+        let Some(from) = map.and_then(|map| map.from.as_ref()) else {
+            return density::density(project, revision, pattern, phase, wanted);
+        };
+        let given = given::Given {
+            path: self.folders.input(&from.path),
+            columns: from.columns.clone(),
+            whole: from.f000.unwrap_or(0.0),
+            scale: from.scale.unwrap_or(1.0),
+        };
+        density::given(project, revision, pattern, phase, &given, wanted)
+    }
+
     /// The structure as it is asked for, with the snapshot it is of.
     fn drawn(
         &self,
@@ -1986,7 +2095,7 @@ impl Server {
         phase: &str,
     ) -> Result<Arc<Volume>, String> {
         let project = self.project()?;
-        let made = match (&asked.valence_map, asked.density) {
+        let made = match (&asked.valence_map, &asked.density) {
             (Some(_), density) if density.is_some() || asked.pattern.is_some() => {
                 return Err(
                     "a surface is of a Fourier map or of `valence_map`, not of both".into(),
@@ -2004,9 +2113,8 @@ impl Server {
                 Volume::of_landscape(&landscape::landscape(&project, &asked)?)
             }
             (None, map) => {
-                let map = map.unwrap_or_default().synthesis()?;
-                let pattern = asked.pattern.as_deref();
-                let found = density::density(&project, Some(revision), pattern, Some(phase), map)?;
+                let of = [asked.pattern.as_deref(), Some(phase)];
+                let found = self.map(&project, Some(revision), of, map.as_ref())?;
                 Volume::of_density(&found)
             }
         };
@@ -2180,10 +2288,20 @@ impl Server {
         if asked.drawing.is_some() && asked.kind != Kind::Drawing {
             return Err("`drawing` is for the kind drawing".into());
         }
-        if asked.job.is_some() != (asked.kind == Kind::Series) {
-            return Err("the kind series needs `job`, and no other kind takes it".into());
+        let of_file = asked.kind == Kind::Cycles && asked.job.is_some();
+        if asked.job.is_some() != (asked.kind == Kind::Series || of_file)
+            || asked.file.is_some() != of_file
+        {
+            return Err(
+                "the kind series needs `job`, cycles of a sequence `job` and `file`, and no other \
+                 kind takes them"
+                    .into(),
+            );
         }
-        if let Some(id) = asked.job {
+        if of_file && asked.revision.is_some() {
+            return Err("a file of a sequence has no `revision`".into());
+        }
+        if let Some(id) = asked.job.filter(|_| !of_file) {
             if asked.revision.is_some() || asked.pattern.is_some() || asked.phase.is_some() {
                 return Err("a series is written whole: give only `job`".into());
             }
@@ -2196,9 +2314,8 @@ impl Server {
             return answer(&json!({ "path": paths[0], "hdf5": paths[1] }));
         }
         if asked.kind == Kind::Density {
-            let map = asked.map.unwrap_or_default().synthesis()?;
-            let (pattern, phase) = (asked.pattern.as_deref(), asked.phase.as_deref());
-            let found = density::density(&project, asked.revision, pattern, phase, map)?;
+            let of = [asked.pattern.as_deref(), asked.phase.as_deref()];
+            let found = self.map(&project, asked.revision, of, asked.map.as_ref())?;
             let cut = asked
                 .section
                 .map(|asked| found.section(asked))
@@ -2291,7 +2408,10 @@ impl Server {
             Kind::Cif => structure_file(&snapshot, pattern, asked.phase.as_deref(), &asked.path)?,
             Kind::Xye => data_text(&snapshot, pattern)?,
             Kind::Curves => curves_text(&project, &snapshot, pattern, &asked.path)?,
-            Kind::Cycles => cycles_text(&project, asked.revision, pattern)?,
+            Kind::Cycles => match (asked.job, asked.file) {
+                (Some(job), Some(file)) => cycles_of_file(&project, job, file, pattern)?,
+                _ => cycles_text(&project, asked.revision, pattern)?,
+            },
             Kind::Simulated => {
                 let usual = Simulation {
                     seed: 1,
@@ -2312,6 +2432,15 @@ impl Server {
                 contrast(&project, asked.revision, pattern, reference)?.text()
             }
             Kind::Peaks => peaks::text(&snapshot, pattern)?,
+            Kind::Pairs => {
+                let pattern = pattern_name(&snapshot, pattern)?;
+                pairs::text(&pairs::listed(
+                    &snapshot,
+                    &pattern,
+                    asked.phase.as_deref(),
+                    None,
+                )?)
+            }
             Kind::Widths => file_of_pattern(&snapshot, &pattern_name(&snapshot, pattern)?)?,
             Kind::Report => report_text(&project, asked.revision)?,
             Kind::Correlations => Correlations::of(&snapshot)?.text(),
@@ -2861,7 +2990,9 @@ impl Server {
             let has_magnetic = asked.magnetic.is_some();
             if let (Some(given), Some(phase)) = (asked.magnetic, &phase) {
                 let own = magnetic::phase(&snapshot, Some(phase))?;
-                let wanted = magnetic::read(given, &own, |path| table(server, path))?;
+                let wanted = magnetic::read(given, &own, |path| table(server, path), |path| {
+                    text(server, path)
+                })?;
                 match wanted {
                     None => {
                         without = Some(Command::SetMagnetic {
@@ -3365,7 +3496,45 @@ impl Server {
     }
 
     #[tool(
-        description = "The peaks and holes of a Fourier map of a phase, with the phases of its model: a difference map shows what the model lacks, by a peak away from every atom, or has too much of. The amplitudes come from Rietveld's partition of the data, which leans on the model where reflections overlap, so that a peak is a hint to test by a refinement. A patterson map needs no phases: its peaks are vectors between atoms, with their length and the pair of atoms whose vector is nearest. Magnetic scattering has no map. `section` adds a picture of a plane through the map. export writes the map itself.",
+        description = "The pairs of atoms whose peaks make a G(r), by distance: which atoms, how many of them the cell has, and the area and width of their peak. It tells what a peak of the data is made of, and from which distance on the peaks overlap.",
+        annotations(read_only_hint = true)
+    )]
+    async fn pairs(
+        &self,
+        Parameters(asked): Parameters<AskedPairs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let snapshot = shown(&server.project()?, asked.revision)?;
+            let pattern = pattern_name(&snapshot, asked.pattern.as_deref())?;
+            let found = pairs::listed(&snapshot, &pattern, asked.phase.as_deref(), asked.reach)?;
+            let most = asked.most.unwrap_or(50);
+            let mut kept = Vec::new();
+            for phase in snapshot.experiment.patterns.iter().flat_map(|own| {
+                let own = (own.name == pattern).then_some(&own.setup.phases);
+                own.into_iter().flatten()
+            }) {
+                let of_phase = found.list.iter().filter(|own| own.phase == phase.name);
+                kept.extend(of_phase.take(most).map(|own| {
+                    json!({
+                        "phase": own.phase, "atoms": own.atoms, "distance": own.distance,
+                        "count": own.count, "area": own.area, "fwhm": own.fwhm,
+                        "factor": own.factor,
+                    })
+                }));
+            }
+            answer(&json!({
+                "pattern": found.pattern,
+                "reach": found.reach,
+                "count": found.list.len(),
+                "pairs": kept,
+                "about": pairs::ABOUT,
+            }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The peaks and holes of a Fourier map of a phase, with the phases of its model: a difference map shows what the model lacks, by a peak away from every atom, or has too much of. The amplitudes come from Rietveld's partition of the data, which leans on the model where reflections overlap, so that a peak is a hint to test by a refinement. A patterson map needs no phases: its peaks are vectors between atoms, with their length and the pair of atoms whose vector is nearest. Magnetic scattering has no map. `section` adds a picture of a plane through the map. `map.from` makes the map of coefficients in a file instead. export writes the map itself.",
         annotations(read_only_hint = true)
     )]
     async fn density(
@@ -3374,9 +3543,8 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let project = server.project()?;
-            let map = asked.map.unwrap_or_default().synthesis()?;
-            let (pattern, phase) = (asked.pattern.as_deref(), asked.phase.as_deref());
-            let found = density::density(&project, asked.revision, pattern, phase, map)?;
+            let of = [asked.pattern.as_deref(), asked.phase.as_deref()];
+            let found = server.map(&project, asked.revision, of, asked.map.as_ref())?;
             let mut told = answer(&found.shown())?;
             if let Some(asked) = asked.section {
                 let cut = found.section(asked)?;
@@ -3385,6 +3553,34 @@ impl Server {
                 told.content.push(image(&contours(&cut, Format::Png)?));
             }
             Ok(told)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Put points found in the data in the place of the points of the background, or of its polynomial: the range is divided into parts of as many data points each, and each gives the mean of its lowest stretch, unless it lies within a peak. The answer is the snapshot and the points [position, height]. Look at them with plot. They are fixed; set_parameters frees the heights, `pattern/background/point*`. The background must not have a Fourier filter."
+    )]
+    async fn find_background(
+        &self,
+        Parameters(asked): Parameters<FindBackground>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let project = server.project()?;
+            let base = shown(&project, Some(asked.base_revision))?;
+            let pattern = pattern_name(&base, asked.pattern.as_deref())?;
+            let usual = Find::default();
+            let how = Find {
+                from: asked.from,
+                to: asked.to,
+                points: asked.points.unwrap_or(usual.points),
+                threshold: asked.threshold.unwrap_or(usual.threshold),
+            };
+            let commands = background::pick_found(&base, &pattern, how)?;
+            let made = project.change(caller(asked.base_revision), commands);
+            let snapshot = made.map_err(words)?;
+            let mut told = json!(Changed::of(&snapshot));
+            told["points"] = json!(background::points(&snapshot, &pattern)?);
+            answer(&told)
         })
         .await
     }
@@ -3672,7 +3868,14 @@ impl Server {
                 true => magnetic::Quantity::Displacement,
                 false => magnetic::Quantity::Moment,
             };
-            let choices = magnetic::choices(&phase, site.xyz, asked.k, quantity)?;
+            let irreps = asked
+                .irreps
+                .map(|source| source.read(|path| text(server, path)));
+            let own = magnetic::Own {
+                irreps: irreps.transpose()?,
+                sublattices: asked.sublattices,
+            };
+            let choices = magnetic::choices(&phase, site.xyz, asked.k, quantity, &own)?;
             answer(&magnetic::shown(&choices))
         })
         .await
@@ -3736,6 +3939,7 @@ impl Server {
                     rwp_factor: asked.rwp_factor.unwrap_or(RWP_FACTOR),
                     x_axis: asked.x_axis.clone().map(XAxis::from),
                     table,
+                    cycles: asked.cycles,
                 })
             };
             let base = asked.base_revision;
@@ -3754,7 +3958,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Look for the positions of the atoms of one phase, from nothing but its cell, space group and atoms, and return the job number at once. The model is first refined by Le Bail for the intensities, with what is free now, so do that with refine first until it fits; a pattern that is itself a list of a crystal gives its own instead. Then simulated annealing runs several times from random positions. The project stays as it is: job_status has the solutions, and take_solution puts one into the project. The solutions are kept until the next search, also while one of them is refined, but not in a saved project."
+        description = "Look for the positions of the atoms of one phase, from nothing but its cell, space group and atoms, and return the job number at once. The model is first refined by Le Bail for the intensities, with what is free now, so do that with refine first until it fits; a pattern that is itself a list of a crystal gives its own instead. Then simulated annealing runs several times from random positions. With `moments` it looks for the magnetic moments of a phase of known atoms instead: give it its `magnetic` with set_model first, and refine by Le Bail; texture and scale count as the project has them, except that the scale is fitted where nuclei scatter too. The project stays as it is: job_status has the solutions, and take_solution puts one into the project. The solutions are kept until the next search, also while one of them is refined, but not in a saved project."
     )]
     async fn search(
         &self,
@@ -3827,7 +4031,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Put the atoms where a search found them, with its rigid bodies and its known distances as restraints, and set the scale to match. One step of the history. The positions stay fixed: the answer names them, to be freed with set_parameters for a Rietveld refinement."
+        description = "Put the atoms where a search found them, with its rigid bodies and its known distances as restraints, or the magnetic moments as a search for them found them, and set the scale to match. One step of the history. The positions or moments stay fixed: the answer names them, to be freed with set_parameters for a Rietveld refinement."
     )]
     async fn take_solution(
         &self,
@@ -3947,7 +4151,7 @@ impl Server {
     }
 
     #[tool(
-        description = "The peak widths of the instrument from the peaks of a standard, without a cell or a structure: all peaks in use of the list (find_peaks) are fitted together with one law of the widths, U V W X Y and the axial divergence, while their places and areas are free. `own_fwhm` is the width of a peak fitted by itself: one that is much broader than `fwhm` is of something else or two peaks, so take it out of use or split it with edit_peaks. The answer holds the text of a FullProf resolution file; path writes it or the values of an instrument, for new_project and other patterns. The project changes only with apply_at_revision.",
+        description = "The peak widths of the instrument from the peaks of a standard, without a cell or a structure: all peaks in use of the list (find_peaks) are fitted together with one law of the widths, U V W X Y and the axial divergence, or over times of flight sigma, gamma, alpha and beta by the d-spacing, while their places and areas are free. Of times, `each` gives single peaks values of their own (`sigma` is the Gaussian variance in µs², `gamma` the Lorentzian FWHM in µs, `alpha` and `beta` the rates in 1/µs). `own_fwhm` is the width of a peak fitted by itself: one that is much broader than `fwhm` is of something else or two peaks, so take it out of use or split it with edit_peaks. The answer holds the text of a FullProf resolution file; path writes it or the values of an instrument, for new_project and other patterns. The project changes only with apply_at_revision.",
         annotations(destructive_hint = false)
     )]
     async fn fit_resolution(
@@ -4091,7 +4295,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Small calculations that need no project, one by `what`: `planes` gives d, Q, 2θ, multiplicity and absence of reflections, by a list or down to d_min; `convert` one of d, 2θ, Q and sin θ/λ to the others, also to another wavelength; `angles` those between planes (h k l) and directions [u v w]; `transform` cell, indices and coordinates with other axes; `points` a distance, an angle or a torsion, and the shortest distance between equivalents; `matter` density, F(000), X-ray absorption, μR and neutron scattering length density of a formula; `factors` the structure factors of a CIF or of a phase of the project in its present state; `symmetry` the operations, Wyckoff positions and maximal subgroups of a space group, also with other axes, the site of a point with what it leaves free, and the cosets of a subgroup. The tables have no neutron absorption: say so and do not supply it from memory.",
+        description = "Small calculations that need no project, one by `what`: `planes` gives d, Q, 2θ, multiplicity and absence of reflections, by a list or down to d_min; `convert` one of d, 2θ, Q and sin θ/λ to the others, also to another wavelength; `angles` those between planes (h k l) and directions [u v w]; `transform` cell, indices and coordinates with other axes; `points` a distance, an angle or a torsion, and the shortest distance between equivalents; `matter` density, F(000), X-ray absorption, μR and neutron scattering length density of a formula; `factors` the structure factors of a CIF or of a phase of the project in its present state; `symmetry` the operations, Wyckoff positions and maximal subgroups of a space group, also with other axes, the site of a point with what it leaves free, and the cosets of a subgroup; `molecule` the Z-matrix of a molecule of an xyz, mol, sdf, pdb or cif file with the torsions about its bonds, or the list of molecules where a file has several. The tables have no neutron absorption: say so and do not supply it from memory.",
         annotations(read_only_hint = true)
     )]
     async fn calculator(
@@ -4100,8 +4304,12 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let mut calculation = asked.calculation;
-            if let hrpd_crystal::Calculate::Factors { cif: Some(cif), .. } = &mut calculation {
-                *cif = server.folders.input(cif);
+            match &mut calculation {
+                hrpd_crystal::Calculate::Factors { cif: Some(own), .. }
+                | hrpd_crystal::Calculate::Molecule(hrpd_crystal::AskMolecule {
+                    file: own, ..
+                }) => *own = server.folders.input(own),
+                _ => {}
             }
             let found = hrpd_crystal::calculate(&calculation, |phase| {
                 let snapshot = shown(&server.project()?, None)?;

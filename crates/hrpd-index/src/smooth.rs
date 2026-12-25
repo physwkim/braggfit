@@ -126,7 +126,7 @@ impl Kernel {
 }
 
 /// Runs of points without a gap.
-pub(crate) fn runs(x: &[f64]) -> Vec<Range<usize>> {
+pub fn runs(x: &[f64]) -> Vec<Range<usize>> {
     let mut runs = Vec::new();
     let mut first = 0;
     for i in 1..x.len() {

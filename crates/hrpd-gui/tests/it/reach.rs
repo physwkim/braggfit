@@ -359,6 +359,7 @@ fn every_command_has_a_widget() {
         .push(vec![further.clone(); 500]);
     screen.click("files of second");
     screen.until("more files", |s| s.sees("keeps its data").eq(&false));
+    screen.click("keep those of every file");
     screen.click("Refine all files");
     screen.until("progress", |s| {
         let job = s.session().view().job.clone();
@@ -385,6 +386,10 @@ fn every_command_has_a_widget() {
     first.unwrap().click();
     screen.until("file", |s| s.sees("File 1 of the series"));
     reached.insert("open_file".into());
+    let steps = folder.join("steps.txt");
+    screen.pick(&steps);
+    screen.take("Iterations of file 1 in first…");
+    screen.until("iterations", |_| steps.exists());
     let table = folder.join("series.csv");
     screen.pick(&table);
     screen.click("Save table…");

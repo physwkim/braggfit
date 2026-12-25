@@ -200,6 +200,10 @@ fn a_bank_has_the_absorption_of_its_kind() {
     assert_eq!(annulus["annulus"]["inner"].as_float(), Some(0.02));
     assert!(p.is_free("p1/muR_per_A"));
     let text = with(BANKS, "40.00     1\n", "40.00     5\n");
+    assert!(!p.is_free("p1/inner"));
+    let refined = project(&with(&text, "0.02000    0.00", "0.02000   51.00"));
+    refined.is("p1/inner", 0.02);
+    assert!(refined.is_free("p1/inner") && refined.notes().contains("the program cannot do"));
     let text = with(&text, "0.02000    0.00", "1.20000    0.00");
     assert!(refusal(&text).contains("ratio of the radii"));
 }
@@ -791,6 +795,38 @@ fn a_file_of_another_name_starts_with_its_first_bank() {
     assert!(refused.unwrap().contains("bank 2 of a file with 1"));
 }
 
+fn symmetric(text: &str) -> String {
+    let text = with(text, "  -1   9   0   0   0", "  -1   7   0   0   0");
+    let text = with(&text, "  -1   9   2   1   0", "  -1   7   2   1   0");
+    text.replace("   0   9   -1      0", "   0   7   -1      0")
+}
+
+#[test]
+fn a_symmetric_peak_has_no_rates() {
+    let p = project(&symmetric(BANKS));
+    let patterns = p.toml["pattern"].as_array().unwrap();
+    for pattern in patterns {
+        let bank = &pattern["instrument"]["time_of_flight"];
+        assert_eq!(bank["pulse"].as_str(), Some("symmetric"));
+    }
+    let parameters = p.toml["parameters"].as_table().unwrap();
+    assert!(!parameters.keys().any(|name| name.contains("alpha")));
+    assert!(p.notes().contains("alph0"), "{}", p.notes());
+}
+
+#[test]
+fn rates_of_a_resolution_file_are_left_out_of_a_symmetric_peak() {
+    let text = symmetric(&naming("one.irf", "one.irf"));
+    let p = with_file(&text, FILE).unwrap();
+    let written = &p.conversion.files.iter().find(|f| f.0.ends_with(".irf"));
+    let written = &written.unwrap().1;
+    assert!(!written.contains("ALFBE") && written.contains("SIGMA 1 2 3 4"));
+    assert!(p.notes().contains("ALFBE of the resolution file"));
+    let list = "Made up\nTWOTH 150\nLISTALFBET 1\n1 0.2 0.1\nEND\n";
+    let refused = with_file(&symmetric(&naming("one.irf", "two.irf")), list).err();
+    assert!(refused.unwrap().contains("list of rates"));
+}
+
 #[test]
 fn rates_by_d_of_a_moderator_pulse_are_refused() {
     let file = "Made up\nTWOTH 150\nLISTALFBET 1\n1 0.2 0.1\nEND\n";
@@ -857,4 +893,92 @@ fn intensities_of_a_list_over_times() {
             assert_eq!(given["amount"].as_str(), Some(amount));
         }
     }
+}
+
+#[test]
+fn a_file_of_corrections_counts_in_microseconds() {
+    let old = "  -1   9   0   0   0   1   0   0   0   0   1   0   0   0\n";
+    let text = with(
+        BANKS,
+        old,
+        "  -1   9   0   0   0   1   0   0   0   0   1   1   0   0\n",
+    );
+    let input = Input {
+        correction: Some("own\n 100 1.5\n 90000 0.5\n".into()),
+        ..Input::default()
+    };
+    let inputs = [input, Input::default()];
+    let made = convert_with(&read(&text), &inputs, &Options::default());
+    let made = made.unwrap_or_else(|issues| panic!("{issues:?}"));
+    let toml: toml::Table = made.files[0].1.parse().unwrap();
+    let points = &toml["pattern"][0]["instrument"]["intensity_curve"]["points"];
+    assert_eq!(points[1][0].as_float(), Some(90000.0));
+    assert!(
+        toml["pattern"][1]["instrument"]
+            .get("intensity_curve")
+            .is_none()
+    );
+}
+
+/// The first phase with these lines of shifts in the first bank and without a shift in the second.
+fn shifted(lines: &str) -> String {
+    let more = "Nickel in both\n!Nat Dis Ang Jbt Isy Str Furth        ATZ     Nvk More\n   \
+                1   0   0   0   0   0   0        0.0000   0   ";
+    let text = with(
+        BANKS,
+        &format!("{more}0\n"),
+        &format!("{more}1\n 0 0 0 1 0 0 0\n"),
+    );
+    let first = format!("{FIRST_ABSORPTION}{lines}");
+    let text = with(&text, FIRST_ABSORPTION, &first);
+    let second = "    0.06000  131.00  0.00000    0.00\nCubic";
+    let shift = " 0 0 0 0\n 0 0 0\nCubic";
+    with(&text, second, &second.replace("Cubic", shift))
+}
+
+#[test]
+fn a_shift_by_indices_is_a_share_of_the_time() {
+    let unit = 1.0_f64.to_degrees();
+    let p = project(&shifted(" 0 0 0 114\n 0 0 0\n 0\n 0\n 0.03 0.01\n 201 0\n"));
+    p.is("p1/Nickel_in_both/shift_400", 0.03 * unit);
+    assert!(p.is_free("p1/Nickel_in_both/shift_400"));
+    p.is("p2/Nickel_in_both/shift_400", 0.0);
+
+    let p = project(&shifted(
+        " 0 0 0 -2\n 0 0 0\n 1 1 1 2 1 0.3 201\n 0 0 0 1 0 0 0\n",
+    ));
+    p.is("p1/Nickel_in_both/shift_rule1", 0.3 * unit);
+}
+
+#[test]
+fn shifts_of_a_phase_as_a_whole_move_nothing_over_times() {
+    let control = "   0   9   -1      0      0\n     0.000  0.000  1.000  1.000    0.000    \
+                   0.000    0.000\n";
+    let old = format!("!Irf Npr Jtyp  Nsp_Ref Ph_Shift for Pattern#  1\n{control}");
+    let new = old.replacen("0      0\n", "0      1\n", 1);
+    let codes = "        0.00        0.00        0.00        0.00      101.00        0.00        0.00        0.00\n";
+    let text = with(
+        &with(BANKS, &old, &new),
+        codes,
+        &format!("{codes} 12 3 4\n 0 0 0\n"),
+    );
+    let p = project(&text);
+    let notes = p.notes();
+    assert!(notes.contains("they move no line over times"), "{notes}");
+    assert_eq!(p.toml, project(BANKS).toml);
+}
+
+#[test]
+fn a_shift_by_an_angle_keeps_its_microseconds_and_the_pulse() {
+    // No direction of a cubic crystal is its own, so the space group is an orthorhombic one.
+    let text = shifted(" 2.5 0 0 1\n 201 0 0\n 0 0 1\n");
+    let p = project(&with(&text, "F m -3 m", "F m m m"));
+    p.is("p1/Nickel_in_both/shift_cos", 2.5);
+    assert!(p.is_free("p1/Nickel_in_both/shift_cos"));
+    assert!(
+        p.notes().contains("rise and fall of the pulse"),
+        "{}",
+        p.notes()
+    );
+    assert_eq!(p.entry("p1/alpha0"), project(BANKS).entry("p1/alpha0"));
 }

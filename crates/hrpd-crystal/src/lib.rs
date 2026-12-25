@@ -13,6 +13,7 @@ pub mod hall;
 pub mod input;
 mod lattice;
 mod matter;
+mod molecule;
 mod operations;
 mod orientation;
 mod reduce;
@@ -29,6 +30,7 @@ pub use factors::{Factor, Factors};
 pub use geometry::{Angle, Angles, Nearest, Plane, Planes, Points, Position, Transformed};
 pub use lattice::{Hkl, Matrix, Rotation, Vector, any_metric};
 pub use matter::{Absorption, Matter, Properties};
+pub use molecule::{AskMolecule, Listed, Molecule, Molecules, Torsion};
 pub use operations::{Nature, Operations};
 pub use orientation::{DomainLaw, DomainLaws, Given, Orientations, domain_laws};
 pub use reduce::{

@@ -10,7 +10,7 @@ use crate::anomalous::HC;
 use crate::axial::Axial;
 use crate::background::Momenta;
 use crate::model::{Phase, Setup};
-use crate::shapes::{Drawn, accumulate, thompson_cox_hastings};
+use crate::shapes::{Drawn, Voigt, accumulate, thompson_cox_hastings};
 use crate::terms::{
     Condition, Effect, FixedAngle, Parameter, Peaks, Profile, PseudoVoigt, Ray, Shape, Term,
     TermSpec, Widths,
@@ -562,6 +562,15 @@ impl Shape for Plain {
     ) -> Result<[f64; 2], EngineError> {
         let plain = PseudoVoigt::plain(self.floor);
         plain.fwhm(position, widths, values)
+    }
+
+    fn voigt(
+        &self,
+        position: f64,
+        widths: &Widths,
+        values: &[f64],
+    ) -> Result<Option<Voigt>, EngineError> {
+        PseudoVoigt::plain(self.floor).voigt(position, widths, values)
     }
 
     fn warning(&self, _: f64, _: f64) -> Option<String> {

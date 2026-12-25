@@ -21,6 +21,7 @@ $hrpd cell     "3.988 3.988 3.988 60 60 60"   # the usual cells of a lattice, fr
 $hrpd axes     lab6.h5 LaB6 "1 0 1; 0 1 0; -1 0 0" --save turned.h5   # a phase on other axes of its lattice
 $hrpd search   examples/search.toml --save solved.h5   # positions of the atoms from the intensities
 $hrpd rietveld solved.h5 --stages examples/search-stages.toml   # and their refinement
+$hrpd search   examples/moments.toml --save solved.h5   # magnetic moments, with oriented crystals
 scripts/validate-nist-660c.sh   # certified lattice parameter on all 20 specimens
 scripts/validate-4b-sim.sh <dir>  # simulated 4B patterns (local data)
 scripts/validate-reference.sh <dir>  # physics terms against independent tables (local data)
@@ -58,10 +59,17 @@ it. The first two take the place of the polynomial. New points are fixed; their 
 "broad peak" beside it adds one where glass or a sample holder scatters: drag from one foot of it to the other. Its position,
 area and widths are then parameters too, and the widths take two numbers, "8 12", where the sides differ.
 Over MCP they are the part `points` of the background in `set_model`.
+"Find points" there replaces them by points found in the data that are shown: the range is divided into 15 parts, or as many as
+the field beside it says, and each gives the mean of its lowest stretch, unless that lies within a peak. `find_background` does
+the same over MCP and `find_points = 15` under `[background]` of an input file.
 
 Export > "Plot image…" writes the pattern, range and scale on the screen as a PNG, or as an SVG made of lines and text if the
 name ends in `.svg`. The tools `plot` and `export` (kind `plot`) draw the same picture from the same numbers.
 Regions that are left out of the fit are shaded in it.
+"plot axis" beside "√ scale" draws the pattern over d, Q or 1/d instead of the axis it was measured on, and so do both
+pictures; `plot` takes `over`: `measured`, `d`, `q` or `s`. Only the drawing changes: ranges, regions, peaks and points of the
+background stay on the measured axis. d comes from Bragg's law with the first wavelength, without zero and displacement, or
+from the calibration of the detector for times and energies.
 The numbers of the curves are a table; `--out calc.itx` of `calc`, `--calc` of a refinement, and Export > "Curves of …" (`export` of
 `curves`) write them as Igor Text if the name ends in `.itx`, and with tabs and a line of titles, as KaleidaGraph and spreadsheets open it, with `--out calc.tsv`.
 
@@ -79,6 +87,8 @@ a Le Bail fit are saved with it, so that a reopened project shows its curves; a 
 `hrpd rietveld … --cycles fit.xy` writes the calculated pattern at the start and after every iteration as the refinement runs:
 `fit-0.xy`, `fit-1.xy` and so on, over all stages. Export, "Iterations of …" and `export` with the kind `cycles` write those of
 the last refinement as one table with a column for each.
+`hrpd sequence … --cycles fit.xy` does it for each file, `fit-2-0.xy` being the start of the second. Tick "keep those of
+every file" in Series, or give `run_sequence` `cycles`, to export those of a file afterwards.
 
 `sampling` under `[data]` is required. `"point"` is a step scan. `{ bin_width = 0.010 }` is a histogram
 such as mythen-reduce writes, and the model is averaged over each bin.
@@ -104,7 +114,7 @@ included. They stay in the project, count nowhere, and come back when the region
 none comes or goes while the cell is refined. In the project it is the correction `smallest_spacing`.
 A reflection beside an excluded region or an end of the data counts in the R values of its phase by the share of its profile
 that was measured; `least_measured = 0.95` in `[data]` leaves those with a smaller share out of them and out of the lists of
-reflections, while the fit keeps them. Reflections of a Le Bail fit all stay in the lists.
+reflections, those of a Le Bail fit included, while the fit keeps them.
 
 The axis of a pattern of times of flight is the time in µs everywhere: excluded regions, bin width, nodes of the
 background, plots and exports. A pattern of angles becomes one of times in one step, with the file and its detector bank:
@@ -193,10 +203,11 @@ what was left out.
 
 One with the patterns and phases of a Pawley refinement (`PATTERN_`, `PHASE_`, `PAWLEY`, `COMMANDS`) becomes a project for
 `hrpd lebail` in the same ways, with the data file that it names beside it: angles and times of flight, several patterns
-and phases, profiles, at constant wavelength also folded with that of the instrument (`IRF_`), backgrounds of Chebyshev
+and phases, profiles, the split one and that of Thompson, Cox and Hastings by angle also folded with that of the instrument (`IRF_`), backgrounds of Chebyshev
 terms, a refined polynomial or points, with broad peaks, isotropic size and strain and the quartic one, sizes that
 depend on the direction (quadratic, platelet, needle, by rules, harmonics), satellites of
-one wave with the operators of a superspace group, single reflections, `Pawley_Region`, `Fixed_Intensities`, the restraint
+one wave with the operators of a superspace group, magnetic space groups (`SHUB` with a symbol of Belov, Neronova and
+Smirnova, or operators) and which of their reflections there are, single reflections, `Pawley_Region`, `Fixed_Intensities`, the restraint
 of overlapping reflections, and `VARY`, `FIX`, `TIE`, `CONSTRAIN` and `LIMITS`. Of the harmonics
 of a size those of triclinic, monoclinic (unique axis b) and orthorhombic crystals are converted, turned at the starting
 cell, and the first three of cubic ones; elsewhere only the constant. `BCK_MIN` and `BCK_POSITIVE` become `least` of the
@@ -431,14 +442,17 @@ the bank may then be left out; in a project
 
 `[background]`, or `[pattern.background]` with several patterns, comes on top of the polynomial of
 `background_terms`: `points = [[2θ, height], …]` with `interpolation = "linear"` or `"spline"`, `distances = [1.6]` (Å) for
-the Debye scattering of an amorphous part (over times of flight and energies too, with Q from the calibration of the bank as it is refined), `file` for a measured one, and `filter = 400`, which takes from what the
+the Debye scattering of an amorphous part (over times of flight and energies too, with Q from the calibration of the bank as it is refined; over angles Q follows the zero shift and a refined wavelength, but not a displacement of the specimen), `file` for a measured one, and `filter = 400`, which takes from what the
 fit leaves all waves longer than that many points. `peaks = [{ position = 40, area = 500, fwhm = 8, eta = 0.5 }]` adds broad
 pseudo-Voigt peaks, with `[low, high]` for a FWHM or η that differs between the sides; their parameters are
 `pattern/background/position1`, `area1`, `fwhm1` and `eta1` (`fwhm_left1`, `fwhm_right1`, …), and so on for each peak.
 `inverse = { at = 10, terms = 3 }` adds b₁ (10/2θ) + b₂ (10/2θ)² + b₃ (10/2θ)³ for a background that rises towards the beam;
 `pattern/background/inverse1`, … are the heights of the terms at 2θ = `at`, and 1 there gives the B₁ to B₃ of FullProf's
 background −3. `least = 0` keeps the background of a fit at this value or above at every point, whatever its parts; a warning says where it
-rests there. It does not go with `filter`.
+rests there. With `filter` the filtered background is cut off at this value.
+`find_points = 15`, in the place of `points` and with `background_terms` at 0, takes points found in the data, or with
+`find_points = { points = 30, threshold = 0.05 }` those that stand above their neighbours by up to 5 % of the height of the
+pattern instead of 2 %; the more it is, the more of a peak may pass for background.
 `held = 3` leaves the refined parameters of the background where they start for the first three iterations of a fit, or until
 the others have converged, so that a flexible background does not take what belongs to peaks that are not yet in place.
 
@@ -481,7 +495,8 @@ takes only these reflections and their equivalents from the data, and a warning 
 their mean, the spread that chance gives without a centre of symmetry; the data still overrule it. `overlap = { within = 0.1,
 weight = 1.0 }` instead is the restraint of FullProf's Pawley program (`Overlap_Fraction`, `Restraint_Weight`): stiffer the
 closer two reflections are, neighbours or not, and measured against what the data say of each. Its FWHM leaves out the size,
-strain and own widths of the phase.
+strain and own widths of the phase. What lies in `region` and what is near enough for `overlap` go by the refined cell: the
+fit is repeated until they stay.
 
 A phase of a neutron pattern can have a magnetic structure, whose intensity adds to the nuclear one with the same scale,
 cell, positions, occupancies and displacements:
@@ -593,6 +608,15 @@ moment is measured against it. No table of magnetic form factors is shipped, bec
   `{ "real": { "size": 3.8, "theta": 90, "phi": 30 } }`; adding or removing `spherical` in the structure that `list_models` shows keeps the moment and
   changes the atoms that are tied to it in the same way, with their ties. Then `set_parameters` with
   `"refine": true`, `refine` and `get_result`.
+
+The numbers and phases follow a paper if you give what it has. A table of irreducible representations is a JSON file
+`{ "operations": ["x,y,z", "-x,-y,-z"], "representations": [[[[1]], [[-1]]]] }`: the operations that keep k, and for each
+representation a unitary matrix by rows for each of them, with `[real, imaginary]` for a complex number. The matrices have
+to multiply as the operations do, with exp(2πi k·t) for a lattice translation t; those of a table with the other sign are
+the complex conjugates. The positions of the atom and its equivalents, in the order and the cells wanted, number the
+sublattices; those left out come after them. The window has both above the list, MCP takes `irreps` (the file or its
+content) and `sublattices` in `representations` and beside the `number` that `set_model` takes, and the command line
+`--irreps own.json` and `--sublattices "0.9 0.8 0.7; 0.1 0.2 0.3"`.
 
 `hrpd representations model.toml --atom Mn1 --wave 0,0,0.5` prints the same list. With `--displacements`, `"displacements":
 true` over MCP or the box in the window it has the basis vectors of shifts of the atoms, which are polar vectors, as for a
@@ -765,11 +789,11 @@ directions of a, b, c of each in one frame. It prints the angle between the doma
 `hrpd reduce` counts a reflection of a twin with the measured one if its indices are whole within `--tolerance`, or, with
 `--overlap 0.5`, if it is within half a degree. An AI client has `twin_domains`, and the window has it in Tools > Twin laws, "By the domains found".
 
-`hrpd calculator` has eight small calculations without a project: `planes` (d, Q, 2θ, multiplicity and absence of reflections),
+`hrpd calculator` has nine small calculations without a project: `planes` (d, Q, 2θ, multiplicity and absence of reflections),
 `convert` (one of d, 2θ, Q and sin θ/λ to the others, also to another wavelength), `angles` (planes and directions, `"(1 1 1)"
 "[0 0 1]"`), `transform` (cell, indices and coordinates with other axes), `points` (distance, angle, torsion, and with `--group`
 the shortest distance between equivalents), `matter` (density, F(000), absorption, μR and the neutron scattering length density
-of a formula), `symmetry` (below) and `factors` (F of a CIF). `hrpd calculator matter CeO2 --units 4 --cell "5.411 5.411 5.411 90 90 90"
+of a formula), `symmetry` and `molecule` (below) and `factors` (F of a CIF). `hrpd calculator matter CeO2 --units 4 --cell "5.411 5.411 5.411 90 90 90"
 --wavelength 1.5406` is an example. The X-ray absorption is the photoelectric part, from f″: scattering, which adds more the
 lighter the element and the shorter the wavelength, is not in it. The built-in tables have no neutron absorption;
 `--neutron-absorption` takes it. An atom without a displacement in the CIF gets U = 0.005 Å² in `factors`, as in a phase, and a
@@ -785,6 +809,15 @@ the third apart into its cosets, one for each domain, and says into which sites 
 computed, not looked up, up to the index 27: those that are equivalent only under a larger group are listed apart. There are no
 supergroups, normalizers, Wyckoff sets or magnetic groups in it. The symbol of a site symmetry is that of the setting of the
 tables that the output names.
+
+`hrpd calculator molecule molecule.sdf` prints the Z-matrix of a molecule of an .xyz, .mol, .sdf, .pdb or .cif file, and the
+torsions about bonds that are in no ring and not known to be double, with the number of atoms that each turns: these are what a
+search has to vary. The atoms on one side of such a bond follow one torsion, the others are held to it, so that a change of it
+turns the whole group. Where a file has several molecules they are listed, and `--which` takes one by number, name or formula. The
+molecules of a CIF are completed by its symmetry; `--atoms S1,O1,O2,O3,O4` takes only these, as the sulfate of a salt. Bonds are
+those of the .mol or .sdf file, otherwise all distances up to 0.45 Å (`--reach`) above the sum of the covalent radii.
+Atoms whose bonds go on without end through a crystal are no molecule and are left out.
+`--first` sets the first atom, `--without-hydrogens` leaves the hydrogen out.
 
 `columns` may begin with the lines `wavelength 0.8` and, for each propagation vector, `wave 0 0 0.31`; the fourth column
 is then the number of the wave, 0 for a main reflection. A negative domain says that its spot overlaps the
@@ -968,10 +1001,11 @@ background and the shares taken as exact, so it is too small where reflections o
 that are weighted equally. The size λ/(β cos θ) and the strain β/(4 tan θ) come from the integral
 breadths β that the size and strain models give this reflection, or X/cos θ and U, Y once a resolution file has the widths
 of the instrument (V and W must be 0 then). A phase of a Le Bail fit has observed values only, |F|² up to its scale. Over
-MCP it is `reflections`, in the window Export ▸ Reflections.
+MCP it is `reflections`, in the window Export ▸ Reflections. The last columns are the FWHM of the Gaussian and the Lorentzian part
+of every peak, of its low and its high side, as the `.wid` file of FullProf's Pawley program has them.
 `--out lab6.mstf` writes the reflections from moments with their magnetic structure factor ∫ M(r) exp(2πi q·r) dr of one cell and
 the magnetic interaction vector, its part across q, both complex in μB along unit vectors parallel to a, b and c; those of a
-modulated structure and of a phase in several magnetic domains have none here.
+modulated structure have none here. In the list of a crystal every magnetic domain has a line of its own, with its number and share at the end.
 Of a list of integrated intensities of a crystal it gives the means over equivalent reflections instead, as a table or with `--out merged.int`
 as a list to load again: by the magnetic group for satellites and wherever moments add to the main reflections, by the space group else.
 Mates h k l and −h −k −l are merged for satellites, and for main reflections where the group has the inversion. What the model forbids is left out
@@ -1019,7 +1053,16 @@ monochromatic data. Over MCP it is `export` of `anomalous_difference`, in the wi
 the rms of the map and the nearest atom; `--map` asks for `observed` (Fo), `calculated` (Fc), `double` (2Fo − Fc) or
 `patterson` (Fo², or `patterson_calculated`, Fc²), whose peaks are the vectors between the atoms, with their length and the
 pair nearest to them; F(000)² is left out. `--d-min` and `--step` (Å) set the reflections and the grid, `--phase` and
-`--pattern` choose among several. The unit is e/Å³ with X-rays and fm/Å³ with neutrons. `--out map.ccp4` (or `.map`, `.mrc`)
+`--pattern` choose among several. `--d-max 4` leaves out reflections of a larger d and `--sigmas 3` those whose |F| is less
+than 3 of its esds, which the data have to have; over MCP they are `d_max` and `sigmas` of the `map`, in the window fields
+beside the kind of map. `--from own.txt` maps coefficients of your own in the cell of the phase, a line `h k l A B` for each
+reflection with F = A + iB, or as `--columns "h k l Fo Fc phase - sigma"` names them (phase in degrees, `-` for a column that
+is not used), and then `--map` says what is summed. `--f000 118` adds F(000) and `--scale 0.5` multiplies all of them.
+The unique reflections are enough; a list that does not have the symmetry of the group, as after a shift of the origin, is
+refused. `--from entropy.pgrid` reads a map itself, as one of maximum entropy: `.pgrid` and `.ggrid` of VESTA and Dysnomia,
+`.grd`, or `.ccp4`, `.map`, `.mrc` of one whole cell. Its peaks get the nearest atoms, and planes and files are made of it as of any
+other map; the cell must be that of the phase within 0.1 %, and the group is checked as above. Only `--scale` goes with it.
+Over MCP both are `from` of the `map`, in the window "Map from a file…". The unit is e/Å³ with X-rays and fm/Å³ with neutrons. `--out map.ccp4` (or `.map`, `.mrc`)
 writes one cell of the map as MRC2014, the format of CCP4, `--out map.grd` as text for VESTA, which does not read the other,
 and `--out peaks.txt` the list. The phases and, where reflections
 overlap, the shares come from the model, so a peak is a hint to test by a refinement. The intensities of a Le Bail fit get
@@ -1146,6 +1189,18 @@ within = 3.0                       # Å: nearer pairs have widths of their own, 
 diameters = { NaCl = 50 }          # Å: phases that are spheres, `<phase>/diameter`
 ```
 
+`diameters = { NaCl = { mean = 50, degree = 4 } }` is for spheres of many sizes: the diameters d are distributed over the
+atoms as dⁿ exp(-d (n + 1)/mean), n the degree from 3 to 100, with the variance mean²/(n + 1).
+
+Narrow peaks can go with the molecule in place of the distance: `molecules = { urea = "all" }` takes all atoms where the
+phase lists them as one molecule, and `{ urea = [["C1", "O1", "N1 -x,-y,z"]] }` names the atoms of each; two atoms will do for a
+single bond. The space group makes the other molecules. Pairs within a molecule and those nearer than `within` share
+the ratio. With `exponential = true` they have 1 - exp(-s r) times the usual width instead, s being `<phase>/sharpening` in 1/Å.
+
+`hrpd pairs nacl.json --reach 5 --out pairs.txt` tells which pairs a peak is made of: their distance, the two atoms, how many
+the cell has, the area of the peak in the radial distribution function and its width, with the factor on it for near pairs.
+In the window it is "Pairs of …" under Export, over MCP `pairs` or `export`.
+
 The radiation gives the weights of the pairs; there is neither a wavelength, a polarization nor a background. The peaks are
 as wide as the displacement parameters of the two atoms, narrowed by `<phase>/delta1` and `/delta2` for near pairs that move
 together; `pattern/qdamp` and `pattern/qbroad` are the resolution of the instrument. As is usual, a peak is a Gaussian at the
@@ -1164,7 +1219,8 @@ change together, each with its own instrument and corrections: with `--pattern e
 belongs to `edge` and the second, in the same order, to `far`; a pattern that is not named keeps its data. Series has a
 button for the files of each further pattern, and `run_sequence` takes them in `others`. The files are cut to the range of the input's
 data. The table is CSV and is written file by file. What an NXazint1d file says of each frame, such as `sample/temperature (K)`,
-is a column of it, and Series in the window can plot against it.
+is a column of it, and Series in the window can plot against it. The values of a further pattern have its name before them, as in
+`far/sample/temperature (K)`.
 
 At the end comes a summary of every refined quantity over the accepted files, with the shares of the phases and the volumes
 of the refined cells: lowest, highest, the mean weighted by the esds, and the slope of the straight line against the file
@@ -1235,7 +1291,11 @@ In the window, Tools, Instrument widths fits all peaks in use of the list togeth
 and, if the pattern has it, the axial divergence. The place and the area of each peak are free, so neither a cell nor a structure is
 needed; the pattern should be that of a standard whose grains are large and free of strain. A constant can be held at a value. The picture
 has the width of each peak by itself beside the law; a peak far above it is of something else or is two, and is better taken out of the
-list. The result goes to the pattern, to a resolution file of FullProf (`.irf`, read with Res = 1) or to the values of an
+list. Of times of flight with the pulse `back_to_back` the constants are those of the pattern: σ² and γ by powers of d and the rates α
+and β of rise and fall. After the law, "of its own for every peak" fits σ², γ, α or β of each peak by itself (`each` over MCP); the
+file and the pattern then get the list by d-spacing (Res = 5) in place of the law. With an "error of the places" above 0, in steps from one point to the next, the distance of every point to the curve is made
+least along both axes (orthogonal distance regression), for sharp peaks on few points or an axis that is not exact; `place_error`
+over MCP. The result goes to the pattern, to a resolution file of FullProf (`.irf`, read with Res = 1) or to the values of an
 instrument (`.json`) for new projects. An AI client has `fit_resolution`.
 
 `hrpd resolution lab6.h5 --out lab6.irf` writes the widths that a refined pattern has as such a file, to be read for other
@@ -1432,6 +1492,26 @@ for a powder; 1 there means that the values of overlapping reflections are sums 
 FullProf writes with such a list: every point of the profile as a sum over the reflections of the list. An input with
 such a file needs no `[data]`, but then there is nothing to save, fit or plot. A saved project has no `[search]`;
 `--settings FILE` gives its fields.
+
+With `[search.moments]` the atoms stay, and the moments of the phase are searched in the same way: those of single atoms,
+the amplitudes of basis vectors, at several waves, with domains, and with the preferred orientation, form factors and
+polarization that the project has.
+
+```toml
+[search]
+limits = { "A/Mn/mz" = [0, 5] }               # fixed and periodic too, by the names of the parameters
+[search.moments]
+largest = 4                                   # μB: components and amplitudes without limits are searched from −4 to 4
+scale = "kept"                                # that of the project; "fitted": the best one for each trial
+either = [["A/Mn/mx", "A/Mn/ix"], ["A/Mn/mz", "A/Mn/iz"]]   # of each pair one is 0, and the runs find which
+```
+
+Intensities of moments alone tell their size only with a known scale, so refine it with the nuclear reflections first. Without
+`scale` it is fitted if some of the intensities are of nuclei, and kept if not. `either` is for coefficients that are purely real or
+purely imaginary. A powder pattern leaves much open, such as moments all turned about together: solutions that explain it equally
+well are named. The moments are searched by their components along the axes; one given by size and angles gets its size and
+angles back, but none of these can be tied. `[[search.contacts]]`, `around`, `[[search.bodies]]` and a file of `intensities`
+are for atoms only, extinction is left out, and flipping ratios are refused.
 
 Runs that end at the same structure, whatever its origin or hand, are one solution. A solution that several runs find is
 one to believe; if only one run found the best, the exit code is 2. `--save` takes the best over, or `--take N` the N-th,

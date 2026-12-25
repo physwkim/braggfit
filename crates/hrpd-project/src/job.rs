@@ -95,6 +95,8 @@ pub struct Job {
 struct Done {
     fitting: Option<Fitting>,
     files: Vec<Arc<FileResult>>,
+    /// Of each of `files`, if the sequence keeps them.
+    cycles: Vec<Vec<(Step, Arc<Watched>)>>,
     runs: Vec<Run>,
     stages: Vec<Stage>,
     compared: usize,
@@ -169,6 +171,8 @@ pub struct JobStatus {
     pub files: Vec<Arc<FileResult>>,
     /// How many patterns the sequence has, each a file or a frame of one; 0 for any other job.
     pub file_count: usize,
+    /// Whether a sequence keeps the iterations of its files, see [`Job::cycles_of`].
+    pub keeps_cycles: bool,
     /// Of a search, those done so far, as they ended.
     pub runs: Vec<Run>,
     /// How many runs the search has; 0 for any other job.
@@ -241,7 +245,7 @@ impl Job {
             done: Mutex::default(),
             changed: Condvar::new(),
         });
-        if matches!(job.task, Task::Refine(_)) {
+        if matches!(job.task, Task::Refine(_)) || job.keeps_cycles() {
             job.control.keep();
         }
         let own = Arc::clone(&job);
@@ -291,7 +295,13 @@ impl Job {
                     self.fit(sequence.method, start)
                 },
                 |result| {
-                    self.done().files.push(result);
+                    let cycles = self.control.take_kept();
+                    let mut done = self.done();
+                    done.files.push(result);
+                    if self.keeps_cycles() {
+                        done.cycles.push(cycles);
+                    }
+                    drop(done);
                     self.changed.notify_all();
                     project.owned().tell();
                 },
@@ -480,10 +490,34 @@ impl Job {
     /// `seen`; nothing for other jobs.
     #[must_use]
     pub fn cycles(&self, seen: usize) -> Vec<Reached> {
+        if !matches!(self.task, Task::Refine(_)) {
+            return Vec::new();
+        }
         let steps = self.control.kept(seen).into_iter();
         steps
             .map(|at| Reached::new(None, &self.snapshot, self.method(), at))
             .collect()
+    }
+
+    fn keeps_cycles(&self) -> bool {
+        matches!(&self.task, Task::Sequence(sequence, _) if sequence.cycles)
+    }
+
+    /// As [`Self::cycles`], of the pattern `number`, from 1, of a sequence with
+    /// [`Sequence::cycles`]. Reads its file again.
+    pub fn cycles_of(&self, number: usize) -> Result<Vec<Reached>, ProjectError> {
+        let opened = self.open(number)?;
+        if !self.keeps_cycles() {
+            let text = format!(
+                "job {}: the iterations of its files were not kept, which has to be asked for \
+                 before it starts",
+                self.id
+            );
+            return Err(ProjectError::Refused(text));
+        }
+        let steps = self.done().cycles[number - 1].clone();
+        let reached = |at| Reached::new(Some(number), &opened.snapshot, self.method(), at);
+        Ok(steps.into_iter().map(reached).collect())
     }
 
     pub(crate) fn method(&self) -> Method {
@@ -557,6 +591,7 @@ impl Job {
             snapshot: Arc::clone(&self.snapshot),
             step: self.control.step(),
             files: done.files.clone(),
+            keeps_cycles: self.keeps_cycles(),
             file_count: match &self.task {
                 Task::Sequence(_, steps) => steps.len(),
                 Task::Refine(_)

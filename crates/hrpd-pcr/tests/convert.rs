@@ -595,22 +595,37 @@ fn positions_by_amplitudes_of_modes() {
 }
 
 #[test]
-fn refined_amplitudes_become_coordinates() {
-    let zinc = " 1 Zn G1 0.0 0.0 0.1 1.0\n";
-    let modes = of_modes("A1 0.6 131.0\nA2 -0.2 191.0\n");
-    let p = project(&with(&modes, zinc, &zinc.replace("0.1", "0.0")));
-    // The third coordinate moves with both amplitudes and is the only one with the first.
-    assert!(p.is_free("Hexagonal/O/y") && p.is_free("Hexagonal/O/z"));
-    let (master, factor) = p.tie("Hexagonal/O/x");
-    assert_eq!(master, "Hexagonal/O/y");
-    assert!((factor - 1.0 / 3.0).abs() < 1.0e-5, "{factor}");
-    assert!(p.entry("Hexagonal/O/z").get("max").is_none());
+fn refined_amplitudes_move_the_coordinates() {
+    let p = project(&of_modes("A1 0.6 131.0\nA2 -0.2 190.5\n"));
+    let phase = &p.toml["phase"].as_array().unwrap()[1];
+    let names = phase["amplitudes"].as_array().unwrap().iter();
+    let names: Vec<&str> = names.map(|name| name.as_str().unwrap()).collect();
+    assert_eq!(names, ["A1", "A2"]);
+    let [first, second] = ["A1", "A2"].map(|a| format!("Hexagonal/amplitude_{a}"));
+    for (name, value) in [(&first, 0.6), (&second, -0.2)] {
+        assert!(p.is_free(name));
+        near(p.value(name), value);
+    }
+    // A sum of both, and one coordinate for each.
+    let z = |a1: f64, a2: f64| tied(&p, "Hexagonal/O/z", &[(&first, a1), (&second, a2)]);
+    near(z(0.6, -0.2), 0.382 + 0.03 - 0.04);
+    near(z(1.0, 0.5), 0.382 + 0.05 + 0.1);
+    for (name, master) in [("Hexagonal/Zn/z", &first), ("Hexagonal/O/x", &second)] {
+        let at = |value: f64| tied(&p, name, &[(master, value)]);
+        assert!((at(1.0) - at(0.0) - 0.1).abs() < 1.0e-6);
+        near(at(p.value(master)), p.value(name));
+    }
+}
 
-    // With the zinc it is a sum of two others.
-    let reason = refusal(&modes);
-    assert!(reason.contains("add in a value"), "{reason}");
-    let p = dropping(&modes);
-    assert!(p.is_free("Hexagonal/Zn/z") && !p.has("Hexagonal/O/z"));
+#[test]
+fn an_amplitude_that_moves_nothing_stays_fixed() {
+    let zinc = " 1 Zn G1 0.0 0.0 0.1 1.0\n";
+    let oxygen = " 1 O  G1 0.0 0.0 0.1 0.5\n";
+    let modes = of_modes("A1 0.6 131.0\nA2 -0.2 191.0\n");
+    let still = with(&modes, zinc, &zinc.replace("0.1", "0.0"));
+    let p = project(&with(&still, oxygen, &oxygen.replace("0.1", "0.0")));
+    assert!(!p.has("Hexagonal/amplitude_A1") && p.is_free("Hexagonal/amplitude_A2"));
+    assert!(p.notes().contains("A1 is refined, but moves no atom"));
 }
 
 #[test]
@@ -630,7 +645,7 @@ fn multipliers_beside_modes_name_no_parameter_without_aut() {
     assert!(p.notes().contains("A2 has a multiplier but no parameter"));
     assert!(!p.notes().contains("refined itself and by modes"));
     assert_eq!(p.toml, project(&modes).toml);
-    assert!(p.is_free("Hexagonal/O/z"));
+    assert!(p.is_free("Hexagonal/amplitude_A1") && !p.has("Hexagonal/amplitude_A2"));
 }
 
 /// The value of a tie at these values of others, the rest as in the project.
@@ -655,13 +670,9 @@ fn tied(p: &Project, name: &str, at: &[(&str, f64)]) -> f64 {
 #[test]
 fn a_value_with_the_codeword_of_an_amplitude_moves_with_it() {
     let p = project(&of_modes("A1 0.6 41.0\nA2 -0.2 0.0\n"));
-    let z = "Hexagonal/Zn/z";
-    assert!(p.is_free(z) && !p.is_free("Cubic/Zr/uiso"));
-    near(tied(&p, "Cubic/Zr/uiso", &[]), p.value("Cubic/Zr/uiso"));
-    // The coordinate moves by 0.1 with an amplitude of 1.
-    let moved = tied(&p, "Cubic/Zr/uiso", &[(z, p.value(z) + 0.1)]);
-    let biso = 8.0 * std::f64::consts::PI.powi(2);
-    assert!((moved - p.value("Cubic/Zr/uiso") - 1.0 / biso).abs() < 1.0e-6);
+    let (master, factor) = p.tie("Cubic/Zr/uiso");
+    assert_eq!(master, "Hexagonal/amplitude_A1");
+    near(factor, 1.0 / (8.0 * std::f64::consts::PI.powi(2)));
 }
 
 #[test]
@@ -1127,7 +1138,7 @@ fn a_file_of_corrections_multiplies_the_integrated_intensities() {
         assert_eq!(c[1].as_float(), Some(-0.01));
     }
     for (cor, file, reason) in [
-        (1, "own\n 60 1.5\n 10 1.0\n", "growing angles"),
+        (1, "own\n 60 1.5\n 10 1.0\n", "growing places"),
         (2, "own\n1 1 3\n1.5 -0.01\n", "has not 3 coefficients"),
         (2, "own\n1 2 3\n1.5 1 1\n", "function 2"),
         (2, "own\n3 1 1\n1.5\n", "kind 3"),
@@ -1581,6 +1592,12 @@ fn a_plate_in_transmission_absorbs_each_wavelength_by_itself() {
     assert!(own("2", "0.5", "0.5").is_none());
     let alone = lit("2", ["0.0", "0.8"], ["0.0", "0.0"]);
     assert!(refusal(&alone).contains("2nd-muR"));
+    for (ilo, psd) in [("-1", "0.0"), ("1", "8.0")] {
+        let without = project(&lit(ilo, ["0.0", "0.0"], [psd, "0.0"]));
+        let p = project(&lit(ilo, ["0.0", "0.8"], [psd, "0.0"]));
+        assert_eq!(p.toml, without.toml);
+        assert!(p.notes().contains("2nd-muR"));
+    }
 }
 
 /// Off the axis a plate that the beam passes moves the lines by the rule of the program.
@@ -2013,6 +2030,27 @@ fn a_phase_without_axial_divergence_beside_one_with() {
 }
 
 #[test]
+fn a_phase_has_an_axial_divergence_of_its_own() {
+    let row = "0.90000  0.00000  0.00000  0.00000  0.00000  0.00000  ";
+    let given = format!("{row}0.02000  0.03000");
+    let p = project(&with(SINGLE, &given, &format!("{row}0.01000  0.05000")));
+    let numbers = |table: &toml::Table| -> Vec<f64> {
+        let axial = table["axial"].as_array().unwrap();
+        axial.iter().map(|v| v.as_float().unwrap()).collect()
+    };
+    assert_eq!(
+        numbers(p.toml["instrument"].as_table().unwrap()),
+        [0.02, 0.03]
+    );
+    assert_eq!(numbers(shape(&p, 1)), [0.01, 0.05]);
+    near(p.value("Hexagonal/S_L"), 0.01);
+    near(p.value("Hexagonal/H_L"), 0.05);
+
+    let p = project(&with(SINGLE, &given, &format!("{row}0.00000  0.05000")));
+    assert_eq!(numbers(shape(&p, 1)), [0.025, 0.025]);
+}
+
+#[test]
 fn parameters_of_the_users_own_are_for_rigid_bodies() {
     let row = "2   0   0 0.0 0.0 1.0   0   0   0   0   0        0.000   0   7   0\nP 63 m c";
     let own = row.replace("0   0        0.000", "0   2        0.000");
@@ -2138,7 +2176,7 @@ fn a_refined_wavelength_keeps_its_codeword() {
 }
 
 #[test]
-fn patterns_have_to_agree_on_a_form_factor() {
+fn an_atom_scatters_differently_in_each_pattern() {
     let text = joint("P m -3 m", "P m -3 m");
     let text = with(
         &text,
@@ -2147,8 +2185,39 @@ fn patterns_have_to_agree_on_a_form_factor() {
     );
     let excluded = "        0.00       12.00\n";
     let own = format!("{excluded}ni -3.0 0.5 0\n 12.8 3.9 7.3 0.3 4.4 10.3 2.3 38.5 1.0\n");
-    let refused = refusal(&with(&text, excluded, &own));
-    assert!(refused.contains("one for all"), "{refused}");
+    let p = project(&with(&text, excluded, &own));
+    let patterns = p.toml["pattern"].as_array().unwrap();
+    assert!(patterns[0].get("form_factors").is_none());
+    assert!(
+        patterns[1]["form_factors"]["Cubic_in_both"]
+            .get("Ni")
+            .is_some()
+    );
+    assert!(
+        p.toml["phase"].as_array().unwrap()[0]
+            .get("form_factors")
+            .is_none()
+    );
+
+    let neutrons = with(
+        &text,
+        "   0   7   0   0   0   0   0",
+        "   1   7   0   0   0   0   0",
+    );
+    let neutrons = with(
+        &neutrons,
+        "   0   7   2   1   1   0",
+        "   1   7   2   1   1   0",
+    );
+    let own = format!("{excluded}NI -0.72 0.05 0\n");
+    let p = project(&with(&neutrons, excluded, &own));
+    let patterns = p.toml["pattern"].as_array().unwrap();
+    assert!(patterns[0].get("lengths").is_none());
+    let length = patterns[1]["lengths"]["Cubic_in_both"]["Ni"]
+        .as_array()
+        .unwrap();
+    near(length[0].as_float().unwrap(), -7.2);
+    near(length[1].as_float().unwrap(), 0.5);
 }
 
 #[test]
@@ -2626,15 +2695,7 @@ fn linear_restraints_that_a_project_cannot_hold() {
         "1   1   1   0   2   0   0   0   0   1",
     );
     let p = project(&weights);
-    assert!(p.toml["data"].get("weighting").is_none());
     near(off_target(&p, 0), 0.382 - 0.4);
-    let sigma = |line: &str| line.split_whitespace().nth(2).map(str::to_owned);
-    let mut points = p
-        .file("data.xye")
-        .lines()
-        .filter(|line| !line.starts_with('#'));
-    let first = sigma(points.next().unwrap());
-    assert!(first.is_some() && points.all(|line| sigma(line) == first));
     let issue = |rows: &str| {
         Pcr::parse(&with_sums(SINGLE, rows))
             .unwrap_err()
@@ -2655,6 +2716,79 @@ fn a_flag_without_linear_restraints_is_told() {
             .contains("no linear restraints")
     );
     assert_eq!(project(&text).toml, project(SINGLE).toml);
+}
+
+#[test]
+fn weights_that_follow_the_calculated_intensity() {
+    let control = "1   1   1   0   0   0   0   0   0   1";
+    let asked = |iwg: &str, line: &str| {
+        let own = format!("1   1   1   0   {iwg}   0   0   0   0   1");
+        let text = with(SINGLE, control, &own);
+        with(&text, "\n!Ipr", &format!("\n{line}!Ipr"))
+    };
+    let shelx = |p: &Project, name: &str| {
+        let own = &p.toml["data"]["weighting"]["shelx"];
+        own.get(name).and_then(toml::Value::as_float)
+    };
+    let sigmas = |p: &Project| {
+        let points = p.file("data.xye").lines().filter(|l| !l.starts_with('#'));
+        let sigma = |l: &str| {
+            l.split_whitespace()
+                .nth(2)
+                .map(|s| s.parse::<f64>().unwrap())
+        };
+        points.map(sigma).collect::<Vec<_>>()
+    };
+    let even = project(&asked("2", ""));
+    assert_eq!(
+        [shelx(&even, "a"), shelx(&even, "b")],
+        [Some(0.2), Some(0.0)]
+    );
+    assert!(sigmas(&even).iter().all(|sigma| *sigma == Some(1.0)));
+
+    let bare = project(&asked("3", ""));
+    assert_eq!(
+        [shelx(&bare, "a"), shelx(&bare, "b")],
+        [Some(0.2), Some(0.0)]
+    );
+    assert_eq!(sigmas(&bare), sigmas(&project(SINGLE)));
+    let given = project(&asked("3", "WGHT 0.05 3.0 0.0 7.0 0.0 0.5 fixed\n"));
+    let values = ["a", "b", "c", "d", "e", "f"].map(|name| shelx(&given, name));
+    let expected = [Some(0.05), Some(3.0), None, Some(7.0), None, Some(0.5)];
+    assert_eq!(values, expected);
+    assert!(!given.notes().contains("no use in a powder"));
+    let more = project(&asked("3", "WGHT 0.05 3.0 1.0 7.0 0.0 0.5 fixed\n"));
+    assert!(more.notes().contains("no use in a powder"));
+    let missing = refusal(&asked("3", "WGHT 0.05 3.0\n"));
+    assert!(missing.contains("six numbers"), "{missing}");
+}
+
+#[test]
+fn weights_of_several_patterns() {
+    let first = "   0   7   0   0   0   0   0   0";
+    let second = "   0   7   2   1   0   0   0   0";
+    let weigh = "WGHT 0.07 2.0 0.0 5.0 0.0 0.5 fixed\n";
+    let one = with(MULTI, second, "   0   7   2   1   0   0   3   0");
+    let one = with(&one, "first.dat\n", &format!("{weigh}first.dat\n"));
+    let read = |text: &str| Pcr::parse(text).unwrap();
+    let own = |text: &str| {
+        let pcr = read(text).pcr;
+        [0, 1].map(|p| pcr.patterns[p].weights.as_ref().map(|w| w.item.clone()))
+    };
+    assert_eq!(own(&one), [None, Some(weigh.trim().to_owned())]);
+    assert_eq!(own(&read(&one).pcr.to_string()), own(&one));
+    assert!(read(&one).remarks.is_empty());
+
+    let other = weigh.replace("0.07", "0.05");
+    let both = with(&one, first, "   0   7   0   0   0   0   3   0");
+    let both = with(&both, weigh, &format!("{other}{weigh}"));
+    let expected = [&*other, weigh].map(|w| Some(w.trim().to_owned()));
+    assert_eq!(own(&both), expected);
+    assert_eq!(own(&read(&both).pcr.to_string()), expected);
+    assert!(read(&both).remarks[0].to_string().contains("in the order"));
+    let extra = with(&both, weigh, &weigh.repeat(2));
+    let issue = Pcr::parse(&extra).unwrap_err().to_string();
+    assert!(issue.contains("more of them"), "{issue}");
 }
 
 #[test]
@@ -3046,6 +3180,20 @@ fn an_angle_with_the_codeword_of_an_edge_does_not_follow_it() {
         &HEXAGONAL.replace("0.00000  141.00000", "0.00000  140.50000"),
     );
     assert!(refusal(&other).contains("shares its codeword with an edge"));
+}
+
+/// One side of a Lorentzian curve beyond 20 widths is ½ − 1/π·atan 40 of it.
+#[test]
+fn reflections_near_a_gap_stay_out_of_the_lists() {
+    let least = |p: &Project| p.toml["data"].get("least_measured").cloned();
+    assert_eq!(least(&project(SINGLE)), None);
+    let p = project(&with(
+        SINGLE,
+        "   0   7   2   4   1   1   1   0   0",
+        "   0   7   2   4   1   1   1   3   0",
+    ));
+    near(number(&least(&p).unwrap()), 0.992);
+    assert!(p.notes().contains("within 20 widths of an excluded region"));
 }
 
 /// Outside ±20 widths a Lorentzian curve holds 1 − 2/π·atan 40 of its area, and that to the power

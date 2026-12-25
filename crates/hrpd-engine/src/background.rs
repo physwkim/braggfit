@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::anomalous::HC;
 use crate::energy::{EnergyDetector, EnergyDispersive};
 use crate::shapes::split;
-use crate::terms::{FixedAngle, Parameter, UNLIMITED};
+use crate::terms::{FixedAngle, Parameter, TermSpec, UNLIMITED};
 use crate::tof::Bank;
 use crate::{EngineError, Setup, TimeOfFlight};
 
@@ -318,8 +318,8 @@ impl Momentum {
     }
 }
 
-/// Q = 2π/d (Å⁻¹) of places on the axis of a bank, and its slopes by the parameters of the bank
-/// that place its lines.
+/// Q = 2π/d (Å⁻¹) of places on the axis of a pattern, and its slopes by the parameters that place
+/// the lines there: of the bank, or those of [`Debye::PLACES`].
 pub(crate) struct Momenta {
     pub q: Vec<f64>,
     pub slopes: Vec<(usize, Vec<f64>)>,
@@ -375,11 +375,44 @@ pub fn background_part_at(
             let momenta = bank.momenta(&[at], &of(bank.parameters())?)?;
             debye.at(&momenta.q, &values).0.value[0]
         }
-        None => part.evaluate(&[at], &values).value[0],
+        None => {
+            let is_refined = |term: &TermSpec| *term == TermSpec::Wavelength;
+            let [zero, wavelength] = Debye::PLACES;
+            let wavelength = (setup.terms.iter().filter_map(|term| term.spec()))
+                .any(|spec| is_refined(&spec))
+                .then(|| value(wavelength))
+                .transpose()?;
+            let momenta = debye.momenta(&[at], value(zero)?, wavelength)?;
+            debye.at(&momenta.q, &values).0.value[0]
+        }
     })
 }
 
 impl Debye {
+    /// What moves the lines of all phases alike over angles.
+    pub(crate) const PLACES: [&str; 2] = ["pattern/zero", "pattern/wavelength"];
+
+    /// At these 2θ, with the zero shift and, where it is refined, the wavelength.
+    pub(crate) fn momenta(
+        &self,
+        x: &[f64],
+        zero: f64,
+        wavelength: Option<f64>,
+    ) -> Result<Momenta, EngineError> {
+        let refined = wavelength.map(Momentum::Angle);
+        let axis = refined.unwrap_or(self.axis);
+        Momenta::new(x, |x| {
+            let at = axis.at(x - zero);
+            let Momentum::Angle(wavelength) = axis else {
+                return Ok((at, Vec::new()));
+            };
+            let half = 0.5 * (x - zero).to_radians();
+            let by_zero = -2.0 * PI * half.cos() / wavelength * 1.0f64.to_radians();
+            let by_wavelength = refined.map_or(0.0, |_| -at / wavelength);
+            Ok((at, vec![by_zero, by_wavelength]))
+        })
+    }
+
     /// Starts from these distances with no amplitude. `wavelength` is that of the reference line.
     pub fn new(wavelength: f64, distances: &[f64]) -> Result<Self, EngineError> {
         Self::over(Momentum::Angle(wavelength), distances)

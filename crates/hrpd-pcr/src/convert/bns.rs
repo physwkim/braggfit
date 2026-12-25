@@ -5,9 +5,10 @@
 //! The operators are then F with signs, F and F·t', or F and F·1' (Litvin, Magnetic Group Tables,
 //! 2013, section 1.2). F is in its standard setting.
 
+use hrpd_magnetic::Operation;
 use phasesmith_io::{SpaceGroupInfo, space_group_by_number, space_group_by_symbol};
 
-use super::magnetic::{Rotation, determinant};
+use super::magnetic::{Rotation, determinant, triplet};
 
 const UNIT: Rotation = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 const TURN: Rotation = [[-1, 0, 0], [0, -1, 0], [0, 0, -1]];
@@ -43,6 +44,17 @@ impl Setting {
             matrix: std::array::from_fn(|i| std::array::from_fn(|j| axes[j][i])),
             origin: origin.try_into().ok()?,
         })
+    }
+
+    /// `c,a,b;1/4,0,0`, or the axes alone: those of the file by the standard ones, and its origin.
+    pub fn parse_reversed(text: &str) -> Option<Self> {
+        let given = match text.contains(';') {
+            true => Self::parse(text)?,
+            false => Self::parse(&format!("{text};0,0,0"))?,
+        };
+        let matrix = inverse(&given.matrix)?;
+        let origin = turned(&matrix, given.origin).map(|v| -v);
+        Some(Self { matrix, origin })
     }
 
     /// The operators in the axes of the file, one of each class of its lattice.
@@ -268,6 +280,77 @@ fn signs(own: &[(Rotation, [f64; 3])], body: &str, number: i32) -> Option<Vec<(R
         at += 1;
     }
     Some(all)
+}
+
+/// The group that the operators generate, up to translations of the cell.
+pub fn closure(given: &[Element]) -> Option<Vec<Element>> {
+    let mut all: Vec<Element> = vec![(UNIT, [0.0; 3], 1)];
+    let mut at = 0;
+    while at < all.len() {
+        let (rotation, shift, sign) = all[at];
+        for (own, translation, reverses) in given {
+            let moved = turned(&own.map(|row| row.map(f64::from)), shift);
+            let next: Element = (
+                std::array::from_fn(|i| {
+                    std::array::from_fn(|j| (0..3).map(|k| own[i][k] * rotation[k][j]).sum())
+                }),
+                std::array::from_fn(|i| within(moved[i] + translation[i])),
+                sign * reverses,
+            );
+            let is_known =
+                |(r, t, s): &Element| *r == next.0 && *s == next.2 && is_same(*t, next.1);
+            if !all.iter().any(is_known) {
+                all.push(next);
+            }
+        }
+        // The largest are F m -3 m with time reversal of its own.
+        if all.len() > 384 {
+            return None;
+        }
+        at += 1;
+    }
+    Some(all)
+}
+
+/// What the operators with their signs leave to extract beside the nuclear reflections.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Colourless,
+    /// With time reversal itself, so without magnetic reflections.
+    Grey,
+    BlackAndWhite,
+}
+
+pub fn kind(group: &[Element]) -> Kind {
+    let is_grey = |(rotation, shift, sign): &Element| {
+        *rotation == UNIT && *sign == -1 && is_same(*shift, [0.0; 3])
+    };
+    if group.iter().any(is_grey) {
+        Kind::Grey
+    } else if group.iter().any(|(.., sign)| *sign == -1) {
+        Kind::BlackAndWhite
+    } else {
+        Kind::Colourless
+    }
+}
+
+/// `-x,y+1/2,-z,-1`.
+pub fn text((rotation, shift, sign): &Element) -> String {
+    format!("{},{sign}", triplet(rotation, *shift))
+}
+
+/// The other way round, +1 where the sign is missing.
+pub fn read(text: &str) -> Option<Element> {
+    let (place, sign) = match text.rsplit_once(',')? {
+        (place, "1" | "+1") => (place, 1),
+        (place, "-1") => (place, -1),
+        _ => (text, 1),
+    };
+    if place.split(',').count() != 3 {
+        return None;
+    }
+    let own = Operation::parse(place).ok()?;
+    Some((own.rotation, own.translation, sign))
 }
 
 pub fn is_centre(element: &Element) -> bool {

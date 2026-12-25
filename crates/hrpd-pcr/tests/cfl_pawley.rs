@@ -68,8 +68,11 @@ fn converted(made: &Rewritten) -> Conversion {
             .collect(),
         background_peaks: made.background_peaks[0].clone(),
         folded: made.folded[0],
+        split_over_times: made.split_over_times[0],
         least_background: made.least_background,
-        refines_ratio: made.refined_ratios[0],
+        held_background: made.held_background,
+        ratio: made.ratios[0],
+        magnetic_operations: made.magnetic_operations.clone(),
         ..Input::default()
     };
     convert_with(&pcr.pcr, &[input], &Options::default())
@@ -553,6 +556,18 @@ fn a_least_background_is_kept_from_the_first_cycle() {
     assert_eq!(least("  Bck_Positive T\n  Bck_Min 5\n"), Some(5.0));
 }
 
+#[test]
+fn a_background_is_held_for_the_first_cycles() {
+    let project = |lines: &str| Project::of(&with(FILE, "  Ncycles 12\n", lines));
+    let held = |project: &Project| project.0["background"].get("held").cloned();
+    let own = project("  Bck_Fixed 3\n");
+    assert_eq!(held(&own), Some(toml::Value::Integer(3)));
+    let free = project("  Bck_Fixed F\n");
+    assert_eq!(held(&free), None);
+    assert_eq!(own.0["parameters"], free.0["parameters"]);
+    assert_eq!(held(&project("  Bck_Fixed 0\n")), None);
+}
+
 /// `FILE` in an orthorhombic cell with satellites along c.
 fn modulated(more: &str) -> String {
     let text = with(FILE, "5.6 5.6 5.6 90 90 90", "5.0 5.5 6.0 90 90 90");
@@ -616,6 +631,13 @@ fn known_satellites_have_their_order_in_the_file() {
     assert_eq!(own.only, Some(hrpd_engine::Part::Satellites));
     assert_eq!((own.held[0].hkl, own.held[0].area), ([1.0, 0.0, 1.69], 7.5));
     assert_eq!(own.held[1].hkl, [0.0, 0.0, 2.0]);
+}
+
+#[test]
+fn the_part_that_is_extracted_is_in_the_project() {
+    let project = Project::of(&modulated("  Pawley_Only Satellites\n"));
+    let own = &project.phase()["extraction"]["only"];
+    assert_eq!(own.as_str(), Some("satellites"));
 }
 
 #[test]
@@ -734,6 +756,54 @@ fn timed(sample: &str) -> String {
 }
 
 #[test]
+fn a_peak_over_times_has_two_sides() {
+    let old = "ALPHA 0 1.0\n  BETA 0.03 0.02\n  SIGMA 40 60 20\n  GAMMA 1 4 0";
+    let sides = "SPV_LEFT 40 200 100 0.3 0.1\n  SPV_RIGHT 60 400 300 0.6 -0.05";
+    let text = with(&timed(""), "Jorgensen_VonDreele", "Split_pVoigt");
+    let text = with(&text, old, sides);
+    let commands = "VARY SPVL_W SPVR_W SPVR_ETAX";
+    let project = Project::of(&ordered(&text, commands, ""));
+    let bank = &project.0["instrument"]["time_of_flight"];
+    assert_eq!(bank["pulse"].as_str(), Some("symmetric"));
+    let own = &project.phase()["shape"];
+    assert_eq!(own["name"].as_str(), Some("split_pseudo_voigt"));
+    for (name, value) in [
+        ("pattern/sigma2", variance(40.0)),
+        ("pattern/sigma1", variance(200.0)),
+        ("pattern/sigma0", variance(100.0)),
+        ("Salt/wider_U", variance(20.0)),
+        ("Salt/wider_V", variance(200.0)),
+        ("Salt/wider_W", variance(200.0)),
+        ("Salt/eta", 0.3),
+        ("Salt/eta_slope", 0.1),
+        ("Salt/eta_right", 0.6),
+        ("Salt/eta_right_slope", -0.05),
+    ] {
+        project.is(name, value);
+    }
+    for (name, is_free) in [
+        ("pattern/sigma0", true),
+        ("Salt/wider_W", true),
+        ("Salt/eta_right_slope", true),
+        ("pattern/sigma2", false),
+        ("Salt/eta", false),
+    ] {
+        assert_eq!(project.is_free(name), is_free, "{name}");
+    }
+
+    let of_bank = "  IRF_SIGMA 5 30 15 9\n  IRF_GAMMA 3 2 4\n  BANK_ANGLE 90";
+    let project = Project::of(&with(&text, "  BANK_ANGLE 90", of_bank));
+    let own = &project.phase()["shape"]["instrument"];
+    let of = |key: &str| own[key].as_float();
+    assert_eq!(
+        ["sigma2", "sigma1", "sigma0", "gamma2", "gamma1", "gamma0"].map(of),
+        [5.0, 30.0, 15.0, 3.0, 2.0, 4.0].map(Some)
+    );
+    let angles = with(&text, "  BANK_ANGLE 90", "  IRF_UVW 1 0 1\n  BANK_ANGLE 90");
+    assert!(rewritten(&angles).unwrap_err().contains("for angles"));
+}
+
+#[test]
 fn sizes_and_strains_by_direction_are_taken_over_times() {
     let of = |sample: &str| {
         let text = with(&timed(sample), "  Spgr F m -3 m\n", "  Spgr P m m m\n");
@@ -813,7 +883,9 @@ fn the_ratio_of_two_wavelengths_is_refined() {
     }
 
     let limited = ordered(&two, "VARY RATIO\nLIMITS RATIO 0.4 0.6", "");
-    assert_eq!(rewritten(&limited).unwrap().unsupported.len(), 1);
+    let entry = Project::of(&limited).entry("pattern/ratio2").clone();
+    assert_eq!(entry.get("min").unwrap().as_float(), Some(0.4));
+    assert_eq!(entry.get("max").unwrap().as_float(), Some(0.6));
     let told = rewritten(&ordered(FILE, "VARY RATIO", "")).unwrap_err();
     assert!(told.contains("no such parameter"), "{told}");
 }
@@ -859,4 +931,109 @@ fn a_size_or_strain_over_times_is_a_width_in_microseconds() {
         let own = entry[end].as_float().unwrap();
         assert!((own - of_size / size).abs() < 1.0e-6 * own, "{own}");
     }
+}
+
+const CELL: &str = "  Cell 5.6 5.6 5.6 90 90 90\n  Spgr F m -3 m\n";
+
+/// A phase with this group.
+fn magnetic(group: &str) -> String {
+    with(FILE, CELL, &format!("  Cell 5 6 7 90 97 90\n{group}\n"))
+}
+
+fn operations(text: &str) -> Vec<String> {
+    let project = Project::of(text);
+    let own = project.phase()["magnetic"]["operations"].as_array();
+    let texts = own.unwrap().iter().filter_map(|own| own.as_str());
+    let mut texts: Vec<String> = texts.map(str::to_owned).collect();
+    texts.sort();
+    texts
+}
+
+#[test]
+fn a_magnetic_group_is_read_by_its_symbol_or_its_operators() {
+    let own = [
+        "-x,-y,-z,-1",
+        "-x,y+1/2,-z+1/2,-1",
+        "x,-y+1/2,z+1/2,1",
+        "x,y,z,1",
+    ];
+    for group in [
+        "SHUB P2_1'/c",
+        "GENLIST -x,y+1/2,-z+1/2,-1;-x,-y,-z,-1",
+        "GENR -x,y+1/2,-z+1/2,-1\nGENR -x,-y,-z,-1",
+        "NKVECT 0\nSYMM -x,y+1/2,-z+1/2,-1\nSYMM x,-y+1/2,z+1/2",
+    ] {
+        let file = magnetic(group);
+        assert_eq!(operations(&file), own, "{group}");
+        let project = Project::of(&file);
+        let phase = project.phase();
+        assert_eq!(phase["magnetic"]["nuclear"].as_bool(), Some(true));
+        assert_eq!(phase["symmetry"].as_array().unwrap().len(), 4);
+    }
+}
+
+/// `a` of the file along the standard `c`, `b` along `a` and `c` along `b`.
+#[test]
+fn the_axes_of_a_magnetic_group_are_those_of_the_file_by_the_standard_ones() {
+    let file = "SHUB P2_1'/c :: c,a,b;0,0,0";
+    let own = operations(&magnetic(file));
+    assert!(own.contains(&"-x+1/2,-y,z+1/2,-1".to_owned()), "{own:?}");
+    // The centre of the standard cell is a quarter of its a, the b of the file, away.
+    let moved = operations(&magnetic("SHUB P2_1'/c :: c,a,b;1/4,0,0"));
+    assert!(moved.contains(&"-x,-y+1/2,-z,-1".to_owned()), "{moved:?}");
+}
+
+#[test]
+fn the_reflections_of_a_group_are_nuclear_or_magnetic_or_both() {
+    let nuclear = |lines: &str| {
+        let project = Project::of(&magnetic(lines));
+        let own = project.phase().get("magnetic");
+        own.map(|own| own["nuclear"].as_bool().unwrap())
+    };
+    let kinds = ["Auto", "All", "Nuclear", "Magnetic"];
+    for (group, given) in [
+        ("SHUB P2_1'/c", [Some(true), Some(true), None, Some(false)]),
+        ("SHUB P_a2_1/c", [Some(true), Some(true), None, Some(false)]),
+        ("SHUB P2_1/c", [None, Some(true), None, Some(false)]),
+        ("Spgr P 21/c", [None, Some(true), None, Some(false)]),
+    ] {
+        for (kind, own) in kinds.iter().zip(given) {
+            let lines = format!("{group}\nReflections {kind}");
+            assert_eq!(nuclear(&lines), own, "{lines}");
+        }
+        assert_eq!(nuclear(group), given[0], "{group}");
+    }
+    for kind in ["Auto", "All", "Nuclear"] {
+        let lines = format!("SHUB P2_1/c1'\nReflections {kind}");
+        assert_eq!(nuclear(&lines), None, "{lines}");
+    }
+}
+
+#[test]
+fn either_part_of_a_magnetic_group_can_be_extracted_alone() {
+    for (kind, part) in [("Magnetic", "magnetic"), ("Nuclear", "main")] {
+        let file = magnetic(&format!("SHUB P_a2_1/c\nPawley_Only {kind}"));
+        let project = Project::of(&file);
+        let own = &project.phase()["extraction"]["only"];
+        assert_eq!(own.as_str(), Some(part));
+    }
+}
+
+#[test]
+fn a_magnetic_group_that_cannot_be_converted_is_refused() {
+    for (group, word) in [
+        ("SHUB P_2s2_1/c", "Genr"),
+        ("SHUB P2_1'/c :: a,b", "axes and an origin"),
+        ("SHUB P2_1/c1'\nReflections Magnetic", "time reversal"),
+        ("SHUB P2_1'/c\nReflections Some", "Auto, All"),
+        ("GENR x,y+1/3,-z,-1,1", "x,y,z and 1 or -1"),
+        ("SHUB P2_1/c\nPawley_Only Magnetic", "none of them"),
+    ] {
+        let issue = rewritten(&magnetic(group)).unwrap_err();
+        assert!(issue.contains(word), "{group}: {issue}");
+    }
+    let file = magnetic("SHUB P2_1'/c\nReflections Magnetic");
+    let rays = with(&file, "Patt_Type Neutrons", "Patt_Type X-rays");
+    let issue = rewritten(&rays).unwrap_err();
+    assert!(issue.contains("for neutrons"), "{issue}");
 }

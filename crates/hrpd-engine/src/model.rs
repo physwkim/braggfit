@@ -680,6 +680,17 @@ impl Control {
             .collect()
     }
 
+    /// Hands out [`Self::kept`] and begins anew.
+    #[must_use]
+    pub fn take_kept(&self) -> Vec<(Step, Arc<Watched>)> {
+        let steps = self.kept(0);
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(kept) = &mut *kept {
+            kept.clear();
+        }
+        steps
+    }
+
     /// For a fit that starts where another ended.
     pub(crate) fn following(&self, before: &Outcome) -> Self {
         Self {

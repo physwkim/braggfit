@@ -21,6 +21,7 @@ mod cut;
 pub mod emission;
 mod file;
 pub mod forms;
+pub mod given;
 pub mod groups;
 mod guard;
 pub mod index;
@@ -33,6 +34,7 @@ pub mod net;
 mod nexus;
 pub mod notes;
 pub mod numbers;
+pub mod pairs;
 pub mod peaks;
 mod placed;
 pub mod reflections;
@@ -1287,6 +1289,10 @@ impl Project {
         self.owned().jobs.last().cloned()
     }
 
+    pub fn job_by_id(&self, id: u64) -> Result<Arc<Job>, ProjectError> {
+        self.owned().job(id).cloned()
+    }
+
     /// The last one of its kind, unless it was for a project that this one has replaced. The
     /// solutions of a search are here until the next search.
     #[must_use]
@@ -2280,7 +2286,7 @@ fn take_solution(
     }
     if next.has_data() {
         for phase in solved.phases() {
-            rescale(next, phase)?;
+            rescale(next, phase, &solved.values)?;
         }
     }
     Ok(())
@@ -2288,8 +2294,12 @@ fn take_solution(
 
 /// The scale of a phase in every pattern, by linear least squares with everything else as it is. The
 /// one there was belongs to where the atoms were, and a refinement that starts far off can lose the
-/// shape of the peaks before it has found the scale.
-fn rescale(next: &mut Snapshot, phase: &str) -> Result<(), EngineError> {
+/// shape of the peaks before it has found the scale. Those that are `given` stay.
+fn rescale(
+    next: &mut Snapshot,
+    phase: &str,
+    given: &BTreeMap<String, f64>,
+) -> Result<(), EngineError> {
     let experiment = Arc::clone(&next.experiment);
     for (i, member) in experiment.patterns.iter().enumerate() {
         let name = match experiment.patterns.len() {
@@ -2299,7 +2309,7 @@ fn rescale(next: &mut Snapshot, phase: &str) -> Result<(), EngineError> {
         let Some(own) = next.params.get(&name).cloned() else {
             continue;
         };
-        if matches!(own.state, State::Tied(_)) {
+        if matches!(own.state, State::Tied(_)) || given.contains_key(&name) {
             continue;
         }
         // Those of further domains keep their ratio to it.
@@ -2533,12 +2543,21 @@ fn common_to(own: &TermSpec, wanted: &TermSpec) -> TermSpec {
         }
         (
             TermSpec::PairDistribution(common),
-            TermSpec::PairDistribution(_),
+            TermSpec::PairDistribution(wanted),
             TermSpec::PairDistribution(own),
         ) => {
             let has = |phase| own.spheres.iter().any(|sphere| sphere.phase == phase);
             common.spheres.retain(|sphere| has(sphere.phase));
-            if own.within == 0.0 {
+            let is_narrowed = |of: &PairDistribution, phase| {
+                of.within > 0.0 || of.molecules.iter().any(|own| own.phase == phase)
+            };
+            let has_one_law = wanted.exponential == own.exponential;
+            common.molecules.extend(own.molecules.iter().cloned());
+            (common.molecules).retain(|molecule| {
+                let phase = molecule.phase;
+                has_one_law && is_narrowed(wanted, phase) && is_narrowed(&own, phase)
+            });
+            if !has_one_law || own.within == 0.0 {
                 common.within = 0.0;
             }
         }

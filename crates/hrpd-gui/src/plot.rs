@@ -7,7 +7,7 @@ use egui::{
     vec2,
 };
 use hrpd_mcp::plot::Plot;
-use hrpd_mcp::view::{self, Axis, MarkRow, Places, Scattering};
+use hrpd_mcp::view::{self, Across, Axis, MarkRow, Places, Ruler, Scattering};
 use hrpd_project::Origin;
 use hrpd_project::background::Pick;
 use hrpd_project::emission::Emission;
@@ -136,6 +136,7 @@ struct Uploaded {
     shown: usize,
     pattern: usize,
     scale: Scale,
+    across: Across,
     dark: bool,
     smoothing: Option<Smoothing>,
 }
@@ -205,7 +206,7 @@ pub struct PatternPlot {
     pub other: Option<(u64, Observed)>,
     /// Why there is none, although one was asked for.
     pub no_other: Option<String>,
-    places: Option<Places>,
+    ruler: Ruler,
     /// Points before which the lines are interrupted.
     breaks: Vec<usize>,
     uploaded: Option<Uploaded>,
@@ -213,6 +214,8 @@ pub struct PatternPlot {
     /// Of `other`, in the curves and in the difference.
     others: Vec<ItemHandle>,
     pub scale: Scale,
+    /// What the curves are drawn over, where the pattern has spacings.
+    pub across: Across,
     /// Of the observed curve, drawn over its points.
     pub smoothing: Option<Smoothing>,
     /// Lines whose places are drawn for the pointer, or else for the peak that is chosen.
@@ -224,7 +227,10 @@ pub struct PatternPlot {
     framed: Option<(String, Axis, usize)>,
     /// The range and the heights of the two axes as the program last made them fit.
     fitted: Option<((f64, f64), Heights)>,
+    /// On the axis of the data.
     x: (f64, f64),
+    /// The same range where it is drawn.
+    drawn: (f64, f64),
     /// The ranges of both axes, and the most that was in view since they were chosen.
     best: Option<([(f64, f64); 2], InView)>,
     /// Whether the calculated curve left these ranges, which only a new curve can make it do.
@@ -270,12 +276,13 @@ impl PatternPlot {
             data: Observed::default(),
             other: None,
             no_other: None,
-            places: None,
+            ruler: Ruler::default(),
             breaks: Vec::new(),
             uploaded: None,
             curves: Vec::new(),
             others: Vec::new(),
             scale: Scale::default(),
+            across: Across::default(),
             smoothing: None,
             emissions: Vec::new(),
             trial: None,
@@ -283,6 +290,7 @@ impl PatternPlot {
             framed: None,
             fitted: None,
             x: (0.0, 1.0),
+            drawn: (0.0, 1.0),
             best: None,
             left_view: false,
             next: None,
@@ -341,6 +349,7 @@ impl PatternPlot {
         // The axes of a list are other quantities than its picture is asked by.
         if self.data.list.is_none() {
             (plot.min, plot.max) = (Some(self.x.0), Some(self.x.1));
+            plot.over = self.ruler.across().into();
             plot.intensities =
                 (self.heights()).map(|(low, high)| [self.scale.undo(low), self.scale.undo(high)]);
         }
@@ -349,6 +358,11 @@ impl PatternPlot {
 
     pub fn difference_heights(&self) -> Option<(f64, f64)> {
         self.lower.y_limits(YAxis::Left)
+    }
+
+    /// Whether the pattern can be drawn over spacings.
+    pub fn has_spacings(&self) -> bool {
+        self.ruler.places().is_some() && self.data.list.is_none()
     }
 
     pub fn whole(&mut self) {
@@ -362,11 +376,39 @@ impl PatternPlot {
     }
 
     pub fn zoom(&mut self, from: f64, to: f64) {
+        let [from, to] = self.ends([from, to]);
         let margin = ((to - from) * 0.01).max(1e-3);
-        self.x = (from - margin, to + margin);
-        self.main.set_graph_x_limits(self.x.0, self.x.1);
-        self.lower.set_graph_x_limits(self.x.0, self.x.1);
+        self.look_at((from - margin, to + margin));
         self.fit_height();
+    }
+
+    /// Where a range of the data is drawn, as far as it can be.
+    fn ends(&self, range: [f64; 2]) -> [f64; 2] {
+        let ends = self.ruler.range(range);
+        if ends.iter().all(|end| end.is_finite()) {
+            return ends;
+        }
+        let points = self.data.two_theta.iter().map(|at| self.ruler.drawn(*at));
+        let high = points.filter(|at| at.is_finite()).reduce(f64::max);
+        [ends[0], high.unwrap_or(ends[0] + 1.0)]
+    }
+
+    fn look_at(&mut self, drawn: (f64, f64)) {
+        self.main.set_graph_x_limits(drawn.0, drawn.1);
+        self.lower.set_graph_x_limits(drawn.0, drawn.1);
+        self.see(drawn);
+    }
+
+    fn see(&mut self, drawn: (f64, f64)) {
+        self.drawn = drawn;
+        let [mut from, mut to] = self.ruler.measured_range([drawn.0, drawn.1]);
+        let ends = self.data.two_theta.first().zip(self.data.two_theta.last());
+        if let Some((first, last)) = ends.filter(|_| self.ruler.across() != Across::Measured) {
+            // Spacings go on where the axis of the data has long ended.
+            let far = last - first;
+            (from, to) = (from.max(first - far), to.min(last + far));
+        }
+        self.x = (from, to);
     }
 
     /// Of the pattern that is drawn next.
@@ -393,7 +435,7 @@ impl PatternPlot {
         if let Some((low, high)) = picture::span(&scaled) {
             self.main.set_graph_y_limits(low, high, YAxis::Left);
         }
-        self.fitted = Some((self.x, [self.heights(), None]));
+        self.fitted = Some((self.drawn, [self.heights(), None]));
         self.fit_difference();
     }
 
@@ -409,14 +451,14 @@ impl PatternPlot {
             self.lower.set_graph_y_limits(-far, far, YAxis::Left);
         }
         let above = self.fitted.and_then(|(_, [above, _])| above);
-        self.fitted = Some((self.x, [above, self.difference_heights()]));
+        self.fitted = Some((self.drawn, [above, self.difference_heights()]));
     }
 
     /// Which of the two axes nobody has changed since they were made to fit.
     fn untouched(&self) -> [bool; 2] {
         let now = [self.heights(), self.difference_heights()];
         match self.fitted {
-            Some((x, fitted)) if x == self.x => [0, 1].map(|axis| fitted[axis] == now[axis]),
+            Some((x, fitted)) if x == self.drawn => [0, 1].map(|axis| fitted[axis] == now[axis]),
             _ => [false; 2],
         }
     }
@@ -437,7 +479,7 @@ impl PatternPlot {
     fn watch(&mut self, ui: &Ui) {
         let now = self
             .heights()
-            .and_then(|heights| Some(([self.x, heights], self.in_view(heights)?)));
+            .and_then(|heights| Some(([self.drawn, heights], self.in_view(heights)?)));
         let left = match (now, self.best) {
             (Some((ranges, now)), Some((chosen, best))) if ranges == chosen && now <= best => {
                 now < best
@@ -460,6 +502,7 @@ impl PatternPlot {
             shown: Arc::as_ptr(shown) as usize,
             pattern: self.pattern,
             scale: self.scale,
+            across: self.across,
             dark,
             smoothing: self.smoothing,
         };
@@ -493,10 +536,20 @@ impl PatternPlot {
         let laid = self.other.as_ref().map(|(revision, _)| *revision);
         let laid = laid.is_some() && laid != before_it;
         let params = &shown.values.params;
-        self.places = Places::of(&member.setup, params, &member.name).ok();
+        let places = Places::of(&member.setup, params, &member.name).ok();
+        let ruler = Ruler::new(self.across, places.map(Arc::new));
+        let turned = ruler.across() != self.ruler.across();
+        self.ruler = ruler;
+        match turned {
+            true => {
+                let [from, to] = self.ends([self.x.0, self.x.1]);
+                self.look_at((from, to));
+            }
+            false => self.see(self.drawn),
+        }
         let against = self.data.is_against();
         self.lower.set_graph_x_label(match (against, self.scale) {
-            (false, _) => self.data.axis.title(),
+            (false, _) => self.ruler.across().title(self.data.axis),
             (true, Scale::Linear) => "calculated intensity",
             (true, Scale::SquareRoot) => "√ calculated intensity",
         });
@@ -512,7 +565,9 @@ impl PatternPlot {
         self.lower.clear();
         self.curves.clear();
         self.others.clear();
-        let x = picture::broken(&self.data.two_theta, &self.breaks);
+        let ruler = self.ruler.clone();
+        let places = |all: &[f64]| all.iter().map(|at| ruler.drawn(*at)).collect::<Vec<_>>();
+        let x = picture::broken(&places(&self.data.two_theta), &self.breaks);
         let scale = self.scale;
         let drawn = |values: &[f64]| {
             let values: Vec<f64> = values.iter().map(|v| scale.apply(*v)).collect();
@@ -522,7 +577,7 @@ impl PatternPlot {
         let left_out: Vec<f64> = excluded.observed.iter().map(|v| scale.apply(*v)).collect();
         let observed = drawn(&self.data.observed);
         for (x, y, color) in [
-            (&excluded.two_theta, &left_out, colors.excluded),
+            (&places(&excluded.two_theta), &left_out, colors.excluded),
             (&x, &observed, colors.observed),
         ] {
             if x.is_empty() {
@@ -540,7 +595,7 @@ impl PatternPlot {
                 true => Vec::new(),
                 false => picture::breaks(&other.two_theta, &other.excluded.regions),
             };
-            let x = picture::broken(&other.two_theta, &breaks);
+            let x = picture::broken(&places(&other.two_theta), &breaks);
             let values = match (&other.calculated, against) {
                 (Some(curves), false) => &curves.calculated,
                 _ => &other.observed,
@@ -708,10 +763,11 @@ impl PatternPlot {
         let area = main.transform.area;
         self.areas = [area, below.transform.area];
         let strip = Rect::from_x_y_ranges(area.x_range(), rect.y_range());
-        let to_x = |angle: f64| main.transform.data_to_pixel(angle, 0.0).x;
+        let ruler = self.ruler.clone();
+        let to_x = |angle: f64| main.transform.data_to_pixel(ruler.drawn(angle), 0.0).x;
         let parts = [area, strip, below.transform.area];
         let shade = |low: f64, high: f64, color: Color32| {
-            let (from, to) = (to_x(low), to_x(high));
+            let [from, to] = in_order([to_x(low), to_x(high)]);
             // One excluded point has no width.
             let wider = ((2.0 - (to - from)) / 2.0).max(0.0);
             for part in parts {
@@ -732,7 +788,7 @@ impl PatternPlot {
         self.mark_peaks(ui, &main, &colors);
         if let Some(([low, high], words)) = &self.pointed {
             shade(*low, *high, colors.notice.gamma_multiply(0.18));
-            let (from, to) = (to_x(*low), to_x(*high));
+            let [from, to] = in_order([to_x(*low), to_x(*high)]);
             if to >= area.left() && from <= area.right() {
                 let text = format!("AI: {words}");
                 let font = egui::FontId::proportional(13.0);
@@ -760,15 +816,19 @@ impl PatternPlot {
             self.cursor = [&main, &below].iter().find_map(|plot| {
                 let at = plot.response.hover_pos()?;
                 let inside = plot.transform.area.contains(at);
-                inside.then(|| plot.transform.pixel_to_data(at).0)
+                inside.then(|| ruler.measured(plot.transform.pixel_to_data(at).0))
             });
             if let Some(angle) = self.cursor {
                 let line = Stroke::new(1.0, colors.muted.gamma_multiply(0.7));
                 for part in parts {
                     ui.painter().vline(to_x(angle), part.y_range(), line);
                 }
-                let d = self.places.as_ref().and_then(|p| p.spacing(angle));
+                let d = ruler.places().and_then(|places| places.spacing(angle));
                 self.readout = picture::read(&self.data, marks, d, angle);
+                if let across @ (Across::Q | Across::S) = ruler.across() {
+                    let word = across.word(self.data.axis);
+                    self.readout += &format!("   {word} {:.5} 1/Å", ruler.drawn(angle));
+                }
                 if let Some((revision, other)) = &self.other
                     && let Some(value) = other.calculated_at(angle)
                 {
@@ -829,7 +889,8 @@ impl PatternPlot {
         }
         let pointer = ui.input(|input| input.pointer.clone());
         let [main, ..] = plots else { return None };
-        let angle = |at: egui::Pos2| main.transform.pixel_to_data(at).0;
+        let ruler = self.ruler.clone();
+        let angle = |at: egui::Pos2| ruler.measured(main.transform.pixel_to_data(at).0);
         if plots
             .iter()
             .any(|plot| plot.response.drag_started_by(PointerButton::Primary))
@@ -863,10 +924,14 @@ impl PatternPlot {
         }
         let points = &self.points.1;
         let (scale, area) = (self.scale, main.transform.area);
-        let pixel = |[at, height]: [f64; 2]| main.transform.data_to_pixel(at, scale.apply(height));
+        let ruler = &self.ruler;
+        let pixel = |[at, height]: [f64; 2]| {
+            let height = scale.apply(height);
+            main.transform.data_to_pixel(ruler.drawn(at), height)
+        };
         let value = |at: Pos2| {
             let (at, height) = main.transform.pixel_to_data(at);
-            [at, scale.undo(height)]
+            [ruler.measured(at), scale.undo(height)]
         };
         let handles: Vec<Pos2> = points
             .iter()
@@ -928,7 +993,8 @@ impl PatternPlot {
     /// Draws a triangle above every peak of the list and takes the clicks on them.
     fn mark_peaks(&mut self, ui: &Ui, main: &PlotResponse, colors: &Colors) {
         let area = main.transform.area;
-        let x = |at: f64| main.transform.data_to_pixel(at, 0.0).x;
+        let ruler = &self.ruler;
+        let x = |at: f64| main.transform.data_to_pixel(ruler.drawn(at), 0.0).x;
         let place = main.response.interact_pointer_pos();
         if self.drag == Drag::Peaks
             && main.response.clicked()
@@ -941,13 +1007,16 @@ impl PatternPlot {
                 Some(index) if remove => Some(PeakPick::Remove(index)),
                 Some(index) => Some(PeakPick::Choose(index)),
                 None if remove => None,
-                None => Some(PeakPick::Add(main.transform.pixel_to_data(at).0)),
+                None => {
+                    let at = main.transform.pixel_to_data(at).0;
+                    Some(PeakPick::Add(ruler.measured(at)))
+                }
             };
         }
         let painter = ui.painter().with_clip_rect(area);
         for peak in &self.peaks {
             let top = self.scale.apply(peak.top);
-            let tip = main.transform.data_to_pixel(peak.at, top) - vec2(0.0, 5.0);
+            let tip = main.transform.data_to_pixel(ruler.drawn(peak.at), top) - vec2(0.0, 5.0);
             let tip = pos2(tip.x, tip.y.clamp(area.top() + 9.0, area.bottom()));
             let size = if peak.chosen { 6.0 } else { 4.0 };
             let corners = [
@@ -971,7 +1040,7 @@ impl PatternPlot {
     /// Where the planes of one place reflect the other lines of the tube.
     fn mark_emissions(&self, ui: &Ui, main: &PlotResponse, colors: &Colors) {
         let chosen = || Some(self.peaks.iter().find(|peak| peak.chosen)?.at);
-        let Some((at, places)) = self.cursor.or_else(chosen).zip(self.places.as_ref()) else {
+        let Some((at, places)) = self.cursor.or_else(chosen).zip(self.ruler.places()) else {
             return;
         };
         let area = main.transform.area;
@@ -981,7 +1050,7 @@ impl PatternPlot {
             let Some(place) = places.beside(at, line.wavelength) else {
                 continue;
             };
-            let x = main.transform.data_to_pixel(place, 0.0).x;
+            let x = main.transform.data_to_pixel(self.ruler.drawn(place), 0.0).x;
             if !area.x_range().contains(x) {
                 continue;
             }
@@ -1002,14 +1071,18 @@ impl PatternPlot {
     /// Both plots show the same angles: those of the one that was moved.
     fn join(&mut self) {
         let (main, lower) = (self.main.x_limits(), self.lower.x_limits());
-        if main != self.x {
-            self.x = main;
+        if main != self.drawn {
+            self.see(main);
             self.lower.set_graph_x_limits(main.0, main.1);
-        } else if lower != self.x {
-            self.x = lower;
+        } else if lower != self.drawn {
+            self.see(lower);
             self.main.set_graph_x_limits(lower.0, lower.1);
         }
     }
+}
+
+fn in_order([a, b]: [f32; 2]) -> [f32; 2] {
+    [a.min(b), a.max(b)]
 }
 
 fn part(ui: &mut Ui, size: egui::Vec2, draw: impl FnOnce(&mut Ui) -> PlotResponse) -> PlotResponse {
@@ -1038,11 +1111,11 @@ pub fn draw_marks(
         let marks = &shown.marks;
         let first = marks.partition_point(|mark| mark.two_theta < from);
         let last = marks.partition_point(|mark| mark.two_theta <= to);
-        let mut before = f32::NEG_INFINITY;
+        let mut before = f32::INFINITY;
         for mark in &marks[first..last.max(first)] {
             let x = to_x(mark.two_theta);
             // Marks closer than this are one line.
-            if x - before >= 0.5 {
+            if (x - before).abs() >= 0.5 {
                 let line = Stroke::new(1.0, color);
                 painter.vline(x, top + 0.13 * pitch..=top + 0.81 * pitch, line);
                 before = x;

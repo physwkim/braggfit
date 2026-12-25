@@ -184,6 +184,7 @@ fn of_phase(name: &str, axis: Axis) -> Option<&'static str> {
             "delta1" | "diameter" if axis == Axis::Distance => "angstrom",
             "delta2" if axis == Axis::Distance => ANGSTROM2,
             "ratio" if axis == Axis::Distance => "",
+            "sharpening" if axis == Axis::Distance => "1/angstrom",
             "alpha" | "beta" | "gamma" => DEGREE,
             "b_overall" => ANGSTROM2,
             _ if name.starts_with("extinction") || name == "layers" => "",

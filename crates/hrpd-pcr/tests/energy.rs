@@ -144,18 +144,23 @@ fn a_strain_grows_with_the_calibration() {
     assert!(p.is_free("First/s400") && !p.is_free("First/s220"));
 }
 
-#[test]
-fn the_file_of_the_detector_adds_to_the_control_file() {
+/// With the file of the detector.
+fn filed(text: &str) -> String {
     let text = with(
-        BEAM,
+        text,
         "   0   7   2   2   0   0   1   0   0   0   1   0 ",
         "   0   7   2   2   0   0   1   0   0   0   1   1 ",
     );
-    let text = with(
+    with(
         &text,
         "!Ipr Ppl",
         "! Resolution file for Pattern#  1\nown.irf\n!Ipr Ppl",
-    );
+    )
+}
+
+#[test]
+fn the_file_of_the_detector_adds_to_the_control_file() {
+    let text = filed(BEAM);
     let p = attempt(&text, Some(FILE)).unwrap_or_else(|reasons| panic!("{reasons}"));
     let unit = wavelengths(10.0) / HC;
     let variance = 8.0 * LN_2;
@@ -178,10 +183,6 @@ fn the_file_of_the_detector_adds_to_the_control_file() {
 
 #[test]
 fn what_the_program_or_the_engine_lacks_is_refused() {
-    let at = BEAM.rfind(WIDTHS).unwrap();
-    let (first, second) = BEAM.split_at(at);
-    let text = format!("{first}{}", second.replacen("0.030", "0.040", 1));
-    assert!(refusal(&text).contains("widths of their own"));
     let job = "   0   7   2   2   0   0   1";
     let neutrons = refusal(&with(BEAM, job, "   1   7   2   2   0   0   1"));
     assert!(neutrons.contains("X-rays"), "{neutrons}");
@@ -241,4 +242,130 @@ fn areas_of_a_list_over_energies() {
             .iter()
             .any(|i| i.to_string().contains("no intensities"))
     );
+}
+
+#[test]
+fn a_file_of_corrections_acts_on_measured_points_alone() {
+    let old = "   0   7   2   2   0   0   1   0   0   0   1   0   0   0   0   2   0";
+    let text = with(
+        BEAM,
+        old,
+        "   0   7   2   2   0   0   1   0   0   0   1   0   0   0   0   2   2",
+    );
+    let pcr = Pcr::parse(&text).unwrap().pcr;
+    let made = |file: &str| {
+        let input = Input {
+            correction: Some(file.into()),
+            ..Input::default()
+        };
+        let made = convert_with(&pcr, &[input], &Options::default());
+        let made = made.unwrap_or_else(|issues| panic!("{issues:?}"));
+        let toml: toml::Table = made.files[0].1.parse().unwrap();
+        assert!(toml["instrument"].get("intensity_curve").is_none());
+        made.notes
+            .iter()
+            .map(|n| format!("{n}\n"))
+            .collect::<String>()
+    };
+    let notes = made("own\n1 1 2\n1.5\n0.01\n");
+    assert!(notes.contains("its file changes nothing"), "{notes}");
+    let notes = made("own\n2 1 2\n1.5 0\n0.01 0\n");
+    assert!(!notes.contains("its file changes nothing"), "{notes}");
+}
+
+#[test]
+fn a_diffuse_background_stands_over_energies_too() {
+    let text = with(BEAM, "   0   7   2   2   0 ", "   0   7   2  -1   0 ");
+    let none = " 0 0 0 0 0 0\n";
+    let rows = format!(" 50 0 0 0 0 0\n{none} 7 0 0 0 0 0\n 121 0 0 0 0 0\n 2.5 0 0 0 0 0\n{none}");
+    let text = with(&text, "  20.0  10.0  0.0\n  110.0 12.0  0.0\n", "");
+    let text = with(&text, LINE, &format!("{LINE}{rows}"));
+    let text = with(&text, "      10    !", "      12    !");
+    let p = project(&text);
+    let distances = &p.toml["background"]["distances"];
+    assert_eq!(distances[0].as_float(), Some(2.5));
+    p.is("pattern/background/debye1", 7.0);
+    assert!(p.is_free("pattern/background/debye1"));
+}
+
+#[test]
+fn a_shift_by_indices_is_a_share_of_the_energy() {
+    let shifted = |lines: &str| {
+        let old =
+            "Second\n!\n   0   0   0 0.0 0.0 1.0   2   0   0   0   0        100.000   0   7   0\n";
+        let more = " 0 0 0 1 0 0 1.0 0 0 0 0 0 0\n";
+        let new = old.replace("7   0\n", &format!("7   1\n{more}"));
+        let text = with(BEAM, old, &new);
+        let end = "  0.0  0.0  0.0 0.0 0.0 0.0  0.0  0.0\n!  2Th1/TOF1";
+        let new = end.replace("!", &format!("{lines}!"));
+        project(&with(&text, end, &new))
+    };
+    let unit = 0.5_f64.to_degrees();
+    let p = shifted(" 0 0 0 114\n 0 0 0\n 0\n 0\n 0.03 0.01\n 0 0\n");
+    p.is("Second/shift_400", 0.03 * unit);
+    let p = shifted(" 0 0 0 -2\n 0 0 0\n 1 1 1 2 1 0.3 0\n 0 0 0 1 0 0 0\n");
+    p.is("Second/shift_rule1", 0.3 * unit);
+}
+
+/// The second phase with another line of widths, or another function.
+fn second(widths: &str, function: i32, shape1: f64) -> String {
+    let (first, second) = BEAM.split_once("\nSecond\n").unwrap();
+    let second = with(second, WIDTHS, widths);
+    let second = with(
+        &second,
+        "100.000   0   7   0",
+        &format!("100.000   0   {function}   0"),
+    );
+    let second = with(
+        &second,
+        "  1.0 0.0 0.0 0.0 0.0 0.0 0\n",
+        &format!("  1.0 {shape1} 0.0 0.0 0.0 0.0 0\n"),
+    );
+    format!("{first}\nSecond\n{second}")
+}
+
+#[test]
+fn phases_of_different_widths_have_their_own() {
+    let own = "   0.00002  0.0  0.060  0.0010  0.0000  0.0100  0.0 0\n";
+    let p = attempt(&filed(&second(own, 7, 0.0)), Some(FILE))
+        .unwrap_or_else(|reasons| panic!("{reasons}"));
+    let shared = attempt(&filed(BEAM), Some(FILE)).unwrap_or_else(|reasons| panic!("{reasons}"));
+    let variance = 1.0 / (8.0 * LN_2);
+    for name in ["sigma2", "sigma1", "sigma0", "gamma1", "gamma0"] {
+        let of_all = shared.entry(&format!("pattern/{name}"));
+        let of_all = of_all.get("value").unwrap_or(of_all).as_float().unwrap();
+        p.is(&format!("First/{name}"), of_all);
+        p.is(&format!("pattern/{name}"), 0.0);
+    }
+    p.is("Second/sigma0", variance * (0.060 + 0.010 + 0.010));
+    p.is("Second/gamma0", 0.004 + 0.003);
+    assert!(p.is_free("First/sigma1"));
+    for phase in p.toml["phase"].as_array().unwrap() {
+        assert_eq!(phase["own_widths"].as_bool(), Some(true));
+    }
+}
+
+#[test]
+fn a_phase_may_have_another_function() {
+    let p = project(&second(WIDTHS, 5, 0.3));
+    let phases = p.toml["phase"].as_array().unwrap();
+    assert!(phases[0].get("shape").is_none());
+    assert_eq!(phases[1]["shape"]["name"].as_str(), Some("pseudo_voigt"));
+    p.is("Second/eta", 0.3);
+    p.is("Second/eta_slope", 0.0004);
+    p.is("Second/gamma1", 0.0);
+    p.is("Second/gamma0", 0.0);
+    assert!(p.is_free("First/gamma1"));
+
+    for (function, name) in [
+        (1, "lorentzian"),
+        (2, "modified_lorentzian"),
+        (3, "intermediate_lorentzian"),
+    ] {
+        let p = project(&second(WIDTHS, function, 0.0));
+        let shape = &p.toml["phase"][1]["shape"]["name"];
+        assert_eq!(shape.as_str(), Some(name));
+    }
+    let reason = refusal(&second(WIDTHS, 6, 2.0));
+    assert!(reason.contains("no such peaks over energies"), "{reason}");
 }

@@ -567,6 +567,24 @@ impl<'a> Stack<'a> {
         Ok(true)
     }
 
+    /// Whether what an extraction holds and ties is the same with both.
+    pub fn division_serves(&self, start: &Params, end: &Params) -> Result<bool, EngineError> {
+        for part in self
+            .parts
+            .iter()
+            .filter(|part| part.model.extracted_count() > 0)
+        {
+            let of = |params: &Params| {
+                let division = part.model.division(&part.local(params)?);
+                division.map_err(|error| part.explain(error))
+            };
+            if !of(start)?.serves(&of(end)?) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// All patterns with their derivatives by `count` free parameters and then by the
     /// intensities that are `extracted`.
     pub fn evaluate(
@@ -602,7 +620,7 @@ impl<'a> Stack<'a> {
             let local = part.local(&now.params)?;
             let own = (part.model.evaluate(&local, &intensities, &wanted))
                 .map_err(|error| part.explain(error))?;
-            let own = part.model.filtered(own);
+            let own = part.model.filtered(own, &local, &wanted)?;
             for (name, column) in names.into_iter().zip(&own.columns) {
                 for (target, slope) in all.columns.iter_mut().zip(now.slopes(name)) {
                     if slope != 0.0 {

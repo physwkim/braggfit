@@ -20,6 +20,8 @@ use std::fmt::Write;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::irreps::Source;
+pub use crate::irreps::{Entry, Irreps, Own};
 use crate::{models, view};
 use hrpd_project::structures;
 
@@ -75,6 +77,7 @@ pub fn choices(
     position: [f64; 3],
     k: [f64; 3],
     quantity: Quantity,
+    own: &Own,
 ) -> Result<Choices, String> {
     let operations = phase.space_group().operations().iter();
     let operations: Vec<Operation> = operations
@@ -87,26 +90,29 @@ pub fn choices(
         .collect();
     let group = SpaceGroup::new(phase.cell(), &operations).map_err(words)?;
     let star = group.star(k);
-    let orbits = star.orbits(position);
-    let representations = star.representations().into_iter().map(|representation| {
-        let mut vectors = Vec::new();
-        for (orbit, atoms) in orbits.iter().enumerate() {
-            for partners in star.basis_of(quantity, atoms, &representation) {
-                for (partner, amplitudes) in partners.into_iter().enumerate() {
-                    vectors.push(Vector {
-                        orbit,
-                        partner,
-                        amplitudes,
-                    });
+    let orbits = own.orbits(&star, position)?;
+    let representations = own
+        .representations(&star)?
+        .into_iter()
+        .map(|representation| {
+            let mut vectors = Vec::new();
+            for (orbit, atoms) in orbits.iter().enumerate() {
+                for partners in star.basis_of(quantity, atoms, &representation) {
+                    for (partner, amplitudes) in partners.into_iter().enumerate() {
+                        vectors.push(Vector {
+                            orbit,
+                            partner,
+                            amplitudes,
+                        });
+                    }
                 }
             }
-        }
-        Choice {
-            dimension: representation.dimension,
-            characters: representation.characters(),
-            vectors,
-        }
-    });
+            Choice {
+                dimension: representation.dimension,
+                characters: representation.characters(),
+                vectors,
+            }
+        });
     let representations = representations.collect();
     let operations = star.little_group.iter().map(|o| {
         let operation = hrpd_engine::operation(o.rotation, o.translation);
@@ -616,6 +622,9 @@ struct FromRepresentation {
     wave: usize,
     /// These from 1, as the tool `representations` has them.
     number: usize,
+    irreps: Option<Source>,
+    #[serde(default)]
+    sublattices: Vec<[f64; 3]>,
     vectors: Option<Vec<usize>>,
     form_factor: MagneticFormFactor,
     #[serde(default)]
@@ -685,11 +694,13 @@ fn to_components(atom: &mut Value, axes: &SphericalAxes) -> Result<(), String> {
 }
 
 /// A structure as set_model takes it: that of [`Magnetic`], where a form factor may name an ion of
-/// a table, a moment may have a size and angles, and moments may name a representation. `table` reads the file at a path.
+/// a table, a moment may have a size and angles, and moments may name a
+/// representation. `table` reads the table of form factors at a path, and `text` any other file.
 pub fn read(
     mut given: Value,
     phase: &Phase,
     table: impl Fn(&str) -> Result<String, String>,
+    text: impl Fn(&str) -> Result<String, String>,
 ) -> Result<Option<Magnetic>, String> {
     if given == "none" {
         return Ok(None);
@@ -730,7 +741,13 @@ pub fn read(
     for one in chosen {
         let k = magnetic.waves.get(one.wave).copied();
         let k = k.ok_or_else(|| format!("magnetic: there is no wave {}; from 0", one.wave))?;
-        let found = choices(phase, site(phase, &one.site)?.xyz, k, Quantity::Moment)?;
+        let irreps = one.irreps.map(|source| source.read(&text)).transpose()?;
+        let own = Own {
+            irreps,
+            sublattices: one.sublattices,
+        };
+        let position = site(phase, &one.site)?.xyz;
+        let found = choices(phase, position, k, Quantity::Moment, &own)?;
         let from_one = |number: usize| number.checked_sub(1).ok_or("magnetic: numbers from 1");
         let representation = from_one(one.number)?;
         let vectors = match one.vectors {
@@ -762,7 +779,20 @@ pub fn read(
 
 /// Three components, which may be fractions as 1/3.
 pub fn parse_wave(text: &str) -> Result<[f64; 3], String> {
-    let refuse = || format!("“{text}” is not a wave vector, such as 0 0 1/2");
+    three(text).ok_or_else(|| format!("“{text}” is not a wave vector, such as 0 0 1/2"))
+}
+
+/// Positions with a semicolon between them; none of an empty text.
+pub fn parse_positions(text: &str) -> Result<Vec<[f64; 3]>, String> {
+    let all = text.split(';').filter(|part| !part.trim().is_empty());
+    let position = |part: &str| {
+        let part = part.trim();
+        three(part).ok_or_else(|| format!("“{part}” is not a position, such as 0 1/2 0.25"))
+    };
+    all.map(position).collect()
+}
+
+fn three(text: &str) -> Option<[f64; 3]> {
     let number = |text: &str| -> Option<f64> {
         let value = match text.split_once('/') {
             Some((top, bottom)) => top.parse::<f64>().ok()? / bottom.parse::<f64>().ok()?,
@@ -772,8 +802,7 @@ pub fn parse_wave(text: &str) -> Result<[f64; 3], String> {
     };
     let parts = text.split(|c: char| c == ',' || c.is_whitespace());
     let parts: Option<Vec<f64>> = parts.filter(|part| !part.is_empty()).map(number).collect();
-    let parts = parts.ok_or_else(refuse)?;
-    parts.try_into().map_err(|_| refuse())
+    parts?.try_into().ok()
 }
 
 /// One wave vector or several, with a semicolon between them.
@@ -833,7 +862,7 @@ mod tests {
             ([0.0, 0.0, 0.31], vec![1, 1], 2),
             ([0.11, 0.23, 0.31], vec![1], 4),
         ] {
-            let found = choices(&phase, general, k, Quantity::Moment).unwrap();
+            let found = choices(&phase, general, k, Quantity::Moment, &Own::default()).unwrap();
             let all = &found.representations;
             let of: Vec<usize> = all.iter().map(|r| r.dimension).collect();
             assert_eq!((of, found.arms.len()), (dimensions, arms), "{k:?}");
@@ -846,14 +875,21 @@ mod tests {
                 }
             }
         }
-        let found = choices(&phase, general, [0.0; 3], Quantity::Moment).unwrap();
+        let found = choices(&phase, general, [0.0; 3], Quantity::Moment, &Own::default()).unwrap();
         assert_eq!(found.operations[0], "x,y,z");
         assert!(found.operations.contains(&"-x+1/2,-y,z+1/2".to_owned()));
         // A centring translation belongs to the group and not to the list.
         phase
             .set_symmetry(&["I".into(), "-x,-y,-z".into()])
             .unwrap();
-        let found = choices(&phase, [0.0; 3], [0.0; 3], Quantity::Moment).unwrap();
+        let found = choices(
+            &phase,
+            [0.0; 3],
+            [0.0; 3],
+            Quantity::Moment,
+            &Own::default(),
+        )
+        .unwrap();
         assert_eq!(found.operations, ["x,y,z", "-x,-y,-z"]);
         // The centring fixes the second atom by the first, and a moment does not change under
         // inversion, so one of the two representations cannot be here.
@@ -871,7 +907,14 @@ mod tests {
         let phase = general();
         let [a, b, c, ..] = phase.cell();
         let k = [0.0, 0.0, 0.31];
-        let found = choices(&phase, phase.sites()[0].xyz, k, Quantity::Displacement).unwrap();
+        let found = choices(
+            &phase,
+            phase.sites()[0].xyz,
+            k,
+            Quantity::Displacement,
+            &Own::default(),
+        )
+        .unwrap();
         for vector in found.representations.iter().flat_map(|own| &own.vectors) {
             let waves = found.waves(vector);
             let atoms = found.orbits[vector.orbit].positions.iter();
@@ -895,7 +938,14 @@ mod tests {
     }
 
     fn chosen(phase: &Phase, before: Option<&Magnetic>, wave: usize, k: [f64; 3]) -> Magnetic {
-        let found = choices(phase, site(phase, "Pb1").unwrap().xyz, k, Quantity::Moment).unwrap();
+        let found = choices(
+            phase,
+            site(phase, "Pb1").unwrap().xyz,
+            k,
+            Quantity::Moment,
+            &Own::default(),
+        )
+        .unwrap();
         let wanted = Wanted {
             site: "Pb1",
             wave,

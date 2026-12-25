@@ -2,6 +2,7 @@
 //! of its model: Giacovazzo (ed.), Fundamentals of Crystallography (2011), ch. 5. The amplitudes a
 //! powder pattern has are Rietveld's partition and lean on the model where reflections overlap.
 
+pub(crate) mod given;
 mod moment;
 mod section;
 
@@ -16,6 +17,7 @@ use crate::bragg::Reflection;
 use crate::harmonics::Metric;
 use crate::model::{Params, Radiation};
 use crate::{EngineError, unsupported};
+pub use given::Coefficients;
 use hrpd_magnetic::Complex64;
 pub use section::{Mark, Plane, Section};
 
@@ -46,9 +48,12 @@ pub enum MapKind {
     Patterson,
     /// Fc²
     PattersonCalculated,
+    /// Of amplitudes that were given, not of a pattern: [`Coefficients`].
+    Given,
 }
 
 impl MapKind {
+    /// That a pattern has.
     pub const ALL: [Self; 6] = [
         Self::Difference,
         Self::Observed,
@@ -67,6 +72,7 @@ impl MapKind {
             Self::Double => "double",
             Self::Patterson => "patterson",
             Self::PattersonCalculated => "patterson_calculated",
+            Self::Given => "given",
         }
     }
 
@@ -76,9 +82,10 @@ impl MapKind {
     }
 
     /// Of Fo and of Fc, or of their squares.
-    fn weights(self) -> [f64; 2] {
+    #[must_use]
+    pub fn weights(self) -> [f64; 2] {
         match self {
-            Self::Observed | Self::Patterson => [1.0, 0.0],
+            Self::Observed | Self::Patterson | Self::Given => [1.0, 0.0],
             Self::Calculated | Self::PattersonCalculated => [0.0, 1.0],
             Self::Difference => [1.0, -1.0],
             Self::Double => [2.0, -1.0],
@@ -104,6 +111,10 @@ pub struct Synthesis {
     pub kind: MapKind,
     /// Reflections of a smaller d (Å) are left out.
     pub d_min: Option<f64>,
+    /// Reflections of a larger d (Å) are left out.
+    pub d_max: Option<f64>,
+    /// Those whose |F| is less than this many of its esds are left out, as the data tell both.
+    pub sigmas: Option<f64>,
     /// The largest distance of grid points along an axis (Å); a quarter of the smallest d if left
     /// out, which is also the coarsest there is.
     pub step: Option<f64>,
@@ -117,9 +128,41 @@ impl Default for Synthesis {
             of: MapOf::default(),
             kind: MapKind::default(),
             d_min: None,
+            d_max: None,
+            sigmas: None,
             step: None,
             peaks: 20,
         }
+    }
+}
+
+impl Synthesis {
+    fn check(&self) -> Result<(), EngineError> {
+        let is_size = |v: f64| v.is_finite() && v >= 0.0;
+        let given = [self.d_min, self.d_max, self.sigmas];
+        if !given.into_iter().flatten().all(is_size) {
+            return Err(unsupported(
+                "the smallest and largest d and the least |F| / σ of a map are 0 or more".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn has(&self, d: f64) -> bool {
+        d >= self.d_min.unwrap_or(0.0) && self.d_max.is_none_or(|most| d <= most)
+    }
+
+    /// `sigmas` is |F| in its esds.
+    fn is_weak(&self, sigmas: Option<f64>) -> Result<bool, EngineError> {
+        let Some(least) = self.sigmas else {
+            return Ok(false);
+        };
+        let own = sigmas.ok_or_else(|| {
+            unsupported(
+                "the data have no standard uncertainties, and a least |F| / σ needs them".into(),
+            )
+        })?;
+        Ok(own < least)
     }
 }
 
@@ -149,6 +192,8 @@ pub struct Density {
     pub reflections: usize,
     /// Down to the smallest d of the sum, but with less than half of the profile on measured points.
     pub unmeasured: usize,
+    /// Left out because of [`Synthesis::sigmas`].
+    pub weak: usize,
     /// The smallest and the largest d in the sum (Å).
     pub d: [f64; 2],
     /// One of each set of equivalent ones, the highest or deepest first.
@@ -263,6 +308,13 @@ impl Motion {
             turned + self.shift[i]
         })
     }
+
+    /// F(hR) = F(h) exp(−2πi h·t)
+    fn turn(&self, hkl: [i32; 3], factor: Complex64) -> ([i32; 3], Complex64) {
+        let turned = std::array::from_fn(|i| (0..3).map(|k| hkl[k] * self.rotation[k][i]).sum());
+        let phase: f64 = (0..3).map(|k| f64::from(hkl[k]) * self.shift[k]).sum();
+        (turned, factor * Complex64::cis(-TAU * phase))
+    }
 }
 
 /// With the esd of |F|.
@@ -283,18 +335,18 @@ impl Terms {
     fn new(list: &[Term], motions: &[Motion], mean: f64, volume: f64) -> Self {
         let mut all: BTreeMap<[i32; 3], (Complex64, f64, Option<f64>)> = BTreeMap::new();
         for &(hkl, factor, esd) in list {
-            let mut own = BTreeMap::new();
-            for Motion { rotation, shift } in motions {
-                let turned: [i32; 3] =
-                    std::array::from_fn(|i| (0..3).map(|k| hkl[k] * rotation[k][i]).sum());
-                let phase: f64 = (0..3).map(|k| f64::from(hkl[k]) * shift[k]).sum();
-                let value = factor * Complex64::cis(-TAU * phase);
-                match turned > [0; 3] {
-                    true => own.insert(turned, value),
-                    false => own.insert(turned.map(|h| -h), value.conj()),
+            let mut own: BTreeMap<[i32; 3], (Complex64, f64)> = BTreeMap::new();
+            for motion in motions {
+                let (turned, value) = motion.turn(hkl, factor);
+                let (hkl, value) = match turned > [0; 3] {
+                    true => (turned, value),
+                    false => (turned.map(|h| -h), value.conj()),
                 };
+                let entry = own.entry(hkl).or_default();
+                *entry = (entry.0 + value, entry.1 + 1.0);
             }
-            for (hkl, value) in own {
+            for (hkl, (sum, count)) in own {
+                let value = sum / count;
                 let entry = all
                     .entry(hkl)
                     .or_insert((Complex64::default(), 0.0, Some(0.0)));
@@ -312,6 +364,15 @@ impl Terms {
             mean,
             volume,
         }
+    }
+
+    /// 0 for a reflection that is not in the sum.
+    fn factor(&self, hkl: [i32; 3]) -> Complex64 {
+        let is_first = hkl > [0; 3];
+        let own = if is_first { hkl } else { hkl.map(|h| -h) };
+        let place = self.list.binary_search_by(|(other, _)| other.cmp(&own));
+        let value = place.map_or(Complex64::default(), |place| self.list[place].1);
+        if is_first { value } else { value.conj() }
     }
 
     /// By Parseval's theorem.
@@ -660,6 +721,12 @@ impl Model<'_> {
         params: &Params,
         wanted: &Synthesis,
     ) -> Result<Density, EngineError> {
+        wanted.check()?;
+        if wanted.kind == MapKind::Given {
+            return Err(unsupported(
+                "a map of given amplitudes needs them, not a pattern".into(),
+            ));
+        }
         if let MapOf::Moment { along } = wanted.of {
             return self.moment_density(name, list, extracted, params, wanted, along);
         }
@@ -704,8 +771,7 @@ impl Model<'_> {
         }
         let cell = self.cell(p, params)?;
         let metric = Metric::new(cell);
-        let d_min = wanted.d_min.unwrap_or(0.0);
-        let own = list.iter().filter(|r| r.phase == name && r.d >= d_min);
+        let own = list.iter().filter(|r| r.phase == name && wanted.has(r.d));
         let factor = |r: &Reflection| match listed {
             true => r.squared.map(|squared| [squared.sqrt(), 0.0]),
             false => r.factor,
@@ -733,6 +799,7 @@ impl Model<'_> {
         let [fo, fc] = wanted.kind.weights();
         let (mut terms, mut unmeasured) = (Vec::new(), Vec::new());
         let mut range = [f64::INFINITY, 0.0f64];
+        let mut weak = 0;
         for (r, [a, b]) in own {
             let observed = observed(r).filter(|_| r.measured >= 0.5);
             let (Some((observed, esd)), Some(squared)) = (observed, r.squared) else {
@@ -741,6 +808,10 @@ impl Model<'_> {
                 }
                 continue;
             };
+            if wanted.is_weak(esd.map(|esd| in_esds(observed, esd)))? {
+                weak += 1;
+                continue;
+            }
             let ratio = observed.max(0.0) / squared;
             terms.push((
                 rounded(r.hkl),
@@ -757,7 +828,11 @@ impl Model<'_> {
         for (hkl, r) in extracted.iter().filter(|_| phase.extracted) {
             let within = seen.is_some_and(|(a, b)| (*a..=*b).contains(&r.position));
             let d = metric.spacing(r.hkl);
-            if within && d >= d_min {
+            if within && wanted.has(d) {
+                if wanted.is_weak(r.esd.map(|esd| in_esds(r.area, esd)))? {
+                    weak += 1;
+                    continue;
+                }
                 let squared = r.area.max(0.0) / r.factor;
                 let esd = r.esd.map(|esd| esd_of_root(squared, esd / r.factor));
                 terms.push((*hkl, squared.into(), esd));
@@ -765,7 +840,10 @@ impl Model<'_> {
             }
         }
         if terms.is_empty() {
-            return no_phases("no reflection in this range of d is on measured points");
+            return no_phases(match weak {
+                0 => "no reflection in this range of d is on measured points",
+                _ => "no reflection is strong enough",
+            });
         }
         let group = phase.lattice.space_group();
         let xyz = self.coordinates(p, params)?;
@@ -837,6 +915,7 @@ impl Model<'_> {
             rms: terms.rms(),
             reflections: terms_count,
             unmeasured: unmeasured.iter().filter(|d| **d > range[0]).count(),
+            weak,
             d: range,
             peaks,
             values,
@@ -850,6 +929,12 @@ impl Model<'_> {
 /// From |F|² = `squared` to one esd more, so that it stays finite where |F|² is 0.
 fn esd_of_root(squared: f64, esd: f64) -> f64 {
     (squared + esd).sqrt() - squared.sqrt()
+}
+
+/// |F| over its esd, from |F|² and that one's.
+fn in_esds(squared: f64, esd: f64) -> f64 {
+    let squared = squared.max(0.0);
+    squared.sqrt() / esd_of_root(squared, esd)
 }
 
 fn is_one_place(a: [f64; 3], b: [f64; 3]) -> bool {

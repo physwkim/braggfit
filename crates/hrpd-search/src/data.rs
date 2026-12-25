@@ -103,18 +103,8 @@ pub fn group(
     phase: &str,
     overlap: Overlap,
 ) -> Result<Vec<Observed>, SearchError> {
-    let Overlap { within, error } = overlap;
-    if !(within >= 0.0 && error >= 0.0 && within.is_finite() && error.is_finite()) {
-        return Err(input(
-            "the overlap and the error of the areas must be numbers from zero on",
-        ));
-    }
-    sums(list, phase, within, |members| esd_of_sum(list, members)).map(|mut found| {
-        for own in &mut found {
-            own.sigma = own.sigma.hypot(error * own.value);
-        }
-        found
-    })
+    let found = together(list, phase, overlap)?;
+    found.into_iter().map(|own| observed(list, own)).collect()
 }
 
 /// The places in `list` of the reflections that overlap, together: each is nearer to the next one
@@ -137,31 +127,74 @@ pub fn sums(
     within: f64,
     esd: impl Fn(&[usize]) -> Option<f64>,
 ) -> Result<Vec<Observed>, SearchError> {
+    let found = alone(list, phase, within, esd)?;
+    found.into_iter().map(|own| observed(list, own)).collect()
+}
+
+fn observed(list: &[Extracted], own: Together) -> Result<Observed, SearchError> {
+    let reflections = own.members.iter().map(|&i| reflection(&list[i]));
+    Ok(Observed {
+        sum: Sum::Intensities,
+        reflections: reflections.collect::<Result<_, _>>()?,
+        value: own.value,
+        sigma: own.sigma,
+    })
+}
+
+/// The sum of the areas of reflections that overlap.
+pub(crate) struct Together {
+    pub members: Vec<usize>,
+    pub value: f64,
+    pub sigma: f64,
+}
+
+fn alone(
+    list: &[Extracted],
+    phase: &str,
+    within: f64,
+    esd: impl Fn(&[usize]) -> Option<f64>,
+) -> Result<Vec<Together>, SearchError> {
     let own = |chunk: &Vec<usize>| chunk.iter().all(|&i| list[i].phase == phase);
-    let observed: Vec<Observed> = (clusters(list, within).iter().filter(|chunk| own(chunk)))
-        .map(|chunk| {
-            let value: f64 = chunk.iter().map(|&i| list[i].area).sum();
-            let sigma = esd(chunk).ok_or_else(|| {
+    let found: Vec<Together> = (clusters(list, within).into_iter().filter(own))
+        .map(|members| {
+            let sigma = esd(&members).ok_or_else(|| {
                 input(format!(
                     "the fit gives no esd of the areas of {phase} at {:.3}",
-                    list[chunk[0]].position
+                    list[members[0]].position
                 ))
             })?;
-            let reflections = chunk.iter().map(|&i| reflection(&list[i]));
-            Ok(Observed {
-                sum: Sum::Intensities,
-                reflections: reflections.collect::<Result<_, _>>()?,
-                value,
+            Ok(Together {
+                value: members.iter().map(|&i| list[i].area).sum(),
                 sigma,
+                members,
             })
         })
         .collect::<Result<_, SearchError>>()?;
-    match observed[..] {
+    match found[..] {
         [] => Err(input(format!(
             "the fit has no reflection that is of {phase} alone"
         ))),
-        _ => Ok(observed),
+        _ => Ok(found),
     }
+}
+
+/// The areas that [`group`] takes, satellites too.
+pub(crate) fn together(
+    list: &[Extracted],
+    phase: &str,
+    overlap: Overlap,
+) -> Result<Vec<Together>, SearchError> {
+    let Overlap { within, error } = overlap;
+    if !(within >= 0.0 && error >= 0.0 && within.is_finite() && error.is_finite()) {
+        return Err(input(
+            "the overlap and the error of the areas must be numbers from zero on",
+        ));
+    }
+    let mut found = alone(list, phase, within, |members| esd_of_sum(list, members))?;
+    for own in &mut found {
+        own.sigma = own.sigma.hypot(error * own.value);
+    }
+    Ok(found)
 }
 
 /// The widths of the integer and real fields of a Fortran format such as `(3i4,2f10.2,i4,3f8.4)`.

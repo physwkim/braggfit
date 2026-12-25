@@ -12,6 +12,8 @@ const SPHERICAL: &str = r#""spherical": true"#;
 const MOMENT: &str = r#"{ "real": { "size": 3.8, "theta": 90, "phi": 30 } }"#;
 const REFINE: &str = r#""refine": true"#;
 const MIN: &str = r#""min": -0.02"#;
+pub const IRREPS: &str =
+    r#"{ "operations": ["x,y,z", "-x,-y,-z"], "representations": [[[[1]], [[-1]]]] }"#;
 const DISPLACEMENTS: &str = r#""displacements": true"#;
 
 fn words(value: &Value, into: &mut BTreeSet<String>) {
@@ -64,6 +66,7 @@ fn the_calls_that_are_shown_do_their_work() {
             REFINE,
             MIN,
             DISPLACEMENTS,
+            IRREPS,
         ],
     );
     let object = |fragment: &str| -> Value {

@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Cause, Contrast, Density, Experiment, Extracted, IntensityList, MagneticFactor, Merged,
-    Synthesis,
+    Cause, Contrast, Density, Experiment, Extracted, IntensityList, LeastMeasured, MagneticFactor,
+    Merged, Synthesis, Voigt,
 };
 
 use crate::axis::Axis;
@@ -37,6 +37,8 @@ pub struct Listed {
     pub position: f64,
     /// FWHM
     pub width: Option<f64>,
+    /// [`hrpd_engine::Reflection::voigt`]
+    pub voigt: Option<Voigt>,
     /// The areas of the reference line.
     pub observed: Option<f64>,
     /// [`hrpd_engine::Reflection::esd`], or that of the fit for an extracted one, which is scaled
@@ -50,13 +52,13 @@ pub struct Listed {
     pub squared_calculated: Option<f64>,
     /// [`hrpd_engine::Reflection::factor`]
     pub factor: Option<[f64; 2]>,
-    /// [`hrpd_engine::Reflection::moment`]
-    pub moment: Option<MagneticFactor>,
+    /// [`hrpd_engine::Reflection::moments`]
+    pub moments: Vec<MagneticFactor>,
     /// Å, [`hrpd_engine::Reflection::size`]
     pub size: Option<f64>,
     /// [`hrpd_engine::Reflection::strain`]
     pub strain: Option<f64>,
-    /// How much of its profile lies on measured points, 0 to 1. Not known of an extracted one.
+    /// How much of its profile lies on measured points, 0 to 1.
     pub measured: Option<f64>,
 }
 
@@ -73,19 +75,20 @@ impl Listed {
             d: own.d,
             position: own.position,
             width: own.width,
+            voigt: own.voigt,
             observed: own.observed,
             esd: own.esd,
             calculated: Some(own.calculated),
             squared_calculated: own.squared,
             factor: own.factor,
-            moment: own.moment,
+            moments: own.moments,
             size: own.size,
             strain: own.strain,
             measured: Some(own.measured),
         }
     }
 
-    fn extracted(own: &Extracted, cell: [f64; 6]) -> Self {
+    fn extracted(own: &Extracted, cell: [f64; 6], measured: Option<f64>) -> Self {
         Self {
             phase: own.phase.clone(),
             hkl: own.hkl,
@@ -95,6 +98,7 @@ impl Listed {
             d: spacing(cell, own.hkl),
             position: own.position,
             width: Some(own.width),
+            voigt: own.voigt,
             observed: Some(own.area),
             esd: own.esd,
             calculated: None,
@@ -102,10 +106,10 @@ impl Listed {
             squared_esd: (own.esd.filter(|_| own.factor > 0.0)).map(|esd| esd / own.factor),
             squared_calculated: None,
             factor: None,
-            moment: None,
+            moments: Vec::new(),
             size: None,
             strain: None,
-            measured: None,
+            measured,
         }
     }
 }
@@ -156,6 +160,15 @@ pub(crate) fn listed(snapshot: &Snapshot) -> Result<Vec<Reflections>, ProjectErr
     let mut modelled = partition(&experiment, &snapshot.params, Method::Rietveld, extracted)
         .map_err(ProjectError::Refused)?
         .into_iter();
+    let shares = if extracted.iter().all(Vec::is_empty) {
+        Vec::new()
+    } else {
+        guarded(|| {
+            hrpd_engine::measured_shares(&*experiment, &snapshot.params, extracted)
+                .map_err(|error| error.to_string())
+        })
+        .map_err(ProjectError::Refused)?
+    };
     let lists: Vec<_> = (experiment.patterns.iter())
         .map(|member| IntensityList::of(&member.setup))
         .collect();
@@ -172,10 +185,15 @@ pub(crate) fn listed(snapshot: &Snapshot) -> Result<Vec<Reflections>, ProjectErr
     let patterns = patterns.map(|(index, member)| {
         let own = modelled.next().map_or(Vec::new(), |own| own.reflections);
         let mut list: Vec<Listed> = own.into_iter().map(Listed::modelled).collect();
-        for own in extracted.get(index).into_iter().flatten() {
+        let taken = extracted.iter().zip(&shares).nth(index);
+        let taken = taken
+            .into_iter()
+            .flat_map(|(own, shares)| own.iter().zip(shares));
+        let least = LeastMeasured::of(&member.setup);
+        for (own, share) in taken.filter(|(_, share)| share.is_none_or(|share| share >= least)) {
             let mut phases = member.setup.phases.iter();
             if let Some(phase) = phases.find(|phase| phase.name == own.phase) {
-                list.push(Listed::extracted(own, phase.cell()));
+                list.push(Listed::extracted(own, phase.cell(), *share));
             }
         }
         let x = &member.setup.data.two_theta;

@@ -1,6 +1,6 @@
-use crate::Star;
 use crate::cell::dot;
-use crate::operation::{Rotation, exact, rotate};
+use crate::operation::{Rotation, TOLERANCE, exact, is_whole, rotate};
+use crate::{Error, Operation, Star};
 use num_complex::Complex64;
 use std::collections::HashSet;
 use std::f64::consts::TAU;
@@ -57,6 +57,71 @@ impl Star {
         });
         all
     }
+
+    /// Those of a table, with a matrix for each of `operations`, which are the little group but
+    /// for lattice translations and in any order. A table that gives a translation t
+    /// `exp(−2πi k·t)` has the complex conjugates of these.
+    pub fn given(
+        &self,
+        operations: &[Operation],
+        representations: &[Representation],
+    ) -> Result<Vec<Representation>, Error> {
+        let sources = self
+            .little_group
+            .iter()
+            .map(|own| self.source(own, operations));
+        let sources: Vec<(usize, Complex64)> = sources.collect::<Result<_, _>>()?;
+        let [found, expected] = [operations.len(), self.little_group.len()];
+        if found != expected {
+            return Err(Error::LittleGroup { found, expected });
+        }
+        let products = Products::new(self);
+        let taken = representations.iter().enumerate();
+        let taken = taken.map(|(number, given)| {
+            let size = given.dimension;
+            let wrong = |what| Error::Given { number, what };
+            let is_whole = given.matrices.len() == operations.len()
+                && given.matrices.iter().all(|m| m.len() == size * size);
+            if size == 0 || !is_whole {
+                return Err(wrong("has not one square matrix for each operation"));
+            }
+            let own = sources.iter().map(|&(source, phase)| Square {
+                size,
+                entries: (given.matrices[source].iter()).map(|e| phase * e).collect(),
+            });
+            let own: Vec<Square> = own.collect();
+            products.check(&own).map_err(wrong)?;
+            Ok(Representation {
+                dimension: size,
+                matrices: own.into_iter().map(|m| m.entries).collect(),
+            })
+        });
+        taken.collect()
+    }
+
+    /// Which of `operations` is `own` but for a lattice translation, and the phase of that.
+    fn source(
+        &self,
+        own: &Operation,
+        operations: &[Operation],
+    ) -> Result<(usize, Complex64), Error> {
+        let k = exact(self.arms[0].k);
+        let one = self.little[0].rotation;
+        let centring = self.little.iter().filter(|member| member.rotation == one);
+        let found = operations.iter().enumerate().find_map(|(place, given)| {
+            let shift: [f64; 3] =
+                std::array::from_fn(|a| own.translation[a] - given.translation[a]);
+            let is_same = given.rotation == own.rotation
+                && !given.reverses_time
+                && (centring.clone())
+                    .any(|t| (0..3).all(|a| is_whole(shift[a] - t.translation[a])));
+            is_same.then(|| (place, Complex64::cis(TAU * dot(k, shift))))
+        });
+        found.ok_or(Error::Missing {
+            rotation: own.rotation,
+            translation: own.translation,
+        })
+    }
 }
 
 /// The multiplication table of the little group modulo the lattice. Operation a after b is a
@@ -105,6 +170,37 @@ impl Products {
         let part = |row: &Vec<(usize, Complex64)>| row.iter().copied().unzip();
         let (table, phases) = entries.iter().map(part).unzip();
         Self { table, phases }
+    }
+
+    /// That these are an irreducible representation by unitary matrices.
+    fn check(&self, matrices: &[Square]) -> Result<(), &'static str> {
+        let is_close = |a: &Square, b: &Square| {
+            let mut pairs = a.entries.iter().zip(&b.entries);
+            pairs.all(|(a, b)| (a - b).norm() < matrices[0].size as f64 * TOLERANCE)
+        };
+        let one = Square::one(matrices[0].size);
+        if !matrices
+            .iter()
+            .all(|m| is_close(&m.times(&m.adjoint()), &one))
+        {
+            return Err("has a matrix that is not unitary to four decimals");
+        }
+        for (a, first) in matrices.iter().enumerate() {
+            for (b, second) in matrices.iter().enumerate() {
+                let product = matrices[self.table[a][b]].scaled(self.phases[a][b]);
+                if !is_close(&first.times(second), &product) {
+                    return Err(
+                        "has matrices that do not multiply as the operations do, with \
+                                exp(2πi k·t) for a lattice translation t",
+                    );
+                }
+            }
+        }
+        let squares: f64 = matrices.iter().map(|m| m.trace().norm_sqr()).sum();
+        match squares < 1.5 * matrices.len() as f64 {
+            true => Ok(()),
+            false => Err("is reducible"),
+        }
     }
 
     /// From the identity to the whole group. Every crystallographic point group has such a chain,

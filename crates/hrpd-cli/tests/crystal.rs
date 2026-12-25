@@ -309,6 +309,11 @@ fn small_calculations_are_printed() {
     );
     assert!(said.contains("density  7.21"), "{said}");
 
+    let peroxide = "4\nperoxide\nO 0 0 0\nO 1.46 0 0\nH 0 0.95 0\nH 1.46 0 0.95\n";
+    std::fs::write(folder.join("calc.xyz"), peroxide).unwrap();
+    let said = run(&["molecule", "calc.xyz"], &["--first", "O2"], &[]);
+    assert!(said.contains("about O2–O1") && said.contains("90.000° (hydrogen only)"));
+
     let cif = "data_a\n_cell_length_a 5\n_cell_length_b 5\n_cell_length_c 5\n_cell_angle_alpha 90\n\
                _cell_angle_beta 90\n_cell_angle_gamma 90\n_space_group_name_Hall 'P 1'\nloop_\n\
                _atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n\

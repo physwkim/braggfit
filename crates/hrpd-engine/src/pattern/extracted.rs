@@ -1,19 +1,22 @@
 //! What a structure solution needs of a pattern: the amplitudes its model scatters with, and the
 //! intensities a Le Bail fit leaves.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::LN_2;
 
 use phasesmith_crystallography::ScatteringBatch;
 use serde::{Deserialize, Serialize};
 
 use super::shelled::Sums;
-use super::{Atoms, Column, Intensities, Model, PhaseModel, Values, listed, spacing, value};
+use super::{
+    Atoms, Column, Evaluation, Intensities, Model, PhaseModel, Values, listed, spacing, value,
+};
 use crate::bragg::{Misfit, Observed, PhaseFit, Reflection};
 use crate::extraction::{Held, Overlap, Part, Tie, equivalents, is_same};
 use crate::fit::Fit;
 use crate::model::{Params, Setup};
 use crate::modulated::Waves;
+use crate::shapes::Voigt;
 use crate::terms::{Effect, LeastMeasured, Ray, Widths};
 use crate::{EngineError, unsupported};
 
@@ -58,6 +61,8 @@ pub struct Extracted {
     /// On the axis of the pattern, as the FWHM is.
     pub position: f64,
     pub width: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voigt: Option<Voigt>,
     pub area: f64,
     /// Of one held at zero it is that with everything else fixed; `None` when the fit has no
     /// covariance.
@@ -167,8 +172,30 @@ pub(crate) struct Division {
 pub(crate) struct Pair {
     /// With [`Extracted::factor`].
     pub members: [(usize, f64); 2],
-    /// [`Tie::Weight`] times the square of how near they are.
     pub tie: Tie,
+    /// Of [`Tie::Weight`], by how near they are; 1 for the other.
+    pub share: f64,
+}
+
+/// Difference of [`Pair::share`] that a fit does not have to follow.
+const SAME_SHARE: f64 = 1.0e-3;
+
+impl Division {
+    /// Whether a fit with this one is also one with `other`, of the same reflections.
+    pub fn serves(&self, other: &Self) -> bool {
+        let shares = |own: &Self| -> BTreeMap<[usize; 2], f64> {
+            let pairs = own.pairs.iter();
+            pairs
+                .map(|pair| (pair.members.map(|(i, _)| i), pair.share))
+                .collect()
+        };
+        let [here, there] = [shares(self), shares(other)];
+        let near = |pair| {
+            let [a, b] = [&here, &there].map(|own| own.get(pair).copied().unwrap_or(0.0));
+            (a - b).abs() < SAME_SHARE
+        };
+        self.held == other.held && here.keys().chain(there.keys()).all(near)
+    }
 }
 
 /// The intensities of one pattern among the unknowns of a fit.
@@ -268,6 +295,51 @@ impl Model<'_> {
         (area > 0.0).then(|| variance.sqrt() / area)
     }
 
+    /// The profile of every reflection at an area of one, and how much of one lies on the points.
+    fn on_points(
+        &self,
+        params: &Params,
+    ) -> Result<(Evaluation, impl Fn(&Column) -> f64 + use<>), EngineError> {
+        let unit = vec![1.0; self.reflection_count()];
+        let shapes = self.evaluate(params, &Intensities::All(&unit), &[])?;
+        let steps: Vec<f64> = steps(&self.setup.data.two_theta).collect();
+        let all: f64 = self.shares(params)?.iter().sum();
+        let on_points = move |column: &Column| {
+            let widths = steps.iter().skip(column.start);
+            let part: f64 = column.values.iter().zip(widths).map(|(v, w)| v * w).sum();
+            (part / all).clamp(0.0, 1.0)
+        };
+        Ok((shapes, on_points))
+    }
+
+    /// How much of the profile of each of `found` lies on the points, 0 to 1. `None` for one that
+    /// the pattern does not have.
+    pub(crate) fn measured(
+        &self,
+        params: &Params,
+        found: &[Extracted],
+    ) -> Result<Vec<Option<f64>>, EngineError> {
+        if found.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (shapes, on_points) = self.on_points(params)?;
+        let mut measured = HashMap::new();
+        let mut first = 0;
+        for (p, phase) in self.phases.iter().enumerate() {
+            let own = &shapes.reflections[first..];
+            first += phase.count();
+            if !phase.extracted {
+                continue;
+            }
+            let name = self.setup.phases[p].name.as_str();
+            for (hkl, column) in self.indices(p, params)?.into_iter().zip(own) {
+                measured.insert((name, key(hkl)), on_points(column));
+            }
+        }
+        let of = |own: &Extracted| measured.get(&(own.phase.as_str(), key(own.hkl))).copied();
+        Ok(found.iter().map(of).collect())
+    }
+
     /// `areas` are those of the extracted phases, which are not in the answer.
     pub(crate) fn observed(&self, params: &Params, areas: &[f64]) -> Result<Observed, EngineError> {
         if !self.terms.has_peaks() {
@@ -276,7 +348,8 @@ impl Model<'_> {
                 phases: Vec::new(),
             });
         }
-        let whole = self.filtered(self.evaluate(params, &Intensities::Extracted(areas), &[])?);
+        let whole = self.evaluate(params, &Intensities::Extracted(areas), &[])?;
+        let whole = self.filtered(whole, params, &[])?;
         let above = |y: &[f64]| -> Vec<f64> {
             (y.iter().zip(&whole.background))
                 .map(|(y, background)| y - background)
@@ -285,20 +358,12 @@ impl Model<'_> {
         let data = &self.setup.data;
         let (net, calculated) = (above(&data.intensity), above(&whole.y));
         let sigma = self.known_sigma();
-        let unit = vec![1.0; self.reflection_count()];
-        let shapes = self.evaluate(params, &Intensities::All(&unit), &[])?;
-        let steps: Vec<f64> = steps(&data.two_theta).collect();
+        let (shapes, on_points) = self.on_points(params)?;
         let at = self.values(params)?;
         let lines = self.lines(params)?;
-        let all: f64 = self.shares(params)?.iter().sum();
         let mut found = Observed {
             reflections: Vec::new(),
             phases: Vec::new(),
-        };
-        let on_points = |column: &Column| {
-            let widths = steps.iter().skip(column.start);
-            let part: f64 = column.values.iter().zip(widths).map(|(v, w)| v * w).sum();
-            (part / all).clamp(0.0, 1.0)
         };
         let least = LeastMeasured::of(self.setup);
         let (mut first, mut taken, mut everything) = (0, 0, 0.0);
@@ -378,12 +443,13 @@ impl Model<'_> {
                     magnetic: kind.magnetic,
                     d,
                     position,
+                    voigt: self.voigt(&placed.ray, &at)?,
                     width: self.arc(placed, &at)?.map(|arc| arc.mean()),
                     calculated: area,
                     squared: (!phase.has_areas())
                         .then(|| strengths[r] / phase.multiplicity[r] as f64),
                     factor: factors.get(r).copied(),
-                    moment: moments.get(r).copied().flatten(),
+                    moments: moments.get(r).copied().flatten().into_iter().collect(),
                     size: size.map(|breadth| wavelength / (breadth * theta.cos())),
                     strain: strain.map(|breadth| breadth / (4.0 * theta.tan())),
                     observed,
@@ -506,6 +572,7 @@ impl Model<'_> {
                 };
                 let intensity = self.terms.beside_strength(&placed.ray, &at.terms).value;
                 let of_pattern = self.width_of_pattern(&placed.ray, &at);
+                let voigt = self.voigt(&placed.ray, &at)?;
                 let Some(arc) = self.arc(placed, &at)? else {
                     continue;
                 };
@@ -516,6 +583,7 @@ impl Model<'_> {
                     cause: self.cause(p, r),
                     position: arc.position,
                     width: arc.mean(),
+                    voigt,
                     area: 0.0,
                     esd: None,
                     held: false,
@@ -650,11 +718,10 @@ impl Model<'_> {
                     if distance < reach {
                         division.pairs.push(Pair {
                             members: [(*i, a.factor), (*j, b.factor)],
-                            tie: match tie {
-                                Tie::Spread(_) => tie,
-                                Tie::Weight(weight) => {
-                                    Tie::Weight(weight * (1.0 - distance / reach).powi(2))
-                                }
+                            tie,
+                            share: match tie {
+                                Tie::Spread(_) => 1.0,
+                                Tie::Weight(_) => (1.0 - distance / reach).powi(2),
                             },
                         });
                     }

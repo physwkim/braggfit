@@ -232,7 +232,7 @@ fn a_control_file_of_a_list_is_imported_with_it() {
     let names: Vec<&str> = (all["parameters"].as_array().unwrap().iter())
         .map(|parameter| parameter["name"].as_str().unwrap())
         .collect();
-    assert!(names.contains(&"Oxide/twin2"), "{names:?}");
+    assert!(names.contains(&"Oxide/scale2"), "{names:?}");
     client.close();
 }
 

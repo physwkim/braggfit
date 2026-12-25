@@ -7,7 +7,7 @@ use hrpd_io::{Bank, Form, Irf, Resolution, TimeOfFlight};
 
 use super::{Input, Log};
 use crate::model::{Param, Pattern, Pcr};
-use crate::read::{IKEDA_CARPENTER, TWO_SPECTRA};
+use crate::read::{IKEDA_CARPENTER, THOMPSON_COX_HASTINGS, TWO_SPECTRA};
 use crate::text::Number;
 
 /// The lines the program takes notice of, which end where the widths begin.
@@ -49,6 +49,15 @@ pub fn bank(pcr: &Pcr, index: usize, input: &Input) -> Option<Result<(usize, Ban
     Some(read())
 }
 
+/// The file as the project has it: a pulse without a rise and a decay takes no rates.
+pub fn written(npr: i32, text: &str) -> String {
+    if npr != THOMPSON_COX_HASTINGS {
+        return text.to_owned();
+    }
+    let is_kept = |line: &&str| line.split_whitespace().next() != Some("ALFBE");
+    text.split_inclusive('\n').filter(is_kept).collect()
+}
+
 /// Adds what the file has of the calibration, which the program does too; the engine adds the
 /// widths and the pulse itself.
 fn add_bank(pcr: &mut Pcr, index: usize, own: &Bank, text: &str, log: &mut Log) -> Option<()> {
@@ -77,6 +86,7 @@ fn add_bank(pcr: &mut Pcr, index: usize, own: &Bank, text: &str, log: &mut Log) 
                 "gives each reflection the shift at its d, where the program gives most of them \
                  the first of the list"
             }
+            "ALFBE" if npr == THOMPSON_COX_HASTINGS => "left out, as the program does with Npr 7",
             "D2TOF" if res == 6 => {
                 "without effect in the program, adds to the calibration here as its guide says"
             }
@@ -159,8 +169,11 @@ fn refusal(res: i32, npr: i32, file: &TimeOfFlight) -> Option<String> {
     let by_d = !file.rise_and_decay_by_d.is_empty();
     if (res == 6) != (npr == TWO_SPECTRA) {
         return Some(format!(
-            "{res} with Npr {npr}: 5 is for Npr 9 and 13, 6 for Npr 10"
+            "{res} with Npr {npr}: 5 is for Npr 7, 9 and 13, 6 for Npr 10"
         ));
+    }
+    if npr == THOMPSON_COX_HASTINGS && by_d {
+        return Some("a list of rates in the resolution file beside Npr 7".to_owned());
     }
     if npr == IKEDA_CARPENTER && by_d {
         let reason = "a list of rates in the resolution file has no known meaning with Npr 13: the \
@@ -181,8 +194,7 @@ pub fn applied(pcr: &Pcr, chosen: &[usize], inputs: &[Input], log: &mut Log) -> 
     let mut changed = None;
     for (&index, input) in chosen.iter().zip(inputs) {
         let pattern = &pcr.patterns[index];
-        let is_by_angle =
-            pattern.flight.is_none() && pattern.energy.is_none() && pattern.list.is_none();
+        let is_by_angle = pattern.flight.is_none() && pattern.energy.is_none() && !pattern.is_list;
         let Some(text) = &input.resolution else {
             continue;
         };

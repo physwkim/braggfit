@@ -293,6 +293,7 @@ pub fn cones(
         format!("\n[phase.magnetic]\nnuclear = false\nwaves = {vectors:?}\noperations = []\n");
     Some(Magnetic {
         toml: head + &toml,
+        domains: String::new(),
         per_occ: vec![Some(1.0); phase.atoms.len()],
         mates: vec![false; phase.atoms.len()],
         sizes: Vec::new(),

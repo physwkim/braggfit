@@ -79,8 +79,34 @@ pub fn of_peak(pointer: &str) -> Option<(usize, &str)> {
     Some((index.parse::<usize>().ok()? + 1, what))
 }
 
+/// The atoms of a molecule: an operation behind an atom has spaces and commas of its own.
+pub fn atoms(text: &str) -> Vec<String> {
+    match text.trim() {
+        "all" => Vec::new(),
+        text => text.split('|').map(|atom| atom.trim().into()).collect(),
+    }
+}
+
+fn of_molecule(pointer: &str) -> bool {
+    pointer.contains("/molecules/") && pointer.ends_with("/atoms")
+}
+
+/// [`show`] for the field at a place.
+pub fn show_at(pointer: &str, value: &Value) -> String {
+    match value {
+        Value::Array(atoms) if of_molecule(pointer) => match atoms.is_empty() {
+            true => "all".into(),
+            false => atoms.iter().map(show).collect::<Vec<_>>().join(" | "),
+        },
+        value => show(value),
+    }
+}
+
 /// [`read`] for the field at a place.
 pub fn read_at(pointer: &str, text: &str, now: &Value) -> Result<Value, String> {
+    if of_molecule(pointer) {
+        return Ok(json!(atoms(text)));
+    }
     if !matches!(of_peak(pointer), Some((_, "fwhm" | "eta"))) {
         return read(text, now);
     }
@@ -215,7 +241,12 @@ mod tests {
 
     fn round<T: DeserializeOwned>(example: &Value) {
         for leaf in leaves(example) {
-            let typed = read_at(&leaf.pointer, &show(&leaf.value), &leaf.value).unwrap();
+            let typed = read_at(
+                &leaf.pointer,
+                &show_at(&leaf.pointer, &leaf.value),
+                &leaf.value,
+            )
+            .unwrap();
             let again = with(example, &leaf.pointer, typed);
             assert_eq!(&again, example, "{}", leaf.label);
         }
@@ -233,6 +264,16 @@ mod tests {
         for axis in [Axis::Time, Axis::Energy] {
             view::shapes_by(axis).iter().for_each(round::<PeakShape>);
         }
+    }
+
+    #[test]
+    fn the_atoms_of_a_molecule_are_all_or_named_with_their_operations() {
+        let place = "/pair_distribution/molecules/0/atoms";
+        let all = json!([]);
+        assert_eq!(show_at(place, &all), "all");
+        assert_eq!(read_at(place, "all", &all), Ok(all.clone()));
+        let some = json!(["C1", "O1 -x, -y, z"]);
+        assert_eq!(read_at(place, "C1 | O1 -x, -y, z", &all), Ok(some));
     }
 
     #[test]

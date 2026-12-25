@@ -450,3 +450,60 @@ fn h5py_reads_it() {
     let said = String::from_utf8_lossy(&done.stderr);
     assert!(done.status.success(), "{said}");
 }
+
+#[test]
+fn an_extracted_reflection_is_listed_by_its_measured_share() {
+    let project = two_phases();
+    let pattern = || "pattern".to_owned();
+    let extract = |lebail| {
+        let (pattern, phase) = (pattern(), "large".into());
+        let command = Command::SetLeBail {
+            pattern,
+            phase,
+            lebail,
+        };
+        project.execute(command).unwrap();
+    };
+    let list = || -> Vec<([f64; 3], f64, f64)> {
+        let mut patterns = match project.execute(Command::Reflections { revision: None }) {
+            Ok(Reply::Reflections { patterns, .. }) => patterns,
+            other => panic!("{other:?}"),
+        };
+        let list = patterns.remove(0).list.into_iter();
+        let own = list.filter(|own| own.phase == "large");
+        own.map(|own| (own.hkl, own.position, own.measured.unwrap()))
+            .collect()
+    };
+    // From the middle of a line on.
+    let from = list()[3].1;
+    let regions = vec![[from, from + 1.0]];
+    let command = Command::SetExcluded {
+        pattern: pattern(),
+        regions,
+    };
+    project.execute(command).unwrap();
+    let modelled = list();
+    extract(true);
+    let (name, state) = ("large/scale".into(), hrpd_engine::State::Fixed);
+    project.execute(Command::SetState { name, state }).unwrap();
+    refine(&project, Method::Rietveld);
+    let whole = list();
+    assert_eq!(whole.len(), modelled.len());
+    for (own, other) in whole.iter().zip(&modelled) {
+        assert_eq!(own.0, other.0);
+        assert!((own.2 - other.2).abs() < 1.0e-6, "{own:?} {other:?}");
+    }
+    assert!(whole.iter().any(|own| (0.3..0.7).contains(&own.2)));
+
+    let terms = vec![hrpd_engine::TermSpec::LeastMeasured { share: 0.95 }];
+    let pattern = pattern();
+    project
+        .execute(Command::SetTerms { pattern, terms })
+        .unwrap();
+    refine(&project, Method::Rietveld);
+    let kept: Vec<_> = (whole.iter().filter(|own| own.2 >= 0.95))
+        .map(|own| own.0)
+        .collect();
+    assert!(!kept.is_empty() && kept.len() < whole.len());
+    assert_eq!(list().iter().map(|own| own.0).collect::<Vec<_>>(), kept);
+}

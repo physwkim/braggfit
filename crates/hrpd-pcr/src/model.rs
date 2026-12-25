@@ -330,14 +330,9 @@ pub struct Pattern {
     pub microabsorption: Option<Microabsorption>,
     /// `Iscale Idif`, there when `Ppl` is 1.
     pub plot: Option<At<Vec<i32>>>,
-    /// There when integrated intensities take the place of the pattern. `optics`, `shifts` and,
-    /// with several patterns, `range` are then zero.
-    pub list: Option<List>,
-}
-
-/// What line 4 of integrated intensities brings with it.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct List {
+    /// Whether integrated intensities take the place of the pattern. `optics`, `shifts` and, with
+    /// several patterns, `range` are then zero.
+    pub is_list: bool,
     /// The `WGHT` line after `Iwg` = 3.
     pub weights: Option<At<String>>,
 }

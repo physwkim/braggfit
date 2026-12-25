@@ -1,5 +1,5 @@
 use crate::support::{CUBIC, FD3M, HEXAGONAL, IA3D, ORTHORHOMBIC, P3M1, PNMA, cases, group};
-use hrpd_magnetic::{Complex64, Operation, Representation, Star};
+use hrpd_magnetic::{Complex64, Error, Operation, Representation, Star};
 use std::f64::consts::TAU;
 
 const EXACT: f64 = 1.0e-9;
@@ -138,4 +138,99 @@ fn a_rounded_third_is_a_third() {
     for (a, b) in given(0.3333).iter().zip(given(third)) {
         assert_close(&a.characters(), &b.characters());
     }
+}
+
+/// Moved by lattice and centring translations and in another order, the matrices of a table are
+/// the same representation; those that break a rule are named.
+#[test]
+fn a_representation_can_be_given() {
+    for (cell, generators, k) in cases() {
+        let star = group(cell, generators).star(k);
+        let shift = [1.0, -2.0, 3.0];
+        let mut operations = star.little_group.clone();
+        for o in &mut operations {
+            o.translation = std::array::from_fn(|a| o.translation[a] + shift[a]);
+        }
+        operations.reverse();
+        let turns: f64 = (0..3).map(|a| k[a] * shift[a]).sum();
+        let phase = Complex64::cis(TAU * turns);
+        let own = star.representations();
+        let moved = own.iter().map(|one| {
+            let matrices = one.matrices.iter().rev();
+            Representation {
+                dimension: one.dimension,
+                matrices: matrices
+                    .map(|m| m.iter().map(|e| phase * e).collect())
+                    .collect(),
+            }
+        });
+        let moved: Vec<_> = moved.collect();
+        let found = star.given(&operations, &moved).unwrap();
+        for (found, own) in found.iter().zip(&own) {
+            assert_eq!(found.dimension, own.dimension);
+            for (found, own) in found.matrices.iter().zip(&own.matrices) {
+                assert_close(found, own);
+            }
+        }
+        operations.push(operations[0].clone());
+        let refused = star.given(&operations, &moved).unwrap_err();
+        assert!(matches!(refused, Error::LittleGroup { .. }));
+        operations.truncate(own[0].matrices.len() - 1);
+        let refused = star.given(&operations, &moved).unwrap_err();
+        assert!(matches!(refused, Error::Missing { .. }));
+    }
+}
+
+/// R3c, k = 0. The last two matrices printed in the manual of BasIReps do not multiply as the
+/// operations do.
+#[test]
+fn a_given_representation_is_checked() {
+    let star = group(HEXAGONAL, &["-y,x-y,z", "-y,-x,z+1/2"]).star([0.0; 3]);
+    let operations = [
+        "x,y,z",
+        "-y,x-y,z",
+        "-x+y,-x,z",
+        "-y,-x,z+1/2",
+        "-x+y,y,z+1/2",
+        "x,x-y,z+1/2",
+    ];
+    let operations = operations.map(|text| Operation::parse(text).unwrap());
+    let given = |dimension: usize, matrices: [&[f64]; 6]| {
+        let whole = |m: &[f64]| m.iter().copied().map(Complex64::from).collect();
+        let one = Representation {
+            dimension,
+            matrices: matrices.map(whole).to_vec(),
+        };
+        let found = star.given(&operations, &[one]);
+        found
+            .map(|mut all| all.remove(0))
+            .map_err(|e| e.to_string())
+    };
+    const H: f64 = 0.5;
+    const S: f64 = 0.8660254;
+    let two: [&[f64]; 6] = [
+        &[1.0, 0.0, 0.0, 1.0],
+        &[-H, -S, S, -H],
+        &[-H, S, -S, -H],
+        &[-H, S, S, H],
+        &[1.0, 0.0, 0.0, -1.0],
+        &[-H, -S, -S, H],
+    ];
+    let own = star.representations();
+    let characters = given(2, two).unwrap().characters();
+    let is_same = |one: &&Representation| {
+        let pairs = one.characters().into_iter().zip(&characters);
+        one.dimension == 2 && pairs.fold(0.0, |sum, (a, b)| sum + (a - b).norm()) < 1.0e-6
+    };
+    assert_eq!(own.iter().filter(is_same).count(), 1);
+    let mut wrong = two;
+    // As printed there.
+    wrong[4] = &[-H, -S, -S, H];
+    wrong[5] = &[0.0, 1.0, 1.0, 0.0];
+    assert!(given(2, wrong).unwrap_err().contains("multiply"));
+    wrong[5] = &[1.0, 0.0, 0.0, -2.0];
+    assert!(given(2, wrong).unwrap_err().contains("unitary"));
+    let one: &[f64] = &[1.0, 0.0, 0.0, 1.0];
+    assert!(given(2, [one; 6]).unwrap_err().contains("reducible"));
+    assert!(given(1, [one; 6]).unwrap_err().contains("square"));
 }

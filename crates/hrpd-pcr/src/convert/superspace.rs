@@ -29,10 +29,15 @@ fn written(generator: &str) -> String {
 /// The space group of the average structure. The program takes no lattice from the symbol: a centring
 /// is one of the generators.
 pub fn average(superspace: &Superspace, symbol: &str) -> Result<(SpaceGroupInfo, Own), Issue> {
-    let line = superspace.generators[0].line;
+    in_space(&superspace.generators, symbol)
+}
+
+/// The space group of what the operators do to x, y and z.
+pub fn in_space(generators: &[At<String>], symbol: &str) -> Result<(SpaceGroupInfo, Own), Issue> {
+    let line = generators.first().map_or(1, |own| own.line);
     let refuse = |reason: &str| Issue::new(line, "superspace group", format!("{symbol}: {reason}"));
     let mut operators = Vec::new();
-    for generator in &superspace.generators {
+    for generator in generators {
         let item: Vec<&str> = generator.item.split(',').take(3).collect();
         operators.push(At {
             line: generator.line,

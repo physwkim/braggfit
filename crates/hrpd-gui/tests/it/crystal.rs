@@ -87,7 +87,26 @@ fn small_calculations_are_made_beside_the_pattern() {
     screen.click("Calculate");
     screen.until("the group", |s| s.sees("No. 62") && s.sees("4c"));
     screen.picture("symmetry");
-    let wrong = folder("calculator-file").join("data.xye");
+    let files = folder("calculator-file");
+    let molecules = files.join("two.xyz");
+    let water = "3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n";
+    let peroxide = "4\nperoxide\nO 0 0 0\nO 1.46 0 0\nH 0 0.95 0\nH 1.46 0 0.95\n";
+    std::fs::write(&molecules, format!("{water}{peroxide}")).unwrap();
+    screen.click("kind of calculation");
+    screen.take("Z-matrix of a molecule");
+    screen.pick(&molecules);
+    screen.click("Choose the molecule…");
+    screen.until("the file", |s| s.sees("two.xyz"));
+    screen.click("Calculate");
+    screen.until("both", |s| {
+        s.sees("water: H2 O") && s.sees("peroxide: H2 O2")
+    });
+    screen.typed("molecule of the calculation", "peroxide");
+    screen.settle();
+    screen.click("Calculate");
+    screen.until("the torsion", |s| s.sees("torsions about bonds"));
+    screen.picture("molecule");
+    let wrong = files.join("data.xye");
     std::fs::write(&wrong, "10 1 1\n11 1 1\n").unwrap();
     screen.click("kind of calculation");
     screen.take("structure factors");

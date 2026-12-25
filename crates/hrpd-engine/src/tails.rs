@@ -439,5 +439,15 @@ pub(crate) fn pulse(
     ]
 }
 
+/// Back-to-back exponentials of area 1 under a pseudo-Voigt, at `x` from the time 0 of the pulse;
+/// the rates of rise and fall are above zero. The value, and its slopes by position, FWHM, η, rise
+/// and fall.
+#[must_use]
+pub fn back_to_back(x: f64, widths: [f64; 2], [rise, fall]: [f64; 2]) -> [f64; 6] {
+    let [value, position, fwhm, eta, rise, fall, _] =
+        pulse(Pulse::BackToBack, x, widths, [rise, fall, 0.0]);
+    [value, position, fwhm, eta, rise, fall]
+}
+
 #[cfg(test)]
 mod tests;

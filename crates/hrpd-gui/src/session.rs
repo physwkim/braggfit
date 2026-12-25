@@ -14,7 +14,7 @@ use hrpd_engine::{
 };
 use hrpd_mcp::contrast::contrast;
 use hrpd_mcp::correlation::Correlations;
-use hrpd_mcp::density::{AskedSection, Cut, Drawn, density};
+use hrpd_mcp::density::{AskedSection, Cut, Drawn, density, given as given_density};
 use hrpd_mcp::drawing::{Look, drawing};
 use hrpd_mcp::plot::{Format, Plot, picture};
 use hrpd_mcp::reflections::{file_text, reflections};
@@ -27,8 +27,10 @@ use hrpd_project::beside::{self, Seen};
 use hrpd_project::combine::Combination;
 use hrpd_project::control::{self, Beside, Options};
 use hrpd_project::create::New;
+use hrpd_project::given;
 use hrpd_project::instrument::Given;
 use hrpd_project::notes::lacks_length;
+use hrpd_project::pairs;
 use hrpd_project::resolution::{Resolution, file_of_pattern};
 use hrpd_project::steps::{Steps, steps};
 use hrpd_project::{
@@ -125,6 +127,12 @@ pub enum Action {
         phase: String,
         synthesis: Synthesis,
     },
+    /// The map of coefficients in a file, in the cell of a phase.
+    GivenDensity {
+        phase: String,
+        given: Box<given::Given>,
+        synthesis: Synthesis,
+    },
     /// A plane through the map in [`Place::density`].
     Section(AskedSection),
     Undo,
@@ -204,6 +212,12 @@ pub enum Export {
     Cycles {
         pattern: String,
     },
+    /// The same of the file, from 1, of a sequence.
+    CyclesOfFile {
+        job: u64,
+        file: usize,
+        pattern: String,
+    },
     Data {
         pattern: String,
     },
@@ -224,6 +238,10 @@ pub enum Export {
     },
     /// The list of its peaks.
     Peaks {
+        pattern: String,
+    },
+    /// Those of a G(r).
+    Pairs {
         pattern: String,
     },
     /// The widths it has now, as a resolution file.
@@ -1309,6 +1327,18 @@ impl Worker {
                     place.section = None;
                 });
             }
+            Action::GivenDensity {
+                phase,
+                given,
+                synthesis,
+            } => {
+                let phase = Some(phase.as_str());
+                let drawn = given_density(&self.project, None, None, phase, &given, synthesis)?;
+                self.place(|place| {
+                    place.density = Some(Arc::new(drawn));
+                    place.section = None;
+                });
+            }
             Action::Section(asked) => {
                 let drawn = locked(&self.shared.place).density.clone();
                 let cut = drawn.ok_or(NO_MAP)?.section(asked)?;
@@ -1563,6 +1593,9 @@ impl Worker {
                     view::curves_text(&self.project, &snapshot, Some(pattern), path)
                 }
                 Export::Cycles { pattern } => view::cycles_text(&self.project, None, Some(pattern)),
+                Export::CyclesOfFile { job, file, pattern } => {
+                    view::cycles_of_file(&self.project, *job, *file, Some(pattern))
+                }
                 Export::Data { pattern } => view::data_text(&snapshot, Some(pattern)),
                 Export::Simulated {
                     pattern,
@@ -1578,6 +1611,9 @@ impl Worker {
                     contrast(&self.project, None, pattern, reference).map(|found| found.text())
                 }
                 Export::Peaks { pattern } => hrpd_mcp::peaks::text(&snapshot, Some(pattern)),
+                Export::Pairs { pattern } => {
+                    pairs::listed(&snapshot, pattern, None, None).map(|found| pairs::text(&found))
+                }
                 Export::Widths { pattern } => file_of_pattern(&snapshot, pattern),
                 Export::Drawing { phase, look } => {
                     drawing(&self.project, None, phase.as_deref(), look, path).map(|made| {

@@ -8,26 +8,24 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::Log;
-use super::links::{Amplitude, LAST, Links};
+use super::links::{Amplitudes as Refined, LAST, Links};
 use crate::model::{Amplitudes, Atom, Coded, Mode, Param, Pcr, Phase};
 use crate::text::{At, Issue, Number};
 
-/// The file with such phases rewritten, or none without them, and the refined amplitudes by
-/// their numbers.
-pub fn applied(pcr: &Pcr, log: &mut Log) -> Option<(Pcr, BTreeMap<u32, Amplitude>)> {
+/// The file with such phases rewritten, or none without them, and the refined amplitudes.
+pub fn applied(pcr: &Pcr, log: &mut Log) -> Option<(Pcr, Refined)> {
     if pcr.phases.iter().all(|phase| phase.modes.is_none()) {
         return None;
     }
     let mut changed = pcr.clone();
     let mut numbers = Numbers {
         links: Links::new(pcr.control.item.aut != 0, pcr.refined.item),
-        next: LAST + 1,
-        next_own: u32::MAX,
-        taken: BTreeMap::new(),
+        next: LAST,
+        taken: Refined::default(),
     };
-    for phase in &mut changed.phases {
+    for (index, phase) in changed.phases.iter_mut().enumerate() {
         if phase.modes.is_some()
-            && let Err(issue) = apply(phase, &mut numbers, log)
+            && let Err(issue) = apply(index, phase, &mut numbers, log)
         {
             log.refuse(issue);
         }
@@ -37,14 +35,14 @@ pub fn applied(pcr: &Pcr, log: &mut Log) -> Option<(Pcr, BTreeMap<u32, Amplitude
 
 struct Numbers {
     links: Links,
-    /// The next number for a coordinate or component that stands for an amplitude.
+    /// The last number given to a coordinate or component that amplitudes move, or to an
+    /// amplitude that `Aut` numbers.
     next: u32,
-    /// The next key of an amplitude that `Aut` numbers.
-    next_own: u32,
-    taken: BTreeMap<u32, Amplitude>,
+    taken: Refined,
 }
 
-/// How a value moves with the refined amplitudes, by their numbers.
+/// How a value moves with the refined amplitudes, by their numbers: with the first amplitude that
+/// has the number.
 type Slopes = BTreeMap<u32, f64>;
 
 struct Moved {
@@ -52,9 +50,15 @@ struct Moved {
     axis: usize,
     shift: f64,
     slopes: Slopes,
+    code: Option<f64>,
 }
 
-fn apply(phase: &mut Phase, numbers: &mut Numbers, log: &mut Log) -> Result<(), Issue> {
+fn apply(
+    index: usize,
+    phase: &mut Phase,
+    numbers: &mut Numbers,
+    log: &mut Log,
+) -> Result<(), Issue> {
     let modes = phase.modes.take().unwrap_or_default();
     let is_magnetic = phase.control.item.jbt < 0;
     phase.control.item.jbt = if is_magnetic { 10 } else { 0 };
@@ -78,7 +82,7 @@ fn apply(phase: &mut Phase, numbers: &mut Numbers, log: &mut Log) -> Result<(), 
     }
 
     let unit = |mode: &At<Mode>| [mode.item.factor.get(); 3];
-    for moved in moves(&phase.atoms, &modes.displacive, unit, numbers, log)? {
+    for moved in moves((index, &phase.atoms), &modes.displacive, unit, numbers, log)? {
         let site = &mut phase.atoms[moved.atom].site;
         let param = [&mut site.x, &mut site.y, &mut site.z]
             .into_iter()
@@ -104,8 +108,14 @@ fn apply(phase: &mut Phase, numbers: &mut Numbers, log: &mut Log) -> Result<(), 
         };
         lengths.map(|l| l * own)
     };
-    for moved in moves(&phase.atoms, &modes.magnetic, factors, numbers, log)? {
-        if moved.shift == 0.0 && moved.slopes.is_empty() {
+    for moved in moves(
+        (index, &phase.atoms),
+        &modes.magnetic,
+        factors,
+        numbers,
+        log,
+    )? {
+        if moved.shift == 0.0 && moved.code.is_none() {
             continue;
         }
         let atom = &mut phase.atoms[moved.atom];
@@ -136,12 +146,11 @@ impl Moved {
             value: Number::new(value).ok_or_else(too_large)?,
             code: param.item.code,
         };
-        if let Some((number, slope)) = self.slopes.first_key_value() {
+        if let Some(code) = self.code {
             if links.is_coded(param) {
                 let reason = format!("{what} is refined itself and by modes; it follows the modes");
                 log.drop(param.line, "codeword", reason);
             }
-            let code = slope.signum() * (10.0 * f64::from(*number) + slope.abs());
             coded.code = Number::new(code).ok_or_else(too_large)?;
         }
         Ok(At {
@@ -151,18 +160,27 @@ impl Moved {
     }
 }
 
-/// What the modes do to the coordinates or components, with at most one number for each: some of
-/// the values stand for the amplitudes, and the others follow one of them.
+/// What the modes do to the coordinates or components. Each gets a number of its own for all the
+/// amplitudes that move it; those of one atom that move in proportion share one.
 fn moves(
-    atoms: &[Atom],
+    (phase, atoms): (usize, &[Atom]),
     given: &Amplitudes,
     factors: impl Fn(&At<Mode>) -> [f64; 3],
     numbers: &mut Numbers,
     log: &mut Log,
 ) -> Result<Vec<Moved>, Issue> {
+    let mut firsts: BTreeMap<u32, (String, Param)> = BTreeMap::new();
     let mut slopes = Vec::new();
     for (name, param) in &given.values {
-        slopes.push(numbers.slope(name, *param, log));
+        let Some(param) = numbers.of(name, *param, log) else {
+            slopes.push(None);
+            continue;
+        };
+        let number = param.item.parameter();
+        let (_, first) = (firsts.entry(number)).or_insert_with(|| (name.clone(), param));
+        let slope = param.item.multiplier() / first.item.multiplier();
+        slopes.push(Some((number, slope)));
+        numbers.taken.values.push((phase, name.clone(), param));
     }
     let mut moved: BTreeMap<(usize, usize), Moved> = BTreeMap::new();
     let mut is_known = BTreeSet::new();
@@ -200,6 +218,7 @@ fn moves(
                 axis,
                 shift: 0.0,
                 slopes: Slopes::new(),
+                code: None,
             });
             entry.shift += by * amplitude.item.value.get();
             if let Some((number, slope)) = slopes[place] {
@@ -208,26 +227,55 @@ fn moves(
         }
     }
     let mut moved: Vec<Moved> = moved.into_values().collect();
-    let line = given.values.first().map_or(0, |(_, param)| param.line);
-    let mut stand_ins = numbers.reduce(&mut moved, line, log);
-    for ((_, param), slope) in given.values.iter().zip(&slopes) {
-        if let Some((number, multiplier)) = *slope
-            && param.item.parameter() != 0
-        {
-            let by = stand_ins.remove(&number);
-            numbers.taken.entry(number).or_insert(Amplitude {
-                given: param.item.value.get(),
-                multiplier,
-                by: by.unwrap_or_default(),
-            });
+    for (number, (name, param)) in &firsts {
+        let is_moving = |m: &Moved| m.slopes.get(number).is_some_and(|by| *by != 0.0);
+        if !moved.iter().any(is_moving) {
+            let reason = format!("{name} is refined, but moves no atom; it stays fixed");
+            log.note(param.line, "modes", reason);
+            let of = |value: &(usize, String, Param)| value.2.item.parameter() == *number;
+            numbers.taken.values.retain(|value| !of(value));
         }
+    }
+    let size = |m: &Moved| m.slopes.values().fold(0.0, |a: f64, b| a.max(b.abs()));
+    let mut order: Vec<usize> = (0..moved.len())
+        .filter(|&i| size(&moved[i]) > 0.0)
+        .collect();
+    order.sort_by(|&a, &b| size(&moved[b]).total_cmp(&size(&moved[a])));
+    let mut known: Vec<(usize, u32)> = Vec::new();
+    for i in order {
+        let same = known.iter().find_map(|&(other, number)| {
+            let by = proportion(&moved[i].slopes, &moved[other].slopes)?;
+            (moved[i].atom == moved[other].atom).then_some((number, by))
+        });
+        let (number, by) = same.unwrap_or_else(|| {
+            numbers.next += 1;
+            known.push((i, numbers.next));
+            let terms = moved[i].slopes.iter();
+            let terms = terms.map(|(number, slope)| (firsts[number].1, *slope));
+            numbers
+                .taken
+                .followers
+                .insert(numbers.next, terms.collect());
+            (numbers.next, 1.0)
+        });
+        moved[i].code = Some(by.signum() * (10.0 * f64::from(number) + by.abs()));
     }
     Ok(moved)
 }
 
+/// The factor that makes `a` of `b`, if there is one.
+fn proportion(a: &Slopes, b: &Slopes) -> Option<f64> {
+    let largest = b.iter().max_by(|x, y| x.1.abs().total_cmp(&y.1.abs()))?;
+    let by = a.get(largest.0)? / largest.1;
+    let at = |of: &Slopes, number| of.get(number).copied().unwrap_or(0.0);
+    let is_same = |number| (at(a, number) - by * at(b, number)).abs() <= 1.0e-9 * largest.1.abs();
+    // The digits that a codeword holds of a multiplier.
+    (a.keys().chain(b.keys()).all(is_same) && by.abs() > 1.0e-5).then_some(by)
+}
+
 impl Numbers {
-    /// The number of an amplitude and how the amplitude moves with it.
-    fn slope(&mut self, name: &str, param: Param, log: &mut Log) -> Option<(u32, f64)> {
+    /// A refined amplitude, with a number of its own where `Aut` gives it one.
+    fn of(&mut self, name: &str, param: Param, log: &mut Log) -> Option<Param> {
         let coded = param.item;
         if !coded.is_refined() || !self.links.is_active() {
             return None;
@@ -245,100 +293,20 @@ impl Numbers {
             log.note(param.line, "codewords", reason);
             return None;
         }
-        let number = match coded.parameter() {
-            0 => {
-                self.next_own -= 1;
-                self.next_own
-            }
-            number => number,
-        };
-        Some((number, coded.multiplier()))
-    }
-
-    /// Gauss–Jordan elimination with the largest slope first. Gives how each parameter follows
-    /// from the numbers that stand for them, where it does.
-    fn reduce(
-        &mut self,
-        moved: &mut [Moved],
-        line: usize,
-        log: &mut Log,
-    ) -> BTreeMap<u32, Vec<(u32, f64)>> {
-        let columns: BTreeSet<u32> = moved
-            .iter()
-            .flat_map(|m| m.slopes.keys().copied())
-            .collect();
-        let columns: Vec<u32> = columns.into_iter().collect();
-        let mut rows: Vec<Vec<f64>> = (moved.iter())
-            .map(|m| {
-                let slope = |c| m.slopes.get(c).copied().unwrap_or(0.0);
-                columns.iter().map(slope).collect()
-            })
-            .collect();
-        let largest = rows.iter().flatten().fold(0.0, |a: f64, b| a.max(b.abs()));
-        // The parameters themselves go along, but none of them is chosen.
-        let one = |at: usize| (0..columns.len()).map(move |c| if c == at { 1.0 } else { 0.0 });
-        rows.extend((0..columns.len()).map(|at| one(at).collect()));
-        let mut chosen: Vec<(usize, usize)> = Vec::new();
-        while chosen.len() < columns.len() {
-            let free = (0..moved.len()).flat_map(|r| (0..columns.len()).map(move |c| (r, c)));
-            let free = free.filter(|(r, c)| chosen.iter().all(|(a, b)| a != r && b != c));
-            let best = free.max_by(|a, b| {
-                let size = |&(r, c): &(usize, usize)| rows[r][c].abs();
-                // The first of equals.
-                size(a).total_cmp(&size(b)).then(b.cmp(a))
-            });
-            let Some((r, c)) = best.filter(|&(r, c)| rows[r][c].abs() > 1.0e-5 * largest) else {
-                break;
-            };
-            // From here on the column counts by the value of row r.
-            let pivot = rows[r].clone();
-            for row in &mut rows {
-                let by = row[c] / pivot[c];
-                for (value, of) in row.iter_mut().zip(&pivot) {
-                    *value -= by * of;
-                }
-                row[c] = by;
-            }
-            chosen.push((r, c));
+        if coded.multiplier() == 0.0 {
+            return None;
         }
-        if chosen.len() < columns.len() {
-            let reason = format!(
-                "the {} refined amplitudes move the structure in {} ways only",
-                columns.len(),
-                chosen.len()
-            );
-            log.note(line, "modes", reason);
+        if coded.parameter() != 0 {
+            return Some(param);
         }
-        let names: BTreeMap<usize, u32> = (chosen.iter())
-            .map(|&(_, c)| {
-                self.next += 1;
-                (c, self.next)
-            })
-            .collect();
-        let count = moved.len();
-        for (moved, row) in moved.iter_mut().zip(&rows) {
-            let had = !moved.slopes.is_empty();
-            moved.slopes = (names.iter())
-                .map(|(&c, &number)| (number, (1.0e6 * row[c]).round() / 1.0e6))
-                .filter(|(_, slope)| slope.abs() >= 1.0e-4)
-                .collect();
-            let is_told = moved.slopes.len() < 2 && moved.slopes.values().all(|s| s.abs() < 10.0);
-            if had && !is_told {
-                let reason = "refined amplitudes add in a value for which no other stands alone; \
-                              it stays fixed";
-                log.drop(line, "modes", reason);
-                moved.slopes.clear();
-            }
-        }
-        let followed = columns.iter().zip(&rows[count..]);
-        let followed = followed.filter_map(|(&number, row)| {
-            let largest = row.iter().fold(0.0, |a: f64, b| a.max(b.abs()));
-            let by = row.iter().enumerate();
-            let by = by.filter(|(_, by)| by.abs() > 1.0e-9 * largest);
-            let by = by.map(|(c, by)| Some((*names.get(&c)?, *by)));
-            Some((number, by.collect::<Option<_>>()?))
-        });
-        followed.collect()
+        self.next += 1;
+        let code = coded.code.get();
+        let code = code.signum() * (10.0 * f64::from(self.next) + code.abs());
+        let code = Number::new(code)?;
+        Some(At {
+            item: Coded { code, ..coded },
+            ..param
+        })
     }
 }
 

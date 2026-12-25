@@ -217,3 +217,29 @@ fn a_crystal_file_becomes_a_search_of_the_points_of_a_profile() {
     let cost = best.split_once("cost ").unwrap().1.split(' ').next();
     assert!(cost.unwrap().parse::<f64>().unwrap() < 1.0e-3, "{said}");
 }
+
+#[test]
+fn the_moments_of_the_example_are_found_and_refined() {
+    let folder = folder("search_moments");
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let saved = folder.join("solved.json");
+    let input = examples.join("moments.toml");
+    let (code, said) = hrpd(&["search".as_ref(), &input, "--save".as_ref(), &saved]);
+    assert_eq!(code, 0, "{said}");
+    let (_, best) = said.split_once("== solution 1: ").unwrap();
+    let (best, _) = best.split_once("== solution 2").unwrap();
+    assert!(best.lines().next().unwrap().ends_with(" μB"), "{said}");
+    let largest = best.lines().filter_map(|line| line.split_once("largest "));
+    let size = |(_, size): (&str, &str)| size.strip_suffix(" μB")?.parse::<f64>().ok();
+    let mut sizes: Vec<f64> = largest.filter_map(size).collect();
+    sizes.sort_by(f64::total_cmp);
+    assert!(
+        (sizes[0] - 2.18).abs() < 0.1 && (sizes[1] - 2.42).abs() < 0.1,
+        "{said}"
+    );
+
+    let (code, said) = hrpd(&["rietveld".as_ref(), &saved]);
+    assert_eq!(code, 0, "{said}");
+    let chi2 = said.split_once("chi2 ").unwrap().1.split(' ').next();
+    assert!(chi2.unwrap().parse::<f64>().unwrap() < 1.1, "{said}");
+}

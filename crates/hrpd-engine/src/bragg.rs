@@ -4,6 +4,7 @@ use crate::experiment::{Part, Patterns, Reflections, Stack};
 use crate::known::resolve;
 use crate::model::{Params, Setup};
 use crate::pattern::{Density, Extracted, MagneticFactor, MapKind, Synthesis};
+use crate::shapes::Voigt;
 use crate::{EngineError, LeastMeasured, unsupported};
 
 /// The intensities of one pattern, by its reference line.
@@ -61,6 +62,8 @@ pub struct Reflection {
     pub position: f64,
     /// `None` for one beside the data whose shape has no width there.
     pub width: Option<f64>,
+    /// `None` too for a shape that is no mixture of a Gaussian and a Lorentzian.
+    pub voigt: Option<Voigt>,
     /// The area of the reference line. With several wavelengths the others follow it by their
     /// weights and corrections, not by an anomalous scattering of their own.
     pub calculated: f64,
@@ -72,9 +75,9 @@ pub struct Reflection {
     /// absorbing part of the scattering factors adds to `squared` alone. `None` for a satellite and
     /// where `squared` is.
     pub factor: Option<[f64; 2]>,
-    /// `None` but for a reflection from moments alone, and where several magnetic domains add up in
-    /// it.
-    pub moment: Option<MagneticFactor>,
+    /// Of a reflection from moments alone that is not of a modulated structure, in each magnetic
+    /// domain; empty else.
+    pub moments: Vec<MagneticFactor>,
     /// The volume-weighted size λ / (β cos θ) in Å along the scattering vector that the integral
     /// breadth β of the size broadening stands for: Scherrer's equation without a shape constant.
     pub size: Option<f64>,
@@ -172,6 +175,83 @@ pub fn observed_intensities<'a>(
             Ok(found)
         })
         .collect()
+}
+
+/// How much of the profile of each of the `extracted` intensities lies on measured points, 0 to 1, as
+/// [`Reflection::measured`] of a modelled one. `None` for one that the pattern does not have.
+pub fn measured_shares<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+    extracted: &[Vec<Extracted>],
+) -> Result<Vec<Vec<Option<f64>>>, EngineError> {
+    let patterns = patterns.into();
+    let params = resolve(patterns.clone(), params)?;
+    let stack = Stack::new(&patterns, &Reflections::Calculated(&params))?;
+    let parts = stack.parts.iter().zip(extracted);
+    parts
+        .map(|(part, own)| {
+            let found = part.model.measured(&part.local(&params)?, own);
+            found.map_err(|error| part.explain(error))
+        })
+        .collect()
+}
+
+/// The pairs of two sites of a phase at one distance, whose peaks add to a G(r).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PairPeak {
+    pub phase: String,
+    /// Labels.
+    pub atoms: [String; 2],
+    /// Å.
+    pub distance: f64,
+    /// Of the cell, each pair once.
+    pub count: f64,
+    /// Of the peak in the radial distribution function, whose peaks have the mean number of
+    /// neighbours of an atom when all atoms scatter alike; the scale of the phase is not in it.
+    pub area: f64,
+    /// Of the peak without the cut-off at Qmax (Å).
+    pub fwhm: f64,
+    /// What the width of a near pair is times, which is in `fwhm`.
+    pub factor: f64,
+}
+
+/// The pairs of the phases less than `reach` (Å) apart, by pattern; `None` for one that is no
+/// G(r).
+pub fn pair_peaks<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+    reach: f64,
+) -> Result<Vec<Option<Vec<PairPeak>>>, EngineError> {
+    if !(reach.is_finite() && reach > 0.0) {
+        return Err(unsupported(
+            "pairs are listed up to a distance above 0".into(),
+        ));
+    }
+    let patterns = patterns.into();
+    let params = resolve(patterns.clone(), params)?;
+    let stack = Stack::new(&patterns, &Reflections::None)?;
+    let of_part = |part: &Part| -> Result<_, EngineError> {
+        let found = part.model.listed_pairs(&part.local(&params)?, reach);
+        let Some(found) = found.map_err(|error| part.explain(error))? else {
+            return Ok(None);
+        };
+        let phases = part.setup.phases.iter().zip(found);
+        let named = phases.flat_map(|(phase, found)| {
+            let label = |site: usize| phase.structure.sites[site].site_id.clone();
+            let named = found.into_iter().map(|own| PairPeak {
+                phase: phase.name.clone(),
+                atoms: own.sites.map(label),
+                distance: own.distance,
+                count: own.count,
+                area: own.area,
+                fwhm: (8.0 * std::f64::consts::LN_2 * own.square).sqrt(),
+                factor: own.factor,
+            });
+            named.collect::<Vec<_>>()
+        });
+        Ok(Some(named.collect()))
+    };
+    stack.parts.iter().map(of_part).collect()
 }
 
 fn observed(part: &Part, local: &Params, own: &[Extracted]) -> Result<Observed, EngineError> {

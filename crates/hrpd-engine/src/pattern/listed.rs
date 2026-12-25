@@ -41,6 +41,8 @@ pub(super) struct Flipped {
     pub d: f64,
     /// In parts of that of the model; `None` where no amplitude gives the ratio.
     pub amplitude: Option<f64>,
+    /// `None` without σ of the data.
+    pub esd: Option<f64>,
 }
 
 impl Model<'_> {
@@ -157,11 +159,14 @@ impl Model<'_> {
                     d: spacings[p][r],
                     position,
                     width: None,
+                    voigt: None,
                     calculated,
                     squared: (!phase.has_areas())
                         .then(|| group.iter().map(each).sum::<f64>() / group.len() as f64),
                     factor: factors.get(r).copied(),
-                    moment: (moments.get(r).copied().flatten()).filter(|_| domains(r).len() == 1),
+                    moments: domains(r)
+                        .filter_map(|n| moments.get(r + n).copied().flatten())
+                        .collect(),
                     size: None,
                     strain: None,
                     observed: mean.value().map(|x| calculated * x),
@@ -286,6 +291,7 @@ impl Model<'_> {
                 hkl: indices[group[0]],
                 d: spacings[p][group[0]],
                 amplitude: mean.value(),
+                esd: sigma.as_ref().and_then(|_| mean.esd()),
             });
         }
         Ok(found)

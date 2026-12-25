@@ -92,14 +92,14 @@ impl Unit {
     }
 }
 
-/// The refined amplitude of a mode, for which coordinates or components stand here.
-pub struct Amplitude {
-    /// The program's value.
-    pub given: f64,
-    pub multiplier: f64,
-    /// How its parameter follows from those of the stand-ins, by their numbers; empty where it
-    /// does not.
-    pub by: Vec<(u32, f64)>,
+/// The refined amplitudes of modes, and what they move.
+#[derive(Default)]
+pub struct Amplitudes {
+    /// By the place of the phase in the file and the name there.
+    pub values: Vec<(usize, String, Param)>,
+    /// For the number of a coordinate or component, the amplitudes that it is a sum of and how it
+    /// moves with each.
+    pub followers: BTreeMap<u32, Vec<(Param, f64)>>,
 }
 
 /// A value of the control file by those of the project: Σ factor × parameter + `constant`.
@@ -127,7 +127,7 @@ struct Curve {
 }
 
 /// The last number that a control file can use; those above are of the converter's own, for what
-/// stands for the amplitudes of modes.
+/// amplitudes of modes move.
 pub const LAST: u32 = 1_000_000;
 
 pub struct Links {
@@ -137,16 +137,15 @@ pub struct Links {
     last: u32,
     /// Parameters with a codeword after the last one.
     beyond: BTreeSet<u32>,
-    /// Parameters that amplitudes of modes have, for which others stand here.
-    amplitudes: BTreeMap<u32, Amplitude>,
+    /// The amplitudes of modes in the project.
+    amplitudes: Vec<String>,
+    followers: BTreeMap<u32, Vec<(Param, f64)>>,
     /// The first value in the file with each number.
     numbered: BTreeMap<u32, Param>,
     /// Numbers that others give.
     constraints: Vec<At<Constraint>>,
     values: BTreeMap<String, f64>,
     owned: BTreeMap<Owner, Vec<Link>>,
-    /// Values with the number of the amplitude of a mode.
-    led: Vec<(u32, Link)>,
     count: usize,
     /// Backgrounds whose terms are not the program's.
     curves: Vec<Curve>,
@@ -168,12 +167,12 @@ impl Links {
                 count.unsigned_abs()
             },
             beyond: BTreeSet::new(),
-            amplitudes: BTreeMap::new(),
+            amplitudes: Vec::new(),
+            followers: BTreeMap::new(),
             numbered: BTreeMap::new(),
             constraints: Vec::new(),
             values: BTreeMap::new(),
             owned: BTreeMap::new(),
-            led: Vec::new(),
             count: 0,
             curves: Vec::new(),
             scope: None,
@@ -181,8 +180,36 @@ impl Links {
         }
     }
 
-    pub fn with_amplitudes(self, amplitudes: BTreeMap<u32, Amplitude>) -> Self {
-        Self { amplitudes, ..self }
+    /// `names` are those of the phases in the project, by their places in the file.
+    pub fn with_amplitudes(
+        mut self,
+        amplitudes: Amplitudes,
+        names: &[Option<String>],
+        log: &mut Log,
+    ) -> Self {
+        self.followers = amplitudes.followers;
+        for (phase, own, param) in amplitudes.values {
+            let Some(Some(phase)) = names.get(phase) else {
+                continue;
+            };
+            let own = own.replace(['/', '{', '}', '*', '"', '\\'], "_");
+            let numbered = (2..).map(|i| format!("{phase}/amplitude_{own}_{i}"));
+            let mut names = std::iter::once(format!("{phase}/amplitude_{own}")).chain(numbered);
+            let is_new = |name: &String| !self.amplitudes.contains(name);
+            let name = names.find(is_new).expect("endless");
+            self.amplitudes.push(name.clone());
+            self.set(&name, param.item.value.get());
+            self.refine(name, param, Unit::scale(1.0), log);
+        }
+        self
+    }
+
+    /// The names of the amplitudes that a phase has.
+    pub fn amplitudes(&self, phase: &str) -> Vec<&str> {
+        let names = self.amplitudes.iter();
+        names
+            .filter_map(|name| name.strip_prefix(phase)?.strip_prefix("/amplitude_"))
+            .collect()
     }
 
     pub fn with_numbered(self, numbered: BTreeMap<u32, Param>) -> Self {
@@ -518,12 +545,35 @@ impl Links {
             power,
             ends: None,
         };
-        let owner = match coded.parameter() {
-            number if self.amplitudes.contains_key(&number) => {
-                let links = names.into_iter().map(|named| (number, link(named)));
-                self.led.extend(links);
+        if let Some(terms) = self.followers.get(&coded.parameter()) {
+            if power != Some(1) {
+                let reason = format!("{first} is no multiple of a sum of amplitudes");
+                log.drop(param.line, "codeword", reason);
                 return;
             }
+            for (amplitude, slope) in terms {
+                let given = amplitude.item.value.get();
+                let number = Owner::Number(amplitude.item.parameter());
+                let links = self.owned.entry(number).or_default();
+                links.extend(names.iter().map(|(name, unit)| {
+                    let gain = unit.gain * slope * coded.multiplier();
+                    let value = unit.of(coded.value.get());
+                    Link {
+                        line: amplitude.line,
+                        name: name.clone(),
+                        multiplier: amplitude.item.multiplier(),
+                        given,
+                        gain,
+                        value,
+                        shift: value - gain * given,
+                        power,
+                        ends: None,
+                    }
+                }));
+            }
+            return;
+        }
+        let owner = match coded.parameter() {
             0 => {
                 self.count += 1;
                 Owner::Own(self.count)
@@ -618,6 +668,8 @@ impl Links {
             // Each row with its first column that is not zero, and how it is made of the free ones.
             let mut rows: Vec<(usize, Vec<f64>, Vec<f64>)> = Vec::new();
             let mut free: Vec<(String, f64)> = Vec::new();
+            let mut together: Vec<String> = together.into_iter().collect();
+            together.sort_by_key(|name| !self.amplitudes.contains(name));
             for name in together {
                 let mut row: Vec<f64> = moved.iter().map(|links| slope(&name, links)).collect();
                 let size = row.iter().fold(0.0, |a: f64, b| a.max(b.abs()));
@@ -781,27 +833,6 @@ impl Links {
         Ok(sum)
     }
 
-    /// The states of what has the number of an amplitude of a mode.
-    fn leads(&mut self, states: &mut BTreeMap<String, String>, log: &mut Log) {
-        for (number, link) in std::mem::take(&mut self.led) {
-            let sum = self.moved(number).and_then(|sum| match link.power {
-                Some(1) => Ok(sum),
-                _ => Err(format!("{} is no multiple of number {number}", link.name)),
-            });
-            self.values.entry(link.name.clone()).or_insert(link.value);
-            match sum {
-                Ok(sum) => {
-                    let by = link.gain * link.multiplier / sum.multiplier;
-                    let constant = link.value - by * (sum.given - sum.constant);
-                    let terms = sum.terms.into_iter();
-                    let terms = terms.map(|(factor, name)| (by * factor, name));
-                    states.insert(link.name, formula(constant, terms));
-                }
-                Err(reason) => log.drop(link.line, "codeword", reason),
-            }
-        }
-    }
-
     /// The value that the program restrains under this number: the first in the file that has it.
     pub fn sum(&self, number: u32) -> Result<Sum, String> {
         let sum = self.moved(number)?;
@@ -819,55 +850,29 @@ impl Links {
 
     /// The first value converted with this number.
     fn moved(&self, number: u32) -> Result<Sum, String> {
-        let links = |number| self.owned.get(&Owner::Number(number));
-        let (given, multiplier, by) = if let Some(amplitude) = self.amplitudes.get(&number) {
-            let Amplitude {
-                given,
-                multiplier,
-                by,
-            } = amplitude;
-            let stand_in = |(number, by): &(u32, f64)| {
-                let links = links(*number)?;
-                let whole = links.iter().find(|link| link.multiplier == 1.0);
-                let link = whole.or(links.first())?;
-                Some((multiplier * by / link.multiplier, link))
-            };
-            let by: Option<Vec<_>> = by.iter().map(stand_in).collect();
-            let by = by.filter(|by| !by.is_empty()).ok_or_else(|| {
-                format!("the amplitude with the number {number} does not follow from the structure")
-            })?;
-            (*given, *multiplier, by)
-        } else {
-            // One value of the program can be in several of ours.
-            let is_other =
-                |link: &Link| link.power != Some(1) || link.gain == 0.0 || self.is_sum(&link.name);
-            let first = links(number)
-                .and_then(|links| links.iter().min_by_key(|link| (link.line, is_other(link))));
-            let link =
-                first.ok_or_else(|| format!("nothing here is refined as number {number}"))?;
-            (link.given, link.multiplier, vec![(1.0, link)])
-        };
-        let mut sum = Sum {
-            given,
-            terms: Vec::new(),
-            constant: given,
-            multiplier,
-        };
-        for (by, link) in by {
-            if link.power != Some(1) || link.gain == 0.0 {
-                return Err(format!(
-                    "{}, number {number}, is no multiple of the program's value",
-                    link.name
-                ));
-            }
-            if self.is_sum(&link.name) {
-                return Err(format!("{} moves with another number too", link.name));
-            }
-            let factor = by / link.gain;
-            sum.terms.push((factor, link.name.clone()));
-            sum.constant -= factor * link.value;
+        // One value of the program can be in several of ours.
+        let is_other =
+            |link: &Link| link.power != Some(1) || link.gain == 0.0 || self.is_sum(&link.name);
+        let links = self.owned.get(&Owner::Number(number));
+        let first =
+            links.and_then(|links| links.iter().min_by_key(|link| (link.line, is_other(link))));
+        let link = first.ok_or_else(|| format!("nothing here is refined as number {number}"))?;
+        if link.power != Some(1) || link.gain == 0.0 {
+            return Err(format!(
+                "{}, number {number}, is no multiple of the program's value",
+                link.name
+            ));
         }
-        Ok(sum)
+        if self.is_sum(&link.name) {
+            return Err(format!("{} moves with another number too", link.name));
+        }
+        let factor = 1.0 / link.gain;
+        Ok(Sum {
+            given: link.given,
+            terms: vec![(factor, link.name.clone())],
+            constant: link.given - factor * link.value,
+            multiplier: link.multiplier,
+        })
     }
 
     /// The tables of `[parameters]`.
@@ -895,7 +900,6 @@ impl Links {
             }
         }
         self.constrain(limits, &mut states, log);
-        self.leads(&mut states, log);
         self.sums(limits, &mut states, log);
         for (owner, links) in std::mem::take(&mut self.owned) {
             let is_line = |l: &Link| l.power == Some(1) && l.gain != 0.0;

@@ -1,0 +1,333 @@
+//! Magnetic domains of a crystal, made up. What a line does to the moments was found by runs of
+//! the program.
+
+use std::f64::consts::TAU;
+
+use hrpd_pcr::{Input, Options, Pcr, convert_with};
+use num_complex::Complex64;
+
+const TABLE: &str = r#"{
+    "Fe3+": {"j0": [0.4, 12.0, 0.6, 5.0, 0.0, 1.0, 0.0], "j2": [1.0, 15.0, 0.5, 6.0, 0.0, 1.0, 0.0]}
+}"#;
+const LIST: &str = "Made up
+(4i4,2f12.3,i4)
+ 1.5000 0 0
+ 2
+ 1 0.0 0.0 0.3
+ 2 0.0 0.0 -0.3
+   1   0   0   1      90.000       3.000   1
+   0   1   1   1     120.000       4.000   1
+   1   1   0   2      50.000       3.000   1
+";
+const PCR: &str = "COMM Made up
+! Not from any program or data set.
+!Job Npr Nph Nba Nex Nsc Nor Dum Iwg Ilo Ias Res Ste Nre Cry Uni Cor Opt Aut
+   1   0   1   0   0   0   0   0   0   0   0   0   0   0   1   0   0   0   1
+!Ipr Ppl Ioc Mat Pcr Ls1 Ls2 Ls3 NLI Prf Ins Rpa Sym Hkl Fou Sho Ana
+   0   0   1   0   2   0   4   0   0   0   0   0   0   0   0   0   0
+!NCY  Eps  R_at  R_an  R_pr  R_gl     Thmin       Step       Thmax    PSD    Sent0
+  10  0.01  1.00  1.00  1.00  1.00      5.0000   0.050000   150.0000   0.000   0.000
+       3    !Number of refined parameters
+Wave
+{COMMANDS}!Nat Dis Ang Pr1 Pr2 Pr3 Jbt Irf Isy Str Furth       ATZ    Nvk Npr More
+   1   0   0 0.0 0.0 1.0   1   4   {ISY}   0   0        0.000   -1   0   0
+P 1                <--Space group symbol
+{SYMMETRY}!Atom
+Fe MFE3 1 0 0.11 0.23 0.37 0.3 1.0 3.0 1.0 -0.5
+ 0 0 0 0 0 {COMPONENT} 0 0
+ {IMAGINARY} 0 0 0 {PHASE}
+ 0 0 0 0 0 0 {CODE}
+!   Sc1        Sc2         Sc3         Sc4         Sc5         Sc6
+   1.0       1.000       0.000       0.000       0.000       0.000
+      11.00        0.00        0.00        0.00        0.00        0.00
+! Ext1       Ext2       Ext3       Ext4       Ext5       Ext6       Ext7  Ext-Model
+  0.0      0.000      0.000      0.000      0.000      0.000      0.000  1
+      00.00       0.00       0.00       0.00       0.00       0.00       0.00
+!     a          b         c        alpha      beta       gamma
+   5.1 5.1 7.3 90 90 90
+    0.00000    0.00000    0.00000    0.00000    0.00000    0.00000
+! x-Lambda/2  +          Not yet used parameters
+     0.00000     0.00000     0.00000     0.00000     0.00000
+       00.00        0.00        0.00        0.00        0.00
+! Propagation vectors:
+ 0.0 0.0 0.3
+ 0 0 0
+";
+const MATRICES: &str = "!Nsym Cen Laue MagMat
+   2   1   1   1
+SYMM x,y,z
+MSYM u,v,w, 0.0
+SYMM x,-y,z
+MSYM u,-v,w, 0.17
+";
+const FUNCTIONS: &str = "!Nsym Cen Laue Ireps N_Bas
+   2   1   1   -1   3
+! Real(0)-Imaginary(1) indicator for Ci
+ 0 1 0
+SYMM x,y,z
+BASR 1 0 0  0 1 0  0 0 1
+BASI 0 0.5 0  0 0 0  0.25 0 0
+SYMM x,-y,z
+BASR 1 0 0  0 -1 0  0 0 1
+BASI 0 0 0  0.5 0 0  0 0.25 0
+";
+const TURN: [[f64; 3]; 3] = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+
+type Vector = [Complex64; 3];
+
+struct Given<'a> {
+    has_functions: bool,
+    phase: f64,
+    commands: &'a [&'a str],
+}
+
+impl Given<'_> {
+    fn with_places(&self) -> String {
+        let commands = match self.commands {
+            [] => String::new(),
+            lines => format!("COMMANDS\n{}\nEND COMMANDS\n", lines.join("\n")),
+        };
+        let (isy, symmetry, imaginary) = match self.has_functions {
+            true => ("-2", FUNCTIONS, "0 0 0"),
+            false => ("-1", MATRICES, "0.6 -1.1 0.8"),
+        };
+        PCR.replace("{COMMANDS}", &commands)
+            .replace("{ISY}", isy)
+            .replace("{SYMMETRY}", symmetry)
+            .replace("{IMAGINARY}", imaginary)
+            .replace("{PHASE}", &format!("{:.5}", self.phase))
+    }
+
+    fn text(&self) -> String {
+        self.refined("0", 0.0)
+    }
+
+    /// With codewords of the first component and of `MagPh`.
+    fn refined(&self, component: &str, phase: f64) -> String {
+        self.with_places()
+            .replace("{COMPONENT}", component)
+            .replace("{CODE}", &format!("{phase:.2}"))
+    }
+
+    fn project(&self) -> toml::Table {
+        convert(&self.text()).unwrap_or_else(|reasons| panic!("{reasons}"))
+    }
+}
+
+fn convert(text: &str) -> Result<toml::Table, String> {
+    let pcr = Pcr::parse(text).unwrap().pcr;
+    let input = Input {
+        list: Some(LIST.into()),
+        magnetic_form_factors: Some(TABLE.into()),
+        ..Input::default()
+    };
+    convert_with(&pcr, &[input], &Options::default())
+        .map(|made| made.files[0].1.parse().unwrap())
+        .map_err(|issues| issues.iter().map(|i| format!("{i}\n")).collect())
+}
+
+fn refusal_of(text: &str) -> String {
+    match convert(text) {
+        Ok(_) => panic!("converted"),
+        Err(reasons) => reasons,
+    }
+}
+
+fn matrices<'a>(commands: &'a [&'a str]) -> Given<'a> {
+    Given {
+        has_functions: false,
+        phase: 0.13,
+        commands,
+    }
+}
+
+fn cis(turns: f64) -> Complex64 {
+    Complex64::cis(TAU * turns)
+}
+
+fn vector(own: &toml::Value) -> Vector {
+    std::array::from_fn(|i| {
+        let part = |j: usize| own[i][j].as_float().unwrap();
+        Complex64::new(part(0), part(1))
+    })
+}
+
+/// The moments of the two images in a domain, 0 for the first.
+fn moments(project: &toml::Table, domain: usize) -> [Vector; 2] {
+    let of_site = &project["phase"][0]["magnetic"]["moments"]["modes"][0];
+    let mut sum = [[Complex64::ZERO; 3]; 2];
+    for mode in of_site["modes"].as_array().unwrap() {
+        let part = |name: &str| mode[name].as_float().unwrap();
+        let coefficient = Complex64::new(part("real"), part("imaginary"));
+        let amplitudes = match domain.checked_sub(1) {
+            None => &mode["amplitudes"],
+            Some(i) => &mode["domains"][i],
+        };
+        for (sum, own) in sum.iter_mut().zip(amplitudes.as_array().unwrap()) {
+            for (sum, v) in sum.iter_mut().zip(vector(own)) {
+                *sum += coefficient * v;
+            }
+        }
+    }
+    sum
+}
+
+fn same(given: [Vector; 2], expected: [Vector; 2]) {
+    let pairs = given.iter().flatten().zip(expected.iter().flatten());
+    for (a, b) in pairs {
+        assert!((a - b).norm() < 1.0e-6, "{given:?} {expected:?}");
+    }
+}
+
+fn turned(s: Vector) -> Vector {
+    TURN.map(|row| row.iter().zip(&s).map(|(r, v)| v * r).sum())
+}
+
+fn conjugate(s: Vector) -> Vector {
+    s.map(|v| v.conj())
+}
+
+const S: Vector = [
+    Complex64::new(3.0, 0.6),
+    Complex64::new(1.0, -1.1),
+    Complex64::new(-0.5, 0.8),
+];
+
+/// Of the operators in `MATRICES`, on what is given for the atom without `MagPh`.
+fn of_operators([x, y, z]: Vector) -> [Vector; 2] {
+    let first = [x, y, z].map(|v| v * cis(-0.13));
+    let second = [x, -y, z].map(|v| v * cis(-0.13 - 0.17));
+    [first, second]
+}
+
+#[test]
+fn a_domain_turns_the_components_of_the_atom_before_the_operators() {
+    let project = matrices(&[
+        "magdom u,v,w, 0.1 : 0.30 0.20 11.00 21.00",
+        "magdom -v,u,w, 0.1 : 0.35 0.15 0.00 0.00",
+    ])
+    .project();
+    same(moments(&project, 0), of_operators(S));
+    same(moments(&project, 1), of_operators(conjugate(S)));
+    same(moments(&project, 2), of_operators(turned(S)));
+    same(moments(&project, 3), of_operators(turned(conjugate(S))));
+    assert_eq!(
+        project["phase"][0]["magnetic_domains"].to_string(),
+        "[{ amplitudes = 1 }, { amplitudes = 2 }, { amplitudes = 3 }]"
+    );
+}
+
+#[test]
+fn a_twin_turns_atoms_and_moments_together() {
+    let project = matrices(&[
+        "magdomt x,y,z : 0.60 0.00",
+        "magdomt -y+1/2,x+1/2,z : 0.40 0.00",
+    ])
+    .project();
+    let domains = "[{ rotation = [[0, -1, 0], [1, 0, 0], [0, 0, 1]], turns_atoms = true }]";
+    assert_eq!(project["phase"][0]["magnetic_domains"].to_string(), domains);
+
+    // One `twin` is for all lines.
+    let by_word = matrices(&[
+        "magdom u,v,w, 0.1 : 0.60 0.00 0.00 0.00",
+        "magdom -v,u,w, 0.1 : 0.00 0.40 0.00 0.00 twin",
+    ])
+    .project();
+    let last = &by_word["phase"][0]["magnetic_domains"][2];
+    assert_eq!(last["turns_atoms"].as_bool(), Some(true));
+    assert_eq!(last["amplitudes"].as_integer(), Some(2));
+    same(moments(&by_word, 2), of_operators(conjugate(S)));
+}
+
+#[test]
+fn the_conjugate_of_basis_functions_keeps_their_coefficients() {
+    let given = Given {
+        has_functions: true,
+        phase: 0.13,
+        commands: &["magdom u,v,w, 0.1 : 0.30 0.70 0.0 0.0"],
+    };
+    let project = given.project();
+    let coefficients = [
+        Complex64::new(3.0, 0.0),
+        Complex64::new(0.0, 1.0),
+        Complex64::new(-0.5, 0.0),
+    ];
+    let c = |re, im| Complex64::new(re, im);
+    let zero = Complex64::ZERO;
+    let one = Complex64::ONE;
+    let functions = [
+        [
+            [one, c(0.0, 0.5), zero],
+            [zero, one, zero],
+            [c(0.0, 0.25), zero, one],
+        ],
+        [
+            [one, zero, zero],
+            [c(0.0, 0.5), -one, zero],
+            [zero, c(0.0, 0.25), one],
+        ],
+    ];
+    let sum = |of: fn(Complex64) -> Complex64| {
+        functions.map(|own| {
+            std::array::from_fn(|i| {
+                let terms = own.iter().zip(coefficients);
+                terms.map(|(f, c)| of(f[i]) * c).sum::<Complex64>() * cis(-0.13)
+            })
+        })
+    };
+    same(moments(&project, 0), sum(|v| v));
+    same(moments(&project, 1), sum(|v| v.conj()));
+}
+
+/// The value of an entry, or the value and what it is tied to.
+fn entry<'a>(project: &'a toml::Table, name: &str) -> &'a toml::Value {
+    &project["parameters"][name]
+}
+
+#[test]
+fn shares_are_refined_and_the_last_line_follows() {
+    let project = matrices(&[
+        "magdom -v,u,w, 0.0 : 0.30 11.00",
+        "magdom v,-u,w, 0.0 : 0.25 21.00",
+        "magdom u,v,w, 0.0 : 0.45 0.00",
+    ])
+    .project();
+    // The last is the first of the project, which follows by itself.
+    for (name, value) in [("Wave/domain2", 0.30), ("Wave/domain3", 0.25)] {
+        assert_eq!(entry(&project, name)["value"].as_float(), Some(value));
+        assert!(entry(&project, name).get("tie").is_none());
+    }
+
+    let project = matrices(&[
+        "magdom u,v,w, 0.0 : 0.30 11.00",
+        "magdom -v,u,w, 0.0 : 0.70 0.00",
+    ])
+    .project();
+    let last = entry(&project, "Wave/domain2");
+    assert_eq!(last["value"].as_float(), Some(0.7));
+    assert!(last.get("fixed").is_none(), "{last}");
+}
+
+#[test]
+fn what_the_program_would_do_otherwise_is_refused() {
+    let of = |commands: &[&str]| refusal_of(&matrices(commands).text());
+    let sum = of(&["magdom u,v,w, 0.1 : 0.30 0.30 0.0 0.0"]);
+    assert!(sum.contains("sum 1"), "{sum}");
+    let code = of(&["magdom u,v,w, 0.1 : 0.30 0.70 0.0 11.0"]);
+    assert!(code.contains("last share"), "{code}");
+    let twin = of(&["magdomt -y,x,z : 1.0 0.0"]);
+    assert!(twin.contains("as written"), "{twin}");
+    let unread = of(&["magdom u,v,w, 0.1 : 1.0 0.0"]);
+    assert!(unread.contains("cannot be read"), "{unread}");
+    let text = matrices(&["magdom u,v,w, 0.1 : 0.30 0.70 0.0 0.0"]).refined("21.0", 11.0);
+    let phase = refusal_of(&text);
+    assert!(phase.contains("other way"), "{phase}");
+}
+
+#[test]
+fn a_refined_phase_keeps_its_sign_for_the_conjugate() {
+    let given = matrices(&["magdom u,v,w, 0.1 : 0.30 0.70 0.0 0.0"]);
+    let project = convert(&given.refined("0", 11.0)).unwrap_or_else(|e| panic!("{e}"));
+    same(moments(&project, 0), of_operators(S));
+    same(moments(&project, 1), of_operators(conjugate(S)));
+}

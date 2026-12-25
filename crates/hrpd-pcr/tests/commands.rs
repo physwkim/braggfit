@@ -349,6 +349,8 @@ fn a_file_of_magnetic_structure_factors_is_not_missed() {
     let p = project(&hexagonal("VARY scale\nSave_Mag_Strf"));
     assert_eq!(p.free(""), ["Hexagonal/scale"]);
     assert!(p.notes().contains("only writes"), "{}", p.notes());
+    let p = project(&hexagonal("VARY scale\nMag_Merge"));
+    assert!(p.notes().contains("--out merged.int"), "{}", p.notes());
 }
 
 #[test]

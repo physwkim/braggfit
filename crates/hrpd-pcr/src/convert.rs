@@ -2,11 +2,12 @@
 
 mod anisotropy;
 mod background;
-mod bns;
+pub(crate) mod bns;
 mod commands;
 mod cone;
 mod correction;
 mod density;
+mod domains;
 mod energy;
 mod flight;
 mod flipping;
@@ -36,7 +37,8 @@ use std::f64::consts::{LN_2, PI};
 use std::fmt::Write;
 
 use hrpd_engine::{
-    Extraction, Held, Lattice, Overlap, TabulatedLength, Tie, centring_vectors, tabulated_length,
+    Cause, Extraction, Held, Lattice, Overlap, Part, TabulatedLength, Tie, centring_vectors,
+    tabulated_length,
 };
 use phasesmith_crystallography::{SpaceGroup, UnitCell, xray_species_metadata};
 use phasesmith_io::{SpaceGroupInfo, space_group_by_symbol};
@@ -62,7 +64,7 @@ pub(crate) use rigid::{
 use specimen::Specimen;
 use spline::{Corners, Spline};
 use superspace::{Site, superspace};
-pub(crate) use superspace::{average, members, standard};
+pub(crate) use superspace::{average, in_space, members, standard};
 pub(crate) use symmetry::written;
 use symmetry::{centred_triclinic, closure, own_group};
 
@@ -127,10 +129,52 @@ pub struct Input {
     pub background_peaks: Vec<BackgroundPeak>,
     /// The background is kept at this height or above, for a program that has that.
     pub least_background: Option<f64>,
+    /// For how many iterations the background stays as it is, for a program that has that.
+    pub held_background: usize,
     /// Folded with the peaks of all phases, for a program that has it.
     pub folded: Option<Folded>,
-    /// The ratio of the two wavelengths is refined, whatever the control file says.
-    pub refines_ratio: bool,
+    /// Peaks with two sides over times of flight, for a program that has them. The control file has
+    /// no function for them, so theirs is that of Thompson, Cox and Hastings: `U V W Shape1 X` of
+    /// the split function are on the left Sigma-2 to Sigma-0, Gamma-2 and Gamma-1, and on the right
+    /// alph0, beta0, alph1, beta1 and alphQ.
+    pub split_over_times: bool,
+    /// Of the two wavelengths, in place of what the control file says of it.
+    pub ratio: Ratio,
+    /// The magnetic group of a phase whose intensities are extracted, by its number from 1, for a
+    /// program that takes one there.
+    pub magnetic_operations: BTreeMap<usize, MagneticOperations>,
+}
+
+/// Operators `x,y,z,-1`, with −1 for time reversal.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MagneticOperations {
+    pub operators: Vec<String>,
+    /// Which reflections of the group there are.
+    pub cause: Cause,
+}
+
+impl MagneticOperations {
+    fn section(&self) -> String {
+        if self.cause == Cause::Nuclear {
+            return String::new();
+        }
+        format!(
+            "\n[phase.magnetic]\nnuclear = {}\nwaves = [[0.0, 0.0, 0.0]]\noperations = {:?}\n\
+             moments = {{ atoms = [] }}\n",
+            self.cause == Cause::Both,
+            self.operators
+        )
+    }
+}
+
+/// Whether the control file decides on the refinement of the ratio of two wavelengths.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Ratio {
+    #[default]
+    AsWritten,
+    Refined {
+        limits: Option<[f64; 2]>,
+    },
 }
 
 /// What crystallites alike in all directions add to the widths of a phase.
@@ -161,6 +205,8 @@ pub enum Folded {
     Split([f64; 5]),
     /// `U V W Shape1 X` of the split function, on the left and on the right.
     ThompsonCoxHastings([[f64; 5]; 2]),
+    /// `Sigma-2 Sigma-1 Sigma-0 Gamma-2 Gamma-1 Gamma-0` over times of flight.
+    SplitOverTimes([f64; 6]),
 }
 
 /// A broad peak of the background, a pseudo-Voigt.
@@ -390,10 +436,12 @@ impl Setting<'_> {
     }
 
     fn wavelength(&self) -> Option<f64> {
-        match self.pattern.list {
-            Some(_) if self.is_white() => None,
-            Some(_) => list::wavelength(self.input),
-            None => Some(self.pattern.optics.item.lambda1.get()),
+        if !self.pattern.is_list {
+            Some(self.pattern.optics.item.lambda1.get())
+        } else if self.is_white() {
+            None
+        } else {
+            list::wavelength(self.input)
         }
     }
 
@@ -412,7 +460,7 @@ impl Setting<'_> {
 }
 
 fn is_white(pattern: &Pattern) -> bool {
-    pattern.list.is_some() && pattern.control.item.job == WHITE
+    pattern.is_list && pattern.control.item.job == WHITE
 }
 
 fn is_of_neutrons(pattern: &Pattern) -> bool {
@@ -424,6 +472,14 @@ fn extraction(own: &Extraction, name: &str) -> (Vec<String>, Option<(String, Str
     let mut keys = Vec::new();
     if let Some([low, high]) = own.region {
         keys.push(format!("region = [{low:?}, {high:?}]"));
+    }
+    if let Some(only) = own.only {
+        let only = match only {
+            Part::Main => "main",
+            Part::Satellites => "satellites",
+            Part::Magnetic => "magnetic",
+        };
+        keys.push(format!("only = {only:?}"));
     }
     if let Some(Overlap { within, tie }) = own.overlap {
         let tie = match tie {
@@ -599,7 +655,7 @@ fn files(
     let has_sample_widths = members.any(|member| member.sample_widths.is_some());
 
     let mut links = Links::new(pcr.control.item.aut != 0, pcr.refined.item)
-        .with_amplitudes(amplitudes.unwrap_or_default())
+        .with_amplitudes(amplitudes.unwrap_or_default(), &names, log)
         .with_numbered(pcr.numbered.clone())
         .with_constraints(pcr.constraints.clone());
     if !links.is_active() {
@@ -623,7 +679,7 @@ fn files(
     }
     if !scopes.is_empty() {
         let (lists, others): (Vec<_>, Vec<_>) =
-            (settings.iter()).partition(|setting| setting.pattern.list.is_some());
+            (settings.iter()).partition(|setting| setting.pattern.is_list);
         for alike in [lists, others] {
             let scopes: Vec<String> = alike.iter().filter_map(|s| s.scope.clone()).collect();
             for entry in &entries {
@@ -680,9 +736,6 @@ struct Entry {
     keys: Vec<String>,
     /// `[phase.magnetic]`, or empty.
     magnetic: String,
-    /// By radiation, the lines of `keys` with what the first pattern gives of its own instead of
-    /// the tables.
-    scattering: [Option<Vec<String>>; 2],
     /// Cell of the first pattern with the phase.
     cell: Vec<Param>,
     /// Tables of rigid bodies and restraints.
@@ -691,13 +744,7 @@ struct Entry {
 
 impl Entry {
     /// Add what another pattern gives the phase.
-    fn join(&mut self, keys: Vec<String>, is_neutron: bool, line: usize, log: &mut Log) {
-        let own = own_scattering(&keys);
-        let before = self.scattering[usize::from(is_neutron)].get_or_insert_with(|| own.clone());
-        if *before != own {
-            let reason = "of an atom differs between the patterns, and a project has one for all";
-            log.fatal(line, "scattering length or form factor", reason);
-        }
+    fn join(&mut self, keys: Vec<String>, line: usize, log: &mut Log) {
         // The start of a texture stands also in `[parameters]`, for each pattern.
         let meaning = |key: &str| {
             let is_texture = ["march = ", "texture = "]
@@ -748,11 +795,6 @@ fn united(first: &str, second: &str) -> String {
     format!("single = [[{}]]", all.join("], ["))
 }
 
-fn own_scattering(keys: &[String]) -> Vec<String> {
-    let is_own = |key: &&String| key.starts_with("lengths") || key.starts_with("form_factors");
-    keys.iter().filter(is_own).cloned().collect()
-}
-
 /// The tables of one pattern; its phases go to `entries` and `files`.
 fn pattern_tables(
     setting: &Setting,
@@ -773,16 +815,12 @@ fn pattern_tables(
             log.note(line, "Jbt", reason);
         }
     }
-    let (mut tables, list, intensity, terms) = match &setting.pattern.list {
-        Some(own) => {
-            let (tables, list, intensity) = list::tables(setting, own, files, log)?;
-            (tables, Some(list), intensity, None)
-        }
-        None => {
-            let (tables, intensity, terms) =
-                curve(setting, options, own_widths, files, links, log)?;
-            (tables, None, intensity, Some(terms))
-        }
+    let (mut tables, list, intensity, terms) = if setting.pattern.is_list {
+        let (tables, list, intensity) = list::tables(setting, files, log)?;
+        (tables, Some(list), intensity, None)
+    } else {
+        let (tables, intensity, terms) = curve(setting, options, own_widths, files, links, log)?;
+        (tables, None, intensity, Some(terms))
     };
     let mut of_phases = String::new();
     let mut factors = String::new();
@@ -812,13 +850,20 @@ fn pattern_tables(
             links.set(&name, unit.of(scale.item.value.get()));
             links.refine(&name, scale, unit, log);
         }
-        let is_by_angle = setting.pattern.flight.is_none() && setting.pattern.energy.is_none();
-        let shape = match &list {
-            None if is_by_angle => peaks::shape(setting, member, links, log),
-            _ => None,
+        let shape = if list.is_some() {
+            None
+        } else if setting.pattern.flight.is_some() {
+            flight::shape(setting, member, links, log)
+        } else if setting.pattern.energy.is_some() {
+            energy::shape(setting, member, links, log)
+        } else {
+            peaks::shape(setting, member, links, log)
         };
         if own_widths && list.is_none() && setting.pattern.flight.is_none() {
-            peaks::widths(setting, name, contribution, links, log);
+            match energy::law(setting, log) {
+                Some(law) => energy::widths(setting, &law, name, contribution, links, log),
+                None => peaks::widths(setting, name, contribution, links, log),
+            }
         }
         if let Some(own) = &member.sample_widths {
             peaks::sample_widths(setting, name, own, links);
@@ -843,13 +888,12 @@ fn pattern_tables(
         }
         if setting.scope.is_some() {
             // What the pattern can hold need not agree with the others.
-            for key in keys.extract_if(.., |key| key.starts_with("anomalous = ")) {
-                let value = &key["anomalous = ".len()..];
-                writeln!(of_phases, "anomalous.{name} = {value}").ok()?;
-            }
-            for key in keys.extract_if(.., |key| key.starts_with("intensities = ")) {
-                let value = &key["intensities = ".len()..];
-                writeln!(of_phases, "intensities.{name} = {value}").ok()?;
+            for own in ["anomalous", "form_factors", "intensities", "lengths"] {
+                let is_own = |key: &mut String| key.split(" = ").next() == Some(own);
+                for key in keys.extract_if(.., is_own) {
+                    let value = &key[own.len() + " = ".len()..];
+                    writeln!(of_phases, "{own}.{name} = {value}").ok()?;
+                }
             }
             if let Some(shape) = shape {
                 writeln!(of_phases, "shapes.{name} = {shape}").ok()?;
@@ -894,17 +938,14 @@ fn pattern_tables(
         match place {
             Some(place) => {
                 entries[place].patterns.extend(setting.scope.clone());
-                entries[place].join(keys, setting.is_neutron(), line, log);
+                entries[place].join(keys, line, log);
             }
             None => {
-                let mut scattering = [None, None];
-                scattering[usize::from(setting.is_neutron())] = Some(own_scattering(&keys));
                 entries.push(Entry {
                     name: name.clone(),
                     patterns: setting.scope.iter().cloned().collect(),
                     magnetic: converted.magnetic,
                     tables: converted.tables,
-                    scattering,
                     keys,
                     cell,
                 });
@@ -927,8 +968,12 @@ fn pattern_tables(
         .weight
         .as_ref()
         .map_or(1.0, |w| w.item.get());
-    let of_list = setting.pattern.list.as_ref();
-    let weight = of_list.map_or(1.0, |_| list::weight(setting)) * weight;
+    let of_list = if setting.pattern.is_list {
+        list::weight(setting)
+    } else {
+        1.0
+    };
+    let weight = of_list * weight;
     let terms = terms.map_or(String::new(), |terms| {
         format!("background_terms = {terms}\n")
     });
@@ -948,12 +993,10 @@ fn curve(
     log: &mut Log,
 ) -> Option<(String, f64, usize)> {
     let mut data = observed(setting, setting.input.data.as_ref(), log)?;
-    let is_even = setting.pattern.control.item.iwg == 2 && holds_restraints(setting);
-    if is_even {
+    if setting.pattern.control.item.iwg == 2 {
         data.weigh_evenly();
-        let reason = "a restraint has no weight against unit weights, and that of the program \
-                      changes with the starting values; all points get the mean standard \
-                      uncertainty of the data instead, which leaves their fit as it is";
+        let reason = "all points have the standard uncertainty 1 beside what follows the \
+                      intensity, as in the program, in place of that of the data";
         log.note(setting.pattern.control.line, "Iwg", reason);
     }
     let measured = setting.file(DATA);
@@ -978,14 +1021,27 @@ fn curve(
             writeln!(tables, "{key} = {{ {} }}", least.join(", ")).ok()?;
         }
     }
+    if setting.pcr.control.item.dum == 3 {
+        let limit = setting.pattern.optics.item.wdt.get();
+        let share = peaks::least_measured(limit);
+        writeln!(tables, "least_measured = {share:.4}").ok()?;
+        let reason = format!(
+            "the program leaves the reflections within {limit} widths of an excluded region or an \
+             end of the data out of the R values and lists; a project goes by the share of the \
+             peak that was measured, here the {share:.4} that a Lorentzian peak has there"
+        );
+        log.note(setting.pcr.control.line, "Dum", reason);
+    }
     let control = &setting.pattern.control;
     if control.item.iwg == 1 && data.kept.intensity.iter().any(|y| *y < 0.0) {
         let reason = "negative intensities have no likelihood; the weights are those of the data";
         log.note(control.line, "Iwg", reason);
     }
     match (control.item.iwg, &data.kept.sigma) {
-        (2, _) if is_even => {}
-        (2, _) => tables.push_str("weighting = \"unit\"\n"),
+        (2 | 3, _) => {
+            let weighting = list::weighting(setting.pattern, log)?;
+            writeln!(tables, "weighting = {weighting}").ok()?;
+        }
         (1, _) if data.kept.intensity.iter().all(|y| *y >= 0.0) => {
             tables.push_str("weighting = \"likelihood\"\n");
         }
@@ -993,6 +1049,7 @@ fn curve(
         _ => {}
     }
     write!(tables, "\n[{}]\n", setting.table("instrument")).ok()?;
+    correction::curve(setting, &data.kept.two_theta, &mut tables, log)?;
     let law = energy::law(setting, log);
     let intensity = match (&setting.pattern.flight, &setting.pattern.energy) {
         (Some(flight), _) => flight::optics(setting, flight, &mut tables, links, log)?,
@@ -1008,7 +1065,6 @@ fn curve(
                 .copied()
                 .collect();
             peaks::cut(setting, &ends, log);
-            correction::curve(setting, angles, &mut tables, log)?;
             optics(setting, options, &mut tables, links, log)?
         }
     };
@@ -1030,6 +1086,9 @@ fn curve(
             writeln!(parts, "least = {least:?}").ok()?;
         }
     }
+    if setting.input.held_background > 0 {
+        writeln!(parts, "held = {}", setting.input.held_background).ok()?;
+    }
     if setting.scope.is_none() {
         writeln!(tables, "\n[model]\nbackground_terms = {terms}").ok()?;
     }
@@ -1039,7 +1098,14 @@ fn curve(
     if setting.pattern.flight.is_some() {
         flight::widths(setting, links, log);
     } else if let Some(law) = &law {
-        energy::widths(setting, law, links, log)?;
+        if own_widths {
+            for label in ["sigma2", "sigma1", "sigma0", "gamma1", "gamma0"] {
+                links.set(format!("pattern/{label}"), 0.0);
+            }
+        } else {
+            let first = setting.phases[0].contribution;
+            energy::widths(setting, law, "pattern", first, links, log);
+        }
     } else if own_widths {
         for label in ["U", "V", "W", "X", "Y"] {
             links.set(format!("pattern/{label}"), 0.0);
@@ -1053,7 +1119,8 @@ fn curve(
         && setting.pattern.control.item.res != 0
         && law.is_none()
     {
-        files.push((setting.file(RESOLUTION), text.clone()));
+        let text = resolution::written(setting.pattern.control.item.npr, text);
+        files.push((setting.file(RESOLUTION), text));
     }
     if let Background::File(_) | Background::Filter(_) = setting.pattern.background
         && let Some(measured) = &setting.input.background
@@ -1075,7 +1142,7 @@ fn check_pattern(setting: &Setting, links: &Links, log: &mut Log) {
     } = pattern.control;
     if pattern.flight.is_none()
         && pattern.energy.is_none()
-        && pattern.list.is_none()
+        && !pattern.is_list
         && !(0..=3).contains(&control.job)
     {
         let reason = format!("{}: only constant wavelengths, 0 to 3", control.job);
@@ -1128,15 +1195,8 @@ struct Observed {
 
 impl Observed {
     fn weigh_evenly(&mut self) {
-        let points = self.kept.intensity.len() as f64;
-        let sum: f64 = match &self.kept.sigma {
-            Some(sigma) => sigma.iter().map(|sigma| sigma * sigma).sum(),
-            None => self.kept.intensity.iter().map(|y| y.max(0.0)).sum(),
-        };
-        let mean = (sum / points).sqrt();
-        let sigma = if mean > 0.0 { mean } else { 1.0 };
         for data in [&mut self.whole, &mut self.kept] {
-            data.sigma = Some(vec![sigma; data.intensity.len()]);
+            data.sigma = Some(vec![1.0; data.intensity.len()]);
         }
     }
 }
@@ -1421,14 +1481,25 @@ fn optics(
         mu_r = 0.0;
     }
     // The program takes the first one for a second one that is not positive.
-    let is_crossed = matches!(specimen, Specimen::Transmission(_)) && optics.mu_r.get() > 0.0;
+    let is_through_plate = matches!(specimen, Specimen::Transmission(_));
+    let is_crossed = is_through_plate && optics.mu_r.get() > 0.0;
     let of_first = if is_crossed { optics.mu_r.get() } else { mu_r };
     let other = Some(optics.second_mu_r.get());
     let other = other.filter(|&own| split && own > 0.0 && own != of_first);
     let second_mu_t = other.filter(|_| is_crossed);
     let second_mu_r = other.filter(|_| round && specimen::has_mu_r(pattern));
-    if other.is_some() && second_mu_r.is_none() && second_mu_t.is_none() {
-        let reason = "an absorption of its own for the second wavelength in a plate";
+    if other.is_some() && !is_through_plate && !specimen::has_mu_r(pattern) {
+        let reason = format!("has no effect in the program with Ilo = {ilo}");
+        log.note(line, "2nd-muR", reason);
+    } else if other.is_some() && second_mu_r.is_none() && second_mu_t.is_none() {
+        let reason = match is_through_plate {
+            true => {
+                "absorption of the second wavelength in a plate that takes up none of the first"
+            }
+            false => {
+                "this is the absorption of a capillary, but the specimen was given as a flat plate"
+            }
+        };
         log.drop(line, "2nd-muR", reason);
     }
     let is_shifted = is_active(shifts.sycos) || is_active(shifts.sysin);
@@ -1497,9 +1568,13 @@ fn optics(
             toml.push_str("own_wavelength = true\n");
             links.set("pattern/wavelength2", second);
         }
-        if setting.input.refines_ratio {
+        if let Ratio::Refined { limits } = setting.input.ratio {
             toml.push_str("own_ratio = true\n");
-            links.free("pattern/ratio2".to_owned(), second_weight);
+            let ratio = ("pattern/ratio2".to_owned(), second_weight);
+            links.free_within(
+                vec![ratio],
+                limits.map(|ends| ends.map(|end| end * thicker)),
+            );
         } else if links.refines(pattern.ratio) {
             toml.push_str("own_ratio = true\n");
             links.set("pattern/ratio2", second_weight);
@@ -1587,8 +1662,7 @@ fn own_shifts(
     log: &mut Log,
 ) -> &'static str {
     let pattern = setting.pattern;
-    let is_by_angle =
-        pattern.flight.is_none() && pattern.energy.is_none() && pattern.list.is_none();
+    let is_by_angle = pattern.flight.is_none() && pattern.energy.is_none() && !pattern.is_list;
     let of_all = Some(pattern.shifts.sysin)
         .filter(|&param| is_by_angle && is_active(param) && !setting.has_offset_along());
     let about_axis = setting.shifts_about_an_axis;
@@ -1599,9 +1673,14 @@ fn own_shifts(
     };
     let mut taken = vec![];
     if let &[zero, cosine, sine] = &contribution.shifts[..]
-        && [zero, cosine, sine].into_iter().any(is_active)
+        && let Some(first) = [zero, cosine, sine].into_iter().find(|&own| is_active(own))
     {
-        taken.extend([(zero, "zero"), (cosine, across), (sine, "shift_sin_2theta")]);
+        if pattern.flight.is_some() || pattern.energy.is_some() {
+            let reason = "left out: they move no line over times and energies in the program";
+            log.note(first.line, "Zero_ph, SyCos_ph and SySin_ph", reason);
+        } else {
+            taken.extend([(zero, "zero"), (cosine, across), (sine, "shift_sin_2theta")]);
+        }
     }
     taken.extend(of_all.map(|param| (param, "shift_sin_2theta")));
     if taken.is_empty() {
@@ -1703,12 +1782,6 @@ fn background(
         _ => {}
     }
     let mut keys = String::new();
-    let is_by_angle = setting.pattern.flight.is_none() && setting.pattern.energy.is_none();
-    if let (false, Background::Debye { .. }) = (is_by_angle, given) {
-        let reason = "a diffuse background with time of flight or energies";
-        log.fatal(line, "Nba", reason);
-        return keys;
-    }
     if let Background::Debye {
         amplitudes,
         distances,
@@ -2159,6 +2232,14 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
         if let Some((_, what)) = WRITES.iter().find(|(word, _)| *word == keyword) {
             reason += " only writes ";
             reason += what;
+            let ours = match keyword.as_str() {
+                "MAG_MERGE" => Some("merged.int"),
+                "SAVE_MAG_STRF" => Some("factors.mstf"),
+                _ => None,
+            };
+            if let Some(file) = ours {
+                reason += &format!(", as `hrpd reflections RESULT --out {file}` does");
+            }
             log.note(command.line, "command", reason);
             continue;
         }
@@ -2185,6 +2266,10 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
             }
         }
         if layers::is_layer(&command.item) && !is_extracted(phase) {
+            continue;
+        }
+        // Of cones, of a superspace and beside extracted intensities there are none.
+        if domains::is_domain(&command.item) && matches!(phase.control.item.jbt.abs(), 1 | 10) {
             continue;
         }
         log.drop(command.line, "command", reason);
@@ -2414,7 +2499,7 @@ struct Structure {
     known: Option<Known>,
     /// `[phase.magnetic]`, or empty.
     magnetic: String,
-    sizes: Vec<Option<magnetic::Length>>,
+    sizes: Vec<Result<f64, &'static str>>,
 }
 
 fn structure(
@@ -2461,6 +2546,17 @@ fn structure(
         None => None,
     };
     let known = match average {
+        None if let Some(own) = setting.input.magnetic_operations.get(&member.number) => {
+            let place = |text: &String| symbol.at(text.clone());
+            let places: Vec<_> = own.operators.iter().map(place).collect();
+            match superspace::in_space(&places, &symbol.item) {
+                Ok((info, own)) => Some((info, Some(own))),
+                Err(issue) => {
+                    log.fatal(issue.line, &issue.item, issue.reason);
+                    return None;
+                }
+            }
+        }
         // Which reflections are extracted as one follows from the symbol of the group.
         Some((_, own)) if lebail => {
             let Some(info) = superspace::standard(&own.group) else {
@@ -2554,6 +2650,10 @@ fn structure(
     }
 
     toml.push_str(own_shifts(setting, contribution, name, links, log));
+    let amplitudes = links.amplitudes(name);
+    if !amplitudes.is_empty() {
+        writeln!(toml, "amplitudes = {amplitudes:?}").ok()?;
+    }
 
     if let Some(own) = &own {
         writeln!(toml, "symmetry = {:?}", own.entries).ok()?;
@@ -2676,7 +2776,7 @@ fn structure(
         }
         let own = restraints(phase, name, group, &structure, log);
         structure.tables.extend(own);
-        let own = restraints_of_moments(phase, name, &structure.sizes, log);
+        let own = restraints_of_moments(phase, name, &structure, log);
         structure.tables.extend(own);
     }
     Some(structure)
@@ -2895,7 +2995,7 @@ struct Sites {
     tables: Vec<String>,
     /// `[phase.magnetic]`, or empty.
     magnetic: String,
-    sizes: Vec<Option<magnetic::Length>>,
+    sizes: Vec<Result<f64, &'static str>>,
 }
 
 /// The sites, into the CIF and as parameters.
@@ -3324,7 +3424,10 @@ fn atoms(
     }
     // On rhombohedral axes the program's |F|² is that of the hexagonal cell.
     let points = if rhombohedral { 3.0 } else { 1.0 };
-    let (mut magnetic, sizes) = moments.map_or_else(Default::default, |m| (m.toml, m.sizes));
+    let (mut magnetic, sizes) = moments.map_or_else(Default::default, |m| {
+        toml.push_str(&m.domains);
+        (m.toml, m.sizes)
+    });
     let mut repeats = 1.0;
     if let Some(modulated) = modulated {
         magnetic = modulated.toml();
