@@ -256,7 +256,9 @@ const KEYS: [Key; 7] = [
 
 /// The curves keep at least this much where the window allows it.
 /// The endings that `hrpd_pcr::phase` reads.
-const STRUCTURES: &[&str] = &["cif", "CIF", "ins", "INS", "res", "RES", "cfl", "CFL"];
+const STRUCTURES: &[&str] = &[
+    "cif", "CIF", "mcif", "MCIF", "ins", "INS", "res", "RES", "cfl", "CFL",
+];
 /// What is done sooner needs no word.
 const AT_ONCE: Duration = Duration::from_millis(400);
 const PLOT_HEIGHT: f32 = 330.0;
@@ -2469,9 +2471,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ],
             ..ask("Export a drawing", new("-structure.vesta"))
         },
-        Purpose::Export(Export::Structure { phase, .. }) => {
-            ask("Export the structure", new(&format!("-{phase}.cif")))
-        }
+        Purpose::Export(Export::Structure { phase, .. }) => Question {
+            kinds: vec![("CIF", &["cif"]), ("magnetic CIF", &["mcif"])],
+            ..ask("Export the structure", new(&format!("-{phase}.cif")))
+        },
         Purpose::Export(Export::Plot(_)) => Question {
             kinds: vec![("PNG picture", &["png"]), ("SVG drawing", &["svg"])],
             ..ask("Export the plot", new("-plot.png"))

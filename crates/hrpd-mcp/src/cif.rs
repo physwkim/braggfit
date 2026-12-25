@@ -12,7 +12,7 @@ pub use hrpd_project::numbers::with_esd;
 use hrpd_project::numbers::{number, rounded};
 use hrpd_project::{Method, Snapshot, mirror, read_cif};
 
-const CELL: [(&str, &str); 6] = [
+pub(crate) const CELL: [(&str, &str); 6] = [
     ("length_a", "a"),
     ("length_b", "b"),
     ("length_c", "c"),
@@ -20,10 +20,14 @@ const CELL: [(&str, &str); 6] = [
     ("angle_beta", "beta"),
     ("angle_gamma", "gamma"),
 ];
-const TENSOR: [&str; 6] = ["11", "22", "33", "23", "13", "12"];
+pub(crate) const TENSOR: [&str; 6] = ["11", "22", "33", "23", "13", "12"];
 
 /// Values with the names that `esd` takes. Those equal by symmetry are written the same.
-fn tied(named: &[(&str, f64)], esd: impl Fn(&str) -> Option<f64>, least: i32) -> Vec<String> {
+pub(crate) fn tied(
+    named: &[(&str, f64)],
+    esd: impl Fn(&str) -> Option<f64>,
+    least: i32,
+) -> Vec<String> {
     (named.iter())
         .map(|(name, value)| {
             let equal = named.iter().filter(|(_, other)| other == value);
@@ -35,11 +39,20 @@ fn tied(named: &[(&str, f64)], esd: impl Fn(&str) -> Option<f64>, least: i32) ->
 
 /// As `x+1/2,-y,z`.
 pub fn operation_text(operation: SymmetryOperation) -> String {
-    let fraction = |value: Rational| match value.numerator() {
+    let translation = operation.translation();
+    written(
+        operation.rotation(),
+        translation.map(|own: Rational| (own.numerator(), own.denominator())),
+    )
+}
+
+/// With numerators and denominators of the translation.
+pub(crate) fn written(rotation: [[i32; 3]; 3], translation: [(i64, i64); 3]) -> String {
+    let fraction = |(numerator, denominator): (i64, i64)| match numerator {
         0 => String::new(),
-        numerator => format!("+{numerator}/{}", value.denominator()),
+        _ => format!("+{numerator}/{denominator}"),
     };
-    let row = |row: [i32; 3], translation: Rational| {
+    let row = |row: [i32; 3], translation: (i64, i64)| {
         let mut text = String::new();
         for (factor, axis) in row.into_iter().zip(["x", "y", "z"]) {
             match factor {
@@ -54,7 +67,6 @@ pub fn operation_text(operation: SymmetryOperation) -> String {
         }
         text + &fraction(translation)
     };
-    let (rotation, translation) = (operation.rotation(), operation.translation());
     [0, 1, 2]
         .map(|i| row(rotation[i], translation[i]))
         .join(",")
@@ -111,51 +123,71 @@ pub(crate) fn formula(phase: &Phase, units: f64) -> Result<Option<String>, Strin
     Ok(Some(text).filter(|text| !text.is_empty()))
 }
 
-/// What the CIF says of the crystal beside the cell and the atoms.
-fn crystal(phase: &Phase, volume_esd: Option<f64>) -> Result<String, String> {
-    let mut read = read_cif(phase)?;
-    let mut given = |name: &str| read.metadata.remove(name);
-    let [a, b, c, alpha, beta, gamma] = phase.cell();
-    let cell = UnitCell {
-        a_angstrom: a,
-        b_angstrom: b,
-        c_angstrom: c,
-        alpha_deg: alpha,
-        beta_deg: beta,
-        gamma_deg: gamma,
-    };
-    let geometry = cell.geometry().map_err(|error| error.to_string())?;
-    let mut text = format!(
-        "_cell_volume {}\n",
-        rounded(geometry.volume_angstrom3, volume_esd, 0)
-    );
-    let units = given("formula_units_per_cell").and_then(|own| own.trim().parse::<u32>().ok());
-    if let Some(units) = units.filter(|own| *own > 0)
-        && let Some(formula) = formula(phase, f64::from(units))?
-    {
-        let _ = writeln!(text, "_cell_formula_units_Z {units}");
-        let _ = writeln!(text, "_chemical_formula_sum '{formula}'");
+/// Of the crystal, beside the cell and the atoms.
+pub(crate) struct Facts {
+    /// Å³
+    pub volume: f64,
+    /// Formula units in the cell and what one is.
+    pub formula: Option<(u32, String)>,
+    pub number: Option<i32>,
+    pub symbol: Option<String>,
+}
+
+impl Facts {
+    pub fn of(phase: &Phase) -> Result<Self, String> {
+        let mut read = read_cif(phase)?;
+        let mut given = |name: &str| read.metadata.remove(name);
+        let [a, b, c, alpha, beta, gamma] = phase.cell();
+        let cell = UnitCell {
+            a_angstrom: a,
+            b_angstrom: b,
+            c_angstrom: c,
+            alpha_deg: alpha,
+            beta_deg: beta,
+            gamma_deg: gamma,
+        };
+        let geometry = cell.geometry().map_err(|error| error.to_string())?;
+        let units = given("formula_units_per_cell").and_then(|own| own.trim().parse::<u32>().ok());
+        let formula = match units.filter(|own| *own > 0) {
+            Some(units) => formula(phase, f64::from(units))?.map(|own| (units, own)),
+            None => None,
+        };
+        let own_symmetry = phase.symmetry().is_empty();
+        let settings = space_group_settings_for_cell(cell).map_err(|error| error.to_string())?;
+        let operations = phase.space_group().operations();
+        let same = |other: &[SymmetryOperation]| {
+            other.len() == operations.len() && other.iter().all(|own| operations.contains(own))
+        };
+        let found = (settings.iter()).find(|own| same(own.space_group.operations()));
+        let number = match found {
+            Some(found) => Some(found.number),
+            None => given("space_group_number")
+                .filter(|_| own_symmetry)
+                .and_then(|own| own.trim().parse().ok()),
+        };
+        Ok(Self {
+            volume: geometry.volume_angstrom3,
+            formula,
+            number,
+            symbol: given("space_group_hm").filter(|_| own_symmetry),
+        })
     }
-    let own_symmetry = phase.symmetry().is_empty();
-    let settings = space_group_settings_for_cell(cell).map_err(|error| error.to_string())?;
-    let operations = phase.space_group().operations();
-    let same = |other: &[SymmetryOperation]| {
-        other.len() == operations.len() && other.iter().all(|own| operations.contains(own))
-    };
-    let found = (settings.iter()).find(|own| same(own.space_group.operations()));
-    let number = match found {
-        Some(found) => Some(found.number),
-        None => given("space_group_number")
-            .filter(|_| own_symmetry)
-            .and_then(|own| own.trim().parse().ok()),
-    };
-    if let Some(number) = number {
-        let _ = writeln!(text, "_space_group_IT_number {number}");
+
+    fn text(&self, volume_esd: Option<f64>) -> String {
+        let volume = rounded(self.volume, volume_esd, 0);
+        let mut text = format!("_cell_volume {volume}\n");
+        if let Some((units, formula)) = &self.formula {
+            let _ = writeln!(text, "_cell_formula_units_Z {units}");
+            let _ = writeln!(text, "_chemical_formula_sum '{formula}'");
+        }
+        if let Some(number) = self.number {
+            let _ = writeln!(text, "_space_group_IT_number {number}");
+        }
+        if let Some(symbol) = &self.symbol {
+            let _ = writeln!(text, "_space_group_name_H-M_alt {}", quoted(symbol));
+        }
+        text
     }
-    if let Some(symbol) = given("space_group_hm").filter(|_| own_symmetry) {
-        let _ = writeln!(text, "_space_group_name_H-M_alt {}", quoted(&symbol));
-    }
-    Ok(text)
 }
 
 /// The radiation of `pattern` and how the model agrees with it, `phase` with its share. By the
@@ -356,7 +388,7 @@ pub fn write(
     volume_esd: Option<f64>,
     esd: impl Fn(&str) -> Option<f64>,
 ) -> Result<String, String> {
-    let (crystal, before) = (crystal(phase, volume_esd)?, orbits(phase)?);
+    let (crystal, before) = (Facts::of(phase)?.text(volume_esd), orbits(phase)?);
     let mut problem = "atoms leave their special positions".to_owned();
     for least in [0, 12] {
         let text = block(phase, &crystal, &esd, least);

@@ -24,7 +24,7 @@ const REPEAT: usize = 12;
 const MOST_ATOMS: usize = 100_000;
 /// Å of the longest arrow when no length is asked for.
 pub(crate) const LONGEST: f64 = 2.0;
-const SAME: f64 = 1.0e-4;
+pub(crate) const SAME: f64 = 1.0e-4;
 /// Å or degrees.
 const SAME_CELL: f64 = 1.0e-3;
 /// Å from an atom to the maximum of a map that is its peak.
@@ -128,14 +128,14 @@ fn word(label: &str) -> String {
     label.split_whitespace().collect::<Vec<_>>().join("_")
 }
 
-fn apart(a: [f64; 3], b: [f64; 3]) -> bool {
+pub(crate) fn apart(a: [f64; 3], b: [f64; 3]) -> bool {
     (0..3).any(|i| {
         let between = a[i] - b[i];
         (between - between.round()).abs() > SAME
     })
 }
 
-fn first(x: f64) -> f64 {
+pub(crate) fn first(x: f64) -> f64 {
     let own = x - (x + 0.5 * SAME).floor();
     if own.abs() < 1.0e-9 { 0.0 } else { own }
 }
@@ -143,7 +143,7 @@ fn first(x: f64) -> f64 {
 const PAIRS: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)];
 
 /// U_ij, which counts in lengths of the reciprocal axes, of the atom that `rotation` makes.
-fn turned(u: [f64; 6], rotation: [[i32; 3]; 3], reciprocal: [f64; 3]) -> [f64; 6] {
+pub(crate) fn turned(u: [f64; 6], rotation: [[i32; 3]; 3], reciprocal: [f64; 3]) -> [f64; 6] {
     let mut beta = [[0.0; 3]; 3];
     for ((i, j), own) in PAIRS.into_iter().zip(u) {
         beta[i][j] = own * reciprocal[i] * reciprocal[j];
@@ -161,7 +161,7 @@ fn turned(u: [f64; 6], rotation: [[i32; 3]; 3], reciprocal: [f64; 3]) -> [f64; 6
 }
 
 /// Lengths of a*, b* and c* but for a common factor.
-fn reciprocal(cell: [f64; 6]) -> [f64; 3] {
+pub(crate) fn reciprocal(cell: [f64; 6]) -> [f64; 3] {
     [0, 1, 2].map(|i| cell[i + 3].to_radians().sin() / cell[i])
 }
 
@@ -212,7 +212,7 @@ pub(crate) fn arrow_at(arrow: &Arrow, position: [f64; 3], r: [f64; 3]) -> [f64; 
     arrow.at([0, 1, 2].map(|i| r[i] + (position[i] - arrow.position[i]).round()))
 }
 
-fn seen(moment: &FourierMoment) -> bool {
+pub(crate) fn seen(moment: &FourierMoment) -> bool {
     (moment.real.iter().chain(&moment.imaginary)).any(|component| component.abs() > 1.0e-9)
 }
 

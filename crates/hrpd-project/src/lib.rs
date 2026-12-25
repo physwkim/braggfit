@@ -2037,7 +2037,11 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
                         "there is a phase named {name}"
                     )));
                 }
-                phases.push(read.phase.clone());
+                let mut phase = read.phase.clone();
+                if member.setup.radiation != Radiation::Neutron {
+                    phase.magnetic = None;
+                }
+                phases.push(phase);
             }
             let bodies = &mut Arc::make_mut(&mut next.experiment).bodies;
             bodies.extend_from_slice(&read.bodies);

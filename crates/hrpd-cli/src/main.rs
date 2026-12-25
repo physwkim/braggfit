@@ -209,7 +209,8 @@ enum Action {
         /// Not needed when there is only one
         #[arg(long)]
         phase: Option<String>,
-        /// Write a file instead
+        /// Write a file instead; magnetic CIF, with the moments and their symmetry, if it ends in
+        /// .mcif
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -1316,7 +1317,9 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             out,
         } => {
             let snapshot = open(input)?.1.snapshot();
-            let text = hrpd_mcp::view::structure(&snapshot, pattern.as_deref(), phase.as_deref())?;
+            let (pattern, phase) = (pattern.as_deref(), phase.as_deref());
+            let path = out.as_deref().unwrap_or(Path::new(""));
+            let text = hrpd_mcp::view::structure_file(&snapshot, pattern, phase, path)?;
             match out {
                 Some(path) => std::fs::write(path, text)?,
                 None => print!("{text}"),

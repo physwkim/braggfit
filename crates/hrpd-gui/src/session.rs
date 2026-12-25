@@ -1561,7 +1561,7 @@ impl Worker {
                 })
             }
             Export::Structure { pattern, phase } => {
-                view::structure(&snapshot, Some(pattern), Some(phase))
+                view::structure_file(&snapshot, Some(pattern), Some(phase), path)
             }
         };
         text.map(String::into_bytes)

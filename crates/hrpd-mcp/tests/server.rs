@@ -6799,3 +6799,36 @@ fn a_phase_is_added_with_what_its_file_has_wrong() {
         "{told}"
     );
 }
+
+#[test]
+fn a_magnetic_cif_goes_out_and_comes_in_with_its_moments() {
+    let shared = project(300, 5);
+    let place = Place::new("magnetic-cif", Some(shared.clone()));
+    let client = place.client();
+    let refused = client.call("export", json!({ "kind": "cif", "path": "a.mcif" }));
+    assert!(refused.unwrap_err().contains("magnetic moments"));
+    let magnetic = json!({ "waves": [[0.0, 0.0, 0.5]], "moments": { "atoms": [{
+        "name": "Pb", "site": "Pb1", "image": "x,y,z",
+        "moments": [{ "real": [0.0, 1.5, 3.0], "imaginary": [0.0, 0.0, 0.0] }],
+        "form_factor": hrpd_project::magnetic::constant(),
+    }] } });
+    let base = shared.snapshot().revision;
+    let asked = json!({ "base_revision": base, "radiation": "neutron", "magnetic": magnetic });
+    client.call("set_model", asked).unwrap();
+    client
+        .call("export", json!({ "kind": "cif", "path": "a.mcif" }))
+        .unwrap();
+    let file = place.root.join("project/a.mcif");
+    let written = std::fs::read_to_string(&file).unwrap();
+    assert!(written.contains("x,y,z+1/2,-1"), "{written}");
+    let base = shared.snapshot().revision;
+    let asked = json!({ "base_revision": base, "path": "a.mcif", "name": "again" });
+    let answer = client.call("import_model", asked).unwrap();
+    assert!(answer.to_string().contains("form factors"), "{answer}");
+    let shown = client.call("list_models", json!({})).unwrap();
+    let phases = shown["in_use"][0]["phases"].as_array().unwrap();
+    let again = phases.iter().find(|own| own["name"] == "again").unwrap();
+    let atoms = again["magnetic"]["moments"]["atoms"].as_array().unwrap();
+    let moment = |own: &Value| own["moments"][0]["real"].clone();
+    assert_eq!(moment(&atoms[0]), json!([0.0, 1.5, 3.0]), "{again}");
+}

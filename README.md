@@ -63,7 +63,7 @@ Export > "Plot image…" writes the pattern, range and scale on the screen as a 
 name ends in `.svg`. The tools `plot` and `export` (kind `plot`) draw the same picture from the same numbers.
 Regions that are left out of the fit are shaded in it.
 The numbers of the curves are a table; `--out calc.itx` of `calc`, `--calc` of a refinement, and Export > "Curves of …" (`export` of
-`curves`) write them as Igor Text if the name ends in `.itx`, and with tabs and a line of titles, as KaleidaGraph and spreadsheets open it, if in `.tsv`.
+`curves`) write them as Igor Text if the name ends in `.itx`, and with tabs and a line of titles, as KaleidaGraph and spreadsheets open it, with `--out calc.tsv`.
 
 "Overlay" beside a line of History lays the calculated curve of that snapshot, and its difference, under those that are
 shown. `plot` does the same with `against`.
@@ -479,6 +479,18 @@ and the value, with a natural cubic spline in (sin θ/λ)² through them; `ion` 
 magnetic reflection, else the calculation is refused. The field "ion" of the window takes it as
 `Mn3+: table 0 1, 0.05 0.99, …`.
 
+The CIF of a phase can be a magnetic one (`.mcif`, with a magnetic space group): cell, atoms, operations and moments come with it, in its
+own cell and so with k = 0. It names no form factors: give them by atom, else they are 1 at every angle.
+
+```toml
+[[phase]]
+name = "A"
+cif = "a.mcif"
+magnetic_form_factors = { Mn1 = { table = "magnetic_form_factors.json", ion = "Mn3+" } }   # in place of [phase.magnetic]
+```
+
+Files with a superspace group, with operations given only in another setting (OG) or with Cartesian or spherical components are refused.
+
 A density that depends on the direction in the atom has `multipoles = { table = "…", ion = "Mn3+", orders = [2, 4] }`
 beside `form_factor`, for an atom or a site of basis vectors: 1 + Σ C y with the harmonics y that the symmetry of the site
 allows (mean square 1), whose form factor has iˡ C ⟨jₗ⟩ y(Q) added to it (Brown, International Tables C, 6.1.2). The orders
@@ -806,6 +818,12 @@ factors leave restraints out; the report prints each with its own χ². They nee
 the window Export. A phase that differs between the patterns needs `--pattern`. The file has the number of the space group, the volume
 of the cell, the radiation, the wavelength and the R factors, with a block of its own for each of several patterns; Z and
 the formula only where the CIF of the phase gives Z. No temperature is known here: add `_diffrn_ambient_temperature` yourself.
+With `--out a.mcif`, or `path` in `.mcif`, it is a magnetic CIF: the cell after which the moments repeat, the operations with time reversal
+that keep them, and one atom of each orbit. Atoms of one site that the moments tell apart are named `Mn1_1`, `Mn1_2`. The magnetic space
+group is given by its operations, not by its number or symbol. Moments have esds only for k = 0 and components by atom. A wave that does not
+repeat within 12 cells, and a modulated phase, are refused; `hrpd draw` writes some of their cells. The operations and moments are tested
+against structures worked out by hand, and the file read back gives the same pattern. VESTA 3.5.8 read one of nine cells with its atoms
+and moments.
 `hrpd draw lab6.h5 --out lab6.vesta --reach 3.1 --centre La --corners B` writes a phase for a program that draws it, with the moments as
 arrows, bonds, and polyhedra around the centre: `.vesta`, `.fst` for FullProf Studio or `.mcif`, by the ending. The first and the last hold as many
 cells as the waves need to repeat (`--cells 1 1 4` for others), the second holds the waves. `--arrows displacements` shows what the waves
