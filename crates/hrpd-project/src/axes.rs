@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Average, Body, CellAxis, EngineError, Experiment, ExtraSize, Formula, HklShift, Image,
-    IntensityList, Magnetic, Moments, Param, Params, Phase, Quantity, Setup, State, StrainLaw,
-    TermSpec, identity_first, is_scale, parse_operation, read_filled, space_group,
+    IntensityList, Magnetic, Moments, Param, Params, Phase, Quantity, Setup, Site, State,
+    StrainLaw, TermSpec, identity_first, is_scale, parse_operation, read_filled, space_group,
 };
 use hrpd_magnetic::{Fourth, Operation};
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,10 @@ use crate::{Snapshot, renew, specs, structures};
 
 mod bodies;
 mod direction;
+mod lower;
 mod matrix;
+
+pub use lower::LowerSymmetry;
 
 use matrix::{
     Matrix, Vector, cell, determinant, inverse, metric, product, real, times, transposed,
@@ -348,28 +351,20 @@ fn operations(turn: &Turn, phase: &Phase) -> Result<Vec<String>, EngineError> {
         .collect())
 }
 
-/// The phase on the new axes, and by atom the whole cells that its coordinates were moved by.
-fn turned(
-    turn: &Turn,
-    own: &Phase,
-    keep: bool,
-) -> Result<(Phase, BTreeMap<String, Vector>), EngineError> {
-    let mut sites = own.sites();
-    let mut cells = BTreeMap::new();
-    for site in &mut sites {
-        let at = turn.point(site.xyz);
-        let cell = match keep {
-            true => [0.0; 3],
-            false => at.map(|v| if whole(v) { -v.round() } else { -v.floor() }),
-        };
-        site.xyz = [0, 1, 2].map(|i| at[i] + cell[i]);
-        site.u_aniso = site.u_aniso.map(|u| turn.tensor(u));
-        cells.insert(site.label.clone(), cell);
-    }
-    let types: BTreeMap<String, String> = (read_filled(own.cif())?.structure.sites.into_iter())
-        .map(|site| (site.site_id, site.type_symbol))
-        .collect();
-    let mut text = format!("data_{}\n", own.name.replace(char::is_whitespace, "_"));
+/// The type symbols by atom.
+fn types(own: &Phase) -> Result<BTreeMap<String, String>, EngineError> {
+    let sites = read_filled(own.cif())?.structure.sites.into_iter();
+    Ok(sites.map(|site| (site.site_id, site.type_symbol)).collect())
+}
+
+fn written(
+    name: &str,
+    cell: [f64; 6],
+    operations: &[String],
+    sites: &[Site],
+    types: &BTreeMap<String, String>,
+) -> Result<Phase, EngineError> {
+    let mut text = format!("data_{}\n", name.replace(char::is_whitespace, "_"));
     let names = [
         "length_a",
         "length_b",
@@ -378,12 +373,11 @@ fn turned(
         "angle_beta",
         "angle_gamma",
     ];
-    for (name, value) in names.iter().zip(turn.new) {
+    for (name, value) in names.iter().zip(cell) {
         let _ = writeln!(text, "_cell_{name} {value}");
     }
-    let operations = operations(turn, own)?;
     text.push_str("loop_\n_space_group_symop_operation_xyz\n");
-    for operation in &operations {
+    for operation in operations {
         let _ = writeln!(text, "'{operation}'");
     }
     let quoted = |text: &str| match text.contains('\'') {
@@ -404,7 +398,7 @@ fn turned(
             let _ = writeln!(text, "_atom_site_{name}");
         }
     }
-    for site in &sites {
+    for site in sites {
         let [x, y, z] = site.xyz;
         let kind = types.get(&site.label).unwrap_or(&site.element);
         let u = site.u_iso.map_or("?".into(), |u| u.to_string());
@@ -417,14 +411,38 @@ fn turned(
             let _ = writeln!(text, "_atom_site_aniso_U_{name}");
         }
     }
-    for site in &sites {
+    for site in sites {
         if let Some(u) = site.u_aniso {
             let u = u.map(|v| v.to_string()).join(" ");
             let _ = writeln!(text, "{} {u}", quoted(&site.label));
         }
     }
-    let mut new = Phase::from_cif_text(&own.name, Arc::from(text))?;
-    new.restore(turn.new, &sites)?;
+    let mut new = Phase::from_cif_text(name, Arc::from(text))?;
+    new.restore(cell, sites)?;
+    Ok(new)
+}
+
+/// The phase on the new axes, and by atom the whole cells that its coordinates were moved by.
+fn turned(
+    turn: &Turn,
+    own: &Phase,
+    keep: bool,
+) -> Result<(Phase, BTreeMap<String, Vector>), EngineError> {
+    let mut sites = own.sites();
+    let mut cells = BTreeMap::new();
+    for site in &mut sites {
+        let at = turn.point(site.xyz);
+        let cell = match keep {
+            true => [0.0; 3],
+            false => at.map(|v| if whole(v) { -v.round() } else { -v.floor() }),
+        };
+        site.xyz = [0, 1, 2].map(|i| at[i] + cell[i]);
+        site.u_aniso = site.u_aniso.map(|u| turn.tensor(u));
+        cells.insert(site.label.clone(), cell);
+    }
+    let types = types(own)?;
+    let operations = operations(turn, own)?;
+    let mut new = written(&own.name, turn.new, &operations, &sites, &types)?;
     new.anomalous = own.anomalous.clone();
     new.form_factors = own.form_factors.clone();
     new.lengths = own.lengths.clone();
@@ -1486,7 +1504,7 @@ impl ChangeAxes {
                 body.name, body.angles[0]
             ));
         }
-        compare(next, current)?;
+        compare(next, current, "on the new axes")?;
         next.notes = notes.into();
         Ok(())
     }
@@ -1546,9 +1564,9 @@ impl ChangeAxes {
     }
 }
 
-/// Refuses axes on which the pattern is another one. Without a pattern before there is nothing to
+/// Refuses axes or a symmetry with which the pattern is another one. Without a pattern before there is nothing to
 /// compare, as for a phase whose intensities a fit has yet to find.
-fn compare(next: &Snapshot, current: &Snapshot) -> Result<(), EngineError> {
+fn compare(next: &Snapshot, current: &Snapshot, on: &str) -> Result<(), EngineError> {
     let all = |snapshot: &Snapshot| {
         hrpd_engine::calculate_extracted(&*snapshot.experiment, &snapshot.params, &[])
     };
@@ -1571,7 +1589,7 @@ fn compare(next: &Snapshot, current: &Snapshot) -> Result<(), EngineError> {
         let off = off.map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
         if off > SAME * highest {
             return refuse(format!(
-                "on the new axes the calculated pattern of {} would change by up to {:.3} % of its \
+                "{on} the calculated pattern of {} would change by up to {:.3} % of its \
                  highest point: nothing was changed",
                 member.name,
                 100.0 * off / highest

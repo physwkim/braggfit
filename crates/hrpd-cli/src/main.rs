@@ -458,6 +458,9 @@ enum Action {
     Cell(lattice::Args),
     /// Put a phase with its atoms, moments and constraints on other axes of the same lattice.
     Axes(axes::Args),
+    /// Write a phase in a subgroup of its symmetry, with the atoms that are no longer equivalent one
+    /// by one.
+    Lower(axes::Lower),
     /// List space groups or magnetic space groups by a part of the symbol, number, system or type.
     Groups(groups::Find),
     /// Print the operations of a magnetic space group, and the moment that it allows at a point.
@@ -1548,6 +1551,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Combine(args) => combine::run(args)?,
         Action::Cell(args) => lattice::run(args)?,
         Action::Axes(args) => axes::run(args)?,
+        Action::Lower(args) => axes::lower(args)?,
         Action::Groups(args) => groups::find(args)?,
         Action::MagneticGroup(args) => groups::magnetic(args)?,
         Action::MagneticSubgroups(args) => groups::lower(args)?,

@@ -74,6 +74,10 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[("project.json phase", "pbso4.h5 PbSO4")],
     ),
     (
+        "hrpd lower project.json phase \"-x,-y,-z; -x+1/2,-y,z+1/2\" --save new.json",
+        &[("project.json phase", "pbso4.h5 PbSO4")],
+    ),
+    (
         "hrpd cell \"a b c α β γ\"",
         &[("a b c α β γ", "4 5 6 90 100 90")],
     ),

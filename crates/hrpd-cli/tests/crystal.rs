@@ -150,6 +150,7 @@ fn the_usual_cell_of_a_primitive_one_is_printed() {
 #[test]
 fn a_phase_is_saved_on_other_axes() {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("axes");
+    let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     let kept = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../hrpd-project/tests/data/version-51.json")

@@ -72,7 +72,7 @@ use cut::Cuts;
 use mirror::Form;
 use peaks::{Listed, PeakEdit};
 
-pub use axes::ChangeAxes;
+pub use axes::{ChangeAxes, LowerSymmetry};
 pub use azint::Frames;
 pub use cell::AddCell;
 pub use compare::Compare;
@@ -137,6 +137,7 @@ impl Snapshot {
             Origin::Changed(
                 Command::AddPhase { .. }
                 | Command::ChangeAxes(_)
+                | Command::LowerSymmetry(_)
                 | Command::LoadPairs { .. }
                 | Command::TakeCalibration { .. },
             ) => &self.notes,
@@ -555,6 +556,10 @@ pub enum Command {
     /// Puts a phase, in every pattern, on other axes of the same lattice: atoms, moments,
     /// displacements, symmetry, ties and scale go along, and the calculated pattern stays.
     ChangeAxes(Box<ChangeAxes>),
+    /// Writes a phase in a subgroup of its symmetry with the same cell, in every pattern that has
+    /// it. Atoms that are no longer equivalent become atoms of their own: `Fe` falls into `Fe_1`,
+    /// `Fe_2` and so on, and the calculated pattern stays what it is. See [`Snapshot::notes`].
+    LowerSymmetry(Box<LowerSymmetry>),
     /// Gives a phase of a pattern intensities in place of those of its atoms, or the atoms back.
     SetIntensities {
         pattern: String,
@@ -1345,6 +1350,7 @@ impl Project {
             | Command::AddCell(_)
             | Command::SetSymmetry { .. }
             | Command::ChangeAxes(_)
+            | Command::LowerSymmetry(_)
             | Command::SetIntensities { .. }
             | Command::LoadIntensities { .. }
             | Command::SetFormFactors { .. }
@@ -2071,6 +2077,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
         }
         Command::AddCell(add) => add.apply(&mut next, current)?,
         Command::ChangeAxes(change) => change.apply(&mut next, current)?,
+        Command::LowerSymmetry(change) => change.apply(&mut next, current)?,
         Command::SetSymmetry { phase, operations } => {
             let mut found = false;
             for member in &mut Arc::make_mut(&mut next.experiment).patterns {

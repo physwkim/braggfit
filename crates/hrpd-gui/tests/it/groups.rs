@@ -155,7 +155,17 @@ fn a_magnetic_group_becomes_the_symmetry_of_a_phase() {
     screen.click("Use for p");
     screen.until("the symmetry", |s| operations(s) != before_lower);
     assert_eq!(json!(operations(&screen)), own["operations"]);
-    screen.click("Close subgroups");
+    let order = |screen: &Screen| {
+        let snapshot = screen.session().view().snapshot.clone();
+        let phase = &snapshot.experiment.patterns[0].setup.phases[0];
+        phase.space_group().operations().len()
+    };
+    assert_eq!(order(&screen), 16);
+    screen.click("Write p in it");
+    screen.until("the subgroup", |s| order(s) == 2);
+    screen.settle();
+    screen.picture("groups-written");
+    assert!(!screen.sees("Close subgroups"));
 
     // An operation that the phase has not is refused, and the phase stays as it was.
     let before = operations(&screen);

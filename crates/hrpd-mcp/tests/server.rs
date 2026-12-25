@@ -341,6 +341,7 @@ fn the_tools_are_those_of_the_design() {
             "list_peaks",
             "list_snapshots",
             "load_data",
+            "lower_symmetry",
             "magnetic_group",
             "magnetic_subgroups",
             "new_project",
@@ -5917,6 +5918,10 @@ fn every_command_has_a_tool() {
     let turn = json!({ "base_revision": base, "phase": "g", "axes": "0 1 0; 0 0 1; 1 0 0" });
     asked("change_axes", "change_axes", turn);
     shared.execute(Command::Undo).unwrap();
+    let base = shared.snapshot().revision;
+    let lower = json!({ "base_revision": base, "phase": "g", "operations": ["x,y,z"] });
+    asked("lower_symmetry", "lower_symmetry", lower);
+    shared.execute(Command::Undo).unwrap();
     let saved = json!({ "kind": "project", "path": "saved.json" });
     for (command, tool, arguments) in [
         ("show", "list_parameters", json!({ "revision": 0 })),
@@ -6146,6 +6151,10 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         (
             "change_axes",
             json!({ "phase": "g", "axes": "0 1 0; 0 0 1; 1 0 0" }),
+        ),
+        (
+            "lower_symmetry",
+            json!({ "phase": "g", "operations": ["-x,-y,-z"] }),
         ),
         (
             "edit_peaks",
@@ -6854,6 +6863,27 @@ fn a_phase_goes_to_the_axes_that_conventional_cell_gives() {
     }
     let refused = change("1 0 0; 0 1 0; 0 0 0.5").unwrap_err();
     assert!(refused.contains("lattice"), "{refused}");
+}
+
+#[test]
+fn a_phase_is_written_in_a_subgroup_of_its_list() {
+    let shared = project(500, 20);
+    let place = Place::new("lower-symmetry", Some(shared.clone()));
+    let client = place.client();
+    let lists = json!({ "kind": 1, "index": 4, "phase": "g" });
+    let listed = client.call("magnetic_subgroups", lists).unwrap();
+    let own = &listed["subgroups"][0]["operations"];
+    let operations = || shared.snapshot().experiment.patterns[0].setup.phases[0].clone();
+    let order = |phase: Phase| phase.space_group().operations().len();
+    let before = order(operations());
+    let base = shared.snapshot().revision;
+    let asked = json!({ "base_revision": base, "phase": "g", "operations": own });
+    client.call("lower_symmetry", asked).unwrap();
+    assert_eq!(2 * order(operations()), before);
+    let base = shared.snapshot().revision;
+    let asked = json!({ "base_revision": base, "phase": "g", "operations": ["-y,x,z"] });
+    let refused = client.call("lower_symmetry", asked).unwrap_err();
+    assert!(refused.contains("no operation of g"), "{refused}");
 }
 
 #[test]

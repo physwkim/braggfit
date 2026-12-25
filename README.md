@@ -1295,6 +1295,18 @@ Bail has no such check. No symmetry is added. Limits that have no meaning on the
 and layers without order go along while the axis of their stacking stays. Modulated phases and a strain whose law of h, k, l is another
 one there are refused by name. Over MCP this is `change_axes`.
 
+`hrpd lower project.json phase "-x,-y,-z; -x+1/2,-y,z+1/2" --save new.json` writes a phase in the subgroup that these operations make, for
+a structure that turned out to have less symmetry. The crystal and its calculated pattern stay the same: `Fe` becomes `Fe_1`, `Fe_2` and
+so on where the subgroup no longer relates the atoms, each with its displacements and its moment. What came of a refined number is
+refined, what came of a tied one is tied, and what the symmetry held before is fixed and named in a note. A small step away from there
+helps the fit, as at the place of the higher symmetry the pattern may not say which way an atom goes. Occupancies and isotropic
+displacements of the parts are tied to the first one. A restraint of a distance holds the one that it names, no longer all that were
+equal to it. In a phase with moments the operations are those of its magnetic group; without any, the phase takes the symmetry of its
+moments as a whole. A subgroup keeps the cell: for one that loses translations go to the larger cell with `hrpd axes` first. Refused by
+name are modulated phases, layers with faults, rigid bodies, moments with another wave vector than 0, and anything whose pattern would
+change, such as a texture or a strain by direction with terms that the subgroup writes otherwise. Over MCP this is `lower_symmetry`, and
+in the window the button Write in it below the subgroups of the phase.
+
 In the window, Tools, Trial cell moves a cell by hand: a phase's own or one with a space group that you type. There is a slider for each
 constant that the space group leaves free, and the last row under the curves shows where the reflections go. With a list of peaks it
 counts those that have a reflection within half their width and names the others. The project stays as it is until the phase takes the

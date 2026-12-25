@@ -34,7 +34,9 @@ use serde_json::{Value, json};
 
 use crate::cells::{self, AddCell, CompareCells, Index};
 use crate::contrast::contrast;
-use crate::conventional::{ChangeAxes, ConventionalCell, conventional_cell};
+use crate::conventional::{
+    ChangeAxes, ConventionalCell, LowerSymmetry, axes_for, conventional_cell,
+};
 use crate::correlation::{self, Correlations};
 use crate::crystal;
 use crate::density::{self, AskedSection};
@@ -3906,7 +3908,22 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let base = asked.base_revision;
-            server.change(base, Command::ChangeAxes(Box::new(asked.read()?)))
+            let change = axes_for(&asked.phase, &asked.axes, asked.origin)?;
+            server.change(base, Command::ChangeAxes(Box::new(change)))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Write a phase, in every pattern, in a subgroup of its symmetry that keeps the cell. The crystal stays the same and so does the calculated pattern: atoms that are no longer equivalent become atoms of their own, Fe into Fe_1, Fe_2 and so on, each with its moment in a magnetic phase, and what the lower symmetry leaves free can then be refined. A number that depended on a refined one is refined, one that depended on a tie is tied, and those that the symmetry held are fixed and named in the notes. Occupancies and isotropic displacements of the parts follow the first one. For a subgroup that loses translations of the lattice, change_axes to the larger cell comes first. magnetic_subgroups lists the subgroups. Refused by name: modulated phases, layer faults, rigid bodies, moments with another wave vector than 0. One step of the history."
+    )]
+    async fn lower_symmetry(
+        &self,
+        Parameters(asked): Parameters<LowerSymmetry>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let base = asked.base_revision;
+            server.change(base, Command::LowerSymmetry(Box::new(asked.into())))
         })
         .await
     }

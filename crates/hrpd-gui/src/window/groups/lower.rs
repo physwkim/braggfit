@@ -6,6 +6,7 @@ use hrpd_crystal::input::numbers;
 use hrpd_engine::{Moments, Phase};
 use hrpd_mcp::groups::KINDS;
 use hrpd_mcp::groups::subgroups::{AskSubgroups, Subgroups, subgroups};
+use hrpd_project::{Command, LowerSymmetry};
 
 use super::super::Request;
 use super::super::crystal::{Answer, field, given};
@@ -139,6 +140,15 @@ impl Lower {
         point: &str,
         requests: &mut Vec<Request>,
     ) {
+        // What was listed for a phase holds for the symmetry that it had then.
+        let is_other = |then: &Phase| {
+            let now = phases.iter().find(|own| own.name == then.name);
+            now.is_none_or(|now| now.space_group().operations() != then.space_group().operations())
+        };
+        let of = self.listed.as_ref().and_then(|own| own.phase.as_ref());
+        if of.is_some_and(is_other) {
+            self.listed = None;
+        }
         let Some(own) = &mut self.listed else {
             return;
         };
@@ -177,6 +187,20 @@ impl Lower {
         ui.label(lower.generators.join("; "));
         if let Some(tables) = &lower.tables {
             ui.label(format!("axes and origin of the tables {tables}"));
+        }
+        if let Some(phase) = own.phase.as_ref().filter(|_| found.waves == 0) {
+            let about = "The crystal stays the same: atoms that are no longer equivalent become \
+                         atoms of their own, and what the subgroup leaves free can be refined. In \
+                         a phase with moments these have to be operations of its magnetic \
+                         symmetry.";
+            let button = ui.button(format!("Write {} in it", phase.name));
+            if button.on_hover_text(about).clicked() {
+                let change = LowerSymmetry {
+                    phase: phase.name.clone(),
+                    operations: lower.generators.clone(),
+                };
+                desk.change(vec![Command::LowerSymmetry(Box::new(change))]);
+            }
         }
         for phase in phases {
             let Some(before) = &phase.magnetic else {

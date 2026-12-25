@@ -5,7 +5,7 @@ use hrpd_engine::Phase;
 use hrpd_project::compare::has_lattice;
 use hrpd_project::index::{Conventional, Conventionals, Lattice, conventional};
 use hrpd_project::numbers::number;
-use hrpd_project::{ChangeAxes as Changing, Snapshot, structures};
+use hrpd_project::{ChangeAxes as Changing, LowerSymmetry as Lowering, Snapshot, structures};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -44,14 +44,34 @@ pub struct ChangeAxes {
     pub origin: Option<[f64; 3]>,
 }
 
-impl ChangeAxes {
-    pub(crate) fn read(self) -> Result<Changing, String> {
-        Ok(Changing {
-            phase: self.phase,
-            axes: matrix(&self.axes)?,
-            origin: self.origin.unwrap_or_default(),
-        })
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LowerSymmetry {
+    pub base_revision: u64,
+    pub phase: String,
+    /// They make the subgroup: operations of the space group, as "-x,y+1/2,-z", in a phase with
+    /// moments of its magnetic group, as "-x,y+1/2,-z,-1". `operations` of a subgroup of
+    /// magnetic_subgroups fit. None for the whole magnetic group.
+    #[serde(default)]
+    pub operations: Vec<String>,
+}
+
+impl From<LowerSymmetry> for Lowering {
+    fn from(asked: LowerSymmetry) -> Self {
+        Self {
+            phase: asked.phase,
+            operations: asked.operations,
+        }
     }
+}
+
+/// The axes by rows.
+pub fn axes_for(phase: &str, axes: &str, origin: Option<[f64; 3]>) -> Result<Changing, String> {
+    Ok(Changing {
+        phase: phase.to_owned(),
+        axes: matrix(axes)?,
+        origin: origin.unwrap_or_default(),
+    })
 }
 
 pub struct Cells {
