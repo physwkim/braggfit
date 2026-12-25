@@ -397,6 +397,8 @@ pub struct Form {
     pub apart: BTreeSet<String>,
     /// Limits by name of a position.
     pub limits: BTreeMap<String, String>,
+    /// Those whose limits are one place.
+    pub periodic: BTreeSet<String>,
     pub fixed: BTreeSet<String>,
     pub contacts: Vec<Near>,
 }
@@ -425,6 +427,7 @@ impl Default for Form {
             bodies: None,
             apart: BTreeSet::new(),
             limits: BTreeMap::new(),
+            periodic: BTreeSet::new(),
             fixed: BTreeSet::new(),
             contacts: Vec::new(),
         }
@@ -466,6 +469,7 @@ impl Form {
             limits: (search.limits.into_iter())
                 .map(|(name, [low, high])| (name, format!("{low} to {high}")))
                 .collect(),
+            periodic: search.periodic.into_iter().collect(),
             fixed: search.fixed.into_iter().collect(),
             contacts: search.contacts.into_iter().map(Near::from).collect(),
         };
@@ -483,7 +487,7 @@ impl Form {
         match form.positions(snapshot) {
             Err(reason) => notes.push(format!("[search]: {reason}")),
             Ok(known) => notes.extend(
-                (form.limits.keys().chain(&form.fixed))
+                (form.limits.keys().chain(&form.periodic).chain(&form.fixed))
                     .filter(|name| !known.contains_key(*name))
                     .map(|name| format!("[search]: {name} is not a position of the phase")),
             ),
@@ -579,6 +583,22 @@ impl Form {
         })
     }
 
+    /// Whether a position of this state has two limits.
+    pub fn limited(&self, name: &str, state: &State) -> bool {
+        let own = matches!(
+            state,
+            State::Free {
+                min: Some(_),
+                max: Some(_)
+            }
+        );
+        let typed = self
+            .limits
+            .get(name)
+            .is_some_and(|text| !text.trim().is_empty());
+        !self.fixed.contains(name) && (typed || own)
+    }
+
     pub fn read(&self, snapshot: &Snapshot) -> Result<Search, String> {
         let experiment = &snapshot.experiment;
         let phase = self.phase(experiment).ok_or("choose a phase")?;
@@ -617,6 +637,14 @@ impl Form {
             points: self.points.clone(),
             bodies: (bodies != experiment.bodies).then_some(bodies),
             limits: limits.collect::<Result<_, String>>()?,
+            periodic: (self.periodic.iter())
+                .filter(|name| {
+                    positions
+                        .get(*name)
+                        .is_some_and(|p| self.limited(name, &p.state))
+                })
+                .cloned()
+                .collect(),
             fixed: self.fixed.iter().filter(|n| known(n)).cloned().collect(),
             contacts: (self.contacts.iter())
                 .map(|near| near.read(phase))
@@ -947,6 +975,7 @@ mod tests {
                 ..body
             }]),
             limits: [("sulfate/so4/theta".to_owned(), [0.0, 90.5])].into(),
+            periodic: vec!["sulfate/so4/theta".into()],
             fixed: vec!["sulfate/Pb/x".into()],
             contacts: vec![
                 Contact::Nearest {

@@ -54,6 +54,9 @@ pub struct Search {
     /// By name of a position parameter, in place of those of the project. A distance or angle
     /// within a body is only searched if it has limits.
     pub limits: BTreeMap<String, [f64; 2]>,
+    /// Position parameters with limits that are one place, where a move goes on from the other end;
+    /// at the limits of the others it turns back.
+    pub periodic: Vec<String>,
     /// Position parameters that stay.
     pub fixed: Vec<String>,
     pub contacts: Vec<Contact>,
@@ -377,21 +380,21 @@ impl Search {
 
     /// The position parameters of the phase, as they are to be searched.
     fn params(&self, start: &Snapshot, phase: &Phase) -> Result<Params, String> {
+        let limited = |state: &State| {
+            matches!(
+                state,
+                State::Free {
+                    min: Some(_),
+                    max: Some(_)
+                }
+            )
+        };
         let mut params = positions(phase, &start.experiment.bodies).map_err(words)?;
         for (name, param) in &mut params {
             let Some(own) = start.params.get(name) else {
                 continue;
             };
             param.value = own.value;
-            let limited = |state: &State| {
-                matches!(
-                    state,
-                    State::Free {
-                        min: Some(_),
-                        max: Some(_)
-                    }
-                )
-            };
             match &own.state {
                 State::Tied(_) => param.state = own.state.clone(),
                 state if limited(state) => param.state = state.clone(),
@@ -413,6 +416,12 @@ impl Search {
                 return refuse(format!("{name} is tied to {formula}"));
             }
             param.state = state;
+        }
+        for name in &self.periodic {
+            let state = params.get(name).map(|param| &param.state);
+            if !state.is_some_and(limited) {
+                return refuse(format!("{name} is periodic between limits, but has none"));
+            }
         }
         Ok(params)
     }
@@ -516,6 +525,7 @@ impl Search {
             Some(own) => Problem::of_profile(&setup, &name, bodies, &params, own, contacts),
             None => Problem::new(&setup, &name, bodies, &params, &observed, contacts),
         };
+        let problem = problem.and_then(|own| own.joined(&self.periodic));
         let problem = problem.map_err(words)?;
         let report =
             hrpd_search::search(&problem, &self.options, control, finished).map_err(words)?;

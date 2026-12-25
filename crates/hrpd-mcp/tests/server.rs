@@ -4545,7 +4545,8 @@ fn the_search_of_an_input_is_given_to_the_tool() {
     let input = folder.join("search.toml");
     let text = std::fs::read_to_string(&input).unwrap();
     let asked = "intensities = \"few.int\"\nfixed = [\"sulfate/Pb/x\"]\n\
-                 limits = { \"sulfate/Pb/z\" = [0.1, 0.6] }\noverlap = { error = 0.05 }\n\
+                 limits = { \"sulfate/Pb/z\" = [0.1, 0.6] }\nperiodic = [\"sulfate/Pb/z\"]\n\
+                 overlap = { error = 0.05 }\n\
                  options = { runs = 1, cycles = 1, temperatures = 2, seed = 4 }\n\
                  [[search.bodies]]\nname = \"own\"\nphase = \"sulfate\"\natoms = [\"S\", \"O1\"]\n\
                  internal = { cartesian = [[0, 0, 0], [0, 0, 1.48]] }\ncentre = [0.1, 0.2, 0.3]\n\
@@ -4558,6 +4559,7 @@ fn the_search_of_an_input_is_given_to_the_tool() {
     for (name, value) in [
         ("fixed", json!(["sulfate/Pb/x"])),
         ("limits", json!({ "sulfate/Pb/z": [0.1, 0.6] })),
+        ("periodic", json!(["sulfate/Pb/z"])),
         ("overlap_error", json!(0.05)),
         ("seed", json!(4)),
     ] {

@@ -603,6 +603,61 @@ fn tied_atoms_move_together() {
 }
 
 #[test]
+fn a_body_with_an_axis_is_found_within_limits_that_join() {
+    let lengths = [("S", 2.847), ("O", 5.803)];
+    let flat = |angles| Body {
+        name: "so3".into(),
+        phase: "A".into(),
+        atoms: ["S1", "O1", "O2", "O3"]
+            .map(|label| Some(label.into()))
+            .into(),
+        internal: Internal::Spherical(vec![
+            [0.0; 3],
+            [1.5, 110.0, 0.0],
+            [1.5, 110.0, 120.0],
+            [1.5, 110.0, 240.0],
+        ]),
+        centre: [0.23, 0.41, 0.17],
+        angles,
+        tls: None,
+    };
+    let start = ["S1", "O1", "O2", "O3"].map(|label| (label, [0.11, 0.12, 0.13], 1.0));
+    let phase = with_lengths(phase(SALT, "P 1 21/c 1", &start), &lengths);
+    let bodies = [flat([63.0, 128.0, 41.0])];
+    let mut params = positions(&phase, &bodies).unwrap();
+    let chi = "A/so3/chi".to_owned();
+    // The true angle is at an end of the range.
+    params.get_mut(&chi).unwrap().state = State::Free {
+        min: Some(41.0),
+        max: Some(161.0),
+    };
+    let truth = values(&params);
+    let make = |observed: &[Observed]| {
+        let made = problem_of(&phase, &bodies, &params, Radiation::Neutron, observed, &[]);
+        made.unwrap()
+    };
+    let any = simulated(&phase, &atoms(&phase), 3.0);
+    let places = make(&any).atoms(&truth).unwrap();
+    let observed = simulated(&phase, &places, 1.5);
+    let joined = std::slice::from_ref(&chi);
+    let problem = make(&observed).joined(joined).unwrap();
+    let options = Options {
+        cycles: 100,
+        ..Options::default()
+    };
+    let report = run(&problem, &options);
+    let best = report.best().unwrap();
+    assert!((41.0..=161.0).contains(&best.values[&chi]));
+    let off = problem.difference(&best.values, &truth, 0.1).unwrap();
+    assert!(off.is_some(), "{best:?}");
+
+    for name in ["A/so3/O1/distance", "A/none/x"] {
+        let refused = make(&observed).joined(&[name.into()]).err().unwrap();
+        assert!(refused.to_string().contains(name), "{refused}");
+    }
+}
+
+#[test]
 fn an_atom_that_would_leave_its_special_position_is_refused() {
     let half = [
         ("Sr1", [0.2, 0.25, 0.3], 1.0),

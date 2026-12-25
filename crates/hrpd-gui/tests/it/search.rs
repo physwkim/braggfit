@@ -313,6 +313,30 @@ fn an_input_without_data_is_searched_in_the_window() {
 }
 
 #[test]
+fn a_range_whose_ends_join_is_set_and_searched() {
+    let mut screen = Screen::opened("", &asking("search-joined", ""), SIZES[0]);
+    screen.tool("Search for a structure");
+    screen.harness.run_steps(3);
+    screen.click("More about the search");
+    screen.harness.run_steps(20);
+    let tick = "join the limits of sulfate/so4/chi";
+    assert!(!screen.sees(tick));
+    let range = "range of sulfate/so4/chi";
+    screen.reach(range);
+    screen.typed(range, "0 to 120");
+    screen.harness.run_steps(3);
+    screen.reach(tick);
+    screen.click(tick);
+    pictures(&mut screen, "search-joined");
+    let job = search(&mut screen);
+    let Some(End::Search { found, .. }) = &job.end else {
+        panic!("{:?}", job.end);
+    };
+    let chi = found.runs[0].values["sulfate/so4/chi"];
+    assert!((0.0..=120.0).contains(&chi), "{chi}");
+}
+
+#[test]
 fn every_kind_of_known_geometry_is_typed_and_searched_with() {
     let mut screen = Screen::opened("", &example("search"), SIZES[0]);
     screen.tool("Search for a structure");

@@ -315,6 +315,21 @@ fn places(ui: &mut Ui, form: &mut Form, id: &str, positions: &[(&String, &Param)
                         false => form.fixed.remove(*position),
                     };
                 }
+            } else {
+                ui.label("");
+            }
+            if form.limited(position, &param.state) {
+                let mut joined = form.periodic.contains(*position);
+                let tick = ui.checkbox(&mut joined, "periodic").on_hover_text(
+                    "The two ends are one place: a move beyond the one goes on from the other",
+                );
+                name(ui.ctx(), tick.id, &format!("join the limits of {position}"));
+                if tick.changed() {
+                    match joined {
+                        true => form.periodic.insert((*position).clone()),
+                        false => form.periodic.remove(*position),
+                    };
+                }
             }
             ui.end_row();
         }
