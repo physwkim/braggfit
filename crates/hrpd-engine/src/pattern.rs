@@ -296,6 +296,13 @@ pub(crate) enum Intensities<'a> {
 /// Derivatives at each point of the data.
 type ByName = Vec<(String, Vec<f64>)>;
 
+struct BackgroundParts {
+    curves: Vec<Curve>,
+    /// Slopes of their sum by the parameters of the bank, by the index of these among those of
+    /// the terms.
+    by_bank: Vec<(usize, Vec<f64>)>,
+}
+
 /// What keeps the background of a fit at [`Setup::background_least`] or above.
 pub(crate) struct Floor {
     /// At each point of the data.
@@ -4161,25 +4168,57 @@ impl<'a> Model<'a> {
         self.nodes.mean(values.collect())
     }
 
-    fn background_parts(&self, params: &Params) -> Result<Vec<Curve>, EngineError> {
-        let parts = self.background_parts_at(&self.nodes.x, params)?.into_iter();
+    fn background_parts(&self, params: &Params) -> Result<BackgroundParts, EngineError> {
+        let BackgroundParts { curves, by_bank } =
+            self.background_parts_at(&self.nodes.x, params)?;
         let mean = |fine: Curve| Curve {
             value: self.nodes.mean(fine.value),
             by_parameters: (fine.by_parameters.into_iter())
                 .map(|row| self.nodes.mean(row))
                 .collect(),
         };
-        Ok(parts.map(mean).collect())
+        Ok(BackgroundParts {
+            curves: curves.into_iter().map(mean).collect(),
+            by_bank: (by_bank.into_iter())
+                .map(|(i, row)| (i, self.nodes.mean(row)))
+                .collect(),
+        })
     }
 
-    fn background_parts_at(&self, x: &[f64], params: &Params) -> Result<Vec<Curve>, EngineError> {
-        let parts = self.setup.background_parts.iter().map(|part| {
+    fn background_parts_at(
+        &self,
+        x: &[f64],
+        params: &Params,
+    ) -> Result<BackgroundParts, EngineError> {
+        let parts = &self.setup.background_parts;
+        let momenta = match self.terms.bank() {
+            Some(bank) if parts.iter().any(|part| part.debye().is_some()) => {
+                let values = self.values(params)?;
+                Some(bank.momenta(x, self.terms.of_bank(&values.terms))?)
+            }
+            _ => None,
+        };
+        let first = self.terms.place_of_bank().start;
+        let mut by_bank: Vec<_> = (momenta.iter().flat_map(|own| &own.slopes))
+            .map(|(i, _)| (first + i, vec![0.0; x.len()]))
+            .collect();
+        let curves = parts.iter().map(|part| {
             let values = (part.parameters().iter())
                 .map(|parameter| value(params, &parameter.name))
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok(part.evaluate(x, &values))
+            let (Some(debye), Some(momenta)) = (part.debye(), &momenta) else {
+                return Ok(part.evaluate(x, &values));
+            };
+            let (curve, by_momentum) = debye.at(&momenta.q, &values);
+            for ((_, sum), (_, slopes)) in by_bank.iter_mut().zip(&momenta.slopes) {
+                for ((sum, by), slope) in sum.iter_mut().zip(&by_momentum).zip(slopes) {
+                    *sum += by * slope;
+                }
+            }
+            Ok(curve)
         });
-        parts.collect()
+        let curves = curves.collect::<Result<_, EngineError>>()?;
+        Ok(BackgroundParts { curves, by_bank })
     }
 
     /// The background at each point of the data, and its slopes by its parameters.
@@ -4192,8 +4231,10 @@ impl<'a> Model<'a> {
             let coefficient = value(params, name)?;
             (whole.iter_mut().zip(column)).for_each(|(b, t)| *b += coefficient * t);
         }
-        let parts = self.setup.background_parts.iter();
-        for (part, curve) in parts.zip(self.background_parts(params)?) {
+        let BackgroundParts { curves, by_bank } = self.background_parts(params)?;
+        let by_bank = by_bank.into_iter();
+        slopes.extend(by_bank.map(|(i, by)| (self.terms.parameters[i].name.clone(), by)));
+        for (part, curve) in self.setup.background_parts.iter().zip(curves) {
             whole
                 .iter_mut()
                 .zip(&curve.value)
@@ -4268,7 +4309,7 @@ impl<'a> Model<'a> {
     /// The data without the parts of the background that are not the polynomial.
     pub fn above_parts(&self, params: &Params) -> Result<Vec<f64>, EngineError> {
         let mut rest = self.setup.data.intensity.clone();
-        for curve in self.background_parts_at(&self.setup.data.two_theta, params)? {
+        for curve in (self.background_parts_at(&self.setup.data.two_theta, params)?).curves {
             rest.iter_mut().zip(curve.value).for_each(|(y, b)| *y -= b);
         }
         Ok(rest)
@@ -4684,7 +4725,7 @@ impl<'a> Model<'a> {
             }
         }
         let parts = self.background_parts(params)?;
-        for part in &parts {
+        for part in &parts.curves {
             background
                 .iter_mut()
                 .zip(&part.value)
@@ -4744,8 +4785,16 @@ impl<'a> Model<'a> {
                     }
                 }
                 Slot::Background(i) => values = self.chebyshev(i),
-                Slot::BackgroundPart(k, i) => values.clone_from(&parts[k].by_parameters[i]),
+                Slot::BackgroundPart(k, i) => {
+                    values.clone_from(&parts.curves[k].by_parameters[i]);
+                }
                 _ => widen(&mut values, w),
+            }
+            if let Slot::Term(i) = slot {
+                let own = parts.by_bank.iter().filter(|(other, _)| *other == i);
+                for (_, slopes) in own {
+                    (values.iter_mut().zip(slopes)).for_each(|(sum, by)| *sum += by);
+                }
             }
             Column { start: 0, values }
         });
@@ -5064,9 +5113,11 @@ mod tests {
             }),
             ..TimeOfFlight::new(90.0, 5000.0, pulse)
         };
+        setup.background_parts = vec![Arc::new(crate::Debye::over_times(4000.0, &[1.6]).unwrap())];
         let mut params = at_one_angle(&mut setup, TermSpec::TimeOfFlight(spec));
         let mut set = |name: &str, value: f64| params.get_mut(name).unwrap().value = value;
         for (name, value) in [
+            ("background/debye1", 60.0),
             ("zero", -4.0),
             ("difA", 3.0),
             ("difB", 2.0),
@@ -5175,8 +5226,10 @@ mod tests {
             }),
             ..EnergyDispersive::new(14.0)
         };
+        setup.background_parts = vec![Arc::new(crate::Debye::over_energies(20.0, &[1.6]).unwrap())];
         let mut params = at_one_angle(&mut setup, TermSpec::EnergyDispersive(spec));
         for (name, value) in [
+            ("background/debye1", 60.0),
             ("zero", 0.03),
             ("gain", 1.002),
             ("gain2", 1.0e-5),
@@ -5189,6 +5242,47 @@ mod tests {
             params.get_mut(&format!("pattern/{name}")).unwrap().value = value;
         }
         (setup, params)
+    }
+
+    #[test]
+    fn a_debye_background_goes_by_the_calibration_of_the_bank() {
+        const R: f64 = 1.6;
+        let sin = 7.0_f64.to_radians().sin();
+        let times = bank(None, PulseShape::Symmetric);
+        let of_energy = energies(Sampling::Point, crate::SpecimenShape::Plate);
+        let time = |d: f64| -4.0 + 5000.0 * d + 3.0 * d * d + 2.0 / d;
+        let channel = |d: f64| {
+            let energy = 12.398_419_843 / (2.0 * d * sin);
+            0.03 + 1.002 * energy + 1.0e-5 * energy * energy
+        };
+        let places: [&dyn Fn(f64) -> f64; 2] = [&time, &channel];
+        for ((mut setup, params), place) in [times, of_energy].into_iter().zip(places) {
+            let ends = data_ends(&setup);
+            let mut d: Vec<f64> = (0..4000).map(|i| 0.5 + 1.0e-3 * f64::from(i)).collect();
+            d.retain(|&d| (ends[0]..ends[1]).contains(&place(d)));
+            assert!(d.len() > 100);
+            d.sort_by(|a, b| place(*a).total_cmp(&place(*b)));
+            setup.data = Arc::new(hrpd_io::Pattern {
+                two_theta: d.iter().map(|&d| place(d)).collect(),
+                intensity: vec![100.0; d.len()],
+                sigma: None,
+            });
+            let own = |amplitude: f64| {
+                let mut params = params.clone();
+                let debye = params.get_mut("pattern/background/debye1").unwrap();
+                debye.value = amplitude;
+                calculate(&setup, &params).unwrap().background
+            };
+            for (i, (with, without)) in own(60.0).iter().zip(own(0.0)).enumerate() {
+                let x = 2.0 * std::f64::consts::PI * R / d[i];
+                let expected = 60.0 * x.sin() / x;
+                assert!((with - without - expected).abs() < 1.0e-6, "{}", d[i]);
+                let part = |name: &str| Ok(params[name].value);
+                let at = setup.data.two_theta[i];
+                let alone = crate::background_part_at(&setup, 0, at, part).unwrap();
+                assert!((alone - expected).abs() < 1.0e-6, "{}", d[i]);
+            }
+        }
     }
 
     #[test]
@@ -5241,6 +5335,7 @@ mod tests {
             sigma: None,
         });
         setup.terms.truncate(1);
+        setup.background_parts.clear();
         let mut params = initial_parameters(&setup).unwrap();
         let [scale, zero, gain, bend] = [2.0, 0.03, 1.002, 1.0e-4];
         let (sigma, gamma) = ([2.0e-3, 1.0e-4, 3.0e-6], [0.01, 1.0e-3]);
@@ -5652,10 +5747,11 @@ mod tests {
     /// Of the reflections before a time one factor, of those after it another.
     #[test]
     fn a_curve_of_the_intensities_follows_the_axis() {
-        for (setup, mut params) in [
+        for (mut setup, mut params) in [
             bank(None, PulseShape::BackToBack),
             energies(Sampling::Point, crate::SpecimenShape::Plate),
         ] {
+            setup.background_parts.clear();
             for (name, param) in params.iter_mut() {
                 if name.starts_with("pattern/background/") {
                     param.value = 0.0;

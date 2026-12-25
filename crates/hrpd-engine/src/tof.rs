@@ -9,7 +9,7 @@ use phasesmith_core::{GridView, TofIncidentSpectrum};
 use serde::{Deserialize, Serialize};
 
 use crate::absorption::{hollow_transmission, transmission};
-use crate::background::{curvature, spline};
+use crate::background::{Momenta, curvature, spline};
 use crate::instrument::ResolutionFile;
 use crate::model::{Line, Params, Phase, Radiation, Sampling, Setup, State};
 use crate::shapes::{Along, Drawn, accumulate, thompson_cox_hastings};
@@ -1207,6 +1207,33 @@ impl FixedAngle for Bank {
 
     fn places(&self, [first, last]: [f64; 2], values: &[f64]) -> Result<[f64; 2], EngineError> {
         Ok([self.arriving(first, values)?, self.arriving(last, values)?])
+    }
+
+    fn momenta(&self, x: &[f64], values: &[f64]) -> Result<Momenta, EngineError> {
+        let mut known: Option<f64> = None;
+        Momenta::new(x, |time| {
+            // Newton's steps from the place before.
+            let near = known.and_then(|mut d| {
+                for _ in 0..20 {
+                    let at = self.time(d, values);
+                    let step = (time - at.value) / at.by_wavelength;
+                    d *= 1.0 + step;
+                    if !(d > 0.0 && step.abs() < 0.5) {
+                        return None;
+                    }
+                    if step.abs() < 1.0e-14 {
+                        break;
+                    }
+                }
+                Some(d)
+            });
+            let d = near.map_or_else(|| self.arriving(time, values), Ok)?;
+            known = Some(d);
+            let q = 2.0 * PI / d;
+            let at = self.time(d, values);
+            let by = at.by_parameters.iter().map(|by| q * by / at.by_wavelength);
+            Ok((q, by.collect()))
+        })
     }
 
     /// Δ2θ = -2 tan θ Δd/d and Δt = difC Δd.

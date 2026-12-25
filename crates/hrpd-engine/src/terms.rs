@@ -10,6 +10,7 @@ use phasesmith_core::GridView;
 use serde::{Deserialize, Serialize};
 
 use crate::axial::{self, Axial};
+use crate::background::Momenta;
 use crate::energy::EnergyDetector;
 use crate::list::ListKind;
 use crate::model::{Line, Phase, Setup};
@@ -972,6 +973,9 @@ pub(crate) trait FixedAngle: Term {
     /// Its values at the `ends` of the data, the lower one first.
     fn places(&self, ends: [f64; 2], values: &[f64]) -> Result<[f64; 2], EngineError>;
 
+    /// Of these places of the axis.
+    fn momenta(&self, x: &[f64], values: &[f64]) -> Result<Momenta, EngineError>;
+
     /// How far along the axis, away from 0 or towards it, a line goes per degree of Δ2θ that a term
     /// about the specimen gives.
     fn per_degree(&self, ray: &Ray, values: &[f64]) -> Effect;
@@ -1218,8 +1222,13 @@ impl Terms {
 
     /// Of the bank, among `values`.
     pub fn of_bank<'a>(&self, values: &'a [f64]) -> &'a [f64] {
+        &values[self.place_of_bank()]
+    }
+
+    /// Of its parameters.
+    pub fn place_of_bank(&self) -> Range<usize> {
         let own = self.bank.as_ref().map(|(_, place)| &self.terms[*place].1);
-        own.map_or(&[], |own| &values[own.clone()])
+        own.map_or(0..0, Clone::clone)
     }
 
     /// On an axis of times or energies: `effect` of the term at `place` in its unit, when it is in

@@ -8,9 +8,10 @@ use hrpd_io::Pattern;
 use serde::{Deserialize, Serialize};
 
 use crate::anomalous::HC;
-use crate::energy::EnergyDispersive;
+use crate::energy::{EnergyDetector, EnergyDispersive};
 use crate::shapes::split;
-use crate::terms::{Parameter, UNLIMITED};
+use crate::terms::{FixedAngle, Parameter, UNLIMITED};
+use crate::tof::Bank;
 use crate::{EngineError, Setup, TimeOfFlight};
 
 /// A background and its derivatives.
@@ -93,6 +94,11 @@ pub trait Background: Debug + Send + Sync {
 
     /// At these 2θ (degrees).
     fn evaluate(&self, two_theta: &[f64], values: &[f64]) -> Curve;
+
+    /// For a part that goes by Q: on an axis of times or energies the calibration gives it.
+    fn debye(&self) -> Option<&Debye> {
+        None
+    }
 
     /// The 2θ it was given for; what it says beyond them is a guess.
     fn range(&self) -> Option<[f64; 2]> {
@@ -312,13 +318,74 @@ impl Momentum {
     }
 }
 
+/// Q = 2π/d (Å⁻¹) of places on the axis of a bank, and its slopes by the parameters of the bank
+/// that place its lines.
+pub(crate) struct Momenta {
+    pub q: Vec<f64>,
+    pub slopes: Vec<(usize, Vec<f64>)>,
+}
+
+impl Momenta {
+    /// From `one` place after the other: Q and its slopes by all parameters.
+    pub fn new(
+        x: &[f64],
+        mut one: impl FnMut(f64) -> Result<(f64, Vec<f64>), EngineError>,
+    ) -> Result<Self, EngineError> {
+        let mut q = Vec::with_capacity(x.len());
+        let mut slopes: Vec<(usize, Vec<f64>)> = Vec::new();
+        for (point, &place) in x.iter().enumerate() {
+            let (own, by) = one(place)?;
+            q.push(own);
+            for (i, by) in by.into_iter().enumerate().filter(|(_, by)| *by != 0.0) {
+                let known = slopes.iter().position(|(other, _)| *other == i);
+                let known = known.unwrap_or_else(|| {
+                    slopes.push((i, vec![0.0; x.len()]));
+                    slopes.len() - 1
+                });
+                slopes[known].1[point] = by;
+            }
+        }
+        Ok(Self { q, slopes })
+    }
+}
+
+/// What part `k` of the background of `setup` gives at a place of the axis, with `value` of the
+/// parameters by name.
+pub fn background_part_at(
+    setup: &Setup,
+    k: usize,
+    at: f64,
+    value: impl Fn(&str) -> Result<f64, EngineError>,
+) -> Result<f64, EngineError> {
+    let of = |all: Vec<Parameter>| -> Result<Vec<f64>, EngineError> {
+        all.iter().map(|own| value(&own.name)).collect()
+    };
+    let part = &setup.background_parts[k];
+    let values = of(part.parameters())?;
+    let Some(debye) = part.debye() else {
+        return Ok(part.evaluate(&[at], &values).value[0]);
+    };
+    let bank: Option<Arc<dyn FixedAngle>> = match (Bank::of(setup)?, EnergyDispersive::of(setup)) {
+        (Some(bank), _) => Some(Arc::new(bank)),
+        (None, Some(detector)) => Some(Arc::new(EnergyDetector::new(&detector)?)),
+        (None, None) => None,
+    };
+    Ok(match bank {
+        Some(bank) => {
+            let momenta = bank.momenta(&[at], &of(bank.parameters())?)?;
+            debye.at(&momenta.q, &values).0.value[0]
+        }
+        None => part.evaluate(&[at], &values).value[0],
+    })
+}
+
 impl Debye {
     /// Starts from these distances with no amplitude. `wavelength` is that of the reference line.
     pub fn new(wavelength: f64, distances: &[f64]) -> Result<Self, EngineError> {
         Self::over(Momentum::Angle(wavelength), distances)
     }
 
-    /// Q of a time of flight t is 2π difC/t: that of the elastic line without zero and difA.
+    /// Alone Q of a time of flight t is 2π difC/t; in a pattern the parameters of its bank give it.
     pub fn over_times(dif_c: f64, distances: &[f64]) -> Result<Self, EngineError> {
         Self::over(Momentum::Time(dif_c), distances)
     }
@@ -348,6 +415,31 @@ impl Debye {
             axis,
             distances: distances.to_vec(),
         })
+    }
+
+    /// At these Q (Å⁻¹), with the slopes by them.
+    pub(crate) fn at(&self, q: &[f64], values: &[f64]) -> (Curve, Vec<f64>) {
+        let mut value = vec![0.0; q.len()];
+        let mut by_momentum = vec![0.0; q.len()];
+        let mut by_parameters = Vec::with_capacity(values.len());
+        for &[amplitude, r] in values.as_chunks::<2>().0 {
+            let mut by_amplitude = Vec::with_capacity(q.len());
+            let mut by_distance = Vec::with_capacity(q.len());
+            for ((total, by_momentum), &q) in value.iter_mut().zip(&mut by_momentum).zip(q) {
+                let (wave, slope) = sinc(q * r);
+                *total += amplitude * wave;
+                *by_momentum += amplitude * slope * r;
+                by_amplitude.push(wave);
+                by_distance.push(amplitude * slope * q);
+            }
+            by_parameters.push(by_amplitude);
+            by_parameters.push(by_distance);
+        }
+        let curve = Curve {
+            value,
+            by_parameters,
+        };
+        (curve, by_momentum)
     }
 
     /// The parts of the background with what the axis of `setup` says now.
@@ -428,25 +520,12 @@ impl Background for Debye {
     }
 
     fn evaluate(&self, two_theta: &[f64], values: &[f64]) -> Curve {
-        let mut value = vec![0.0; two_theta.len()];
-        let mut by_parameters = Vec::with_capacity(values.len());
-        for &[amplitude, r] in values.as_chunks::<2>().0 {
-            let mut by_amplitude = Vec::with_capacity(two_theta.len());
-            let mut by_distance = Vec::with_capacity(two_theta.len());
-            for (total, x) in value.iter_mut().zip(two_theta) {
-                let q = self.axis.at(*x);
-                let (wave, slope) = sinc(q * r);
-                *total += amplitude * wave;
-                by_amplitude.push(wave);
-                by_distance.push(amplitude * slope * q);
-            }
-            by_parameters.push(by_amplitude);
-            by_parameters.push(by_distance);
-        }
-        Curve {
-            value,
-            by_parameters,
-        }
+        let q: Vec<f64> = two_theta.iter().map(|x| self.axis.at(*x)).collect();
+        self.at(&q, values).0
+    }
+
+    fn debye(&self) -> Option<&Debye> {
+        Some(self)
     }
 }
 

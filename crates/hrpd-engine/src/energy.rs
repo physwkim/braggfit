@@ -1,11 +1,14 @@
 //! A detector that measures the energy of X-rays at a scattering angle that stays: every reflection
 //! has its own wavelength λ = 2 d sin θ.
 
+use std::f64::consts::PI;
+
 use phasesmith_core::GridView;
 use serde::{Deserialize, Serialize};
 
 use crate::anomalous::HC;
 use crate::axial::Axial;
+use crate::background::Momenta;
 use crate::model::{Phase, Setup};
 use crate::shapes::{Drawn, accumulate, thompson_cox_hastings};
 use crate::terms::{
@@ -400,6 +403,19 @@ impl FixedAngle for EnergyDetector {
         // A detector may begin below the zero of its calibration.
         let low = Self::arriving(first, values).unwrap_or(0.0);
         Ok([low, Self::arriving(last, values)?])
+    }
+
+    fn momenta(&self, x: &[f64], values: &[f64]) -> Result<Momenta, EngineError> {
+        Momenta::new(x, |channel| {
+            // A detector may begin below the zero of its calibration.
+            let Ok(energy) = Self::arriving(channel, values) else {
+                return Ok((0.0, Vec::new()));
+            };
+            let q = 2.0 * PI * self.wavelength(1.0) * energy / (1.0e-3 * HC);
+            let at = Self::position(energy, values);
+            let by = at.by_parameters.iter().map(|by| q * by / at.by_wavelength);
+            Ok((q, by.collect()))
+        })
     }
 
     /// ΔE per degree of Δ2θ that a term about the specimen gives at the angle of the detector, for
