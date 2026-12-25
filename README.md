@@ -438,7 +438,7 @@ pseudo-Voigt peaks, with `[low, high]` for a FWHM or η that differs between the
 `inverse = { at = 10, terms = 3 }` adds b₁ (10/2θ) + b₂ (10/2θ)² + b₃ (10/2θ)³ for a background that rises towards the beam;
 `pattern/background/inverse1`, … are the heights of the terms at 2θ = `at`, and 1 there gives the B₁ to B₃ of FullProf's
 background −3. `least = 0` keeps the background of a fit at this value or above at every point, whatever its parts; a warning says where it
-rests there. It does not go with `filter`.
+rests there. With `filter` the filtered background is cut off at this value.
 `held = 3` leaves the refined parameters of the background where they start for the first three iterations of a fit, or until
 the others have converged, so that a flexible background does not take what belongs to peaks that are not yet in place.
 

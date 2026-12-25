@@ -39,7 +39,7 @@ pub fn area_squares<'a>(
     let count = part.model.extracted_count();
     let intensities = vec![1.0; count];
     let shapes = (part.model).evaluate(&local, &Intensities::Extracted(&intensities), &[])?;
-    let mut shapes = part.model.filtered(shapes).reflections;
+    let mut shapes = part.model.filtered(shapes, &local, &[])?.reflections;
     let mut numbered = reflections.clone();
     for (i, one) in numbered.iter_mut().enumerate() {
         one.area = (i + 1) as f64;

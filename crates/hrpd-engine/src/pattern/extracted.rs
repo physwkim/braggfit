@@ -279,7 +279,8 @@ impl Model<'_> {
                 phases: Vec::new(),
             });
         }
-        let whole = self.filtered(self.evaluate(params, &Intensities::Extracted(areas), &[])?);
+        let whole = self.evaluate(params, &Intensities::Extracted(areas), &[])?;
+        let whole = self.filtered(whole, params, &[])?;
         let above = |y: &[f64]| -> Vec<f64> {
             (y.iter().zip(&whole.background))
                 .map(|(y, background)| y - background)

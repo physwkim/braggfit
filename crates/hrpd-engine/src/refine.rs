@@ -160,7 +160,8 @@ fn calculated(
 ) -> Result<Calculation, EngineError> {
     let model = Model::new(setup)?.with_known_reflections(params, extracted)?;
     let areas = model.areas(extracted, params)?;
-    let result = model.filtered(model.evaluate(params, &Intensities::Extracted(&areas), &[])?);
+    let result = model.evaluate(params, &Intensities::Extracted(&areas), &[])?;
+    let result = model.filtered(result, params, &[])?;
     let mut warnings = model.structure_warnings();
     warnings.extend(model.atom_warnings(params)?);
     warnings.extend(model.range_warnings());
@@ -1300,7 +1301,6 @@ fn refine_with(
         let mut found: Vec<String> = model.shape_warning(&local)?.into_iter().collect();
         found.extend(model.cautions(&local));
         found.extend(model.range_warnings());
-        found.extend(model.floor_warning(&local)?);
         if let Some(bank) = Bank::of(part.setup)? {
             found.extend(bank.calibration_warnings(&local));
         }
@@ -1361,6 +1361,7 @@ fn refine_with(
             &fit.point.y[range.clone()],
             &fit.point.detail[range.clone()],
         );
+        warnings.extend(model.floor_warning(background).map(|text| part.say(text)));
         let own = part.setup.sigma().ok_or(EngineError::NoWeighting)?;
         patterns.push(Fitted {
             name: part.name.to_owned(),

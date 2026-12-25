@@ -1374,18 +1374,13 @@ impl<'a> Model<'a> {
         if let Some(window) = setup.background_filter {
             evenly_spaced(&setup.data.two_theta, window)?;
         }
-        if let Some(least) = setup.background_least {
-            if !least.is_finite() {
-                return Err(EngineError::Unsupported(
-                    "the least value of the background is not a number".into(),
-                ));
-            }
-            if setup.background_filter.is_some() {
-                return Err(EngineError::Unsupported(
-                    "the background of a Fourier filter follows the data and takes no least value"
-                        .into(),
-                ));
-            }
+        if setup
+            .background_least
+            .is_some_and(|least| !least.is_finite())
+        {
+            return Err(EngineError::Unsupported(
+                "the least value of the background is not a number".into(),
+            ));
         }
         let refinable = |term: &Shared<dyn Term>| term.spec() == Some(TermSpec::Wavelength);
         if setup.terms.iter().any(refinable) {
@@ -4202,18 +4197,18 @@ impl<'a> Model<'a> {
     ) -> Result<BackgroundParts, EngineError> {
         let parts = &self.setup.background_parts;
         let bank = match self.terms.bank() {
-        let [zero, wavelength] = Debye::PLACES;
-        let given = |name: &str| {
-            let is_there = self.entries.contains_key(name);
-            is_there.then(|| value(params, name)).transpose()
-        };
-        let (zero, wavelength) = (given(zero)?.unwrap_or(0.0), given(wavelength)?);
             Some(bank) if parts.iter().any(|part| part.debye().is_some()) => {
                 let values = self.values(params)?;
                 Some(bank.momenta(x, self.terms.of_bank(&values.terms))?)
             }
             _ => None,
         };
+        let [zero, wavelength] = Debye::PLACES;
+        let given = |name: &str| {
+            let is_there = self.entries.contains_key(name);
+            is_there.then(|| value(params, name)).transpose()
+        };
+        let (zero, wavelength) = (given(zero)?.unwrap_or(0.0), given(wavelength)?);
         let first = self.terms.place_of_bank().start;
         let name_of = |i: usize| match bank {
             Some(_) => self.terms.parameters[first + i].name.clone(),
@@ -4221,6 +4216,12 @@ impl<'a> Model<'a> {
         };
         let mut by_place: Vec<(String, Vec<f64>)> = Vec::new();
         let curves = parts.iter().map(|part| {
+            let values = (part.parameters().iter())
+                .map(|parameter| value(params, &parameter.name))
+                .collect::<Result<Vec<_>, _>>()?;
+            let Some(debye) = part.debye() else {
+                return Ok(part.evaluate(x, &values));
+            };
             let angles;
             let momenta = match &bank {
                 Some(own) => own,
@@ -4228,12 +4229,6 @@ impl<'a> Model<'a> {
                     angles = debye.momenta(x, zero, wavelength)?;
                     &angles
                 }
-            };
-            let values = (part.parameters().iter())
-                .map(|parameter| value(params, &parameter.name))
-                .collect::<Result<Vec<_>, _>>()?;
-            let Some(debye) = part.debye() else {
-                return Ok(part.evaluate(x, &values));
             };
             let (curve, by_momentum) = debye.at(&momenta.q, &values);
             for (i, slopes) in &momenta.slopes {
@@ -4277,18 +4272,25 @@ impl<'a> Model<'a> {
         Ok((whole, slopes))
     }
 
-    /// How far the background is below [`Setup::background_least`] where it is lowest against it.
+    /// [`Setup::background_least`] for the parameters. With a filter none of them can keep it:
+    /// [`Self::filtered`] does.
+    fn least(&self) -> Option<f64> {
+        let has_filter = self.setup.background_filter.is_some();
+        self.setup.background_least.filter(|_| !has_filter)
+    }
+
+    /// How far the background is below [`Self::least`] where it is lowest against it.
     pub fn shortfall(&self, params: &Params) -> Result<f64, EngineError> {
-        let Some(least) = self.setup.background_least else {
+        let Some(least) = self.least() else {
             return Ok(0.0);
         };
         let (background, _) = self.background(params)?;
         Ok(background.iter().fold(0.0, |most, b| (least - b).max(most)))
     }
 
-    /// The background above [`Setup::background_least`] at each point; refused where it is below.
+    /// The background above [`Self::least`] at each point; refused where it is below.
     pub fn floor(&self, params: &Params) -> Result<Option<Floor>, EngineError> {
-        let Some(least) = self.setup.background_least else {
+        let Some(least) = self.least() else {
             return Ok(None);
         };
         let (mut above, slopes) = self.background(params)?;
@@ -4305,13 +4307,10 @@ impl<'a> Model<'a> {
         Ok(Some(Floor { above, slopes }))
     }
 
-    /// Where the background rests on its least value.
-    pub fn floor_warning(&self, params: &Params) -> Result<Option<String>, EngineError> {
+    /// Where the `background` of a fit rests on its least value.
+    pub fn floor_warning(&self, background: &[f64]) -> Option<String> {
         const NEAR: f64 = 1.0e-5;
-        let Some(least) = self.setup.background_least else {
-            return Ok(None);
-        };
-        let (background, _) = self.background(params)?;
+        let least = self.setup.background_least?;
         let size = background
             .iter()
             .fold(least.abs(), |most, b| b.abs().max(most));
@@ -4329,13 +4328,13 @@ impl<'a> Model<'a> {
         }
         let shown: Vec<String> = at.iter().take(5).map(|x| format!("{x:.2}")).collect();
         let more = if at.len() > shown.len() { ", …" } else { "" };
-        Ok((!at.is_empty()).then(|| {
+        (!at.is_empty()).then(|| {
             format!(
                 "the background rests on its least value {least} at {}{more}: the data ask for \
                  less there",
                 shown.join(", ")
             )
-        }))
+        })
     }
 
     /// The data without the parts of the background that are not the polynomial.
@@ -4367,10 +4366,17 @@ impl<'a> Model<'a> {
 
     /// With the slow waves F(y - c) of what the calculated pattern c leaves of the data y in the
     /// background. The sum c + F(y - c) follows from the parameters alone, so the fit sees its
-    /// exact derivatives (1 - F) ∂c and nothing has to be kept from cycle to cycle.
-    pub fn filtered(&self, mut own: Evaluation) -> Evaluation {
+    /// exact derivatives (1 - F) ∂c and nothing has to be kept from cycle to cycle. Where that
+    /// background would be below [`Setup::background_least`] it is this value, and only the
+    /// peaks have slopes. `own` has the columns `wanted`.
+    pub fn filtered(
+        &self,
+        mut own: Evaluation,
+        params: &Params,
+        wanted: &[String],
+    ) -> Result<Evaluation, EngineError> {
         let Some(window) = self.setup.background_filter else {
-            return own;
+            return Ok(own);
         };
         let rest: Vec<f64> = (self.setup.data.intensity.iter())
             .zip(&own.y)
@@ -4380,8 +4386,22 @@ impl<'a> Model<'a> {
             own.y[i] += slow;
             own.background[i] += slow;
         }
+        let mut rests = Vec::new();
+        if let Some(least) = self.setup.background_least {
+            for (i, (y, b)) in own.y.iter_mut().zip(&mut own.background).enumerate() {
+                if *b < least {
+                    *y += least - *b;
+                    *b = least;
+                    rests.push(i);
+                }
+            }
+        }
+        let slopes = match rests.is_empty() || wanted.is_empty() {
+            true => Vec::new(),
+            false => self.background(params)?.1,
+        };
         let points = own.y.len();
-        let without = |columns: Vec<Column>| {
+        let without = |columns: Vec<Column>, names: &[String]| {
             execution().map_ordered(columns.len(), 2, |i| {
                 let Column { start, values } = &columns[i];
                 let mut whole = vec![0.0; points];
@@ -4389,7 +4409,13 @@ impl<'a> Model<'a> {
                 let slow = fourier_filter(&whole, window);
                 let largest = |values: &[f64]| values.iter().fold(0.0f64, |m, v| m.max(v.abs()));
                 let before = largest(&whole);
+                let own = names.get(i);
+                let own = own.and_then(|own| slopes.iter().find(|(name, _)| name == own));
+                let peaks: Vec<f64> = (rests.iter())
+                    .map(|&at| whole[at] - own.map_or(0.0, |(_, slopes)| slopes[at]))
+                    .collect();
                 whole.iter_mut().zip(slow).for_each(|(v, slow)| *v -= slow);
+                rests.iter().zip(peaks).for_each(|(&at, v)| whole[at] = v);
                 // A constant or a line goes into the background whole. Its rounding would pass
                 // for a derivative.
                 if largest(&whole) < 1.0e-9 * before {
@@ -4401,9 +4427,9 @@ impl<'a> Model<'a> {
                 }
             })
         };
-        own.columns = without(own.columns);
-        own.reflections = without(own.reflections);
-        own
+        own.columns = without(own.columns, wanted);
+        own.reflections = without(own.reflections, &[]);
+        Ok(own)
     }
 
     /// The pattern at `params` and its derivatives by `wanted`.
@@ -5054,7 +5080,7 @@ mod tests {
         let error = |name: &String| -> (f64, bool) {
             let wanted = [name.clone()];
             let analytic = model.evaluate(&params, &intensities, &wanted).unwrap();
-            let analytic = model.filtered(analytic);
+            let analytic = model.filtered(analytic, &params, &wanted).unwrap();
             // The pattern is linear in the background, and small steps are lost in rounding.
             let linear = name.strip_prefix("pattern/background/");
             let linear = linear.is_some_and(|order| order.parse::<usize>().is_ok());
@@ -5065,8 +5091,8 @@ mod tests {
             let at = |sign: f64| {
                 let mut moved = params.clone();
                 moved.get_mut(name).unwrap().value += sign * step;
-                let moved = model.evaluate(&moved, &intensities, &[]).unwrap();
-                model.filtered(moved).y
+                let own = model.evaluate(&moved, &intensities, &[]).unwrap();
+                model.filtered(own, &moved, &[]).unwrap().y
             };
             let difference = |sign: f64| -> Vec<f64> {
                 let (up, down) = (at(sign), at(-sign));
@@ -6172,6 +6198,13 @@ mod tests {
             Arc::new(crate::Measured::new(file).unwrap()),
         ];
         setup.background_filter = filter;
+        if filter.is_some() {
+            // The background rests on it at half of the points.
+            let start = initial_parameters(&setup).unwrap();
+            let mut background = calculate(&setup, &start).unwrap().background;
+            background.sort_by(f64::total_cmp);
+            setup.background_least = Some(background[background.len() / 2]);
+        }
         let mut second = setup.phases[0].clone();
         second.name = "h".into();
         second.own_widths = true;
