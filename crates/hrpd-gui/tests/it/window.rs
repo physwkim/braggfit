@@ -1027,6 +1027,7 @@ fn files_come_in_and_go_out() {
     screen.until("plane", |s| s.session().place().section.is_some());
     for (item, file) in [
         ("Report…", "out.txt"),
+        ("Archive…", "archive.cif"),
         ("Correlation matrix…", "correlations.txt"),
         ("Curves of pattern…", "curves.txt"),
         ("Iterations of pattern…", "iterations.txt"),
@@ -1058,6 +1059,16 @@ fn files_come_in_and_go_out() {
         screen.until(file, |s| s.sees(file));
         assert!(path.metadata().unwrap().len() > 100, "{file}");
     }
+    let items = folder.join("items.cif");
+    std::fs::write(&items, "data_items\n_diffrn_ambient_temperature 295\n").unwrap();
+    let path = folder.join("with-items.cif");
+    screen.pick(&items);
+    screen.pick(&path);
+    screen.click("Export");
+    screen.click("Archive with items of a CIF…");
+    screen.until("archive", |s| s.sees("with-items.cif"));
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("_diffrn_ambient_temperature 295\n"));
     screen.pick(&folder.join("g.cif"));
     screen.click("1 Data");
     screen.reach("Add from CIF…");

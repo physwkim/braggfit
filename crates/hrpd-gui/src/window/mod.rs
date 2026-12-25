@@ -90,6 +90,8 @@ pub enum Purpose {
     Open,
     SaveAs,
     Export(Export),
+    /// A CIF whose items go into the archive that is then asked for.
+    ArchiveItems,
     /// New data of these, which are not of the project.
     Combine(Combination),
     /// For a new refinement.
@@ -690,7 +692,7 @@ impl App {
         own.unwrap_or_else(|| self.session.place().folder.clone())
     }
 
-    fn take(&mut self, picked: Picked) {
+    fn take(&mut self, ctx: &egui::Context, picked: Picked) {
         let Picked {
             purpose,
             base,
@@ -716,6 +718,11 @@ impl App {
                 }
             },
             Purpose::Export(export) => Action::Export(export, path),
+            Purpose::ArchiveItems => {
+                let items = Some(path);
+                self.ask(ctx, Purpose::Export(Export::Archive { items }));
+                return;
+            }
             Purpose::Combine(asked) => Action::Combine(asked, path),
             Purpose::TableOf { job } => Action::Table { job, path },
             Purpose::NewData => {
@@ -1189,6 +1196,18 @@ impl App {
                 ui.menu_button("Export", |ui| {
                     if ui.button("Report…").clicked() {
                         self.ask(&ctx, Purpose::Export(Export::Report));
+                    }
+                    let about = "The whole refinement as one CIF for an archive or a journal: \
+                                 phases with bonds and angles, data, curves, reflections";
+                    if ui.button("Archive…").on_hover_text(about).clicked() {
+                        self.ask(&ctx, Purpose::Export(Export::Archive { items: None }));
+                    }
+                    let about = "First choose a CIF with what is not known here, such as the \
+                                 authors, the temperature and the instrument. A block named like \
+                                 a pattern or a phase goes to the block of that";
+                    let button = ui.button("Archive with items of a CIF…");
+                    if button.on_hover_text(about).clicked() {
+                        self.ask(&ctx, Purpose::ArchiveItems);
                     }
                     if ui.button("Correlation matrix…").clicked() {
                         self.ask(&ctx, Purpose::Export(Export::Correlations));
@@ -2477,6 +2496,14 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ..ask("Save the project", new(".h5"))
         },
         Purpose::Export(Export::Report) => ask("Export the report", new("-report.txt")),
+        Purpose::Export(Export::Archive { .. }) => Question {
+            kinds: vec![("CIF", &["cif"])],
+            ..ask("Export the archive", new("-archive.cif"))
+        },
+        Purpose::ArchiveItems => Question {
+            kinds: vec![("CIF", &["cif"]), ("any file", &["*"])],
+            ..ask("Choose the CIF of further items", None)
+        },
         Purpose::Export(Export::Correlations) => {
             ask("Export the correlation matrix", new("-correlations.txt"))
         }
@@ -2759,7 +2786,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.answers();
         while let Ok(picked) = self.picked.try_recv() {
-            self.take(picked);
+            self.take(&ctx, picked);
         }
         if ctx.input(|input| input.viewport().close_requested()) && !self.closing {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);

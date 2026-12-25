@@ -962,6 +962,14 @@ by the same endings. These hold the cell, the group and the atoms, no moments an
 gets every atom of the cell with the charge its CIF gives and the covalent radius. PowderCell gets the number of the group where this
 says all; another setting, or a group with two origins, goes out as `RGNR 1` with every atom of the cell. TIDY needs a setting of the
 tables, a monoclinic one with the axis b, and others are refused. The layouts of CaRIne and PowderCell follow files and pages shown in public; neither program was run.
+`hrpd archive lab6.h5 --out lab6-archive.cif --with items.cif` writes the whole refinement as one CIF for an archive or a journal, by the
+names of the core and the powder dictionary of the IUCr: a block for each phase with its density, bonds and angles, and one for each
+pattern with every point, its weight and curves, the reflections, the agreement and the weight fractions; one phase with one pattern
+share a block. What counts as a bond is judged as in the picture of the structure: up to 1.15 times the sum of the covalent radii.
+`--with` names a CIF with what is not known here, such as the authors, the temperature and the instrument: a block named like a
+pattern or a phase goes to the block of that, any other to the first; an item with the value `?` is left out, and one that the refinement
+already gives is refused. Moments and waves are left out with a remark, and so are flipping ratios and the points of a G(r),
+for which these dictionaries have no names. Over MCP it is `export` of `archive`, with the further file in `items`, in the window Export.
 `hrpd draw lab6.h5 --out lab6.vesta --reach 3.1 --centre La --corners B` writes a phase for a program that draws it, with the moments as
 arrows, bonds, and polyhedra around the centre: `.vesta`, `.fst` for FullProf Studio or `.mcif`, by the ending. The first and the last hold as many
 cells as the waves need to repeat (`--cells 1 1 4` for others), the second holds the waves. `--arrows displacements` shows what the waves

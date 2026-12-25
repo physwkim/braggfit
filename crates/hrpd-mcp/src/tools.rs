@@ -36,6 +36,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::archive::archive;
 use crate::cells::{self, AddCell, CompareCells, Index};
 use crate::change::{ChangePattern, IntegratePattern};
 use crate::contrast::contrast;
@@ -1494,6 +1495,10 @@ struct Export {
     simulation: Option<AskedSimulation>,
     /// For simulated_crystal, which needs it. `phase` may be left out when there is only one.
     crystal: Option<AskedCrystal>,
+    /// For archive: a CIF with what a refinement does not know, such as the authors, the
+    /// temperature and the instrument. A block named like a pattern or a phase goes to the block of
+    /// that, any other to the first; an item that the refinement gives is refused.
+    items: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
@@ -1636,6 +1641,10 @@ impl AskedSimulation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum Kind {
+    /// The whole refinement as one CIF for an archive or a journal: every phase with its bonds and
+    /// angles, every pattern point by point with its curves, reflections and agreement. `items`
+    /// adds what is not known here.
+    Archive,
     /// The structure of a phase, with standard uncertainties after a refinement; of a modulated
     /// phase the average structure, without the waves. A `path` in .mcif: magnetic CIF, with the
     /// moments and the operations that keep them, in the cell after which they repeat. In .ace for
@@ -2264,6 +2273,12 @@ impl Server {
             })?;
             return answer(&json!({ "path": path, "revision": revision }));
         }
+        if asked.items.is_some() && asked.kind != Kind::Archive {
+            return Err("`items` is for the kind archive".into());
+        }
+        if asked.kind == Kind::Archive && (asked.pattern.is_some() || asked.phase.is_some()) {
+            return Err("an archive has every pattern and phase: leave them out".into());
+        }
         if asked.map.is_some() && asked.kind != Kind::Density {
             return Err("`map` is for the kind density".into());
         }
@@ -2472,6 +2487,14 @@ impl Server {
             }
             Kind::Widths => file_of_pattern(&snapshot, &pattern_name(&snapshot, pattern)?)?,
             Kind::Report => report_text(&project, asked.revision)?,
+            Kind::Archive => {
+                let read = |path: &PathBuf| {
+                    let path = self.folders.input(path);
+                    std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
+                };
+                let items = asked.items.as_ref().map(read).transpose()?;
+                archive(&project, asked.revision, items.as_deref())?
+            }
             Kind::Correlations => Correlations::of(&snapshot)?.text(),
             Kind::Reflections => {
                 let phase = asked.phase.as_deref();

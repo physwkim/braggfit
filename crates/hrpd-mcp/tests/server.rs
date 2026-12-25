@@ -1077,6 +1077,41 @@ fn the_cif_of_a_joint_fit_has_a_block_for_each_pattern() {
     let text = std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap();
     assert_eq!(text.matches("data_").count(), 1, "{text}");
     assert!(text.contains("_diffrn_radiation_probe neutron\n"), "{text}");
+
+    let items = "data_who\n_audit_author_name 'A. N. Other'\ndata_neutrons\nloop_\n\
+                 _diffrn_ambient_temperature\n_diffrn_ambient_pressure\n295 '1 bar'\n";
+    std::fs::write(place.root.join("project/items.cif"), items).unwrap();
+    let asked = json!({ "kind": "archive", "path": "all.cif", "items": "items.cif" });
+    let told = client.call("export", asked).unwrap();
+    let path = told["path"].as_str().unwrap();
+    let text = std::fs::read_to_string(path).unwrap();
+    let blocks: Vec<&str> = text.split("\ndata_").collect();
+    assert_eq!(blocks.len(), 3, "{text}");
+    assert!(blocks[0].starts_with("data_g\n") && blocks[1].starts_with("x_rays\n"));
+    assert!(blocks[0].ends_with("\n_audit_author_name 'A. N. Other'"));
+    assert!(blocks[2].contains("_diffrn_ambient_pressure\n295 '1 bar'\n"));
+    assert!(blocks[0].contains("loop_\n_pd_block_diffractogram_id\nx_rays\nneutrons\n"));
+    let points = shared.snapshot().experiment.patterns[1]
+        .setup
+        .data
+        .two_theta
+        .len();
+    for (block, name) in blocks[1..].iter().zip(["x_rays", "neutrons"]) {
+        assert!(block.contains(&format!("_pd_block_id {name}\n")));
+        assert!(block.contains(&format!("_pd_proc_number_of_points {points}\n")));
+        assert!(block.contains("_pd_phase_block_id\ng g\n"), "{block}");
+        assert_eq!(block.matches("_pd_proc_ls_weight").count(), 1);
+        assert_eq!(block.matches("_refln_index_h").count(), 1);
+    }
+    let read = Phase::from_cif("g", std::path::Path::new(path)).unwrap();
+    assert_eq!(read.sites().len(), 3);
+    let refused = json!({ "kind": "xye", "path": "a.xye", "items": "items.cif" });
+    assert!(
+        client
+            .call("export", refused)
+            .unwrap_err()
+            .contains("archive")
+    );
 }
 
 #[test]

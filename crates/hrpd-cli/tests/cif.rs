@@ -55,6 +55,30 @@ fn the_ending_chooses_the_program_that_reads_the_structure() {
 }
 
 #[test]
+fn an_archive_takes_the_items_of_another_file() {
+    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tiny.toml");
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let (items, out) = (folder.join("items.cif"), folder.join("archive.cif"));
+    let run = |given: &str| {
+        std::fs::write(&items, given).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hrpd"));
+        command.arg("archive").arg(&input);
+        command.arg("--with").arg(&items).arg("--out").arg(&out);
+        let done = command.output().unwrap();
+        let said = String::from_utf8_lossy(&done.stderr).into_owned();
+        (done.status.success(), said)
+    };
+    let (done, said) = run("data_x\n_cell_volume ?\n_diffrn_ambient_temperature 295\n");
+    assert!(done, "{said}");
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert!(text.starts_with("data_g\n") && !text.contains("\ndata_"));
+    assert!(text.contains("\n_diffrn_ambient_temperature 295\n"));
+    assert_eq!(text.matches("_cell_volume").count(), 1);
+    let (done, said) = run("data_x\n_cell_volume 12\n");
+    assert!(!done && said.contains("_cell_volume"), "{said}");
+}
+
+#[test]
 fn a_drawing_is_that_of_the_project() {
     let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tiny.toml");
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));

@@ -228,6 +228,18 @@ enum Action {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Write the whole refinement as one CIF for an archive or a journal: phases with bonds and
+    /// angles, data and curves point by point, reflections and agreement.
+    Archive {
+        input: PathBuf,
+        /// A CIF with what a refinement does not know, such as the authors, the temperature and the
+        /// instrument; a block named like a pattern or a phase goes to the block of that
+        #[arg(long)]
+        with: Option<PathBuf>,
+        /// Write a file instead
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Write a phase with its moments for a program that draws it: VESTA, FullProf Studio, SCHAKAL,
     /// STRUPLO, or one that reads magnetic CIF.
     Draw {
@@ -1522,6 +1534,18 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             match out {
                 Some(path) => std::fs::write(path, file)?,
                 None => std::io::stdout().write_all(&file)?,
+            }
+        }
+        Action::Archive { input, with, out } => {
+            let project = open(input)?.1;
+            let read = |path: &PathBuf| {
+                std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+            };
+            let items = with.as_ref().map(read).transpose()?;
+            let text = hrpd_mcp::archive::archive(&project, None, items.as_deref())?;
+            match out {
+                Some(path) => std::fs::write(path, text)?,
+                None => std::io::stdout().write_all(text.as_bytes())?,
             }
         }
         Action::Draw {
