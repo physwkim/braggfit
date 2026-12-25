@@ -1491,7 +1491,8 @@ space group of a phase in its own axes, with its wave if it is modulated. After 
 the average one: by which part of a turn the phase goes, 0, s 1/2, t 1/3, q 1/4 or h 1/6, and one more for time reversal. There are
 letters for one wave and groups in the axes of the tables. The origin along the wave decides between equal symbols, so a published
 list may write the same group with other letters. The groups are worked out and not read from a table: their numbers are those of the
-list, not published ones. A phase takes one wave, and operations that are signed permutations of its axes. An AI client has
+list, not published ones. In eight magnetic groups (BNS 3.4, 4.10, 6.21, 7.28, 10.47, 11.55, 13.72 and 14.82) the published
+table has one entry more with one wave, which the axes a − 2c turn into another of its entries. A phase takes one wave, and operations that are signed permutations of its axes. An AI client has
 `superspace_groups`, and the window Tools, Space groups, where Use for gives one to a modulated phase.
 
 A group of types I to III has the same symbol after Opechowski and Guccione as in the BNS tables; for type IV the number stands
