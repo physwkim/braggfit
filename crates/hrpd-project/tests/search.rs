@@ -289,6 +289,33 @@ fn oriented_crystals_are_searched_with_their_known_share() {
 }
 
 #[test]
+fn a_tied_position_follows_in_the_search_and_after_it() {
+    let project = unsolved();
+    let tied = State::Tied(Formula::parse("2 * {g/O1/y}").unwrap());
+    let state = Command::SetState {
+        name: "g/S1/z".into(),
+        state: tied.clone(),
+    };
+    project.execute(state).unwrap();
+    let found = found(
+        &project,
+        Search {
+            options: options(8),
+            ..Search::default()
+        },
+    );
+    let solved = found.candidates[0].solved.clone();
+    assert!(!solved.values.contains_key("g/S1/z"));
+    project.execute(Command::TakeSolution(solved)).unwrap();
+    let params = project.snapshot().params.clone();
+    assert_eq!(params["g/S1/z"].state, tied);
+    let twice = 2.0 * params["g/O1/y"].value;
+    assert!((params["g/S1/z"].value - twice).abs() < 1.0e-9);
+    let left = unexplained(&project);
+    assert!(left < 0.01, "{left}");
+}
+
+#[test]
 fn a_search_around_a_near_start_stays_there() {
     let project = unsolved();
     let start = |label: &str, axis: usize| {
