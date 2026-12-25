@@ -12,6 +12,7 @@ use crate::bragg::{Misfit, Observed, PhaseFit, Reflection};
 use crate::extraction::{Held, Overlap, Part, Tie, equivalents, is_same};
 use crate::fit::Fit;
 use crate::model::{Params, Setup};
+use crate::modulated::Waves;
 use crate::{EngineError, unsupported};
 
 /// Correlations below this are left out of [`Extracted::covariances`].
@@ -23,6 +24,23 @@ pub(super) fn key(hkl: [f64; 3]) -> [i64; 3] {
     hkl.map(|v| (v * 1.0e6).round() as i64)
 }
 
+/// What gives a reflection its intensity, by the groups of the phase.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cause {
+    #[default]
+    Nuclear,
+    Magnetic,
+    /// The data have the sum of the two alone.
+    Both,
+}
+
+impl Cause {
+    fn is_nuclear(&self) -> bool {
+        *self == Self::Nuclear
+    }
+}
+
 /// A reflection of a Le Bail fit, as its reference line shows it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Extracted {
@@ -30,6 +48,8 @@ pub struct Extracted {
     /// Whole numbers but for a satellite.
     pub hkl: [f64; 3],
     pub multiplicity: usize,
+    #[serde(default, skip_serializing_if = "Cause::is_nuclear")]
+    pub cause: Cause,
     /// On the axis of the pattern, as the FWHM is.
     pub position: f64,
     pub width: f64,
@@ -424,6 +444,16 @@ impl Model<'_> {
         Ok(areas)
     }
 
+    fn cause(&self, p: usize, r: usize) -> Cause {
+        let phase = &self.phases[p];
+        match (phase.hkl.get(r), &phase.waves) {
+            (Some(hkl), _) if phase.joined.contains(hkl) => Cause::Both,
+            (None, Some(Waves::Magnetic(_))) => Cause::Magnetic,
+            (None, _) if self.kind(p, r).magnetic => Cause::Both,
+            _ => Cause::Nuclear,
+        }
+    }
+
     /// The reflections of the extracted phases that have a place, without their areas: number in
     /// [`Model::extracted_count`], phase, number in the phase.
     fn outlines(&self, params: &Params) -> Result<Vec<([usize; 3], Extracted)>, EngineError> {
@@ -453,6 +483,7 @@ impl Model<'_> {
                     phase: self.setup.phases[p].name.clone(),
                     hkl,
                     multiplicity: phase.multiplicity[r],
+                    cause: self.cause(p, r),
                     position: arc.position,
                     width: arc.mean(),
                     area: 0.0,
@@ -495,9 +526,15 @@ impl Model<'_> {
                 }
             }
             for (r, inside) in inside.into_iter().enumerate() {
-                let kind = self.kind(p, r);
-                let main = !kind.magnetic && kind.satellite.is_none();
-                if !inside || asked.only.is_some_and(|only| (only == Part::Main) != main) {
+                let cause = self.cause(p, r);
+                let main = cause != Cause::Magnetic && self.kind(p, r).satellite.is_none();
+                let asked = match asked.only {
+                    None => true,
+                    Some(Part::Main) => main,
+                    Some(Part::Satellites) => !main,
+                    Some(Part::Magnetic) => cause != Cause::Nuclear,
+                };
+                if !(inside && asked) {
                     division.held[numbers.start + r] = Some(0.0);
                 }
             }

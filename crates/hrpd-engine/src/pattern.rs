@@ -16,7 +16,7 @@ pub use contrast::{Contrast, Difference, contrast};
 pub use density::{
     Amplitude, Density, MapKind, MapOf, Mark, Neighbour, Peak, Plane, Section, Synthesis,
 };
-pub use extracted::{Amplitudes, Extracted, amplitudes, esd_of_sum};
+pub use extracted::{Amplitudes, Cause, Extracted, amplitudes, esd_of_sum};
 pub(crate) use extracted::{Areas, Pair};
 use faulted::StackedModel;
 pub use generated::{Generated, Generation, Spot, generate};
@@ -217,6 +217,8 @@ struct PhaseModel {
     /// Without an intensity of their own, since too little of their reference line is inside the
     /// data, which a line of theirs reaches all the same.
     beside: Vec<[f64; 3]>,
+    /// The reflections of the space group that stand for a magnetic one at their place too.
+    joined: HashSet<[i32; 3]>,
     lattice: Lattice,
     lattice_names: Vec<String>,
     sites: Vec<SiteModel>,
@@ -961,6 +963,7 @@ impl PhaseModel {
             lacking: Vec::new(),
             steps: Vec::new(),
             beside: Vec::new(),
+            joined: HashSet::new(),
             growth: 0.0,
             lattice,
             lattice_names,
@@ -2176,9 +2179,24 @@ impl<'a> Model<'a> {
                 let beside = indices.into_iter().zip(distances).zip(&determined);
                 let beside = beside.filter(|((_, [_, any]), kept)| *any <= 2.0 && !**kept);
                 let beside = beside.map(|((hkl, _), _)| hkl).collect();
-                let apart = self.apart(p, params)?;
-                *keep = taken.into_iter().zip(apart).map(|(a, b)| a && b).collect();
-                self.phases[p].beside = beside;
+                let first = self.first_there(p, params)?;
+                let own = taken.into_iter().zip(first.iter().enumerate());
+                *keep = own
+                    .map(|(taken, (r, &first))| taken && first == r)
+                    .collect();
+                let phase = &mut self.phases[p];
+                phase.beside = beside;
+                phase.joined.clear();
+                for (r, first) in first
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(r, first)| r != first)
+                {
+                    match phase.hkl.get(first) {
+                        Some(&hkl) => _ = phase.joined.insert(hkl),
+                        None => phase.multiplicity[first] += phase.multiplicity[r],
+                    }
+                }
                 continue;
             }
             let kept = keep.clone();
@@ -2217,9 +2235,9 @@ impl<'a> Model<'a> {
         self.with_reflections(params)
     }
 
-    /// By reflection, false for a magnetic one that the Laue class puts at the place of an earlier
-    /// one of the phase: the data have the sum of the two alone.
-    fn apart(&self, p: usize, params: &Params) -> Result<Vec<bool>, EngineError> {
+    /// By reflection, the first one of the phase that the Laue class puts at its place, which can be
+    /// another for a magnetic one: the data have the sum of the two alone.
+    fn first_there(&self, p: usize, params: &Params) -> Result<Vec<usize>, EngineError> {
         let phase = &self.phases[p];
         let own = self.own(p, params)?;
         // A refined propagation vector must not take them apart either.
@@ -2236,10 +2254,11 @@ impl<'a> Model<'a> {
             });
             images.max()
         };
-        let mut seen = HashSet::new();
+        let mut seen = HashMap::new();
         let both = phase.indices(&own).into_iter().zip(phase.indices(&moved));
-        let new = both.map(|(now, then)| seen.insert((key(now), key(then))));
-        Ok(new.collect())
+        let first = both.enumerate();
+        let first = first.map(|(r, (now, then))| *seen.entry((key(now), key(then))).or_insert(r));
+        Ok(first.collect())
     }
 
     /// Refuses a table of a form factor that ends before a magnetic reflection inside the data.

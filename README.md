@@ -428,11 +428,13 @@ the file lacks; a mixture with such a phase has no weight fractions.
 other phases from their structure: for an impurity whose cell is known and whose atoms are not. Its scale, atoms and
 moments cannot be refined then, and the mixture has no weight fractions. The phase may have satellites or a magnetic
 group; `moments = { atoms = [] }` gives a wave vector without moments, in this case for X-rays as well. Such a wave
-vector is one of the centred lattice of the phase, unless `operations` give a centring translation another sign.
+vector is one of the centred lattice of the phase, unless `operations` give a centring translation another sign. With the wave
+vector 0 and the `operations` of a magnetic group the reflections are those of both groups, each by its own extinctions, and the
+list says which are magnetic and which are the sum of the two; `nuclear = false` leaves the magnetic ones alone.
 
 `extraction` beside it, or in the file of `hrpd lebail`, says which of these intensities the data give, as the options of a
 Pawley fit do: `extraction = { region = [20, 60], only = "satellites", held = "known.hkl", overlap = { within = 0.3, spread
-= 1.4 } }`. Reflections outside `region` or not of the kind `only` (`"main"` or `"satellites"`, which magnetic ones are) keep
+= 1.4 } }`. Reflections outside `region` or not of the kind `only` (`"main"`, `"satellites"`, to which those of moments alone belong, or `"magnetic"`, also those at the place of a nuclear one) keep
 the area `held` for them, a list of `[h, k, l, area]` or a file with these on each line, and have none without one. What is in
 `held` stays as it is everywhere. `listed = "take.hkl"`, a file with h, k and l on each line, or `listed = [[1, 0, 0]]`
 takes only these reflections and their equivalents from the data, and a warning names those that the data do not have. `overlap` restrains neighbours nearer than 0.3 FWHM to |F|² that differ by about 1.4 times

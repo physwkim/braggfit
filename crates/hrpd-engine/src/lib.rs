@@ -122,7 +122,7 @@ pub use paired::{PairDistribution, Sphere};
 pub use pattern::{
     Amplitude, Density, MapKind, MapOf, Mark, Neighbour, Peak, Plane, Section, Synthesis,
 };
-pub use pattern::{Amplitudes, Extracted, amplitudes, esd_of_sum};
+pub use pattern::{Amplitudes, Cause, Extracted, amplitudes, esd_of_sum};
 pub use pattern::{Contrast, Difference, contrast};
 pub use pattern::{Generated, Generation, Spot, generate};
 pub use plate::{Pitschke, Plate, Roughness};

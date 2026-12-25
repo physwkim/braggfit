@@ -391,6 +391,7 @@ fn intensities_of_a_le_bail_fit_give_maps() {
             phase: r.phase.clone(),
             hkl: r.hkl,
             multiplicity: r.multiplicity,
+            cause: hrpd_engine::Cause::Nuclear,
             position: r.position,
             width: 0.1,
             area: 3.0 * factor * r.squared.unwrap(),
@@ -487,6 +488,7 @@ fn extracted_magnetic_intensities_are_not_in_the_map() {
                 phase: r.phase.clone(),
                 hkl: r.hkl,
                 multiplicity: r.multiplicity,
+                cause: hrpd_engine::Cause::Nuclear,
                 position: r.position,
                 width: 0.1,
                 area: match r.magnetic {

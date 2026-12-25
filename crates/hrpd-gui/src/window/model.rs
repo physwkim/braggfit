@@ -1738,11 +1738,18 @@ fn extraction(ui: &mut Ui, desk: &mut Desk<'_>, pattern: &str, phase: &Phase) {
             ..now.clone()
         })
     });
-    let words = ["all", "main ones", "satellites and magnetic ones"].map(str::to_owned);
+    let words = [
+        "all",
+        "main ones",
+        "satellites and magnetic ones",
+        "magnetic ones, joined ones too",
+    ]
+    .map(str::to_owned);
     let shown = match now.only {
         None => 0,
         Some(hrpd_engine::Part::Main) => 1,
         Some(hrpd_engine::Part::Satellites) => 2,
+        Some(hrpd_engine::Part::Magnetic) => 3,
     };
     let own = key("reflections");
     desk.choice(ui, &own, "reflections", &words[shown], &words, |index| {
@@ -1751,6 +1758,7 @@ fn extraction(ui: &mut Ui, desk: &mut Desk<'_>, pattern: &str, phase: &Phase) {
                 None,
                 Some(hrpd_engine::Part::Main),
                 Some(hrpd_engine::Part::Satellites),
+                Some(hrpd_engine::Part::Magnetic),
             ][index],
             ..now.clone()
         })

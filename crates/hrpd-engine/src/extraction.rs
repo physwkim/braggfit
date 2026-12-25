@@ -33,8 +33,10 @@ pub struct Extraction {
 pub enum Part {
     /// The reflections of the space group.
     Main,
-    /// Those of a propagation vector or a wave; magnetic ones all are.
+    /// The others: of a propagation vector, of a wave, and those that only moments give.
     Satellites,
+    /// Those that a magnetic group gives, also where one of the space group is.
+    Magnetic,
 }
 
 /// An intensity that a fit leaves as it is.

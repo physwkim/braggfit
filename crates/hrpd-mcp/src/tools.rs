@@ -628,7 +628,7 @@ struct SetModel {
     /// What an extraction of the intensities of the phase leaves as it is and how it divides
     /// overlaps, in place of what was said before; {} takes every intensity from the data. Any of
     /// `region` [low, high] on the axis of the pattern: only reflections there are taken from the
-    /// data; `only` "main" or "satellites"; `listed` [[1, 0, 0]], only these and their equivalents;
+    /// data; `only` "main", "satellites" or "magnetic"; `listed` [[1, 0, 0]], only these and their equivalents;
     /// `held`, areas that stay as given, [{"hkl": [1, 0, 0], "area": 25.5}], with those of all
     /// equivalents in one; reflections outside `region`, `only` or `listed` and not among `held`
     /// have none; `overlap` {"within": 0.3, "spread": 1.4}:
