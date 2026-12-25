@@ -528,6 +528,64 @@ SHUB -x,y+1/2,-z+1/2   -u,v,-w
     assert_eq!(one.toml, project(MOMENTS).toml);
 }
 
+/// The operators that `Cen` 2 adds carry the opposite phase, that of the atom too, and the
+/// imaginary components do not count.
+#[test]
+fn a_centre_of_symmetry_with_a_propagation_vector() {
+    let r = [2.0, 1.0, -0.5];
+    let k = [0.31, 0.17, 0.0];
+    let own = "   2   2   1   1
+SYMM x,y,z
+MSYM u,v,w,0.0
+SYMM -x,y+1/2,-z+1/2
+MSYM -u,v,-w,0.13
+";
+    let turned = [-1.0, 1.0, -1.0];
+    let text = |phase: f64, code: &str| {
+        let atom = atom("Fe", 0, r, [0.5, -1.0, 1.5], phase);
+        let last = atom.rfind(" 0").unwrap();
+        let atom = format!("{} {code}\n", &atom[..last]);
+        with(
+            MOMENTS,
+            &[
+                (HEADER, &control(1, -1, -1, 1)),
+                (OPERATORS, own),
+                (ATOM, &atom),
+                (VECTOR, &vectors(&[k])),
+            ],
+        )
+    };
+    for (phase, code) in [(0.0, "0"), (0.2, "0"), (0.2, "51.0")] {
+        let operators = [
+            diagonal("x,y,z", [1.0; 3], phase),
+            diagonal("-x,y+1/2,-z+1/2", turned, phase + 0.13),
+            diagonal("-x,-y,-z", [1.0; 3], -phase),
+            diagonal("x,-y-1/2,z-1/2", turned, -phase - 0.13),
+        ];
+        let project = project(&text(phase, code));
+        assert!(project.notes.contains("imaginary components"));
+        for h in NODES {
+            let q = plus(h, k);
+            same(
+                project.sum(0, q),
+                program(&operators, [r, [0.0; 3]], 0.0, q),
+            );
+        }
+    }
+
+    let basis = "   1   2   1  -1   1\n 0\nSYMM x,y,z\nBASR 1 0 0\nBASI 0 0 0\n";
+    let reason = refusal(&with(
+        MOMENTS,
+        &[
+            (HEADER, &control(1, -2, -1, 1)),
+            (OPERATORS, basis),
+            (ATOM, &atom("Fe", 0, [1.0, 0.0, 0.0], [0.0; 3], 0.0)),
+            (VECTOR, &vectors(&[k])),
+        ],
+    ));
+    assert!(reason.contains("basis functions"), "{reason}");
+}
+
 #[test]
 fn basis_functions_with_an_imaginary_coefficient() {
     let basis = "   2   1   1  -1   2
@@ -1437,8 +1495,6 @@ fn a_table_that_is_missing_and_one_that_does_not_fit_are_told_apart() {
 fn what_has_no_counterpart_is_refused() {
     let single = with(MOMENTS, &[(VECTOR, &vectors(&[[0.3, 0.0, 0.1]]))]);
     assert!(refusal(&single).contains("−k is missing"));
-    let centre = with(MOMENTS, &[("   2   1   1   1\n", "   2   2   1   1\n")]);
-    assert!(refusal(&centre).contains("centre of symmetry"));
     let reasons = |changes: &[(&str, &str)]| {
         let error = Pcr::parse(&with(MOMENTS, changes)).unwrap_err();
         error.to_string()

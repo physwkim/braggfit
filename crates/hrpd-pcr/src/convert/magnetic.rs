@@ -15,7 +15,7 @@ use super::links::{Links, Unit};
 use super::order::{numbered, numbered_about_a_centre_elsewhere, product};
 use super::symmetry::shub;
 use super::{Log, Member, Setting, species, superspace, table};
-use crate::model::{Atom, Form, Moment, MomentSymmetry, Param, Phase};
+use crate::model::{Atom, Coded, Form, Moment, MomentSymmetry, Param, Phase};
 use crate::text::{At, Issue, IssueKind, Number};
 
 pub const TABLE: &str = "magnetic_form_factors.json";
@@ -31,6 +31,8 @@ pub struct Move {
     rotation: Rotation,
     translation: [f64; 3],
     parts: Vec<Vec<Vector>>,
+    /// Of the operators that `Cen` 2 adds, which give a wave the opposite phase.
+    is_conjugate: bool,
 }
 
 pub struct Wave {
@@ -106,6 +108,18 @@ struct Plan {
     weights: Vec<Complex64>,
     c: Value,
     s: Value,
+}
+
+impl Plan {
+    /// The same with real coefficients only, which stay the same in the conjugate.
+    fn split(self) -> [Self; 2] {
+        let turned = self.weights.iter().map(|w| w * Complex64::I).collect();
+        [(self.weights, self.c), (turned, self.s)].map(|(weights, c)| Self {
+            weights,
+            c,
+            s: Value::ZERO,
+        })
+    }
 }
 
 struct Mode {
@@ -328,6 +342,7 @@ pub fn moves(phase: &Phase, group: &SpaceGroup) -> Result<Vec<Move>, Issue> {
             rotation,
             translation,
             parts,
+            is_conjugate: false,
         });
     }
     if symmetry.header.item[1] == 2 {
@@ -337,11 +352,13 @@ pub fn moves(phase: &Phase, group: &SpaceGroup) -> Result<Vec<Move>, Issue> {
                 rotation,
                 translation,
                 parts,
+                ..
             } = &moves[s];
             moves.push(Move {
                 rotation: rotation.map(|row| row.map(|v| -v)),
                 translation: translation.map(|v| -v),
                 parts: parts.clone(),
+                is_conjugate: true,
             });
         }
     }
@@ -422,6 +439,7 @@ fn of_group(phase: &Phase, group: &SpaceGroup) -> Result<Vec<Move>, Issue> {
             rotation,
             translation,
             parts: vec![columns(moment, 0.0)],
+            is_conjugate: false,
         }
     });
     Ok(moves.collect())
@@ -548,7 +566,12 @@ impl Images {
         for (image, s, phases) in &self.reached {
             for (part, weight) in moves[*s].parts[set].iter().zip(weights) {
                 for (sum, v) in amplitudes[*image].iter_mut().zip(part) {
-                    *sum += v * weight * phases[wave] / self.fold;
+                    let turned = v * weight;
+                    let turned = match moves[*s].is_conjugate {
+                        true => turned.conj(),
+                        false => turned,
+                    };
+                    *sum += turned * phases[wave] / self.fold;
                 }
             }
         }
@@ -716,6 +739,7 @@ fn by_angles(
         return None;
     }
     let (turn, helix) = match links.can_move(*phase) {
+        true if moves.iter().any(|m| m.is_conjugate) => return None,
         true => (Complex64::ONE, Some(helix(moment, links)?)),
         false => (cis(-phase.item.value.get()), None),
     };
@@ -1216,6 +1240,28 @@ pub fn is_effective(command: &str) -> bool {
     word.is_some_and(|word| word.eq_ignore_ascii_case("EFF_MOMENT"))
 }
 
+/// `phase` without the imaginary components, which the program leaves out with `Cen` 2.
+fn real(phase: &Phase, links: &Links, log: &mut Log) -> Phase {
+    let mut phase = phase.clone();
+    for atom in &mut phase.atoms {
+        let Some(moment) = &mut atom.moment else {
+            continue;
+        };
+        let Some(imaginary) = moment.values.get_mut(3..6) else {
+            continue;
+        };
+        if (imaginary.iter()).any(|v| v.item.value.get() != 0.0 || links.can_move(*v)) {
+            let reason = "the program leaves the imaginary components out with a centre of \
+                          symmetry; so does the project";
+            log.note(moment.numbers.line, "Ix Iy Iz", reason);
+        }
+        for value in imaginary {
+            value.item = Coded::default();
+        }
+    }
+    phase
+}
+
 /// The moments of a phase, with the atoms at `positions`.
 pub fn magnetic(
     setting: &Setting,
@@ -1257,17 +1303,22 @@ pub fn magnetic(
     let whole_lattice = |k: [f64; 3]| {
         is_self_opposite(k) && lattice.iter().all(|t| is_whole(2.0 * dot(k, *t), 1.0e-4))
     };
-    if phase
-        .symmetry
-        .as_ref()
-        .is_some_and(|s| s.header.item[1] == 2)
-        && vectors.iter().any(|k| *k != [0.0; 3])
-    {
-        let line = phase.symmetry.as_ref()?.header.line;
-        let reason = "a centre of symmetry together with a propagation vector; write its operators";
-        log.fatal(line, "Cen", reason);
-        return None;
-    }
+    let is_doubled = moves.iter().any(|m| m.is_conjugate) && vectors != [[0.0; 3]];
+    let of_doubled;
+    let phase = if is_doubled {
+        if let Some(symmetry) = &phase.symmetry
+            && matches!(symmetry.moments, Some(MomentSymmetry::Basis { .. }))
+        {
+            let reason = "a centre of symmetry together with a propagation vector and basis \
+                          functions; write its operators";
+            log.fatal(symmetry.header.line, "Cen", reason);
+            return None;
+        }
+        of_doubled = real(phase, links, log);
+        &of_doubled
+    } else {
+        *phase
+    };
     let cell = member.contribution.cell.values();
     let values = std::array::from_fn(|i| cell[i].item.value.get());
     let [_, _, _, alpha, beta, _] = values;
@@ -1413,7 +1464,10 @@ pub fn magnetic(
             line,
             item: [_, vek],
         } = moment.numbers;
-        let plans = plans(label, moment, count, (&axes, !is_by_angles), links, log);
+        let mut plans = plans(label, moment, count, (&axes, !is_by_angles), links, log);
+        if is_doubled {
+            plans = plans.into_iter().flat_map(Plan::split).collect();
+        }
         let mut modes = Vec::new();
         for of in there.iter().filter(|b| !b.is_opposite || vek > 0) {
             for plan in &plans {
