@@ -621,7 +621,7 @@ format = "hklf4"                     # "hklf3", "hklf5", "fullprof", "white", or
 twins = [[[0, 1, 0], [1, 0, 0], [0, 0, -1]]]    # turns h k l into those of domain 2, 3, …
 # kind = "powder"                    # with the multiplicity and Lorentz factor of a powder; "crystal" without it
 # phase = "PbSO4"                    # needed with several phases
-# half_wavelength = true             # adds pattern/half_wavelength, the share of λ/2
+# half_wavelength = true             # adds pattern/half_wavelength, the share of λ/2; for a crystal, white beams and ratios too
 # flipping = { field = [0, 0, 1], polarization = 0.95, flipper = 0.98 }   # the values are flipping ratios
 # min_over_sigma = 3                 # leaves out what is below 3 σ
 # partial = 1                        # adds the partial structure factors of a FullProf file, times this
@@ -646,6 +646,9 @@ the domains, the first being the rest; `hklf5` brings the domains itself, and Fu
 which its extinction follows, and the number of its scale becomes the domain. It names no phases: with several, give each its own
 list in its own `[[pattern]]`, with `phase` in `[pattern.data.intensities]` and `patterns` under the `[[phase]]`. Its equivalents are not averaged, and it is
 refused for electrons and for X-rays with f′ and f″ from the table.
+With `half_wavelength`, |F|² of 2h 2k 2l times the share is added to that of h k l, with its own extinction at half of the
+wavelength of the reflection; the absorption column of a `white` file then counts for both. Flipping ratios add it to
+both of their intensities, for neutrons of λ/2 that are as polarized as those of λ.
 Equivalent reflections stay apart in the refinement; `hrpd reflections` writes their means.
 `extinction` can then also be `model = "anisotropic"`, with `<phase>/extinction11` to `extinction23`. Beside patterns, a
 phase's extinction acts on the lists only, its widths, strain, size and line shifts on the patterns only, and its texture

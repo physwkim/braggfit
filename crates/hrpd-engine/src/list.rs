@@ -105,7 +105,6 @@ impl Flipping {
         let several = setup.phases.iter().filter(|phase| phase.magnetic.is_some());
         let refused = [
             (list.kind == ListKind::Powder, "are not of a powder"),
-            (list.half_wavelength, "have no share of λ/2"),
             (setup.radiation != Radiation::Neutron, "are of neutrons"),
             (
                 field == [0.0; 3] || field.iter().any(|c| !c.is_finite()),
@@ -141,7 +140,9 @@ impl Flipping {
 pub struct IntensityList {
     pub kind: ListKind,
     /// For a crystal, that the light has a share of λ/2 in it: `pattern/half_wavelength` × |F|² of
-    /// twice the indices is added to every reflection, with the extinction it has at λ/2.
+    /// twice the indices is added to every reflection, with the extinction it has at λ/2: half its
+    /// own wavelength where it has one. In a flipping ratio both intensities get theirs, from
+    /// neutrons as polarized as those of λ.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub half_wavelength: bool,
     /// For a crystal of which the values are flipping ratios.
@@ -217,8 +218,8 @@ impl IntensityList {
         let is_white = (self.observations.iter().flatten()).any(|own| own.beam.is_some());
         let refused = [
             (
-                is_white && (powder || self.half_wavelength),
-                "a wavelength for each reflection when it is of a powder or has a share of λ/2",
+                is_white && powder,
+                "a wavelength for each reflection when it is of a powder",
             ),
             (
                 is_white && setup.radiation == Radiation::Electron,

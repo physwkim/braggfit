@@ -206,7 +206,10 @@ impl Model<'_> {
         for (n, &(phase, r)) in peaks.owner.iter().enumerate() {
             let point = peaks.point[n];
             whole[point] += peaks.intensity[n];
-            if phase == p && r < main {
+            // What λ/2 brings is too small a part of an intensity to tell an amplitude.
+            let is_direct = (self.observed[point % count].iter())
+                .any(|part| !part.is_half && part.component.phase == p && part.rows.contains(&r));
+            if phase == p && r < main && is_direct {
                 let factor = peaks.scale[p] * peaks.factor[n].value;
                 let own = parts.entry((r, point)).or_default();
                 for (sum, c) in own.iter_mut().zip(channels[r][peaks.set[n]]) {
@@ -218,6 +221,10 @@ impl Model<'_> {
         let indices = self.indices(p, params)?;
         let mut found = Vec::new();
         for group in self.groups(p, &indices[..main]) {
+            let is_listed = |r: &usize| parts.range((*r, 0)..(*r + 1, 0)).next().is_some();
+            if !group.iter().any(is_listed) {
+                continue;
+            }
             let near = |target: f64| {
                 let mut mean = Mean::default();
                 for &r in &group {

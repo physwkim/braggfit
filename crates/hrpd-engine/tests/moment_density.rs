@@ -375,6 +375,32 @@ fn flipping_ratios_give_the_amplitude_of_the_moments() {
     );
 }
 
+#[test]
+fn half_the_wavelength_tells_no_amplitude_of_its_own() {
+    let flipping = Flipping {
+        field: [0.0, 1.0, 1.0],
+        polarization: 0.93,
+        flipper: 0.98,
+    };
+    let own = phase(&[[0.0; 3]], false);
+    let (mut setup, mut params) = crystal(own, sphere(&[], &[0], 1.0), Some(flipping));
+    let amplitudes = |setup: &mut Setup, params: &Params| {
+        retake(setup, &grow(params, 0.05));
+        let found = map(setup, params, &wanted(MapKind::Difference)).unwrap();
+        assert_eq!(found.unmeasured, 0);
+        found.amplitudes().map(|own| own.hkl).collect::<Vec<_>>()
+    };
+    let without = amplitudes(&mut setup, &params);
+    let mut list = IntensityList::of(&setup).unwrap();
+    list.half_wavelength = true;
+    setup.terms = vec![TermSpec::Intensities(list).build(&setup.phases).unwrap()];
+    let mut half = initial_parameters(&setup).unwrap();
+    let mut half = half.remove("pattern/half_wavelength").unwrap();
+    half.value = 0.02;
+    params.insert("pattern/half_wavelength".into(), half);
+    assert_eq!(amplitudes(&mut setup, &params), without);
+}
+
 /// The nuclei are in the same intensities, whose share is that of the model.
 #[test]
 fn the_nuclear_and_the_magnetic_map_of_a_list_are_apart() {

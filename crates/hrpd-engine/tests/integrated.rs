@@ -254,6 +254,11 @@ fn a_share_of_half_the_wavelength_is_recovered() {
 }
 
 #[test]
+fn a_share_of_half_the_wavelength_in_a_white_beam_is_recovered() {
+    recovers_the_truth(Experiment::from(halved(&in_a_white_beam())), 16);
+}
+
+#[test]
 fn an_extinction_that_depends_on_the_direction_is_recovered() {
     recovers_the_truth(Experiment::from(directional()), 20);
 }
@@ -646,8 +651,6 @@ fn a_list_that_makes_no_sense_is_refused() {
         own.phases[0].anomalous.table = true;
     });
     assert!(x_rays.contains("f′ and f″ from the table"), "{x_rays}");
-    let halves = white(|own| *own = halved(own));
-    assert!(halves.contains("a share of λ/2"), "{halves}");
     let satellite = Component {
         satellite: 1,
         ..single([1, 1, 1])
