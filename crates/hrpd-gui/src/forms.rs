@@ -208,7 +208,7 @@ pub fn choices(label: &str) -> &'static [&'static str] {
 #[cfg(test)]
 mod tests {
     use hrpd_engine::{BackgroundSpec, PeakShape, TermSpec};
-    use hrpd_mcp::view;
+    use hrpd_mcp::view::{self, Axis};
     use serde::de::DeserializeOwned;
 
     use super::*;
@@ -230,6 +230,9 @@ mod tests {
             .for_each(round::<BackgroundSpec>);
         view::shapes().iter().for_each(round::<PeakShape>);
         view::diverging_shapes().iter().for_each(round::<PeakShape>);
+        for axis in [Axis::Time, Axis::Energy] {
+            view::shapes_by(axis).iter().for_each(round::<PeakShape>);
+        }
     }
 
     #[test]

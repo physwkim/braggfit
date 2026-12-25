@@ -4,7 +4,7 @@ use egui::{ComboBox, Grid, ScrollArea, Ui, vec2};
 use egui_extras::{Column, TableBuilder};
 use hrpd_mcp::view::parse_list;
 use hrpd_project::{
-    End, FileEnd, Frames, Method, NUMBER, RWP, RWP_FACTOR, Sequence as Order, Start, XAxis,
+    End, FileEnd, FilesOf, Frames, Method, NUMBER, RWP, RWP_FACTOR, Sequence as Order, Start, XAxis,
 };
 use rsplot::{CurveSpec, ErrorBars, LineStyle, Plot1D, Symbol, YAxis};
 
@@ -25,6 +25,8 @@ pub struct Sequence {
     /// Of each file with more than one, as [`Frames`] reads them.
     frames: String,
     pub pattern: Option<String>,
+    /// Of further patterns, refined together with the files above.
+    others: Vec<FilesOf>,
     pub method: Method,
     pub start: Start,
     /// As it is typed.
@@ -48,6 +50,7 @@ impl Sequence {
             patterns: 0,
             frames: String::new(),
             pattern: None,
+            others: Vec::new(),
             method: Method::Rietveld,
             start: Start::Last,
             rwp_factor: RWP_FACTOR.to_string(),
@@ -65,6 +68,14 @@ impl Sequence {
         let counts = files.iter().map(|path| hrpd_io::frames(path).unwrap_or(1));
         self.patterns = counts.sum();
         self.files = files;
+    }
+
+    /// Without any the pattern keeps its data.
+    pub fn set_files_of(&mut self, pattern: String, files: Vec<PathBuf>) {
+        self.others.retain(|other| other.pattern != pattern);
+        if !files.is_empty() {
+            self.others.push(FilesOf { pattern, files });
+        }
     }
 
     fn chosen_frames(&self) -> Result<Option<Frames>, String> {
@@ -169,6 +180,7 @@ impl Sequence {
                     });
                     name(ui.ctx(), response.response.id, "pattern of the series");
                     ui.end_row();
+                    self.others_form(ui, patterns, requests);
                 }
                 ui.label("Method");
                 method_choice(ui, "sequence method", &mut self.method);
@@ -259,6 +271,7 @@ impl Sequence {
                 method: self.method,
                 pattern: self.pattern.clone(),
                 files: self.files.clone(),
+                others: self.others.clone(),
                 frames,
                 start: self.start,
                 rwp_factor,
@@ -268,6 +281,44 @@ impl Sequence {
             let base = desk.view.snapshot.revision;
             let action = Action::Sequence(order);
             desk.session.send(action, base, Subject::Window);
+        }
+    }
+
+    fn others_form(
+        &mut self,
+        ui: &mut Ui,
+        patterns: &[hrpd_engine::Member],
+        requests: &mut Vec<Request>,
+    ) {
+        let own = self.pattern.clone();
+        let further =
+            |name: &String| patterns.iter().any(|m| m.name == *name) && own.as_ref() != Some(name);
+        self.others.retain(|other| further(&other.pattern));
+        for member in patterns.iter().filter(|member| further(&member.name)) {
+            ui.label(format!("With files of {}", member.name));
+            ui.horizontal(|ui| {
+                let pattern = member.name.clone();
+                let button = ui.button("Choose…");
+                name(ui.ctx(), button.id, &format!("files of {pattern}"));
+                if button.clicked() {
+                    let pattern = pattern.clone();
+                    requests.push(Request::Files(Purpose::SequenceFilesOf { pattern }));
+                }
+                let chosen = self.others.iter().find(|other| other.pattern == pattern);
+                let count = chosen.map(|other| other.files.len());
+                match count {
+                    None => {
+                        ui.label("keeps its data");
+                    }
+                    Some(count) => {
+                        ui.label(format!("{count} chosen"));
+                        if ui.button("×").clicked() {
+                            self.set_files_of(pattern, Vec::new());
+                        }
+                    }
+                }
+            });
+            ui.end_row();
         }
     }
 

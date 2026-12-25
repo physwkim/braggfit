@@ -463,7 +463,8 @@ impl Term for Film {
     }
 }
 
-/// A factor of the integrated intensities over 2θ (degrees).
+/// A factor of the integrated intensities over the axis of the pattern: 2θ (degrees), time (µs) or
+/// energy (keV). FullProf manual (2001), `CODFIL.cor`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AngleCurve {
@@ -531,8 +532,7 @@ impl AngleCurve {
     }
 }
 
-/// Multiplies the integrated intensities by a [`AngleCurve`] over 2θ. On an axis of times or energies
-/// the spectrum of the source is such a factor.
+/// Multiplies the integrated intensities by a [`AngleCurve`] at the places of the lines.
 #[derive(Debug)]
 pub struct IntensityCurve {
     curve: AngleCurve,
@@ -583,9 +583,8 @@ impl Term for IntensityCurve {
         warnings
     }
 
-    fn intensity(&self, ray: &Ray, _: &[f64]) -> Option<Effect> {
-        let [value, slope] = self.curve.at(ray.two_theta);
-        Some(of_angle(value, slope))
+    fn along(&self, position: f64) -> Option<[f64; 2]> {
+        Some(self.curve.at(position))
     }
 }
 
@@ -652,6 +651,47 @@ impl Term for PhaseShift {
                 values[0] + values[1] * cos + values[2] * sin_2 + across * cos_2,
                 (2.0 * (values[2] * cos_2 - across * sin_2) - values[1] * sin) * PER_DEGREE,
             )
+        })
+    }
+}
+
+/// A shift of the lines of one phase alone over times of flight (µs) or energies (keV),
+/// `<phase>/zero`. One that grows with the spacing, or with the energy, would be a change of its
+/// cell.
+#[derive(Debug)]
+pub struct PhaseZero {
+    phase: usize,
+    name: String,
+}
+
+impl PhaseZero {
+    /// `index` is the position of `phase` in [`crate::Setup::phases`].
+    #[must_use]
+    pub fn new(index: usize, phase: &Phase) -> Self {
+        Self {
+            phase: index,
+            name: format!("{}/zero", phase.name),
+        }
+    }
+}
+
+impl Term for PhaseZero {
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::PhaseZero { phase: self.phase })
+    }
+
+    fn parameters(&self) -> Vec<Parameter> {
+        vec![Parameter::new(&self.name, 0.0)]
+    }
+
+    fn is_of_axis(&self) -> bool {
+        true
+    }
+
+    fn shift(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
+        (ray.phase == self.phase).then(|| Effect {
+            by_parameters: vec![1.0],
+            ..Effect::constant(values[0], 1)
         })
     }
 }
@@ -730,7 +770,10 @@ mod tests {
         for (name, term, values) in terms {
             check(name, values, &|two_theta, values| {
                 let effect = term.intensity(&Ray { two_theta, ..RAY }, values);
-                effect.unwrap_or_else(|| Effect::constant(1.0, values.len()))
+                let along = term.along(two_theta);
+                let along = along.map(|[value, slope]| of_angle(value, slope));
+                let one = || Effect::constant(1.0, values.len());
+                effect.or(along).unwrap_or_else(one)
             });
         }
         let values = [0.02, -0.03, 0.01, 0.04];

@@ -65,7 +65,7 @@ pub enum Tie {
     /// The σ of the difference over the mean of the two. By chance alone it is √2 without a centre
     /// of symmetry (Wilson, Acta Cryst. 2 (1949) 318).
     Spread(f64),
-    /// Of (1 − D/(`within` × FWHM))² √(K₁K₂) for two at a distance D, where K is the curvature of
+    /// Of (1 − D/(`within` × FWHM))² √(K₁K₂) for every two at a distance D, neighbours or not, where K is the curvature of
     /// χ² by the |F|² of each: the closer they are, the stiffer, and the same for data of any
     /// scale and precision. The FWHM is that without what the phase adds to it (size, strain and
     /// widths of its own) but with the widths of single reflections, and over times of flight with

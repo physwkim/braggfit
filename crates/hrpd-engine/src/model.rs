@@ -612,7 +612,7 @@ pub struct Watched {
 }
 
 /// Under one lock, so that the model is that of the step.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Latest {
     step: Step,
     model: Option<Arc<Watched>>,
@@ -624,6 +624,8 @@ pub struct Control {
     cancel: CancellationToken,
     latest: Arc<Mutex<Option<Latest>>>,
     watched: Arc<AtomicBool>,
+    /// Every step from [`Self::keep`] on.
+    kept: Arc<Mutex<Option<Vec<Latest>>>>,
     /// Iterations of the fits before the present one.
     before: usize,
     /// Of the fit before the present one.
@@ -662,6 +664,22 @@ impl Control {
         Some((latest.step, Arc::clone(latest.model.as_ref()?)))
     }
 
+    /// From the next step on, keeps every one with its model for [`Self::kept`].
+    pub fn keep(&self) {
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.get_or_insert_default();
+    }
+
+    /// The steps kept, without the first `seen`.
+    #[must_use]
+    pub fn kept(&self, seen: usize) -> Vec<(Step, Arc<Watched>)> {
+        let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let steps = kept.iter().flatten().skip(seen);
+        steps
+            .filter_map(|own| Some((own.step, Arc::clone(own.model.as_ref()?))))
+            .collect()
+    }
+
     /// For a fit that starts where another ended.
     pub(crate) fn following(&self, before: &Outcome) -> Self {
         Self {
@@ -682,9 +700,16 @@ impl Control {
     }
 
     pub(crate) fn report(&self, step: Step, model: impl FnOnce() -> Option<Watched>) {
-        let watched = self.watched.load(Ordering::Relaxed);
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let watched = self.watched.load(Ordering::Relaxed) || kept.is_some();
         let model = watched.then(model).flatten().map(Arc::new);
-        *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(Latest { step, model });
+        let latest = Latest { step, model };
+        if let Some(kept) = &mut *kept
+            && latest.model.is_some()
+        {
+            kept.push(latest.clone());
+        }
+        *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(latest);
     }
 }
 

@@ -6,6 +6,7 @@ use hrpd_io::{Bank, Form, Irf, Resolution};
 
 use crate::EngineError;
 use crate::terms::{Effect, Parameter, Ray, Term, TermSpec, Widths};
+use crate::tof::Calibration;
 
 /// Half the step (degrees) of the slope by 2θ.
 const STEP: f64 = 1.0e-4;
@@ -84,6 +85,43 @@ impl ResolutionFile {
 
     pub(crate) fn bank(&self) -> &Bank {
         &self.bank
+    }
+
+    /// Empty for a scan of 2θ.
+    #[must_use]
+    pub fn calibration(&self) -> Calibration {
+        let Resolution::TimeOfFlight(flight) = &self.bank.resolution else {
+            return Calibration::default();
+        };
+        let crossover = matches!(self.spec, TermSpec::ResolutionFile { res: 6, .. });
+        let (names, over_d): (&[&'static str], _) = match crossover {
+            true => (&["zero_e", "difC_e"], "difB_e"),
+            false => (&["zero", "difC", "difA"], "difB"),
+        };
+        // Without a Dtt1 there is no such line in the file.
+        let time = Some(flight.time).filter(|time| time[1] != 0.0);
+        let mut values: Vec<(&'static str, f64)> = (names.iter().copied())
+            .zip(time.into_iter().flatten())
+            .collect();
+        if flight.over_d != 0.0 {
+            values.push((over_d, flight.over_d));
+        }
+        // TOFt = Zerot + Dtt1t d - Dtt2t/d.
+        if let Some([zero, first, second, cross, width]) = flight.thermal_time
+            && crossover
+        {
+            values.extend([
+                ("zero", zero),
+                ("difC", first),
+                ("difB", -second),
+                ("crossover", cross),
+                ("crossover_width", width),
+            ]);
+        }
+        Calibration {
+            two_theta: self.bank.two_theta,
+            values,
+        }
     }
 
     /// Squared Gaussian and Lorentzian FWHM; a table keeps its end values beyond its ends.

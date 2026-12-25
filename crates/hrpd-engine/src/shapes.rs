@@ -60,16 +60,81 @@ pub struct Asymmetry {
 
 /// Two halves of pseudo-Voigt functions that meet at the peak, by their starting values.
 ///
-/// [`Widths`] are those of the low-angle half. η is a share of the height here, so that both parts
-/// of both halves are 1 at the peak before the sum is brought to unit area.
+/// [`Widths`] are those of the half at the low end of the axis. η is a share of the height here, so
+/// that both parts of both halves are 1 at the peak before the sum is brought to unit area.
+///
+/// Every rule of a shape in 2θ is one in d (Å) over times of flight and one in E (keV) over
+/// energies.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Split {
-    /// η = `eta[0]` + `eta[1]`·2θ of the low-angle half.
+    /// η = `eta[0]` + `eta[1]`·2θ of the low half.
     pub eta: [f64; 2],
-    /// The same of the high-angle half.
+    /// The same of the high half.
     pub eta_right: [f64; 2],
-    /// Added to U, V and W (variances, deg²) for the high-angle half.
+    /// Added to the variance of the high half with tan² θ, tan θ and 1 (deg²), with d⁴, d² and 1
+    /// (µs²) or with E², E and 1 (keV²).
     pub wider: [f64; 3],
+}
+
+/// What the rules of a shape go by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Along {
+    /// 2θ (degrees).
+    Angle,
+    /// d (Å), on an axis of times.
+    Spacing,
+    /// The energy of a line (keV).
+    Energy,
+}
+
+impl Along {
+    /// The factors of the three parts of a variance, and their slopes.
+    fn powers(self, at: f64) -> [[f64; 2]; 3] {
+        let (x, slope) = match self {
+            Self::Angle => {
+                let (sin, cos) = (0.5 * at).to_radians().sin_cos();
+                (sin / cos, 0.5f64.to_radians() / (cos * cos))
+            }
+            Self::Spacing => (at * at, 2.0 * at),
+            Self::Energy => (at, 1.0),
+        };
+        [[x * x, 2.0 * x * slope], [x, slope], [1.0, 0.0]]
+    }
+
+    fn place(self, at: f64) -> String {
+        match self {
+            Self::Angle => format!("2θ = {at:.2}°"),
+            Self::Spacing => format!("d = {at:.4} Å"),
+            Self::Energy => format!("{at:.3} keV"),
+        }
+    }
+
+    /// What of a shape is about another axis.
+    pub(crate) fn refuses(self, shape: &PeakShape) -> Option<&'static str> {
+        let is_angle = self == Self::Angle;
+        match shape {
+            PeakShape::Folded(Folded::Split(_, InstrumentWidths::Angles(_))) if !is_angle => Some(
+                "an instrument in the peak shape with widths in degrees: give it sigma and gamma",
+            ),
+            PeakShape::Folded(Folded::Split(_, InstrumentWidths::Axis(own))) => match self {
+                Self::Angle => {
+                    Some("an instrument in the peak shape with sigma and gamma: give it U to Y")
+                }
+                Self::Energy if own.sigma_over_d2 != 0.0 || own.sigma_times_d != 0.0 => {
+                    Some("widths by d in the peak shape, which are of times of flight")
+                }
+                _ => None,
+            },
+            PeakShape::Symmetric(_, Some(_)) if !is_angle => {
+                Some("an asymmetry of the peak shape, whose rule is in angles")
+            }
+            PeakShape::Diverging(..) if !is_angle => Some("axial divergence"),
+            PeakShape::Triple(_) if !is_angle => {
+                Some("a tripled peak shape, whose satellites are at angles")
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Three pseudo-Voigt functions of the same width and η, by their starting values: X at 2θ + D, Y at
@@ -91,7 +156,7 @@ pub struct Triple {
 /// is that of the nearest one: FullProf manual (2001), `CODFIL.shp`.
 #[derive(Debug, PartialEq)]
 pub struct Numerical {
-    /// 2θ in degrees.
+    /// 2θ in degrees, or what a [`Split`] goes by on another axis.
     angles: Vec<f64>,
     table: Vec<Vec<f64>>,
     x: Vec<f64>,
@@ -148,7 +213,7 @@ impl Numerical {
         })
     }
 
-    /// Index of the profile at this 2θ, with the fraction of the way to the next, and its slope.
+    /// Index of the profile at this place, with the fraction of the way to the next, and its slope.
     fn place(&self, position: f64) -> [f64; 2] {
         let last = self.angles.len() - 1;
         let next = self.angles.partition_point(|angle| *angle <= position);
@@ -204,8 +269,34 @@ pub struct VoigtWidths {
     pub y: f64,
 }
 
+/// Fixed widths of an instrument on an axis of times or energies, as those of the pattern: a
+/// variance of sigma0 + sigma1 d² + sigma2 d⁴ + sigma_over_d2/d² + sigma_times_d d (µs²) and a Lorentzian FWHM of
+/// gamma0 + gamma1 d + gamma2 d² (µs), or sigma0 + sigma1 E + sigma2 E² (keV²) and
+/// gamma0 + gamma1 E + gamma2 E² (keV).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct AxisWidths {
+    pub sigma0: f64,
+    pub sigma1: f64,
+    pub sigma2: f64,
+    pub sigma_over_d2: f64,
+    pub sigma_times_d: f64,
+    pub gamma0: f64,
+    pub gamma1: f64,
+    pub gamma2: f64,
+}
+
+/// Those of an instrument that a [`Split`] is folded with.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum InstrumentWidths {
+    Angles(VoigtWidths),
+    Axis(AxisWidths),
+}
+
 /// One side of a fixed [`Split`] of an instrument: the FWHM is that of the variance
-/// U tan² θ + V tan θ + W, and η = `eta` + `eta_slope`·2θ.
+/// U tan² θ + V tan θ + W, and η = `eta` + `eta_slope`·2θ; on another axis with the factors of
+/// `wider` in a [`Split`].
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HalfWidths {
@@ -228,7 +319,7 @@ pub struct HalfWidths {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Folded {
     /// The sample is split, and its η stay between 0 and 1 in the data.
-    Split(Split, VoigtWidths),
+    Split(Split, InstrumentWidths),
     /// The sample has the [`Widths`] as they are, and the instrument is split.
     ThompsonCoxHastings { left: HalfWidths, right: HalfWidths },
 }
@@ -236,10 +327,10 @@ pub enum Folded {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(
     untagged,
-    expecting = "an instrument has U, V, W, X and Y, or left and right with U, V, W, eta and eta_slope each"
+    expecting = "an instrument has U, V, W, X and Y, or sigma0, sigma1, sigma2, sigma_over_d2, sigma_times_d, gamma0, gamma1 and gamma2 over times and energies, or left and right with U, V, W, eta and eta_slope each"
 )]
 enum Instrument {
-    Voigt(VoigtWidths),
+    Widths(InstrumentWidths),
     Split { left: HalfWidths, right: HalfWidths },
 }
 
@@ -248,9 +339,9 @@ enum Instrument {
 #[serde(try_from = "Named", into = "Named")]
 pub enum PeakShape {
     Symmetric(Symmetric, Option<Asymmetry>),
-    /// Of one phase, with the axial divergence of the pattern laid over it, which acts on no other
-    /// shape that a phase has of its own.
-    Diverging(Symmetric, Option<Asymmetry>),
+    /// Of one phase, with axial divergence laid over it: S/L and H/L of its own, or without them
+    /// the divergence of the pattern, which acts on no other shape that a phase has of its own.
+    Diverging(Symmetric, Option<Asymmetry>, Option<[f64; 2]>),
     Split(Split),
     Folded(Folded),
     Triple(Triple),
@@ -270,6 +361,16 @@ enum Name {
     SplitPseudoVoigt,
     TriplePseudoVoigt,
     Numerical,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(
+    untagged,
+    expecting = "axial is true for the divergence of the pattern, or [S/L, H/L] of the phase"
+)]
+enum Divergence {
+    OfPattern(bool),
+    Own([f64; 2]),
 }
 
 /// A [`PeakShape`] in a file: its name, and the starting values that it takes.
@@ -298,8 +399,8 @@ struct Named {
     asymmetry: Option<[f64; 4]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     asymmetry_below: Option<f64>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    axial: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    axial: Option<Divergence>,
     /// Folds the shape of the sample with that of an instrument.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     instrument: Option<Instrument>,
@@ -329,7 +430,21 @@ impl TryFrom<Named> for PeakShape {
         let split = name == Name::SplitPseudoVoigt;
         let triple = name == Name::TriplePseudoVoigt;
         let numerical = name == Name::Numerical;
-        if axial && !matches!(name, Name::PseudoVoigt | Name::ThompsonCoxHastings) {
+        let axial = match axial {
+            None | Some(Divergence::OfPattern(false)) => None,
+            Some(Divergence::OfPattern(true)) => Some(None),
+            Some(Divergence::Own(own)) => Some(Some(own)),
+        };
+        if let Some(own) = axial.flatten()
+            && !own
+                .iter()
+                .all(|height| height.is_finite() && *height >= 0.0)
+        {
+            return Err(format!(
+                "axial of {own:?}: S/L and H/L have to be 0 or more"
+            ));
+        }
+        if axial.is_some() && !matches!(name, Name::PseudoVoigt | Name::ThompsonCoxHastings) {
             return Err("axial belongs to pseudo_voigt and thompson_cox_hastings".into());
         }
         if !numerical && (angles.is_some() || table.is_some()) {
@@ -337,17 +452,17 @@ impl TryFrom<Named> for PeakShape {
         }
         match (name, instrument) {
             (_, None)
-            | (Name::SplitPseudoVoigt, Some(Instrument::Voigt(_)))
+            | (Name::SplitPseudoVoigt, Some(Instrument::Widths(_)))
             | (Name::ThompsonCoxHastings, Some(Instrument::Split { .. })) => {}
             _ => {
                 return Err(
-                    "split_pseudo_voigt takes an instrument of U, V, W, X and Y, and \
-                            thompson_cox_hastings one of left and right"
+                    "split_pseudo_voigt takes an instrument of U, V, W, X and Y, or of sigma and \
+                            gamma over times and energies, and thompson_cox_hastings one of left and right"
                         .into(),
                 );
             }
         }
-        if instrument.is_some() && (axial || asymmetry.is_some()) {
+        if instrument.is_some() && (axial.is_some() || asymmetry.is_some()) {
             return Err("a shape with an instrument has no asymmetry and no axial".into());
         }
         let given =
@@ -410,7 +525,7 @@ impl TryFrom<Named> for PeakShape {
                     wider: wider.unwrap_or_default(),
                 };
                 return Ok(match instrument {
-                    Some(Instrument::Voigt(own)) => Self::Folded(Folded::Split(split, own)),
+                    Some(Instrument::Widths(own)) => Self::Folded(Folded::Split(split, own)),
                     _ => Self::Split(split),
                 });
             }
@@ -436,8 +551,8 @@ impl TryFrom<Named> for PeakShape {
             below: asymmetry_below.unwrap_or(180.0),
         });
         Ok(match axial {
-            true => Self::Diverging(symmetric, asymmetry),
-            false => Self::Symmetric(symmetric, asymmetry),
+            Some(own) => Self::Diverging(symmetric, asymmetry, own),
+            None => Self::Symmetric(symmetric, asymmetry),
         })
     }
 }
@@ -445,7 +560,7 @@ impl TryFrom<Named> for PeakShape {
 impl From<PeakShape> for Named {
     fn from(shape: PeakShape) -> Self {
         let (name, eta, m) = match &shape {
-            PeakShape::Symmetric(symmetric, _) | PeakShape::Diverging(symmetric, _) => {
+            PeakShape::Symmetric(symmetric, _) | PeakShape::Diverging(symmetric, ..) => {
                 match symmetric {
                     Symmetric::Gaussian => (Name::Gaussian, None, None),
                     Symmetric::Lorentzian => (Name::Lorentzian, None, None),
@@ -463,15 +578,19 @@ impl From<PeakShape> for Named {
             PeakShape::Triple(triple) => (Name::TriplePseudoVoigt, Some(triple.eta), None),
             PeakShape::Numerical(_) => (Name::Numerical, None, None),
         };
-        let axial = matches!(shape, PeakShape::Diverging(..));
+        let axial = match shape {
+            PeakShape::Diverging(_, _, None) => Some(Divergence::OfPattern(true)),
+            PeakShape::Diverging(_, _, Some(own)) => Some(Divergence::Own(own)),
+            _ => None,
+        };
         let (mut asymmetry, mut split, mut triple, mut numerical) = (None, None, None, None);
         let mut instrument = None;
         match shape {
-            PeakShape::Symmetric(_, given) | PeakShape::Diverging(_, given) => asymmetry = given,
+            PeakShape::Symmetric(_, given) | PeakShape::Diverging(_, given, _) => asymmetry = given,
             PeakShape::Split(given) => split = Some(given),
             PeakShape::Folded(Folded::Split(given, own)) => {
                 split = Some(given);
-                instrument = Some(Instrument::Voigt(own));
+                instrument = Some(Instrument::Widths(own));
             }
             PeakShape::Folded(Folded::ThompsonCoxHastings { left, right }) => {
                 instrument = Some(Instrument::Split { left, right });
@@ -503,9 +622,10 @@ pub(crate) struct Analytic {
     pub shape: PeakShape,
     /// First part of the names of its parameters.
     pub owner: String,
-    /// Variance (deg²) every peak has besides its own.
+    pub along: Along,
+    /// Variance every peak has besides its own, in the square of the unit of the axis.
     pub floor: f64,
-    /// First and last angle of the data. The rules of η and m are known between them alone: a line
+    /// Those of the ends of the data. The rules of η and m are known between them alone: a line
     /// outside has the value at the end, or η could go below zero there and its tails with it.
     pub span: [f64; 2],
 }
@@ -533,7 +653,7 @@ impl Quantities {
         })
     }
 
-    /// Lays widths that change by `along` with 2θ over the side whose H and η begin at `side`.
+    /// Lays widths that change by `along` with the place over the side whose H and η begin at `side`.
     fn fold(&mut self, side: usize, added: [f64; 2], along: [f64; 2]) -> Result<(), EngineError> {
         let (parts, apart) = taken_apart(self.value[side], self.value[side + 1]);
         let sums = [parts[0] + added[0], parts[1] + added[1]];
@@ -636,14 +756,45 @@ fn times(matrix: &[[f64; 2]; 2], by: [f64; 2]) -> [f64; 2] {
     matrix.map(|row| row[0] * by[0] + row[1] * by[1])
 }
 
-/// Variance and Lorentzian FWHM that an instrument adds to one side, and their slopes by 2θ.
+/// Variance and Lorentzian FWHM that an instrument adds to one side, and their slopes.
 type Added = [[f64; 2]; 2];
 
-fn no_width(angle: f64) -> EngineError {
+fn no_width(along: Along, at: f64) -> EngineError {
     EngineError::Unsupported(format!(
         "the instrument in the peak shape has no width or no Lorentzian share between 0 and 1 at \
-         2θ = {angle:.2}°"
+         {}",
+        along.place(at)
     ))
+}
+
+impl InstrumentWidths {
+    fn at(&self, along: Along, place: f64) -> Result<Added, EngineError> {
+        match self {
+            Self::Angles(own) => own.at(place),
+            Self::Axis(own) => own.at(along, place),
+        }
+    }
+}
+
+impl AxisWidths {
+    fn at(&self, along: Along, place: f64) -> Result<Added, EngineError> {
+        let sum = |factors: [[f64; 2]; 3], by: [f64; 3]| {
+            let parts = factors.iter().zip(by);
+            parts.fold([0.0; 2], |[value, slope], (factor, by)| {
+                [value + factor[0] * by, slope + factor[1] * by]
+            })
+        };
+        let gaussian = [self.sigma2, self.sigma1, self.sigma0];
+        let [mut variance, mut by_place] = sum(along.powers(place), gaussian);
+        variance += self.sigma_over_d2 / (place * place) + self.sigma_times_d * place;
+        by_place += self.sigma_times_d - 2.0 * self.sigma_over_d2 / place.powi(3);
+        let squares = Along::Energy.powers(place);
+        let lorentzian = sum(squares, [self.gamma2, self.gamma1, self.gamma0]);
+        if !(variance > 0.0 && lorentzian[0] >= 0.0) {
+            return Err(no_width(along, place));
+        }
+        Ok([[variance, lorentzian[0]], [by_place, lorentzian[1]]])
+    }
 }
 
 impl VoigtWidths {
@@ -654,7 +805,7 @@ impl VoigtWidths {
         let variance = self.w + tan * (self.v + tan * self.u);
         let lorentzian = self.x / cos + self.y * tan;
         if !(variance > 0.0 && lorentzian >= 0.0) {
-            return Err(no_width(angle));
+            return Err(no_width(Along::Angle, angle));
         }
         Ok([
             [variance, lorentzian],
@@ -667,23 +818,22 @@ impl VoigtWidths {
 }
 
 impl HalfWidths {
-    fn at(&self, angle: f64) -> Result<Added, EngineError> {
-        let own = VoigtWidths {
-            u: self.u,
-            v: self.v,
-            w: self.w,
-            x: 0.0,
-            y: 0.0,
-        };
-        let [[variance, _], [by_angle, _]] = own.at(angle)?;
-        let eta = self.eta + self.eta_slope * angle;
-        if !(0.0..=1.0).contains(&eta) {
-            return Err(no_width(angle));
+    fn at(&self, along: Along, place: f64) -> Result<Added, EngineError> {
+        let factors = along
+            .powers(place)
+            .into_iter()
+            .zip([self.u, self.v, self.w]);
+        let [variance, by_place] = factors.fold([0.0; 2], |[value, slope], (factor, by)| {
+            [value + factor[0] * by, slope + factor[1] * by]
+        });
+        let eta = self.eta + self.eta_slope * place;
+        if !(variance > 0.0 && (0.0..=1.0).contains(&eta)) {
+            return Err(no_width(along, place));
         }
         let fwhm = (8.0 * LN_2 * variance).sqrt();
         let (parts, slopes) = taken_apart(fwhm, eta);
-        let along = times(&slopes, [4.0 * LN_2 * by_angle / fwhm, self.eta_slope]);
-        Ok([parts, along])
+        let slopes = times(&slopes, [4.0 * LN_2 * by_place / fwhm, self.eta_slope]);
+        Ok([parts, slopes])
     }
 }
 
@@ -951,7 +1101,7 @@ impl Analytic {
     fn mixtures(&self) -> Vec<Condition> {
         let names: &[&str] = match &self.shape {
             PeakShape::Symmetric(Symmetric::PseudoVoigt { .. }, _)
-            | PeakShape::Diverging(Symmetric::PseudoVoigt { .. }, _)
+            | PeakShape::Diverging(Symmetric::PseudoVoigt { .. }, ..)
             | PeakShape::Triple(_) => &["eta"],
             PeakShape::Split(_) | PeakShape::Folded(Folded::Split(..)) => &["eta", "eta_right"],
             PeakShape::Symmetric(..)
@@ -972,7 +1122,8 @@ impl Analytic {
                         beside: Vec::new(),
                         slack: 0.0,
                         broken: format!(
-                            "the Lorentzian share {constant} is {side} at 2θ = {angle:.2}°"
+                            "the Lorentzian share {constant} is {side} at {}",
+                            self.along.place(angle)
                         ),
                     }
                 })
@@ -981,6 +1132,7 @@ impl Analytic {
         names.iter().flat_map(of).flatten().collect()
     }
 
+    /// `angle` is what [`Along`] says, on every axis.
     pub(crate) fn quantities(
         &self,
         angle: f64,
@@ -1004,7 +1156,7 @@ impl Analytic {
         };
         match &self.shape {
             PeakShape::Symmetric(symmetric, asymmetry)
-            | PeakShape::Diverging(symmetric, asymmetry) => {
+            | PeakShape::Diverging(symmetric, asymmetry, _) => {
                 let own = match symmetric {
                     Symmetric::ThompsonCoxHastings => {
                         let [fwhm, eta] = thompson_cox_hastings(v, l)?;
@@ -1014,7 +1166,7 @@ impl Analytic {
                     }
                     _ => {
                         width(0, single_width(v, l)?);
-                        let own = symmetric.own(held, values, &mut q)?;
+                        let own = symmetric.own((self.along, held), values, &mut q)?;
                         q.by_angle[1] *= moves;
                         own
                     }
@@ -1030,16 +1182,14 @@ impl Analytic {
                 }
             }
             PeakShape::Split(_) | PeakShape::Folded(Folded::Split(..)) => {
-                let (sin, cos) = (0.5 * angle).to_radians().sin_cos();
-                let tan = sin / cos;
-                let d_tan = 0.5f64.to_radians() / (cos * cos);
-                let powers = [tan * tan, tan, 1.0];
-                let wider: f64 = powers.iter().zip(&values[4..]).map(|(t, v)| t * v).sum();
+                let powers = self.along.powers(angle);
+                let sum = |k: usize| powers.iter().zip(&values[4..]).map(|(p, v)| p[k] * v).sum();
+                let (wider, by_place): (f64, f64) = (sum(0), sum(1));
                 width(0, single_width(v, l)?);
                 let right = single_width(v + wider, l)?;
                 width(2, right);
-                q.by_angle[2] = right[1] * (2.0 * values[4] * tan + values[5]) * d_tan;
-                for (i, power) in powers.into_iter().enumerate() {
+                q.by_angle[2] = right[1] * by_place;
+                for (i, [power, _]) in powers.into_iter().enumerate() {
                     q.by_own[4 + i][2] = right[1] * power;
                 }
                 for (of, i) in [(1, 0), (3, 2)] {
@@ -1049,7 +1199,7 @@ impl Analytic {
                     q.by_own[i + 1][of] = held;
                 }
                 if let PeakShape::Folded(Folded::Split(_, instrument)) = &self.shape {
-                    let [added, along] = instrument.at(held)?;
+                    let [added, along] = instrument.at(self.along, held)?;
                     for side in [0, 2] {
                         q.fold(side, added, along.map(|slope| slope * moves))?;
                     }
@@ -1057,7 +1207,7 @@ impl Analytic {
             }
             PeakShape::Folded(Folded::ThompsonCoxHastings { left, right }) => {
                 for (side, half) in [(0, left), (2, right)] {
-                    let [added, along] = half.at(held)?;
+                    let [added, along] = half.at(self.along, held)?;
                     let (value, slopes) = put_together([v + added[0], l + added[1]])?;
                     let along = times(&slopes, along.map(|slope| slope * moves));
                     for i in 0..2 {
@@ -1095,7 +1245,7 @@ impl Analytic {
         let q = *q;
         let (symmetric, asymmetry) = match &self.shape {
             PeakShape::Symmetric(symmetric, asymmetry)
-            | PeakShape::Diverging(symmetric, asymmetry) => (*symmetric, *asymmetry),
+            | PeakShape::Diverging(symmetric, asymmetry, _) => (*symmetric, *asymmetry),
             PeakShape::Numerical(numerical) => {
                 let numerical = Arc::clone(numerical);
                 return Box::new(move |x| numerical.at(x, q[0], q[1]));
@@ -1169,7 +1319,12 @@ impl Symmetric {
     }
 
     /// Puts η or m in its place, and returns how many of `values` it took.
-    fn own(self, angle: f64, values: &[f64], q: &mut Quantities) -> Result<usize, EngineError> {
+    fn own(
+        self,
+        (along, angle): (Along, f64),
+        values: &[f64],
+        q: &mut Quantities,
+    ) -> Result<usize, EngineError> {
         let (powers, slopes) = match self {
             Self::PseudoVoigt { .. } => (vec![1.0, angle], vec![0.0, 1.0]),
             Self::PearsonVii { .. } => {
@@ -1187,9 +1342,10 @@ impl Symmetric {
             && q.value[1].partial_cmp(&0.5).is_none_or(|o| o.is_le())
         {
             return Err(EngineError::Unsupported(format!(
-                "the exponent of the Pearson VII function is {:.3} at {angle:.3}°; at ½ and \
-                 below it has no area",
-                q.value[1]
+                "the exponent of the Pearson VII function is {:.3} at {}; at ½ and below it has \
+                 no area",
+                q.value[1],
+                along.place(angle)
             )));
         }
         Ok(powers.len())
@@ -1389,7 +1545,7 @@ impl Shape for Analytic {
         };
         let mut parameters = match &self.shape {
             PeakShape::Symmetric(symmetric, asymmetry)
-            | PeakShape::Diverging(symmetric, asymmetry) => {
+            | PeakShape::Diverging(symmetric, asymmetry, _) => {
                 let mut parameters = symmetric.parameters();
                 let own = asymmetry.iter().flat_map(|a| a.parameters(&self.owner));
                 parameters.iter_mut().for_each(named);
@@ -1468,8 +1624,13 @@ impl Shape for Analytic {
             let (position, angle) = (peaks.position[peak], peaks.angle[peak]);
             let widths = &peaks.widths[peak];
             let q = self.quantities(angle, widths, values)?;
-            let mut by_angle =
-                q.by_widths([widths.variance.by_two_theta, widths.lorentzian.by_two_theta]);
+            // On another axis the widths change through what broadens the lines alone.
+            let mut by_angle = match self.along {
+                Along::Angle => {
+                    q.by_widths([widths.variance.by_two_theta, widths.lorentzian.by_two_theta])
+                }
+                Along::Spacing | Along::Energy => [0.0; 5],
+            };
             for (total, slope) in by_angle.iter_mut().zip(q.by_angle) {
                 *total += slope;
             }

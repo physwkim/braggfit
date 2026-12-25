@@ -1,6 +1,8 @@
 //! Points of the background as they are placed in a plot.
 
-use hrpd_engine::{BackgroundSpec, Hump, Interpolation, Member, Sides, State};
+use hrpd_engine::{
+    BackgroundSpec, EngineError, Hump, Interpolation, Member, Sides, State, background_part_at,
+};
 use hrpd_io::Pattern;
 
 use crate::axis::Axis;
@@ -78,17 +80,18 @@ impl<'a> Points<'a> {
     fn others(&self, snapshot: &Snapshot, at: f64) -> Result<f64, String> {
         let parts = self.member.setup.background_parts.iter().enumerate();
         let others = parts.filter(|(index, _)| Some(*index) != self.part);
+        let value = |name: &str| {
+            let own = name.strip_prefix("pattern/").unwrap_or(name);
+            let name = format!("{}{own}", self.prefix);
+            let param = snapshot.params.get(&name);
+            let param = param
+                .ok_or_else(|| EngineError::Unsupported(format!("there is no parameter {name}")))?;
+            Ok(param.value)
+        };
         let mut sum = 0.0;
-        for (_, part) in others {
-            let values = part.parameters().into_iter().map(|parameter| {
-                let own = parameter.name.strip_prefix("pattern/");
-                let name = format!("{}{}", self.prefix, own.unwrap_or(&parameter.name));
-                let param = snapshot.params.get(&name);
-                let param = param.ok_or_else(|| format!("there is no parameter {name}"))?;
-                Ok(param.value)
-            });
-            let values = values.collect::<Result<Vec<_>, String>>()?;
-            sum += part.evaluate(&[at], &values).value[0];
+        for (index, _) in others {
+            let own = background_part_at(&self.member.setup, index, at, value);
+            sum += own.map_err(|error| error.to_string())?;
         }
         Ok(sum)
     }

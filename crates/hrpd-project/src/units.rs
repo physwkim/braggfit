@@ -179,7 +179,7 @@ fn of_phase(name: &str, axis: Axis) -> Option<&'static str> {
     let Some((_, of_atom)) = name.rsplit_once('/') else {
         return Some(match name {
             _ if is_scale(name) => "",
-            "mu_t" | "kx" | "ky" | "kz" => "",
+            "mu_t" | "S_L" | "H_L" | "kx" | "ky" | "kz" => "",
             "a" | "b" | "c" => "angstrom",
             "delta1" | "diameter" if axis == Axis::Distance => "angstrom",
             "delta2" if axis == Axis::Distance => ANGSTROM2,
@@ -197,6 +197,12 @@ fn of_phase(name: &str, axis: Axis) -> Option<&'static str> {
             {
                 DEGREE
             }
+            "zero" | "shift_cos" | "shift_sin" if matches!(axis, Axis::Time | Axis::Energy) => {
+                return of_pattern("zero", axis);
+            }
+            // In the unit of what the ties give, whatever that is.
+            _ if name.starts_with("amplitude_") => return None,
+            _ if numbered(name, "domain") => "",
             _ if name.ends_with("_mixing") => "",
             _ if digits("s", 3) => "1e-8/angstrom^4",
             _ if name.starts_with("size_") || name.starts_with("satellite_size") => "1e-3/angstrom",

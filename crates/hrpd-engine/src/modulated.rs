@@ -1020,6 +1020,8 @@ pub(crate) struct Satellite {
     pub(crate) order: i32,
     pub(crate) spacing: f64,
     pub(crate) multiplicity: u32,
+    /// Of the magnetic ones of the phase.
+    pub(crate) domain: usize,
 }
 
 impl Waves {

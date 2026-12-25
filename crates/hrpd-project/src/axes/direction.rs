@@ -48,6 +48,7 @@ fn slopes(term: &dyn Term, index: usize, hkl: [f64; 3], cell: [f64; 6]) -> Vec<f
     let widths = widths.map(|own| [own.variance, own.lorentzian]);
     let effects = (widths.into_iter().flatten())
         .chain(term.shift(&ray, &values))
+        .chain(term.shift_on_axis(&ray, &values))
         .chain(term.intensity(&ray, &values));
     for effect in effects {
         for (sum, by) in all.iter_mut().zip(effect.by_parameters) {

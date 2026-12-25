@@ -182,7 +182,7 @@ pub fn makes_parameters_anew(command: &Command) -> bool {
 /// faults of a stack have their numbers in it, as set_model takes them.
 pub fn model(snapshot: &Snapshot) -> Value {
     /// What a pattern of times of flight or energies does not have or use.
-    const OF_ANGLES: [&str; 4] = ["lines", "shape", "axial", "radius_mm"];
+    const OF_ANGLES: [&str; 3] = ["lines", "axial", "radius_mm"];
     const OF_PEAKS: [&str; 9] = [
         "lines",
         "shape",
@@ -346,12 +346,48 @@ impl Together {
     }
 }
 
-/// The peak shapes that only a phase takes: with the axial divergence of the pattern.
+/// The peak shapes that only a phase takes: with the axial divergence of the pattern, or with S/L
+/// and H/L of its own.
 pub fn diverging_shapes() -> Vec<Value> {
     vec![
         json!({ "name": "thompson_cox_hastings", "axial": true }),
         json!({ "name": "pseudo_voigt", "eta": [0.5, 0.0], "axial": true }),
+        json!({ "name": "thompson_cox_hastings", "axial": [0.01, 0.01] }),
+        json!({ "name": "pseudo_voigt", "eta": [0.5, 0.0], "axial": [0.01, 0.01] }),
     ]
+}
+
+/// Those over times of flight, for a pulse without a rise and decay of its own, and over
+/// energies. The rules go by d (Å) or by the energy (keV) there.
+pub fn shapes_by(axis: Axis) -> Vec<Value> {
+    let sigma = match axis {
+        Axis::Angle => return shapes(),
+        Axis::Time => json!({ "sigma1": 25.0, "sigma2": 1.0, "gamma1": 2.0 }),
+        Axis::Energy => json!({ "sigma0": 4e-3, "sigma1": 4e-4 }),
+        Axis::Number | Axis::Distance => return Vec::new(),
+    };
+    let half =
+        |variance: f64| json!({ "U": 0.0, "V": 0.0, "W": variance, "eta": 0.5, "eta_slope": 0.0 });
+    let variance = if axis == Axis::Time { 25.0 } else { 4e-3 };
+    let goes =
+        |shape: &Value| shape.get("asymmetry").is_none() && shape["name"] != "triple_pseudo_voigt";
+    let mut all: Vec<Value> = shapes().into_iter().filter(goes).collect();
+    for shape in &mut all {
+        let is_split = shape["name"] == "split_pseudo_voigt";
+        if let Some(instrument) = shape.get_mut("instrument") {
+            *instrument = match is_split {
+                true => sigma.clone(),
+                false => json!({ "left": half(variance), "right": half(variance) }),
+            };
+        }
+        if let Some(places) = shape.get_mut("angles") {
+            *places = match axis {
+                Axis::Time => json!([1.0, 3.0]),
+                _ => json!([20.0, 60.0]),
+            };
+        }
+    }
+    all
 }
 
 /// Every peak shape that set_model takes, as an example.
@@ -919,6 +955,10 @@ pub fn progress(status: &JobStatus, first: Option<usize>) -> Value {
                 json!({ "file": file.item.path, "end": end, "problems": [{ "text": reason }] })
             }
         };
+        if !file.others.is_empty() {
+            let others = file.others.iter().map(ToString::to_string);
+            own["with"] = others.collect();
+        }
         if let Some(frame) = file.item.frame {
             own["frame"] = json!(frame);
         }
@@ -1122,6 +1162,35 @@ pub fn curves_text(
     ))
 }
 
+/// The calculated pattern at the start and after every iteration of the last refinement, or of
+/// that which made `revision`.
+pub fn cycles_text(
+    project: &Project,
+    revision: Option<u64>,
+    pattern: Option<&str>,
+) -> Result<String, String> {
+    let job = match revision {
+        Some(revision) => project.refinement_of(revision).ok_or_else(|| {
+            format!("the iterations that made snapshot {revision} are not kept: refine again")
+        })?,
+        None => (project.last(Kind::Refinement)).ok_or("nothing was refined since the start")?,
+    };
+    let mut table: Option<(Vec<String>, Vec<Vec<f64>>)> = None;
+    for (number, reached) in job.cycles(0).iter().enumerate() {
+        let own = one(curves_at(reached)?, pattern, "pattern", |c| &c.pattern)?;
+        let (header, columns) = table.get_or_insert_with(|| {
+            let header = [own.axis.column(), "observed"].map(str::to_owned);
+            (header.to_vec(), vec![own.two_theta, own.observed])
+        });
+        header.push(format!("calculated_{number}"));
+        columns.push(own.calculated);
+    }
+    let (header, columns) = table.ok_or("the refinement has made no step yet")?;
+    let header: Vec<&str> = header.iter().map(String::as_str).collect();
+    let columns: Vec<&[f64]> = columns.iter().map(Vec::as_slice).collect();
+    Ok(hrpd_io::table(&header, &columns))
+}
+
 /// The report on the last refinement, or on that which made `revision`.
 pub fn report_text(project: &Project, revision: Option<u64>) -> Result<String, String> {
     let found = found(project, None, None, revision)?;
@@ -1216,7 +1285,11 @@ mod tests {
 
     #[test]
     fn every_shape_that_is_offered_is_taken() {
-        for shape in shapes().into_iter().chain(diverging_shapes()) {
+        let banks = [Axis::Time, Axis::Energy]
+            .map(shapes_by)
+            .into_iter()
+            .flatten();
+        for shape in shapes().into_iter().chain(diverging_shapes()).chain(banks) {
             serde_json::from_value::<PeakShape>(shape.clone()).unwrap_or_else(|error| {
                 panic!("{shape}: {error}");
             });

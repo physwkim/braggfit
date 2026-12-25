@@ -480,9 +480,10 @@ impl Term for SatelliteSize {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HklShift {
-    /// Δ2θ = p |cos φ| (degrees), φ from this lattice vector: `<phase>/shift_cos`.
+    /// p |cos φ|, φ from this lattice vector: `<phase>/shift_cos` in the unit of the axis, degrees
+    /// 2θ, µs or keV.
     Cosine([i32; 3]),
-    /// Δ2θ = p sin φ (degrees): `<phase>/shift_sin`.
+    /// p sin φ: `<phase>/shift_sin`.
     Sine([i32; 3]),
     /// Δ2θ = 0.02 p d² tan θ (degrees) for the reflections that follow a rule:
     /// `<phase>/shift_rule1`, …
@@ -560,20 +561,12 @@ impl HklShifts {
             parts,
         })
     }
-}
 
-impl Term for HklShifts {
-    fn spec(&self) -> Option<TermSpec> {
-        Some(self.spec.clone())
-    }
-
-    fn parameters(&self) -> Vec<Parameter> {
-        let names = self.names.iter();
-        names.map(|name| Parameter::new(name, 0.0)).collect()
-    }
-
-    fn shift(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
-        if ray.phase != self.phase {
+    /// The shift by one kind of parts.
+    fn of_kind(&self, ray: &Ray, values: &[f64], on_axis: bool) -> Option<Effect> {
+        let is_on_axis = |part: &ShiftPart| matches!(part, ShiftPart::Angle(_));
+        let mut kinds = self.parts.iter().map(is_on_axis);
+        if ray.phase != self.phase || !kinds.any(|own| own == on_axis) {
             return None;
         }
         let metric = Metric::new(ray.cell);
@@ -588,14 +581,11 @@ impl Term for HklShifts {
             let f = per_d2 * unit;
             (f * tan, f * by_angle, q_by_cell.map(|by| -f * tan * by / q))
         };
-        let mut effect = Effect {
-            value: 0.0,
-            by_two_theta: 0.0,
-            by_wavelength: 0.0,
-            by_cell: [0.0; 6],
-            by_parameters: Vec::with_capacity(values.len()),
-        };
-        for (part, p) in self.parts.iter().zip(values) {
+        let mut effect = Effect::constant(0.0, values.len());
+        for (i, (part, p)) in self.parts.iter().zip(values).enumerate() {
+            if is_on_axis(part) != on_axis {
+                continue;
+            }
             let (factor, slope, by_cell) = match part {
                 ShiftPart::Angle(selector) => {
                     let (value, by_cell) = selected(selector);
@@ -609,9 +599,28 @@ impl Term for HklShifts {
             for (total, by) in effect.by_cell.iter_mut().zip(by_cell) {
                 *total += p * by;
             }
-            effect.by_parameters.push(factor);
+            effect.by_parameters[i] = factor;
         }
         Some(effect)
+    }
+}
+
+impl Term for HklShifts {
+    fn spec(&self) -> Option<TermSpec> {
+        Some(self.spec.clone())
+    }
+
+    fn parameters(&self) -> Vec<Parameter> {
+        let names = self.names.iter();
+        names.map(|name| Parameter::new(name, 0.0)).collect()
+    }
+
+    fn shift(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
+        self.of_kind(ray, values, false)
+    }
+
+    fn shift_on_axis(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
+        self.of_kind(ray, values, true)
     }
 }
 
@@ -818,13 +827,18 @@ mod tests {
         let values: Vec<f64> = (0..shifts.names.len())
             .map(|i| 0.02 + 0.01 * i as f64)
             .collect();
-        check_at("shift", &RAY, &values, &|ray, v| {
-            shifts.shift(ray, v).unwrap()
-        });
-        let none = shifts.shift(&RAY, &vec![0.0; values.len()]).unwrap();
-        assert_eq!(none.value, 0.0);
         let other = Ray { phase: 1, ..RAY };
-        assert!(shifts.shift(&other, &values).is_none());
+        for (what, part) in [
+            ("shift", HklShifts::shift as fn(&_, &_, &[f64]) -> _),
+            ("shift on the axis", HklShifts::shift_on_axis),
+        ] {
+            check_at(what, &RAY, &values, &|ray, v| {
+                part(&shifts, ray, v).unwrap()
+            });
+            let none = part(&shifts, &RAY, &vec![0.0; values.len()]).unwrap();
+            assert_eq!(none.value, 0.0);
+            assert!(part(&shifts, &other, &values).is_none());
+        }
     }
 
     /// The shift of a form that is a change of the lattice is the shift of the new lattice.

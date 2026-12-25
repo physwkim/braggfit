@@ -2,8 +2,8 @@ use crate::cell::Cell;
 use crate::operation::is_self_opposite;
 use crate::structure::fits;
 use crate::{
-    Amplitudes, Aspherical, Atom, Displacement, Error, FormFactor, Model, Moment, Operation,
-    Parameter, Part, Polarized, Reflection, Strength, Structure,
+    Amplitudes, Aspherical, Atom, Displacement, Domain, Error, FormFactor, Model, Moment,
+    Operation, Parameter, Part, Polarized, Reflection, Strength, Structure,
 };
 use num_complex::Complex64;
 
@@ -173,9 +173,20 @@ impl ModeStructure {
         own: &[usize],
         density: impl Fn((usize, usize), [f64; 3]) -> Option<Aspherical>,
     ) -> Strength {
+        self.evaluate_turned(reflection, &Domain::FIRST, own, density)
+    }
+
+    /// As [`Structure::evaluate_turned`].
+    pub fn evaluate_turned(
+        &self,
+        reflection: &Reflection,
+        domain: &Domain,
+        own: &[usize],
+        density: impl Fn((usize, usize), [f64; 3]) -> Option<Aspherical>,
+    ) -> Strength {
         let counts = self.counts(own);
         let of_atom = |atom: usize, q| density(self.origins[atom], q);
-        let full = self.structure.evaluate_with(reflection, &counts, of_atom);
+        let full = (self.structure).evaluate_turned(reflection, domain, &counts, of_atom);
         self.by_site(full, own)
     }
 

@@ -49,14 +49,14 @@ use crate::model::{
 use crate::modulated::{ModulatedModel, Satellite, Waves};
 use crate::reflections::{reflections, smallest_spacing};
 use crate::sampling::{self, Bins, Nodes};
-use crate::shapes::{Analytic, LOCAL, PeakShape, Symmetric, takes_axial};
+use crate::shapes::{Along, Analytic, LOCAL, PeakShape, Symmetric, takes_axial};
 use crate::shell::ShellModel;
 use crate::stacked::Stacked;
 use crate::tails::Pulse;
 use crate::terms::{
-    AXIAL, Broadening, Condition, Effect, FixedAngle, Parameter, Peaks as ShapePeaks, Profile,
-    PseudoVoigt, Ray, RayKind, Shape, SmallestMagneticSpacing, SmallestSpacing, Tails, Term,
-    TermSpec, Terms, Widths, beyond,
+    AXIAL, Broadening, Condition, Divergence, Effect, FixedAngle, Parameter, Peaks as ShapePeaks,
+    Profile, PseudoVoigt, Ray, RayKind, Shape, SmallestMagneticSpacing, SmallestSpacing, Tails,
+    Term, TermSpec, Terms, Widths, beyond,
 };
 use crate::tof::{FALL, Pulsed};
 use crate::{
@@ -118,6 +118,8 @@ pub(crate) struct Column {
 enum Slot {
     /// Index in [`Terms::parameters`].
     Term(usize),
+    /// Of a phase. Only what is tied to it changes the pattern.
+    Amplitude(usize),
     /// Index in [`Model::shapes`] and in its [`Shape::parameters`].
     /// In [`Model::of_shapes`].
     Shape(usize),
@@ -260,6 +262,8 @@ struct Arm {
     other: Option<usize>,
     /// Of the one with fewer equivalents.
     hkl: [f64; 3],
+    /// The magnetic domain that it is of alone.
+    domain: Option<usize>,
 }
 
 /// A reflection after extinction.
@@ -291,6 +295,13 @@ pub(crate) enum Intensities<'a> {
 
 /// Derivatives at each point of the data.
 type ByName = Vec<(String, Vec<f64>)>;
+
+struct BackgroundParts {
+    curves: Vec<Curve>,
+    /// Slopes of their sum by the parameters of the bank, by the index of these among those of
+    /// the terms.
+    by_bank: Vec<(usize, Vec<f64>)>,
+}
 
 /// What keeps the background of a fit at [`Setup::background_least`] or above.
 pub(crate) struct Floor {
@@ -560,17 +571,18 @@ fn data_ends(setup: &Setup) -> [f64; 2] {
 type Shapes = (Vec<Box<dyn Shape>>, Vec<usize>);
 
 fn shapes(setup: &Setup, floor: f64) -> Result<Shapes, EngineError> {
-    if let Some(TimeOfFlight { pulse: shape, .. }) = TimeOfFlight::of(setup) {
-        let own: Box<dyn Shape> = match shape.exponentials() {
-            Some(pulse) => Box::new(Pulsed { floor, pulse }),
-            None => Box::new(Plain { floor }),
-        };
+    let bank = TimeOfFlight::of(setup);
+    let along = match bank {
+        Some(_) => Along::Spacing,
+        None if EnergyDispersive::of(setup).is_some() => Along::Energy,
+        None => Along::Angle,
+    };
+    if let Some(pulse) = bank.and_then(|bank| bank.pulse.exponentials()) {
+        let own = Box::new(Pulsed { floor, pulse });
         return Ok((vec![own], vec![0; setup.phases.len()]));
     }
-    if EnergyDispersive::of(setup).is_some() {
-        return Ok((vec![Box::new(Plain { floor })], vec![0; setup.phases.len()]));
-    }
     let analytic = |shape: &PeakShape, owner: &str| Analytic {
+        along,
         shape: shape.clone(),
         floor,
         span: data_ends(setup),
@@ -581,8 +593,13 @@ fn shapes(setup: &Setup, floor: f64) -> Result<Shapes, EngineError> {
         (setup.shape.clone()).unwrap_or(PeakShape::Symmetric(Symmetric::ThompsonCoxHastings, None));
     let diverging = |shape: &PeakShape| matches!(shape, PeakShape::Diverging(..));
     let mut own = setup.phases.iter().filter_map(|phase| phase.shape.as_ref());
-    let own = own.any(diverging);
+    let own = own.any(|shape| matches!(shape, PeakShape::Diverging(_, _, None)));
     let refused = |reason: &str| Err(EngineError::Unsupported(reason.into()));
+    let given = setup.phases.iter().filter_map(|phase| phase.shape.as_ref());
+    let unfit = |shape| along.refuses(shape);
+    if let Some(what) = setup.shape.iter().chain(given).find_map(unfit) {
+        return refused(&format!("this axis cannot have {what}"));
+    }
     if setup.shape.as_ref().is_some_and(diverging) {
         return refused(
             "axial in a shape belongs to that of a phase; that of the pattern has the divergence \
@@ -596,14 +613,21 @@ fn shapes(setup: &Setup, floor: f64) -> Result<Shapes, EngineError> {
              the pattern, or to one of a phase with axial, and no phase of this one has it",
         );
     }
+    let divergence = |start, owner: &str| Divergence {
+        owner: owner.to_owned(),
+        start,
+    };
+    let of_pattern = || setup.axial.map(|start| divergence(start, "pattern"));
     let mut shapes: Vec<Box<dyn Shape>> = Vec::new();
-    if shared {
+    if shared && setup.shape.is_none() && along != Along::Angle {
+        shapes.push(Box::new(Plain { floor }));
+    } else if shared {
         let form = analytic(&common, "pattern");
         shapes.push(
             match spread && (setup.axial.is_some() || setup.shape.is_none()) {
                 true => Box::new(PseudoVoigt {
                     form,
-                    axial: setup.axial,
+                    axial: of_pattern(),
                 }),
                 false => Box::new(form),
             },
@@ -615,12 +639,13 @@ fn shapes(setup: &Setup, floor: f64) -> Result<Shapes, EngineError> {
             None => 0,
             Some(shape) => {
                 let form = analytic(shape, &phase.name);
-                shapes.push(match diverging(shape) {
-                    true => Box::new(PseudoVoigt {
+                shapes.push(match shape {
+                    PeakShape::Diverging(_, _, own) => Box::new(PseudoVoigt {
                         form,
-                        axial: setup.axial,
+                        axial: own
+                            .map_or_else(of_pattern, |start| Some(divergence(start, &phase.name))),
                     }),
-                    false => Box::new(form),
+                    _ => Box::new(form),
                 });
                 shapes.len() - 1
             }
@@ -1008,6 +1033,7 @@ impl Arm {
                 share: rest,
                 other: None,
                 hkl,
+                domain: None,
             });
         }
     }
@@ -1030,12 +1056,12 @@ impl PhaseModel {
     }
 
     /// What tells the reflections of a phase from each other, whatever its cell.
-    fn labels(&self) -> impl Iterator<Item = (Option<(usize, i32)>, [i32; 3])> {
+    fn labels(&self) -> impl Iterator<Item = (Option<(usize, i32, usize)>, [i32; 3])> {
         let nuclear = self.hkl.iter().map(|&hkl| (None, hkl));
         nuclear.chain(
             self.satellites
                 .iter()
-                .map(|s| (Some((s.wave, s.order)), s.hkl)),
+                .map(|s| (Some((s.wave, s.order, s.domain)), s.hkl)),
         )
     }
 
@@ -1305,12 +1331,13 @@ impl<'a> Model<'a> {
             }
         };
         for (i, parameter) in terms.parameters.iter().enumerate() {
-            add(parameter.name.clone(), Slot::Term(i), parameter.default);
+            let slot = terms.structure_of(i).map_or(Slot::Term(i), Slot::Amplitude);
+            add(parameter.name.clone(), slot, parameter.default);
         }
         let mut of_shapes: Vec<(String, Vec<(usize, usize)>)> = Vec::new();
         for (k, shape) in shapes.iter().enumerate() {
             for (i, parameter) in shape.parameters().into_iter().enumerate() {
-                // The divergence is one for all shapes that have it.
+                // That of the pattern is one for all shapes that have it.
                 let known = of_shapes
                     .iter_mut()
                     .find(|(name, _)| *name == parameter.name && AXIAL.contains(&name.as_str()));
@@ -1470,6 +1497,7 @@ impl<'a> Model<'a> {
             | Slot::Radius(p, ..)
             | Slot::Shell(p, ..)
             | Slot::Fault(p, ..)
+            | Slot::Amplitude(p)
                 if self.phases[p].extracted =>
             {
                 Some(format!("{name} is not a Le Bail parameter"))
@@ -1550,6 +1578,7 @@ impl<'a> Model<'a> {
                     | Slot::Radius(..)
                     | Slot::Shell(..)
                     | Slot::Fault(..)
+                    | Slot::Amplitude(_)
             )
         )
     }
@@ -2038,6 +2067,7 @@ impl<'a> Model<'a> {
                         share: count / of,
                         other: Some(other),
                         hkl,
+                        domain: None,
                     });
                 }
             }
@@ -2118,8 +2148,34 @@ impl<'a> Model<'a> {
         self.with_reflections(params)
     }
 
+    /// Tells the peak shapes where the data end.
+    fn hold_shapes(&mut self, params: &Params) -> Result<(), EngineError> {
+        if self.shapes.is_empty() {
+            return Ok(());
+        }
+        let ends = match self.terms.bank() {
+            None => {
+                let zero = value(params, "pattern/zero")?;
+                self.ends = data_ends(self.setup).map(|end| end - zero);
+                self.ends
+            }
+            Some(_) if !self.has_shape() => return Ok(()),
+            Some(bank) => {
+                let values = self.values(params)?;
+                let own = self.terms.of_bank(&values.terms);
+                bank.places(data_ends(self.setup), own)?
+            }
+        };
+        for shape in &mut self.shapes {
+            shape.hold_beyond(ends);
+        }
+        Ok(())
+    }
+
     /// `limit` is what [`TAIL`] is.
     fn with_tails_to(mut self, limit: f64, params: &Params) -> Result<Self, EngineError> {
+        // The rules are checked at the ends.
+        self.hold_shapes(params)?;
         self.check_conditions(params)?;
         let structural = self.phases.iter().any(|phase| !phase.extracted);
         if self.terms.list().is_some() {
@@ -2154,12 +2210,6 @@ impl<'a> Model<'a> {
         if self.terms.bank().is_some() {
             let (lines, angle) = self.edge(params, 0.0)?;
             self.farthest = ((0.5 * angle).to_radians().sin() / lines[0].wavelength).powi(2);
-        } else if self.terms.list().is_none() {
-            let zero = value(params, "pattern/zero")?;
-            self.ends = data_ends(self.setup).map(|end| end - zero);
-            for shape in &mut self.shapes {
-                shape.hold_beyond(self.ends);
-            }
         }
         for p in 0..self.phases.len() {
             self.phases[p].growth = self.growth(p, params)?;
@@ -2710,6 +2760,19 @@ impl<'a> Model<'a> {
         }
     }
 
+    /// Whether a peak shape is given, which has rules along the axis.
+    fn has_shape(&self) -> bool {
+        self.setup.shape.is_some() || self.setup.phases.iter().any(|phase| phase.shape.is_some())
+    }
+
+    /// What the rules of the peak shapes go by.
+    fn along(&self, ray: &Ray) -> f64 {
+        match self.terms.bank() {
+            None => ray.two_theta,
+            Some(bank) => bank.place(ray)[0],
+        }
+    }
+
     /// First and last time of the pulse around a line's position.
     fn pulse_span(&self, pulse: Pulse, ray: &Ray, values: &Values) -> Option<[f64; 2]> {
         pulse.span(&self.terms.tails(ray, &values.terms)?)
@@ -2795,7 +2858,7 @@ impl<'a> Model<'a> {
             (_, fwhm) if fwhm < 0.0 => refuse("Lorentzian width", fwhm),
             _ if self.is_beside(ray, values) => {
                 let k = self.shape_of[ray.phase];
-                let fwhm = self.shapes[k].fwhm(ray.two_theta, &widths, &values.shapes[k]);
+                let fwhm = self.shapes[k].fwhm(self.along(ray), &widths, &values.shapes[k]);
                 Ok(fwhm.is_ok().then_some(widths))
             }
             _ => Ok(Some(widths)),
@@ -2806,7 +2869,7 @@ impl<'a> Model<'a> {
     fn excess(&self, ray: &Ray, distance: f64, values: &Values) -> Result<f64, EngineError> {
         let k = self.shape_of[ray.phase];
         let widths = self.summed(ray, values);
-        self.shapes[k].excess(distance, ray.two_theta, &widths, &values.shapes[k])
+        self.shapes[k].excess(distance, self.along(ray), &widths, &values.shapes[k])
     }
 
     /// `None` as in [`Self::widths`].
@@ -2822,7 +2885,7 @@ impl<'a> Model<'a> {
         let Some(widths) = self.widths(&ray, values)? else {
             return Ok(None);
         };
-        let fwhm = self.shapes[k].fwhm(ray.two_theta, &widths, &values.shapes[k])?;
+        let fwhm = self.shapes[k].fwhm(self.along(&ray), &widths, &values.shapes[k])?;
         let narrow = fwhm[0].min(fwhm[1]);
         Ok(Some(Arc {
             position,
@@ -3119,6 +3182,7 @@ impl<'a> Model<'a> {
             let counts = phase.shell_counts();
             let cell = self.cell(p, params)?;
             let metric = Metric::new(cell);
+            let domains = self.terms.domains(p);
             for (structure, set) in structures.iter_mut().zip(&phase.anomalous) {
                 let lengths = phase.amplitudes(&s, set)?;
                 let strengths = execution().map_ordered(satellites.len(), 16, |r| {
@@ -3134,7 +3198,7 @@ impl<'a> Model<'a> {
                         let k = phase.shells.iter().position(|shell| shell.site == site)?;
                         Some(phase.shells[k].aspherical(q, (cell, &metric), &shells[k]))
                     };
-                    let strength = now.evaluate(&satellites[r], length, &counts, spread);
+                    let strength = now.evaluate(&satellites[r], &domains, length, &counts, spread);
                     let by: Vec<_> = now.derivatives(&strength).collect();
                     (strength.intensity, by)
                 });
@@ -3408,6 +3472,10 @@ impl<'a> Model<'a> {
             let with = arm.other.map_or(0.0, |r| strengths[r] / multiplicity(r));
             let (own, slope) =
                 (self.terms).extinguish(factor.clone(), &ray, square + with, unit, &at.terms);
+            let own = match arm.domain {
+                Some(domain) => (self.terms).of_domain(own, (ray.phase, domain), &at.terms),
+                None => own,
+            };
             slopes.push((arm.other, arm.share * own.value * slope));
             total.add(&own.scaled(arm.share), &(0..at.terms.len()));
         }
@@ -4100,25 +4168,57 @@ impl<'a> Model<'a> {
         self.nodes.mean(values.collect())
     }
 
-    fn background_parts(&self, params: &Params) -> Result<Vec<Curve>, EngineError> {
-        let parts = self.background_parts_at(&self.nodes.x, params)?.into_iter();
+    fn background_parts(&self, params: &Params) -> Result<BackgroundParts, EngineError> {
+        let BackgroundParts { curves, by_bank } =
+            self.background_parts_at(&self.nodes.x, params)?;
         let mean = |fine: Curve| Curve {
             value: self.nodes.mean(fine.value),
             by_parameters: (fine.by_parameters.into_iter())
                 .map(|row| self.nodes.mean(row))
                 .collect(),
         };
-        Ok(parts.map(mean).collect())
+        Ok(BackgroundParts {
+            curves: curves.into_iter().map(mean).collect(),
+            by_bank: (by_bank.into_iter())
+                .map(|(i, row)| (i, self.nodes.mean(row)))
+                .collect(),
+        })
     }
 
-    fn background_parts_at(&self, x: &[f64], params: &Params) -> Result<Vec<Curve>, EngineError> {
-        let parts = self.setup.background_parts.iter().map(|part| {
+    fn background_parts_at(
+        &self,
+        x: &[f64],
+        params: &Params,
+    ) -> Result<BackgroundParts, EngineError> {
+        let parts = &self.setup.background_parts;
+        let momenta = match self.terms.bank() {
+            Some(bank) if parts.iter().any(|part| part.debye().is_some()) => {
+                let values = self.values(params)?;
+                Some(bank.momenta(x, self.terms.of_bank(&values.terms))?)
+            }
+            _ => None,
+        };
+        let first = self.terms.place_of_bank().start;
+        let mut by_bank: Vec<_> = (momenta.iter().flat_map(|own| &own.slopes))
+            .map(|(i, _)| (first + i, vec![0.0; x.len()]))
+            .collect();
+        let curves = parts.iter().map(|part| {
             let values = (part.parameters().iter())
                 .map(|parameter| value(params, &parameter.name))
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok(part.evaluate(x, &values))
+            let (Some(debye), Some(momenta)) = (part.debye(), &momenta) else {
+                return Ok(part.evaluate(x, &values));
+            };
+            let (curve, by_momentum) = debye.at(&momenta.q, &values);
+            for ((_, sum), (_, slopes)) in by_bank.iter_mut().zip(&momenta.slopes) {
+                for ((sum, by), slope) in sum.iter_mut().zip(&by_momentum).zip(slopes) {
+                    *sum += by * slope;
+                }
+            }
+            Ok(curve)
         });
-        parts.collect()
+        let curves = curves.collect::<Result<_, EngineError>>()?;
+        Ok(BackgroundParts { curves, by_bank })
     }
 
     /// The background at each point of the data, and its slopes by its parameters.
@@ -4131,8 +4231,10 @@ impl<'a> Model<'a> {
             let coefficient = value(params, name)?;
             (whole.iter_mut().zip(column)).for_each(|(b, t)| *b += coefficient * t);
         }
-        let parts = self.setup.background_parts.iter();
-        for (part, curve) in parts.zip(self.background_parts(params)?) {
+        let BackgroundParts { curves, by_bank } = self.background_parts(params)?;
+        let by_bank = by_bank.into_iter();
+        slopes.extend(by_bank.map(|(i, by)| (self.terms.parameters[i].name.clone(), by)));
+        for (part, curve) in self.setup.background_parts.iter().zip(curves) {
             whole
                 .iter_mut()
                 .zip(&curve.value)
@@ -4207,7 +4309,7 @@ impl<'a> Model<'a> {
     /// The data without the parts of the background that are not the polynomial.
     pub fn above_parts(&self, params: &Params) -> Result<Vec<f64>, EngineError> {
         let mut rest = self.setup.data.intensity.clone();
-        for curve in self.background_parts_at(&self.setup.data.two_theta, params)? {
+        for curve in (self.background_parts_at(&self.setup.data.two_theta, params)?).curves {
             rest.iter_mut().zip(curve.value).for_each(|(y, b)| *y -= b);
         }
         Ok(rest)
@@ -4456,6 +4558,14 @@ impl<'a> Model<'a> {
                 .filter(|(_, by)| *by != [0.0; LOCAL])
                 .collect::<Vec<_>>()
         };
+        // Of what the rules of the shapes go by.
+        let by_spacing: Vec<f64> = match self.terms.bank() {
+            None => peaks.d_bragg_d_spacing.clone(),
+            Some(bank) if self.has_shape() => {
+                peaks.ray.iter().map(|ray| bank.place(ray)[1]).collect()
+            }
+            Some(_) => vec![0.0; peaks.ray.len()],
+        };
         let by_lines = execution().map_ordered(entries.len(), 2, |w| {
             let slot = entries[w];
             match slot {
@@ -4521,7 +4631,7 @@ impl<'a> Model<'a> {
                             d_bragg * (1.0 + shift.by_two_theta)
                                 + shift.by_wavelength * d_wave
                                 + by_lattice(&shift.by_cell, p, j),
-                            d_bragg,
+                            by_spacing[peak] * d_spacing,
                         ]
                     })
                 }
@@ -4541,7 +4651,7 @@ impl<'a> Model<'a> {
                         d_bragg * (1.0 + shift.by_two_theta)
                             + shift.by_wavelength * d_wave
                             + turn.shift,
-                        d_bragg,
+                        by_spacing[peak] * turn.d_spacing,
                     ]
                 }),
                 Slot::Coordinate(p, ..)
@@ -4554,6 +4664,7 @@ impl<'a> Model<'a> {
                 | Slot::Moment(p, _) => gather(p, &|peak, p, r| {
                     [by_structure(peak, (p, r), slot), 0.0, 0.0]
                 }),
+                Slot::Amplitude(p) => gather(p, &|_, _, _| [0.0; LOCAL]),
             }
         });
         let any = |i: usize| by_lines.iter().flatten().any(|(_, by)| by[i] != 0.0);
@@ -4563,7 +4674,7 @@ impl<'a> Model<'a> {
             any(2),
         ];
         let values = self.values(params)?;
-        let angles: Vec<f64> = peaks.ray.iter().map(|ray| ray.two_theta).collect();
+        let angles: Vec<f64> = peaks.ray.iter().map(|ray| self.along(ray)).collect();
         let mut profiles = Vec::new();
         let mut start = 0;
         for ((shape, values), &end) in self.shapes.iter().zip(&values.shapes).zip(&peaks.ends) {
@@ -4614,7 +4725,7 @@ impl<'a> Model<'a> {
             }
         }
         let parts = self.background_parts(params)?;
-        for part in &parts {
+        for part in &parts.curves {
             background
                 .iter_mut()
                 .zip(&part.value)
@@ -4674,8 +4785,16 @@ impl<'a> Model<'a> {
                     }
                 }
                 Slot::Background(i) => values = self.chebyshev(i),
-                Slot::BackgroundPart(k, i) => values.clone_from(&parts[k].by_parameters[i]),
+                Slot::BackgroundPart(k, i) => {
+                    values.clone_from(&parts.curves[k].by_parameters[i]);
+                }
                 _ => widen(&mut values, w),
+            }
+            if let Slot::Term(i) = slot {
+                let own = parts.by_bank.iter().filter(|(other, _)| *other == i);
+                for (_, slopes) in own {
+                    (values.iter_mut().zip(slopes)).for_each(|(sum, by)| *sum += by);
+                }
             }
             Column { start: 0, values }
         });
@@ -4994,9 +5113,11 @@ mod tests {
             }),
             ..TimeOfFlight::new(90.0, 5000.0, pulse)
         };
+        setup.background_parts = vec![Arc::new(crate::Debye::over_times(4000.0, &[1.6]).unwrap())];
         let mut params = at_one_angle(&mut setup, TermSpec::TimeOfFlight(spec));
         let mut set = |name: &str, value: f64| params.get_mut(name).unwrap().value = value;
         for (name, value) in [
+            ("background/debye1", 60.0),
             ("zero", -4.0),
             ("difA", 3.0),
             ("difB", 2.0),
@@ -5047,12 +5168,24 @@ mod tests {
             },
             TermSpec::HklShifts {
                 phase,
-                shifts: vec![crate::HklShift::Form(2)],
+                shifts: vec![
+                    crate::HklShift::Form(2),
+                    crate::HklShift::Cosine([1, 0, 2]),
+                    crate::HklShift::Sine([0, 1, 0]),
+                ],
+            },
+            TermSpec::PhaseZero { phase },
+            TermSpec::ModeAmplitudes {
+                phase,
+                names: vec!["Q1".into()],
             },
             TermSpec::Extinction {
                 phase,
                 model: ExtinctionModel::Sabine,
                 start: 1.0,
+            },
+            TermSpec::IntensityCurve {
+                curve: crate::AngleCurve::Polynomial(vec![1.0, 0.5 / setup.data.two_theta[0]]),
             },
         ];
         setup.terms = (specs.iter())
@@ -5093,8 +5226,10 @@ mod tests {
             }),
             ..EnergyDispersive::new(14.0)
         };
+        setup.background_parts = vec![Arc::new(crate::Debye::over_energies(20.0, &[1.6]).unwrap())];
         let mut params = at_one_angle(&mut setup, TermSpec::EnergyDispersive(spec));
         for (name, value) in [
+            ("background/debye1", 60.0),
             ("zero", 0.03),
             ("gain", 1.002),
             ("gain2", 1.0e-5),
@@ -5107,6 +5242,47 @@ mod tests {
             params.get_mut(&format!("pattern/{name}")).unwrap().value = value;
         }
         (setup, params)
+    }
+
+    #[test]
+    fn a_debye_background_goes_by_the_calibration_of_the_bank() {
+        const R: f64 = 1.6;
+        let sin = 7.0_f64.to_radians().sin();
+        let times = bank(None, PulseShape::Symmetric);
+        let of_energy = energies(Sampling::Point, crate::SpecimenShape::Plate);
+        let time = |d: f64| -4.0 + 5000.0 * d + 3.0 * d * d + 2.0 / d;
+        let channel = |d: f64| {
+            let energy = 12.398_419_843 / (2.0 * d * sin);
+            0.03 + 1.002 * energy + 1.0e-5 * energy * energy
+        };
+        let places: [&dyn Fn(f64) -> f64; 2] = [&time, &channel];
+        for ((mut setup, params), place) in [times, of_energy].into_iter().zip(places) {
+            let ends = data_ends(&setup);
+            let mut d: Vec<f64> = (0..4000).map(|i| 0.5 + 1.0e-3 * f64::from(i)).collect();
+            d.retain(|&d| (ends[0]..ends[1]).contains(&place(d)));
+            assert!(d.len() > 100);
+            d.sort_by(|a, b| place(*a).total_cmp(&place(*b)));
+            setup.data = Arc::new(hrpd_io::Pattern {
+                two_theta: d.iter().map(|&d| place(d)).collect(),
+                intensity: vec![100.0; d.len()],
+                sigma: None,
+            });
+            let own = |amplitude: f64| {
+                let mut params = params.clone();
+                let debye = params.get_mut("pattern/background/debye1").unwrap();
+                debye.value = amplitude;
+                calculate(&setup, &params).unwrap().background
+            };
+            for (i, (with, without)) in own(60.0).iter().zip(own(0.0)).enumerate() {
+                let x = 2.0 * std::f64::consts::PI * R / d[i];
+                let expected = 60.0 * x.sin() / x;
+                assert!((with - without - expected).abs() < 1.0e-6, "{}", d[i]);
+                let part = |name: &str| Ok(params[name].value);
+                let at = setup.data.two_theta[i];
+                let alone = crate::background_part_at(&setup, 0, at, part).unwrap();
+                assert!((alone - expected).abs() < 1.0e-6, "{}", d[i]);
+            }
+        }
     }
 
     #[test]
@@ -5159,6 +5335,7 @@ mod tests {
             sigma: None,
         });
         setup.terms.truncate(1);
+        setup.background_parts.clear();
         let mut params = initial_parameters(&setup).unwrap();
         let [scale, zero, gain, bend] = [2.0, 0.03, 1.002, 1.0e-4];
         let (sigma, gamma) = ([2.0e-3, 1.0e-4, 3.0e-6], [0.01, 1.0e-3]);
@@ -5565,6 +5742,47 @@ mod tests {
     #[test]
     fn derivatives_without_a_pulse_match_finite_differences() {
         check_bank(PulseShape::Symmetric);
+    }
+
+    /// Of the reflections before a time one factor, of those after it another.
+    #[test]
+    fn a_curve_of_the_intensities_follows_the_axis() {
+        for (mut setup, mut params) in [
+            bank(None, PulseShape::BackToBack),
+            energies(Sampling::Point, crate::SpecimenShape::Plate),
+        ] {
+            setup.background_parts.clear();
+            for (name, param) in params.iter_mut() {
+                if name.starts_with("pattern/background/") {
+                    param.value = 0.0;
+                }
+            }
+            let x = &setup.data.two_theta;
+            let middle = 0.5 * (x[0] + x[x.len() - 1]);
+            let with = |[before, after]: [f64; 2]| {
+                let mut setup = setup.clone();
+                setup.terms.pop();
+                let points = vec![[middle, before], [1.0001 * middle, after]];
+                let curve = crate::AngleCurve::Points(points);
+                setup
+                    .terms
+                    .push(Arc::new(crate::IntensityCurve::new(curve).unwrap()));
+                calculate(&setup, &params).unwrap().calculated
+            };
+            let [both, first, second] = [[1.0, 1.0], [2.0, 1.0], [1.0, 3.0]].map(with);
+            let highest = both.iter().copied().fold(0.0, f64::max);
+            let (n, near) = (x.len(), 1.0e-9 * highest);
+            // The tails of the peaks on the other side reach here.
+            let is_near = |found: f64, expected: f64| (found / expected - 1.0).abs() < 0.1;
+            assert!(is_near(first[0], 2.0 * both[0]));
+            assert!(is_near(second[n - 1], 3.0 * both[n - 1]));
+            for i in 0..n {
+                let [a, b] = [first[i] - both[i], 0.5 * (second[i] - both[i])];
+                assert!((a + b - both[i]).abs() < near, "{}", x[i]);
+            }
+            let sum = |y: &[f64]| y.iter().sum::<f64>();
+            assert!(sum(&first) > 1.05 * sum(&both) && sum(&second) > 1.05 * sum(&both));
+        }
     }
 
     #[test]
@@ -6181,8 +6399,8 @@ mod tests {
         };
         let axial = Some([0.02, 0.03]);
         let y = |setup: &Setup| calculate(setup, &started(setup)).unwrap().calculated;
-        let [mild, heavy] = forms.map(|form| PeakShape::Diverging(form, None));
-        let skewed = PeakShape::Diverging(Symmetric::ThompsonCoxHastings, SKEWED);
+        let [mild, heavy] = forms.map(|form| PeakShape::Diverging(form, None, None));
+        let skewed = PeakShape::Diverging(Symmetric::ThompsonCoxHastings, SKEWED, None);
         let alone =
             forms.map(|form| y(&of(Some(PeakShape::Symmetric(form, None)), &[None], axial)));
         let both = of(
@@ -6212,6 +6430,41 @@ mod tests {
         let error = Model::new(&of(Some(mild), &[None], axial)).err().unwrap();
         assert!(
             error.to_string().contains("belongs to that of a phase"),
+            "{error}"
+        );
+    }
+
+    /// Two divergences in one pattern: the sum of the phases alone, with all slopes.
+    #[test]
+    fn a_phase_has_a_divergence_of_its_own() {
+        let [narrow, wide] = [[0.02, 0.03], [0.04, 0.01]];
+        let tch = Symmetric::ThompsonCoxHastings;
+        let of = |own: &[Option<PeakShape>], axial| {
+            let mut setup = shaped(Sampling::Point, None, own);
+            setup.axial = axial;
+            setup
+        };
+        let own = |axial| Some(PeakShape::Diverging(tch, None, Some(axial)));
+        let y = |setup: &Setup| calculate(setup, &started(setup)).unwrap().calculated;
+        let alone = [narrow, wide].map(|axial| y(&of(&[None], Some(axial))));
+        let sum: Vec<f64> = alone[0].iter().zip(&alone[1]).map(|(a, b)| a + b).collect();
+        let top = sum.iter().copied().fold(0.0, f64::max);
+        let shared = Some(PeakShape::Diverging(tch, None, None));
+        for both in [
+            of(&[None, own(wide)], Some(narrow)),
+            of(&[shared, own(wide)], Some(narrow)),
+            of(&[own(narrow), own(wide)], None),
+        ] {
+            let both_y = y(&both);
+            let apart = both_y.iter().zip(&sum).map(|(a, b)| (a - b).abs());
+            let worst = apart.fold(0.0, f64::max) / top;
+            // As in the test above.
+            assert!(worst < 4.0e-6, "{worst:.1e}");
+            check_setup(&both, &Intensities::Structure, true);
+        }
+        let error = Model::new(&of(&[own(wide)], Some(narrow))).err().unwrap();
+        assert!(
+            error.to_string().contains("no phase of this one has it"),
             "{error}"
         );
     }

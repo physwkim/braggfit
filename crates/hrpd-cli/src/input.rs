@@ -5,21 +5,23 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Amount, AngleCurve, Anomalous, Background, Bank, BeamAbsorption, Body, Capillary, CellAxis,
-    Cloud, CorrelatedStrain, Debye, DirectedPart, DirectedStrain, EnergyAbsorption,
+    Amount, AngleCurve, Anomalous, Background, Bank, BeamAbsorption, Body, Calibration, Capillary,
+    CellAxis, Cloud, CorrelatedStrain, Debye, DirectedPart, DirectedStrain, EnergyAbsorption,
     EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel, ExtraSize, Extraction,
     Film, FilmLayer, FixedIncidence, FormFactor, Formula, HarmonicStrain, Harmonics, Held,
-    HklFactor, HklFactors, HklShift, HklShifts, Hump, Humps, Image, IncidentSpectrum,
-    IntensityCurve, IntensityList, Internal, Interpolation, Inverse, Line, LineAbsorption,
-    LineRatio, LineThickness, LineWavelength, LineWidths, Link, ListFile, ListKind, Listing,
-    Lorentz, LorentzLaw, Magnetic, MagneticLines, March, Measured, Member, Modulated, Offset,
+    HeldBackground, HklFactor, HklFactors, HklShift, HklShifts, Hump, Humps, Image,
+    IncidentSpectrum, IntensityCurve, IntensityList, Internal, Interpolation, Inverse,
+    LeastMeasured, Line, LineAbsorption, LineRatio, LineThickness, LineWavelength, LineWidths,
+    Link, ListFile, ListKind, Listing, Lorentz, LorentzLaw, Magnetic, MagneticDomain,
+    MagneticDomains, MagneticLines, March, Measured, Member, ModeAmplitudes, Modulated, Offset,
     Oriented, OverallDisplacement, Overflow, Overlap, PairDistribution, Part, PeakShape, Phase,
-    PhaseLineWidths, PhaseShift, Pitschke, Plate, PlateLine, Points, PoleDensity, PoleShare, Poles,
-    PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize,
-    ScatteringLength, Setup, Single, Size, SizeShape, SmallestMagneticSpacing, SmallestSpacing,
-    SpecimenShape, SpectrumCurve, Sphere, Spherical, SphericalAxes, Stacked, State, Strain,
-    StrainComponent, Term, TermSpec, TextureAxis, TextureMixture, TimeOfFlight, Tls, Transmission,
-    Turbostratic, VariableSlit, Wavelength, Weighting,
+    PhaseLineWidths, PhaseShift, PhaseZero, Pitschke, Plate, PlateLine, Points, PoleDensity,
+    PoleShare, Poles, PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness,
+    Sampling, SatelliteSize, ScatteringLength, Setup, Single, Size, SizeShape,
+    SmallestMagneticSpacing, SmallestSpacing, SpecimenShape, SpectrumCurve, Sphere, Spherical,
+    SphericalAxes, Stacked, State, Strain, StrainComponent, Term, TermSpec, TextureAxis,
+    TextureMixture, TimeOfFlight, Tls, Transmission, Turbostratic, VariableSlit, Wavelength,
+    Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_pcr::Structure;
@@ -410,6 +412,12 @@ struct PatternFile {
     /// By phase, in place of that of the phase.
     #[serde(default)]
     anomalous: BTreeMap<String, AnomalousEntry>,
+    /// By phase and atom, in place of those of the phase.
+    #[serde(default)]
+    form_factors: BTreeMap<String, BTreeMap<String, FormFactor>>,
+    /// By phase and atom, in place of those of the phase.
+    #[serde(default)]
+    lengths: BTreeMap<String, BTreeMap<String, ScatteringLength>>,
     /// By phase, in place of that of the phase.
     #[serde(default)]
     shapes: BTreeMap<String, PeakShape>,
@@ -432,6 +440,8 @@ struct Own<'a> {
     background_terms: usize,
     background: Option<&'a BackgroundEntry>,
     anomalous: Option<&'a BTreeMap<String, AnomalousEntry>>,
+    form_factors: Option<&'a BTreeMap<String, BTreeMap<String, FormFactor>>>,
+    lengths: Option<&'a BTreeMap<String, BTreeMap<String, ScatteringLength>>>,
     shapes: Option<&'a BTreeMap<String, PeakShape>>,
     intensities: Option<&'a BTreeMap<String, IntensitiesEntry>>,
 }
@@ -474,6 +484,9 @@ struct Data {
     smallest_d: Option<SmallestD>,
     /// The same for what the moments scatter, while the nuclei keep all of their reflections.
     smallest_magnetic_d: Option<SmallestD>,
+    /// Of its profile on measured points, 0 to 1, for a reflection to be in the R values of the
+    /// phases and in the lists of reflections.
+    least_measured: Option<f64>,
     /// By phase: what the intensities of single reflections are multiplied with.
     #[serde(default)]
     reflection_factors: BTreeMap<String, FactorsEntry>,
@@ -677,8 +690,9 @@ fn table(file: &Path) -> Result<Vec<[f64; 2]>, Error> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BankEntry {
-    two_theta: f64,
-    dif_c: f64,
+    /// Both are needed, unless the resolution file is to give the calibration and has them.
+    two_theta: Option<f64>,
+    dif_c: Option<f64>,
     pulse: PulseShape,
     spectrum: Option<SpectrumEntry>,
     absorption: Option<AbsorptionEntry>,
@@ -734,7 +748,28 @@ enum AbsorptionEntry {
 }
 
 impl BankEntry {
-    fn read(&self, relative_bins: Option<f64>, directory: &Path) -> Result<TimeOfFlight, Error> {
+    fn read(
+        &self,
+        relative_bins: Option<f64>,
+        file: Option<&Calibration>,
+        directory: &Path,
+    ) -> Result<TimeOfFlight, Error> {
+        let missing = |what: &str| match file {
+            Some(_) => {
+                format!("time_of_flight: neither the input nor the resolution file has {what}")
+            }
+            None => {
+                format!("time_of_flight needs {what}, or a resolution file with calibration = true")
+            }
+        };
+        let of_file = |name: &str| {
+            let mut values = file?.values.iter();
+            Some(values.find(|(own, _)| *own == name)?.1)
+        };
+        let two_theta = self.two_theta.or_else(|| file?.two_theta);
+        let two_theta = two_theta.ok_or_else(|| missing("two_theta"))?;
+        let dif_c = self.dif_c.or_else(|| of_file("difC"));
+        let dif_c = dif_c.ok_or_else(|| missing("dif_c"))?;
         let spectrum = match &self.spectrum {
             None => None,
             Some(SpectrumEntry::File(file)) => {
@@ -772,7 +807,7 @@ impl BankEntry {
             relative_bins,
             spectrum,
             absorption,
-            ..TimeOfFlight::new(self.two_theta, self.dif_c, self.pulse)
+            ..TimeOfFlight::new(two_theta, dif_c, self.pulse)
         })
     }
 
@@ -797,7 +832,7 @@ struct ResolutionEntry {
     bank: usize,
     /// Those that the two sets of constants belong to, if the file does not say.
     wavelengths: Option<[f64; 2]>,
-    /// The zero, difC, difA and angle in the file take the place of those of the bank.
+    /// The zero, difC, difA, difB and angle in the file take the place of those of the bank.
     #[serde(default)]
     calibration: bool,
 }
@@ -833,6 +868,8 @@ struct BackgroundEntry {
     filter: Option<usize>,
     /// The background of a fit is nowhere below it.
     least: Option<f64>,
+    /// Iterations at the start of a fit that leave its parameters as they are.
+    held: Option<usize>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -844,7 +881,7 @@ struct InverseEntry {
 }
 
 impl BackgroundEntry {
-    fn parts(&self, wavelength: f64, directory: &Path) -> Result<Vec<Arc<dyn Background>>, Error> {
+    fn parts(&self, setup: &Setup, directory: &Path) -> Result<Vec<Arc<dyn Background>>, Error> {
         let mut parts: Vec<Arc<dyn Background>> = Vec::new();
         match (&self.points, self.interpolation) {
             (Some(points), given) => {
@@ -857,7 +894,7 @@ impl BackgroundEntry {
             (None, None) => {}
         }
         if let Some(distances) = &self.distances {
-            parts.push(Arc::new(Debye::new(wavelength, distances)?));
+            parts.push(Arc::new(Debye::of(setup, distances)?));
         }
         if let Some(file) = &self.file {
             parts.push(Arc::new(Measured::new(Pattern::read(
@@ -1217,12 +1254,15 @@ struct PhaseFile {
     /// Displacement of the whole phase (Å²) to start from, one parameter for each pattern.
     b_overall: Option<f64>,
     /// Adds shifts of the lines of this phase alone: `<phase>/zero`, `<phase>/shift_cos_theta` and
-    /// `<phase>/shift_sin_2theta`.
+    /// `<phase>/shift_sin_2theta`; over times of flight and energies `<phase>/zero` alone.
     #[serde(default)]
     own_shifts: bool,
     /// The same with `<phase>/shift_cos_2theta` besides.
     #[serde(default)]
     own_shift_cos_2theta: bool,
+    /// Unknowns `<phase>/amplitude_<name>` for the ties of its structure.
+    #[serde(default)]
+    amplitudes: Vec<String>,
     /// Parameters U, V, W, X, Y of this phase besides those of the pattern.
     #[serde(default)]
     own_widths: bool,
@@ -1249,6 +1289,9 @@ struct PhaseFile {
     intensities: Option<IntensitiesEntry>,
     /// For neutrons: a [`Magnetic`], whose form factors are as [`form_factor`] takes them.
     magnetic: Option<toml::Table>,
+    /// Those after the first, with their shares `<phase>/domain2` and so on, in a list of a crystal.
+    #[serde(default)]
+    magnetic_domains: Vec<MagneticDomain>,
     /// A [`Modulated`], whose form factors are as [`form_factor`] takes them.
     modulated: Option<toml::Table>,
     /// Parameters of the widths and the shift of the magnetic lines alone.
@@ -1830,6 +1873,7 @@ impl Input {
             weighting: Some(Weighting::Unit),
             smallest_d: None,
             smallest_magnetic_d: None,
+            least_measured: None,
             reflection_factors: BTreeMap::new(),
             absent: true,
         });
@@ -1872,12 +1916,15 @@ impl Input {
                 terms.push(Arc::new(LineThickness::new(line, mu_t)));
             }
         }
+        let mut calibration = None;
         if let Some(resolution) = &instrument.resolution {
-            terms.push(Arc::new(resolution.read(directory)?));
+            let file = resolution.read(directory)?;
+            calibration = resolution.calibration.then(|| file.calibration());
+            terms.push(Arc::new(file));
         }
         let relative_bins = own.data.relative_bins();
         if let Some(bank) = &instrument.time_of_flight {
-            let bank = bank.read(relative_bins, directory)?;
+            let bank = bank.read(relative_bins, calibration.as_ref(), directory)?;
             terms.push(TermSpec::TimeOfFlight(bank).build(phases)?);
         } else if relative_bins.is_some() {
             return Err("a relative_bin_width needs time_of_flight of the instrument".into());
@@ -1940,6 +1987,13 @@ impl Input {
         let has_texture = !(is_beside && list.as_ref().is_none_or(|(own, ..)| of_crystal(own)));
         let has_extinction = list.is_some()
             || !is_beside && (self.patterns.iter()).all(|own| own.data.intensities.is_none());
+        // What is beside the list of a crystal does not tell the domains apart, and X-rays see none.
+        let is_crystal = matches!(&list, Some((own, ..)) if of_crystal(own));
+        let mut others = self
+            .patterns
+            .iter()
+            .filter(|one| Some(one.name.as_str()) != own.name);
+        let has_domains = !xray && (is_crystal || others.all(|one| one.data.intensities.is_none()));
         for (index, (entry, phase)) in entries.into_iter().zip(&mut phases).enumerate() {
             let axis = |field: &str| {
                 let bank = instrument.time_of_flight.as_ref();
@@ -2027,10 +2081,23 @@ impl Input {
                     terms.push(Arc::new(PhaseLineWidths { phase: index, line }));
                 }
             }
-            if has_lines && entry.own_shift_cos_2theta {
+            if instrument.is_bank() && entry.own_shifts && !entry.own_shift_cos_2theta {
+                terms.push(Arc::new(PhaseZero::new(index, phase)));
+            } else if has_lines && entry.own_shift_cos_2theta {
                 terms.push(Arc::new(PhaseShift::new(index, phase).with_cos_2theta()));
             } else if has_lines && entry.own_shifts {
                 terms.push(Arc::new(PhaseShift::new(index, phase)));
+            }
+            if !entry.amplitudes.is_empty() {
+                terms.push(Arc::new(ModeAmplitudes::new(
+                    index,
+                    phase,
+                    &entry.amplitudes,
+                )?));
+            }
+            if !entry.magnetic_domains.is_empty() && has_domains {
+                let own = MagneticDomains::new(index, phase, &entry.magnetic_domains)?;
+                terms.push(Arc::new(own));
             }
             if let Some(b) = entry.b_overall {
                 terms.push(Arc::new(OverallDisplacement::new(index, phase, b)));
@@ -2098,7 +2165,9 @@ impl Input {
                         let given = given.or(entry.anomalous.as_ref());
                         phase.anomalous = given.map(AnomalousEntry::read).unwrap_or_default();
                     }
-                    phase.form_factors = entry.form_factors.clone().unwrap_or_default();
+                    let given = own.form_factors.and_then(|given| given.get(&entry.name));
+                    let given = given.or(entry.form_factors.as_ref());
+                    phase.form_factors = given.cloned().unwrap_or_default();
                     if !self.has_waves_alone(phase) {
                         phase.magnetic = None;
                     }
@@ -2107,7 +2176,9 @@ impl Input {
                     if has_lines && entry.magnetic_widths {
                         terms.push(Arc::new(MagneticLines::new(index, phase)?));
                     }
-                    phase.lengths = entry.lengths.clone().unwrap_or_default();
+                    let given = own.lengths.and_then(|given| given.get(&entry.name));
+                    let given = given.or(entry.lengths.as_ref());
+                    phase.lengths = given.cloned().unwrap_or_default();
                 }
             }
             phase.shells = entry.shells.clone().unwrap_or_default();
@@ -2124,6 +2195,15 @@ impl Input {
             if let Some(d) = least {
                 terms.push(Arc::new(SmallestMagneticSpacing::new(index, phase, d)?));
             }
+        }
+        if let Some(iterations) = own.background.as_ref().and_then(|own| own.held) {
+            terms.push(Arc::new(HeldBackground::new(iterations)?));
+        }
+        if let Some(share) = own.data.least_measured {
+            if !has_peaks {
+                return Err("least_measured is for a pattern with peaks".into());
+            }
+            terms.push(Arc::new(LeastMeasured::new(share)?));
         }
         for (field, given) in [
             ("smallest_d", &own.data.smallest_d),
@@ -2148,6 +2228,22 @@ impl Input {
             }
             if !phases.iter().any(|phase| phase.name == *name) {
                 return Err(format!("anomalous: no phase is named {name}").into());
+            }
+        }
+        for name in own.form_factors.into_iter().flat_map(BTreeMap::keys) {
+            if instrument.radiation == RadiationEntry::Neutron {
+                return Err(format!("{name}: form_factors is for X-rays and electrons").into());
+            }
+            if !phases.iter().any(|phase| phase.name == *name) {
+                return Err(format!("form_factors: no phase is named {name}").into());
+            }
+        }
+        for name in own.lengths.into_iter().flat_map(BTreeMap::keys) {
+            if instrument.radiation != RadiationEntry::Neutron {
+                return Err(format!("{name}: lengths is for neutrons").into());
+            }
+            if !phases.iter().any(|phase| phase.name == *name) {
+                return Err(format!("lengths: no phase is named {name}").into());
             }
         }
         for name in own.data.reflection_factors.keys() {
@@ -2223,10 +2319,7 @@ impl Input {
         if ignored && data.sigma.is_some() {
             return Err("the data carry their own uncertainties".into());
         }
-        let parts = own
-            .background
-            .map(|b| b.parts(lines[0].wavelength, directory));
-        Ok(Setup {
+        let mut setup = Setup {
             data: Arc::new(data),
             sampling: own.data.sampling()?,
             weighting,
@@ -2240,12 +2333,16 @@ impl Input {
                 true => own.background_terms,
                 false => 0,
             },
-            background_parts: parts.transpose()?.unwrap_or_default(),
+            background_parts: Vec::new(),
             background_least: own.background.as_ref().and_then(|b| b.least),
             background_filter: own.background.and_then(|b| b.filter),
             max_iterations: self.model.max_iterations,
             terms,
-        })
+        };
+        if let Some(background) = own.background {
+            setup.background_parts = background.parts(&setup, directory)?;
+        }
+        Ok(setup)
     }
 
     /// Whether an entry places atoms of a rigid body that the file of the phase has.
@@ -2280,6 +2377,8 @@ impl Input {
                 background_terms,
                 background: self.background.as_ref(),
                 anomalous: None,
+                form_factors: None,
+                lengths: None,
                 shapes: None,
                 intensities: None,
             };
@@ -2308,6 +2407,8 @@ impl Input {
                 background_terms: pattern.background_terms.unwrap_or(background_terms),
                 background: pattern.background.as_ref(),
                 anomalous: Some(&pattern.anomalous),
+                form_factors: Some(&pattern.form_factors),
+                lengths: Some(&pattern.lengths),
                 shapes: Some(&pattern.shapes),
                 intensities: Some(&pattern.intensities),
             };
@@ -2540,8 +2641,18 @@ impl Input {
                 continue;
             }
             let bank = Bank::of(&member.setup)?;
-            if bank.is_none_or(|bank| bank.calibration().is_empty()) {
+            if bank
+                .as_ref()
+                .is_none_or(|bank| bank.calibration().is_empty())
+            {
                 return Err("resolution: the file has no calibration of a bank".into());
+            }
+            let unknown = bank.and_then(|bank| bank.unknown_calibration());
+            if let Some(name) = unknown {
+                return Err(format!(
+                    "resolution: the file has a {name}, which the pulse of the bank has not"
+                )
+                .into());
             }
             if calibration::offered(&snapshot, &member.name).is_some() {
                 project.execute(Command::TakeCalibration {
@@ -3234,6 +3345,14 @@ mod tests {
                 ..EnergyDispersive::new(40.0)
             })
         );
+        let shifted = text
+            .replace("wavelength = 1.2\npolarization = 0.5", detector)
+            .replace("[[phase]]", "[[phase]]\nown_shifts = true");
+        let shifted = toml::from_str::<Input>(&shifted).unwrap();
+        let shifted = shifted.project(&directory).unwrap();
+        let setup = &shifted.snapshot().experiment.patterns[0].setup;
+        let mut specs = setup.terms.iter().filter_map(|term| term.spec());
+        assert!(specs.any(|spec| spec == TermSpec::PhaseZero { phase: 0 }));
         for (before, message) in [
             (
                 "wavelength = 1.2\n",
@@ -3844,6 +3963,19 @@ mod tests {
             let text = text.replace("wavelength = 1.2\npolarization = 0.5", instrument);
             toml::from_str::<Input>(&text).unwrap().project(&directory)
         };
+        let axis = "[instrument.time_of_flight]\ntwo_theta = 90\ndif_c = 20\n\
+                    pulse = \"symmetric\"\n[background]\ndistances = [1.6]";
+        let project = read(&format!("radiation = \"neutron\"\n{axis}")).unwrap();
+        let part = &project.snapshot().experiment.patterns[0]
+            .setup
+            .background_parts[0];
+        assert_eq!(
+            part.spec(),
+            Some(hrpd_engine::BackgroundSpec::DebyeOverTime {
+                dif_c: 20.0,
+                distances: vec![1.6],
+            })
+        );
         let file = "resolution = { file = \"flight.irf\", res = 5 }\n";
         let bank = "[instrument.time_of_flight]\ntwo_theta = 90\ndif_c = 20\n\
                     pulse = \"back_to_back\"";
@@ -3857,6 +3989,29 @@ mod tests {
         let setup = &taken.snapshot().experiment.patterns[0].setup;
         assert_eq!(TimeOfFlight::of(setup).unwrap().two_theta, 90.0);
         assert_eq!(taken.snapshot().params["pattern/zero"].value, 0.5);
+        let bank = "[instrument.time_of_flight]\npulse = \"back_to_back\"";
+        let refused = |file: &str, reason: &str| {
+            let error = read(&format!("radiation = \"neutron\"\n{file}{bank}")).err();
+            let error = error.unwrap().to_string();
+            assert!(error.contains(reason), "{error}");
+        };
+        refused("", "needs two_theta, or a resolution file");
+        refused(file, "neither the input nor the resolution file has dif_c");
+        let of_file = file.replace("flight", "calibrated");
+        refused(&of_file.replace("true", "false"), "needs two_theta");
+        let of_other = file.replace("flight", "over_d");
+        let of_other = of_other.replace("res = 5", "res = 6");
+        let crossover = bank.replace("back_to_back", "crossover");
+        let error = read(&format!("radiation = \"neutron\"\n{of_other}{crossover}"));
+        let error = error.err().unwrap().to_string();
+        assert!(error.contains("has a difB_e, which the pulse"), "{error}");
+        let taken = read(&format!("radiation = \"neutron\"\n{of_file}{bank}")).unwrap();
+        let snapshot = taken.snapshot();
+        let spec = TimeOfFlight::of(&snapshot.experiment.patterns[0].setup).unwrap();
+        assert_eq!((spec.two_theta, spec.dif_c), (90.0, 21.0));
+        let of = |name: &str| snapshot.params[&format!("pattern/{name}")].value;
+        assert_eq!((of("zero"), of("difC")), (1.5, 21.0));
+        assert_eq!((of("difA"), of("difB")), (-0.2, 0.5));
         let angles = format!("wavelength = 1.2\npolarization = 0.5\n{file}");
         let error = read(&angles).err().unwrap().to_string();
         assert!(error.contains("needs a time-of-flight pattern"), "{error}");
@@ -3925,6 +4080,47 @@ mod tests {
         );
         let told = given("0.0").unwrap_err().to_string();
         assert!(told.contains("a smallest d of 0 Å"), "{told}");
+    }
+
+    #[test]
+    fn a_pattern_takes_scattering_factors_of_its_own_by_phase() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let given = |x: &str, n: &str| {
+            let mut patterns = TWO.split("[[pattern]]");
+            let head = patterns.next().unwrap();
+            let [first, second] = [x, n].map(|more| {
+                let own = patterns.next().unwrap();
+                format!("[[pattern]]\n{more}\n{own}")
+            });
+            let text = format!("{head}{first}{second}");
+            toml::from_str::<Input>(&text)?.project(&directory)
+        };
+        let table = "form_factors = { g = { Pb1 = { table = [[0, 82], [2, 20]] } } }";
+        let project = given(table, "lengths = { g = { Pb1 = 8.0 } }").unwrap();
+        let snapshot = project.snapshot();
+        let [x, n] = &snapshot.experiment.patterns[..] else {
+            panic!("two patterns")
+        };
+        let (x, n) = (&x.setup.phases[0], &n.setup.phases[0]);
+        assert!(x.form_factors.contains_key("Pb1") && x.lengths.is_empty());
+        assert!(n.form_factors.is_empty() && n.lengths["Pb1"] == 8.0.into());
+        for (x, n, words) in [
+            ("", table, "g: form_factors is for X-rays"),
+            (
+                "lengths = { g = { Pb1 = 8.0 } }",
+                "",
+                "g: lengths is for neutrons",
+            ),
+            (
+                "form_factors = { h = {} }",
+                "",
+                "form_factors: no phase is named h",
+            ),
+            ("", "lengths = { h = {} }", "lengths: no phase is named h"),
+        ] {
+            let told = given(x, n).err().unwrap().to_string();
+            assert!(told.contains(words), "{told}");
+        }
     }
 
     #[test]
@@ -4041,6 +4237,31 @@ mod tests {
         [pattern.anomalous]
         g = "table"
     "#;
+
+    #[test]
+    fn only_a_crystal_tells_the_magnetic_domains_apart() {
+        let shares = |rest: &str| {
+            let phase = "magnetic_domains = [{ rotation = [[-1, 0, 0], [0, 1, 0], [0, 0, -1]] }]\n\
+                         [phase.magnetic]\nwaves = [[0, 0, 0]]\n\
+                         operations = [\"-x+1/2,-y,z+1/2,-1\", \"-x,y+1/2,-z+1/2,1\"]\n\
+                         [[phase.magnetic.moments.atoms]]\nname = \"m\"\nsite = \"Pb1\"\n\
+                         form_factor = { table = [[0, 1], [0.5, 0.4], [2, 0.02]] }\n\
+                         moments = [{ real = [1, 0, 0] }]";
+            let snapshot = two(&format!("{phase}\n{rest}"))?.snapshot();
+            let names = snapshot.params.keys();
+            let names = names.filter(|name| name.contains("/domain"));
+            Ok::<Vec<String>, Error>(names.cloned().collect())
+        };
+        let neutrons = "wavelength = 0.71\nradiation = \"neutron\"";
+        let crystal = CRYSTAL.split("[pattern.anomalous]").next().unwrap();
+        let crystal = crystal.replace("wavelength = 0.71", neutrons);
+        assert_eq!(shares(&crystal).unwrap(), ["c/g/domain2"]);
+        let error = shares("").unwrap_err().to_string();
+        assert!(
+            error.contains("need the intensities of a crystal"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn a_crystal_beside_patterns_takes_only_what_is_for_it() {

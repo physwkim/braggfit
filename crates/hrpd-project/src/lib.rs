@@ -59,8 +59,8 @@ use hrpd_engine::{
     Contrast, Coordination, Covariance, Debye, Density, EnergyDispersive, EngineError, Experiment,
     Extracted, Extraction, FormFactor, Found, Fraction, IntensityList, Landscape, Line, ListFile,
     Listing, Magnetic, Measured, Member, Modulated, Outcome, PairDistribution, Param, Params,
-    PeakShape, Phase, Polyhedra, Probe, RFactors, Radiation, Restrained, Restraint, Sampling,
-    ScatteringLength, Setup, Soft, Stacked, State, Status, Synthesis, TermSpec, Texture,
+    PeakShape, Phase, Polyhedra, Probe, PulseShape, RFactors, Radiation, Restrained, Restraint,
+    Sampling, ScatteringLength, Setup, Soft, Stacked, State, Status, Synthesis, TermSpec, Texture,
     TimeOfFlight, Valences, Value, Weighting, is_scale,
 };
 use hrpd_io::{Distances, Intensities, Loaded, Pattern, PatternError};
@@ -86,7 +86,7 @@ pub use placed::structures;
 use reflections::Reflections;
 pub use search::{Search, Solved};
 pub use sequence::{
-    FileEnd, FileFit, FileResult, Opened, RWP_FACTOR, Rise, Sequence, Start, XAxis,
+    FileEnd, FileFit, FileResult, FilesOf, Opened, RWP_FACTOR, Rise, Sequence, Start, XAxis,
 };
 pub use simulate::{Simulation, Steps};
 pub use summary::{Extreme, NUMBER, RWP, Summary, Summed, Trend};
@@ -442,7 +442,7 @@ pub enum Command {
         bank: usize,
         wavelengths: Option<[f64; 2]>,
     },
-    /// Gives a pattern of times of flight the zero, difC, difA and angle that its resolution file
+    /// Gives a pattern of times of flight the zero, difC, difA, difB and angle that its resolution file
     /// has, see [`calibration::offered`]. Refined values are replaced only when `refined` says so.
     TakeCalibration {
         pattern: String,
@@ -1480,7 +1480,7 @@ impl Project {
                 Ok(Reply::Polyhedra { snapshot, found })
             }
             Command::Refine { method } => self.start(caller, job::Task::Refine(method)),
-            Command::Sequence(sequence) => self.start(caller, job::Task::sequence(sequence)),
+            Command::Sequence(sequence) => self.start(caller, job::Task::sequence(sequence)?),
             Command::Search(search) => self.start(caller, job::Task::Search(search)),
             Command::Index(index) => self.start(caller, job::Task::Index(index)),
             Command::Waves(waves) => self.start(caller, job::Task::Waves(waves)),
@@ -1607,9 +1607,9 @@ impl Project {
         }
         match &task {
             job::Task::Refine(_) => owned.current().need_counts()?,
-            job::Task::Sequence(sequence, items) => {
+            job::Task::Sequence(sequence, steps) => {
                 owned.current().need_data("a sequence")?;
-                sequence.check(items, owned.current())?;
+                sequence.check(steps, owned.current())?;
             }
             job::Task::Search(search) => search.check(owned.current())?,
             job::Task::Index(index) => index.check(owned.current())?,
@@ -1763,12 +1763,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             }
             let setup = &mut member(&mut next, pattern)?.setup;
             setup.lines.clone_from(lines);
-            let reference = setup.wavelength();
-            for part in &mut setup.background_parts {
-                if let Some(BackgroundSpec::Debye { distances, .. }) = part.spec() {
-                    *part = Arc::new(Debye::new(reference, &distances)?);
-                }
-            }
+            Debye::renew(setup)?;
             let own = match &*next.experiment.patterns {
                 [_] => "pattern",
                 _ => pattern.as_str(),
@@ -2442,7 +2437,11 @@ fn set_terms(
         spec.is_some_and(|spec| stays(&spec)) && (has_axis || !needs_axis)
     });
     let common = Arc::clone(&next.experiment);
-    member(next, pattern)?.setup.terms = wanted;
+    let setup = &mut member(next, pattern)?.setup;
+    setup.terms = wanted;
+    if is_of_bank(setup) {
+        Debye::renew(setup)?;
+    }
     renew(next, current, &common)?;
     mirror::take(next, current);
     Ok(())
@@ -2506,6 +2505,13 @@ fn set_bank(
     let setup = &mut member(next, pattern)?.setup;
     let stays_in_times =
         TimeOfFlight::of(setup).is_some() && matches!(bank, TermSpec::TimeOfFlight(_));
+    // The rules of a peak shape go by d or by E, and none goes with a pulse of its own.
+    let stays_on_axis = match bank {
+        TermSpec::EnergyDispersive(_) => EnergyDispersive::of(setup).is_some(),
+        _ => stays_in_times,
+    };
+    let keeps_shape = stays_on_axis
+        && !matches!(bank, TermSpec::TimeOfFlight(bank) if bank.pulse != PulseShape::Symmetric);
     let before = std::mem::take(&mut setup.terms);
     setup.radiation = match (bank, setup.radiation) {
         (TermSpec::Intensities(_) | TermSpec::PairDistribution(_), own) => own,
@@ -2514,7 +2520,8 @@ fn set_bank(
         _ => Radiation::XRay { polarization: 1.0 },
     };
     setup.lines = vec![Line::sharp(1.0)];
-    (setup.shape, setup.axial, setup.radius_mm) = (None, None, None);
+    (setup.axial, setup.radius_mm) = (None, None);
+    setup.shape = setup.shape.take().filter(|_| keeps_shape);
     setup.sampling = Sampling::Point;
     setup.background_parts.clear();
     (setup.background_filter, setup.background_least) = (None, None);
@@ -2535,8 +2542,8 @@ fn set_bank(
         setup.weighting = own.or(setup.weighting.filter(|own| !own.follows()));
     }
     for phase in &mut setup.phases {
-        phase.shape = None;
-        phase.own_widths &= stays_in_times;
+        phase.shape = phase.shape.take().filter(|_| keeps_shape);
+        phase.own_widths &= stays_on_axis;
         phase.lebail = phase.lebail && has_peaks;
         phase.extraction.region = phase.extraction.region.filter(|_| stays_in_times);
         if !has_peaks {

@@ -54,6 +54,14 @@ fn a_pattern_without_a_phase_is_calculated_and_refined() {
         let needs = ["geometry", "rietveld", "lebail", "sequence"].contains(&args[0]);
         assert_eq!(told, needs, "{args:?}");
     }
+
+    let args = ["rietveld", "a.toml", "--calc", "c", "--cycles", "every.xy"];
+    assert!(hrpd(&folder, &args).status.success());
+    let read = |name: String| std::fs::read_to_string(folder.join(name)).ok();
+    let every: Vec<String> = (0..).map_while(|n| read(format!("every-{n}.xy"))).collect();
+    assert!(every.len() > 1 && every[0] != every[1]);
+    assert_eq!(every.last(), read("c".into()).as_ref());
+
     for args in [
         &["search", "a.toml"][..],
         &["search", "least.toml"],

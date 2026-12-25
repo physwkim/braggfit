@@ -1,8 +1,10 @@
 use crate::cell::{Cell, apply, determinant, dot, form, matrix};
-use crate::operation::{Member, is_self_opposite, turn};
+use crate::operation::{Member, Rotation, is_self_opposite, turn, turn_moment};
 use crate::reflection::vector;
-use crate::structure::amplitude;
-use crate::{Atom, Displacement, Parameter, Part, Reflection, Strength, Structure};
+use crate::structure::{amplitude, fits};
+use crate::{
+    Atom, Displacement, Error, Operation, Parameter, Part, Reflection, Strength, Structure,
+};
 use num_complex::Complex64;
 use std::f64::consts::{PI, TAU};
 
@@ -39,6 +41,41 @@ pub struct Polarized {
     pub handed_by: Vec<f64>,
 }
 
+/// How the magnetic structure of a domain comes from the given one; nuclei, indices and
+/// propagation vectors stay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Domain {
+    /// By rows in the axes of the cell.
+    pub rotation: [[i32; 3]; 3],
+    /// Whether the rotation takes the whole arrangement, atoms and moments, after the operations;
+    /// else it takes the coefficient given for each atom, before them.
+    pub turns_atoms: bool,
+    /// Whether every atom has the complex conjugate of the coefficient given for it, before the
+    /// operations.
+    pub conjugate: bool,
+}
+
+const UNTURNED: Rotation = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+
+impl Domain {
+    pub const FIRST: Self = Self {
+        rotation: UNTURNED,
+        turns_atoms: false,
+        conjugate: false,
+    };
+
+    /// Whether the rotation takes a cell (Å and degrees) to itself.
+    pub fn fits(&self, cell: [f64; 6]) -> Result<bool, Error> {
+        let operation = Operation {
+            rotation: self.rotation,
+            translation: [0.0; 3],
+            reverses_time: false,
+            extra: Vec::new(),
+        };
+        Ok(fits(&operation, &Cell::new(cell)?))
+    }
+}
+
 impl Structure {
     pub fn evaluate(&self, reflection: &Reflection) -> Strength {
         self.evaluate_with(reflection, &[], |_, _| None)
@@ -54,7 +91,19 @@ impl Structure {
         own: &[usize],
         density: impl Fn(usize, [f64; 3]) -> Option<Aspherical>,
     ) -> Strength {
-        self.both(reflection, own, density, None).0
+        self.evaluate_turned(reflection, &Domain::FIRST, own, density)
+    }
+
+    /// As [`Self::evaluate_with`], for the same indices in a domain. An arrangement that is turned
+    /// by R has at q = h + k what the given one has at q·R.
+    pub fn evaluate_turned(
+        &self,
+        reflection: &Reflection,
+        domain: &Domain,
+        own: &[usize],
+        density: impl Fn(usize, [f64; 3]) -> Option<Aspherical>,
+    ) -> Strength {
+        self.both(reflection, domain, own, density, None).0
     }
 
     /// As [`Self::evaluate_with`], for a polarization along `field`, a direction in the cell.
@@ -70,7 +119,8 @@ impl Structure {
         if !is_whole || form(&self.cell.metric, field) <= 0.0 {
             return None;
         }
-        let (strength, polarized) = self.both(reflection, own, density, Some(field));
+        let (strength, polarized) =
+            self.both(reflection, &Domain::FIRST, own, density, Some(field));
         polarized.map(|polarized| (strength, polarized))
     }
 
@@ -85,20 +135,32 @@ impl Structure {
     ) -> [Complex64; 3] {
         let square = self.cell.inverse_square(q);
         let still = vec![0.0; self.parameters().len()];
-        let (total, _) = self.sum(wave, q, square, &still, &[], density);
+        let seen = Seen {
+            wave,
+            q,
+            moved: UNTURNED,
+            coefficient: UNTURNED,
+            conjugate: false,
+        };
+        let (total, _) = self.sum(&seen, square, &still, &[], density);
         total.map(|own| half(self.model.waves[wave]) * own)
     }
 
     fn both(
         &self,
         reflection: &Reflection,
+        domain: &Domain,
         own: &[usize],
         density: impl Fn(usize, [f64; 3]) -> Option<Aspherical>,
         field: Option<[f64; 3]>,
     ) -> (Strength, Option<Polarized>) {
         let wave = reflection.wave;
         let k = self.model.waves[wave];
-        let q = vector(reflection.hkl, k);
+        let (moved, coefficient) = match domain.turns_atoms {
+            true => (domain.rotation, UNTURNED),
+            false => (UNTURNED, domain.rotation),
+        };
+        let q = turn(vector(reflection.hkl, k), &moved);
         let square = self.cell.inverse_square(q);
         let square_by: Vec<f64> = self
             .parameters()
@@ -106,12 +168,19 @@ impl Structure {
             .map(|parameter| match *parameter {
                 Parameter::Cell(i) => form(&self.cell.reciprocal_derivatives[i], q),
                 Parameter::WaveVector { wave: w, axis } if w == wave => {
-                    2.0 * apply(&self.cell.reciprocal, q)[axis]
+                    2.0 * dot(apply(&self.cell.reciprocal, q), moved[axis].map(f64::from))
                 }
                 _ => 0.0,
             })
             .collect();
-        let (total, total_by) = self.sum(wave, q, square, &square_by, own, density);
+        let seen = Seen {
+            wave,
+            q,
+            moved,
+            coefficient,
+            conjugate: domain.conjugate,
+        };
+        let (total, total_by) = self.sum(&seen, square, &square_by, own, density);
         let polarized = field.map(|field| {
             let changes = total_by.iter().enumerate().map(|(i, total)| {
                 let cell = match self.parameters().get(i) {
@@ -131,7 +200,7 @@ impl Structure {
                 cause: match self.parameters().get(i) {
                     Some(&Parameter::Cell(p)) => Cause::Cell(p),
                     Some(&Parameter::WaveVector { wave: w, axis }) if w == wave => {
-                        Cause::Index(std::array::from_fn(|a| f64::from(u8::from(a == axis))))
+                        Cause::Index(moved[axis].map(f64::from))
                     }
                     _ => Cause::Structure,
                 },
@@ -157,8 +226,7 @@ impl Structure {
     /// The sum of the moments of the cell with their phases, and its derivatives.
     fn sum(
         &self,
-        wave: usize,
-        q: [f64; 3],
+        seen: &Seen,
         square: f64,
         square_by: &[f64],
         counts: &[usize],
@@ -178,7 +246,7 @@ impl Structure {
                 })
                 .collect();
             for member in &self.members {
-                let turned = turn(q, &member.rotation);
+                let turned = turn(seen.q, &member.rotation);
                 self.add_image(
                     &Image {
                         atom,
@@ -187,8 +255,7 @@ impl Structure {
                         first,
                         member,
                         share: self.shares[number],
-                        wave,
-                        q,
+                        seen,
                         square,
                     },
                     &own,
@@ -217,10 +284,16 @@ impl Structure {
             first,
             member,
             share,
-            wave,
-            q,
+            seen,
             square,
         } = image;
+        let &Seen {
+            wave,
+            q,
+            moved,
+            coefficient,
+            conjugate,
+        } = seen;
         let k = self.model.waves[wave];
         let action = member.actions[wave];
         let turns = dot(turned, atom.position) + dot(q, member.translation) - member.delay(wave, k);
@@ -230,8 +303,17 @@ impl Structure {
         let added = density.as_ref().map_or(Complex64::ZERO, |d| d.value);
         let scattered = (factor + added) * unit;
         let lengths = self.cell.lengths;
-        let given = amplitude(&atom.moments[wave], k);
-        let moment = member.moment(wave, given, lengths);
+        let (given, quarter) = match (amplitude(&atom.moments[wave], k), conjugate) {
+            (given, false) => (given, Complex64::I),
+            (given, true) => (given.map(|c| c.conj()), -Complex64::I),
+        };
+        // The change of `turned` with a component of the propagation vector.
+        let turned_by = |axis: usize| turn(moved[axis].map(f64::from), &member.rotation);
+        let place = |given| {
+            let own = turn_moment(&coefficient, given, lengths);
+            member.moment(wave, own, lengths)
+        };
+        let moment = place(given);
         let full = atom.occupancy * scattered;
         add(total, full, &moment);
 
@@ -239,25 +321,23 @@ impl Structure {
             let phase = match *parameter {
                 Parameter::Cell(_) => 0.0,
                 Parameter::WaveVector { wave: w, axis } if w == wave => {
-                    let along: f64 = (0..3)
-                        .map(|a| f64::from(member.rotation[axis][a]) * atom.position[a])
-                        .sum();
-                    TAU * (along + member.translation[axis] - action.along[axis])
+                    let along = dot(turned_by(axis), atom.position)
+                        + dot(moved[axis].map(f64::from), member.translation);
+                    TAU * (along - action.along[axis])
                 }
                 _ => continue,
             };
             let damped = match *parameter {
                 Parameter::Cell(p) => damping.by_reciprocal(&self.cell.reciprocal_derivatives[p]),
-                Parameter::WaveVector { axis, .. } => {
-                    damping.by_index(member.rotation[axis].map(f64::from))
-                }
+                Parameter::WaveVector { axis, .. } => damping.by_index(turned_by(axis)),
                 Parameter::Atom { .. } => 0.0,
             };
             let added = match (density, *parameter) {
                 (Some(density), Parameter::Cell(p)) => density.by_cell[p],
-                (Some(density), Parameter::WaveVector { axis, .. }) => (0..3)
-                    .map(|a| f64::from(member.rotation[axis][a]) * density.by_index[a])
-                    .sum(),
+                (Some(density), Parameter::WaveVector { axis, .. }) => {
+                    let by = turned_by(axis);
+                    (0..3).map(|a| by[a] * density.by_index[a]).sum()
+                }
                 _ => Complex64::ZERO,
             };
             let change = atom.occupancy * (0.25 * slope * square_by[i] + added) * unit
@@ -265,7 +345,7 @@ impl Structure {
             add(&mut total_by[i], change, &moment);
             if let Parameter::Cell(edge @ 0..3) = *parameter {
                 // lengths[i]/lengths[j] in the turned moment.
-                let before = member.moment(wave, along(edge, given[edge]), lengths);
+                let before = place(along(edge, given[edge]));
                 add(&mut total_by[i], -full / lengths[edge], &before);
                 total_by[i][edge] += full / lengths[edge] * moment[edge];
             }
@@ -279,18 +359,10 @@ impl Structure {
                 Part::Occupancy => add(target, scattered, &moment),
                 Part::Displacement(c) => add(target, damping.by_component[c] * full, &moment),
                 Part::Real { wave: w, axis } if w == wave => {
-                    add(
-                        target,
-                        full,
-                        &member.moment(wave, along(axis, Complex64::ONE), lengths),
-                    );
+                    add(target, full, &place(along(axis, Complex64::ONE)));
                 }
                 Part::Imaginary { wave: w, axis } if w == wave => {
-                    add(
-                        target,
-                        full,
-                        &member.moment(wave, along(axis, Complex64::I), lengths),
-                    );
+                    add(target, full, &place(along(axis, quarter)));
                 }
                 Part::Real { .. } | Part::Imaginary { .. } => {}
             }
@@ -468,9 +540,19 @@ struct Image<'a> {
     first: usize,
     member: &'a Member,
     share: f64,
+    seen: &'a Seen,
+    square: f64,
+}
+
+/// What the phases of the atoms are taken at.
+struct Seen {
     wave: usize,
     q: [f64; 3],
-    square: f64,
+    /// The change of `q` with each component of the propagation vector.
+    moved: Rotation,
+    /// Of the coefficient given for each atom.
+    coefficient: Rotation,
+    conjugate: bool,
 }
 
 /// What U is measured along.

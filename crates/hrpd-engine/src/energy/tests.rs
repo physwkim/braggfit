@@ -50,6 +50,55 @@ fn effects_match_finite_differences() {
     }
 }
 
+#[test]
+fn own_widths_of_a_phase_add_to_those_of_the_pattern() {
+    let cif = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/LaB6.cif").as_ref();
+    let mut phases = [
+        Phase::from_cif("g", cif).unwrap(),
+        Phase::from_cif("h", cif).unwrap(),
+    ];
+    phases[RAY.phase].own_widths = true;
+    let name = &phases[RAY.phase].name;
+    let detector = EnergyDetector::new(&detector(SpecimenShape::Plate)).unwrap();
+    let detector = detector.with_phases(&phases);
+    let own = [1.0e-3, -1.0e-4, 1.0e-4, -2.0e-3, 5.0e-4];
+    let values = [&VALUES[..], &own].concat();
+    let names: Vec<String> = detector.parameters().into_iter().map(|p| p.name).collect();
+    assert_eq!(names.len(), values.len());
+    assert_eq!(names[VALUES.len()], format!("{name}/sigma0"));
+    let mut sums = VALUES;
+    for (sum, own) in sums[SIGMA..SIZE].iter_mut().zip(own) {
+        *sum += own;
+    }
+    let mut ray = RAY;
+    ray.line.wavelength = detector.wavelength(2.0);
+    let mut other = RAY;
+    other.line.wavelength = ray.line.wavelength;
+    other.phase = 1 - RAY.phase;
+    let widths = |ray: &Ray, values: &[f64]| {
+        let widths = detector.widths(ray, values).unwrap();
+        [widths.variance.value, widths.lorentzian.value]
+    };
+    let alone = EnergyDetector::new(&detector.spec).unwrap();
+    let of_sums = alone.widths(&ray, &sums).unwrap();
+    let [variance, lorentzian] = widths(&ray, &values);
+    assert!((variance - of_sums.variance.value).abs() < 1.0e-15);
+    assert!((lorentzian - of_sums.lorentzian.value).abs() < 1.0e-15);
+    assert_eq!(widths(&other, &values), {
+        let plain = alone.widths(&ray, &VALUES).unwrap();
+        [plain.variance.value, plain.lorentzian.value]
+    });
+    check_at("variance", &ray, &values, &|ray, v| {
+        detector.widths(ray, v).unwrap().variance
+    });
+    check_at("lorentzian", &ray, &values, &|ray, v| {
+        detector.widths(ray, v).unwrap().lorentzian
+    });
+    check_at("intensity", &ray, &values, &|ray, v| {
+        detector.intensity(ray, v).unwrap()
+    });
+}
+
 /// T₁ to T₄ in full, and the same value beyond an end as at it.
 #[test]
 fn the_curve_is_an_exponential_of_chebyshev_polynomials() {

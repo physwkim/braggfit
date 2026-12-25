@@ -16,7 +16,8 @@ fn the_first_column_has_the_name_of_the_axis() {
     let optics = "wavelength = 1.2\npolarization = 0.5";
     let bank = "radiation = \"neutron\"\n[instrument.time_of_flight]\ntwo_theta = 90\n\
                 dif_c = 5000\npulse = \"back_to_back\"";
-    let detector = "[instrument.energy_dispersive]\ntwo_theta = 14";
+    let detector = "shape = { name = \"split_pseudo_voigt\", instrument = { sigma0 = 1e-3 } }\n\
+                    [instrument.energy_dispersive]\ntwo_theta = 14";
     let list = "file = \"crystal.hkl\"\nintensities = { format = \"hklf5\", phase = \"g\" }";
     for (name, input) in [
         ("two_theta", tiny.clone()),

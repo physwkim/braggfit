@@ -162,7 +162,14 @@ fn a_term_gives_back_what_it_was_made_from() {
         TermSpec::Pitschke { c: 0.8, tau: 0.02 },
         TermSpec::Wavelength,
         TermSpec::LineWavelength { line: 1 },
+        TermSpec::PhaseZero { phase: 0 },
+        TermSpec::ModeAmplitudes {
+            phase: 0,
+            names: vec!["Q1".into(), "GM5+".into()],
+        },
         TermSpec::SmallestSpacing { phase: 0, d: 1.5 },
+        TermSpec::LeastMeasured { share: 0.95 },
+        TermSpec::HeldBackground { iterations: 3 },
         TermSpec::LineWidths { line: 1 },
         TermSpec::PhaseLineWidths { phase: 0, line: 1 },
         TermSpec::LineRatio { line: 1 },
@@ -314,6 +321,14 @@ fn a_background_gives_back_what_it_was_made_from() {
         BackgroundSpec::Debye {
             wavelength: 1.0,
             distances: vec![1.6, 2.6],
+        },
+        BackgroundSpec::DebyeOverTime {
+            dif_c: 7000.0,
+            distances: vec![1.6],
+        },
+        BackgroundSpec::DebyeOverEnergy {
+            two_theta: 10.0,
+            distances: vec![1.6],
         },
         BackgroundSpec::Measured {
             two_theta: vec![10.0, 20.0],

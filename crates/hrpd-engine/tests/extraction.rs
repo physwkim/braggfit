@@ -410,6 +410,71 @@ fn a_weighted_restraint_counts_against_what_the_data_say_of_a_pair() {
     assert!(ratio(1.0, Some(1.0e8), &mut truth).abs() < 1.0e-5 * free);
 }
 
+/// Three lines apart from each other, so that χ² is a sum of K (F² − truth)² over them.
+#[test]
+fn a_weighted_restraint_ties_every_two_within_its_reach() {
+    let (setup, start, mut truth) = made(0.2, false);
+    let of = |list: &[Extracted], n: usize| {
+        let mut hkl = [0.0; 3];
+        hkl[n] = 1.0;
+        let is = |one: &&Extracted| one.hkl.map(f64::abs) == hkl;
+        list.iter().find(is).unwrap().clone()
+    };
+    truth = [0, 1, 2].map(|n| of(&truth, n)).to_vec();
+    let sizes = [1.0, 3.0, 8.0];
+    for (one, size) in truth.iter_mut().zip(sizes) {
+        one.area = 1000.0 * size * one.factor;
+    }
+    let within = 60.0;
+    let weight = 0.5;
+    let extraction = Extraction {
+        overlap: Some(Overlap {
+            within,
+            tie: Tie::Weight(weight),
+        }),
+        listed: vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        ..Extraction::default()
+    };
+    let mut setup = with(&setup, extraction);
+    let curve = |list: Vec<Extracted>| {
+        let y = calculate_extracted(&setup, &start, &[list]).unwrap();
+        y.into_iter().next().unwrap().calculated
+    };
+    let curvature = truth.iter().zip(sizes).map(|(one, size)| {
+        let y = curve(vec![one.clone()]);
+        let slopes = y.iter().map(|y| (y - BACKGROUND) / (1000.0 * size));
+        slopes.map(|slope| slope * slope).sum::<f64>()
+    });
+    let curvature: Vec<f64> = curvature.collect();
+    let y = curve(truth.clone());
+    let data = Arc::make_mut(&mut setup.data);
+    data.sigma = Some(vec![1.0; y.len()]);
+    data.intensity = y;
+    setup.weighting = None;
+    let mut fixed = start.clone();
+    for param in fixed.values_mut() {
+        param.state = State::Fixed;
+    }
+    let found = fit(&setup, &fixed).patterns.remove(0).extracted;
+    let found = [0, 1, 2].map(|n| of(&found, n));
+    let sizes_found = [0, 1, 2].map(|n| found[n].area / found[n].factor);
+    let mut tied = 0;
+    for i in 0..3 {
+        let own = curvature[i] * (sizes_found[i] - 1000.0 * sizes[i]);
+        let mut sum = own;
+        for j in (0..3).filter(|j| *j != i) {
+            let distance = (found[i].position - found[j].position).abs();
+            let near = 1.0 - distance / (within * 0.5 * (found[i].width + found[j].width));
+            assert!(near > 0.0);
+            tied += 1;
+            let stiff = weight * near.powi(2) * (curvature[i] * curvature[j]).sqrt();
+            sum += stiff * (sizes_found[i] - sizes_found[j]);
+        }
+        assert!(sum.abs() < 1.0e-3 * own.abs(), "{i}: {sum} of {own}");
+    }
+    assert_eq!(tied, 6);
+}
+
 #[test]
 fn a_weighted_restraint_reaches_as_far_as_the_width_without_the_phase() {
     let (mut setup, _, _) = made(0.2, false);

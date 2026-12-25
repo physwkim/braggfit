@@ -23,8 +23,9 @@ pub(super) struct Part {
     pub(super) is_half: bool,
 }
 
-/// The indices, the wave, the order, how often it counts and the bits of [`Component::partial`].
-type Key = ([i32; 3], usize, i32, u32, [u64; 2]);
+/// The indices, the wave, the order, how often it counts, the bits of [`Component::partial`] and
+/// the magnetic domain.
+type Key = ([i32; 3], usize, i32, u32, [u64; 2], usize);
 
 /// What a [`Part`] is made of before the number of main reflections is known.
 struct Found {
@@ -108,12 +109,13 @@ impl Model<'_> {
                 .collect();
             let satellites = satellites.into_iter();
             phase.satellites = satellites
-                .map(|(hkl, wave, order, multiplicity, _)| Satellite {
+                .map(|(hkl, wave, order, multiplicity, _, domain)| Satellite {
                     hkl,
                     wave,
                     order,
                     spacing: 0.0,
                     multiplicity,
+                    domain,
                 })
                 .collect();
             if phase.waves.is_none() {
@@ -315,13 +317,18 @@ impl Model<'_> {
         let key = |hkl: [i32; 3], (wave, order): (usize, i32), count: u32| {
             let is_opposite = matches!(waves, Some(Waves::Magnetic(_))) && order < 0;
             match is_opposite {
-                true => (hkl.map(|i| -i), wave, 1, count, [0; 2]),
-                false => (hkl, wave, order, count, [0; 2]),
+                true => (hkl.map(|i| -i), wave, 1, count, [0; 2], 0),
+                false => (hkl, wave, order, count, [0; 2], 0),
             }
         };
         if let Some(count) = (component.multiplicity).or((kind == ListKind::Crystal).then_some(1)) {
-            let main = is_main.then_some((0, (hkl, 0, 0, count, partial)));
-            let others = satellites.iter().map(|&own| (1, key(hkl, own, count)));
+            let main = is_main.then_some((0, (hkl, 0, 0, count, partial, 0)));
+            let domains = self.terms.domains(p).len();
+            let others = satellites.iter().flat_map(|&own| {
+                let own = key(hkl, own, count);
+                // One after the other, in this order.
+                (0..domains).map(move |domain| (1, (own.0, own.1, own.2, own.3, own.4, domain)))
+            });
             return Ok(main.into_iter().chain(others).collect());
         }
         let images = |q: [f64; 3]| {
@@ -343,7 +350,7 @@ impl Model<'_> {
         let mut keys = Vec::new();
         if is_main {
             let own = images(hkl.map(f64::from)).len();
-            keys.push((0, (hkl, 0, 0, own as u32, partial)));
+            keys.push((0, (hkl, 0, 0, own as u32, partial, 0)));
         }
         for (wave, order) in satellites {
             let along = vector(wave, order);
@@ -373,6 +380,13 @@ impl Model<'_> {
         Ok(keys)
     }
 
+    /// Of a magnetic reflection of a phase.
+    pub(super) fn domain(&self, p: usize, r: usize) -> Option<usize> {
+        let phase = &self.phases[p];
+        let place = r.checked_sub(phase.hkl.len())?;
+        Some(phase.satellites[place].domain)
+    }
+
     fn part_arms(&self, part: &Part, r: usize, indices: &[[f64; 3]]) -> Vec<Arm> {
         let phase = &self.phases[part.component.phase];
         let is_main = |&&r: &&usize| r < phase.hkl.len();
@@ -383,6 +397,10 @@ impl Model<'_> {
             share,
             other: Some(other),
             hkl: indices[of],
+            // The sum over them is the reflection that all have in common.
+            domain: (r == main)
+                .then(|| self.domain(part.component.phase, other))
+                .flatten(),
         };
         if r != main {
             return vec![arm(1.0, main, r)];
@@ -467,6 +485,10 @@ impl Model<'_> {
                             gain,
                             others,
                         } = self.extinguish(factor.clone(), &ray, (r, &arms), intensity, &at);
+                        let factor = match self.domain(p, r) {
+                            Some(domain) => (self.terms).of_domain(factor, (p, domain), &at.terms),
+                            None => factor,
+                        };
                         let factor = (self.terms)
                             .shared(factor, &part.component, part.is_half, &at.terms)
                             .scaled(share * transmission);
@@ -508,6 +530,7 @@ pub(super) fn satellite(wave: usize, order: i32) -> Satellite {
         order,
         spacing: 0.0,
         multiplicity: 1,
+        domain: 0,
     }
 }
 
@@ -521,8 +544,8 @@ pub(super) mod tests {
     use crate::pattern::Intensities;
     use crate::terms::TermSpec;
     use crate::{
-        Anomalous, Capillary, Extinction, ExtinctionModel, IntensityList, Line, Params, Radiation,
-        Sampling, calculate, initial_parameters,
+        Anomalous, Capillary, Extinction, ExtinctionModel, IntensityList, Line, MagneticDomain,
+        MagneticDomains, Params, Radiation, Sampling, calculate, initial_parameters,
     };
 
     use super::*;
@@ -993,6 +1016,188 @@ pub(super) mod tests {
             let own = list(directional(&[[0.0; 3]], true), kind, components);
             check(&with_extinction(own, 0.02), &[("g/extinction", 0.02)]);
         }
+    }
+
+    /// Turned about a, about c, of the other hand, and both of these.
+    const DOMAINS: [MagneticDomain; 4] = {
+        const fn of(a: i32, b: i32, c: i32, conjugate: bool) -> MagneticDomain {
+            MagneticDomain {
+                rotation: [[a, 0, 0], [0, b, 0], [0, 0, c]],
+                turns_atoms: false,
+                conjugate,
+            }
+        }
+        [
+            of(1, -1, -1, false),
+            of(-1, -1, 1, false),
+            of(1, 1, 1, true),
+            of(-1, -1, 1, true),
+        ]
+    };
+    const SHARES: [(&str, f64); 4] = [
+        ("g/domain2", 0.1),
+        ("g/domain3", 0.2),
+        ("g/domain4", 0.15),
+        ("g/domain5", 0.25),
+    ];
+    const WAVES: [&[[f64; 3]]; 3] = [&[[0.0; 3]], &[[0.5, 0.0, 0.5]], &[[0.13, 0.21, 0.0]]];
+
+    fn with_domains(mut setup: Setup, domains: &[MagneticDomain]) -> Setup {
+        let own = MagneticDomains::new(0, &setup.phases[0], domains).unwrap();
+        setup.terms.push(Arc::new(own));
+        setup
+    }
+
+    fn calculated(setup: &Setup, set: &[(&str, f64)]) -> Vec<f64> {
+        let mut params = initial_parameters(setup).unwrap();
+        params.get_mut("g/scale").unwrap().value = 1.0;
+        for &(name, value) in set {
+            params.get_mut(name).unwrap().value = value;
+        }
+        calculate(setup, &params).unwrap().calculated
+    }
+
+    #[test]
+    fn magnetic_domains_are_as_many_crystals_with_other_moments() {
+        let turned = |setup: &Setup, domain: &MagneticDomain| {
+            let mut setup = setup.clone();
+            let magnetic = setup.phases[0].magnetic.as_mut().unwrap();
+            let crate::Moments::Atoms(atoms) = &mut magnetic.moments else {
+                unreachable!()
+            };
+            for moment in atoms.iter_mut().flat_map(|atom| &mut atom.moments) {
+                for i in 0..3 {
+                    let turn = f64::from(domain.rotation[i][i]);
+                    moment.real[i] *= turn;
+                    moment.imaginary[i] *= if domain.conjugate { -turn } else { turn };
+                }
+            }
+            setup
+        };
+        for waves in WAVES {
+            let all = twinned(some(&[0, 1, -1]));
+            let own = list(directional(waves, true), ListKind::Crystal, all);
+            let own = with_extinction(with_half_wavelength(own), 0.5);
+            let set = [("g/extinction", 0.5), ("g/twin2", 0.3), (HALF, 0.05)];
+            let mut expected = vec![0.0; own.data.intensity.len()];
+            let first = 1.0 - SHARES.iter().map(|own| own.1).sum::<f64>();
+            let same_one = calculated(&own, &set);
+            let mut each = vec![(first, same_one.clone())];
+            for (domain, (_, share)) in DOMAINS.iter().zip(SHARES) {
+                each.push((share, calculated(&turned(&own, domain), &set)));
+            }
+            for (share, values) in &each {
+                (expected.iter_mut().zip(values)).for_each(|(sum, one)| *sum += share * one);
+            }
+            let found = calculated(&with_domains(own, &DOMAINS), &[&set[..], &SHARES].concat());
+            same(&found, &expected);
+            let largest = expected.iter().copied().fold(0.0, f64::max);
+            let is_off = |(a, b): (&f64, &f64)| (a - b).abs() > 1.0e-3 * largest;
+            assert!(found.iter().zip(&same_one).any(is_off));
+        }
+    }
+
+    /// Turned with its atoms a domain has at h what the first has at the h that the rotation brings
+    /// there; what the nuclei scatter stays.
+    #[test]
+    fn a_domain_can_turn_the_atoms_with_the_moments() {
+        let domain = MagneticDomain {
+            turns_atoms: true,
+            ..DOMAINS[0]
+        };
+        let of = |satellite: i32, turn: i32, domains: &[MagneticDomain], set: &[(&str, f64)]| {
+            let all = some(&[satellite]).into_iter().map(|own| {
+                let [h, k, l] = own.hkl;
+                vec![Component {
+                    hkl: [h, turn * k, turn * l],
+                    ..own
+                }]
+            });
+            let own = directional(&[[0.0; 3]], true);
+            let own = list(own, ListKind::Crystal, all.collect());
+            match domains {
+                [] => calculated(&own, set),
+                _ => calculated(&with_domains(own, domains), set),
+            }
+        };
+        let [whole, moments, there] = [(0, 1), (1, 1), (1, -1)].map(|(s, t)| of(s, t, &[], &[]));
+        let expected = (whole.iter().zip(&moments).zip(&there))
+            .map(|((whole, own), there)| whole + 0.4 * (there - own));
+        let found = of(0, 1, &[domain], &[("g/domain2", 0.4)]);
+        same(&found, &expected.collect::<Vec<_>>());
+        assert!((moments.iter().zip(&there)).any(|(a, b)| (a / b - 1.0).abs() > 0.1));
+    }
+
+    #[test]
+    fn derivatives_of_magnetic_domains_match_finite_differences() {
+        for waves in WAVES {
+            let all = twinned(some(&[0, 1, -1]));
+            let own = list(directional(waves, true), ListKind::Crystal, all);
+            let own = with_domains(with_half_wavelength(own), &DOMAINS);
+            let set = [("g/twin2", 0.3), (HALF, 0.05), ("g/extinction", 0.02)];
+            check(&own, &[&set[..2], &SHARES].concat());
+            check(&with_extinction(own, 0.02), &[&set[..], &SHARES].concat());
+        }
+    }
+
+    /// The means of a list have a reflection once, with the sum over the domains.
+    #[test]
+    fn a_reflection_is_listed_once_for_all_domains() {
+        let all = some(&[1]).into_iter().map(|own| vec![own]).collect();
+        let own = list(directional(WAVES[2], true), ListKind::Crystal, all);
+        let of = |setup: &Setup, set: &[(&str, f64)]| {
+            let mut params = initial_parameters(setup).unwrap();
+            params.get_mut("g/scale").unwrap().value = 0.7;
+            for &(name, value) in set {
+                params.get_mut(name).unwrap().value = value;
+            }
+            let model = Model::new(setup)
+                .unwrap()
+                .with_reflections(&params)
+                .unwrap();
+            model.listed(&params).unwrap().unwrap()
+        };
+        let one = of(&own, &[]);
+        let found = of(&with_domains(own, &DOMAINS), &SHARES);
+        assert_eq!(found.len(), one.len());
+        for (a, b) in found.iter().zip(&one) {
+            assert_eq!(a.hkl, b.hkl);
+            let squared = 0.7 * a.squared.unwrap();
+            assert!(
+                (squared - a.calculated).abs() < 1.0e-9 * a.calculated,
+                "{a:?}"
+            );
+        }
+        assert!((found.iter().zip(&one)).any(|(a, b)| (a.calculated - b.calculated).abs() > 0.1));
+    }
+
+    #[test]
+    fn magnetic_domains_that_cannot_be_are_refused() {
+        let all: Vec<_> = some(&[0]).into_iter().map(|own| vec![own]).collect();
+        let setup = directional(&[[0.0; 3]], true);
+        let own = list(setup.clone(), ListKind::Crystal, all.clone());
+        let new = |phase: &Phase, domains: &[MagneticDomain]| {
+            let error = MagneticDomains::new(0, phase, domains).unwrap_err();
+            error.to_string()
+        };
+        assert!(new(&own.phases[0], &[]).contains("no second one"));
+        let quarter = MagneticDomain {
+            rotation: [[0, -1, 0], [1, 0, 0], [0, 0, 1]],
+            ..DOMAINS[0]
+        };
+        let said = new(&own.phases[0], &[DOMAINS[0], quarter]);
+        assert!(said.contains("domain 3 does not keep the cell"), "{said}");
+        let mut bare = own.phases[0].clone();
+        bare.magnetic = None;
+        assert!(new(&bare, &DOMAINS).contains("no magnetic structure"));
+        for other in [setup.clone(), list(setup, ListKind::Powder, all)] {
+            assert!(Model::new(&with_domains(other, &DOMAINS)).is_err());
+        }
+        let mut params = initial_parameters(&with_domains(own.clone(), &DOMAINS)).unwrap();
+        for (name, _) in SHARES {
+            params.get_mut(name).unwrap().value = 0.3;
+        }
+        assert!(calculate(&with_domains(own, &DOMAINS), &params).is_err());
     }
 
     fn spacings(model: &Model<'_>, params: &Params) -> Vec<f64> {

@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
     Amount, Control, EngineError, Experiment, Formula, Line, Listed, Listing, Member, Outcome,
-    Param, Params, Phase, Radiation, Sampling, Setup, State, Status, Wavelength, Weighting,
-    calculate_all, initial_parameters, lebail, phases_at, rietveld,
+    Param, Params, Phase, Radiation, Sampling, Setup, State, Status, TermSpec, Wavelength,
+    Weighting, calculate_all, initial_parameters, lebail, phases_at, resolve, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -537,4 +537,81 @@ fn two_wavelengths_give_standard_normal_pulls() {
 #[test]
 fn a_weighted_pattern_gives_standard_normal_pulls() {
     two_wavelengths(9.0);
+}
+
+#[test]
+fn amplitudes_of_modes_are_recovered_through_ties() {
+    let amplitudes = || {
+        let names = ["Q1", "Q2"].map(String::from).to_vec();
+        TermSpec::ModeAmplitudes { phase: 0, names }
+    };
+    let (mut experiment, _) = exact(Radiation::Neutron);
+    for member in &mut experiment.patterns {
+        let term = amplitudes().build(&member.setup.phases).unwrap();
+        member.setup.terms.push(term);
+    }
+    let mut params = initial_parameters(&experiment).unwrap();
+    // Each pattern has its own scale, and one amplitude serves both.
+    let own = (params.keys()).filter(|name| name.contains("amplitude_"));
+    assert_eq!(
+        own.collect::<Vec<_>>(),
+        ["g/amplitude_Q1", "g/amplitude_Q2"]
+    );
+    for (name, tie) in [
+        (
+            "g/Pb1/x",
+            "0.15 + 0.6 * {g/amplitude_Q1} + 0.2 * {g/amplitude_Q2}",
+        ),
+        (
+            "g/S1/z",
+            "0.70 - 0.5 * {g/amplitude_Q1} + 0.7 * {g/amplitude_Q2}",
+        ),
+        ("g/S1/occ", "1 - 2 * {g/amplitude_Q2}"),
+    ] {
+        params.get_mut(name).unwrap().state = State::Tied(Formula::parse(tie).unwrap());
+    }
+    for (name, value) in [
+        ("one/g/scale", 0.02),
+        ("two/g/scale", 0.02),
+        ("one/W", 0.012),
+        ("two/W", 0.02),
+        ("one/background/0", 300.0),
+        ("two/background/0", 150.0),
+        ("g/amplitude_Q1", 0.012),
+        ("g/amplitude_Q2", 0.021),
+    ] {
+        params.get_mut(name).unwrap().value = value;
+    }
+    let calculated = calculate_all(&experiment, &params).unwrap();
+    for (member, curve) in experiment.patterns.iter_mut().zip(calculated) {
+        Arc::make_mut(&mut member.setup.data).intensity = curve.calculated;
+    }
+    for name in ["g/amplitude_Q1", "g/amplitude_Q2"] {
+        let param = params.get_mut(name).unwrap();
+        (param.value, param.state) = (0.0, FREE);
+    }
+    for name in ["one/g/scale", "two/g/scale"] {
+        params.get_mut(name).unwrap().state = FREE;
+    }
+    let found = rietveld(&experiment, &params, &Control::default()).unwrap();
+    for (name, truth) in [("g/amplitude_Q1", 0.012), ("g/amplitude_Q2", 0.021)] {
+        let value = found.params[name].value;
+        assert!((value - truth).abs() < 1e-6, "{name} {value}");
+    }
+    let placed = resolve(&experiment, &found.params).unwrap();
+    assert!((placed["g/S1/z"].value - 0.7087).abs() < 1e-6);
+    // In an extraction the atoms take no part, nor what they are tied to.
+    let error = lebail(&experiment, &params, &Control::default()).unwrap_err();
+    assert!(error.to_string().contains("Le Bail"), "{error}");
+}
+
+#[test]
+fn an_amplitude_needs_a_name_of_its_own() {
+    let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/general.cif");
+    let phases = [Phase::from_cif("g", &cif).unwrap()];
+    for names in [&[][..], &[""], &["a/b"], &["{a}"], &["a", "a"]] {
+        let names = names.iter().map(|name| (*name).to_owned()).collect();
+        let spec = TermSpec::ModeAmplitudes { phase: 0, names };
+        assert!(spec.build(&phases).is_err());
+    }
 }

@@ -72,8 +72,13 @@ fn by_reflection(term: &TermSpec) -> Option<(usize, &'static str)> {
         | TermSpec::VariableSlit
         | TermSpec::Overflow { .. }
         | TermSpec::Lorentz { .. }
+        | TermSpec::LeastMeasured { .. }
+        | TermSpec::HeldBackground { .. }
         | TermSpec::IntensityCurve { .. }
         | TermSpec::PhaseShift { .. }
+        | TermSpec::PhaseZero { .. }
+        | TermSpec::ModeAmplitudes { .. }
+        | TermSpec::MagneticDomains { .. }
         | TermSpec::Roughness { .. }
         | TermSpec::Pitschke { .. }
         | TermSpec::Wavelength

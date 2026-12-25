@@ -10,12 +10,13 @@ use phasesmith_core::GridView;
 use serde::{Deserialize, Serialize};
 
 use crate::axial::{self, Axial};
+use crate::background::Momenta;
 use crate::energy::EnergyDetector;
 use crate::list::ListKind;
 use crate::model::{Line, Phase, Setup};
 use crate::paired::Paired;
 use crate::shapes::{
-    Accumulation, Analytic, Drawn, LOCAL, PeakShape, Symmetric, accumulate, asymmetry_factor,
+    Accumulation, Along, Analytic, Drawn, LOCAL, PeakShape, Symmetric, accumulate, asymmetry_factor,
 };
 use crate::tails::{Pulse, scaled_erfc};
 use crate::tof::{Bank, is_of_times};
@@ -24,11 +25,11 @@ use crate::{
     Distribution, EnergyDispersive, EngineError, Extinction, ExtinctionModel, Extinguished,
     ExtraSize, Film, FilmLayer, FixedIncidence, HarmonicStrain, Harmonics, HklFactor, HklFactors,
     HklShift, HklShifts, Integrated, IntensityCurve, IntensityList, LineAbsorption, LineThickness,
-    Lorentz, LorentzLaw, MagneticLines, March, Offset, Oriented, OverallDisplacement, Overflow,
-    PairDistribution, PhaseShift, Pitschke, Plate, PlateLine, PoleDensity, PoleShare, Poles,
-    Radiation, ResolutionFile, Roughness, SatelliteSize, Single, Size, SizeShape, Strain,
-    StrainComponent, TextureAxis, TextureMixture, TimeOfFlight, Transmission, Turbostratic,
-    VariableSlit, upstream,
+    Lorentz, LorentzLaw, MagneticDomain, MagneticDomains, MagneticLines, March, ModeAmplitudes,
+    Offset, Oriented, OverallDisplacement, Overflow, PairDistribution, PhaseShift, PhaseZero,
+    Pitschke, Plate, PlateLine, PoleDensity, PoleShare, Poles, Radiation, ResolutionFile,
+    Roughness, SatelliteSize, Single, Size, SizeShape, Strain, StrainComponent, TextureAxis,
+    TextureMixture, TimeOfFlight, Transmission, Turbostratic, VariableSlit, upstream,
 };
 
 /// Largest axial span, in FWHM, that [`Axial`] integrates to 0.1 % of the height.
@@ -72,6 +73,19 @@ pub struct Condition {
     pub slack: f64,
     /// What is wrong when it does not hold.
     pub broken: String,
+}
+
+impl Condition {
+    /// That shares which leave the rest to another do not add up to more than 1.
+    pub(crate) fn of_shares(names: &[String]) -> Self {
+        Self {
+            offset: 1.0,
+            terms: names.iter().map(|name| (name.clone(), -1.0)).collect(),
+            beside: Vec::new(),
+            slack: 1.0e-9,
+            broken: format!("{} add up to more than 1", names.join(", ")),
+        }
+    }
 }
 
 /// What can give reflections of one phase widths of their own.
@@ -229,6 +243,20 @@ pub enum TermSpec {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         cos_2theta: bool,
     },
+    /// [`PhaseZero::new`]
+    PhaseZero {
+        phase: usize,
+    },
+    /// [`ModeAmplitudes::new`]
+    ModeAmplitudes {
+        phase: usize,
+        names: Vec<String>,
+    },
+    /// [`MagneticDomains::new`]
+    MagneticDomains {
+        phase: usize,
+        domains: Vec<MagneticDomain>,
+    },
     Roughness {
         p: f64,
         q: f64,
@@ -254,6 +282,14 @@ pub enum TermSpec {
     SmallestSpacing {
         phase: usize,
         d: f64,
+    },
+    /// [`HeldBackground::new`]
+    HeldBackground {
+        iterations: usize,
+    },
+    /// [`LeastMeasured::new`]
+    LeastMeasured {
+        share: f64,
     },
     /// [`SmallestMagneticSpacing::new`]
     SmallestMagneticSpacing {
@@ -432,6 +468,15 @@ impl TermSpec {
                     false => shift,
                 })
             }
+            Self::PhaseZero { phase: index } => Arc::new(PhaseZero::new(index, phase(index)?)),
+            Self::ModeAmplitudes {
+                phase: index,
+                ref names,
+            } => Arc::new(ModeAmplitudes::new(index, phase(index)?, names)?),
+            Self::MagneticDomains {
+                phase: index,
+                ref domains,
+            } => Arc::new(MagneticDomains::new(index, phase(index)?, domains)?),
             Self::Plate {
                 mu_per_cm,
                 thickness_mm,
@@ -450,6 +495,8 @@ impl TermSpec {
             Self::SmallestSpacing { phase: index, d } => {
                 Arc::new(SmallestSpacing::new(index, phase(index)?, d)?)
             }
+            Self::HeldBackground { iterations } => Arc::new(HeldBackground::new(iterations)?),
+            Self::LeastMeasured { share } => Arc::new(LeastMeasured::new(share)?),
             Self::SmallestMagneticSpacing { phase: index, d } => {
                 Arc::new(SmallestMagneticSpacing::new(index, phase(index)?, d)?)
             }
@@ -611,8 +658,29 @@ pub trait Term: Debug + Send + Sync {
         None
     }
 
+    /// The phase whose structure its parameters are part of, one for all patterns.
+    fn of_structure(&self) -> Option<usize> {
+        None
+    }
+
+    /// The magnetic domains of a phase after the first.
+    fn domains(&self, _phase: usize) -> &[MagneticDomain] {
+        &[]
+    }
+
+    /// The share of a magnetic domain of a phase, from 0.
+    fn of_domain(&self, _phase: usize, _domain: usize, _values: &[f64]) -> Option<Effect> {
+        None
+    }
+
     /// Multiplies the integrated intensity.
     fn intensity(&self, _ray: &Ray, _values: &[f64]) -> Option<Effect> {
+        None
+    }
+
+    /// Multiplies the integrated intensity by where on the axis of the pattern, in its unit, the
+    /// line is: the factor and its slope.
+    fn along(&self, _position: f64) -> Option<[f64; 2]> {
         None
     }
 
@@ -662,6 +730,12 @@ pub trait Term: Debug + Send + Sync {
 
     /// Added to 2θ (degrees).
     fn shift(&self, _ray: &Ray, _values: &[f64]) -> Option<Effect> {
+        None
+    }
+
+    /// Added to the place of the line in the unit of the axis, whatever that is, besides
+    /// [`Self::shift`].
+    fn shift_on_axis(&self, _ray: &Ray, _values: &[f64]) -> Option<Effect> {
         None
     }
 
@@ -893,6 +967,15 @@ pub(crate) trait FixedAngle: Term {
     /// The shortest d-spacing within `margin` of data between `ends`.
     fn shortest(&self, ends: [f64; 2], margin: f64, values: &[f64]) -> Result<f64, EngineError>;
 
+    /// What the rules of a peak shape go by for a line, and the slope by d.
+    fn place(&self, ray: &Ray) -> [f64; 2];
+
+    /// Its values at the `ends` of the data, the lower one first.
+    fn places(&self, ends: [f64; 2], values: &[f64]) -> Result<[f64; 2], EngineError>;
+
+    /// Of these places of the axis.
+    fn momenta(&self, x: &[f64], values: &[f64]) -> Result<Momenta, EngineError>;
+
     /// How far along the axis, away from 0 or towards it, a line goes per degree of Δ2θ that a term
     /// about the specimen gives.
     fn per_degree(&self, ray: &Ray, values: &[f64]) -> Effect;
@@ -911,7 +994,7 @@ pub(crate) struct Terms {
     bank: Option<(Arc<dyn FixedAngle>, usize)>,
     /// It is the last of `terms`.
     list: Option<Arc<Integrated>>,
-    /// The only one of `terms`.
+    /// The first of `terms`; the others are [`ModeAmplitudes`].
     paired: Option<Arc<Paired>>,
 }
 
@@ -938,10 +1021,21 @@ impl Terms {
                     .into(),
             ));
         }
+        let of_domains =
+            |term: &Arc<dyn Term>| matches!(term.spec(), Some(TermSpec::MagneticDomains { .. }));
+        if !crystal && setup.terms.iter().any(of_domains) {
+            return Err(EngineError::Unsupported(
+                "magnetic domains need the intensities of a crystal".into(),
+            ));
+        }
+        crate::background::Debye::check(setup)?;
         if let Some(own) = PairDistribution::of(setup) {
             own.check(setup)?;
             let paired = Arc::new(Paired::new(&own, &setup.phases)?);
-            let mut own = Self::of(vec![paired.clone()], None);
+            let mut terms: Vec<Arc<dyn Term>> = vec![paired.clone()];
+            let structural = |term: &&Arc<dyn Term>| term.of_structure().is_some();
+            terms.extend(setup.terms.iter().filter(structural).cloned());
+            let mut own = Self::of(terms, None);
             own.paired = Some(paired);
             return Ok(own);
         }
@@ -958,12 +1052,13 @@ impl Terms {
             EnergyDispersive::check(setup)?;
             nothing_of_times(setup)?;
             nothing_of_a_pulse(setup)?;
-            let detector = Arc::new(EnergyDetector::new(&detector)?.over(ends)?);
+            let detector = EnergyDetector::new(&detector)?;
+            let detector = Arc::new(detector.with_phases(&setup.phases).over(ends)?);
             return Ok(Self::at_one_angle(setup, detector));
         }
         if setup.terms.iter().any(|term| term.is_of_axis()) {
             return Err(EngineError::Unsupported(
-                "values of a single reflection in µs or keV need a time-of-flight or an \
+                "shifts and widths in µs or keV need a time-of-flight or an \
                  energy-dispersive pattern"
                     .into(),
             ));
@@ -1059,6 +1154,12 @@ impl Terms {
         }
     }
 
+    /// The phase whose structure has the parameter `i`.
+    pub fn structure_of(&self, i: usize) -> Option<usize> {
+        let term = self.terms.iter().find(|(_, own)| own.contains(&i));
+        term.and_then(|(term, _)| term.of_structure())
+    }
+
     pub fn paired(&self) -> Option<&Paired> {
         self.paired.as_deref()
     }
@@ -1097,14 +1198,37 @@ impl Terms {
         factor.times(&share, own)
     }
 
+    /// The magnetic domains of a phase; the first alone where it has no others.
+    pub fn domains(&self, phase: usize) -> Vec<hrpd_magnetic::Domain> {
+        let others = self.terms.iter().flat_map(|(term, _)| term.domains(phase));
+        std::iter::once(hrpd_magnetic::Domain::FIRST)
+            .chain(others.map(Into::into))
+            .collect()
+    }
+
+    /// `factor` times the share of a magnetic domain.
+    pub fn of_domain(&self, factor: Effect, (p, domain): (usize, usize), values: &[f64]) -> Effect {
+        self.terms.iter().fold(factor, |factor, (term, own)| {
+            match term.of_domain(p, domain, &values[own.clone()]) {
+                Some(share) => factor.times(&share, own),
+                None => factor,
+            }
+        })
+    }
+
     pub fn bank(&self) -> Option<&dyn FixedAngle> {
         self.bank.as_ref().map(|(bank, _)| &**bank)
     }
 
     /// Of the bank, among `values`.
     pub fn of_bank<'a>(&self, values: &'a [f64]) -> &'a [f64] {
+        &values[self.place_of_bank()]
+    }
+
+    /// Of its parameters.
+    pub fn place_of_bank(&self) -> Range<usize> {
         let own = self.bank.as_ref().map(|(_, place)| &self.terms[*place].1);
-        own.map_or(&[], |own| &values[own.clone()])
+        own.map_or(0..0, Clone::clone)
     }
 
     /// On an axis of times or energies: `effect` of the term at `place` in its unit, when it is in
@@ -1181,7 +1305,38 @@ impl Terms {
 
     /// What multiplies an intensity but does not belong to |F|².
     pub fn beside_strength(&self, ray: &Ray, values: &[f64]) -> Effect {
-        self.product(values, |term, own| term.intensity(ray, own))
+        let total = self.product(values, |term, own| term.intensity(ray, own));
+        let mut along = self.terms.iter().filter(|(t, _)| t.along(1.0).is_some());
+        let Some(first) = along.next() else {
+            return total;
+        };
+        let position = self.position(ray, values);
+        let total = std::iter::once(first)
+            .chain(along)
+            .fold(total, |total, (term, _)| {
+                let [value, slope] = term.along(position.value).expect("it has one");
+                let mut factor = position.clone().scaled(slope);
+                factor.value = value;
+                total.times(&factor, &(0..self.parameters.len()))
+            });
+        self.settled(total)
+    }
+
+    /// Of the line itself, without the shifts of the terms about the specimen.
+    fn position(&self, ray: &Ray, values: &[f64]) -> Effect {
+        let mut position = self.none();
+        match &self.bank {
+            Some((bank, place)) => {
+                let own = &self.terms[*place].1;
+                let shift = bank.shift(ray, &values[own.clone()]);
+                position.add(&shift.expect("it has the axis"), own);
+            }
+            None => {
+                position.value = ray.two_theta;
+                position.by_two_theta = 1.0;
+            }
+        }
+        position
     }
 
     fn strength(&self, ray: &Ray, values: &[f64]) -> Effect {
@@ -1275,6 +1430,9 @@ impl Terms {
                     && !term.is_of_axis();
                 let shift = if later { shift.scaled(-1.0) } else { shift };
                 self.gather(&mut total, shift, place, 1, (ray, values));
+            }
+            if let Some(shift) = term.shift_on_axis(ray, &values[own.clone()]) {
+                total.add(&shift, own);
             }
         }
         self.settled(total)
@@ -1687,6 +1845,88 @@ impl Term for SmallestSpacing {
     }
 }
 
+/// Holds the refined parameters of the background where they start for the first iterations, or until
+/// the others have converged. The fit then goes on with all of them, and
+/// [`Setup::max_iterations`] counts from there.
+#[derive(Debug)]
+pub struct HeldBackground {
+    iterations: usize,
+}
+
+impl HeldBackground {
+    pub fn new(iterations: usize) -> Result<Self, EngineError> {
+        if iterations == 0 {
+            return Err(EngineError::Unsupported(
+                "a background is held for one iteration or more".into(),
+            ));
+        }
+        Ok(Self { iterations })
+    }
+
+    /// What `setup` has, or 0.
+    #[must_use]
+    pub fn of(setup: &Setup) -> usize {
+        let specs = setup.terms.iter().filter_map(|term| term.spec());
+        let own = specs.filter_map(|spec| match spec {
+            TermSpec::HeldBackground { iterations } => Some(iterations),
+            _ => None,
+        });
+        own.max().unwrap_or(0)
+    }
+}
+
+impl Term for HeldBackground {
+    fn parameters(&self) -> Vec<Parameter> {
+        Vec::new()
+    }
+
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::HeldBackground {
+            iterations: self.iterations,
+        })
+    }
+}
+
+/// Leaves the reflections with less than a share of their profile on measured points, beside an
+/// excluded region or an end of the data, out of the R values of the phases and out of
+/// [`observed_intensities`](crate::observed_intensities). The fit has them as before.
+#[derive(Debug)]
+pub struct LeastMeasured {
+    share: f64,
+}
+
+impl LeastMeasured {
+    pub fn new(share: f64) -> Result<Self, EngineError> {
+        if !(share > 0.0 && share <= 1.0) {
+            return Err(EngineError::Unsupported(format!(
+                "the least share of a profile on measured points is above 0 and up to 1, not {share}"
+            )));
+        }
+        Ok(Self { share })
+    }
+
+    /// What `setup` has, or 0.
+    #[must_use]
+    pub fn of(setup: &Setup) -> f64 {
+        let specs = setup.terms.iter().filter_map(|term| term.spec());
+        let own = specs.filter_map(|spec| match spec {
+            TermSpec::LeastMeasured { share } => Some(share),
+            _ => None,
+        });
+        own.fold(0.0, f64::max)
+    }
+}
+
+impl Term for LeastMeasured {
+    fn parameters(&self) -> Vec<Parameter> {
+        Vec::new()
+    }
+
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::LeastMeasured { share: self.share })
+    }
+}
+
 /// Leaves what the moments of a phase scatter at a spacing below `d` (Å) out of the pattern, and
 /// what its nuclei scatter in.
 #[derive(Debug)]
@@ -2058,7 +2298,7 @@ pub(crate) type Broadening = [f64; 5];
 pub(crate) struct Peaks<'a> {
     /// Where the peaks lie on the axis, with the zero and the displacements.
     pub position: &'a [f64],
-    /// Their Bragg angles, which fix the shape.
+    /// What fixes the shape: their Bragg angles, or what [`Along`] says of another axis.
     pub angle: &'a [f64],
     pub intensity: &'a [f64],
     pub widths: &'a [Widths],
@@ -2086,7 +2326,7 @@ pub(crate) struct Profile {
 pub(crate) trait Shape: Send + Sync {
     fn parameters(&self) -> Vec<Parameter>;
 
-    /// Rules in 2θ keep their value at the `ends` of the data for the lines outside them.
+    /// Rules in 2θ, d or E keep their value at the `ends` of the data for the lines outside them.
     fn hold_beyond(&mut self, _ends: [f64; 2]) {}
 
     /// What keeps the shares of a mixture between 0 and 1 inside the data. A fit can end beyond, so
@@ -2135,8 +2375,13 @@ pub(crate) struct PseudoVoigt {
     /// [`takes_axial`](crate::shapes::takes_axial). Its asymmetry multiplies the profile that the
     /// divergence gives, at the distance from the peak's position.
     pub form: Analytic,
-    /// Starting values of S/L and H/L.
-    pub axial: Option<[f64; 2]>,
+    pub axial: Option<Divergence>,
+}
+
+/// S/L and H/L, `<owner>/S_L` and `<owner>/H_L`.
+pub(crate) struct Divergence {
+    pub owner: String,
+    pub start: [f64; 2],
 }
 
 /// The Thompson-Cox-Hastings width polynomial has a term linear in the Gaussian FWHM, so that its
@@ -2166,6 +2411,7 @@ impl PseudoVoigt {
         let shape = PeakShape::Symmetric(Symmetric::ThompsonCoxHastings, None);
         Self {
             form: Analytic {
+                along: Along::Angle,
                 shape,
                 floor,
                 span: [0.0, 180.0],
@@ -2178,14 +2424,19 @@ impl PseudoVoigt {
 
 impl Shape for PseudoVoigt {
     fn parameters(&self) -> Vec<Parameter> {
-        let pair = |axial: [f64; 2]| {
-            AXIAL.iter().zip(axial).map(|(name, default)| Parameter {
-                limits: [0.0, f64::INFINITY],
-                ..Parameter::new(name, default)
-            })
+        let pair = |axial: &Divergence| {
+            ["S_L", "H_L"]
+                .map(|name| format!("{}/{name}", axial.owner))
+                .into_iter()
+                .zip(axial.start)
+                .map(|(name, default)| Parameter {
+                    limits: [0.0, f64::INFINITY],
+                    ..Parameter::new(&name, default)
+                })
+                .collect::<Vec<_>>()
         };
         let own = self.form.parameters();
-        self.axial.into_iter().flat_map(pair).chain(own).collect()
+        self.axial.iter().flat_map(pair).chain(own).collect()
     }
 
     fn hold_beyond(&mut self, ends: [f64; 2]) {
@@ -2229,7 +2480,7 @@ impl Shape for PseudoVoigt {
 
     fn profile(&self, x: &[f64], peaks: &Peaks, values: &[f64]) -> Result<Profile, EngineError> {
         match self.form.shape {
-            PeakShape::Symmetric(_, None) | PeakShape::Diverging(_, None) => {
+            PeakShape::Symmetric(_, None) | PeakShape::Diverging(_, None, _) => {
                 self.profile_by::<6>(x, peaks, values)
             }
             _ => self.profile_by::<8>(x, peaks, values),
@@ -2240,7 +2491,7 @@ impl Shape for PseudoVoigt {
 impl PseudoVoigt {
     /// S/L and H/L, and the parameters of the function.
     fn split<'a>(&self, values: &'a [f64]) -> ([f64; 2], &'a [f64]) {
-        match (self.axial, values) {
+        match (&self.axial, values) {
             (Some(_), &[sample, detector, ref p @ ..]) => ([sample, detector], p),
             _ => ([0.0; 2], values),
         }

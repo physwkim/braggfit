@@ -202,8 +202,10 @@ impl IntensityList {
             Some(
                 TermSpec::Intensities(_)
                 | TermSpec::OverallDisplacement { .. }
+                | TermSpec::ModeAmplitudes { .. }
                 | TermSpec::Extinction { .. },
             ) => true,
+            Some(TermSpec::MagneticDomains { .. }) => !powder && self.flipping.is_none(),
             Some(
                 TermSpec::Capillary { .. }
                 | TermSpec::March { .. }
@@ -269,7 +271,10 @@ impl IntensityList {
             (
                 !specs.iter().all(taken),
                 match self.kind {
-                    ListKind::Crystal => "corrections other than extinction",
+                    ListKind::Crystal if self.flipping.is_some() => {
+                        "corrections other than extinction when it is of flipping ratios"
+                    }
+                    ListKind::Crystal => "corrections other than extinction and magnetic domains",
                     ListKind::Powder => {
                         "corrections other than extinction, texture and the absorption of a \
                          capillary"
@@ -459,13 +464,7 @@ impl Term for Integrated {
         several
             .map(|&(first, others)| {
                 let names = &self.names[first..first + others];
-                Condition {
-                    offset: 1.0,
-                    terms: names.iter().map(|name| (name.clone(), -1.0)).collect(),
-                    beside: Vec::new(),
-                    slack: 1.0e-9,
-                    broken: format!("{} add up to more than 1", names.join(", ")),
-                }
+                Condition::of_shares(names)
             })
             .collect()
     }

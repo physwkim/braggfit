@@ -1,12 +1,15 @@
 //! A detector that measures the energy of X-rays at a scattering angle that stays: every reflection
 //! has its own wavelength λ = 2 d sin θ.
 
+use std::f64::consts::PI;
+
 use phasesmith_core::GridView;
 use serde::{Deserialize, Serialize};
 
 use crate::anomalous::HC;
 use crate::axial::Axial;
-use crate::model::Setup;
+use crate::background::Momenta;
+use crate::model::{Phase, Setup};
 use crate::shapes::{Drawn, accumulate, thompson_cox_hastings};
 use crate::terms::{
     Condition, Effect, FixedAngle, Parameter, Peaks, Profile, PseudoVoigt, Ray, Shape, Term,
@@ -54,7 +57,8 @@ pub struct SpectrumCurve {
 /// Position zero + gain E + gain2 E² with E = hc/(2 d sin θ); Gaussian variance sigma0 +
 /// sigma1 E + sigma2 E² (keV²), for the noise of the detector, its counting of charges (Fano, Phys.
 /// Rev. 72 (1947) 26) and the divergence; Lorentzian FWHM gamma0 + gamma1 E (keV); all these under
-/// `pattern/`. Polarization is constant along the pattern and part of the scale.
+/// `pattern/`. A phase with [`Phase::own_widths`] has five of these of its own that add to them.
+/// Polarization is constant along the pattern and part of the scale.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EnergyDispersive {
     /// Scattering angle of the detector (degrees).
@@ -92,11 +96,9 @@ impl EnergyDispersive {
 
     pub(crate) fn check(setup: &Setup) -> Result<(), EngineError> {
         let other = !setup.radiation.is_x_ray();
-        let widths = setup.phases.iter().any(|phase| phase.own_widths);
         let sized = setup.phases.iter().any(|phase| phase.particle_um.is_some());
         let refused = [
             (other, "neutrons or electrons"),
-            (widths, "own widths of a phase"),
             (sized, "a correction for microabsorption"),
         ];
         let first = refused.iter().find(|(is, _)| *is).map(|(_, what)| *what);
@@ -154,6 +156,10 @@ pub struct EnergyDetector {
     absorption: Option<(Attenuation, SpecimenShape, Cylinder)>,
     /// Least and greatest energy of the data, where the conditions hold.
     range: Option<[f64; 2]>,
+    /// Those with [`Phase::own_widths`]: position, name and where their parameters begin.
+    phases: Vec<(usize, String, usize)>,
+    /// Whether a phase has none of its own.
+    alone: bool,
 }
 
 /// Positions among the parameters.
@@ -208,7 +214,20 @@ impl EnergyDetector {
             absorption: absorption.transpose()?,
             spec: spec.clone(),
             range: None,
+            phases: Vec::new(),
+            alone: true,
         })
+    }
+
+    /// Gives those of `phases` that have widths of their own the parameters of them.
+    pub(crate) fn with_phases(mut self, phases: &[Phase]) -> Self {
+        let first = self.of_pattern().len();
+        let own = phases.iter().enumerate().filter(|(_, p)| p.own_widths);
+        self.phases = (own.enumerate())
+            .map(|(i, (p, phase))| (p, phase.name.clone(), first + i * (SIZE - SIGMA)))
+            .collect();
+        self.alone = phases.len() > self.phases.len() || phases.is_empty();
+        self
     }
 
     /// For data from `first` to `last` keV.
@@ -251,6 +270,19 @@ impl EnergyDetector {
         1.0e-3 * HC / ray.line.wavelength
     }
 
+    /// The energy of a line at this place of the axis.
+    fn arriving(channel: f64, values: &[f64]) -> Result<f64, EngineError> {
+        let [zero, gain, bend] = [values[0], values[1], values[2]];
+        let (height, root) = (channel - zero, gain * gain + 4.0 * bend * (channel - zero));
+        let energy = 2.0 * height / (gain + root.max(0.0).sqrt());
+        if !(gain > 0.0 && root > 0.0 && energy > 0.0) {
+            return Err(EngineError::Unsupported(format!(
+                "the calibration (zero, gain, gain2) has no energy for {channel} keV"
+            )));
+        }
+        Ok(energy)
+    }
+
     fn position(energy: f64, values: &[f64]) -> Effect {
         let mut position = Effect::constant(0.0, values.len());
         let square = energy * energy;
@@ -260,18 +292,17 @@ impl EnergyDetector {
         position
     }
 
-    /// Its parameters are the last.
     fn curve(&self, energy: f64, values: &[f64]) -> Option<Effect> {
         let SpectrumCurve { range, terms } = self.spec.curve?;
         let [low, high] = range;
-        let first = values.len() - terms;
+        let first = SIZE + usize::from(self.absorption.is_some());
         let inside = energy.clamp(low, high);
         let x = (2.0 * inside - low - high) / (high - low);
         let mut effect = Effect::constant(0.0, values.len());
         // T and T′ of the last two degrees.
         let ([mut before, mut now], [mut slope_before, mut slope_now]) = ([1.0, x], [0.0, 1.0]);
         let (mut log, mut slope) = (0.0, 0.0);
-        for (i, value) in values.iter().enumerate().skip(first) {
+        for (i, value) in values.iter().enumerate().skip(first).take(terms) {
             log += value * now;
             slope += value * slope_now;
             effect.by_parameters[i] = now;
@@ -281,7 +312,7 @@ impl EnergyDetector {
             (slope_before, slope_now) = (slope_now, slope_next);
         }
         effect.value = log.exp();
-        for by in &mut effect.by_parameters[first..] {
+        for by in &mut effect.by_parameters[first..first + terms] {
             *by *= effect.value;
         }
         if inside == energy {
@@ -306,54 +337,8 @@ impl EnergyDetector {
         effect.by_parameters[SIZE] = slope * mu;
         Some(effect)
     }
-}
 
-impl FixedAngle for EnergyDetector {
-    fn two_theta(&self) -> f64 {
-        self.spec.two_theta
-    }
-
-    fn grows_with_spacing(&self) -> bool {
-        false
-    }
-
-    fn shortest(
-        &self,
-        [_, last]: [f64; 2],
-        margin: f64,
-        values: &[f64],
-    ) -> Result<f64, EngineError> {
-        let channel = last + margin;
-        let [zero, gain, bend] = [values[0], values[1], values[2]];
-        let (height, root) = (channel - zero, gain * gain + 4.0 * bend * (channel - zero));
-        let energy = 2.0 * height / (gain + root.max(0.0).sqrt());
-        if !(gain > 0.0 && root > 0.0 && energy > 0.0) {
-            return Err(EngineError::Unsupported(format!(
-                "the calibration (zero, gain, gain2) has no energy for {channel} keV"
-            )));
-        }
-        Ok(1.0e-3 * HC / energy / self.wavelength(1.0))
-    }
-
-    /// ΔE per degree of Δ2θ that a term about the specimen gives at the angle of the detector, for
-    /// a change of d: Δ2θ = -2 tan θ Δd/d and ΔE = -E Δd/d.
-    fn per_degree(&self, ray: &Ray, values: &[f64]) -> Effect {
-        let mut effect = Effect::constant(0.0, values.len());
-        let tan = (0.5 * self.spec.two_theta).to_radians().tan();
-        let factor = self.energy(ray) / (2.0 * tan).to_degrees();
-        effect.value = factor * values[1];
-        effect.by_wavelength = -effect.value;
-        effect.by_parameters[1] = factor;
-        effect
-    }
-}
-
-impl Term for EnergyDetector {
-    fn spec(&self) -> Option<TermSpec> {
-        Some(TermSpec::EnergyDispersive(self.spec.clone()))
-    }
-
-    fn parameters(&self) -> Vec<Parameter> {
+    fn of_pattern(&self) -> Vec<Parameter> {
         let mut all = vec![
             Parameter::new("pattern/zero", 0.0),
             Parameter::new(GAIN, 1.0),
@@ -387,6 +372,80 @@ impl Term for EnergyDetector {
         }));
         all
     }
+}
+
+impl FixedAngle for EnergyDetector {
+    fn two_theta(&self) -> f64 {
+        self.spec.two_theta
+    }
+
+    fn grows_with_spacing(&self) -> bool {
+        false
+    }
+
+    fn shortest(
+        &self,
+        [_, last]: [f64; 2],
+        margin: f64,
+        values: &[f64],
+    ) -> Result<f64, EngineError> {
+        let energy = Self::arriving(last + margin, values)?;
+        Ok(1.0e-3 * HC / energy / self.wavelength(1.0))
+    }
+
+    fn place(&self, ray: &Ray) -> [f64; 2] {
+        let energy = self.energy(ray);
+        let spacing = ray.line.wavelength / self.wavelength(1.0);
+        [energy, -energy / spacing]
+    }
+
+    fn places(&self, [first, last]: [f64; 2], values: &[f64]) -> Result<[f64; 2], EngineError> {
+        // A detector may begin below the zero of its calibration.
+        let low = Self::arriving(first, values).unwrap_or(0.0);
+        Ok([low, Self::arriving(last, values)?])
+    }
+
+    fn momenta(&self, x: &[f64], values: &[f64]) -> Result<Momenta, EngineError> {
+        Momenta::new(x, |channel| {
+            // A detector may begin below the zero of its calibration.
+            let Ok(energy) = Self::arriving(channel, values) else {
+                return Ok((0.0, Vec::new()));
+            };
+            let q = 2.0 * PI * self.wavelength(1.0) * energy / (1.0e-3 * HC);
+            let at = Self::position(energy, values);
+            let by = at.by_parameters.iter().map(|by| q * by / at.by_wavelength);
+            Ok((q, by.collect()))
+        })
+    }
+
+    /// ΔE per degree of Δ2θ that a term about the specimen gives at the angle of the detector, for
+    /// a change of d: Δ2θ = -2 tan θ Δd/d and ΔE = -E Δd/d.
+    fn per_degree(&self, ray: &Ray, values: &[f64]) -> Effect {
+        let mut effect = Effect::constant(0.0, values.len());
+        let tan = (0.5 * self.spec.two_theta).to_radians().tan();
+        let factor = self.energy(ray) / (2.0 * tan).to_degrees();
+        effect.value = factor * values[1];
+        effect.by_wavelength = -effect.value;
+        effect.by_parameters[1] = factor;
+        effect
+    }
+}
+
+impl Term for EnergyDetector {
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::EnergyDispersive(self.spec.clone()))
+    }
+
+    fn parameters(&self) -> Vec<Parameter> {
+        let mut all = self.of_pattern();
+        for (_, phase, _) in &self.phases {
+            for at in SIGMA..SIZE {
+                let name = all[at].name.replacen("pattern", phase, 1);
+                all.push(Parameter::new(&name, 0.0));
+            }
+        }
+        all
+    }
 
     /// Positive widths over the data.
     fn conditions(&self, _values: &[f64]) -> Vec<Condition> {
@@ -395,6 +454,13 @@ impl Term for EnergyDetector {
             return Vec::new();
         };
         let names = self.parameters();
+        let own = self.phases.iter().map(|(_, phase, start)| {
+            let who = format!(" of the pattern and {phase} together");
+            (Some(*start), who)
+        });
+        let whose: Vec<_> = (self.alone.then(|| (None, String::new())).into_iter())
+            .chain(own)
+            .collect();
         let mut all = Vec::new();
         for i in 0..=INTERVALS {
             let energy = low * (high / low).powf(f64::from(i) / f64::from(INTERVALS));
@@ -406,14 +472,18 @@ impl Term for EnergyDetector {
                 ),
                 ("Lorentzian width (gamma0, gamma1)", GAMMA, &[1.0, energy]),
             ] {
-                let named = names[first..].iter().zip(factors);
-                all.push(Condition {
-                    offset: 0.0,
-                    terms: named.map(|(p, c)| (p.name.clone(), *c)).collect(),
-                    beside: Vec::new(),
-                    slack: 1.0e-9,
-                    broken: format!("the {what} is not positive at {energy:.3} keV"),
-                });
+                for (own, who) in &whose {
+                    let firsts =
+                        (std::iter::once(first)).chain(own.map(|start| start + first - SIGMA));
+                    let named = firsts.flat_map(|first| names[first..].iter().zip(factors));
+                    all.push(Condition {
+                        offset: 0.0,
+                        terms: named.map(|(p, c)| (p.name.clone(), *c)).collect(),
+                        beside: Vec::new(),
+                        slack: 1.0e-9,
+                        broken: format!("the {what}{who} is not positive at {energy:.3} keV"),
+                    });
+                }
             }
         }
         all
@@ -448,13 +518,17 @@ impl Term for EnergyDetector {
 
     fn widths(&self, ray: &Ray, values: &[f64]) -> Option<Widths> {
         let energy = self.energy(ray);
+        let own = self.phases.iter().find(|(p, ..)| *p == ray.phase);
         let sum = |first: usize, factors: &[f64]| {
             let mut effect = Effect::constant(0.0, values.len());
-            for ((i, factor), power) in factors.iter().enumerate().zip([0.0, 1.0, 2.0]) {
-                let part = values[first + i] * factor;
-                effect.value += part;
-                effect.by_wavelength -= power * part;
-                effect.by_parameters[first + i] = *factor;
+            let own = own.map(|(.., start)| start + first - SIGMA);
+            for first in std::iter::once(first).chain(own) {
+                for ((i, factor), power) in factors.iter().enumerate().zip([0.0, 1.0, 2.0]) {
+                    let part = values[first + i] * factor;
+                    effect.value += part;
+                    effect.by_wavelength -= power * part;
+                    effect.by_parameters[first + i] = *factor;
+                }
             }
             effect.not_negative(1.0e-9)
         };
