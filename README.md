@@ -1342,12 +1342,17 @@ place in it, nor have other pulses than `back_to_back`. In the window it is "Wid
 `hrpd index` looks for the cell from the first 20 of these peaks (`--lines`), in all crystal systems or in those of `--systems`.
 Up to five of them may belong to another phase (`--impurities`, up to all but five), and the places may have a zero shift. Two methods look for
 themselves, trial of small indices and dichotomy of the cell edges; the second then only confirms a good cell of the first.
+A third one, `--methods zones`, looks for planes of the reciprocal lattice among the lines and puts them together to orthorhombic,
+monoclinic and triclinic cells. High indices do not trouble it, as they come where one axis is short; when no cell is sure and the first six peaks
+lie in one zone, a note says so. Where one zone holds nearly all of the 20 lines, this method takes further ones, up to 60, until some
+lie beside it: only those give the third axis. A zone that is known is given by the d of two reflections and the angle between their vectors
+(`--zone "4.157 2.94 90"`) or by the places of two peaks (`--span "11.41 16.16"`), and none is looked for then.
 The largest volume (`--volume`) comes from the stretch where the lines are densest, with at least 40 % of the places seen there in
 the triclinic and monoclinic systems, 33 % in the orthorhombic and 20 % in the others; give it where more are missing.
 What is known of the cell shortens the search: the longest edges and the angle (`--longest 12 --beta 90,125`), the smallest volume
-(`--least-volume`), and the weight of a formula unit with the density (`--weight 249.5 --density 5.2`), of which the cell then holds a whole
+(`--least-volume`), and the weight of a formula unit with the density (`--weight 203.8 --density 4.71`), of which the cell then holds a whole
 number within a tenth of the density (`--density-error`). The edges and β are those of the setting that is told.
-`--try "5.43 5.43 5.43 90 90 90"` looks for nothing: this cell, and others given the same way, is refined on the peaks and judged, with the
+`--try "4.16 4.16 4.16 90 90 90"` looks for nothing: this cell, and others given the same way, is refined on the peaks and judged, with the
 indices of every line.
 A peak that is wider than its neighbours counts as several merged ones, and its place as less sure.
 The cells are ranked by the ln of the odds against so good an agreement by chance, for as many cells and choices of left-over lines

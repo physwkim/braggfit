@@ -113,6 +113,29 @@ fn a_cell_is_found_and_marks_the_peaks() {
     screen.settle();
     screen.picture("index-known");
     screen.typed("cell try only", "");
+    screen.typed("cell known zones", "6.60 5.98");
+    screen.click("Look for the cell");
+    screen.settle();
+    assert!(screen.sees("⚠ “6.60 5.98”: a zone is two spacings and the angle between"));
+    screen.typed("cell known zones", "6.60 5.98 90");
+    screen.click("trial");
+    screen.click("dichotomy");
+    screen.click("zones");
+    screen.click("Look for the cell");
+    screen.until("zones", |s| {
+        let view = s.session().view();
+        (view.indexed()).is_some_and(|found| !found.zones.is_empty())
+    });
+    screen.settle();
+    screen.click("Zones: 1");
+    screen.settle();
+    screen.picture("index-zones");
+    screen.click("trial");
+    screen.click("dichotomy");
+    screen.click("zones");
+    screen.typed("cell known zones", "");
+    screen.typed("cell longest a, b, c Å", "");
+    screen.click("What is known of the cell");
     screen.click("Look for the cell");
     screen.until("cells", |s| {
         let view = s.session().view();

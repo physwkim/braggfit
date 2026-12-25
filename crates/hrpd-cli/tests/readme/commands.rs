@@ -345,8 +345,17 @@ const OPTIONS: &[(&str, &str)] = &[
     ),
     ("--sigmas 3", "hrpd density lab6.h5 @"),
     ("--longest 12 --beta 90,125", "hrpd index data.toml @"),
+    ("--methods zones", "hrpd index data.toml @"),
     (
-        "--try \"5.43 5.43 5.43 90 90 90\"",
+        "--zone \"4.157 2.94 90\"",
+        "hrpd index data.toml --methods zones @",
+    ),
+    (
+        "--span \"11.41 16.16\"",
+        "hrpd index data.toml --methods zones @",
+    ),
+    (
+        "--try \"4.16 4.16 4.16 90 90 90\"",
         "hrpd index data.toml @",
     ),
     ("--map difference", "hrpd density lab6.h5 @ --out lab6.mem"),
@@ -455,6 +464,8 @@ const OPTIONS: &[(&str, &str)] = &[
         "--step 0.05",
         "hrpd polyhedra pbso4.h5 --centre S --corners O --reach 2.2 @",
     ),
+    ("--weight 203.8 --density 4.71", "hrpd index data.toml @"),
+    ("--within 3=0.02", "hrpd peaks data.toml @"),
     ("--start initial", "hrpd sequence lab6.h5 run/*.xye @"),
     (
         "--subgroup 3",

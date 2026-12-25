@@ -6,8 +6,8 @@ use std::time::Instant;
 
 use hrpd_engine::Control;
 pub use hrpd_index::{
-    Assigned, Cell, Content, Conventional, Conventionals, Lattice, Limits, Method, Options, Stage,
-    System, conventional,
+    Assigned, Cell, Content, Conventional, Conventionals, Known, Lattice, Limits, Method, Options,
+    Stage, System, Zone, conventional,
 };
 use hrpd_index::{IndexError, Line, Peak, merged};
 use serde::{Deserialize, Serialize};
@@ -48,6 +48,9 @@ pub struct Found {
     pub lines: usize,
     /// Cells that were given and explain too few of the peaks to be refined.
     pub unfit: Vec<[f64; 6]>,
+    /// The planes of the reciprocal lattice that hold most of the peaks, the best first: looked
+    /// for with the method of zones, and where no cell is sure.
+    pub zones: Vec<Zone>,
     /// The minutes after which the search ended before all was tried.
     pub ended_after: Option<f64>,
 }
@@ -76,6 +79,16 @@ impl Found {
                  refined"
             ));
         }
+        let sure = self.cells.first().is_some_and(|best| best.rank >= CHANCE);
+        if let Some(zone) = self.zones.iter().find(|own| own.holds_the_first())
+            && !sure
+        {
+            let [one, two, angle] = zone.mesh();
+            doubts.push(format!(
+                "the first six peaks lie in one zone, of {one:.3} and {two:.3} Å at {angle:.1}°: \
+                 the third axis may be short, which the method of zones finds best"
+            ));
+        }
         let Some(best) = self.cells.first() else {
             if !self.unfit.is_empty() {
                 return doubts;
@@ -99,6 +112,18 @@ impl Found {
                  the first cells by the whole pattern",
                 best.rank
             ));
+        }
+        let axes = match best.system {
+            System::Orthorhombic | System::Monoclinic | System::Triclinic => ["a", "b", "c"],
+            _ => [""; 3],
+        };
+        for (i, axis) in axes.iter().enumerate().filter(|(_, axis)| !axis.is_empty()) {
+            let across = |own: &&Assigned| own.hkl.is_some_and(|hkl| hkl[i] != 0);
+            if best.lines.iter().filter(across).count() == 1 {
+                doubts.push(format!(
+                    "a single peak gives {axis}, and any peak fits some {axis}: use more peaks"
+                ));
+            }
         }
         if self.lines < 15 {
             doubts.push(format!(
@@ -257,11 +282,22 @@ impl Index {
             cells.sort_by(|a, b| b.rank.total_cmp(&a.rank));
             cells
         };
+        let sure = cells.first().is_some_and(|best| best.rank >= CHANCE);
+        let asked = self.options.methods.contains(&Method::Zones);
+        let zones = if self.cells.is_empty() && (asked || !sure) {
+            hrpd_index::zones(&lines, &self.options, threads).map_err(words)?
+        } else {
+            Vec::new()
+        };
         let found = Found {
             pattern: pattern(self.pattern.as_deref(), snapshot)?.to_owned(),
+            lines: match cells.first() {
+                Some(cell) => cell.lines.len(),
+                None => lines.len().min(self.options.lines),
+            },
             cells,
-            lines: lines.len().min(self.options.lines),
             unfit,
+            zones,
             ended_after: ended.into_inner().then_some(minutes),
         };
         Ok((control.is_cancelled(), Arc::new(found)))

@@ -9,7 +9,7 @@ use hrpd_cli::{open, println};
 use hrpd_engine::State;
 use hrpd_mcp::cells::{FIRST, constants, method, rows, stage, system};
 use hrpd_project::compare::{Compared, Trial, Tried};
-use hrpd_project::index::{Cell, Content, Found, Index, Limits, Method, Options, System};
+use hrpd_project::index::{Cell, Content, Found, Index, Known, Limits, Method, Options, System};
 use hrpd_project::peaks::{PeakEdit, Search};
 use hrpd_project::{
     AddCell, Command as Request, Compare, End, JobStatus, Method as Fit, Project, Reply,
@@ -26,7 +26,7 @@ pub struct Args {
     /// Crystal systems to look in: "cubic,tetragonal". All without it.
     #[arg(long, value_delimiter = ',', value_parser = named(System::ALL, system))]
     systems: Vec<System>,
-    /// "trial", "dichotomy" or both. Both without it.
+    /// "trial", "dichotomy" and "zones". The first two without it.
     #[arg(long, value_delimiter = ',', value_parser = named(Method::ALL, method))]
     methods: Vec<Method>,
     /// How many of the first peaks the cell has to explain.
@@ -39,10 +39,18 @@ pub struct Args {
     /// the widths.
     #[arg(long)]
     zero: Option<f64>,
+    /// Zone to start from with the method of zones, instead of looking for them: the d of two
+    /// reflections in Å and the angle between their reciprocal vectors, "14.1 6.9 88". May be
+    /// given several times.
+    #[arg(long, value_parser = row::<3>)]
+    zone: Vec<[f64; 3]>,
+    /// The same by the places of two peaks that span the zone: "6.2 12.8".
+    #[arg(long, value_parser = row::<2>)]
+    span: Vec<[f64; 2]>,
     /// Only refine this cell on the peaks and judge it, without a search: "a b c α β γ". May be
     /// given several times.
-    #[arg(long = "try", value_parser = constants_of)]
-    given: Vec<Six>,
+    #[arg(long = "try", value_parser = row::<6>)]
+    given: Vec<[f64; 6]>,
     /// The largest volume of a cell in Å³. Without it, it is found from where the peaks are densest.
     #[arg(long)]
     volume: Option<f64>,
@@ -242,14 +250,10 @@ fn lines_of(cell: &Cell) {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Six([f64; 6]);
-
-fn constants_of(text: &str) -> Result<Six, String> {
+fn row<const N: usize>(text: &str) -> Result<[f64; N], String> {
     let all: Result<Vec<f64>, _> = text.split_whitespace().map(str::parse).collect();
     let all = all.ok().and_then(|all| all.try_into().ok());
-    let wrong = || format!("{text}: a cell is a, b, c in Å, then α, β, γ in degrees");
-    all.map(Six).ok_or_else(wrong)
+    all.ok_or_else(|| format!("{N} numbers with blanks between"))
 }
 
 fn found_by(cell: &Cell) -> String {
@@ -307,12 +311,16 @@ fn round(
         zero: args.zero,
         volume: args.volume,
         limits: limits(args)?,
+        zones: Known {
+            zones: args.zone.clone(),
+            pairs: args.span.clone(),
+        },
         merit: args.merit,
     };
     let index = Index {
         pattern: Some(pattern.to_owned()),
         options,
-        cells: args.given.iter().map(|own| own.0).collect(),
+        cells: args.given.clone(),
         threads: args.threads,
         minutes: Some(args.minutes),
     };
@@ -340,6 +348,15 @@ fn round(
             cell.zero,
             found_by(cell),
         );
+    }
+    if !found.zones.is_empty() {
+        println!("zones: the d of two reflections in Å, the angle of their vectors, lines, odds");
+    }
+    for zone in &found.zones {
+        let [one, two, angle] = zone.mesh();
+        let (held, odds) = (zone.explained(), zone.rank);
+        let of = found.lines;
+        println!("    {one:>8.4} {two:>8.4} {angle:>7.3}  {held:>2}/{of}  {odds:>5.1}");
     }
     for doubt in found.doubts() {
         println!("NOTE: {doubt}");

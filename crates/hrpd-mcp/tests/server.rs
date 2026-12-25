@@ -7043,6 +7043,19 @@ fn a_cell_is_found_from_the_peaks() {
     let status = client.call("job_status", json!({ "job": job })).unwrap();
     assert_eq!(status["cells"][0]["given"], json!(true), "{status}");
     assert_eq!(status["cells"][0]["lattice"], json!("I"), "{status}");
+    let zones = json!({
+        "base_revision": base,
+        "methods": ["zones"],
+        "systems": ["orthorhombic"],
+    });
+    let job = client.call("index", zones).unwrap()["job"].clone();
+    let _ = own.job().unwrap().wait();
+    let status = client.call("job_status", json!({ "job": job })).unwrap();
+    assert_eq!(status["cells"][0]["found_by"], json!(["zones"]), "{status}");
+    assert!(
+        status["zones"][0]["explained"].as_u64() > Some(4),
+        "{status}"
+    );
     let job = index(base).unwrap()["job"].clone();
     let _ = own.job().unwrap().wait();
     let status = client.call("job_status", json!({ "job": job })).unwrap();

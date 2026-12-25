@@ -4,7 +4,7 @@ use egui::{Align, Button, CollapsingHeader, ComboBox, Layout, ScrollArea, Sense,
 use egui_extras::{Column, TableBuilder};
 use hrpd_mcp::cells::{FIRST, constants, method, stage, system};
 use hrpd_project::compare::{Candidate, Compared, Trial};
-use hrpd_project::index::{Cell, Content, Found, Index, Limits, Method, Options, System};
+use hrpd_project::index::{Cell, Content, Found, Index, Known, Limits, Method, Options, System};
 use hrpd_project::peaks::{Listed, PeakEdit};
 use hrpd_project::{AddCell, Command, Compare, End, JobStatus, Method as Fit};
 
@@ -21,6 +21,8 @@ pub struct Cells {
     zero: String,
     volume: String,
     given: String,
+    zones: String,
+    spans: String,
     least_volume: String,
     longest: String,
     beta: String,
@@ -46,12 +48,14 @@ impl Default for Cells {
         let usual = Options::default();
         Self {
             systems: [true; System::ALL.len()],
-            methods: [true; Method::ALL.len()],
+            methods: Method::ALL.map(|own| Method::USUAL.contains(&own)),
             lines: number(usual.lines as f64),
             impurities: number(usual.impurities as f64),
             zero: String::new(),
             volume: String::new(),
             given: String::new(),
+            zones: String::new(),
+            spans: String::new(),
             least_volume: String::new(),
             longest: String::new(),
             beta: String::new(),
@@ -114,14 +118,14 @@ impl Cells {
 
     /// The cells to refine, one after another with a semicolon between.
     fn given(&self) -> Result<Vec<[f64; 6]>, String> {
-        let one = |text: &str| {
-            let numbers = text.split([',', ' ']).filter(|own| !own.is_empty());
-            let numbers: Vec<f64> = numbers.map(parse_value).collect::<Result<_, _>>()?;
-            let six = numbers.try_into();
-            six.map_err(|_| format!("“{}”: a cell is a, b, c, α, β, γ", text.trim()))
-        };
-        let all = self.given.split(';').filter(|own| !own.trim().is_empty());
-        all.map(one).collect()
+        several(&self.given, "a cell is a, b, c, α, β, γ")
+    }
+
+    fn known_zones(&self) -> Result<Known, String> {
+        Ok(Known {
+            zones: several(&self.zones, "a zone is two spacings and the angle between")?,
+            pairs: several(&self.spans, "a zone is spanned by the places of two peaks")?,
+        })
     }
 
     fn read(&self, pattern: &str) -> Result<Index, String> {
@@ -135,6 +139,7 @@ impl Cells {
                 zero: parse_optional(&self.zero)?,
                 volume: parse_optional(&self.volume)?,
                 limits: self.limits()?,
+                zones: self.known_zones()?,
                 ..Options::default()
             },
             cells: self.given()?,
@@ -207,6 +212,10 @@ impl Cells {
                 let about = match own {
                     Method::Trial => "Small indices are tried on a few of the first lines",
                     Method::Dichotomy => "Ranges of the cell edges are halved until few are left",
+                    Method::Zones => {
+                        "Planes of the reciprocal lattice are looked for and put together: for a \
+                         cell with one short axis"
+                    }
                 };
                 ui.checkbox(on, method(own)).on_hover_text(about);
             }
@@ -285,6 +294,20 @@ impl Cells {
                 "a b c α β γ; …",
                 "These cells are refined on the peaks and judged, without a search",
                 &mut self.given,
+            ),
+            (
+                "known zones",
+                "d₁ d₂ angle; …",
+                "Of the reciprocal lattice, that the method of zones puts together instead of \
+                 looking for them: the d of two reflections in Å and the angle between their \
+                 vectors",
+                &mut self.zones,
+            ),
+            (
+                "zones by peaks",
+                "place place; …",
+                "The same by the places of two peaks that span the zone",
+                &mut self.spans,
             ),
             (
                 "least volume Å³",
@@ -370,6 +393,9 @@ impl Cells {
                 }
                 for doubt in found.doubts() {
                     ui.label(colored(format!("⚠ {doubt}"), colors.warning));
+                }
+                if !found.zones.is_empty() {
+                    zones(ui, desk, found);
                 }
                 if !found.cells.is_empty() {
                     self.found(ui, desk, found);
@@ -693,6 +719,36 @@ pub(super) fn lebail(ui: &mut Ui, desk: &Desk<'_>, phase: &mut String, of: &str,
 fn symbols(own: &Candidate) -> String {
     let symbols = own.groups.iter().map(|group| &*group.symbol);
     symbols.collect::<Vec<_>>().join(", ")
+}
+
+fn zones(ui: &mut Ui, desk: &Desk<'_>, found: &Found) {
+    let head = CollapsingHeader::new(format!("Zones: {}", found.zones.len()));
+    head.id_salt("zones").show(ui, |ui| {
+        let about = "Planes of the reciprocal lattice: the d of two reflections, the angle between \
+                     their vectors, and ln of the odds against so many of the lines by chance";
+        ui.label(colored("d Å, angle °, lines, odds", desk.colors.muted))
+            .on_hover_text(about);
+        for zone in &found.zones {
+            let [one, two, angle] = zone.mesh();
+            let (held, odds) = (zone.explained(), zone.rank);
+            let of = found.lines;
+            ui.label(format!(
+                "{one:.3}  {two:.3}  {angle:.2}   {held}/{of}   {odds:.1}"
+            ));
+        }
+    });
+}
+
+/// Rows of numbers with a semicolon between.
+fn several<const N: usize>(text: &str, what: &str) -> Result<Vec<[f64; N]>, String> {
+    let one = |text: &str| {
+        let numbers = text.split([',', ' ']).filter(|own| !own.is_empty());
+        let numbers: Vec<f64> = numbers.map(parse_value).collect::<Result<_, _>>()?;
+        let numbers = numbers.try_into();
+        numbers.map_err(|_| format!("“{}”: {what}", text.trim()))
+    };
+    let all = text.split(';').filter(|own| !own.trim().is_empty());
+    all.map(one).collect()
 }
 
 fn details(ui: &mut Ui, desk: &Desk<'_>, index: usize, cell: &Cell) {

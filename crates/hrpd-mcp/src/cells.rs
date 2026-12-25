@@ -2,7 +2,7 @@
 
 use hrpd_project::compare::{Candidate, Compared, Group, Trial, Tried};
 use hrpd_project::index::{
-    self, Cell, Content, Found, Lattice, Limits, Method, Options, Stage, System,
+    self, Cell, Content, Found, Known, Lattice, Limits, Method, Options, Stage, System,
 };
 use hrpd_project::numbers::{number, with_esd};
 use hrpd_project::{AddCell as Adding, Compare as Comparing, End, JobStatus, Kind, Project};
@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 pub enum MethodName {
     Trial,
     Dichotomy,
+    Zones,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
@@ -34,6 +35,7 @@ impl From<MethodName> for Method {
         match name {
             MethodName::Trial => Self::Trial,
             MethodName::Dichotomy => Self::Dichotomy,
+            MethodName::Zones => Self::Zones,
         }
     }
 }
@@ -71,11 +73,17 @@ pub struct Index {
     pub pattern: Option<String>,
     /// All crystal systems if left out.
     pub systems: Option<Vec<SystemName>>,
-    /// Both if left out: the one confirms the cells of the other.
+    /// Trial and dichotomy if left out: the one confirms the cells of the other.
     pub methods: Option<Vec<MethodName>>,
     /// Only refines these cells on the peaks and judges them, without a search: each a, b, c in Å,
     /// then α, β, γ in degrees. The systems and limits do not count then.
     pub cells: Option<Vec<[f64; 6]>>,
+    /// For the method of zones: planes of the reciprocal lattice to start from instead of looking
+    /// for them, each the d of two reflections in Å and the angle between their reciprocal
+    /// vectors in degrees.
+    pub zones: Option<Vec<[f64; 3]>>,
+    /// The same by the places of two peaks each, whose reciprocal vectors span a zone.
+    pub spans: Option<Vec<[f64; 2]>>,
     /// How many of the first peaks the cell has to explain, 20 if left out.
     pub lines: Option<usize>,
     /// How many of them may belong to something else, 5 if left out. All but five may.
@@ -126,6 +134,10 @@ impl From<Index> for index::Index {
                         density: own.density,
                         within: own.within,
                     }),
+                },
+                zones: Known {
+                    zones: asked.zones.unwrap_or_default(),
+                    pairs: asked.spans.unwrap_or_default(),
                 },
                 merit: asked.merit.unwrap_or(usual.merit),
             },
@@ -379,6 +391,7 @@ pub fn method(method: Method) -> &'static str {
     match method {
         Method::Trial => "trial",
         Method::Dichotomy => "dichotomy",
+        Method::Zones => "zones",
     }
 }
 
@@ -437,6 +450,17 @@ pub fn progress(status: &JobStatus, value: &mut Value) {
     value["problems"] = problems.collect();
     value["pattern"] = json!(found.pattern);
     value["lines"] = json!(found.lines);
+    let zones = found.zones.iter().map(|zone| {
+        let [one, two, angle] = zone.mesh();
+        json!({
+            "d": [one, two],
+            "angle": angle,
+            "zero_shift": zone.zero,
+            "rank": zone.rank,
+            "explained": zone.explained(),
+        })
+    });
+    value["zones"] = zones.collect();
     let cells = found.cells.iter().enumerate().map(of_cell);
     value["cells"] = cells.collect();
     if let Ok(best) = assigned(status, 1) {

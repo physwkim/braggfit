@@ -8,7 +8,8 @@ use crate::form::{Lattice, System};
 use crate::limits::Limits;
 use crate::merit::{Cell, Line, Rules, polish};
 use crate::reduce::{monoclinic, niggli, same_lattice};
-use crate::{IndexError, dichotomy, form, refuse, trial};
+use crate::zones::{Known, Zone};
+use crate::{IndexError, dichotomy, form, refuse, trial, zones};
 
 /// What one method is to look for.
 pub struct Task<'a> {
@@ -18,6 +19,8 @@ pub struct Task<'a> {
     /// Å³, of the cells looked for.
     pub volume: [f64; 2],
     pub limits: &'a Limits,
+    /// Zero shifts and the zones at each, if they are known.
+    pub zones: Option<(&'a [f64], &'a [Vec<Zone>])>,
     /// A cell of this rank ends the search in a system of more than two constants.
     pub enough: f64,
     pub control: &'a Control<'a>,
@@ -46,10 +49,19 @@ pub enum Method {
     Dichotomy,
     /// Small indices tried on base lines.
     Trial,
+    /// Planes of the reciprocal lattice, put together.
+    Zones,
 }
 
 impl Method {
-    pub const ALL: [Self; 2] = [Self::Trial, Self::Dichotomy];
+    pub const ALL: [Self; 3] = [Self::Trial, Self::Dichotomy, Self::Zones];
+
+    /// Zones are put together without the symmetry of the higher systems.
+    pub fn finds(self, system: System) -> bool {
+        self != Self::Zones || system >= System::Orthorhombic
+    }
+    /// Those of a search that names none.
+    pub const USUAL: [Self; 2] = [Self::Trial, Self::Dichotomy];
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -57,7 +69,8 @@ impl Method {
 pub struct Options {
     pub methods: Vec<Method>,
     pub systems: Vec<System>,
-    /// How many of the first lines are used.
+    /// How many of the first lines are used; the method of zones takes more where one zone holds
+    /// nearly all of them, up to three times as many.
     pub lines: usize,
     /// How many of them may belong to something else.
     pub impurities: usize,
@@ -69,6 +82,7 @@ pub struct Options {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub volume: Option<f64>,
     pub limits: Limits,
+    pub zones: Known,
     /// The least M(N) of a cell that is told.
     pub merit: f64,
 }
@@ -76,13 +90,14 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            methods: Method::ALL.to_vec(),
+            methods: Method::USUAL.to_vec(),
             systems: System::ALL.to_vec(),
             lines: 20,
             impurities: 5,
             zero: None,
             volume: None,
             limits: Limits::default(),
+            zones: Known::default(),
             merit: 5.0,
         }
     }
@@ -94,6 +109,12 @@ impl Options {
     pub fn check(&self) -> Result<(), IndexError> {
         if self.methods.is_empty() || self.systems.is_empty() {
             return refuse("name a method and a crystal system");
+        }
+        let found = |system: &System| self.methods.iter().any(|method| method.finds(*system));
+        if !self.systems.iter().any(found) {
+            return refuse(
+                "zones give orthorhombic, monoclinic and triclinic cells: name one of them",
+            );
         }
         if !(Self::LEAST_LINES..=40).contains(&self.lines) {
             return refuse("a cell is looked for with 5 to 40 lines");
@@ -112,6 +133,10 @@ impl Options {
             return refuse("the largest volume is a number above zero");
         }
         self.limits.check(self.volume)?;
+        self.zones.check()?;
+        if !self.zones.is_empty() && !self.methods.contains(&Method::Zones) {
+            return refuse("zones are given: name the method that puts them together");
+        }
         if !(self.merit > 0.0 && self.merit.is_finite()) {
             return refuse("the least M(N) is a number above zero");
         }
@@ -167,7 +192,10 @@ pub fn index(
     told: &mut dyn FnMut(Stage),
     stop: &(dyn Fn() -> bool + Sync),
 ) -> Result<Vec<Cell>, IndexError> {
-    let (lines, zero) = prepared(lines, options)?;
+    let (mut lines, rest, zero) = divided(lines, options)?;
+    if options.methods.contains(&Method::Zones) {
+        zones::reach(&mut lines, rest, zero, options, threads);
+    }
     let control = Control {
         threads,
         stop,
@@ -180,6 +208,7 @@ pub fn index(
         control,
         told,
         cells: Vec::new(),
+        zones: (Vec::new(), Vec::new()),
     };
     for method in Method::ALL {
         if options.methods.contains(&method) {
@@ -195,6 +224,12 @@ pub fn index(
 
 /// The lines that count, by rising 1/d², and the largest zero shift.
 pub(crate) fn prepared(lines: &[Line], options: &Options) -> Result<(Vec<Line>, f64), IndexError> {
+    let (lines, _, zero) = divided(lines, options)?;
+    Ok((lines, zero))
+}
+
+/// As [`prepared`], with the lines behind those that count.
+fn divided(lines: &[Line], options: &Options) -> Result<(Vec<Line>, Vec<Line>, f64), IndexError> {
     let mut lines = lines.to_vec();
     if lines.iter().any(|l| {
         let sound = [l.q, l.tolerance, l.slope.abs(), l.weight]
@@ -206,7 +241,7 @@ pub(crate) fn prepared(lines: &[Line], options: &Options) -> Result<(Vec<Line>, 
     }
     options.check()?;
     lines.sort_by(|a, b| a.q.total_cmp(&b.q));
-    lines.truncate(options.lines);
+    let rest = lines.split_off(options.lines.min(lines.len()));
     if lines.len() < Options::LEAST_LINES {
         return refuse(format!(
             "a cell needs five lines at least, and there are {}",
@@ -218,7 +253,7 @@ pub(crate) fn prepared(lines: &[Line], options: &Options) -> Result<(Vec<Line>, 
     let zero = options
         .zero
         .unwrap_or(3.0 * tolerances[tolerances.len() / 2]);
-    Ok((lines, zero))
+    Ok((lines, rest, zero))
 }
 
 impl Task<'_> {
@@ -226,6 +261,7 @@ impl Task<'_> {
         match method {
             Method::Dichotomy => dichotomy::search(self),
             Method::Trial => trial::search(self),
+            Method::Zones => zones::search(self),
         }
     }
 
@@ -253,6 +289,8 @@ struct Hunt<'a, 'b> {
     control: Control<'a>,
     told: &'b mut dyn FnMut(Stage),
     cells: Vec<Cell>,
+    /// Zero shifts and the zones at each, once they are looked for.
+    zones: (Vec<f64>, Vec<Vec<Zone>>),
 }
 
 impl Hunt<'_, '_> {
@@ -282,7 +320,14 @@ impl Hunt<'_, '_> {
         let above = |cells: &[Cell], rank: f64| cells.first().filter(|c| c.rank >= rank).cloned();
         let left = |cell: &Cell| cell.lines.len() - cell.explained;
         let known = self.likely().cloned();
-        for (spare, system) in self.stages() {
+        if method == Method::Zones {
+            let zeros = trial::zeros(self.lines, self.zero);
+            let (own, spare) = (&self.options.zones, self.options.impurities);
+            let found = zones::all(self.lines, &zeros, own, spare, self.control.threads);
+            self.zones = (zeros, found);
+        }
+        let stages = self.stages().into_iter();
+        for (spare, system) in stages.filter(|(_, system)| method.finds(*system)) {
             let size = system.size();
             // What the other method found is only looked for where it is.
             let place = known
@@ -375,6 +420,7 @@ impl Hunt<'_, '_> {
                 rules,
                 volume,
                 limits: &self.options.limits,
+                zones: Some((&self.zones.0, &self.zones.1)),
                 enough: SURE,
                 control: &self.control,
             };
@@ -413,6 +459,7 @@ impl Hunt<'_, '_> {
             },
             volume: [0.95 * known.volume, 1.05 * known.volume],
             limits: &self.options.limits,
+            zones: None,
             enough: known.rank - 1.0,
             control: &self.control,
         };

@@ -209,6 +209,46 @@ fn the_cells_that_are_given_are_refined_and_no_other_is_looked_for() {
 }
 
 #[test]
+fn a_short_axis_is_told_where_no_cell_is_sure() {
+    let cell = ([14.2, 3.1, 17.3, 90.0, 101.0, 90.0], Lattice::P);
+    let project = unknown(cell, &[]);
+    let by = |methods: Vec<Method>, systems: Vec<System>| Index {
+        options: Options {
+            methods,
+            systems,
+            ..Options::default()
+        },
+        ..two_threads()
+    };
+    let none = found(&project, by(vec![Method::Trial], vec![System::Cubic]));
+    let told = none.doubts();
+    assert!(
+        told.iter().any(|own| own.contains("lie in one zone")),
+        "{told:?}"
+    );
+    let zones = found(&project, by(vec![Method::Zones], vec![System::Monoclinic]));
+    let best = &zones.cells[0];
+    assert!(
+        same_lattice((best.cell, best.lattice), cell, 2.0e-3),
+        "{best:?}"
+    );
+    assert!(!zones.zones.is_empty());
+    assert!(zones.lines > 20);
+    let single = |found: &Found| {
+        let doubts = found.doubts();
+        doubts
+            .iter()
+            .any(|own| own.contains("a single peak gives b"))
+    };
+    assert!(!single(&zones));
+    let chance = Index {
+        cells: vec![[14.2, 8.4163, 17.3, 90.0, 101.0, 90.0]],
+        ..two_threads()
+    };
+    assert!(single(&found(&project, chance)));
+}
+
+#[test]
 fn a_cancelled_search_ends() {
     let project = unknown(CUBIC, &[]);
     let low = Index {
