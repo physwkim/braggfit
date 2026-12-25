@@ -149,7 +149,7 @@ pub use single::{MagneticLines, Single};
 pub use size::{ExtraSize, HklRule, HklShift, HklShifts, SatelliteSize, Size, SizeShape};
 pub use solid::Solid;
 pub use squares::{AreaSquares, area_squares};
-pub use stacked::{StackCount, StackLayer, StackTransition, Stacked};
+pub use stacked::{StackCount, StackLayer, StackPiece, StackTransition, Stacked};
 pub use stats::{ProfileR, RFactors, SerialCorrelation, Statistics};
 pub use strain::{
     CorrelatedStrain, DirectedPart, DirectedStrain, HarmonicStrain, Strain, StrainComponent,

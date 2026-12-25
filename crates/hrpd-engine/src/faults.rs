@@ -51,8 +51,11 @@ pub struct Transition {
     pub spread: [f64; 2],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Count {
+    /// One stack: the type of its first layer, and the transitions that follow it whatever their
+    /// probability.
+    Given(usize, Vec<usize>),
     Exactly(u32),
     /// Stacks that end after any layer with the same probability, with this mean.
     Mean(f64),
@@ -369,14 +372,14 @@ struct Wave {
     by_factor: C,
 }
 
-/// Sums over the average stack, per layer.
+/// Sums over the average stack, per layer; over one stack, means over its layers of a type.
 struct Sums {
     /// Of the amplitudes of a layer and all that follow it.
     after: Vec<C>,
     /// Of the conjugate amplitudes, by share, of a layer and all before it.
     before: Vec<C>,
-    /// By the transfers j ← i, at `[j][i]`.
-    transfer: Matrix,
+    /// By the transfer of every transition.
+    transfers: Vec<C>,
 }
 
 #[derive(Debug)]
@@ -423,15 +426,26 @@ impl Rods {
         if (stacking.layers.iter()).any(|&own| own >= stacking.contents.len()) {
             return Err("a layer type without contents".into());
         }
-        match stacking.count {
+        match &stacking.count {
             Count::Exactly(0) => return Err("a stack of 0 layers".into()),
-            Count::Mean(mean) if !(mean >= 1.0 && mean.is_finite()) => {
+            Count::Mean(mean) if !(*mean >= 1.0 && mean.is_finite()) => {
                 return Err(format!("a stack of {mean} layers"));
             }
             _ => {}
         }
-        let (probabilities, rest) = probabilities(stacking)?;
-        let (shares, response) = shares(stacking, &probabilities)?;
+        let (probabilities, rest, shares, response) = match &stacking.count {
+            Count::Given(first, steps) => (
+                vec![1.0; stacking.transitions.len()],
+                Vec::new(),
+                given_shares(stacking, *first, steps)?,
+                Matrix::unit(stacking.layers.len()),
+            ),
+            _ => {
+                let (probabilities, rest) = probabilities(stacking)?;
+                let (shares, response) = shares(stacking, &probabilities)?;
+                (probabilities, rest, shares, response)
+            }
+        };
         for which in wanted {
             check(stacking, which)?;
         }
@@ -512,8 +526,13 @@ impl Rods {
         let shifts = self.stacking.transitions.iter();
         let shift = shifts.map(|own| own.shift[2].abs()).fold(0.0, f64::max);
         let thickness = (high - low).max(0.0);
-        let widest = match self.stacking.count {
-            Count::Exactly(count) => 0.5 / (shift * f64::from(count - 1) + thickness).max(0.25),
+        let steps = match &self.stacking.count {
+            Count::Exactly(count) => Some(f64::from(count - 1)),
+            Count::Given(_, steps) => Some(steps.len() as f64),
+            _ => None,
+        };
+        let widest = match steps {
+            Some(steps) => 0.5 / (shift * steps + thickness).max(0.25),
             _ => 0.125 / shift.max(thickness).max(0.25),
         };
         let pieces = ((to - from) / widest).ceil().max(1.0);
@@ -560,7 +579,7 @@ impl Rods {
     /// With what probability any layer has a next one; `None` for a fixed number of layers.
     fn goes_on(&self) -> Option<f64> {
         match self.stacking.count {
-            Count::Exactly(_) => None,
+            Count::Exactly(_) | Count::Given(..) => None,
             Count::Mean(mean) => Some(1.0 - 1.0 / mean),
             Count::Infinite => Some(1.0 - 1.0 / ENDLESS),
         }
@@ -697,7 +716,50 @@ impl Rods {
         }
     }
 
+    /// The phase of a layer is that of the stack before it, so that one pass from the end and one
+    /// from the start have all pairs.
+    fn walked(&self, first: usize, steps: &[usize], transfers: &[C], amplitudes: &[C]) -> Sums {
+        let per_layer = 1.0 / (steps.len() + 1) as f64;
+        let all = &self.stacking.transitions;
+        let mut found = Sums {
+            after: vec![C::default(); amplitudes.len()],
+            before: vec![C::default(); amplitudes.len()],
+            transfers: vec![C::default(); transfers.len()],
+        };
+        let mut followed = vec![C::default(); steps.len() + 1];
+        let last = steps.last().map_or(first, |&t| all[t].to);
+        followed[steps.len()] = amplitudes[last];
+        for (i, &t) in steps.iter().enumerate().rev() {
+            followed[i] = amplitudes[all[t].from] + transfers[t] * followed[i + 1];
+        }
+        let types = std::iter::once(first).chain(steps.iter().map(|&t| all[t].to));
+        let mut preceded = C::default();
+        for (i, own) in types.enumerate() {
+            if i > 0 {
+                preceded = preceded * transfers[steps[i - 1]];
+            }
+            preceded += amplitudes[own].conj();
+            found.before[own] += preceded * per_layer;
+            found.after[own] += followed[i] * per_layer;
+            if let Some(&t) = steps.get(i) {
+                found.transfers[t] += preceded * followed[i + 1] * per_layer;
+            }
+        }
+        for ((after, share), own) in found.after.iter_mut().zip(&self.shares).zip(amplitudes) {
+            *after = if *share > 0.0 {
+                *after * share.recip()
+            } else {
+                *own
+            };
+        }
+        found
+    }
+
     fn sums(&self, transfer: &Matrix, amplitudes: &[C]) -> Sums {
+        let by = |value: &dyn Fn(usize, usize) -> C| -> Vec<C> {
+            let all = self.stacking.transitions.iter();
+            all.map(|own| value(own.to, own.from)).collect()
+        };
         let size = amplitudes.len();
         let shares = self.shares.iter().zip(amplitudes);
         let start: Vec<C> = shares.map(|(share, own)| own.conj() * *share).collect();
@@ -720,7 +782,7 @@ impl Rods {
             let inverse = inverse.expect("the stacks end, so that 1 − T is regular");
             let [after, before] = [after(&inverse), before(&inverse)];
             return Sums {
-                transfer: Matrix::new(size, |j, i| after[j] * before[i]),
+                transfers: by(&|j, i| after[j] * before[i]),
                 after,
                 before,
             };
@@ -754,7 +816,7 @@ impl Rods {
         Sums {
             after: after(&s),
             before: before(&s),
-            transfer: ds.scaled(1.0 / n),
+            transfers: by(&|j, i| ds.at(j, i) * (1.0 / n)),
         }
     }
 
@@ -779,7 +841,10 @@ impl Rods {
         let totals: Vec<C> = waves.iter().map(total).collect();
         let amplitudes: Vec<C> = self.stacking.layers.iter().map(|&c| totals[c]).collect();
         let transfers = self.transfers(hkl, &place);
-        let sums = self.sums(&self.gathered(&transfers, on), &amplitudes);
+        let sums = match &self.stacking.count {
+            Count::Given(first, steps) => self.walked(*first, steps, &transfers, &amplitudes),
+            _ => self.sums(&self.gathered(&transfers, on), &amplitudes),
+        };
         // Intensity by the share of each layer type.
         let by_share: Vec<f64> = (amplitudes.iter().zip(&sums.after))
             .map(|(own, after)| 2.0 * (own.conj() * *after).0 - own.square())
@@ -795,10 +860,7 @@ impl Rods {
             let rest = (sums.after[i] - amplitudes[i]).conj() * self.shares[i];
             by_content[content] += (sums.before[i] + rest) * 2.0;
         }
-        let by_transfer = |t: usize, change: C| {
-            let own = &self.stacking.transitions[t];
-            2.0 * on * (change * sums.transfer.at(own.to, own.from)).0
-        };
+        let by_transfer = |t: usize, change: C| 2.0 * on * (change * sums.transfers[t]).0;
         let by_probability = |t: usize| {
             let own = &self.stacking.transitions[t];
             let along = (by_share.iter().enumerate())
@@ -950,6 +1012,28 @@ fn shares(stacking: &Stacking, probabilities: &[f64]) -> Result<(Vec<f64>, Matri
     Ok((shares, response))
 }
 
+fn given_shares(stacking: &Stacking, first: usize, steps: &[usize]) -> Result<Vec<f64>, String> {
+    let mut counts = vec![0.0; stacking.layers.len()];
+    let mut layer = first;
+    *counts
+        .get_mut(layer)
+        .ok_or("a first layer that is not there")? += 1.0;
+    for (i, &t) in steps.iter().enumerate() {
+        let next = (stacking.transitions.get(t))
+            .filter(|next| next.from == layer && next.to < counts.len())
+            .ok_or_else(|| {
+                format!(
+                    "layer {} of the stack does not follow the one before",
+                    i + 2
+                )
+            })?;
+        layer = next.to;
+        counts[layer] += 1.0;
+    }
+    let all = (steps.len() + 1) as f64;
+    Ok(counts.iter().map(|count| count / all).collect())
+}
+
 fn check(stacking: &Stacking, which: &Which) -> Result<(), String> {
     let atom = |c: usize, a: usize| stacking.contents.get(c).and_then(|own| own.get(a));
     let transition = |t: usize| stacking.transitions.get(t);
@@ -961,7 +1045,10 @@ fn check(stacking: &Stacking, which: &Which) -> Result<(), String> {
             Thermal::Isotropic(_) => i == 0,
             Thermal::Anisotropic(_) => i < 6,
         }),
-        Which::Probability(t) => transition(t).is_some_and(|own| own.probability.is_some()),
+        Which::Probability(t) => {
+            !matches!(stacking.count, Count::Given(..))
+                && transition(t).is_some_and(|own| own.probability.is_some())
+        }
         Which::Shift(t, axis) => transition(t).is_some() && axis < 3,
         Which::Spread(t, i) => transition(t).is_some() && i < 2,
         Which::Count => matches!(stacking.count, Count::Mean(_)),

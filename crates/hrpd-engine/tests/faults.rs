@@ -370,7 +370,8 @@ fn chance(stacking: &Stacking, own: &Transition) -> f64 {
     own.probability.unwrap_or(1.0 - others.sum::<f64>())
 }
 
-/// Mean over every sequence of `count` layers of the |amplitude|² per layer.
+/// Mean over every sequence of `count` layers, or of the one that is given, of the |amplitude|² per
+/// layer.
 fn by_sequences(stacking: &Stacking, count: usize, hkl: [f64; 3]) -> f64 {
     let reciprocal = axes(stacking.cell);
     let s: [f64; 3] = std::array::from_fn(|x| (0..3).map(|i| hkl[i] * reciprocal[i][x]).sum());
@@ -409,15 +410,27 @@ fn by_sequences(stacking: &Stacking, count: usize, hkl: [f64; 3]) -> f64 {
     let mut open: Vec<_> = (shares(stacking).into_iter().enumerate())
         .map(|(i, share)| (share, vec![(i, 0.0, 0.0)]))
         .collect();
+    let given = match &stacking.count {
+        Count::Given(first, steps) => {
+            open = vec![(1.0, vec![(*first, 0.0, 0.0)])];
+            Some(steps)
+        }
+        _ => None,
+    };
     while let Some((weight, stack)) = open.pop() {
         if stack.len() < count {
             let &(last, at, blur) = stack.last().unwrap();
-            for own in stacking.transitions.iter().filter(|o| o.from == last) {
+            for (t, own) in stacking.transitions.iter().enumerate() {
+                let chance = match given {
+                    Some(steps) if steps[stack.len() - 1] == t => 1.0,
+                    None if own.from == last => chance(stacking, own),
+                    _ => continue,
+                };
                 let [within, along] = own.spread;
                 let more = 2.0 * PI * PI * (within * (square - normal) + along * normal);
                 let mut longer = stack.clone();
                 longer.push((own.to, at + phase(own.shift), blur + more));
-                open.push((weight * chance(stacking, own), longer));
+                open.push((weight * chance, longer));
             }
             continue;
         }
@@ -453,6 +466,23 @@ fn short_stacks_are_the_sum_over_all_sequences() {
             ];
             assert!(
                 (own / direct - 1.0).abs() < 1.0e-7,
+                "{count} {hkl:?}: {own} {direct}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_given_order_is_the_sum_over_its_layers() {
+    for steps in [vec![], vec![2, 6, 5, 4, 3, 0, 1], vec![0, 0, 0], vec![1, 3]] {
+        let count = steps.len() + 1;
+        let stacking = mixed(Count::Given(0, steps));
+        let rods = general(&stacking, &[]);
+        for hkl in POINTS {
+            let [own, direct] = [rods.at(hkl)[0], by_sequences(&stacking, count, hkl)];
+            // Four layers of a half period each cancel at the last point.
+            assert!(
+                (own - direct).abs() < 1.0e-9 * direct.max(1.0),
                 "{count} {hkl:?}: {own} {direct}"
             );
         }
@@ -522,12 +552,16 @@ fn slopes_are_those_of_differences() {
         Count::Exactly(6),
         Count::Exactly(13),
         Count::Mean(5.5),
+        Count::Given(1, vec![3, 1, 5, 3, 2, 6, 4, 3, 0]),
     ] {
         let mut wanted = all();
+        if let Count::Given(..) = count {
+            wanted.retain(|which| !matches!(which, Which::Probability(_)));
+        }
         if count == Count::Mean(5.5) {
             wanted.push(Which::Count);
         }
-        let stacking = mixed(count);
+        let stacking = mixed(count.clone());
         let rods = general(&stacking, &wanted);
         for (at, &which) in wanted.iter().enumerate() {
             let step = 1.0e-5;
@@ -723,6 +757,8 @@ fn what_is_no_stack_is_refused() {
     for change in [
         |own: &mut Stacking| own.count = Count::Exactly(0),
         |own: &mut Stacking| own.count = Count::Mean(0.5),
+        |own: &mut Stacking| own.count = Count::Given(1, vec![0]),
+        |own: &mut Stacking| own.count = Count::Given(0, vec![2]),
         |own: &mut Stacking| own.cell[5] = 190.0,
         |own: &mut Stacking| own.layers = vec![1],
         |own: &mut Stacking| own.transitions[0].to = 1,

@@ -12,6 +12,7 @@ use crate::{EngineError, Params, Phase, unsupported};
 
 /// Fractional, between two images of one atom.
 const APART: f64 = 1.0e-4;
+const MOST_DRAWN: usize = 5000;
 
 /// Takes the place of the order of the layers in a phase. The cell of the phase is that of one
 /// layer: a and b lie in it, and c goes from a layer to the next where a transition has no shift
@@ -50,7 +51,7 @@ pub struct StackTransition {
 }
 
 /// Layers of a crystal.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StackCount {
     #[default]
@@ -58,6 +59,22 @@ pub enum StackCount {
     Exactly(u32),
     /// Of a geometric distribution.
     Mean(f64),
+    /// One stack of layers in this order, by name.
+    Layers(Vec<String>),
+    /// One stack in the order of these transitions, by number from 1: for layers between which
+    /// more than one leads.
+    Transitions(Vec<usize>),
+}
+
+/// Layers whose order [`Stacked::drawn`] leaves as it is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StackPiece {
+    /// Of the first and the last layer of the piece, from 1.
+    pub from: usize,
+    pub to: usize,
+    /// Names, in turn.
+    pub layers: Vec<String>,
 }
 
 fn sharp(spread: &[f64; 2]) -> bool {
@@ -107,7 +124,9 @@ impl Stacked {
     fn kinds(&self) -> Vec<Kind> {
         let mut kinds = Vec::new();
         for (t, transition) in self.transitions.iter().enumerate() {
-            kinds.extend(transition.probability.map(|_| Kind::Probability(t)));
+            if !self.is_given() {
+                kinds.extend(transition.probability.map(|_| Kind::Probability(t)));
+            }
             kinds.extend((0..3).map(|axis| Kind::Shift(t, axis)));
             kinds.extend((0..2).map(|way| Kind::Spread(t, way)));
         }
@@ -176,6 +195,9 @@ impl Stacked {
 
     /// That the probabilities given for what follows a layer leave none below 0.
     pub(crate) fn conditions(&self, phase: &str) -> Vec<Condition> {
+        if self.is_given() {
+            return Vec::new();
+        }
         let after = |layer: &StackLayer| {
             let own = self.transitions.iter().enumerate();
             let own = own.filter(|(_, own)| own.from == layer.name && own.probability.is_some());
@@ -205,11 +227,166 @@ impl Stacked {
                 (&own.from, &own.to, own.probability.is_some())
                     == (&other.from, &other.to, other.probability.is_some())
             })
-            && std::mem::discriminant(&self.count) == std::mem::discriminant(&other.count)
+            && match self.is_given() {
+                true => self.count == other.count,
+                false => {
+                    std::mem::discriminant(&self.count) == std::mem::discriminant(&other.count)
+                }
+            }
     }
 
     fn layer(&self, name: &str) -> Option<usize> {
         self.layers.iter().position(|layer| layer.name == name)
+    }
+
+    fn is_given(&self) -> bool {
+        matches!(
+            self.count,
+            StackCount::Layers(_) | StackCount::Transitions(_)
+        )
+    }
+
+    /// The first layer and the transitions after it, of an order that is given.
+    pub(crate) fn order(&self) -> Result<Option<(usize, Vec<usize>)>, String> {
+        let layer = |name: &String| {
+            let own = self.layer(name);
+            own.ok_or_else(|| format!("no layer of the stack is named {name}"))
+        };
+        match &self.count {
+            StackCount::Layers(names) => {
+                let first = layer(names.first().ok_or("an order of no layers")?)?;
+                let steps = names.windows(2).enumerate().map(|(i, pair)| {
+                    layer(&pair[1])?;
+                    let all = self.transitions.iter().enumerate();
+                    let mut found = all.filter(|(_, own)| own.from == pair[0] && own.to == pair[1]);
+                    match (found.next(), found.next()) {
+                        (Some((t, _)), None) => Ok(t),
+                        (None, _) => Err(format!(
+                            "no transition leads from {} to {}, layers {} and {} of the order",
+                            pair[0],
+                            pair[1],
+                            i + 1,
+                            i + 2
+                        )),
+                        _ => Err(format!(
+                            "more than one transition leads from {} to {}; give the order as \
+                             transitions = [1, 2, …]",
+                            pair[0], pair[1]
+                        )),
+                    }
+                });
+                Ok(Some((first, steps.collect::<Result<_, String>>()?)))
+            }
+            StackCount::Transitions(numbers) => {
+                let mut at: Option<&String> = None;
+                for number in numbers {
+                    let own = number.checked_sub(1).and_then(|t| self.transitions.get(t));
+                    let own =
+                        own.ok_or_else(|| format!("no transition has the number {number}"))?;
+                    if at.is_some_and(|at| *at != own.from) {
+                        return Err(format!(
+                            "transition {number} begins at {}, not where the one before it ends",
+                            own.from
+                        ));
+                    }
+                    at = Some(&own.to);
+                }
+                let first = numbers.first().ok_or("an order of no transitions")?;
+                let first = layer(&self.transitions[first - 1].from)?;
+                Ok(Some((first, numbers.iter().map(|t| t - 1).collect())))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// The transitions, by number from 1, of a stack of this many layers drawn with the
+    /// probabilities of the transitions, given that `pieces` have the order they say.
+    pub fn drawn(
+        &self,
+        layers: usize,
+        seed: u64,
+        pieces: &[StackPiece],
+    ) -> Result<Vec<usize>, String> {
+        if !(2..=MOST_DRAWN).contains(&layers) {
+            return Err(format!("a stack is drawn with 2 to {MOST_DRAWN} layers"));
+        }
+        let mut held: Vec<Option<usize>> = vec![None; layers];
+        for piece in pieces {
+            if piece.layers.is_empty() || !(1..=piece.to).contains(&piece.from) || piece.to > layers
+            {
+                return Err(format!(
+                    "a piece from layer {} to {} of a stack of {layers}",
+                    piece.from, piece.to
+                ));
+            }
+            for (at, name) in (piece.from..=piece.to).zip(piece.layers.iter().cycle()) {
+                let own = self.layer(name);
+                let own = own.ok_or_else(|| format!("no layer of the stack is named {name}"))?;
+                if held[at - 1].is_some_and(|other| other != own) {
+                    return Err(format!("two pieces have layer {at}"));
+                }
+                held[at - 1] = Some(own);
+            }
+        }
+        let ends = (self.transitions.iter())
+            .map(|own| Some([self.layer(&own.from)?, self.layer(&own.to)?]));
+        let ends: Option<Vec<[usize; 2]>> = ends.collect();
+        let ends = ends.ok_or("a transition between layers that are not there")?;
+        let probabilities = self.probabilities();
+        // By layer of the stack and type, how probable what is held after it is.
+        let types = self.layers.len();
+        let mut ahead = vec![vec![1.0; types]; layers];
+        for at in (0..layers).rev() {
+            if at + 1 < layers {
+                let mut sum = vec![0.0; types];
+                for (&[from, to], probability) in ends.iter().zip(&probabilities) {
+                    sum[from] += probability.max(0.0) * ahead[at + 1][to];
+                }
+                ahead[at] = sum;
+            }
+            for (own, chance) in ahead[at].iter_mut().enumerate() {
+                if held[at].is_some_and(|held| held != own) {
+                    *chance = 0.0;
+                }
+            }
+            let most = ahead[at].iter().copied().fold(0.0, f64::max);
+            if most <= 0.0 {
+                return Err(format!(
+                    "no order that the transitions allow has the layers that are held from layer \
+                     {} on",
+                    at + 1
+                ));
+            }
+            ahead[at].iter_mut().for_each(|chance| *chance /= most);
+        }
+        let mut random = Random(seed);
+        let first: Vec<f64> = (self.with_count(StackCount::Infinite).shares().iter())
+            .zip(&ahead[0])
+            .map(|(share, chance)| share * chance)
+            .collect();
+        let mut layer = random
+            .choose(&first)
+            .ok_or("the layers that are held at the start never occur")?;
+        let mut found = Vec::with_capacity(layers - 1);
+        for next in &ahead[1..] {
+            let chances = ends.iter().zip(&probabilities).map(|(&[from, to], own)| {
+                let own = own.max(0.0) * next[to];
+                if from == layer { own } else { 0.0 }
+            });
+            let t = random
+                .choose(&chances.collect::<Vec<_>>())
+                .ok_or("a layer that nothing follows")?;
+            layer = ends[t][1];
+            found.push(t + 1);
+        }
+        Ok(found)
+    }
+
+    fn with_count(&self, count: StackCount) -> Self {
+        Self {
+            count,
+            ..self.clone()
+        }
     }
 
     /// By transition, with what the others leave.
@@ -226,6 +403,17 @@ impl Stacked {
     /// Of all layers, by layer.
     pub(crate) fn shares(&self) -> Vec<f64> {
         let count = self.layers.len();
+        if let Ok(Some((first, steps))) = self.order() {
+            let mut shares = vec![0.0; count];
+            let share = 1.0 / (steps.len() + 1) as f64;
+            shares[first] += share;
+            for t in steps {
+                if let Some(to) = self.layer(&self.transitions[t].to) {
+                    shares[to] += share;
+                }
+            }
+            return shares;
+        }
         // Half of the time nothing happens, so that layers that follow each other in turn have
         // shares too.
         let mut steps = vec![vec![0.0; count]; count];
@@ -254,6 +442,32 @@ impl Stacked {
     }
 }
 
+/// SplitMix64: Steele, Lea & Flood, OOPSLA (2014) 453, so that a seed gives the same stack
+/// everywhere.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) >> 11) as f64 / (1_u64 << 53) as f64
+    }
+
+    fn choose(&mut self, weights: &[f64]) -> Option<usize> {
+        let mut left = self.next() * weights.iter().sum::<f64>();
+        let last = weights.iter().rposition(|weight| *weight > 0.0)?;
+        for (i, weight) in weights.iter().enumerate() {
+            if *weight > 0.0 && (left < *weight || i == last) {
+                return Some(i);
+            }
+            left -= weight;
+        }
+        None
+    }
+}
+
 impl StackModel {
     pub(crate) fn new(
         own: &Stacked,
@@ -274,6 +488,9 @@ impl StackModel {
             if let Some(name) = named.iter().find(|name| own.layer(name).is_none()) {
                 return refuse(format!("no layer of the stack is named {name}"));
             }
+        }
+        if let Err(why) = own.order() {
+            return refuse(why);
         }
         let sites = phase.atoms();
         let loose = sites.iter().find(|site| {
@@ -383,10 +600,11 @@ impl StackModel {
                 .collect(),
             layers: self.layers.clone(),
             transitions: own.transitions.iter().map(transition).collect(),
-            count: match own.count {
-                StackCount::Infinite => Count::Infinite,
-                StackCount::Exactly(count) => Count::Exactly(count),
-                StackCount::Mean(mean) => Count::Mean(mean),
+            count: match (&own.count, own.order()) {
+                (StackCount::Exactly(count), _) => Count::Exactly(*count),
+                (StackCount::Mean(mean), _) => Count::Mean(*mean),
+                (_, Ok(Some((first, steps)))) => Count::Given(first, steps),
+                _ => Count::Infinite,
             },
         }
     }
@@ -496,4 +714,119 @@ fn same_place(a: [f64; 3], b: [f64; 3]) -> bool {
         let distance = (a - b).rem_euclid(1.0);
         distance.min(1.0 - distance) <= APART
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stack() -> Stacked {
+        let link = |from: &str, to: &str, probability| StackTransition {
+            from: from.into(),
+            to: to.into(),
+            probability,
+            shift: [0.0, 0.0, 1.0],
+            spread: [0.0; 2],
+        };
+        let layer = |name: &str| StackLayer {
+            name: name.into(),
+            atoms: Vec::new(),
+        };
+        Stacked {
+            layers: ["A", "B", "C"].map(layer).into(),
+            transitions: vec![
+                link("A", "B", Some(0.7)),
+                link("A", "C", None),
+                link("B", "A", None),
+                link("B", "B", Some(0.4)),
+                link("C", "B", None),
+            ],
+            count: StackCount::Infinite,
+        }
+    }
+
+    fn names(steps: &[usize]) -> String {
+        let own = stack();
+        let first = std::iter::once(&own.transitions[steps[0] - 1].from);
+        let rest = steps.iter().map(|t| &own.transitions[t - 1].to);
+        first.chain(rest).map(String::as_str).collect()
+    }
+
+    #[test]
+    fn a_drawn_stack_follows_the_probabilities() {
+        let own = stack();
+        let mut counts = [0.0; 5];
+        for seed in 0..40 {
+            for t in own.drawn(5000, seed, &[]).unwrap() {
+                counts[t - 1] += 1.0;
+            }
+        }
+        let from_a: f64 = counts[..2].iter().sum();
+        let from_b: f64 = counts[2..4].iter().sum();
+        // Within four standard deviations of the fraction.
+        for (found, wanted, all) in [
+            (counts[0] / from_a, 0.7, from_a),
+            (counts[3] / from_b, 0.4, from_b),
+        ] {
+            let sigma = (wanted * (1.0 - wanted) / all).sqrt();
+            assert!((found - wanted).abs() < 4.0 * sigma, "{found} {wanted}");
+        }
+        assert_eq!(own.drawn(50, 3, &[]), own.drawn(50, 3, &[]));
+        assert_ne!(own.drawn(50, 3, &[]), own.drawn(50, 4, &[]));
+    }
+
+    /// Of A x B, x is B with 0.7 · 0.4 against C with 0.3 · 1.
+    #[test]
+    fn what_is_held_acts_on_the_layers_before_it() {
+        let piece = |from, to, layers: &[&str]| StackPiece {
+            from,
+            to,
+            layers: layers.iter().map(|&name| name.into()).collect(),
+        };
+        let own = stack();
+        let held = [piece(1, 1, &["A"]), piece(3, 6, &["B", "A"])];
+        let mut by_b = 0.0;
+        for seed in 0..4000 {
+            let order = names(&own.drawn(6, seed, &held).unwrap());
+            assert_eq!((&order[..1], &order[2..]), ("A", "BABA"));
+            by_b += f64::from(u8::from(&order[1..2] == "B")) / 4000.0;
+        }
+        assert!((by_b - 0.28 / 0.58).abs() < 0.032, "{by_b}");
+        for bad in [
+            vec![piece(2, 3, &["C", "A"])],
+            vec![piece(0, 3, &["A"])],
+            vec![piece(2, 7, &["B"])],
+            vec![piece(2, 3, &["X"])],
+            vec![piece(2, 3, &["B"]), piece(3, 4, &["A"])],
+        ] {
+            assert!(own.drawn(6, 0, &bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn an_order_is_read_by_layers_or_transitions() {
+        let order = |count| stack().with_count(count).order();
+        let layers = |names: &str| StackCount::Layers(names.chars().map(String::from).collect());
+        assert_eq!(order(layers("ABBAC")), Ok(Some((0, vec![0, 3, 2, 1]))));
+        assert_eq!(
+            order(StackCount::Transitions(vec![1, 4, 3, 2])),
+            order(layers("ABBAC"))
+        );
+        assert_eq!(order(layers("C")), Ok(Some((2, Vec::new()))));
+        for bad in [
+            layers(""),
+            layers("AA"),
+            layers("AX"),
+            StackCount::Transitions(vec![1, 1]),
+            StackCount::Transitions(vec![0]),
+            StackCount::Transitions(vec![6]),
+            StackCount::Transitions(Vec::new()),
+        ] {
+            assert!(order(bad.clone()).is_err(), "{bad:?}");
+        }
+        let mut own = stack().with_count(layers("ABBAC"));
+        assert_eq!(own.shares(), [0.4, 0.4, 0.2]);
+        own.transitions.push(own.transitions[3].clone());
+        assert!(own.order().unwrap_err().contains("transitions = [1, 2, …]"));
+    }
 }

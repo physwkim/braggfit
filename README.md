@@ -802,7 +802,9 @@ faults = { layers = [{ name = "A", atoms = ["C1"] }], transitions = [
 
 The layers lie in the plane of a and b, the cell is that of one layer spacing, and the transition without a `probability`
 takes the rest. `count` is `{ mean = n }`, `"infinite"` or `{ exactly = n }`; an exact number of more than about a hundred
-layers is slow, and one that would take minutes is refused. `<phase>/stacking_2_probability`, `…_x`, `…_y`, `…_z`,
+layers is slow, and one that would take minutes is refused. `{ layers = ["A", "B", "A"] }` is a single stack in this order, whatever
+the probabilities; where more than one transition leads from a layer to the next, `{ transitions = [1, 1, 2] }` gives their
+numbers instead. `<phase>/stacking_2_probability`, `…_x`, `…_y`, `…_z`,
 `…_spread`, `…_spread_normal` and `<phase>/layers`, the mean, can be refined. Such a phase has a curve and no
 reflections, so what acts by reflection (texture, extinction, size or strain by direction, extraction) is refused beside it.
 

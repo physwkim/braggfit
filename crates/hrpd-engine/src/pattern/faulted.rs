@@ -265,8 +265,11 @@ impl Model<'_> {
         let Some(own) = self.stacked(p, params)? else {
             return Ok(None);
         };
-        let StackCount::Exactly(count) = own.count else {
-            return Ok(None);
+        let count = match &own.count {
+            StackCount::Exactly(count) => *count,
+            StackCount::Layers(names) => names.len() as u32,
+            StackCount::Transitions(steps) => steps.len() as u32 + 1,
+            _ => return Ok(None),
         };
         let top = 2.0 * (0.5 * high).to_radians().sin() / shortest;
         let (volume, _) = volume(self.cell(p, params)?);
@@ -276,14 +279,19 @@ impl Model<'_> {
         if points <= SLOW_ROD_POINTS {
             return Ok(None);
         }
-        let why = format!(
-            "{}: stacks of exactly {count} layers",
-            self.setup.phases[p].name
-        );
-        let instead = format!(
-            "give {count} as the mean number of layers, which costs no more \
-                               than a few"
-        );
+        let name = &self.setup.phases[p].name;
+        let (why, instead) = match own.count {
+            StackCount::Exactly(_) => (
+                format!("{name}: stacks of exactly {count} layers"),
+                format!(
+                    "give {count} as the mean number of layers, which costs no more than a few"
+                ),
+            ),
+            _ => (
+                format!("{name}: {count} layers in a given order"),
+                "take fewer of them".into(),
+            ),
+        };
         if points > MOST_ROD_POINTS {
             return Err(unsupported(format!(
                 "{why} would take a minute or more at every step of a fit; {instead}"
@@ -609,8 +617,20 @@ mod tests {
 
     #[test]
     fn derivatives_match_finite_differences() {
+        for count in [
+            StackCount::Mean(12.0),
+            StackCount::Layers(["one", "one", "two", "two", "one"].map(String::from).into()),
+        ] {
+            derivatives_match(count);
+        }
+    }
+
+    fn derivatives_match(count: StackCount) {
         let mut own = setup(oblique());
-        own.phases[0].faults = Some(oblique_faults());
+        own.phases[0].faults = Some(Stacked {
+            count,
+            ..oblique_faults()
+        });
         let points = 0..400;
         own.data = Arc::new(hrpd_io::Pattern {
             intensity: own.data.intensity[points.clone()].to_vec(),
@@ -797,6 +817,49 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(refused.contains("give 100000 as the mean"), "{refused}");
+    }
+
+    #[test]
+    fn layers_in_a_given_order_are_the_phase_of_all_of_them() {
+        let third = 1.0 / 3.0;
+        let single = [2.5, 2.5, 2.05, 90.0, 90.0, 120.0];
+        let atoms = ["A", "B", "C"].map(|name| layer(name, &["Co1"]));
+        let turns = [("A", "B"), ("B", "C"), ("C", "A")].map(|(a, b)| {
+            [
+                next(a, b, None, [third, 2.0 * third, 1.0]),
+                next(b, a, Some(0.1), [-third, -2.0 * third, 1.0]),
+            ]
+        });
+        let order = "ABCABACABCBA";
+        let mut stacked = setup(phase(single, "P 1", &[("Co1", "Co", [0.0; 3], 0.006)]));
+        stacked.phases[0].faults = Some(Stacked {
+            layers: atoms.into(),
+            transitions: turns.concat(),
+            count: StackCount::Layers(order.chars().map(String::from).collect()),
+        });
+        let params = start(&stacked, 12.0);
+        assert!(!params.contains_key("g/stacking_2_probability"));
+        assert!(!params.contains_key("g/layers"));
+
+        // The same stack as one layer of twelve atoms, of which there is a single one.
+        let place = |(i, name): (usize, char)| {
+            let x = third * f64::from(name as u8 - b'A');
+            [x, 2.0 * x, i as f64]
+        };
+        let places: Vec<[f64; 3]> = order.chars().enumerate().map(place).collect();
+        let labels: Vec<String> = (0..places.len()).map(|i| format!("Co{i}")).collect();
+        let sites: Vec<_> = (labels.iter().zip(&places))
+            .map(|(label, place)| (label.as_str(), "Co", *place, 0.006))
+            .collect();
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let mut whole = setup(phase(single, "P 1", &sites));
+        whole.phases[0].faults = Some(Stacked {
+            layers: vec![layer("all", &labels)],
+            transitions: vec![next("all", "all", None, [0.0, 0.0, 12.0])],
+            count: StackCount::Exactly(1),
+        });
+        let off = apart(&curve(&stacked, 12.0), &curve(&whole, 1.0));
+        assert!(off < 2.0e-3, "{off}");
     }
 
     #[test]
