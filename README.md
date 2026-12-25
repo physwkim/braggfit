@@ -979,7 +979,9 @@ monochromatic data. Over MCP it is `export` of `anomalous_difference`, in the wi
 the rms of the map and the nearest atom; `--map` asks for `observed` (Fo), `calculated` (Fc), `double` (2Fo − Fc) or
 `patterson` (Fo², or `patterson_calculated`, Fc²), whose peaks are the vectors between the atoms, with their length and the
 pair nearest to them; F(000)² is left out. `--d-min` and `--step` (Å) set the reflections and the grid, `--phase` and
-`--pattern` choose among several. The unit is e/Å³ with X-rays and fm/Å³ with neutrons. `--out map.ccp4` (or `.map`, `.mrc`)
+`--pattern` choose among several. `--d-max 4` leaves out reflections of a larger d and `--sigmas 3` those whose |F| is less
+than 3 of its esds, which the data have to have; over MCP they are `d_max` and `sigmas` of the `map`, in the window fields
+beside the kind of map. The unit is e/Å³ with X-rays and fm/Å³ with neutrons. `--out map.ccp4` (or `.map`, `.mrc`)
 writes one cell of the map as MRC2014, the format of CCP4, `--out map.grd` as text for VESTA, which does not read the other,
 and `--out peaks.txt` the list. The phases and, where reflections
 overlap, the shares come from the model, so a peak is a hint to test by a refinement. The intensities of a Le Bail fit get

@@ -41,6 +41,8 @@ pub(super) struct Flipped {
     pub d: f64,
     /// In parts of that of the model; `None` where no amplitude gives the ratio.
     pub amplitude: Option<f64>,
+    /// `None` without σ of the data.
+    pub esd: Option<f64>,
 }
 
 impl Model<'_> {
@@ -289,6 +291,7 @@ impl Model<'_> {
                 hkl: indices[group[0]],
                 d: spacings[p][group[0]],
                 amplitude: mean.value(),
+                esd: sigma.as_ref().and_then(|_| mean.esd()),
             });
         }
         Ok(found)

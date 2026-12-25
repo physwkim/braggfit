@@ -197,6 +197,8 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--http PORT", ""),
     ("--lebail fit.json", "hrpd index data.toml @"),
     ("--lines 40 --impurities 30", "hrpd index data.toml @"),
+    ("--d-max 4", "hrpd density lab6.h5 @"),
+    ("--sigmas 3", "hrpd density lab6.h5 @"),
     ("--map difference", "hrpd density lab6.h5 @ --out lab6.mem"),
     (
         "--map lab6.grd",

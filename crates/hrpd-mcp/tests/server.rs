@@ -1286,6 +1286,10 @@ fn a_map_has_its_peaks_at_the_atoms_and_is_written_as_a_volume() {
         assert_eq!(peak["nearest_atom"], atom, "{found}");
         assert!(peak["distance"].as_f64().unwrap() < 0.05, "{found}");
     }
+    let strong = json!({ "kind": "observed", "sigmas": 10000.0, "d_max": 3.0 });
+    let strong = client.call("density", json!({ "map": strong })).unwrap();
+    assert!(strong["too_weak"].as_u64().unwrap() > 0, "{strong}");
+    assert!(strong["d"][1].as_f64().unwrap() <= 3.0, "{strong}");
 
     let write = |file: &str| {
         let asked = json!({ "kind": "density", "path": file, "map": map });

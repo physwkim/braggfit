@@ -25,6 +25,8 @@ pub struct Maps {
     /// Of the magnetic moment, along the direction that is typed, if any.
     moment: bool,
     along: String,
+    /// The smallest and the largest d and the least |F| / σ, as they are typed.
+    range: [String; 3],
     /// The number of the phase among those of all patterns.
     of: usize,
     /// Indices, height and distance of the contour lines, as they are typed.
@@ -48,6 +50,7 @@ impl Default for Maps {
             kind: MapKind::default(),
             moment: false,
             along: String::new(),
+            range: Default::default(),
             of: 0,
             typed: ["0 0 1", "0", ""].map(String::from),
         }
@@ -117,26 +120,58 @@ impl Maps {
                 name(ui.ctx(), response.id, "direction of the moment");
                 response.on_hover_text("u v w in the cell; that of the largest moment if empty");
             }
-            let of = match is_magnetic && self.moment {
-                true => self.direction().map(|along| MapOf::Moment { along }),
-                false => Ok(MapOf::Scattering),
-            };
-            let button = ui.add_enabled(of.is_ok(), Button::new("Calculate map"));
-            let reason = of.as_ref().err().cloned().unwrap_or_default();
-            if let (true, Ok(of)) = (button.on_disabled_hover_text(reason).clicked(), of) {
+            let [least, most, sigmas] = &mut self.range;
+            for (before, text, label, about) in [
+                ("d", least, "smallest d of the map", "Å; all if empty"),
+                ("to", most, "largest d of the map", "Å; all if empty"),
+                (
+                    "|F| ≥",
+                    sigmas,
+                    "least F of the map in esds",
+                    "weaker reflections are left out; the data need σ",
+                ),
+            ] {
+                ui.label(before);
+                let response = ui.add(TextEdit::singleline(text).desired_width(32.0));
+                name(ui.ctx(), response.id, label);
+                response.on_hover_text(about);
+            }
+            ui.label("σ");
+            let synthesis = self.synthesis(is_magnetic);
+            let button = ui.add_enabled(synthesis.is_ok(), Button::new("Calculate map"));
+            let reason = synthesis.as_ref().err().cloned().unwrap_or_default();
+            let clicked = button.on_disabled_hover_text(reason).clicked();
+            if let (true, Ok(synthesis)) = (clicked, synthesis) {
                 let action = Action::Density {
                     pattern: pattern.to_owned(),
                     phase: phase.to_owned(),
-                    synthesis: Synthesis {
-                        of,
-                        kind: self.kind,
-                        ..Synthesis::default()
-                    },
+                    synthesis,
                 };
                 desk.session
                     .send(action, snapshot.revision, Subject::Window);
             }
         });
+    }
+
+    fn synthesis(&self, is_magnetic: bool) -> Result<Synthesis, String> {
+        let typed = |text: &String| match text.trim() {
+            "" => Ok(None),
+            text => cells::parse_value(text).map(Some),
+        };
+        let [d_min, d_max, sigmas] = self.range.each_ref().map(typed);
+        Ok(Synthesis {
+            of: match is_magnetic && self.moment {
+                true => MapOf::Moment {
+                    along: self.direction()?,
+                },
+                false => MapOf::Scattering,
+            },
+            kind: self.kind,
+            d_min: d_min?,
+            d_max: d_max?,
+            sigmas: sigmas?,
+            ..Synthesis::default()
+        })
     }
 
     fn direction(&self) -> Result<Option<[f64; 3]>, String> {

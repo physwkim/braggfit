@@ -395,6 +395,12 @@ enum Action {
         /// Leave out reflections of a smaller d (Å)
         #[arg(long)]
         d_min: Option<f64>,
+        /// Leave out reflections of a larger d (Å)
+        #[arg(long)]
+        d_max: Option<f64>,
+        /// Leave out reflections whose |F| is less than this many of its esds
+        #[arg(long)]
+        sigmas: Option<f64>,
         /// Largest distance of grid points (Å) [default: a quarter of the smallest d]
         #[arg(long)]
         step: Option<f64>,
@@ -1378,6 +1384,8 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             moment,
             along,
             d_min,
+            d_max,
+            sigmas,
             step,
             peaks,
             plane,
@@ -1389,6 +1397,8 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 of: map_of(*moment, *along)?,
                 kind: *map,
                 d_min: *d_min,
+                d_max: *d_max,
+                sigmas: *sigmas,
                 step: *step,
                 peaks: *peaks,
             };

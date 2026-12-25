@@ -6,7 +6,7 @@ use std::f64::consts::TAU;
 use hrpd_magnetic::{Complex64, Domain};
 
 use super::{
-    Density, MapOf, Motion, Place, Synthesis, Target, Term, Terms, determinant, extrema,
+    Density, MapOf, Motion, Place, Synthesis, Target, Term, Terms, determinant, extrema, in_esds,
     is_one_place, phase_labels, unsupported,
 };
 use crate::EngineError;
@@ -26,6 +26,8 @@ struct Measured {
     q: [f64; 3],
     d: f64,
     amplitude: Option<f64>,
+    /// The amplitude in its esds.
+    sigmas: Option<f64>,
 }
 
 /// The direction of the map in parts of a, b and c, and what the moment along it is.
@@ -138,6 +140,7 @@ impl Model<'_> {
                     q: own.hkl,
                     d: own.d,
                     amplitude: own.amplitude,
+                    sigmas: (own.amplitude.zip(own.esd)).map(|(own, esd)| own.abs() / esd),
                 })
                 .collect(),
             false => (list.iter())
@@ -146,18 +149,23 @@ impl Model<'_> {
                     q: r.hkl,
                     d: r.d,
                     amplitude: amplitude(r),
+                    sigmas: r.observed.zip(r.esd).map(|(own, esd)| in_esds(own, esd)),
                 })
                 .collect(),
         };
         let [fo, fc] = wanted.kind.weights();
         let (mut terms, mut unmeasured): (Vec<Term>, _) = (Vec::new(), Vec::new());
         let mut range = [f64::INFINITY, 0.0f64];
-        let mut reflections = 0;
-        for own in (measured.iter()).filter(|own| own.d >= wanted.d_min.unwrap_or(0.0)) {
+        let (mut reflections, mut weak) = (0, 0);
+        for own in (measured.iter()).filter(|own| wanted.has(own.d)) {
             let Some(ratio) = own.amplitude else {
                 unmeasured.push(own.d);
                 continue;
             };
+            if wanted.is_weak(own.sigmas)? {
+                weak += 1;
+                continue;
+            }
             for rotation in rotations {
                 let q: [f64; 3] = std::array::from_fn(|j| {
                     (0..3).map(|i| own.q[i] * f64::from(rotation[i][j])).sum()
@@ -188,9 +196,10 @@ impl Model<'_> {
             range = [range[0].min(own.d), range[1].max(own.d)];
         }
         if terms.is_empty() {
-            return Err(refuse(
-                "no magnetic reflection in this range of d is on measured points",
-            ));
+            return Err(refuse(match weak {
+                0 => "no magnetic reflection in this range of d is on measured points",
+                _ => "no magnetic reflection is strong enough",
+            }));
         }
 
         let steps = (0..cells.iter().product()).map(|n: usize| {
@@ -274,6 +283,7 @@ impl Model<'_> {
             rms: terms.rms(),
             reflections,
             unmeasured: unmeasured.iter().filter(|d| **d > range[0]).count(),
+            weak,
             d: range,
             peaks,
             values,

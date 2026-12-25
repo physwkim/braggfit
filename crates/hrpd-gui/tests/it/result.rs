@@ -125,12 +125,20 @@ fn a_map_is_that_of_the_tool_and_says_when_it_is_old() {
         screen.settle();
     }
     screen.reach("Calculate map");
+    screen.typed("smallest d of the map", "x");
+    assert!(screen.node("Calculate map").accesskit_node().is_disabled());
+    screen.typed("smallest d of the map", "0.9");
+    screen.typed("largest d of the map", "4");
+    screen.typed("least F of the map in esds", "0.5");
     screen.click("Calculate map");
     screen.until("map", |s| s.session().place().density.is_some());
     screen.settle();
     let drawn = screen.session().place().density.clone().unwrap();
     let wanted = Synthesis {
         kind: MapKind::Observed,
+        d_min: Some(0.9),
+        d_max: Some(4.0),
+        sigmas: Some(0.5),
         ..Synthesis::default()
     };
     let told = density(&project, None, Some("pattern"), Some("h"), wanted).unwrap();

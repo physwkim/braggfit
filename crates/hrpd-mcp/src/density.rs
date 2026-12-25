@@ -214,6 +214,9 @@ impl Drawn {
         if own.unmeasured > 0 {
             let _ = write!(text, "; {} not measured are left out", own.unmeasured);
         }
+        if own.weak > 0 {
+            let _ = write!(text, "; {} too weak are left out", own.weak);
+        }
         if own.cells != [1; 3] {
             let [a, b, c] = own.cells;
             let _ = write!(
@@ -433,6 +436,7 @@ impl Drawn {
             "rms": round(own.rms, 4),
             "reflections": own.reflections,
             "not_measured": own.unmeasured,
+            "too_weak": own.weak,
             "d": own.d.map(|d| round(d, 4)),
             "grid": own.size,
             "peaks": peaks.collect::<Vec<_>>(),

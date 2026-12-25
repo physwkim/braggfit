@@ -3,8 +3,8 @@ use std::sync::Arc;
 use hrpd_engine::{
     Amount, Density, EngineError, Extracted, FourierMoment, Line, Listed, Listing, Magnetic,
     MagneticAtom, MagneticFormFactor, MapKind, Moments, Params, Peak, Phase, Plane, RadialTerm,
-    Radiation, Sampling, Setup, Synthesis, calculate, density, initial_parameters,
-    observed_intensities,
+    Radiation, Reflection, Sampling, Setup, Synthesis, Weighting, calculate, density,
+    initial_parameters, observed_intensities,
 };
 use hrpd_io::Pattern;
 
@@ -605,6 +605,52 @@ fn the_difference_shows_an_atom_the_model_lacks_and_one_it_has_too_much() {
         first.height < 0.0 && label == "O1" && *distance < 0.1,
         "{first:?}"
     );
+}
+
+#[test]
+fn weak_reflections_and_those_of_a_large_d_stay_out() {
+    let cell = [6.1, 7.3, 8.9, 90.0, 90.0, 90.0];
+    let (mut setup, params) = made(phase(cell, SCREWS, &ATOMS, 0.01), 1.54);
+    let strong = Synthesis {
+        sigmas: Some(500.0),
+        ..of(MapKind::Observed)
+    };
+    setup.weighting = Some(Weighting::Unit);
+    let refused = map(&setup, &params, strong).unwrap_err().to_string();
+    assert!(refused.contains("uncertainties"), "{refused}");
+    setup.weighting = Some(Weighting::Sqrt);
+    let all = map(&setup, &params, of(MapKind::Observed)).unwrap();
+    let found = map(&setup, &params, strong).unwrap();
+    let list = &observed_intensities(&setup, &params, &[]).unwrap()[0].reflections;
+    let is_strong = |r: &&Reflection| {
+        let (squared, esd) = (r.squared_observed().unwrap(), r.squared_esd().unwrap());
+        squared.sqrt() >= 500.0 * ((squared + esd).sqrt() - squared.sqrt())
+    };
+    let known = list
+        .iter()
+        .filter(|r| r.measured >= 0.5 && r.squared != Some(0.0));
+    let known: Vec<_> = known.filter(is_strong).collect();
+    assert_eq!(found.reflections, known.len());
+    assert!(found.weak > 0);
+    assert_eq!(found.weak + found.reflections, all.reflections);
+
+    let near = Synthesis {
+        d_max: Some(3.0),
+        ..of(MapKind::Observed)
+    };
+    let near = map(&setup, &params, near).unwrap();
+    assert!(near.d[1] <= 3.0 && near.d[0] == all.d[0]);
+    assert!(
+        near.amplitudes()
+            .all(|own| all.amplitudes().any(|whole| whole == own))
+    );
+    for wrong in [Some(-1.0), Some(f64::NAN)] {
+        let wrong = Synthesis {
+            sigmas: wrong,
+            ..Synthesis::default()
+        };
+        assert!(map(&setup, &params, wrong).is_err());
+    }
 }
 
 #[test]

@@ -839,6 +839,10 @@ struct AskedMap {
     along: Option<[f64; 3]>,
     /// Leaves out reflections of a smaller d (Å).
     d_min: Option<f64>,
+    /// Leaves out reflections of a larger d (Å).
+    d_max: Option<f64>,
+    /// Leaves out reflections whose |F| is less than this many of its esds.
+    sigmas: Option<f64>,
     /// The largest distance of grid points (Å); a quarter of the smallest d if left out.
     step: Option<f64>,
     /// How many peaks and holes to look for; 20 if left out.
@@ -860,6 +864,8 @@ impl AskedMap {
                 Some(MapName::PattersonCalculated) => MapKind::PattersonCalculated,
             },
             d_min: self.d_min,
+            d_max: self.d_max,
+            sigmas: self.sigmas,
             step: self.step,
             peaks: self.peaks.unwrap_or(usual.peaks),
         })
