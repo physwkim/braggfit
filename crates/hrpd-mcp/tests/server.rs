@@ -7150,6 +7150,8 @@ fn structure_factors_are_those_of_the_list_of_reflections() {
     let asked = json!({ "what": "star", "group": "P m -3 m", "k": [0, 0, 0.5] });
     let found = factors(asked).unwrap();
     assert_eq!(found["arms"].as_array().unwrap().len(), 3);
+    let found = factors(json!({ "what": "ions", "ions": ["Fe3+"] })).unwrap();
+    assert_eq!(found["ions"][0]["term"]["symbol"], "6S5/2");
     let asked =
         json!({ "what": "symmetry", "group": "P m -3 m", "point": [0.5, 0, 0], "subgroups": 2 });
     let found = factors(asked).unwrap();

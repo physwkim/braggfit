@@ -106,6 +106,13 @@ fn small_calculations_are_made_beside_the_pattern() {
     screen.click("Calculate");
     screen.until("the arms", |s| s.sees("3 arms"));
     screen.picture("star");
+    screen.click("kind of calculation");
+    screen.take("electrons and moments of ions");
+    screen.typed("ions of the calculation", "Fe3+\nDy3+");
+    screen.settle();
+    screen.click("Calculate");
+    screen.until("the ground state", |s| s.sees("6H15/2"));
+    screen.picture("ions");
     let files = folder("calculator-file");
     let molecules = files.join("two.xyz");
     let water = "3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n";

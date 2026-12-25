@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use egui::{ComboBox, TextEdit, Ui};
 use hrpd_crystal::{
-    AskBody, AskDisplacements, AskMatrices, AskMolecule, AskOrientation, AskPositions, AskStar,
-    AskSymmetry, Calculate, Calculated, Displacement, Frame, Matter, Named, Radiation, Unit,
-    calculate, input,
+    AskBody, AskDisplacements, AskIons, AskMatrices, AskMolecule, AskOrientation, AskPositions,
+    AskStar, AskSymmetry, Calculate, Calculated, Displacement, Frame, Matter, Named, Radiation,
+    Unit, calculate, input,
 };
 use hrpd_mcp::view;
 
@@ -32,6 +32,7 @@ enum Kind {
     Matrices,
     Orientation,
     Star,
+    Ions,
     Matter,
     Factors,
     Symmetry,
@@ -87,12 +88,13 @@ const UB: Field = ("UB", "11 12 13; 21 22 23; 31 32 33");
 const TIMES: Field = ("multiplied by", "1; 6.28319 for 2π; or λ in Å");
 const K: Field = ("k", "0 0 1/2");
 const FOR_LENGTHS: Field = ("cell", "a b c α β γ, for lengths");
-const LISTS: [Field; 7] = [
-    HKL, POINTS, OF_ANGLES, DIRECTIONS, PLACES, DISPLACED, MATRICES,
+const IONS: Field = ("ions", "Fe3+, one in a line");
+const LISTS: [Field; 8] = [
+    HKL, POINTS, OF_ANGLES, DIRECTIONS, PLACES, DISPLACED, MATRICES, IONS,
 ];
 
 impl Kind {
-    const ALL: [(Self, &'static str, &'static [Field]); 14] = [
+    const ALL: [(Self, &'static str, &'static [Field]); 15] = [
         (
             Self::Planes,
             "d, Q and 2θ of reflections",
@@ -135,6 +137,7 @@ impl Kind {
             "star of a propagation vector",
             &[ANY_GROUP, K, FOR_LENGTHS, WAVELENGTH],
         ),
+        (Self::Ions, "electrons and moments of ions", &[IONS]),
         (
             Self::Matter,
             "density and absorption",
@@ -304,6 +307,9 @@ impl Calculator {
                 k: input::vector(self.text(K))?,
                 cell: given(self.text(FOR_LENGTHS)).map(input::cell).transpose()?,
                 wavelength: wavelength?,
+            }),
+            Kind::Ions => Calculate::Ions(AskIons {
+                ions: self.list(IONS, |own| Ok::<_, String>(own.to_owned()))?,
             }),
             Kind::Matter => Calculate::Matter(Matter {
                 formula: self.text(FORMULA).trim().to_owned(),

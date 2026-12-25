@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use hrpd_cli::input::Error;
 use hrpd_cli::print;
 use hrpd_crystal::{
-    AskBody, AskDisplacements, AskMatrices, AskMolecule, AskOrientation, AskPositions, AskStar,
-    AskSymmetry, Calculate, Displacement, Frame, Matrix, Matter, Named, Radiation, Unit, Vector,
-    calculate, input,
+    AskBody, AskDisplacements, AskIons, AskMatrices, AskMolecule, AskOrientation, AskPositions,
+    AskStar, AskSymmetry, Calculate, Displacement, Frame, Matrix, Matter, Named, Radiation, Unit,
+    Vector, calculate, input,
 };
 
 #[derive(Clone, clap::Subcommand)]
@@ -153,6 +153,12 @@ pub enum Calculator {
         /// Å, for 2θ
         #[arg(long)]
         wavelength: Option<f64>,
+    },
+    /// Electrons of atoms and ions, their ground state and its magnetic moments
+    Ions {
+        /// Fe3+, Fe+3, O2- or Fe, one or more
+        #[arg(required = true)]
+        ions: Vec<String>,
     },
     /// Density, F(000), absorption and scattering length density
     Matter {
@@ -376,6 +382,7 @@ pub fn calculator(asked: &Calculator) -> Result<(), Error> {
             cell,
             wavelength,
         }),
+        Calculator::Ions { ions } => Calculate::Ions(AskIons { ions }),
         Calculator::Matter {
             formula,
             units,

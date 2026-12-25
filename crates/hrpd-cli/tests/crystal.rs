@@ -216,6 +216,8 @@ fn small_calculations_are_printed() {
     assert!(said.contains("5.00000 5.00000 10.00000"), "{said}");
     let said = run(&["star", "P m -3 m", "0 0 1/2"], &cubic, &[]);
     assert!(said.contains("3 arms") && said.contains("d 10.0"), "{said}");
+    let said = run(&["ions", "Fe3+", "O2-"], &[], &[]);
+    assert!(said.contains("3d5") && said.contains("6S5/2"), "{said}");
     let more = ["--units", "4", "--wavelength", "1.5406"];
     let said = run(
         &["matter", "CeO2"],

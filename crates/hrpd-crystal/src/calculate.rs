@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::displacement::{self, AskDisplacements, Displacements};
 use crate::factors::{self, Factors};
 use crate::geometry::{self, Angles, Planes, Points, Position, Transformed};
+use crate::ion::{self, AskIons, Ions};
 use crate::matrices::{self, AskMatrices, Matrices};
 use crate::matter::{self, Matter, Properties};
 use crate::molecule::{self, AskMolecule, Molecules};
@@ -149,6 +150,8 @@ pub enum Calculate {
     Orientation(AskOrientation),
     /// The star and the little group of a propagation vector.
     Star(AskStar),
+    /// Electrons of atoms and ions, their ground state by Hund's rules and its moments.
+    Ions(AskIons),
     /// Density, F(000), absorption and scattering length density.
     Matter(Matter),
     /// Operations, Wyckoff positions, sites and maximal subgroups of a space group.
@@ -188,6 +191,7 @@ pub enum Calculated {
     Matrices(Matrices),
     Orientation(Orientation),
     Star(StarOf),
+    Ions(Ions),
     Matter(Properties),
     Factors(Factors),
     Symmetry(Box<SymmetryOf>),
@@ -292,6 +296,7 @@ pub fn calculate(
         Calculate::Matrices(asked) => Calculated::Matrices(matrices::matrices(asked)?),
         Calculate::Orientation(asked) => Calculated::Orientation(ub::orientation(asked)?),
         Calculate::Star(asked) => Calculated::Star(star::star(asked)?),
+        Calculate::Ions(asked) => Calculated::Ions(ion::ions(asked)?),
         Calculate::Molecule(asked) => Calculated::Molecule(molecule::molecules(asked)?),
         Calculate::Matter(asked) => Calculated::Matter(matter::properties(asked)?),
         Calculate::Factors {
@@ -345,6 +350,7 @@ impl Calculated {
             Self::Matrices(own) => own.write(&mut text),
             Self::Orientation(own) => own.write(&mut text),
             Self::Star(own) => own.write(&mut text),
+            Self::Ions(own) => own.write(&mut text),
             Self::Matter(own) => own.write(&mut text),
             Self::Factors(own) => own.write(&mut text),
             Self::Symmetry(own) => own.write(&mut text),
