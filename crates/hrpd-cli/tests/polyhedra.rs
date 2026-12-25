@@ -51,6 +51,10 @@ fn a_polyhedron_is_listed_with_its_corners_and_contacts() {
         let said = String::from_utf8_lossy(&done.stderr);
         assert!(!done.status.success() && said.contains(about), "{said}");
     }
+    assert!(!text.contains("from "), "{text}");
+    let done = run(&["--corners", "O", "--reach", "4.5", "--step", "0.1"]);
+    let text = String::from_utf8(done.stdout).unwrap();
+    assert!(text.contains("  from "), "{text}");
     let done = run(&["--centre", "Xe"]);
     let said = String::from_utf8_lossy(&done.stderr);
     assert!(

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use egui_kittest::kittest::Queryable as _;
 use hrpd_engine::{BackgroundSpec, PeakShape, Radiation, Sampling, TermSpec};
+use hrpd_gui::corrections;
 use hrpd_gui::forms::kind;
 use hrpd_gui::model::{example_name, shape_name};
 use hrpd_gui::session::Session;
@@ -486,9 +487,25 @@ fn every_command_has_a_widget() {
     let other = found.monoclinic.iter().find(other).unwrap();
     screen.click(&constants(&other.cell).join(" "));
     screen.settle();
+    screen.click("g to its standard setting");
+    screen.until("the refusal", |s| s.sees("standard setting already"));
+    screen.picture("lattice-standard");
     changes(&mut screen, "axes", |s| s.click("Move the phase"));
     changes(&mut screen, "undo", |s| s.click("Undo"));
     reached.insert("change_axes".into());
+    screen.tool("Space groups");
+    screen.settle();
+    screen.click("Magnetic groups");
+    screen.settle();
+    screen.typed("index of the groups", "8");
+    screen.click("Subgroups of g");
+    screen.until("the subgroups", |s| s.sees("subgroups of g"));
+    screen.settle();
+    screen.click("P1");
+    screen.settle();
+    changes(&mut screen, "lower_symmetry", |s| s.click("Write g in it"));
+    changes(&mut screen, "undo", |s| s.click("Undo"));
+    reached.insert("lower_symmetry".into());
     screen.click("1 Data");
     let symmetry = "symmetry instead g: symmetry";
     enters(&mut screen, symmetry, "x,y,z; -x,y+1/2,-z");
@@ -573,11 +590,14 @@ fn every_command_has_a_widget() {
     });
     screen.reach("centre of the polyhedra");
     screen.typed("centre of the polyhedra", "Pb");
+    screen.typed("step (Å) of the polyhedra", "0.1");
     screen.reach("Calculate polyhedra");
     screen.click("Calculate polyhedra");
     screen.until("polyhedra", |s| s.session().place().polyhedra.is_some());
     reached.insert("polyhedra".into());
     screen.settle();
+    let shown = screen.session().place().polyhedra.clone().unwrap();
+    assert!(!shown.spread.is_empty());
     screen.picture("polyhedra");
     let drawn = folder.join("drawn.vesta");
     screen.pick(&drawn);
@@ -607,10 +627,21 @@ fn every_command_has_a_widget() {
         screen.reach(field);
         screen.typed(field, text);
     }
+    screen.reach("Find the charges");
+    screen.click("Find the charges");
+    screen.until("charges", |s| s.session().place().charges.is_some());
+    reached.insert("charges".into());
+    screen.settle();
+    screen.reach("take charges 1");
+    screen.picture("charges");
+    screen.click("take charges 1");
+    screen.settle();
+    assert!(screen.sees("O=-2, Pb=2, S=6"));
     screen.reach("Calculate bond valence sums");
     screen.click("Calculate bond valence sums");
     screen.until("sums", |s| s.session().place().valences.is_some());
     screen.settle();
+    assert!(screen.sees("over the atoms of the list"));
     screen.picture("valences");
     reached.insert("valences".into());
     screen.reach("ion of the map");
@@ -624,6 +655,43 @@ fn every_command_has_a_widget() {
     screen.reach("Export valence map…");
     screen.picture("valence-map");
     reached.insert("valence_map".into());
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data");
+    screen.pick_all(&[&data.join("fluorite.cif"), &data.join("zincite.cif")]);
+    screen.reach("Structures to look at…");
+    screen.click("Structures to look at…");
+    screen.settle();
+    screen.reach("Look at the structures");
+    screen.click("Look at the structures");
+    screen.until("survey", |s| {
+        let survey = &s.session().view().survey;
+        survey.as_ref().is_some_and(|job| job.end.is_some())
+    });
+    reached.insert("survey".into());
+    screen.settle();
+    let table = folder.join("survey.csv");
+    screen.pick(&table);
+    screen.reach("Export the survey…");
+    screen.picture("survey");
+    screen.click("Export the survey…");
+    screen.until("table", |_| table.exists());
+    let text = std::fs::read_to_string(&table).unwrap();
+    assert_eq!(text.lines().count(), 3, "{text}");
+    // Made up.
+    let ions = "Pb2+ 0.13 1.2 9\nS6+ 0.1 0.3 4\nO2- 0.2 1.4\n";
+    let ions = write("ions.txt", ions);
+    screen.pick(&ions);
+    screen.reach("Table of bond valences…");
+    screen.click("Table of bond valences…");
+    screen.reach("screening of the map");
+    screen.typed("screening of the map", "0.7");
+    screen.reach("energy, with what is lacking from the ions of the table");
+    screen.click("energy, with what is lacking from the ions of the table");
+    screen.reach("Calculate valence map");
+    screen.click("Calculate valence map");
+    screen.until("energy", |s| {
+        let shown = s.session().place().landscape.clone();
+        shown.is_some_and(|own| own.found.unit == "eV")
+    });
     let map = folder.join("valence-map.txt");
     screen.pick(&map);
     screen.reach("Export valence map…");
@@ -768,8 +836,12 @@ fn every_correction_shape_and_background_has_a_widget() {
             all.extend(now);
         }
     };
+    let title = |kind: &str| match corrections::named(&json!({ kind: {} })) {
+        Some(named) => named.title.to_owned(),
+        None => kind.replace('_', " "),
+    };
     let removes = |screen: &mut Screen, kind: &str| {
-        let label = format!("Remove {}", kind.replace('_', " "));
+        let label = format!("Remove {}", title(kind));
         changes(screen, "removal", |s| {
             s.reach(&label);
             s.click(&label);
@@ -811,7 +883,7 @@ fn every_correction_shape_and_background_has_a_widget() {
             chooses(&mut screen, button, &example_name(&example));
             note(&screen);
             if matches!(kind, "single" | "march" | "line_widths") {
-                screen.reach(&format!("Remove {}", kind.replace('_', " ")));
+                screen.reach(&format!("Remove {}", title(kind)));
                 screen.settle();
                 screen.picture(&format!("correction-{kind}"));
             }
@@ -863,7 +935,7 @@ fn every_correction_shape_and_background_has_a_widget() {
     screen.enter("difC of the bank", "5000");
     loads(&mut screen, "Choose the times…", &file);
     chooses(&mut screen, "Add part", "debye over time");
-    chooses(&mut screen, "Add correction", "phase zero");
+    chooses(&mut screen, "Add correction", "Shift of one phase");
     note(&screen);
     let mut screen = Screen::opened("kinds", &path, SIZES[0]);
     screen.click("1 Data");
@@ -892,7 +964,7 @@ fn every_correction_shape_and_background_has_a_widget() {
     chooses(&mut screen, "radiation first: radiation", "neutrons");
     magnetic(&mut screen);
     load_list(&mut screen, "columns h k l F² σ", None, &file);
-    chooses(&mut screen, "Add correction", "magnetic domains");
+    chooses(&mut screen, "Add correction", "Magnetic domains");
     note(&screen);
     assert_eq!(
         reached,

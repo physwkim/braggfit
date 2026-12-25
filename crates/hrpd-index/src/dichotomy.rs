@@ -151,13 +151,14 @@ impl Walk<'_> {
         // A shortest vector is no longer than any line; and edges are not many times the first
         // spacing.
         let (first, last) = (q(spare), q(task.lines.len() - 1));
-        let floor = first / 64.0;
+        let longest = 0.98 * task.limits.least_q();
+        let floor = (first / 64.0).max(longest);
         // Two edges of a reduced cell are at 120° at most.
         let most = last.min(4.0 / 3.0 * SHORTEST.powi(-2));
         let mut low = [0.0; DIMENSIONS];
         let mut high = [0.0; DIMENSIONS];
         let sides: &[[f64; 2]] = match task.system {
-            System::Cubic => &[[first / 40.0, first]],
+            System::Cubic => &[[(first / 40.0).max(longest), first]],
             System::Hexagonal | System::Trigonal | System::Tetragonal => {
                 &[[floor, most], [floor, most]]
             }
@@ -173,7 +174,7 @@ impl Walk<'_> {
             ],
         };
         for (i, side) in sides.iter().enumerate() {
-            (low[i], high[i]) = (side[0], side[1]);
+            (low[i], high[i]) = (side[0].min(side[1]), side[1]);
         }
         low[self.size] = -task.rules.zero;
         high[self.size] = task.rules.zero;
@@ -203,8 +204,8 @@ impl Walk<'_> {
             return false;
         }
         let det = region.det(task.system);
-        let [small, large] = task.volume;
-        det[1] >= large.powi(-2) && det[0] <= small.powi(-2)
+        let volume = |det: f64| det.max(0.0).sqrt().recip();
+        det[1] > 0.0 && task.has([volume(det[1]), volume(det[0])])
     }
 
     /// Whether half a box can explain the lines. `list` in `from` has the reflections of the
@@ -322,7 +323,8 @@ impl Walk<'_> {
             return;
         }
         let near = (2.0, Some(near));
-        if let Some(cell) = polish(task.system, &own, zero, task.lines, &task.rules, near) {
+        let cell = polish(task.system, &own, zero, task.lines, &task.rules, near);
+        if let Some(cell) = cell.filter(|cell| task.admits(cell)) {
             if self.size > 2 && cell.rank >= task.enough {
                 self.done.store(true, Ordering::Relaxed);
             }

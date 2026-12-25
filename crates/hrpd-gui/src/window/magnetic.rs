@@ -8,6 +8,7 @@ use hrpd_mcp::magnetic::{self as shared, Choices, Irreps, Moment, Own, Quantity,
 use hrpd_project::{Command, Snapshot, forms};
 
 use super::desk::{Desk, caption, colored, fact, heading, name};
+use super::form_factor::{self, Whose};
 use super::{Purpose, Request};
 use crate::cells;
 use crate::magnetic::{self, Number, set};
@@ -25,7 +26,7 @@ struct State {
     wave: usize,
     site: usize,
     representation: usize,
-    /// Of the representation, those to use.
+    /// Whose the representation, those to use.
     vectors: BTreeSet<usize>,
     /// The one whose amplitudes are shown.
     vector: usize,
@@ -560,31 +561,31 @@ fn moments(
             Moments::Atoms(atoms) => (&atoms[index].form_factor, &atoms[index].multipoles),
             Moments::Modes(sites) => (&sites[index].form_factor, &sites[index].multipoles),
         };
-        ion(ui, desk, phase, own, form_factor, table, |ion| {
+        let table = table.map(|(_, text)| &**text);
+        let of = Whose {
+            phase,
+            atom: own,
+            form_factor,
+            table,
+        };
+        let with = |form_factor| {
             let mut changed = now.magnetic.clone();
             match &mut changed.moments {
-                Moments::Atoms(atoms) => atoms[index].form_factor = ion,
-                Moments::Modes(sites) => sites[index].form_factor = ion,
+                Moments::Atoms(atoms) => atoms[index].form_factor = form_factor,
+                Moments::Modes(sites) => sites[index].form_factor = form_factor,
             }
             set(phase, Some(changed))
-        });
-        let shown = magnetic::orders(terms);
-        let key = format!("{phase}/{own}: multipoles");
-        desk.line(ui, &key, "multipoles", &shown, |text| {
-            let table = table.map(|(_, text)| &**text);
-            let terms = magnetic::multipoles(text, form_factor, table)?;
+        };
+        ion(ui, desk, of, with);
+        form_factor::density(ui, desk, of, with);
+        form_factor::multipoles(ui, desk, of, terms, |terms| {
             let mut changed = now.magnetic.clone();
             match &mut changed.moments {
                 Moments::Atoms(atoms) => atoms[index].multipoles = terms,
                 Moments::Modes(sites) => sites[index].multipoles = terms,
             }
-            Ok(vec![set(phase, Some(changed))])
+            set(phase, Some(changed))
         });
-        let words = "orders such as 2, 4 for a density that depends on the direction in the atom, \
-                     with the ⟨j2⟩ and ⟨j4⟩ of the ion; empty for one that does not. Their \
-                     coefficients are parameters. Isotropic ⟨j2⟩ and functions of your own are typed as in a \
-                     project file, such as [{\"slater\": {\"order\": 3, \"power\": 4, \"zeta\": 8}}]";
-        ui.label(colored(words, desk.colors.muted));
     }
     if by_atom {
         another_atom(ui, desk, &now.phase, &now.magnetic);
@@ -856,17 +857,20 @@ fn short(value: f64) -> String {
 pub fn ion(
     ui: &mut Ui,
     desk: &mut Desk<'_>,
-    phase: &str,
-    own: &str,
-    form_factor: &MagneticFormFactor,
-    table: Option<&(String, String)>,
+    of: Whose<'_>,
     with: impl FnOnce(MagneticFormFactor) -> Command,
 ) {
+    let Whose {
+        phase,
+        atom: own,
+        form_factor,
+        table,
+    } = of;
     let shown = magnetic::form_factor(form_factor);
     fact(ui, desk.colors, "form factor", &shown);
     let key = format!("{phase}/{own}: ion");
     desk.line(ui, &key, "ion", "", |text| {
-        let form_factor = magnetic::ion(text, table.map(|(_, text)| &**text))?;
+        let form_factor = magnetic::ion(text, table)?;
         Ok(vec![with(form_factor)])
     });
     if *form_factor == shared::constant() {
@@ -875,8 +879,7 @@ pub fn ion(
     }
     let words = "an ion of the table, such as Mn3+, or Mn3+, 0.2 with the coefficient of ⟨j2⟩; or \
                  a curve of your own, such as Mn3+: table 0 1, 0.25 0.7, 0.5 0.3, with pairs of \
-                 sin θ/λ in Å⁻¹ and value as far as the magnetic reflections go; or in braces as in a \
-                 project file, such as {\"slater\": {\"power\": 4, \"zeta\": 8}} or {\"orbitals\": …}";
+                 sin θ/λ in Å⁻¹ and value as far as the magnetic reflections go";
     ui.label(colored(words, desk.colors.muted));
 }
 
@@ -917,18 +920,29 @@ fn star(ui: &mut Ui, desk: &Desk<'_>, choices: &Choices) {
 fn characters(ui: &mut Ui, desk: &Desk<'_>, phase: &str, choices: &Choices, chosen: usize) {
     let grid = Grid::new(("characters", phase)).striped(true);
     grid.show(ui, |ui| {
-        ui.label(colored("operation", desk.colors.muted));
-        ui.label(colored("character", desk.colors.muted));
+        for title in ["operation", "element", "character", "matrix"] {
+            ui.label(colored(title, desk.colors.muted));
+        }
         ui.end_row();
         let characters = &choices.representations[chosen].characters;
-        for (operation, character) in choices.operations.iter().zip(characters) {
+        let matrices = &choices.table.matrices[chosen];
+        for (place, operation) in choices.operations.iter().enumerate() {
             ui.label(operation);
-            ui.label(shared::complex(*character));
+            ui.label(&choices.table.elements[place]);
+            ui.label(shared::complex(characters[place]));
+            ui.label(&matrices[place]);
             ui.end_row();
         }
     });
+    for line in choices.constants().lines() {
+        ui.label(line);
+    }
     let words = "The number is that of this program; compare the characters with a table";
     ui.label(colored(words, desk.colors.muted));
+    let words = "all representations with their matrices and constants, as columns for a table";
+    if (ui.button("Copy the table").on_hover_text(words)).clicked() {
+        ui.ctx().copy_text(choices.symbolic());
+    }
 }
 
 fn vectors(

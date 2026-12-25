@@ -23,6 +23,7 @@ use hrpd_io::Pattern;
 use hrpd_mcp::drawing::{Look, drawing};
 use hrpd_mcp::view::{self, Added, Scattering};
 use hrpd_mcp::{Folders, Http, Opened, Server, Source, magnetic};
+use hrpd_project::background;
 use hrpd_project::beside::{Seen, Target};
 use hrpd_project::peaks::PeakEdit;
 use hrpd_project::{
@@ -316,10 +317,12 @@ fn the_tools_are_those_of_the_design() {
         [
             "add_cell",
             "bond_valences",
+            "brillouin_zone",
             "calculator",
             "cancel",
             "change_axes",
             "change_pattern",
+            "charges",
             "combine_patterns",
             "compare",
             "compare_cells",
@@ -328,11 +331,13 @@ fn the_tools_are_those_of_the_design() {
             "density",
             "edit_peaks",
             "export",
+            "find_background",
             "find_groups",
             "find_peaks",
             "fit_resolution",
             "geometry",
             "get_result",
+            "groups_from_reflections",
             "import_model",
             "index",
             "integrate_pattern",
@@ -343,7 +348,10 @@ fn the_tools_are_those_of_the_design() {
             "list_peaks",
             "list_snapshots",
             "load_data",
+            "lower_symmetry",
             "magnetic_group",
+            "magnetic_subgroups",
+            "modulated_site",
             "new_project",
             "open_project",
             "other_lines",
@@ -354,6 +362,7 @@ fn the_tools_are_those_of_the_design() {
             "point_at",
             "polyhedra",
             "propagation_vector",
+            "reciprocal_plane",
             "redo",
             "reduce_crystal_data",
             "refine",
@@ -365,8 +374,11 @@ fn the_tools_are_those_of_the_design() {
             "set_model",
             "set_parameters",
             "structure",
+            "superspace_groups",
+            "survey_structures",
             "take_solution",
             "trial_cell",
+            "twin_domains",
             "twin_laws",
             "undo",
             "valence_map",
@@ -729,6 +741,33 @@ fn what_list_models_shows_after_a_refinement_can_be_given_back() {
     let given = compared(fitted.revision);
     assert_eq!(given["parameters"], json!([]));
     assert!(given["model"].is_null(), "{given}");
+}
+
+#[test]
+fn points_of_the_background_are_found_as_the_window_finds_them() {
+    let served = project(500, 20);
+    let place = Place::new("background", Some(served.clone()));
+    let client = place.client();
+    let before = served.snapshot();
+    let how = background::Find {
+        points: 6,
+        ..Default::default()
+    };
+    let wanted = background::pick_found(&before, "pattern", how).unwrap();
+    let asked = json!({ "base_revision": before.revision, "points": 6 });
+    let told = client.call("find_background", asked.clone()).unwrap();
+    let points = background::points(&served.snapshot(), "pattern").unwrap();
+    assert_eq!(told["points"], json!(points));
+    let direct = project(500, 20);
+    direct
+        .change(hrpd_project::Caller::default(), wanted)
+        .unwrap();
+    assert_eq!(
+        background::points(&direct.snapshot(), "pattern").unwrap(),
+        points
+    );
+    let old = client.call("find_background", asked).unwrap_err();
+    assert!(old.to_string().contains("changed"), "{old}");
 }
 
 #[test]
@@ -1960,6 +1999,55 @@ fn the_reflections_of_a_crystal_are_written() {
 /// observed as it is calculated, and the area is scale × multiplicity × |F|² × its corrections
 /// also in a Le Bail fit.
 #[test]
+fn a_plane_of_the_reciprocal_lattice_is_drawn_of_a_cell_and_of_the_phase() {
+    let own = Place::new("reciprocal-plane", Some(project(200, 1)));
+    let client = own.client();
+    let cubic = |more: &[(&str, Value)]| {
+        let mut plane = json!({
+            "cell": [4.0, 4.0, 4.0, 90.0, 90.0, 90.0], "group": "F m -3 m", "d_min": 1.0,
+        });
+        for (name, value) in more {
+            plane[*name] = value.clone();
+        }
+        plane
+    };
+    let asked = json!({ "plane": cubic(&[]), "path": "plane.svg" });
+    let made = client.call("reciprocal_plane", asked).unwrap();
+    let shows = made["shows"].as_str().unwrap();
+    assert!(
+        shows.contains("plane perpendicular to [0 0 1], l = 0"),
+        "{shows}"
+    );
+    let drawn = std::fs::read_to_string(made["path"].as_str().unwrap()).unwrap();
+    assert!(
+        drawn.contains("forbidden") && drawn.contains("2 2 0"),
+        "{drawn}"
+    );
+
+    // Without a file the picture comes with the words.
+    let seen = client.message(
+        "tools/call",
+        json!({ "name": "reciprocal_plane", "arguments": { "shown": "calculated" } }),
+    );
+    let content = seen["result"]["content"].as_array().unwrap();
+    assert_eq!(content[1]["mimeType"], "image/png", "{seen}");
+    let words = content[0]["text"].as_str().unwrap();
+    assert!(words.contains("intensit"), "{words}");
+
+    for (asked, reason) in [
+        (json!({ "plane": { "axis": [0, 0, 0] } }), "direction"),
+        (json!({ "phase": "nothing" }), "nothing"),
+        (
+            json!({ "plane": cubic(&[]), "pattern": "x" }),
+            "intensities shown",
+        ),
+    ] {
+        let told = client.call("reciprocal_plane", asked).unwrap_err();
+        assert!(told.contains(reason), "{told}");
+    }
+}
+
+#[test]
 fn reflections_are_listed_and_written_as_a_table_and_as_a_cif() {
     let shared = project(3000, 5);
     let place = Place::new("reflections", Some(shared.clone()));
@@ -2499,6 +2587,20 @@ fn a_plot_is_written_as_a_picture_or_as_a_drawing() {
     assert_eq!(svg.matches("<g clip-path=").count(), 1);
     assert_eq!(svg.matches("<g").count(), svg.matches("</g>").count());
 
+    let over = json!({ "min": 30, "max": 40, "over": "d" });
+    let done = write("d.svg", over).unwrap();
+    assert!(
+        done["shows"]
+            .as_str()
+            .unwrap()
+            .ends_with("drawn over d (Å)")
+    );
+    let svg = std::fs::read_to_string(folder.join("d.svg")).unwrap();
+    assert!(
+        svg.contains(">d (Å)</text>") && !svg.contains("2θ"),
+        "{svg}"
+    );
+
     let refused = write("a.jpg", json!({})).unwrap_err();
     assert!(refused.contains(".png or .svg"), "{refused}");
     assert!(!folder.join("a.jpg").exists());
@@ -2773,14 +2875,14 @@ fn polyhedra_have_the_distances_of_the_geometry_at_every_snapshot() {
     let shared = project(500, 20);
     let place = Place::new("polyhedra", Some(shared.clone()));
     let client = place.client();
-    let asked = json!({ "centre": "Pb", "corners": ["O"], "reach": 4.5 });
+    let asked = json!({ "centre": "Pb", "corners": ["O"], "reach": 4.5, "step": 0.5 });
     let told = client.call("polyhedra", asked).unwrap();
     let wanted = hrpd_engine::Coordination {
         centre: Some("Pb".into()),
         corners: vec!["O".into()],
         reach: 4.5,
     };
-    let same = hrpd_mcp::polyhedra::polyhedra(&shared, None, Some("g"), wanted).unwrap();
+    let same = hrpd_mcp::polyhedra::polyhedra(&shared, None, Some("g"), wanted, Some(0.5)).unwrap();
     assert_eq!(told, same.shown());
     let found = client.call("geometry", json!({ "reach": 4.5 })).unwrap();
     let listed: Vec<f64> = (found["found"].as_array().unwrap().iter())
@@ -2796,6 +2898,9 @@ fn polyhedra_have_the_distances_of_the_geometry_at_every_snapshot() {
         .collect();
     assert!(!own.is_empty());
     assert_eq!(own, listed);
+    let spread = told["contacts"][0]["distribution"].as_array().unwrap();
+    let counted: u64 = spread.iter().map(|one| one[1].as_u64().unwrap()).sum();
+    assert_eq!(Some(counted), told["contacts"][0]["count"].as_u64());
     let asked = json!({ "kind": "shape", "path": "a.dat",
         "polyhedra": { "centre": "S", "reach": 3.2 } });
     let told = client.call("export", asked).unwrap();
@@ -2831,8 +2936,46 @@ fn layers_are_drawn_set_and_pictured() {
     let drawn = client.call("layers", asked).unwrap();
     assert_eq!(drawn["layers"].as_array().unwrap().len(), 30);
     let now = view::phase_of(&view::shown(&shared, None).unwrap(), None).unwrap();
+    let now_atoms = now.sites().len();
     let count = json!(now.faults.unwrap().count);
     assert_eq!(count, json!({ "transitions": drawn["transitions"] }));
+
+    let average = |group: &str| {
+        let mut faults = faults.clone();
+        faults["average"] = json!({ "cell": [6, 6, 6, 90, 90, 90], "group": group });
+        json!({ "base_revision": shared.snapshot().revision, "faults": faults })
+    };
+    let refused = client.call("set_model", average("Q 9"));
+    assert!(refused.unwrap_err().contains("Q 9 is no space group"));
+    client.call("set_model", average("F m -3 m")).unwrap();
+    let own = shared.snapshot();
+    let rows = view::mark_rows(&own, &own.params, "pattern", [15.0, 60.0]).unwrap();
+    assert!(rows[0].marks.len() > 3);
+    for mark in &rows[0].marks {
+        let even = mark.hkl.map(|own| own.rem_euclid(2));
+        assert!(even == [0; 3] || even == [1; 3], "{:?}", mark.hkl);
+        let square: i32 = mark.hkl.iter().map(|own| own * own).sum();
+        assert!((mark.d - 6.0 / f64::from(square).sqrt()).abs() < 1.0e-9);
+    }
+    client
+        .call("undo", json!({ "base_revision": own.revision }))
+        .unwrap();
+
+    let refused = client.call("layers", json!({ "structure": {} }));
+    assert!(refused.unwrap_err().contains("`path`"));
+    let asked = json!({ "structure": { "cycle": [1, 2] }, "path": "cycle.cif" });
+    let made = client.call("layers", asked).unwrap();
+    let text = std::fs::read_to_string(made["path"].as_str().unwrap()).unwrap();
+    let cycle = hrpd_engine::Phase::from_cif_text("s", text.into()).unwrap();
+    assert_eq!(cycle.sites().len(), 2 * now_atoms);
+    let asked = json!({ "structure": {}, "path": "stack.vesta" });
+    let made = client.call("layers", asked).unwrap();
+    assert!(
+        made["about"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("{} atoms", 30 * now_atoms))
+    );
 
     let rod = json!({ "rod": { "hk": [1, 0], "from": 0.0, "to": 2.0 }, "path": "rod.txt" });
     let rod = client.call("layers", rod).unwrap();
@@ -2872,6 +3015,13 @@ fn a_valence_map_and_its_files_are_those_of_the_project() {
 
     let sums = json!({ "charges": asked["charges"], "pairs": ["Pb2+ O2- 2.112", "S6+ O2- 1.624"] });
     let sums = client.call("bond_valences", sums).unwrap();
+    let choices = json!({ "charges": { "S": 6 } });
+    let choices = client.call("charges", choices).unwrap();
+    assert_eq!(
+        choices["choices"][0]["charges"],
+        json!({ "O": -2, "Pb": 2, "S": 6 })
+    );
+    assert_eq!(choices["neutral"], json!(false));
     let lead = &sums["atoms"][0];
     assert_eq!(lead["atom"], "Pb1");
     let miss = (lead["sum"].as_f64().unwrap() - 2.0).abs();
@@ -2900,6 +3050,54 @@ fn a_valence_map_and_its_files_are_those_of_the_project() {
     }
     let refused = client.call("export", json!({ "kind": "valence_map", "path": "m.ccp4" }));
     assert!(refused.unwrap_err().contains("needs `valence_map`"));
+}
+
+#[test]
+fn structures_are_surveyed_without_a_project_of_their_own() {
+    let empty = Project::new(Experiment {
+        patterns: Vec::new(),
+        restraints: Vec::new(),
+        bodies: Vec::new(),
+    });
+    let shared = empty.unwrap();
+    let place = Place::new("survey", Some(shared.clone()));
+    let folder = place.root.join("project");
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data");
+    std::fs::copy(data.join("fluorite.cif"), folder.join("fluorite.cif")).unwrap();
+    std::fs::write(folder.join("broken.cif"), "data_broken\n").unwrap();
+    let client = place.client();
+    let asked = json!({
+        "base_revision": 0,
+        "files": ["broken.cif", "fluorite.cif"],
+        "charges": { "Zr": 4 },
+        "pairs": ["Ca2+ F- 1.842"],
+        "map": true,
+        "step": 0.5,
+    });
+    let job = client.call("survey_structures", asked).unwrap()["job"].clone();
+    let _ = shared.job().unwrap().wait();
+    let status = client.call("job_status", json!({ "job": job })).unwrap();
+    assert_eq!(status["state"], "done", "{status}");
+    assert_eq!(status["files_done"], 2);
+    let [broken, fluorite] = &status["structures"].as_array().unwrap()[..] else {
+        panic!("{status}");
+    };
+    assert_eq!(broken["problems"].as_array().unwrap().len(), 1);
+    assert_eq!(fluorite["charges"], json!({ "Ca": 2, "F": -1 }));
+    assert_eq!(fluorite["problems"], json!([]));
+    assert_eq!(fluorite["map"]["ion"], "F-");
+    let summary = status["summary"].to_string();
+    assert!(summary.contains("1 of 2 structures"), "{summary}");
+    assert!(summary.contains("no structure has Zr"), "{summary}");
+    assert_eq!(shared.snapshot().revision, 0);
+    let later = client.call("job_status", json!({ "job": job, "first_file": 2 }));
+    assert_eq!(later.unwrap()["structures"][0], *fluorite);
+
+    let idle = json!({ "base_revision": 0, "files": ["fluorite.cif"], "ion": "F-" });
+    let refused = client.call("survey_structures", idle).unwrap_err();
+    assert!(refused.contains("ask for one"), "{refused}");
+    let none = json!({ "base_revision": 0, "files": [] });
+    assert!(client.call("survey_structures", none).is_err());
 }
 
 #[test]
@@ -3408,6 +3606,10 @@ fn a_drawing_goes_out_with_what_was_asked() {
             json!({ "kind": "shape", "path": "a.dat" }),
             "needs `polyhedra`",
         ),
+        (
+            json!({ "kind": "drawing", "path": "a.fst", "drawing": { "envelopes": true } }),
+            "has envelopes",
+        ),
     ] {
         let refused = client.call("export", asked).unwrap_err();
         assert!(refused.contains(about), "{refused}");
@@ -3848,6 +4050,63 @@ fn a_phase_gets_waves_and_satellites_with_their_order() {
     let refused = set(json!({ "modulated": own })).unwrap_err();
     assert!(refused.contains("nothing to change"), "{refused}");
 
+    // What a site allows is what the engine refines.
+    let sites = client.call("modulated_site", json!({})).unwrap();
+    let sites = sites["sites"].as_array().unwrap();
+    let site = sites.iter().find(|own| own["atom"] == "Pb1").unwrap();
+    let setup = &shared.snapshot().experiment.patterns[0].setup;
+    let free = hrpd_engine::initial_parameters(setup).unwrap();
+    let mut told = BTreeSet::new();
+    for own in site["allowed"].as_array().unwrap() {
+        if own["of"] == "tensor" {
+            continue;
+        }
+        let (mut seen, mut count) = (BTreeSet::new(), 0);
+        for part in own["waves"].as_array().unwrap() {
+            for text in [&part["cosine"], &part["sine"]] {
+                for name in text.as_str().unwrap().split(", ").filter(|own| *own != "0") {
+                    count += usize::from(seen.insert(name.trim_start_matches('-').to_owned()));
+                }
+            }
+        }
+        assert_eq!(own["free"], count, "{own}");
+        told.extend(seen);
+    }
+    let theirs = free.keys().filter_map(|own| own.strip_prefix("g/Pb1/"));
+    let waves = |own: &&str| own.ends_with("_c1") || own.ends_with("_s1");
+    let theirs: BTreeSet<String> = theirs.filter(waves).map(str::to_owned).collect();
+    assert_eq!(told, theirs);
+    let first = |of: &str| {
+        let all = site["orbit"][0]["waves"].as_array().unwrap();
+        let own = all.iter().find(|own| own["of"] == of).unwrap();
+        own["waves"][0].clone()
+    };
+    assert_eq!(first("position")["sine"], "0, 0.03, 0");
+    assert_eq!(first("occupancy")["cosine"], "0.1");
+    let asked = json!({ "atom": "Pb1", "harmonics": "1; 2" });
+    let two = client.call("modulated_site", asked).unwrap();
+    assert_eq!(two["sites"][0]["harmonics"], json!([[1], [2]]));
+    let refused = client.call("modulated_site", json!({ "atom": "Fe9" }));
+    assert!(refused.unwrap_err().contains("g has no atom Fe9"));
+    let group = json!({ "group": "-x1,x2,-x3,-x4", "point": [0, 0.2, 0] });
+    let of_group = client.call("modulated_site", group).unwrap();
+    assert_eq!(
+        of_group["sites"][0]["operations"].as_array().unwrap().len(),
+        2
+    );
+
+    // The group in use is one of those of the average crystal with its wave.
+    let all = client
+        .call("superspace_groups", json!({ "pick": 1 }))
+        .unwrap();
+    let count = all["groups"].as_array().unwrap().len();
+    assert!(count > 1 && all["picked"]["number"] == 1, "{all}");
+    let named = json!({ "group": "62", "grey": true });
+    let named = client.call("superspace_groups", named).unwrap();
+    assert_eq!(named["groups"].as_array().unwrap().len(), 12);
+    let refused = client.call("superspace_groups", json!({ "group": "62", "count": 4 }));
+    assert!(refused.unwrap_err().contains("one to three waves"));
+
     let marks = || {
         let now = shared.snapshot();
         hrpd_mcp::view::mark_rows(&now, &now.params, "pattern", [15.0, 40.0]).unwrap()
@@ -3924,6 +4183,13 @@ fn a_representation_becomes_the_magnetic_structure_of_a_phase() {
     assert_eq!(all.len(), 2);
     let count = all[1]["vectors"].as_array().unwrap().len();
     assert!(all[1]["vectors"][0].get("position").is_none());
+    assert_eq!(found["elements"][0], "1");
+    let matrices = all.iter().map(|one| one["matrices"].clone());
+    assert_eq!(
+        matrices.collect::<Vec<_>>(),
+        [json!(["1", "a"]), json!(["1", "-a"])]
+    );
+    assert_eq!(found["constants"][0]["form"], "exp(2πi(kz/2))");
 
     // A wave of shifts is taken as it is told.
     let asked = json!({ "atom": "Pb1", "k": k, "displacements": true });
@@ -4810,7 +5076,14 @@ fn example(name: &str) -> Place {
     let folder = root.join("project");
     std::fs::create_dir_all(&folder).unwrap();
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-    for file in ["search.toml", "search.cif", "search.xy"] {
+    for file in [
+        "search.toml",
+        "search.cif",
+        "search.xy",
+        "moments.toml",
+        "moments.cif",
+        "moments.xy",
+    ] {
         std::fs::copy(examples.join(file), folder.join(file)).unwrap();
     }
     let folders = Folders::new(&folder, None).unwrap();
@@ -5585,6 +5858,78 @@ fn the_example_is_solved_and_refined_with_the_tools() {
 }
 
 #[test]
+fn the_moments_of_the_example_are_searched_and_taken() {
+    let place = example("search-moments");
+    let client = place.client();
+    let opened = json!({ "path": "moments.toml" });
+    let opened = client.call("open_project", opened).unwrap();
+    let mut search = opened["search"].clone();
+    assert_eq!(
+        search,
+        json!({ "runs": 6, "cycles": 60, "moments": { "largest": 5.0 } })
+    );
+    search["base_revision"] = opened["revision"].clone();
+    let with = |more: Value| {
+        let mut asked = search.clone();
+        for (name, value) in more.as_object().unwrap() {
+            asked[name] = value.clone();
+        }
+        client.raw("search", asked)
+    };
+    let refused = with(json!({ "contacts": [{ "apart":
+        { "atoms": ["Mn1", "Mn1"], "least": 3, "sigma": 0.1 } }] }));
+    let refused = refused.unwrap_err();
+    assert!(refused.contains("no use for `contacts`"), "{refused}");
+    let refused = with(json!({ "moments": { "either": [["A/one/mx", "A/one/ix"]] } }));
+    let refused = refused.unwrap_err();
+    assert!(refused.contains("A/one/ix is no moment"), "{refused}");
+    let ended = |tool: &str, asked: Value| {
+        let job = client.call(tool, asked).unwrap()["job"].clone();
+        client.until(job.as_u64().unwrap(), |status| status["state"] != "running")
+    };
+    let free = json!([{ "name": "pattern/background/0", "refine": true },
+        { "name": "A/a", "refine": true }, { "name": "A/b", "refine": true },
+        { "name": "A/c", "refine": true }]);
+    let mut base = json!(
+        client
+            .set(opened["revision"].as_u64().unwrap(), free)
+            .unwrap()
+    );
+    let fitted = ended(
+        "refine",
+        json!({ "base_revision": base, "method": "le_bail" }),
+    );
+    assert_eq!(fitted["state"], "converged", "{fitted}");
+    base = client.call("list_snapshots", json!({})).unwrap()["current"].clone();
+    search["base_revision"] = base.clone();
+    let status = ended("search", search);
+    let best = &status["solutions"][0];
+    let names = |own: &Value| own["name"].as_str().unwrap().to_owned();
+    let moments = best["moments"].as_array().unwrap();
+    assert_eq!(
+        moments.iter().map(names).collect::<Vec<_>>(),
+        ["one", "two"]
+    );
+    let mut sizes: Vec<f64> = (moments.iter())
+        .map(|own| own["largest_bohr_magnetons"].as_f64().unwrap())
+        .collect();
+    sizes.sort_by(f64::total_cmp);
+    assert!(
+        (sizes[0] - 2.18).abs() < 0.1 && (sizes[1] - 2.42).abs() < 0.1,
+        "{best}"
+    );
+    assert!(best["spread_bohr_magnetons"].is_number() && best.get("atoms").is_none());
+
+    let taken = json!({ "base_revision": base, "job": status["job"] });
+    let taken = client.call("take_solution", taken).unwrap();
+    let fixed: Vec<&str> = (taken["fixed"].as_array().unwrap().iter())
+        .map(|name| name.as_str().unwrap())
+        .collect();
+    let all = ["one", "two"].map(|atom| ["mx", "my", "mz"].map(|own| format!("A/{atom}/{own}")));
+    assert_eq!(fixed, all.concat());
+}
+
+#[test]
 fn a_search_that_is_cancelled_or_not_repeated_says_so() {
     let shared = project(300, 5);
     let place = Place::new("search-few", Some(shared.clone()));
@@ -5849,6 +6194,7 @@ fn every_command_has_a_tool() {
         answer.unwrap_or_else(|error| panic!("{tool}: {error}"))
     };
 
+    based("find_background", json!({ "pattern": "first" }));
     based("find_peaks", json!({ "pattern": "first" }));
     let clear = json!({ "pattern": "first", "change": "clear" });
     based("edit_peaks", clear);
@@ -6106,9 +6452,17 @@ fn every_command_has_a_tool() {
     let vector = json!({ "base_revision": base, "pattern": "first", "all_peaks": true });
     asked("waves", "propagation_vector", vector);
     let _ = shared.job().unwrap().wait();
+    let supercell = json!({
+        "base_revision": base, "pattern": "first", "all_peaks": true, "supercell": [2, 2, 1],
+    });
+    asked("waves", "propagation_vector", supercell);
+    let _ = shared.job().unwrap().wait();
     let given = json!([{ "constants": [5.0, 5.0, 5.0, 90.0, 90.0, 90.0], "system": "cubic", "lattice": "P" }]);
     let compare = json!({ "base_revision": base, "pattern": "first", "cells": given.clone() });
     asked("compare", "compare_cells", compare);
+    let _ = shared.job().unwrap().wait();
+    let survey = json!({ "base_revision": base, "files": ["none.cif"] });
+    asked("survey", "survey_structures", survey);
     let _ = shared.job().unwrap().wait();
     let add = json!({
         "base_revision": base, "pattern": "first", "name": "added", "given": given[0].clone(),
@@ -6118,6 +6472,10 @@ fn every_command_has_a_tool() {
     let base = shared.snapshot().revision;
     let turn = json!({ "base_revision": base, "phase": "g", "axes": "0 1 0; 0 0 1; 1 0 0" });
     asked("change_axes", "change_axes", turn);
+    shared.execute(Command::Undo).unwrap();
+    let base = shared.snapshot().revision;
+    let lower = json!({ "base_revision": base, "phase": "g", "operations": ["x,y,z"] });
+    asked("lower_symmetry", "lower_symmetry", lower);
     shared.execute(Command::Undo).unwrap();
     let saved = json!({ "kind": "project", "path": "saved.json" });
     for (command, tool, arguments) in [
@@ -6130,6 +6488,7 @@ fn every_command_has_a_tool() {
             "bond_valences",
             json!({ "charges": { "Pb": 2, "S": 6, "O": -2 }, "pairs": ["Pb2+ O2- 2.112", "S6+ O2- 1.624"] }),
         ),
+        ("charges", "charges", json!({})),
         ("polyhedra", "polyhedra", json!({ "centre": "Pb" })),
         (
             "valence_map",
@@ -6342,17 +6701,24 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
             "plot_series",
             json!({ "files": ["data.xye", "data.xye"], "path": "series.svg" }),
         ),
+        ("reciprocal_plane", json!({ "path": "plane.svg" })),
         ("fit_resolution", json!({ "path": "widths.irf" })),
         ("williamson_hall", json!({ "path": "breadths.whp" })),
+        ("find_background", json!({})),
         ("find_peaks", json!({})),
         ("index", json!({})),
         ("propagation_vector", json!({})),
         ("compare_cells", json!({})),
+        ("survey_structures", json!({ "files": ["none.cif"] })),
         ("add_cell", json!({ "name": "added" })),
         ("layers", json!({ "draw": {} })),
         (
             "change_axes",
             json!({ "phase": "g", "axes": "0 1 0; 0 0 1; 1 0 0" }),
+        ),
+        (
+            "lower_symmetry",
+            json!({ "phase": "g", "operations": ["-x,-y,-z"] }),
         ),
         (
             "edit_peaks",
@@ -6375,6 +6741,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
             "export",
             "fit_resolution",
             "plot_series",
+            "reciprocal_plane",
             "reduce_crystal_data",
             "williamson_hall",
         ];
@@ -6386,7 +6753,9 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
     }
     let reading = [
         "bond_valences",
+        "brillouin_zone",
         "calculator",
+        "charges",
         "compare",
         "conventional_cell",
         "correlations",
@@ -6395,12 +6764,15 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         "geometry",
         "get_result",
         "integrate_pattern",
+        "groups_from_reflections",
         "job_status",
         "list_models",
         "list_parameters",
         "list_peaks",
         "list_snapshots",
         "magnetic_group",
+        "magnetic_subgroups",
+        "modulated_site",
         "other_lines",
         "pairs",
         "place_magnetic_group",
@@ -6410,7 +6782,9 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         "reflections",
         "representations",
         "structure",
+        "superspace_groups",
         "trial_cell",
+        "twin_domains",
         "twin_laws",
         "valence_map",
         "view_state",
@@ -6803,6 +7177,38 @@ fn a_cell_is_found_from_the_peaks() {
     let asked = json!({ "base_revision": base, "smoothing": by });
     let found = client.call("find_peaks", asked);
     let base = found.unwrap()["revision"].as_u64().unwrap();
+    let limited = json!({
+        "base_revision": base, "threads": 2, "systems": ["tetragonal"], "least_volume": 50.0,
+        "longest": [6.0, 6.0, 9.0], "content": { "weight": 100.0, "density": 4.0, "within": 1.0 },
+    });
+    let job = client.call("index", limited).unwrap()["job"].clone();
+    let _ = own.job().unwrap().wait();
+    let status = client.call("job_status", json!({ "job": job })).unwrap();
+    for cell in status["cells"].as_array().unwrap() {
+        assert!(cell["constants"][0].as_f64().unwrap() <= 6.0, "{status}");
+    }
+    let given = json!({
+        "base_revision": base,
+        "cells": [[6.61, 6.61, 5.97, 90.0, 90.0, 90.0], [31.0, 3.0, 3.0, 90.0, 90.0, 90.0]],
+    });
+    let job = client.call("index", given).unwrap()["job"].clone();
+    let _ = own.job().unwrap().wait();
+    let status = client.call("job_status", json!({ "job": job })).unwrap();
+    assert_eq!(status["cells"][0]["given"], json!(true), "{status}");
+    assert_eq!(status["cells"][0]["lattice"], json!("I"), "{status}");
+    let zones = json!({
+        "base_revision": base,
+        "methods": ["zones"],
+        "systems": ["orthorhombic"],
+    });
+    let job = client.call("index", zones).unwrap()["job"].clone();
+    let _ = own.job().unwrap().wait();
+    let status = client.call("job_status", json!({ "job": job })).unwrap();
+    assert_eq!(status["cells"][0]["found_by"], json!(["zones"]), "{status}");
+    assert!(
+        status["zones"][0]["explained"].as_u64() > Some(4),
+        "{status}"
+    );
     let job = index(base).unwrap()["job"].clone();
     let _ = own.job().unwrap().wait();
     let status = client.call("job_status", json!({ "job": job })).unwrap();
@@ -6881,6 +7287,13 @@ fn the_peaks_of_a_pattern_are_found_changed_and_written() {
     assert_eq!(old.unwrap(), first);
 
     let base = second["revision"].as_u64().unwrap();
+    let within = json!({ "within": { "peaks": [1], "within": 0.004 } });
+    let asked = json!({ "base_revision": base, "change": within });
+    let third = client.call("edit_peaks", asked).unwrap();
+    assert_eq!(third["peaks"][0]["within"], json!(0.004));
+    assert_eq!(third["peaks"][1]["within_given"], json!(false));
+
+    let base = third["revision"].as_u64().unwrap();
     let asked = json!({ "base_revision": base, "change": { "remove": { "peaks": [900] } } });
     let refused = client.call("edit_peaks", asked).unwrap_err();
     assert!(refused.contains("there is no peak 900"), "{refused}");
@@ -7013,6 +7426,7 @@ fn intensities_of_a_crystal_are_merged_without_a_project() {
         "file": { "format": "columns" },
         "how": { "group": "mmm" },
         "out": "merged.txt",
+        "powder": "powder.int",
     });
     let found = client.call("reduce_crystal_data", asked).unwrap();
     assert_eq!(found["group"], "P m m m", "{found}");
@@ -7022,6 +7436,8 @@ fn intensities_of_a_crystal_are_merged_without_a_project() {
     assert!((r - 10.0 / 210.0).abs() < 1.0e-12);
     let written = std::fs::read_to_string(place.root.join("project/merged.txt")).unwrap();
     assert!(written.lines().count() >= 2, "{written}");
+    let powder = std::fs::read_to_string(place.root.join("project/powder.int")).unwrap();
+    assert!(powder.contains("\n1 0 0 2 1.0"), "{powder}");
 }
 
 #[test]
@@ -7041,6 +7457,54 @@ fn the_conventional_cell_is_of_a_cell_or_of_the_present_phase() {
         (json!({ "cell": cube, "within": 30 }), "10"),
     ] {
         let refused = ask(asked).unwrap_err();
+        assert!(refused.contains(why), "{refused}");
+    }
+}
+
+#[test]
+fn the_brillouin_zone_marks_the_vectors_that_are_asked_about() {
+    let shared = project(500, 20);
+    let place = Place::new("zone", Some(shared.clone()));
+    let client = place.client();
+    let asked = json!({ "vectors": [[0.0, 0.0, 0.5], [1.0, 0.0, 0.1]] });
+    let asked = json!({ "name": "brillouin_zone", "arguments": asked });
+    let told = &client.message("tools/call", asked)["result"]["content"];
+    let missing = told[1]["text"].as_str().unwrap();
+    assert!(missing.contains("without the window"), "{missing}");
+    let zone: Value = serde_json::from_str(told[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(zone["phase"], "g");
+    let cell = ["g/a", "g/b", "g/c"].map(|name| shared.snapshot().params[name].value);
+    let volume = zone["volume"].as_f64().unwrap() * cell.iter().product::<f64>();
+    assert!((volume - 1.0).abs() < 1.0e-9, "{volume}");
+    assert_eq!(zone["faces"].as_array().unwrap().len(), 6);
+    assert_eq!(zone["corners"].as_array().unwrap().len(), 8);
+    let marks = &zone["vectors"];
+    assert_eq!(marks[0]["stands"], "point Z");
+    assert_eq!(marks[1]["stands"], "line Λ");
+    assert_eq!(marks[1]["at"], json!([0.0, 0.0, 0.1]));
+    for (asked, why) in [
+        (json!({ "phase": "x" }), "no phase x"),
+        (json!({ "along": "a", "plane": [1, 0, 0] }), "one of along"),
+        (json!({ "width": 50 }), "200 to 2000"),
+    ] {
+        let refused = client.call("brillouin_zone", asked).unwrap_err();
+        assert!(refused.contains(why), "{refused}");
+    }
+    for (own, why) in [
+        (
+            json!({ "kind": "cif", "path": "z.cif", "zone": {} }),
+            "kind picture",
+        ),
+        (
+            json!({ "kind": "picture", "path": "z.png", "zone": {} }),
+            "without the window",
+        ),
+        (
+            json!({ "kind": "picture", "path": "z.png", "zone": {}, "structure": {} }),
+            "not both",
+        ),
+    ] {
+        let refused = client.call("export", own).unwrap_err();
         assert!(refused.contains(why), "{refused}");
     }
 }
@@ -7074,6 +7538,53 @@ fn a_phase_goes_to_the_axes_that_conventional_cell_gives() {
     }
     let refused = change("1 0 0; 0 1 0; 0 0 0.5").unwrap_err();
     assert!(refused.contains("lattice"), "{refused}");
+    let base = shared.snapshot().revision;
+    let same = "1 0 0; 0 1 0; 0 0 1";
+    let moved =
+        json!({ "base_revision": base, "phase": "g", "axes": same, "origin": [0.125, 0.25, 0.0] });
+    client.call("change_axes", moved).unwrap();
+    let texts = || -> BTreeSet<String> {
+        let snapshot = shared.snapshot();
+        let phase = &snapshot.experiment.patterns[0].setup.phases[0];
+        let all = phase.space_group().operations();
+        all.iter().map(|own| view::operation_text(*own)).collect()
+    };
+    let usual = [
+        "x,y,z",
+        "-x+1/2,-y,z+1/2",
+        "-x,y+1/2,-z+1/2",
+        "x+1/2,-y+1/2,-z",
+    ];
+    let usual = BTreeSet::from(usual.map(str::to_owned));
+    assert_ne!(texts(), usual);
+    change("standard").unwrap();
+    assert_eq!(texts(), usual);
+    let refused = change("standard").unwrap_err();
+    assert!(
+        refused.contains("standard setting already, P 21 21 21"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_phase_is_written_in_a_subgroup_of_its_list() {
+    let shared = project(500, 20);
+    let place = Place::new("lower-symmetry", Some(shared.clone()));
+    let client = place.client();
+    let lists = json!({ "kind": 1, "index": 4, "phase": "g" });
+    let listed = client.call("magnetic_subgroups", lists).unwrap();
+    let own = &listed["subgroups"][0]["operations"];
+    let operations = || shared.snapshot().experiment.patterns[0].setup.phases[0].clone();
+    let order = |phase: Phase| phase.space_group().operations().len();
+    let before = order(operations());
+    let base = shared.snapshot().revision;
+    let asked = json!({ "base_revision": base, "phase": "g", "operations": own });
+    client.call("lower_symmetry", asked).unwrap();
+    assert_eq!(2 * order(operations()), before);
+    let base = shared.snapshot().revision;
+    let asked = json!({ "base_revision": base, "phase": "g", "operations": ["-y,x,z"] });
+    let refused = client.call("lower_symmetry", asked).unwrap_err();
+    assert!(refused.contains("no operation of g"), "{refused}");
 }
 
 #[test]
@@ -7159,6 +7670,22 @@ fn twin_laws_go_into_a_reduction_as_they_are() {
     let written = std::fs::read_to_string(place.root.join("project/merged.txt")).unwrap();
     let lines = written.lines().filter(|line| !line.starts_with('#'));
     assert_eq!(lines.count(), 3, "{written}");
+}
+
+#[test]
+fn a_twin_law_comes_from_two_ub_matrices() {
+    let place = Place::new("twin-domains", None);
+    let client = place.client();
+    let ub = [
+        [[0.2, 0.0, 0.0], [0.0, 0.2, 0.0], [0.0, 0.0, 0.1]],
+        [[0.0, -0.2, 0.0], [0.2, 0.0, 0.0], [0.0, 0.0, 0.1]],
+    ];
+    let found = client.call("twin_domains", json!({ "given": "ub", "domains": ub }));
+    let law = &found.unwrap()["laws"][0];
+    assert_eq!(law["matrix"][0], json!([0.0, 1.0, 0.0]), "{law}");
+    assert_eq!(law["shared"], 1.0);
+    let refused = client.call("twin_domains", json!({ "given": "axes", "domains": ub }));
+    assert!(refused.unwrap_err().contains("cell"));
 }
 
 /// The engine's F² and the direct sum of the calculator are two calculations of the same.

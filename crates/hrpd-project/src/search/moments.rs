@@ -1,0 +1,278 @@
+//! The search of [`super::Search`] for the magnetic moments of a phase whose atoms are known.
+
+use std::collections::BTreeMap;
+
+use hrpd_engine::{Member, Param, Params, Phase, State};
+use hrpd_search::{Intensities, MomentProblem, Scale, Solution, search_moments};
+use serde::{Deserialize, Serialize};
+
+use super::{Candidate, Ended, Found, Inputs, LeBail, Search, Solved, refuse, words};
+use crate::Snapshot;
+use crate::moments::{entries, largest};
+
+/// Solutions whose costs differ by less than this part explain the data equally well.
+const ALIKE: f64 = 1.0e-3;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SearchMoments {
+    /// Components and amplitudes without limits of their own are searched up to this on either
+    /// side of 0.
+    pub largest: f64,
+    /// Left out: fitted if some of the intensities are of nuclei, and otherwise kept.
+    pub scale: Option<Scale>,
+    /// Pairs of parameters of which one at a time is not 0, as the real and the imaginary part of
+    /// a coefficient that is one or the other.
+    pub either: Vec<[String; 2]>,
+}
+
+impl Default for SearchMoments {
+    fn default() -> Self {
+        Self {
+            largest: 10.0,
+            scale: None,
+            either: Vec::new(),
+        }
+    }
+}
+
+/// What a solution makes of one atom, or of the atoms that basis vectors are for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FoundMoment {
+    /// Of the entry of the magnetic structure; of a parameter that belongs to none, its own.
+    pub name: String,
+    /// The largest moment in the crystal, μB.
+    pub largest: Option<f64>,
+    /// By the last part of the names of the parameters.
+    pub values: Vec<(String, f64)>,
+}
+
+/// `all` by the names that the pattern alone has.
+fn local(all: &Params, start: &Snapshot, member: usize) -> Params {
+    let patterns = &start.experiment.patterns;
+    let Member { name, setup, .. } = &patterns[member];
+    if patterns.len() == 1 {
+        return all.clone();
+    }
+    let own = |(key, param): (&String, &Param)| {
+        let rest = key.strip_prefix(name).and_then(|v| v.strip_prefix('/'));
+        let key = match rest {
+            None => key.clone(),
+            Some(rest) => {
+                let phase = rest.split('/').next();
+                match setup.phases.iter().any(|own| phase == Some(&*own.name)) {
+                    true => rest.to_owned(),
+                    false => format!("pattern/{rest}"),
+                }
+            }
+        };
+        (key, param.clone())
+    };
+    all.iter().map(own).collect()
+}
+
+fn told(phase: &Phase, values: &BTreeMap<String, f64>) -> Result<Vec<FoundMoment>, String> {
+    let mut left: BTreeMap<&str, f64> = (values.iter())
+        .filter_map(|(name, value)| {
+            let own = name.strip_prefix(&phase.name)?.strip_prefix('/')?;
+            Some((own, *value))
+        })
+        .collect();
+    let mut found = Vec::new();
+    for (entry, largest) in entries(phase).iter().zip(largest(phase)?) {
+        let of = |last: &String| {
+            Some((
+                last.clone(),
+                left.remove(&*format!("{}/{last}", entry.name))?,
+            ))
+        };
+        found.push(FoundMoment {
+            name: entry.name.to_owned(),
+            largest: Some(largest),
+            values: entry.numbers.iter().filter_map(of).collect(),
+        });
+    }
+    found.extend(left.into_iter().map(|(name, value)| FoundMoment {
+        name: name.to_owned(),
+        largest: None,
+        values: vec![(name.to_owned(), value)],
+    }));
+    Ok(found)
+}
+
+impl SearchMoments {
+    /// What the other fields of the search ask that has no meaning for moments.
+    pub(super) fn check(&self, search: &Search) -> Result<(), String> {
+        let not = [
+            (search.intensities.is_some(), "a file with `intensities`"),
+            (search.bodies.is_some(), "`bodies`"),
+            (search.around.is_some(), "`around`"),
+            (!search.contacts.is_empty(), "`contacts`"),
+        ];
+        if let Some((_, what)) = not.iter().find(|(given, _)| *given) {
+            return refuse(format!("a search for moments has no use for {what}"));
+        }
+        if !(self.largest > 0.0 && self.largest.is_finite()) {
+            return refuse("the largest moment must be a number above zero".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn params(
+        &self,
+        search: &Search,
+        start: &Snapshot,
+        member: usize,
+        phase: &Phase,
+    ) -> Result<Params, String> {
+        let setup = &start.experiment.patterns[member].setup;
+        let values = local(&start.params, start, member);
+        let mut params = hrpd_search::moments(setup, &phase.name, &values).map_err(words)?;
+        for name in names(phase) {
+            if let Some(Param {
+                state: State::Tied(formula),
+                ..
+            }) = start.params.get(&name)
+                && !params.contains_key(&name)
+            {
+                return refuse(format!(
+                    "{name} is tied to {formula}, but the search takes moments by their \
+                     components: give them so"
+                ));
+            }
+        }
+        for (name, param) in &mut params {
+            let own = start.params.get(name).map(|own| &own.state);
+            param.state = match own {
+                Some(State::Tied(formula)) => State::Tied(formula.clone()),
+                Some(
+                    state @ State::Free {
+                        min: Some(_),
+                        max: Some(_),
+                    },
+                ) => state.clone(),
+                _ => State::Free {
+                    min: Some(-self.largest),
+                    max: Some(self.largest),
+                },
+            };
+        }
+        search.limit(&mut params, &format!("moment parameter of {}", phase.name))?;
+        for name in self.either.iter().flatten() {
+            if !params.contains_key(name) {
+                return refuse(format!("{name} is no moment parameter of {}", phase.name));
+            }
+        }
+        search.periods(&params)?;
+        Ok(params)
+    }
+
+    pub(super) fn run(
+        &self,
+        search: &Search,
+        inputs: &Inputs<'_>,
+        fitted: Option<LeBail>,
+    ) -> Result<Ended, String> {
+        let Inputs {
+            start,
+            member,
+            name,
+            params,
+            control,
+            finished,
+        } = *inputs;
+        let mut setup = start.experiment.patterns[member].setup.clone();
+        let all = fitted.as_ref().map_or(&start.params, |own| &own.params);
+        let values = local(all, start, member);
+        let mut lines = BTreeMap::new();
+        let mut factors = None;
+        let problem = match &fitted {
+            None => {
+                let given = Intensities::List(search.overlap.error);
+                MomentProblem::new(&setup, name, &values, params, given, self.scale)
+            }
+            Some(own) => {
+                lines.clone_from(&own.lines);
+                factors = Some(own.fitted.factors);
+                setup.phases.clone_from(&own.fitted.phases);
+                let areas = &own.fitted.extracted;
+                let given = match &own.squares {
+                    Some(squares) => Intensities::Profile(areas, squares),
+                    None => Intensities::Areas(areas, search.overlap),
+                };
+                MomentProblem::new(&setup, name, &values, params, given, self.scale)
+            }
+        };
+        let problem = problem
+            .and_then(|own| own.joined(&search.periodic))
+            .and_then(|own| own.switched(&self.either))
+            .map_err(words)?;
+        let report = search_moments(&problem, &search.options, control, finished).map_err(words)?;
+        let mut warnings = problem.warnings().to_vec();
+        warnings.extend(alike(&report.solutions));
+        // What the sizes of the moments go with, for [`crate::Command::TakeSolution`] to keep.
+        let scale = match start.experiment.patterns.len() {
+            1 => format!("{name}/scale"),
+            _ => format!("{}/{name}/scale", start.experiment.patterns[member].name),
+        };
+        if problem.scale() == Scale::Kept
+            && let Some(own) = start.params.get(&scale)
+            && !matches!(own.state, State::Tied(_))
+        {
+            lines.insert(scale, own.value);
+        }
+        let candidate = |solution: Solution| {
+            let values = &report.runs[solution.runs[0]].values;
+            let phase = problem.phase(values).map_err(words)?;
+            let named = problem.named(values).map_err(words)?;
+            let moments = told(&phase, &named)?;
+            let mut all = lines.clone();
+            all.extend(named);
+            Ok(Candidate {
+                atoms: BTreeMap::new(),
+                moments,
+                cell: phase.cell(),
+                solved: Solved {
+                    values: all,
+                    bodies: None,
+                    restraints: None,
+                },
+                runs: solution.runs,
+                cost: solution.cost,
+                spread: solution.spread,
+            })
+        };
+        let candidates = report.solutions.into_iter().map(candidate);
+        let candidates = candidates.collect::<Result<_, String>>()?;
+        let found = Found {
+            candidates,
+            observed: problem.observed(),
+            runs: report.runs,
+            factors,
+            warnings,
+        };
+        Ok((report.cancelled, found))
+    }
+}
+
+fn alike(solutions: &[Solution]) -> Option<String> {
+    let best = solutions.first()?.cost;
+    let same = |own: &&Solution| own.cost - best <= ALIKE * best;
+    let count = solutions.iter().take_while(same).count();
+    (count > 1).then(|| {
+        format!(
+            "the first {count} solutions explain the intensities equally well: these data do not \
+             tell them apart"
+        )
+    })
+}
+
+/// Of all moment parameters of the phase, as the project has them.
+pub fn names(phase: &Phase) -> Vec<String> {
+    let own = entries(phase);
+    let own = own.iter().flat_map(|entry| {
+        let of = |last| format!("{}/{}/{last}", phase.name, entry.name);
+        entry.numbers.iter().map(of).collect::<Vec<_>>()
+    });
+    own.collect()
+}

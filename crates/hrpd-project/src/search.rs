@@ -1,12 +1,14 @@
 //! The structure of a phase searched from its intensities, without a change of the project.
 
+mod moments;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Body, Control, EngineError, Image, IntensityList, ListKind, Member, Outcome, Params, Phase,
-    Quantity, RFactors, Restraint, Setup, State, Status, area_squares,
+    AreaSquares, Body, Control, EngineError, Fitted, Image, IntensityList, ListKind, Member,
+    Outcome, Params, Phase, Quantity, RFactors, Restraint, Setup, State, Status, area_squares,
 };
 use hrpd_search::{
     Around, Contact, Observed, Options, Overlap, Problem, Reflection, Run, Sum, group, positions,
@@ -15,6 +17,8 @@ use hrpd_search::{
 use serde::{Deserialize, Serialize};
 
 use crate::axis::Axis;
+pub use moments::{FoundMoment, SearchMoments, names as moment_names};
+
 use crate::{Change, Command, Content, Origin, ProjectError, Snapshot, UNEXPLAINED, changed};
 
 /// What a Le Bail fit refines to put the lines where they are, next to the cell.
@@ -34,7 +38,7 @@ const SHIFTS: [&str; 12] = [
 ];
 const CELL: [&str; 6] = ["a", "b", "c", "alpha", "beta", "gamma"];
 
-/// Every position of the phase is searched, whatever its state in the project. Ties of the project
+/// Every position of the phase, or every moment, is searched, whatever its state in the project. Ties of the project
 /// hold, and limits of free parameters bound them.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -49,6 +53,9 @@ pub struct Search {
     /// The points of a profile as sums over the reflections of `intensities`, compared in place of
     /// its values, see [`hrpd_search::read_points`].
     pub points: Option<PathBuf>,
+    /// Searches the magnetic moments, or the amplitudes of their basis vectors, in place of the
+    /// atoms. The fields for parameters are then for theirs, in μB.
+    pub moments: Option<SearchMoments>,
     /// In place of the rigid bodies of the project.
     pub bodies: Option<Vec<Body>>,
     /// By name of a position parameter, in place of those of the project. A distance or angle
@@ -73,8 +80,8 @@ pub struct Search {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Solved {
-    /// Of the positions, and of what the Le Bail fit of the search refined of the cells, the zero
-    /// and other shifts of the lines.
+    /// Of the positions or the moments, and of what the Le Bail fit of the search refined of the cells, the zero
+    /// and other shifts of the lines. A scale is among them if the sizes of moments go with it.
     pub values: BTreeMap<String, f64>,
     /// As in [`Command::SetBodies`]; `None` leaves them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -91,10 +98,13 @@ pub struct Candidate {
     /// Positions in [`Found::runs`], the best first, whose structure this is.
     pub runs: Vec<usize>,
     pub cost: f64,
-    /// Å between the atoms of the best run and those of the farthest of the others.
+    /// Å between the atoms of the best run and those of the farthest of the others, or μB between
+    /// the moments.
     pub spread: f64,
     /// Coordinates by label.
     pub atoms: BTreeMap<String, [f64; 3]>,
+    /// In place of `atoms` where the search was for moments.
+    pub moments: Vec<FoundMoment>,
     /// Of the phase: a, b, c in Å and the angles, as the Le Bail fit left them.
     pub cell: [f64; 6],
     pub solved: Solved,
@@ -111,6 +121,33 @@ pub struct Found {
     /// Of the Le Bail fit.
     pub factors: Option<RFactors>,
     pub warnings: Vec<String>,
+}
+
+/// What a search goes on, once it is known to be one that can be run.
+struct Inputs<'a> {
+    start: &'a Snapshot,
+    /// The pattern, by position.
+    member: usize,
+    /// Of the phase.
+    name: &'a str,
+    /// What is searched.
+    params: &'a Params,
+    control: &'a Control,
+    finished: &'a (dyn Fn(&Run) + Sync),
+}
+
+/// Whether it was cancelled, and what it had found by then.
+type Ended = (bool, Found);
+
+/// The fit that gives the intensities.
+struct LeBail {
+    params: Params,
+    /// Of the pattern of the search.
+    fitted: Fitted,
+    /// For a search with the profile.
+    squares: Option<AreaSquares>,
+    /// Of the parameters that place the lines, those that were refined.
+    lines: BTreeMap<String, f64>,
 }
 
 fn places_lines(name: &str) -> bool {
@@ -201,6 +238,16 @@ fn same_distance(a: &Quantity, b: &Quantity, of: &Snapshot) -> Result<bool, Engi
     let length = |quantity: &Quantity| quantity.measure(&setup.phases, &of.params);
     let (a, b) = (length(a)?, length(b)?);
     Ok((a.value - b.value).abs() < 1.0e-6)
+}
+
+fn limited(state: &State) -> bool {
+    matches!(
+        state,
+        State::Free {
+            min: Some(_),
+            max: Some(_)
+        }
+    )
 }
 
 fn refuse<T>(reason: String) -> Result<T, String> {
@@ -335,6 +382,7 @@ impl Search {
         if list
             .as_ref()
             .is_some_and(|list| list.kind == ListKind::Powder)
+            && self.moments.is_none()
         {
             return refuse(format!(
                 "{} is a list of a powder; the search takes only one of a crystal over: name a \
@@ -382,23 +430,18 @@ impl Search {
         changed(snapshot, &change).map_err(words)
     }
 
-    /// The position parameters of the phase, as they are to be searched.
-    pub fn positions(&self, snapshot: &Snapshot) -> Result<Params, String> {
+    /// The position parameters of the phase, or those of its moments, as they are to be searched.
+    pub fn variables(&self, snapshot: &Snapshot) -> Result<Params, String> {
         let start = self.start(snapshot)?;
-        let member = &start.experiment.patterns[self.member(&start)?];
-        self.params(&start, self.phase(&member.setup)?)
+        let member = self.member(&start)?;
+        let phase = self.phase(&start.experiment.patterns[member].setup)?;
+        match &self.moments {
+            Some(moments) => moments.params(self, &start, member, phase),
+            None => self.params(&start, phase),
+        }
     }
 
     fn params(&self, start: &Snapshot, phase: &Phase) -> Result<Params, String> {
-        let limited = |state: &State| {
-            matches!(
-                state,
-                State::Free {
-                    min: Some(_),
-                    max: Some(_)
-                }
-            )
-        };
         let mut params = positions(phase, &start.experiment.bodies).map_err(words)?;
         for (name, param) in &mut params {
             let Some(own) = start.params.get(name) else {
@@ -413,6 +456,20 @@ impl Search {
                 _ => {}
             }
         }
+        self.limit(
+            &mut params,
+            &format!("position parameter of {}", phase.name),
+        )?;
+        if let Some(around) = &self.around {
+            let limited = around.limit(phase, &start.experiment.bodies, &mut params);
+            limited.map_err(words)?;
+        }
+        self.periods(&params)?;
+        Ok(params)
+    }
+
+    /// What the search itself says of `params`, each a `what`.
+    fn limit(&self, params: &mut Params, what: &str) -> Result<(), String> {
         let free = self.limits.iter().map(|(name, [low, high])| {
             let state = State::Free {
                 min: Some(*low),
@@ -422,28 +479,31 @@ impl Search {
         });
         for (name, state) in free.chain(self.fixed.iter().map(|name| (name, State::Fixed))) {
             let Some(param) = params.get_mut(name) else {
-                return refuse(format!("{name} is no position parameter of {}", phase.name));
+                return refuse(format!("{name} is no {what}"));
             };
             if let State::Tied(formula) = &param.state {
                 return refuse(format!("{name} is tied to {formula}"));
             }
             param.state = state;
         }
-        if let Some(around) = &self.around {
-            let limited = around.limit(phase, &start.experiment.bodies, &mut params);
-            limited.map_err(words)?;
-        }
+        Ok(())
+    }
+
+    fn periods(&self, params: &Params) -> Result<(), String> {
         for name in &self.periodic {
             let state = params.get(name).map(|param| &param.state);
             if !state.is_some_and(limited) {
                 return refuse(format!("{name} is periodic between limits, but has none"));
             }
         }
-        Ok(params)
+        Ok(())
     }
 
     pub(crate) fn check(&self, snapshot: &Snapshot) -> Result<(), ProjectError> {
         let check = || {
+            if let Some(moments) = &self.moments {
+                moments.check(self)?;
+            }
             self.own_list(snapshot)?;
             if self.points.is_some() && self.intensities.is_none() {
                 return refuse(
@@ -456,7 +516,7 @@ impl Search {
             if self.profile && self.overlap != Overlap::default() {
                 return refuse("a search with the whole profile has no use for `overlap`".into());
             }
-            self.positions(snapshot).map(|_| ())
+            self.variables(snapshot).map(|_| ())
         };
         check().map_err(ProjectError::Refused)?;
         match self.needs_fit(snapshot)? {
@@ -465,22 +525,114 @@ impl Search {
         }
     }
 
-    /// Whether it was cancelled, and what it had found by then.
+    /// `None` if it was cancelled.
+    fn lines(
+        &self,
+        start: &mut Snapshot,
+        member: usize,
+        searched: &Params,
+        fit: impl Fn(&Snapshot) -> Result<Outcome, EngineError>,
+    ) -> Result<Option<LeBail>, String> {
+        let setup = &start.experiment.patterns[member].setup;
+        let phase = self.phase(setup)?;
+        let name = phase.name.clone();
+        // They have no say in a Le Bail fit, which refuses to refine them.
+        let still = searched.keys().cloned().chain(moments::names(phase));
+        for name in still.collect::<Vec<_>>() {
+            if let Some(param) = start.params.get_mut(&name)
+                && matches!(param.state, State::Free { .. })
+            {
+                param.state = State::Fixed;
+            }
+        }
+        let mut outcome = fit(start).map_err(words)?;
+        match &outcome.status {
+            Status::Cancelled => return Ok(None),
+            Status::NotConverged(reason) => {
+                return refuse(format!("the Le Bail fit did not converge: {reason}"));
+            }
+            Status::Converged => {}
+        }
+        let lines = (start.params.iter())
+            .filter(|(name, own)| places_lines(name) && matches!(own.state, State::Free { .. }))
+            .filter_map(|(name, _)| Some((name.clone(), outcome.params.get(name)?.value)))
+            .collect();
+        let squares = match self.profile {
+            true => Some(area_squares(&*start.experiment, &outcome, member, &name).map_err(words)?),
+            false => None,
+        };
+        let fitted = outcome.patterns.swap_remove(member);
+        if fitted.factors.unexplained > UNEXPLAINED {
+            return refuse(format!(
+                "the Le Bail fit leaves {:.0}% of the peak misfit; check the cell, the zero and \
+                 the widths",
+                100.0 * fitted.factors.unexplained
+            ));
+        }
+        Ok(Some(LeBail {
+            params: outcome.params,
+            fitted,
+            squares,
+            lines,
+        }))
+    }
+
     pub(crate) fn run(
         &self,
         snapshot: &Snapshot,
         control: &Control,
-        fit: impl Fn(&Snapshot) -> Result<Outcome, hrpd_engine::EngineError>,
+        fit: impl Fn(&Snapshot) -> Result<Outcome, EngineError>,
         finished: &(dyn Fn(&Run) + Sync),
-    ) -> Result<(bool, Found), String> {
+    ) -> Result<Ended, String> {
         let mut start = self.start(snapshot)?;
         let member = self.member(&start)?;
+        let name = self.phase(&start.experiment.patterns[member].setup)?;
+        let name = name.name.clone();
+        let params = self.variables(snapshot)?;
+        let listed = self.intensities.is_some() || self.own_list(&start)?.is_some();
+        let fitted = match listed {
+            true => None,
+            false => match self.lines(&mut start, member, &params, fit)? {
+                None => return Ok((true, Found::default())),
+                fitted => fitted,
+            },
+        };
+        let inputs = Inputs {
+            start: &start,
+            member,
+            name: &name,
+            params: &params,
+            control,
+            finished,
+        };
+        match &self.moments {
+            Some(moments) => moments.run(self, &inputs, fitted),
+            None => self.atoms(&inputs, fitted),
+        }
+    }
+
+    fn atoms(&self, inputs: &Inputs<'_>, fitted: Option<LeBail>) -> Result<Ended, String> {
+        let Inputs {
+            start,
+            member,
+            name,
+            params,
+            control,
+            finished,
+        } = *inputs;
         let mut setup = start.experiment.patterns[member].setup.clone();
-        let name = self.phase(&setup)?.name.clone();
-        let params = self.params(&start, self.phase(&setup)?)?;
         let (mut factors, mut squares) = (None, None);
         let mut lines = BTreeMap::new();
-        let observed: Vec<Observed> = if let Some(path) = &self.intensities {
+        let observed: Vec<Observed> = if let Some(fitted) = fitted {
+            factors = Some(fitted.fitted.factors);
+            setup.phases = fitted.fitted.phases;
+            lines = fitted.lines;
+            squares = fitted.squares;
+            match squares {
+                Some(_) => Vec::new(),
+                None => group(&fitted.fitted.extracted, name, self.overlap).map_err(words)?,
+            }
+        } else if let Some(path) = &self.intensities {
             let text = |path: &Path| {
                 hrpd_io::text(path).map_err(|error| format!("{}: {error}", path.display()))
             };
@@ -491,53 +643,17 @@ impl Search {
                     .map_err(|error| format!("{}: {error}", path.display()))?,
                 None => list,
             }
-        } else if let Some(list) = self.own_list(&start)? {
-            listed(&list, &start, member, &name, self.overlap.error)?
         } else {
-            // They have no say in a Le Bail fit, which refuses to refine them.
-            for name in params.keys() {
-                if let Some(param) = start.params.get_mut(name)
-                    && matches!(param.state, State::Free { .. })
-                {
-                    param.state = State::Fixed;
-                }
-            }
-            let mut outcome = fit(&start).map_err(words)?;
-            match &outcome.status {
-                Status::Cancelled => return Ok((true, Found::default())),
-                Status::NotConverged(reason) => {
-                    return refuse(format!("the Le Bail fit did not converge: {reason}"));
-                }
-                Status::Converged => {}
-            }
-            lines = (start.params.iter())
-                .filter(|(name, own)| places_lines(name) && matches!(own.state, State::Free { .. }))
-                .filter_map(|(name, _)| Some((name.clone(), outcome.params.get(name)?.value)))
-                .collect();
-            if self.profile {
-                let found = area_squares(&*start.experiment, &outcome, member, &name);
-                squares = Some(found.map_err(words)?);
-            }
-            let fitted = outcome.patterns.swap_remove(member);
-            if fitted.factors.unexplained > UNEXPLAINED {
-                return refuse(format!(
-                    "the Le Bail fit leaves {:.0}% of the peak misfit; check the cell, the zero \
-                     and the widths",
-                    100.0 * fitted.factors.unexplained
-                ));
-            }
-            factors = Some(fitted.factors);
-            setup.phases = fitted.phases;
-            match squares {
-                Some(_) => Vec::new(),
-                None => group(&fitted.extracted, &name, self.overlap).map_err(words)?,
-            }
+            let list = self
+                .own_list(start)?
+                .ok_or("the search has no intensities")?;
+            listed(&list, start, member, name, self.overlap.error)?
         };
         let bodies = &start.experiment.bodies;
         let contacts = &self.contacts;
         let problem = match &squares {
-            Some(own) => Problem::of_profile(&setup, &name, bodies, &params, own, contacts),
-            None => Problem::new(&setup, &name, bodies, &params, &observed, contacts),
+            Some(own) => Problem::of_profile(&setup, name, bodies, params, own, contacts),
+            None => Problem::new(&setup, name, bodies, params, &observed, contacts),
         };
         let problem = problem.and_then(|own| own.joined(&self.periodic));
         let problem = problem.map_err(words)?;
@@ -555,6 +671,7 @@ impl Search {
                 all.extend(values.clone());
                 Ok(Candidate {
                     atoms: problem.atoms(values)?,
+                    moments: Vec::new(),
                     cell,
                     solved: Solved {
                         values: all,

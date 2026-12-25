@@ -75,19 +75,23 @@ fn bare() -> Command {
 }
 
 fn by_client(input: &Path) -> Value {
+    asked(input, json!({ "up_to": "plane" }), "solutions")
+}
+
+fn asked(input: &Path, mut asked: Value, key: &str) -> Value {
     let folder = input.parent().unwrap().to_owned();
     let session = Session::start(folder, Arc::new(hrpd_cli::read), None, || {}).unwrap();
     session.send(Action::Serve(0), 0, Subject::Window);
     let client = Client::new(&until("server", || session.place().server.clone()));
     let opened = client.call("open_project", json!({ "path": input, "base_revision": 0 }));
     let base = opened.unwrap()["revision"].clone();
-    let asked = json!({ "base_revision": base, "up_to": "plane" });
+    asked["base_revision"] = base;
     let started = client.call("propagation_vector", asked).unwrap();
     until("vectors", || {
         let job = json!({ "job": started["job"] });
         let status = client.call("job_status", job).unwrap();
         assert_ne!(status["state"], "failed", "{status}");
-        (!status["solutions"].is_null()).then_some(status)
+        (!status[key].is_null()).then_some(status)
     })
 }
 
@@ -121,6 +125,8 @@ fn a_vector_is_found_and_given_to_the_phase() {
     assert!(own[0] == 0.0 && (own[2] - K).abs() < 0.002, "{own:?}");
     let theirs = by_client(&path);
     assert_eq!(theirs["solutions"][0]["waves"][0]["k"], json!(own));
+    assert_eq!(theirs["solutions"][0]["waves"][0]["letter"], "Λ");
+    assert!(screen.sees("line Λ (0, 0, u)"));
     assert_eq!(theirs["solutions"][0]["rank"], found.solutions[0].rank);
     assert_eq!(
         theirs["solutions"].as_array().unwrap().len(),
@@ -202,6 +208,113 @@ fn a_magnetic_cif_without_form_factors_is_warned_of() {
     screen.click("Import");
     screen.click("CIF as a phase…");
     screen.until("note", |s| s.sees("no form factor given for "));
+}
+
+#[test]
+fn a_supercell_is_found_as_a_client_finds_it() {
+    let path = folder("supercell").join("p.json");
+    save(&with_satellites(bare(), &[[0.5, 0.5, 0.5]]), &path);
+    let mut screen = Screen::opened("supercell", &path, SIZES[0]);
+    screen.tool("Propagation vector");
+    screen.settle();
+    screen.click("a supercell");
+    screen.settle();
+    screen.typed("vector times up to", "3 3");
+    screen.click("Look for the supercell");
+    screen.settle();
+    assert!(screen.sees("⚠ times up to: one number, or one for each edge"));
+    screen.typed("vector times up to", "3");
+    screen.click("Look for the supercell");
+    screen.until("supercells", |s| s.session().view().vectors().is_some());
+    screen.settle();
+    assert!(screen.sees("Supercell 1: 2 × 2 × 2"));
+    screen.picture("supercell");
+    let view = screen.session().view().clone();
+    let own = view.vectors().unwrap().supercells.as_ref().unwrap()[0].clone();
+    let theirs = asked(&path, json!({ "supercell": [3, 3, 3] }), "supercells");
+    let first = &theirs["supercells"][0];
+    let missed = own.lines.iter().filter(|near| !near.explained).count();
+    assert_eq!(missed, own.lines.len() - own.explained);
+    assert!(missed == 0 || screen.sees("not explained"));
+    assert_eq!(first["times"], json!(own.times));
+    assert_eq!(first["merit"], json!(own.merit));
+}
+
+#[test]
+fn a_set_of_points_is_found_as_a_client_finds_it() {
+    let path = folder("points").join("p.json");
+    let points = [[0.5, 0.5, 0.0], [0.5, 0.0, 0.0], [0.0, 0.0, 0.5]];
+    save(&with_satellites(bare(), &points), &path);
+    let mut screen = Screen::opened("points", &path, SIZES[0]);
+    screen.tool("Propagation vector");
+    screen.settle();
+    screen.typed("vector points from %", "120");
+    screen.click("Look for the vector");
+    screen.settle();
+    screen.until("the reason", |s| s.sees("up to 100 %"));
+    screen.typed("vector points from %", "90");
+    screen.click("Look for the vector");
+    screen.until("vectors", |s| s.session().view().vectors().is_some());
+    screen.settle();
+    assert!(screen.sees("point M (1/2, 1/2, 0)"));
+    screen.picture("k-points");
+    let view = screen.session().view().clone();
+    let own = &view.vectors().unwrap().solutions[0];
+    assert_eq!(own.waves.len(), 3, "{own:?}");
+    let theirs = asked(&path, json!({ "points": 90 }), "solutions");
+    let first = &theirs["solutions"][0];
+    assert_eq!(first["rank"], json!(own.rank));
+    let letters: Vec<_> = own.waves.iter().map(|wave| json!(wave.letter)).collect();
+    let all = first["waves"].as_array().unwrap().iter();
+    assert_eq!(
+        all.map(|wave| wave["letter"].clone()).collect::<Vec<_>>(),
+        letters
+    );
+}
+
+#[test]
+fn the_zone_shows_the_vector_as_a_client_sees_it() {
+    let path = folder("zone").join("p.json");
+    save(&measured(bare()), &path);
+    let mut screen = Screen::opened("zone", &path, SIZES[0]);
+    screen.tool("Brillouin zone");
+    screen.settle();
+    assert!(screen.sees("6 faces, 8 corners"));
+    assert!(screen.harness.state().zone.zone().unwrap().marks.is_empty());
+    screen.tool("Propagation vector");
+    screen.click("Look for the vector");
+    screen.until("vectors", |s| s.session().view().vectors().is_some());
+    screen.click("Pattern");
+    screen.settle();
+    screen.click_button("Brillouin zone");
+    screen.settle();
+    screen.picture("zone-vector");
+    let k = screen.session().view().vectors().unwrap().solutions[0].waves[0].k;
+    assert_eq!(screen.harness.state().zone.zone().unwrap().marks[0].k, k);
+    assert!(screen.sees("line Λ"));
+    screen.typed("vector in the zone", "0.5 0.5 -0.5");
+    screen.settle();
+    assert!(screen.sees("point A"));
+    screen.click("c*");
+    screen.settle();
+    screen.picture("zone-along-c");
+
+    screen.tool("AI client");
+    screen.click("Let an AI client in");
+    screen.until("server", |s| s.session().place().server.is_some());
+    let client = Client::new(screen.session().place().server.as_ref().unwrap());
+    let vectors = json!([k, [0.5, 0.5, -0.5]]);
+    let asked = json!({ "vectors": vectors });
+    let content = client.content("brillouin_zone", asked.clone()).unwrap();
+    let told: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+    let own = hrpd_mcp::zone::told(screen.harness.state().zone.zone().unwrap());
+    assert_eq!(told, own);
+    assert_eq!(content[1]["mimeType"], "image/png");
+    let write = json!({ "kind": "picture", "path": "zone.png", "zone": asked });
+    let wrote = client.call("export", write).unwrap();
+    assert_eq!(wrote["shows"]["phase"], "magnet");
+    let file = std::fs::read(wrote["path"].as_str().unwrap()).unwrap();
+    assert!(file.starts_with(b"\x89PNG"));
 }
 
 #[test]

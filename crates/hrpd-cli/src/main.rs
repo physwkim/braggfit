@@ -1,3 +1,4 @@
+mod absences;
 mod axes;
 mod calculate;
 mod change;
@@ -8,8 +9,11 @@ mod index;
 mod lattice;
 mod layers;
 mod peaks;
+mod planes;
 mod search;
+mod survey;
 mod waves;
+mod zone;
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -275,6 +279,9 @@ enum Action {
         /// For .vesta: name of a .grd file in the folder of the drawing that VESTA opens with it
         #[arg(long, value_name = "NAME")]
         map: Option<String>,
+        /// For .fst: draw the ellipses that moments go round from cell to cell, of atoms with one wave
+        #[arg(long)]
+        envelopes: bool,
     },
     /// List distances and angles, with esds when a saved project ends in a fit.
     Geometry {
@@ -315,6 +322,9 @@ enum Action {
         /// Write them as input of the program SHAPE too, a file in .dat
         #[arg(long, value_name = "FILE")]
         shape: Option<PathBuf>,
+        /// Count the distances of each pair of elements in intervals of this many Å
+        #[arg(long)]
+        step: Option<f64>,
     },
     /// List bond valence sums, with esds when a saved project ends in a fit.
     Valences {
@@ -335,12 +345,34 @@ enum Action {
         /// the table and may be given again
         #[arg(long)]
         pair: Vec<Pair>,
-        /// CIF with the bond valence parameters of the IUCr
+        /// CIF with the bond valence parameters of the IUCr, or lines with ions, "Li+ 0.1 0.59 4":
+        /// softness (1/eV), radius (Å) and number of bonds, and with pairs
         #[arg(long)]
         table: Option<PathBuf>,
         /// Longest bond (Å), up to 6
         #[arg(long, default_value_t = Valences::default().reach)]
         reach: f64,
+    },
+    /// Find the charges of the atoms from common ones and neutrality, and the ion that may move.
+    Charges {
+        input: PathBuf,
+        /// Not needed when there is only one
+        #[arg(long)]
+        phase: Option<String>,
+        /// Those that are known, as for valences; the CIF's are kept too
+        #[arg(
+            long,
+            default_value = "",
+            hide_default_value = true,
+            allow_hyphen_values = true
+        )]
+        charges: String,
+        /// As for valences; with parameters the least instability index chooses between neutral ones
+        #[arg(long)]
+        pair: Vec<Pair>,
+        /// As for valences
+        #[arg(long)]
+        table: Option<PathBuf>,
     },
     /// Map what an ion meets in the crystal by bond valences, and how far it has to rise to go through.
     ValenceMap {
@@ -369,6 +401,9 @@ enum Action {
         /// (eV), calculated from the valences if left out; may be given again
         #[arg(long)]
         well: Vec<String>,
+        /// For energies: take what --well and --radii lack from the ions of the table
+        #[arg(long)]
+        energy: bool,
         /// For energies: radii (Å) of the ion and of those with a charge of its sign, "Li=0.76, La=1.03"
         #[arg(long, default_value = "", hide_default_value = true)]
         radii: String,
@@ -388,6 +423,8 @@ enum Action {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Compare the structures of many CIFs by bond valences: charges, instability, ways of an ion.
+    Survey(Box<survey::Survey>),
     /// List the strong correlations of the fit that a saved project ends in.
     Correlations {
         input: PathBuf,
@@ -519,6 +556,9 @@ enum Action {
     /// Look for the propagation vector of the peaks that no phase explains: magnetic or other
     /// satellites.
     Propagation(waves::Args),
+    /// Corners, faces and special points and lines of the Brillouin zone of a phase, and where
+    /// its propagation vectors lie in it.
+    Zone(zone::Args),
     /// Write the sum, the mean or the difference of patterns as new data.
     Combine(combine::Args),
     /// Make one pattern into other data.
@@ -529,15 +569,34 @@ enum Action {
     Cell(lattice::Args),
     /// Put a phase with its atoms, moments and constraints on other axes of the same lattice.
     Axes(axes::Args),
+    /// Write a phase in a subgroup of its symmetry, with the atoms that are no longer equivalent one
+    /// by one.
+    Lower(axes::Lower),
     /// List space groups or magnetic space groups by a part of the symbol, number, system or type.
     Groups(groups::Find),
+    /// List the space groups that forbid no reflection seen by a Le Bail or Pawley fit, of a project
+    /// or an .hkl file of FullProf.
+    Absences(absences::Absences),
     /// Print the operations of a magnetic space group, and the moment that it allows at a point.
     MagneticGroup(groups::Magnetic),
+    /// List the subgroups of a magnetic space group, or of superspace, that keep the cell, and the
+    /// domains and sites in one of them.
+    MagneticSubgroups(groups::Subgroups),
+    /// Print the waves that a superspace group allows for an atom, and those of its equivalent
+    /// atoms.
+    ModulatedSite(groups::ModulatedSite),
+    /// List the superspace groups that a group of the average crystal makes with waves.
+    SuperspaceGroups(groups::WithWaves),
     /// Merge the measured intensities of a single crystal, and tell its Laue class and the space
     /// groups that its absences allow.
     Reduce(crystal::Reduction),
+    /// Draw a plane of the reciprocal lattice with the reflections that the group forbids,
+    /// intensities and settings of a diffractometer.
+    ReciprocalPlane(Box<planes::Plane>),
     /// Look for the laws by which a crystal may twin, from its cell and space group.
     Twins(crystal::Twins),
+    /// Twin laws from the orientations of the domains, by their UB matrices or cells
+    TwinDomains(crystal::Domains),
     /// The layers of a phase with faults: an order drawn at random, the intensity along a rod, a
     /// plane of reciprocal space as a picture.
     #[command(subcommand)]
@@ -1569,8 +1628,10 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             centre,
             corners,
             map,
+            envelopes,
         } => {
             let look = Look {
+                envelopes: *envelopes,
                 map: map.clone(),
                 cells: cells.as_deref().and_then(|cells| cells.try_into().ok()),
                 arrows: *arrows,
@@ -1627,6 +1688,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             corners,
             reach,
             shape,
+            step,
         } => {
             let asked = Coordination {
                 centre: centre.clone(),
@@ -1636,7 +1698,8 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             let project = open(input)?.1;
             print!(
                 "{}",
-                polyhedra::polyhedra(&project, None, phase.as_deref(), asked.clone())?.text()
+                polyhedra::polyhedra(&project, None, phase.as_deref(), asked.clone(), *step)?
+                    .text()
             );
             if let Some(path) = shape {
                 let made = polyhedra::shape(&project, None, phase.as_deref(), asked)?;
@@ -1654,7 +1717,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         } => {
             let mut pairs = pair.clone();
             if let Some(table) = table {
-                pairs.extend(valence::read(table)?);
+                pairs.extend(valence::read(table)?.pairs);
             }
             let asked = Valences {
                 charges: valence::charges(charges)?,
@@ -1665,6 +1728,26 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             let found = valence::valences(&project, None, phase.as_deref(), asked)?;
             print!("{}", found.text());
         }
+        Action::Charges {
+            input,
+            phase,
+            charges,
+            pair,
+            table,
+        } => {
+            let mut pairs = pair.clone();
+            if let Some(table) = table {
+                pairs.extend(valence::read(table)?.pairs);
+            }
+            let asked = Valences {
+                charges: valence::charges(charges)?,
+                pairs,
+                ..Valences::default()
+            };
+            let project = open(input)?.1;
+            let found = valence::find_charges(&project, None, phase.as_deref(), asked)?;
+            print!("{}", found.text());
+        }
         Action::ValenceMap {
             input,
             ion,
@@ -1673,6 +1756,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             pair,
             table,
             well,
+            energy,
             radii,
             screening,
             reach,
@@ -1688,6 +1772,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 pairs: pair.clone(),
                 table: table.clone(),
                 wells: well.clone(),
+                energy: *energy,
                 radii: landscape::radii(radii)?,
                 screening: *screening,
                 reach: *reach,
@@ -1700,6 +1785,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 None => print!("{}", found.text()),
             }
         }
+        Action::Survey(args) => return survey::run(args),
         Action::Rietveld(args) => return refine(Method::Rietveld, args),
         Action::Lebail(args) => return refine(Method::LeBail, args),
         Action::Sequence(args) => return sequence(args),
@@ -1707,14 +1793,22 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Peaks(args) => peaks::run(args)?,
         Action::Index(args) => return index::run(args),
         Action::Propagation(args) => return waves::run(args),
+        Action::Zone(args) => zone::run(args)?,
         Action::Combine(args) => combine::run(args)?,
         Action::Pattern(asked) => change::run(asked)?,
         Action::Cell(args) => lattice::run(args)?,
         Action::Axes(args) => axes::run(args)?,
+        Action::Lower(args) => axes::lower(args)?,
         Action::Groups(args) => groups::find(args)?,
+        Action::Absences(args) => absences::run(args)?,
         Action::MagneticGroup(args) => groups::magnetic(args)?,
+        Action::MagneticSubgroups(args) => groups::lower(args)?,
+        Action::ModulatedSite(args) => groups::modulated_site(args)?,
+        Action::SuperspaceGroups(args) => groups::with_waves(args)?,
         Action::Reduce(args) => crystal::reduction(args)?,
+        Action::ReciprocalPlane(args) => planes::plane(args)?,
         Action::Twins(args) => crystal::twins(args)?,
+        Action::TwinDomains(args) => crystal::domains(args)?,
         Action::Layers(asked) => layers::run(asked)?,
         Action::Calculator(asked) => calculate::calculator(asked)?,
         Action::Mcp(args) => return serve(args),

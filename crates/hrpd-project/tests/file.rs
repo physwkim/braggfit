@@ -8,10 +8,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hrpd_engine::{
-    Amount, AngleCurve, Anomalous, BackgroundSpec, BeamAbsorption, Body, CellAxis, Cloud, Crenel,
-    DirectedPart, DisplacementWave, EnergyAbsorption, EnergyDispersive, ExtinctionModel, ExtraSize,
-    Flipping, Formula, FourierMoment, Harmonic, HklFactor, HklRule, HklShift, Hump, Image,
-    IncidentSpectrum, IntensityFormat, IntensityList, Internal, Interpolation, Line, Link,
+    Amount, AngleCurve, Anomalous, Average, BackgroundSpec, BeamAbsorption, Body, CellAxis, Cloud,
+    Crenel, DirectedPart, DisplacementWave, EnergyAbsorption, EnergyDispersive, ExtinctionModel,
+    ExtraSize, Flipping, Formula, FourierMoment, Harmonic, HklFactor, HklRule, HklShift, Hump,
+    Image, IncidentSpectrum, IntensityFormat, IntensityList, Internal, Interpolation, Line, Link,
     ListFile, Listed, Listing, LorentzLaw, Magnetic, MagneticAtom, MagneticCurve,
     MagneticFormFactor, Member, Modulated, ModulatedAtom, ModulatedMoment, Moments, Multipole,
     OrbitalCoefficient, OrbitalRadial, Orbitals, Period, Phase, PoleDensity, PoleShare, Poles,
@@ -1177,6 +1177,7 @@ versions! {
     version_54 54
     version_55 55
     version_56 56
+    version_57 57
 }
 
 #[test]
@@ -1518,6 +1519,11 @@ fn a_stack_with_faults_survives_with_its_values() {
             follows(Some(0.1), [0.0, 0.5, 1.0]),
         ],
         count: StackCount::Mean(30.0),
+        average: Some(Average::Cycle {
+            cycle: vec![1, 2],
+            group: "P 1".into(),
+        }),
+        width: Some([150.0, 90.0]),
     };
     let project = Project::new(setup).unwrap();
     let alone = Command::SetSymmetry {

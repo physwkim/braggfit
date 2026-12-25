@@ -7,7 +7,7 @@ use std::sync::Arc;
 use hrpd_engine::{
     Background, BackgroundSpec, Experiment, Formula, Hump, Humps, Member, Sides, State,
 };
-use hrpd_project::background::{Pick, add_peak, pick, points};
+use hrpd_project::background::{Find, Pick, add_peak, find, pick, pick_found, points};
 use hrpd_project::{Caller, Command, End, Method, Project, Snapshot};
 
 use common::{project, refine, setup, sqrt};
@@ -251,4 +251,80 @@ fn a_broad_peak_is_added_where_it_is_marked_and_refined_to_the_truth() {
     ] {
         assert!((own(name) - truth).abs() < near, "{name} {}", own(name));
     }
+}
+
+/// A background that falls and has a broad hump, sharp peaks that crowd towards high angles, and
+/// counts that scatter.
+fn made_up() -> (hrpd_io::Pattern, impl Fn(f64) -> f64) {
+    let level = |x: f64| {
+        let hump = 300.0 * (-((x - 25.0) / 9.0_f64).powi(2)).exp();
+        150.0 + 400.0 * (-x / 20.0_f64).exp() + hump
+    };
+    let mut data = hrpd_io::Pattern {
+        two_theta: (0..11_000).map(|i| 5.0 + 0.01 * f64::from(i)).collect(),
+        intensity: Vec::new(),
+        sigma: None,
+    };
+    let mut seed = 7_u64;
+    let peaks: Vec<f64> = (1..60).map(|n| 15.0 * f64::from(n).sqrt()).collect();
+    for x in &data.two_theta {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        let scatter = (seed >> 33) as f64 / f64::from(1_u32 << 31) - 0.5;
+        let lines = peaks.iter().map(|at| (-((x - at) / 0.08).powi(2)).exp());
+        let counts = level(*x) + 9000.0 * lines.sum::<f64>();
+        data.intensity.push(counts + 3.0 * scatter * counts.sqrt());
+    }
+    (data, level)
+}
+
+#[test]
+fn points_are_found_on_the_background_and_not_within_peaks() {
+    let (data, level) = made_up();
+    let excluded = [[60.0, 75.0]];
+    for (points, least) in [(15, 12), (40, 30), (100, 60)] {
+        let how = Find {
+            points,
+            ..Find::default()
+        };
+        let found = find(&data, &excluded, how).unwrap();
+        assert!((least..=points).contains(&found.len()), "{}", found.len());
+        for [at, height] in found {
+            let off = height - level(at);
+            assert!(off.abs() < 0.1 * level(at), "{points}: {off} at {at}");
+            assert!(!(60.0..=75.0).contains(&at), "{at}");
+        }
+    }
+    let how = Find {
+        from: Some(20.0),
+        to: Some(50.0),
+        ..Find::default()
+    };
+    let found = find(&data, &[], how).unwrap();
+    assert!(found.iter().all(|[at, _]| (20.0..=50.0).contains(at)));
+    let none = Find {
+        from: Some(20.0),
+        to: Some(20.5),
+        ..Find::default()
+    };
+    assert!(find(&data, &[], none).unwrap_err().contains("too few"));
+}
+
+#[test]
+fn found_points_replace_those_that_are_there() {
+    let project = project(20);
+    let first = Pick::Add(vec![[50.0, 40.0], [20.0, 60.0]]);
+    picks(&project, PATTERN, first).unwrap();
+    let snapshot = project.snapshot();
+    let how = Find {
+        points: 4,
+        ..Find::default()
+    };
+    let commands = pick_found(&snapshot, PATTERN, how).unwrap();
+    project.change(Caller::default(), commands).unwrap();
+    let data = &snapshot.experiment.patterns[0].setup.data;
+    let found = find(data, &[], how).unwrap();
+    for (now, wanted) in placed(&project).iter().zip(&found) {
+        assert!((now[0] - wanted[0]).abs() < 1e-3 && (now[1] - wanted[1]).abs() < 1e-9);
+    }
+    assert_eq!(placed(&project).len(), found.len());
 }

@@ -283,6 +283,7 @@ impl Screen {
         self.pick_all(&[path]);
     }
 
+    /// All of them at once, where many may be chosen.
     pub fn pick_all(&mut self, paths: &[&Path]) {
         let paths = paths.iter().map(|path| path.to_path_buf()).collect();
         self.picks.lock().unwrap().push(paths);

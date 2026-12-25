@@ -15,8 +15,9 @@ use crate::{Intensities, IntensityFormat, PatternError};
 pub struct CrystalFile {
     /// `columns` (h k l I σ and perhaps a domain, the indices real numbers), `fullprof`, `hklf3`,
     /// `hklf4`, `hklf5`, `sxd`, `denzo` (a .x file, of which the spots that go on in the next image
-    /// are left out), `cif`, or a Fortran format of h, k, l, I, σ and perhaps a domain
-    /// that passes over everything else with x: `(6x,3f7.3,2f10.2)`.
+    /// are left out), `cif`, `coll5` (the .fsq and .col files of the ILL), `d3` (the
+    /// flipping ratios of its D3, .fli and .bpbres), or a Fortran format of h, k, l, I, σ and
+    /// perhaps a domain that passes over everything else with x: `(6x,3f7.3,2f10.2)`.
     pub format: String,
     /// How many lines each reflection has in a Fortran format, which is of the first.
     #[serde(default = "one")]
@@ -27,6 +28,14 @@ pub struct CrystalFile {
     /// The values of columns or of a Fortran format are F and not F².
     #[serde(default)]
     pub amplitudes: bool,
+    /// Indices of each reflection in columns or in a Fortran format: from 4 on they are the orders
+    /// of the satellite, one for each wave, as Jana writes h k l m.
+    #[serde(default = "three")]
+    pub indices: usize,
+}
+
+fn three() -> usize {
+    3
 }
 
 fn one() -> usize {
@@ -41,15 +50,18 @@ impl CrystalFile {
             lines: 1,
             skip: 0,
             amplitudes: false,
+            indices: 3,
         }
     }
 }
 
 /// A place in reciprocal space.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Spot {
-    /// Indices, with the wave of a satellite in them.
+    /// Indices, with the wave of a satellite in them unless `orders` has it.
     pub q: [f64; 3],
+    /// How often each of the waves, which the file does not know, is to be added.
+    pub orders: Vec<i32>,
     /// From 0.
     pub domain: usize,
 }
@@ -90,7 +102,13 @@ impl CrystalData {
                           columns";
             return Err(PatternError::Content(reason.into()));
         }
+        if file.indices != 3 && !(is_free && (4..=6).contains(&file.indices)) {
+            let reason =
+                "a reflection has 3 indices, or up to 6 in columns and in a Fortran format";
+            return Err(PatternError::Content(reason.into()));
+        }
         let mut found = match format {
+            "columns" if file.indices > 3 => with_orders(text, file)?,
             "columns" => free(text, file.amplitudes)?,
             "fullprof" => list(IntensityFormat::Fullprof)?,
             "hklf3" => list(IntensityFormat::Hklf3)?,
@@ -99,14 +117,16 @@ impl CrystalData {
             "sxd" => sxd(text)?,
             "denzo" => denzo(text)?,
             "cif" => cif(text)?,
+            "coll5" => coll5(text)?,
+            "d3" => d3(text)?,
             _ if is_layout => {
                 let lines = (1..).zip(text.lines()).skip(file.skip);
-                layout(lines, format, file.lines, file.amplitudes)?
+                layout(lines, format, file)?
             }
             _ => {
                 return Err(PatternError::Content(format!(
-                    "{format} is none of columns, fullprof, hklf3, hklf4, hklf5, sxd, denzo, cif and a \
-                     Fortran format such as (6x,3f7.3,2f10.2)"
+                    "{format} is none of columns, fullprof, hklf3, hklf4, hklf5, sxd, denzo, cif, \
+                     coll5, d3 and a Fortran format such as (6x,3f7.3,2f10.2)"
                 )));
             }
         };
@@ -146,6 +166,7 @@ fn from_list(list: Intensities) -> Result<CrystalData, PatternError> {
             .map(|one| {
                 let wave = one.wave.map_or([0.0; 3], |n| waves[n]);
                 Spot {
+                    orders: Vec::new(),
                     q: std::array::from_fn(|i| f64::from(one.hkl[i]) + wave[i]),
                     domain: one.domain,
                 }
@@ -172,6 +193,7 @@ fn free(text: &str, amplitudes: bool) -> Result<CrystalData, PatternError> {
         }
         let wave = own.wave.map_or([0.0; 3], |n| found.waves[n]);
         spots.push(Spot {
+            orders: Vec::new(),
             q: std::array::from_fn(|i| own.hkl[i] + wave[i]),
             domain: own.domain,
         });
@@ -200,52 +222,148 @@ fn squares(values: [f64; 2], amplitudes: bool) -> [f64; 2] {
     if amplitudes { squared(values) } else { values }
 }
 
+/// h k l, the orders, the value, σ and perhaps a domain.
+fn entry(found: &[f64], file: &CrystalFile) -> Option<Measured> {
+    let (hkl, orders) = found.get(..file.indices)?.split_first_chunk()?;
+    let rest = &found[file.indices..];
+    let &[value, sigma] = rest.first_chunk()?;
+    let domain = match rest.get(2) {
+        Some(domain) => crate::intensities::whole(*domain).filter(|n| *n > 0)? as usize,
+        None => 1,
+    };
+    let orders = orders.iter().map(|m| crate::intensities::whole(*m));
+    let [value, sigma] = squares([value, sigma], file.amplitudes);
+    Some(Measured {
+        spots: vec![Spot {
+            q: *hkl,
+            orders: orders.collect::<Option<_>>()?,
+            domain: domain - 1,
+        }],
+        value,
+        sigma,
+    })
+}
+
+fn is_end(found: &[f64], indices: usize) -> bool {
+    (found.get(..indices)).is_some_and(|own| own.iter().all(|v| *v == 0.0))
+}
+
+fn with_orders(text: &str, file: &CrystalFile) -> Result<CrystalData, PatternError> {
+    let is_comment = |raw: &str| raw.is_empty() || raw.starts_with(['#', '!']);
+    let mut measured = Vec::new();
+    for (line, raw) in (1..).zip(text.lines().map(str::trim)) {
+        if is_comment(raw) {
+            continue;
+        }
+        let own: Option<Vec<f64>> = raw.split_whitespace().map(|v| v.parse().ok()).collect();
+        let own = own.and_then(|own| match is_end(&own, file.indices) {
+            true => Some(None),
+            false => entry(&own, file).map(Some),
+        });
+        match own {
+            Some(Some(own)) => measured.push(own),
+            Some(None) => break,
+            None => {
+                let what = format!("is not {} indices, an intensity and its σ", file.indices);
+                return Err(PatternError::Content(format!("line {line} {what}")));
+            }
+        }
+    }
+    Ok(CrystalData {
+        measured,
+        ..CrystalData::default()
+    })
+}
+
+/// What the program COLL5 writes, of four formats that differ in the length of their lines.
+fn coll5(text: &str) -> Result<CrystalData, PatternError> {
+    const FORMATS: [(usize, usize, &str); 4] = [
+        (71, 2, "(6x,3f7.3,2f10.2)"),
+        (70, 1, "(6x,3i4,2f10.2)"),
+        (68, 1, "(6x,3f6.2,f8.0,f4.0)"),
+        (74, 1, "(4x,3f6.2,2f10.2)"),
+    ];
+    let mut lines = (1..)
+        .zip(text.lines())
+        .filter(|(_, raw)| !raw.trim().is_empty());
+    let first = lines.next().ok_or(PatternError::TooShort)?;
+    let length = first.1.trim_end().len();
+    let Some((_, each, format)) = FORMATS.iter().find(|own| own.0 == length) else {
+        return Err(PatternError::Content(format!(
+            "the first line has {length} characters, and those of COLL5 have 71 (.fsq), 70, 68 or \
+             74 (.col): give the Fortran format instead"
+        )));
+    };
+    let file = CrystalFile {
+        lines: *each,
+        ..CrystalFile::new(format)
+    };
+    layout(std::iter::once(first).chain(lines), format, &file)
+}
+
+/// Ratios of one sample in one field; they are to be merged as intensities are.
+fn d3(text: &str) -> Result<CrystalData, PatternError> {
+    const FORMAT: &str = "(8x,3f8.3,24x,2f10.4)";
+    let whole = fields("(i8,3f8.3,3f8.2,2f10.4,f10.2,f10.3)").unwrap_or_default();
+    let of_file = |(line, raw): (usize, &str)| {
+        let found = split(raw, &whole)?;
+        Some((line, found.get(9).copied()??, found.get(10).copied()??))
+    };
+    let lines = || {
+        (1..)
+            .zip(text.lines())
+            .filter(|(_, raw)| !raw.trim().is_empty())
+    };
+    let mut first = None;
+    for own in lines() {
+        if numbers(own.1).iter().all(|v| *v == 0.0) {
+            break;
+        }
+        let (line, temperature, field) =
+            of_file(own).ok_or_else(|| fail(own.0, "does not follow the format of D3"))?;
+        let (t, h): (f64, f64) = *first.get_or_insert((temperature, field));
+        if (temperature - t).abs() > 0.05 * t.abs() + 0.1 || (field - h).abs() > 0.01 * h.abs() {
+            let what = format!(
+                "has {temperature} K and a field of {field}, and the first reflection {t} K and \
+                 {h}: put each into a file of its own, or pass over both with {FORMAT}"
+            );
+            return Err(PatternError::Content(format!("line {line} {what}")));
+        }
+    }
+    layout(lines(), FORMAT, &CrystalFile::new(FORMAT))
+}
+
 /// Up to 0 0 0.
 fn layout<'a>(
     lines: impl Iterator<Item = (usize, &'a str)>,
     format: &str,
-    each: usize,
-    amplitudes: bool,
+    file: &CrystalFile,
 ) -> Result<CrystalData, PatternError> {
     let own = fields(format);
     let own = own.ok_or_else(|| {
         PatternError::Content(format!("{format} is not a Fortran format of i, f and x"))
     })?;
     let count = own.iter().filter(|field| field.0 != Kind::Skip).count();
-    if !(5..=6).contains(&count) || each == 0 {
+    let least = file.indices + 2;
+    if !(least..=least + 1).contains(&count) || file.lines == 0 {
         return Err(PatternError::Content(format!(
-            "{format} has {count} numbers in place of h, k, l, I, σ and perhaps a domain: pass over \
-             the others with x"
+            "{format} has {count} numbers in place of {} indices, I, σ and perhaps a domain: pass \
+             over the others with x",
+            file.indices
         )));
     }
     let mut measured = Vec::new();
     let lines = lines.filter(|(_, raw)| !raw.trim().is_empty());
-    for (line, raw) in lines.step_by(each) {
-        let read = || {
-            let found = split(raw, &own)?;
-            let q = [found[0]?, found[1]?, found[2]?];
-            if q == [0.0; 3] {
-                return Some(None);
-            }
-            let domain = match found.get(5) {
-                Some(domain) => crate::intensities::whole((*domain)?).filter(|n| *n > 0)? as usize,
-                None => 1,
-            };
-            Some(Some((q, [found[3]?, found[4]?], domain)))
-        };
-        let own = read().ok_or_else(|| fail(line, "does not follow the Fortran format"))?;
-        let Some((q, values, domain)) = own else {
+    for (line, raw) in lines.step_by(file.lines) {
+        let found = split(raw, &own).unwrap_or_default();
+        // A last line of 0 0 0 may have nothing more.
+        let known: Vec<f64> = found.iter().map_while(|own| *own).collect();
+        if is_end(&known, file.indices) {
             break;
-        };
-        let [value, sigma] = squares(values, amplitudes);
-        measured.push(Measured {
-            spots: vec![Spot {
-                q,
-                domain: domain - 1,
-            }],
-            value,
-            sigma,
-        });
+        }
+        let own = (known.len() == found.len()).then(|| entry(&known, file));
+        let own = own.flatten();
+        measured.push(own.ok_or_else(|| fail(line, "does not follow the Fortran format"))?);
     }
     Ok(CrystalData {
         measured,
@@ -278,7 +396,11 @@ fn sxd(text: &str) -> Result<CrystalData, PatternError> {
         let (q, value, sigma) =
             read().ok_or_else(|| fail(line, "does not follow the format of the file"))?;
         measured.push(Measured {
-            spots: vec![Spot { q, domain: 0 }],
+            spots: vec![Spot {
+                q,
+                orders: Vec::new(),
+                domain: 0,
+            }],
             value,
             sigma,
         });
@@ -313,6 +435,7 @@ fn denzo(text: &str) -> Result<CrystalData, PatternError> {
                 spots: vec![Spot {
                     q: [h, k, l],
                     domain: 0,
+                    orders: Vec::new(),
                 }],
                 value,
                 sigma,
@@ -411,7 +534,11 @@ fn reflections(words: &[Word]) -> Result<Vec<Measured>, PatternError> {
             })?;
             let [value, sigma] = squares(values, amplitude);
             measured.push(Measured {
-                spots: vec![Spot { q, domain: 0 }],
+                spots: vec![Spot {
+                    q,
+                    orders: Vec::new(),
+                    domain: 0,
+                }],
                 value,
                 sigma,
             });
@@ -431,7 +558,7 @@ mod tests {
         let found = CrystalData::parse(text, file).unwrap();
         (found.measured.iter())
             .map(|own| {
-                let [spot] = own.spots[..] else {
+                let [spot] = &own.spots[..] else {
                     panic!("a sum")
                 };
                 (spot.q, spot.domain, own.value, own.sigma)
@@ -447,6 +574,84 @@ mod tests {
         ([1.0, 0.0, -2.0], 0, 120.5, 3.25),
         ([0.5, 1.0, 3.0], 0, -1.0, 2.0),
     ];
+
+    #[test]
+    fn files_of_coll5_are_told_by_the_length_of_their_lines() {
+        let angles = "   10.10   20.20   30.30";
+        let fsq = |h: f64, k: f64, l: f64, value: f64, sigma: f64| {
+            format!("    11{h:7.3}{k:7.3}{l:7.3}{value:10.2}{sigma:10.2}{angles}\n more of it\n")
+        };
+        let all = fsq(1.0, 0.0, -2.0, 120.5, 3.25) + &fsq(0.5, 1.0, 3.0, -1.0, 2.0);
+        let file = CrystalFile::new("coll5");
+        assert_eq!(read(&all, &file), WANTED);
+        let col = |h: f64, k: f64, l: f64, value: f64, sigma: f64| {
+            format!("  11{h:6.2}{k:6.2}{l:6.2}{value:10.2}{sigma:10.2}{angles}   40.40\n")
+        };
+        let all = col(1.0, 0.0, -2.0, 120.5, 3.25) + &col(0.5, 1.0, 3.0, -1.0, 2.0);
+        assert_eq!(read(&all, &file), WANTED);
+        let whole = |numor: i32, h: i32, k: i32, l: i32, value: f64, sigma: f64| {
+            format!("{numor:6}{h:4}{k:4}{l:4}{value:10.2}{sigma:10.2}{angles}   40.40\n")
+        };
+        // Numbers without a space between them.
+        let all =
+            whole(123_456, -101, -102, -103, 1_234_567.25, 2.0) + &whole(1, 1, 0, 0, 5.0, 1.0);
+        let found = read(&all, &file);
+        assert_eq!(found[0], ([-101.0, -102.0, -103.0], 0, 1_234_567.25, 2.0));
+        let short = |value: f64, sigma: f64| {
+            format!("    11  1.00  0.00 -2.00{value:7.0}.{sigma:3.0}.{angles}   40.40\n")
+        };
+        let all = short(120.0, 3.0) + &short(90.0, 2.0);
+        assert_eq!(read(&all, &file)[1], ([1.0, 0.0, -2.0], 0, 90.0, 2.0));
+        assert!(refused("1 2 3 4 5\n", &file).contains("9 characters"));
+    }
+
+    #[test]
+    fn flipping_ratios_of_d3_are_of_one_field() {
+        let line = |h: f64, ratio: f64, field: f64| {
+            format!(
+                "{:8}{h:8.3}{:8.3}{:8.3}{:8.2}{:8.2}{:8.2}{ratio:10.4}{:10.4}{:10.2}{field:10.3}\n",
+                1234, 0.0, 2.0, 10.1, 20.2, 0.0, 0.0125, 1.52
+            )
+        };
+        let file = CrystalFile::new("d3");
+        let found = read(&(line(1.0, 1.25, 5.0) + &line(2.0, 0.8, 5.0)), &file);
+        assert_eq!(found[1], ([2.0, 0.0, 2.0], 0, 0.8, 0.0125));
+        let error = refused(&(line(1.0, 1.25, 5.0) + &line(2.0, 0.8, 9.0)), &file);
+        assert!(
+            error.contains("a field of 9") && error.contains("line 2"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn more_than_three_indices_are_orders() {
+        let file = CrystalFile {
+            indices: 5,
+            ..CrystalFile::new("columns")
+        };
+        let text =
+            "# h k l m n I s\n1 0 -2 0 1 120.5 3.25\n0 0 0 1 0 7 1\n0 0 0 0 0 0 0\n9 9 9 9\n";
+        let found = CrystalData::parse(text, &file).unwrap().measured;
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].spots[0].orders, [0, 1]);
+        assert_eq!(
+            (found[1].value, &found[1].spots[0].orders),
+            (7.0, &vec![1, 0])
+        );
+        let fixed = CrystalFile {
+            indices: 4,
+            ..CrystalFile::new("(4i4,2f8.2)")
+        };
+        let text = "   1   0  -2  -1  120.50    3.25\n   0   0   0   1    7.00    1.00\n   0   0   0   0\n";
+        let found = CrystalData::parse(text, &fixed).unwrap().measured;
+        assert_eq!((found.len(), &found[0].spots[0].orders), (2, &vec![-1]));
+        assert!(refused("1 0 0 0.5 7 1\n", &CrystalFile { indices: 4, ..file }).contains("line 1"));
+        let file = CrystalFile {
+            indices: 4,
+            ..CrystalFile::new("hklf4")
+        };
+        assert!(refused("", &file).contains("indices"));
+    }
 
     #[test]
     fn a_layout_passes_over_what_is_not_needed() {

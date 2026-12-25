@@ -1,7 +1,9 @@
 //! The tools that take an unknown phase from its peaks to a cell, and what their jobs say.
 
 use hrpd_project::compare::{Candidate, Compared, Group, Trial, Tried};
-use hrpd_project::index::{self, Cell, Found, Lattice, Method, Options, Stage, System};
+use hrpd_project::index::{
+    self, Cell, Content, Found, Known, Lattice, Limits, Method, Options, Stage, System,
+};
 use hrpd_project::numbers::{number, with_esd};
 use hrpd_project::{AddCell as Adding, Compare as Comparing, End, JobStatus, Kind, Project};
 use rmcp::schemars::{self, JsonSchema};
@@ -13,9 +15,10 @@ use serde_json::{Value, json};
 pub enum MethodName {
     Trial,
     Dichotomy,
+    Zones,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SystemName {
     Cubic,
@@ -32,6 +35,22 @@ impl From<MethodName> for Method {
         match name {
             MethodName::Trial => Self::Trial,
             MethodName::Dichotomy => Self::Dichotomy,
+            MethodName::Zones => Self::Zones,
+        }
+    }
+}
+
+impl From<crate::groups::System> for SystemName {
+    fn from(system: crate::groups::System) -> Self {
+        use crate::groups::System as Of;
+        match system {
+            Of::Triclinic => Self::Triclinic,
+            Of::Monoclinic => Self::Monoclinic,
+            Of::Orthorhombic => Self::Orthorhombic,
+            Of::Tetragonal => Self::Tetragonal,
+            Of::Trigonal => Self::Trigonal,
+            Of::Hexagonal => Self::Hexagonal,
+            Of::Cubic => Self::Cubic,
         }
     }
 }
@@ -50,6 +69,17 @@ impl From<SystemName> for System {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContentAsked {
+    /// Of a formula unit or a molecule with its solvent, in g/mol.
+    pub weight: f64,
+    /// In g/cm³.
+    pub density: f64,
+    /// By how much the density may be off, in g/cm³; a tenth of it if left out.
+    pub within: Option<f64>,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Index {
@@ -58,8 +88,17 @@ pub struct Index {
     pub pattern: Option<String>,
     /// All crystal systems if left out.
     pub systems: Option<Vec<SystemName>>,
-    /// Both if left out: the one confirms the cells of the other.
+    /// Trial and dichotomy if left out: the one confirms the cells of the other.
     pub methods: Option<Vec<MethodName>>,
+    /// Only refines these cells on the peaks and judges them, without a search: each a, b, c in Å,
+    /// then α, β, γ in degrees. The systems and limits do not count then.
+    pub cells: Option<Vec<[f64; 6]>>,
+    /// For the method of zones: planes of the reciprocal lattice to start from instead of looking
+    /// for them, each the d of two reflections in Å and the angle between their reciprocal
+    /// vectors in degrees.
+    pub zones: Option<Vec<[f64; 3]>>,
+    /// The same by the places of two peaks each, whose reciprocal vectors span a zone.
+    pub spans: Option<Vec<[f64; 2]>>,
     /// How many of the first peaks the cell has to explain, 20 if left out.
     pub lines: Option<usize>,
     /// How many of them may belong to something else, 5 if left out. All but five may.
@@ -69,6 +108,14 @@ pub struct Index {
     pub zero: Option<f64>,
     /// The largest volume of a cell in Å³; found from where the peaks are densest if left out.
     pub volume: Option<f64>,
+    /// The smallest volume of a cell in Å³.
+    pub least_volume: Option<f64>,
+    /// The longest a, b and c in Å, of the setting that is told: a ≤ b ≤ c in an orthorhombic cell.
+    pub longest: Option<[f64; 3]>,
+    /// The least and the greatest β of a monoclinic cell in degrees, from 90 on.
+    pub beta: Option<[f64; 2]>,
+    /// Weight and density, if they are known: the cell holds a whole number of formula units.
+    pub content: Option<ContentAsked>,
     /// The least M(N) of a cell that is told, 5 if left out.
     pub merit: Option<f64>,
     /// Processors to use, all if left out.
@@ -93,8 +140,23 @@ impl From<Index> for index::Index {
                 impurities: asked.impurities.unwrap_or(usual.impurities),
                 zero: asked.zero,
                 volume: asked.volume,
+                limits: Limits {
+                    volume: asked.least_volume,
+                    longest: asked.longest,
+                    beta: asked.beta,
+                    content: asked.content.map(|own| Content {
+                        weight: own.weight,
+                        density: own.density,
+                        within: own.within,
+                    }),
+                },
+                zones: Known {
+                    zones: asked.zones.unwrap_or_default(),
+                    pairs: asked.spans.unwrap_or_default(),
+                },
                 merit: asked.merit.unwrap_or(usual.merit),
             },
+            cells: asked.cells.unwrap_or_default(),
             threads: asked.threads.unwrap_or(0),
             minutes: asked.minutes,
         }
@@ -344,6 +406,7 @@ pub fn method(method: Method) -> &'static str {
     match method {
         Method::Trial => "trial",
         Method::Dichotomy => "dichotomy",
+        Method::Zones => "zones",
     }
 }
 
@@ -383,6 +446,7 @@ fn of_cell((index, cell): (usize, &Cell)) -> Value {
         "explained": cell.explained,
         "possible": cell.possible,
         "found_by": methods.collect::<Vec<_>>(),
+        "given": cell.methods.is_empty(),
     })
 }
 
@@ -401,6 +465,17 @@ pub fn progress(status: &JobStatus, value: &mut Value) {
     value["problems"] = problems.collect();
     value["pattern"] = json!(found.pattern);
     value["lines"] = json!(found.lines);
+    let zones = found.zones.iter().map(|zone| {
+        let [one, two, angle] = zone.mesh();
+        json!({
+            "d": [one, two],
+            "angle": angle,
+            "zero_shift": zone.zero,
+            "rank": zone.rank,
+            "explained": zone.explained(),
+        })
+    });
+    value["zones"] = zones.collect();
     let cells = found.cells.iter().enumerate().map(of_cell);
     value["cells"] = cells.collect();
     if let Ok(best) = assigned(status, 1) {

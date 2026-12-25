@@ -4,6 +4,8 @@
 
 mod boxes;
 mod lattice;
+mod letter;
+mod shape;
 pub mod zone;
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +15,8 @@ use crate::{IndexError, refuse};
 use boxes::Hunt;
 pub use lattice::Basic;
 use lattice::{Near, Space};
+use letter::Letters;
+pub use shape::{Face, Mark, Shape, Special, shape};
 use zone::{Stratum, strata};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -43,6 +47,10 @@ pub struct Options {
     /// Whether two vectors together are tried; if left out, where one alone does not do.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub two: Option<bool>,
+    /// If one to three points of the zone together explain at least so many percent of the lines,
+    /// the smallest such sets are the answer and nothing else is tried.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub points: Option<f64>,
 }
 
 impl Default for Options {
@@ -53,6 +61,7 @@ impl Default for Options {
             orders: 1,
             impurities: None,
             two: None,
+            points: None,
         }
     }
 }
@@ -62,7 +71,9 @@ impl Options {
     pub const MOST_ORDERS: u8 = 7;
     pub const MOST_LINES: usize = 64;
 
-    fn left(&self, lines: usize) -> usize {
+    /// How many of so many lines may belong to something else.
+    #[must_use]
+    pub fn left(&self, lines: usize) -> usize {
         self.impurities.unwrap_or(lines / 5)
     }
 
@@ -72,6 +83,9 @@ impl Options {
                 "the orders of the satellites go from 1 to {}",
                 Self::MOST_ORDERS
             ));
+        }
+        if (self.points).is_some_and(|share| !(share > 0.0 && share <= 100.0)) {
+            return refuse("the share of the lines for sets of points is above 0 and up to 100 %");
         }
         Ok(())
     }
@@ -89,6 +103,9 @@ pub struct Wave {
     pub kind: Kind,
     /// The vectors of its kind, as `(0, u, 1/2)`.
     pub form: String,
+    /// The letter of a point or line of the zone, for the standard axes of the lattice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letter: Option<String>,
 }
 
 /// A line with the satellite that a vector gives it: `hkl` + `order`·k.
@@ -114,7 +131,7 @@ pub struct Indexed {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Solution {
-    /// One, or two together.
+    /// One, or up to three together.
     pub waves: Vec<Wave>,
     /// Vectors that put a satellite at the same place of every line, in the stead of the last.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -129,6 +146,8 @@ pub struct Solution {
 const KEPT: usize = 20;
 /// Special vectors that a second one is looked for beside.
 const FIRST: usize = 3;
+/// Points of the zone that make a set.
+const SET: usize = 3;
 
 /// The vectors that explain the lines, the best first; a search that `stop` ends gives what it
 /// has. `told` counts the vectors and boxes tried.
@@ -157,12 +176,20 @@ pub fn search(
     }
     let space = Space::of(basic)?;
     let strata = strata(&space.operations);
+    let letters = Letters::of(&space);
+    if let Some(share) = options.points {
+        let hunt = Hunt::new(&space, lines, options, threads.max(1), told, stop)?;
+        let sets = hunt.sets(&strata, &letters, share);
+        if !sets.is_empty() {
+            return Ok(sets);
+        }
+    }
     let hunt = |lines: &[Line]| -> Result<Vec<Solution>, IndexError> {
         let mut hunt = Hunt::new(&space, lines, options, threads.max(1), told, stop)?;
         for own in strata.iter().filter(|own| own.kind() <= options.upto) {
             hunt.stratum(own);
         }
-        Ok(hunt.solutions(&strata))
+        Ok(hunt.solutions(&strata, &letters))
     };
     let mut found = hunt(lines)?;
     let lacks = |own: &Solution| own.explained < lines.len() || own.waves[0].kind == Kind::General;
@@ -205,12 +232,19 @@ impl Stratum {
 }
 
 impl Wave {
-    fn new(space: &Space, near: &Near, stratum: &Stratum, esd: Option<[f64; 3]>) -> Self {
+    fn new(
+        space: &Space,
+        letters: &Letters,
+        near: &Near,
+        stratum: &Stratum,
+        esd: Option<[f64; 3]>,
+    ) -> Self {
         Self {
             k: near.k,
             esd,
             kind: stratum.kind(),
             form: space.form(near, stratum),
+            letter: (letters.name(&space.operations, stratum, near.own)).map(str::to_owned),
         }
     }
 }

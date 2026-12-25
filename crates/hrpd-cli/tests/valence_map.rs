@@ -35,6 +35,19 @@ fn a_map_of_mismatch_and_one_of_energy_are_made() {
         !done.status.success() && said.contains("radius of S6+"),
         "{said}"
     );
+    // Made up.
+    let ions = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ions.txt");
+    let lines = "Pb2+ 0.13 1.2 9\nS6+ 0.1 0.3 4\nO2- 0.2 1.4\n";
+    std::fs::write(&ions, lines).unwrap();
+    let table = ["--table", ions.to_str().unwrap()];
+    let done = run(&[&table[..], &["--energy", "--screening", "0.7"]].concat());
+    let said = String::from_utf8_lossy(&done.stderr);
+    assert!(done.status.success(), "{said}");
+    let text = String::from_utf8(done.stdout).unwrap();
+    assert!(text.contains("energy of Pb2+"), "{text}");
+    let done = run(&["--pair", "Pb2+ O2- 2.112", "--energy"]);
+    let said = String::from_utf8_lossy(&done.stderr);
+    assert!(said.contains("needs one with softness"), "{said}");
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("valence-map.ccp4");
     let more = ["--radii", "Pb=1.19, S=0.29", "--screening", "0.75", "--out"];
     let done = run(&[&energy, &more[..], &[path.to_str().unwrap()]].concat());

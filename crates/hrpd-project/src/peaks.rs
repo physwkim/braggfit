@@ -22,6 +22,16 @@ pub struct Listed {
     /// Its place was given, not fitted.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub by_hand: bool,
+    /// How far its reflection may be from its place, where that was given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<f64>,
+}
+
+impl Listed {
+    /// How far a cell may place its reflection from it.
+    pub fn tolerance(&self, axis: Axis) -> f64 {
+        (self.within).unwrap_or_else(|| self.peak.tolerance(axis == Axis::Angle))
+    }
 }
 
 /// What is changed in a list. The peaks are numbered from 1 by rising place.
@@ -49,6 +59,12 @@ pub enum PeakEdit {
     Place {
         peak: usize,
         at: f64,
+    },
+    /// How far a cell may place their reflections from them, in the unit of the places; from the
+    /// fit without a number.
+    Within {
+        peaks: Vec<usize>,
+        within: Option<f64>,
     },
     /// Fits every peak again from where it is, also those placed by hand.
     Fit,
@@ -114,6 +130,7 @@ fn fitted(
         peak,
         used: true,
         by_hand: false,
+        within: None,
     });
     Ok(listed.collect())
 }
@@ -188,7 +205,7 @@ pub(crate) fn edit(
                     if before.by_hand || !places.iter().any(near) {
                         own = before.clone();
                     }
-                    own.used = before.used;
+                    (own.used, own.within) = (before.used, before.within);
                 }
                 both.push(own);
             }
@@ -237,6 +254,18 @@ pub(crate) fn edit(
             let own = &mut peaks[peak - 1];
             (own.peak.at, own.peak.at_esd, own.by_hand) = (*at, 0.0, true);
         }
+        PeakEdit::Within {
+            peaks: numbers,
+            within,
+        } => {
+            known(numbers)?;
+            if within.is_some_and(|own| !(own > 0.0 && own.is_finite())) {
+                return refuse(pattern, "the error of a place is a number above 0");
+            }
+            for number in numbers {
+                peaks[number - 1].within = *within;
+            }
+        }
         PeakEdit::Fit => {
             if peaks.is_empty() {
                 return refuse(pattern, "there are no peaks to fit: find or add some");
@@ -246,6 +275,7 @@ pub(crate) fn edit(
             for (own, fresh) in peaks.iter_mut().zip(fresh) {
                 *own = Listed {
                     used: own.used,
+                    within: own.within,
                     ..fresh
                 };
             }

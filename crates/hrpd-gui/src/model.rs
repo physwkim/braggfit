@@ -455,7 +455,10 @@ pub fn offered(example: &Value, member: &Member) -> bool {
 
 /// Name of an example among others of its kind.
 pub fn example_name(example: &Value) -> String {
-    let kind = crate::forms::kind(example).replace('_', " ");
+    let kind = match crate::corrections::named(example) {
+        Some(named) => named.title.to_owned(),
+        None => crate::forms::kind(example).replace('_', " "),
+    };
     if let Some(pulse) = example["time_of_flight"]["pulse"].as_str() {
         return format!("{kind}, {}", pulse.replace('_', " "));
     }
@@ -470,9 +473,9 @@ pub fn example_name(example: &Value) -> String {
     }
     if let Some(mixture) = example.get("texture_mixture") {
         let rest = if mixture["rest"].is_null() {
-            "and untextured"
+            "the rest at random"
         } else {
-            "several directions"
+            "the rest along one more"
         };
         return format!("{kind}, {rest}");
     }

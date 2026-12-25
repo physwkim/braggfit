@@ -236,10 +236,10 @@ fn a_step_shows_what_is_used() {
     screen.tool("Corrections");
     changes(&mut screen, "correction", |s| {
         s.click("Add correction");
-        s.take("march");
+        s.take("March-Dollase");
     });
     screen.click("1 Data");
-    screen.until("in its step", |s| s.sees("Remove march"));
+    screen.until("in its step", |s| s.sees("Remove March-Dollase"));
     screen.tool("Restraints");
     enters(&mut screen, "add restraint", "g: Pb1 - O1 = 2.5 +- 0.02");
     screen.click("2 Phases");
@@ -256,7 +256,11 @@ fn an_overall_b_and_the_wavelength_of_a_line_stand_in_their_steps() {
     screen.click("1 Data");
     enters(&mut screen, "another line pattern: line", "1.0025, 0.5");
     screen.tool("Corrections");
-    for kind in ["overall displacement", "line wavelength", "line ratio"] {
+    for kind in [
+        "Overall B of a phase",
+        "Wavelength of another line",
+        "Intensity of another line",
+    ] {
         changes(&mut screen, "correction", |s| {
             s.reach("Add correction");
             s.click("Add correction");

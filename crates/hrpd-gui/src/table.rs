@@ -342,6 +342,7 @@ fn describe(snapshot: &Snapshot, notation: Notation) -> String {
         }
         Command::AddPhase { name, path } => format!("phase {name} from {}", path.display()),
         Command::ChangeAxes(change) => format!("{} on other axes", change.phase),
+        Command::LowerSymmetry(change) => format!("{} in a subgroup", change.phase),
         Command::AddCell(add) => format!("phase {} from its cell", add.name),
         Command::SetRestraints(restraints) => match restraints.len() {
             0 => "no restraints".into(),
@@ -461,6 +462,10 @@ fn describe(snapshot: &Snapshot, notation: Notation) -> String {
                     format!("peaks of {pattern} that a cell explains not used")
                 }
                 PeakEdit::Place { peak, at } => format!("peak {peak} of {pattern} at {at}"),
+                PeakEdit::Within { peaks, within } => match within {
+                    Some(own) => format!("peak {} within {own}", numbers(peaks)),
+                    None => format!("peak {} within the error of its fit", numbers(peaks)),
+                },
                 PeakEdit::Fit => format!("peaks of {pattern} fitted again"),
                 PeakEdit::Clear => format!("no peaks of {pattern}"),
             }

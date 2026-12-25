@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Body, CellAxis, Component, DirectedPart, Experiment, ExtraSize, FourierMoment, HklRule,
-    HklShift, IntensityList, Internal, Line, Link, ListKind, Magnetic, MagneticAtom,
+    Average, Body, CellAxis, Component, DirectedPart, Experiment, ExtraSize, FourierMoment,
+    HklRule, HklShift, IntensityList, Internal, Line, Link, ListKind, Magnetic, MagneticAtom,
     MagneticDomain, MagneticFormFactor, Member, Moments, Phase, RadialTerm, Radiation, Sampling,
     Setup, SizeShape, StackCount, StackLayer, StackTransition, Stacked, State, StrainComponent,
     StrainLaw, TermSpec, TextureAxis, Tls,
@@ -824,22 +824,43 @@ fn faults_go_along_while_the_stacking_axis_stays() {
         }],
         transitions: vec![next(Some(0.8), [0.0; 3]), next(None, [0.31, 0.12, 0.02])],
         count: StackCount::Infinite,
+        average: Some(Average::Cycle {
+            cycle: vec![2],
+            group: "P 1".into(),
+        }),
+        width: None,
     };
-    let project = xray(LAYER);
-    project
-        .execute(Command::SetFaults {
-            phase: "g".into(),
-            faults: Some(faults),
-        })
-        .unwrap();
+    let with = |faults: Stacked| {
+        let project = xray(LAYER);
+        let phase = "g".into();
+        let faults = Some(faults);
+        project
+            .execute(Command::SetFaults { phase, faults })
+            .unwrap();
+        project
+    };
+    let wide = with(Stacked {
+        width: Some([80.0, 120.0]),
+        ..faults.clone()
+    });
+    let project = with(faults);
     state(&project, "g/stacking_2_x", FREE);
     let sheared = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 1.0]];
     refused(&project, sheared, "faults along its c axis");
     refused(&project, back(TO_C), "faults along its c axis");
+    refused(&wide, IN_LAYER, "its direction has to stay");
     // The command compares the patterns itself, and these are slow to calculate.
     let turn = |axes| project.execute(asked(axes, [0.0; 3])).unwrap();
     let before = now(&project);
+    let average = || {
+        let phase = now(&project).experiment.patterns[0].setup.phases[0].clone();
+        let faults = phase.faults.as_ref().unwrap();
+        faults.average_crystal(phase.cell()).unwrap().unwrap().0
+    };
+    let crystal = average();
     turn(IN_LAYER);
+    let turned = average();
+    assert!((crystal.iter().zip(turned)).all(|(one, two)| (one - two).abs() < 1.0e-9));
     turn(back(IN_LAYER));
     let probability = "g/stacking_1_probability";
     assert_eq!(

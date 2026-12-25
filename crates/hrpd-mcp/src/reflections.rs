@@ -136,7 +136,7 @@ pub const ABOUT_MERGED: &str = "means over the equivalents by the magnetic group
      where that is larger; what the model forbids is left out";
 
 /// h, k and l with the propagation vector of a satellite.
-fn place(own: &Mean) -> [f64; 3] {
+pub(crate) fn place(own: &Mean) -> [f64; 3] {
     std::array::from_fn(|i| f64::from(own.component.hkl[i]) + own.wave[i])
 }
 

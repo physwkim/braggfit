@@ -1,15 +1,15 @@
 //! The search for the cell of an unknown phase.
 
-use egui::{Align, Button, ComboBox, Layout, ScrollArea, Sense, TextEdit, Ui};
+use egui::{Align, Button, CollapsingHeader, ComboBox, Layout, ScrollArea, Sense, TextEdit, Ui};
 use egui_extras::{Column, TableBuilder};
 use hrpd_mcp::cells::{FIRST, constants, method, stage, system};
 use hrpd_project::compare::{Candidate, Compared, Trial};
-use hrpd_project::index::{Cell, Found, Index, Method, Options, System};
+use hrpd_project::index::{Cell, Content, Found, Index, Known, Limits, Method, Options, System};
 use hrpd_project::peaks::{Listed, PeakEdit};
 use hrpd_project::{AddCell, Command, Compare, End, JobStatus, Method as Fit};
 
 use super::desk::{Desk, caption, colored, name};
-use crate::cells::{number, parse_optional, parse_whole};
+use crate::cells::{number, parse_optional, parse_value, parse_whole};
 use crate::plot::PeakMark;
 use crate::session::{Action, Subject};
 
@@ -20,6 +20,15 @@ pub struct Cells {
     impurities: String,
     zero: String,
     volume: String,
+    given: String,
+    zones: String,
+    spans: String,
+    least_volume: String,
+    longest: String,
+    beta: String,
+    weight: String,
+    density: String,
+    density_error: String,
     minutes: String,
     refused: Option<String>,
     /// Of the job whose cells are shown.
@@ -39,11 +48,20 @@ impl Default for Cells {
         let usual = Options::default();
         Self {
             systems: [true; System::ALL.len()],
-            methods: [true; Method::ALL.len()],
+            methods: Method::ALL.map(|own| Method::USUAL.contains(&own)),
             lines: number(usual.lines as f64),
             impurities: number(usual.impurities as f64),
             zero: String::new(),
             volume: String::new(),
+            given: String::new(),
+            zones: String::new(),
+            spans: String::new(),
+            least_volume: String::new(),
+            longest: String::new(),
+            beta: String::new(),
+            weight: String::new(),
+            density: String::new(),
+            density_error: String::new(),
             minutes: String::new(),
             refused: None,
             job: None,
@@ -63,6 +81,53 @@ fn ticked<T: Copy>(all: &[T], ticks: &[bool]) -> Vec<T> {
 }
 
 impl Cells {
+    fn limits(&self) -> Result<Limits, String> {
+        let all = |text: &str| {
+            text.split([',', ' '])
+                .filter(|s| !s.is_empty())
+                .map(parse_value)
+                .collect::<Result<Vec<f64>, _>>()
+        };
+        let content =
+            [&self.weight, &self.density, &self.density_error].map(|own| parse_optional(own));
+        let [weight, density, within] = content;
+        Ok(Limits {
+            volume: parse_optional(&self.least_volume)?,
+            longest: match all(&self.longest)?[..] {
+                [] => None,
+                [edge] => Some([edge; 3]),
+                [a, b, c] => Some([a, b, c]),
+                _ => return Err("longest a, b, c takes one number or three".into()),
+            },
+            beta: match all(&self.beta)?[..] {
+                [] => None,
+                [from, to] => Some([from, to]),
+                _ => return Err("β takes the least and the greatest: 90, 125".into()),
+            },
+            content: match (weight?, density?) {
+                (None, None) => None,
+                (Some(weight), Some(density)) => Some(Content {
+                    weight,
+                    density,
+                    within: within?,
+                }),
+                _ => return Err("weight and density go together".into()),
+            },
+        })
+    }
+
+    /// The cells to refine, one after another with a semicolon between.
+    fn given(&self) -> Result<Vec<[f64; 6]>, String> {
+        several(&self.given, "a cell is a, b, c, α, β, γ")
+    }
+
+    fn known_zones(&self) -> Result<Known, String> {
+        Ok(Known {
+            zones: several(&self.zones, "a zone is two spacings and the angle between")?,
+            pairs: several(&self.spans, "a zone is spanned by the places of two peaks")?,
+        })
+    }
+
     fn read(&self, pattern: &str) -> Result<Index, String> {
         Ok(Index {
             pattern: Some(pattern.to_owned()),
@@ -73,8 +138,11 @@ impl Cells {
                 impurities: parse_whole(&self.impurities)?,
                 zero: parse_optional(&self.zero)?,
                 volume: parse_optional(&self.volume)?,
+                limits: self.limits()?,
+                zones: self.known_zones()?,
                 ..Options::default()
             },
+            cells: self.given()?,
             threads: 0,
             minutes: parse_optional(&self.minutes)?,
         })
@@ -144,6 +212,10 @@ impl Cells {
                 let about = match own {
                     Method::Trial => "Small indices are tried on a few of the first lines",
                     Method::Dichotomy => "Ranges of the cell edges are halved until few are left",
+                    Method::Zones => {
+                        "Planes of the reciprocal lattice are looked for and put together: for a \
+                         cell with one short axis"
+                    }
                 };
                 ui.checkbox(on, method(own)).on_hover_text(about);
             }
@@ -187,6 +259,7 @@ impl Cells {
                 name(ui.ctx(), field.id, &format!("cell {label}"));
             });
         }
+        CollapsingHeader::new("What is known of the cell").show(ui, |ui| self.known(ui, desk));
         ui.horizontal(|ui| {
             let ready = desk.view.running().is_none() && used >= Options::LEAST_LINES;
             let start = ui.add_enabled(ready, Button::new("Look for the cell"));
@@ -212,6 +285,74 @@ impl Cells {
             ui.label(colored(format!("⚠ {reason}"), colors.critical));
         }
         to_peaks
+    }
+
+    fn known(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
+        for (label, hint, about, value) in [
+            (
+                "try only",
+                "a b c α β γ; …",
+                "These cells are refined on the peaks and judged, without a search",
+                &mut self.given,
+            ),
+            (
+                "known zones",
+                "d₁ d₂ angle; …",
+                "Of the reciprocal lattice, that the method of zones puts together instead of \
+                 looking for them: the d of two reflections in Å and the angle between their \
+                 vectors",
+                &mut self.zones,
+            ),
+            (
+                "zones by peaks",
+                "place place; …",
+                "The same by the places of two peaks that span the zone",
+                &mut self.spans,
+            ),
+            (
+                "least volume Å³",
+                "none",
+                "The smallest of a cell",
+                &mut self.least_volume,
+            ),
+            (
+                "longest a, b, c Å",
+                "none",
+                "Of the setting in the list, where a ≤ b ≤ c if orthorhombic: three numbers, or one for all",
+                &mut self.longest,
+            ),
+            (
+                "β from, to °",
+                "any",
+                "Of a monoclinic cell, from 90 on: 90, 125",
+                &mut self.beta,
+            ),
+            (
+                "weight g/mol",
+                "unknown",
+                "Of a formula unit or molecule with its solvent: the cell holds a whole number of them",
+                &mut self.weight,
+            ),
+            (
+                "density g/cm³",
+                "unknown",
+                "Goes with the weight",
+                &mut self.density,
+            ),
+            (
+                "density error",
+                "a tenth",
+                "By how much the density may be off, in g/cm³",
+                &mut self.density_error,
+            ),
+        ] {
+            ui.horizontal(|ui| {
+                caption(ui, desk.colors, label);
+                let field = TextEdit::singleline(value).hint_text(hint);
+                let field = ui.add(field.desired_width(110.0)).on_hover_text(about);
+                name(ui.ctx(), field.id, &format!("cell {label}"));
+            });
+        }
     }
 
     fn results(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
@@ -252,6 +393,9 @@ impl Cells {
                 }
                 for doubt in found.doubts() {
                     ui.label(colored(format!("⚠ {doubt}"), colors.warning));
+                }
+                if !found.zones.is_empty() {
+                    zones(ui, desk, found);
                 }
                 if !found.cells.is_empty() {
                     self.found(ui, desk, found);
@@ -577,6 +721,36 @@ fn symbols(own: &Candidate) -> String {
     symbols.collect::<Vec<_>>().join(", ")
 }
 
+fn zones(ui: &mut Ui, desk: &Desk<'_>, found: &Found) {
+    let head = CollapsingHeader::new(format!("Zones: {}", found.zones.len()));
+    head.id_salt("zones").show(ui, |ui| {
+        let about = "Planes of the reciprocal lattice: the d of two reflections, the angle between \
+                     their vectors, and ln of the odds against so many of the lines by chance";
+        ui.label(colored("d Å, angle °, lines, odds", desk.colors.muted))
+            .on_hover_text(about);
+        for zone in &found.zones {
+            let [one, two, angle] = zone.mesh();
+            let (held, odds) = (zone.explained(), zone.rank);
+            let of = found.lines;
+            ui.label(format!(
+                "{one:.3}  {two:.3}  {angle:.2}   {held}/{of}   {odds:.1}"
+            ));
+        }
+    });
+}
+
+/// Rows of numbers with a semicolon between.
+fn several<const N: usize>(text: &str, what: &str) -> Result<Vec<[f64; N]>, String> {
+    let one = |text: &str| {
+        let numbers = text.split([',', ' ']).filter(|own| !own.is_empty());
+        let numbers: Vec<f64> = numbers.map(parse_value).collect::<Result<_, _>>()?;
+        let numbers = numbers.try_into();
+        numbers.map_err(|_| format!("“{}”: {what}", text.trim()))
+    };
+    let all = text.split(';').filter(|own| !own.trim().is_empty());
+    all.map(one).collect()
+}
+
 fn details(ui: &mut Ui, desk: &Desk<'_>, index: usize, cell: &Cell) {
     let colors = desk.colors;
     ui.strong(format!("Cell {}", index + 1));
@@ -584,11 +758,11 @@ fn details(ui: &mut Ui, desk: &Desk<'_>, index: usize, cell: &Cell) {
     ui.label(format!("a {a}  b {b}  c {c} Å"));
     ui.label(format!("α {alpha}  β {beta}  γ {gamma} °"));
     let methods: Vec<&str> = cell.methods.iter().map(|own| method(*own)).collect();
-    ui.label(format!(
-        "zero shift {:.4}, found by {}",
-        cell.zero,
-        methods.join(" and ")
-    ));
+    let from = match &methods[..] {
+        [] => "refined from the cell given".into(),
+        all => format!("found by {}", all.join(" and ")),
+    };
+    ui.label(format!("zero shift {:.4}, {from}", cell.zero));
     TableBuilder::new(ui)
         .id_salt("lines of the cell")
         .striped(true)

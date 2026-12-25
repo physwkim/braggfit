@@ -32,12 +32,21 @@ fn intensities_of_a_crystal_are_merged() {
         "1000 0 0; 0 1000 0; 0 0 1000",
         "--out",
         "merged.txt",
+        "--powder",
+        "powder.int",
     ];
     let done = hrpd(&folder, &args);
     let said = String::from_utf8(done.stdout).unwrap();
     let error = String::from_utf8(done.stderr).unwrap();
     assert!(done.status.success(), "{error}");
     assert!(said.contains("merged by P m m m\n"), "{said}");
+    let powder = std::fs::read_to_string(folder.join("powder.int")).unwrap();
+    let powder = hrpd_engine::read_intensities(&powder).unwrap();
+    let own = powder.iter().find(|own| own.hkl == [1, 2, 3]).unwrap();
+    assert!(
+        own.multiplicity == 8 && (own.value - 816.0).abs() < 1.0e-2,
+        "{own:?}"
+    );
     assert!(said.contains("3 observations, 3 used, 2 unique"), "{said}");
     let merged = std::fs::read_to_string(folder.join("merged.txt")).unwrap();
     let line = (merged.lines())
@@ -52,6 +61,64 @@ fn intensities_of_a_crystal_are_merged() {
     assert!(!alone.status.success());
     let error = String::from_utf8(alone.stderr).unwrap();
     assert!(error.contains("cell") && error.contains("group"), "{error}");
+}
+
+#[test]
+fn a_crystal_is_merged_by_operations() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("crystal-operations-cli");
+    std::fs::create_dir_all(&folder).unwrap();
+    let run = |list: &str, more: &[&str]| {
+        std::fs::write(folder.join("a.dat"), list).unwrap();
+        let args = [
+            "reduce",
+            "a.dat",
+            "--format",
+            "columns",
+            "--cell",
+            "5 6 7 90 90 90",
+        ];
+        let done = hrpd(&folder, &[&args, more].concat());
+        let error = String::from_utf8(done.stderr).unwrap();
+        assert!(done.status.success(), "{error}");
+        String::from_utf8(done.stdout).unwrap()
+    };
+    // C_c: 1 1 1 is of the moments, 1 1 2 of the nuclei, and 1 0 0 of neither.
+    let list = "1 1 1 10 1\n1 -1 1 10 1\n1 1 2 40 1\n1 0 0 0 1\n";
+    let group = "x,-y,z,-1; x+1/2,y+1/2,z,1; x,y,z+1/2,-1";
+    let said = run(list, &["--group", group]);
+    assert!(
+        said.contains("1 reflections of the moments alone, mean I/σ 14.1"),
+        "{said}"
+    );
+    assert!(
+        said.contains("1 reflections of the nuclei alone, mean I/σ 40.0"),
+        "{said}"
+    );
+
+    // The mirror takes a satellite to one of the same order.
+    let list = "1 2 3.62 10 1\n-1 2 3.62 10 1\n1 2 3.31 20 1\n";
+    let said = run(
+        list,
+        &[
+            "--group",
+            "-x1,x2,x3,x4+1/2",
+            "--wave",
+            "0 0 0.31",
+            "--order",
+            "2",
+            "--order",
+            "-1",
+        ],
+    );
+    assert!(said.contains("3 observations, 3 used, 2 unique"), "{said}");
+
+    // The same two reflections with whole indices.
+    let list = "1 2 3 2 10 1\n-1 2 3 2 10 1\n1 2 3 1 20 1\n";
+    let said = run(
+        list,
+        &["--indices", "4", "--group", "mmm", "--wave", "0 0 0.31"],
+    );
+    assert!(said.contains("3 observations, 3 used, 2 unique"), "{said}");
 }
 
 #[test]
@@ -83,6 +150,7 @@ fn the_usual_cell_of_a_primitive_one_is_printed() {
 #[test]
 fn a_phase_is_saved_on_other_axes() {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("axes");
+    let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     let kept = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../hrpd-project/tests/data/version-51.json")
@@ -117,6 +185,11 @@ fn a_phase_is_saved_on_other_axes() {
     let (done, refused) = turn(&kept, "1 0 0; 0 1 0; 0 0 0.5", "none.json");
     assert!(!done && refused.contains("lattice"), "{refused}");
     assert!(!folder.join("none.json").exists());
+    let (done, again) = turn(&folder.join("turned.json"), "standard", "none.json");
+    assert!(
+        !done && again.contains("standard setting already"),
+        "{again}"
+    );
 }
 
 #[test]
@@ -148,6 +221,14 @@ fn groups_are_listed_and_one_is_printed() {
     let places = said(&[&["magnetic-group", "P_c4/mcc"][..], &layers].concat());
     assert!(places.contains("M1: 0, 0, mz"), "{places}");
 
+    let lower = ["magnetic-subgroups", "--in", "placed.toml", "--no-grey"];
+    let lower = said(&[&lower[..], &["--pick", "1", "--point", "0.5 0 0"]].concat());
+    assert!(lower.contains("BNS 123.345"), "{lower}");
+    assert!(lower.contains("domains of subgroup 1"), "{lower}");
+    let wave = "-x1,-x2,-x3,-x4,1; x1,x2,x3,x4+1/2,-1";
+    let average = said(&["magnetic-subgroups", wave, "--all"]);
+    assert!(average.contains("average P-1"), "{average}");
+
     let refused = hrpd(folder, &["groups", "Pnmb"]);
     assert!(!refused.status.success());
 }
@@ -168,6 +249,31 @@ fn a_twin_law_is_printed_as_reduce_takes_it() {
 
     let refused = run(&["P 21/x"]);
     assert!(!refused.status.success());
+}
+
+#[test]
+fn a_twin_law_is_found_from_the_domains() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let run = |args: &[&str]| hrpd(folder, &[&["twin-domains"], args].concat());
+    let done = run(&[
+        "--supercell",
+        "3 0 0; 0 1 0; 0 0 1",
+        "--supercell",
+        "0 3 0; -1 0 0; 0 0 1",
+    ]);
+    let said = String::from_utf8(done.stdout).unwrap();
+    assert!(
+        said.contains("to the twin: 0 3 0; -1/3 0 0; 0 0 1\n"),
+        "{said}"
+    );
+    let refused = run(&[
+        "--axes",
+        "1 0 0; 0 1 0; 0 0 1",
+        "--axes",
+        "0 1 0; 1 0 0; 0 0 1",
+    ]);
+    assert!(!refused.status.success());
+    assert!(!run(&[]).status.success());
 }
 
 #[test]
@@ -351,4 +457,48 @@ fn a_molecule_becomes_a_rigid_body_of_an_input() {
 
     let alone = ["calculator", "molecule", "peroxide.xyz", "--cif", "x.cif"];
     assert!(!hrpd(&folder, &alone).status.success());
+}
+
+#[test]
+fn a_plane_of_the_reciprocal_lattice_has_intensities_and_settings_on_it() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("plane-cli");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a.txt"), "1 0 0 25 1\n0 2 0 9 1\n").unwrap();
+    // With a = 5 Å and λ = 1.5 Å, sin θ of 1 0 0 is 0.15: ω = 8.62693°, along the scattering
+    // vector at zero of the other angles.
+    std::fs::write(
+        folder.join("s.txt"),
+        "# omega chi phi\n8.62693 0 0\n17.25386 8.62693 0 0\n",
+    )
+    .unwrap();
+    let args = [
+        "reciprocal-plane",
+        "0",
+        "0",
+        "1",
+        "--ub",
+        "0.2 0 0; 0 0.2 0; 0 0 0.1",
+        "--file",
+        "a.txt",
+        "--format",
+        "columns",
+        "--angles",
+        "s.txt",
+        "--wavelength",
+        "1.5",
+        "--out",
+        "plane.svg",
+    ];
+    let done = hrpd(&folder, &args);
+    let said = String::from_utf8(done.stdout).unwrap();
+    let error = String::from_utf8(done.stderr).unwrap();
+    assert!(done.status.success(), "{error}");
+    println!("{said}");
+    let settings = said.lines().skip_while(|line| !line.contains("setting"));
+    let settings: String = settings.collect::<Vec<_>>().join("\n");
+    assert_eq!(settings.matches("1 0 0").count(), 2, "{said}");
+    let drawn = std::fs::read_to_string(folder.join("plane.svg")).unwrap();
+    assert!(drawn.contains("largest intensity 25"), "{drawn}");
+    let refused = hrpd(&folder, &["reciprocal-plane", "--file", "a.txt"]);
+    assert!(!refused.status.success());
 }

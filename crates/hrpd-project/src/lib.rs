@@ -2,6 +2,7 @@
 //! which [`Project::execute`] carries out; each change adds an immutable [`Snapshot`] to the
 //! history.
 
+pub mod absences;
 pub mod area;
 pub mod arrows;
 mod axes;
@@ -48,11 +49,13 @@ mod simulate;
 pub mod stack;
 pub mod steps;
 mod summary;
+mod survey;
 mod tally;
 pub mod trial;
 pub mod units;
 pub mod waves;
 pub mod williamson_hall;
+pub mod zone;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -60,13 +63,14 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{
-    Amount, Anomalous, Background, BackgroundSpec, Body, BondValences, Calculation, Cloud,
+    Amount, Anomalous, Background, BackgroundSpec, Body, BondValences, Calculation, Charges, Cloud,
     Contrast, Coordination, Covariance, Debye, Density, EnergyDispersive, EngineError, Experiment,
     Extracted, Extraction, FormFactor, Found, Fraction, IntensityList, Landscape, Line, ListFile,
-    Listing, Magnetic, Measured, Member, Modulated, Outcome, PairDistribution, Param, Params,
-    PeakShape, Phase, Polyhedra, Probe, PulseShape, RFactors, Radiation, Restrained, Restraint,
-    Sampling, ScatteringLength, Setup, Soft, SpectrumCurve, Stacked, State, Status, Synthesis,
-    TermSpec, Texture, TimeOfFlight, Valences, Value, Weighting, is_scale,
+    Listing, Magnetic, MagneticCurve, Measured, Member, Modulated, Moments, Multipole, Outcome,
+    PairDistribution, Param, Params, PeakShape, Phase, Polyhedra, Probe, PulseShape, RFactors,
+    Radiation, Restrained, Restraint, Sampling, ScatteringLength, Setup, Soft, SpectrumCurve,
+    Stacked, State, Status, Synthesis, TermSpec, Texture, TimeOfFlight, Valences, Value, Weighting,
+    is_scale,
 };
 use hrpd_io::{Distances, Intensities, Loaded, Pattern, PatternError};
 use serde::{Deserialize, Serialize};
@@ -77,7 +81,7 @@ use cut::Cuts;
 use mirror::Form;
 use peaks::{Listed, PeakEdit};
 
-pub use axes::ChangeAxes;
+pub use axes::{ChangeAxes, LowerSymmetry};
 pub use azint::Frames;
 pub use cell::AddCell;
 pub use compare::Compare;
@@ -95,6 +99,7 @@ pub use sequence::{
 };
 pub use simulate::{Simulation, Steps};
 pub use summary::{Extreme, NUMBER, RWP, Summary, Summed, Trend};
+pub use survey::{Survey, Surveyed};
 pub use tally::Tally;
 pub use waves::Waves;
 
@@ -142,6 +147,7 @@ impl Snapshot {
             Origin::Changed(
                 Command::AddPhase { .. }
                 | Command::ChangeAxes(_)
+                | Command::LowerSymmetry(_)
                 | Command::LoadPairs { .. }
                 | Command::TakeCalibration { .. },
             ) => &self.notes,
@@ -560,6 +566,10 @@ pub enum Command {
     /// Puts a phase, in every pattern, on other axes of the same lattice: atoms, moments,
     /// displacements, symmetry, ties and scale go along, and the calculated pattern stays.
     ChangeAxes(Box<ChangeAxes>),
+    /// Writes a phase in a subgroup of its symmetry with the same cell, in every pattern that has
+    /// it. Atoms that are no longer equivalent become atoms of their own: `Fe` falls into `Fe_1`,
+    /// `Fe_2` and so on, and the calculated pattern stays what it is. See [`Snapshot::notes`].
+    LowerSymmetry(Box<LowerSymmetry>),
     /// Gives a phase of a pattern intensities in place of those of its atoms, or the atoms back.
     SetIntensities {
         pattern: String,
@@ -743,6 +753,13 @@ pub enum Command {
         phase: String,
         asked: Box<Valences>,
     },
+    /// The charges of the atoms of a phase from common ones and neutrality. `asked` has those that
+    /// are known, and pairs if the sums are to choose between neutral ones.
+    Charges {
+        revision: Option<u64>,
+        phase: String,
+        asked: Box<Valences>,
+    },
     /// What an ion meets at every place of the cell of a phase, by bond valences.
     ValenceMap {
         revision: Option<u64>,
@@ -773,6 +790,9 @@ pub enum Command {
     /// Starts a job that leaves the project as it is: it compares cells and the space groups that
     /// each may have by the whole pattern.
     Compare(Box<Compare>),
+    /// Starts a job that leaves the project as it is: it asks the structures of many files about
+    /// their bond valences. The project may be empty.
+    Survey(Box<Survey>),
     Job {
         id: u64,
     },
@@ -842,6 +862,10 @@ pub enum Reply {
     Valences {
         snapshot: Arc<Snapshot>,
         found: BondValences,
+    },
+    Charges {
+        snapshot: Arc<Snapshot>,
+        found: Charges,
     },
     ValenceMap {
         snapshot: Arc<Snapshot>,
@@ -1354,6 +1378,7 @@ impl Project {
             | Command::AddCell(_)
             | Command::SetSymmetry { .. }
             | Command::ChangeAxes(_)
+            | Command::LowerSymmetry(_)
             | Command::SetIntensities { .. }
             | Command::LoadIntensities { .. }
             | Command::SetFormFactors { .. }
@@ -1472,6 +1497,16 @@ impl Project {
                 )?;
                 Ok(Reply::Valences { snapshot, found })
             }
+            Command::Charges {
+                revision,
+                phase,
+                asked,
+            } => {
+                let snapshot = self.owned().at(revision)?;
+                let (experiment, params) = (&*snapshot.experiment, &snapshot.params);
+                let found = hrpd_engine::charges(experiment, params, &phase, &asked)?;
+                Ok(Reply::Charges { snapshot, found })
+            }
             Command::ValenceMap {
                 revision,
                 phase,
@@ -1506,6 +1541,7 @@ impl Project {
             Command::Index(index) => self.start(caller, job::Task::Index(index)),
             Command::Waves(waves) => self.start(caller, job::Task::Waves(waves)),
             Command::Compare(compare) => self.start(caller, job::Task::Compare(compare)),
+            Command::Survey(survey) => self.start(caller, job::Task::Survey(survey)),
             Command::Job { id } => Ok(Reply::Job(self.owned().job(id)?.status())),
             Command::Cancel { id } => {
                 let job = Arc::clone(self.owned_by(caller)?.job(id)?);
@@ -1622,7 +1658,8 @@ impl Project {
 
     fn start(&self, caller: Caller, task: job::Task) -> Result<Reply, ProjectError> {
         let mut owned = self.owned_by(caller)?;
-        if owned.current().experiment.patterns.is_empty() {
+        let of_files = matches!(task, job::Task::Survey(_));
+        if !of_files && owned.current().experiment.patterns.is_empty() {
             let reason = "the project is empty: there is nothing to refine";
             return Err(ProjectError::Refused(reason.into()));
         }
@@ -1636,6 +1673,7 @@ impl Project {
             job::Task::Index(index) => index.check(owned.current())?,
             job::Task::Waves(waves) => waves.check(owned.current())?,
             job::Task::Compare(compare) => compare.check(owned.current())?,
+            job::Task::Survey(survey) => survey.check().map_err(ProjectError::Refused)?,
         }
         if let Some(job) = owned.jobs.last().filter(|job| job.running()) {
             return Err(ProjectError::Busy(job.id()));
@@ -2080,6 +2118,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
         }
         Command::AddCell(add) => add.apply(&mut next, current)?,
         Command::ChangeAxes(change) => change.apply(&mut next, current)?,
+        Command::LowerSymmetry(change) => change.apply(&mut next, current)?,
         Command::SetSymmetry { phase, operations } => {
             let mut found = false;
             for member in &mut Arc::make_mut(&mut next.experiment).patterns {
@@ -2282,7 +2321,7 @@ fn take_solution(
     }
     if next.has_data() {
         for phase in solved.phases() {
-            rescale(next, phase)?;
+            rescale(next, phase, &solved.values)?;
         }
     }
     Ok(())
@@ -2290,8 +2329,12 @@ fn take_solution(
 
 /// The scale of a phase in every pattern, by linear least squares with everything else as it is. The
 /// one there was belongs to where the atoms were, and a refinement that starts far off can lose the
-/// shape of the peaks before it has found the scale.
-fn rescale(next: &mut Snapshot, phase: &str) -> Result<(), EngineError> {
+/// shape of the peaks before it has found the scale. Those that are `given` stay.
+fn rescale(
+    next: &mut Snapshot,
+    phase: &str,
+    given: &BTreeMap<String, f64>,
+) -> Result<(), EngineError> {
     let experiment = Arc::clone(&next.experiment);
     for (i, member) in experiment.patterns.iter().enumerate() {
         let name = match experiment.patterns.len() {
@@ -2301,7 +2344,7 @@ fn rescale(next: &mut Snapshot, phase: &str) -> Result<(), EngineError> {
         let Some(own) = next.params.get(&name).cloned() else {
             continue;
         };
-        if matches!(own.state, State::Tied(_)) {
+        if matches!(own.state, State::Tied(_)) || given.contains_key(&name) {
             continue;
         }
         // Those of further domains keep their ratio to it.
@@ -2759,10 +2802,70 @@ fn set_magnetic(
         }
     }
     renew(next, current, &common)?;
-    if magnetic.is_some() {
+    if let Some(magnetic) = magnetic {
+        keep_densities(next, current, name, magnetic);
         keep_states(next, current);
     }
     Ok(())
+}
+
+/// The coefficients and exponents of densities that stay are not in the structure itself.
+fn keep_densities(next: &mut Snapshot, current: &Snapshot, phase: &str, magnetic: &Magnetic) {
+    fn densities(magnetic: &Magnetic) -> Vec<(&str, &MagneticCurve, &[Multipole])> {
+        match &magnetic.moments {
+            Moments::Atoms(atoms) => (atoms.iter())
+                .map(|own| (&*own.name, &own.form_factor.curve, &*own.multipoles))
+                .collect(),
+            Moments::Modes(sites) => (sites.iter())
+                .map(|own| (&*own.name, &own.form_factor.curve, &*own.multipoles))
+                .collect(),
+        }
+    }
+    let phases = (current.experiment.patterns.iter()).flat_map(|member| &member.setup.phases);
+    let mut phases = phases.filter(|own| own.name == phase);
+    let Some(before) = phases.find_map(|own| own.magnetic.as_ref()) else {
+        return;
+    };
+    let before = densities(before);
+    for (name, curve, multipoles) in densities(magnetic) {
+        let Some((_, old, known)) = before.iter().find(|own| own.0 == name) else {
+            continue;
+        };
+        let mut kept = Vec::new();
+        if curve == *old {
+            kept.extend(["zeta".to_owned(), "orbital_".to_owned()]);
+        }
+        for own in multipoles {
+            let (kind, l) = match own {
+                Multipole::Integral(term) => ("multipole", term.order),
+                Multipole::Isotropic { isotropic } => ("isotropic", isotropic.order),
+                Multipole::Slater { slater } => ("multipole", slater.order),
+            };
+            let same = |other: &&Multipole| match (own, other) {
+                (Multipole::Slater { slater: a }, Multipole::Slater { slater: b }) => {
+                    (a.order, a.power) == (b.order, b.power)
+                }
+                (own, other) => own == *other,
+            };
+            if known.iter().any(|other| same(&other)) {
+                kept.push(format!("{kind}_{l}"));
+            }
+            if known.contains(own) {
+                kept.push(format!("multipole_zeta_{l}"));
+            }
+        }
+        for (param, was) in &current.params {
+            let own = param.strip_prefix(phase).and_then(|rest| {
+                let rest = rest.strip_prefix('/')?;
+                rest.strip_prefix(name)?.strip_prefix('/')
+            });
+            if own.is_some_and(|own| kept.iter().any(|kept| own.starts_with(&**kept)))
+                && let Some(param) = next.params.get_mut(param)
+            {
+                param.value = was.value;
+            }
+        }
+    }
 }
 
 fn set_modulated(

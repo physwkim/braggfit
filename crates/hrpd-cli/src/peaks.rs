@@ -40,6 +40,9 @@ pub struct Args {
     /// numbers are those of the list before --remove and --add.
     #[arg(long, value_delimiter = ',')]
     unused: Vec<usize>,
+    /// How far a cell may place the reflection of a peak from it, by its number: "3=0.02".
+    #[arg(long, value_delimiter = ',', value_parser = within)]
+    within: Vec<(usize, f64)>,
     /// Numbers of peaks to take out: "3,7".
     #[arg(long, value_delimiter = ',')]
     remove: Vec<usize>,
@@ -60,6 +63,12 @@ pub struct Args {
     /// Save the project with the list (.h5 or .json).
     #[arg(long)]
     save: Option<PathBuf>,
+}
+
+fn within(text: &str) -> Result<(usize, f64), String> {
+    let both = text.split_once('=');
+    let both = both.and_then(|(n, own)| Some((n.trim().parse().ok()?, own.trim().parse().ok()?)));
+    both.ok_or_else(|| format!("{text}: the number of a peak, = and its error, as 3=0.02"))
 }
 
 pub fn smoothing(text: &str) -> Result<Smoothing, String> {
@@ -124,7 +133,11 @@ pub fn run(args: &Args) -> Result<(), Error> {
             places: args.add.clone(),
         }),
     ];
-    for edit in edits.into_iter().flatten() {
+    let within = args.within.iter().map(|(peak, own)| PeakEdit::Within {
+        peaks: vec![*peak],
+        within: Some(*own),
+    });
+    for edit in within.chain(edits.into_iter().flatten()) {
         let pattern = pattern.clone();
         project.execute(Request::EditPeaks { pattern, edit })?;
     }
@@ -137,7 +150,7 @@ pub fn run(args: &Args) -> Result<(), Error> {
     for (index, (own, d)) in peaks.iter().zip(spacings).enumerate() {
         let peak = &own.peak;
         println!(
-            "{:>4} {:>12.5} {:>7.5} {:>9} {:>9.5} {:>12.1} {:>12.4}{}{}",
+            "{:>4} {:>12.5} {:>7.5} {:>9} {:>9.5} {:>12.1} {:>12.4}{}{}{}",
             index + 1,
             peak.at,
             peak.at_esd,
@@ -147,6 +160,7 @@ pub fn run(args: &Args) -> Result<(), Error> {
             peak.area,
             if own.used { "" } else { "  not used" },
             if own.by_hand { "  by hand" } else { "" },
+            (own.within).map_or(String::new(), |own| format!("  within {own}")),
         );
     }
     if let Some(path) = &args.table {

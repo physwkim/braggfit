@@ -94,6 +94,17 @@ fn a_list_is_found_changed_and_taken_back() {
     assert!((places(&project)[0] - first[0].peak.at).abs() < 2.0e-3);
     assert!(!listed(&project)[1].used);
 
+    let within = |peaks: &[usize], within| PeakEdit::Within {
+        peaks: peaks.to_vec(),
+        within,
+    };
+    assert!(edit(&project, within(&[1], Some(0.0))).is_err());
+    edit(&project, within(&[1, 2], Some(0.004))).unwrap();
+    edit(&project, within(&[2], None)).unwrap();
+    edit(&project, PeakEdit::Fit).unwrap();
+    let given: Vec<_> = listed(&project).iter().map(|own| own.within).collect();
+    assert_eq!(&given[..2], [Some(0.004), None]);
+
     edit(&project, PeakEdit::Clear).unwrap();
     assert!(listed(&project).is_empty());
     project.execute(Command::Undo).unwrap();

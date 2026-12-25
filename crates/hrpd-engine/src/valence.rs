@@ -1,13 +1,19 @@
 //! Bond valence sums.
 
+pub(crate) mod charges;
+pub(crate) mod ions;
 pub(crate) mod landscape;
+pub(crate) mod survey;
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
+use phasesmith_io::CifAtomSite;
 use serde::{Deserialize, Serialize};
 
+use self::ions::{Ion, ValenceTable};
+use self::landscape::{Energies, Probe, Well};
 use crate::model::{Params, Phase};
 use crate::restraints::{Estimate, Image, bonds, value};
 use crate::{EngineError, unsupported, upstream};
@@ -151,7 +157,7 @@ fn words(line: &str) -> Vec<&str> {
 
 /// Reads the pairs of a CIF with the loop `_valence_param_…`, a line for each, as the IUCr
 /// publishes them.
-pub fn read_pairs(text: &str) -> Result<Vec<Pair>, EngineError> {
+fn read_pairs(text: &str) -> Result<Vec<Pair>, EngineError> {
     const NAMES: [&str; 6] = [
         "_valence_param_atom_1",
         "_valence_param_atom_1_valence",
@@ -266,6 +272,21 @@ pub struct ValenceSum {
     pub bonds: Vec<Bond>,
 }
 
+/// How far the sums miss the charges as a whole: Salinas-Sanchez et al., J. Solid State Chem. 100
+/// (1992) 201, and the other forms that programs print. The atoms of the cell count as they fill
+/// their places.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Instability {
+    /// Root mean square over the atoms of the cell, the usual global instability index.
+    pub cell: f64,
+    /// Root mean square over the atoms of the list, each once.
+    pub list: f64,
+    /// Mean size of the misses over the atoms of the cell.
+    pub mean: f64,
+    /// The same with each miss as a share of the charge.
+    pub relative: f64,
+}
+
 /// The sums of a phase.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BondValences {
@@ -273,9 +294,7 @@ pub struct BondValences {
     pub atoms: Vec<ValenceSum>,
     /// Those that were used.
     pub pairs: Vec<Pair>,
-    /// Global instability index, the root mean square over the atoms of the cell of what the sums
-    /// miss their charges by: Salinas-Sanchez et al., J. Solid State Chem. 100 (1992) 201.
-    pub instability: f64,
+    pub instability: Instability,
 }
 
 /// The charge of an atom, and the numbers of its partners with their pairs.
@@ -286,6 +305,19 @@ fn no_parameters(lacking: &[String]) -> EngineError {
         "no bond valence parameters are given for {}",
         lacking.join(", ")
     ))
+}
+
+/// How much of each atom of the list is in the cell.
+fn amounts(phase: &Phase, params: &Params) -> Result<Vec<f64>, EngineError> {
+    let one = |site: &CifAtomSite| {
+        let label = site.site_id.replace('/', "_");
+        let cell = (phase.structure.space_group)
+            .expand_sites(&[site.fractional_xyz], 1.0e-4)
+            .map_err(upstream)?;
+        let occupancy = value(params, &format!("{}/{label}/occ", phase.name))?;
+        Ok(occupancy * cell.fractional_xyz.len() as f64)
+    };
+    phase.structure.sites.iter().map(one).collect()
 }
 
 impl Valences {
@@ -311,8 +343,7 @@ impl Valences {
         })
     }
 
-    /// Of each atom of the list.
-    pub fn species(&self, phase: &Phase) -> Result<Vec<Species>, EngineError> {
+    fn check_names(&self, phase: &Phase) -> Result<(), EngineError> {
         let sites = &phase.structure.sites;
         let known = |name: &String| {
             (sites.iter()).any(|site| [&site.site_id, &site.element_symbol].contains(&name))
@@ -320,6 +351,13 @@ impl Valences {
         if let Some(name) = self.charges.keys().find(|name| !known(name)) {
             return Err(unsupported(format!("{} has no atom {name}", phase.name)));
         }
+        Ok(())
+    }
+
+    /// Of each atom of the list.
+    pub fn species(&self, phase: &Phase) -> Result<Vec<Species>, EngineError> {
+        self.check_names(phase)?;
+        let sites = &phase.structure.sites;
         let mut species = Vec::new();
         let mut unknown = Vec::new();
         for site in sites {
@@ -465,25 +503,29 @@ impl Valences {
                 phase.name
             )));
         }
-        let mut weights = vec![0.0; sites.len()];
-        for (i, site) in sites.iter().enumerate() {
-            let cell = (phase.structure.space_group)
-                .expand_sites(&[site.fractional_xyz], 1.0e-4)
-                .map_err(upstream)?;
-            weights[i] = occupancies[i].0 * cell.fractional_xyz.len() as f64;
-        }
-        let (mut squares, mut count) = (0.0, 0.0);
-        for atom in &atoms {
-            let weight = weights[index[atom.atom.as_str()]];
-            let missed = atom.sum - f64::from(atom.charge.abs());
-            squares += weight * missed.powi(2);
-            count += weight;
-        }
+        let weights = amounts(phase, params)?;
+        let mean = |weight: &dyn Fn(&ValenceSum) -> f64, of: &dyn Fn(f64, f64) -> f64| {
+            let (mut sum, mut count) = (0.0, 0.0);
+            for atom in &atoms {
+                let charge = f64::from(atom.charge.abs());
+                sum += weight(atom) * of((atom.sum - charge).abs(), charge);
+                count += weight(atom);
+            }
+            sum / count
+        };
+        let in_cell = |atom: &ValenceSum| weights[index[atom.atom.as_str()]];
+        let square = |missed: f64, _| missed.powi(2);
+        let instability = Instability {
+            cell: mean(&in_cell, &square).sqrt(),
+            list: mean(&|_| 1.0, &square).sqrt(),
+            mean: mean(&in_cell, &|missed, _| missed),
+            relative: mean(&in_cell, &|missed, charge| missed / charge),
+        };
         let found = BondValences {
             phase: phase.name.clone(),
             atoms,
             pairs: used,
-            instability: (squares / count).sqrt(),
+            instability,
         };
         Ok((found, slopes))
     }
@@ -543,7 +585,15 @@ mod tests {
         close(f.sum, 4.0 * bond);
         let [ca_off, f_off] = [8.0 * bond - 2.0, 4.0 * bond - 1.0];
         let mean = (ca_off.powi(2) + 2.0 * f_off.powi(2)) / 3.0;
-        close(found.instability, mean.sqrt());
+        close(found.instability.cell, mean.sqrt());
+        let list = (ca_off.powi(2) + f_off.powi(2)) / 2.0;
+        close(found.instability.list, list.sqrt());
+        let [ca_off, f_off] = [ca_off.abs(), f_off.abs()];
+        close(found.instability.mean, (ca_off + 2.0 * f_off) / 3.0);
+        close(
+            found.instability.relative,
+            (ca_off / 2.0 + 2.0 * f_off) / 3.0,
+        );
         assert_eq!(found.pairs, asked.pairs);
     }
 
@@ -559,7 +609,7 @@ mod tests {
             (own.atoms[i].sum - f64::from(own.atoms[i].charge.abs())).powi(2)
         };
         let mean = (off(&part, 0) + 1.5 * off(&part, 1)) / 2.5;
-        close(part.instability, mean.sqrt());
+        close(part.instability.cell, mean.sqrt());
     }
 
     /// Every bond counts at both of its ends.

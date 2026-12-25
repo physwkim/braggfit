@@ -43,6 +43,36 @@ fn the_cell_of_a_pattern_is_found() {
     assert_eq!(&words[11..14], ["90", "90", "120"], "{said}");
     assert_eq!(said.matches("not explained").count(), 1, "{said}");
 
+    let limits = ["--longest", "4.5", "--systems", "hexagonal"];
+    let done = hrpd(&folder, &[&["index", "a.toml"], &limits[..]].concat());
+    let said = String::from_utf8(done.stdout).unwrap();
+    assert!(!said.contains("4.76"), "{said}");
+    let given = ["--try", "4.77 4.77 6.13 90 90 120", "--compare", "0"];
+    let done = hrpd(&folder, &[&["index", "a.toml"], &given[..]].concat());
+    let said = String::from_utf8(done.stdout).unwrap();
+    assert!(
+        said.contains("1 cells") && said.contains("(given)"),
+        "{said}"
+    );
+    assert_eq!(said.matches("not explained").count(), 1, "{said}");
+    let zones = ["--methods", "zones", "--systems", "orthorhombic"];
+    let given = ["--zone", "2.385 6.13 90", "--compare", "0"];
+    let done = hrpd(
+        &folder,
+        &[&["index", "a.toml"], &zones[..], &given].concat(),
+    );
+    let said = String::from_utf8(done.stdout).unwrap();
+    assert!(
+        said.contains("zones: ") && said.contains("(zones)"),
+        "{said}"
+    );
+    let wrong = hrpd(&folder, &["index", "a.toml", "--span", "20 30"]);
+    let said = String::from_utf8(wrong.stderr).unwrap();
+    assert!(said.contains("name the method"), "{said}");
+    let wrong = hrpd(&folder, &["index", "a.toml", "--longest", "4,5"]);
+    let said = String::from_utf8(wrong.stderr).unwrap();
+    assert!(said.contains("one number or a, b and c"), "{said}");
+
     let args = [
         "index",
         "a.toml",

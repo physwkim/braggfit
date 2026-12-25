@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{Line, Radiation, Sampling, Setup, Weighting};
-use hrpd_index::resolution::{breadth, divided, joined};
+use hrpd_index::resolution::{breadth, divided, voigt};
 use hrpd_io::Pattern;
 use hrpd_project::compare::Trial;
 use hrpd_project::index::{Lattice, System};
@@ -30,7 +30,7 @@ fn measured(instrument: f64, kind: Kind) -> Project {
         };
         let wide = (WAVELENGTH * both / theta.cos()).to_degrees();
         let lorentz = wide * 2.0 / std::f64::consts::PI;
-        let [fwhm, eta] = joined(instrument, lorentz);
+        let [fwhm, eta] = voigt(instrument, lorentz);
         (2.0 * theta.to_degrees(), fwhm, eta)
     };
     let peaks: Vec<_> = [1, 2, 3, 4, 5, 6, 8, 9, 10].map(of).into();
@@ -125,7 +125,7 @@ fn the_instrument_is_taken_off() {
 
 #[test]
 fn both_parts_leave_the_breadth_of_their_sum() {
-    let [fwhm, eta] = joined(0.0, 0.03);
+    let [fwhm, eta] = voigt(0.0, 0.03);
     assert!((breadth(fwhm, eta) / (0.03 * std::f64::consts::FRAC_PI_2) - 1.0).abs() < 1.0e-9);
     let [variance, lorentz] = divided(fwhm, eta);
     assert!(variance.abs() < 1.0e-6 && (lorentz / 0.03 - 1.0).abs() < 1.0e-3);

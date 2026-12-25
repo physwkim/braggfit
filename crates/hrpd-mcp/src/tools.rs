@@ -10,6 +10,7 @@ use hrpd_engine::{
 };
 use hrpd_project::area::{Area, Limits};
 use hrpd_project::axis::Axis;
+use hrpd_project::background::{self, Find};
 use hrpd_project::beside::Target;
 use hrpd_project::change;
 use hrpd_project::control::{self, Beside, Options, Place};
@@ -36,15 +37,20 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::absences::{self, GroupsFromReflections};
 use crate::cells::{self, AddCell, CompareCells, Index};
 use crate::change::{ChangePattern, IntegratePattern};
 use crate::contrast::contrast;
-use crate::conventional::{ChangeAxes, ConventionalCell, conventional_cell};
+use crate::conventional::{
+    ChangeAxes, ConventionalCell, LowerSymmetry, axes_for, conventional_cell,
+};
 use crate::correlation::{self, Correlations};
 use crate::crystal;
 use crate::density::{self, AskedSection};
 use crate::drawing::{self, Arrows, Look};
 use crate::groups::placed::places;
+use crate::groups::subgroups::{AskSubgroups, subgroups};
+use crate::groups::superspace::{AskSuperspace, superspaces};
 use crate::groups::{AskMagneticGroup, FindGroups, find_groups, magnetic_group};
 use crate::irreps;
 use crate::landscape;
@@ -53,6 +59,7 @@ use crate::magnetic;
 use crate::modulated;
 use crate::paper::{self, Further};
 use crate::peaks::{self, EditPeaks, FindPeaks};
+use crate::planes::{self, AskedPlane};
 use crate::plot::{Format, Plot, contours, picture};
 use crate::polyhedra;
 use crate::reflections;
@@ -60,8 +67,10 @@ use crate::resolution::{FitResolution, told};
 use crate::restraints;
 use crate::search::{self, Search};
 use crate::simulate::{simulated, simulated_crystal};
+use crate::site_waves::{AskModulatedSite, modulated_sites};
 use crate::stack::{self, CombinePatterns, PlotSeries, ValuesOfFiles};
-use crate::structure::{self, Along, Eye, Part, Sight, Volume};
+use crate::structure::{self, Along, Eye, Part, Shown as Drawn, Sight, Volume};
+use crate::survey;
 use crate::trial::{TrialCell, trial_cell};
 use crate::valence;
 use crate::view::{
@@ -74,6 +83,7 @@ use crate::view::{
 };
 use crate::waves::{self, PropagationVector};
 use crate::williamson_hall::{self, AskWilliamsonHall};
+use crate::zone::{self, BrillouinZone};
 use crate::{Created, Opened, Server, Source, create, read_pcr};
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -681,7 +691,11 @@ struct SetModel {
     /// and `spread`, the mean square deviation (Å²) from it in the plane and normal to it.
     /// `count` is "infinite", {"exactly": n} or {"mean": n} layers in a crystal. The parameters
     /// are <phase>/stacking_1_probability, _x, _y, _z, _spread and _spread_normal of transition 1
-    /// and <phase>/layers of a mean, and start with the numbers given.
+    /// and <phase>/layers of a mean, and start with the numbers given. `average`, {"cell": [a, b,
+    /// c, α, β, γ], "group": "R -3 m"} or {"cycle": [1, 2], "group": …} with transitions that
+    /// repeat, is the crystal whose reflections are marked; it does not change the pattern.
+    /// `width`, [120, 80], gives the layers mean widths (Å) along a and in their plane normal to
+    /// it, <phase>/layer_width_a and _b; pictures and rods of `layers` leave it out.
     faults: Option<Value>,
     /// Replaces f′ and f″ of the phase. Not for neutrons.
     anomalous: Option<AnomalousName>,
@@ -959,7 +973,7 @@ struct Geometry {
     sigma_angles: Option<f64>,
 }
 
-/// One of `draw`, `rod` and `image`.
+/// One of `draw`, `rod`, `image` and `structure`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct AskedLayers {
@@ -978,8 +992,11 @@ struct AskedLayers {
     rod: Option<layers::Rod>,
     /// A plane of reciprocal space.
     image: Option<layers::Image>,
-    /// Writes the rod (.txt, .csv) or the picture (.png, or its numbers as .txt) to a new file in
-    /// the project folder or the export folder.
+    /// The atoms of one stack as a structure without symmetry; needs `path`.
+    structure: Option<layers::Structure>,
+    /// Writes the rod (.txt, .csv), the picture (.png, or its numbers as .txt) or the structure
+    /// (.cif, .vesta, or .fst for FullProf Studio) to a new file in the project folder or the
+    /// export folder.
     path: Option<PathBuf>,
 }
 
@@ -1084,22 +1101,32 @@ impl AskedStructure {
     }
 
     fn sight(&self) -> Result<Sight, String> {
-        let size = [self.width.unwrap_or(900), self.height.unwrap_or(700)];
-        if size.iter().any(|side| !(200..=2000).contains(side)) {
-            return Err("a picture has 200 to 2000 pixels a side".into());
-        }
-        let eyes = [
-            self.along.map(Eye::Axis),
-            self.direction.map(Eye::Direction),
-            self.plane.map(Eye::Plane),
-        ];
-        let mut eyes = eyes.into_iter().flatten();
-        let eye = eyes.next().map(Eye::check).transpose()?;
-        if eyes.next().is_some() {
-            return Err("give one of along, direction and plane".into());
-        }
-        Ok(Sight { eye, size })
+        sight(
+            [self.width, self.height],
+            (self.along, self.direction, self.plane),
+        )
     }
+}
+
+pub fn sight(
+    [width, height]: [Option<u32>; 2],
+    (along, direction, plane): (Option<Along>, Option<[f64; 3]>, Option<[f64; 3]>),
+) -> Result<Sight, String> {
+    let size = [width.unwrap_or(900), height.unwrap_or(700)];
+    if size.iter().any(|side| !(200..=2000).contains(side)) {
+        return Err("a picture has 200 to 2000 pixels a side".into());
+    }
+    let eyes = [
+        along.map(Eye::Axis),
+        direction.map(Eye::Direction),
+        plane.map(Eye::Plane),
+    ];
+    let mut eyes = eyes.into_iter().flatten();
+    let eye = eyes.next().map(Eye::check).transpose()?;
+    if eyes.next().is_some() {
+        return Err("give one of along, direction and plane".into());
+    }
+    Ok(Sight { eye, size })
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1116,6 +1143,9 @@ struct AskedPolyhedra {
     corners: Vec<String>,
     /// The longest distance to a corner in Å, at most 5; 2.5 if left out.
     reach: Option<f64>,
+    /// Gives with each pair of elements how its distances are spread, in intervals of this many Å:
+    /// where each begins and how many of the cell are in it.
+    step: Option<f64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1133,10 +1163,47 @@ struct AskedValences {
     /// those of the table.
     #[serde(default)]
     pairs: Vec<String>,
-    /// CIF with bond valence parameters as the IUCr publishes them. This program has none itself.
+    /// CIF with bond valence parameters as the IUCr publishes them, or lines of text with ions,
+    /// "Li+ 0.1 0.59 4" (softness in 1/eV, radius in Å, number of bonds; an anion without the last),
+    /// from which r0 and b follow by the softBV rule, and with pairs as above. This program has none
+    /// itself.
     table: Option<PathBuf>,
     /// The longest bond in Å, at most 6; 4.5 if left out.
     reach: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedSurvey {
+    base_revision: u64,
+    /// CIFs; one that cannot be read does not stop the others.
+    files: Vec<PathBuf>,
+    /// As for bond_valences, for all files; atoms that a structure does not have do no harm.
+    #[serde(default)]
+    charges: BTreeMap<String, i32>,
+    /// As for bond_valences. Without these and `table` only charges and the ion that may move are
+    /// found.
+    #[serde(default)]
+    pairs: Vec<String>,
+    /// As for bond_valences.
+    table: Option<PathBuf>,
+    /// Make the map of valence_map for each, which takes seconds or minutes per structure.
+    #[serde(default)]
+    map: bool,
+    /// The ion of the maps, such as "Li+"; in each the one that may move if left out.
+    #[serde(default)]
+    ion: String,
+    /// As for valence_map, like the following ones.
+    #[serde(default)]
+    wells: Vec<String>,
+    #[serde(default)]
+    energy: bool,
+    #[serde(default)]
+    radii: BTreeMap<String, f64>,
+    screening: Option<f64>,
+    reach: Option<f64>,
+    step: Option<f64>,
+    above: Option<f64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1192,6 +1259,22 @@ struct CalibrationName {
     /// Values that are free or that the last refinement found, too.
     #[serde(default)]
     refined: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct FindBackground {
+    base_revision: u64,
+    /// Not needed when there is only one.
+    pattern: Option<String>,
+    /// The range, in the unit of the axis; the whole pattern if left out.
+    from: Option<f64>,
+    to: Option<f64>,
+    /// At most so many points, from 2 to 100; 15 if left out.
+    points: Option<usize>,
+    /// A part whose lowest data stand above those of its neighbours by more than this share of the
+    /// height of the pattern lies within a peak; 0.02 if left out.
+    threshold: Option<f64>,
 }
 
 /// Replaces the whole background of the pattern.
@@ -1335,7 +1418,7 @@ struct JobId {
 #[serde(deny_unknown_fields)]
 struct Progress {
     job: u64,
-    /// Number of the first file of a sequence to show, from 1.
+    /// Number of the first file of a sequence or of survey_structures to show, from 1.
     first_file: Option<usize>,
     /// Number of a cell that index found, from 1: then the peaks come with the indices that this
     /// one gives them, instead of those of the best. Of propagation_vector, number of a solution.
@@ -1491,6 +1574,8 @@ struct Export {
     polyhedra: Option<AskedBonds>,
     /// For picture: what is in it, as for the tool structure.
     structure: Option<AskedStructure>,
+    /// For picture: a Brillouin zone in the place of the structure, as for the tool brillouin_zone.
+    zone: Option<BrillouinZone>,
     /// For simulated; with the seed 1 and the points of the data if left out.
     simulation: Option<AskedSimulation>,
     /// For simulated_crystal, which needs it. `phase` may be left out when there is only one.
@@ -1518,6 +1603,10 @@ struct AskedDrawing {
     /// For .vesta: the name of a map in the folder of the drawing, which VESTA then opens with it.
     /// Write it first as density or valence_map in .grd. The drawing is then of one cell.
     map: Option<String>,
+    /// For .fst: draws the ellipses that moments go round from cell to cell, of atoms with one
+    /// wave.
+    #[serde(default)]
+    envelopes: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -1541,6 +1630,7 @@ impl AskedDrawing {
             length: self.length,
             bonds: self.bonds.map(AskedBonds::read),
             map: self.map,
+            envelopes: self.envelopes,
         }
     }
 }
@@ -1719,8 +1809,8 @@ enum Kind {
     /// Coordination polyhedra as input of the program SHAPE, which measures how far they are from
     /// ideal ones; the path ends in .dat. `polyhedra` says which.
     Shape,
-    /// The picture that the tool structure shows, as .png; `structure` says what is in it. It
-    /// needs the window.
+    /// The picture that the tool structure shows, as .png; `structure` says what is in it, or
+    /// `zone` for that of brillouin_zone. It needs the window.
     Picture,
     /// The results of a sequence that has ended, in a table (CSV) with a line for each file, and
     /// with the summary in NAME-sequence.h5 beside it.
@@ -2040,6 +2130,18 @@ impl Server {
         Ok(done.unwrap_or_else(|reason| CallToolResult::error(vec![ContentBlock::text(reason)])))
     }
 
+    fn valences(&self, asked: AskedValences) -> Result<Valences, String> {
+        let mut pairs = valence::pairs(&asked.pairs.join(";"))?;
+        if let Some(table) = &asked.table {
+            pairs.extend(valence::read(&self.folders.input(table))?.pairs);
+        }
+        Ok(Valences {
+            charges: asked.charges,
+            pairs,
+            reach: asked.reach.unwrap_or(Valences::default().reach),
+        })
+    }
+
     fn with_table(&self, asked: landscape::Asked) -> landscape::Asked {
         landscape::Asked {
             table: asked.table.map(|table| self.folders.input(&table)),
@@ -2065,6 +2167,13 @@ impl Server {
             scale: from.scale.unwrap_or(1.0),
         };
         density::given(project, revision, pattern, phase, &given, wanted)
+    }
+
+    fn painted(&self, drawn: Drawn<'_>, sight: Sight) -> Result<ContentBlock, String> {
+        Ok(match &self.painter {
+            Some(paint) => image(&paint(drawn, sight)?),
+            None => ContentBlock::text("There is no picture: this server runs without the window."),
+        })
     }
 
     /// The structure as it is asked for, with the snapshot it is of.
@@ -2323,8 +2432,11 @@ impl Server {
                     .into(),
             );
         }
-        if asked.structure.is_some() && asked.kind != Kind::Picture {
-            return Err("`structure` is for the kind picture".into());
+        if (asked.structure.is_some() || asked.zone.is_some()) && asked.kind != Kind::Picture {
+            return Err("`structure` and `zone` are for the kind picture".into());
+        }
+        if asked.structure.is_some() && asked.zone.is_some() {
+            return Err("a picture shows `structure` or `zone`, not both".into());
         }
         if asked.drawing.is_some() && asked.kind != Kind::Drawing {
             return Err("`drawing` is for the kind drawing".into());
@@ -2415,13 +2527,24 @@ impl Server {
         }
         if asked.kind == Kind::Picture {
             if asked.pattern.is_some() || asked.phase.is_some() || asked.revision.is_some() {
-                return Err("say what is in a picture in `structure`".into());
+                return Err("say what is in a picture in `structure` or `zone`".into());
             }
             if !(asked.path.extension()).is_some_and(|end| end.eq_ignore_ascii_case("png")) {
-                return Err("a picture of the structure is written as .png".into());
+                return Err("a picture in 3D is written as .png".into());
             }
             let paint = self.painter.as_ref();
             let paint = paint.ok_or("there is no picture: this server runs without the window")?;
+            let write = |file: &[u8]| {
+                self.folders.write(&asked.path, |path| {
+                    std::fs::write(path, file).map_err(|e| format!("{}: {e}", path.display()))
+                })
+            };
+            if let Some(own) = &asked.zone {
+                let (snapshot, zone) = zone::zone(&project, own)?;
+                let (path, ()) = write(&paint(Drawn::Zone(&zone), own.sight()?)?)?;
+                let (shows, revision) = (json!({ "phase": zone.phase }), snapshot.revision);
+                return answer(&json!({ "path": path, "shows": shows, "revision": revision }));
+            }
             let own = asked.structure.clone().unwrap_or_default();
             let (sight, (revision, found, choice)) = (own.sight()?, self.drawn(&own)?);
             let told = serde_json::to_value(found.told(&choice, own.around.as_deref())?);
@@ -2431,10 +2554,7 @@ impl Server {
                 .map(|(own, value)| (own.to_owned(), value))
                 .into_iter()
                 .collect();
-            let file = paint(&found, sight)?;
-            let (path, ()) = self.folders.write(&asked.path, |path| {
-                std::fs::write(path, &file).map_err(|e| format!("{}: {e}", path.display()))
-            })?;
+            let (path, ()) = write(&paint(Drawn::Structure(&found), sight)?)?;
             return answer(&json!({ "path": path, "shows": shows, "revision": revision }));
         }
         if asked.kind == Kind::Plot {
@@ -3327,7 +3447,7 @@ impl Server {
     }
 
     #[tool(
-        description = "How far a job is and how it ended: iteration, chi2, the files of a sequence, the solutions of a search, the cells that index found, and the candidates of compare_cells: `behind` is ln of the odds of the first one against each, and below 5 nothing is decided. Of a sequence at most 20 files come at once, the last ones without `first_file`; `verdict` is the whole in one sentence, to be passed on as it is; `not_accepted`, `warned` and `rwp_risen` have numbers of files. Accepted means only that the fit converged on a solution: one with `warnings` may have a model that no longer fits. `from_file` is what the data file says of the pattern, such as its temperature, and `x_axis` the value that was given with run_sequence. get_result and plot open one file with `file`. A note on the data comes only with the first file it is true of, so look at file 1 too. `summary` has each refined quantity, share and cell volume over all accepted files: extremes, weighted mean, and slope; a `chi2` near 1 means that the values scatter as their esds say, as a constant or, in `trend`, as a straight line.",
+        description = "How far a job is and how it ended: iteration, chi2, the files of a sequence, the solutions of a search, the cells that index found, and the candidates of compare_cells, and the structures of survey_structures, 50 at once: `behind` is ln of the odds of the first one against each, and below 5 nothing is decided. Of a sequence at most 20 files come at once, the last ones without `first_file`; `verdict` is the whole in one sentence, to be passed on as it is; `not_accepted`, `warned` and `rwp_risen` have numbers of files. Accepted means only that the fit converged on a solution: one with `warnings` may have a model that no longer fits. `from_file` is what the data file says of the pattern, such as its temperature, and `x_axis` the value that was given with run_sequence. get_result and plot open one file with `file`. A note on the data comes only with the first file it is true of, so look at file 1 too. `summary` has each refined quantity, share and cell volume over all accepted files: extremes, weighted mean, and slope; a `chi2` near 1 means that the values scatter as their esds say, as a constant or, in `trend`, as a straight line.",
         annotations(read_only_hint = true)
     )]
     async fn job_status(
@@ -3423,6 +3543,37 @@ impl Server {
                 std::fs::write(path, &file).map_err(|e| format!("{}: {e}", path.display()))
             })?;
             answer(&json!({ "path": path, "shows": words }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "A picture of a plane of the reciprocal lattice perpendicular to a direction u v w of the crystal, at any level h·u + k·v + l·w, or with `all_levels` of the whole body, seen from the side that `view` says: allowed nodes as dots, those that the group forbids as crosses, satellites of propagation vectors. Of a phase of the project, or of a cell and a group. Intensities are discs whose area goes with |F|: F² of the phase in a pattern with `shown`, or a file of measured intensities of a crystal; equivalents of the group get the same one unless `as_measured`. `angles` puts settings of a four-circle diffractometer on it as rings and gives their h k l, as a help to index a crystal; with `ub` in the orientation of the crystal. Nothing of the project is changed. With `path` the picture goes to a PNG or SVG file in the project folder or the export folder.",
+        annotations(destructive_hint = false)
+    )]
+    async fn reciprocal_plane(
+        &self,
+        Parameters(asked): Parameters<AskedPlane>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let mut asked = asked;
+            for file in [&mut asked.file, &mut asked.angles].into_iter().flatten() {
+                *file = server.folders.input(file);
+            }
+            let project = asked.needs_phase().then(|| server.project()).transpose()?;
+            let format = asked.path.as_deref().map_or(Ok(Format::Png), Format::of)?;
+            let found = asked.answer(project.as_ref())?;
+            let file = planes::picture(&found, &asked.view, asked.size, format)?;
+            let Some(path) = &asked.path else {
+                return Ok(CallToolResult::success(vec![
+                    ContentBlock::text(found.text()),
+                    image(&file),
+                ]));
+            };
+            let (path, ()) = server.folders.write(path, |path| {
+                std::fs::write(path, &file).map_err(|e| format!("{}: {e}", path.display()))
+            })?;
+            answer(&json!({ "path": path, "shows": found.text() }))
         })
         .await
     }
@@ -3690,6 +3841,34 @@ impl Server {
     }
 
     #[tool(
+        description = "Put points found in the data in the place of the points of the background, or of its polynomial: the range is divided into parts of as many data points each, and each gives the mean of its lowest stretch, unless it lies within a peak. The answer is the snapshot and the points [position, height]. Look at them with plot. They are fixed; set_parameters frees the heights, `pattern/background/point*`. The background must not have a Fourier filter."
+    )]
+    async fn find_background(
+        &self,
+        Parameters(asked): Parameters<FindBackground>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let project = server.project()?;
+            let base = shown(&project, Some(asked.base_revision))?;
+            let pattern = pattern_name(&base, asked.pattern.as_deref())?;
+            let usual = Find::default();
+            let how = Find {
+                from: asked.from,
+                to: asked.to,
+                points: asked.points.unwrap_or(usual.points),
+                threshold: asked.threshold.unwrap_or(usual.threshold),
+            };
+            let commands = background::pick_found(&base, &pattern, how)?;
+            let made = project.change(caller(asked.base_revision), commands);
+            let snapshot = made.map_err(words)?;
+            let mut told = json!(Changed::of(&snapshot));
+            told["points"] = json!(background::points(&snapshot, &pattern)?);
+            answer(&told)
+        })
+        .await
+    }
+
+    #[tool(
         description = "Find the peaks of a pattern and fit each by itself, without a model of the sample, in the place of the list it has. The answer is the new list: place, spacing d, width, height and area with uncertainties. The parameters and the last refinement stay as they are. The list is what a search of the cell starts from; put it right with edit_peaks, then call index."
     )]
     async fn find_peaks(
@@ -3808,7 +3987,37 @@ impl Server {
     }
 
     #[tool(
-        description = "The layers of a phase with faults (set_model `faults`) apart from its pattern. `draw` gives an order of layers at random with the probabilities, the same for the same seed, with pieces held if wanted, and `base_revision` makes it the order of the phase. `rod` gives |F|² per layer along h k l for any l, `image` a plane of reciprocal space as electron diffraction shows it (one scattering, a flat Ewald sphere), in arbitrary units.",
+        description = "Bond valences of many structures in one run, each as its CIF has it: the charges as charges finds them, the instability indices, and with `map` how far the ion that may move has to rise to go through, as in valence_map. Returns the job number at once; job_status has the structures and a summary. The project may be empty and stays as it is. Charges and the ion are guesses, and the parameters are for the person to give, as for bond_valences."
+    )]
+    async fn survey_structures(
+        &self,
+        Parameters(asked): Parameters<AskedSurvey>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let files = asked.files.iter().map(|file| server.folders.input(file));
+            let files = files.collect();
+            let wanted = server.with_table(landscape::Asked {
+                ion: asked.ion,
+                charges: asked.charges,
+                pairs: asked.pairs,
+                table: asked.table,
+                wells: asked.wells,
+                energy: asked.energy,
+                radii: asked.radii,
+                screening: asked.screening,
+                reach: asked.reach,
+                step: asked.step,
+                above: asked.above,
+                ..landscape::Asked::default()
+            });
+            let survey = survey::survey(files, &wanted, asked.map)?;
+            answer(&server.start(asked.base_revision, Command::Survey(Box::new(survey)))?)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The layers of a phase with faults (set_model `faults`) apart from its pattern. `draw` gives an order of layers at random with the probabilities, the same for the same seed, with pieces held if wanted, and `base_revision` makes it the order of the phase. `rod` gives |F|² per layer along h k l for any l, `image` a plane of reciprocal space as electron diffraction shows it (one scattering, a flat Ewald sphere), in arbitrary units. `structure` writes a stack, or transitions that repeat, as a CIF or a drawing.",
         annotations(destructive_hint = false)
     )]
     async fn layers(
@@ -3837,10 +4046,10 @@ impl Server {
                 })?;
                 Ok(Some(path))
             };
-            match (&asked.draw, &asked.rod, &asked.image) {
-                (Some(draw), None, None) => {
+            match (&asked.draw, &asked.rod, &asked.image, &asked.structure) {
+                (Some(draw), None, None, None) => {
                     if asked.path.is_some() {
-                        return Err("`path` is for a rod or an image".into());
+                        return Err("`path` is for a rod, an image or a structure".into());
                     }
                     let found = layers::draw(&snapshot, &of, draw)?;
                     if let Some(base) = asked.base_revision {
@@ -3849,7 +4058,15 @@ impl Server {
                     }
                     answer(&found.shown())
                 }
-                (None, Some(rod), None) => {
+                (None, None, None, Some(own)) => {
+                    let path = asked.path.as_deref();
+                    let path = path.ok_or("a structure needs the `path` of its file")?;
+                    let order = own.order(&snapshot, &of)?;
+                    let made = layers::structure(&snapshot, &of, &order, own.cells, path)?;
+                    let path = write(made.text.as_bytes())?;
+                    answer(&json!({ "revision": made.revision, "path": path, "about": made.about }))
+                }
+                (None, Some(rod), None, None) => {
                     let found = layers::rod(&snapshot, &of, rod)?;
                     let path = asked.path.as_deref();
                     let file = path.map(|path| found.file(path)).unwrap_or_default();
@@ -3859,7 +4076,7 @@ impl Server {
                     }
                     answer(&shown)
                 }
-                (None, None, Some(own)) => {
+                (None, None, Some(own), None) => {
                     let found = layers::image(&snapshot, &of, own)?;
                     let path = asked.path.as_deref().unwrap_or(Path::new("image.png"));
                     let file = found.file(path)?;
@@ -3872,7 +4089,7 @@ impl Server {
                     told.content.push(image(&file));
                     Ok(told)
                 }
-                _ => Err("ask for one of `draw`, `rod` and `image`".into()),
+                _ => Err("ask for one of `draw`, `rod`, `image` and `structure`".into()),
             }
         })
         .await
@@ -3890,13 +4107,27 @@ impl Server {
             let sight = asked.sight()?;
             let (_, found, choice) = server.drawn(&asked)?;
             let mut told = answer(&found.told(&choice, asked.around.as_deref())?)?;
-            match &server.painter {
-                Some(paint) => told.content.push(image(&paint(&found, sight)?)),
-                None => {
-                    let text = "There is no picture: this server runs without the window.";
-                    told.content.push(ContentBlock::text(text));
-                }
-            }
+            told.content
+                .push(server.painted(Drawn::Structure(&found), sight)?);
+            Ok(told)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The first Brillouin zone of a phase: its corners and faces, and the special points and lines, with their letters, in one part of it that the symmetry repeats. The propagation vectors of the phase and those in `vectors` are moved into this part and marked. All in a*, b* and c* of the phase, without 2π; `axes` has these at right angles in Å⁻¹. The picture is drawn by the window; without one the answer has only the numbers.",
+        annotations(read_only_hint = true)
+    )]
+    async fn brillouin_zone(
+        &self,
+        Parameters(asked): Parameters<BrillouinZone>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let sight = asked.sight()?;
+            let (_, found) = zone::zone(&server.project()?, &asked)?;
+            let mut told = answer(&zone::told(&found))?;
+            told.content
+                .push(server.painted(Drawn::Zone(&found), sight)?);
             Ok(told)
         })
         .await
@@ -3917,13 +4148,15 @@ impl Server {
                 reach: asked.reach.unwrap_or(REACH),
             };
             let (project, phase) = (server.project()?, asked.phase.as_deref());
-            answer(&polyhedra::polyhedra(&project, asked.revision, phase, wanted)?.shown())
+            answer(
+                &polyhedra::polyhedra(&project, asked.revision, phase, wanted, asked.step)?.shown(),
+            )
         })
         .await
     }
 
     #[tool(
-        description = "Bond valence sums of the atoms of a phase, sum of exp((r0 − d)/b) over the neighbours of the opposite charge, beside the charge that each should come near, and the global instability index. A sum far from the charge points to a wrong position, species or occupancy, or to parameters that do not fit. Never take r0 from memory: ask the person for a table, or for the numbers and where they are from.",
+        description = "Bond valence sums of the atoms of a phase, sum of exp((r0 − d)/b) over the neighbours of the opposite charge, beside the charge that each should come near, and the global instability index with its other forms. A sum far from the charge points to a wrong position, species or occupancy, or to parameters that do not fit. Never take r0 from memory: ask the person for a table, or for the numbers and where they are from.",
         annotations(read_only_hint = true)
     )]
     async fn bond_valences(
@@ -3931,25 +4164,37 @@ impl Server {
         Parameters(asked): Parameters<AskedValences>,
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
-            let mut pairs = valence::pairs(&asked.pairs.join(";"))?;
-            if let Some(table) = &asked.table {
-                pairs.extend(valence::read(&server.folders.input(table))?);
-            }
-            let wanted = Valences {
-                charges: asked.charges,
-                pairs,
-                reach: asked.reach.unwrap_or(Valences::default().reach),
-            };
+            let phase = asked.phase.clone();
+            let revision = asked.revision;
+            let wanted = server.valences(asked)?;
             let project = server.project()?;
-            let found =
-                valence::valences(&project, asked.revision, asked.phase.as_deref(), wanted)?;
+            let found = valence::valences(&project, revision, phase.as_deref(), wanted)?;
             answer(&found.shown())
         })
         .await
     }
 
     #[tool(
-        description = "What a propagation vector allows the magnetic moments of an atom, or with `displacements` its shifts, to do: the star and whether −k is in it, the operations that keep k, and for each irreducible representation its characters and its basis vectors as complex components along a, b and c on every atom. The numbers are those of this program; compare characters with other tables. set_model takes a choice in `magnetic`.",
+        description = "The charges of the atoms of a phase, for bond_valences and valence_map: common ones of the elements that make the cell neutral, the sign of S, N, P, C and the like by the atoms bonded to them; with a guess of the ion that may move. With pairs or a table the choice of the least instability index comes first. Each atom has one whole charge, so mixed valence on one site is not found; where nothing is neutral the net charge says by how much. Say to the person that it is a guess.",
+        annotations(read_only_hint = true)
+    )]
+    async fn charges(
+        &self,
+        Parameters(asked): Parameters<AskedValences>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let phase = asked.phase.clone();
+            let revision = asked.revision;
+            let wanted = server.valences(asked)?;
+            let project = server.project()?;
+            let found = valence::find_charges(&project, revision, phase.as_deref(), wanted)?;
+            answer(&found.shown())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "What a propagation vector allows the magnetic moments of an atom, or with `displacements` its shifts, to do: the star and whether −k is in it, the operations that keep k, and for each irreducible representation its characters and its basis vectors as complex components along a, b and c on every atom. The numbers are those of this program; compare characters with other tables. `elements` names the symmetry element of each operation, and `matrices` writes the representation with letters for special numbers, whose values and formulas stand in `constants`: a* is the complex conjugate of a. set_model takes a choice in `magnetic`.",
         annotations(read_only_hint = true)
     )]
     async fn representations(
@@ -4054,7 +4299,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Look for the positions of the atoms of one phase, from nothing but its cell, space group and atoms, and return the job number at once. The model is first refined by Le Bail for the intensities, with what is free now, so do that with refine first until it fits; a pattern that is itself a list of a crystal gives its own instead. Then simulated annealing runs several times from random positions. The project stays as it is: job_status has the solutions, and take_solution puts one into the project. The solutions are kept until the next search, also while one of them is refined, but not in a saved project."
+        description = "Look for the positions of the atoms of one phase, from nothing but its cell, space group and atoms, and return the job number at once. The model is first refined by Le Bail for the intensities, with what is free now, so do that with refine first until it fits; a pattern that is itself a list of a crystal gives its own instead. Then simulated annealing runs several times from random positions. With `moments` it looks for the magnetic moments of a phase of known atoms instead: give it its `magnetic` with set_model first, and refine by Le Bail; texture and scale count as the project has them, except that the scale is fitted where nuclei scatter too. The project stays as it is: job_status has the solutions, and take_solution puts one into the project. The solutions are kept until the next search, also while one of them is refined, but not in a saved project."
     )]
     async fn search(
         &self,
@@ -4127,7 +4372,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Put the atoms where a search found them, with its rigid bodies and its known distances as restraints, and set the scale to match. One step of the history. The positions stay fixed: the answer names them, to be freed with set_parameters for a Rietveld refinement."
+        description = "Put the atoms where a search found them, with its rigid bodies and its known distances as restraints, or the magnetic moments as a search for them found them, and set the scale to match. One step of the history. The positions or moments stay fixed: the answer names them, to be freed with set_parameters for a Rietveld refinement."
     )]
     async fn take_solution(
         &self,
@@ -4148,7 +4393,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Merge the measured intensities of a single crystal, which needs no project: one mean for each reflection with its esd, R_int and R_sigma, in shells of d too; the Laue classes that the cell allows with the R_int of each; the reflection conditions that hold and the space groups that forbid the same, with how many of the forbidden reflections are seen; what disagrees with its equivalents. It takes satellites and twins, and `out` writes a list for load_data. Without `group` it merges by the highest Laue class in which equivalents agree. A group is a proposal: say which others forbid the same, and that absences never tell an inversion."
+        description = "Merge the measured intensities of a single crystal, which needs no project: one mean for each reflection with its esd, R_int and R_sigma, in shells of d too; the Laue classes that the cell allows with the R_int of each; the reflection conditions that hold and the space groups that forbid the same, with how many of the forbidden reflections are seen; what disagrees with its equivalents. `group` may also be operations that generate a magnetic group or one of superspace; `natures` then tells what the nuclei and what the moments give. It takes satellites and twins, and `out` writes a list for load_data. Without `group` it merges by the highest Laue class in which equivalents agree. A group is a proposal: say which others forbid the same, and that absences never tell an inversion."
     )]
     async fn reduce_crystal_data(
         &self,
@@ -4162,7 +4407,28 @@ impl Server {
                 let text = found.list_text().map_err(|error| error.to_string())?;
                 shown["path"] = json!(server.folders.write_text(out, &text)?);
             }
+            if let Some(out) = &asked.powder {
+                let text = found.powder_text().map_err(|error| error.to_string())?;
+                shown["powder_path"] = json!(server.folders.write_text(out, &text)?);
+            }
             answer(&shown)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The space groups that go with the intensities of a Le Bail or Pawley fit, or with an .hkl file of FullProf from profile matching: those that forbid no reflection that is seen, the ones with the fewest reflections first, then those with a single place against them, in every setting of the crystal system. Reflections that overlap within `apart` widths count as one, so that only what stands alone refutes a group. Fit with a primitive group without glide planes and screw axes first, for only listed reflections are judged, and leave out with `to` where everything overlaps. `compare_cells` instead fits the pattern anew for each cell. An absence never tells an inversion: say which groups share a set.",
+        annotations(read_only_hint = true)
+    )]
+    async fn groups_from_reflections(
+        &self,
+        Parameters(asked): Parameters<GroupsFromReflections>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let path = asked.path.as_ref().map(|own| server.folders.input(own));
+            let asked = GroupsFromReflections { path, ..asked };
+            let found = absences::from_reflections(&asked, || server.project())?;
+            answer(&absences::shown(&found, asked.most))
         })
         .await
     }
@@ -4183,6 +4449,21 @@ impl Server {
     }
 
     #[tool(
+        description = "Twin laws from how the domains of a crystal lie, without a project: from their UB matrices, their cells in the axes of a smaller cell that all share, or the directions of a, b, c in one frame, the domain of the indices first. `matrix` of each law goes as it is into `twins` of reduce_crystal_data and of the intensities of load_data; `shared` is the part of the reflections that fall on one of the other domain.",
+        annotations(read_only_hint = true)
+    )]
+    async fn twin_domains(
+        &self,
+        Parameters(asked): Parameters<hrpd_crystal::Orientations>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |_| {
+            let found = hrpd_crystal::domain_laws(&asked).map_err(|error| error.to_string())?;
+            answer(&found)
+        })
+        .await
+    }
+
+    #[tool(
         description = "Put a phase, in every pattern, on other axes of the same lattice: a conventional, primitive, larger or otherwise turned cell with, if wanted, another origin. Atoms, displacements, moments, waves, rigid bodies, symmetry, special positions, restraints, preferred orientation, strain and size by direction, ties, limits and what is free go along, layer faults only while c stays the stacking axis, and the calculated pattern has to stay as it was, or nothing changes. No symmetry is added: set_model does that. The notes tell what could not be kept, such as limits of a value that now belongs to several. A phase that holds something with no form on the new axes is refused by name. One step of the history."
     )]
     async fn change_axes(
@@ -4191,13 +4472,29 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let base = asked.base_revision;
-            server.change(base, Command::ChangeAxes(Box::new(asked.read()?)))
+            let snapshot = server.project()?.snapshot();
+            let change = axes_for(&snapshot, &asked.phase, &asked.axes, asked.origin)?;
+            server.change(base, Command::ChangeAxes(Box::new(change)))
         })
         .await
     }
 
     #[tool(
-        description = "The conventional cells of a lattice that is given by any of its cells, or by a phase of the project as it is now. First Niggli's reduced cell, then in `cells` one for each symmetry that the lattice has within the tolerance, the highest first, and in `monoclinic` one for each two-fold axis. `off` is the largest angle in degrees by which an axis misses its direction: 0 is exact, a larger one may be chance or a small distortion, which the splitting of peaks decides and not this. `measured` has the edges and angles as they come out, `constants` with those that the system asks for. `axes` are the new axes in the old ones by rows, as `transform` of calculator takes them; `coordinates` turns old x y z into new ones, by rows. The lattice may have more symmetry than the crystal. system, lattice and constants of a cell can go to add_cell as `given`. `axes` can go to change_axes, which takes a phase of the project there with its atoms.",
+        description = "Write a phase, in every pattern, in a subgroup of its symmetry that keeps the cell. The crystal stays the same and so does the calculated pattern: atoms that are no longer equivalent become atoms of their own, Fe into Fe_1, Fe_2 and so on, each with its moment in a magnetic phase, and what the lower symmetry leaves free can then be refined. A number that depended on a refined one is refined, one that depended on a tie is tied, and those that the symmetry held are fixed and named in the notes. Occupancies and isotropic displacements of the parts follow the first one. For a subgroup that loses translations of the lattice, change_axes to the larger cell comes first. magnetic_subgroups lists the subgroups; change_axes to \"standard\" gives the usual setting afterwards. Refused by name: modulated phases, layer faults, rigid bodies, moments with another wave vector than 0. One step of the history."
+    )]
+    async fn lower_symmetry(
+        &self,
+        Parameters(asked): Parameters<LowerSymmetry>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let base = asked.base_revision;
+            server.change(base, Command::LowerSymmetry(Box::new(asked.into())))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The conventional cells of a lattice that is given by any of its cells, or by a phase of the project as it is now. First Niggli's reduced cell, then in `cells` one for each symmetry that the lattice has within the tolerance, the highest first, and in `monoclinic` for each two-fold axis one that is P or C, and after a C one the I-centred one of the same axis. `off` is the largest angle in degrees by which an axis misses its direction: 0 is exact, a larger one may be chance or a small distortion, which the splitting of peaks decides and not this. `measured` has the edges and angles as they come out, `constants` with those that the system asks for. `axes` are the new axes in the old ones by rows, as `transform` of calculator takes them; `coordinates` turns old x y z into new ones, by rows. The lattice may have more symmetry than the crystal. system, lattice and constants of a cell can go to add_cell as `given`. `axes` can go to change_axes, which takes a phase of the project there with its atoms.",
         annotations(read_only_hint = true)
     )]
     async fn conventional_cell(
@@ -4212,7 +4509,7 @@ impl Server {
     }
 
     #[tool(
-        description = "The peak widths of the instrument from the peaks of a standard, without a cell or a structure: all peaks in use of the list (find_peaks) are fitted together with one law of the widths, U V W X Y and the axial divergence, while their places and areas are free. `own_fwhm` is the width of a peak fitted by itself: one that is much broader than `fwhm` is of something else or two peaks, so take it out of use or split it with edit_peaks. The answer holds the text of a FullProf resolution file; path writes it or the values of an instrument, for new_project and other patterns. The project changes only with apply_at_revision.",
+        description = "The peak widths of the instrument from the peaks of a standard, without a cell or a structure: all peaks in use of the list (find_peaks) are fitted together with one law of the widths, U V W X Y and the axial divergence, or over times of flight sigma, gamma, alpha and beta by the d-spacing, while their places and areas are free. Of times, `each` gives single peaks values of their own (`sigma` is the Gaussian variance in µs², `gamma` the Lorentzian FWHM in µs, `alpha` and `beta` the rates in 1/µs). `own_fwhm` is the width of a peak fitted by itself: one that is much broader than `fwhm` is of something else or two peaks, so take it out of use or split it with edit_peaks. The answer holds the text of a FullProf resolution file; path writes it or the values of an instrument, for new_project and other patterns. The project changes only with apply_at_revision.",
         annotations(destructive_hint = false)
     )]
     async fn fit_resolution(
@@ -4285,7 +4582,7 @@ impl Server {
     }
 
     #[tool(
-        description = "One magnetic space group by its BNS number, OG number or BNS symbol: its operations with their elements, as x,-y+1/2,z,-1 with -1 for time reversal, the translations to be added, the space group without regard to time reversal, that of the operations without it, and the net moment that it allows. Of a `point` the site, the moment allowed there by its components along a, b, c, and the moments of the other atoms of the orbit. The setting is that of the BNS tables unless `axes` or `origin` say otherwise, and place_magnetic_group brings it to that of a phase. `generators` can go to set_magnetic as the operations of moments that are given by atom, if each is an operation of the space group of the phase: a translation with time reversal that the nuclear cell does not have is given by a wave vector instead.",
+        description = "One magnetic space group by its BNS number, OG number or BNS symbol, or the one that a list of operations or a magnetic Hall symbol makes, with `axes_of_the_tables` in its own: its magnetic point group, its operations with their elements, as x,-y+1/2,z,-1 with -1 for time reversal, the translations to be added, the space group without regard to time reversal, that of the operations without it, and the net moment that it allows. Of a `point` the site, the moment allowed there by its components along a, b, c, and the moments of the other atoms of the orbit. The setting is that of the BNS tables, or that of the operations given, unless `axes` or `origin` say otherwise, and place_magnetic_group brings it to that of a phase. `generators` can go to set_magnetic as the operations of moments that are given by atom, if each is an operation of the space group of the phase: a translation with time reversal that the nuclear cell does not have is given by a wave vector instead.",
         annotations(read_only_hint = true)
     )]
     async fn magnetic_group(
@@ -4294,6 +4591,69 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |_| answer(&magnetic_group(&asked)?.shown()))
             .await
+    }
+
+    #[tool(
+        description = "The subgroups of a magnetic space group that keep its cell, one of each class of conjugates: index, type (1 without time reversal, 2 grey, 3 with it on half of the rotations, 4 with it on a translation), BNS number and symbol, `axes_of_the_tables` in those of the group, how many conjugates there are (1 for a normal subgroup), and `operations` that make it. Without `group` it is the space group of a phase of the project with time reversal by itself, so that the list has the magnetic groups which moments with wave vector 0 can have; for another wave vector take `axes` of the cell after which the moments repeat. The index is 2 unless `index` or `all` say otherwise. `pick` takes one by its number: `picked.domains` has one operation for each domain with its relation to the first, time reversal, antiphase, inversion or orientation, and with `point` `picked.sites` the sites into which that one falls, with the moment allowed at each. Operations of superspace are taken too: what is named then is the group of the average crystal.",
+        annotations(read_only_hint = true)
+    )]
+    async fn magnetic_subgroups(
+        &self,
+        Parameters(asked): Parameters<AskSubgroups>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let phase = match asked.group {
+                Some(_) => None,
+                None => {
+                    let snapshot = server.project()?.snapshot();
+                    Some(magnetic::phase(&snapshot, asked.phase.as_deref())?)
+                }
+            };
+            answer(&subgroups(&asked, phase.as_ref())?.shown())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "What a superspace group lets the waves of an atom be. For the atoms of a modulated phase of the project, or for `point` with the operations in `group`: the operations that keep the average position, and `allowed` by kind (position, occupancy, uiso, tensor, moment) the cosines and sines of each harmonic, in the names of the parameters of a phase, so that `x_c1, -x_c1, 0` has one free part and 0 none; `free` counts them. `orbit` has the waves of each equivalent atom, all with x4 = k·r of its own average position. `amplitudes`, or those of the atom, are brought to what the site allows (`taken`, `changed`), and `orbit` then has numbers. The forms of a crenel are not told.",
+        annotations(read_only_hint = true)
+    )]
+    async fn modulated_site(
+        &self,
+        Parameters(asked): Parameters<AskModulatedSite>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let phase = match asked.group {
+                Some(_) => None,
+                None => {
+                    let snapshot = server.project()?.snapshot();
+                    Some(magnetic::phase(&snapshot, asked.phase.as_deref())?)
+                }
+            };
+            answer(&modulated_sites(&asked, phase.as_ref())?)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The superspace groups that a space group or a magnetic one makes with one to three waves, one of each class that a choice of axes, origin or wave vectors joins. Of `group`, or of the space group of a phase of the project; `grey` adds time reversal by itself, for a crystal whose moments are all in the waves. `waves` leaves the groups with these wave vectors, and a modulated phase brings its own; otherwise `count` waves of every kind that the average group allows. Each has `operations` that make it, as set_modulated takes them for one wave in the axes of the phase, and a symbol such as `Pnma(0,0,γ)0s0`: a letter for each place of the average symbol, whose phase goes by 0, s 1/2, t 1/3, q 1/4 or h 1/6 of a turn, with one more for time reversal. A group can have several such symbols, so another list may write it otherwise. The numbers are those of this list, not of a published table. `pick` adds all operations of one, with its centring translations.",
+        annotations(read_only_hint = true)
+    )]
+    async fn superspace_groups(
+        &self,
+        Parameters(asked): Parameters<AskSuperspace>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let phase = match asked.group {
+                Some(_) => None,
+                None => {
+                    let snapshot = server.project()?.snapshot();
+                    Some(magnetic::phase(&snapshot, asked.phase.as_deref())?)
+                }
+            };
+            answer(&superspaces(&asked, phase.as_ref())?)
+        })
+        .await
     }
 
     #[tool(

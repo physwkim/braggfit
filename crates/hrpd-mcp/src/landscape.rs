@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use hrpd_engine::{Energies, Landscape, Probe, Valences, Well};
+use hrpd_engine::{Energies, Landscape, Pair, Passing, Probe, ValenceTable, Valences, Well};
 use hrpd_project::numbers::number;
 use hrpd_project::{Command, Project, Reply};
 use rmcp::schemars::{self, JsonSchema};
@@ -43,6 +43,10 @@ pub struct Asked {
     /// the map has |sum − charge| in valence units.
     #[serde(default)]
     pub wells: Vec<String>,
+    /// A map of energy with what `wells` and `radii` lack taken from the ions of the table: the lowest
+    /// energy is at the sum of the two radii.
+    #[serde(default)]
+    pub energy: bool,
     /// For a map of energy: radii in Å of the ion and of all with a charge of its sign, by label or
     /// element.
     #[serde(default)]
@@ -92,17 +96,41 @@ fn well(text: &str) -> Result<Well, String> {
 }
 
 impl Asked {
-    /// With the table of the path in it.
-    pub fn probe(&self) -> Result<Probe, String> {
+    /// With the pairs of the table in it; its ions are for [`ValenceTable::complete`].
+    pub fn probe(&self) -> Result<(Probe, ValenceTable), String> {
+        let (map, pairs, table) = self.passing()?;
+        let probe = Probe {
+            ion: map
+                .ion
+                .ok_or("name the ion that goes through, such as Li+")?,
+            valences: Valences {
+                charges: self.charges.clone(),
+                pairs,
+                reach: map.reach,
+            },
+            energies: map.energies,
+            step: map.step,
+            above: map.above,
+        };
+        Ok((probe, table))
+    }
+
+    /// The map, for whatever structure, with the pairs given and those of the table.
+    pub(crate) fn passing(&self) -> Result<(Passing, Vec<Pair>, ValenceTable), String> {
         let mut pairs = valence::pairs(&self.pairs.join(";"))?;
-        if let Some(table) = &self.table {
-            pairs.extend(valence::read(table)?);
+        let table = self.table.as_deref().map(valence::read).transpose()?;
+        let table = table.unwrap_or_default();
+        pairs.extend(table.pairs.iter().cloned());
+        if self.energy && table.ions.is_empty() {
+            return Err(
+                "an energy from the table needs one with softness and radii of ions".into(),
+            );
         }
-        let of_energy = !self.wells.is_empty();
+        let of_energy = self.energy || !self.wells.is_empty();
         if !of_energy && (!self.radii.is_empty() || self.screening.is_some()) {
             return Err(
                 "radii and screening are for a map of energy, which needs the distances of the \
-                 lowest energy, `wells`"
+                 lowest energy, `wells`, or `energy` with a table of ions"
                     .into(),
             );
         }
@@ -120,20 +148,18 @@ impl Asked {
             false => (Valences::default().reach, 0.2),
         };
         let ion = self.ion.trim();
-        let ion = ion
-            .parse()
-            .map_err(|error| format!("the ion “{ion}”: {error}"))?;
-        Ok(Probe {
-            ion,
-            valences: Valences {
-                charges: self.charges.clone(),
-                pairs,
-                reach: self.reach.unwrap_or(usual.0),
-            },
+        let ion = (!ion.is_empty()).then(|| {
+            let read = ion.parse();
+            read.map_err(|error| format!("the ion “{ion}”: {error}"))
+        });
+        let map = Passing {
+            ion: ion.transpose()?,
             energies: energies.transpose()?,
+            reach: self.reach.unwrap_or(usual.0),
             step: self.step.unwrap_or(STEP),
             above: self.above.unwrap_or(usual.1),
-        })
+        };
+        Ok((map, pairs, table))
     }
 }
 
@@ -145,10 +171,17 @@ pub struct Mapped {
 
 pub fn landscape(project: &Project, asked: &Asked) -> Result<Mapped, String> {
     let snapshot = shown(project, asked.revision)?;
+    let phase = phase_of(&snapshot, asked.phase.as_deref())?;
+    let (mut probe, table) = asked.probe()?;
+    if let (true, Some(energies)) = (asked.energy, &mut probe.energies) {
+        let species = probe.valences.species(&phase);
+        let species = species.map_err(|error| error.to_string())?;
+        table.complete(energies, &probe.ion, &phase, &species);
+    }
     let request = Command::ValenceMap {
         revision: Some(snapshot.revision),
-        phase: phase_of(&snapshot, asked.phase.as_deref())?.name,
-        asked: Box::new(asked.probe()?),
+        phase: phase.name,
+        asked: Box::new(probe),
     };
     let Reply::ValenceMap { snapshot, found } = project.execute(request).map_err(words)? else {
         unreachable!("the reply to this request");
@@ -290,7 +323,7 @@ mod tests {
             screening: Some(0.75),
             ..Asked::default()
         };
-        let probe = own.probe().unwrap();
+        let (probe, _) = own.probe().unwrap();
         assert_eq!(probe.valences.reach, FAR);
         let energies = probe.energies.unwrap();
         assert_eq!(energies.wells[0].depth, None);

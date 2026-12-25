@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::lattice::Lattice;
 use crate::magnetic::MagneticModel;
-use crate::model::{Params, Phase, unit_cell};
+use crate::model::{Param, Params, Phase, State, unit_cell};
 use crate::symmetry::{identity_first, operation, read_operation};
 use crate::tie::Resolved;
 use crate::{EngineError, unsupported, upstream};
@@ -330,6 +330,34 @@ pub(crate) fn volume(phase: &Phase, params: &Params) -> Result<Estimate, EngineE
             .map(|(name, by)| (name.clone(), slope(by)))
             .collect(),
     })
+}
+
+/// Lattice parameters, coordinates and occupancies as the file of a phase has them, by the names
+/// that the model of a pattern gives them.
+pub(crate) fn as_given(phase: &Phase) -> Result<Params, EngineError> {
+    let structure = &phase.structure;
+    let lattice = Lattice::new(structure.space_group.clone(), structure.cell)?;
+    let values = lattice.values_from_cell(structure.cell).map_err(upstream)?;
+    let mut list = Vec::new();
+    for (name, value) in lattice.parameter_names().iter().zip(values) {
+        let name = name.trim_end_matches("_angstrom").trim_end_matches("_deg");
+        list.push((name.to_owned(), value));
+    }
+    for site in &structure.sites {
+        let xyz = site.fractional_xyz;
+        let model = SiteCoordinateModel::new(&structure.space_group, xyz, COORDINATE_TOLERANCE)
+            .map_err(upstream)?;
+        let label = site.site_id.replace('/', "_");
+        for (axis, _) in directions::<3>(model.basis()) {
+            list.push((format!("{label}/{}", ["x", "y", "z"][axis]), xyz[axis]));
+        }
+        list.push((format!("{label}/occ"), site.occupancy));
+    }
+    let named = |(name, value)| {
+        let state = State::Fixed;
+        (format!("{}/{name}", phase.name), Param { value, state })
+    };
+    Ok(list.into_iter().map(named).collect())
 }
 
 impl<'a> Frame<'a> {
@@ -809,7 +837,7 @@ impl Restrained {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::{Formula, Param, State};
+    use crate::{Formula, State};
 
     #[test]
     fn restraints_are_of_what_symmetry_leaves_different_and_free() {
@@ -898,28 +926,12 @@ pub(crate) mod tests {
         Phase::from_cif("p", path.as_ref()).unwrap()
     }
 
-    /// Lattice parameters and coordinates as the model of the pattern has them, all free.
     pub(crate) fn params(phase: &Phase) -> Params {
-        let structure = &phase.structure;
-        let lattice = Lattice::new(structure.space_group.clone(), structure.cell).unwrap();
-        let values = lattice.values_from_cell(structure.cell).unwrap();
-        let mut list = Vec::new();
-        for (name, value) in lattice.parameter_names().iter().zip(values) {
-            let name = name.trim_end_matches("_angstrom").trim_end_matches("_deg");
-            list.push((format!("p/{name}"), value));
+        let mut params = as_given(phase).unwrap();
+        for param in params.values_mut() {
+            param.state = FREE;
         }
-        for site in &structure.sites {
-            let xyz = site.fractional_xyz;
-            let model = SiteCoordinateModel::new(&structure.space_group, xyz, 1.0e-4).unwrap();
-            for (axis, _) in directions::<3>(model.basis()) {
-                let name = format!("p/{}/{}", site.site_id, ["x", "y", "z"][axis]);
-                list.push((name, xyz[axis]));
-            }
-            list.push((format!("p/{}/occ", site.site_id), site.occupancy));
-        }
-        (list.into_iter())
-            .map(|(name, value)| (name, Param { value, state: FREE }))
-            .collect()
+        params
     }
 
     fn estimate(phase: &Phase, quantity: &Quantity, params: &Params) -> f64 {

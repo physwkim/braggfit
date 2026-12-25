@@ -28,6 +28,7 @@ pub enum Go {
     Side(Side),
     /// The structure in the middle of the window.
     Structure,
+    Zone,
     SideBySide,
     Drawer(Drawer),
     Notation(Notation),
@@ -122,6 +123,8 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
             ],
             Side::Waves => &[
                 "k search",
+                "supercell",
+                "superstructure",
                 "magnetic peaks",
                 "satellites",
                 "wave vector",
@@ -158,6 +161,9 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
                 "u v w x y",
                 "instrument profile",
                 "standard",
+                "sigma gamma alpha beta",
+                "time of flight widths",
+                "orthogonal distance regression",
             ],
             Side::WilliamsonHall => &[
                 "williamson",
@@ -180,6 +186,16 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
                 "wyckoff",
                 "subgroups",
                 "time reversal",
+                "systematic absences",
+                "extinction symbol",
+                "reflection conditions",
+            ],
+            Side::Planes => &[
+                "reciprocal lattice",
+                "layer",
+                "ewald",
+                "zone axis",
+                "indexing a crystal",
             ],
             Side::Twins => &["twinning", "merohedry", "coincidence lattice", "obliquity"],
             Side::Calculator => &[
@@ -204,7 +220,22 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
             ],
             Side::Part(part) => match part {
                 Part::OtherData => &["tof", "time of flight", "energy dispersive", "hkl", "shelx"],
-                Part::Corrections => &["absorption", "texture", "march", "extinction", "b factor"],
+                Part::Corrections => &[
+                    "absorption",
+                    "texture",
+                    "march",
+                    "extinction",
+                    "b factor",
+                    "strain",
+                    "size",
+                    "stephens",
+                    "roughness",
+                    "lorentz factor",
+                    "stacking faults",
+                    "turbostratic",
+                    "displacement of the specimen",
+                    "magnetic domains",
+                ],
                 Part::Own => &[
                     "shape",
                     "widths",
@@ -240,6 +271,8 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
     }
     let others = ["atoms", "bonds", "cell", "crystal", "studio"];
     add(true, "Structure in 3D", "Tools", Go::Structure, &others);
+    let others = ["reciprocal", "special points", "propagation vector", "k"];
+    add(true, "Brillouin zone", "Tools", Go::Zone, &others);
     let others = ["stack", "waterfall", "surface", "contour", "sequence"];
     add(
         true,

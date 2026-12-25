@@ -29,6 +29,16 @@ pub fn cell(text: &str) -> Result<[f64; 6], String> {
     numbers(text)
 }
 
+/// Whole numbers, one for each wave.
+pub fn orders(text: &str) -> Result<Vec<i32>, String> {
+    let parts = text.split(|c: char| c.is_whitespace() || c == ',');
+    let found: Option<Vec<i32>> = (parts.filter(|own| !own.is_empty()))
+        .map(|own| own.parse().ok())
+        .collect();
+    let found = found.filter(|own| !own.is_empty());
+    found.ok_or_else(|| format!("“{text}” are no whole numbers"))
+}
+
 pub fn vector(text: &str) -> Result<Vector, String> {
     numbers(text)
 }

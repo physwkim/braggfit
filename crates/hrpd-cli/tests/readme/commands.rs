@@ -59,6 +59,7 @@ const MOLECULE: &str = "peroxide\n\n\n  4  3  0  0  0  0            999 V2000\n 
 
 /// Commands in the prose, and what stands in place of signs that are no values.
 const COMMANDS: &[(&str, &[(&str, &str)])] = &[
+    ("hrpd zone cold.toml", &[]),
     (
         "hrpd layers draw faulted.toml --layers 60 --seed 2 --hold \"11-20: A\"",
         &[],
@@ -69,6 +70,10 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "hrpd layers image faulted.toml --plane h0l --to 3 --out plane.png",
+        &[],
+    ),
+    (
+        "hrpd layers structure faulted.toml --layers 60 --seed 2 --out stack.cif",
         &[],
     ),
     (
@@ -107,8 +112,20 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("hrpd calculator file crystal.p4p", &[]),
     (
+        "hrpd absences fit.hrpd --to 40",
+        &[("fit.hrpd", "profile.hkl --system tetragonal")],
+    ),
+    (
         "hrpd axes project.json phase \"1 0 1; 0 1 0; -1 0 0\" --save new.json",
         &[("project.json phase", "pbso4.h5 PbSO4")],
+    ),
+    (
+        "hrpd lower project.json phase \"-x,-y,-z; -x+1/2,-y,z+1/2\" --save new.json",
+        &[("project.json phase", "pbso4.h5 PbSO4")],
+    ),
+    (
+        "hrpd axes new.json phase standard --save usual.json",
+        &[("phase", "PbSO4")],
     ),
     (
         "hrpd cell \"a b c α β γ\"",
@@ -136,8 +153,35 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
     ("hrpd geometry lab6.h5 --reach 2.5", &[]),
     ("hrpd magnetic-group \"Pn'ma'\" --point \"0.5 0 0\"", &[]),
     (
+        "hrpd magnetic-group \"-x+1/2,-y,z+1/2,-1; -x,y+1/2,-z,1; -x,-y,-z,-1\"",
+        &[],
+    ),
+    (
+        "hrpd magnetic-group \"-P 4n' 1'u : -a/4-b/4,a/4-b/4,c;-1/8,-1/8,0\"",
+        &[],
+    ),
+    (
         "hrpd magnetic-group \"P_c4/mcc\" --in project.hrpd --phase name --wave 0,0,0.5",
         &[("project.hrpd --phase name", "lab6.h5 --phase LaB6")],
+    ),
+    (
+        "hrpd magnetic-subgroups --in project.hrpd --phase name --no-grey",
+        &[("project.hrpd --phase name", "lab6.h5 --phase LaB6")],
+    ),
+    ("hrpd magnetic-subgroups \"Pnma1'\" --all", &[]),
+    (
+        "hrpd modulated-site \"-x1,x2,-x3,-x4,1; x1,x2,x3,x4+1/2,-1\" --point \"0 0.2 0\"",
+        &[],
+    ),
+    (
+        "hrpd modulated-site --in project.hrpd --phase name",
+        &[("project.hrpd --phase name", "wave.toml --phase g")],
+    ),
+    ("hrpd superspace-groups \"P n m a\"", &[]),
+    ("hrpd superspace-groups 62.442 --pick 4", &[]),
+    (
+        "hrpd superspace-groups --in project.hrpd --phase name",
+        &[("project.hrpd --phase name", "wave.toml --phase g")],
     ),
     (
         "hrpd polyhedra pbso4.h5 --centre S --corners O --reach 2.2",
@@ -164,6 +208,10 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[],
     ),
     ("hrpd peaks data.toml --williamson-hall sample.whp", &[]),
+    (
+        "hrpd twin-domains --ub \"0.2 0 0; 0 0.2 0; 0 0 0.1\" --ub \"0 -0.2 0; 0.2 0 0; 0 0 0.1\"",
+        &[],
+    ),
     (
         "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" --out merged.txt",
         &[],
@@ -208,9 +256,15 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[],
     ),
     (
+        "hrpd reciprocal-plane 0 0 1 --cell \"5.411 5.411 5.411 90 90 90\" --group \"F m -3 m\" --d-min 0.8 --out plane.svg",
+        &[],
+    ),
+    (
         "hrpd twins --cell \"3.84 3.89 11.7 90 90 90\" --group \"P m m m\"",
         &[],
     ),
+    ("hrpd charges pbso4.h5", &[]),
+    ("hrpd survey PbSO4.cif Li2O.cif --table bvparm.cif", &[]),
     (
         "hrpd valence-map li2o.h5 --ion Li+ --charges Li=1,O=-2 --pair \"Li+ O2- 1.17 0.52\"",
         &[],
@@ -248,6 +302,45 @@ const SECTION: &str = "hrpd density lab6.h5 --plane 1,-1,0 @";
 /// Options with their values in the prose, and a command that takes them at the place of `@`.
 const OPTIONS: &[(&str, &str)] = &[
     (
+        "--level 1",
+        "hrpd reciprocal-plane 0 0 1 --cell \"5 6 7 90 90 90\" --d-min 1 @",
+    ),
+    (
+        "--in pbso4.toml --shown calculated",
+        "hrpd reciprocal-plane 0 1 0 @",
+    ),
+    (
+        "--file crystal.hkl --format hklf4",
+        "hrpd reciprocal-plane --cell \"5 6 7 90 90 90\" @",
+    ),
+    (
+        "--angles settings.txt --wavelength 1.5406",
+        "hrpd reciprocal-plane 0 0 1 --cell \"5 6 7 90 90 90\" --d-min 1 @",
+    ),
+    (
+        "--ub \"0.2 0 0; 0 0.2 0; 0 0 0.1\"",
+        "hrpd reciprocal-plane 0 0 1 --d-min 1 @",
+    ),
+    ("--waves \"0 0 0.31\"", "hrpd superspace-groups 62 @"),
+    ("--count 2", "hrpd superspace-groups 62 @"),
+    (
+        "--harmonics \"1; 2\"",
+        "hrpd modulated-site \"-x1,x2,-x3,-x4\" --point \"0 0.2 0\" @",
+    ),
+    (
+        "--amplitudes \"D 1 0.01 0 0 0 0 0\"",
+        "hrpd modulated-site \"-x1,x2,-x3,-x4\" --point \"0 0.2 0\" @",
+    ),
+    (
+        "--axes \"2 0 0; 0 1 0; 0 0 1\"",
+        "hrpd magnetic-subgroups \"Pnma1'\" @",
+    ),
+    ("--kind 4", "hrpd magnetic-subgroups \"P-11'\" @"),
+    (
+        "--pick 3 --point \"0.5 0 0\"",
+        "hrpd magnetic-subgroups \"Pnma1'\" @",
+    ),
+    (
         "--against \"sample/temperature (K)\"",
         "hrpd sequence frames.toml frames.h5 --table frames.csv @",
     ),
@@ -268,6 +361,14 @@ const OPTIONS: &[(&str, &str)] = &[
         "hrpd calculator molecule sulfate.cif @",
     ),
     ("--cells 1 1 4", "hrpd draw model.h5 --out model.vesta @"),
+    (
+        "--cells 3 3 2",
+        "hrpd layers structure faulted.toml --cycle 1,2 --out stack.vesta @",
+    ),
+    (
+        "--cycle 1,2",
+        "hrpd layers structure faulted.toml --out stack.cif @",
+    ),
     (
         "--counts 10000",
         "hrpd simulate-crystal model.toml --out made.hkl --from 5 --to 60 @",
@@ -302,7 +403,25 @@ const OPTIONS: &[(&str, &str)] = &[
         "--shape sulfur.dat",
         "hrpd polyhedra pbso4.h5 --centre S --corners O --reach 2.2 @",
     ),
+    (
+        "--shown observed",
+        "hrpd reciprocal-plane 0 0 1 --in lab6.h5 --d-min 1 @",
+    ),
     ("--sigmas 3", "hrpd density lab6.h5 @"),
+    ("--longest 12 --beta 90,125", "hrpd index data.toml @"),
+    ("--methods zones", "hrpd index data.toml @"),
+    (
+        "--zone \"4.157 2.94 90\"",
+        "hrpd index data.toml --methods zones @",
+    ),
+    (
+        "--span \"11.41 16.16\"",
+        "hrpd index data.toml --methods zones @",
+    ),
+    (
+        "--try \"4.16 4.16 4.16 90 90 90\"",
+        "hrpd index data.toml @",
+    ),
     ("--map difference", "hrpd density lab6.h5 @ --out lab6.mem"),
     (
         "--map lab6.grd",
@@ -318,6 +437,10 @@ const OPTIONS: &[(&str, &str)] = &[
         "hrpd combine sum sample.xye can.xye @ --out sum.xye",
     ),
     ("--orders 2", "hrpd propagation cold.toml @"),
+    ("--points 90", "hrpd propagation cold.toml @"),
+    ("--vector \"0.5 0 0.5\"", "hrpd zone cold.toml @"),
+    ("--supercell 4", "hrpd propagation cold.toml @"),
+    ("--supercell 2,2,6", "hrpd propagation cold.toml @"),
     (
         "--origin \"0 0 0.25\"",
         "hrpd axes pbso4.h5 PbSO4 \"1 0 0; 0 1 0; 0 0 1\" --save moved.h5 @",
@@ -346,6 +469,12 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--out map.txt", LEVELS),
     ("--out merged.int", "hrpd reflections list.toml @"),
     ("--out peaks.txt", "hrpd density lab6.h5 @"),
+    ("--charges Fe=3", "hrpd charges pbso4.h5 --charges S=6"),
+    (
+        "--ion Li+",
+        "hrpd survey Li2O.cif --pair \"Li+ O2- 1.17 0.52\" --map @",
+    ),
+    ("--out survey.csv", "hrpd survey Li2O.cif PbSO4.cif @"),
     ("--out plane.png", SECTION),
     ("--out plane.txt", SECTION),
     (
@@ -361,7 +490,40 @@ const OPTIONS: &[(&str, &str)] = &[
         "--point \"0.02 1/4 0.99\"",
         "hrpd calculator symmetry \"P n m a\" @",
     ),
+    (
+        "--group \"x,-y,z,-1; x+1/2,y+1/2,z,1; x,y,z+1/2,-1\"",
+        REDUCE_BY,
+    ),
+    (
+        "--group \"-x1,x2,x3,x4+1/2; -x1,-x2,-x3,-x4\"",
+        "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" --wave \"0 0 0.31\" @ \
+         --out merged.txt",
+    ),
+    (
+        "--indices 4",
+        "hrpd reduce satellites.txt --format columns --wave \"0 0 0.31\" --group mmm @ \
+         --out merged.txt",
+    ),
+    (
+        "--order \"2\"",
+        "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" --wave \"0 0 0.31\" \
+         --group \"-x1,x2,x3,x4+1/2\" @ --out merged.txt",
+    ),
+    (
+        "--order \"1 -1\"",
+        "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" --wave \"0 0 0.31\" \
+         --wave \"0 0.23 0\" --group \"-x1,x2,x3,x4,x5\" @ --out merged.txt",
+    ),
     ("--reject 5", REDUCE),
+    (
+        "--powder powder.int",
+        "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" --group mmm @",
+    ),
+    (
+        "--overlap 0.5",
+        "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" --group mmm \
+         --twin \"-1 0 0; 0 1 0; 0 0 1\" @ --out merged.txt",
+    ),
     (
         "--settings FILE",
         "hrpd search solve.h5 --settings settings.toml",
@@ -376,6 +538,12 @@ const OPTIONS: &[(&str, &str)] = &[
     ),
     ("--smooth fourier:6", "hrpd peaks data.toml @"),
     ("--smooth polynomial:7", "hrpd peaks data.toml @"),
+    (
+        "--step 0.05",
+        "hrpd polyhedra pbso4.h5 --centre S --corners O --reach 2.2 @",
+    ),
+    ("--weight 203.8 --density 4.71", "hrpd index data.toml @"),
+    ("--within 3=0.02", "hrpd peaks data.toml @"),
     ("--start initial", "hrpd sequence lab6.h5 run/*.xye @"),
     (
         "--subgroup 3",
@@ -397,6 +565,8 @@ const OPTIONS: &[(&str, &str)] = &[
         "hrpd sequence lab6.h5 run/*.xye @",
     ),
 ];
+const REDUCE_BY: &str =
+    "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" @ --out merged.txt";
 const REDUCE: &str = "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" --group mmm @ --out merged.txt";
 
 fn wing(name: &str, wavelength: f64) -> String {
@@ -421,6 +591,10 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
         let why = failure(&shell(&folder, line));
         assert!(why.is_none(), "{line}: {}", why.unwrap());
     };
+    write(
+        "satellites.txt",
+        "1 2 3 1 10 1\n-1 2 3 1 11 1\n1 2 3 0 20 1\n",
+    );
     for name in ["examples", "run", "data/nist660c"] {
         std::fs::create_dir_all(folder.join(name)).unwrap();
     }
@@ -431,6 +605,7 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
     inputs::fill(&folder);
     write("own.json", tools::IRREPS);
     write("own.txt", "1 0 0 12.5 0\n1 1 0 30 0\n");
+    write("settings.txt", "8.9 90 0\n8.9 0 0\n");
     std::fs::write(folder.join("entropy.pgrid"), cubic_map()).unwrap();
     write(
         "amplitudes.txt",
@@ -527,6 +702,10 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
     write(
         "a.hkl",
         "0 0 2 10 0.1\n1 0 1 20 0.1\n1 1 0 30 0.1\n0 1 1 15 0.1\n",
+    );
+    write(
+        "profile.hkl",
+        "h k l\n1 0 1 8 20 0.1 15 0.1\n1 1 0 4 30 0.1 20 0.1\n0 0 2 2 10 0.1 25 0.1\n",
     );
     // The model has the nuclear reflections of the cold one, and satellites besides.
     run("cp model.xye cold.xye && cp A.cif Mn1.cif");

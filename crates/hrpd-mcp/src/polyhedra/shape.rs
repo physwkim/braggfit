@@ -50,7 +50,13 @@ pub fn shape(
 ) -> Result<Drawing, String> {
     let snapshot = shown(project, revision)?;
     let phase = phase_of(&snapshot, phase)?;
-    let made = polyhedra(project, Some(snapshot.revision), Some(&phase.name), asked)?;
+    let made = polyhedra(
+        project,
+        Some(snapshot.revision),
+        Some(&phase.name),
+        asked,
+        None,
+    )?;
     let atoms = &made.found.atoms;
     let mut counts: Vec<usize> = atoms.iter().map(|own| own.corners.len()).collect();
     counts.sort_unstable();

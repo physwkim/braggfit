@@ -121,7 +121,7 @@ fn a_list_is_loaded_refined_undone_and_reopened() {
         enters(&mut screen, "a pattern: weights/shelx/a", "0.02");
         let weights = setup(&screen).weighting;
         assert!(matches!(weights, Some(Weighting::Shelx { a, .. }) if a == 0.02));
-        chooses(&mut screen, "Add correction", "extinction, anisotropic");
+        chooses(&mut screen, "Add correction", "Extinction, anisotropic");
         screen.settle();
         screen.picture("list-corrections");
         let specs = |s: &Screen| {

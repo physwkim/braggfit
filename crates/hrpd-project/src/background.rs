@@ -3,6 +3,7 @@
 use hrpd_engine::{
     BackgroundSpec, EngineError, Hump, Interpolation, Member, Sides, State, background_part_at,
 };
+use hrpd_index::smooth::runs;
 use hrpd_io::Pattern;
 
 use crate::axis::Axis;
@@ -15,6 +16,108 @@ pub enum Pick {
     /// The point with this index, from 0.
     Move(usize, [f64; 2]),
     Remove(usize),
+    /// These in the place of all that are there.
+    Replace(Vec<[f64; 2]>),
+}
+
+/// How [`find`] looks for points of the background.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Find {
+    pub from: Option<f64>,
+    pub to: Option<f64>,
+    /// How many parts of as many data points the range is divided into; each gives a point at most.
+    pub points: usize,
+    /// A part gives none where its lowest data stand above those of its neighbours by more than
+    /// this share of the height of the pattern, as within a peak.
+    pub threshold: f64,
+}
+
+impl Default for Find {
+    fn default() -> Self {
+        Self {
+            from: None,
+            to: None,
+            points: 15,
+            threshold: 0.02,
+        }
+    }
+}
+
+/// Fewer data points than this say nothing of the level of a part.
+const LEAST: usize = 5;
+
+/// How far point `k` stands above the line through those `apart` before and after it, or through
+/// two on one side at an end.
+fn above(points: &[[f64; 2]], k: usize, apart: usize) -> Option<f64> {
+    let [a, b] = if k < apart {
+        [k + apart, k + 2 * apart]
+    } else if k + apart >= points.len() {
+        [k - apart, k.checked_sub(2 * apart)?]
+    } else {
+        [k - apart, k + apart]
+    };
+    let ([x, y], [xa, ya], [xb, yb]) = (points[k], *points.get(a)?, *points.get(b)?);
+    Some(y - ya - (yb - ya) * (x - xa) / (xb - xa))
+}
+
+/// Points [position, height] on the background of a pattern: the lowest stretch of the data in each
+/// part of the range, outside the `excluded` regions.
+pub fn find(data: &Pattern, excluded: &[[f64; 2]], how: Find) -> Result<Vec<[f64; 2]>, String> {
+    if !(2..=100).contains(&how.points) {
+        return Err("give from 2 to 100 points of the background".into());
+    }
+    if !(how.threshold > 0.0 && how.threshold <= 1.0) {
+        return Err("the threshold is a share of the height, above 0 and up to 1".into());
+    }
+    let range = how.from.unwrap_or(f64::NEG_INFINITY)..=how.to.unwrap_or(f64::INFINITY);
+    let used = |x: f64| range.contains(&x) && !excluded.iter().any(|r| r[0] <= x && x <= r[1]);
+    let both = data.two_theta.iter().zip(&data.intensity);
+    let (x, y): (Vec<f64>, Vec<f64>) = both.filter(|(x, _)| used(**x)).unzip();
+    if x.len() < LEAST * how.points {
+        return Err(format!(
+            "{} points in the range are too few to find {} of the background: {LEAST} are needed \
+             for each",
+            x.len(),
+            how.points
+        ));
+    }
+    let runs = runs(&x);
+    let mut found: Vec<[f64; 2]> = Vec::new();
+    for part in 0..how.points {
+        let [start, end] = [part, part + 1].map(|k| k * x.len() / how.points);
+        let long = ((end - start) / 12).max(LEAST);
+        let mut lowest: Option<[f64; 2]> = None;
+        for run in &runs {
+            let (start, end) = (start.max(run.start), end.min(run.end));
+            for first in start..(end + 1).saturating_sub(long) {
+                let mean = y[first..first + long].iter().sum::<f64>() / long as f64;
+                if lowest.is_none_or(|[_, least]| mean < least) {
+                    lowest = Some([x[first + long / 2], mean]);
+                }
+            }
+        }
+        found.extend(lowest);
+    }
+    let [least, most] = [f64::min, f64::max].map(|end| y.iter().copied().reduce(end));
+    let least_told = how.threshold * most.zip(least).map_or(0.0, |(most, least)| most - least);
+    // Over twice the distance a smooth curve bends off four times as far, and what is only as
+    // broad as a part, a peak, no further.
+    let on_peak = |points: &[[f64; 2]], k: usize| {
+        let near = above(points, k, 1).filter(|near| *near > least_told)?;
+        let is_sharp = above(points, k, 2).is_none_or(|far| near > 0.5 * far);
+        is_sharp.then_some(near)
+    };
+    while found.len() > 2 {
+        let worst = (0..found.len()).filter_map(|k| Some((k, on_peak(&found, k)?)));
+        let Some((k, _)) = worst.max_by(|a, b| a.1.total_cmp(&b.1)) else {
+            break;
+        };
+        found.remove(k);
+    }
+    if found.len() < 2 {
+        return Err("there are fewer than two parts of the range with data side by side".into());
+    }
+    Ok(found)
 }
 
 struct Point {
@@ -150,6 +253,16 @@ pub fn points(snapshot: &Snapshot, pattern: &str) -> Result<Vec<[f64; 2]>, Strin
     places.collect()
 }
 
+/// The commands that put what [`find`] gives in the place of the points that are there.
+pub fn pick_found(snapshot: &Snapshot, pattern: &str, how: Find) -> Result<Vec<Command>, String> {
+    let needed = snapshot.need_data("a search for the background");
+    needed.map_err(|error| error.to_string())?;
+    let points = Points::of(snapshot, pattern)?;
+    points.has_background()?;
+    let found = find(&points.member.setup.data, snapshot.excluded(pattern), how)?;
+    pick(snapshot, pattern, Pick::Replace(found))
+}
+
 /// The commands that place, move or remove points and leave the height and the state of every
 /// other one as it is. The first points take the place of the polynomial.
 pub fn pick(snapshot: &Snapshot, pattern: &str, pick: Pick) -> Result<Vec<Command>, String> {
@@ -181,6 +294,13 @@ pub fn pick(snapshot: &Snapshot, pattern: &str, pick: Pick) -> Result<Vec<Comman
             let point = placed(&found, place, old.state.clone())?;
             moved = (point.state != State::Fixed).then_some(point.at);
             found.points[index] = point;
+        }
+        Pick::Replace(places) => {
+            found.points.clear();
+            for place in places {
+                let point = placed(&found, place, State::Fixed)?;
+                found.points.push(point);
+            }
         }
         Pick::Remove(index) => {
             found.points.get(index).ok_or_else(|| missing(index))?;

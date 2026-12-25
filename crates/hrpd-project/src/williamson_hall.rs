@@ -7,7 +7,7 @@ use std::path::Path;
 use hrpd_engine::{Phase, Ray, RayKind, Setup, Term, TermSpec};
 use hrpd_index::Peak;
 use hrpd_index::form::Hkl;
-use hrpd_index::resolution::{Law, breadth, divided, joined};
+use hrpd_index::resolution::{Law, breadth, divided, voigt};
 
 use crate::axis::{Axis, Places};
 use crate::index::all_lines;
@@ -238,7 +238,7 @@ fn without(fwhm: f64, eta: f64, parts: [f64; 2]) -> (f64, bool) {
     match left == [0.0; 2] {
         true => (0.0, true),
         false => {
-            let [fwhm, eta] = joined(left[0], left[1]);
+            let [fwhm, eta] = voigt(left[0], left[1]);
             (breadth(fwhm, eta), below)
         }
     }

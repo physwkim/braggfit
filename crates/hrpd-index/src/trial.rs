@@ -6,9 +6,9 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-use crate::form::{Lattice, System, volume};
+use crate::form::{Hkl, Lattice, System, volume};
 use crate::index::{Task, hold};
-use crate::merit::{Cell, polish};
+use crate::merit::{Cell, Line, polish};
 
 /// Windows are this many tolerances wide where the constants come from single lines.
 const WIDE: f64 = 3.0;
@@ -19,18 +19,20 @@ const MORE: usize = 10;
 const BINS: usize = 4096;
 
 /// Which lines the windows around a value of Q belong to.
-struct Windows {
+pub(crate) struct Windows {
     end: f64,
     bins: Vec<u64>,
     lines: usize,
 }
 
-struct Trial<'a> {
+pub(crate) struct Trial<'a> {
     task: &'a Task<'a>,
     rows: Vec<[f64; 6]>,
     /// How many of the rows, those of the smallest indices, meet the first lines already.
     small: usize,
-    found: Mutex<Vec<Cell>>,
+    /// No constant of a square is smaller.
+    least: f64,
+    pub found: Mutex<Vec<Cell>>,
     sure: AtomicBool,
 }
 
@@ -38,7 +40,7 @@ struct Trial<'a> {
 const FIRST: u32 = 6;
 
 impl Windows {
-    fn new(task: &Task<'_>, zero: f64) -> Self {
+    pub fn new(task: &Task<'_>, zero: f64) -> Self {
         let tested = TESTED.max(task.rules.spare + MORE).min(task.lines.len());
         let lines = &task.lines[..tested];
         let window = |i: usize| {
@@ -63,8 +65,33 @@ impl Windows {
     }
 }
 
-impl Trial<'_> {
-    fn stopped(&self) -> bool {
+impl<'a> Trial<'a> {
+    /// Tests with reflections up to an index, of which those up to a smaller one have to explain
+    /// the first lines.
+    pub fn new(task: &'a Task<'a>, most: i32, near: Option<i32>) -> (Self, Vec<Hkl>) {
+        let system = task.system;
+        let first = if system == System::Trigonal {
+            Lattice::R
+        } else {
+            Lattice::P
+        };
+        let mut allowed = system.reflections([most; 3]);
+        allowed.retain(|hkl| first.allows(*hkl));
+        let largest = |hkl: &Hkl| hkl.iter().map(|h| h.abs()).max();
+        allowed.sort_by_key(largest);
+        let near = Some(near.unwrap_or(most));
+        let trial = Self {
+            task,
+            rows: allowed.iter().map(|hkl| system.row(*hkl)).collect(),
+            small: allowed.iter().filter(|hkl| largest(hkl) <= near).count(),
+            least: 0.98 * task.limits.least_q(),
+            found: Mutex::new(Vec::new()),
+            sure: AtomicBool::new(false),
+        };
+        (trial, allowed)
+    }
+
+    pub fn stopped(&self) -> bool {
         self.sure.load(Ordering::Relaxed) || self.task.control.stopped()
     }
 
@@ -105,14 +132,18 @@ impl Trial<'_> {
         found.count_ones() as usize + spare >= windows.lines
     }
 
-    fn take(&self, own: &[f64; 6], zero: f64, windows: &Windows) {
+    pub fn take(&self, own: &[f64; 6], zero: f64, windows: &Windows) {
         let task = self.task;
         let volume = volume(task.system.full(own));
-        if !(volume >= task.volume[0] && volume <= task.volume[1]) || !self.hopeful(own, windows) {
+        let long = own[..task.system.size().min(3)]
+            .iter()
+            .any(|q| *q < self.least);
+        if long || !task.has([volume; 2]) || !self.hopeful(own, windows) {
             return;
         }
         let wide = (WIDE, None);
-        if let Some(cell) = polish(task.system, own, zero, task.lines, &task.rules, wide) {
+        let cell = polish(task.system, own, zero, task.lines, &task.rules, wide);
+        if let Some(cell) = cell.filter(|cell| task.admits(cell)) {
             if task.system.size() > 2 && cell.rank >= task.enough {
                 self.sure.store(true, Ordering::Relaxed);
             }
@@ -122,7 +153,7 @@ impl Trial<'_> {
 }
 
 /// The inverse of a small matrix.
-fn inverse(rows: &[[f64; 6]], n: usize) -> Option<[[f64; 4]; 4]> {
+pub(crate) fn inverse(rows: &[[f64; 6]], n: usize) -> Option<[[f64; 4]; 4]> {
     let mut left = [[0.0; 4]; 4];
     let mut right = [[0.0; 4]; 4];
     for i in 0..n {
@@ -164,14 +195,20 @@ fn choices(n: usize, of: usize) -> Vec<Vec<usize>> {
     all
 }
 
+/// The zero shifts to try, up to the largest: those nearer than the windows need no trial of
+/// their own.
+pub(crate) fn zeros(lines: &[Line], most: f64) -> Vec<f64> {
+    let step = 1.5 * lines[lines.len() / 2].tolerance;
+    let steps = (most / step).ceil() as i32;
+    let turns = (0..=2 * steps).map(|i| if i % 2 == 0 { i / 2 } else { -(i + 1) / 2 });
+    turns
+        .map(|i| (f64::from(i) * step).clamp(-most, most))
+        .collect()
+}
+
 /// The cells of a system in the range of volumes that explain the lines.
 pub fn search(task: &Task<'_>) -> Vec<Cell> {
     let system = task.system;
-    let first = if system == System::Trigonal {
-        Lattice::R
-    } else {
-        Lattice::P
-    };
     // Highest index of a tested reflection, highest sum of indices of a base line, and how many
     // lines the base is chosen from.
     let (up, sum, from) = match system {
@@ -182,25 +219,8 @@ pub fn search(task: &Task<'_>) -> Vec<Cell> {
         System::Triclinic => (5, 0, 10),
     };
     let from = (from + task.rules.spare).min(task.lines.len());
-    let reflections = system.reflections([up; 3]);
-    let allowed = reflections.into_iter().filter(|hkl| first.allows(*hkl));
-    let mut allowed: Vec<_> = allowed.collect();
-    let largest = |hkl: &[i32; 3]| hkl.iter().map(|h| h.abs()).max();
-    allowed.sort_by_key(largest);
-    let trial = Trial {
-        task,
-        rows: allowed.iter().map(|hkl| system.row(*hkl)).collect(),
-        small: allowed.iter().filter(|hkl| largest(hkl) <= Some(3)).count(),
-        found: Mutex::new(Vec::new()),
-        sure: AtomicBool::new(false),
-    };
-    // Zero shifts nearer than the windows need no trial of their own.
-    let step = 1.5 * task.lines[task.lines.len() / 2].tolerance;
-    let steps = (task.rules.zero / step).ceil() as i32;
-    let zeros: Vec<f64> = (0..=2 * steps)
-        .map(|i| if i % 2 == 0 { i / 2 } else { -(i + 1) / 2 })
-        .map(|i| (f64::from(i) * step).clamp(-task.rules.zero, task.rules.zero))
-        .collect();
+    let (trial, allowed) = Trial::new(task, up, Some(3));
+    let zeros = zeros(task.lines, task.rules.zero);
     let windows: Vec<Windows> = zeros.iter().map(|zero| Windows::new(task, *zero)).collect();
     let n = system.size();
     let base = if n == 6 {

@@ -12,9 +12,15 @@ use crate::pattern::Model;
 use crate::terms::Condition;
 use crate::{EngineError, Params, Phase, unsupported};
 
+mod structure;
+pub use structure::StackOrder;
+
 /// Fractional, between two images of one atom.
 const APART: f64 = 1.0e-4;
 const MOST_DRAWN: usize = 5000;
+
+/// Å, of a layer.
+const LEAST_WIDTH: f64 = 1.0;
 
 /// Takes the place of the order of the layers in a phase. The cell of the phase is that of one
 /// layer: a and b lie in it, and c goes from a layer to the next where a transition has no shift
@@ -26,6 +32,34 @@ pub struct Stacked {
     pub transitions: Vec<StackTransition>,
     #[serde(default)]
     pub count: StackCount,
+    /// Whose reflections are marked under the pattern; without it those of the cell of a layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub average: Option<Average>,
+    /// Mean widths of the layers (Å), weighted by volume: along a, and in their plane normal to
+    /// it. Without them the layers have no end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<[f64; 2]>,
+}
+
+/// A crystal near to the stack. The intensities do not depend on it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(
+    untagged,
+    deny_unknown_fields,
+    expecting = "the average is { cell = [a, b, c, alpha, beta, gamma], group = \"R -3 m\" } or has \
+                 a `cycle` of transitions in place of the cell"
+)]
+pub enum Average {
+    Cell {
+        cell: [f64; 6],
+        /// Symbol of Hermann and Mauguin or of Hall.
+        group: String,
+    },
+    Cycle {
+        /// Transitions by number from 1, the last of them back to the first layer.
+        cycle: Vec<usize>,
+        group: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -90,6 +124,7 @@ enum Kind {
     Shift(usize, usize),
     Spread(usize, usize),
     Count,
+    Width(usize),
 }
 
 struct Image {
@@ -135,6 +170,9 @@ impl Stacked {
         if let StackCount::Mean(_) = self.count {
             kinds.push(Kind::Count);
         }
+        if self.width.is_some() {
+            kinds.extend((0..2).map(Kind::Width));
+        }
         kinds
     }
 
@@ -166,6 +204,11 @@ impl Stacked {
                     },
                     [1.0, f64::INFINITY],
                 ),
+                Kind::Width(i) => (
+                    ["layer_width_a", "layer_width_b"][i].into(),
+                    self.width.map_or(f64::INFINITY, |width| width[i]),
+                    [LEAST_WIDTH, f64::INFINITY],
+                ),
             })
             .collect()
     }
@@ -191,6 +234,11 @@ impl Stacked {
                 Kind::Shift(t, axis) => self.transitions[t].shift[axis] = value,
                 Kind::Spread(t, way) => self.transitions[t].spread[way] = value,
                 Kind::Count => self.count = StackCount::Mean(value),
+                Kind::Width(i) => {
+                    if let Some(width) = &mut self.width {
+                        width[i] = value;
+                    }
+                }
             }
         }
     }
@@ -225,6 +273,7 @@ impl Stacked {
         let mut pairs = self.transitions.iter().zip(&other.transitions);
         self.layers == other.layers
             && self.transitions.len() == other.transitions.len()
+            && self.width.is_some() == other.width.is_some()
             && pairs.all(|(own, other)| {
                 (&own.from, &own.to, own.probability.is_some())
                     == (&other.from, &other.to, other.probability.is_some())
@@ -469,6 +518,18 @@ pub fn stack_intensities<'a>(
     })
 }
 
+/// The layers in this order as a phase without symmetry, with the values of `params`.
+pub fn stack_structure<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+    [pattern, phase]: [&str; 2],
+    order: &StackOrder,
+) -> Result<Phase, EngineError> {
+    in_pattern(patterns.into(), params, pattern, |model, local| {
+        model.stack_structure(phase, local, order)
+    })
+}
+
 fn in_pattern<T>(
     patterns: Patterns,
     params: &Params,
@@ -646,6 +707,7 @@ impl StackModel {
                 (_, Ok(Some((first, steps)))) => Count::Given(first, steps),
                 _ => Count::Infinite,
             },
+            width: own.width,
         }
     }
 
@@ -685,6 +747,7 @@ impl StackModel {
                         Kind::Shift(t, axis) => Which::Shift(t, axis),
                         Kind::Spread(t, way) => Which::Spread(t, way),
                         Kind::Count => Which::Count,
+                        Kind::Width(i) => Which::Width(i),
                     };
                     add(which, k, 1.0);
                 }
@@ -782,6 +845,8 @@ mod tests {
                 link("C", "B", None),
             ],
             count: StackCount::Infinite,
+            average: None,
+            width: None,
         }
     }
 

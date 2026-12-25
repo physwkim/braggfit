@@ -92,8 +92,55 @@ fn a_cell_is_found_and_marks_the_peaks() {
     screen.settle();
     assert!(screen.sees("⚠ “many” is not a whole number"));
     screen.typed("cell lines", "20");
+    screen.click("What is known of the cell");
+    screen.settle();
+    screen.typed("cell weight g/mol", "200");
     screen.click("Look for the cell");
-    screen.until("cells", |s| s.session().view().indexed().is_some());
+    screen.settle();
+    assert!(screen.sees("⚠ weight and density go together"));
+    screen.typed("cell weight g/mol", "");
+    screen.typed("cell longest a, b, c Å", "7, 7, 6.5");
+    screen.typed("cell try only", "6.61 6.61 5.97 90 90");
+    screen.click("Look for the cell");
+    screen.settle();
+    assert!(screen.sees("⚠ “6.61 6.61 5.97 90 90”: a cell is a, b, c, α, β, γ"));
+    screen.typed("cell try only", "6.61 6.61 5.97 90 90 90");
+    screen.click("Look for the cell");
+    screen.until("the given cell", |s| {
+        let view = s.session().view();
+        view.indexed().is_some_and(|found| found.cells.len() == 1)
+    });
+    screen.settle();
+    screen.picture("index-known");
+    screen.typed("cell try only", "");
+    screen.typed("cell known zones", "6.60 5.98");
+    screen.click("Look for the cell");
+    screen.settle();
+    assert!(screen.sees("⚠ “6.60 5.98”: a zone is two spacings and the angle between"));
+    screen.typed("cell known zones", "6.60 5.98 90");
+    screen.click("trial");
+    screen.click("dichotomy");
+    screen.click("zones");
+    screen.click("Look for the cell");
+    screen.until("zones", |s| {
+        let view = s.session().view();
+        (view.indexed()).is_some_and(|found| !found.zones.is_empty())
+    });
+    screen.settle();
+    screen.click("Zones: 1");
+    screen.settle();
+    screen.picture("index-zones");
+    screen.click("trial");
+    screen.click("dichotomy");
+    screen.click("zones");
+    screen.typed("cell known zones", "");
+    screen.typed("cell longest a, b, c Å", "");
+    screen.click("What is known of the cell");
+    screen.click("Look for the cell");
+    screen.until("cells", |s| {
+        let view = s.session().view();
+        (view.indexed()).is_some_and(|found| !found.cells[0].methods.is_empty())
+    });
     screen.settle();
     screen.picture("index");
 

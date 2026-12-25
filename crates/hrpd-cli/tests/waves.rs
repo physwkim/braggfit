@@ -65,12 +65,41 @@ fn the_vector_of_the_extra_peaks_is_found() {
     let mut lines = said.lines();
     let best = lines.find(|line| line.starts_with("  1 ")).unwrap();
     assert!(best.contains("(0.5, 0.5, 0)"), "{said}");
-    assert!(best.contains("point (1/2, 1/2, 0)"), "{said}");
+    assert!(best.contains("point M (1/2, 1/2, 0)"), "{said}");
     assert!(!said.contains("not explained"), "{said}");
 
+    let done = hrpd(&folder, &["propagation", "a.toml", "--points", "100"]);
+    let said = String::from_utf8(done.stdout).unwrap();
+    let sets: Vec<&str> = said
+        .lines()
+        .filter(|line| line.contains("point "))
+        .collect();
+    assert!(
+        sets.len() == 1 && sets[0].contains("point M (1/2, 1/2, 0)"),
+        "{said}"
+    );
+
+    let done = hrpd(&folder, &["propagation", "a.toml", "--supercell", "3,3,2"]);
+    let said = String::from_utf8(done.stdout).unwrap();
+    let best = said.lines().find(|line| line.starts_with("  1 ")).unwrap();
+    assert!(best.contains("2 × 2 × 1"), "{said}");
+    assert!(
+        said.contains("== nearest reflections of solution 1"),
+        "{said}"
+    );
+    let wrong = hrpd(&folder, &["propagation", "a.toml", "--supercell", "3,3"]);
+    let error = String::from_utf8(wrong.stderr).unwrap();
+    assert!(error.contains("one number or one for each edge"), "{error}");
     let wrong = hrpd(&folder, &["propagation", "a.toml", "--up-to", "volume"]);
     let error = String::from_utf8(wrong.stderr).unwrap();
     assert!(error.contains("point, line, plane, general"), "{error}");
+    let vector = ["--vector", "0.5 -0.5 1", "--vector", "0.1 0.2 0.3"];
+    let done = hrpd(&folder, &[&["zone", "a.toml"][..], &vector].concat());
+    let said = String::from_utf8(done.stdout).unwrap();
+    assert!(said.contains("magnet: 6 faces, 8 corners"), "{said}");
+    assert!(said.contains("is point M, at (0.5, 0.5, 0)"), "{said}");
+    assert!(said.contains("is any place in the zone"), "{said}");
+    assert!(said.contains("Γ – Z"), "{said}");
     let none = hrpd(&folder, &["propagation", "a.toml", "--solution", "99"]);
     let error = String::from_utf8(none.stderr).unwrap();
     assert!(error.contains("no solution 99"), "{error}");

@@ -76,6 +76,7 @@ fn two_threads() -> Index {
     Index {
         pattern: None,
         options: Options::default(),
+        cells: Vec::new(),
         threads: 2,
         minutes: None,
     }
@@ -189,6 +190,65 @@ fn a_search_changes_nothing_and_tells_where_it_is() {
 }
 
 #[test]
+fn the_cells_that_are_given_are_refined_and_no_other_is_looked_for() {
+    let project = unknown(CUBIC, &[17.3]);
+    let near = [8.34, 8.34, 8.34, 90.0, 90.0, 90.0];
+    let far = [2.1, 2.2, 2.3, 90.0, 90.0, 90.0];
+    let given = Index {
+        cells: vec![far, near],
+        ..two_threads()
+    };
+    let found = found(&project, given);
+    let best = &found.cells[0];
+    assert!(same_lattice((best.cell, best.lattice), CUBIC, 1.0e-3));
+    assert!(best.methods.is_empty());
+    assert_eq!(found.cells.len() + found.unfit.len(), 2);
+    let told = found.doubts();
+    let unfit = |own: &String| own.contains("2.1 2.2 2.3 90 90 90 explains too few");
+    assert_eq!(told.iter().any(unfit), found.unfit == [far], "{told:?}");
+}
+
+#[test]
+fn a_short_axis_is_told_where_no_cell_is_sure() {
+    let cell = ([14.2, 3.1, 17.3, 90.0, 101.0, 90.0], Lattice::P);
+    let project = unknown(cell, &[]);
+    let by = |methods: Vec<Method>, systems: Vec<System>| Index {
+        options: Options {
+            methods,
+            systems,
+            ..Options::default()
+        },
+        ..two_threads()
+    };
+    let none = found(&project, by(vec![Method::Trial], vec![System::Cubic]));
+    let told = none.doubts();
+    assert!(
+        told.iter().any(|own| own.contains("lie in one zone")),
+        "{told:?}"
+    );
+    let zones = found(&project, by(vec![Method::Zones], vec![System::Monoclinic]));
+    let best = &zones.cells[0];
+    assert!(
+        same_lattice((best.cell, best.lattice), cell, 2.0e-3),
+        "{best:?}"
+    );
+    assert!(!zones.zones.is_empty());
+    assert!(zones.lines > 20);
+    let single = |found: &Found| {
+        let doubts = found.doubts();
+        doubts
+            .iter()
+            .any(|own| own.contains("a single peak gives b"))
+    };
+    assert!(!single(&zones));
+    let chance = Index {
+        cells: vec![[14.2, 8.4163, 17.3, 90.0, 101.0, 90.0]],
+        ..two_threads()
+    };
+    assert!(single(&found(&project, chance)));
+}
+
+#[test]
 fn a_cancelled_search_ends() {
     let project = unknown(CUBIC, &[]);
     let low = Index {
@@ -255,6 +315,11 @@ fn what_cannot_be_looked_for_is_refused_at_once() {
         ..two_threads()
     };
     refused(backwards, "minutes");
+    let flat = Index {
+        cells: vec![[5.0, 5.0, 5.0, 30.0, 30.0, 90.0]],
+        ..two_threads()
+    };
+    refused(flat, "is no cell");
     let edit = PeakEdit::Use {
         peaks: (5..=project.snapshot().peaks("pattern").len()).collect(),
         used: false,
@@ -469,4 +534,34 @@ fn a_cell_replaces_a_phase_without_atoms_and_needs_a_group_of_its_own() {
     assert_eq!(operations(), 8);
     project.execute(add("new", Some("P b n 21"))).unwrap();
     assert_eq!(operations(), 4);
+}
+
+#[test]
+fn a_line_is_explained_within_its_own_error() {
+    let project = unknown(CUBIC, &[]);
+    let at = project.snapshot().peaks("pattern")[3].peak.at;
+    let edit = |edit| {
+        let pattern = "pattern".into();
+        project
+            .execute(Command::EditPeaks { pattern, edit })
+            .unwrap();
+    };
+    edit(PeakEdit::Place {
+        peak: 4,
+        at: at + 0.12,
+    });
+    let cubic = || Index {
+        options: Options {
+            systems: vec![System::Cubic],
+            ..Options::default()
+        },
+        ..two_threads()
+    };
+    let hkl = |found: &Found| found.cells[0].lines[3].hkl;
+    assert_eq!(hkl(&found(&project, cubic())), None);
+    edit(PeakEdit::Within {
+        peaks: vec![4],
+        within: Some(0.2),
+    });
+    assert!(hkl(&found(&project, cubic())).is_some());
 }

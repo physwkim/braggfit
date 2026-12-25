@@ -3,9 +3,9 @@
 use egui::{Button, ComboBox, ScrollArea, Sense, TextEdit, Ui};
 use egui_extras::{Column, TableBuilder};
 use hrpd_engine::{Magnetic, Moments, Radiation};
-use hrpd_mcp::waves::{satellite, special, vector, vectors};
+use hrpd_mcp::waves::{place, satellite, vector, vectors};
 use hrpd_project::peaks::Listed;
-use hrpd_project::waves::{Found, Kind, Options, Solution, written};
+use hrpd_project::waves::{Found, Kind, Options, Solution, Supercell, multiples, written};
 use hrpd_project::{End, Waves};
 
 use super::desk::{Desk, caption, colored, name};
@@ -17,12 +17,16 @@ use crate::session::{Action, Subject};
 pub struct Vectors {
     phase: String,
     all: bool,
+    /// Whether a multiple of the cell is looked for, and not a vector.
+    supercell: bool,
+    times: String,
     lines: String,
     upto: Kind,
     commensurate: bool,
     orders: String,
     impurities: String,
     two: Option<bool>,
+    points: String,
     minutes: String,
     refused: Option<String>,
     /// Of the job whose vectors are shown.
@@ -35,6 +39,8 @@ pub enum Next {
     Peaks,
     /// The magnetic structure of a phase, with these wave vectors.
     Moments(String, Vec<[f64; 3]>),
+    /// The zone of a phase with these vectors.
+    Zone(String, Vec<[f64; 3]>),
 }
 
 impl Default for Vectors {
@@ -42,12 +48,15 @@ impl Default for Vectors {
         Self {
             phase: String::new(),
             all: false,
+            supercell: false,
+            times: "4".into(),
             lines: number(Waves::LINES as f64),
             upto: Kind::General,
             commensurate: false,
             orders: "1".into(),
             impurities: String::new(),
             two: None,
+            points: String::new(),
             minutes: String::new(),
             refused: None,
             job: None,
@@ -76,6 +85,14 @@ fn count(two: Option<bool>) -> &'static str {
 impl Vectors {
     fn read(&self, pattern: &str) -> Result<Waves, String> {
         let left = self.impurities.trim();
+        let whole = |text: &str| parse_whole(text).map(|n| i32::try_from(n).unwrap_or(i32::MAX));
+        let times = self.times.split([',', ' ']).filter(|own| !own.is_empty());
+        let supercell = match times.collect::<Vec<_>>()[..] {
+            _ if !self.supercell => None,
+            [all] => Some([whole(all)?; 3]),
+            [a, b, c] => Some([whole(a)?, whole(b)?, whole(c)?]),
+            _ => return Err("times up to: one number, or one for each edge".into()),
+        };
         Ok(Waves {
             pattern: Some(pattern.to_owned()),
             phase: (!self.phase.is_empty()).then(|| self.phase.clone()),
@@ -90,7 +107,9 @@ impl Vectors {
                     left => Some(parse_whole(left)?),
                 },
                 two: self.two,
+                points: parse_optional(&self.points)?,
             },
+            supercell,
             threads: 0,
             minutes: parse_optional(&self.minutes)?,
         })
@@ -159,64 +178,58 @@ impl Vectors {
                  warm pattern",
             );
         ui.horizontal(|ui| {
-            caption(ui, colors, "look among");
-            let list = ComboBox::from_id_salt("kinds of vectors").selected_text(kinds(self.upto));
-            let list = list.show_ui(ui, |ui| {
-                for own in Kind::ALL {
-                    ui.selectable_value(&mut self.upto, own, kinds(own));
-                }
-            });
-            let about = "Of the Brillouin zone of the phase; the special ones come first";
-            let response = list.response.on_hover_text(about);
-            name(ui.ctx(), response.id, "kinds of vectors");
+            caption(ui, colors, "look for");
+            ui.radio_value(&mut self.supercell, false, "a vector");
+            ui.radio_value(&mut self.supercell, true, "a supercell")
+                .on_hover_text(
+                    "Whole multiples of the edges whose reflections meet the extra peaks",
+                );
         });
-        ui.checkbox(&mut self.commensurate, "only fractions up to eighths");
-        ui.horizontal(|ui| {
-            caption(ui, colors, "vectors");
-            let list = ComboBox::from_id_salt("count of vectors").selected_text(count(self.two));
-            let list = list.show_ui(ui, |ui| {
-                for own in [None, Some(false), Some(true)] {
-                    ui.selectable_value(&mut self.two, own, count(own));
-                }
-            });
-            name(ui.ctx(), list.response.id, "count of vectors");
-        });
-        for (label, hint, about, value) in [
-            (
-                "extra peaks",
-                "24",
-                "How many of the first peaks that no phase explains are used",
-                &mut self.lines,
-            ),
-            (
-                "left over",
-                "a fifth",
-                "How many of them may belong to something else",
-                &mut self.impurities,
-            ),
-            (
-                "orders",
-                "1",
-                "The highest order of the satellites: 2 for those at 2k as well",
-                &mut self.orders,
-            ),
-            (
-                "minutes",
-                "5",
-                "Then the search ends with what it has; 0 for no limit",
-                &mut self.minutes,
-            ),
-        ] {
-            ui.horizontal(|ui| {
-                caption(ui, colors, label);
-                let field = TextEdit::singleline(value).hint_text(hint);
-                let field = ui.add(field.desired_width(110.0)).on_hover_text(about);
-                name(ui.ctx(), field.id, &format!("vector {label}"));
-            });
+        if self.supercell {
+            entry(
+                ui,
+                desk,
+                "times up to",
+                "4",
+                "The longest multiple: one number, or one for each edge, at most 12",
+                &mut self.times,
+            );
+        } else {
+            self.vectors(ui, desk);
         }
+        entry(
+            ui,
+            desk,
+            "extra peaks",
+            "24",
+            "How many of the first peaks that no phase explains are used",
+            &mut self.lines,
+        );
+        entry(
+            ui,
+            desk,
+            "left over",
+            "a fifth",
+            "How many of them may belong to something else",
+            &mut self.impurities,
+        );
+        entry(
+            ui,
+            desk,
+            "minutes",
+            "5",
+            "Then the search ends with what it has; 0 for no limit",
+            &mut self.minutes,
+        );
         ui.horizontal(|ui| {
             let ready = desk.view.running().is_none() && used > 0 && !phases.is_empty();
-            let start = ui.add_enabled(ready, Button::new("Look for the vector"));
+            let start = ui.add_enabled(
+                ready,
+                Button::new(match self.supercell {
+                    true => "Look for the supercell",
+                    false => "Look for the vector",
+                }),
+            );
             if start.clicked() {
                 match self.read(pattern) {
                     Ok(waves) => {
@@ -241,6 +254,51 @@ impl Vectors {
         to_peaks
     }
 
+    /// Which vectors are tried.
+    fn vectors(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
+        let colors = desk.colors;
+        ui.horizontal(|ui| {
+            caption(ui, colors, "look among");
+            let list = ComboBox::from_id_salt("kinds of vectors").selected_text(kinds(self.upto));
+            let list = list.show_ui(ui, |ui| {
+                for own in Kind::ALL {
+                    ui.selectable_value(&mut self.upto, own, kinds(own));
+                }
+            });
+            let about = "Of the Brillouin zone of the phase; the special ones come first";
+            let response = list.response.on_hover_text(about);
+            name(ui.ctx(), response.id, "kinds of vectors");
+        });
+        ui.checkbox(&mut self.commensurate, "only fractions up to eighths");
+        ui.horizontal(|ui| {
+            caption(ui, colors, "vectors");
+            let list = ComboBox::from_id_salt("count of vectors").selected_text(count(self.two));
+            let list = list.show_ui(ui, |ui| {
+                for own in [None, Some(false), Some(true)] {
+                    ui.selectable_value(&mut self.two, own, count(own));
+                }
+            });
+            name(ui.ctx(), list.response.id, "count of vectors");
+        });
+        entry(
+            ui,
+            desk,
+            "points from %",
+            "not tried",
+            "If one, two or three special points together explain at least so many percent of the \
+             peaks, the smallest such sets are the answer",
+            &mut self.points,
+        );
+        entry(
+            ui,
+            desk,
+            "orders",
+            "1",
+            "The highest order of the satellites: 2 for those at 2k as well",
+            &mut self.orders,
+        );
+    }
+
     fn results(&mut self, ui: &mut Ui, desk: &mut Desk<'_>) -> Option<Next> {
         let colors = desk.colors;
         let mut next = None;
@@ -258,7 +316,7 @@ impl Vectors {
             None => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(format!("{} vectors tried", job.tried));
+                    ui.label(format!("{} tried", job.tried));
                 });
                 if ui.button("Stop looking").clicked() {
                     desk.session.cancel();
@@ -283,6 +341,9 @@ impl Vectors {
                 if !found.solutions.is_empty() {
                     self.table(ui, desk, found);
                 }
+                if let Some(cells) = &found.supercells {
+                    self.supercells(ui, desk, found, cells);
+                }
                 if let Some(own) = found.solutions.get(self.chosen) {
                     next = take(ui, desk, found, own);
                     ui.separator();
@@ -292,6 +353,109 @@ impl Vectors {
             Some(_) => {}
         }
         next
+    }
+
+    fn supercells(&mut self, ui: &mut Ui, desk: &Desk<'_>, found: &Found, cells: &[Supercell]) {
+        let heads = [
+            ("", "The best first"),
+            (
+                "F.O.M.",
+                "100 over R and the number of reflections: only how far it is ahead of the next \
+                 says something",
+            ),
+            (
+                "R",
+                "The sum over the peaks of the distance in 1/d to the nearest reflection, as a \
+                 part of 1/d",
+            ),
+            ("peaks", "Explained, of the extra ones"),
+            ("lines", "Reflections up to the last peak"),
+            ("cell", "Times a, b and c"),
+        ];
+        TableBuilder::new(ui)
+            .id_salt("supercells")
+            .striped(true)
+            .sense(Sense::click())
+            .max_scroll_height(170.0)
+            .auto_shrink([false, true])
+            .column(Column::exact(26.0))
+            .columns(Column::exact(56.0), 2)
+            .columns(Column::exact(44.0), 2)
+            .column(Column::remainder())
+            .header(20.0, |mut header| {
+                for (text, about) in heads {
+                    header.col(|ui| {
+                        let label = ui.label(colored(text, desk.colors.muted));
+                        label.on_hover_text(about);
+                    });
+                }
+            })
+            .body(|body| {
+                body.rows(20.0, cells.len(), |mut row| {
+                    let index = row.index();
+                    let own = &cells[index];
+                    row.set_selected(index == self.chosen);
+                    let mut clicked = false;
+                    row.col(|ui| {
+                        let label = egui::Label::new((index + 1).to_string());
+                        let label = ui.add(label.selectable(false).sense(Sense::click()));
+                        name(ui.ctx(), label.id, &format!("Supercell {}", index + 1));
+                        clicked = label.clicked();
+                    });
+                    for text in [
+                        format!("{:.0}", own.merit),
+                        format!("{:.4}", own.misfit),
+                        format!("{}/{}", own.explained, found.extra.len()),
+                        own.possible.to_string(),
+                        multiples(&own.times),
+                    ] {
+                        row.col(|ui| {
+                            ui.add(egui::Label::new(text).truncate().selectable(false));
+                        });
+                    }
+                    if clicked || row.response().clicked() {
+                        self.chosen = index;
+                    }
+                });
+            });
+        let Some(own) = cells.get(self.chosen) else {
+            return;
+        };
+        ui.add_space(6.0);
+        ui.strong(format!(
+            "Supercell {}: {}",
+            self.chosen + 1,
+            multiples(&own.times)
+        ));
+        let [a, b, c, alpha, beta, gamma] = own.cell;
+        ui.label(format!(
+            "{a:.4}  {b:.4}  {c:.4} Å  {alpha:.2}  {beta:.2}  {gamma:.2}°"
+        ));
+        egui::Grid::new("lines of the supercell")
+            .striped(true)
+            .show(ui, |ui| {
+                for text in ["place", "h k l", "difference"] {
+                    ui.label(colored(text, desk.colors.muted));
+                }
+                ui.end_row();
+                for (place, near) in found.extra.iter().zip(&own.lines) {
+                    let [h, k, l] = near.hkl;
+                    for text in [
+                        format!("{place:.4}"),
+                        format!("{h} {k} {l}"),
+                        format!("{:.4}", near.difference),
+                    ] {
+                        match near.explained {
+                            true => ui.label(text),
+                            false => ui.label(colored(text, desk.colors.warning)),
+                        };
+                    }
+                    if !near.explained {
+                        ui.label(colored("not explained", desk.colors.warning));
+                    }
+                    ui.end_row();
+                }
+            });
     }
 
     fn table(&mut self, ui: &mut Ui, desk: &Desk<'_>, found: &Found) {
@@ -350,6 +514,15 @@ impl Vectors {
             });
         ui.add_space(6.0);
     }
+}
+
+fn entry(ui: &mut Ui, desk: &Desk<'_>, label: &str, hint: &str, about: &str, value: &mut String) {
+    ui.horizontal(|ui| {
+        caption(ui, desk.colors, label);
+        let field = TextEdit::singleline(value).hint_text(hint);
+        let field = ui.add(field.desired_width(110.0)).on_hover_text(about);
+        name(ui.ctx(), field.id, &format!("vector {label}"));
+    });
 }
 
 /// What the vectors can be given to.
@@ -426,6 +599,14 @@ fn take(ui: &mut Ui, desk: &mut Desk<'_>, found: &Found, own: &Solution) -> Opti
                 }
             }
         }
+        let zone = ui.button("Brillouin zone");
+        if zone
+            .on_hover_text("Where the vector lies in it, in 3D")
+            .clicked()
+        {
+            let waves = own.waves.iter().map(|own| own.k).collect();
+            next = Some(Next::Zone(found.phase.clone(), waves));
+        }
         if let Err(reason) = taker {
             ui.label(colored(reason, desk.colors.muted));
         }
@@ -437,11 +618,7 @@ fn details(ui: &mut Ui, desk: &Desk<'_>, index: usize, own: &Solution) {
     let colors = desk.colors;
     ui.strong(format!("Vector {}", index + 1));
     for wave in &own.waves {
-        let place = match wave.kind {
-            Kind::General => "any place in the zone".into(),
-            kind => format!("special {} {}", special(kind), wave.form),
-        };
-        ui.label(format!("k = {}, {place}", vector(wave)));
+        ui.label(format!("k = {}, {}", vector(wave), place(wave)));
     }
     if !own.alike.is_empty() {
         let others: Vec<String> = own.alike.iter().map(written).collect();

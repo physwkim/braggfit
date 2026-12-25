@@ -60,7 +60,7 @@ pub struct Cell {
     /// Different places that the cell allows up to the last line.
     pub possible: usize,
     pub explained: usize,
-    /// The methods that found it.
+    /// The methods that found it; none for a cell that was given.
     pub methods: Vec<Method>,
     pub lines: Vec<Assigned>,
 }
@@ -306,6 +306,33 @@ pub(crate) fn follow(
         named[*place] = hkl.map(|hkl| system.named(hkl));
     }
     Some((form::cell(system.full(&own))?, zero, named))
+}
+
+/// A cell that is known roughly, refined on more and more of the lines: what is wrong with its
+/// constants matters least for the first ones.
+pub(crate) fn gathered(
+    system: System,
+    own: &[f64; 6],
+    lines: &[Line],
+    with_zero: bool,
+) -> Option<([f64; 6], f64)> {
+    let (mut own, mut zero) = (*own, 0.0);
+    for count in system.size() + 2..=lines.len() {
+        let lines = &lines[..count];
+        let last = lines.last()?;
+        let most = last.q - last.slope * zero + 3.0 * (last.slope * last.tolerance).abs();
+        let all = possible(system, Lattice::P, &system.full(&own), most)?;
+        let hkls = assigned(all.into_iter(), lines, zero, 3.0);
+        let explained = hkls.iter().flatten().count();
+        if explained < system.size() + 2 {
+            continue;
+        }
+        let zeroed = with_zero && explained > system.size() + 3;
+        if let Some(fit) = refine(system, lines, &hkls, zeroed) {
+            (own, zero) = (fit.own, fit.zero);
+        }
+    }
+    Some((own, zero))
 }
 
 /// How a cell is made of a guess.
