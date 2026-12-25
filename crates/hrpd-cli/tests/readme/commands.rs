@@ -337,6 +337,10 @@ const OPTIONS: &[(&str, &str)] = &[
     ),
     ("--f000 118", "hrpd density lab6.h5 --from own.txt @"),
     ("--scale 0.5", "hrpd density lab6.h5 --from own.txt @"),
+    (
+        "--shown observed",
+        "hrpd reciprocal-plane 0 0 1 --in lab6.h5 --d-min 1 @",
+    ),
     ("--sigmas 3", "hrpd density lab6.h5 @"),
     ("--map difference", "hrpd density lab6.h5 @ --out lab6.mem"),
     (
@@ -495,6 +499,7 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
     inputs::fill(&folder);
     write("own.json", tools::IRREPS);
     write("own.txt", "1 0 0 12.5 0\n1 1 0 30 0\n");
+    write("settings.txt", "8.9 90 0\n8.9 0 0\n");
     std::fs::write(folder.join("entropy.pgrid"), cubic_map()).unwrap();
     write(
         "amplitudes.txt",
