@@ -1162,6 +1162,35 @@ pub fn curves_text(
     ))
 }
 
+/// The calculated pattern at the start and after every iteration of the last refinement, or of
+/// that which made `revision`.
+pub fn cycles_text(
+    project: &Project,
+    revision: Option<u64>,
+    pattern: Option<&str>,
+) -> Result<String, String> {
+    let job = match revision {
+        Some(revision) => project.refinement_of(revision).ok_or_else(|| {
+            format!("the iterations that made snapshot {revision} are not kept: refine again")
+        })?,
+        None => (project.last(Kind::Refinement)).ok_or("nothing was refined since the start")?,
+    };
+    let mut table: Option<(Vec<String>, Vec<Vec<f64>>)> = None;
+    for (number, reached) in job.cycles(0).iter().enumerate() {
+        let own = one(curves_at(reached)?, pattern, "pattern", |c| &c.pattern)?;
+        let (header, columns) = table.get_or_insert_with(|| {
+            let header = [own.axis.column(), "observed"].map(str::to_owned);
+            (header.to_vec(), vec![own.two_theta, own.observed])
+        });
+        header.push(format!("calculated_{number}"));
+        columns.push(own.calculated);
+    }
+    let (header, columns) = table.ok_or("the refinement has made no step yet")?;
+    let header: Vec<&str> = header.iter().map(String::as_str).collect();
+    let columns: Vec<&[f64]> = columns.iter().map(Vec::as_slice).collect();
+    Ok(hrpd_io::table(&header, &columns))
+}
+
 /// The report on the last refinement, or on that which made `revision`.
 pub fn report_text(project: &Project, revision: Option<u64>) -> Result<String, String> {
     let found = found(project, None, None, revision)?;

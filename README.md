@@ -74,6 +74,10 @@ history. A name ending in `.json` gives the project alone as text; files of both
 a Le Bail fit are saved with it, so that a reopened project shows its curves; a file from before version 29 does not have them.
 `hrpd sequence … --table run.csv` makes `run-sequence.h5` beside the table.
 
+`hrpd rietveld … --cycles fit.xy` writes the calculated pattern at the start and after every iteration as the refinement runs:
+`fit-0.xy`, `fit-1.xy` and so on, over all stages. Export, "Iterations of …" and `export` with the kind `cycles` write those of
+the last refinement as one table with a column for each.
+
 `sampling` under `[data]` is required. `"point"` is a step scan. `{ bin_width = 0.010 }` is a histogram
 such as mythen-reduce writes, and the model is averaged over each bin.
 

@@ -198,6 +198,25 @@ pub struct Reached {
 }
 
 impl Reached {
+    fn new(
+        file: Option<usize>,
+        start: &Snapshot,
+        method: Method,
+        (step, model): (Step, Arc<Watched>),
+    ) -> Self {
+        let mut values = start.clone();
+        values.params = Params::clone(&model.params);
+        // Those of the fit before.
+        (values.fit, values.report) = (None, None);
+        Self {
+            file,
+            step,
+            method,
+            model,
+            values: Arc::new(values),
+        }
+    }
+
     /// The patterns there.
     pub fn calculated(&self) -> Result<Vec<Calculation>, EngineError> {
         let experiment = as_fitted(&self.values.experiment, self.method);
@@ -222,6 +241,9 @@ impl Job {
             done: Mutex::default(),
             changed: Condvar::new(),
         });
+        if matches!(job.task, Task::Refine(_)) {
+            job.control.keep();
+        }
         let own = Arc::clone(&job);
         let thread = std::thread::Builder::new().name(format!("job {id}"));
         let work = move || {
@@ -449,19 +471,19 @@ impl Job {
             }
             _ => return None,
         };
-        let (method, start) = (self.method(), Arc::clone(start));
+        let start = Arc::clone(start);
         drop(done);
-        let mut values = Snapshot::clone(&start);
-        values.params = Params::clone(&model.params);
-        // Those of the fit before.
-        (values.fit, values.report) = (None, None);
-        Some(Reached {
-            file,
-            step,
-            method,
-            model,
-            values: Arc::new(values),
-        })
+        Some(Reached::new(file, &start, self.method(), (step, model)))
+    }
+
+    /// The start and every step so far of a refinement that runs or has ended, without the first
+    /// `seen`; nothing for other jobs.
+    #[must_use]
+    pub fn cycles(&self, seen: usize) -> Vec<Reached> {
+        let steps = self.control.kept(seen).into_iter();
+        steps
+            .map(|at| Reached::new(None, &self.snapshot, self.method(), at))
+            .collect()
     }
 
     pub(crate) fn method(&self) -> Method {

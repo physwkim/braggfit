@@ -2363,6 +2363,15 @@ fn exports_stay_in_the_folders_and_can_be_read_again() {
         )
         .unwrap();
     client.refine(base);
+    let every = json!({ "kind": "cycles", "path": "every.txt" });
+    client.call("export", every).unwrap();
+    let every = std::fs::read_to_string(place.root.join("project/every.txt")).unwrap();
+    let head: Vec<&str> = every.lines().next().unwrap().split(' ').collect();
+    assert_eq!(head[2..4], ["observed", "calculated_0"], "{head:?}");
+    assert_eq!(
+        *head.last().unwrap(),
+        format!("calculated_{}", head.len() - 4)
+    );
     let outside = place.root.join("x");
     std::os::unix::fs::symlink(&place.root, place.root.join("project/link")).unwrap();
     for path in ["../x", "link/x", outside.to_str().unwrap()] {

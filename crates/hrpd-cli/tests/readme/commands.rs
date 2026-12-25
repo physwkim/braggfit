@@ -96,6 +96,10 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[("FILE", "stages.toml")],
     ),
     (
+        "hrpd rietveld … --cycles fit.xy",
+        &[("…", "pbso4.toml --stages scale.toml")],
+    ),
+    (
         "hrpd rietveld … --save fit.h5",
         &[("…", "pbso4.toml --stages scale.toml")],
     ),

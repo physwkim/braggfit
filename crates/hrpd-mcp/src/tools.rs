@@ -57,10 +57,10 @@ use crate::structure::{self, Along, Eye, Part, Sight, Volume};
 use crate::trial::{TrialCell, trial_cell};
 use crate::valence;
 use crate::view::{
-    Entry, REACH, Together, background_parts, bodies, compare, corrections, curves_text, data_text,
-    diverging_shapes, example_bodies, example_faults, example_form_factors, example_restraints,
-    example_scattering_lengths, example_shells, found, geometry, history, job_status,
-    makes_parameters_anew, matches, model, one, parts, pattern_name, progress, reached,
+    Entry, REACH, Together, background_parts, bodies, compare, corrections, curves_text,
+    cycles_text, data_text, diverging_shapes, example_bodies, example_faults, example_form_factors,
+    example_restraints, example_scattering_lengths, example_shells, found, geometry, history,
+    job_status, makes_parameters_anew, matches, model, one, parts, pattern_name, progress, reached,
     report_text, shapes, shapes_by, shown, structure, terms, words,
 };
 use crate::waves::{self, PropagationVector};
@@ -1347,7 +1347,7 @@ struct Export {
     reference: Option<String>,
     /// For cif, density, simulated_crystal and drawing, not needed when there is only one, and for reflections, all if left out.
     phase: Option<String>,
-    /// For cif, xye, curves, simulated, simulated_crystal, peaks, reflections and density; not needed when there is only one.
+    /// For cif, xye, curves, cycles, simulated, simulated_crystal, peaks, reflections and density; not needed when there is only one.
     pattern: Option<String>,
     /// For plot: what is in the picture, as for the tool plot; all of the pattern if left out.
     plot: Option<Plot>,
@@ -1509,6 +1509,10 @@ enum Kind {
     Xye,
     /// 2θ, time, energy or number, observed, calculated, background, difference.
     Curves,
+    /// 2θ, time, energy or number, observed, and the calculated pattern at the start and after
+    /// every iteration of the last refinement, also of one that runs or did not converge; with
+    /// `revision` of the refinement that made it.
+    Cycles,
     /// The calculated pattern with the noise of counting (Poisson), as data for load_data: a
     /// refinement of them shows what such a measurement could tell.
     Simulated,
@@ -2211,6 +2215,7 @@ impl Server {
             Kind::Cif => structure(&snapshot, pattern, asked.phase.as_deref())?,
             Kind::Xye => data_text(&snapshot, pattern)?,
             Kind::Curves => curves_text(&project, &snapshot, pattern)?,
+            Kind::Cycles => cycles_text(&project, asked.revision, pattern)?,
             Kind::Simulated => {
                 let usual = Simulation {
                     seed: 1,
@@ -3850,7 +3855,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Write a CIF, the data (xye), the calculated curves, simulated data with the noise of counting, the reflections of a simulated crystal, the anomalous difference of two patterns, the list of peaks, the widths of the instrument as a resolution file, the plot (PNG or SVG), the picture of the structure (PNG), a text report or the whole project to a file in the project folder or the export folder."
+        description = "Write a CIF, the data (xye), the calculated curves, those of every iteration, simulated data with the noise of counting, the reflections of a simulated crystal, the anomalous difference of two patterns, the list of peaks, the widths of the instrument as a resolution file, the plot (PNG or SVG), the picture of the structure (PNG), a text report or the whole project to a file in the project folder or the export folder."
     )]
     async fn export(
         &self,

@@ -12,6 +12,7 @@ mod waves;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use hrpd_engine::{
@@ -496,6 +497,10 @@ struct Refine {
     /// Export the calculated pattern of the last stage.
     #[arg(long)]
     calc: Option<PathBuf>,
+    /// Export the calculated pattern at the start and after every iteration while the refinement
+    /// runs: "fit.xy" gives fit-0.xy, fit-1.xy and so on, over all stages.
+    #[arg(long)]
+    cycles: Option<PathBuf>,
     /// Export the observed data and weights used.
     #[arg(long)]
     data: Option<PathBuf>,
@@ -559,6 +564,27 @@ enum Begin {
     Initial,
 }
 
+/// Writes the calculated patterns of a refinement as it goes, numbered from `*number`.
+fn write_cycles(job: &hrpd_project::Job, path: &Path, number: &mut usize) -> Result<(), Error> {
+    let mut seen = 0;
+    loop {
+        // Asked before the steps, so that the last ones are not missed.
+        let running = job.running();
+        for reached in job.cycles(seen) {
+            let patterns = reached.calculated()?;
+            let curves = patterns.iter().map(|p| (&*p.calculated, &*p.background));
+            let path = beside(path, &number.to_string());
+            write_calculated(&path, &reached.values.experiment, curves)?;
+            *number += 1;
+            seen += 1;
+        }
+        if !running {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// Carries out a request that starts a job and waits for its end.
 fn work(
     project: &Project,
@@ -592,6 +618,11 @@ fn place(path: &Path, experiment: &Experiment, name: &str) -> PathBuf {
     if experiment.patterns.len() == 1 {
         return path.to_owned();
     }
+    beside(path, name)
+}
+
+/// `out.csv` becomes `out-<name>.csv`.
+fn beside(path: &Path, name: &str) -> PathBuf {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let end = (path.extension()).map_or_else(String::new, |e| format!(".{}", e.to_string_lossy()));
     path.with_file_name(format!("{stem}-{name}{end}"))
@@ -916,15 +947,25 @@ fn stages(
     input: Option<&Input>,
     project: &Project,
     method: Method,
+    cycles: Option<&Path>,
     last: impl Fn(&Outcome) -> Result<(), Error>,
 ) -> Result<bool, Error> {
     let staged = input.map_or(&[][..], |input| &input.stages);
     let stages = staged.len().max(1);
+    let mut number = 0;
     for stage in 0..stages {
         if let (Some(input), Some(free)) = (input, staged.get(stage)) {
             input.free_stage(project, free)?;
         }
-        let status = work(project, Request::Refine { method }, |_, _| {})?;
+        let status = {
+            let Reply::Started(job) = project.execute(Request::Refine { method })? else {
+                unreachable!("this request starts a job");
+            };
+            if let Some(path) = cycles {
+                write_cycles(&job, path, &mut number)?;
+            }
+            job.wait()
+        };
         let (outcome, committed) = match status.end {
             Some(End::Refined { outcome, committed }) => (outcome, committed),
             Some(End::Failed(reason)) => return Err(reason.into()),
@@ -961,7 +1002,8 @@ fn refine(method: Method, args: &Refine) -> Result<ExitCode, Error> {
     if method == Method::Rietveld {
         note_missing_anomalous(&project);
     }
-    let solved = stages(input.as_ref(), &project, method, |outcome| {
+    let cycles = args.cycles.as_deref();
+    let solved = stages(input.as_ref(), &project, method, cycles, |outcome| {
         structures(outcome);
         if let Some(path) = &args.data {
             write_data(path, &project.snapshot().experiment)?;
@@ -1002,7 +1044,7 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
         Method::Rietveld
     };
     let staged = input.as_ref().filter(|input| !input.stages.is_empty());
-    if staged.is_some() && !stages(staged, &project, method, |_| Ok(()))? {
+    if staged.is_some() && !stages(staged, &project, method, None, |_| Ok(()))? {
         return Ok(ExitCode::from(2));
     }
     let count = args.pattern.len().max(1);

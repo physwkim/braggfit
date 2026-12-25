@@ -195,6 +195,10 @@ pub enum Export {
     Curves {
         pattern: String,
     },
+    /// Calculated after every iteration of the last refinement.
+    Cycles {
+        pattern: String,
+    },
     Data {
         pattern: String,
     },
@@ -1537,6 +1541,7 @@ impl Worker {
             Export::Curves { pattern } => {
                 view::curves_text(&self.project, &snapshot, Some(pattern))
             }
+            Export::Cycles { pattern } => view::cycles_text(&self.project, None, Some(pattern)),
             Export::Data { pattern } => view::data_text(&snapshot, Some(pattern)),
             Export::Simulated {
                 pattern,

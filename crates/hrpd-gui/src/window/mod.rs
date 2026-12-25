@@ -1179,6 +1179,15 @@ impl App {
                         if ui.button(format!("Curves of {pattern}…")).clicked() {
                             self.ask(&ctx, Purpose::Export(curves));
                         }
+                        let text = format!("Iterations of {pattern}…");
+                        let about = "The calculated pattern at the start and after every iteration \
+                                     of the last refinement, one column each";
+                        if ui.button(text).on_hover_text(about).clicked() {
+                            let cycles = Export::Cycles {
+                                pattern: pattern.clone(),
+                            };
+                            self.ask(&ctx, Purpose::Export(cycles));
+                        }
                         let is_list = IntensityList::of(&member.setup).is_some();
                         for phase in member.setup.phases.iter().filter(|_| is_list) {
                             let name = &phase.name;
@@ -2423,6 +2432,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::Export(Export::Curves { pattern }) => {
             ask("Export the curves", new(&format!("-{pattern}-curves.txt")))
         }
+        Purpose::Export(Export::Cycles { pattern }) => ask(
+            "Export the iterations",
+            new(&format!("-{pattern}-iterations.txt")),
+        ),
         Purpose::Export(Export::Data { pattern }) => {
             ask("Export the data", new(&format!("-{pattern}.xye")))
         }
