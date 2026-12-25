@@ -234,13 +234,9 @@ impl PairsForm {
             let (name, atoms) = own
                 .rsplit_once(':')
                 .ok_or_else(|| format!("molecules: “{own}” is not as urea: all"))?;
-            let atoms = atoms.trim();
             Ok::<_, String>(Molecule {
                 phase: named("molecules", name)?,
-                atoms: match atoms {
-                    "all" => Vec::new(),
-                    _ => atoms.split('|').map(|atom| atom.trim().into()).collect(),
-                },
+                atoms: crate::forms::atoms(atoms),
             })
         };
         let molecules = self.molecules.split(';').map(str::trim);
