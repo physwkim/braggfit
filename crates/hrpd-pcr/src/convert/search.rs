@@ -11,6 +11,7 @@ use super::{Log, Setting, list};
 use crate::model::Pcr;
 use crate::text::Number;
 
+const POINTS: &str = "points.spr";
 const POSITIONS: [&str; 6] = ["x", "y", "z", "theta", "phi", "chi"];
 const COMPONENTS: [&str; 6] = ["mx", "my", "mz", "ix", "iy", "iz"];
 const ANGLES: [&str; 6] = ["size", "theta", "phi", "isize", "itheta", "iphi"];
@@ -82,8 +83,23 @@ fn largest(searched: &[Searched], links: &Links) -> Option<f64> {
 
 struct Found {
     toml: String,
+    points: Option<String>,
     /// What is refined and not searched.
     others: Vec<String>,
+}
+
+/// The points of the profile that the search compares in place of the list.
+fn points(setting: &Setting, log: &mut Log) -> Option<String> {
+    let output = &setting.pattern.output;
+    if ![-1, -2].contains(&output.item.ipr) {
+        return None;
+    }
+    if setting.input.points.is_none() {
+        let reason = "the file with the points of the profile is missing, and the search compares \
+                      the values of the list";
+        log.drop(output.line, "Ipr", reason);
+    }
+    setting.input.points.clone()
 }
 
 /// The tables, or why there are none.
@@ -92,6 +108,7 @@ fn tables(
     settings: &[Setting],
     files: &[(String, String)],
     links: &Links,
+    log: &mut Log,
 ) -> Result<Found, &'static str> {
     let [setting] = settings else {
         return Err("several patterns");
@@ -129,8 +146,12 @@ fn tables(
     };
 
     let mut keys = Vec::new();
-    if is_powder && !of_moments {
+    let points = points(setting, log);
+    if (is_powder || points.is_some()) && !of_moments {
         keys.push(format!("intensities = {:?}", setting.file(list::FILE)));
+    }
+    if points.is_some() {
+        keys.push(format!("points = {:?}", setting.file(POINTS)));
     }
     let is_searched = |name: &str| own.iter().any(|own| own.names.contains(&name));
     let fixed: Vec<&str> = match of_moments {
@@ -190,6 +211,7 @@ fn tables(
     let others = others.filter(|name| last(name) != "scale");
     Ok(Found {
         toml,
+        points,
         others: others.map(str::to_owned).collect(),
     })
 }
@@ -197,7 +219,7 @@ fn tables(
 pub fn search(
     pcr: &Pcr,
     settings: &[Setting],
-    files: &[(String, String)],
+    files: &mut Vec<(String, String)>,
     links: &Links,
     log: &mut Log,
 ) -> String {
@@ -206,7 +228,7 @@ pub fn search(
         return String::new();
     }
     let line = pcr.control.line;
-    let Found { toml, others } = match tables(pcr, settings, files, links) {
+    let found = match tables(pcr, settings, files, links, log) {
         Ok(found) => found,
         Err(why) => {
             let reason = format!(
@@ -217,6 +239,14 @@ pub fn search(
             return String::new();
         }
     };
+    let Found {
+        toml,
+        points,
+        others,
+    } = found;
+    if let Some(text) = points {
+        files.push((settings[0].file(POINTS), text));
+    }
     let own = match kind {
         2 => "simulated annealing within the same limits takes the place of the random trials",
         _ => {

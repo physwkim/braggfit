@@ -304,6 +304,33 @@ fn an_annealing_keeps_its_limits_and_settings() {
     );
     assert!(p["search"].get("overlap").is_none());
 
+    // A profile is compared as sums over the reflections of the list.
+    let text = with(
+        &searching("3", ANNEALING),
+        "   0   0   1   0   1   0   4   0",
+        "  -1   0   1   0   1   0   4   0",
+    );
+    let missing = convert(&text, Some(TWINNED), false).unwrap_err();
+    assert!(
+        missing.contains("points of the profile is missing"),
+        "{missing}"
+    );
+    let made = " 1 0 0\n 1 9 1 2 50.0 4.0 48.0 30.0\n 0.5 1.5\n";
+    let input = Input {
+        list: Some(TWINNED.into()),
+        points: Some(made.into()),
+        ..Input::default()
+    };
+    let pcr = Pcr::parse(&text).unwrap().pcr;
+    let files = convert_with(&pcr, &[input], &Options::default())
+        .unwrap()
+        .files;
+    let p: toml::Table = files[0].1.parse().unwrap();
+    assert_eq!(p["search"]["points"].as_str(), Some("points.spr"));
+    assert_eq!(p["search"]["intensities"].as_str(), Some("list.int"));
+    let file = files.iter().find(|(name, _)| name == "points.spr");
+    assert_eq!(file.unwrap().1, made);
+
     // The search takes no list of a powder unless it is named.
     let p = project(&searching("3", ANNEALING), POWDER);
     assert_eq!(p["search"]["intensities"].as_str(), Some("list.int"));

@@ -99,6 +99,9 @@ pub struct Input {
     /// Text of the file with corrections of the intensities, for `Cor`: the name of the control file,
     /// or `cor`, with `.cor`; of several patterns with `_` and the number of the pattern before that.
     pub correction: Option<String>,
+    /// Text of the points of a profile over the reflections of `list`, which a search compares for
+    /// `Ipr` −1 and −2: the name of the control file, or the one it gives, with `.spr`.
+    pub points: Option<String>,
     /// The measured background, which has the name of the control file or the data, with `.bac`.
     pub background: Option<Data>,
     /// Text of the intensities of a phase, by its number from 1: the file has the name of the
@@ -718,7 +721,7 @@ fn files(
     }
     toml.push_str(&tables);
     toml.push_str(&sums::restraints(&settings, &links, log));
-    toml.push_str(&search::search(pcr, &settings, &files, &links, log));
+    toml.push_str(&search::search(pcr, &settings, &mut files, &links, log));
     toml.push('\n');
     toml.push_str(&links.toml(pcr.refined.line, &pcr.limits, log));
     if toml.contains(&format!("table = {:?}", magnetic::TABLE)) {
