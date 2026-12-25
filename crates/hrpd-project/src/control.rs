@@ -370,7 +370,12 @@ fn rewritten(
             .filter(|((_, pattern), _)| *pattern == index)
             .map(|((phase, _), share)| (*phase, *share))
             .collect(),
+        sample_widths: (made.sample_widths.iter())
+            .filter(|((_, pattern), _)| *pattern == index)
+            .map(|((phase, _), own)| (*phase, *own))
+            .collect(),
         background_peaks: made.background_peaks[index].clone(),
+        least_background: made.least_background,
         folded: made.folded[index],
         refines_ratio: made.refined_ratios[index],
         ..Input::default()

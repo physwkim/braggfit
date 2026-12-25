@@ -4,7 +4,10 @@ use std::f64::consts::{FRAC_PI_2, LN_2, PI};
 use std::fmt::Write;
 
 use super::links::{Links, Unit};
-use super::{Folded, Log, Member, Setting, VARIANCE, flight, is_active, is_shared, nonnegative};
+use super::{
+    Folded, Log, Member, SampleWidth, SampleWidths, Setting, VARIANCE, flight, is_active,
+    is_shared, nonnegative,
+};
 use crate::model::{Coded, Contribution, Param};
 
 /// `Npr` of the Thompson-Cox-Hastings function, the only one with Lorentzian widths of its own.
@@ -626,6 +629,46 @@ pub fn widths(
         }
     }
     links.refine_together(parts, size, log);
+}
+
+/// What the crystallites add to the widths of a phase.
+pub fn sample_widths(setting: &Setting, phase: &str, own: &SampleWidths, links: &mut Links) {
+    let is_timed = setting.pattern.flight.is_some();
+    let labels = match is_timed {
+        true => ["gamma2", "gamma1", "sigma2", "sigma1"],
+        false => ["X", "Y", "W", "U"],
+    };
+    let [size_l, strain_l, size_g, strain_g] = labels.map(|label| format!("{phase}/{label}"));
+    let SampleWidths { size, strain } = *own;
+    let linear = |of: SampleWidth| (1.0 - of.gaussian) * of.fwhm;
+    let square = |fwhm: f64| VARIANCE * fwhm * fwhm;
+    let of_size = square(size.gaussian * size.fwhm);
+    // By angle a variance S/cos²θ is S + S·tan²θ.
+    let both = if is_timed { 0.0 } else { of_size };
+    let of_strain = both + square(strain.gaussian * strain.fwhm);
+    links.add(&size_l, linear(size));
+    links.add(&strain_l, linear(strain));
+    links.add(&size_g, of_size);
+    links.add(&strain_g, of_strain);
+
+    let is_free = |of: SampleWidth, share: f64| of.is_refined && of.gaussian == share;
+    if is_free(size, 0.0) {
+        links.free_within(vec![(size_l, size.fwhm)], size.limits);
+    }
+    if is_free(strain, 0.0) {
+        links.free_within(vec![(strain_l, strain.fwhm)], strain.limits);
+    }
+    if is_free(size, 1.0) {
+        let mut names = vec![(size_g, of_size)];
+        if !is_timed && !is_free(strain, 1.0) {
+            names.push((strain_g.clone(), of_strain));
+        }
+        links.free_within(names, size.limits.map(|ends| ends.map(square)));
+    }
+    if is_free(strain, 1.0) {
+        let ends = strain.limits.map(|ends| ends.map(|end| both + square(end)));
+        links.free_within(vec![(strain_g, of_strain)], ends);
+    }
 }
 
 fn pairs(contribution: &Contribution) -> impl Iterator<Item = [Param; 2]> {

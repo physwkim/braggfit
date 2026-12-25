@@ -191,8 +191,9 @@ depend on the direction (quadratic, platelet, needle, by rules, harmonics), sate
 one wave with the operators of a superspace group, single reflections, `Pawley_Region`, `Fixed_Intensities`, the restraint
 of overlapping reflections, and `VARY`, `FIX`, `TIE`, `CONSTRAIN` and `LIMITS`. Of the harmonics
 of a size those of triclinic, monoclinic (unique axis b) and orthorhombic crystals are converted, turned at the starting
-cell, and the first three of cubic ones; elsewhere only the constant. A shape of the instrument over times of flight and
-a least background are not converted; what is only left out needs `--drop-unsupported`.
+cell, and the first three of cubic ones; elsewhere only the constant. `BCK_MIN` and `BCK_POSITIVE` become `least` of the
+background. A shape of the instrument over times of flight is not converted; what is only left out needs
+`--drop-unsupported`.
 
 `[specimen.capillary]` with `mu_r = 0.7` (radius times the packed powder's absorption coefficient, 0 to 20)
 corrects the absorption in a capillary; every emission line gets the same value. It appears as `pattern/muR`,

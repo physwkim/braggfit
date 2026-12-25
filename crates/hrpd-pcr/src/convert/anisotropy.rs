@@ -196,10 +196,30 @@ fn label([h, k, l]: [u8; 3]) -> String {
     format!("{h}{k}{l}")
 }
 
+/// Model 15 with the axis along c, which only the strain has.
+const ABOUT_C: i32 = -15;
+
+/// The size model with the harmonics of a strain model, and the places the strain has of them.
+fn harmonics_of_strain(model: i32) -> Option<(i32, &'static [usize])> {
+    Some(match model {
+        1 => (22, &[0, 1, 2, 3, 4, 5]),
+        2 => (15, &[0, 1, 2, 3, 4, 5, 6, 7, 8]),
+        -2 => (ABOUT_C, &[0, 1, 2, 3, 4, 5, 6, 7, 8]),
+        3 => (18, &[0, 1, 2, 3, 4, 5]),
+        4 => (21, &[0, 1, 2, 3, 4, 5, 6, 7]),
+        5 => (21, &[0, 1, 2, 3, 5, 6]),
+        6 | 8 => (20, &[0, 1, 2, 3, 4]),
+        7 | 9 | 10 => (16, &[0, 1, 2, 3, 4, 5, 6]),
+        13 => (17, &[0, 1, 2, 3, 4]),
+        14 => (17, &[0, 1, 2, 4]),
+        _ => return None,
+    })
+}
+
 /// Harmonics of a size model in the program's order. For 15 that is not the order of the manual.
 fn harmonics(model: i32) -> Option<(usize, &'static [&'static str])> {
     Some(match model {
-        15 => (
+        15 | ABOUT_C => (
             4,
             &[
                 "0_0", "2_0", "2_2+", "2_2-", "4_0", "4_2+", "4_2-", "4_4+", "4_4-",
@@ -236,9 +256,9 @@ fn highest(model: i32, name: &str) -> Option<f64> {
         (15, "2_2+" | "2_2-") => -0.516_397_779,
         (15, "4_2+" | "4_2-") => -0.463_777_062,
         (_, "2_0") => 0.447_213_595,
-        (_, "2_2+") => 0.516_397_779,
+        (_, "2_2+" | "2_2-") => 0.516_397_779,
         (_, "4_0") => 0.333_333_333,
-        (_, "4_2+") => 0.463_777_062,
+        (_, "4_2+" | "4_2-") => 0.463_777_062,
         (_, "4_3+" | "4_3-") => 0.490_713_287,
         (_, "4_4+" | "4_4-") => 0.450_748_936,
         (_, "6_0") => 0.277_350_098,
@@ -660,6 +680,7 @@ impl Crystal {
         let count = self.rotations.len();
         match model {
             15 => count == 4 && two(1),
+            ABOUT_C => count == 4 && two(2),
             16 => count == 12 && three && !two(2),
             17 => self.has([[0, 0, 1], [1, 0, 0], [0, 1, 0]]) && two(2),
             18 => count == 8 && two(0) && two(1),
@@ -733,6 +754,79 @@ impl Crystal {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// Parameters of a size model as those named `owner` with the label of a harmonic, in units of
+    /// `1 / gain`. The highest order of the harmonics, or why not and at which line.
+    fn harmonics(
+        &self,
+        owner: &str,
+        model: i32,
+        params: &[Param],
+        gain: f64,
+        links: &mut Links,
+        log: &mut Log,
+    ) -> Result<usize, (Option<usize>, String)> {
+        let (order, labels) =
+            harmonics(model).ok_or_else(|| (None, format!("harmonics of model {model}")))?;
+        let turned = self.has([[0, 1, 0], [1, 0, 0], [0, 0, -1]]);
+        let is_mean = params[1..].iter().all(|param| !is_active(*param));
+        if !self.is_of(model) && !(model == 22 && is_mean) {
+            return Err((
+                None,
+                "the model of another Laue class or setting".to_owned(),
+            ));
+        }
+        let name = |label: &str| format!("{owner}_{label}");
+        if model == 22 {
+            links.set(name("0_0"), gain * value(params[0]));
+            links.refine(name("0_0"), params[0], Unit::scale(gain), log);
+            if !is_mean {
+                let by = self.second();
+                let of = |j: usize| -> f64 {
+                    let terms = params[1..].iter().zip(&by);
+                    terms
+                        .map(|(param, row)| gain * row[j] * value(*param))
+                        .sum()
+                };
+                for (j, label) in SECOND.iter().enumerate() {
+                    links.set(name(label), of(j));
+                }
+                for (param, row) in params[1..].iter().zip(&by) {
+                    let ours = SECOND.iter().enumerate().map(|(j, label)| {
+                        let unit = Unit::meeting(gain * row[j], value(*param), of(j));
+                        (name(label), unit)
+                    });
+                    links.refine_together(ours.collect(), *param, log);
+                }
+            }
+            return Ok(order);
+        }
+        let mut parts = Vec::new();
+        for (i, param) in params.iter().enumerate().filter(|(_, p)| is_active(**p)) {
+            let factor = labels.get(i).and_then(|l| Some((l, highest(model, l)?)));
+            let known = match model {
+                16 => turned || i != 3 && i != 5,
+                17 => i != 3 || !turned,
+                19 => i != 5 || !turned,
+                21 => i != 4 && i != 7 || !turned,
+                _ => true,
+            };
+            let Some((label, factor)) = factor.filter(|_| known) else {
+                let mut reason = format!("harmonic {} of model {model}", i + 1);
+                if model == 21 && matches!(i, 3 | 6) {
+                    reason += ", which in the program lacks the fourfold axis";
+                }
+                return Err((Some(param.line), reason));
+            };
+            parts.push((name(label), gain * factor, *param));
+        }
+        links.set(name("0_0"), 0.0);
+        for (name, factor, param) in parts {
+            links.set(&name, factor * value(param));
+            links.refine(&name, param, Unit::scale(factor), log);
+        }
+        Ok(order)
     }
 
     fn symmetric(&self, form: &Form) -> Result<(), &'static str> {
@@ -1151,66 +1245,17 @@ fn size(
         }
         15..=22 => {
             idle(&[general], item, log);
-            let (order, labels) = harmonics(model)?;
+            let (_, labels) = harmonics(model)?;
             let params = reader.coded(match model {
                 22 => 6,
                 _ => labels.len(),
             });
             active(&params)?;
-            let turned = crystal.has([[0, 1, 0], [1, 0, 0], [0, 0, -1]]);
-            let is_mean = params[1..].iter().all(|param| !is_active(*param));
-            if !crystal.is_of(model) && !(model == 22 && is_mean) {
-                return refuse(line, "the model of another Laue class or setting", log);
-            }
-            if model == 22 {
-                let name = |label: &str| format!("{owner}/size_{label}");
-                links.set(name("0_0"), gain * value(params[0]));
-                links.refine(name("0_0"), params[0], Unit::scale(gain), log);
-                if !is_mean {
-                    let by = crystal.second();
-                    let of = |j: usize| -> f64 {
-                        let terms = params[1..].iter().zip(&by);
-                        terms
-                            .map(|(param, row)| gain * row[j] * value(*param))
-                            .sum()
-                    };
-                    for (j, label) in SECOND.iter().enumerate() {
-                        links.set(name(label), of(j));
-                    }
-                    for (param, row) in params[1..].iter().zip(&by) {
-                        let ours = SECOND.iter().enumerate().map(|(j, label)| {
-                            let unit = Unit::meeting(gain * row[j], value(*param), of(j));
-                            (name(label), unit)
-                        });
-                        links.refine_together(ours.collect(), *param, log);
-                    }
-                }
-                return entry(&format!(", shape = {{ harmonics = {order} }}"), "", links);
-            }
-            let mut parts = Vec::new();
-            for (i, param) in params.iter().enumerate().filter(|(_, p)| is_active(**p)) {
-                let factor = labels.get(i).and_then(|l| Some((l, highest(model, l)?)));
-                let known = match model {
-                    16 => turned || i != 3 && i != 5,
-                    17 => i != 3 || !turned,
-                    19 => i != 5 || !turned,
-                    21 => i != 4 && i != 7 || !turned,
-                    _ => true,
-                };
-                let Some((label, factor)) = factor.filter(|_| known) else {
-                    let mut reason = format!("harmonic {} of model {model}", i + 1);
-                    if model == 21 && matches!(i, 3 | 6) {
-                        reason += ", which in the program lacks the fourfold axis";
-                    }
-                    return refuse(param.line, &reason, log);
-                };
-                parts.push((format!("{owner}/size_{label}"), gain * factor, *param));
-            }
-            links.set(format!("{owner}/size_0_0"), 0.0);
-            for (name, factor, param) in parts {
-                links.set(&name, factor * value(param));
-                links.refine(&name, param, Unit::scale(factor), log);
-            }
+            let name = format!("{owner}/size");
+            let order = match crystal.harmonics(&name, model, &params, gain, links, log) {
+                Ok(order) => order,
+                Err((at, reason)) => return refuse(at.unwrap_or(line), &reason, log),
+            };
             entry(&format!(", shape = {{ harmonics = {order} }}"), "", links)
         }
         8 if member.phase.superspace.is_some() => {
@@ -1295,6 +1340,9 @@ fn share(reader: &mut Reader, owner: &str, links: &mut Links, log: &mut Log) {
     }
 }
 
+/// The units of 10⁻⁴ of the rms Δd/d in one of the program's.
+const HARMONIC_STRAIN: f64 = 0.5;
+
 fn strain(
     reader: &mut Reader,
     crystal: &Crystal,
@@ -1329,6 +1377,40 @@ fn strain(
     }
     if kind != 0 {
         idle(&three, STRAINS, log);
+    }
+    if kind == 4 && model != 0 {
+        if matches!(model, 11 | 12) {
+            let reason = "harmonics of a hexagonal crystal, with which the program finds no \
+                          reflections";
+            return refuse(reason, log);
+        }
+        let Some((alike, places)) = harmonics_of_strain(model) else {
+            return refuse(&format!("strain model {model}"), log);
+        };
+        let given = reader.coded(places.len());
+        if model == 1 {
+            reader.plain(1);
+        }
+        active(&given)?;
+        let count = places.iter().max().map_or(0, |last| last + 1);
+        let mut params = vec![Param::default(); count];
+        for (place, param) in places.iter().zip(given) {
+            params[*place] = param;
+        }
+        // Of the variance.
+        let gain = HARMONIC_STRAIN * gain.sqrt();
+        let name = format!("{owner}/strain");
+        let order = match crystal.harmonics(&name, alike, &params, gain, links, log) {
+            Ok(order) => order,
+            Err((at, reason)) => {
+                log.drop(at.unwrap_or(line), "strain by direction", reason);
+                return None;
+            }
+        };
+        share(reader, owner, links, log);
+        return Some(format!(
+            "harmonic_strain = {{ start = 1e-3, order = {order}, mixing = 0 }}"
+        ));
     }
     if matches!(kind, 1 | -1) && model != 0 {
         let Some(list) = quartic(model) else {

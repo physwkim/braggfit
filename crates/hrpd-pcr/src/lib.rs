@@ -15,7 +15,8 @@ mod write;
 
 pub use cfl::{Rewritten, asks_for_pawley, asks_for_search, convert_search, rewrite_pawley};
 pub use convert::{
-    BackgroundPeak, Conversion, Folded, Geometry, Input, Options, convert, convert_with,
+    BackgroundPeak, Conversion, Folded, Geometry, Input, Options, SampleWidth, SampleWidths,
+    convert, convert_with,
 };
 pub use data::Data;
 pub use elements::{atomic_number, covalent_radius};

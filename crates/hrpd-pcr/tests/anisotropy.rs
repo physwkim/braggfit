@@ -477,8 +477,22 @@ fn strained_cell(
     codes: &str,
     lines: &str,
 ) -> (toml::Table, toml::Table, String) {
-    let at = TEXT.find("P 63 m c").unwrap();
-    let (cubic, own) = TEXT.split_at(at);
+    strained_kind(0, group, cell, strain, codes, lines)
+}
+
+fn strained_kind(
+    kind: i32,
+    group: &str,
+    cell: &str,
+    strain: &str,
+    codes: &str,
+    lines: &str,
+) -> (toml::Table, toml::Table, String) {
+    let line = "0.0 0.0 1.0   0   0   0   0   0        0.000   0   7   0\nP 63";
+    let line_of_kind = format!("0.0 0.0 1.0 0 0 0 {kind} 0 0.000 0 7 0\nP 63");
+    let text = with(TEXT, line, &line_of_kind);
+    let at = text.find("P 63 m c").unwrap();
+    let (cubic, own) = text.split_at(at);
     let cubic = with(
         cubic,
         "16    !Number of refined",
@@ -928,4 +942,58 @@ fn no_term_is_left_out_in_silence() {
         found.collect::<Vec<Vec<String>>>().concat()
     });
     assert!(silent.is_empty(), "{}", silent.join("\n"));
+}
+
+#[test]
+fn harmonics_of_a_strain_are_half_a_ten_thousandth_at_their_highest() {
+    let harmonics = |group, b, model: i32, lines| {
+        strained_kind(4, group, b, &format!("0 0 0 {model}"), "0 0 0", lines)
+    };
+    let (mean, second) = (0.5, 0.5 / 5.0_f64.sqrt());
+    let lines = "40 6 0 0 0 0\n201 0 0 0 0 0\n0.3 0\n";
+    let (phase, p, _) = harmonics(ORTHORHOMBIC, "4 4.5 5 90 90 90", 3, lines);
+    assert_eq!(phase["harmonic_strain"]["order"].as_integer(), Some(4));
+    check(&p, "strain_0_0", 40.0 * mean);
+    check(&p, "strain_2_0", 6.0 * second);
+    check(&p, "strain_mixing", 0.3);
+    assert!(is_free(&p, "strain_0_0"));
+    // The program counts the angle about the axis from c* to a, the engine from a.
+    let monoclinic = "40 6 7 0 0\n0 0 0 0 0\n0 0 0 0\n0 0 0 0\n0 0\n";
+    for (group, cell, model, sign) in [
+        ("P 1 2/m 1", "4 4.5 5 90 97 90", 2, -1.0),
+        ("P 1 1 2/m", "4 4.5 5 90 90 97", -2, 1.0),
+    ] {
+        let (_, p, _) = harmonics(group, cell, model, monoclinic);
+        check(&p, "strain_2_0", 6.0 * second);
+        check(
+            &p,
+            "strain_2_2+",
+            sign * 7.0 * 0.5 * (4.0_f64 / 15.0).sqrt(),
+        );
+    }
+    let (_, p, _) = harmonics("P m -3 m", "4 4 4 90 90 90", 14, "40 0 0 6\n0 0 0 0\n0 0\n");
+    assert!(p.contains_key("Hexagonal/strain_8_0"));
+    let (phase, _, notes) = harmonics(
+        ORTHORHOMBIC,
+        "4 4.5 5 90 90 90",
+        8,
+        "40 6 0 0\n0 0 0 0\n0\n0\n0 0\n",
+    );
+    assert!(!phase.contains_key("harmonic_strain"));
+    assert!(notes.contains("another Laue class"), "{notes}");
+    let (_, _, notes) = harmonics(
+        "P 6/m m m",
+        "4 4 5 90 90 120",
+        12,
+        "40 6 0 0\n0 0 0 0\n0\n0\n0 0\n",
+    );
+    assert!(notes.contains("finds no reflections"), "{notes}");
+}
+
+#[test]
+fn a_line_stands_before_the_lorentzian_share_of_a_triclinic_harmonic_strain() {
+    let lines = "40 0 0 0 0\n0 0 0 0 0\n0\n0\n5 7 1\n0.25 0\n";
+    let (_, p, _) = strained_kind(4, "P -1", "4 4.5 5 85 95 100", "0 0 0 1", "0 0 0", lines);
+    check(&p, "strain_mixing", 0.25);
+    check(&p, "strain_0_0", 20.0);
 }

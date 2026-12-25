@@ -213,3 +213,32 @@ fn the_calibration_has_words_and_names_in_commands() {
     let p = project(&text);
     assert!(p.is_free("pattern/zero") && p.entry("pattern/gain2").get("tie").is_some());
 }
+
+#[test]
+fn areas_of_a_list_over_energies() {
+    let line = |jbt, irf| format!("0.0 0.0 1.0   {jbt}   {irf}   0   1   0");
+    let input = Input {
+        intensities: [(1, "one\ntwo\n 1 1 1 8 40.0\n 2 0 0 6 30.0\n".to_owned())].into(),
+        ..Input::default()
+    };
+    let convert = |jbt| {
+        let text = with(BEAM, &line(2, 0), &line(jbt, 2));
+        convert_with(
+            &Pcr::parse(&text).unwrap().pcr,
+            std::slice::from_ref(&input),
+            &Options::default(),
+        )
+    };
+    let made = convert(3).unwrap();
+    let project: toml::Table = made.files[0].1.parse().unwrap();
+    let given = &project["phase"][0]["intensities"];
+    assert_eq!(given["amount"].as_str(), Some("area"));
+    let parameters = &project["parameters"];
+    assert_eq!(parameters["First/scale"]["value"].as_float(), Some(1.0));
+    let issues = convert(-3).unwrap_err();
+    assert!(
+        issues
+            .iter()
+            .any(|i| i.to_string().contains("no intensities"))
+    );
+}

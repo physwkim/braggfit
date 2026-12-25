@@ -119,9 +119,18 @@ impl Background {
     /// The coefficients of the part that becomes a series.
     pub fn smooth(&self) -> &[Param] {
         match self {
-            Self::Polynomial(v) | Self::Cosine(v) | Self::Chebyshev(v) => v,
+            Self::Polynomial(v) => &v[..v.len().min(POWERS)],
+            Self::Cosine(v) | Self::Chebyshev(v) => v,
             Self::Debye { polynomial, .. } => polynomial,
             Self::File(_) | Self::Filter(_) | Self::Linear(_) | Self::Spline(_) => &[],
+        }
+    }
+
+    /// The coefficients of 1/T, 1/T² and 1/T³.
+    pub fn inverse(&self) -> &[Param] {
+        match self {
+            Self::Polynomial(v) => &v[v.len().min(POWERS)..],
+            _ => &[],
         }
     }
 
@@ -151,11 +160,8 @@ impl Background {
                 (Box::new(function), Some(terms))
             }
             _ => {
-                let function = move |x| {
-                    let (powers, inverse) = c.split_at(c.len().min(POWERS));
-                    power(powers, x / origin - 1.0) + power(inverse, 1.0 / x) / x
-                };
-                (Box::new(function), (terms <= POWERS).then_some(terms))
+                let function = move |x| power(&c, x / origin - 1.0);
+                (Box::new(function), Some(terms))
             }
         }
     }

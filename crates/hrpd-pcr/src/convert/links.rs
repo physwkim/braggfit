@@ -28,6 +28,8 @@ struct Link {
     shift: f64,
     /// n, or none where no such formula holds beyond the present values.
     power: Option<i32>,
+    /// Limits of our value that no line of the control file gives.
+    ends: Option<[f64; 2]>,
 }
 
 impl Link {
@@ -295,6 +297,20 @@ impl Links {
         }
     }
 
+    /// Add to a value, which stays as free as it is.
+    pub fn add(&mut self, name: impl Into<String>, more: f64) {
+        let Some(name) = self.placed(name.into()) else {
+            return;
+        };
+        for link in self.owned.values_mut().flatten() {
+            if link.name == name {
+                link.value += more;
+                link.shift += more;
+            }
+        }
+        *self.values.entry(name).or_default() += more;
+    }
+
     /// Free `name`, unless its codeword refines nothing.
     pub fn refine(&mut self, name: impl Into<String>, param: Param, unit: Unit, log: &mut Log) {
         self.link(vec![(name.into(), unit)], param, Some(1), log);
@@ -414,6 +430,7 @@ impl Links {
                     value: series.coefficients[i],
                     shift: series.coefficients[i] - rate / multiplier * given,
                     power: Some(1),
+                    ends: None,
                 };
                 let moved = rates.iter().enumerate();
                 let moved = moved.filter(|(_, rate)| rate.abs() > 1.0e-10 * largest);
@@ -438,21 +455,31 @@ impl Links {
 
     /// The same for several that keep one value.
     pub fn free_together(&mut self, names: Vec<String>, value: f64) {
+        let names = names.into_iter().map(|name| (name, value));
+        self.free_within(names.collect(), None);
+    }
+
+    /// The same for several that keep their distances, with limits of the first.
+    pub fn free_within(&mut self, names: Vec<(String, f64)>, ends: Option<[f64; 2]>) {
         if !self.is_active() {
             return;
         }
-        let names = names.into_iter().filter_map(|name| self.placed(name));
-        let of = |name| Link {
+        let Some(&(_, given)) = names.first() else {
+            return;
+        };
+        let placed = |(name, value)| Some((self.placed(name)?, value));
+        let of = |(name, value)| Link {
             line: 0,
             name,
             multiplier: 1.0,
-            given: value,
+            given,
             gain: 1.0,
             value,
-            shift: 0.0,
+            shift: value - given,
             power: Some(1),
+            ends,
         };
-        let links: Vec<Link> = names.map(of).collect();
+        let links: Vec<Link> = names.into_iter().filter_map(placed).map(of).collect();
         if !links.is_empty() {
             self.count += 1;
             self.owned.insert(Owner::Own(self.count), links);
@@ -489,6 +516,7 @@ impl Links {
             value: unit.of(given.powi(power.unwrap_or(1))),
             shift: unit.shift,
             power,
+            ends: None,
         };
         let owner = match coded.parameter() {
             number if self.amplitudes.contains_key(&number) => {
@@ -973,6 +1001,9 @@ fn bounds(link: &Link, limit: &Limit) -> String {
 /// The program lets a B or an occupancy that has no limits go below zero, where the engine stops
 /// without a `min`.
 fn unlimited(link: &Link) -> String {
+    if let Some([low, high]) = link.ends {
+        return format!(", min = {low:?}, max = {high:?}");
+    }
     let below = if link.name.ends_with("/uiso") {
         0.1
     } else if link.name.ends_with("/occ") {
