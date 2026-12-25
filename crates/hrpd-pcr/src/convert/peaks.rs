@@ -11,12 +11,12 @@ use super::{
 use crate::model::{Coded, Contribution, Param};
 
 /// `Npr` of the Thompson-Cox-Hastings function, the only one with Lorentzian widths of its own.
-const TCH: i32 = 7;
-const PSEUDO_VOIGT: i32 = 5;
+pub const TCH: i32 = 7;
+pub const PSEUDO_VOIGT: i32 = 5;
 const PEARSON_VII: i32 = 6;
 const SPLIT: i32 = 11;
 const TRIPLE: i32 = 4;
-const NUMERICAL: i32 = 8;
+pub const NUMERICAL: i32 = 8;
 /// A pseudo-Voigt function with the axial divergence laid over it.
 const CONVOLUTED: i32 = 12;
 /// The program takes an S_L or D_L below this as none.
@@ -158,7 +158,7 @@ pub fn axial(setting: &Setting, toml: &mut String, links: &mut Links, log: &mut 
 }
 
 /// The Lorentzian share of `owner`, η = `eta` + `eta_slope`·2θ.
-fn share(contribution: &Contribution, owner: &str, links: &mut Links, log: &mut Log) {
+pub fn share(contribution: &Contribution, owner: &str, links: &mut Links, log: &mut Log) {
     let terms = [
         ("eta", contribution.sample.shape1),
         ("eta_slope", contribution.widths.x),
@@ -202,10 +202,6 @@ pub fn shape(
         links.refine(name, param, unit, log);
     };
     let mut text = match number {
-        0 => "gaussian".to_owned(),
-        1 => "lorentzian".into(),
-        2 => "modified_lorentzian".into(),
-        3 => "intermediate_lorentzian".into(),
         PSEUDO_VOIGT | CONVOLUTED => {
             share(contribution, name, links, log);
             "pseudo_voigt".into()
@@ -269,28 +265,15 @@ pub fn shape(
         }
         NUMERICAL => {
             without_asymmetry(contribution, log);
-            let line = contribution.control.line;
-            let Some(text) = &setting.input.profile else {
-                log.fatal(line, "Npr", "8: the file of the peak shape is missing");
-                return None;
-            };
-            return match numerical(text) {
-                Ok((shape, notes)) => {
-                    for note in notes {
-                        log.note(line, "Npr", format!("8: file of the peak shape: {note}"));
-                    }
-                    Some(shape)
-                }
-                Err(reason) => {
-                    log.fatal(line, "Npr", format!("8: file of the peak shape: {reason}"));
-                    None
-                }
-            };
+            return of_file(setting, contribution.control.line, "°", log);
         }
         _ => {
-            let reason = format!("{number}: a project has no such peak shape");
-            log.fatal(contribution.control.line, "Npr", reason);
-            return None;
+            let Some(name) = plain(number) else {
+                let reason = format!("{number}: a project has no such peak shape");
+                log.fatal(contribution.control.line, "Npr", reason);
+                return None;
+            };
+            name.to_owned()
         }
     };
     text = format!("name = \"{text}\"");
@@ -311,6 +294,37 @@ pub fn shape(
     (!is_plain).then(|| format!("{{ {text} }}"))
 }
 
+/// The shapes without a parameter.
+pub fn plain(number: i32) -> Option<&'static str> {
+    match number {
+        0 => Some("gaussian"),
+        1 => Some("lorentzian"),
+        2 => Some("modified_lorentzian"),
+        3 => Some("intermediate_lorentzian"),
+        _ => None,
+    }
+}
+
+/// The numerical shape of the file beside the control file.
+pub fn of_file(setting: &Setting, line: usize, unit: &str, log: &mut Log) -> Option<String> {
+    let Some(text) = &setting.input.profile else {
+        log.fatal(line, "Npr", "8: the file of the peak shape is missing");
+        return None;
+    };
+    match numerical(text, unit) {
+        Ok((shape, notes)) => {
+            for note in notes {
+                log.note(line, "Npr", format!("8: file of the peak shape: {note}"));
+            }
+            Some(shape)
+        }
+        Err(reason) => {
+            log.fatal(line, "Npr", format!("8: file of the peak shape: {reason}"));
+            None
+        }
+    }
+}
+
 /// Of the Gaussian widths of an instrument, for which a project wants more than nothing.
 fn variances(squares: [f64; 3]) -> [f64; 3] {
     match squares {
@@ -328,7 +342,7 @@ fn without_asymmetry(contribution: &Contribution, log: &mut Log) {
 
 /// A title, the numbers of points and of angles with the angles, and rows of x and at each angle
 /// the height and its slope. The result is the shape, and what the user should know.
-fn numerical(text: &str) -> Result<(String, Vec<String>), String> {
+fn numerical(text: &str, unit: &str) -> Result<(String, Vec<String>), String> {
     let mut numbers = Vec::new();
     for word in text.lines().skip(1).flat_map(str::split_whitespace) {
         let number = word.parse::<f64>().ok().filter(|v| v.is_finite());
@@ -389,8 +403,8 @@ fn numerical(text: &str) -> Result<(String, Vec<String>), String> {
     }
     if let [.., _, last] = angles[..] {
         notes.push(format!(
-            "above {last}°, its last angle, the program multiplies the peaks by 2θ/{last}°, a \
-             project does not"
+            "above {last}{unit}, its last one, the program multiplies the peaks by the position \
+             over {last}{unit}, a project does not"
         ));
     }
     Ok((shape, notes))
@@ -570,9 +584,6 @@ pub fn own_widths(setting: &Setting) -> bool {
     }
     if setting.pattern.flight.is_some() {
         return flight::own_widths(setting);
-    }
-    if setting.pattern.energy.is_some() {
-        return false;
     }
     let functions = setting
         .phases

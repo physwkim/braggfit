@@ -855,13 +855,18 @@ fn pattern_tables(
             links.set(&name, unit.of(scale.item.value.get()));
             links.refine(&name, scale, unit, log);
         }
-        let is_by_angle = setting.pattern.flight.is_none() && setting.pattern.energy.is_none();
-        let shape = match &list {
-            None if is_by_angle => peaks::shape(setting, member, links, log),
-            _ => None,
+        let shape = if list.is_some() || setting.pattern.flight.is_some() {
+            None
+        } else if setting.pattern.energy.is_some() {
+            energy::shape(setting, member, links, log)
+        } else {
+            peaks::shape(setting, member, links, log)
         };
         if own_widths && list.is_none() && setting.pattern.flight.is_none() {
-            peaks::widths(setting, name, contribution, links, log);
+            match energy::law(setting, log) {
+                Some(law) => energy::widths(setting, &law, name, contribution, links, log),
+                None => peaks::widths(setting, name, contribution, links, log),
+            }
         }
         if let Some(own) = &member.sample_widths {
             peaks::sample_widths(setting, name, own, links);
@@ -1086,7 +1091,14 @@ fn curve(
     if setting.pattern.flight.is_some() {
         flight::widths(setting, links, log);
     } else if let Some(law) = &law {
-        energy::widths(setting, law, links, log)?;
+        if own_widths {
+            for label in ["sigma2", "sigma1", "sigma0", "gamma1", "gamma0"] {
+                links.set(format!("pattern/{label}"), 0.0);
+            }
+        } else {
+            let first = setting.phases[0].contribution;
+            energy::widths(setting, law, "pattern", first, links, log);
+        }
     } else if own_widths {
         for label in ["U", "V", "W", "X", "Y"] {
             links.set(format!("pattern/{label}"), 0.0);
