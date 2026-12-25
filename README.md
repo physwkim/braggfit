@@ -1121,7 +1121,8 @@ change together, each with its own instrument and corrections: with `--pattern e
 belongs to `edge` and the second, in the same order, to `far`; a pattern that is not named keeps its data. Series has a
 button for the files of each further pattern, and `run_sequence` takes them in `others`. The files are cut to the range of the input's
 data. The table is CSV and is written file by file. What an NXazint1d file says of each frame, such as `sample/temperature (K)`,
-is a column of it, and Series in the window can plot against it.
+is a column of it, and Series in the window can plot against it. The values of a further pattern have its name before them, as in
+`far/sample/temperature (K)`.
 
 At the end comes a summary of every refined quantity over the accepted files, with the shares of the phases and the volumes
 of the refined cells: lowest, highest, the mean weighted by the esds, and the slope of the straight line against the file

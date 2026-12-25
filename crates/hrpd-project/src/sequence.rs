@@ -116,13 +116,10 @@ impl XAxis {
         Ok(())
     }
 
-    fn check(&self, count: usize, files: &[PathBuf]) -> Result<(), String> {
+    fn check(&self, count: usize, files: &[Quantity]) -> Result<(), String> {
         self.counted(count)?;
         let own = self.quantity().to_string();
-        let of_files = files
-            .iter()
-            .flat_map(|file| quantities(file).unwrap_or_default());
-        let mut taken = of_files.map(|quantity| quantity.to_string());
+        let mut taken = files.iter().map(Quantity::to_string);
         if own == MESSAGE || COLUMNS.contains(&&*own) || taken.any(|name| name == own) {
             return Err(format!(
                 "the table has {own} already: give the values for the x axis another name"
@@ -150,7 +147,8 @@ pub struct FileResult {
     /// Position of the pattern whose result it started from; `None`: the snapshot.
     pub start: Option<usize>,
     pub end: FileEnd,
-    /// What the file says of this pattern beside the points, such as the temperature.
+    /// What the files say beside the points, such as the temperature; those of [`Self::others`] with
+    /// the pattern before the name.
     pub values: Vec<(Quantity, f64)>,
     /// That of [`Sequence::x_axis`].
     pub x: Option<(Quantity, f64)>,
@@ -387,6 +385,25 @@ impl Sequence {
         Ok(members)
     }
 
+    /// What the files say of each pattern. One that cannot be read fails in its turn.
+    fn quantities(&self) -> Vec<Quantity> {
+        let mut found = Vec::new();
+        let mut add = |file: &PathBuf, named: &dyn Fn(Quantity) -> Quantity| {
+            for quantity in quantities(file).unwrap_or_default() {
+                let quantity = named(quantity);
+                if !found.contains(&quantity) {
+                    found.push(quantity);
+                }
+            }
+        };
+        self.files.iter().for_each(|file| add(file, &|own| own));
+        for other in &self.others {
+            let named = |own| of_pattern(&other.pattern, own);
+            other.files.iter().for_each(|file| add(file, &named));
+        }
+        found
+    }
+
     fn every_file(&self) -> impl Iterator<Item = &PathBuf> {
         let others = self.others.iter().flat_map(|other| &other.files);
         self.files.iter().chain(others)
@@ -413,7 +430,7 @@ impl Sequence {
             return Err(ProjectError::Refused(reason.into()));
         }
         if let Some(x_axis) = &self.x_axis {
-            let checked = x_axis.check(steps.len(), &self.files);
+            let checked = x_axis.check(steps.len(), &self.quantities());
             checked.map_err(ProjectError::Refused)?;
         }
         self.table
@@ -538,8 +555,13 @@ impl Sequence {
                 let mut from = from.clone();
                 for (at, (&member, item)) in members.iter().zip(step).enumerate() {
                     let read = Loaded::read(&item.path, item.frame).map_err(|e| e.to_string())?;
-                    if let (0, Some(azint)) = (at, &read.azint) {
-                        values = azint.values.clone();
+                    if let Some(azint) = &read.azint {
+                        let pattern = &from.experiment.patterns[member].name;
+                        let own = azint.values.iter().cloned();
+                        values.extend(own.map(|(quantity, value)| match at {
+                            0 => (quantity, value),
+                            _ => (of_pattern(pattern, quantity), value),
+                        }));
                     }
                     let (next, own) = with_data(&from, snapshot, member, read)?;
                     from = next;
@@ -655,6 +677,12 @@ fn of_other(pattern: &str) -> String {
     format!("file of {pattern}")
 }
 
+/// What a file of one of [`Sequence::others`] has a value of.
+fn of_pattern(pattern: &str, own: Quantity) -> Quantity {
+    let name = format!("{pattern}/{}", own.name);
+    Quantity { name, ..own }
+}
+
 /// The entry of the HDF5 file.
 const ENTRY: &str = "sequence";
 
@@ -728,14 +756,7 @@ impl Table {
         let cells = hrpd_engine::volumes(&*snapshot.experiment, &snapshot.params, None)?;
         let mut given: Vec<Quantity> = Vec::new();
         given.extend(sequence.x_axis.iter().map(XAxis::quantity));
-        for file in &sequence.files {
-            // One that cannot be read fails in its turn.
-            for quantity in quantities(file).unwrap_or_default() {
-                if !given.contains(&quantity) {
-                    given.push(quantity);
-                }
-            }
-        }
+        given.extend(sequence.quantities());
         let mut names: Vec<String> = COLUMNS.map(str::to_owned).into();
 
         let mut table = Self {

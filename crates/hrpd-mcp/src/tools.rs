@@ -1330,7 +1330,8 @@ struct RunSequence {
     pattern: Option<String>,
     /// Files of further patterns, as many for each: the first ones are refined together, then the
     /// second ones, and so on, each pattern with its own instrument and corrections. A pattern
-    /// that is not named keeps its data.
+    /// that is not named keeps its data. What their NXazint1d files say of each frame has the
+    /// pattern before the name, as "far/sample/temperature (K)".
     #[serde(default)]
     others: Vec<FilesOfPattern>,
     /// Where each file starts: at the result of the last accepted one, or at the current values.

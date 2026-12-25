@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 
 use hrpd_engine::{PulseShape, TimeOfFlight, Weighting};
 use hrpd_project::create::{Beam, Instrument, New, Polarization, Sampling, Structure, look};
-use hrpd_project::{Command, End, FileEnd, Method, Project, RWP_FACTOR, Sequence, Start, azint};
+use hrpd_project::{
+    Command, End, FileEnd, FilesOf, Method, Project, RWP_FACTOR, Sequence, Start, XAxis, azint,
+};
 
 mod common;
 #[path = "../../hrpd-io/tests/support/nxazint.rs"]
@@ -253,4 +255,67 @@ fn a_bank_takes_no_angles() {
     project.execute(with(&times, bank())).unwrap();
     let refused = project.execute(load(&angles, None)).unwrap_err();
     assert!(refused.to_string().contains("angles"), "{refused}");
+}
+
+#[test]
+fn a_sequence_has_the_values_of_every_pattern() {
+    let one = project(50);
+    let mut experiment = (*one.snapshot().experiment).clone();
+    let mut far = experiment.patterns[0].clone();
+    far.name = "far".into();
+    experiment.patterns[0].name = "near".into();
+    experiment.patterns.push(far);
+    let joint = Project::new(experiment).unwrap();
+    for pattern in ["near", "far"] {
+        let (pattern, weighting) = (pattern.into(), Weighting::Unit);
+        let command = Command::SetWeighting { pattern, weighting };
+        joint.execute(command).unwrap();
+    }
+    let files = [("near.h5", [300.0, 290.0]), ("far.h5", [299.0, 288.0])];
+    let [near, far] = files.map(|(name, temperature)| {
+        let path = place(name);
+        Azint {
+            temperature: Some(temperature.to_vec()),
+            ..frames(&one, 2)
+        }
+        .write(&path);
+        path
+    });
+    let table = place("both.csv");
+    let sequence = |name: &str| Sequence {
+        method: Method::Rietveld,
+        pattern: Some("near".into()),
+        files: vec![near.clone()],
+        others: vec![FilesOf {
+            pattern: "far".into(),
+            files: vec![far.clone()],
+        }],
+        frames: None,
+        start: Start::Last,
+        rwp_factor: RWP_FACTOR,
+        x_axis: Some(XAxis {
+            name: name.into(),
+            unit: Some("K".into()),
+            values: vec![1.0, 2.0],
+        }),
+        table: Some(table.clone()),
+    };
+    let taken = joint.execute(Command::Sequence(sequence("far/sample/temperature")));
+    let taken = taken.unwrap_err().to_string();
+    assert!(taken.contains("already"), "{taken}");
+    let reply = joint.execute(Command::Sequence(sequence("set"))).unwrap();
+    let status = reply.job().unwrap().wait();
+    for (index, file) in status.files.iter().enumerate() {
+        for (name, values) in [("", files[0].1), ("far/", files[1].1)] {
+            let name = format!("{name}sample/temperature (K)");
+            assert_eq!(file.given(&name), Some(values[index]), "{:?}", file.end);
+        }
+    }
+    let text = std::fs::read_to_string(&table).unwrap();
+    let mut lines = text.lines().map(|line| line.split(',').collect::<Vec<_>>());
+    let header = lines.next().unwrap();
+    let mut names = header.iter();
+    let column = names.position(|name| *name == "far/sample/temperature (K)");
+    let cells: Vec<_> = lines.map(|line| line[column.unwrap()]).collect();
+    assert_eq!(cells, ["299", "288"]);
 }
