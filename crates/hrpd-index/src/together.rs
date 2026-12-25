@@ -353,11 +353,8 @@ impl<S: Shared> Problem<'_, S> {
     fn moved(&self, state: &State, free: &[usize], by: &Solved) -> State {
         let mut next = state.clone();
         for (&i, step) in free.iter().zip(&by.common) {
-            next.common[i] += step;
-        }
-        for (i, value) in next.common.iter_mut().enumerate() {
             let [least, most] = self.shared.bounds(i);
-            *value = value.clamp(least, most);
+            next.common[i] = (next.common[i] + step).clamp(least, most);
         }
         for ((group, own), steps) in self.groups.iter().zip(&mut next.own).zip(&by.own) {
             for (value, step) in own.iter_mut().zip(steps) {
@@ -499,9 +496,14 @@ pub fn fit<S: Shared>(
         own
     };
     let own: Vec<Vec<f64>> = problem.groups.iter().map(own).collect();
-    let of = |common: &Vec<f64>| State {
-        common: common.clone(),
-        own: own.clone(),
+    let of = |common: &Vec<f64>| {
+        let mut common = common.clone();
+        for &i in free {
+            let [least, most] = shared.bounds(i);
+            common[i] = common[i].clamp(least, most);
+        }
+        let own = own.clone();
+        State { common, own }
     };
     let states = starts.iter().map(of);
     let states = states.map(|state| (problem.all(&state, false).0, state));
