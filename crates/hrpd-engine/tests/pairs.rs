@@ -533,11 +533,130 @@ fn slopes_are_those_of_differences() {
     }
 }
 
+/// Rock salt, whose pairs at one distance part when an atom leaves its site.
+fn salt() -> Crystal {
+    let mut crystal = Crystal {
+        cell: [4.43, 4.43, 4.43, 90.0, 90.0, 90.0],
+        atoms: FACES.map(|xyz| atom(xyz, 1.0, -3.7, 0.004)).to_vec(),
+    };
+    let other = FACES.map(|xyz| atom(xyz.map(|x| x + 0.5), 1.0, 5.8, 0.005));
+    crystal.atoms.extend(other);
+    crystal
+}
+
+#[test]
+fn slopes_hold_where_an_atom_leaves_its_site() {
+    let r = distances(1.5, 0.05, 1200);
+    let one = |atoms: &[(usize, [f64; 3])]| Which::Structure {
+        cell: [0.0; 6],
+        atoms: (atoms.iter())
+            .map(|&(atom, xyz)| Shift {
+                atom,
+                xyz,
+                ..Shift::default()
+            })
+            .collect(),
+    };
+    let wanted = [
+        one(&[(0, [1.0, 0.0, 0.0])]),
+        one(&[(4, [1.0, 0.0, 0.0]), (6, [0.0, -1.0, 0.0])]),
+    ];
+    for qmax in [None, Some(20.5)] {
+        let terms = Terms {
+            qmax,
+            ..Terms::default()
+        };
+        let mut scale = 0.0;
+        for off_site in [0.01, 1.0e-3, 1.0e-5, 0.0] {
+            let mut crystal = salt();
+            crystal.atoms[0].xyz[0] += off_site;
+            crystal.atoms[4].xyz[0] += off_site;
+            let own = calculate(&crystal, &terms, &r, &wanted).unwrap();
+            for (which, slope) in wanted.iter().zip(&own.slopes) {
+                let step = 1.0e-5;
+                let [up, down] = [step, -step].map(|by| {
+                    let (crystal, terms) = moved(&crystal, &terms, which, by);
+                    calculate(&crystal, &terms, &r, &[]).unwrap().value
+                });
+                let off = (up.iter().zip(&down).zip(slope))
+                    .map(|((a, b), slope)| ((a - b) / (2.0 * step) - slope).abs())
+                    .fold(0.0, f64::max);
+                // On its site an atom has no slope, by symmetry.
+                scale = largest(slope).max(scale);
+                println!("{qmax:?} {off_site} {off:.1e} of {scale:.1e}");
+                assert!(off < 1.0e-4 * scale, "{qmax:?} {off_site} {which:?}: {off}");
+            }
+        }
+    }
+}
+
+/// Every pair once, also where the shells of the crystal meet the ends of the parts that are
+/// summed.
+#[test]
+fn a_long_curve_is_the_sum_of_its_pairs() {
+    let r = distances(1.5, 0.0913, 850);
+    let last = r[r.len() - 1];
+    for mut crystal in [salt(), mixed()] {
+        crystal.atoms.iter_mut().for_each(|a| a.occupancy = 1.0);
+        let own = calculate(&crystal, &Terms::default(), &r, &[])
+            .unwrap()
+            .value;
+        let axes = axes(crystal.cell);
+        let reach = crystal.cell.map(|a| (1.3 * last / a) as i32 + 2);
+        let count = crystal.atoms.len() as f64;
+        let mean: f64 = crystal.atoms.iter().map(|a| a.weight).sum();
+        let norm = count / (mean * mean);
+        let line = 4.0 * PI * count / reciprocal(crystal.cell).0;
+        let mut sum: Vec<f64> = r.iter().map(|r| -line * r).collect();
+        for x in -reach[0]..=reach[0] {
+            for y in -reach[1]..=reach[1] {
+                for z in -reach[2]..=reach[2] {
+                    for one in &crystal.atoms {
+                        for other in &crystal.atoms {
+                            let by: [f64; 3] = std::array::from_fn(|i| {
+                                other.xyz[i] - one.xyz[i] + f64::from([x, y, z][i])
+                            });
+                            let square: f64 = (0..3)
+                                .map(|k| (0..3).map(|i| by[i] * axes[i][k]).sum::<f64>())
+                                .map(|d| d * d)
+                                .sum();
+                            let far = square.sqrt();
+                            if !(0.01..last + 1.5).contains(&far) {
+                                continue;
+                            }
+                            let u = |a: &Atom| match a.thermal {
+                                Thermal::Isotropic(u) => u,
+                                Thermal::Anisotropic(_) => unreachable!(),
+                            };
+                            let wide = u(one) + u(other);
+                            let height =
+                                norm * one.weight * other.weight / (far * (2.0 * PI * wide).sqrt());
+                            let from = r.partition_point(|r| *r < far - 8.0 * wide.sqrt());
+                            for (r, y) in r.iter().zip(&mut sum).skip(from) {
+                                if *r > far + 8.0 * wide.sqrt() {
+                                    break;
+                                }
+                                *y += height * (-0.5 * (r - far).powi(2) / wide).exp();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let off = apart(&sum, &own);
+        println!("{off:.1e}");
+        assert!(off < 1.0e-6, "{off}");
+    }
+}
+
 #[test]
 fn the_number_of_threads_changes_no_bit() {
     let (crystal, wanted) = everything();
-    let r = distances(1.1, 0.05, 300);
-    for qmax in [None, Some(18.0)] {
+    for (qmax, r) in [
+        (None, distances(1.1, 0.05, 300)),
+        (Some(18.0), distances(1.1, 0.05, 300)),
+        (Some(18.0), distances(1.1, 0.05, 800)),
+    ] {
         let terms = Terms {
             delta2: 0.6,
             ratio: 0.9,
