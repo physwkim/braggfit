@@ -6,16 +6,17 @@ use hrpd_engine::{
     Amount, Anomalous, Asymmetry, AxisWidths, BasisVector, BeamAbsorption, Body, Capillary,
     Control, CorrelatedStrain, Crenel, DirectedPart, DirectedStrain, DisplacementWave,
     EnergyAbsorption, EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel,
-    Folded, FormFactor, Formula, FourierMoment, HalfWidths, Harmonic, HarmonicStrain, Image,
-    InstrumentWidths, Internal, Line, LineAbsorption, LineRatio, LineThickness, LineWavelength,
-    LineWidths, Link, Listed, Listing, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor,
-    MagneticLines, MagneticSite, March, Modulated, ModulatedAtom, ModulatedMoment, Moments,
-    Multipole, Numerical, Offset, OrbitalCoefficient, OrbitalRadial, Orbitals, Outcome, Params,
-    PeakShape, Period, Phase, PhaseLineWidths, Pitschke, Plate, PlateLine, PoleDensity, PoleShare,
-    Poles, PulseShape, Quantity, RadialTerm, Radiation, Restraint, Roughness, Sampling,
-    SatelliteSize, Setup, Single, SpecimenShape, SpectrumCurve, Split, State, Status,
-    StrainComponent, StrainLaw, Symmetric, Term, TermSpec, TextureAxis, TimeOfFlight, Tls,
-    Transmission, Triple, VoigtWidths, Wavelength, Weighting, initial_parameters, lebail, rietveld,
+    FixedIncidence, Folded, FormFactor, Formula, FourierMoment, HalfWidths, Harmonic,
+    HarmonicStrain, Image, InstrumentWidths, Internal, Line, LineAbsorption, LineRatio,
+    LineThickness, LineWavelength, LineWidths, Link, Listed, Listing, Magnetic, MagneticAtom,
+    MagneticCurve, MagneticFormFactor, MagneticLines, MagneticSite, March, Modulated,
+    ModulatedAtom, ModulatedMoment, Moments, Multipole, Numerical, Offset, OrbitalCoefficient,
+    OrbitalRadial, Orbitals, Outcome, Params, PeakShape, Period, Phase, PhaseLineWidths, Pitschke,
+    Plate, PlateLine, PoleDensity, PoleShare, Poles, PulseShape, Quantity, RadialTerm, Radiation,
+    Restraint, Roughness, Sampling, SatelliteSize, Setup, Single, SpecimenShape, SpectrumCurve,
+    Split, State, Status, StrainComponent, StrainLaw, Symmetric, Term, TermSpec, TextureAxis,
+    TimeOfFlight, Tls, Transmission, Triple, VoigtWidths, Wavelength, Weighting,
+    initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -1127,6 +1128,15 @@ const ROUGH: Case = Case {
         ("pattern/background/1", -15.0),
     ],
     ..RIETVELD
+};
+
+/// As above under a beam at 5° to the plate, where the loss changes the more with the angle out.
+const ROUGH_AT_FIXED_INCIDENCE: Case = Case {
+    prepare: |setup| {
+        let fixed = FixedIncidence::new(5.0).unwrap();
+        setup.terms = vec![Arc::new(Roughness { p: 0.4, q: 0.1 }), Arc::new(fixed)];
+    },
+    ..ROUGH
 };
 
 /// τ is held, as q above.
@@ -2767,6 +2777,11 @@ fn widths_of_a_line_that_cannot_have_them_are_refused() {
 #[test]
 fn roughness_recovers_the_truth() {
     recovers_the_truth(&ROUGH);
+}
+
+#[test]
+fn roughness_under_a_fixed_beam_recovers_the_truth() {
+    recovers_the_truth(&ROUGH_AT_FIXED_INCIDENCE);
 }
 
 #[test]

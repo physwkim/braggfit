@@ -603,7 +603,8 @@ struct SetModel {
     /// to U, V and W for that line, and `phase_line_widths` `<phase>/U2` … for one phase alone. Of `capillary`, `plate`, `fixed_incidence` (an opaque plate, the
     /// beam `incidence` degrees to its surface), `transmission` (`mu_t` attenuation lengths thick,
     /// `incidence` null where the scattering vector stays in the plate) and `film` (layers of
-    /// single phases from the surface down, `<phase>/mu_t`) a pattern takes one. `variable_slit`
+    /// single phases from the surface down, `<phase>/mu_t`) a pattern takes one. A plate in reflection can be rough: `roughness` (Suortti, also under a fixed
+    /// beam) or `pitschke` (not there). `variable_slit`
     /// keeps the illuminated length, `overflow` says below which 2θ the plate is shorter than the
     /// beam, `lorentz` is `corrected` for data without Lorentz and polarization factors or `in_plane`
     /// for 1/sin 2θ, and `intensity_curve` a factor over 2θ, times or energies. `phase_shift` moves the lines of one

@@ -15,6 +15,7 @@ use crate::energy::EnergyDetector;
 use crate::list::ListKind;
 use crate::model::{Line, Phase, Setup};
 use crate::paired::Paired;
+use crate::plate::RoughnessAtIncidence;
 use crate::shapes::{
     Accumulation, Along, Analytic, Drawn, LOCAL, Numbers, PeakShape, Symmetric, Voigt, accumulate,
     asymmetry_factor,
@@ -1157,8 +1158,19 @@ impl Terms {
             TermSpec::Transmission { incidence, .. } => Some(incidence),
             _ => None,
         });
+        let fixed = specs().find_map(|spec| match spec {
+            TermSpec::FixedIncidence { incidence } => Some(incidence),
+            _ => None,
+        });
         for term in &setup.terms {
             terms.push(match (term.spec(), plate) {
+                (Some(TermSpec::Roughness { p, q }), _) => {
+                    let own = Roughness { p, q };
+                    match fixed {
+                        Some(incidence) => Arc::new(RoughnessAtIncidence { own, incidence }),
+                        None => Arc::new(own),
+                    }
+                }
                 (Some(TermSpec::Capillary { mu_r }), _) if !except.is_empty() => {
                     Arc::new(Capillary::new(mu_r).except(except.clone()))
                 }

@@ -264,7 +264,7 @@ adds `pattern/mu` and `pattern/thickness`: the thin plate's loss of intensity at
 line is calculated in layers. A shift alone is wrong by 1 % of the peak height at 100 cm⁻¹, a radius of 217.5 mm
 and a FWHM of 0.11°, by 19 % at 20 cm⁻¹, and by less than 0.1 % only above some 400 cm⁻¹. The plate must hold the whole
 beam at the lowest angle. `roughness = [0.4, 0.1]` adds `pattern/roughness_p` and `pattern/roughness_q`, the loss at
-low angles by Suortti (1972); `roughness = { c = 0.8, tau = 0.02 }` adds `pattern/roughness_c` and `pattern/roughness_tau`,
+low angles by Suortti (1972), (p + (1 − p) exp(−q/sin θ)) over its value at θ = 90°; `roughness = { c = 0.8, tau = 0.02 }` adds `pattern/roughness_c` and `pattern/roughness_tau`,
 the loss c (τ/sin θ)(1 − τ/sin θ) by Pitschke, Hermann and Mattern (1993), whose constant P₀ goes into the scale
 (times 1 − P₀) and c (divided by it). Without either the surface is smooth. `mu_r = 0.4` there multiplies the intensities of the
 plate by the absorption of a capillary, `pattern/muR`, as FullProf does with `muR`: no property of a plate, but a file from there can have it.
@@ -279,6 +279,9 @@ mu_t = 0.5                                   # or with incidence = 80 the beam i
 [specimen.film]                              # single phases from the surface down: ZnO/mu_t, Si/mu_t
 layers = [{ phase = "ZnO", mu_t = 0.2 }, { phase = "Si", mu_t = 3 }]
 ```
+
+`[specimen.film]` takes both kinds of `roughness` too, `[specimen.fixed_incidence]` that of Suortti, where the mean of 1/sin α and
+1/sin(2θ − α), α the angle of the beam to the surface, stands for 1/sin θ. FullProf ignores a roughness with either, and beside a slit that follows the angle.
 
 `mu_t` counts attenuation lengths. These keys of `[instrument]` go with any of them: `variable_slit = true` for a slit that
 keeps the illuminated length (sin θ), `overflow_below = 20` for a plate shorter than the beam below that 2θ,
