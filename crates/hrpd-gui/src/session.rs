@@ -21,7 +21,7 @@ use hrpd_mcp::drawing::{Look, drawing};
 use hrpd_mcp::paper::{self, Further};
 use hrpd_mcp::planes;
 use hrpd_mcp::plot::{Format, Plot, converted, picture};
-use hrpd_mcp::reflections::{file_text, reflections};
+use hrpd_mcp::reflections::{Pow, file_text, reflections};
 use hrpd_mcp::simulate::{simulated, simulated_crystal};
 use hrpd_mcp::structure::Painter;
 use hrpd_mcp::view::{self, Judged};
@@ -217,6 +217,11 @@ pub enum Export {
     Reflections {
         pattern: String,
         phase: Option<String>,
+    },
+    /// For XLENS, but as FullProf writes them.
+    FullProfPow {
+        pattern: String,
+        phase: String,
     },
     /// Those of a Le Bail fit, summed where they overlap.
     Overlapping {
@@ -1673,12 +1678,16 @@ impl Worker {
             Export::Overlapping { pattern, phase } => snapshot.overlap_list(pattern, phase),
             Export::Merged { pattern, phase } => {
                 reflections(&self.project, None, Some(pattern), Some(phase))
-                    .and_then(|found| file_text(&self.project, None, &found, path))
+                    .and_then(|found| file_text(&self.project, None, &found, path, Pow::Manual))
             }
             Export::Reflections { pattern, phase } => {
                 let project = &self.project;
                 reflections(project, None, Some(pattern), phase.as_deref())
-                    .and_then(|found| file_text(project, None, &found, path))
+                    .and_then(|found| file_text(project, None, &found, path, Pow::Manual))
+            }
+            Export::FullProfPow { pattern, phase } => {
+                reflections(&self.project, None, Some(pattern), Some(phase))
+                    .and_then(|found| file_text(&self.project, None, &found, path, Pow::FullProf))
             }
             Export::Curves { pattern } => {
                 view::curves_text(&self.project, &snapshot, Some(pattern), path)

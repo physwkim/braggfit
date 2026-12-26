@@ -1635,6 +1635,11 @@ struct Export {
     reference: Option<String>,
     /// For cif, density, simulated_crystal, drawing and shape, not needed when there is only one, and for reflections and pairs, all if left out.
     phase: Option<String>,
+    /// For reflections in .pow: not as the manual of XLENS has it, but as FullProf writes it, with the
+    /// sum over the reflections of a group in the place of its root, the groups numbered from 1
+    /// and no widths.
+    #[serde(default)]
+    fullprof_pow: bool,
     /// For cif, xye, curves, cycles, simulated, simulated_crystal, peaks, reflections and density; not needed when there is only one.
     pattern: Option<String>,
     /// For plot: what is in the picture, as for the tool plot; all of the pattern if left out.
@@ -2729,7 +2734,11 @@ impl Server {
             Kind::Reflections => {
                 let phase = asked.phase.as_deref();
                 let found = reflections::reflections(&project, asked.revision, pattern, phase)?;
-                reflections::file_text(&project, asked.revision, &found, &asked.path)?
+                let layout = match asked.fullprof_pow {
+                    true => reflections::Pow::FullProf,
+                    false => reflections::Pow::Manual,
+                };
+                reflections::file_text(&project, asked.revision, &found, &asked.path, layout)?
             }
         };
         let path = self.folders.write_text(&asked.path, &text)?;

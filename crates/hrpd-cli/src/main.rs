@@ -34,7 +34,7 @@ use hrpd_mcp::density::{AskedSection, density, given, map_of};
 use hrpd_mcp::drawing::{Arrows, Look, drawing};
 use hrpd_mcp::magnetic::{self, Quantity};
 use hrpd_mcp::paper::{self, Further};
-use hrpd_mcp::reflections::{file_text, reflections, text};
+use hrpd_mcp::reflections::{Pow, file_text, reflections, text};
 use hrpd_mcp::simulate::{simulated, simulated_crystal};
 use hrpd_mcp::view::{REACH, carriers, of_fit, parse_list, pattern_name};
 use hrpd_mcp::{Folders, Http, Server};
@@ -515,6 +515,10 @@ enum Action {
         /// Bail fit
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Write the .pow not by the manual of XLENS but as FullProf does: the sum of a group in
+        /// the place of its root, the groups numbered from 1, no widths
+        #[arg(long, requires = "out")]
+        fullprof_pow: bool,
     },
     /// The widths that a pattern has now as a resolution file of FullProf, without those of the
     /// phases: the law of Res = 1, of times of flight a list by d-spacing for Res = 5.
@@ -1570,11 +1574,18 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             pattern,
             phase,
             out,
+            fullprof_pow,
         } => {
             let project = open(input)?.1;
+            let layout = match fullprof_pow {
+                true => Pow::FullProf,
+                false => Pow::Manual,
+            };
             let found = reflections(&project, None, pattern.as_deref(), phase.as_deref())?;
             match out {
-                Some(path) => std::fs::write(path, file_text(&project, None, &found, path)?)?,
+                Some(path) => {
+                    std::fs::write(path, file_text(&project, None, &found, path, layout)?)?
+                }
                 None => print!("{}", text(&found)),
             }
         }

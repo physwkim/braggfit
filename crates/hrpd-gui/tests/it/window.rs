@@ -1134,6 +1134,7 @@ fn files_come_in_and_go_out() {
         ("Structure solution: g in pattern…", "flipping.hkl"),
         ("Structure solution: g in pattern…", "flipping.cdr"),
         ("Structure solution: g in pattern…", "flipping.pow"),
+        ("XLENS as from FullProf: g in pattern…", "other.pow"),
         ("Structure solution: g in pattern…", "flipping.inflip"),
         ("Structure solution: g in pattern…", "flipping.edma"),
         ("Density: plane (0 0 1) at 0…", "plane.png"),
@@ -1149,6 +1150,17 @@ fn files_come_in_and_go_out() {
         screen.until(file, |s| s.sees(file));
         assert!(path.metadata().unwrap().len() > 100, "{file}");
     }
+    let marks = |file: &str| -> Vec<u32> {
+        let text = std::fs::read_to_string(folder.join(file)).unwrap();
+        (text.lines())
+            .map(|line| line[34..39].trim().parse().unwrap())
+            .collect()
+    };
+    assert!(marks("flipping.pow").iter().all(|mark| *mark <= 1));
+    assert_eq!(
+        marks("other.pow").last(),
+        Some(&marks("flipping.pow").iter().sum())
+    );
     let items = folder.join("items.cif");
     std::fs::write(&items, "data_items\n_diffrn_ambient_temperature 295\n").unwrap();
     let further = "The same with items of a CIF or a picture…";

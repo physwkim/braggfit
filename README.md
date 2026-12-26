@@ -1262,8 +1262,9 @@ your own are not passed on. SIR97 itself has not read the file.
 `--out lab6.cdr` and `--out lab6.pow` write the crystal and the intensities of a pattern by angle for XLENS, direct methods for
 powders, by its manual. Reflections that overlap, as in the .int file, are one group: the first has NGRUP 1 and the others 0, and all
 have the square root of the group's Σ m|F|², on a scale of its own. The strongest scatterer comes first, with −1 for deuterium and −5 for
-boron 11 in neutron data. FullProf (Jvi = 12) writes another .pow: the sum without the root, groups numbered through
-and no width; here the manual is followed. XLENS itself has not read the files.
+boron 11 in neutron data. FullProf (Jvi = 12) writes another .pow: the sum without the root, groups numbered 1, 2, 2, 3 …
+and no width. `--fullprof-pow` writes that one, for those who have fed XLENS with it, on a scale of its own too. XLENS itself has read
+neither.
 `hrpd simulate model.toml --out made.xye --seed 1 --counts 10000` writes data as a counter would give them for the model: the
 calculated pattern with Poisson noise, 10000 counts expected at its highest point; without `--counts` the calculated
 intensities are the counts. The data keep the scale of the model, and σ is that of the expected counts, so that a refinement

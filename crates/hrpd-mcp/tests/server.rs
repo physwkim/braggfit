@@ -1876,6 +1876,27 @@ fn files_for_other_ways_to_a_density_hold_the_observed_amplitudes() {
         let scale = *scale.get_or_insert(share);
         assert!((share / scale - 1.0).abs() < 1.0e-3, "{group:?}");
     }
+    let other = json!({ "kind": "reflections", "path": "other.pow", "fullprof_pow": true });
+    let told = client.call("export", other).unwrap();
+    let text = std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap();
+    assert_eq!(text.lines().count(), lines.len());
+    let mut group = 0.0;
+    let largest = lines.iter().map(|own| own[3]).fold(0.0, f64::max);
+    for (line, own) in text.lines().zip(&lines) {
+        assert_eq!(line.len(), 58, "{line:?}");
+        group += own[6];
+        assert_eq!(line[34..39].trim().parse::<f64>().unwrap(), group);
+        assert_eq!(line[..12], format!("{:4}{:4}{:4}", own[0], own[1], own[2]));
+        let sum: f64 = line[12..28].trim().parse().unwrap();
+        let expected = own[3] * own[3] / largest;
+        assert!(
+            (sum - expected).abs() < 1.0e-3 * expected.max(1.0),
+            "{line}"
+        );
+    }
+    let other = json!({ "kind": "reflections", "path": "other.hkl", "fullprof_pow": true });
+    let refused = client.call("export", other).unwrap_err();
+    assert!(refused.contains("other.hkl is no .pow file"), "{refused}");
     let text = write("reflections", "pb.ins", Value::Null).unwrap();
     let whole = text.replace("TREF", "FVAR 1\nPB1 1 0.15 0.22 0.31 11 0.05");
     let file = place.root.join("whole.ins");

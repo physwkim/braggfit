@@ -1450,6 +1450,22 @@ impl App {
                                     };
                                     self.ask(&ctx, Purpose::Export(reflections));
                                 }
+                                if Axis::of(&member.setup) == Axis::Angle {
+                                    let text =
+                                        format!("XLENS as from FullProf: {name} in {pattern}…");
+                                    let about = "The intensities in the .pow that FullProf itself \
+                                                 writes, which differs from the manual of XLENS: \
+                                                 the sum of a group and not its root, the groups \
+                                                 numbered from 1, no widths. The .pow of Structure \
+                                                 solution keeps to the manual";
+                                    if ui.button(text).on_hover_text(about).clicked() {
+                                        let pow = Export::FullProfPow {
+                                            pattern: pattern.clone(),
+                                            phase: name.clone(),
+                                        };
+                                        self.ask(&ctx, Purpose::Export(pow));
+                                    }
+                                }
                             }
                         }
                         if ui.button(format!("Data of {pattern}…")).clicked() {
@@ -2783,6 +2799,13 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ..ask(
                 "Export to solve the structure",
                 new(&format!("-{phase}.inflip")),
+            )
+        },
+        Purpose::Export(Export::FullProfPow { phase, .. }) => Question {
+            kinds: vec![("XLENS, intensities", &["pow"])],
+            ..ask(
+                "Export for XLENS as FullProf does",
+                new(&format!("-{phase}.pow")),
             )
         },
         Purpose::Export(Export::Overlapping { phase, .. }) => Question {
