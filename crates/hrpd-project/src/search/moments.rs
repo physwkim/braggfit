@@ -67,20 +67,18 @@ pub(super) fn local(all: &Params, start: &Snapshot, member: usize) -> Params {
         return all.clone();
     }
     let own = |(key, param): (&String, &Param)| {
-        let rest = key.strip_prefix(name).and_then(|v| v.strip_prefix('/'));
-        let key = match rest {
-            None => key.clone(),
-            Some(rest) => {
-                let phase = rest.split('/').next();
-                match setup.phases.iter().any(|own| phase == Some(&*own.name)) {
-                    true => rest.to_owned(),
-                    false => format!("pattern/{rest}"),
-                }
-            }
+        let rest = key.strip_prefix(name)?.strip_prefix('/')?;
+        let phase = rest.split('/').next();
+        let key = match setup.phases.iter().any(|own| phase == Some(&*own.name)) {
+            true => rest.to_owned(),
+            false => format!("pattern/{rest}"),
         };
-        (key, param.clone())
+        Some((key, param.clone()))
     };
-    all.iter().map(own).collect()
+    // What the pattern has of its own takes the place of what the patterns share.
+    let mut local = all.clone();
+    local.extend(all.iter().filter_map(own));
+    local
 }
 
 pub(super) fn is_moment(phase: &Phase, name: &str) -> bool {

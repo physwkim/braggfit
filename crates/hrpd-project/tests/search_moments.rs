@@ -548,3 +548,31 @@ fn flipping_ratios_give_the_moments_of_the_project() {
     let refused = format!("{:?}", reply.job().unwrap().wait().end.unwrap());
     assert!(refused.contains("search the moments"), "{refused}");
 }
+
+#[test]
+fn what_a_pattern_has_of_its_own_comes_before_what_is_shared() {
+    let mut own = over(setup([0.0; 3], IN_THE_CELL), &hkls());
+    let mut truth = parameters(&own).unwrap();
+    let shared = truth["A/O1/uiso"].value;
+    truth.get_mut("A/O1/uiso").unwrap().value = 10.0 * shared;
+    Arc::make_mut(&mut own.data).intensity = calculate(&own, &truth).unwrap().calculated;
+    // Before the phase in the alphabet, and after it.
+    for name in ["1", "n"] {
+        let patterns = [name, "other"].map(|name| Member {
+            name: name.into(),
+            weight: 1.0,
+            setup: own.clone(),
+        });
+        let project = unsolved(hrpd_engine::Experiment {
+            patterns: patterns.to_vec(),
+            restraints: Vec::new(),
+            bodies: Vec::new(),
+        });
+        set(&project, &format!("{name}/A/O1/uiso"), 10.0 * shared);
+        let mut search = search();
+        search.pattern = Some(name.into());
+        let found = found(&project, search);
+        let cost = found.candidates[0].cost;
+        assert!(cost < 1.0e-9, "{name}: {cost}");
+    }
+}
