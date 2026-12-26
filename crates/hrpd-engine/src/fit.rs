@@ -1219,6 +1219,9 @@ impl Problem<'_> {
 /// Curvature of single unknowns beyond JᵀJ, over it. A width near 0 or one of a peak lost in the
 /// background has far more than JᵀJ says; if the common damping had to hold it, every other unknown
 /// would creep.
+///
+/// One step changes it by no more than `EASING`: a wall far away says little of the curvature here,
+/// and a short step taken says nothing of the wall.
 struct Stiff {
     beyond: Vec<f64>,
     blamed: Blamed,
@@ -1270,7 +1273,8 @@ impl Stiff {
             Blamed::Several => return false,
         }
         let held = &mut self.beyond[i];
-        *held = (step.change[a] / step.step[a]).max(STIFFER * (1.0 + *held));
+        let known = 1.0 + *held;
+        *held = (step.change[a] / step.step[a]).clamp(STIFFER * known, EASING * known);
         true
     }
 
@@ -1279,7 +1283,8 @@ impl Stiff {
         self.blamed = Blamed::Nothing;
         for (a, &i) in order.iter().enumerate() {
             if self.beyond[i] > 0.0 && step.step[a] != 0.0 {
-                self.beyond[i] = (step.change[a] / step.step[a]).clamp(0.0, self.beyond[i]);
+                let least = ((1.0 + self.beyond[i]) / EASING - 1.0).max(0.0);
+                self.beyond[i] = (step.change[a] / step.step[a]).clamp(least, self.beyond[i]);
             }
         }
     }
@@ -2299,6 +2304,42 @@ mod tests {
         let fit = fit.unwrap();
         assert_eq!(fit.end, End::Converged);
         assert!(fit.iterations <= 20, "{}", fit.iterations);
+    }
+
+    #[test]
+    fn a_wall_far_away_does_not_make_the_steps_before_it_creep() {
+        const WALL_AT: f64 = -30.0;
+        let problem = Problem {
+            observed: &[-485.0, 0.0, 1.0],
+            sigma: &[1.0; 3],
+            relative: false,
+            max_iterations: 200,
+            control: &Control::default(),
+            model: &|_| None,
+        };
+        let unknowns = [0.0, 0.0].map(|value| Unknown {
+            value,
+            limits: [f64::NEG_INFINITY, f64::INFINITY],
+            degenerate: false,
+        });
+        let fit = problem.minimize(&unknowns, Vec::new(), None, |x| {
+            let inside = (WALL_AT - x[0]).max(0.0);
+            let column = |values: Vec<f64>| Column { start: 0, values };
+            Ok(Point {
+                y: vec![x[0], 1000.0 * inside * inside, x[1]],
+                columns: vec![
+                    column(vec![1.0, -2000.0 * inside, 0.0]),
+                    column(vec![0.0, 0.0, 1.0]),
+                ],
+                detail: (),
+                constraints: Vec::new(),
+                idle: Vec::new(),
+            })
+        });
+        let fit = fit.unwrap();
+        assert_eq!(fit.end, End::Converged);
+        assert!((fit.values[0] - WALL_AT).abs() < 0.1, "{:?}", fit.values);
+        assert!(fit.iterations <= 30, "{}", fit.iterations);
     }
 
     /// The data give q - r, and next to nothing about q + r. `reach` is how far a step may go.

@@ -597,4 +597,5 @@ fn an_overall_displacement_refines_and_cannot_be_told_from_that_of_all_atoms() {
         assert!(why.contains(name.as_str()), "{why}");
     }
     assert!(why.contains(PB) && !why.contains("scale"), "{why}");
+    assert!(why.ends_with("; fix one of them or tie them"), "{why}");
 }
