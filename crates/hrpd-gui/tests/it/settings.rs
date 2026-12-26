@@ -1,7 +1,8 @@
 //! What a model can be given besides its parameters, set as a person does it.
 
 use hrpd_engine::{
-    BackgroundSpec, Part, Phase, PulseShape, Quantity, Setup, TermSpec, TimeOfFlight, Weighting,
+    BackgroundSpec, ExtraSize, HklRule, HklShift, Part, Phase, PulseShape, Quantity, Setup,
+    TermSpec, TimeOfFlight, Weighting,
 };
 use hrpd_project::Command;
 
@@ -201,4 +202,69 @@ fn a_bank_has_symmetric_peaks_and_keeps_its_values_at_another_angle() {
     );
     assert_eq!((bank(&screen).two_theta, zero(&screen)), (120.0, 7.0));
     pictured(&mut screen, &field("pulse"), "settings-times");
+}
+
+#[test]
+fn rules_of_a_size_come_and_go_one_by_one() {
+    let mut screen = opened("settings-size");
+    chooses(
+        &mut screen,
+        "Add correction",
+        "Size of the crystallites, quadratic",
+    );
+    let extra = |screen: &Screen| match setup(screen).terms[0].spec() {
+        Some(TermSpec::Size { extra, .. }) => extra,
+        other => panic!("{other:?}"),
+    };
+    let listed = |coefficients, modulus, remainder| {
+        ExtraSize::Listed(HklRule::new(coefficients, modulus, remainder).unwrap())
+    };
+    for _ in 0..extra(&screen).len() {
+        let remove = "Remove part 1 first: correction 1";
+        changes(&mut screen, remove, |s| {
+            s.reach(remove);
+            s.click(remove);
+        });
+    }
+    assert_eq!(extra(&screen), []);
+    let add = "Add part first: correction 1";
+    chooses(&mut screen, add, "rule of hkl as FullProf lists it");
+    chooses(&mut screen, add, "needles");
+    let place = "first: correction 1/size/extra/0/listed";
+    enters(
+        &mut screen,
+        &format!("n1 n2 n3 {place}/coefficients"),
+        "0 1 0",
+    );
+    enters(&mut screen, &format!("n4 {place}/modulus"), "3");
+    enters(&mut screen, &format!("n5 {place}/remainder"), "2");
+    let needles = ExtraSize::Needle([0, 0, 1]);
+    assert_eq!(extra(&screen), [listed([0, 1, 0], 3, 2), needles]);
+    let params = &screen.session().view().snapshot.params;
+    assert!(
+        params.contains_key("first/g/size_rule1"),
+        "{:?}",
+        params.keys()
+    );
+    pictured(&mut screen, add, "settings-size");
+}
+
+#[test]
+fn a_shift_by_a_listed_form_is_added() {
+    let mut screen = opened("settings-shift");
+    chooses(&mut screen, "Add correction", "Shifts by direction or rule");
+    let shifts = |screen: &Screen| match setup(screen).terms[0].spec() {
+        Some(TermSpec::HklShifts { shifts, .. }) => shifts,
+        other => panic!("{other:?}"),
+    };
+    let count = shifts(&screen).len();
+    let add = "Add shift first: correction 1";
+    chooses(&mut screen, add, "squares of hkl as FullProf lists it");
+    let field = format!("six factors first: correction 1/hkl_shifts/shifts/{count}/listed_form");
+    enters(&mut screen, &field, "0 0 1 0 0 2");
+    assert_eq!(shifts(&screen).len(), count + 1);
+    assert_eq!(
+        shifts(&screen)[count],
+        HklShift::ListedForm([0, 0, 1, 0, 0, 2])
+    );
 }

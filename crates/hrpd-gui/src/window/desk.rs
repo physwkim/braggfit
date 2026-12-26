@@ -236,7 +236,43 @@ impl Desk<'_> {
         phases: &[String],
         read: impl Fn(Value) -> Commands,
     ) {
-        for leaf in forms::leaves(spec) {
+        let kind = forms::kind(spec);
+        let list = corrections::list(kind);
+        let entries = list.and_then(|(place, _)| spec.pointer(place)?.as_array());
+        let mut titled = None;
+        // The entries come last, or what follows them would seem to belong to the last one.
+        let mut leaves = forms::leaves(spec);
+        leaves.sort_by_key(|leaf| corrections::entry(&leaf.pointer).is_some());
+        for leaf in leaves {
+            // An empty one has only the button that adds to it.
+            if list.is_some_and(|(place, _)| leaf.pointer == place) {
+                continue;
+            }
+            let entry = corrections::entry(&leaf.pointer);
+            if let (Some((index, _)), Some((place, noun)), Some(entries)) = (entry, list, entries)
+                && titled != Some(index)
+            {
+                titled = Some(index);
+                let title = match corrections::entry_kind(&entries[index]) {
+                    Some(kind) => format!("{noun} {}: {kind}", index + 1),
+                    None => format!("{noun} {}", index + 1),
+                };
+                ui.horizontal(|ui| {
+                    ui.label(&title);
+                    let remove = ui.button("Remove");
+                    name(
+                        ui.ctx(),
+                        remove.id,
+                        &format!("Remove {noun} {} {key}", index + 1),
+                    );
+                    let left = || model::without(entries, index);
+                    if remove.clicked()
+                        && let Ok(commands) = read(forms::with(spec, place, left().into()))
+                    {
+                        self.change(commands);
+                    }
+                });
+            }
             let last = leaf.pointer.rsplit('/').next().unwrap_or_default();
             let field = format!("{key}{}", leaf.pointer);
             // The kind stands above, and a file is not typed.
@@ -248,8 +284,12 @@ impl Desk<'_> {
             if last == "name" || shape || own("/resolution_file/text") || own("/measured/") {
                 continue;
             }
-            let kind = forms::kind(spec).replace('_', " ");
-            let label = leaf.label.strip_prefix(&kind).unwrap_or(&leaf.label).trim();
+            let shown_kind = kind.replace('_', " ");
+            let label = leaf
+                .label
+                .strip_prefix(&shown_kind)
+                .unwrap_or(&leaf.label)
+                .trim();
             // The choice above says of which kind the part is.
             let part = forms::PARTS
                 .iter()
@@ -259,12 +299,13 @@ impl Desk<'_> {
             let numbered = of_peak.map(|(peak, what)| format!("{what} {peak}"));
             let label = match label {
                 _ if part => &short,
+                _ if entry.is_some() => &short,
                 label if numbered.is_some() => numbered.as_deref().unwrap_or(label),
-                "" => &kind,
+                "" => &shown_kind,
                 "line" => "line, from 0",
                 label => label,
             };
-            let named = corrections::field(forms::kind(spec), &leaf.pointer);
+            let named = corrections::field(kind, &leaf.pointer);
             let named = named.map_or([label, ""], |named| [named.title, named.hint]);
             let with = |value: Value| read(forms::with(spec, &leaf.pointer, value));
             let words = forms::choices(last);
@@ -290,6 +331,63 @@ impl Desk<'_> {
                     with(forms::read_at(&leaf.pointer, text, &leaf.value)?)
                 });
             }
+        }
+    }
+
+    /// A button that adds an entry to the list of a correction, of each kind that `examples` have.
+    pub fn more(
+        &mut self,
+        ui: &mut Ui,
+        key: &str,
+        spec: &Value,
+        examples: &[Value],
+        read: impl Fn(Value) -> Commands,
+    ) {
+        let Some((place, noun)) = corrections::list(forms::kind(spec)) else {
+            return;
+        };
+        let Some(now) = spec.pointer(place).and_then(Value::as_array) else {
+            return;
+        };
+        let mut offered: Vec<&Value> = Vec::new();
+        for example in examples {
+            let entries = example.pointer(place).and_then(Value::as_array);
+            for entry in entries.into_iter().flatten() {
+                let kind = corrections::entry_kind(entry);
+                if offered
+                    .iter()
+                    .all(|own| corrections::entry_kind(own) != kind)
+                {
+                    offered.push(entry);
+                }
+            }
+        }
+        let title = format!("Add {noun}");
+        let mut chosen = None;
+        let button = match offered[..] {
+            [] => return,
+            [only] => {
+                let button = ui.button(title);
+                chosen = button.clicked().then_some(only);
+                button
+            }
+            _ => {
+                let menu = ui.menu_button(title, |ui| {
+                    for entry in &offered {
+                        let words = corrections::entry_kind(entry).unwrap_or(noun);
+                        if ui.button(words).clicked() {
+                            chosen = Some(entry);
+                        }
+                    }
+                });
+                menu.response
+            }
+        };
+        name(ui.ctx(), button.id, &format!("Add {noun} {key}"));
+        if let Some(entry) = chosen
+            && let Ok(commands) = read(forms::with(spec, place, model::added(now, entry).into()))
+        {
+            self.change(commands);
         }
     }
 
