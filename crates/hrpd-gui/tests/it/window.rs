@@ -2232,6 +2232,9 @@ fn a_phase_gets_two_wave_vectors_and_their_sum() {
     let last = "Remove crenel wave g/Pb1";
     screen.reach(last);
     takes(&mut screen, |s| s.click(last));
+    screen.reach(list);
+    screen.click(list);
+    screen.click("occupancy");
     let now = &screen.session().view().snapshot;
     let rows = hrpd_mcp::view::mark_rows(now, &now.params, "pattern", [5.0, 40.0]).unwrap();
     assert_eq!(rows.len(), 2);
