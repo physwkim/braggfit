@@ -513,7 +513,7 @@ enum Action {
         phase: Option<String>,
         /// Write a file instead, a CIF if its name ends in .cif, the magnetic structure factors
         /// if in .mstf, |F|² and the crystal for SHELXS if in .hkl and .ins, or for SIR97 if in
-        /// .hkl and .sir; in .int the means of a
+        /// .hkl and .sir; of a pattern for XLENS if in .cdr and .pow; in .int the means of a
         /// list of intensities as such a list, or the sums over reflections that overlap in a Le
         /// Bail fit
         #[arg(long)]

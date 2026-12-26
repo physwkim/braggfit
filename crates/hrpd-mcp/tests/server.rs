@@ -1818,6 +1818,59 @@ fn files_for_other_ways_to_a_density_hold_the_observed_amplitudes() {
         ),
         "{text}"
     );
+    let text = write("reflections", "pb.cdr", Value::Null).unwrap();
+    assert!(text.lines().next().unwrap().len() <= 80, "{text}");
+    assert!(
+        text.ends_with(
+            "\nLATTICE\n1\nSYMMETRY\nX,Y,Z\n-X+1/2,-Y,Z+1/2\n-X,Y+1/2,-Z+1/2\nX+1/2,-Y+1/2,-Z\n\
+             CONTENT\n 82     4\n 16     4\n  8     4\n&CONTROL IPOW=1, IFFORM=0, RVMIN=1./\n"
+        ),
+        "{text}"
+    );
+    let text = write("reflections", "pb.pow", Value::Null).unwrap();
+    // 3I4, F16.4, 2I3, I5, F8.3, F11.5, F9.5
+    let widths = [4, 4, 4, 16, 3, 3, 5, 8, 11, 9];
+    let lines: Vec<Vec<f64>> = (text.lines())
+        .map(|line| {
+            assert_eq!(line.len(), 67, "{line:?}");
+            let mut rest = line;
+            let mut next = |width| {
+                let (own, after) = rest.split_at(width);
+                rest = after;
+                own.trim().parse().unwrap()
+            };
+            widths.map(&mut next).to_vec()
+        })
+        .collect();
+    assert!(lines.is_sorted_by(|a, b| a[7] <= b[7]));
+    let groups: Vec<_> = lines.chunk_by(|_, b| b[6] == 0.0).collect();
+    assert!(groups.iter().any(|group| group.len() > 1));
+    assert!(groups.iter().any(|group| group.len() == 1));
+    let mut scale = None;
+    for pair in groups.windows(2) {
+        let [last, first] = [pair[0].last().unwrap(), &pair[1][0]];
+        assert!(first[7] - last[7] > 0.7 * 0.5 * (first[9] + last[9]) - 0.002);
+    }
+    for group in groups {
+        assert_eq!(group[0][6], 1.0);
+        let mut total = 0.0;
+        for own in group {
+            assert_eq!(own[5], group.len() as f64);
+            assert_eq!(own[3], group[0][3]);
+            let told = |name| of(&own[..3], name).unwrap();
+            assert!((own[7] - told("two_theta")).abs() < 0.05, "{own:?}");
+            assert!((own[8] - told("d")).abs() < 1.0e-4, "{own:?}");
+            assert!((own[9] - told("fwhm")).abs() < 1.0e-4, "{own:?}");
+            total += own[4] * told("f2_observed");
+        }
+        if total <= 0.0 {
+            assert_eq!(group[0][3], 0.0, "{group:?}");
+            continue;
+        }
+        let share = group[0][3] / total.sqrt();
+        let scale = *scale.get_or_insert(share);
+        assert!((share / scale - 1.0).abs() < 1.0e-3, "{group:?}");
+    }
     let text = write("reflections", "pb.ins", Value::Null).unwrap();
     let whole = text.replace("TREF", "FVAR 1\nPB1 1 0.15 0.22 0.31 11 0.05");
     let file = place.root.join("whole.ins");

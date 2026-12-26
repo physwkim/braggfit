@@ -1112,6 +1112,8 @@ fn files_come_in_and_go_out() {
         ("Structure solution: g in pattern…", "flipping.ins"),
         ("Structure solution: g in pattern…", "flipping.sir"),
         ("Structure solution: g in pattern…", "flipping.hkl"),
+        ("Structure solution: g in pattern…", "flipping.cdr"),
+        ("Structure solution: g in pattern…", "flipping.pow"),
         ("Structure solution: g in pattern…", "flipping.inflip"),
         ("Structure solution: g in pattern…", "flipping.edma"),
         ("Density: plane (0 0 1) at 0…", "plane.png"),

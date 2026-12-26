@@ -2746,6 +2746,8 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
                 ("SHELXS, crystal", &["ins"]),
                 ("SIR97, crystal", &["sir"]),
                 ("SHELXS and SIR97, |F|²", &["hkl"]),
+                ("XLENS, crystal", &["cdr"]),
+                ("XLENS, intensities", &["pow"]),
             ],
             ..ask(
                 "Export to solve the structure",
