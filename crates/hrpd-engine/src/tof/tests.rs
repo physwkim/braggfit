@@ -616,3 +616,18 @@ fn a_file_for_another_pulse_is_refused() {
         assert!(filed(pulse, text, res).is_err(), "{pulse:?} {res}");
     }
 }
+
+#[test]
+fn a_curve_of_the_spectrum_covers_the_data_with_a_few_terms() {
+    let refused = |range: [f64; 2], terms: usize, what: &str| {
+        let mut spec = bank(PulseShape::BackToBack);
+        spec.curve = Some(SpectrumCurve { range, terms });
+        let made = Bank::new(&spec).and_then(|bank| bank.over([2000.0, 20000.0]));
+        let error = made.err().unwrap().to_string();
+        assert!(error.contains(what), "{error}");
+    };
+    refused([1000.0, 30000.0], 0, "1 to 8 terms");
+    refused([1000.0, 30000.0], 9, "1 to 8 terms");
+    refused([30000.0, 1000.0], 3, "a growing range");
+    refused([3000.0, 30000.0], 3, "the curve of it goes from 3000");
+}
