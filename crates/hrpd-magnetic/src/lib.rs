@@ -61,6 +61,7 @@ pub use operation::{Fourth, Operation};
 pub use polarization::{helix, sine_wave};
 pub use reflection::{Reflection, Strength};
 pub use representation::Representation;
+pub use satellite::{ModulatedAmplitude, ModulatedSums};
 pub use spherical::{Helix, HelixSlopes, Slopes, Spherical, SphericalAxes};
 pub use star::{Arm, Orbit, SpaceGroup, Star};
 pub use structure::{Atom, Displacement, Model, Moment, Parameter, Part, Structure};

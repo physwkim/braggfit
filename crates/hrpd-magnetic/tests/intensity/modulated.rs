@@ -2,9 +2,9 @@ use crate::support::{
     M, Op, V, assert_same, axes, combine, cross, dot, factor, merge, of, reciprocal,
 };
 use hrpd_magnetic::{
-    Atom, Complex64, Displacement, Error, Harmonic, LENGTH_PER_MAGNETON, Magnetism, Model,
-    ModulatedAtom, ModulatedModel, ModulatedParameter, ModulatedPart, ModulatedStructure, Moment,
-    Operation, Period, Satellite, Structure, Term, Vibration, Window,
+    Aspherical, Atom, Complex64, Displacement, Error, Harmonic, LENGTH_PER_MAGNETON, Magnetism,
+    Model, ModulatedAtom, ModulatedModel, ModulatedParameter, ModulatedPart, ModulatedStructure,
+    Moment, Operation, Period, Satellite, Shapes, Structure, Term, Vibration, Window,
 };
 use std::f64::consts::{PI, TAU};
 
@@ -1092,5 +1092,120 @@ fn a_threefold_axis_ties_the_waves_of_the_tensor() {
     ] {
         let what = "displacement parameters";
         assert_eq!(build(forbidden), Some(Error::Modulation { atom: 0, what }));
+    }
+}
+
+/// Smooth, complex and without the symmetry of anything.
+fn aspherical(atom: usize, q: V) -> Option<Aspherical> {
+    let turns = 0.02 * q[0] - 0.05 * q[1] + 0.03 * q[2];
+    (atom == 0).then(|| Aspherical {
+        value: (1.0 + 0.04 * q[1] * q[2]) * Complex64::cis(TAU * turns),
+        by_index: [Complex64::ZERO; 3],
+        by_cell: [Complex64::ZERO; 6],
+        by_own: Vec::new(),
+    })
+}
+
+/// 1e-6 of the largest intensity, for the waves of `to` tried in the structure `from`.
+fn check_sums(from: &ModulatedModel, to: &[ModulatedAtom]) {
+    let start = ModulatedStructure::new(from.clone()).unwrap();
+    let end = ModulatedStructure::new(ModulatedModel {
+        atoms: to.to_vec(),
+        ..from.clone()
+    });
+    let end = end.unwrap();
+    let list = end.reflections(1.4).unwrap();
+    let shapes = || Shapes {
+        counts: &[],
+        at: aspherical,
+    };
+    // Of a second radiation behind those of the first.
+    let other = |row: usize| if row < list.len() { 1.0 } else { 0.7 };
+    let twice = [&list[..], &list[..]].concat();
+    let sums = start.sums(
+        &twice,
+        |row, atom, square| other(row) * lengths(atom, square).0,
+        shapes(),
+        |_, atom, q| aspherical(atom, q),
+    );
+    let atoms: Vec<_> = (0..)
+        .zip(to)
+        .map(|(i, atom)| sums.of_atom(i, atom))
+        .collect();
+    let mut found = Vec::new();
+    sums.intensities(atoms.iter().map(|own| &**own), &mut found);
+    let wanted: Vec<f64> = (twice.iter().enumerate())
+        .map(|(row, reflection)| {
+            let lengths = |atom, square| {
+                let (value, slope) = lengths(atom, square);
+                (other(row) * value, slope)
+            };
+            (end.evaluate_with(reflection, lengths, shapes(), shapes())).intensity
+        })
+        .collect();
+    let largest = wanted.iter().copied().fold(0.0, f64::max);
+    for ((reflection, found), wanted) in twice.iter().zip(&found).zip(&wanted) {
+        assert!(
+            (found - wanted).abs() <= 1.0e-6 * largest,
+            "{reflection:?}: {found} for {wanted} of {largest}"
+        );
+    }
+}
+
+#[test]
+fn the_sums_for_a_search_give_the_same_intensities() {
+    let still = |mut atom: ModulatedAtom| {
+        atom.fillings = vec![[0.0; 2]; atom.fillings.len()];
+        atom.shifts = vec![harmonic([0.0; 3], [0.0; 3]); atom.shifts.len()];
+        atom.vibrations = vec![Vibration::default(); atom.vibrations.len()];
+        atom
+    };
+    let period = Period::Incommensurate { order: 3 };
+    let commensurate = Period::Commensurate { phase: 0.03 };
+    let slant = [5.1, 4.3, 6.2, 82.0, 97.0, 108.0];
+    let mut second = general(-0.8);
+    second.position = [0.55, 0.71, 0.08];
+    second.displacement = Displacement::Isotropic(0.01);
+    second.magnetism = None;
+    let cases = [
+        (
+            slant,
+            vec![],
+            [0.13, 0.21, 0.31],
+            period,
+            vec![general(1.0), second],
+        ),
+        (
+            ORTHORHOMBIC,
+            mirror(),
+            [0.0, 0.2137, 0.5],
+            period,
+            vec![windowed(1.0)],
+        ),
+        (
+            MONOCLINIC,
+            two_over_m(),
+            [0.0, 0.2137, 0.0],
+            period,
+            vec![general(1.0), special()],
+        ),
+        (
+            MONOCLINIC,
+            two_over_m(),
+            [0.0, 0.25, 0.0],
+            commensurate,
+            vec![general(1.0)],
+        ),
+        (
+            MONOCLINIC,
+            two_over_m(),
+            [0.0, 0.25, 0.0],
+            commensurate,
+            vec![windowed(1.0)],
+        ),
+    ];
+    for (cell, ops, wave, period, atoms) in cases {
+        let from = atoms.iter().cloned().map(still).collect();
+        check_sums(&model(cell, &ops, wave, period, from), &atoms);
     }
 }

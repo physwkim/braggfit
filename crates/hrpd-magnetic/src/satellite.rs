@@ -13,6 +13,10 @@ use crate::{
 use num_complex::Complex64;
 use std::f64::consts::{PI, TAU};
 
+mod sums;
+
+pub use sums::{ModulatedAmplitude, ModulatedSums};
+
 /// In periods: how near an end of its window an atom of a commensurate structure is on it.
 const ON_END: f64 = 1.0e-6;
 /// exp(−37) is 1e-16.
@@ -353,56 +357,73 @@ impl ModulatedStructure {
         order: i32,
         damping: &Damping,
     ) -> Vec<Node> {
-        if let Some(Section { period, phase }) = self.section {
-            let k = self.model.wave;
-            let there = dot(k, member.translation) + phase - member.shift;
-            let first = dot(k, atom.position) + f64::from(member.sign) * there;
-            let all = equal_steps(first, period as u32);
-            return match &atom.window {
-                None => all,
-                Some(window) => all.iter().flat_map(|node| inside(node, window)).collect(),
-            };
+        if let Some(section) = self.section {
+            return self.section_nodes(section, atom, member);
         }
-        let growth = Growth::new(atom, turned, damping);
-        let waves = atom.magnetism.as_ref().map_or(0, |m| m.waves.len());
-        let longest = atom.shifts.len().max(atom.vibrations.len()).max(1);
-        let polynomial = (atom.fillings.len() + waves + 2 * longest) as u32;
-        let order = order.unsigned_abs();
-        let Some(window) = &atom.window else {
-            // Equal steps miss only the Fourier coefficients of the integrand from the order
-            // `count` on. That of order m is at most exp(−σm) times the largest value at
-            // x₄ + iσ/2π.
-            let beyond = (0..14).map(|i| {
-                let sigma = 0.02 * 1.5_f64.powi(i);
-                (DIGITS + growth.of_waves(sigma)) / sigma
-            });
-            let beyond = beyond.fold(f64::INFINITY, f64::min);
-            return equal_steps(0.0, order + polynomial + beyond.ceil() as u32);
-        };
-        // Trefethen, SIAM Rev. 50 (2008) 67, theorem 4.5: n Gauss points miss at most ρ⁻²ⁿ times the
-        // largest value on the ellipse in t with the half axes (ρ ± 1/ρ)/2.
-        let orders = window.shifts.len().max(window.vibrations.len());
-        let count = (0..14)
-            .map(|i| {
-                let rho = 1.0 + 0.1 * 1.6_f64.powi(i);
-                let [long, short] = [1.0, -1.0].map(|sign| 0.5 * (rho + sign / rho));
-                let sigma = PI * window.width * short;
-                let growth = f64::from(order + polynomial) * sigma
-                    + growth.of_waves(sigma)
-                    + growth.of_window(long);
-                (DIGITS + growth) / (2.0 * rho.ln())
-            })
-            .fold(f64::INFINITY, f64::min);
-        // Rounded up, so that few rules are made.
-        let count = (count.ceil() as usize + orders + 1).next_multiple_of(4);
-        let node = |&(t, weight): &(f64, f64)| Node {
-            x4: window.centre + 0.5 * t * window.width,
-            weight: 0.5 * window.width * weight,
-            t,
-            t_slope: 0.0,
-        };
-        gauss(count).iter().map(node).collect()
+        rule(
+            atom,
+            &Growth::new(atom, turned, &damping.by_component),
+            order.unsigned_abs(),
+            DIGITS,
+        )
     }
+
+    fn section_nodes(
+        &self,
+        Section { period, phase }: Section,
+        atom: &ModulatedAtom,
+        member: &Member,
+    ) -> Vec<Node> {
+        let k = self.model.wave;
+        let there = dot(k, member.translation) + phase - member.shift;
+        let first = dot(k, atom.position) + f64::from(member.sign) * there;
+        let all = equal_steps(first, period as u32);
+        match &atom.window {
+            None => all,
+            Some(window) => all.iter().flat_map(|node| inside(node, window)).collect(),
+        }
+    }
+}
+
+/// Points for the mean over all x₄ that miss at most exp(−`digits`) of it.
+fn rule(atom: &ModulatedAtom, growth: &Growth, order: u32, digits: f64) -> Vec<Node> {
+    let waves = atom.magnetism.as_ref().map_or(0, |m| m.waves.len());
+    let longest = atom.shifts.len().max(atom.vibrations.len()).max(1);
+    let polynomial = (atom.fillings.len() + waves + 2 * longest) as u32;
+    let Some(window) = &atom.window else {
+        // Equal steps miss only the Fourier coefficients of the integrand from the order
+        // `count` on. That of order m is at most exp(−σm) times the largest value at
+        // x₄ + iσ/2π.
+        let beyond = (0..14).map(|i| {
+            let sigma = 0.02 * 1.5_f64.powi(i);
+            (digits + growth.of_waves(sigma)) / sigma
+        });
+        let beyond = beyond.fold(f64::INFINITY, f64::min);
+        return equal_steps(0.0, order + polynomial + beyond.ceil() as u32);
+    };
+    // Trefethen, SIAM Rev. 50 (2008) 67, theorem 4.5: n Gauss points miss at most ρ⁻²ⁿ times the
+    // largest value on the ellipse in t with the half axes (ρ ± 1/ρ)/2.
+    let orders = window.shifts.len().max(window.vibrations.len());
+    let count = (0..14)
+        .map(|i| {
+            let rho = 1.0 + 0.1 * 1.6_f64.powi(i);
+            let [long, short] = [1.0, -1.0].map(|sign| 0.5 * (rho + sign / rho));
+            let sigma = PI * window.width * short;
+            let growth = f64::from(order + polynomial) * sigma
+                + growth.of_waves(sigma)
+                + growth.of_window(long);
+            (digits + growth) / (2.0 * rho.ln())
+        })
+        .fold(f64::INFINITY, f64::min);
+    // Rounded up, so that few rules are made.
+    let count = (count.ceil() as usize + orders + 1).next_multiple_of(4);
+    let node = |&(t, weight): &(f64, f64)| Node {
+        x4: window.centre + 0.5 * t * window.width,
+        weight: 0.5 * window.width * weight,
+        t,
+        t_slope: 0.0,
+    };
+    gauss(count).iter().map(node).collect()
 }
 
 fn equal_steps(first: f64, count: u32) -> Vec<Node> {
@@ -449,11 +470,11 @@ struct Growth {
 }
 
 impl Growth {
-    fn new(atom: &ModulatedAtom, q: [f64; 3], damping: &Damping) -> Self {
+    fn new(atom: &ModulatedAtom, q: [f64; 3], by_component: &[f64; 6]) -> Self {
         let shift =
             |size: &dyn Fn(usize) -> f64| TAU * (0..3).map(|a| q[a].abs() * size(a)).sum::<f64>();
         let vibration = |size: &dyn Fn(usize) -> f64| {
-            let components = damping.by_component.iter().enumerate();
+            let components = by_component.iter().enumerate();
             components.map(|(c, by)| by.abs() * size(c)).sum::<f64>()
         };
         let shifts = atom.shifts.iter();
@@ -506,9 +527,7 @@ fn mean(
     own: &[(usize, ModulatedPart)],
 ) -> Mean {
     let window = atom.window.as_ref();
-    let window_shifts = window.map_or(&[][..], |w| &w.shifts);
-    let window_vibrations = window.map_or(&[][..], |w| &w.vibrations);
-    let is_widened = !(atom.vibrations.is_empty() && window_vibrations.is_empty());
+    let is_widened = is_widened(atom);
     let mut mean = Mean {
         whole: Part::default(),
         slope: Part::default(),
@@ -516,58 +535,19 @@ fn mean(
         widened: vec![Part::default(); if is_widened { 6 } else { 0 }],
         own: vec![Part::default(); own.len()],
     };
-    let waves = atom.magnetism.as_ref().map_or(&[][..], |m| &m.waves);
-    let harmonics = [
-        atom.fillings.len(),
-        atom.shifts.len(),
-        atom.vibrations.len(),
-        waves.len(),
-    ];
-    let harmonics = harmonics.into_iter().fold(0, usize::max);
-    let orders = window_shifts.len().max(window_vibrations.len());
     for node in nodes {
-        let turns: Vec<Complex64> = (1..=harmonics)
-            .map(|n| Complex64::cis(TAU * n as f64 * node.x4))
-            .collect();
+        let Local {
+            turns,
+            polynomials,
+            filling,
+            shift,
+            vibration,
+            moment,
+        } = Local::new(atom, node);
         let term = |harmonic: usize, term: Term| match term {
             Term::Cosine => turns[harmonic].re,
             Term::Sine => turns[harmonic].im,
         };
-        let polynomials = match orders {
-            0 => Vec::new(),
-            _ => polynomials(node.t, orders + 1).split_off(1),
-        };
-        let inside = |values: &mut dyn Iterator<Item = f64>| {
-            let pairs = values.zip(&polynomials);
-            pairs.fold((0.0, 0.0), |sum, (by, (value, slope))| {
-                (sum.0 + by * value, sum.1 + by * slope * node.t_slope)
-            })
-        };
-        let filling = wave(
-            atom.occupancy,
-            atom.fillings.iter().map(|[c, s]| (*c, *s)),
-            &turns,
-        );
-        let shift: [(f64, f64); 3] = std::array::from_fn(|a| {
-            let list = atom.shifts.iter().map(|h| (h.cosine[a], h.sine[a]));
-            let wave = wave(0.0, list, &turns);
-            let within = inside(&mut window_shifts.iter().map(|u| u[a]));
-            (wave.0 + within.0, wave.1 + within.1)
-        });
-        let vibration: [(f64, f64); 6] = std::array::from_fn(|c| {
-            if !is_widened {
-                return (0.0, 0.0);
-            }
-            let list = atom.vibrations.iter().map(|h| (h.cosine[c], h.sine[c]));
-            let wave = wave(0.0, list, &turns);
-            let within = inside(&mut window_vibrations.iter().map(|u| u[c]));
-            (wave.0 + within.0, wave.1 + within.1)
-        });
-        let moment: [(f64, f64); 3] = std::array::from_fn(|a| {
-            let list = waves.iter().map(|h| (h.cosine[a], h.sine[a]));
-            let constant = atom.magnetism.as_ref().map_or(0.0, |m| m.mean[a]);
-            wave(constant, list, &turns)
-        });
         let along_q = dot(q, shift.map(|u| u.0));
         let along_q_slope = dot(q, shift.map(|u| u.1));
         let (mut damped, mut damped_slope) = (0.0, 0.0);
@@ -640,6 +620,89 @@ fn mean(
         }
     }
     mean
+}
+
+/// Whether the displacement parameters change with x₄.
+fn is_widened(atom: &ModulatedAtom) -> bool {
+    let window = atom.window.as_ref();
+    !(atom.vibrations.is_empty() && window.is_none_or(|w| w.vibrations.is_empty()))
+}
+
+/// The atom at one x₄: each value with its derivative by x₄.
+struct Local {
+    /// cis(2πn·x₄) from n = 1 on.
+    turns: Vec<Complex64>,
+    /// Of the window, from the first order on.
+    polynomials: Vec<(f64, f64)>,
+    filling: (f64, f64),
+    shift: [(f64, f64); 3],
+    /// Without the mean.
+    vibration: [(f64, f64); 6],
+    moment: [(f64, f64); 3],
+}
+
+impl Local {
+    fn new(atom: &ModulatedAtom, node: &Node) -> Self {
+        let window = atom.window.as_ref();
+        let window_shifts = window.map_or(&[][..], |w| &w.shifts);
+        let window_vibrations = window.map_or(&[][..], |w| &w.vibrations);
+        let waves = atom.magnetism.as_ref().map_or(&[][..], |m| &m.waves);
+        let harmonics = [
+            atom.fillings.len(),
+            atom.shifts.len(),
+            atom.vibrations.len(),
+            waves.len(),
+        ];
+        let harmonics = harmonics.into_iter().fold(0, usize::max);
+        let orders = window_shifts.len().max(window_vibrations.len());
+        let turns: Vec<Complex64> = (1..=harmonics)
+            .map(|n| Complex64::cis(TAU * n as f64 * node.x4))
+            .collect();
+        let polynomials = match orders {
+            0 => Vec::new(),
+            _ => polynomials(node.t, orders + 1).split_off(1),
+        };
+        let inside = |values: &mut dyn Iterator<Item = f64>| {
+            let pairs = values.zip(&polynomials);
+            pairs.fold((0.0, 0.0), |sum, (by, (value, slope))| {
+                (sum.0 + by * value, sum.1 + by * slope * node.t_slope)
+            })
+        };
+        let filling = wave(
+            atom.occupancy,
+            atom.fillings.iter().map(|[c, s]| (*c, *s)),
+            &turns,
+        );
+        let shift = std::array::from_fn(|a| {
+            let list = atom.shifts.iter().map(|h| (h.cosine[a], h.sine[a]));
+            let wave = wave(0.0, list, &turns);
+            let within = inside(&mut window_shifts.iter().map(|u| u[a]));
+            (wave.0 + within.0, wave.1 + within.1)
+        });
+        let is_widened = is_widened(atom);
+        let vibration = std::array::from_fn(|c| {
+            if !is_widened {
+                return (0.0, 0.0);
+            }
+            let list = atom.vibrations.iter().map(|h| (h.cosine[c], h.sine[c]));
+            let wave = wave(0.0, list, &turns);
+            let within = inside(&mut window_vibrations.iter().map(|u| u[c]));
+            (wave.0 + within.0, wave.1 + within.1)
+        });
+        let moment = std::array::from_fn(|a| {
+            let list = waves.iter().map(|h| (h.cosine[a], h.sine[a]));
+            let constant = atom.magnetism.as_ref().map_or(0.0, |m| m.mean[a]);
+            wave(constant, list, &turns)
+        });
+        Self {
+            turns,
+            polynomials,
+            filling,
+            shift,
+            vibration,
+            moment,
+        }
+    }
 }
 
 /// A sum of harmonics and its derivative by x₄.
