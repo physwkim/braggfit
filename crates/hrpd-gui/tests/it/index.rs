@@ -216,3 +216,36 @@ fn a_cell_is_found_and_marks_the_peaks() {
     let marks = screen.harness.state().plot.peaks.iter();
     assert_eq!(marks.map(|mark| mark.used).collect::<Vec<_>>(), theirs);
 }
+
+#[test]
+fn a_plain_list_gives_a_cell_without_peaks() {
+    let path = folder("index-list").join("p.json");
+    save(&measured(), &path);
+    let mut screen = Screen::opened("index-list", &path, SIZES[0]);
+    screen.tool("Cell from the peaks");
+    screen.settle();
+    screen.click("A list of places instead");
+    screen.settle();
+    screen.click("2θ °");
+    screen.settle();
+    let angles = "21.357\n30.384\n37.441\n43.506\n48.956\n53.988\n63.217\n67.546";
+    screen.typed("list of places", angles);
+    screen.click("Look for the cell");
+    screen.settle();
+    assert!(screen.sees("⚠ angles need a wavelength"));
+    screen.typed("list wavelength Å", "1.5406");
+    screen.typed("list error", "0.01");
+    screen.click("Look for the cell");
+    screen.until("the cell of the list", |s| {
+        let view = s.session().view();
+        view.indexed().is_some_and(|found| !found.cells.is_empty())
+    });
+    screen.settle();
+    screen.picture("index-list");
+    let view = screen.session().view().clone();
+    let found = view.indexed().unwrap();
+    assert_eq!(found.pattern, None);
+    let cell = &found.cells[0];
+    assert!((cell.cell[0] - 4.157).abs() < 0.001, "{:?}", cell.cell);
+    assert!(!screen.sees("Compare the cells"));
+}

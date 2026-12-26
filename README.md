@@ -1532,6 +1532,11 @@ chance have an M of 50 as well, but a rank below 0 mostly; a `NOTE` says when th
 cell is about as good. A cell is called centred only if enough of its lines are seen to tell. Each cell is tried against the smaller ones that explain the same lines. Without a clear answer in the
 high symmetries the low ones take long: the search ends after 5 minutes (`--minutes`) with what it has, and says so.
 
+`hrpd index lines.txt --as d` takes a plain list instead, of a table or another program: a text file with a place on each line, d in Å,
+`q` = 2π/d in Å⁻¹, or `2theta` in degrees with `--wavelength 1.5406`. A second number on a line is the error of the place, not an
+intensity; `--error 0.01` gives one for all, and without either it is 0.02° of 2θ or 0.0015 Å⁻¹ of q. Only angles have a zero shift.
+There is no pattern then to compare the cells with, nor for `--lebail`. Over MCP it is `places` of `index`, in the window "A list of places instead".
+
 For a mixture give more lines and leave more of them over, say `--lines 40 --impurities 30`, and the number of phases with `--phases`:
 the peaks that the first cell explains are taken out of use, and the next cell is looked for in the others.
 

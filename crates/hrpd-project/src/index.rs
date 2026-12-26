@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::axis::Axis;
 use crate::compare::Trial;
+pub use crate::places::{PlaceKind, Places};
 use crate::{ProjectError, Snapshot, peaks};
 
 /// What [`crate::Command::Index`] looks for.
@@ -23,6 +24,9 @@ pub struct Index {
     /// Whose list of peaks it is; the only one if left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pattern: Option<String>,
+    /// These instead of the peaks of a pattern.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub places: Option<Places>,
     #[serde(default)]
     pub options: Options,
     /// Only these are refined on the lines and judged, without a search: a, b, c in Å, then α, β, γ
@@ -41,7 +45,8 @@ pub struct Index {
 /// What a search for the cell found.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found {
-    pub pattern: String,
+    /// None for a list of places.
+    pub pattern: Option<String>,
     /// The best first.
     pub cells: Vec<Cell>,
     /// How many of the first peaks in use the cells had to explain.
@@ -223,6 +228,25 @@ impl Index {
     /// Of a search that says nothing about its time.
     pub const MINUTES: f64 = 5.0;
 
+    /// The lines with the pattern they are of, and the options for them.
+    fn asked(&self, snapshot: &Snapshot) -> Result<(Vec<Line>, Option<String>, Options), String> {
+        let mut options = self.options.clone();
+        let Some(places) = &self.places else {
+            let own = pattern(self.pattern.as_deref(), snapshot)?;
+            return Ok((lines(snapshot, own)?, Some(own.to_owned()), options));
+        };
+        if self.pattern.is_some() {
+            return Err("give a pattern or a list of places, not both".into());
+        }
+        if places.kind != PlaceKind::TwoTheta {
+            if options.zero.is_some_and(|own| own != 0.0) {
+                return Err("only angles have a zero shift".into());
+            }
+            options.zero = Some(0.0);
+        }
+        Ok((places.lines()?, None, options))
+    }
+
     pub(crate) fn check(&self, snapshot: &Snapshot) -> Result<(), ProjectError> {
         let check = || {
             let words = |error: IndexError| error.to_string();
@@ -231,7 +255,7 @@ impl Index {
             if (self.minutes).is_some_and(|own| !(own >= 0.0 && own.is_finite())) {
                 return Err("the minutes are a number from 0, which is no limit".into());
             }
-            let count = lines(snapshot, pattern(self.pattern.as_deref(), snapshot)?)?.len();
+            let count = self.asked(snapshot)?.0.len();
             if count < Options::LEAST_LINES {
                 return Err(format!(
                     "a cell needs {} peaks at least, and the list has {count} in use: find or add \
@@ -251,7 +275,7 @@ impl Index {
         control: &Control,
         told: &mut dyn FnMut(Stage),
     ) -> Result<(bool, Arc<Found>), String> {
-        let lines = lines(snapshot, pattern(self.pattern.as_deref(), snapshot)?)?;
+        let (lines, pattern, options) = self.asked(snapshot)?;
         let threads = match self.threads {
             0 => std::thread::available_parallelism().map_or(1, usize::from),
             threads => threads,
@@ -269,9 +293,9 @@ impl Index {
         let words = |error: IndexError| error.to_string();
         let mut unfit = Vec::new();
         let cells = if self.cells.is_empty() {
-            hrpd_index::index(&lines, &self.options, threads, told, &stop).map_err(words)?
+            hrpd_index::index(&lines, &options, threads, told, &stop).map_err(words)?
         } else {
-            let all = hrpd_index::refined(&lines, &self.cells, &self.options).map_err(words)?;
+            let all = hrpd_index::refined(&lines, &self.cells, &options).map_err(words)?;
             let mut cells = Vec::new();
             for (given, cell) in self.cells.iter().zip(all) {
                 match cell {
@@ -283,17 +307,17 @@ impl Index {
             cells
         };
         let sure = cells.first().is_some_and(|best| best.rank >= CHANCE);
-        let asked = self.options.methods.contains(&Method::Zones);
+        let asked = options.methods.contains(&Method::Zones);
         let zones = if self.cells.is_empty() && (asked || !sure) {
-            hrpd_index::zones(&lines, &self.options, threads).map_err(words)?
+            hrpd_index::zones(&lines, &options, threads).map_err(words)?
         } else {
             Vec::new()
         };
         let found = Found {
-            pattern: pattern(self.pattern.as_deref(), snapshot)?.to_owned(),
+            pattern,
             lines: match cells.first() {
                 Some(cell) => cell.lines.len(),
-                None => lines.len().min(self.options.lines),
+                None => lines.len().min(options.lines),
             },
             cells,
             unfit,

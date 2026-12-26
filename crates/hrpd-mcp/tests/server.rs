@@ -7252,6 +7252,18 @@ fn a_cell_is_found_from_the_peaks() {
     let index = |base: u64| client.call("index", json!({ "base_revision": base, "threads": 2 }));
     let early = index(base).unwrap_err();
     assert!(early.contains("the list has 0 in use"), "{early}");
+    let of = |n: f64| 4.157 / n.sqrt();
+    let places = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 9.0, 10.0, 11.0].map(of);
+    let plain = json!({
+        "base_revision": base, "threads": 2, "systems": ["cubic"],
+        "places": { "kind": "d", "places": places, "errors": [0.001] },
+    });
+    let job = client.call("index", plain).unwrap()["job"].clone();
+    let _ = own.job().unwrap().wait();
+    let status = client.call("job_status", json!({ "job": job })).unwrap();
+    assert_eq!(status["pattern"], Value::Null, "{status}");
+    let edge = status["cells"][0]["constants"][0].as_f64().unwrap();
+    assert!((edge - 4.157).abs() < 0.001, "{status}");
 
     let by = json!({ "by": "fourier", "points": 4 });
     let asked = json!({ "base_revision": base, "smoothing": by });

@@ -111,6 +111,7 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[],
     ),
     ("hrpd calculator file crystal.p4p", &[]),
+    ("hrpd index lines.txt --as d", &[]),
     (
         "hrpd absences fit.hrpd --to 40",
         &[("fit.hrpd", "profile.hkl --system tetragonal")],
@@ -418,6 +419,8 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--frames 3", "hrpd sequence frames.toml frames.h5 @"),
     ("--http PORT", ""),
     ("--lebail fit.json", "hrpd index data.toml @"),
+    ("--wavelength 1.5406", "hrpd index angles.txt --as 2theta @"),
+    ("--error 0.01", "hrpd index lines.txt --as d @"),
     ("--lines 40 --impurities 30", "hrpd index data.toml @"),
     ("--d-max 4", "hrpd density lab6.h5 @"),
     ("--from own.txt", "hrpd density lab6.h5 @"),
@@ -625,6 +628,15 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
         let why = failure(&shell(&folder, line));
         assert!(why.is_none(), "{line}: {}", why.unwrap());
     };
+    // The first lines of a cubic cell of 4.157 Å.
+    write(
+        "lines.txt",
+        "4.157\n2.9394\n2.4\n2.0785\n1.8591\n1.6971\n1.4697\n1.3857\n",
+    );
+    write(
+        "angles.txt",
+        "21.357\n30.385\n37.442\n43.507\n48.958\n53.989\n63.219\n67.548\n",
+    );
     write(
         "satellites.txt",
         "1 2 3 1 10 1\n-1 2 3 1 11 1\n1 2 3 0 20 1\n",

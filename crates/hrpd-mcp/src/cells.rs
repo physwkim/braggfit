@@ -2,7 +2,8 @@
 
 use hrpd_project::compare::{Candidate, Compared, Group, Trial, Tried};
 use hrpd_project::index::{
-    self, Cell, Content, Found, Known, Lattice, Limits, Method, Options, Stage, System,
+    self, Cell, Content, Found, Known, Lattice, Limits, Method, Options, PlaceKind, Places, Stage,
+    System,
 };
 use hrpd_project::numbers::{number, with_esd};
 use hrpd_project::{AddCell as Adding, Compare as Comparing, End, JobStatus, Kind, Project};
@@ -80,12 +81,53 @@ pub struct ContentAsked {
     pub within: Option<f64>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+pub enum PlaceName {
+    #[serde(rename = "d")]
+    D,
+    #[serde(rename = "q")]
+    Q,
+    #[serde(rename = "2theta")]
+    TwoTheta,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlacesAsked {
+    /// What the numbers are: d in Å, q = 2π/d in Å⁻¹, or 2θ in degrees.
+    pub kind: PlaceName,
+    /// In Å, for 2θ only.
+    pub wavelength: Option<f64>,
+    pub places: Vec<f64>,
+    /// How far a cell may put its reflection from a place, in the same unit: one for each place or
+    /// one for all. If left out 0.02° of 2θ, and 0.0015 Å⁻¹ of q for the others.
+    pub errors: Option<Vec<f64>>,
+}
+
+impl From<PlacesAsked> for Places {
+    fn from(asked: PlacesAsked) -> Self {
+        Self {
+            kind: match asked.kind {
+                PlaceName::D => PlaceKind::D,
+                PlaceName::Q => PlaceKind::Q,
+                PlaceName::TwoTheta => PlaceKind::TwoTheta,
+            },
+            wavelength: asked.wavelength,
+            places: asked.places,
+            errors: asked.errors.unwrap_or_default(),
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Index {
     pub base_revision: u64,
     /// Not needed when there is only one.
     pub pattern: Option<String>,
+    /// A plain list from a table or another program instead of the peaks of a pattern. Without a
+    /// pattern of the same sample compare_cells has nothing to compare with.
+    pub places: Option<PlacesAsked>,
     /// All crystal systems if left out.
     pub systems: Option<Vec<SystemName>>,
     /// Trial and dichotomy if left out: the one confirms the cells of the other.
@@ -129,6 +171,7 @@ impl From<Index> for index::Index {
         let usual = Options::default();
         Self {
             pattern: asked.pattern,
+            places: asked.places.map(Into::into),
             options: Options {
                 methods: (asked.methods).map_or(usual.methods, |names| {
                     names.into_iter().map(Method::from).collect()
@@ -289,7 +332,7 @@ fn source(project: &Project, id: Option<u64>) -> Result<JobStatus, String> {
 
 fn pattern_of(status: &JobStatus) -> Option<String> {
     match &status.end {
-        Some(End::Index { found, .. }) => Some(found.pattern.clone()),
+        Some(End::Index { found, .. }) => found.pattern.clone(),
         Some(End::Compare { compared, .. }) => Some(compared.pattern.clone()),
         _ => None,
     }
