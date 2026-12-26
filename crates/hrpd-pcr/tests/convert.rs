@@ -2380,6 +2380,13 @@ fn profile_matching_needs_no_atoms_and_has_no_scale() {
     assert!(p.is_free("Cubic/a"));
     assert!(p.notes().contains("run this project as hrpd lebail"));
     assert!(p.notes().contains("atoms: are not used"));
+
+    let held = project(&with_sums(&text, "Long 1 5.200 0.001\n 1.0 15\n"));
+    near(off_target(&held, 0), 5.207 - 5.2);
+    let by_chi2 = &held.toml["model"]["restraints_by_chi2"];
+    assert_eq!(by_chi2.as_bool(), Some(true));
+    let note = "the program pulls a length of the cell away from it";
+    assert!(held.notes().contains(note), "{}", held.notes());
 }
 
 #[test]
