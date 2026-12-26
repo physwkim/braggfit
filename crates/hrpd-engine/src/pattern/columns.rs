@@ -42,11 +42,16 @@ pub(super) fn sums<'a>(
             .collect();
         let mut sums = vec![0.0; parameters.len() * count];
         let mut rest: Vec<&[Slopes]> = parameters.iter().map(Vec::as_slice).collect();
-        for tile in (LINES..lines + LINES).step_by(LINES) {
+        // Most lines end outside a block.
+        let filled =
+            |lines: &[(usize, [&[f64]; LOCAL])]| lines.iter().any(|(_, s)| !s[0].is_empty());
+        let tiles = inside.chunks(LINES).enumerate();
+        for (tile, _) in tiles.filter(|(_, lines)| filled(lines)) {
+            let ends = [tile * LINES, (tile + 1) * LINES];
             for (own, sum) in rest.iter_mut().zip(sums.chunks_exact_mut(count)) {
-                let (now, later) = own.split_at(own.partition_point(|(line, _)| *line < tile));
-                *own = later;
-                add(sum, now, &inside);
+                let [from, to] = ends.map(|end| own.partition_point(|(line, _)| *line < end));
+                add(sum, &own[from..to], &inside);
+                *own = &own[to..];
             }
         }
         sums
