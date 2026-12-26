@@ -715,7 +715,7 @@ fn half_of_the_wavelength_of_each_reflection_has_a_share() {
 #[test]
 fn weights_follow_the_misfit_of_a_list() {
     let text = with(CRYSTAL, "  3.0000  0.0000    1 ", "  3.0000  1.0000    1 ");
-    let plain = with(&text, "WGHT 0.05 0.3 0.0 0.0 0.0 0.33333\n", "");
+    let plain = with(&text, "WGHT 0.05 0.3 0.0 0.0 0.0 0.33333 fixed\n", "");
     let sigma = with(
         &plain,
         "   0   3   0   0   0   0 ",
@@ -723,6 +723,24 @@ fn weights_follow_the_misfit_of_a_list() {
     );
     let p = project(&sigma, TWINNED);
     assert_eq!(p["data"]["weighting"].as_str(), Some("chi2"));
+}
+
+#[test]
+fn the_weights_of_a_list_are_those_that_fullprof_takes() {
+    let of = |iwg: &str, line: &str| {
+        let text = with(CRYSTAL, "WGHT 0.05 0.3 0.0 0.0 0.0 0.33333 fixed\n", line);
+        let own = format!("   0   {iwg}   0   0   0   0 ");
+        let text = with(&text, "   0   3   0   0   0   0 ", &own);
+        let done = convert(&text, Some(TWINNED), false).unwrap_or_else(|r| panic!("{r}"));
+        let p: toml::Table = done.files[0].1.parse().unwrap();
+        let shelx = &p["data"]["weighting"]["shelx"];
+        let is_told = done.notes.iter().any(|n| n.item == "WGHT");
+        ([shelx["a"].as_float(), shelx["b"].as_float()], is_told)
+    };
+    assert_eq!(of("2", ""), ([Some(0.1), Some(0.0)], false));
+    assert_eq!(of("3", ""), ([Some(0.2), Some(0.0)], false));
+    let short = "WGHT 0.05 0.3 0.0 0.0 0.0 0.33333\n";
+    assert_eq!(of("3", short), ([Some(0.1), Some(0.0)], true));
 }
 
 #[test]

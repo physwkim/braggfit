@@ -553,14 +553,25 @@ fn is_remark(line: &str) -> bool {
     line.trim_start().starts_with('!')
 }
 
+/// The weights of FullProf's own runs where no usable `WGHT` line is given; the manual has 0.2 for
+/// all of them.
+const DEFAULT: &str = "{ shelx = { a = 0.1, b = 0.0 } }";
+const DEFAULT_OF_POWDER: &str = "{ shelx = { a = 0.2, b = 0.0 } }";
+
 /// By `Iwg` 1 to 3, the last two for a powder pattern as well.
 pub fn weighting(pattern: &Pattern, log: &mut Log) -> Option<String> {
     let iwg = pattern.control.at(pattern.control.item.iwg);
-    let default = "{ shelx = { a = 0.2, b = 0.0 } }".to_owned();
     match (iwg.item, &pattern.weights) {
         (0, _) => None,
         (1, _) => Some("\"common\"".into()),
-        (2, _) | (3, None) => Some(default),
+        (2, _) if pattern.is_list => Some(DEFAULT.into()),
+        (2, _) | (3, None) => Some(DEFAULT_OF_POWDER.into()),
+        (3, Some(given)) if given.item.split_whitespace().count() < 8 => {
+            let reason = "FullProf does not read a line without a word after the six numbers and \
+                          takes a = 0.1, b = 0";
+            log.note(given.line, "WGHT", reason);
+            Some(DEFAULT.into())
+        }
         (3, Some(given)) => {
             let words = given.item.split_whitespace().skip(1);
             let values: Vec<f64> = words.map_while(|word| word.parse().ok()).collect();

@@ -2793,8 +2793,11 @@ fn weights_that_follow_the_calculated_intensity() {
     assert!(!given.notes().contains("no use in a powder"));
     let more = project(&asked("3", "WGHT 0.05 3.0 1.0 7.0 0.0 0.5 fixed\n"));
     assert!(more.notes().contains("no use in a powder"));
-    let missing = refusal(&asked("3", "WGHT 0.05 3.0\n"));
-    assert!(missing.contains("six numbers"), "{missing}");
+    let short = project(&asked("3", "WGHT 0.05 3.0 0.0 7.0 0.0 0.5\n"));
+    assert_eq!(shelx(&short, "a"), Some(0.1));
+    assert!(short.notes().contains("does not read a line"));
+    let broken = refusal(&asked("3", "WGHT 0.05 3.0 x 0.0 0.0 0.5 fixed\n"));
+    assert!(broken.contains("six numbers"), "{broken}");
 }
 
 #[test]
