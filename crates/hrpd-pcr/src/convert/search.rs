@@ -45,6 +45,10 @@ fn is_moment(name: &str) -> bool {
         || numbered('s')
 }
 
+fn is_of_atoms(name: &str) -> bool {
+    is_position(name) || last(name).starts_with("extinction")
+}
+
 /// Whether the list is of a powder, or why the search cannot have it.
 fn is_powder(setting: &Setting, files: &[(String, String)]) -> Result<bool, &'static str> {
     if setting.is_white() {
@@ -256,7 +260,11 @@ pub fn search(
     let reason = format!("{kind}: {own}; it takes every reflection of the list");
     log.note(line, "Cry", reason);
     if !others.is_empty() {
-        let reason = format!("{kind}: the search leaves {} as given", others.join(", "));
+        let mut reason = format!("{kind}: the search leaves {} as given", others.join(", "));
+        if toml.contains("[search.moments]") && others.iter().any(|name| is_of_atoms(name)) {
+            reason += "; with `atoms = true` under [search.moments] it moves positions and \
+                       extinction between their limits too";
+        }
         log.note(line, "Cry", reason);
     }
     let exchange = pcr.search.last().filter(|_| kind == 3);
