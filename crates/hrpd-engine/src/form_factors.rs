@@ -19,7 +19,7 @@ pub enum FormFactor {
     /// 6.1.1.15.
     Gaussians { terms: Vec<[f64; 2]>, constant: f64 },
     /// Pairs of s and f₀, with a natural cubic spline through them. They have to reach every
-    /// reflection.
+    /// reflection that has a peak.
     Table(Vec<[f64; 2]>),
 }
 
@@ -83,7 +83,9 @@ impl FormFactors {
         })
     }
 
-    pub fn evaluate(&self, s: &[f64]) -> Result<ScatteringBatch, EngineError> {
+    /// Beyond `seen` (Å⁻¹) no reflection has a peak and a table need not go on: it keeps its last
+    /// value.
+    pub fn evaluate(&self, s: &[f64], seen: f64) -> Result<ScatteringBatch, EngineError> {
         let mut batch = self.table.evaluate(s).map_err(upstream)?;
         for (i, name, factor, [knots, heights, bend]) in &self.own {
             for (row, &s) in s.iter().enumerate() {
@@ -95,11 +97,15 @@ impl FormFactors {
                             [f + term, slope - 2.0 * b * s * term]
                         })
                     }
-                    FormFactor::Table(_) => spline(knots, heights, bend, s).ok_or_else(|| {
-                        EngineError::Unsupported(format!(
-                            "form factor of {name}: the table does not reach sin θ/λ = {s:.4}"
-                        ))
-                    })?,
+                    FormFactor::Table(_) => match spline(knots, heights, bend, s) {
+                        Some(found) => found,
+                        None if s > seen => [heights[heights.len() - 1], 0.0],
+                        None => {
+                            return Err(EngineError::Unsupported(format!(
+                                "form factor of {name}: the table does not reach sin θ/λ = {s:.4}"
+                            )));
+                        }
+                    },
                 };
             }
         }
@@ -154,10 +160,10 @@ impl ElectronFactors {
         })
     }
 
-    pub fn evaluate(&self, s: &[f64]) -> Result<ScatteringBatch, EngineError> {
+    pub fn evaluate(&self, s: &[f64], seen: f64) -> Result<ScatteringBatch, EngineError> {
         let mut batch = self.neutral.evaluate(s).map_err(upstream)?;
         if !self.changed.is_empty() {
-            let clouds = self.clouds.evaluate(s)?;
+            let clouds = self.clouds.evaluate(s, seen)?;
             let atoms = self.atoms.evaluate(s).map_err(upstream)?;
             for (row, &s) in s.iter().enumerate() {
                 let scale = 1.0 / (8.0 * PI * PI * BOHR_RADIUS_ANGSTROM * s * s);
@@ -258,7 +264,9 @@ mod tests {
         let s = [0.25, 0.4, 0.6, 1.0];
         for ions in [false, true] {
             let phase = oxide(ions);
-            let found = electrons(&phase, 0.025_079_34).evaluate(&s).unwrap();
+            let found = electrons(&phase, 0.025_079_34)
+                .evaluate(&s, f64::INFINITY)
+                .unwrap();
             let keys = if ions { ["Ti4+", "O2-"] } else { ["Ti", "O"] };
             let clouds = PreparedXrayScattering::new(keys).unwrap();
             let clouds = clouds.evaluate(&s).unwrap();
@@ -284,7 +292,9 @@ mod tests {
         };
         phase.form_factors.insert("Ti1".into(), given);
         let s: f64 = 0.35;
-        let found = electrons(&phase, 0.037_014_36).evaluate(&[s]).unwrap();
+        let found = electrons(&phase, 0.037_014_36)
+            .evaluate(&[s], f64::INFINITY)
+            .unwrap();
         let f0 = 9.0 * ((-12.0 * s * s).exp() + (-0.6 * s * s).exp());
         let expected = 1.195_695_1 * 0.023_933_66 * (22.0 - f0) / (s * s);
         assert!(
@@ -293,7 +303,9 @@ mod tests {
             found.real[0]
         );
         let near = electrons(&phase, 0.037_014_36);
-        let near = near.evaluate(&[s - 1.0e-5, s + 1.0e-5]).unwrap();
+        let near = near
+            .evaluate(&[s - 1.0e-5, s + 1.0e-5], f64::INFINITY)
+            .unwrap();
         for i in 0..2 {
             let slope = (near.real[2 + i] - near.real[i]) / 2.0e-5;
             assert!((found.d_real_d_s[i] / slope - 1.0).abs() < 1.0e-6);

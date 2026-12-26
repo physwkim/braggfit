@@ -207,19 +207,25 @@ too: what has a codeword moves within the limits of the file, the rest stays, wi
 annealing. Random trials become an annealing within the same limits. With `Ipr` −1 or −2 the points of the profile come
 along from the `.spr` file beside it. `hrpd rietveld` refines the same file from its values.
 
-The other way, `hrpd pcr pbso4.toml --out pbso4.pcr` writes a project as a PCR file for FullProf, with the present values,
-what is refined, ties and limits as codewords, and the names of our parameters as comments. Beside it come the measured
-points and, where a phase needs one, its list of reflections. Powder patterns of one wavelength (or two lines) are
-written, X-rays and neutrons, and those of times of flight, with any number of phases and patterns, Rietveld or Le Bail,
-and lists of integrated intensities of crystals and powders with their domains, also in a white beam; not yet energies
-and flipping ratios. Moments are written with matrices or basis functions under the operators they obey, and otherwise
-atom by atom; a phase with nuclei and moments becomes two phases of one cell and scale, in a list one phase of both. The
-form factors, f′ and f″ and the scattering lengths are ours, so the curve is ours too. FullProf joins the points of a
-table of form factors by straight lines; where these miss our curve by more than 0.1 % it is said. What the file cannot say is printed. Where the
-curve could differ by it, the file is read back, and the largest difference of the two curves is told in % of the
-highest point, with Rwp of both. Up to 0.1 % the file is written with that note, above it only with `--anyway`: a thin
-or transparent plate, a film, roughness by Suortti, extinction at one wavelength or of nuclei and moments together,
-displacement waves, sizes and strains without a counterpart there.
+The other way, `hrpd pcr pbso4.toml --out pbso4.pcr` writes a project as a PCR file for FullProf, with the present
+values, what is refined, ties and limits as codewords, and the names of our parameters as comments. Beside it come the
+measured points and, where a phase needs one, its list of reflections. Powder patterns of one wavelength (or two lines)
+are written, X-rays and neutrons, and those of times of flight, with any number of phases and patterns, Rietveld or Le
+Bail, patterns over energies whose phases are all Le Bail phases (FullProf has no intensities of a structure there), and
+lists of integrated intensities of crystals and powders with their domains, also in a white beam, and flipping ratios of
+a crystal. Modulated phases are written with their generators, waves and crenels, up to twelve harmonics of an
+incommensurate wave, and turbostratic layers of nuclei with `LAYER_A`, `LAYER_B` or `LAYER_C`. Moments are written with
+matrices or basis functions under the operators they obey, and otherwise atom by atom; a phase with nuclei and moments
+becomes two phases of one cell and scale, in a list one phase of both. The form factors, f′ and f″ and the scattering
+lengths are ours, so the curve is ours too. FullProf joins the points of a table of form factors by straight lines;
+where these miss our curve by more than 0.1 % it is said. For flipping ratios FullProf takes the ⟨j⟩ integrals from a
+table of its own; ours are written to `pbso4_form_factors.txt`, which the converter takes with
+`--magnetic-form-factors`. FullProf turns a density by the operators of the group in the axes of the density itself, so
+orbitals and multipoles are written along the axes of the crystal. What the file cannot say is printed. Where the curve
+could differ by it, the file is read back, and the largest difference of the two curves is told in % of the highest
+point, with Rwp of both. Up to 0.1 % the file is written with that note, above it only with `--anyway`: a thin or
+transparent plate, a film, roughness by Suortti, extinction at one wavelength or of nuclei and moments together,
+displacement modes, sizes and strains without a counterpart there.
 
 FullProf has the height of a peak at each point and not the mean over a bin, so W (Sig-1 over times) of the file holds
 the width of the bins as well, as a W refined in FullProf does. For peaks of Gaussian and Voigt form this holds to 0.1 %

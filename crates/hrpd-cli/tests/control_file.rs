@@ -111,6 +111,95 @@ fn two_patterns_come_back() {
     from_a_control_file("patterns", text, "capillary");
 }
 
+#[test]
+fn energies_come_back() {
+    let text = include_str!("../../hrpd-pcr/tests/data/energies.pcr");
+    from_a_control_file("energies", text, "plate");
+}
+
+fn of_energies(name: &str, phase: &str, values: &str) -> PathBuf {
+    let model = format!(
+        "[data]\nfile = \"d.xye\"\nsampling = \"point\"\n[instrument]\nradiation = \"xray\"\n\
+         [instrument.energy_dispersive]\ntwo_theta = 9.0\n[model]\nbackground_terms = 2\n\
+         {PHASE}{phase}[parameters]\n\"pattern/zero\" = 0.03\n\"pattern/gain\" = 1.01\n{values}"
+    );
+    made(name, &model)
+}
+
+#[test]
+fn strains_and_shifts_over_energies_come_back() {
+    let start = "lebail = true\nshifts = [{ form = 2 }]\n";
+    for (name, strain, value) in [
+        (
+            "strain",
+            "strain = { start = 1e-3, mixing = 0 }",
+            "\"c/s400\" = 0.02\n",
+        ),
+        (
+            "correlated",
+            "correlated_strain = { components = [{ form = [1, 1, 0, 0, 0, 1], start = 1e-4 }, \
+             { form = [0, 0, 1, 0, 0, 0], start = 2e-4 }], mixing = 0 }",
+            "",
+        ),
+        (
+            "harmonic",
+            "harmonic_strain = { start = 1e-3, order = 4, mixing = 0 }",
+            "",
+        ),
+    ] {
+        let phase = format!("{start}{strain}\n");
+        let values = format!("\"c/shift_002\" = 0.05\n{value}");
+        let folder = of_energies(&format!("energies-{name}"), &phase, &values);
+        let (ours, back) = comes_back(&folder, "plate");
+        for (name, param) in &back.params {
+            let own = ours.params.get(name).map_or(0.0, |own| own.value);
+            let apart = (param.value - own).abs();
+            assert!(apart <= 1e-6 * own.abs().max(1e-3), "{name}: {param:?}");
+        }
+        let mut strains = ours.params.keys().filter(|own| own.starts_with("c/s"));
+        assert!(strains.all(|own| back.params.contains_key(own)), "{name}");
+    }
+}
+
+#[test]
+fn a_structure_over_energies_is_refused() {
+    let folder = of_energies("energies-structure", "", "");
+    let args = ["pcr", "p.toml", "--out", "w.pcr", "--anyway"];
+    let refused = run(HRPD, &folder, &args);
+    let said = String::from_utf8(refused.stderr).unwrap();
+    let is_named = said.contains("no intensities of a structure over energies");
+    assert!(!refused.status.success() && is_named, "{said}");
+    assert!(!folder.join("w.pcr").exists());
+}
+
+#[test]
+fn a_layer_comes_back() {
+    let layer = |steps: u32| {
+        let layer =
+            format!("turbostratic = {{ stacking = \"c\", layers = 6, broadening = {steps} }}\n");
+        let values = VALUES.replace(
+            "\"c/scale\" = { value = 1e-3",
+            "\"c/scale\" = { value = 1.0",
+        );
+        let atom = "\"c/O1/x\" = { value = 0.307, refine = true, min = 0.29, max = 0.32 }\n\
+                    \"c/Al1/z\" = { value = 0.353, refine = true, min = 0.34, max = 0.36 }\n";
+        let phase = PHASE.replace("c.cif", "l.cif");
+        format!("{HEAD}{phase}{layer}{values}{atom}")
+    };
+    let folder = made("layer", &layer(2));
+    std::fs::write(folder.join("l.cif"), CORUNDUM.replace("R -3 c", "P 3 m 1")).unwrap();
+    let (ours, back) = comes_back(&folder, "capillary");
+    same(&ours, &back);
+
+    std::fs::write(folder.join("p.toml"), layer(3)).unwrap();
+    let refused = run(HRPD, &folder, &["pcr", "p.toml", "--out", "x.pcr"]);
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        !refused.status.success() && said.contains("turbostratic"),
+        "{said}"
+    );
+}
+
 const CORUNDUM: &str = "data_c\n_cell_length_a 4.76\n_cell_length_b 4.76\n_cell_length_c 12.99\n\
                         _cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 120\n\
                         _symmetry_space_group_name_H-M 'R -3 c'\nloop_\n_atom_site_label\n\
@@ -636,6 +725,15 @@ fn extinction_and_single_reflections_over_times_come_back() {
 }
 
 #[test]
+fn shifts_of_classes_over_times_come_back() {
+    let bank = format!("[instrument.time_of_flight]\n{BACK}pulse = \"symmetric\"\n");
+    let phase = "shifts = [{ form = 2 }]\n";
+    let folder = of_times("shifts", &bank, phase, "\"c/shift_002\" = 0.05\n");
+    let (ours, back) = comes_back(&folder, "capillary");
+    same(&ours, &back);
+}
+
+#[test]
 fn two_spectra_come_back() {
     let bank = format!("[instrument.time_of_flight]\n{BACK}pulse = \"crossover\"\n");
     let values = "\"pattern/difC_e\" = 5990.0\n\"pattern/zero_e\" = 1.5\n\
@@ -852,4 +950,221 @@ fn a_table_that_straight_lines_miss_is_named() {
         !refused.status.success() && said.contains("straight lines"),
         "{said}"
     );
+}
+
+const IONS: &str = r#"{"Fe3+": {"j0": [0.4, 12.0, 0.6, 5.0, 0.0, 1.0, 0.0],
+    "j2": [1.0, 15.0, 0.5, 6.0, 0.0, 1.0, 0.0]}}"#;
+
+/// The files of flipping ratios of an ion with that density.
+fn flipped(name: &str, kind: &str, density: &str) -> (PathBuf, String) {
+    let folder = folder(name);
+    let text = format!(
+        "COMM Made up\n   1   0   1   0   0   0   0   0   0   0   0   0   0   0   1   0   0   0   0\n   \
+         0   0   1   0   1   0   4   0   0   0   0   0   0   0   0   0   0\n \
+         10  0.10  1.00  1.00  1.00  1.00      5.0000   0.050000   120.0000   0.000   0.000\n       \
+         4\nOxide\n   2   0   0 0.0 0.0 1.0  10   4   0   0   0        0.000   0   0   0\n\
+         P 1 2/m 1              <--Space group symbol\n\
+         Fe3 {kind} 0 0 0.1 0.2 0.3 0.3 1.0 4 0\n 0 0 0 0 0\n {density}\
+         O1 O 0 0 0.5 0.1 0.2 0.5 1.0 0 0\n 0 0 0 0 0\n   \
+         1.500 0 0 0 0 0\n 0 0 0 0 0 0\n 0 0 0 0 0 0 0 1\n 0 0 0 0 0 0 0\n   \
+         5.0 6.0 7.5 90 100 90\n 0 0 0 0 0 0\n 0 0 0 0 0\n 0 0 0 0 0\n 5.0 120.0 1\n"
+    );
+    let mut list = String::from("Made up\n(3i4,2f10.6,i5,3f8.5)\n 0.9 2 0 0.95 0.931 0 0 1\n");
+    let lines = [
+        ([1, 0, 0], 1.0, 1.2),
+        ([0, 2, 0], 1.0, -0.8),
+        ([1, 1, 1], 0.81654, 0.9),
+        ([2, 0, 1], 0.91217, 1.5),
+        ([0, 1, 3], 0.16992, 2.1),
+        ([1, 2, 2], 0.70948, -1.1),
+    ];
+    for ([h, k, l], across, nuclear) in lines {
+        list +=
+            &format!("{h:4}{k:4}{l:4}  1.200000  0.010000    1 {across:.5}{nuclear:8.5} 0.30000\n");
+    }
+    std::fs::write(folder.join("a.pcr"), text).unwrap();
+    std::fs::write(folder.join("a.int"), list).unwrap();
+    std::fs::write(folder.join("ions.json"), IONS).unwrap();
+    let args = ["convert", "a.pcr", "--out", "first"];
+    done(
+        CONVERT,
+        &folder,
+        &[&args[..], &["--magnetic-form-factors", "ions.json"]].concat(),
+    );
+    let said = done(
+        HRPD,
+        &folder,
+        &["pcr", "first/project.toml", "--out", "b.pcr"],
+    );
+    (folder, said)
+}
+
+#[test]
+fn flipping_ratios_come_back() {
+    let table = "2.0 0.4 0 0 0 0 0\n 21.0 31.0 0 0 0 0 0\n 0 0 0 0 0 0 0\n 0 0 0 0 0 0 0\n";
+    let turned = "0.0 1.0 0.0 0.0";
+    let tilted = "30.0 1.0 0.0 0.0";
+    let multipoles = |frame: &str| {
+        format!(
+            "2.0 4.5 0 0 0 0 0\n 21.0 0 0 0 0 0 0\n 0 0 0 0.3 0.1 0.4 5.0\n 0 0 0 0 0 0 0\n \
+             0 0 0 0 0 0 0\n 0 0 0 0 0 0 0\n 0 0 0 0 0 0 0\n 0 0 0 0 0 0 0\n 0 0 0 0\n \
+             0 0 0 0\n 4 4 4 4 4 4\n {frame}\n"
+        )
+    };
+    let orbital = |frame: &str| {
+        format!(
+            "2.0 0.5 0.4 30.0 0.6 10.0 4.0\n 21.0 0 0 0 0 0 0\n 0 0 0 0 0 0 0\n 0 0 0 0 0 0 0\n \
+             4 -2\n {frame}\n"
+        )
+    };
+    let cases = [
+        ("mpol", "MPOL", table.to_owned()),
+        ("mult", "MULT", multipoles(turned)),
+        ("mult-tilted", "MULT", multipoles(tilted)),
+        ("dipo", "DIPO", orbital(turned)),
+        ("dipo-tilted", "DIPO", orbital(tilted)),
+    ];
+    for (name, kind, density) in cases {
+        let (folder, _) = flipped(name, kind, &density);
+        let args = ["convert", "b.pcr", "--out", "second"];
+        let table = ["--magnetic-form-factors", "b_form_factors.txt"];
+        let has_table = folder.join(table[1]).exists();
+        assert_eq!(has_table, kind == "MPOL", "{name}");
+        let more = if has_table { &table[..] } else { &[] };
+        done(CONVERT, &folder, &[&args[..], more].concat());
+        let read = |at: &str| snapshot(&folder.join(at).join("project.toml"));
+        let (first, second) = (read("first"), read("second"));
+        same_curve(&first, &second);
+        let moment = &second.params["Oxide/Fe3/c1"];
+        assert!(matches!(moment.state, State::Free { .. }), "{name}");
+    }
+}
+
+#[test]
+fn a_ratio_the_program_has_no_words_for_is_not_written() {
+    let table = "2.0 0 0 0 0 0 0\n 0 0 0 0 0 0 0\n 0 0 0 0 0 0 0\n 0 0 0 0 0 0 0\n";
+    let (folder, _) = flipped("impossible", "MPOL", table);
+    let path = folder.join("first/project.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let text = changed(&text, &[("polarization = 0.95", "polarization = 0.0")]);
+    std::fs::write(&path, text).unwrap();
+    let args = ["pcr", "first/project.toml", "--out", "c.pcr", "--anyway"];
+    let output = run(HRPD, &folder, &args);
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success() && !folder.join("c.pcr").exists());
+    assert!(said.contains("polarization"), "{said}");
+}
+
+const MODULATED: &str = "[phase.modulated]\nwave = [0, 0, 0.31]\n\
+                         period = { incommensurate = { order = 2 } }\n\
+                         operations = [\"-x1,1/2+x2,1/2-x3,-x4,1\", \"-x1,-x2,-x3,-x4,1\"]\n";
+/// Waves of every kind of the iron, and an oxygen that is there for a part of the wave.
+const WAVES: &str = "[[phase.modulated.atoms]]\nsite = \"Fe1\"\noccupancy = [[-0.1, 0.05], [0.02, 0]]\n\
+                     position = [{ cosine = [0.01, 0, 0.004], sine = [0.02, -0.01, 0] }]\n\
+                     displacement = [{ cosine = [0.002], sine = [-0.001] }]\n\
+                     [[phase.modulated.atoms]]\nsite = \"O1\"\n\
+                     crenel = { centre = 0.3, width = 0.7, position = [[0, 0.01, 0]] }\n";
+
+fn is_free(project: &Snapshot, name: &str) -> bool {
+    matches!(project.params[name].state, State::Free { .. })
+}
+
+/// The project of a modulated phase, and what is read back.
+fn modulated(name: &str, head: &str, phase: &str, values: &str) -> (Arc<Snapshot>, Arc<Snapshot>) {
+    comes_back(&with_waves(name, head, phase, values), "capillary")
+}
+
+fn with_waves(name: &str, head: &str, phase: &str, values: &str) -> PathBuf {
+    let phase = format!("[[phase]]\nname = \"c\"\ncif = \"c.cif\"\n{phase}");
+    let start = (VALUES.replace("value = 1e-3", "value = 1.0"))
+        .replace("value = 4.759, refine = true", "value = 5.2");
+    let folder = made(name, &format!("{head}{phase}{start}{values}"));
+    std::fs::write(folder.join("c.cif"), MOMENTS).unwrap();
+    std::fs::write(folder.join("known.hkl"), "1 0 0.31\n0 2 0\n1 1 -0.62\n").unwrap();
+    folder
+}
+
+#[test]
+fn a_second_wave_vector_is_refused() {
+    let two = "[phase.modulated]\nwave = [0.23, 0.1, 0]\nfurther_waves = [[-0.23, 0.1, 0]]\n\
+               period = { incommensurate = { order = 1 } }\n\
+               operations = [\"-x1,1/2+x2,1/2-x3,x5,x4,1\", \"-x1,-x2,-x3,-x4,-x5,1\"]\n\
+               [[phase.modulated.atoms]]\nsite = \"Fe1\"\n\
+               position = [{ cosine = [0.01, 0, 0], sine = [0, 0.01, 0] }]\n";
+    let neutrons = HEAD.replace("polarization = 0.9", "radiation = \"neutron\"");
+    let folder = with_waves("two-waves", &neutrons, two, "");
+    let refused = run(HRPD, &folder, &["pcr", "p.toml", "--out", "x.pcr"]);
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        !refused.status.success() && said.contains("wave vector"),
+        "{said}"
+    );
+}
+
+#[test]
+fn waves_and_a_crenel_come_back() {
+    let free = "\"c/Fe1/x_c1\" = { value = 0.012, refine = true }\n\
+                \"c/O1/crenel_width\" = { value = 0.65, refine = true }\n";
+    let neutrons = HEAD.replace("polarization = 0.9", "radiation = \"neutron\"");
+    let (ours, back) = modulated("waves", &neutrons, &format!("{MODULATED}{WAVES}"), free);
+    same_curve(&ours, &back);
+    for name in ["c/Fe1/x_c1", "c/O1/crenel_width"] {
+        assert!(is_free(&back, name), "{name}");
+        assert!((back.params[name].value - ours.params[name].value).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn waves_of_moments_and_the_size_of_their_satellites_come_back() {
+    let neutrons = HEAD.replace("polarization = 0.9", "radiation = \"neutron\"");
+    let moment = format!(
+        "satellite_widths = true\n{MODULATED}[[phase.modulated.atoms]]\nsite = \"Fe1\"\n\
+         [phase.modulated.atoms.moment]\n{ION}mean = [0, 0, 0]\n\
+         waves = [{{ cosine = [3, 0, 0], sine = [0, -2, 0.5] }}]\n"
+    );
+    let free = "\"c/Fe1/mx_c1\" = { value = 3.2, refine = true }\n\
+                \"c/satellite_size1\" = { value = 4.0, refine = true }\n\
+                \"c/satellite_size2\" = 6.0\n";
+    let (ours, back) = modulated("moment-waves", &neutrons, &moment, free);
+    same_curve(&ours, &back);
+    for name in ["c/Fe1/mx_c1", "c/satellite_size1"] {
+        assert!(is_free(&back, name), "{name}");
+    }
+}
+
+#[test]
+fn satellites_with_intensities_from_the_data_come_back() {
+    let listed = "lebail = true\nextraction = { listed = \"known.hkl\" }\n";
+    let (_, back) = modulated("satellites", HEAD, &format!("{listed}{MODULATED}"), "");
+    let phase = &back.experiment.patterns[0].setup.phases[0];
+    assert!(phase.lebail);
+    let mut listed = phase.extraction.listed.clone();
+    listed.sort_by(|a, b| a[2].total_cmp(&b[2]));
+    let expected = [[1.0, 1.0, -0.62], [0.0, 2.0, 0.0], [1.0, 0.0, 0.31]];
+    assert_eq!(listed.len(), 3);
+    for (own, other) in expected.as_flattened().iter().zip(listed.as_flattened()) {
+        assert!((own - other).abs() < 1e-9, "{listed:?}");
+    }
+}
+
+#[test]
+fn a_list_with_satellites_comes_back() {
+    let folder = folder("satellite-list");
+    let project = format!(
+        "[data]\nfile = \"d.int\"\n[data.intensities]\nformat = \"fullprof\"\n[instrument]\n\
+         wavelength = 1.2\nradiation = \"neutron\"\n[[phase]]\nname = \"c\"\ncif = \"c.cif\"\n\
+         {MODULATED}{WAVES}[parameters]\n\"c/scale\" = {{ value = 2.0, refine = true }}\n\
+         \"c/kz\" = {{ value = 0.312, refine = true }}\n"
+    );
+    let list = "Made up\n(4i4,2f10.2)\n 1.2 0 0\n 5\n 1 0 0 0.31\n 2 0 0 -0.31\n \
+                3 0 0 0.62\n 4 0 0 -0.62\n 5 0 0 0\n   \
+                1   0   0   1     12.00      0.50\n   0   2   0   5    110.00      2.00\n   \
+                1   1   2   2     15.00      0.70\n   1   1   0   3      3.00      0.40\n   \
+                2   1   1   4      2.00      0.40\n";
+    std::fs::write(folder.join("c.cif"), MOMENTS).unwrap();
+    std::fs::write(folder.join("d.int"), list).unwrap();
+    std::fs::write(folder.join("p.toml"), project).unwrap();
+    let (ours, back) = comes_back(&folder, "capillary");
+    same_curve(&ours, &back);
+    assert!(is_free(&back, "c/kz"));
 }

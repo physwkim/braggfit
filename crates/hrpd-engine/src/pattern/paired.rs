@@ -192,7 +192,7 @@ impl Model<'_> {
         let xyz = self.coordinates(p, params)?;
         let occupancy = self.site_values(p, params, "occ")?;
         let displacements = self.displacements(p, params)?;
-        let weights = phase.scattering.evaluate(&[0.0])?.real;
+        let weights = phase.scattering.evaluate(&[0.0], 0.0)?.real;
         let mut contents = Contents {
             crystal: Crystal {
                 cell,

@@ -161,7 +161,7 @@ pub fn amplitudes(setup: &Setup, phase: &str, s: &[f64]) -> Result<Amplitudes, E
     own.lebail = false;
     let model = PhaseModel::new(&own, setup)?;
     let reference = model.set.first().copied().unwrap_or(0);
-    let batch = model.amplitudes(s, &model.anomalous[reference])?;
+    let batch = model.amplitudes((s, f64::INFINITY), &model.anomalous[reference])?;
     let parts = batch.real.iter().zip(&batch.imag);
     let parts: Vec<[f64; 2]> = parts.map(|(&real, &imaginary)| [real, imaginary]).collect();
     Ok(Amplitudes {
@@ -171,13 +171,14 @@ pub fn amplitudes(setup: &Setup, phase: &str, s: &[f64]) -> Result<Amplitudes, E
 }
 
 impl PhaseModel {
-    /// With one of the sets of f′ and f″. The only place where these meet the form factors.
+    /// With one of the sets of f′ and f″. The only place where these meet the form factors. `seen`
+    /// is that of [`Model::last_peak`].
     pub(super) fn amplitudes(
         &self,
-        s: &[f64],
+        (s, seen): (&[f64], f64),
         anomalous: &[[f64; 2]],
     ) -> Result<ScatteringBatch, EngineError> {
-        let mut batch = self.scattering.evaluate(s)?;
+        let mut batch = self.scattering.evaluate(s, seen)?;
         let sites = anomalous.len();
         let rows = (batch.real.chunks_mut(sites)).zip(batch.imag.chunks_mut(sites));
         for (real, imaginary) in rows {
@@ -549,7 +550,10 @@ impl Model<'_> {
             return Ok(Vec::new());
         }
         let s: Vec<f64> = d[..phase.hkl.len()].iter().map(|d| 0.5 / d).collect();
-        let scattering = phase.amplitudes(&s, &phase.anomalous[phase.set[0]])?;
+        let scattering = phase.amplitudes(
+            (&s, self.last_peak(params)?),
+            &phase.anomalous[phase.set[0]],
+        )?;
         let atoms = Atoms {
             xyz: &self.coordinates(p, params)?,
             occupancy: &self.site_values(p, params, "occ")?,

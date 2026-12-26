@@ -359,6 +359,9 @@ fn an_annealing_searches_the_moments_that_have_codewords() {
     let text = given.refined("11.00", 0.0);
     assert_eq!(text.matches(control).count(), 1);
     let text = text.replace(control, &control.replacen('1', "3", 1));
+    let extinction = "  1\n      00.00 ";
+    assert_eq!(text.matches(extinction).count(), 1);
+    let text = text.replace(extinction, "  1\n      21.00 ");
     let settings = "6.0 0.9 0.0003 60 0 0\n40 1 10 1 0\n0 1\n";
     let pcr = Pcr::parse(&format!("{text}{settings}")).unwrap().pcr;
     let input = Input {
@@ -376,4 +379,6 @@ fn an_annealing_searches_the_moments_that_have_codewords() {
     assert_eq!(search["moments"]["scale"].as_str(), Some("fitted"));
     assert_eq!(search["options"]["cycles"].as_integer(), Some(40));
     assert!(made.notes.iter().any(|note| note.item == "ISwap"));
+    let told = |words: &str| made.notes.iter().any(|note| note.reason.contains(words));
+    assert!(told("leaves Wave/extinction as given") && told("`atoms = true`"));
 }

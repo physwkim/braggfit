@@ -13,6 +13,9 @@ use crate::read::IABSCOR;
 /// h·c (keV Å).
 const HC: f64 = 12.398_419_84;
 
+/// Up to it the number stands for 2 sin θ.
+pub const SMALLEST_ANGLE: f64 = 2.0;
+
 fn value(param: Param) -> f64 {
     param.item.value.get()
 }
@@ -48,7 +51,7 @@ impl Law {
         let given = own.two_theta.item.get();
         let two_theta = match file.two_theta {
             Some(two_theta) => two_theta,
-            None if given > 2.0 => given,
+            None if given > SMALLEST_ANGLE => given,
             None => 2.0 * (given / 2.0).asin().to_degrees(),
         };
         if !(two_theta > 0.0 && two_theta < 180.0) {
@@ -61,7 +64,7 @@ impl Law {
             log.fatal(own.law.ste1.line, "StE1", "is negative");
             return None;
         }
-        let bragg = HC / wavelengths(two_theta);
+        let bragg = per_wavelength(two_theta).recip();
         Some(Self {
             two_theta,
             zero: value(own.law.zero),
@@ -74,7 +77,7 @@ impl Law {
     /// What a variance of 1/d² there is times here. The width by strain is c·√c·d·√ΣS there, which
     /// has a factor of √c too many for the parameters to mean what they do with angles.
     pub fn strain(&self) -> f64 {
-        4.0 * VARIANCE * self.c
+        strain_unit(self.c)
     }
 
     /// The spacing of the cell down to which a phase has reflections; see
@@ -84,9 +87,13 @@ impl Law {
     }
 }
 
-/// 2 sin θ, the wavelength for a spacing of 1.
-fn wavelengths(two_theta: f64) -> f64 {
-    2.0 * (two_theta.to_radians() / 2.0).sin()
+pub fn strain_unit(c: f64) -> f64 {
+    4.0 * VARIANCE * c
+}
+
+/// 1/(E d) by the law of Bragg, 2 sin θ/hc.
+pub fn per_wavelength(two_theta: f64) -> f64 {
+    2.0 * (two_theta.to_radians() / 2.0).sin() / HC
 }
 
 /// The file of the instrument for energies.
@@ -149,7 +156,7 @@ pub fn optics(
     links: &mut Links,
     log: &mut Log,
 ) -> Option<()> {
-    let per_wavelength = wavelengths(law.two_theta) / HC;
+    let per_wavelength = per_wavelength(law.two_theta);
     toml.push_str("radiation = \"xray\"\n");
     let table = setting.table("instrument.energy_dispersive");
     writeln!(toml, "\n[{table}]\ntwo_theta = {:?}", law.two_theta).ok()?;
@@ -261,7 +268,7 @@ pub fn widths(
     let has_lorentzian = peaks::function(setting, contribution) == peaks::TCH;
     let [u, v, w, x, y] = law.widths;
     // The program's widths are at the energy c/d.
-    let scale = law.c * wavelengths(law.two_theta) / HC;
+    let scale = law.c * per_wavelength(law.two_theta);
     let size = value(own.gau_siz);
     for (name, param, gain, power, more) in [
         ("sigma2", own.u, VARIANCE, 2, u),

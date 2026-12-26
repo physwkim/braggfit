@@ -1,8 +1,9 @@
 use std::f64::consts::PI;
 
 use hrpd_engine::{
-    FourierMoment, Magnetic, MagneticAtom, MagneticSite, MomentForm, Moments, Phase as Known,
-    SphericalAxes, TermSpec, centring, centring_vectors, identity_first,
+    FourierMoment, Magnetic, MagneticAtom, MagneticFormFactor, MagneticSite, MomentForm, Moments,
+    Multipole, Phase as Known, SphericalAxes, TermSpec, cell_axes, centring, centring_vectors,
+    identity_first,
 };
 use hrpd_magnetic::Operation;
 use nalgebra::DMatrix;
@@ -1295,6 +1296,150 @@ fn labels(carriers: &[Carrier], atoms: &[Written]) -> Vec<String> {
     made
 }
 
+impl Reader<'_> {
+    fn carriers(&self, codes: &mut Codes) -> Option<Vec<Carrier>> {
+        let mut made = Vec::new();
+        let mut is_read = true;
+        let mut add = |own: Option<Vec<Carrier>>| {
+            is_read &= own.is_some();
+            made.extend(own.into_iter().flatten());
+        };
+        match &self.magnetic.moments {
+            Moments::Atoms(atoms) => {
+                let members = closed(&self.magnetic.operations, &self.magnetic.waves)?;
+                for own in atoms {
+                    add(self.of_atom(own, &members, codes));
+                }
+            }
+            Moments::Modes(sites) => {
+                for own in sites {
+                    add(self.of_modes(own, codes));
+                }
+            }
+        }
+        is_read.then_some(made)
+    }
+}
+
+/// A moment along the field, the same on every atom of an orbit.
+pub struct Along {
+    /// Position in the sites of the phase.
+    pub site: usize,
+    pub name: String,
+    pub factor: MagneticFormFactor,
+    pub multipoles: Vec<Multipole>,
+    /// In μB.
+    pub moment: f64,
+    /// What it moves with.
+    pub terms: Vec<(String, f64)>,
+}
+
+pub fn along(
+    plan: &Plan,
+    phase: &Known,
+    field: [f64; 3],
+    codes: &mut Codes,
+) -> Result<Vec<Along>, &'static str> {
+    let Some(magnetic) = phase.magnetic.as_ref().filter(|own| own.has_moments()) else {
+        return Err("there are none, and a flipping ratio is one of moments");
+    };
+    if magnetic.waves.iter().flatten().any(|x| *x != 0.0) {
+        return Err("a density along the field has no propagation vector in the program");
+    }
+    if !magnetic.nuclear {
+        return Err("flipping ratios of a phase of moments alone");
+    }
+    let sites = phase.sites();
+    let reader = Reader {
+        scope: plan.scope,
+        phase,
+        magnetic,
+        labels: sites.iter().map(|site| site.label.clone()).collect(),
+    };
+    let carriers = reader.carriers(codes);
+    let carriers = carriers.ok_or("their symmetry cannot be written")?;
+    waves(magnetic, &phase.name, plan.scope, codes);
+    let (to, _) = cell_axes(phase.cell());
+    let place = |v: [f64; 3]| to.map(|row| (0..3).map(|i| row[i] * v[i]).sum::<f64>());
+    let size = |v: [f64; 3]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let field = place(field);
+    let field = field.map(|x| x / size(field));
+    let lengths = [0, 1, 2].map(|i| phase.cell()[i]);
+    let every = with_shifts(&operators(phase), &centring_vectors(phase.space_group()));
+
+    let mut made: Vec<Along> = Vec::new();
+    for own in &carriers {
+        if own.angles.is_some() {
+            return Err("moments told by size and angles beside a density along the field");
+        }
+        if made.iter().any(|known| known.site == own.site) {
+            return Err("two moments of one site");
+        }
+        let xyz = sites[own.site].xyz;
+        let places: Vec<[f64; 3]> = own.places.iter().map(|by| moved(by, xyz)).collect();
+        let has = |by: &Operator| {
+            let at = moved(by, xyz);
+            places.iter().any(|place| cells(*place, at).is_some())
+        };
+        if !every.iter().all(has) {
+            return Err("only some of the atoms of a site have a moment");
+        }
+        let total = |at: usize| {
+            let mut sum = [0.0; 3];
+            for function in &own.functions {
+                for (sum, part) in sum.iter_mut().zip(function.by_place[at]) {
+                    *sum += function.value * part.re;
+                }
+            }
+            sum
+        };
+        // Components along unit vectors parallel to a, b, c.
+        let cartesian = |v: [f64; 3]| place([0, 1, 2].map(|i| v[i] / lengths[i]));
+        let on_field = |v: [f64; 3]| (0..3).map(|i| v[i] * field[i]).sum::<f64>();
+        let is_along =
+            |v: [f64; 3], moment: f64| size([0, 1, 2].map(|i| v[i] - moment * field[i])) < CLOSE;
+        let moment = own
+            .places
+            .first()
+            .map_or(0.0, |_| on_field(cartesian(total(0))));
+        if !(0..own.places.len()).all(|at| is_along(cartesian(total(at)), moment)) {
+            return Err(
+                "in flipping ratios the program has moments along the field alone, the same on \
+                 every atom of a site",
+            );
+        }
+        let mut terms = Vec::new();
+        for function in own.functions.iter().filter(|own| !own.name.is_empty()) {
+            let parts = || function.by_place.iter().map(|v| cartesian(v.map(|x| x.re)));
+            let gain = parts().next().map_or(0.0, on_field);
+            if parts().all(|v| is_along(v, gain)) {
+                terms.push((function.name.clone(), gain));
+            } else {
+                codes.constant(&function.name, "a moment that may turn away from the field");
+            }
+        }
+        let (factor, multipoles) = match &magnetic.moments {
+            Moments::Atoms(all) => (all.iter().find(|atom| atom.name == own.name))
+                .map(|atom| (&atom.form_factor, &atom.multipoles)),
+            Moments::Modes(all) => (all.iter().find(|atom| atom.name == own.name))
+                .map(|atom| (&atom.form_factor, &atom.multipoles)),
+        }
+        .ok_or("a moment without a form factor")?;
+        made.push(Along {
+            site: own.site,
+            name: own.name.clone(),
+            factor: factor.clone(),
+            multipoles: multipoles.clone(),
+            moment,
+            terms,
+        });
+    }
+    if made.iter().all(|own| own.moment == 0.0) {
+        return Err("all are zero, and a flipping ratio is one of moments");
+    }
+    Ok(made)
+}
+
 /// The moments of a phase as one of the program, with the nuclei or without, or nothing where it
 /// has none.
 pub fn phase(
@@ -1329,31 +1474,10 @@ pub fn phase(
         magnetic,
         labels: known.sites().into_iter().map(|site| site.label).collect(),
     };
-    let mut carriers = Vec::new();
-    let mut is_read = true;
-    match &magnetic.moments {
-        Moments::Atoms(atoms) => match closed(&magnetic.operations, &magnetic.waves) {
-            Some(members) => {
-                for own in atoms {
-                    let made = reader.of_atom(own, &members, codes);
-                    is_read &= made.is_some();
-                    carriers.extend(made.into_iter().flatten());
-                }
-            }
-            None => is_read = false,
-        },
-        Moments::Modes(sites) => {
-            for own in sites {
-                let made = reader.of_modes(own, codes);
-                is_read &= made.is_some();
-                carriers.extend(made.into_iter().flatten());
-            }
-        }
-    }
-    if !is_read {
+    let Some(mut carriers) = reader.carriers(codes) else {
         codes.leave(&what, "their symmetry cannot be written", Loss::Curve);
         return Ok(None);
-    }
+    };
     if !magnetic.nuclear {
         // Atoms without moments add nothing to the curve.
         for (i, site) in known.sites().iter().enumerate() {

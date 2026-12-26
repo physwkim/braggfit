@@ -10,7 +10,7 @@ use hrpd_engine::{
     calculate_extracted, rietveld,
 };
 pub use hrpd_pcr::{ExportError, Left, Loss};
-use hrpd_pcr::{Geometry, Options, Source};
+use hrpd_pcr::{FORM_FACTORS, Geometry, Options, Source};
 
 use crate::control::{self, Beside};
 use crate::{Project, Snapshot, bragg, guarded};
@@ -326,7 +326,10 @@ fn read_back(
             _ => {}
         }
     }
+    let stem = control.file_stem().unwrap_or_default().to_string_lossy();
+    let table = control.with_file_name(format!("{stem}{FORM_FACTORS}"));
     let beside = Beside {
+        magnetic_form_factors: table.is_file().then_some(&table),
         seek: true,
         geometry: Some(geometry),
         ..Beside::default()
