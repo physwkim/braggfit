@@ -887,6 +887,12 @@ fn every_correction_shape_and_background_has_a_widget() {
                 screen.settle();
                 screen.picture(&format!("correction-{kind}"));
             }
+            if kind == "hkl_factors" {
+                let field = "only these first: correction 1/hkl_factors/only_listed";
+                chooses(&mut screen, field, "true");
+                note(&screen);
+                screen.picture("correction-hkl_factors");
+            }
             removes(&mut screen, kind);
             if let Some(needed) = &needed {
                 removes(
