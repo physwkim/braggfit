@@ -149,7 +149,8 @@ impl<'a> Codes<'a> {
         }
         rates.retain(|_, rate| rate.abs() > 1.0e-12);
         let fixed = at(Coded {
-            value: number(value),
+            // No sign for a zero.
+            value: number(value + 0.0),
             ..Coded::default()
         });
         let Some((&master, &rate)) = rates.first_key_value() else {
