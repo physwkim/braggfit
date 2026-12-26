@@ -1227,7 +1227,7 @@ impl Model {
             if index == 0 {
                 return set(Value::Null);
             }
-            let next = &examples[index - 1];
+            let next = &model::shape_after(&shape, &examples[index - 1]);
             let mut commands = set(next.clone())?;
             if phase.is_none() && measured[index - 1] {
                 commands.extend(model::narrow_sample(&snapshot, member));
@@ -1435,7 +1435,9 @@ impl Model {
         let mut offered = view::corrections();
         let parted = offered.iter().filter(|example| {
             let parts = crate::forms::PARTS.iter();
+            let kind = crate::forms::kind(example);
             parts.clone().any(|part| example.pointer(part).is_some())
+                || crate::corrections::list(kind).is_some()
         });
         let examples: Vec<Value> = parted.map(fitted).collect();
         offered.retain(|example| model::offered(example, member));
@@ -1802,8 +1804,8 @@ fn restraints(ui: &mut Ui, desk: &mut Desk<'_>, all: &[Restraint]) {
     ui.label(colored(hrpd_mcp::restraints::EXAMPLE, desk.colors.muted));
 }
 
-/// Each with its fields and a way to take it out. The kinds of [`crate::forms::PARTS`] come from
-/// `examples`.
+/// Each with its fields and a way to take it out. The kinds of [`crate::forms::PARTS`] and the
+/// entries of [`crate::corrections::list`] come from `examples`.
 fn list(
     ui: &mut Ui,
     desk: &mut Desk<'_>,
@@ -1812,10 +1814,19 @@ fn list(
     phases: &[String],
     set: impl Fn(Vec<Value>) -> model::Commands,
 ) {
+    let has = |kinds: &[&str]| {
+        let mut own = all.iter().map(crate::forms::kind);
+        own.any(|kind| kinds.contains(&kind))
+    };
+    let is_rough = has(&["roughness", "pitschke"]);
+    let has_mu_r = has(&["capillary"]);
     for (index, spec) in all.iter().enumerate() {
         let key = format!("{key} {}", index + 1);
         let kind = crate::forms::kind(spec);
-        let named = crate::corrections::named(spec);
+        let named = match kind {
+            "capillary" if is_rough => Some(crate::corrections::MU_R_OF_A_PLATE),
+            _ => crate::corrections::named(spec),
+        };
         let title = match named {
             Some(named) => named.title.to_owned(),
             None => kind.replace('_', " "),
@@ -1859,6 +1870,18 @@ fn list(
             });
         }
         desk.form(ui, &key, spec, phases, changed);
+        desk.more(ui, &key, spec, examples, changed);
+        if matches!(kind, "roughness" | "pitschke") && !has_mu_r {
+            let words = "Multiplies the intensities by the absorption of a capillary, as FullProf \
+                         does with muR";
+            let button = ui.button("Add μR").on_hover_text(words);
+            if button.clicked()
+                && let Ok(commands) =
+                    set(model::added(all, &json!({ "capillary": { "mu_r": 0.0 } })))
+            {
+                desk.change(commands);
+            }
+        }
         if let Some(peaks) = spec["peaks"].as_array().filter(|peaks| peaks.len() > 1) {
             ui.horizontal_wrapped(|ui| {
                 for peak in 0..peaks.len() {
