@@ -6,12 +6,14 @@ use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
 use crate::drawing::reciprocal;
+use crate::groups::spelled_out;
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AskModulatedSite {
     /// Generators of the superspace group with semicolons between them: `-x1,-x2,-x3,-x4,1;
-    /// x1,x2,x3,x4+1/2,-1`. Without the last item no moments are told. Left out, the group of a
+    /// x1,x2,x3,x4+1/2,-1`. Without the last item no moments are told. Or its
+    /// symbol, `Pnma(0,0,γ)ss0`. Left out, the group of a
     /// modulated phase of the project.
     pub group: Option<String>,
     /// The phase, if the project has several.
@@ -65,7 +67,7 @@ pub fn modulated_sites(
         }
         let point = (asked.point).ok_or("give the point whose waves are asked for")?;
         let waves = found(&AskWaves {
-            group: group.clone(),
+            group: spelled_out(group)?,
             point,
             harmonics: asked.harmonics.clone(),
             amplitudes: asked.amplitudes.clone(),

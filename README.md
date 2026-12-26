@@ -852,8 +852,9 @@ phase takes in the place of its atoms: `intensities = { path = "powder.int", amo
 `--group`, and look at the shells for reflections that were not measured, for the pattern lacks them. An AI
 client has `reduce_crystal_data`, and the window has Tools > Single-crystal data.
 
-`--group` also takes the operations that generate a magnetic group or one of superspace, with semicolons between them, or a magnetic
-Hall symbol.
+`--group` also takes the operations that generate a magnetic group or one of superspace, with semicolons between them, a magnetic
+Hall symbol, or the symbols that `hrpd magnetic-group` and `hrpd superspace-groups` know: `--group "Pn'ma'"`, `--group 62.448`,
+`--group "Pnma(0,0,g)ss0"` with a, b, g for α, β, γ. Those of superspace are in the axes of the tables, for one wave.
 `--group "x,-y,z,-1; x+1/2,y+1/2,z,1; x,y,z+1/2,-1"` has 1 or -1 for the time as the last item: only what neither the nuclei
 nor the moments may give is absent, and the list tells what comes from the nuclei alone, the moments alone and both, with
 the mean I/σ of each. `--group "-x1,x2,x3,x4+1/2; -x1,-x2,-x3,-x4"` with `--wave "0 0 0.31"` has one more coordinate for each

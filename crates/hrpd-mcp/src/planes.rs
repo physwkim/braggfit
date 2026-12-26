@@ -9,6 +9,7 @@ use hrpd_project::Project;
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
+use crate::groups::spelled_out;
 use crate::groups::superspace::of_phase;
 use crate::plot::{Canvas, Format, Shape};
 use crate::reflections::{place, reflections};
@@ -142,6 +143,13 @@ impl AskedPlane {
             let text = hrpd_io::text(path);
             let text = text.map_err(|error| format!("{}: {error}", path.display()))?;
             own.plane.angles.extend(settings(&text)?);
+        }
+        if let Some(group) = &own.plane.group {
+            let whole = spelled_out(group)?;
+            if whole != *group {
+                name = Some(group.clone());
+                own.plane.group = Some(whole);
+            }
         }
         let mut found = reciprocal_plane(&own.plane, &list).map_err(|error| error.to_string())?;
         if name.is_some() {

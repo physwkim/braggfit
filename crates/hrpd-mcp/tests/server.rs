@@ -7647,6 +7647,39 @@ fn intensities_of_a_crystal_are_merged_without_a_project() {
 }
 
 #[test]
+fn a_crystal_is_merged_by_the_symbol_of_a_magnetic_or_superspace_group() {
+    let place = Place::new("crystal-symbols", None);
+    let list = "1 2 3 100 1\n-1 -2 3 110 2\n1 0 0 50 5\n0 1 0 3 1\n0 3 0 4 1\n";
+    std::fs::write(place.root.join("project/a.txt"), list).unwrap();
+    let client = place.client();
+    let ask = |group: &str, waves: Value| {
+        let how = json!({ "group": group, "cell": [10, 6, 4.7, 90, 90, 90], "waves": waves });
+        let asked = json!({ "path": "a.txt", "file": { "format": "columns" }, "how": how });
+        client.call("reduce_crystal_data", asked).unwrap()
+    };
+    let without = |mut own: Value| {
+        own.as_object_mut().unwrap().remove("group");
+        own
+    };
+    for (symbol, operations, waves) in [
+        (
+            "Pn'ma'",
+            "-x,-y,-z,1; -x,y+1/2,-z,1; -x+1/2,-y,z+1/2,-1",
+            json!([]),
+        ),
+        (
+            "Pnma(00g)ss0",
+            "x1+1/2,-x2+1/2,-x3+1/2,-x4; -x1,x2+1/2,-x3,-x4; -x1,-x2,-x3,-x4+1/2",
+            json!([[0, 0, 0.31]]),
+        ),
+    ] {
+        let named = ask(symbol, waves.clone());
+        assert_eq!(named["group"], symbol);
+        assert_eq!(without(named), without(ask(operations, waves)), "{symbol}");
+    }
+}
+
+#[test]
 fn the_conventional_cell_is_of_a_cell_or_of_the_present_phase() {
     let place = Place::new("conventional-cell", Some(project(500, 20)));
     let client = place.client();

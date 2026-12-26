@@ -541,6 +541,18 @@ const OPTIONS: &[(&str, &str)] = &[
         REDUCE_BY,
     ),
     (
+        "--group \"Pn'ma'\"",
+        "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" @ --out merged.txt",
+    ),
+    (
+        "--group 62.448",
+        "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" @ --out merged.txt",
+    ),
+    (
+        "--group \"Pnma(0,0,g)ss0\"",
+        "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" --wave \"0 0 0.31\" @ --out merged.txt",
+    ),
+    (
         "--group \"-x1,x2,x3,x4+1/2; -x1,-x2,-x3,-x4\"",
         "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" --wave \"0 0 0.31\" @ \
          --out merged.txt",

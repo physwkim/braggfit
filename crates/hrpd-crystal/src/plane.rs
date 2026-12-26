@@ -41,7 +41,8 @@ pub struct AskPlane {
     #[serde(default)]
     pub ub: Option<Matrix>,
     /// Marks what it forbids, and gives equivalents the same intensity: a space group, or
-    /// operations with semicolons between them. That of the phase if left out.
+    /// operations with semicolons between them, or the symbol of a magnetic group or of one of
+    /// superspace. That of the phase if left out.
     #[serde(default)]
     pub group: Option<String>,
     /// The direction u v w of the crystal to which the plane is perpendicular.
