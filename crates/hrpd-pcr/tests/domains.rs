@@ -363,12 +363,24 @@ fn shares_are_refined_and_the_last_line_follows() {
 }
 
 #[test]
+fn a_codeword_of_the_last_share_counts_for_nothing() {
+    for (codes, is_free) in [(["0.0", "11.0"], false), (["11.0", "-11.0"], true)] {
+        let project = matrices(&[
+            &format!("magdom -v,u,w, 0.0 : 0.30 {}", codes[0]),
+            &format!("magdom u,v,w, 0.0 : 0.70 {}", codes[1]),
+        ])
+        .project();
+        let share = entry(&project, "Wave/domain2");
+        assert_eq!(share["value"].as_float(), Some(0.3));
+        assert_eq!(share.get("refine").is_some(), is_free, "{share}");
+    }
+}
+
+#[test]
 fn what_the_program_would_do_otherwise_is_refused() {
     let of = |commands: &[&str]| refusal_of(&matrices(commands).text());
     let sum = of(&["magdom u,v,w, 0.1 : 0.30 0.30 0.0 0.0"]);
     assert!(sum.contains("sum 1"), "{sum}");
-    let code = of(&["magdom u,v,w, 0.1 : 0.30 0.70 0.0 11.0"]);
-    assert!(code.contains("last share"), "{code}");
     let twin = of(&["magdom -v,u,w, 0.0 : 1.0 0.0 twin"]);
     assert!(twin.contains("as written"), "{twin}");
     let moved = of(&["magdomt x,y,z : 0.5 0.0", "magdomt -y,x,z : 0.5 0.0 twin"]);

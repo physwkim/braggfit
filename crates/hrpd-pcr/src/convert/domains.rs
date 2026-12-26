@@ -241,9 +241,12 @@ pub fn domains(
         return None;
     }
     if links.can_move(last) {
-        let reason = "a codeword of the last share, which follows from the others";
-        log.fatal(last.line, ITEM, reason);
-        return None;
+        let text = "the program passes over the codeword of the last share, which follows from \
+                    the others";
+        log.note(last.line, ITEM, text);
+    }
+    if let Some(last) = own.last_mut() {
+        last.share.item.code = Number::default();
     }
     let first = first.unwrap_or(0);
     let is_first_last = first + 1 == own.len();
