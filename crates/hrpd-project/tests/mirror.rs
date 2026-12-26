@@ -7,9 +7,9 @@ use std::sync::Arc;
 use common::{project, refine, setup, sqrt};
 use hrpd_engine::{
     Asymmetry, BackgroundSpec, BeamAbsorption, Body, Experiment, ExtinctionModel, FilmLayer,
-    Formula, Internal, Interpolation, Line, Member, PeakShape, Phase, PlateLine, PoleDensity,
-    PoleShare, Poles, PulseShape, Radiation, Setup, SizeShape, Split, State, StrainComponent,
-    Symmetric, TermSpec, TextureAxis, TimeOfFlight, Triple,
+    Formula, Internal, Interpolation, Line, Member, Numerical, PeakShape, Phase, PlateLine,
+    PoleDensity, PoleShare, Poles, PulseShape, Radiation, Setup, SizeShape, Split, State,
+    StrainComponent, Symmetric, TermSpec, TextureAxis, TimeOfFlight, Triple,
 };
 use hrpd_project::{Command, Method, Project, Snapshot, mirror};
 
@@ -292,8 +292,14 @@ fn shapes_corrections_and_bodies_show_their_parameters() {
         offset: 0.001,
     };
     owned(
-        &shape(PeakShape::Triple(triple)),
-        &["pattern/eta", "pattern/satellite_"],
+        &shape(PeakShape::Triple(triple, Some(asymmetry))),
+        &["pattern/eta", "pattern/satellite_", "pattern/asymmetry_"],
+    );
+    let table = vec![vec![-1.0, 0.0], vec![0.0, 1.0], vec![1.0, 0.0]];
+    let numerical = Numerical::new(vec![50.0], table).unwrap();
+    owned(
+        &shape(PeakShape::Numerical(Arc::new(numerical), Some(asymmetry))),
+        &["pattern/asymmetry_"],
     );
     let own = with(&|setup| {
         setup.phases[0].shape = Some(PeakShape::Symmetric(

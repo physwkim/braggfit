@@ -16,7 +16,7 @@ use crate::list::ListKind;
 use crate::model::{Line, Phase, Setup};
 use crate::paired::Paired;
 use crate::shapes::{
-    Accumulation, Along, Analytic, Drawn, LOCAL, PeakShape, Symmetric, Voigt, accumulate,
+    Accumulation, Along, Analytic, Drawn, LOCAL, Numbers, PeakShape, Symmetric, Voigt, accumulate,
     asymmetry_factor,
 };
 use crate::tails::{Pulse, scaled_erfc};
@@ -2488,7 +2488,7 @@ impl Shape for PseudoVoigt {
         values: &[f64],
     ) -> Result<f64, EngineError> {
         let q = self.form.quantities(angle, widths, self.split(values).1)?;
-        let [fwhm, _, a, b, _] = q.value;
+        let [fwhm, .., a, b] = q.value;
         let z = distance / fwhm;
         let factor = |z: f64| asymmetry_factor(z, a, b)[0];
         Ok(factor(z).max(factor(-z)).max(1.0))
@@ -2546,9 +2546,9 @@ impl PseudoVoigt {
                     ))
                 })?;
             let q = self.form.quantities(angle, widths, own_values)?;
-            let [fwhm, eta, a, b, _] = q.value;
+            let [fwhm, eta, .., a, b] = q.value;
             // Of the four numbers in their places after the position, the angle, S/L and H/L.
-            let chain = |[fwhm, eta, a, b, _]: [f64; 5]| -> [f64; N] {
+            let chain = |[fwhm, eta, .., a, b]: Numbers| -> [f64; N] {
                 let all = [0.0, 0.0, 0.0, 0.0, fwhm, eta, a, b];
                 std::array::from_fn(|i| all[i])
             };

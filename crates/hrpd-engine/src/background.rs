@@ -705,7 +705,7 @@ impl Background for Humps {
             let (eta, rest) = rest.split_at(hump.eta.numbers().len());
             values = rest;
             let last = |sides: &[f64]| sides[sides.len() - 1];
-            let quantities = [fwhm[0], eta[0], last(fwhm), last(eta), 0.0];
+            let quantities = [fwhm[0], eta[0], last(fwhm), last(eta), 0.0, 0.0, 0.0];
             let mut rows = vec![Vec::with_capacity(two_theta.len()); 2 + fwhm.len() + eta.len()];
             for (total, x) in value.iter_mut().zip(two_theta) {
                 let point = split(x - position, &quantities);

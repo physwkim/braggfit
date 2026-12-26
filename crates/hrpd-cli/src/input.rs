@@ -4737,6 +4737,10 @@ mod tests {
                 "m does not belong",
             ),
             (
+                r#"{ name = "split_pseudo_voigt", asymmetry = [-0.1, 0, 0, 0] }"#,
+                "asymmetry does not belong",
+            ),
+            (
                 r#"{ name = "gaussian", asymmetry_below = 9 }"#,
                 "asymmetry_below needs",
             ),

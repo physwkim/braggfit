@@ -548,7 +548,7 @@ struct SetModel {
     phase: Option<String>,
     /// One of the shapes of list_models with its numbers, or "default": the default of a
     /// pattern, that of the pattern for a phase. `asymmetry` and `asymmetry_below` (degrees 2θ)
-    /// go with every shape but the split, the triple and the numerical one. `axial` true lays the
+    /// go with every shape but the split one. `axial` true lays the
     /// axial divergence of the pattern over a pseudo_voigt or thompson_cox_hastings of a phase,
     /// which has none otherwise; `axial` [S/L, H/L] gives the phase a divergence of its own, <phase>/S_L
     /// and <phase>/H_L. `instrument` folds the sample with fixed widths: U, V, W, X and Y

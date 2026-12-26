@@ -66,14 +66,14 @@ fn tabulated(u: f64) -> [f64; 2] {
     ]
 }
 
-fn numerical() -> PeakShape {
+fn numerical(asymmetry: Option<Asymmetry>) -> PeakShape {
     let table = (-500..=600).map(|i| {
         let u = 0.02 * f64::from(i);
         let [first, second] = tabulated(u);
         vec![u, 3.0 * first, 500.0 * second]
     });
     let numerical = Numerical::new(ANGLES.into(), table.collect()).unwrap();
-    PeakShape::Numerical(Arc::new(numerical))
+    PeakShape::Numerical(Arc::new(numerical), asymmetry)
 }
 
 fn every() -> Vec<Analytic> {
@@ -88,8 +88,10 @@ fn every() -> Vec<Analytic> {
                 left: HALVES[0],
                 right: HALVES[1],
             }),
-            PeakShape::Triple(TRIPLE),
-            numerical(),
+            PeakShape::Triple(TRIPLE, None),
+            PeakShape::Triple(TRIPLE, Some(ASYMMETRY)),
+            numerical(None),
+            numerical(Some(ASYMMETRY)),
         ])
         .map(|shape| Analytic {
             along: Along::Angle,
@@ -136,7 +138,7 @@ fn every_on_an_axis() -> Vec<Analytic> {
             PeakShape::Split(split),
             PeakShape::Folded(Folded::Split(split, InstrumentWidths::Axis(instrument))),
             PeakShape::Folded(Folded::ThompsonCoxHastings { left, right }),
-            numerical(),
+            numerical(None),
         ]);
         shapes.map(move |shape| {
             assert_eq!(along.refuses(&shape), None);
@@ -242,9 +244,16 @@ fn integral(c: f64, f: impl Fn(f64) -> f64) -> f64 {
     half(-1.0) + half(1.0)
 }
 
+/// The asymmetry leaves the area of a shape that is even about the peak alone.
 #[test]
 fn every_area_is_one() {
-    for shape in every() {
+    let uneven = |shape: &PeakShape| {
+        matches!(
+            shape,
+            PeakShape::Triple(_, Some(_)) | PeakShape::Numerical(_, Some(_))
+        )
+    };
+    for shape in every().into_iter().filter(|own| !uneven(&own.shape)) {
         for position in [15.0, 60.0, 130.0] {
             let q = shape
                 .quantities(position, &widths(position, BROADENING), &values(&shape))
@@ -341,6 +350,15 @@ fn by_definition(shape: &Analytic, position: f64, x: f64) -> f64 {
         };
         u * t * t + v * t + w
     };
+    let factor = |h: f64, asymmetry: &Option<Asymmetry>| {
+        asymmetry.filter(|a| position < a.below).map_or(1.0, |a| {
+            let z = x / h;
+            let fa = 2.0 * z * (-z * z).exp();
+            let fb = 2.0 * (2.0 * z * z - 3.0) * fa;
+            1.0 + (a.p[0] * fa + a.p[1] * fb) / (0.5 * position).to_radians().tan()
+                + (a.p[2] * fa + a.p[3] * fb) / position.to_radians().tan()
+        })
+    };
     match &shape.shape {
         PeakShape::Folded(Folded::Split(s, i)) => {
             let own = |(h, eta)| {
@@ -375,13 +393,13 @@ fn by_definition(shape: &Analytic, position: f64, x: f64) -> f64 {
                 together(((g * g + EIGHT_LN_2 * v).sqrt(), l + more))
             }))
         }
-        PeakShape::Numerical(_) => {
+        PeakShape::Numerical(_, asymmetry) => {
             let share = ((position - ANGLES[0]) / (ANGLES[1] - ANGLES[0])).clamp(0.0, 1.0);
             let [first, second] = [0, 1].map(|i| {
                 let area = integral(1.0, |u| tabulated(u)[i]);
                 tabulated(x / single(v))[i] / (area * single(v))
             });
-            (1.0 - share) * first + share * second
+            factor(single(v), asymmetry) * ((1.0 - share) * first + share * second)
         }
         PeakShape::Split(s) => {
             let right = s.eta_right[0] + s.eta_right[1] * position;
@@ -390,7 +408,7 @@ fn by_definition(shape: &Analytic, position: f64, x: f64) -> f64 {
                 (single(v + caglioti(s.wider)), right),
             ])
         }
-        PeakShape::Triple(t) => {
+        PeakShape::Triple(t, asymmetry) => {
             // S/(d cos θ) with S = λ Δλ/λ, in radians.
             let (sine, cosine) = (0.5 * position).to_radians().sin_cos();
             let wavelength = 1.5;
@@ -405,7 +423,8 @@ fn by_definition(shape: &Analytic, position: f64, x: f64) -> f64 {
                 let moved = (offset * wavelength / (spacing * cosine)).to_degrees();
                 weight * mixed(single(v), t.eta[0] + t.eta[1] * position, x - moved)
             };
-            parts.into_iter().map(one).sum()
+            let sum: f64 = parts.into_iter().map(one).sum();
+            factor(single(v), asymmetry) * sum
         }
         PeakShape::Symmetric(symmetric, asymmetry)
         | PeakShape::Diverging(symmetric, asymmetry, _) => {
@@ -428,14 +447,7 @@ fn by_definition(shape: &Analytic, position: f64, x: f64) -> f64 {
                     (h, mixed(h, share(l / h), x))
                 }
             };
-            let factor = asymmetry.filter(|a| position < a.below).map_or(1.0, |a| {
-                let z = x / h;
-                let fa = 2.0 * z * (-z * z).exp();
-                let fb = 2.0 * (2.0 * z * z - 3.0) * fa;
-                1.0 + (a.p[0] * fa + a.p[1] * fb) / (0.5 * position).to_radians().tan()
-                    + (a.p[2] * fa + a.p[3] * fb) / position.to_radians().tan()
-            });
-            value * factor
+            value * factor(h, asymmetry)
         }
     }
 }
@@ -492,7 +504,7 @@ fn a_folded_shape_is_near_the_convolution() {
     };
     let (parts, _) = taken_apart(h, eta);
     let ([h, eta], _) = put_together([parts[0] + instrument[0], parts[1] + instrument[1]]).unwrap();
-    let q = [h, eta, h, eta, 0.0];
+    let q = [h, eta, h, eta, 0.0, 0.0, 0.0];
     let top = convolution(0.0);
     for i in 0..60 {
         let x = 0.01 * f64::from(i);

@@ -1578,11 +1578,14 @@ const AXIAL_RULED: Case = Case {
 /// The satellites are where the main peak has fallen to a third, at 0.17° for 2θ = 60°.
 const TRIPLE: Case = Case {
     prepare: |setup| {
-        setup.shape = Some(PeakShape::Triple(Triple {
-            eta: [0.5, 0.0],
-            satellites: [0.3, 0.3],
-            offset: 0.0025,
-        }));
+        setup.shape = Some(PeakShape::Triple(
+            Triple {
+                eta: [0.5, 0.0],
+                satellites: [0.3, 0.3],
+                offset: 0.0025,
+            },
+            None,
+        ));
     },
     truth: &[
         ("g/scale", 1.0e-3),
@@ -1610,7 +1613,7 @@ const NUMERICAL: Case = Case {
             vec![u, gaussian, 1.0 / (2.634 * side * u).cosh()]
         });
         let numerical = Numerical::new(vec![20.0, 90.0], table.collect()).unwrap();
-        setup.shape = Some(PeakShape::Numerical(Arc::new(numerical)));
+        setup.shape = Some(PeakShape::Numerical(Arc::new(numerical), None));
     },
     truth: &[
         ("g/scale", 1.0e-3),
