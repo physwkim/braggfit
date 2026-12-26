@@ -725,8 +725,10 @@ impl Form {
                         FROM_FILE
                     } else if is(proposed) {
                         FROM_INSTRUMENT
-                    } else {
+                    } else if self.wavelength.trim().is_empty() {
                         "not in a file of 2θ and intensity"
+                    } else {
+                        ""
                     };
                     ui.label(colored(text, colors.muted));
                 }
@@ -747,7 +749,9 @@ impl Form {
                 .on_hover_text("Its intensity over that of the first line");
             field(ui, "Ratio of the lines", UNKNOWN, ratio);
             gone = remove(ui, "Remove the second line");
-            ui.label(colored(FROM_INSTRUMENT, colors.muted));
+            if (self.proposed).is_some_and(|own| own.to_string() == self.wavelength) {
+                ui.label(colored(FROM_INSTRUMENT, colors.muted));
+            }
         });
         ui.end_row();
         if gone {
