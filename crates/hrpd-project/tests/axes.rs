@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Average, Body, CellAxis, Component, DirectedPart, Experiment, ExtraSize, FourierMoment,
-    HklRule, HklShift, IntensityList, Internal, Line, Link, ListKind, Magnetic, MagneticAtom,
-    MagneticDomain, MagneticFormFactor, Member, Moments, Phase, RadialTerm, Radiation, Sampling,
-    Setup, SizeShape, StackCount, StackLayer, StackSpread, StackTransition, Stacked, State,
-    StrainComponent, StrainLaw, TermSpec, TextureAxis, Tls,
+    HklRule, HklShift, IntensityList, Internal, Line, Link, ListKind, ListedSize, Magnetic,
+    MagneticAtom, MagneticDomain, MagneticFormFactor, Member, Moments, Phase, RadialTerm,
+    Radiation, Sampling, Setup, SizeShape, StackCount, StackLayer, StackSpread, StackTransition,
+    Stacked, State, StrainComponent, StrainLaw, TermSpec, TextureAxis, Tls,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{ChangeAxes, Command, Project, Reply, Snapshot};
@@ -758,7 +758,7 @@ fn a_listed_shift_or_size_stays_on_its_axes() {
         diameter: 400.0,
         mixing: 0.8,
         shape: SizeShape::Harmonics(0),
-        extra: vec![ExtraSize::Listed(rule)],
+        extra: vec![ExtraSize::Listed(ListedSize::new(rule, None).unwrap())],
     };
     refused(&with_terms(MONOCLINIC, vec![size]), TO_C, "a listed size");
 }

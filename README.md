@@ -468,7 +468,8 @@ form of that degree in h k l. FullProf asks its rules of one of the equivalent r
 times these multiples of h², k², l², kl, hl and hk (`<phase>/shift_form1`), do the same. Of several `listed` ones the first
 that holds is the only one that counts, and one whose sum is 0 ends the search. `extra` takes rules of that kind too,
 `{ listed = { coefficients = [0, 0, 1], modulus = 2, remainder = 1 } }`: the first that holds counts alone, even if its
-`<phase>/size_rule1`, … is 0, while the sizes of several `rule` add up. They are refused where the choice of
+`<phase>/size_rule1`, … is 0, while the sizes of several `rule` add up. With `signs = [1, 0, -1]` in it, h, k and l of that reflection
+must have these signs as well, 0 for an index of 0. They are refused where the choice of
 FullProf is not known, as on rhombohedral axes. A satellite follows a rule if the main reflection that it is listed by does: the FullProf
 manual gives its rules for h k l alone and says nothing of satellites. A fit with `texture_order` prints the texture index and the lowest density of the
 distribution, with a warning if that is negative. Terms that act alike must not be free together: `strain` and Y,

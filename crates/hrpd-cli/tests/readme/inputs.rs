@@ -555,6 +555,11 @@ const PIECES: &[Entry] = &[
         &[],
         SIZE,
     ),
+    (
+        "signs = [1, 0, -1]",
+        &[],
+        "[[phase]]\nsize = { extra = [{ listed = { coefficients = [1, 0, 0], @ } }] }",
+    ),
     ("form = 2", &[], "[[phase]]\nshifts = [{ @ }]"),
     (
         "{ listed = { coefficients = [0, 1, 0], modulus = 3, remainder = 1 } }",

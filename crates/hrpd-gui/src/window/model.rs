@@ -1869,7 +1869,7 @@ fn list(
                 changed(crate::forms::with(spec, pointer, part))
             });
         }
-        desk.form(ui, &key, spec, phases, changed);
+        desk.form(ui, &key, &crate::forms::with_signs(spec), phases, changed);
         desk.more(ui, &key, spec, examples, changed);
         if matches!(kind, "roughness" | "pitschke") && !has_mu_r {
             let words = "Multiplies the intensities by the absorption of a capillary, as FullProf \
