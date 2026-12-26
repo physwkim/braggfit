@@ -1447,7 +1447,7 @@ fn general_size(
     let first = active(&params)?;
     let owner = &member.name;
     let model = member.contribution.size_model.item;
-    if kind == -1 && (member.size_share.is_none() || member.contribution.flight.is_some()) {
+    if kind == -1 && member.size_share.is_none() {
         let reason = "the program makes no use of the generalised size beside this strain model; \
                       it is left out";
         log.note(first.line, SIZE, reason);
@@ -1605,7 +1605,7 @@ fn strain(
         };
         let params = reader.coded(list.len());
         active(&params)?;
-        if kind == -1 && contribution.flight.is_some() {
+        if kind == -1 && contribution.flight.is_some() && member.size_share.is_none() {
             let reason = "Str -1 over times of flight: the program widens by another law than the \
                           manual gives";
             return refuse(reason, log);

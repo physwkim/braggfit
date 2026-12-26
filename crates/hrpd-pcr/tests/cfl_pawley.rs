@@ -1126,9 +1126,11 @@ fn sizes_and_strains_by_direction_are_taken_over_times() {
     rules.is("Salt/size_rule1", 0.8);
     rules.is("Salt/size_rule2", 0.5);
 
-    let two = "Aniso_SIZE Quadratic_Form 0.05 0.05 0.05\n  Aniso_STRAIN Quartic_Form 2.0 1.0";
-    let told = &rewritten(&timed(two)).unwrap().unsupported;
-    assert_eq!(told.len(), 1, "{told:?}");
+    let forms = "Aniso_SIZE Quadratic_Form 0.05 0.03 0.02\n  Aniso_STRAIN Quartic_Form 2.0 1.0";
+    let project = of(forms);
+    project.is("Salt/size_020", 0.03);
+    project.is("Salt/s400", 2.0);
+    project.is("Salt/s040", 1.0);
 }
 
 #[test]

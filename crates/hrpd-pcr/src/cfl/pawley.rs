@@ -916,12 +916,7 @@ impl<'a> Maker<'a> {
                 self.note(line, "without effect with this profile");
             } else {
                 let (strain, lorentzian, values) = strained(line, &phase.symbol)?;
-                let has_form = phase.sizes.get(&p).is_some_and(Size::is_quadratic);
-                if is_timed && has_form && strain.law == Law::Quartic {
-                    let reason =
-                        "over times of flight not converted beside a size by Quadratic_Form";
-                    self.unsupported(line, reason);
-                } else if strain.law == Law::Harmonics && matches!(strain.model, 11 | 12) {
+                if strain.law == Law::Harmonics && matches!(strain.model, 11 | 12) {
                     let reason = "left out: the program does not widen by them for a hexagonal \
                                   crystal; `harmonic_strain` of a project does";
                     self.note(line, reason);
@@ -2278,6 +2273,11 @@ impl Maker<'_> {
     /// file takes.
     fn directed_shares(&mut self) {
         for index in 0..self.phases.len() {
+            if self.phases[index].generalised() == -1 {
+                for &p in &self.phases[index].patterns {
+                    (self.made.sizes).insert((index + 1, p), SizeShare::default());
+                }
+            }
             for (p, size) in self.phases[index].sizes.clone() {
                 let place = Place::Both(index, p);
                 let key = (place, DIRECTED_SIZE_SHARE.to_owned());
