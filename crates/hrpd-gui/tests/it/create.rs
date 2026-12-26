@@ -258,7 +258,10 @@ fn a_change_that_is_not_saved_is_asked_about_and_a_refusal_changes_nothing() {
     // One with an error in it: the form stays and says why.
     std::fs::write(there.join("g.cif"), "nothing").unwrap();
     screen.typed("Wavelength", "1.2");
+    assert!(screen.sees("X-ray tube"));
     screen.click("Neutrons");
+    screen.settle();
+    assert!(!screen.sees("X-ray tube"), "neutrons come from no tube");
     screen.click("the intensity at its 2θ");
     screen.click("Create");
     screen.until("reason", |s| s.sees("g.cif"));

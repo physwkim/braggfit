@@ -714,13 +714,20 @@ impl Form {
         ui.horizontal(|ui| {
             field(ui, "Wavelength", UNKNOWN, &mut self.wavelength);
             let mut tube = None;
-            let combo = ComboBox::from_id_salt("tube").width(110.0);
-            let shown = combo.selected_text("X-ray tube").show_ui(ui, |ui| {
-                for element in emission::tubes() {
-                    ui.selectable_value(&mut tube, Some(element), format!("{element} Kα1 + Kα2"));
-                }
-            });
-            name(ui.ctx(), shown.response.id, "X-ray tube");
+            let xray = matches!(self.fields.radiation, None | Some(Beam::Xray));
+            if xray {
+                let combo = ComboBox::from_id_salt("tube").width(110.0);
+                let shown = combo.selected_text("X-ray tube").show_ui(ui, |ui| {
+                    for element in emission::tubes() {
+                        ui.selectable_value(
+                            &mut tube,
+                            Some(element),
+                            format!("{element} Kα1 + Kα2"),
+                        );
+                    }
+                });
+                name(ui.ctx(), shown.response.id, "X-ray tube");
+            }
             let lines = tube.and_then(|tube| emission::tube(tube).ok());
             if let Some((first, Second { wavelength, ratio })) = lines {
                 self.wavelength = first.to_string();
