@@ -1,13 +1,14 @@
 use std::fmt::Write as _;
 
 use hrpd_engine::{
-    Component, ExtinctionModel, IntensityList, ListKind, Member, Phase, Radiation, TermSpec,
-    Weighting,
+    Component, ExtinctionModel, Flipping, IntensityList, ListKind, Member, Phase, Radiation,
+    TermSpec, Weighting, cell_axes,
 };
 
 use super::codes::Codes;
 use super::pattern::{Plan, Scope, leave_term};
-use super::{Files, Loss, Source, at, number};
+use super::{Files, Loss, Source, at, constant, number};
+use crate::convert::repeats;
 use crate::model::{
     Background, DomainScales, ListExtinction, ListScale, Optics, Param, Pattern, PatternControl,
     PatternOutput, Range, Shifts, WHITE,
@@ -23,6 +24,8 @@ const SCALES: usize = 6;
 
 /// How the reflections of a list stand in the control file.
 pub struct Listing {
+    /// Of flipping ratios.
+    pub field: Option<[f64; 3]>,
     pub has_partial: bool,
     /// Wavelengths of the reflections of a white beam.
     pub shortest: Option<f64>,
@@ -65,6 +68,7 @@ impl Listing {
         });
         let beams = all().filter_map(|own| own.beam.map(|beam| beam.wavelength));
         Self {
+            field: list.flipping.as_ref().map(|own| own.field),
             has_partial: all().any(|own| own.partial != [0.0; 2]),
             shortest: beams.reduce(f64::min),
             phases: domains.collect(),
@@ -109,10 +113,6 @@ pub fn pattern<'a>(
     if matches!(setup.radiation, Radiation::Electron) {
         let reason = "a list of electrons is not written by this version";
         codes.leave(here("radiation"), reason, Loss::File);
-    }
-    if list.flipping.is_some() {
-        let reason = "flipping ratios are not written by this version";
-        codes.leave(here("data"), reason, Loss::File);
     }
 
     let mut absorption = None;
@@ -244,6 +244,35 @@ struct Line<'a> {
     values: String,
 }
 
+/// The format and the head, with the matrix of the crystal whose third axis is the field.
+fn ratios(beam: &Flipping, wavelength: f64, phase: &Phase) -> String {
+    let (to, back) = cell_axes(phase.cell());
+    let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f64>();
+    let unit = |v: [f64; 3]| v.map(|x| x / dot(v, v).sqrt());
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [0, 1, 2].map(|i| a[(i + 1) % 3] * b[(i + 2) % 3] - a[(i + 2) % 3] * b[(i + 1) % 3])
+    };
+    let up = unit(to.map(|row| dot(row, beam.field)));
+    let least = (0..3).fold(0, |a, b| if up[b].abs() < up[a].abs() { b } else { a });
+    let across = unit(cross(
+        up,
+        [0, 1, 2].map(|i| if i == least { 1.0 } else { 0.0 }),
+    ));
+    let (ends, has_factors) = match beam.listed_nuclei {
+        true => (",2f12.6", 1),
+        false => ("", 0),
+    };
+    let (first, second) = (beam.polarization, beam.polarization * beam.flipper);
+    let mut text = format!(
+        "(3i5,2f15.4,i5{ends})\n{wavelength:?} 2 0 {first:?} {second:?} 1 0 {has_factors}\n"
+    );
+    for axis in [across, cross(up, across), up] {
+        let [x, y, z] = back.map(|row| dot(row, axis));
+        let _ = writeln!(text, "{x:14.9}{y:14.9}{z:14.9}");
+    }
+    text
+}
+
 fn file(
     source: &Source,
     member: &Member,
@@ -285,6 +314,32 @@ fn file(
     let mut text = format!("{title}\n");
     let indices = |own: &Component| own.hkl.map(|index| format!("{index:5}")).concat();
     let has_satellites = lines.iter().any(|line| line.of.satellite != 0);
+    if let Some(beam) = &list.flipping {
+        let has_domains =
+            !beam.twin_fields.is_empty() || lines.iter().any(|line| line.of.domain > 0);
+        if is_mixed || is_powder || has_sums || has_domains {
+            return Err(
+                "flipping ratios of a powder, of several phases, of domains or of sums of \
+                 reflections",
+            );
+        }
+        let is_beam = |share: f64| share > 0.0 && share <= 1.0;
+        if !is_beam(beam.polarization) || !is_beam(beam.polarization * beam.flipper) {
+            return Err("a polarization up or down that is not above 0 and at most 1");
+        }
+        text += &ratios(beam, setup.lines[0].wavelength, &phases[0]);
+        for Line { of, values } in &lines {
+            let _ = write!(text, "{}{values}{:5}", indices(of), 1);
+            if beam.listed_nuclei {
+                for value in of.partial {
+                    let value = value * PARTIAL / repeats(phases[0].space_group());
+                    let _ = write!(text, "{value:12.6}");
+                }
+            }
+            text.push('\n');
+        }
+        return Ok(text);
+    }
     if is_mixed {
         if is_powder || has_satellites || listing.has_partial || listing.shortest.is_some() {
             return Err(
@@ -411,7 +466,13 @@ pub fn scale(
     let own = |codes: &Codes, name: &str| plan.scope.name(codes, &format!("{phase}/{name}"));
     let domains = &listing.phases[place];
     let scale = own(codes, "scale");
-    let scale = codes.scaled(&scale, 1.0 / gain);
+    let scale = if listing.field.is_some() {
+        // A ratio has none, and that of the program is of the moments alone.
+        codes.claim(&scale);
+        constant(1.0)
+    } else {
+        codes.scaled(&scale, 1.0 / gain)
+    };
     let domains = if domains.count == 1 || listing.own_scales {
         let mut scales = vec![scale];
         for n in 2..=domains.count {
@@ -438,7 +499,8 @@ pub fn scale(
     };
 
     let mut extinction = ListExtinction::default();
-    let mut model = 0;
+    // FullProf calculates every ratio as zero without a model, whatever its value.
+    let mut model = i32::from(listing.field.is_some());
     for term in &plan.terms {
         let TermSpec::Extinction {
             phase, model: kind, ..

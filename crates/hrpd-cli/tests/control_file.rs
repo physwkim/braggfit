@@ -853,3 +853,106 @@ fn a_table_that_straight_lines_miss_is_named() {
         "{said}"
     );
 }
+
+const IONS: &str = r#"{"Fe3+": {"j0": [0.4, 12.0, 0.6, 5.0, 0.0, 1.0, 0.0],
+    "j2": [1.0, 15.0, 0.5, 6.0, 0.0, 1.0, 0.0]}}"#;
+
+/// The files of flipping ratios of an ion with that density.
+fn flipped(name: &str, kind: &str, density: &str) -> (PathBuf, String) {
+    let folder = folder(name);
+    let text = format!(
+        "COMM Made up\n   1   0   1   0   0   0   0   0   0   0   0   0   0   0   1   0   0   0   0\n   \
+         0   0   1   0   1   0   4   0   0   0   0   0   0   0   0   0   0\n \
+         10  0.10  1.00  1.00  1.00  1.00      5.0000   0.050000   120.0000   0.000   0.000\n       \
+         4\nOxide\n   2   0   0 0.0 0.0 1.0  10   4   0   0   0        0.000   0   0   0\n\
+         P 1 2/m 1              <--Space group symbol\n\
+         Fe3 {kind} 0 0 0.1 0.2 0.3 0.3 1.0 4 0\n 0 0 0 0 0\n {density}\
+         O1 O 0 0 0.5 0.1 0.2 0.5 1.0 0 0\n 0 0 0 0 0\n   \
+         1.500 0 0 0 0 0\n 0 0 0 0 0 0\n 0 0 0 0 0 0 0 1\n 0 0 0 0 0 0 0\n   \
+         5.0 6.0 7.5 90 100 90\n 0 0 0 0 0 0\n 0 0 0 0 0\n 0 0 0 0 0\n 5.0 120.0 1\n"
+    );
+    let mut list = String::from("Made up\n(3i4,2f10.6,i5,3f8.5)\n 0.9 2 0 0.95 0.931 0 0 1\n");
+    let lines = [
+        ([1, 0, 0], 1.0, 1.2),
+        ([0, 2, 0], 1.0, -0.8),
+        ([1, 1, 1], 0.81654, 0.9),
+        ([2, 0, 1], 0.91217, 1.5),
+        ([0, 1, 3], 0.16992, 2.1),
+        ([1, 2, 2], 0.70948, -1.1),
+    ];
+    for ([h, k, l], across, nuclear) in lines {
+        list +=
+            &format!("{h:4}{k:4}{l:4}  1.200000  0.010000    1 {across:.5}{nuclear:8.5} 0.30000\n");
+    }
+    std::fs::write(folder.join("a.pcr"), text).unwrap();
+    std::fs::write(folder.join("a.int"), list).unwrap();
+    std::fs::write(folder.join("ions.json"), IONS).unwrap();
+    let args = ["convert", "a.pcr", "--out", "first"];
+    done(
+        CONVERT,
+        &folder,
+        &[&args[..], &["--magnetic-form-factors", "ions.json"]].concat(),
+    );
+    let said = done(
+        HRPD,
+        &folder,
+        &["pcr", "first/project.toml", "--out", "b.pcr"],
+    );
+    (folder, said)
+}
+
+#[test]
+fn flipping_ratios_come_back() {
+    let table = "2.0 0.4 0 0 0 0 0\n 21.0 31.0 0 0 0 0 0\n 0 0 0 0 0 0 0\n 0 0 0 0 0 0 0\n";
+    let turned = "0.0 1.0 0.0 0.0";
+    let tilted = "30.0 1.0 0.0 0.0";
+    let multipoles = |frame: &str| {
+        format!(
+            "2.0 4.5 0 0 0 0 0\n 21.0 0 0 0 0 0 0\n 0 0 0 0.3 0.1 0.4 5.0\n 0 0 0 0 0 0 0\n \
+             0 0 0 0 0 0 0\n 0 0 0 0 0 0 0\n 0 0 0 0 0 0 0\n 0 0 0 0 0 0 0\n 0 0 0 0\n \
+             0 0 0 0\n 4 4 4 4 4 4\n {frame}\n"
+        )
+    };
+    let orbital = |frame: &str| {
+        format!(
+            "2.0 0.5 0.4 30.0 0.6 10.0 4.0\n 21.0 0 0 0 0 0 0\n 0 0 0 0 0 0 0\n 0 0 0 0 0 0 0\n \
+             4 -2\n {frame}\n"
+        )
+    };
+    let cases = [
+        ("mpol", "MPOL", table.to_owned()),
+        ("mult", "MULT", multipoles(turned)),
+        ("mult-tilted", "MULT", multipoles(tilted)),
+        ("dipo", "DIPO", orbital(turned)),
+        ("dipo-tilted", "DIPO", orbital(tilted)),
+    ];
+    for (name, kind, density) in cases {
+        let (folder, _) = flipped(name, kind, &density);
+        let args = ["convert", "b.pcr", "--out", "second"];
+        let table = ["--magnetic-form-factors", "b_form_factors.txt"];
+        let has_table = folder.join(table[1]).exists();
+        assert_eq!(has_table, kind == "MPOL", "{name}");
+        let more = if has_table { &table[..] } else { &[] };
+        done(CONVERT, &folder, &[&args[..], more].concat());
+        let read = |at: &str| snapshot(&folder.join(at).join("project.toml"));
+        let (first, second) = (read("first"), read("second"));
+        same_curve(&first, &second);
+        let moment = &second.params["Oxide/Fe3/c1"];
+        assert!(matches!(moment.state, State::Free { .. }), "{name}");
+    }
+}
+
+#[test]
+fn a_ratio_the_program_has_no_words_for_is_not_written() {
+    let table = "2.0 0 0 0 0 0 0\n 0 0 0 0 0 0 0\n 0 0 0 0 0 0 0\n 0 0 0 0 0 0 0\n";
+    let (folder, _) = flipped("impossible", "MPOL", table);
+    let path = folder.join("first/project.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let text = changed(&text, &[("polarization = 0.95", "polarization = 0.0")]);
+    std::fs::write(&path, text).unwrap();
+    let args = ["pcr", "first/project.toml", "--out", "c.pcr", "--anyway"];
+    let output = run(HRPD, &folder, &args);
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success() && !folder.join("c.pcr").exists());
+    assert!(said.contains("polarization"), "{said}");
+}

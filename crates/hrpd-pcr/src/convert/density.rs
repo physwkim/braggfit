@@ -19,7 +19,7 @@ use crate::text::{Issue, Number};
 
 type Matrix = [[f64; 3]; 3];
 
-const BOHR: f64 = 0.529_177_21;
+pub(crate) const BOHR: f64 = 0.529_177_21;
 
 /// The field of a list to calculate, vertical in the laboratory.
 fn vertical(own: &SimulatedList) -> Option<Ratios> {
@@ -766,7 +766,7 @@ fn rank(mut rows: Vec<Vec<f64>>) -> usize {
 /// The Cartesian axes x, y, z in which the project has the functions of a site: z along its axis
 /// of the highest order, or c where that is not a single one, and x next to a, or to b when a is
 /// along z.
-fn frame(site: &[Rotation], to: &Matrix) -> Matrix {
+pub(crate) fn frame(site: &[Rotation], to: &Matrix) -> Matrix {
     let mut highest = 1;
     let mut found: Vec<[i32; 3]> = Vec::new();
     for rotation in site {
@@ -837,7 +837,7 @@ fn axis(rotation: &Rotation, order: i32) -> [i32; 3] {
 
 /// The spherical harmonic of `l` and `m`, with cos mφ for m ≥ 0 and sin |m|φ below, and a mean
 /// square of 1 over the sphere.
-pub(super) fn harmonic(l: usize, m: i32, [x, y, z]: [f64; 3]) -> f64 {
+pub(crate) fn harmonic(l: usize, m: i32, [x, y, z]: [f64; 3]) -> f64 {
     let order = m.unsigned_abs() as usize;
     let mut p = (1..=order).map(|k| (2 * k - 1) as f64).product::<f64>();
     let mut previous = 0.0;
@@ -859,7 +859,7 @@ pub(super) fn harmonic(l: usize, m: i32, [x, y, z]: [f64; 3]) -> f64 {
 }
 
 /// The mean of |y| over the sphere.
-fn mean_size(l: usize, m: i32) -> f64 {
+pub(crate) fn mean_size(l: usize, m: i32) -> f64 {
     const STEPS: usize = 20_000;
     let step = 2.0 / STEPS as f64;
     let heights = (0..STEPS).map(|i| -1.0 + (i as f64 + 0.5) * step);
@@ -898,13 +898,13 @@ pub(super) fn sphere(l: usize) -> Vec<([f64; 3], f64)> {
 }
 
 /// The orders m of the project: 0, 1, −1, 2, −2 …
-pub(super) fn orders(l: usize) -> impl Iterator<Item = i32> {
+pub(crate) fn orders(l: usize) -> impl Iterator<Item = i32> {
     let l = l as i32;
     std::iter::once(0).chain((1..=l).flat_map(|m| [m, -m]))
 }
 
 /// The coefficients in `ours` of a function of a Cartesian direction.
-fn expanded(l: usize, ours: &Matrix, of: impl Fn([f64; 3]) -> f64) -> Vec<f64> {
+pub(crate) fn expanded(l: usize, ours: &Matrix, of: impl Fn([f64; 3]) -> f64) -> Vec<f64> {
     let back = transposed(ours);
     let points = sphere(l);
     let mean = |m: i32| {
@@ -918,7 +918,7 @@ fn expanded(l: usize, ours: &Matrix, of: impl Fn([f64; 3]) -> f64) -> Vec<f64> {
 
 /// The functions the project has at the site, with the ends of their names, in the harmonics of
 /// `ours`: the mean of each harmonic over the rotations, made orthonormal in the order of m.
-fn symmetrized(
+pub(crate) fn symmetrized(
     l: usize,
     site: &[Rotation],
     (to, back): (&Matrix, &Matrix),
@@ -956,7 +956,7 @@ fn symmetrized(
 }
 
 /// A rotation of fractional coordinates in Cartesian axes.
-fn cartesian(rotation: &Rotation, (to, back): (&Matrix, &Matrix)) -> Matrix {
+pub(crate) fn cartesian(rotation: &Rotation, (to, back): (&Matrix, &Matrix)) -> Matrix {
     let columns = transposed(back);
     let made = columns.map(|v| turned(to, rotation.map(|row| dot(row.map(f64::from), v))));
     transposed(&made)

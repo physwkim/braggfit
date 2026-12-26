@@ -9,13 +9,14 @@ use phasesmith_workflows::SiteCoordinateModel;
 
 use super::codes::Codes;
 use super::crystallite::{Listed, crystallite, kinds as of_crystallites};
+use super::density::{self, Table};
 use super::group::named;
 use super::magnetic;
 use super::pattern::{Plan, Scope, leave_term};
 use super::scattering::Kinds;
 use super::shape::{limit, shape};
 use super::{ExportError, Files, Loss, at, constant, flight, list, number};
-use crate::convert::{COMPONENTS, DISPLACEMENT, INDICES, TOLERANCE, directions, tensors};
+use crate::convert::{COMPONENTS, DISPLACEMENT, INDICES, TOLERANCE, directions, repeats, tensors};
 use crate::model::{
     Atom, Beta, Cell, Contribution, ContributionControl, Orientation, Param, Phase, PhaseControl,
     PhaseExtra, Sample, Shape, Site, Widths,
@@ -34,6 +35,7 @@ pub fn phases(
     codes: &mut Codes,
     stem: &str,
     files: &mut Files,
+    table: &mut Table,
 ) -> Result<(Vec<Phase>, Vec<Settled>), ExportError> {
     let mut names: Vec<&str> = Vec::new();
     for phase in plans.iter().flat_map(|plan| plan.phases) {
@@ -55,6 +57,22 @@ pub fn phases(
             let there = |plan: &&Plan| plan.phases.iter().any(|phase| phase.name == name);
             let there = || plans.iter().filter(there);
             let in_list = |plan: &Plan| plan.list.is_some() && plan.is_neutron;
+            let is_ratio =
+                |plan: &Plan| plan.list.as_ref().is_some_and(|list| list.field.is_some());
+            if there().any(is_ratio) {
+                if there().count() > 1 {
+                    let reason = "flipping ratios and another pattern of one phase";
+                    codes.leave(name, reason, Loss::File);
+                }
+                let (mut own, _) = phase(name, plans, kinds, codes, &mut below, &mut settled)?;
+                for plan in there().take(1) {
+                    for known in plan.phases.iter().filter(|own| own.name == name) {
+                        density::add(&mut own, (plan, known), kinds, codes, table);
+                    }
+                }
+                made.push(own);
+                continue;
+            }
             if there().all(in_list) {
                 let of_all =
                     magnetic::phase(name, true, plans, kinds, codes, &mut below, &mut settled)?;
@@ -318,14 +336,17 @@ pub fn contribution(
     if let Some(listing) = &plan.list {
         made.control.item.irf = match (plan.phases.len() > 1, listing.has_partial) {
             (true, _) => 0,
-            (false, true) => -4,
-            (false, false) => 4,
+            (false, true) if listing.field.is_none() => -4,
+            _ => 4,
         };
         made.shape.pref1 = constant(1.0);
         // 0 stands for 1.
         let weight = listing.weight(place);
         made.orientation.item.rmu_a = number(if weight == 1.0 { 0.0 } else { weight });
-        let gain = plan.factor * points;
+        let gain = match listing.field {
+            Some(_) => plan.factor * points / repeats(phase.space_group()).powi(2),
+            None => plan.factor * points,
+        };
         made.list = Some(list::scale(plan, listing, place, gain, codes));
         return Ok((made, None));
     }

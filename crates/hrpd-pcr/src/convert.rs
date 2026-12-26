@@ -7,6 +7,9 @@ mod commands;
 mod cone;
 mod correction;
 mod density;
+pub(crate) use density::{
+    BOHR, cartesian, expanded, frame, harmonic, mean_size, orders, symmetrized,
+};
 mod domains;
 mod energy;
 mod flight;
@@ -18,6 +21,7 @@ mod list;
 mod magnetic;
 mod modes;
 mod objects;
+pub(crate) use objects::rotations_at;
 mod order;
 mod partial;
 mod peaks;
@@ -2560,7 +2564,7 @@ pub(crate) fn asked_for(group: &SpaceGroup, cell: UnitCell) -> Option<(Lattice, 
 
 /// By how much a structure factor exceeds that over the operations without centring and inversion,
 /// which the program has in some places.
-fn repeats(group: &SpaceGroup) -> f64 {
+pub(crate) fn repeats(group: &SpaceGroup) -> f64 {
     let turned = group
         .rotations()
         .contains(&[[-1, 0, 0], [0, -1, 0], [0, 0, -1]]);
