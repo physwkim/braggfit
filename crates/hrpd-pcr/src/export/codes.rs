@@ -123,9 +123,14 @@ impl<'a> Codes<'a> {
 
     /// A sum of parameters, each with its gain.
     pub fn sum(&mut self, terms: &[(String, f64)]) -> Param {
+        self.raised(terms, 0.0)
+    }
+
+    /// Such a sum with a constant part.
+    pub fn raised(&mut self, terms: &[(String, f64)], by: f64) -> Param {
         let value = terms.iter().map(|(name, gain)| gain * self.value(name));
-        let value = value.sum();
-        self.linear(value, terms)
+        let value: f64 = value.sum();
+        self.linear(value + by, terms)
     }
 
     /// A value that changes with parameters by their gains.

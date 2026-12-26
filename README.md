@@ -210,11 +210,23 @@ along from the `.spr` file beside it. `hrpd rietveld` refines the same file from
 The other way, `hrpd pcr pbso4.toml --out pbso4.pcr` writes a project as a PCR file for FullProf, with the present values,
 what is refined, ties and limits as codewords, and the names of our parameters as comments. Beside it come the measured
 points and, where a phase needs one, its list of reflections. Powder patterns of one wavelength (or two lines) are
-written, X-rays and neutrons, and those of times of flight, with any number of phases and patterns, Rietveld or Le Bail;
-not yet energies and lists of a crystal. Moments are written with matrices or basis functions under the operators they obey, and
-otherwise atom by atom; a phase with nuclei and moments becomes two phases of one cell and scale. The form factors, f′ and
-f″ and the scattering lengths are ours, so the curve is ours too. What the file cannot say is printed. If the curve would differ by it, nothing is written unless `--anyway` is
-given: a thin or transparent plate, a film, roughness by Suortti, extinction at one wavelength or of nuclei and moments together, displacement waves, sizes and strains without a counterpart there.
+written, X-rays and neutrons, and those of times of flight, with any number of phases and patterns, Rietveld or Le Bail,
+and lists of integrated intensities of crystals and powders with their domains, also in a white beam; not yet energies
+and flipping ratios. Moments are written with matrices or basis functions under the operators they obey, and otherwise
+atom by atom; a phase with nuclei and moments becomes two phases of one cell and scale, in a list one phase of both. The
+form factors, f′ and f″ and the scattering lengths are ours, so the curve is ours too. FullProf joins the points of a
+table of form factors by straight lines; where these miss our curve by more than 0.1 % it is said. What the file cannot say is printed. Where the
+curve could differ by it, the file is read back, and the largest difference of the two curves is told in % of the
+highest point, with Rwp of both. Up to 0.1 % the file is written with that note, above it only with `--anyway`: a thin
+or transparent plate, a film, roughness by Suortti, extinction at one wavelength or of nuclei and moments together,
+displacement waves, sizes and strains without a counterpart there.
+
+FullProf has the height of a peak at each point and not the mean over a bin, so W (Sig-1 over times) of the file holds
+the width of the bins as well, as a W refined in FullProf does. For peaks of Gaussian and Voigt form this holds to 0.1 %
+up to bins of about a quarter of the FWHM; other shapes with long tails lose more. Of more than two lines of the
+radiation two are written, with the mean wavelengths, the ratio and the mean width of those they stand for; the message
+names them.
+
 In the window it is "PCR file for FullProf…" in the menu "Export", which tells what the file lacks before it asks for a
 name; for a client the tool `export` with the kind `pcr`.
 What only changes a refinement, as restraints or the atoms of a rigid body, which are written free, is named and written.

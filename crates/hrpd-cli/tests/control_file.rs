@@ -63,7 +63,7 @@ fn same_curve(ours: &Snapshot, back: &Snapshot) {
     for (ours, back) in ours.iter().zip(&back) {
         assert_eq!(ours.calculated.len(), back.calculated.len());
         let top = ours.calculated.iter().copied().fold(0.0, f64::max);
-        assert!(top > 100.0, "{top}");
+        assert!(top > 1.0, "{top}");
         for (own, other) in ours.calculated.iter().zip(&back.calculated) {
             assert!((own - other).abs() < 2e-4 * top, "{other} for {own}");
         }
@@ -71,8 +71,20 @@ fn same_curve(ours: &Snapshot, back: &Snapshot) {
 }
 
 fn from_a_control_file(name: &str, text: &str, geometry: &str) {
+    let (first, second) = from_files(name, &[("a.pcr", text)], geometry);
+    same(&first, &second);
+}
+
+/// The first is the control file.
+fn from_files(
+    name: &str,
+    files: &[(&str, &str)],
+    geometry: &str,
+) -> (Arc<Snapshot>, Arc<Snapshot>) {
     let folder = folder(name);
-    std::fs::write(folder.join("a.pcr"), text).unwrap();
+    for (name, text) in files {
+        std::fs::write(folder.join(name), text).unwrap();
+    }
     let convert = |from: &str, to: &str| {
         let args = ["convert", from, "--out", to, "--geometry", geometry];
         done(CONVERT, &folder, &args);
@@ -84,7 +96,7 @@ fn from_a_control_file(name: &str, text: &str, geometry: &str) {
         &folder,
         &["pcr", "first/project.toml", "--out", "b.pcr"],
     );
-    same(&snapshot(&first), &snapshot(&convert("b.pcr", "second")));
+    (snapshot(&first), snapshot(&convert("b.pcr", "second")))
 }
 
 #[test]
@@ -231,6 +243,195 @@ fn the_depth_of_the_beam_in_a_plate_is_a_shift_where_no_width_shows_it() {
     std::fs::write(folder.join("p.toml"), model(50.0)).unwrap();
     let refused = run(HRPD, &folder, &["pcr", "p.toml", "--out", "x.pcr"]);
     assert!(!refused.status.success());
+}
+
+/// The largest difference in % that the command tells, and all that it tells.
+fn apart(said: &str) -> f64 {
+    let (_, rest) = said.split_once("the curve of the file is ").expect(said);
+    rest.split_once(" %").unwrap().0.parse().unwrap()
+}
+
+/// What the command says of a project of bins with that shape and W where it writes the file, or
+/// where it does not.
+fn told(name: &str, shape: &str, w: f64, writes: bool) -> (PathBuf, String) {
+    let model = format!("{HEAD}{PHASE}{VALUES}")
+        .replace("sampling = \"point\"", "sampling = { bin_width = 0.02 }")
+        .replace("wavelength = 1.2\n", &format!("wavelength = 0.62\n{shape}"))
+        .replace("axial = [0.01, 0.01]\n", "")
+        .replace("\"pattern/U\" = 0.002\n\"pattern/V\" = -0.001\n", "")
+        .replace("\"pattern/W\" = 0.002", &format!("\"pattern/W\" = {w}"))
+        .replace("\"pattern/X\" = 0.02\n", "\"pattern/X\" = 0.0\n");
+    let folder = made(name, &model);
+    let done = run(HRPD, &folder, &["pcr", "p.toml", "--out", "w.pcr"]);
+    let said = String::from_utf8(done.stderr).unwrap();
+    assert_eq!(done.status.success(), writes, "{said}");
+    assert_eq!(folder.join("w.pcr").exists(), writes, "{said}");
+    (folder, said)
+}
+
+#[test]
+fn a_bin_goes_into_the_width() {
+    let (folder, said) = told("bins", "", 0.002, true);
+    assert!(said.contains("W holds the width of the bin"), "{said}");
+    assert!(apart(&said) < 0.02 && said.contains("; Rwp "), "{said}");
+    done(CONVERT, &folder, &["convert", "w.pcr", "--out", "back"]);
+    let back = snapshot(&folder.join("back/project.toml"));
+    let width = back.params["pattern/W"].value - 0.002;
+    assert!((width - 0.02 * 0.02 / 12.0).abs() < 1e-9, "{width}");
+}
+
+#[test]
+fn a_bin_goes_into_the_width_of_other_shapes() {
+    // At the top a growth of the FWHM does what the bin does, and less well beside it.
+    for (shape, most) in [
+        ("{ name = \"gaussian\" }", 0.02),
+        ("{ name = \"lorentzian\" }", 0.6),
+        ("{ name = \"pseudo_voigt\", eta = [0.5, 0] }", 0.4),
+        ("{ name = \"pearson_vii\", m = [1.5, 0, 0] }", 0.4),
+    ] {
+        let writes = shape.contains("gaussian");
+        let (_, said) = told(
+            "bins-of-shapes",
+            &format!("shape = {shape}\n"),
+            0.002,
+            writes,
+        );
+        assert!(apart(&said) < most, "{shape}: {said}");
+    }
+}
+
+#[test]
+fn a_bin_as_wide_as_the_peaks_is_refused_with_the_difference() {
+    let (_, said) = told("wide-bins", "", 1e-4, false);
+    assert!(apart(&said) > 0.1, "{said}");
+    assert!(
+        said.contains("; Rwp ") && said.contains("--anyway"),
+        "{said}"
+    );
+}
+
+#[test]
+fn two_lines_on_a_plate_are_written() {
+    let lines = "[[instrument.line]]\nwavelength = 1.5406\nweight = 1.0\n\
+                 [[instrument.line]]\nwavelength = 1.5444\nweight = 0.5\n\
+                 [specimen.plate]\nmu_per_cm = 1000.0\n";
+    let model = format!("{HEAD}{lines}{PHASE}{VALUES}").replace("wavelength = 1.2\n", "");
+    let folder = made(
+        "two-lines",
+        &model.replace("[model]\nbackground_terms = 4\n", ""),
+    );
+    // Just outside the excluded region, and at its edge once the file has rounded it.
+    let data = std::fs::read_to_string(folder.join("d.xye")).unwrap();
+    let edge = data
+        .lines()
+        .find(|l| l.starts_with("61 ") || l.starts_with("61.0"));
+    let edge = edge.unwrap();
+    let moved = format!("61.00000000000001 {}", edge.split_once(' ').unwrap().1);
+    std::fs::write(folder.join("d.xye"), data.replace(edge, &moved)).unwrap();
+    let said = done(HRPD, &folder, &["pcr", "p.toml", "--out", "w.pcr"]);
+    assert!(apart(&said) <= 0.1, "{said}");
+}
+
+#[test]
+fn of_more_lines_two_are_offered() {
+    let lines: String = [(1.5405, 3.0), (1.5411, 1.0), (1.5444, 2.0)]
+        .iter()
+        .map(|(at, weight)| format!("[[instrument.line]]\nwavelength = {at}\nweight = {weight}\n"))
+        .collect();
+    let model = format!("{HEAD}{lines}{PHASE}{VALUES}").replace("wavelength = 1.2\n", "");
+    let folder = made(
+        "lines",
+        &model.replace("[model]\nbackground_terms = 4\n", ""),
+    );
+    let args = ["pcr", "p.toml", "--out", "w.pcr"];
+    let said = String::from_utf8(run(HRPD, &folder, &args).stderr).unwrap();
+    let two = "1.540650 Å and 1.544400 Å with the ratio 0.5000";
+    assert!(said.contains(two) && apart(&said) > 0.1, "{said}");
+    done(HRPD, &folder, &[&args[..], &["--anyway"]].concat());
+    done(CONVERT, &folder, &["convert", "w.pcr", "--out", "back"]);
+    let back = snapshot(&folder.join("back/project.toml"));
+    let lines = &back.experiment.patterns[0].setup.lines;
+    assert_eq!(lines.len(), 2);
+    assert!((lines[0].wavelength - 1.54065).abs() < 1e-6, "{lines:?}");
+}
+
+#[test]
+fn a_bin_goes_into_the_width_over_times() {
+    let bank = format!("[instrument.time_of_flight]\n{BACK}pulse = \"symmetric\"\n");
+    let folder = of_times("time-bins", &bank, "", "");
+    let path = folder.join("p.toml");
+    let model = std::fs::read_to_string(&path).unwrap();
+    let points: Vec<String> = (0..1500)
+        .map(|i| format!("{} 100 10\n", 6000.0 * (0.0008 * f64::from(i)).exp()))
+        .collect();
+    std::fs::write(folder.join("t.xye"), points.concat()).unwrap();
+    let bins = "sampling = { relative_bin_width = 0.0008 }";
+    std::fs::write(&path, model.replace("sampling = \"point\"", bins)).unwrap();
+    let said = done(HRPD, &folder, &["pcr", "p.toml", "--out", "w.pcr"]);
+    assert!(
+        said.contains("Sig-1 holds") && apart(&said) <= 0.1,
+        "{said}"
+    );
+    done(CONVERT, &folder, &["convert", "w.pcr", "--out", "back"]);
+    let back = snapshot(&folder.join("back/project.toml"));
+    let more = back.params["pattern/sigma1"].value - 30.0;
+    assert!(
+        (more - (0.0008_f64 * 6000.0).powi(2) / 12.0).abs() < 1e-6,
+        "{more}"
+    );
+}
+
+#[test]
+fn a_curve_of_the_spectrum_is_named() {
+    let bank = format!(
+        "[instrument.time_of_flight]\n{BACK}pulse = \"symmetric\"\n\
+         curve = {{ range = [5000, 21000], terms = 2 }}\n"
+    );
+    let values = "\"pattern/spectrum/1\" = { value = 0.3, refine = true }\n";
+    let folder = of_times("spectrum-curve", &bank, "", values);
+    let refused = run(HRPD, &folder, &["pcr", "p.toml", "--out", "w.pcr"]);
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        said.contains("the curve of the spectrum of pattern") && apart(&said) > 0.1,
+        "{said}"
+    );
+    assert!(!said.contains("spectrum/1"), "{said}");
+}
+
+#[test]
+fn roughness_of_a_film_is_left_off() {
+    let specimen = "[specimen.film]\nlayers = [{ phase = \"c\", mu_t = 0.5 }]\nroughness = { c = 0.3, tau = 0.1 }\n";
+    let model =
+        format!("{HEAD}{PHASE}{VALUES}").replace("[model]\n", &format!("{specimen}[model]\n"));
+    let folder = made("rough", &model);
+    let args = ["pcr", "p.toml", "--out", "w.pcr"];
+    let said = String::from_utf8(run(HRPD, &folder, &args).stderr).unwrap();
+    assert!(
+        said.contains("roughness of pattern: the program reads it only") && apart(&said) > 0.1,
+        "{said}"
+    );
+    done(HRPD, &folder, &[&args[..], &["--anyway"]].concat());
+    done(CONVERT, &folder, &["convert", "w.pcr", "--out", "back"]);
+    let back = snapshot(&folder.join("back/project.toml"));
+    assert!(!back.params.contains_key("pattern/roughness_c"));
+}
+
+#[test]
+fn a_phase_without_a_model_is_compared_with_the_intensities_of_the_data() {
+    let model = format!("{HEAD}{PHASE}lebail = true\n{VALUES}")
+        .replace("sampling = \"point\"", "sampling = { bin_width = 0.02 }");
+    let folder = made("extracted", &model);
+    // One peak on the background.
+    let points: Vec<String> = (0..4001)
+        .map(|i| {
+            let x = 20.0 + 0.02 * f64::from(i);
+            let peak = 1000.0 * (-((x - 33.4) / 0.08).powi(2)).exp();
+            format!("{x:.2} {:.3} 10\n", 50.0 + peak)
+        })
+        .collect();
+    std::fs::write(folder.join("d.xye"), points.concat()).unwrap();
+    let said = done(HRPD, &folder, &["pcr", "p.toml", "--out", "w.pcr"]);
+    assert!(apart(&said) > 0.0, "{said}");
 }
 
 #[test]
@@ -469,6 +670,186 @@ fn extinction_of_nuclei_and_moments_together_is_refused() {
     let said = String::from_utf8(refused.stderr).unwrap();
     assert!(
         !refused.status.success() && said.contains("c/extinction"),
+        "{said}"
+    );
+}
+
+const CRYSTAL: &str = include_str!("../../hrpd-pcr/tests/data/list.pcr");
+/// Made up, as the lists below.
+const TWINNED: &str = "Made up\n(3i4,2f8.1,i4)\n 1.5000 0 1\n   \
+                       1   0   0   -90.0     3.0   1\n   \
+                       0   1   0    90.0     3.0   2\n   \
+                       0   0   2   120.0     4.0   1\n";
+
+fn changed(text: &str, changes: &[(&str, &str)]) -> String {
+    changes
+        .iter()
+        .fold(text.into(), |text: String, (old, new)| {
+            assert_eq!(text.matches(old).count(), 1, "{old}");
+            text.replace(old, new)
+        })
+}
+
+fn list_comes_back(name: &str, text: &str, list: &str) {
+    let files = [("a.pcr", text), ("a.int", list)];
+    let (first, second) = from_files(name, &files, "capillary");
+    same(&first, &second);
+}
+
+#[test]
+fn a_twinned_crystal_comes_back() {
+    list_comes_back("twin", CRYSTAL, TWINNED);
+    let scales = "   3.000       1.000       0.000       0.000       0.000       0.000\n       \
+                  31.00       41.00        0.00        0.00        0.00        0.00\n";
+    let head = "0.0000    1      0      0      0\n";
+    let shares = |codes: &str| {
+        let line = format!("2 0.2 0.3 0.9\n{codes}\n");
+        let changes = [
+            (head, "0.0000    1      0      0      3\n"),
+            ("       6    !Number", "       7    !Number"),
+            (scales, &*line),
+        ];
+        changed(CRYSTAL, &changes)
+    };
+    let third = changed(TWINNED, &[("120.0     4.0   1", "120.0     4.0   3")]);
+    list_comes_back("share", &shares("31 41 0"), &third);
+    // The first of our domains, which has the rest, comes last.
+    let files = [("a.pcr", &*shares("31 41 71")), ("a.int", &third)];
+    let (first, second) = from_files("shares", &files, "capillary");
+    same_curve(&first, &second);
+    let share = |project: &Snapshot, name: &str| project.params[name].value;
+    assert_eq!(share(&second, "Oxide/twin2"), share(&first, "Oxide/twin3"));
+    assert!(matches!(
+        second.params["Oxide/twin3"].state,
+        State::Free { .. }
+    ));
+}
+
+#[test]
+fn anisotropic_extinction_and_partial_factors_come_back() {
+    let changes = [
+        ("0.500      0.000      0.000", "0.500      0.400      0.300"),
+        ("0.000       1\n      51", "0.000       4\n      51"),
+        ("1.0   0   4   0", "1.0   0  -4   0"),
+        PLAIN[2],
+        PLAIN[3],
+    ];
+    let list = "Made up\n(3i4,2f8.1,i4,2f8.3)\n 1.5000 0 0\n   \
+                1   0   0    90.0     3.0   1   0.500   0.000\n   \
+                0   0   2   120.0     4.0   2  -0.200   0.100\n";
+    list_comes_back("partial", &changed(CRYSTAL, &changes), list);
+}
+
+const PLAIN: [(&str, &str); 4] = [
+    ("  0.500      0.000", "  0.000      0.000"),
+    ("      51.00       0.00", "       0.00       0.00"),
+    ("     0.00200 ", "     0.00000 "),
+    ("       61.00 ", "        0.00 "),
+];
+
+#[test]
+fn lines_of_a_powder_come_back() {
+    let list = "Made up\n(3i4,2f8.1,i4)\n 1.5000 0 2\n   \
+                1   0   0    90.0     3.0   1\n   0   0   2   120.0     4.0   1\n";
+    list_comes_back("lines", &changed(CRYSTAL, &PLAIN), list);
+}
+
+#[test]
+fn a_crystal_in_a_white_beam_comes_back() {
+    let white = [
+        (
+            "\n   1   0   1   0   0   0   0   0   3",
+            "\n  -1   0   1   0   0   0   0   0   3",
+        ),
+        ("0.0000    1      0      0", "0.0000   -1      0      0"),
+    ];
+    let list = "Made up\n! h k l F2 sigma scale lambda 2theta absorption path\n\
+                (3i4,2f8.1,i4,4f8.4)\n   \
+                1   0   0    90.0     3.0   1  1.5000 21.0600  0.9000  0.1000\n   \
+                0   0   2   120.0     5.0   2  0.9000 19.9000  0.8000  0.1000\n";
+    let changes = [&white[..], &PLAIN[2..]].concat();
+    list_comes_back("white", &changed(CRYSTAL, &changes), list);
+}
+
+#[test]
+fn a_list_of_two_phases_comes_back() {
+    let start = CRYSTAL.find("Oxide\n").unwrap();
+    let end = CRYSTAL.find("!  2Th1").unwrap();
+    let oxide = changed(
+        &CRYSTAL[start..end],
+        &[("1.0   0   4   0", "1.0   0   0   0")],
+    );
+    let renamed = [
+        ("Oxide\n", "Film\n"),
+        ("31.00       41.00", "71.00       81.00"),
+    ];
+    let film = changed(&oxide, &renamed);
+    let two = [
+        ("Aut\n   1   0   1", "Aut\n   1   0   2"),
+        ("       6    !N", "       8    !N"),
+    ];
+    let head = changed(&CRYSTAL[..start], &two);
+    let list = "Made up\ndim 3\n(3i4,2f8.1,2i4)\nlambda 1.5\n   \
+                1   0   0   -90.0     3.0   1   1\n   0   1   0    90.0     3.0   2   2\n   \
+                0   0   2   120.0     5.0   1   1\n   0   0   0     0.0     0.0   1   0\n";
+    let text = format!("{head}{oxide}{film}{}", &CRYSTAL[end..]);
+    list_comes_back("mixed", &text, list);
+}
+
+/// The atoms with a moment have the nucleus as well, and the others are written beside them.
+#[test]
+fn nuclei_and_moments_of_one_list_come_back() {
+    let comes = |name: &str, magnetic: &str, atoms: &str, count: usize| {
+        let head = "[data]\nfile = \"a.int\"\nintensities = { format = \"fullprof\" }\n\
+                    [instrument]\nradiation = \"neutron\"\n[[phase]]\nname = \"c\"\n\
+                    cif = \"c.cif\"\nlengths = { Fe1 = [9.0, 0.5] }\n[phase.magnetic]\n";
+        let values = "[parameters]\n\"c/scale\" = { value = 2.0, refine = true }\n\
+                      \"c/Fe1/occ\" = 0.9\n\"c/Fe1/uiso\" = { value = 0.004, refine = true }\n\
+                      \"c/Fe/mx\" = { value = 2.0, refine = true }\n";
+        let folder = made(name, &format!("{head}{magnetic}{atoms}{values}"));
+        std::fs::write(folder.join("c.cif"), MOMENTS).unwrap();
+        let wave = !magnetic.contains("[[0, 0, 0]]");
+        let list = if wave {
+            "Made up\n(4i4,2f8.1)\n 1.5 0 0\n 2\n 1 0.5 0 0\n 2 0 0 0\n   1   0   0   1    90.0     3.0\n   \
+             0   2   0   2    90.0     3.0\n   1   1   1   2   120.0     4.0\n   \
+             0   1   2   1    20.0     4.0\n"
+        } else {
+            "Made up\n(3i4,2f8.1)\n 1.5 0 0\n   1   0   0    90.0     3.0\n   \
+             0   2   0    90.0     3.0\n   1   1   1   120.0     4.0\n   0   1   2    20.0     4.0\n"
+        };
+        std::fs::write(folder.join("a.int"), list).unwrap();
+        let (ours, back) = comes_back(&folder, "capillary");
+        same_curve(&ours, &back);
+        let phases = &back.experiment.patterns[0].setup.phases;
+        assert_eq!(phases.len(), 1);
+        assert_eq!(phases[0].sites().len(), count);
+    };
+    let one = atom("Fe", "moments = [{ real = [2, 1, -0.5] }]");
+    let magnetic = format!("waves = [[0, 0, 0]]\n{OPERATIONS}");
+    // Two operators reach half of the iron and half of the oxygen.
+    comes("joined", &magnetic, &one, 4);
+    let magnetic = format!("waves = [[0.5, 0, 0]]\n{OPERATIONS}");
+    comes("joined-wave", &magnetic, &one, 4);
+    // The other three places of the iron have no moment.
+    comes("joined-one", "waves = [[0, 0, 0]]\n", &one, 8);
+}
+
+#[test]
+fn a_table_that_straight_lines_miss_is_named() {
+    let height = |s: f64| 6.0 * (40.0 * s).sin() / (40.0 * s + 1e-9);
+    let rows: Vec<String> = (0..50)
+        .map(|i| 0.02 * f64::from(i))
+        .map(|s| format!("[{s:?}, {:?}]", if s == 0.0 { 6.0 } else { height(s) }))
+        .collect();
+    let table = format!(
+        "form_factors = {{ O1 = {{ table = [{}] }} }}\n",
+        rows.join(", ")
+    );
+    let folder = made("coarse", &format!("{HEAD}{PHASE}{table}{VALUES}"));
+    let refused = run(HRPD, &folder, &["pcr", "p.toml", "--out", "w.pcr"]);
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        !refused.status.success() && said.contains("straight lines"),
         "{said}"
     );
 }

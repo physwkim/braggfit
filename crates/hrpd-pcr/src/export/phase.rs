@@ -14,7 +14,7 @@ use super::magnetic;
 use super::pattern::{Plan, Scope, leave_term};
 use super::scattering::Kinds;
 use super::shape::{limit, shape};
-use super::{ExportError, Files, Loss, at, constant, flight, number};
+use super::{ExportError, Files, Loss, at, constant, flight, list, number};
 use crate::convert::{COMPONENTS, DISPLACEMENT, INDICES, TOLERANCE, directions, tensors};
 use crate::model::{
     Atom, Beta, Cell, Contribution, ContributionControl, Orientation, Param, Phase, PhaseControl,
@@ -48,6 +48,27 @@ pub fn phases(
         let of_name = || plans.iter().flat_map(|plan| plan.phases);
         let has_nuclei = (of_name().filter(|phase| phase.name == name))
             .all(|own| own.lebail || own.magnetic.as_ref().is_none_or(|own| own.nuclear));
+        let (own, is_lebail) = (of_name().find(|own| own.name == name))
+            .map_or((None, false), |own| (own.magnetic.as_ref(), own.lebail));
+        let has_moments = !is_lebail && own.is_some_and(|own| own.nuclear && own.has_moments());
+        if has_moments {
+            let there = |plan: &&Plan| plan.phases.iter().any(|phase| phase.name == name);
+            let there = || plans.iter().filter(there);
+            let in_list = |plan: &Plan| plan.list.is_some() && plan.is_neutron;
+            if there().all(in_list) {
+                let of_all =
+                    magnetic::phase(name, true, plans, kinds, codes, &mut below, &mut settled)?;
+                if let Some(of_all) = of_all {
+                    let first = of_name().find(|own| own.name == name);
+                    first.into_iter().for_each(|own| leave_parts(own, codes));
+                    made.push(of_all);
+                    continue;
+                }
+            } else if there().any(in_list) {
+                let reason = "nuclei and moments in a list and in another pattern";
+                codes.leave(name, reason, Loss::File);
+            }
+        }
         if has_nuclei {
             let (phase, list) = phase(name, plans, kinds, codes, &mut below, &mut settled)?;
             made.push(phase);
@@ -55,7 +76,8 @@ pub fn phases(
         }
         let is_lebail = of_name().any(|phase| phase.name == name && phase.lebail);
         if !is_lebail {
-            let moments = magnetic::phase(name, plans, kinds, codes, &mut below, &mut settled)?;
+            let moments =
+                magnetic::phase(name, false, plans, kinds, codes, &mut below, &mut settled)?;
             made.extend(moments);
         }
     }
@@ -93,21 +115,7 @@ fn phase(
         let reason = "a Le Bail fit in one pattern and a structure in another";
         codes.leave(name, reason, Loss::Curve);
     }
-    let parts = [
-        (
-            "the magnetic structure",
-            first.magnetic.is_some() && is_lebail,
-        ),
-        ("the modulation", first.modulated.is_some()),
-        ("the stacking faults", first.faults.is_some()),
-        ("the shells of the atoms", !first.shells.is_empty()),
-        ("the listed intensities", first.intensities.is_some()),
-        ("the size of the particles", first.particle_um.is_some()),
-    ];
-    for (what, _) in parts.iter().filter(|(_, is_there)| *is_there) {
-        let what = format!("{what} of {name}");
-        codes.leave(what, "not written by this version", Loss::Curve);
-    }
+    leave_parts(first, codes);
     let list = listed(first, codes);
     let of_places = places.iter().zip(plans);
     let mut known = of_places.filter_map(|(at, plan)| Some(&plan.phases[(*at)?]));
@@ -149,20 +157,22 @@ fn phase(
             }
         }
         let (mut own, limit) = contribution(plan, place, points, codes, &mut settled[i])?;
-        crystallite(
-            plan,
-            (place, Listed::Families),
-            (strain, by_class),
-            &mut own,
-            codes,
-        );
-        own.control.item.irf = list.as_ref().map_or(0, |(irf, _)| *irf);
-        let own_lines = &own.control.item;
-        has_more |= own_lines.ph_shift != 0 || own_lines.nsp_ref != 0;
+        if plan.list.is_none() {
+            crystallite(
+                plan,
+                (place, Listed::Families),
+                (strain, by_class),
+                &mut own,
+                codes,
+            );
+            own.control.item.irf = list.as_ref().map_or(0, |(irf, _)| *irf);
+        }
+        has_more |= asks_for_more(&own);
         below[i].push(limit);
         contributions.push(Some(own));
     }
     let is_alone = plans.len() == 1;
+    let domains = domains(plans, &places, name, codes);
     let made = Phase {
         name: at(name.into()),
         commands,
@@ -173,9 +183,10 @@ fn phase(
             ..PhaseControl::default()
         }),
         atz: number(atz),
-        extra: (by_class != 0 || is_alone && has_more).then(|| {
+        extra: (by_class != 0 || domains != 0 || is_alone && has_more).then(|| {
             at(PhaseExtra {
                 sol: by_class,
+                domains,
                 ..PhaseExtra::default()
             })
         }),
@@ -194,6 +205,43 @@ fn phase(
         sizes: Vec::new(),
     };
     Ok((made, list.map(|(_, text)| text)))
+}
+
+fn leave_parts(phase: &Known, codes: &mut Codes) {
+    let name = &phase.name;
+    let parts = [
+        (
+            "the magnetic structure",
+            phase.magnetic.is_some() && phase.lebail,
+        ),
+        ("the modulation", phase.modulated.is_some()),
+        ("the stacking faults", phase.faults.is_some()),
+        ("the shells of the atoms", !phase.shells.is_empty()),
+        ("the listed intensities", phase.intensities.is_some()),
+        ("the size of the particles", phase.particle_um.is_some()),
+    ];
+    for (what, _) in parts.iter().filter(|(_, is_there)| *is_there) {
+        let what = format!("{what} of {name}");
+        codes.leave(what, "not written by this version", Loss::Curve);
+    }
+}
+
+/// Whether the line of a phase after `More` has something of a pattern.
+pub fn asks_for_more(own: &Contribution) -> bool {
+    let control = &own.control.item;
+    control.ph_shift != 0 || control.nsp_ref != 0 || own.orientation.item.rmu_a.get() != 0.0
+}
+
+/// `N_Domains`, which a phase has once for all lists.
+pub fn domains(plans: &[Plan], places: &[Option<usize>], name: &str, codes: &mut Codes) -> i32 {
+    let of = plans.iter().zip(places);
+    let mut all = of.filter_map(|(plan, place)| Some(plan.list.as_ref()?.domains((*place)?)));
+    let first = all.next().unwrap_or(0);
+    if all.any(|other| other != first) {
+        let reason = "a phase has one number of domains for all lists";
+        codes.leave(format!("the domains of {name}"), reason, Loss::File);
+    }
+    first
 }
 
 /// `Irf` and the file of the reflections of a Le Bail fit.
@@ -267,6 +315,20 @@ pub fn contribution(
         anisotropic: Vec::new(),
         list: None,
     };
+    if let Some(listing) = &plan.list {
+        made.control.item.irf = match (plan.phases.len() > 1, listing.has_partial) {
+            (true, _) => 0,
+            (false, true) => -4,
+            (false, false) => 4,
+        };
+        made.shape.pref1 = constant(1.0);
+        // 0 stands for 1.
+        let weight = listing.weight(place);
+        made.orientation.item.rmu_a = number(if weight == 1.0 { 0.0 } else { weight });
+        let gain = plan.factor * points;
+        made.list = Some(list::scale(plan, listing, place, gain, codes));
+        return Ok((made, None));
+    }
     let below = match &plan.flight {
         None => shape(plan, place, &mut made, codes),
         Some(bank) => {
@@ -327,7 +389,7 @@ pub fn contribution(
                         let strength = codes.value(&pole);
                         if strength <= 1.0 && codes.is_fixed(&pole) {
                             let reason = "the program takes a strength up to 1 for none";
-                            codes.leave(&pole, reason, Loss::Curve);
+                            codes.leave(&pole, reason, Loss::Program);
                         }
                         let mean = PoleDensity::exponential_mean(strength)[0];
                         let whole = s + mean * (1.0 - s);

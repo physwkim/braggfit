@@ -2,14 +2,15 @@ use std::f64::consts::PI;
 use std::fmt::Write as _;
 
 use hrpd_engine::{
-    BackgroundSpec, Interpolation, LorentzLaw, Member, Phase, Radiation, Sampling, Setup, TermSpec,
-    TimeOfFlight, Weighting,
+    BackgroundSpec, IntensityList, Interpolation, Line, LorentzLaw, Member, Phase, Radiation,
+    Setup, TermSpec, TimeOfFlight, Weighting,
 };
 
 use hrpd_io::Pattern as Curve;
 
 use super::codes::Codes;
-use super::{ExportError, Files, Loss, Source, at, flight, number};
+use super::list::Listing;
+use super::{ExportError, Files, Loss, Source, at, flight, list, number};
 use crate::convert::{NEUTRON, TIMES, VARIANCE};
 use crate::model::{
     Background, Microabsorption, Optics, Param, Pattern, PatternControl, PatternOutput, Point,
@@ -18,8 +19,6 @@ use crate::model::{
 
 const CHEBYSHEV: usize = 24;
 const POWERS: usize = 6;
-/// In degrees: a skew of a peak that no width shows.
-const UNSEEN: f64 = 0.001;
 
 /// How the names of one pattern stand in the project.
 #[derive(Clone, Copy)]
@@ -58,6 +57,7 @@ pub struct Plan<'a> {
     /// `U`, `V` and `W` of the second line are given.
     pub has_second_widths: bool,
     pub flight: Option<TimeOfFlight>,
+    pub list: Option<Listing>,
 }
 
 /// A term left with its parameters.
@@ -86,6 +86,9 @@ pub fn pattern<'a>(
     files: &mut Files,
 ) -> Result<(Pattern, Plan<'a>), ExportError> {
     let setup = &member.setup;
+    if let Some(given) = IntensityList::of(setup) {
+        return Ok(list::pattern(source, member, &given, phases, codes, files));
+    }
     let is_alone = source.experiment.patterns.len() == 1;
     let scope = Scope {
         pattern: &member.name,
@@ -98,10 +101,6 @@ pub fn pattern<'a>(
     let own = |codes: &Codes, name: &str| scope.name(codes, &format!("pattern/{name}"));
     let here = |what: &str| format!("{what} of {}", member.name);
 
-    if matches!(setup.sampling, Sampling::Bins { .. }) {
-        let reason = "the program has the height at each point, not the mean over a bin";
-        codes.leave(here("bins"), reason, Loss::Curve);
-    }
     let is_neutron = matches!(setup.radiation, Radiation::Neutron);
     let polarization = match setup.radiation {
         Radiation::XRay { polarization } => polarization,
@@ -121,6 +120,18 @@ pub fn pattern<'a>(
     let mut range = Range::default();
     let mut shifts = Shifts::default();
     let mut microabsorption = None;
+    let is_no_plate = setup.terms.iter().any(|term| {
+        matches!(
+            term.spec(),
+            Some(
+                TermSpec::Film { .. }
+                    | TermSpec::VariableSlit
+                    | TermSpec::Lorentz {
+                        factor: LorentzLaw::Corrected
+                    }
+            )
+        )
+    });
     let mut resolution = None;
     let mut terms = Vec::new();
     let mut has_second_widths = false;
@@ -193,6 +204,13 @@ pub fn pattern<'a>(
             }
             TermSpec::Pitschke { .. } => {
                 let [c, tau] = ["roughness_c", "roughness_tau"].map(|name| own(codes, name));
+                if is_neutron || is_no_plate {
+                    codes.claim(&c);
+                    codes.claim(&tau);
+                    let reason = "the program reads it only for X-rays on a plate";
+                    codes.leave(here("roughness"), reason, Loss::Curve);
+                    continue;
+                }
                 microabsorption = Some(Microabsorption {
                     p0: Param::default(),
                     cp: codes.scaled(&c, 1.0),
@@ -268,13 +286,14 @@ pub fn pattern<'a>(
             TermSpec::EnergyDispersive(..)
             | TermSpec::Intensities(..)
             | TermSpec::PairDistribution(..) => {
-                let reason = "only powder patterns of one wavelength or of times are written by this version";
+                let reason =
+                    "patterns over energies and pair distributions are not written by this version";
                 codes.leave(here("data"), reason, Loss::File);
             }
+            // Among the two that stand for all lines.
+            TermSpec::LineWavelength { .. } | TermSpec::LineRatio { .. } => {}
             TermSpec::LineAbsorption { .. }
             | TermSpec::LineThickness { .. }
-            | TermSpec::LineWavelength { .. }
-            | TermSpec::LineRatio { .. }
             | TermSpec::LineWidths { .. }
             | TermSpec::PhaseLineWidths { .. } => {
                 leave_term(codes, scope, setup, &spec, "a third line");
@@ -292,12 +311,7 @@ pub fn pattern<'a>(
                 shifts.sysin.item.value = number(-shift);
                 let reason = "only the mean shift of the peaks by the depth of the beam is \
                               written, as SySin, and not their broadening";
-                let loss = if shift > UNSEEN {
-                    Loss::Curve
-                } else {
-                    Loss::Refinement
-                };
-                codes.leave(here("transparency"), reason, loss);
+                codes.leave(here("transparency"), reason, Loss::Curve);
             }
             TermSpec::Plate { .. } => {
                 leave_term(codes, scope, setup, &spec, "the thin plate");
@@ -384,15 +398,29 @@ pub fn pattern<'a>(
         let reason = "Sent0 acts only for X-rays and Ilo 0";
         codes.leave(here("overflow_below"), reason, Loss::Curve);
     }
-    if microabsorption.is_some() && (is_neutron || !matches!(control.ilo, 0 | 3)) {
-        let reason = "the program reads it only for X-rays on a plate";
-        codes.leave(here("roughness"), reason, Loss::Curve);
-    }
 
-    if !is_of_times {
-        lines(setup, codes, &here, &mut optics);
-    }
-    if let Some(second) = setup.lines.get(1) {
+    let two = (setup.lines.len() > 2).then(|| two_lines(setup, codes, &own));
+    optics.lambda1 = number(setup.wavelength());
+    optics.lambda2 = number(
+        setup
+            .lines
+            .get(1)
+            .map_or(setup.wavelength(), |l| l.wavelength),
+    );
+    if let Some([first, second]) = two {
+        optics.lambda1 = number(first.wavelength);
+        optics.lambda2 = number(second.wavelength);
+        let ratio = second.weight / first.weight;
+        optics.ratio = number(if has_second_widths { -ratio } else { ratio });
+        let reason = format!(
+            "a pattern has two lines at most; two are written for the {}: {:.6} Å and {:.6} Å \
+             with the ratio {ratio:.4}",
+            setup.lines.len(),
+            first.wavelength,
+            second.wavelength
+        );
+        codes.leave(here("lines"), reason, Loss::Curve);
+    } else if let Some(second) = setup.lines.get(1) {
         let mut ratio = second.weight / setup.lines[0].weight * ratio_of_lines;
         if control.ilo == 4
             && let Some(second) = second_thickness.filter(|second| *second != 0.0)
@@ -404,7 +432,8 @@ pub fn pattern<'a>(
     let wavelength = own(codes, "wavelength");
     if codes.has(&wavelength) {
         let now = codes.value(&wavelength);
-        optics.lambda1 = number(now);
+        let first = two.as_ref().map_or(now, |[first, _]| first.wavelength);
+        optics.lambda1 = number(first);
         if setup.lines.len() < 2 {
             optics.lambda2 = number(now);
         } else if !codes.is_fixed(&wavelength) && !wavelength_of_second {
@@ -414,11 +443,11 @@ pub fn pattern<'a>(
         if codes.is_fixed(&wavelength) {
             codes.claim(&wavelength);
         } else {
-            shifts.lambda = codes.scaled(&wavelength, 1.0);
+            shifts.lambda = codes.raised(&[(wavelength, 1.0)], first - now);
         }
     }
     let second = own(codes, "wavelength2");
-    if codes.has(&second) {
+    if two.is_none() && codes.has(&second) {
         optics.lambda2 = number(codes.constant(&second, "the second wavelength"));
     }
 
@@ -538,6 +567,7 @@ pub fn pattern<'a>(
         terms,
         has_second_widths,
         flight: bank,
+        list: None,
     };
     Ok((pattern, plan))
 }
@@ -547,17 +577,49 @@ fn centre([low, high]: [f64; 2]) -> f64 {
     if middle == 0.0 { 1.0 } else { middle }
 }
 
-fn lines(setup: &Setup, codes: &mut Codes, here: &dyn Fn(&str) -> String, optics: &mut Optics) {
-    let first = setup.wavelength();
-    optics.lambda1 = number(first);
-    optics.lambda2 = number(setup.lines.get(1).map_or(first, |line| line.wavelength));
-    if setup.lines.len() > 2 {
-        let reason = "a pattern has two lines at most";
-        codes.leave(here("lines"), reason, Loss::Curve);
+/// The lines on each side of the widest gap between their wavelengths as one, that with the first
+/// line before the other.
+fn two_lines(setup: &Setup, codes: &mut Codes, own: &dyn Fn(&Codes, &str) -> String) -> [Line; 2] {
+    let mut all: Vec<(usize, Line)> = Vec::new();
+    for (i, line) in setup.lines.iter().enumerate() {
+        let mut line = *line;
+        let name = match i {
+            0 => own(codes, "wavelength"),
+            _ => own(codes, &format!("wavelength{}", i + 1)),
+        };
+        if codes.has(&name) {
+            line.wavelength = match i {
+                0 => codes.value(&name),
+                _ => codes.constant(&name, "the wavelength of a further line"),
+            };
+        }
+        let name = own(codes, &format!("ratio{}", i + 1));
+        if codes.has(&name) {
+            line.weight = setup.lines[0].weight * codes.constant(&name, "the ratio of the lines");
+        }
+        all.push((i, line));
     }
-    if setup.lines.iter().any(|line| line.width != 0.0) {
-        let reason = "a line of the radiation has no width of its own in the program";
-        codes.leave(here("lines"), reason, Loss::Curve);
+    all.sort_by(|a, b| a.1.wavelength.total_cmp(&b.1.wavelength));
+    let gap = |i: &usize| all[*i].1.wavelength - all[*i - 1].1.wavelength;
+    let split = (1..all.len()).max_by(|a, b| gap(a).total_cmp(&gap(b)));
+    let (low, high) = all.split_at(split.unwrap_or(1));
+    let joined = |part: &[(usize, Line)]| {
+        let weight: f64 = part.iter().map(|(_, line)| line.weight).sum();
+        let mean = |of: fn(&Line) -> f64| {
+            part.iter()
+                .map(|(_, line)| line.weight * of(line))
+                .sum::<f64>()
+                / weight
+        };
+        Line {
+            wavelength: mean(|line| line.wavelength),
+            weight,
+            width: mean(|line| line.width),
+        }
+    };
+    match low.iter().any(|(i, _)| *i == 0) {
+        true => [joined(low), joined(high)],
+        false => [joined(high), joined(low)],
     }
 }
 

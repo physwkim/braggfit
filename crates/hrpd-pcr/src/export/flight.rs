@@ -100,15 +100,23 @@ pub fn law(bank: &TimeOfFlight, setup: &Setup, scope: Scope, codes: &mut Codes) 
             codes.leave(name, reason, Loss::Curve);
         }
     }
+    if bank.curve.is_some() {
+        let stem = own(codes, "spectrum/");
+        codes.claim_all(&stem);
+    }
     let mut leave = |what: &str, reason: &str| {
         codes.leave(format!("{what} of {}", scope.pattern), reason, Loss::Curve);
     };
     if bank.relative_bins.is_some() {
-        let reason = "the program has the height at each point, not the mean over a bin";
+        let reason = "the program has the height at each point, not the mean over a bin; Sig-1 \
+                      holds the width of the bins, as one refined in FullProf does";
         leave("bins", reason);
     }
     if bank.spectrum.is_some() {
         leave("the incident spectrum", "not written by this version");
+    }
+    if bank.curve.is_some() {
+        leave("the curve of the spectrum", "not written by this version");
     }
     if bank.absorption.is_some() && kind == 0 {
         leave("the absorption", "the program has no such law");
@@ -146,10 +154,21 @@ pub fn profile(
         ["pattern", phase.name.as_str()].map(|owner| scope.name(codes, &format!("{owner}/{name}")))
     };
     let (kind, gain) = absorption(bank);
+    // A bin is as wide as its share of the time, which goes with d.
+    let of_bins = bank.relative_bins.map_or(0.0, |share| {
+        let [dif_c, epithermal] = ["difC", "difC_e"].map(|name| {
+            let name = scope.name(codes, &format!("pattern/{name}"));
+            codes.has(&name).then(|| codes.value(&name))
+        });
+        let slope = epithermal.or(dif_c).unwrap_or(bank.dif_c);
+        (share * slope).powi(2) / 12.0
+    });
+    let sigma1 = names(codes, "sigma1").map(|own| (own, 1.0));
+    let sigma1 = codes.raised(&sigma1, of_bins);
     let mut sum = |name: &str, gain: f64| codes.sum(&names(codes, name).map(|own| (own, gain)));
     let mut own = FlightProfile {
         sigma2: sum("sigma2", 1.0),
-        sigma1: sum("sigma1", 1.0),
+        sigma1,
         sigma0: sum("sigma0", 1.0),
         sigma_q: sum("sigma_times_d", 1.0),
         gamma2: sum("gamma2", 1.0),
