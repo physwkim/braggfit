@@ -771,7 +771,6 @@ fn harmonics_of_a_strain_without_a_counterpart_are_told() {
             .is_none()
     );
 
-    let quadratic = "Spherical_Harmonics 30\n  Aniso_SIZE Quadratic_Form 0.4 0.1 0.2";
     for (cell, group, own, reason) in [
         (
             HEXAGONAL,
@@ -805,15 +804,32 @@ fn harmonics_of_a_strain_without_a_counterpart_are_told() {
         };
         assert!(told.contains(reason), "{told}");
     }
-    for (text, reason) in [
-        (strained(ORTHORHOMBIC, "P m m m", quadratic), "Quartic_Form"),
-        (
-            strained("5.6 5.6 5.6 90 90 90", "F m -3 m", "Spherical_Harmonics 30"),
-            "of a cubic crystal",
-        ),
+    let cubic = strained("5.6 5.6 5.6 90 90 90", "F m -3 m", "Spherical_Harmonics 30");
+    let told = rewritten(&cubic).err().unwrap();
+    assert!(told.contains("of a cubic crystal"), "{told}");
+}
+
+#[test]
+fn a_quadratic_size_acts_beside_every_strain_by_direction() {
+    let size = "Aniso_SIZE Quadratic_Form 0.4 0.1 0.2";
+    for (strain, key) in [
+        ("Spherical_Harmonics 30 10", "harmonic_strain"),
+        ("Uniaxial_Strain Axis 0 0 1 12.0", "directed_strain"),
     ] {
-        let told = rewritten(&text).err().unwrap();
-        assert!(told.contains(reason), "{told}");
+        let text = strained(ORTHORHOMBIC, "P m m m", &format!("{strain}\n  {size}"));
+        let project = Project::of(&ordered(&text, "", "VARY SIZ2 STR1"));
+        project.is("Salt/size_200", 0.4);
+        project.is("Salt/size_020", 0.1);
+        project.is("Salt/size_002", 0.2);
+        assert!(project.is_free("Salt/size_020") && !project.is_free("Salt/size_200"));
+        let phase = project.phase();
+        assert_eq!(phase["size"]["shape"].as_str(), Some("quadratic"));
+        let beside = strained(ORTHORHOMBIC, "P m m m", strain);
+        assert_eq!(
+            phase.get(key),
+            Project::of(&beside).phase().get(key),
+            "{key}"
+        );
     }
 }
 

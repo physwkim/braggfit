@@ -1360,6 +1360,7 @@ fn refine_size_share(member: &Member, links: &mut Links) {
     let Some(SizeShare {
         gaussian,
         refined: Some(ends),
+        ..
     }) = member.size_share
     else {
         return;
@@ -1515,10 +1516,15 @@ fn general_size(
     log: &mut Log,
 ) -> Option<String> {
     let kind = member.phase.control.item.str;
-    if !matches!(kind, -1 | 2 | 3) {
-        return None;
-    }
-    let params = reader.coded(SIZES.len());
+    let made = member.size_share.and_then(|share| share.form);
+    let params = match made {
+        Some(form) => {
+            let line = member.phase.control.line;
+            form.map(|item| At { line, item }).to_vec()
+        }
+        None if matches!(kind, -1 | 2 | 3) => reader.coded(SIZES.len()),
+        None => return None,
+    };
     let first = active(&params)?;
     let owner = &member.name;
     let model = member.contribution.size_model.item;

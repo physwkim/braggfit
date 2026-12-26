@@ -333,11 +333,11 @@ impl Phase<'_> {
         let mut sizes = self.sizes.values();
         let has_form = sizes.any(Size::is_quadratic);
         match (has_form, self.strains.values().next().map(|own| own.law)) {
-            (false, None | Some(Law::Axial(_))) => 0,
+            (false, None) | (_, Some(Law::Axial(_))) => 0,
             (_, Some(Law::Harmonics)) => 4,
             (false, Some(Law::Quartic)) => 1,
             (true, None) => 2,
-            (true, Some(_)) => -1,
+            (true, Some(Law::Quartic)) => -1,
         }
     }
 
@@ -359,12 +359,6 @@ impl Phase<'_> {
             return refuse(
                 other.line,
                 "another model than in the pattern before; a control file has one for a phase",
-            );
-        }
-        if first.law != Law::Quartic && self.sizes.values().any(Size::is_quadratic) {
-            return refuse(
-                first.line,
-                "beside a size by Quadratic_Form only the strain by Quartic_Form is converted",
             );
         }
         Ok(())
@@ -2504,6 +2498,7 @@ impl Maker<'_> {
                 let mut share = SizeShare {
                     gaussian: self.model.values[&key],
                     refined: None,
+                    form: None,
                 };
                 let ends = self.model.limits.iter().rev().find(|limit| limit.1 == key);
                 let [low, high] = ends.map_or([0.0, 1.0], |limit| limit.2);
@@ -3167,6 +3162,17 @@ impl Maker<'_> {
                     none.fixed(&[0.0; 6]);
                     self.rows(line, &none);
                 }
+            }
+        } else if size.is_some_and(|size| size.is_quadratic()) {
+            let form = std::array::from_fn(|i| {
+                let name = format!("SIZ{}", i + 1);
+                Coded {
+                    value: Number::new(self.model.value(place, &name)).unwrap_or_default(),
+                    code: Number::new(self.code(place, &name)).unwrap_or_default(),
+                }
+            });
+            if let Some(share) = self.made.sizes.get_mut(&(index + 1, p)) {
+                share.form = Some(form);
             }
         }
         if let Some(strain) = own_strain {
